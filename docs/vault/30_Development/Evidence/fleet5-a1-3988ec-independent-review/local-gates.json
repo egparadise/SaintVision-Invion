@@ -1,0 +1,113 @@
+{
+  "candidate": "3988ecd7d06807d2d7abb7304005704008ee54f6",
+  "worktree": "isolated, clean at candidate",
+  "gates": [
+    {
+      "argv": [
+        "<venv-py3.14>",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "tests/core/test_a1_ceremony_ledger.py",
+        "tests/core/test_a1_writer_fence.py",
+        "tests/core/test_fleet5_authority_replacement_r2.py",
+        "tests/core/test_serving_anchors.py",
+        "tests/test_route_coverage.py",
+        "tests/test_lan_leaf_rotation.py",
+        "tests/test_intranet_pki.py"
+      ],
+      "cwd": "<candidate worktree>",
+      "kst": "2026-11-19T08:26:40+09:00",
+      "exit": 0,
+      "tail": [
+        "........................................................................ [ 97%]",
+        "..............                                                           [100%]",
+        "518 passed in 60.59s (0:01:00)"
+      ]
+    },
+    {
+      "argv": [
+        "<venv-py3.14>",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "-v",
+        "tests/core/test_a1_ceremony_ledger.py"
+      ],
+      "cwd": "<candidate worktree>",
+      "kst": "2026-11-19T08:27:55+09:00",
+      "exit": 0,
+      "tail": [
+        "============================= test session starts =============================",
+        "platform win32 -- Python 3.14.7, pytest-9.1.1, pluggy-1.6.0",
+        "rootdir: <scratch>",
+        "configfile: pyproject.toml",
+        "plugins: anyio-4.15.1, typeguard-4.6.0",
+        "collected 13 items",
+        "",
+        "tests\\core\\test_a1_ceremony_ledger.py .............                      [100%]",
+        "",
+        "============================= 13 passed in 14.72s ============================="
+      ]
+    },
+    {
+      "argv": [
+        "py",
+        "-3.10",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "tests/core/test_a1_ceremony_ledger.py",
+        "tests/core/test_a1_writer_fence.py"
+      ],
+      "cwd": "<candidate worktree>",
+      "kst": "2026-11-19T08:28:19+09:00",
+      "exit": 0,
+      "tail": [
+        "................                                                         [100%]",
+        "16 passed in 11.39s"
+      ]
+    },
+    {
+      "argv": [
+        "<venv-py3.14>",
+        "tools/check_fleet5_authority_replacement_r2.py"
+      ],
+      "cwd": "<candidate worktree>",
+      "kst": "2026-11-19T08:28:32+09:00",
+      "exit": 0,
+      "tail": [
+        "PASS fleet5 authority replacement R2: 113 documents matched their expected verdicts"
+      ]
+    },
+    {
+      "argv": [
+        "<venv-py3.14>",
+        "tools/generate_fleet5_authority_replacement_r2_fixtures.py",
+        "--check"
+      ],
+      "cwd": "<candidate worktree>",
+      "kst": "2026-11-19T08:28:35+09:00",
+      "exit": 0,
+      "tail": []
+    },
+    {
+      "argv": [
+        "<venv-py3.14>",
+        "tools/check_docs.py"
+      ],
+      "cwd": "<candidate worktree + this review record>",
+      "kst": "2026-11-19T08:39:04+09:00",
+      "exit": 0,
+      "tail": [
+        "PASS: 24 original hashes, 1288 versioned documents, wiki links, 48 tasks, 12 outcomes, owner/reviewer/skills, dependency DAG."
+      ]
+    }
+  ]
+}

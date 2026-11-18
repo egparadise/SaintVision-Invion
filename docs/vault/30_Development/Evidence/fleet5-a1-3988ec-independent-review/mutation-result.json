@@ -1,0 +1,45 @@
+{
+  "candidate": "3988ecd7d06807d2d7abb7304005704008ee54f6",
+  "driver": "mutate.py (this directory)",
+  "mutants": [
+    {
+      "mutant": "reconcile-without-accepted-event",
+      "python": "3.14.7",
+      "passed": 17,
+      "total": 20,
+      "killedBy": [
+        "HOLD precedence: CA conflict > foreign leaf > duplicate leaf > unresolved custody",
+        "early planned leaf refused, then exact replay after CA reconciles, survives restart",
+        "non-exact replays never reconcile an early leaf"
+      ]
+    },
+    {
+      "mutant": "zero-contradiction-ignored",
+      "python": "3.14.7",
+      "passed": 18,
+      "total": 20,
+      "killedBy": [
+        "positive evidence on either side of a zero attestation is conflicting with custody precedence",
+        "zero attestation and contradiction persist across restart"
+      ]
+    },
+    {
+      "mutant": "duplicate-before-foreign",
+      "status": "NOT_RUN",
+      "reason": "probe subprocess killed under host memory pressure (Claude Code background reap); mutate.py finally-block restored the file, worktree clean"
+    },
+    {
+      "mutant": "fence-change-not-typed",
+      "status": "NOT_RUN",
+      "reason": "probe subprocess killed under host memory pressure (Claude Code background reap); mutate.py finally-block restored the file, worktree clean"
+    },
+    {
+      "mutant": "early-provenance-dropped",
+      "status": "NOT_RUN",
+      "reason": "probe subprocess killed under host memory pressure (Claude Code background reap); mutate.py finally-block restored the file, worktree clean"
+    }
+  ],
+  "killed": 2,
+  "run": 2,
+  "defined": 5
+}

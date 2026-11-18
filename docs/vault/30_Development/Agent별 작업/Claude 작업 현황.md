@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.142"
+version: "1.2.143"
 status: "review"
 author: "Claude"
-updated: "2026-11-19T07:25:00+09:00"
+updated: "2026-11-19T09:10:00+09:00"
 
 
 
@@ -12,6 +12,37 @@ updated: "2026-11-19T07:25:00+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-11-19 FLEET5 A1 ceremony inspection·정확 early-leaf 재생 독립 검토 3988ecd7 (Claude 직접 기록)
+
+- **작업** (task_a2459d4f09f4 / ctx_6420c06c36fa): Codex task_725811f0bfaf가 cfbd678c 위에 만든 `3988ecd7`(agent/codex/fleet5-runtime-a1-986a845b)을 정확한 SHA의 격리 worktree에서 cfbd678c 지적과 대조해 검토했다. Codex 브랜치는 바꾸지 않았다. 기록은 `agent/claude/fleet5-a1-3988ec-review`에 있다.
+- **판정**: HOLD-only synthetic inspection 범위로 수락한다. 차단 결함은 없다. `inspect()`의 어떤 결과도 복구 권한을 주지 않고, 엄격한 `readback()`은 zero·partial·충돌 ledger를 계속 거부한다.
+  - 범위: 로컬 SQLite fence 하나뿐이다. 공유 PostgreSQL authority와 E1(PC1 fenced reservation, 35d60bcb, 조상 아님)은 이 검토 대상이 아니다.
+- **탐침**: `probe_ceremony_inspect.py` 20건. Python 3.14.7/SQLite 3.50.4 최종판 20/20, 3.10.11/3.40.1 이전판 20/20.
+  - zero·absent·partial이 서로 다른 상태와 정확한 log로 구분됐다. 누락·비DB·fence 없는 파일은 HOLD_DB_READBACK_REQUIRED였다.
+  - zero와 모순되는 증거는 6가지 순서 모두 conflicting + custody HOLD였다.
+  - HOLD 판정: 11개 조합이 기대 코드와 같았고, 30가지 도착 순서와 재시작 뒤에도 snapshot이 byte 단위로 같았다.
+  - 정확한 early-leaf 재생만 reconciled로 표시됐다. 새 ID·다른 fingerprint·다른 subject·CA ID 충돌·legacy cfbd678c 충돌은 미해결로 남았다. COMMIT 직전 crash는 아무것도 남기지 않았다.
+  - 충돌 6종과 zero가 재시작 뒤에도 유지됐고 행은 1개씩이었다.
+  - stale writer는 record·attest_zero·readback이 모두 거부됐고 행 변화가 없었다. transfer 경합 40회에서 두 순서가 모두 발생했다(3.14).
+  - 변이 5개 중 2개를 실행했고 2개 모두 탐침이 잡았다.
+- **미실행**: 호스트 메모리 부족(16GB 중 약 0.7–0.9GB 여유)으로 background 실행이 중단됐다. 코디네이터 지시에 따라 미실행으로 명시한다.
+  - 3.10 최종판 탐침(두 순서 경합 미증명)
+  - 변이 3개
+- **확인**:
+  - 로컬: 7파일 세트 518 passed(Codex 수치와 일치), ledger 13, 3.10 ledger·fence 16, R2 checker 113, 생성기 `--check`, check_docs PASS.
+  - hosted: Core 44412077811(9453 passed), Backend 44412083710(3.12/3.14 각 9095), Docs 44412089268, Portal 44412076263이 모두 정확한 SHA에서 success다.
+- **지적**(비차단):
+  1. 1c는 inspection에서 해결됐다.
+  2. 지적 3은 분류만 됐고 해소되지 않았다. 충돌 행이 남아 있고 hold를 해제할 경로가 없다.
+  3. zero와 모순되는 쓰기가 성공으로 반환되고 충돌로 기록되지 않는다.
+  4. HOLD 코드가 증거가 늘면서 custody에서 duplicate로 바뀔 수 있다.
+  5. zero 참조와 event는 인증되지 않는다.
+  6. 변조 plan이면 HOLD dict 대신 ValueError가 난다.
+- **다음**:
+  - Codex: 지적 3, hold 해제 reconciliation, 인증 ledger.
+  - Root: custody, reviewed-plan 출처, PostgreSQL authority·E1, 통합.
+  - Claude: 메모리가 허락하면 미실행 항목을 순차 1회 실행한다.
 
 ## 2026-11-19 FLEET5 A1 durable conflict·reviewed-output pin 독립 검토 e2f0cac3 (Claude 직접 기록)
 
