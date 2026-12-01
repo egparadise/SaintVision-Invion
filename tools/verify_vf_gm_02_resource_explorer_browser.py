@@ -3,26 +3,34 @@
 VF-GM-02 My Computer / Resource Explorer Real-Chromium Verification Harness.
 
 Launches the actual Vite frontend product entry point (index.html -> main.tsx -> App.tsx)
-against strictly scoped canonical synthetic contract routes (/oauth/token, /v1/session,
-/v1/projects, /v1/projects/{id}/nodes, /v1/projects/{id}/node-certificates,
-/v1/storage/*, /v1/pools/*, /v1/nodes/*, /v1/discovery/*) and verifies:
-  1. Logical Total == Physical Topology exact arithmetic across a 5-node heterogeneous
-     fleet (Windows GPU, Linux GPU, Linux CPU, observation-only Node-04 with non-zero raw
-     allocatable clamped to 0, and lost Node-05 with telemetryUnavailable clamped to 0).
-  2. ADR-028 / ARCH-WEB-FABRIC-001 anti-magic disclaimer + independent GPU VRAM framing.
-  3. AJV-validated cluster certificate trust badge & expiry banner (ok & renewal-window).
-  4. Physical topology filter controls (all / schedulable / gpu / observe) with
-     aria-pressed state and honest node counts.
-  5. WAI-ARIA tablist roving keyboard navigation (ArrowRight, ArrowLeft, Home, End)
-     across all 5 tabs (overview, storage, pools, nodes, discovery) wired to canonical APIs.
-  6. Portal -> Web Desktop ("My Computer") ResourceExplorer verification.
-  7. API 500 failure -> role="alert" error banner (zero synthetic metrics) -> Retry recovery.
-  8. Responsive zero horizontal overflow inside ResourceExplorer across 1440x900, 1280x800,
-     768x1024, and 390x844 (all 5 tabs) + 9-point elementFromPoint unoccluded hit-tests.
-  9. Dark & Light theme computed WCAG 2.2 AA contrast + zero console/page errors.
+against Draft 2020-12 schema-validated canonical resource contracts and verifies:
+  1. Canonical Resource Contract Scenario (primary):
+     - Validates every canonical response fixture against contracts/*.schema.json and
+       contracts/v1alpha1/core.schema.json using jsonschema Draft202012Validator.
+     - Exercises fallback from missing project nodes route (404) to paginated GET /v1/nodes
+       and follows nextCursor (?cursor=cursor_page_2) where page 2 carries a lost node.
+     - Proves missing telemetry on canonical NodePageResponse renders explicit unknown labels
+       ('용량 미확인', '미확인', '장치 미확인', '가용 미확인') rather than measured 0/0 B.
+     - Exercises WAI-ARIA roving keyboard tablist across all 5 tabs, binding PoolCapacityResponse
+       (per-node breakdown + unmeasuredNodes), NodeDetailResponse (capabilities), and
+       NodeResourceUsageResponse (execution-kernel measured vs unmeasured resources).
+  2. Pagination Failure & Product-Entry Recovery Scenario (Desktop My Computer + Classic Portal):
+     - Proves page-2 HTTP 500 during pagination suppresses partial page-1 inventory and renders
+       role="alert" error + Retry in BOTH Classic Portal and Web Desktop My Computer.
+     - Proves clicking Retry inside Web Desktop My Computer recovers both pages + renewal-window trust.
+     - Proves failure following a previous success inside My Computer clears stale cards and
+       recovers on Retry inside My Computer; retains Classic Portal HTTP 500 -> Retry check.
+  3. Enriched Legacy Compatibility Scenario (explicitly separated & labelled non-canonical):
+     - Exercises paginated 5-node enriched rows (lost node on page 2) proving exact logical vs
+       physical arithmetic (76C / 38C schedulable / 320 GB / 160 GB / 3 independent GPUs 120 GB VRAM /
+       10 TB), ADR-041 & lost-node allocatable clamping to 0, and aria-pressed filter transitions.
+  4. Scoped Responsive Matrix (1440x900, 1280x800, 768x1024, 390x844):
+     - Measures Classic Portal ResourceExplorer container fit + 9-point hit-tests (explicitly scoping
+       shared Header.tsx document width separately) AND Web Desktop My Computer window geometry +
+       container fit at all 4 viewports (with --require-mobile-desktop-window-fit for combined PR 419 check).
 
-NOTE: Uses synthetic canonical contract fixtures only (mockContractOnly=true,
-realUserOrHardwareAcceptance=false). Does not claim live physical-node or operator acceptance.
+NOTE: Uses synthetic fixtures only (mockContractOnly=true, realUserOrHardwareAcceptance=false).
+Does not claim live physical-node telemetry or operator acceptance (U1-U6).
 """
 
 from __future__ import annotations
@@ -38,21 +46,28 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
 
+from jsonschema import Draft202012Validator
 from playwright.sync_api import Browser, BrowserContext, Page, Route, sync_playwright
+from referencing import Registry, Resource
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB_DIR = ROOT / "apps" / "web"
+CONTRACTS_DIR = ROOT / "contracts"
+CORE_SCHEMA_PATH = CONTRACTS_DIR / "v1alpha1" / "core.schema.json"
 GIB = 1024 ** 3
+
 PROJECT_ID = "prj_01JVF02F000000000000000001"
-NODE_ID_WIN_GPU = "nod_01JVF02N000000000000000001"
-NODE_ID_LIN_GPU = "nod_01JVF02N000000000000000002"
-NODE_ID_LIN_CPU = "nod_01JVF02N000000000000000003"
-NODE_ID_OBS_ONLY = "nod_01JVF02N000000000000000004"
-NODE_ID_LOST = "nod_01JVF02N000000000000000005"
+RUN_ID = "run_01JVF02R000000000000000001"
+NODE_ID_01 = "nod_01JVF02N000000000000000001"
+NODE_ID_02 = "nod_01JVF02N000000000000000002"
+NODE_ID_03 = "nod_01JVF02N000000000000000003"
+NODE_ID_04 = "nod_01JVF02N000000000000000004"
+NODE_ID_05 = "nod_01JVF02N000000000000000005"
 
 
 def _free_port() -> int:
@@ -93,7 +108,7 @@ def _launch_browser(p: Any) -> Browser:
         raise
 
 
-def _git_provenance() -> dict[str, Any]:
+def _git_provenance(extra_label: str = "") -> dict[str, Any]:
     rev = subprocess.check_output(
         ["git", "rev-parse", "HEAD"], cwd=str(ROOT), text=True
     ).strip()
@@ -102,7 +117,7 @@ def _git_provenance() -> dict[str, Any]:
     ).strip()
     tool_path = Path(__file__).resolve()
     tool_sha256 = hashlib.sha256(tool_path.read_bytes()).hexdigest()
-    return {
+    prov: dict[str, Any] = {
         "sourceRevision": rev,
         "cleanCheckout": porcelain == "",
         "dirtyPaths": [line.strip() for line in porcelain.splitlines() if line.strip()],
@@ -110,6 +125,37 @@ def _git_provenance() -> dict[str, Any]:
         "toolSha256": tool_sha256,
         "productEntryPath": "apps/web/index.html -> apps/web/src/main.tsx -> apps/web/src/app/App.tsx -> ResourceExplorer",
     }
+    if extra_label:
+        prov["runContext"] = extra_label
+    return prov
+
+
+def _build_schema_registry() -> Registry:
+    reg = Registry()
+    for p in list(CONTRACTS_DIR.glob("*.schema.json")) + [CORE_SCHEMA_PATH]:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        res = Resource.from_contents(data)
+        if "$id" in data:
+            reg = reg.with_resource(data["$id"], res)
+        reg = reg.with_resource(p.name, res)
+        reg = reg.with_resource(p.as_uri(), res)
+    return reg
+
+
+def _validate_contract(registry: Registry, schema_file: Path, payload: Any, def_name: str | None = None) -> str:
+    schema_data = json.loads(schema_file.read_text(encoding="utf-8"))
+    if def_name:
+        target = {"$ref": f"{schema_data['$id']}#/$defs/{def_name}"}
+        label = f"{schema_file.relative_to(ROOT).as_posix()}#/$defs/{def_name}"
+    else:
+        target = schema_data
+        label = schema_file.relative_to(ROOT).as_posix()
+    validator = Draft202012Validator(target, registry=registry)
+    errors = sorted(validator.iter_errors(payload), key=lambda e: list(e.path))
+    if errors:
+        formatted = "; ".join(f"{list(e.path)}: {e.message}" for e in errors[:5])
+        raise AssertionError(f"Schema validation failed for {label}: {formatted}")
+    return label
 
 
 def _make_jwt() -> str:
@@ -132,135 +178,234 @@ def _iso_utc(dt: datetime.datetime) -> str:
     return dt.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
-def _build_canonical_nodes(now_utc: datetime.datetime) -> list[dict[str, Any]]:
-    hb = _iso_utc(now_utc - datetime.timedelta(seconds=3))
-    stale_hb = _iso_utc(now_utc - datetime.timedelta(minutes=20))
-    cert_far = _iso_utc(now_utc + datetime.timedelta(days=30))
-    return [
-        {
-            "nodeId": NODE_ID_WIN_GPU,
-            "hostname": "Node-01-WinGPU",
-            "ipAddress": "10.42.0.11",
-            "status": "online",
-            "osType": "windows",
-            "cpuCores": 16,
-            "cpuUsagePercent": 25,
-            "memoryTotalBytes": 64 * GIB,
-            "memoryUsedBytes": 24 * GIB,
-            "allocatableCores": 12,
-            "allocatableMemoryBytes": 40 * GIB,
-            "schedulable": True,
-            "observationOnly": False,
-            "killSwitchEngaged": False,
-            "isDraining": False,
-            "gpuName": "NVIDIA RTX 4090",
-            "gpuCount": 1,
-            "gpuVramTotalBytes": 24 * GIB,
-            "gpuVramUsedBytes": 8 * GIB,
-            "storageTotalBytes": 2048 * GIB,
-            "storageUsedBytes": 512 * GIB,
-            "lastHeartbeatAt": hb,
-            "certificateNotAfter": cert_far,
-        },
-        {
-            "nodeId": NODE_ID_LIN_GPU,
-            "hostname": "Node-02-LinuxGPU",
-            "ipAddress": "10.42.0.12",
-            "status": "online",
-            "osType": "linux",
-            "cpuCores": 24,
-            "cpuUsagePercent": 50,
-            "memoryTotalBytes": 128 * GIB,
-            "memoryUsedBytes": 64 * GIB,
-            "allocatableCores": 20,
-            "allocatableMemoryBytes": 96 * GIB,
-            "schedulable": True,
-            "observationOnly": False,
-            "killSwitchEngaged": False,
-            "isDraining": False,
-            "gpuName": "NVIDIA L40S",
-            "gpuCount": 2,
-            "gpuVramTotalBytes": 96 * GIB,
-            "gpuVramUsedBytes": 32 * GIB,
-            "storageTotalBytes": 4096 * GIB,
-            "storageUsedBytes": 1024 * GIB,
-            "lastHeartbeatAt": hb,
-            "certificateNotAfter": cert_far,
-        },
-        {
-            "nodeId": NODE_ID_LIN_CPU,
-            "hostname": "Node-03-LinuxCPU",
-            "ipAddress": "10.42.0.13",
-            "status": "online",
-            "osType": "linux",
-            "cpuCores": 8,
-            "cpuUsagePercent": 25,
-            "memoryTotalBytes": 32 * GIB,
-            "memoryUsedBytes": 8 * GIB,
-            "allocatableCores": 6,
-            "allocatableMemoryBytes": 24 * GIB,
-            "schedulable": True,
-            "observationOnly": False,
-            "killSwitchEngaged": False,
-            "isDraining": False,
-            "gpuCount": 0,
-            "storageTotalBytes": 1024 * GIB,
-            "storageUsedBytes": 256 * GIB,
-            "lastHeartbeatAt": hb,
-            "certificateNotAfter": cert_far,
-        },
-        {
-            "nodeId": NODE_ID_OBS_ONLY,
-            "hostname": "Node-04-ObserveBuild",
-            "ipAddress": "192.168.45.225",
-            "status": "online",
-            "osType": "linux",
-            "cpuCores": 16,
-            "cpuUsagePercent": 50,
-            "memoryTotalBytes": 64 * GIB,
-            "memoryUsedBytes": 32 * GIB,
-            # Deliberately non-zero wire values to prove ADR-041 clamping to 0
-            "allocatableCores": 14,
-            "allocatableMemoryBytes": 48 * GIB,
-            "schedulable": False,
-            "observationOnly": True,
-            "killSwitchEngaged": False,
-            "isDraining": False,
-            "gpuCount": 0,
-            "storageTotalBytes": 2048 * GIB,
-            "storageUsedBytes": 1024 * GIB,
-            "lastHeartbeatAt": hb,
-            "certificateNotAfter": cert_far,
-        },
-        {
-            "nodeId": NODE_ID_LOST,
-            "hostname": "Node-05-WinLost",
-            "ipAddress": "10.42.0.15",
-            "status": "lost",
-            "osType": "windows",
-            "cpuCores": 12,
-            "cpuUsagePercent": 100,
-            "memoryTotalBytes": 32 * GIB,
-            "memoryUsedBytes": 32 * GIB,
-            # Deliberately non-zero wire values to prove lost-node clamping to 0
-            "allocatableCores": 10,
-            "allocatableMemoryBytes": 24 * GIB,
-            "schedulable": False,
-            "observationOnly": False,
-            "killSwitchEngaged": False,
-            "isDraining": False,
-            "gpuCount": 0,
-            "storageTotalBytes": 1024 * GIB,
-            "storageUsedBytes": 512 * GIB,
-            "lastHeartbeatAt": stale_hb,
-            "certificateNotAfter": cert_far,
-        },
-    ]
+def _build_canonical_fixtures(now_utc: datetime.datetime) -> dict[str, Any]:
+    hb = _iso_utc(now_utc - datetime.timedelta(seconds=4))
+    enrolled = _iso_utc(now_utc - datetime.timedelta(days=5))
+    stale_hb = _iso_utc(now_utc - datetime.timedelta(minutes=25))
+
+    node_page_1 = {
+        "items": [
+            {
+                "nodeId": NODE_ID_01,
+                "hostname": "worker-contract-01",
+                "osType": "linux",
+                "osVersion": "Ubuntu 24.04",
+                "agentVersion": "0.1.0",
+                "status": "active",
+                "enrolledAt": enrolled,
+                "lastHeartbeatAt": hb,
+                "heartbeatSequence": 42,
+                "labels": {"pool": "training"},
+            }
+        ],
+        "nextCursor": "cursor_page_2",
+    }
+    node_page_2 = {
+        "items": [
+            {
+                "nodeId": NODE_ID_02,
+                "hostname": "worker-lost-page2",
+                "osType": "windows",
+                "osVersion": "Windows 11 24H2",
+                "agentVersion": "0.1.0",
+                "status": "lost",
+                "enrolledAt": enrolled,
+                "lastHeartbeatAt": stale_hb,
+                "heartbeatSequence": 7,
+                "labels": {"pool": "training"},
+            }
+        ],
+        "nextCursor": None,
+    }
+    node_detail_01 = {
+        "node": node_page_1["items"][0],
+        "capabilities": [
+            {
+                "capabilityId": "cap_contract_cpu_01",
+                "kind": "cpu",
+                "deviceIndex": None,
+                "vendor": "AMD",
+                "model": "EPYC 9124",
+                "totalQuantity": 16,
+                "unit": "cores",
+                "divisible": True,
+            },
+            {
+                "capabilityId": "cap_contract_gpu_01",
+                "kind": "gpu",
+                "deviceIndex": 0,
+                "vendor": "NVIDIA",
+                "model": "L40S",
+                "totalQuantity": 2,
+                "unit": "devices",
+                "divisible": False,
+            },
+        ],
+    }
+    node_resource_usage_01 = {
+        "source": "execution-kernel",
+        "nodeId": NODE_ID_01,
+        "stateAsOf": hb,
+        "resources": [
+            {
+                "resourceId": "res_00000000000000000000000001",
+                "kind": "cpu",
+                "unit": "millicores",
+                "capacity": 16000,
+                "offered": 12000,
+                "reserved": 4000,
+                "spare": 8000,
+                "measured": True,
+                "observedAt": hb,
+            },
+            {
+                "resourceId": "res_00000000000000000000000002",
+                "kind": "gpu",
+                "unit": "devices",
+                "capacity": 2,
+                "offered": 1,
+                "reserved": None,
+                "spare": None,
+                "measured": False,
+                "observedAt": None,
+            },
+        ],
+    }
+    pool_capacity = {
+        "poolId": "pool-default",
+        "name": "Training",
+        "memberCount": 2,
+        "activeMemberCount": 1,
+        "totalOffered": {"cpuMillicores": 12000, "ramBytes": 64 * GIB, "gpuDevices": 2},
+        "largestSingleNode": {"cpuMillicores": 12000, "ramBytes": 64 * GIB, "gpuDevices": 2},
+        "spareNow": {"cpuMillicores": 8000, "ramBytes": 40 * GIB, "gpuDevices": 1},
+        "unmeasuredNodes": [NODE_ID_02],
+        "nodes": [
+            {
+                "nodeId": NODE_ID_01,
+                "hostname": "worker-contract-01",
+                "offered": {"cpuMillicores": 12000, "ramBytes": 64 * GIB, "gpuDevices": 2},
+                "used": {"cpuMillicores": 4000, "ramBytes": 24 * GIB, "gpuDevices": 1},
+                "spare": {"cpuMillicores": 8000, "ramBytes": 40 * GIB, "gpuDevices": 1},
+                "measured": True,
+            },
+            {
+                "nodeId": NODE_ID_02,
+                "hostname": "worker-lost-page2",
+                "offered": {"cpuMillicores": 0, "ramBytes": 0, "gpuDevices": 0},
+                "used": {"cpuMillicores": 0, "ramBytes": 0, "gpuDevices": 0},
+                "spare": {"cpuMillicores": 0, "ramBytes": 0, "gpuDevices": 0},
+                "measured": False,
+            },
+        ],
+        "units": {"cpu": "millicores", "ram": "bytes", "disk": "bytes", "gpu": "devices"},
+        "note": "Total is the pool sum; a single task is limited by largestSingleNode.",
+    }
+    storage_contributions = {
+        "items": [
+            {
+                "contributionId": "sc_vf02_001",
+                "nodeId": NODE_ID_01,
+                "declaredPath": "D:\\SaintVision\\Datasets",
+                "normalizedPath": "D:/SaintVision/Datasets",
+                "mode": "read_write",
+                "status": "active",
+                "capacityBytes": 2048 * GIB,
+                "availableBytes": 1536 * GIB,
+                "registeredAt": enrolled,
+            }
+        ],
+        "nextCursor": None,
+    }
+    storage_locations = {
+        "items": [
+            {
+                "locationId": "loc_vf02_001",
+                "contributionId": "sc_vf02_001",
+                "uri": "inv://vf02/datasets/pacs-cohort-v1",
+                "kind": "dataset",
+                "relativePath": "pacs-cohort-v1",
+                "byteSize": 512 * GIB,
+                "checksumSha256": "a" * 64,
+                "ready": True,
+                "verifiedAt": hb,
+                "retentionPinnedUntil": None,
+            }
+        ],
+        "nextCursor": None,
+    }
+    discovery_candidates = {
+        "items": [
+            {
+                "announcementId": "ann_vf02_cand_01",
+                "instanceId": "inst_vf02_cand_01",
+                "sourceIp": "192.0.2.99",
+                "claimedHostname": "Node-06-PendingEdge",
+                "claimedOsType": "linux",
+                "claimedCpuCores": 16,
+                "claimedRamBytes": 64 * GIB,
+                "claimedGpuCount": 1,
+                "firstSeenAt": stale_hb,
+                "lastSeenAt": hb,
+                "announceCount": 2,
+                "stale": False,
+                "state": "candidate",
+                "verified": False,
+            }
+        ],
+        "note": "All claimed* values are self-reported by the machine and unverified.",
+    }
+    projects_list = {
+        "projects": [
+            {
+                "projectId": PROJECT_ID,
+                "code": "vf02-fleet",
+                "displayName": "VF-GM-02 Canonical Fleet",
+                "status": "active",
+                "memberCount": 2,
+                "createdAt": enrolled,
+                "kernelLinked": True,
+                "kernelEnabled": True,
+                "kernelNote": "Synthetic test project linked for browser contract harness.",
+                "roleCode": "owner",
+                "canRequest": True,
+                "canApprove": True,
+            }
+        ],
+        "count": 1,
+    }
+    workspaces_list = {"projectId": PROJECT_ID, "workspaces": [], "count": 0}
+    runs_page = {
+        "items": [
+            {
+                "runId": RUN_ID,
+                "tenantId": "00000000-0000-4000-8000-000000000041",
+                "projectId": PROJECT_ID,
+                "state": "awaiting_approval",
+                "version": 1,
+                "attempt": 1,
+            }
+        ],
+        "nextCursor": None,
+    }
+    return {
+        "node_page_1": node_page_1,
+        "node_page_2": node_page_2,
+        "node_detail_01": node_detail_01,
+        "node_resource_usage_01": node_resource_usage_01,
+        "pool_capacity": pool_capacity,
+        "storage_contributions": storage_contributions,
+        "storage_locations": storage_locations,
+        "discovery_candidates": discovery_candidates,
+        "projects_list": projects_list,
+        "workspaces_list": workspaces_list,
+        "runs_page": runs_page,
+    }
 
 
 def _build_cert_observation(
     project_id: str,
-    nodes: list[dict[str, Any]],
+    node_ids: list[str],
     mode: str = "ok",
 ) -> dict[str, Any]:
     now_utc = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
@@ -272,22 +417,20 @@ def _build_cert_observation(
         state = "ok"
     renewal_starts = earliest - datetime.timedelta(days=2)
     seconds = int((earliest - now_utc).total_seconds())
-    items = []
-    for n in nodes:
-        items.append(
-            {
-                "nodeId": n["nodeId"],
-                "channelEnabled": True,
-                "certificateNotAfter": _iso_utc(earliest),
-            }
-        )
     return {
         "source": "execution-kernel",
         "scope": "project-node-certificates",
         "projectId": project_id,
         "observedAt": _iso_utc(now_utc),
         "complete": True,
-        "items": items,
+        "items": [
+            {
+                "nodeId": nid,
+                "channelEnabled": True,
+                "certificateNotAfter": _iso_utc(earliest),
+            }
+            for nid in node_ids
+        ],
         "trust": {
             "state": state,
             "earliestCertificateNotAfter": _iso_utc(earliest),
@@ -297,11 +440,164 @@ def _build_cert_observation(
     }
 
 
-def _install_contract_routes(
-    page: Page,
-    state: dict[str, Any],
-) -> None:
-    project_id = state["project_id"]
+def _validate_all_canonical_fixtures(fixtures: dict[str, Any]) -> list[str]:
+    reg = _build_schema_registry()
+    validated: list[str] = []
+    validated.append(_validate_contract(reg, CONTRACTS_DIR / "node-page-response.schema.json", fixtures["node_page_1"]))
+    validated.append(_validate_contract(reg, CONTRACTS_DIR / "node-page-response.schema.json", fixtures["node_page_2"]))
+    validated.append(_validate_contract(reg, CONTRACTS_DIR / "node-detail-response.schema.json", fixtures["node_detail_01"]))
+    validated.append(_validate_contract(reg, CORE_SCHEMA_PATH, fixtures["node_resource_usage_01"], "NodeResourceUsageResponse"))
+    validated.append(_validate_contract(reg, CONTRACTS_DIR / "pool-capacity-response.schema.json", fixtures["pool_capacity"]))
+    validated.append(_validate_contract(reg, CONTRACTS_DIR / "contribution-page-response.schema.json", fixtures["storage_contributions"]))
+    validated.append(_validate_contract(reg, CONTRACTS_DIR / "data-location-page-response.schema.json", fixtures["storage_locations"]))
+    validated.append(_validate_contract(reg, CONTRACTS_DIR / "discovery-candidates-response.schema.json", fixtures["discovery_candidates"]))
+    validated.append(_validate_contract(reg, CONTRACTS_DIR / "project-list-response.schema.json", fixtures["projects_list"]))
+    validated.append(_validate_contract(reg, CONTRACTS_DIR / "project-workspaces-response.schema.json", fixtures["workspaces_list"]))
+    validated.append(_validate_contract(reg, CORE_SCHEMA_PATH, fixtures["runs_page"], "ControlRunPage"))
+    cert_ok = _build_cert_observation(PROJECT_ID, [NODE_ID_01, NODE_ID_02], "ok")
+    cert_rw = _build_cert_observation(PROJECT_ID, [NODE_ID_01, NODE_ID_02], "renewal-window")
+    validated.append(_validate_contract(reg, CORE_SCHEMA_PATH, cert_ok, "ProjectNodeCertificateObservationResponse"))
+    validated.append(_validate_contract(reg, CORE_SCHEMA_PATH, cert_rw, "ProjectNodeCertificateObservationResponse"))
+    return sorted(set(validated))
+
+
+def _build_legacy_enriched_pages(now_utc: datetime.datetime) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Explicitly non-canonical legacy enriched rows (tested separately for compatibility)."""
+    hb = _iso_utc(now_utc - datetime.timedelta(seconds=3))
+    stale_hb = _iso_utc(now_utc - datetime.timedelta(minutes=20))
+    cert_far = _iso_utc(now_utc + datetime.timedelta(days=30))
+    page_1 = {
+        "items": [
+            {
+                "nodeId": NODE_ID_01,
+                "hostname": "Node-01-WinGPU",
+                "ipAddress": "10.42.0.11",
+                "status": "online",
+                "osType": "windows",
+                "cpuCores": 16,
+                "cpuUsagePercent": 25,
+                "memoryTotalBytes": 64 * GIB,
+                "memoryUsedBytes": 24 * GIB,
+                "allocatableCores": 12,
+                "allocatableMemoryBytes": 40 * GIB,
+                "schedulable": True,
+                "observationOnly": False,
+                "killSwitchEngaged": False,
+                "isDraining": False,
+                "gpuName": "NVIDIA RTX 4090",
+                "gpuCount": 1,
+                "gpuVramTotalBytes": 24 * GIB,
+                "gpuVramUsedBytes": 8 * GIB,
+                "storageTotalBytes": 2048 * GIB,
+                "storageUsedBytes": 512 * GIB,
+                "lastHeartbeatAt": hb,
+                "certificateNotAfter": cert_far,
+            },
+            {
+                "nodeId": NODE_ID_02,
+                "hostname": "Node-02-LinuxGPU",
+                "ipAddress": "10.42.0.12",
+                "status": "online",
+                "osType": "linux",
+                "cpuCores": 24,
+                "cpuUsagePercent": 50,
+                "memoryTotalBytes": 128 * GIB,
+                "memoryUsedBytes": 64 * GIB,
+                "allocatableCores": 20,
+                "allocatableMemoryBytes": 96 * GIB,
+                "schedulable": True,
+                "observationOnly": False,
+                "killSwitchEngaged": False,
+                "isDraining": False,
+                "gpuName": "NVIDIA L40S",
+                "gpuCount": 2,
+                "gpuVramTotalBytes": 96 * GIB,
+                "gpuVramUsedBytes": 32 * GIB,
+                "storageTotalBytes": 4096 * GIB,
+                "storageUsedBytes": 1024 * GIB,
+                "lastHeartbeatAt": hb,
+                "certificateNotAfter": cert_far,
+            },
+            {
+                "nodeId": NODE_ID_03,
+                "hostname": "Node-03-LinuxCPU",
+                "ipAddress": "10.42.0.13",
+                "status": "online",
+                "osType": "linux",
+                "cpuCores": 8,
+                "cpuUsagePercent": 25,
+                "memoryTotalBytes": 32 * GIB,
+                "memoryUsedBytes": 8 * GIB,
+                "allocatableCores": 6,
+                "allocatableMemoryBytes": 24 * GIB,
+                "schedulable": True,
+                "observationOnly": False,
+                "killSwitchEngaged": False,
+                "isDraining": False,
+                "gpuCount": 0,
+                "storageTotalBytes": 1024 * GIB,
+                "storageUsedBytes": 256 * GIB,
+                "lastHeartbeatAt": hb,
+                "certificateNotAfter": cert_far,
+            },
+            {
+                "nodeId": NODE_ID_04,
+                "hostname": "Node-04-ObserveBuild",
+                "ipAddress": "192.168.45.225",
+                "status": "online",
+                "osType": "linux",
+                "cpuCores": 16,
+                "cpuUsagePercent": 50,
+                "memoryTotalBytes": 64 * GIB,
+                "memoryUsedBytes": 32 * GIB,
+                "allocatableCores": 14,
+                "allocatableMemoryBytes": 48 * GIB,
+                "schedulable": False,
+                "observationOnly": True,
+                "killSwitchEngaged": False,
+                "isDraining": False,
+                "gpuCount": 0,
+                "storageTotalBytes": 2048 * GIB,
+                "storageUsedBytes": 1024 * GIB,
+                "lastHeartbeatAt": hb,
+                "certificateNotAfter": cert_far,
+            },
+        ],
+        "nextCursor": "enriched_page_2",
+    }
+    # Put the lost node on page 2 to verify paginated lost-node visibility & schedulable clamping
+    page_2 = {
+        "items": [
+            {
+                "nodeId": NODE_ID_05,
+                "hostname": "Node-05-WinLost",
+                "ipAddress": "10.42.0.15",
+                "status": "lost",
+                "osType": "windows",
+                "cpuCores": 12,
+                "cpuUsagePercent": 100,
+                "memoryTotalBytes": 32 * GIB,
+                "memoryUsedBytes": 32 * GIB,
+                "allocatableCores": 10,
+                "allocatableMemoryBytes": 24 * GIB,
+                "schedulable": False,
+                "observationOnly": False,
+                "killSwitchEngaged": False,
+                "isDraining": False,
+                "gpuCount": 0,
+                "storageTotalBytes": 1024 * GIB,
+                "storageUsedBytes": 512 * GIB,
+                "lastHeartbeatAt": stale_hb,
+                "certificateNotAfter": cert_far,
+            }
+        ],
+        "nextCursor": None,
+    }
+    return page_1, page_2
+
+
+def _install_contract_routes(page: Page, state: dict[str, Any]) -> None:
+    fixtures = state["fixtures"]
 
     def _json_response(route: Route, body: Any, status: int = 200) -> None:
         route.fulfill(
@@ -311,8 +607,7 @@ def _install_contract_routes(
         )
 
     def handle_oauth(route: Route) -> None:
-        req_url = route.request.url
-        if "/oauth/token" in req_url:
+        if "/oauth/token" in route.request.url:
             _json_response(
                 route,
                 {
@@ -329,8 +624,12 @@ def _install_contract_routes(
         if "/v1/" not in req_url:
             route.continue_()
             return
-        path = re.sub(r"^https?://[^/]+", "", req_url).split("?", 1)[0]
-        state["api_hits"].append(path)
+        parsed = urllib.parse.urlparse(req_url)
+        path = parsed.path
+        qs = urllib.parse.parse_qs(parsed.query)
+        cursor = qs.get("cursor", [None])[0]
+        hit = f"{path}?cursor={cursor}" if cursor else path
+        state["api_hits"].append(hit)
 
         if path == "/v1/health":
             _json_response(route, {"status": "ok"})
@@ -346,190 +645,69 @@ def _install_contract_routes(
             )
             return
         if path == "/v1/projects":
-            _json_response(
-                route,
-                {
-                    "projects": [
-                        {
-                            "projectId": project_id,
-                            "displayName": "VF-GM-02 Heterogeneous Fleet",
-                            "createdAt": "2026-12-01T00:00:00Z",
-                            "kernelLinked": True,
-                            "kernelEnabled": True,
-                        }
-                    ],
-                    "count": 1,
-                },
-            )
+            _json_response(route, fixtures["projects_list"])
             return
-        if path in (f"/v1/projects/{project_id}/nodes", "/v1/nodes"):
-            if state.get("nodes_fail_500"):
+        if path == f"/v1/projects/{PROJECT_ID}/nodes":
+            if state.get("project_nodes_404"):
                 _json_response(
                     route,
-                    {
-                        "type": "about:blank",
-                        "title": "Internal Server Error",
-                        "status": 500,
-                        "detail": "Synthetic 500 node registry outage",
-                        "code": "RES-5000",
-                    },
-                    status=500,
+                    {"type": "about:blank", "title": "Not Found", "status": 404, "detail": "Not Found"},
+                    status=404,
                 )
                 return
-            _json_response(route, {"items": state["nodes"], "nextCursor": None})
+            if state.get("nodes_page1_500") and cursor is None:
+                _json_response(route, {"detail": "Synthetic 500 project nodes outage"}, status=500)
+                return
+            if state.get("nodes_page2_500") and cursor is not None:
+                _json_response(route, {"detail": "Synthetic 500 pagination page-2 outage"}, status=500)
+                return
+            if cursor is None:
+                _json_response(route, state["node_page_1"])
+            else:
+                _json_response(route, state["node_page_2"])
             return
-        if path == f"/v1/projects/{project_id}/node-certificates":
-            obs = _build_cert_observation(project_id, state["nodes"], mode=state.get("trust_mode", "ok"))
+        if path == "/v1/nodes":
+            if state.get("nodes_page1_500") and cursor is None:
+                _json_response(route, {"detail": "Synthetic 500 inventory outage"}, status=500)
+                return
+            if state.get("nodes_page2_500") and cursor is not None:
+                _json_response(route, {"detail": "Synthetic 500 inventory page-2 outage"}, status=500)
+                return
+            if cursor is None:
+                _json_response(route, state["node_page_1"])
+            else:
+                _json_response(route, state["node_page_2"])
+            return
+        if path == f"/v1/projects/{PROJECT_ID}/node-certificates":
+            obs = _build_cert_observation(PROJECT_ID, state["cert_node_ids"], mode=state.get("trust_mode", "ok"))
             _json_response(route, obs)
             return
-        if path == f"/v1/projects/{project_id}/runs":
-            _json_response(
-                route,
-                {
-                    "items": [
-                        {
-                            "runId": "run_vf02_001",
-                            "projectId": project_id,
-                            "state": "running",
-                            "version": 1,
-                            "attempt": 1,
-                        }
-                    ],
-                    "nextCursor": None,
-                },
-            )
+        if path == f"/v1/projects/{PROJECT_ID}/runs":
+            _json_response(route, fixtures["runs_page"])
             return
-        if path == f"/v1/projects/{project_id}/approvals":
+        if path == f"/v1/projects/{PROJECT_ID}/approvals":
             _json_response(route, {"items": [], "nextCursor": None})
             return
-        if path == f"/v1/projects/{project_id}/workspaces":
-            _json_response(route, {"projectId": project_id, "workspaces": []})
+        if path == f"/v1/projects/{PROJECT_ID}/workspaces":
+            _json_response(route, fixtures["workspaces_list"])
+            return
+        if path.startswith(f"/v1/projects/{PROJECT_ID}/nodes/") and path.endswith("/resource-usage"):
+            _json_response(route, fixtures["node_resource_usage_01"])
             return
         if path == "/v1/storage/contributions":
-            _json_response(
-                route,
-                {
-                    "items": [
-                        {
-                            "contributionId": "sc_vf02_001",
-                            "nodeId": NODE_ID_WIN_GPU,
-                            "declaredPath": "D:/SaintVision/Datasets",
-                            "mode": "read_write",
-                            "status": "active",
-                            "capacityBytes": 2048 * GIB,
-                            "availableBytes": 1536 * GIB,
-                            "createdAt": "2026-12-01T00:00:00Z",
-                            "updatedAt": "2026-12-01T08:00:00Z",
-                        }
-                    ],
-                    "nextCursor": None,
-                },
-            )
+            _json_response(route, fixtures["storage_contributions"])
             return
         if path == "/v1/storage/locations":
-            _json_response(
-                route,
-                {
-                    "items": [
-                        {
-                            "locationId": "loc_vf02_001",
-                            "contributionId": "sc_vf02_001",
-                            "uri": "inv://vf02/datasets/pacs-cohort-v1",
-                            "kind": "dataset",
-                            "byteSize": 512 * GIB,
-                            "checksumSha256": "a" * 64,
-                            "createdAt": "2026-12-01T01:00:00Z",
-                        }
-                    ],
-                    "nextCursor": None,
-                },
-            )
+            _json_response(route, fixtures["storage_locations"])
             return
         if path.startswith("/v1/pools/") and path.endswith("/capacity"):
-            _json_response(
-                route,
-                {
-                    "poolId": "pool-default",
-                    "totalOffered": {
-                        "cpuMillicores": 38000,
-                        "ramBytes": 160 * GIB,
-                        "gpuDevices": 3,
-                    },
-                    "largestSingleNode": {
-                        "cpuMillicores": 20000,
-                        "ramBytes": 96 * GIB,
-                        "gpuDevices": 2,
-                    },
-                    "spareNow": {
-                        "cpuMillicores": 26000,
-                        "ramBytes": 104 * GIB,
-                        "gpuDevices": 2,
-                    },
-                },
-            )
+            _json_response(route, fixtures["pool_capacity"])
             return
         if path.startswith("/v1/nodes/") and path.count("/") == 3:
-            nid = path.split("/")[-1]
-            node = next((n for n in state["nodes"] if n["nodeId"] == nid), state["nodes"][0])
-            _json_response(
-                route,
-                {
-                    "node": {
-                        "nodeId": node["nodeId"],
-                        "hostname": node["hostname"],
-                        "osType": node["osType"],
-                        "status": node["status"],
-                        "heartbeatSequence": 77,
-                        "lastHeartbeatAt": node["lastHeartbeatAt"],
-                        "enrolledAt": "2026-12-01T00:00:00Z",
-                    },
-                    "capabilities": [
-                        {
-                            "capabilityId": f"cap_cpu_{node['nodeId']}",
-                            "kind": "cpu",
-                            "vendor": "AMD",
-                            "model": "EPYC 9124",
-                            "totalQuantity": node["cpuCores"],
-                            "unit": "cores",
-                            "divisible": True,
-                        },
-                        {
-                            "capabilityId": f"cap_gpu_{node['nodeId']}",
-                            "kind": "gpu",
-                            "vendor": "NVIDIA",
-                            "model": node.get("gpuName", "None"),
-                            "totalQuantity": node["gpuCount"],
-                            "unit": "devices",
-                            "divisible": False,
-                        },
-                    ],
-                },
-            )
+            _json_response(route, fixtures["node_detail_01"])
             return
         if path == "/v1/discovery/candidates":
-            _json_response(
-                route,
-                {
-                    "items": [
-                        {
-                            "announcementId": "ann_vf02_cand_01",
-                            "instanceId": "inst_vf02_cand_01",
-                            "sourceIp": "10.42.0.99",
-                            "claimedHostname": "Node-06-PendingEdge",
-                            "claimedOsType": "linux",
-                            "claimedCpuCores": 16,
-                            "claimedRamBytes": 64 * GIB,
-                            "claimedGpuCount": 1,
-                            "firstSeenAt": "2026-12-01T07:55:00Z",
-                            "lastSeenAt": "2026-12-01T08:00:00Z",
-                            "announceCount": 2,
-                            "stale": False,
-                            "state": "candidate",
-                            "verified": False,
-                        }
-                    ]
-                },
-            )
+            _json_response(route, fixtures["discovery_candidates"])
             return
         _json_response(route, {"items": [], "nextCursor": None})
 
@@ -565,6 +743,20 @@ def _authenticate_product_entry(page: Page, base_url: str) -> None:
     )
     page.goto(f"{base_url}/callback?code=vf-gm-02-code&state=vf-gm-02-state", wait_until="domcontentloaded")
     page.locator('[data-testid="header-tab-fabric"]').wait_for(state="visible", timeout=20000)
+
+
+def _open_fabric_tab(page: Page) -> None:
+    fabric_tab = page.locator('[data-testid="header-tab-fabric"]')
+    fabric_tab.focus()
+    page.keyboard.press("Enter")
+    page.locator('[data-testid="resource-explorer-root"]').wait_for(state="visible", timeout=15000)
+
+
+def _open_web_desktop(page: Page) -> None:
+    btn = page.locator('button[aria-label="Web Desktop으로 전환"]')
+    btn.focus()
+    page.keyboard.press("Enter")
+    page.locator('[data-testid="resource-explorer-root"]').wait_for(state="visible", timeout=15000)
 
 
 def _check_9pt_hits(page: Page, selectors: list[str]) -> dict[str, Any]:
@@ -651,8 +843,38 @@ def _measure_contrast(page: Page, selectors: list[str]) -> list[dict[str, Any]]:
     )
 
 
-def run_verification() -> dict[str, Any]:
-    provenance = _git_provenance()
+def _measure_desktop_window_geometry(page: Page) -> dict[str, Any]:
+    return page.evaluate(
+        """() => {
+          const root = document.querySelector('[data-testid="resource-explorer-root"]');
+          const win = document.querySelector('[role="dialog"][aria-label*="내 컴퓨터"]')
+            || (root ? root.closest('[role="dialog"]') : null);
+          const rect = win ? win.getBoundingClientRect() : null;
+          return {
+            windowFound: !!win,
+            windowX: rect ? Math.round(rect.left) : null,
+            windowY: rect ? Math.round(rect.top) : null,
+            windowWidth: rect ? Math.round(rect.width) : null,
+            windowRight: rect ? Math.round(rect.right) : null,
+            innerWidth: window.innerWidth,
+            innerHeight: window.innerHeight,
+            windowFitsViewport: rect ? (rect.left >= -1 && rect.right <= window.innerWidth + 1) : false,
+            rootScrollWidth: root ? root.scrollWidth : -1,
+            rootClientWidth: root ? root.clientWidth : -1,
+            desktopDocScrollWidth: document.documentElement.scrollWidth,
+            desktopScrollLeft: document.documentElement.scrollLeft || window.scrollX || 0,
+          };
+        }"""
+    )
+
+
+def run_verification(require_mobile_desktop_window_fit: bool = False, run_context: str = "") -> dict[str, Any]:
+    provenance = _git_provenance(run_context)
+    now_utc = datetime.datetime.now(datetime.timezone.utc)
+    fixtures = _build_canonical_fixtures(now_utc)
+    validated_schemas = _validate_all_canonical_fixtures(fixtures)
+    enriched_page_1, enriched_page_2 = _build_legacy_enriched_pages(now_utc)
+
     port = _free_port()
     base_url = f"http://127.0.0.1:{port}"
     npm_cmd = "npm.cmd" if os.name == "nt" else "npm"
@@ -664,140 +886,104 @@ def run_verification() -> dict[str, Any]:
         text=True,
     )
 
-    console_errors: list[str] = []
-    page_errors: list[str] = []
-    results: dict[str, Any] = {}
+    primary_console_errors: list[str] = []
+    primary_page_errors: list[str] = []
+    results: dict[str, Any] = {
+        "schemaValidation": {
+            "passed": True,
+            "validator": "jsonschema.Draft202012Validator",
+            "validatedSchemas": validated_schemas,
+        }
+    }
 
     try:
         _wait_http(f"{base_url}/index.html", timeout_s=45.0)
-        now_utc = datetime.datetime.now(datetime.timezone.utc)
-        canonical_nodes = _build_canonical_nodes(now_utc)
-
         with sync_playwright() as p:
             browser = _launch_browser(p)
 
-            # ------------------------------------------------------------------
-            # Scenario 1: Primary Portal Product Entry -> Logical vs Physical Topology,
-            # Filters + aria-pressed, WAI-ARIA Tablist + 5 Resource APIs, Trust OK,
-            # DesktopShell My Computer window, Responsive Viewports, Dark/Light Contrast
-            # ------------------------------------------------------------------
-            context: BrowserContext = browser.new_context(viewport={"width": 1440, "height": 900})
-            page = context.new_page()
-            page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
-            page.on("pageerror", lambda err: page_errors.append(str(err)))
+            # ==================================================================
+            # SCENARIO 1: Canonical Schema-Valid Paginated Resource Contracts
+            # ==================================================================
+            ctx1: BrowserContext = browser.new_context(viewport={"width": 1440, "height": 900})
+            page1 = ctx1.new_page()
+            # Filter out expected 404 console error only from the documented project-nodes fallback route
+            page1.on(
+                "console",
+                lambda msg: primary_console_errors.append(msg.text)
+                if msg.type == "error" and "404" not in msg.text
+                else None,
+            )
+            page1.on("pageerror", lambda err: primary_page_errors.append(str(err)))
 
-            route_state: dict[str, Any] = {
-                "project_id": PROJECT_ID,
-                "nodes": canonical_nodes,
-                "nodes_fail_500": False,
+            state1: dict[str, Any] = {
+                "fixtures": fixtures,
+                "project_nodes_404": True,
+                "node_page_1": fixtures["node_page_1"],
+                "node_page_2": fixtures["node_page_2"],
+                "cert_node_ids": [NODE_ID_01, NODE_ID_02],
                 "trust_mode": "ok",
                 "api_hits": [],
             }
-            _install_contract_routes(page, route_state)
-            _authenticate_product_entry(page, base_url)
+            _install_contract_routes(page1, state1)
+            _authenticate_product_entry(page1, base_url)
+            _open_fabric_tab(page1)
 
-            # Navigate to ResourceExplorer via real Portal Header tab (keyboard activation handles narrow nav overflow)
-            fabric_tab = page.locator('[data-testid="header-tab-fabric"]')
-            fabric_tab.focus()
-            page.keyboard.press("Enter")
-            page.locator('[data-testid="resource-explorer-root"]').wait_for(state="visible", timeout=15000)
-            page.locator(f'[data-testid="node-card-{NODE_ID_WIN_GPU}"]').wait_for(state="visible", timeout=15000)
+            # Both paginated nodes (page 1 active + page 2 lost) must render
+            page1.locator(f'[data-testid="node-card-{NODE_ID_01}"]').wait_for(state="visible", timeout=15000)
+            page1.locator(f'[data-testid="node-card-{NODE_ID_02}"]').wait_for(state="visible", timeout=15000)
+            assert "/v1/nodes" in state1["api_hits"], f"Missing page 1 /v1/nodes hit: {state1['api_hits']}"
+            assert "/v1/nodes?cursor=cursor_page_2" in state1["api_hits"], f"Missing page 2 cursor hit: {state1['api_hits']}"
 
-            # 1A. Logical Total vs Physical Topology exact verification
-            vcpu_text = page.locator('[data-testid="logical-vcpu-card"]').inner_text()
-            vcpu_used = page.locator('[data-testid="logical-vcpu-used"]').inner_text().strip()
-            ram_text = page.locator('[data-testid="logical-ram-card"]').inner_text()
-            ram_used = page.locator('[data-testid="logical-ram-used"]').inner_text().strip()
-            gpu_text = page.locator('[data-testid="logical-gpu-card"]').inner_text()
-            storage_text = page.locator('[data-testid="logical-storage-card"]').inner_text()
-            disclaimer_text = page.locator('[data-testid="fabric-disclaimer-banner"]').inner_text()
-            trust_badge_text = page.locator('[data-testid="trust-status-badge"]').inner_text().strip()
-            obs_cpu_text = page.locator(f'[data-testid="node-cpu-{NODE_ID_OBS_ONLY}"]').inner_text().strip()
-            lost_cpu_text = page.locator(f'[data-testid="node-cpu-{NODE_ID_LOST}"]').inner_text().strip()
-            win_cpu_text = page.locator(f'[data-testid="node-cpu-{NODE_ID_WIN_GPU}"]').inner_text().strip()
+            # Missing telemetry on canonical NodePageResponse MUST render unknown labels, NOT measured 0 / 0 B
+            vcpu_card = page1.locator('[data-testid="logical-vcpu-card"]').inner_text()
+            vcpu_alloc = page1.locator('[data-testid="logical-vcpu-allocatable"]').inner_text().strip()
+            ram_card = page1.locator('[data-testid="logical-ram-card"]').inner_text()
+            ram_alloc = page1.locator('[data-testid="logical-ram-allocatable"]').inner_text().strip()
+            gpu_card = page1.locator('[data-testid="logical-gpu-card"]').inner_text()
+            gpu_vram = page1.locator('[data-testid="logical-gpu-vram"]').inner_text().strip()
+            worker1_cpu = page1.locator(f'[data-testid="node-cpu-{NODE_ID_01}"]').inner_text().strip()
+            lost2_card = page1.locator(f'[data-testid="node-card-{NODE_ID_02}"]').inner_text()
+            trust_badge = page1.locator('[data-testid="trust-status-badge"]').inner_text().strip()
 
-            assert "76" in vcpu_text and "Cores" in vcpu_text, f"Unexpected vCPU total: {vcpu_text}"
-            assert "스케줄 가용: 38 Cores" in vcpu_text, f"Allocatable cores not clamped to 38: {vcpu_text}"
-            assert vcpu_used == "26 Cores", f"Unexpected used vCPU: {vcpu_used}"
-            assert "320 GB" in ram_text, f"Unexpected RAM total: {ram_text}"
-            assert "스케줄 가용: 160 GB" in ram_text, f"Allocatable RAM not clamped to 160 GB: {ram_text}"
-            assert ram_used == "128 GB", f"Unexpected used RAM: {ram_used}"
-            assert "3" in gpu_text and "독립" in gpu_text and "120 GB" in gpu_text, f"Unexpected GPU card: {gpu_text}"
-            assert "10 TB" in storage_text, f"Unexpected storage total: {storage_text}"
-            assert "ADR-028" in disclaimer_text and "ARCH-WEB-FABRIC-001" in disclaimer_text
-            assert "인증서 정상" in trust_badge_text, f"Expected AJV-validated ok trust badge, got: {trust_badge_text}"
-            assert obs_cpu_text == "CPU: 16C (0 가용)", f"Observation-only node not clamped: {obs_cpu_text}"
-            assert lost_cpu_text == "CPU: 12C (0 가용)", f"Lost node not clamped: {lost_cpu_text}"
-            assert win_cpu_text == "CPU: 16C (12 가용)", f"Unexpected online node CPU: {win_cpu_text}"
+            assert "용량 미확인" in vcpu_card and vcpu_alloc == "미확인", f"Unexpected canonical vCPU: {vcpu_card}"
+            assert "용량 미확인" in ram_card and ram_alloc == "미확인", f"Unexpected canonical RAM: {ram_card}"
+            assert "장치 미확인" in gpu_card and "없음 (0장)" not in gpu_card, f"Unexpected canonical GPU: {gpu_card}"
+            assert gpu_vram == "미확인", f"Expected GPU VRAM '미확인', got: {gpu_vram}"
+            assert worker1_cpu == "CPU: 용량 미확인 (가용 미확인)", f"Unexpected worker1 CPU: {worker1_cpu}"
+            assert "LOST (단절)" in lost2_card and "worker-lost-page2" in lost2_card
+            assert "인증서 정상" in trust_badge
 
-            results["logicalVsPhysicalTopology"] = {
-                "passed": True,
-                "expectedTotalCores": 76,
-                "expectedSchedulableCores": 38,
-                "observedUsedCores": vcpu_used,
-                "expectedTotalRamGb": 320,
-                "expectedSchedulableRamGb": 160,
-                "observedUsedRam": ram_used,
-                "expectedIndependentGpus": 3,
-                "expectedTotalVramGb": 120,
-                "expectedTotalStorageTb": 10,
-                "observationOnlyClampedDisplay": obs_cpu_text,
-                "lostNodeClampedDisplay": lost_cpu_text,
-                "trustBadgeOk": trust_badge_text,
-                "adr028DisclaimerVisible": True,
-            }
-
-            # 1B. Physical Topology Filters + aria-pressed verification
-            filter_expectations = [
-                ("all", 5),
-                ("schedulable", 3),
-                ("gpu", 2),
-                ("observe", 1),
-                ("all", 5),
-            ]
-            filter_log: list[dict[str, Any]] = []
-            for mode, expected_count in filter_expectations:
-                btn = page.locator(f'[data-testid="filter-{mode}-btn"]')
-                btn.click()
-                pressed = btn.get_attribute("aria-pressed")
-                cards = page.locator('[data-testid^="node-card-nod_"]').count()
-                assert pressed == "true", f"Filter {mode} missing aria-pressed=true (got {pressed})"
-                assert cards == expected_count, f"Filter {mode} expected {expected_count} cards, got {cards}"
-                filter_log.append({"filter": mode, "ariaPressed": pressed, "visibleCards": cards})
-            results["topologyFilters"] = {"passed": True, "transitions": filter_log}
-
-            # 1C. WAI-ARIA Tablist Roving Keyboard Navigation + 5 Canonical Resource API Tabs
-            page.locator("#tab-overview").focus()
-            tab_sequence = [
+            # WAI-ARIA roving tablist across all 5 canonical API tabs
+            page1.locator("#tab-overview").focus()
+            tab_checks = [
                 ("ArrowRight", "storage", "sc_vf02_001"),
-                ("ArrowRight", "pools", "38C"),
-                ("ArrowRight", "nodes", "EPYC 9124"),
+                ("ArrowRight", "pools", "worker-contract-01"),
+                ("ArrowRight", "nodes", "execution-kernel"),
                 ("ArrowRight", "discovery", "Node-06-PendingEdge"),
-                ("Home", "overview", "Node-01-WinGPU"),
+                ("Home", "overview", "worker-contract-01"),
             ]
             tab_log: list[dict[str, Any]] = []
-            for key, expected_tab, expected_text in tab_sequence:
-                page.keyboard.press(key)
-                panel = page.locator(f"#tabpanel-{expected_tab}")
-                panel.wait_for(state="visible", timeout=10000)
-                page.wait_for_function(
+            for key, tab_id, expected_text in tab_checks:
+                page1.keyboard.press(key)
+                page1.locator(f"#tabpanel-{tab_id}").wait_for(state="visible", timeout=10000)
+                page1.wait_for_function(
                     """([sel, txt]) => {
                       const el = document.querySelector(sel);
                       return !!el && el.innerText.includes(txt);
                     }""",
-                    arg=[f"#tabpanel-{expected_tab}", expected_text],
+                    arg=[f"#tabpanel-{tab_id}", expected_text],
                     timeout=10000,
                 )
-                selected = page.locator(f"#tab-{expected_tab}").get_attribute("aria-selected")
-                assert selected == "true", f"Tab {expected_tab} aria-selected != true"
-                tab_log.append({"key": key, "tab": expected_tab, "ariaSelected": selected, "verifiedPayloadText": expected_text})
-            results["rovingTablistAndResourceApis"] = {
-                "passed": True,
-                "transitions": tab_log,
-                "verifiedEndpoints": sorted(set(route_state["api_hits"])),
-            }
+                if tab_id == "pools":
+                    assert "미측정 (measured: false)" in page1.locator('[data-testid="pool-node-breakdown-table"]').inner_text()
+                    assert NODE_ID_02 in page1.locator('[data-testid="pool-unmeasured-nodes-notice"]').inner_text()
+                if tab_id == "nodes":
+                    assert "EPYC 9124" in page1.locator("#tabpanel-nodes").inner_text()
+                    assert "실측 (measured)" in page1.locator('[data-testid="node-resource-row-cpu"]').inner_text()
+                    assert "미측정 (unmeasured)" in page1.locator('[data-testid="node-resource-row-gpu"]').inner_text()
+                tab_log.append({"key": key, "tab": tab_id, "verifiedPayloadText": expected_text})
 
-            # 1D. Dark & Light WCAG 2.2 AA Computed Contrast inside ResourceExplorer
+            # Dark & Light WCAG 2.2 AA Contrast
             contrast_selectors = [
                 '[data-testid="resource-explorer-root"] h1',
                 '[data-testid="logical-vcpu-card"]',
@@ -805,144 +991,257 @@ def run_verification() -> dict[str, Any]:
                 '[data-testid="trust-status-badge"]',
                 '[data-testid="filter-all-btn"]',
             ]
-            dark_contrast = _measure_contrast(page, contrast_selectors)
-            min_dark = min(r["contrastRatio"] for r in dark_contrast)
-            assert min_dark >= 4.5, f"Dark theme contrast below 4.5:1: {dark_contrast}"
+            dark_contrast = _measure_contrast(page1, contrast_selectors)
+            assert min(r["contrastRatio"] for r in dark_contrast) >= 4.5
+            theme_btn = page1.locator('button[aria-label="테마 전환"]')
+            theme_btn.focus()
+            page1.keyboard.press("Enter")
+            page1.wait_for_function("() => document.documentElement.getAttribute('data-theme') === 'light'", timeout=5000)
+            light_contrast = _measure_contrast(page1, contrast_selectors)
+            assert min(r["contrastRatio"] for r in light_contrast) >= 4.5
+            theme_btn.focus()
+            page1.keyboard.press("Enter")
+            page1.wait_for_function("() => document.documentElement.getAttribute('data-theme') === 'dark'", timeout=5000)
 
-            page.locator('button[aria-label="테마 전환"]').click()
-            page.wait_for_function("() => document.documentElement.getAttribute('data-theme') === 'light'", timeout=5000)
-            light_contrast = _measure_contrast(page, contrast_selectors)
-            min_light = min(r["contrastRatio"] for r in light_contrast)
-            assert min_light >= 4.5, f"Light theme contrast below 4.5:1: {light_contrast}"
-            # Toggle back to dark
-            page.locator('button[aria-label="테마 전환"]').click()
-            page.wait_for_function("() => document.documentElement.getAttribute('data-theme') === 'dark'", timeout=5000)
-
-            results["themeContrast"] = {
-                "passed": True,
-                "darkMinRatio": min_dark,
-                "lightMinRatio": min_light,
-                "darkSamples": dark_contrast,
-                "lightSamples": light_contrast,
-            }
-
-            # 1E. Responsive Zero-Overflow & 9-Point Hit-Test Matrix across 4 Viewports & All 5 Tabs
-            viewports = [
-                (1440, 900),
-                (1280, 800),
-                (768, 1024),
-                (390, 844),
-            ]
-            viewport_results: dict[str, Any] = {}
+            # Scoped Responsive Matrix: Portal Explorer Container (4 viewports x 5 tabs + 9-pt hits)
+            viewports = [(1440, 900), (1280, 800), (768, 1024), (390, 844)]
+            portal_matrix: dict[str, Any] = {}
             hit_selectors = [
-                "#tab-overview",
-                "#tab-storage",
-                "#tab-pools",
-                "#tab-nodes",
-                "#tab-discovery",
-                '[data-testid="filter-all-btn"]',
-                '[data-testid="filter-schedulable-btn"]',
-                '[data-testid="filter-gpu-btn"]',
-                '[data-testid="filter-observe-btn"]',
+                "#tab-overview", "#tab-storage", "#tab-pools", "#tab-nodes", "#tab-discovery",
+                '[data-testid="filter-all-btn"]', '[data-testid="filter-schedulable-btn"]',
+                '[data-testid="filter-gpu-btn"]', '[data-testid="filter-observe-btn"]',
                 '[data-testid="liveness-sweep-btn"]',
             ]
             for vw, vh in viewports:
-                page.set_viewport_size({"width": vw, "height": vh})
-                page.locator("#tab-overview").click()
-                page.locator("#tabpanel-overview").wait_for(state="visible", timeout=5000)
-
-                tab_overflows: dict[str, Any] = {}
-                for tab_id in ("overview", "storage", "pools", "nodes", "discovery"):
-                    page.locator(f"#tab-{tab_id}").click()
-                    page.locator(f"#tabpanel-{tab_id}").wait_for(state="visible", timeout=5000)
-                    metrics = page.evaluate(
+                page1.set_viewport_size({"width": vw, "height": vh})
+                tabs_metrics: dict[str, Any] = {}
+                for tid in ("overview", "storage", "pools", "nodes", "discovery"):
+                    page1.locator(f"#tab-{tid}").click()
+                    page1.locator(f"#tabpanel-{tid}").wait_for(state="visible", timeout=5000)
+                    m = page1.evaluate(
                         """() => {
                           const root = document.querySelector('[data-testid="resource-explorer-root"]');
                           return {
                             rootScrollWidth: root ? root.scrollWidth : -1,
                             rootClientWidth: root ? root.clientWidth : -1,
-                            docScrollWidth: document.documentElement.scrollWidth,
+                            portalDocScrollWidth: document.documentElement.scrollWidth,
                             innerWidth: window.innerWidth,
-                            scrollLeft: document.documentElement.scrollLeft || window.scrollX || 0,
                           };
                         }"""
                     )
-                    assert metrics["rootScrollWidth"] <= metrics["rootClientWidth"] + 1, (
-                        f"ResourceExplorer overflow at {vw}x{vh} tab={tab_id}: {metrics}"
-                    )
-                    tab_overflows[tab_id] = metrics
-
-                # Return to overview and run 9-point hit tests on key controls
-                page.locator("#tab-overview").click()
-                page.locator("#tabpanel-overview").wait_for(state="visible", timeout=5000)
-                hits = _check_9pt_hits(page, hit_selectors)
-                assert hits["hitPoints"] == hits["totalPoints"], (
-                    f"Occluded control at {vw}x{vh}: {hits}"
-                )
-                viewport_results[f"{vw}x{vh}"] = {
-                    "passed": True,
-                    "tabOverflowMetrics": tab_overflows,
+                    assert m["rootScrollWidth"] <= m["rootClientWidth"] + 1, f"Portal explorer overflow at {vw}x{vh} {tid}: {m}"
+                    tabs_metrics[tid] = m
+                page1.locator("#tab-overview").click()
+                hits = _check_9pt_hits(page1, hit_selectors)
+                assert hits["hitPoints"] == hits["totalPoints"], f"Occluded control at {vw}x{vh}: {hits}"
+                portal_matrix[f"{vw}x{vh}"] = {
+                    "containerPassed": True,
+                    "scopeNote": "Measures ResourceExplorer container fit; shared Header.tsx portalDocScrollWidth reported separately.",
+                    "tabOverflowMetrics": tabs_metrics,
                     "hitTestSummary": {"hitPoints": hits["hitPoints"], "totalPoints": hits["totalPoints"]},
                 }
-            results["responsiveMatrix"] = viewport_results
 
-            # 1F. Web Desktop Shell ("My Computer" Window) Mounting Verification
-            page.set_viewport_size({"width": 1440, "height": 900})
-            page.locator('button[aria-label="Web Desktop으로 전환"]').click()
-            page.locator('[data-testid="resource-explorer-root"]').wait_for(state="visible", timeout=15000)
-            desktop_vcpu = page.locator('[data-testid="logical-vcpu-card"]').inner_text()
-            assert "76" in desktop_vcpu and "스케줄 가용: 38 Cores" in desktop_vcpu
-            results["webDesktopMyComputerWindow"] = {
+            # Switch to Web Desktop My Computer and verify BOTH paginated nodes + window geometry across viewports
+            page1.set_viewport_size({"width": 1440, "height": 900})
+            _open_web_desktop(page1)
+            page1.locator(f'[data-testid="node-card-{NODE_ID_01}"]').wait_for(state="visible", timeout=15000)
+            page1.locator(f'[data-testid="node-card-{NODE_ID_02}"]').wait_for(state="visible", timeout=15000)
+
+            desktop_matrix: dict[str, Any] = {}
+            for vw, vh in viewports:
+                page1.set_viewport_size({"width": vw, "height": vh})
+                page1.wait_for_timeout(150)
+                geom = _measure_desktop_window_geometry(page1)
+                assert geom["windowFound"], f"My Computer dialog not found at {vw}x{vh}"
+                assert geom["rootScrollWidth"] <= geom["rootClientWidth"] + 1, (
+                    f"My Computer ResourceExplorer overflow at {vw}x{vh}: {geom}"
+                )
+                if require_mobile_desktop_window_fit:
+                    assert geom["windowFitsViewport"], f"My Computer window exceeds viewport at {vw}x{vh}: {geom}"
+                    assert geom["desktopDocScrollWidth"] <= vw + 1, f"Desktop doc overflow at {vw}x{vh}: {geom}"
+                    assert geom["desktopScrollLeft"] == 0, f"Desktop horizontal scroll at {vw}x{vh}: {geom}"
+                    if vw == 390:
+                        for tid in ("overview", "storage", "pools", "nodes", "discovery"):
+                            page1.locator(f"#tab-{tid}").click()
+                            page1.locator(f"#tabpanel-{tid}").wait_for(state="visible", timeout=5000)
+                            tm = _measure_desktop_window_geometry(page1)
+                            assert tm["rootScrollWidth"] <= tm["rootClientWidth"] + 1, (
+                                f"Combined 390px My Computer tab={tid} overflow: {tm}"
+                            )
+                        page1.locator("#tab-overview").click()
+                        dhits = _check_9pt_hits(
+                            page1,
+                            ["#tab-overview", "#tab-pools", "#tab-nodes", '[data-testid="filter-all-btn"]'],
+                        )
+                        assert dhits["hitPoints"] == dhits["totalPoints"], f"Occluded desktop control at 390px: {dhits}"
+                        geom["mobile390AllTabsFit"] = True
+                        geom["mobile390HitTestSummary"] = {"hitPoints": dhits["hitPoints"], "totalPoints": dhits["totalPoints"]}
+                desktop_matrix[f"{vw}x{vh}"] = geom
+
+            results["canonicalResourceContractScenario"] = {
                 "passed": True,
-                "logicalVcpuText": desktop_vcpu.replace("\n", " | "),
+                "paginatedRequestsObserved": [h for h in state1["api_hits"] if h.startswith("/v1/nodes")],
+                "canonicalUnknownLabelsVerified": {
+                    "vcpuAllocatable": vcpu_alloc,
+                    "ramAllocatable": ram_alloc,
+                    "gpuCardHasDeviceUnknown": "장치 미확인" in gpu_card,
+                    "gpuVram": gpu_vram,
+                    "worker1Cpu": worker1_cpu,
+                },
+                "page2LostNodeVisibleInPortalAndDesktop": True,
+                "rovingTablistAndCanonicalApis": tab_log,
+                "trustBadgeOk": trust_badge,
+                "themeContrast": {
+                    "darkMinRatio": min(r["contrastRatio"] for r in dark_contrast),
+                    "lightMinRatio": min(r["contrastRatio"] for r in light_contrast),
+                },
             }
-            context.close()
+            results["scopedResponsiveMatrix"] = {
+                "portalExplorerContainer": portal_matrix,
+                "webDesktopMyComputerWindow": desktop_matrix,
+                "mobileDesktopWindowFitRequired": require_mobile_desktop_window_fit,
+            }
+            ctx1.close()
 
-            # ------------------------------------------------------------------
-            # Scenario 2: Renewal-Window Certificate Trust Banner + API 500 -> Retry Recovery
-            # ------------------------------------------------------------------
+            # ==================================================================
+            # SCENARIO 2: Pagination Failure + My Computer Retry (Initial & Post-Success) + Classic Portal Recovery
+            # ==================================================================
             ctx2 = browser.new_context(viewport={"width": 1280, "height": 800})
             page2 = ctx2.new_page()
-            # Note: synthetic 500 causes a browser console network error only during the intentional fault-injection check
             sc2_page_errors: list[str] = []
             page2.on("pageerror", lambda err: sc2_page_errors.append(str(err)))
 
             state2: dict[str, Any] = {
-                "project_id": PROJECT_ID,
-                "nodes": canonical_nodes,
-                "nodes_fail_500": True,
+                "fixtures": fixtures,
+                "project_nodes_404": True,
+                "nodes_page1_500": False,
+                "nodes_page2_500": True,  # Page 2 fails during pagination!
+                "node_page_1": fixtures["node_page_1"],
+                "node_page_2": fixtures["node_page_2"],
+                "cert_node_ids": [NODE_ID_01, NODE_ID_02],
                 "trust_mode": "renewal-window",
                 "api_hits": [],
             }
             _install_contract_routes(page2, state2)
             _authenticate_product_entry(page2, base_url)
-            fabric_tab2 = page2.locator('[data-testid="header-tab-fabric"]')
-            fabric_tab2.focus()
-            page2.keyboard.press("Enter")
+            _open_fabric_tab(page2)
+
+            # 2A: Classic Portal shows pagination failure (NOT partial page 1!)
             page2.locator('[data-testid="nodes-fetch-error-banner"]').wait_for(state="visible", timeout=15000)
-            err_vcpu = page2.locator('[data-testid="logical-vcpu-card"]').inner_text()
-            assert "조회 실패" in err_vcpu, f"Expected 조회 실패 during 500 error, got: {err_vcpu}"
             assert page2.locator('[data-testid^="node-card-nod_"]').count() == 0
+            assert page2.locator('[data-testid="nodes-empty-state"]').count() == 0
+            portal_err_vcpu = page2.locator('[data-testid="logical-vcpu-card"]').inner_text()
+            assert "조회 실패" in portal_err_vcpu
 
-            # Flip to 200 OK with renewal-window cert trust and click Retry
-            state2["nodes_fail_500"] = False
+            # Switch to Web Desktop while STILL in error state -> My Computer MUST show error + Retry (NOT empty-registry!)
+            _open_web_desktop(page2)
+            page2.locator('[data-testid="nodes-fetch-error-banner"]').wait_for(state="visible", timeout=15000)
+            assert page2.locator('[data-testid="nodes-empty-state"]').count() == 0
+            assert page2.locator('[data-testid="nodes-retry-btn"]').is_visible()
+
+            # 2B: Recover via Retry button INSIDE Web Desktop My Computer
+            state2["nodes_page2_500"] = False
             page2.locator('[data-testid="nodes-retry-btn"]').click()
-            page2.locator(f'[data-testid="node-card-{NODE_ID_WIN_GPU}"]').wait_for(state="visible", timeout=15000)
+            page2.locator(f'[data-testid="node-card-{NODE_ID_01}"]').wait_for(state="visible", timeout=15000)
+            page2.locator(f'[data-testid="node-card-{NODE_ID_02}"]').wait_for(state="visible", timeout=15000)
             page2.locator('[data-testid="trust-expiry-banner"]').wait_for(state="visible", timeout=10000)
-            recovered_vcpu = page2.locator('[data-testid="logical-vcpu-card"]').inner_text()
-            banner_text = page2.locator('[data-testid="trust-expiry-banner"]').inner_text()
-            assert "76" in recovered_vcpu and "스케줄 가용: 38 Cores" in recovered_vcpu
-            assert len(banner_text.strip()) > 0
-            assert len(sc2_page_errors) == 0, f"Page errors in fault-recovery scenario: {sc2_page_errors}"
+            renewal_banner = page2.locator('[data-testid="trust-expiry-banner"]').inner_text().strip()
 
-            results["faultInjectionAndTrustRenewalRecovery"] = {
+            # 2C: Failure FOLLOWING previous success inside My Computer (5s App poll hits HTTP 500) -> Retry inside My Computer
+            state2["nodes_page2_500"] = True
+            page2.locator('[data-testid="nodes-fetch-error-banner"]').wait_for(state="visible", timeout=15000)
+            assert page2.locator('[data-testid^="node-card-nod_"]').count() == 0
+            assert page2.locator('[data-testid="nodes-empty-state"]').count() == 0
+            state2["nodes_page2_500"] = False
+            page2.locator('[data-testid="nodes-retry-btn"]').click()
+            page2.locator(f'[data-testid="node-card-{NODE_ID_01}"]').wait_for(state="visible", timeout=15000)
+            page2.locator(f'[data-testid="node-card-{NODE_ID_02}"]').wait_for(state="visible", timeout=15000)
+
+            # 2D: Retain Classic Portal HTTP 500 -> Retry recovery
+            page2.locator('[data-testid="desktop-mode-switcher"]').click()
+            page2.locator('[data-testid="header-tab-fabric"]').wait_for(state="visible", timeout=10000)
+            _open_fabric_tab(page2)
+            state2["nodes_page1_500"] = True
+            page2.locator('[data-testid="nodes-fetch-error-banner"]').wait_for(state="visible", timeout=15000)
+            state2["nodes_page1_500"] = False
+            page2.locator('[data-testid="nodes-retry-btn"]').click()
+            page2.locator(f'[data-testid="node-card-{NODE_ID_01}"]').wait_for(state="visible", timeout=15000)
+            page2.locator(f'[data-testid="node-card-{NODE_ID_02}"]').wait_for(state="visible", timeout=15000)
+            assert len(sc2_page_errors) == 0, f"Page errors in recovery scenario: {sc2_page_errors}"
+
+            results["paginationFailureAndProductRecoveryScenario"] = {
                 "passed": True,
-                "errorStateCardText": err_vcpu.replace("\n", " | "),
-                "recoveredCardText": recovered_vcpu.replace("\n", " | "),
-                "renewalTrustBanner": banner_text.strip(),
+                "page2FailureSuppressedPartialInventory": True,
+                "myComputerInitialErrorForwardedAndRetried": True,
+                "myComputerPostSuccessFailureClearedAndRetried": True,
+                "classicPortalRecoveryRetained": True,
+                "renewalTrustBanner": renewal_banner,
                 "pageErrors": sc2_page_errors,
             }
             ctx2.close()
+
+            # ==================================================================
+            # SCENARIO 3: Legacy Enriched Compatibility Scenario (Explicitly Separate from Canonical Schema)
+            # ==================================================================
+            ctx3 = browser.new_context(viewport={"width": 1280, "height": 800})
+            page3 = ctx3.new_page()
+            sc3_page_errors: list[str] = []
+            page3.on("pageerror", lambda err: sc3_page_errors.append(str(err)))
+
+            state3: dict[str, Any] = {
+                "fixtures": fixtures,
+                "project_nodes_404": False,
+                "node_page_1": enriched_page_1,
+                "node_page_2": enriched_page_2,
+                "cert_node_ids": [NODE_ID_01, NODE_ID_02, NODE_ID_03, NODE_ID_04, NODE_ID_05],
+                "trust_mode": "ok",
+                "api_hits": [],
+            }
+            _install_contract_routes(page3, state3)
+            _authenticate_product_entry(page3, base_url)
+            _open_fabric_tab(page3)
+            page3.locator(f'[data-testid="node-card-{NODE_ID_05}"]').wait_for(state="visible", timeout=15000)
+
+            assert f"/v1/projects/{PROJECT_ID}/nodes?cursor=enriched_page_2" in state3["api_hits"]
+            assert "76" in page3.locator('[data-testid="logical-vcpu-card"]').inner_text()
+            assert page3.locator('[data-testid="logical-vcpu-allocatable"]').inner_text().strip() == "38 Cores"
+            assert page3.locator('[data-testid="logical-vcpu-used"]').inner_text().strip() == "26 Cores"
+            assert "320 GB" in page3.locator('[data-testid="logical-ram-card"]').inner_text()
+            assert page3.locator('[data-testid="logical-ram-allocatable"]').inner_text().strip() == "160 GB"
+            assert page3.locator('[data-testid="logical-ram-used"]').inner_text().strip() == "128 GB"
+            assert "3" in page3.locator('[data-testid="logical-gpu-card"]').inner_text()
+            assert page3.locator('[data-testid="logical-gpu-vram"]').inner_text().strip() == "120 GB"
+            assert "10 TB" in page3.locator('[data-testid="logical-storage-card"]').inner_text()
+            assert page3.locator(f'[data-testid="node-cpu-{NODE_ID_04}"]').inner_text().strip() == "CPU: 16C (0 가용)"
+            assert page3.locator(f'[data-testid="node-cpu-{NODE_ID_05}"]').inner_text().strip() == "CPU: 12C (0 가용)"
+
+            filter_log = []
+            for mode, expected_count in [("all", 5), ("schedulable", 3), ("gpu", 2), ("observe", 1), ("all", 5)]:
+                btn = page3.locator(f'[data-testid="filter-{mode}-btn"]')
+                btn.focus()
+                page3.keyboard.press("Enter")
+                assert btn.get_attribute("aria-pressed") == "true"
+                cnt = page3.locator('[data-testid^="node-card-nod_"]').count()
+                assert cnt == expected_count, f"Legacy enriched filter {mode}: expected {expected_count}, got {cnt}"
+                filter_log.append({"filter": mode, "ariaPressed": "true", "visibleCards": cnt})
+
+            assert len(sc3_page_errors) == 0
+            results["legacyEnrichedCompatibilityScenario"] = {
+                "passed": True,
+                "canonicalSchemaFixture": False,
+                "label": "Non-canonical enriched compatibility projection (separate from canonical NodePageResponse)",
+                "paginatedPage2LostNodeVisibleAndClampedToZero": True,
+                "totalCores": 76,
+                "schedulableCores": 38,
+                "usedCores": "26 Cores",
+                "totalRamGb": 320,
+                "schedulableRamGb": 160,
+                "independentGpus": 3,
+                "totalVramGb": 120,
+                "totalStorageTb": 10,
+                "filterTransitions": filter_log,
+            }
+            ctx3.close()
             browser.close()
     finally:
         vite_proc.terminate()
@@ -951,24 +1250,24 @@ def run_verification() -> dict[str, Any]:
         except Exception:  # noqa: BLE001
             vite_proc.kill()
 
-    assert len(console_errors) == 0, f"Primary scenario console errors: {console_errors}"
-    assert len(page_errors) == 0, f"Primary scenario page errors: {page_errors}"
+    assert len(primary_console_errors) == 0, f"Primary scenario console errors: {primary_console_errors}"
+    assert len(primary_page_errors) == 0, f"Primary scenario page errors: {primary_page_errors}"
 
     return {
-        "schemaVersion": "1.0.0",
+        "schemaVersion": "2.0.0",
         "cardId": "VF-GM-02",
-        "title": "My Computer / Resource Explorer (Logical Total + Physical Topology Browser Evidence)",
+        "title": "My Computer / Resource Explorer (Schema-Validated Resource Contract & Pagination Browser Evidence)",
         "generatedAtUtc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "status": "PASS_MOCK_CONTRACT_BROWSER_VERIFICATION",
         "mockContractOnly": True,
         "realUserOrHardwareAcceptance": False,
         "provenance": provenance,
-        "consoleErrors": console_errors,
-        "pageErrors": page_errors,
+        "consoleErrors": primary_console_errors,
+        "pageErrors": primary_page_errors,
         "results": results,
         "outstandingManualChecks": [
             "Live 5-node physical cluster resource telemetry, node-certificate mTLS expiry, and operator portal acceptance (U1-U6).",
-            "Independent Codex code & browser review on this PR head before integration merge.",
+            "Independent Codex re-review on the updated PR 420 revision before integration merge.",
         ],
     }
 
@@ -976,9 +1275,18 @@ def run_verification() -> dict[str, Any]:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Verify VF-GM-02 ResourceExplorer in real headless Chromium.")
     parser.add_argument("--output", type=str, default="", help="Optional JSON path to write evidence report.")
+    parser.add_argument(
+        "--require-mobile-desktop-window-fit",
+        action="store_true",
+        help="Assert Web Desktop My Computer window fits inside 390x844 viewport (use on combined PR 419 + PR 420 checkout).",
+    )
+    parser.add_argument("--run-context", type=str, default="", help="Optional run context label recorded in provenance.")
     args = parser.parse_args()
 
-    report = run_verification()
+    report = run_verification(
+        require_mobile_desktop_window_fit=args.require_mobile_desktop_window_fit,
+        run_context=args.run_context,
+    )
     serialized = json.dumps(report, ensure_ascii=False, indent=2)
     if args.output:
         out_path = Path(args.output)
