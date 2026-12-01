@@ -1,19 +1,19 @@
 {
-  "schemaVersion": "1.0.0",
+  "schemaVersion": "1.1.0",
   "scope": "vf-gm-03-file-explorer-inv-ux",
   "cardId": "VF-GM-03",
-  "generatedAtUtc": "2026-12-01T12:29:03.505518+00:00",
+  "generatedAtUtc": "2026-12-01T13:15:07.979326+00:00",
   "status": "PASS_MOCK_CONTRACT_BROWSER_VERIFICATION",
   "mockContractOnly": true,
   "realUserOrHardwareAcceptance": false,
   "provenance": {
-    "sourceRevision": "a6a06506b52138a73354ca800e1b5757092fc900",
+    "sourceRevision": "a4fbc53d1ccb574c3ad85ab7078444b10635b897",
     "cleanCheckout": true,
     "dirtyPaths": [],
     "toolPath": "tools/verify_vf_gm_03_file_explorer_browser.py",
-    "toolSha256": "0ae413edb2665196747f537f99588be35825cdf37bab47d6247e43611e4f858c",
+    "toolSha256": "f70fc0337de7d8de296fd478ee8d6060d972f3d9d3930a7679502f722fee520f",
     "productEntryPath": "apps/web/index.html -> apps/web/src/main.tsx -> apps/web/src/app/App.tsx -> DesktopShell -> InvFileExplorer",
-    "runContext": "standalone-vf-gm-03-r1-on-bdac371d"
+    "runContext": "standalone-vf-gm-03-r2-on-bdac371d"
   },
   "validatedSchemas": [
     "contracts/contribution-page-response.schema.json",
@@ -28,21 +28,44 @@
     "contracts/v1alpha1/core.schema.json#/$defs/ProjectNodeCertificateObservationResponse"
   ],
   "unexpectedConsoleErrors": [],
-  "expectedInjectedHttpErrorConsoleCount": 5,
+  "expectedInjectedHttpErrorConsoleCount": 6,
   "pageErrors": [],
   "results": {
-    "catalogueAndFilter": {
+    "catalogueAndCanonicalVersions": {
       "initialLocationCount": 2,
       "datasetFilterCount": 1,
-      "postRequestBodiesSchemaValidated": 5
+      "datasetV1Uri": "inv://datasets/chest-xray-qa@1.0.0/splits/train.parquet",
+      "datasetV1VersionBadge": "v1.0.0",
+      "modelV1Uri": "inv://models/pacs-cxr@1.0.0/pacs-cxr/shards/weights.safetensors",
+      "modelV1VersionBadge": "v1.0.0",
+      "postRequestBodiesSchemaValidated": 7
+    },
+    "binaryDigestPreview": {
+      "filePickedName": "train-v2.bin",
+      "rawBytesHex": "ff008041",
+      "expectedRawSha256": "b600fe4ff8c3ad2b50a235b441ddac056313063262356f1a008f4757b1d5f638",
+      "observedUiSha256": "b600fe4ff8c3ad2b50a235b441ddac056313063262356f1a008f4757b1d5f638",
+      "matchesExactRawBytes": true
     },
     "uploadAndVersionJourney": {
-      "filePickedName": "train-v2.parquet",
-      "filePickedBytes": 39,
       "v2RetryError": "❌ 등록 실패: [503 NET-0503] Transient storage catalogue timeout; retry safely with same key",
-      "v2IdempotencyKeyReusedAcrossRetry": true,
+      "v2IdempotencyKeyReusedAcrossPreCommitRetry": true,
       "v2IdempotencyKeyCount": 2,
-      "v2Receipt": "✔ 카탈로그 등록 접수: inv://datasets/chest-xray-qa/2.0.0/train-v2.parquet (v2.0.0) · 39 bytes · locationId: loc_01JVFGM0300000000000000003 (현재 바이트 가용성은 실행 시 재검증 필요)",
+      "v2Receipt": "✔ 카탈로그 등록 접수: inv://datasets/chest-xray-qa@2.0.0/nested/v2/train-v2.bin (v2.0.0) · 4 bytes · locationId: loc_01JVFGM0300000000000000003 (현재 바이트 가용성은 실행 시 재검증 필요)",
+      "postCountByVersion": {
+        "2.0.0": 2,
+        "1.0.0": 1,
+        "3.0.0": 1,
+        "2.1.0": 1,
+        "2.2.0": 1,
+        "2.3.0": 1
+      },
+      "persistedCountByVersion": {
+        "2.0.0": 1,
+        "2.1.0": 1,
+        "2.2.0": 1,
+        "2.3.0": 1
+      },
       "distinctKeysRotatedOnChange": true
     },
     "errorHandling": {
@@ -55,9 +78,18 @@
       "resolveOkReplicaFailAlert": "⚠️ 부분 실패 (복제본 상태 미확인): [503 NET-0503] Replica backend timed out; metadata remains valid\n복제본 상태 다시 조회",
       "replicaRetryRecovered": true,
       "replicaRequestsForV1": 2,
-      "upload201RefreshFailReceiptPreserved": true,
-      "upload201RefreshFailItemVisible": true,
-      "upload201RefreshFailWarning": "⚠️ 부분 실패: 카탈로그 등록(inv://datasets/chest-xray-qa/2.1.0/train-v2.parquet)은 서버에 반영되었으나 목록 새로고침에 실패했습니다: [503 NET-0503] Catalogue read replica temporarily unavailable after write"
+      "post201Refresh503EnterRecovery": {
+        "warningClearedAfterReadOnlyGet": true,
+        "v21PostCount": 1,
+        "v21PersistedCount": 1,
+        "spurious409Absent": true
+      },
+      "post201Refresh503TopRefreshRecovery": {
+        "warningClearedAfterTopRefresh": true,
+        "v22PostCount": 1,
+        "v22PersistedCount": 1,
+        "subsequentNewVersion230Committed": true
+      }
     },
     "viewportMatrix": {
       "1280x800": {
@@ -148,13 +180,6 @@
           "fg": "rgb(34, 197, 94)",
           "bg": "rgb(17, 24, 39)",
           "contrastRatio": 7.79
-        },
-        {
-          "selector": "[data-testid=\"inv-upload-partial-warning\"]",
-          "found": true,
-          "fg": "rgb(245, 158, 11)",
-          "bg": "rgb(17, 24, 39)",
-          "contrastRatio": 8.26
         }
       ],
       "lightSamples": [
@@ -176,13 +201,6 @@
           "selector": "[data-testid=\"inv-upload-success\"]",
           "found": true,
           "fg": "rgb(21, 128, 61)",
-          "bg": "rgb(255, 255, 255)",
-          "contrastRatio": 5.02
-        },
-        {
-          "selector": "[data-testid=\"inv-upload-partial-warning\"]",
-          "found": true,
-          "fg": "rgb(180, 83, 9)",
           "bg": "rgb(255, 255, 255)",
           "contrastRatio": 5.02
         }

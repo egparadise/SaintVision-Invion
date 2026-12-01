@@ -1,10 +1,10 @@
 ---
 doc_id: "HIST-VF-GM-03-20261201-001"
 title: "VF-GM-03 File Explorer 및 inv:// 업로드·버전·오류·부분 실패 UX 구현 및 실브라우저 검증 보고"
-version: "1.1.0"
+version: "1.2.0"
 status: "proposed"
 author: "Gemini"
-updated: "2026-12-01T21:30:00+09:00"
+updated: "2026-12-01T22:16:00+09:00"
 source_of_truth: "Git"
 ---
 
@@ -49,3 +49,19 @@ source_of_truth: "Git"
 - **검증기 SHA-256 (`tools/verify_vf_gm_03_file_explorer_browser.py`)**: `0ae413edb2665196747f537f99588be35825cdf37bab47d6247e43611e4f858c`.
 - **검증 경계**: `mockContractOnly: true`, `realUserOrHardwareAcceptance: false`.
 - **다음 담당자**: `Codex` 독립 검토. 실제 인증된 PostgreSQL/스토리지 백엔드 E2E, 통합 병합 및 운영 인수는 각 소유자에게 남아 있다.
+
+## 4. Codex 독립 리뷰(`c935660e`) 4건 후속 조치 (Commit A3: `a4fbc53d1ccb574c3ad85ab7078444b10635b897`)
+
+1. **확정 201 이후 목록 새로고침 실패 시 읽기 전용 재시도 및 경고 해제 (`InvCatalogueUploadPanel.tsx`, `InvFileExplorer.tsx`)**:
+   - `201 Created` 확정 페이로드 지문(`committedSubmission`)을 유지해, 변경 없는 폼에서 `Enter` 재제출 시 2차 `POST`(및 허위 `409 GRAPH-0002`)를 절대 발행하지 않고 실패한 `GET` 새로고침만 재실행하도록 수정했다.
+   - 부분 실패 경고 배너에 명시적 읽기 전용 복구 버튼(`data-testid="inv-upload-refresh-retry-btn"`, `목록 다시 불러오기`)을 제공하고, 해당 버튼·동일 폼 `Enter`·상단 `목록 새로고침`(`catalogueSyncedSeq` 동기화) 중 어느 경로로든 `GET`이 성공하면 부분 실패 경고를 즉시 제거하며, 이후에도 동일 폼 재제출은 추가 `POST`를 차단한다. 반면 버전/경로 변경 시에는 새 `Idempotency-Key`로 의도된 신규 `POST`를 정상 전송하고, 커밋 전 `503` 재시도의 동일 `Idempotency-Key` 재사용도 그대로 보존했다.
+2. **VF-CL-01 정본 `name@version` URI 파싱 (`fabricObservation.ts`)**:
+   - `extractInvUriVersion`을 `src/saintvision/storage/pathsafe.py`의 `build_uri`/`parse_uri` 문법(`inv://datasets/<name>@<version>/<relativePath>`, `inv://models/<name>@<version>/<relativePath>`)에 정확히 일치시켜 중첩 경로(`splits/train.parquet`, `pacs-cxr/shards/weights.safetensors`)에서 `v1.0.0`/`v2.0.0` 배지가 정확히 표출되도록 수정하고 `buildProjectDataLocationPayload`에서 `name` 내 `@`/`/`를 거부하도록 보강했다.
+3. **로컬 파일 피커 원본 바이너리 SHA-256 미리보기 (`InvCatalogueUploadPanel.tsx`)**:
+   - `file.text()` 기반 UTF-8 재인코딩 해시를 제거하고 `file.arrayBuffer()` → `Uint8Array` 원본 바이트를 `calculateSha256`에 전달하도록 수정해, 비-UTF-8 바이너리(`FF 00 80 41`, 4 bytes)에서 정확한 원본 SHA-256 `b600fe4ff8c3ad2b50a235b441ddac056313063262356f1a008f4757b1d5f638`을 산출함을 확인했다.
+4. **Commit A3 (`a4fbc53d`) 실측 검증 요약 (`toolSha256`: `f70fc0337de7d8de296fd478ee8d6060d972f3d9d3930a7679502f722fee520f`)**:
+   - **웹 정적·단위 게이트**: `npm run lint` + `npm run contracts:check` + `npx tsc -b` + `npm run build` + Vitest 6파일 `111/111` 통과(`vf-gm-03-file-explorer-ux.test.tsx` 8/8, `acc09-contrast-tokens.test.tsx` 46/46 `458/31`, `fixture-problem-codes-integrity.test.ts` 1/1).
+   - **Python 게이트**: `pytest -p no:typeguard tests/test_route_coverage.py` (`41 passed`), `check_frontend_integrity.py` (`0 violations`).
+   - **단독 제품 진입점 실브라우저 (`a4fbc53d`, `cleanCheckout=true`)**: 실제 백엔드 `pathsafe.build_uri` 기반 중첩 `datasets`/`models` URI 배지(`v1.0.0`, `v2.0.0`, `v2.1.0`, `v2.3.0`), `FF 00 80 41` 원본 바이너리 SHA-256 일치, `2.0.0` 사전 503 동일 키 재시도(`POST=2, persisted=1`), `2.1.0` 201+503 후 동일 폼 `Enter` 읽기 전용 복구(`POST=1, persisted=1`, 경고 해제, 409 0건), `2.2.0` 상단 `목록 새로고침` 경고 해제 + `Enter` 비재전송(`POST=1, persisted=1`) + 신규 `2.3.0` 등록(`POST=1, persisted=1`), Dark `5.78:1` / Light `5.02:1` 통과 (`docs/vault/30_Development/Evidence/vf-gm-03/vf-gm-03-file-explorer-evidence.json`).
+   - **4-PR 격리 결합 실브라우저 (`67f32039` = `a4fbc53d` + PR #419 `387a3599` + PR #420 `b289c365` + PR #421 `3eaa0580`, 충돌 0건, `cleanCheckout=true`)**: 동일 전수 항목 + `--require-mobile-desktop-window-fit`(`390x844` `docScrollWidth=390`, `windowRect=16..374`, `rootOverflowPx=0`) 통과 (`docs/vault/30_Development/Evidence/vf-gm-03/vf-gm-03-combined-pr419-pr420-pr421-390px-evidence.json`).
+   - **다음 담당자**: `Codex` 독립 재검증 (`a4fbc53d` 및 증빙 커밋 기준). 실인증 스토리지 E2E·병합·운영 인수는 각 소유자 유지 (`mockContractOnly: true`, `realUserOrHardwareAcceptance: false`).
