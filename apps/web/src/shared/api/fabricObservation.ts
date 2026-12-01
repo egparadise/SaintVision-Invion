@@ -137,8 +137,8 @@ export function buildProjectDataLocationPayload(
   if (input.kind === 'model' || input.kind === 'dataset') {
     const name = (input.name ?? '').trim();
     const version = (input.version ?? '').trim();
-    if (!name) {
-      throw new Error('이름(name)을 입력하세요.');
+    if (!name || name.includes('@') || name.includes('/')) {
+      throw new Error('이름(name)을 입력하세요 ("@"와 "/"는 허용되지 않습니다).');
     }
     if (!version || version.includes('/')) {
       throw new Error('버전(version)을 입력하세요 ("/"는 허용되지 않습니다).');
@@ -182,13 +182,34 @@ export function buildProjectDataLocationPayload(
   };
 }
 
+/**
+ * Extract canonical version from VF-CL-01 inv:// URIs produced by pathsafe.build_uri:
+ *   inv://datasets/<name>@<version>[/<relativePath>]
+ *   inv://models/<name>@<version>[/<relativePath>]
+ * Returns null for non-versioned namespaces (workspaces, artifacts) or malformed URIs.
+ */
 export function extractInvUriVersion(uri: string): string | null {
-  if (!uri.startsWith('inv://')) return null;
-  const segments = uri.slice('inv://'.length).split('/').filter(Boolean);
-  if (segments.length >= 3 && (segments[0] === 'models' || segments[0] === 'datasets')) {
-    return segments[2];
+  if (typeof uri !== 'string' || !uri.startsWith('inv://')) return null;
+  const body = uri.slice('inv://'.length);
+  const firstSlash = body.indexOf('/');
+  if (firstSlash <= 0) return null;
+  const namespace = body.slice(0, firstSlash);
+  const rest = body.slice(firstSlash + 1);
+  if (!rest || (namespace !== 'datasets' && namespace !== 'models')) return null;
+
+  const secondSlash = rest.indexOf('/');
+  const head = secondSlash === -1 ? rest : rest.slice(0, secondSlash);
+  if (secondSlash !== -1) {
+    const relative = rest.slice(secondSlash + 1);
+    if (!relative) return null;
   }
-  return null;
+
+  const atIndex = head.indexOf('@');
+  if (atIndex <= 0) return null;
+  const name = head.slice(0, atIndex);
+  const version = head.slice(atIndex + 1);
+  if (!name || !version || name.includes('@') || version.includes('/')) return null;
+  return version;
 }
 
 export function formatStorageProblemMessage(err: unknown, fallback: string): string {

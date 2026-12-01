@@ -70,6 +70,7 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [refresh, setRefresh] = useState(0);
+  const [catalogueSyncedSeq, setCatalogueSyncedSeq] = useState(0);
   const request = useRef<AbortController | null>(null);
   const scopedProjectId = projectId?.trim() || '';
 
@@ -106,6 +107,7 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
         if (!controller.signal.aborted) {
           setItems(page.items);
           setCursor(page.nextCursor);
+          setCatalogueSyncedSeq((n) => n + 1);
         }
       })
       .catch((err) => {
@@ -220,14 +222,8 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
     }
   }, [detail, fetchReplicaStatusForLocation]);
 
-  const handleCatalogued = useCallback(
+  const refreshCatalogueAfterCommit = useCallback(
     async (created: ProjectDataLocation): Promise<{ refreshError?: string }> => {
-      // Immediately retain the confirmed 201 location in the visible list even if refresh fails
-      setItems((prev) => [created, ...prev.filter((item) => item.locationId !== created.locationId)]);
-      setUri(created.uri);
-      setError('');
-
-      let refreshError: string | undefined;
       try {
         const page = await api.projectLocations(scopedProjectId, {
           kind: kindFilter === 'all' ? undefined : kindFilter,
@@ -237,12 +233,29 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
           : [created, ...page.items];
         setItems(merged);
         setCursor(page.nextCursor);
+        setError('');
+        setCatalogueSyncedSeq((n) => n + 1);
+        return {};
       } catch (err) {
-        refreshError = formatStorageProblemMessage(
-          err,
-          '등록 후 저장소 목록 새로고침에 실패했습니다.'
-        );
+        return {
+          refreshError: formatStorageProblemMessage(
+            err,
+            '등록 후 저장소 목록 새로고침에 실패했습니다.'
+          ),
+        };
       }
+    },
+    [scopedProjectId, kindFilter]
+  );
+
+  const handleCatalogued = useCallback(
+    async (created: ProjectDataLocation): Promise<{ refreshError?: string }> => {
+      // Immediately retain the confirmed 201 location in the visible list even if refresh fails
+      setItems((prev) => [created, ...prev.filter((item) => item.locationId !== created.locationId)]);
+      setUri(created.uri);
+      setError('');
+
+      const refreshOutcome = await refreshCatalogueAfterCommit(created);
 
       // Also attempt replica observation without discarding the newly created location on partial failure
       try {
@@ -259,9 +272,9 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
         });
       }
 
-      return { refreshError };
+      return refreshOutcome;
     },
-    [scopedProjectId, kindFilter]
+    [scopedProjectId, refreshCatalogueAfterCommit]
   );
 
   const more = useCallback(async () => {
@@ -671,7 +684,9 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
         <InvCatalogueUploadPanel
           projectId={scopedProjectId}
           defaultRunId={runId}
+          catalogueSyncedSeq={catalogueSyncedSeq}
           onCatalogued={handleCatalogued}
+          onRetryCatalogueRefresh={refreshCatalogueAfterCommit}
         />
       )}
 

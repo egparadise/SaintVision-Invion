@@ -4,22 +4,27 @@ VF-GM-03 File Explorer & inv:// UX Product-Entry Browser Verifier.
 
 Exercises the actual Vite product entry point (apps/web/index.html -> main.tsx -> App.tsx
 -> Web Desktop -> File Explorer / InvFileExplorer) authenticated via the canonical OAuth
-PKCE callback with Draft 2020-12 JSON-Schema-validated VF-CL-01 storage fixtures.
+PKCE callback with Draft 2020-12 JSON-Schema-validated VF-CL-01 storage fixtures using the
+canonical backend URI builder (src/saintvision/storage/pathsafe.py:build_uri).
 
 Verifies:
-  1. Project-scoped catalogue listing & version display (GET /v1/projects/{projectId}/storage/locations)
-     and kind filtering.
-  2. Real file picker upload / version registration (v1.0.0 -> v2.0.0) via
-     POST /v1/projects/{projectId}/storage/locations with live schema validation of the
-     browser-sent ProjectDataLocationRequest body and Idempotency-Key preservation across
-     503 retry + key rotation on input change / 201 commit.
-  3. RFC 9457 ProblemDetails error surfacing (409 GRAPH-0002 duplicate URI, 403 AUTH-0030
-     permission denied) via role="alert" without fabricating success or mutating list state.
-  4. Partial failure preservation and recovery:
-     - Case A: resolve 200 + replica-status 503 preserves metadata, refuses fake replica counts,
-       shows role="alert" partial-failure banner, and recovers on targeted retry.
-     - Case B: upload POST 201 + post-upload list refresh 503 preserves the registered location
-       and receipt while surfacing role="alert" partial-failure warning.
+  1. Canonical VF-CL-01 name@version URIs across both datasets and models namespaces with
+     nested relative paths (e.g. inv://datasets/chest-xray-qa@1.0.0/splits/train.parquet,
+     inv://models/pacs-cxr@1.0.0/pacs-cxr/shards/weights.safetensors) and exact version badges.
+  2. Real binary file picker (non-UTF-8 bytes FF 00 80 41, byteSize=4) computing exact raw-byte
+     SHA-256 preview (b600fe4ff8c3ad2b50a235b441ddac056313063262356f1a008f4757b1d5f638).
+  3. Pre-commit 503 retry preserving exact Idempotency-Key -> 201 commit + key rotation on
+     changed submission, plus RFC 9457 error surfacing (409 GRAPH-0002 duplicate URI and
+     403 AUTH-0030 permission denied) with backend tenant URI uniqueness enforced.
+  4. Partial failure preservation and read-only recovery:
+     - Case A: resolve 200 + replica-status 503 preserves metadata, suppresses fake counts,
+       shows role="alert", and recovers on targeted retry.
+     - Case B1: upload POST 201 + refresh 503 followed by Enter on unchanged submit button
+       retries ONLY read-only GET (1 total POST, 1 persisted row, 0 spurious 409) and clears
+       the partial-failure warning on recovery; a subsequent unchanged Enter still sends 0 POSTs.
+     - Case B2: upload POST 201 + refresh 503 followed by separate top-level list refresh
+       clears the warning, keeps unchanged Enter read-only (1 total POST), and changing version
+       sends an intentional new POST with a fresh Idempotency-Key.
   5. Responsive root width fit (1280x800, 1440x900, and optional --require-mobile-desktop-window-fit
      at 390x844 on combined PR #419/#420/#421 tree) plus Dark/Light WCAG 2.2 AA contrast (>= 4.5:1).
 
@@ -48,6 +53,12 @@ from playwright.sync_api import Browser, Page, Route, sync_playwright
 from referencing import Registry, Resource
 
 ROOT = Path(__file__).resolve().parent.parent
+SRC_DIR = ROOT / "src"
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
+from saintvision.storage.pathsafe import build_uri, validate_relative_path  # noqa: E402
+
 WEB_DIR = ROOT / "apps" / "web"
 CONTRACTS_DIR = ROOT / "contracts"
 CORE_SCHEMA_PATH = CONTRACTS_DIR / "v1alpha1" / "core.schema.json"
@@ -59,6 +70,12 @@ LOC_ID_V1 = "loc_01JVFGM0300000000000000001"
 LOC_ID_MODEL = "loc_01JVFGM0300000000000000002"
 LOC_ID_V2 = "loc_01JVFGM0300000000000000003"
 LOC_ID_V21 = "loc_01JVFGM0300000000000000004"
+LOC_ID_V22 = "loc_01JVFGM0300000000000000005"
+LOC_ID_V23 = "loc_01JVFGM0300000000000000006"
+
+# Non-UTF-8 binary test vector (Codex c935660e): raw SHA-256 differs from UTF-8 decoded text hash
+BINARY_SAMPLE_BYTES = bytes([0xFF, 0x00, 0x80, 0x41])
+EXPECTED_BINARY_SHA256 = hashlib.sha256(BINARY_SAMPLE_BYTES).hexdigest()
 
 
 def _free_port() -> int:
@@ -186,13 +203,19 @@ def _build_fixtures(now_utc: datetime.datetime, registry: Registry) -> tuple[dic
     renewal_starts = earliest - datetime.timedelta(days=2)
     obs_now = now_utc.replace(microsecond=0)
 
+    # Canonical VF-CL-01 URIs produced directly by saintvision.storage.pathsafe.build_uri
+    ds_v1_rel = validate_relative_path("splits/train.parquet", "linux")
+    ds_v1_uri = build_uri("dataset", name="chest-xray-qa", version="1.0.0", relative_path=ds_v1_rel)
+    model_v1_rel = validate_relative_path("pacs-cxr/shards/weights.safetensors", "linux")
+    model_v1_uri = build_uri("model", name="pacs-cxr", version="1.0.0", relative_path=model_v1_rel)
+
     loc_v1 = {
         "locationId": LOC_ID_V1,
         "projectId": PROJECT_ID,
         "contributionId": CONTRIB_ID_01,
-        "uri": "inv://datasets/chest-xray-qa/1.0.0/train.parquet",
+        "uri": ds_v1_uri,
         "kind": "dataset",
-        "relativePath": "splits/train.parquet",
+        "relativePath": ds_v1_rel,
         "byteSize": 4096,
         "checksumSha256": "a" * 64,
         "ready": True,
@@ -203,9 +226,9 @@ def _build_fixtures(now_utc: datetime.datetime, registry: Registry) -> tuple[dic
         "locationId": LOC_ID_MODEL,
         "projectId": PROJECT_ID,
         "contributionId": CONTRIB_ID_01,
-        "uri": "inv://models/pacs-cxr/1.0.0/weights.safetensors",
+        "uri": model_v1_uri,
         "kind": "model",
-        "relativePath": "pacs-cxr/weights.safetensors",
+        "relativePath": model_v1_rel,
         "byteSize": 1048576,
         "checksumSha256": "b" * 64,
         "ready": True,
@@ -378,7 +401,6 @@ def _measure_contrast(page: Page) -> dict[str, Any]:
         '[data-testid="inv-upload-submit-btn"]',
         '[data-testid="inv-catalogue-refresh-btn"]',
         '[data-testid="inv-upload-success"]',
-        '[data-testid="inv-upload-partial-warning"]',
     ]
 
     def sample() -> list[dict[str, Any]]:
@@ -447,12 +469,21 @@ def run_verification(
     registry = _build_schema_registry()
     fixtures, validated_schemas = _build_fixtures(now_utc, registry)
 
+    next_id_by_version = {
+        "2.0.0": LOC_ID_V2,
+        "2.1.0": LOC_ID_V21,
+        "2.2.0": LOC_ID_V22,
+        "2.3.0": LOC_ID_V23,
+    }
+
     state: dict[str, Any] = {
         "locations": list(fixtures["initialLocations"]),
-        "v2PostAttempts": 0,
+        "postCountByVersion": {},
+        "persistedCountByVersion": {},
         "v2IdempotencyKeys": [],
         "allPostKeys": [],
         "postRequestBodiesValidated": 0,
+        "listGetCount": 0,
         "failNextReplicaStatus": True,
         "failNextLocationsList": False,
         "replicaRequestsForV1": 0,
@@ -546,6 +577,7 @@ def run_verification(
                     return
 
                 if path == f"/v1/projects/{PROJECT_ID}/storage/locations" and method == "GET":
+                    state["listGetCount"] += 1
                     if state["failNextLocationsList"]:
                         state["failNextLocationsList"] = False
                         prob = _make_problem(
@@ -573,7 +605,6 @@ def run_verification(
 
                 if path == f"/v1/projects/{PROJECT_ID}/storage/locations" and method == "POST":
                     body = json.loads(route.request.post_data or "{}")
-                    # Live Draft 2020-12 contract validation of the browser-sent request payload
                     _validate_contract(
                         registry,
                         CONTRACTS_DIR / "project-data-location-request.schema.json",
@@ -587,44 +618,13 @@ def run_verification(
 
                     ver = body.get("version", "")
                     name = body.get("name", "")
-                    rel = body.get("relativePath", "")
+                    safe_rel = validate_relative_path(body.get("relativePath", ""), "linux")
                     kind = body["kind"]
-                    plural = {"dataset": "datasets", "model": "models", "workspace": "workspaces", "artifact": "artifacts"}[kind]
-                    built_uri = f"inv://{plural}/{name}/{ver}/{rel.split('/')[-1]}"
+                    built_uri = build_uri(kind, name=name, version=ver, relative_path=safe_rel)
+                    state["postCountByVersion"][ver] = state["postCountByVersion"].get(ver, 0) + 1
 
-                    if ver == "2.0.0":
-                        state["v2PostAttempts"] += 1
-                        state["v2IdempotencyKeys"].append(idem_key)
-                        if state["v2PostAttempts"] == 1:
-                            prob = _make_problem(
-                                503,
-                                "NET-0503",
-                                "Service Unavailable",
-                                "Transient storage catalogue timeout; retry safely with same key",
-                                retryable=True,
-                            )
-                            _validate_contract(registry, CORE_SCHEMA_PATH, prob, "ProblemDetails")
-                            _json(route, prob, status=503)
-                            return
-                        created = {
-                            "locationId": LOC_ID_V2,
-                            "projectId": PROJECT_ID,
-                            "contributionId": body["contributionId"],
-                            "uri": built_uri,
-                            "kind": kind,
-                            "relativePath": rel,
-                            "byteSize": body["byteSize"],
-                            "checksumSha256": None,
-                            "ready": False,
-                            "verifiedAt": None,
-                            "retentionPinnedUntil": None,
-                        }
-                        _validate_contract(registry, CONTRACTS_DIR / "project-data-location-response.schema.json", created)
-                        state["locations"].insert(0, created)
-                        _json(route, created, status=201)
-                        return
-
-                    if ver == "1.0.0":
+                    # Enforce backend tenant URI uniqueness (storage_project.py _URI_UNIQUE -> 409 GRAPH-0002)
+                    if any(loc["uri"] == built_uri for loc in state["locations"]):
                         prob = _make_problem(
                             409,
                             "GRAPH-0002",
@@ -648,27 +648,44 @@ def run_verification(
                         _json(route, prob, status=403)
                         return
 
-                    if ver == "2.1.0":
-                        created = {
-                            "locationId": LOC_ID_V21,
-                            "projectId": PROJECT_ID,
-                            "contributionId": body["contributionId"],
-                            "uri": built_uri,
-                            "kind": kind,
-                            "relativePath": rel,
-                            "byteSize": body["byteSize"],
-                            "checksumSha256": None,
-                            "ready": False,
-                            "verifiedAt": None,
-                            "retentionPinnedUntil": None,
-                        }
-                        _validate_contract(registry, CONTRACTS_DIR / "project-data-location-response.schema.json", created)
-                        state["locations"].insert(0, created)
-                        state["failNextLocationsList"] = True
-                        _json(route, created, status=201)
+                    if ver == "2.0.0":
+                        state["v2IdempotencyKeys"].append(idem_key)
+                        if state["postCountByVersion"]["2.0.0"] == 1:
+                            prob = _make_problem(
+                                503,
+                                "NET-0503",
+                                "Service Unavailable",
+                                "Transient storage catalogue timeout; retry safely with same key",
+                                retryable=True,
+                            )
+                            _validate_contract(registry, CORE_SCHEMA_PATH, prob, "ProblemDetails")
+                            _json(route, prob, status=503)
+                            return
+
+                    loc_id = next_id_by_version.get(ver)
+                    if not loc_id:
+                        _json(route, _make_problem(422, "VAL-0001", "Unprocessable", "Unsupported test version"), status=422)
                         return
 
-                    _json(route, _make_problem(422, "VAL-0001", "Unprocessable", "Unsupported test version"), status=422)
+                    created = {
+                        "locationId": loc_id,
+                        "projectId": PROJECT_ID,
+                        "contributionId": body["contributionId"],
+                        "uri": built_uri,
+                        "kind": kind,
+                        "relativePath": safe_rel,
+                        "byteSize": body["byteSize"],
+                        "checksumSha256": None,
+                        "ready": False,
+                        "verifiedAt": None,
+                        "retentionPinnedUntil": None,
+                    }
+                    _validate_contract(registry, CONTRACTS_DIR / "project-data-location-response.schema.json", created)
+                    state["locations"].insert(0, created)
+                    state["persistedCountByVersion"][ver] = state["persistedCountByVersion"].get(ver, 0) + 1
+                    if ver in ("2.1.0", "2.2.0"):
+                        state["failNextLocationsList"] = True
+                    _json(route, created, status=201)
                     return
 
                 if path == f"/v1/projects/{PROJECT_ID}/storage/locations/resolve":
@@ -749,9 +766,14 @@ def run_verification(
 
             _authenticate_and_open_file_explorer(page, base_url)
 
-            # 1) Kind filter check (all=2 -> dataset=1 -> all=2)
+            # 1) Canonical VF-CL-01 version badges on nested dataset & model URIs (must NOT show vsplits or vpacs-cxr)
             initial_count = page.locator('[data-testid^="inv-catalogue-item-"]').count()
             assert initial_count == 2, f"Expected 2 initial locations, got {initial_count}"
+            ds_v1_badge = page.locator(f'[data-testid="inv-location-version-{LOC_ID_V1}"]').inner_text()
+            model_v1_badge = page.locator(f'[data-testid="inv-location-version-{LOC_ID_MODEL}"]').inner_text()
+            assert ds_v1_badge == "v1.0.0", f"Dataset canonical version badge mismatch: {ds_v1_badge}"
+            assert model_v1_badge == "v1.0.0", f"Model canonical version badge mismatch: {model_v1_badge}"
+
             page.locator('[data-testid="inv-kind-filter-dataset"]').click()
             page.wait_for_function(
                 "() => document.querySelectorAll('[data-testid^=\"inv-catalogue-item-\"]').length === 1",
@@ -768,11 +790,13 @@ def run_verification(
             page.locator(f'[data-testid="inv-catalogue-open-{LOC_ID_V1}"]').click()
             page.locator('[data-testid="inv-replica-partial-error"]').wait_for(state="visible", timeout=5000)
             partial_a_sha = page.locator('[data-testid="inv-detail-sha256"]').inner_text()
+            partial_a_badge = page.locator('[data-testid="inv-detail-version-badge"]').inner_text()
             partial_a_err = page.locator('[data-testid="inv-replica-partial-error"]').inner_text()
             partial_a_counts_absent = page.locator('[data-testid="inv-detail-replica-counts"]').count() == 0
             assert partial_a_sha == "a" * 64, f"Metadata SHA lost on partial failure: {partial_a_sha}"
-            assert "503 NET-0503" in partial_a_err, f"Unexpected partial error text: {partial_a_err}"
-            assert partial_a_counts_absent, "Replica counts must not be fabricated during partial failure"
+            assert partial_a_badge == "v1.0.0", f"Detail badge mismatch: {partial_a_badge}"
+            assert "503 NET-0503" in partial_a_err
+            assert partial_a_counts_absent
 
             page.locator('[data-testid="inv-replica-retry-btn"]').click()
             page.locator('[data-testid="inv-detail-replica-counts"]').wait_for(state="visible", timeout=5000)
@@ -780,43 +804,49 @@ def run_verification(
             assert "ready: 2" in recovered_counts_text and "stale: 1" in recovered_counts_text
             assert page.locator('[data-testid="inv-replica-partial-error"]').count() == 0
 
-            # 3) Upload + Version (v2.0.0) via real file picker, 503 transient error + identical Idempotency-Key retry -> 201
-            file_bytes = b"saintvision-vf-gm-03-dataset-v2-payload"
+            # 3) Binary file picker (FF 00 80 41 -> raw SHA-256) + nested path + pre-commit 503 retry -> 201
             page.locator('[data-testid="inv-upload-file-input"]').set_input_files(
-                {"name": "train-v2.parquet", "mimeType": "application/octet-stream", "buffer": file_bytes}
+                {"name": "train-v2.bin", "mimeType": "application/octet-stream", "buffer": BINARY_SAMPLE_BYTES}
             )
-            page.locator('[data-testid="inv-upload-local-preview"]').wait_for(state="visible", timeout=5000)
-            assert page.locator('[data-testid="inv-upload-path-input"]').input_value() == "train-v2.parquet"
-            assert page.locator('[data-testid="inv-upload-size-input"]').input_value() == str(len(file_bytes))
+            page.locator('[data-testid="inv-upload-local-sha256"]').wait_for(state="visible", timeout=5000)
+            observed_binary_sha = page.locator('[data-testid="inv-upload-local-sha256"]').inner_text()
+            assert observed_binary_sha == EXPECTED_BINARY_SHA256, (
+                f"Binary SHA-256 mismatch: expected {EXPECTED_BINARY_SHA256}, got {observed_binary_sha}"
+            )
+            assert page.locator('[data-testid="inv-upload-size-input"]').input_value() == "4"
+            # Set nested relative path to verify canonical build_uri preserves parent directories
+            page.locator('[data-testid="inv-upload-path-input"]').fill("nested/v2/train-v2.bin")
             page.locator('[data-testid="inv-upload-name-input"]').fill("chest-xray-qa")
             page.locator('[data-testid="inv-upload-version-input"]').fill("2.0.0")
 
-            # Attempt 1 -> 503 transient failure
+            # Attempt 1 -> 503 transient pre-commit failure
             page.locator('[data-testid="inv-upload-submit-btn"]').click()
             page.locator('[data-testid="inv-upload-error"]').wait_for(state="visible", timeout=5000)
             v2_retry_err = page.locator('[data-testid="inv-upload-error"]').inner_text()
             assert "503 NET-0503" in v2_retry_err
 
-            # Attempt 2 -> identical retry MUST reuse same Idempotency-Key and commit 201
+            # Attempt 2 -> identical pre-commit retry MUST reuse same Idempotency-Key and commit 201
             page.locator('[data-testid="inv-upload-submit-btn"]').click()
             page.locator('[data-testid="inv-upload-success"]').wait_for(state="visible", timeout=5000)
             v2_receipt_text = page.locator('[data-testid="inv-upload-success"]').inner_text()
-            assert "inv://datasets/chest-xray-qa/2.0.0/train-v2.parquet" in v2_receipt_text
+            expected_v2_uri = "inv://datasets/chest-xray-qa@2.0.0/nested/v2/train-v2.bin"
+            assert expected_v2_uri in v2_receipt_text and "(v2.0.0)" in v2_receipt_text, v2_receipt_text
             assert len(state["v2IdempotencyKeys"]) == 2
-            assert state["v2IdempotencyKeys"][0] == state["v2IdempotencyKeys"][1], (
-                f"Idempotency-Key must be reused on identical retry: {state['v2IdempotencyKeys']}"
-            )
-            assert page.locator(f'[data-testid="inv-location-version-{LOC_ID_V1}"]').inner_text() == "v1.0.0"
+            assert state["v2IdempotencyKeys"][0] == state["v2IdempotencyKeys"][1]
+            assert state["postCountByVersion"].get("2.0.0") == 2
+            assert state["persistedCountByVersion"].get("2.0.0") == 1
             assert page.locator(f'[data-testid="inv-location-version-{LOC_ID_V2}"]').inner_text() == "v2.0.0"
 
-            # 4) Error handling: 409 GRAPH-0002 duplicate URI + 403 AUTH-0030 permission denied (key rotates on change)
+            # 4) Error handling: 409 GRAPH-0002 duplicate existing URI (splits/train.parquet v1.0.0) + 403 AUTH-0030
+            page.locator('[data-testid="inv-upload-path-input"]').fill("splits/train.parquet")
             page.locator('[data-testid="inv-upload-version-input"]').fill("1.0.0")
             page.locator('[data-testid="inv-upload-submit-btn"]').click()
             page.locator('[data-testid="inv-upload-error"]').wait_for(state="visible", timeout=5000)
             err_409_text = page.locator('[data-testid="inv-upload-error"]').inner_text()
             assert "409 GRAPH-0002" in err_409_text
-            assert state["allPostKeys"][-1] != state["v2IdempotencyKeys"][0], "Idempotency-Key must rotate after commit/change"
+            assert state["allPostKeys"][-1] != state["v2IdempotencyKeys"][0]
 
+            page.locator('[data-testid="inv-upload-path-input"]').fill("nested/v2/train-v2.bin")
             page.locator('[data-testid="inv-upload-version-input"]').fill("3.0.0")
             page.locator('[data-testid="inv-upload-submit-btn"]').click()
             page.wait_for_function(
@@ -826,23 +856,69 @@ def run_verification(
             err_403_text = page.locator('[data-testid="inv-upload-error"]').inner_text()
             assert "403 AUTH-0030" in err_403_text
 
-            # 5) Partial failure B: Upload POST 201 succeeds while post-upload list refresh fails 503
+            # 5) Partial failure B1 (Codex finding 1): POST 201 + refresh 503 -> Enter on unchanged submit
+            #    MUST retry ONLY read-only GET (1 total POST, 1 persisted row, 0 spurious 409) and clear warning
             page.locator('[data-testid="inv-upload-version-input"]').fill("2.1.0")
             page.locator('[data-testid="inv-upload-submit-btn"]').click()
             page.locator('[data-testid="inv-upload-partial-warning"]').wait_for(state="visible", timeout=5000)
-            partial_b_warning = page.locator('[data-testid="inv-upload-partial-warning"]').inner_text()
-            partial_b_receipt = page.locator('[data-testid="inv-upload-success"]').inner_text()
-            assert "503 NET-0503" in partial_b_warning
-            assert "inv://datasets/chest-xray-qa/2.1.0/train-v2.parquet" in partial_b_receipt
+            partial_b1_warning = page.locator('[data-testid="inv-upload-partial-warning"]').inner_text()
+            partial_b1_receipt = page.locator('[data-testid="inv-upload-success"]').inner_text()
+            assert "503 NET-0503" in partial_b1_warning
+            assert "inv://datasets/chest-xray-qa@2.1.0/nested/v2/train-v2.bin" in partial_b1_receipt
+            assert page.locator('[data-testid="inv-upload-refresh-retry-btn"]').is_visible()
             assert page.locator(f'[data-testid="inv-catalogue-item-{LOC_ID_V21}"]').is_visible()
 
-            # 6) Contrast verification (Dark & Light >= 4.5:1)
+            gets_before_enter = state["listGetCount"]
+            submit_btn = page.locator('[data-testid="inv-upload-submit-btn"]')
+            submit_btn.focus()
+            page.keyboard.press("Enter")
+            page.locator('[data-testid="inv-upload-partial-warning"]').wait_for(state="detached", timeout=5000)
+            assert state["listGetCount"] == gets_before_enter + 1, "Unchanged Enter must issue read-only GET recovery"
+            assert state["postCountByVersion"].get("2.1.0") == 1, "Unchanged Enter must NOT issue a second POST"
+            assert state["persistedCountByVersion"].get("2.1.0") == 1
+            assert page.locator('[data-testid="inv-upload-error"]').count() == 0, "No spurious 409 allowed"
+
+            # Second Enter on already-recovered unchanged form must STILL issue zero POSTs and zero 409
+            submit_btn.focus()
+            page.keyboard.press("Enter")
+            page.locator('[data-testid="inv-upload-already-committed-status"]').wait_for(state="visible", timeout=5000)
+            assert state["postCountByVersion"].get("2.1.0") == 1
+            assert page.locator('[data-testid="inv-upload-error"]').count() == 0
+
+            # 6) Partial failure B2: POST 201 + refresh 503 -> separate top-level "목록 새로고침" clears warning,
+            #    unchanged Enter stays read-only (1 POST), and intentional new version 2.3.0 commits cleanly
+            page.locator('[data-testid="inv-upload-version-input"]').fill("2.2.0")
+            page.locator('[data-testid="inv-upload-submit-btn"]').click()
+            page.locator('[data-testid="inv-upload-partial-warning"]').wait_for(state="visible", timeout=5000)
+            assert state["postCountByVersion"].get("2.2.0") == 1
+            assert state["persistedCountByVersion"].get("2.2.0") == 1
+
+            page.locator('[data-testid="inv-catalogue-refresh-btn"]').click()
+            page.locator('[data-testid="inv-upload-partial-warning"]').wait_for(state="detached", timeout=5000)
+            submit_btn.focus()
+            page.keyboard.press("Enter")
+            page.locator('[data-testid="inv-upload-already-committed-status"]').wait_for(state="visible", timeout=5000)
+            assert state["postCountByVersion"].get("2.2.0") == 1
+            assert page.locator('[data-testid="inv-upload-error"]').count() == 0
+
+            # Intentional new submission 2.3.0 MUST send a fresh POST with rotated key
+            page.locator('[data-testid="inv-upload-version-input"]').fill("2.3.0")
+            page.locator('[data-testid="inv-upload-submit-btn"]').click()
+            page.wait_for_function(
+                "() => (document.querySelector('[data-testid=\"inv-upload-success\"]')?.textContent || '').includes('chest-xray-qa@2.3.0')",
+                timeout=5000,
+            )
+            assert state["postCountByVersion"].get("2.3.0") == 1
+            assert state["persistedCountByVersion"].get("2.3.0") == 1
+            assert page.locator(f'[data-testid="inv-location-version-{LOC_ID_V23}"]').inner_text() == "v2.3.0"
+
+            # 7) Contrast verification (Dark & Light >= 4.5:1)
             contrast = _measure_contrast(page)
             assert contrast["darkMinRatio"] >= 4.5 and contrast["lightMinRatio"] >= 4.5, (
                 f"Contrast below 4.5:1: {contrast}"
             )
 
-            # 7) Viewport responsiveness matrix
+            # 8) Viewport responsiveness matrix
             viewport_metrics: dict[str, Any] = {}
             for vw, vh in [(1280, 800), (1440, 900)]:
                 m = _measure_root_fit(page, vw, vh)
@@ -871,7 +947,7 @@ def run_verification(
     assert len(page_errors) == 0, f"Page errors: {page_errors}"
 
     return {
-        "schemaVersion": "1.0.0",
+        "schemaVersion": "1.1.0",
         "scope": "vf-gm-03-file-explorer-inv-ux",
         "cardId": "VF-GM-03",
         "generatedAtUtc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
@@ -886,19 +962,30 @@ def run_verification(
         "expectedInjectedHttpErrorConsoleCount": injected_http_error_console_count,
         "pageErrors": page_errors,
         "results": {
-            "catalogueAndFilter": {
+            "catalogueAndCanonicalVersions": {
                 "initialLocationCount": initial_count,
                 "datasetFilterCount": dataset_only_count,
+                "datasetV1Uri": fixtures["initialLocations"][0]["uri"],
+                "datasetV1VersionBadge": ds_v1_badge,
+                "modelV1Uri": fixtures["initialLocations"][1]["uri"],
+                "modelV1VersionBadge": model_v1_badge,
                 "postRequestBodiesSchemaValidated": state["postRequestBodiesValidated"],
             },
+            "binaryDigestPreview": {
+                "filePickedName": "train-v2.bin",
+                "rawBytesHex": BINARY_SAMPLE_BYTES.hex(),
+                "expectedRawSha256": EXPECTED_BINARY_SHA256,
+                "observedUiSha256": observed_binary_sha,
+                "matchesExactRawBytes": observed_binary_sha == EXPECTED_BINARY_SHA256,
+            },
             "uploadAndVersionJourney": {
-                "filePickedName": "train-v2.parquet",
-                "filePickedBytes": len(file_bytes),
                 "v2RetryError": v2_retry_err,
-                "v2IdempotencyKeyReusedAcrossRetry": True,
+                "v2IdempotencyKeyReusedAcrossPreCommitRetry": True,
                 "v2IdempotencyKeyCount": len(state["v2IdempotencyKeys"]),
                 "v2Receipt": v2_receipt_text,
-                "distinctKeysRotatedOnChange": len(set(state["allPostKeys"])) >= 4,
+                "postCountByVersion": state["postCountByVersion"],
+                "persistedCountByVersion": state["persistedCountByVersion"],
+                "distinctKeysRotatedOnChange": len(set(state["allPostKeys"])) == len(state["allPostKeys"]) - 1,
             },
             "errorHandling": {
                 "duplicate409Alert": err_409_text,
@@ -910,9 +997,18 @@ def run_verification(
                 "resolveOkReplicaFailAlert": partial_a_err,
                 "replicaRetryRecovered": True,
                 "replicaRequestsForV1": state["replicaRequestsForV1"],
-                "upload201RefreshFailReceiptPreserved": True,
-                "upload201RefreshFailItemVisible": True,
-                "upload201RefreshFailWarning": partial_b_warning,
+                "post201Refresh503EnterRecovery": {
+                    "warningClearedAfterReadOnlyGet": True,
+                    "v21PostCount": state["postCountByVersion"].get("2.1.0"),
+                    "v21PersistedCount": state["persistedCountByVersion"].get("2.1.0"),
+                    "spurious409Absent": True,
+                },
+                "post201Refresh503TopRefreshRecovery": {
+                    "warningClearedAfterTopRefresh": True,
+                    "v22PostCount": state["postCountByVersion"].get("2.2.0"),
+                    "v22PersistedCount": state["persistedCountByVersion"].get("2.2.0"),
+                    "subsequentNewVersion230Committed": state["persistedCountByVersion"].get("2.3.0") == 1,
+                },
             },
             "viewportMatrix": viewport_metrics,
             "themeContrast": contrast,

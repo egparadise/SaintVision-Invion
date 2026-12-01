@@ -13,7 +13,9 @@ import { calculateSha256 } from '@/shared/utils/crypto';
 export interface InvCatalogueUploadPanelProps {
   projectId: string;
   defaultRunId?: string;
+  catalogueSyncedSeq?: number;
   onCatalogued: (location: ProjectDataLocation) => Promise<{ refreshError?: string }>;
+  onRetryCatalogueRefresh: (location: ProjectDataLocation) => Promise<{ refreshError?: string }>;
 }
 
 function generateIdempotencyKey(): string {
@@ -27,10 +29,20 @@ function generateIdempotencyKey(): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+async function readOriginalFileBytes(file: File): Promise<Uint8Array> {
+  if (typeof file.arrayBuffer === 'function') {
+    return new Uint8Array(await file.arrayBuffer());
+  }
+  const buf = await new Response(file).arrayBuffer();
+  return new Uint8Array(buf);
+}
+
 export const InvCatalogueUploadPanel: React.FC<InvCatalogueUploadPanelProps> = ({
   projectId,
   defaultRunId = '',
+  catalogueSyncedSeq = 0,
   onCatalogued,
+  onRetryCatalogueRefresh,
 }) => {
   const [contributions, setContributions] = useState<StorageContribution[]>([]);
   const [contribLoading, setContribLoading] = useState(false);
@@ -49,16 +61,25 @@ export const InvCatalogueUploadPanel: React.FC<InvCatalogueUploadPanelProps> = (
   const [selectedFileName, setSelectedFileName] = useState<string | null>(null);
 
   const [submitting, setSubmitting] = useState(false);
+  const [refreshRetrying, setRefreshRetrying] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [partialWarning, setPartialWarning] = useState<string | null>(null);
+  const [alreadyCommittedNotice, setAlreadyCommittedNotice] = useState<string | null>(null);
   const [receipt, setReceipt] = useState<ProjectDataLocation | null>(null);
 
-  // Preserve Idempotency-Key across identical retries; rotate when payload changes or after commit
+  // Track confirmed 201 payload fingerprint so an unchanged committed form NEVER issues a second POST
+  const [committedSubmission, setCommittedSubmission] = useState<{
+    fingerprint: string;
+    location: ProjectDataLocation;
+  } | null>(null);
+
+  // Preserve Idempotency-Key across identical pre-commit retries; rotate on change or after 201 commit
   const idempotencyRef = useRef<{ fingerprint: string; key: string }>({
     fingerprint: '',
     key: generateIdempotencyKey(),
   });
   const [lastSubmittedKey, setLastSubmittedKey] = useState<string>('');
+  const lastSyncedSeqRef = useRef<number>(catalogueSyncedSeq);
 
   const loadContributions = useCallback(async (signal?: AbortSignal) => {
     setContribLoading(true);
@@ -95,32 +116,66 @@ export const InvCatalogueUploadPanel: React.FC<InvCatalogueUploadPanelProps> = (
     }
   }, [defaultRunId, runId]);
 
+  // When an external/top-level catalogue GET refresh succeeds, clear any stale post-upload partial warning
+  useEffect(() => {
+    if (catalogueSyncedSeq > lastSyncedSeqRef.current) {
+      lastSyncedSeqRef.current = catalogueSyncedSeq;
+      setPartialWarning(null);
+    }
+  }, [catalogueSyncedSeq]);
+
   const activeContributions = useMemo(
     () => contributions.filter((c) => c.status === 'active'),
     [contributions]
   );
 
+  const handleFieldEdited = () => {
+    setAlreadyCommittedNotice(null);
+  };
+
   const handleFilePick = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
+    handleFieldEdited();
     setSelectedFileName(file.name);
     setRelativePath(file.name);
     setByteSizeInput(String(file.size));
     setSubmitError(null);
     setPartialWarning(null);
     try {
-      const text = await file.text();
-      const digest = await calculateSha256(text);
+      const rawBytes = await readOriginalFileBytes(file);
+      const digest = await calculateSha256(rawBytes);
       setSelectedLocalHash(digest);
     } catch {
       setSelectedLocalHash(null);
     }
   };
 
+  const handleRetryRefresh = useCallback(
+    async (targetLocation: ProjectDataLocation) => {
+      setRefreshRetrying(true);
+      setSubmitError(null);
+      try {
+        const outcome = await onRetryCatalogueRefresh(targetLocation);
+        if (outcome.refreshError) {
+          setPartialWarning(
+            `카탈로그 등록(${targetLocation.uri})은 서버에 반영되었으나 목록 새로고침에 실패했습니다: ${outcome.refreshError}`
+          );
+        } else {
+          setPartialWarning(null);
+          setAlreadyCommittedNotice(null);
+        }
+      } finally {
+        setRefreshRetrying(false);
+      }
+    },
+    [onRetryCatalogueRefresh]
+  );
+
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     setSubmitError(null);
-    setPartialWarning(null);
+    setAlreadyCommittedNotice(null);
 
     const parsedBytes = Number(byteSizeInput.trim());
     if (!byteSizeInput.trim() || !Number.isSafeInteger(parsedBytes) || parsedBytes < 0) {
@@ -149,6 +204,24 @@ export const InvCatalogueUploadPanel: React.FC<InvCatalogueUploadPanelProps> = (
     }
 
     const fingerprint = JSON.stringify({ projectId, ...validatedPayload });
+
+    // Post-commit guard: an unchanged already-confirmed 201 submission must NEVER issue a second POST.
+    // If post-commit list refresh failed, retry ONLY the read-only GET refresh and clear the warning on recovery.
+    if (committedSubmission && committedSubmission.fingerprint === fingerprint) {
+      if (partialWarning) {
+        await handleRetryRefresh(committedSubmission.location);
+      } else {
+        setAlreadyCommittedNotice(
+          `동일한 항목(${committedSubmission.location.uri})은 이미 등록되었습니다. 새 버전을 등록하려면 버전 또는 경로를 변경하세요.`
+        );
+      }
+      return;
+    }
+
+    // New/changed submission: clear previous post-commit state and use pre-commit retry key logic
+    setPartialWarning(null);
+    setCommittedSubmission(null);
+
     if (idempotencyRef.current.fingerprint !== fingerprint) {
       idempotencyRef.current = {
         fingerprint,
@@ -166,7 +239,8 @@ export const InvCatalogueUploadPanel: React.FC<InvCatalogueUploadPanelProps> = (
         keyToUse
       );
       setReceipt(created);
-      // Rotate idempotency key after confirmed 201 creation
+      setCommittedSubmission({ fingerprint, location: created });
+      // Rotate idempotency key after confirmed 201 creation so subsequent new submissions get a fresh key
       idempotencyRef.current = { fingerprint: '', key: generateIdempotencyKey() };
 
       const refreshOutcome = await onCatalogued(created);
@@ -174,9 +248,11 @@ export const InvCatalogueUploadPanel: React.FC<InvCatalogueUploadPanelProps> = (
         setPartialWarning(
           `카탈로그 등록(${created.uri})은 서버에 반영되었으나 목록 새로고침에 실패했습니다: ${refreshOutcome.refreshError}`
         );
+      } else {
+        setPartialWarning(null);
       }
     } catch (err) {
-      // Retain idempotency key for safe identical retry after transient failure
+      // Retain idempotency key for safe identical pre-commit retry after transient failure
       setSubmitError(
         formatStorageProblemMessage(err, '프로젝트 저장소 카탈로그 등록에 실패했습니다.')
       );
@@ -208,6 +284,8 @@ export const InvCatalogueUploadPanel: React.FC<InvCatalogueUploadPanelProps> = (
     maxWidth: '100%',
   };
 
+  const receiptVersion = receipt ? extractInvUriVersion(receipt.uri) : null;
+
   return (
     <section
       data-testid="inv-catalogue-upload-panel"
@@ -236,10 +314,10 @@ export const InvCatalogueUploadPanel: React.FC<InvCatalogueUploadPanelProps> = (
       >
         <div>
           <h3 style={{ margin: 0, fontSize: '0.875rem', fontWeight: 700, color: 'var(--color-text-primary)' }}>
-            📤 inv:// 카탈로그 등록 / 새 버전 업로드
+            📤 inv:// 카탈로그 등록 / 새 버전 등록
           </h3>
           <p style={{ margin: '2px 0 0 0', fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>
-            활성 기여 폴더의 파일을 프로젝트 <code>inv://</code> 네임스페이스 버전으로 등록합니다 (Idempotency-Key 필수).
+            활성 기여 폴더의 파일 메타데이터를 프로젝트 <code>inv://</code> 네임스페이스 버전으로 등록합니다 (Idempotency-Key 필수).
           </p>
         </div>
         <button
@@ -305,7 +383,10 @@ export const InvCatalogueUploadPanel: React.FC<InvCatalogueUploadPanelProps> = (
             data-testid="inv-upload-contribution-select"
             aria-label="기여 저장소"
             value={contributionId}
-            onChange={(e) => setContributionId(e.target.value)}
+            onChange={(e) => {
+              handleFieldEdited();
+              setContributionId(e.target.value);
+            }}
             style={inputStyle}
           >
             <option value="">활성 기여 저장소 선택</option>
@@ -323,7 +404,10 @@ export const InvCatalogueUploadPanel: React.FC<InvCatalogueUploadPanelProps> = (
             data-testid="inv-upload-kind-select"
             aria-label="네임스페이스 유형"
             value={kind}
-            onChange={(e) => setKind(e.target.value as ProjectLocationKind)}
+            onChange={(e) => {
+              handleFieldEdited();
+              setKind(e.target.value as ProjectLocationKind);
+            }}
             style={inputStyle}
           >
             <option value="dataset">dataset (inv://datasets/...)</option>
@@ -339,7 +423,10 @@ export const InvCatalogueUploadPanel: React.FC<InvCatalogueUploadPanelProps> = (
             type="text"
             data-testid="inv-upload-path-input"
             value={relativePath}
-            onChange={(e) => setRelativePath(e.target.value)}
+            onChange={(e) => {
+              handleFieldEdited();
+              setRelativePath(e.target.value);
+            }}
             placeholder="예: splits/train.parquet"
             style={inputStyle}
           />
@@ -353,7 +440,10 @@ export const InvCatalogueUploadPanel: React.FC<InvCatalogueUploadPanelProps> = (
             step={1}
             data-testid="inv-upload-size-input"
             value={byteSizeInput}
-            onChange={(e) => setByteSizeInput(e.target.value)}
+            onChange={(e) => {
+              handleFieldEdited();
+              setByteSizeInput(e.target.value);
+            }}
             placeholder="예: 1024"
             style={inputStyle}
           />
@@ -367,7 +457,10 @@ export const InvCatalogueUploadPanel: React.FC<InvCatalogueUploadPanelProps> = (
                 type="text"
                 data-testid="inv-upload-name-input"
                 value={name}
-                onChange={(e) => setName(e.target.value)}
+                onChange={(e) => {
+                  handleFieldEdited();
+                  setName(e.target.value);
+                }}
                 placeholder="예: chest-xray-qa"
                 style={inputStyle}
               />
@@ -378,7 +471,10 @@ export const InvCatalogueUploadPanel: React.FC<InvCatalogueUploadPanelProps> = (
                 type="text"
                 data-testid="inv-upload-version-input"
                 value={version}
-                onChange={(e) => setVersion(e.target.value)}
+                onChange={(e) => {
+                  handleFieldEdited();
+                  setVersion(e.target.value);
+                }}
                 placeholder="예: 1.0.0"
                 style={inputStyle}
               />
@@ -393,7 +489,10 @@ export const InvCatalogueUploadPanel: React.FC<InvCatalogueUploadPanelProps> = (
               type="text"
               data-testid="inv-upload-workspace-id-input"
               value={workspaceId}
-              onChange={(e) => setWorkspaceId(e.target.value)}
+              onChange={(e) => {
+                handleFieldEdited();
+                setWorkspaceId(e.target.value);
+              }}
               placeholder="wsp_..."
               style={inputStyle}
             />
@@ -408,7 +507,10 @@ export const InvCatalogueUploadPanel: React.FC<InvCatalogueUploadPanelProps> = (
                 type="text"
                 data-testid="inv-upload-run-id-input"
                 value={runId}
-                onChange={(e) => setRunId(e.target.value)}
+                onChange={(e) => {
+                  handleFieldEdited();
+                  setRunId(e.target.value);
+                }}
                 placeholder="run_..."
                 style={inputStyle}
               />
@@ -419,7 +521,10 @@ export const InvCatalogueUploadPanel: React.FC<InvCatalogueUploadPanelProps> = (
                 type="text"
                 data-testid="inv-upload-artifact-id-input"
                 value={artifactId}
-                onChange={(e) => setArtifactId(e.target.value)}
+                onChange={(e) => {
+                  handleFieldEdited();
+                  setArtifactId(e.target.value);
+                }}
                 placeholder="art_..."
                 style={inputStyle}
               />
@@ -431,19 +536,19 @@ export const InvCatalogueUploadPanel: React.FC<InvCatalogueUploadPanelProps> = (
           <button
             type="submit"
             data-testid="inv-upload-submit-btn"
-            disabled={submitting}
+            disabled={submitting || refreshRetrying}
             style={{
               padding: '7px 14px',
               fontSize: '0.75rem',
               fontWeight: 600,
               borderRadius: '6px',
               border: '1px solid transparent',
-              backgroundColor: submitting ? 'var(--color-bg-surface)' : 'var(--color-brand-primary-bg)',
-              color: submitting ? 'var(--color-text-muted)' : 'var(--color-brand-primary-fg)',
-              cursor: submitting ? 'not-allowed' : 'pointer',
+              backgroundColor: submitting || refreshRetrying ? 'var(--color-bg-surface)' : 'var(--color-brand-primary-bg)',
+              color: submitting || refreshRetrying ? 'var(--color-text-muted)' : 'var(--color-brand-primary-fg)',
+              cursor: submitting || refreshRetrying ? 'not-allowed' : 'pointer',
             }}
           >
-            {submitting ? '등록 중…' : '카탈로그에 등록'}
+            {submitting ? '등록 중…' : refreshRetrying ? '목록 재조회 중…' : '카탈로그에 등록'}
           </button>
         </div>
       </form>
@@ -456,8 +561,8 @@ export const InvCatalogueUploadPanel: React.FC<InvCatalogueUploadPanelProps> = (
           선택 파일: <strong>{selectedFileName}</strong>
           {selectedLocalHash && (
             <>
-              {' '}· 클라이언트 미리보기 SHA-256 (서버 검증 아님):{' '}
-              <code>{selectedLocalHash}</code>
+              {' '}· 클라이언트 원본 바이트 SHA-256 미리보기 (서버 검증 아님):{' '}
+              <code data-testid="inv-upload-local-sha256">{selectedLocalHash}</code>
             </>
           )}
         </div>
@@ -502,9 +607,51 @@ export const InvCatalogueUploadPanel: React.FC<InvCatalogueUploadPanelProps> = (
             color: 'var(--color-status-degraded)',
             fontSize: '0.75rem',
             overflowWrap: 'anywhere',
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '8px',
           }}
         >
-          ⚠️ 부분 실패: {partialWarning}
+          <span>⚠️ 부분 실패: {partialWarning}</span>
+          {committedSubmission && (
+            <button
+              type="button"
+              data-testid="inv-upload-refresh-retry-btn"
+              disabled={refreshRetrying}
+              onClick={() => void handleRetryRefresh(committedSubmission.location)}
+              style={{
+                padding: '4px 10px',
+                fontSize: '0.75rem',
+                borderRadius: '4px',
+                border: '1px solid var(--color-status-degraded)',
+                backgroundColor: 'var(--color-bg-subtle)',
+                color: 'var(--color-status-degraded)',
+                cursor: refreshRetrying ? 'not-allowed' : 'pointer',
+              }}
+            >
+              {refreshRetrying ? '재조회 중…' : '목록 다시 불러오기'}
+            </button>
+          )}
+        </div>
+      )}
+
+      {alreadyCommittedNotice && (
+        <div
+          role="status"
+          data-testid="inv-upload-already-committed-status"
+          style={{
+            padding: '8px 10px',
+            borderRadius: '6px',
+            backgroundColor: 'var(--color-bg-surface)',
+            border: '1px solid var(--color-border-strong)',
+            color: 'var(--color-text-secondary)',
+            fontSize: '0.75rem',
+            overflowWrap: 'anywhere',
+          }}
+        >
+          ℹ️ {alreadyCommittedNotice}
         </div>
       )}
 
@@ -523,7 +670,7 @@ export const InvCatalogueUploadPanel: React.FC<InvCatalogueUploadPanelProps> = (
           }}
         >
           ✔ 카탈로그 등록 접수: <code>{receipt.uri}</code>
-          {extractInvUriVersion(receipt.uri) ? ` (v${extractInvUriVersion(receipt.uri)})` : ''} ·{' '}
+          {receiptVersion ? ` (v${receiptVersion})` : ''} ·{' '}
           {receipt.byteSize} bytes · locationId: <code>{receipt.locationId}</code> (현재 바이트 가용성은 실행 시 재검증 필요)
         </div>
       )}
