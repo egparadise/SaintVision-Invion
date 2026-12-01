@@ -6,6 +6,9 @@ import sqlite3
 
 from tools.check_fleet5_authority_replacement_r2 import ceremony_outputs, digest, plan_digest, validate_plan
 
+LEDGER_TABLES = {"ceremony_event", "ceremony_conflict"}
+INCOMPLETE_LEDGER = "Legacy or incomplete ledger requires independent reconciliation"
+
 
 def _expected(plan):
     # Reviewed public p02 fixture. R2 deliberately excludes ceremony outputs from plan_digest.
@@ -39,8 +42,8 @@ def _prepare(db):
     tables = {row[0] for row in db.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('ceremony_event','ceremony_conflict')"
     )}
-    if tables and len(tables) != 2:
-        raise ValueError("Legacy or incomplete ledger requires independent reconciliation")
+    if tables and tables != LEDGER_TABLES:
+        raise ValueError(INCOMPLETE_LEDGER)
     db.execute("""CREATE TABLE IF NOT EXISTS ceremony_event (
         plan TEXT NOT NULL, event_id TEXT NOT NULL, subject TEXT NOT NULL, fingerprint TEXT NOT NULL,
         PRIMARY KEY(plan, event_id), UNIQUE(plan, subject))""")
@@ -135,7 +138,11 @@ def _inspect(path, plan):
               "zeroObservations": [], "conflicts": [], "reconciled": []}
     with _transaction(path, plan, False) as (db, binding):
         tables = {name for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        if "ceremony_event" not in tables and "ceremony_conflict" not in tables:
+        present = tables & LEDGER_TABLES
+        if not present:
+            return result
+        if present != LEDGER_TABLES:
+            result.update(state="unavailable", reason=INCOMPLETE_LEDGER)
             return result
         events = db.execute("SELECT event_id,subject,fingerprint FROM ceremony_event WHERE plan=? ORDER BY subject",
                             (binding,)).fetchall()

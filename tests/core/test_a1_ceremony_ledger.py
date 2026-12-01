@@ -120,16 +120,37 @@ def test_plan_alteration(ceremony, alter):
     with sqlite3.connect(path) as db:
         assert db.execute("SELECT count(*) FROM ceremony_conflict").fetchone() == (0,)
 
-def test_legacy_observations_require_reconciliation(ceremony):
-    path, plan, _ = ceremony
+@pytest.mark.parametrize("missing", ["ceremony_conflict", "ceremony_event"])
+def test_legacy_observations_require_reconciliation(ceremony, missing):
+    path, plan, owner = ceremony
     key = plan["newAuthority"]["caPublicKeySHA256"]
     ledger.record(path, plan, "key", "", key)
     with sqlite3.connect(path) as db:
-        db.execute("DROP TABLE ceremony_conflict")
+        db.execute(f"DROP TABLE {missing}")
+    before = path.read_bytes()
+    inspection = ledger.inspect(path, plan)
+    assert inspection == {
+        "hold": "HOLD_CUSTODY_UNRESOLVED", "state": "unavailable",
+        "reason": "Legacy or incomplete ledger requires independent reconciliation",
+        "ceremonyLog": None, "zeroObservations": [], "conflicts": [], "reconciled": [],
+    }
+    assert path.read_bytes() == before
     with pytest.raises(ValueError, match="reconciliation"):
         ledger.record(path, plan, "key", "", key)
     with pytest.raises(sqlite3.OperationalError):
         ledger.readback(path, plan)
+    fence.transfer(path, owner, "next", "token")
+    assert ledger.inspect(path, plan)["hold"] == "HOLD_WRITER_FENCE"
+
+
+def test_missing_database_still_requires_readback(ceremony):
+    path, plan, _ = ceremony
+    missing = path.with_name("missing-ledger")
+    result = ledger.inspect(missing, plan)
+    assert (result["state"], result["hold"], result["ceremonyLog"]) == (
+        "unavailable", "HOLD_DB_READBACK_REQUIRED", None)
+    assert "reason" not in result
+    assert not missing.exists()
 
 
 def test_zero_requires_explicit_observation(ceremony):
