@@ -80,10 +80,13 @@ def test_pc1_transactions(e1_database):
             conn.execute("""CREATE TABLE e1.test_authority (
                 tenant_id uuid PRIMARY KEY, holder text, generation bigint, binding jsonb, evidence jsonb,
                 read_at timestamptz DEFAULT now(), expires_at timestamptz DEFAULT now()+interval '2 minutes')""")
+            new_tenant = uuid4()
+            new_login = "e1_genesis_" + uuid4().hex
+            conn.execute("INSERT INTO fleet_writer.principals VALUES (%s,%s)", (new_login, new_tenant))
             for generation in (1, 7):
                 with pytest.raises(psycopg.errors.RaiseException, match="authenticated genesis unavailable"), conn.transaction():
-                    conn.execute("INSERT INTO fleet_writer.authority VALUES (%s,session_user,'other',%s)",
-                                 (uuid4(), generation))
+                    conn.execute("INSERT INTO fleet_writer.authority VALUES (%s,%s,'other',%s)",
+                                 (new_tenant, new_login, generation))
             assert conn.execute("SELECT count(*) FROM fleet_writer.authority").fetchone() == (1,)
         def membership():
             return [conn.execute("SELECT * FROM inv." + table).fetchall()
@@ -189,27 +192,43 @@ def test_pc1_transactions(e1_database):
                     conn.execute(psycopg.sql.SQL("SET LOCAL SESSION AUTHORIZATION {}").format(role))
                     with pytest.raises(psycopg.errors.RaiseException, match="stale or unauthorized"), conn.transaction():
                         transfer("first", 1, "second", operation)
+            # A provisioned same-tenant writer still needs to be the outgoing login.
+            conn.execute(psycopg.sql.SQL("GRANT SELECT, UPDATE ON fleet_writer.authority TO {}").format(role))
+            conn.execute(psycopg.sql.SQL("GRANT EXECUTE ON FUNCTION fleet_writer.authenticated_tenant() TO {}").format(role))
+            with conn.transaction(force_rollback=True):
+                conn.execute(psycopg.sql.SQL("SET LOCAL SESSION AUTHORIZATION {}").format(role))
+                assert conn.execute("SELECT fleet_writer.authenticated_tenant()::text").fetchone() == (tenant,)
+                with pytest.raises(psycopg.errors.RaiseException, match="unauthorized transfer"), conn.transaction():
+                    conn.execute("""UPDATE fleet_writer.authority
+                        SET holder='second', generation=2, transfer_id=%s, plan_digest=%s, fence_token=%s
+                        WHERE tenant_id=%s""", (operation, binding["planDigest"], binding["fenceToken"], tenant))
+                assert conn.execute("SELECT holder,generation FROM fleet_writer.authority WHERE tenant_id=%s",
+                                    (tenant,)).fetchone() == ("first", 1)
             assert conn.execute("SELECT count(*) FROM fleet_writer.transfer_journal").fetchone() == (0,)
 
         start = Barrier(2)
-        def compete():
+        def compete(transfer_id):
             with psycopg.connect(dsn, autocommit=True) as contender:
                 contender.execute("SELECT set_config('inv.tenant_id',%s,false)", (tenant,))
                 start.wait(timeout=10)
                 try:
                     contender.execute("SELECT fleet_writer.transfer(%s,'first',1,session_user,'second',%s,%s,%s)",
-                                      (tenant, operation, binding["planDigest"], binding["fenceToken"]))
+                                      (tenant, transfer_id, binding["planDigest"], binding["fenceToken"]))
                 except psycopg.errors.RaiseException as exc:
-                    assert "stale or unauthorized transfer" in str(exc)
+                    assert exc.diag.message_primary == "stale or unauthorized transfer"
                     return False
                 return True
 
+        transfer_ids = [uuid4(), uuid4()]
         with ThreadPoolExecutor(2) as workers:
-            results = [workers.submit(compete) for _ in range(2)]
-            assert sorted(result.result(timeout=15) for result in results) == [False, True]
-        assert conn.execute("SELECT count(*) FROM fleet_writer.transfer_journal").fetchone() == (1,)
+            futures = [workers.submit(compete, transfer_id) for transfer_id in transfer_ids]
+            outcomes = [future.result(timeout=15) for future in futures]
+        assert sorted(outcomes) == [False, True]
+        journal_ids = conn.execute("SELECT transfer_id FROM fleet_writer.transfer_journal").fetchall()
+        assert journal_ids == [(transfer_ids[outcomes.index(True)],)]
+        committed_transfer_id = journal_ids[0][0]
         with pytest.raises(psycopg.errors.UniqueViolation), conn.transaction():
-            transfer("second", 2, "third", operation)
+            transfer("second", 2, "third", committed_transfer_id)
         assert conn.execute("SELECT holder,generation FROM fleet_writer.authority").fetchone() == ("second", 2)
         assert conn.execute("""SELECT previous_holder,next_holder,actor=session_user,plan_digest,fence_token
             FROM fleet_writer.transfer_journal""").fetchone() == (
