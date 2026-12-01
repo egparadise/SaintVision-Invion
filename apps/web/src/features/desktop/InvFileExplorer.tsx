@@ -111,10 +111,10 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
       .catch((err) => {
         if (!controller.signal.aborted) {
           setError(
-            formatStorageProblemMessage(
+            `저장소 조회에 실패했습니다. (${formatStorageProblemMessage(
               err,
-              '저장소 조회에 실패했습니다. 로그인과 권한을 확인하세요.'
-            )
+              '로그인과 권한을 확인하세요.'
+            )})`
           );
         }
       })
@@ -152,10 +152,10 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
       } catch (err) {
         if (!controller.signal.aborted) {
           setError(
-            formatStorageProblemMessage(
+            `파일을 조회할 수 없습니다. (${formatStorageProblemMessage(
               err,
-              '파일을 조회할 수 없습니다. URI와 접근 권한을 확인하세요.'
-            )
+              'URI와 접근 권한을 확인하세요.'
+            )})`
           );
           setLoading(false);
         }
@@ -275,7 +275,9 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
       }
     } catch (err) {
       if (!controller.signal.aborted) {
-        setError(formatStorageProblemMessage(err, '다음 목록 조회에 실패했습니다.'));
+        setError(
+          `다음 목록 조회에 실패했습니다. (${formatStorageProblemMessage(err, '다시 시도하세요.')})`
+        );
       }
     } finally {
       if (!controller.signal.aborted) setLoading(false);

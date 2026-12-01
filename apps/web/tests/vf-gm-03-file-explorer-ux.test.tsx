@@ -418,4 +418,20 @@ describe('VF-GM-03: File Explorer and inv:// Upload, Version, Error, and Partial
     expect(container.querySelector('[data-testid="inv-upload-error"]')?.textContent).toContain('403 AUTH-0030');
     expect(container.querySelectorAll('[data-testid^="inv-catalogue-item-"]').length).toBe(1);
   });
+
+  it('preserves canonical Korean catalogue failure prefix alongside RFC 9457 401 code on unauthorized load', async () => {
+    vi.spyOn(fabricObservation, 'locations').mockRejectedValueOnce(
+      makeProblem(401, 'AUTH-0001', 'Unauthorized', 'Invalid bearer token')
+    );
+
+    await act(async () => {
+      root.render(<InvFileExplorer />);
+      await Promise.resolve();
+    });
+
+    const alert = container.querySelector('[data-testid="inv-catalogue-error"]');
+    expect(alert?.getAttribute('role')).toBe('alert');
+    expect(alert?.textContent).toContain('저장소 조회에 실패했습니다.');
+    expect(alert?.textContent).toContain('401 AUTH-0001');
+  });
 });
