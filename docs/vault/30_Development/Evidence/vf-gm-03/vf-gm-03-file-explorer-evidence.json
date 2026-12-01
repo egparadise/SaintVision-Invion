@@ -1,0 +1,196 @@
+{
+  "schemaVersion": "1.0.0",
+  "scope": "vf-gm-03-file-explorer-inv-ux",
+  "cardId": "VF-GM-03",
+  "generatedAtUtc": "2026-12-01T12:14:00.331785+00:00",
+  "status": "PASS_MOCK_CONTRACT_BROWSER_VERIFICATION",
+  "mockContractOnly": true,
+  "realUserOrHardwareAcceptance": false,
+  "provenance": {
+    "sourceRevision": "05f034b6a10e3b73db0f26a165dd26d448721aaa",
+    "cleanCheckout": true,
+    "dirtyPaths": [],
+    "toolPath": "tools/verify_vf_gm_03_file_explorer_browser.py",
+    "toolSha256": "0ae413edb2665196747f537f99588be35825cdf37bab47d6247e43611e4f858c",
+    "productEntryPath": "apps/web/index.html -> apps/web/src/main.tsx -> apps/web/src/app/App.tsx -> DesktopShell -> InvFileExplorer",
+    "runContext": "standalone-vf-gm-03-on-bdac371d"
+  },
+  "validatedSchemas": [
+    "contracts/contribution-page-response.schema.json",
+    "contracts/node-page-response.schema.json",
+    "contracts/project-data-location-page-response.schema.json",
+    "contracts/project-data-location-request.schema.json",
+    "contracts/project-data-location-response.schema.json",
+    "contracts/project-list-response.schema.json",
+    "contracts/project-workspaces-response.schema.json",
+    "contracts/v1alpha1/core.schema.json#/$defs/ControlRunPage",
+    "contracts/v1alpha1/core.schema.json#/$defs/ProblemDetails",
+    "contracts/v1alpha1/core.schema.json#/$defs/ProjectNodeCertificateObservationResponse"
+  ],
+  "unexpectedConsoleErrors": [],
+  "expectedInjectedHttpErrorConsoleCount": 5,
+  "pageErrors": [],
+  "results": {
+    "catalogueAndFilter": {
+      "initialLocationCount": 2,
+      "datasetFilterCount": 1,
+      "postRequestBodiesSchemaValidated": 5
+    },
+    "uploadAndVersionJourney": {
+      "filePickedName": "train-v2.parquet",
+      "filePickedBytes": 39,
+      "v2RetryError": "❌ 등록 실패: [503 NET-0503] Transient storage catalogue timeout; retry safely with same key",
+      "v2IdempotencyKeyReusedAcrossRetry": true,
+      "v2IdempotencyKeyCount": 2,
+      "v2Receipt": "✔ 카탈로그 등록 접수: inv://datasets/chest-xray-qa/2.0.0/train-v2.parquet (v2.0.0) · 39 bytes · locationId: loc_01JVFGM0300000000000000003 (현재 바이트 가용성은 실행 시 재검증 필요)",
+      "distinctKeysRotatedOnChange": true
+    },
+    "errorHandling": {
+      "duplicate409Alert": "❌ 등록 실패: [409 GRAPH-0002] this storage URI is already catalogued in this tenant",
+      "forbidden403Alert": "❌ 등록 실패: [403 AUTH-0030] project is not accessible to this principal"
+    },
+    "partialFailureJourneys": {
+      "resolveOkReplicaFailMetadataPreserved": true,
+      "resolveOkReplicaFailCountsSuppressed": true,
+      "resolveOkReplicaFailAlert": "⚠️ 부분 실패 (복제본 상태 미확인): [503 NET-0503] Replica backend timed out; metadata remains valid\n복제본 상태 다시 조회",
+      "replicaRetryRecovered": true,
+      "replicaRequestsForV1": 2,
+      "upload201RefreshFailReceiptPreserved": true,
+      "upload201RefreshFailItemVisible": true,
+      "upload201RefreshFailWarning": "⚠️ 부분 실패: 카탈로그 등록(inv://datasets/chest-xray-qa/2.1.0/train-v2.parquet)은 서버에 반영되었으나 목록 새로고침에 실패했습니다: [503 NET-0503] Catalogue read replica temporarily unavailable after write"
+    },
+    "viewportMatrix": {
+      "1280x800": {
+        "viewport": {
+          "width": 1280,
+          "height": 800
+        },
+        "docScrollWidth": 1280,
+        "scrollX": 0,
+        "rootScrollWidth": 958,
+        "rootClientWidth": 958,
+        "rootOverflowPx": 0,
+        "rootRect": {
+          "left": 81,
+          "right": 1039,
+          "width": 958
+        },
+        "windowRect": {
+          "left": 80,
+          "right": 1040,
+          "width": 960
+        }
+      },
+      "1440x900": {
+        "viewport": {
+          "width": 1440,
+          "height": 900
+        },
+        "docScrollWidth": 1440,
+        "scrollX": 0,
+        "rootScrollWidth": 958,
+        "rootClientWidth": 958,
+        "rootOverflowPx": 0,
+        "rootRect": {
+          "left": 81,
+          "right": 1039,
+          "width": 958
+        },
+        "windowRect": {
+          "left": 80,
+          "right": 1040,
+          "width": 960
+        }
+      },
+      "390x844": {
+        "viewport": {
+          "width": 390,
+          "height": 844
+        },
+        "docScrollWidth": 390,
+        "scrollX": 0,
+        "rootScrollWidth": 356,
+        "rootClientWidth": 356,
+        "rootOverflowPx": 0,
+        "rootRect": {
+          "left": 81,
+          "right": 437,
+          "width": 356
+        },
+        "windowRect": {
+          "left": 80,
+          "right": 438,
+          "width": 358
+        }
+      }
+    },
+    "themeContrast": {
+      "darkMinRatio": 5.78,
+      "lightMinRatio": 5.02,
+      "darkSamples": [
+        {
+          "selector": "[data-testid=\"inv-upload-submit-btn\"]",
+          "found": true,
+          "fg": "rgb(255, 255, 255)",
+          "bg": "rgb(29, 78, 216)",
+          "contrastRatio": 6.7
+        },
+        {
+          "selector": "[data-testid=\"inv-catalogue-refresh-btn\"]",
+          "found": true,
+          "fg": "rgb(156, 163, 175)",
+          "bg": "rgb(31, 41, 55)",
+          "contrastRatio": 5.78
+        },
+        {
+          "selector": "[data-testid=\"inv-upload-success\"]",
+          "found": true,
+          "fg": "rgb(34, 197, 94)",
+          "bg": "rgb(17, 24, 39)",
+          "contrastRatio": 7.79
+        },
+        {
+          "selector": "[data-testid=\"inv-upload-partial-warning\"]",
+          "found": true,
+          "fg": "rgb(245, 158, 11)",
+          "bg": "rgb(17, 24, 39)",
+          "contrastRatio": 8.26
+        }
+      ],
+      "lightSamples": [
+        {
+          "selector": "[data-testid=\"inv-upload-submit-btn\"]",
+          "found": true,
+          "fg": "rgb(255, 255, 255)",
+          "bg": "rgb(37, 99, 235)",
+          "contrastRatio": 5.17
+        },
+        {
+          "selector": "[data-testid=\"inv-catalogue-refresh-btn\"]",
+          "found": true,
+          "fg": "rgb(89, 103, 123)",
+          "bg": "rgb(241, 245, 249)",
+          "contrastRatio": 5.25
+        },
+        {
+          "selector": "[data-testid=\"inv-upload-success\"]",
+          "found": true,
+          "fg": "rgb(21, 128, 61)",
+          "bg": "rgb(255, 255, 255)",
+          "contrastRatio": 5.02
+        },
+        {
+          "selector": "[data-testid=\"inv-upload-partial-warning\"]",
+          "found": true,
+          "fg": "rgb(180, 83, 9)",
+          "bg": "rgb(255, 255, 255)",
+          "contrastRatio": 5.02
+        }
+      ]
+    }
+  },
+  "outstandingManualChecks": [
+    "Independent Codex code and browser review before integration merge.",
+    "Live authenticated VF-CL-01 PostgreSQL/storage-backed E2E and operator acceptance."
+  ]
+}
