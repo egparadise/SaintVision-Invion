@@ -244,6 +244,17 @@ def run_rls_collector(out_dir: Path, label: str) -> dict[str, Any]:
     AC-11 producer's ``seed_audit_rows`` (two rows per tenant through the product's audit writers
     as ``inv_app``, proven policy-enforced and counted by the owner), then the collector's CLI on
     that database.  Nothing about the measurement or the baseline changes.
+
+    Three outcomes are kept apart and none overwrites another (Codex review 79c55176):
+
+    * the measurement -- the collector's exit code once it has returned.  A teardown error after
+      that never turns an observed VIOLATIONS into UNAVAILABLE, and never turns a PASS into one;
+    * the seed -- refused or failed means nothing was measured (unavailable, never a pass);
+    * the teardown -- ``DROP DATABASE`` (or its admin connection) failing is recorded as
+      ``cleanupError`` with the exception type only, next to the measurement.
+
+    Whatever happened, every RLS artifact the collector emitted is sanitized in place before this
+    returns, or withheld (removed) when it cannot be; see :func:`redact_rls_artifacts`.
     """
     from tools import collect_rls_evidence as rls
     from tools import run_ac11_security_threat_reports as ac11
@@ -252,33 +263,66 @@ def run_rls_collector(out_dir: Path, label: str) -> dict[str, Any]:
     if not admin:
         return {"status": "unavailable", "verdict": "UNAVAILABLE", "reason": "INV_TEST_ADMIN_DSN is absent"}
     out_dir.mkdir(parents=True, exist_ok=True)
+    json_path = out_dir / f"{label}.json"
     try:
-        with rls.disposable_database(admin) as (dsn, tenant_a):
-            try:
-                seed = ac11.seed_audit_rows(dsn)
-            except ac11.ProducerError as refused:
-                # A seed that is not exactly the policy-enforced rows it meant to write leaves the
-                # comparison unproven: unavailable, never a pass over an empty or wrong table.
-                print(f"audit seed refused: {refused}", file=sys.stderr)
-                return {"status": "unavailable", "verdict": "UNAVAILABLE",
-                        "reason": "audit seed refused: " + redact_text(str(refused))}
-            code = rls.main(["--dsn", dsn, "--tenant", tenant_a, "--out-dir", str(out_dir), "--label", label])
+        database = rls.disposable_database(admin)
+        dsn, tenant_a = database.__enter__()
     except Exception as error:  # noqa: BLE001 - creation messages can carry the admin DSN
         return {"status": "unavailable", "verdict": "UNAVAILABLE",
                 "reason": f"disposable database unavailable: {type(error).__name__}"}
-    verdict = RLS_EXIT_VERDICT.get(code, "UNAVAILABLE")
-    summary: dict[str, Any] = {"status": "complete" if code in (0, 1, 3) else "unavailable",
-                               "verdict": verdict, "exitCode": code,
-                               "evidenceJson": evidence_ref(out_dir / f"{label}.json")
-                               if (out_dir / f"{label}.json").is_file() else None,
-                               "auditSeed": {"table": seed["table"], "path": seed["path"], "role": seed["role"],
-                                             "tenants": len(seed["tenants"]),
-                                             "rowsPerTenant": seed["rowsPerTenant"],
-                                             "crossTenantWriteRefused": bool(seed["crossTenantWriteRefusedWith"])}}
-    json_path = out_dir / f"{label}.json"
+    code: int | None = None
+    seed: dict[str, Any] | None = None
+    reason: str | None = None
+    cleanup_error: str | None = None
+    raw_sha: str | None = None
+    try:
+        try:
+            seed = ac11.seed_audit_rows(dsn)
+        except ac11.ProducerError as refused:
+            # A seed that is not exactly the policy-enforced rows it meant to write leaves the
+            # comparison unproven: unavailable, never a pass over an empty or wrong table.
+            print(f"audit seed refused: {refused}", file=sys.stderr)
+            reason = "audit seed refused: " + redact_text(str(refused))
+        except Exception as error:  # noqa: BLE001 - driver messages can carry the DSN
+            reason = f"audit seed failed: {type(error).__name__}"
+        if seed is not None:
+            try:
+                code = rls.main(["--dsn", dsn, "--tenant", tenant_a, "--out-dir", str(out_dir),
+                                 "--label", label])
+            except Exception as error:  # noqa: BLE001 - the CLI maps its own failures to exit 2
+                reason = f"RLS collector raised {type(error).__name__}"
+    finally:
+        # The raw digest is taken before anything else touches the file; only the hash leaves.
+        if json_path.is_file():
+            raw_sha = hashlib.sha256(json_path.read_bytes()).hexdigest()
+        try:
+            database.__exit__(None, None, None)
+        except Exception as error:  # noqa: BLE001 - DROP/connection messages can carry the DSN
+            cleanup_error = f"disposable database cleanup failed: {type(error).__name__}"
+        finalized = redact_rls_artifacts(out_dir, label)  # placeholders, or the artifact is withheld
+    if code is None:
+        summary: dict[str, Any] = {"status": "unavailable", "verdict": "UNAVAILABLE", "reason": reason}
+    else:
+        summary = {"status": "complete" if code in (0, 1, 3) else "unavailable",
+                   "verdict": RLS_EXIT_VERDICT.get(code, "UNAVAILABLE"), "exitCode": code}
+    if seed is not None:
+        summary["auditSeed"] = {"table": seed["table"], "path": seed["path"], "role": seed["role"],
+                                "tenants": len(seed["tenants"]), "rowsPerTenant": seed["rowsPerTenant"],
+                                "crossTenantWriteRefused": bool(seed["crossTenantWriteRefusedWith"])}
+    if cleanup_error is not None:
+        summary["cleanupError"] = cleanup_error
+    summary["evidenceJson"] = evidence_ref(json_path) if json_path.is_file() else None
+    if raw_sha is not None:
+        summary["rawJsonSha256"] = raw_sha
+    summary.update(finalized)
+    if finalized.get("withheld"):
+        # A measured violation stays a FAIL even without its artifact.  Anything else cannot be
+        # shown, so it is not reported as measured.
+        if summary["verdict"] != "VIOLATIONS":
+            summary["collectorVerdict"] = summary["verdict"]
+            summary["status"], summary["verdict"] = "unavailable", "UNAVAILABLE"
+            summary["reason"] = "RLS evidence withheld: it could not be sanitized"
     if json_path.is_file():
-        summary["rawJsonSha256"] = hashlib.sha256(json_path.read_bytes()).hexdigest()
-        summary.update(redact_rls_artifacts(out_dir, label))  # placeholders for DB name/UUID/host:port
         payload = json.loads(json_path.read_text(encoding="utf-8"))
         summary["roles"] = sorted(payload.get("roles", {}).keys())
         summary["violations"] = len(payload.get("violations", []))
@@ -388,8 +432,13 @@ def render_markdown(evidence: dict[str, Any]) -> str:
         lines.append(f"- audit seed before measuring: {seed['tenants']} tenants x {seed['rowsPerTenant']} rows"
                      f" in `{seed['table']}` as `{seed['role']}`, cross-tenant write refused:"
                      f" {seed['crossTenantWriteRefused']}")
-    elif rls.get("reason"):
+    if rls.get("reason"):
         lines.append(f"- RLS lane reason: {rls['reason']}")
+    if rls.get("cleanupError"):
+        lines.append(f"- RLS lane cleanup (recorded separately from the measurement): {rls['cleanupError']}")
+    for item in rls.get("withheld") or []:
+        lines.append(f"- RLS artifact withheld: `{item['artifact']}` ({item['reason']}),"
+                     f" removed: {item['removed']}")
     lines += [
         "",
         "| external wait | status | value |",
@@ -428,21 +477,39 @@ def assert_redacted(text: str) -> None:
 
 
 def redact_rls_artifacts(out_dir: Path, label: str) -> dict[str, Any]:
-    """Rewrite the RLS collector's JSON/Markdown in place with placeholders; JSON stays valid."""
+    """Rewrite the RLS collector's JSON/Markdown in place with placeholders; JSON stays valid.
+
+    Each artifact is finalized on its own.  One that cannot be sanitized -- unreadable, not valid
+    JSON after redaction, or still carrying an identifier -- is removed and listed under
+    ``withheld`` with the error type, never left behind in its raw form (Codex review 79c55176).
+    """
     result: dict[str, Any] = {"redacted": False}
-    json_path, md_path = out_dir / f"{label}.json", out_dir / f"{label}.md"
-    if json_path.is_file():
-        redacted = redact_text(json_path.read_text(encoding="utf-8"))
-        json.loads(redacted)  # placeholders never break the document
-        assert_redacted(redacted)
-        json_path.write_text(redacted, encoding="utf-8")
+    withheld: list[dict[str, Any]] = []
+    for suffix in (".json", ".md"):
+        path = out_dir / f"{label}{suffix}"
+        if not path.is_file():
+            continue
+        try:
+            redacted = redact_text(path.read_text(encoding="utf-8"))
+            if suffix == ".json":
+                json.loads(redacted)  # placeholders never break the document
+            assert_redacted(redacted)
+            path.write_text(redacted, encoding="utf-8")
+        except Exception as error:  # noqa: BLE001 - the content is not echoed
+            entry: dict[str, Any] = {"artifact": path.name, "reason": type(error).__name__}
+            try:
+                path.unlink()
+                entry["removed"] = True
+            except OSError as unlink_error:
+                entry["removed"] = False
+                entry["removeError"] = type(unlink_error).__name__
+            withheld.append(entry)
+            continue
         result["redacted"] = True
-        result["jsonSha256"] = hashlib.sha256(json_path.read_bytes()).hexdigest()
-    if md_path.is_file():
-        redacted = redact_text(md_path.read_text(encoding="utf-8"))
-        assert_redacted(redacted)
-        md_path.write_text(redacted, encoding="utf-8")
-        result["redacted"] = True
+        if suffix == ".json":
+            result["jsonSha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    if withheld:
+        result["withheld"] = withheld
     return result
 
 
