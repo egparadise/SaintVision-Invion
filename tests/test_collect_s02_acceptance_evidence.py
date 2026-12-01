@@ -581,11 +581,12 @@ class _StageRoot:
     """Redirects the collector's private staging directory to a known disposable place."""
 
     def __init__(self, root: Path):
-        self.root, self.made = root, []
+        self.root, self.made, self.dirs = root, [], []
         root.mkdir()
 
-    def mkdtemp(self, prefix=""):
-        path = self.root / f"{prefix}{len(self.made)}"
+    def mkdtemp(self, prefix="", dir=None):
+        self.dirs.append(dir)
+        path = (Path(dir) if dir is not None else self.root) / f"{prefix}{len(self.made)}"
         path.mkdir()
         self.made.append(path)
         return str(path)
@@ -634,7 +635,7 @@ def test_staging_that_cannot_be_removed_is_reported_and_still_never_published(tm
     calls: list[str] = []
     out, stages = _staged(monkeypatch, tmp_path)
     _patch_lane(monkeypatch, calls, _readonly_bad_md_main(calls, 1, violations=1))
-    monkeypatch.setattr(tool, "_remove_staging", lambda stage: "PermissionError")
+    monkeypatch.setattr(tool, "_remove_staging", lambda stage, out_dir: "PermissionError")
     summary = tool.run_rls_collector(out, "x-rls")
     assert summary["stagingCleanupError"] == "RLS staging directory not removed: PermissionError"
     assert (summary["verdict"], summary["exitCode"]) == ("VIOLATIONS", 1)
@@ -709,6 +710,145 @@ def test_child_artifact_that_still_carries_a_secret_is_withheld(tmp_path, monkey
         ("x-rls.json", "ValueError"), ("x-rls.md", "ValueError")]
     assert list(out.iterdir()) == [] and summary["verdict"] == "UNAVAILABLE"
     assert summary["collectorVerdict"] == "PASS"
+
+
+# --- Codex review 030afb1b: credential order/encoding, label and staging containment ---------
+
+# Synthetic only: a documentation-range IPv4 with a port, and a percent-encoded password written
+# with lowercase hex, which no canonical re-encoding reproduces -- only the as-written form matches.
+_ENC_PW = "Synth%40Enc%2fPw%3a9"
+_DEC_PW = "Synth@Enc/Pw:9"
+_ENC_DSN = f"postgresql://auditor:{_ENC_PW}@203.0.113.7:6543/audit"
+
+
+def test_encoded_credentials_in_a_uri_with_host_port_are_removed_before_identifier_substitution(
+        tmp_path, monkeypatch):
+    """Identifier substitution rewrites ``IPv4:port``; the credential must already be gone by then."""
+    calls: list[str] = []
+    out, _stages = _staged(monkeypatch, tmp_path)
+    child = {"roles": {"inv_app": {}}, "violations": [], "accepted": [], "unmeasured": [],
+             "uri": _ENC_DSN, "encoded": f"pw={_ENC_PW}", "decoded": f"pw={_DEC_PW}",
+             "provenance": {"collector_sha256": "c", "baseline_sha256": "b"}}
+    _patch_lane(monkeypatch, calls, _raw_rls_main(calls, 0, json_text=json.dumps(child),
+                                                 md_bytes=f"- {_ENC_DSN} / {_ENC_PW} / {_DEC_PW}\n".encode()))
+    monkeypatch.setenv("INV_AUDIT_DSN", _ENC_DSN)
+    summary = tool.run_rls_collector(out, "x-rls")
+    assert (summary["status"], summary["verdict"]) == ("complete", "PASS") and "withheld" not in summary
+    published = {p.name: p.read_text(encoding="utf-8") for p in out.iterdir()}
+    assert sorted(published) == ["x-rls.json", "x-rls.md"]
+    for text in published.values():
+        for secret in (_ENC_PW, _DEC_PW, _ENC_DSN, "203.0.113.7:6543"):
+            assert secret not in text
+        tool.assert_no_secrets(text)
+    document = json.loads(published["x-rls.json"])
+    assert document["uri"] == tool.CREDENTIAL_PLACEHOLDER
+    assert document["encoded"] == document["decoded"] == "pw=" + tool.CREDENTIAL_PLACEHOLDER
+
+
+def test_encoded_credentials_are_redacted_in_the_bundle_note_and_every_password_form_is_a_secret(monkeypatch):
+    monkeypatch.setenv("INV_AUDIT_DSN", _ENC_DSN)
+    forms = {value for key, kind, value in tool.configured_secrets() if key == "INV_AUDIT_DSN"}
+    assert {_ENC_DSN, _ENC_PW, _DEC_PW} <= forms
+    note = tool.sanitize_text(f"audit at {_ENC_DSN}; pw {_ENC_PW}")
+    assert _ENC_PW not in note and _DEC_PW not in note and "203.0.113.7" not in note
+    tool.assert_no_secrets(note)
+    with pytest.raises(ValueError, match="password"):
+        tool.assert_no_secrets(tool.redact_text(f"pw {_ENC_PW} at 203.0.113.7:6543"))  # old order leaks
+
+
+@pytest.mark.parametrize("label", ["../escape", "..", "a/b", "a\\b", "C:\\x", "", ".hidden", "a..b", "-x", "x y"])
+def test_unsafe_labels_are_rejected_before_any_database_or_file(tmp_path, monkeypatch, label):
+    calls: list[str] = []
+    out, stages = _staged(monkeypatch, tmp_path)
+    _patch_lane(monkeypatch, calls, _raw_rls_main(calls, 0))
+    summary = tool.run_rls_collector(out, label)
+    assert calls == [] and stages.made == []
+    assert summary["status"] == "unavailable" and summary["reason"].startswith("RLS staging rejected: ")
+    assert list(out.iterdir()) == [] and sorted(p.name for p in tmp_path.iterdir()) == ["out", "stage"]
+
+
+def test_cli_refuses_an_unsafe_label_before_measuring(tmp_path, monkeypatch):
+    monkeypatch.setenv("INV_TEST_ADMIN_DSN", "postgresql://inv:pw@127.0.0.1:1/postgres")
+    monkeypatch.setattr(tool, "collect_provenance", lambda executor=None: _provenance())
+    ran: list[str] = []
+    monkeypatch.setattr(tool, "run_api_suite", lambda junit_path, python=None: ran.append("api") or _api())
+    monkeypatch.setattr(tool, "run_rls_collector", lambda out_dir, label: ran.append("rls") or _rls())
+    code = tool.main(["--out-dir", str(tmp_path / "out"), "--label", "../outside",
+                      "--junit-dir", str(tmp_path / "junit")])
+    assert code == 2 and ran == []
+    assert sorted(p.name for p in tmp_path.iterdir()) == []
+
+
+def test_staging_inside_the_publication_root_falls_back_beside_it(tmp_path, monkeypatch):
+    """A temporary directory inside the output root is rejected; staging moves beside the root."""
+    calls: list[str] = []
+    out, stages = _staged(monkeypatch, tmp_path)
+    out.mkdir()
+    stages.root = out  # the "system temporary directory" is inside the publication root
+    _patch_lane(monkeypatch, calls, _raw_rls_main(calls, 1, violations=1))
+    summary = tool.run_rls_collector(out, "x-rls")
+    first, second = stages.made
+    assert stages.dirs == [None, str(out.resolve().parent)]
+    assert not first.exists()  # the empty rejected candidate
+    assert second.parent == out.resolve().parent and not second.exists()
+    assert (summary["verdict"], summary["exitCode"]) == ("VIOLATIONS", 1)
+    assert sorted(p.name for p in out.iterdir()) == ["x-rls.json", "x-rls.md"]
+    _assert_no_marker_exposed(out, summary)
+
+
+def test_no_disjoint_staging_means_no_measurement(tmp_path, monkeypatch):
+    calls: list[str] = []
+    out, stages = _staged(monkeypatch, tmp_path)
+    out.mkdir()
+    keep = out / "existing-evidence.json"; keep.write_text("{}", encoding="utf-8")
+
+    def always_inside(prefix="", dir=None):  # every candidate lands inside the publication root
+        path = out / f"{prefix}{len(stages.made)}"
+        path.mkdir(); stages.made.append(path)
+        return str(path)
+    monkeypatch.setattr(tool.tempfile, "mkdtemp", always_inside)
+    _patch_lane(monkeypatch, calls, _raw_rls_main(calls, 0))
+    summary = tool.run_rls_collector(out, "x-rls")
+    assert calls == [] and summary["status"] == "unavailable"
+    assert summary["reason"].startswith("RLS staging rejected: no staging directory disjoint")
+    assert sorted(p.name for p in out.iterdir()) == ["existing-evidence.json"]
+
+
+def test_a_non_empty_or_ancestor_candidate_is_never_deleted(tmp_path, monkeypatch):
+    calls: list[str] = []
+    out, stages = _staged(monkeypatch, tmp_path)
+    out.mkdir()
+    keep = out / "existing-evidence.json"; keep.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(tool.tempfile, "mkdtemp", lambda prefix="", dir=None: str(tmp_path))  # an ancestor
+    _patch_lane(monkeypatch, calls, _raw_rls_main(calls, 0))
+    summary = tool.run_rls_collector(out, "x-rls")
+    assert calls == [] and summary["status"] == "unavailable"
+    assert keep.is_file() and tmp_path.is_dir()
+
+
+def test_publication_resolves_every_child_inside_its_directory(tmp_path):
+    """Defence in depth below label validation: a traversing name is never read or written."""
+    stage = tmp_path / (tool.STAGING_PREFIX + "x"); stage.mkdir()
+    out = tmp_path / "out"; out.mkdir()
+    (tmp_path / "escape.json").write_text('{"secret": "' + _MARK_DB + '"}', encoding="utf-8")
+    with pytest.raises(tool.StagingError):
+        tool._child(stage.resolve(), "../escape.json")
+    result = tool.publish_rls_artifacts(stage, out, "../escape")
+    assert sorted((w["artifact"], w["reason"]) for w in result["withheld"]) == [
+        ("../escape.json", "StagingError"), ("../escape.md", "StagingError")]
+    assert list(out.iterdir()) == [] and (tmp_path / "escape.json").is_file()
+
+
+def test_staging_removal_refuses_anything_but_a_disjoint_staging_directory(tmp_path):
+    out = tmp_path / "out"; out.mkdir()
+    (out / "evidence.json").write_text("{}", encoding="utf-8")
+    inside = out / (tool.STAGING_PREFIX + "inside"); inside.mkdir()
+    unprefixed = tmp_path / "not-staging"; unprefixed.mkdir()
+    assert tool._remove_staging(out, out) == "StagingContainmentError"
+    assert tool._remove_staging(inside, out) == "StagingContainmentError"
+    assert tool._remove_staging(unprefixed, out) == "StagingContainmentError"
+    assert tool._remove_staging(tmp_path, out) == "StagingContainmentError"
+    assert (out / "evidence.json").is_file() and inside.is_dir() and unprefixed.is_dir()
 
 
 def test_rls_evidence_outside_repo_is_recorded_as_placeholder_not_relative_to(tmp_path, monkeypatch):
