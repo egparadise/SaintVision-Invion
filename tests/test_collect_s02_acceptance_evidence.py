@@ -826,6 +826,73 @@ def test_a_non_empty_or_ancestor_candidate_is_never_deleted(tmp_path, monkeypatc
     assert keep.is_file() and tmp_path.is_dir()
 
 
+def _reject_publication_children(monkeypatch, out):
+    """Child validation refuses every name under the publication root (as a redirecting link would)."""
+    real_child = tool._child
+
+    def child(root, name):
+        if root == out.resolve():
+            raise tool.StagingError("an artifact name does not resolve inside its directory")
+        return real_child(root, name)
+    monkeypatch.setattr(tool, "_child", child)
+
+
+def test_child_rejection_removes_the_empty_candidate_it_created(tmp_path, monkeypatch):
+    calls: list[str] = []
+    out, stages = _staged(monkeypatch, tmp_path)
+    out.mkdir()
+    keep = out / "existing-evidence.json"; keep.write_text("{}", encoding="utf-8")
+    _reject_publication_children(monkeypatch, out)
+    _patch_lane(monkeypatch, calls, _raw_rls_main(calls, 1, violations=1))
+    summary = tool.run_rls_collector(out, "x-rls")
+    assert calls == [] and summary["status"] == "unavailable"
+    assert summary["reason"] == "RLS staging rejected: an artifact name does not resolve inside its directory"
+    assert summary["verdict"] == "UNAVAILABLE" and "finalized" not in summary
+    assert len(stages.made) == 1 and not stages.made[0].exists()
+    assert sorted(p.name for p in out.iterdir()) == ["existing-evidence.json"]
+    assert stages.root.is_dir() and list(stages.root.iterdir()) == []
+
+
+def test_child_rejection_never_removes_a_candidate_that_is_not_empty_or_not_owned(tmp_path, monkeypatch):
+    out, stages = _staged(monkeypatch, tmp_path)
+    out.mkdir()
+    _reject_publication_children(monkeypatch, out)
+    returned = iter([
+        (stages.root / (tool.STAGING_PREFIX + "busy"), "occupied.txt"),  # not empty
+        (stages.root / "unprefixed-candidate", None),                    # not a staging name
+    ])
+
+    def mkdtemp(prefix="", dir=None):
+        path, filler = next(returned)
+        path.mkdir()
+        if filler:
+            (path / filler).write_text("synthetic", encoding="utf-8")
+        stages.made.append(path)
+        return str(path)
+    monkeypatch.setattr(tool.tempfile, "mkdtemp", mkdtemp)
+    for _ in range(2):
+        with pytest.raises(tool.StagingError):
+            tool.make_staging(out, "x-rls")
+    busy, unprefixed = stages.made
+    assert (busy / "occupied.txt").is_file() and unprefixed.is_dir()
+    assert list(out.iterdir()) == []
+
+
+def test_child_rejection_from_a_redirecting_publication_link_leaves_no_staging(tmp_path, monkeypatch):
+    """The real trigger: a pre-existing link at the publication name pointing outside the root."""
+    out, stages = _staged(monkeypatch, tmp_path)
+    out.mkdir()
+    target = tmp_path / "elsewhere.json"; target.write_text("{}", encoding="utf-8")
+    try:
+        os.symlink(target, out / "x-rls.json")
+    except (OSError, NotImplementedError):
+        pytest.skip("symbolic links are not available to this user")
+    with pytest.raises(tool.StagingError):
+        tool.make_staging(out, "x-rls")
+    assert len(stages.made) == 1 and not stages.made[0].exists()
+    assert target.read_text(encoding="utf-8") == "{}"
+
+
 def test_publication_resolves_every_child_inside_its_directory(tmp_path):
     """Defence in depth below label validation: a traversing name is never read or written."""
     stage = tmp_path / (tool.STAGING_PREFIX + "x"); stage.mkdir()

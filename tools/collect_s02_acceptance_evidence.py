@@ -614,15 +614,44 @@ def make_staging(out_dir: Path, label: str) -> Path:
     validate_label(label)
     out_root = out_dir.resolve()
     for parent in (None, out_root.parent):
-        stage = Path(tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=None if parent is None else str(parent))).resolve()
+        made = Path(tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=None if parent is None else str(parent)))
+        stage = made.resolve()
         if not _disjoint(stage, out_root):
             os.rmdir(stage)  # empty: created on the line above, nothing else has used it
             continue
-        for name in (f"{label}.json", f"{label}.md"):
-            _child(stage, name)
-            _child(out_root, name)
+        try:
+            for name in (f"{label}.json", f"{label}.md"):
+                _child(stage, name)
+                _child(out_root, name)
+        except StagingError:
+            _discard_empty_candidate(made, stage, out_root)
+            raise
         return stage
     raise StagingError("no staging directory disjoint from the publication directory was available")
+
+
+def _discard_empty_candidate(made: Path, stage: Path, out_root: Path) -> None:
+    """Remove a staging candidate this invocation just created, only while it is still empty.
+
+    Ownership and containment are confirmed first: the resolved path is the prefixed directory the
+    temporary-directory call returned (not a link to somewhere else), a direct child of the
+    directory it was created in, and disjoint from the publication root.  Removal is the
+    non-recursive ``os.rmdir``, so a directory that is no longer empty is left in place; the
+    caller's refusal stands either way.
+    """
+    try:
+        owned = (
+            stage.name.startswith(STAGING_PREFIX)
+            and stage.name == made.name
+            and stage.parent == made.parent.resolve()
+            and not made.is_symlink()
+            and stage.is_dir()
+            and _disjoint(stage, out_root)
+        )
+        if owned:
+            os.rmdir(stage)
+    except OSError:
+        pass
 
 
 def _remove_staging(stage_dir: Path, out_dir: Path) -> str | None:
