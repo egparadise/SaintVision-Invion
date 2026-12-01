@@ -35,7 +35,7 @@ import sys
 import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit
 from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -140,22 +140,28 @@ _URL_RE = re.compile(r"https?://[^\s)\"'<>]+")
 
 def _sanitize_single_url(url: str) -> str:
     """Strip userinfo and sensitive query parameters from a single URL."""
-    redacted = _URL_USERINFO_RE.sub(r"\1[REDACTED_USERINFO]@", url)
-    if "?" in redacted:
-        try:
-            parts = urlsplit(redacted)
-            if parts.query:
-                pairs = parse_qsl(parts.query, keep_blank_values=True)
-                cleaned_pairs = [
-                    (k, "[REDACTED]" if _SENSITIVE_QUERY_KEY_RE.fullmatch(k) else v)
-                    for k, v in pairs
-                ]
-                redacted = urlunsplit(
-                    (parts.scheme, parts.netloc, parts.path, urlencode(cleaned_pairs), parts.fragment)
-                )
-        except Exception:
-            pass
-    return redacted
+    try:
+        parts = urlsplit(url)
+        netloc = parts.netloc
+        if "@" in netloc:
+            _, host_part = netloc.rsplit("@", 1)
+            netloc = f"[REDACTED_USERINFO]@{host_part}"
+        query = parts.query
+        if query:
+            pairs = parse_qsl(query, keep_blank_values=True)
+            cleaned_pairs = [
+                (k, "[REDACTED]" if _SENSITIVE_QUERY_KEY_RE.fullmatch(k) else v)
+                for k, v in pairs
+            ]
+            query = urlencode(cleaned_pairs)
+        rebuilt = f"{parts.scheme}://{netloc}{parts.path}"
+        if query:
+            rebuilt += f"?{query}"
+        if parts.fragment:
+            rebuilt += f"#{parts.fragment}"
+        return rebuilt
+    except Exception:
+        return _URL_USERINFO_RE.sub(r"\1[REDACTED_USERINFO]@", url)
 
 
 def _sanitize_url_string(value: str) -> str:
