@@ -2548,3 +2548,5 @@ E1 follow-up task_3cfbc21d5762 checks all-history uniqueness, A7, tenant RLS, at
 PR 419 at 1ee9c504. Canvas scrolling and portal focus corrected. Gemini retains the visible keyboard focus correction for five covered shortcuts. [[2026-12-01_PR419_Independent_Review]]
 
 PR 419 at 387a3599. Codex closed the keyboard obstruction after all eight shortcuts passed focus and blur checks. Integration owner and operator retain landing and manual acceptance. [[2026-12-01_PR419_Independent_Review]]
+
+PR 420 at 48b079e7. Enriched topology arithmetic reproduced. Gemini owns canonical inventory, pagination and My Computer retry corrections before acceptance. [[2026-12-01_PR420_Independent_Review]]
