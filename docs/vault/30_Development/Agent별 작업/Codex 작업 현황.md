@@ -1,15 +1,17 @@
 ---
 doc_id: "WORKBOARD-CODEX-001"
 title: "Codex 작업 현황"
-version: "1.0.512"
+version: "1.0.513"
 status: "review"
 author: "Codex"
-updated: "2026-11-19T07:23:40+09:00"
+updated: "2026-12-02T06:08:19+09:00"
 source_of_truth: "Git"
 active_card: "FLEET5 continued supervision with PORTAL-REFRESH-FLEET-20261106"
 active_card_status: "MainTransportAutoReconnectVerified6.561s_LogonRegistered_RebootNotRun; PC234SSHAndSystemdAndNodeRestartPolicyVerified_PC1Still255; CodeRetryAndWholePercentAuditReady_CAterminalNoLiveRecovery"
 active_card_next: "Seal Root544 exact Docs and canonical sync; capture new fullstate baseline; actual sameTask retry fresh isolated Orca workspace with temporalCAterminal correction; actual Claude independently audits percent, initialplan and operator transport. Await PC1 nonsecret auth diagnosis. No sameCA bypass or DB reset."
 ---
+
+Codex closed the empty staging directory observation at 5e3ccba4. The original refusal and zero publication were preserved. The focused suite passed 67 with one Windows symbolic-link skip; exact-revision hosted Linux Backend passed on both Python versions. [[2026-12-02_S02_DB_AC02_Empty_Candidate_Retest]]
 
 Codex task_725811f0bfaf on review base cfbd678c, agent/codex/fleet5-runtime-a1-986a845b. Synthetic ceremony classification and exact replay inspection. Claude independent review pending. [[2026-11-19_FLEET5_A1_Ceremony_Inspection]]
 
