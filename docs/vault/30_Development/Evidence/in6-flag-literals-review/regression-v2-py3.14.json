@@ -1,0 +1,441 @@
+{
+  "schema": "in6-manifest-evidence-fields-regression:3",
+  "synthetic": true,
+  "real_evidence_read": false,
+  "producer_sha256": "3906d3b907374e54e82c5b5d47f080051b3a457592be9d92934b4f285132334e",
+  "fixture_generator_sha256": "b6264d6412352a22715c1acdcbae2fdff0e54ea5d3a0199b4083edc01be17428",
+  "runner_sha256": "003927453771f305f8d1a8a7365f342a7417e95106b250f9ef9e3d4c45b246cc",
+  "python": "3.14.7",
+  "cases": [
+    {
+      "case": "control",
+      "expected": "EMIT {}",
+      "observed": "EMIT",
+      "mismatched_fields": [],
+      "rest_of_manifest_equals_control": true,
+      "pass": true
+    },
+    {
+      "case": "role-missing-both",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "role-missing-s13",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "role-null-both",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "role-empty-both",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "role-blank-both",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "role-nonstring-both",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "role-disagreeing-s01",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "role-disagreeing-s13",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "role-agreed-non-control",
+      "expected": "EMIT {\"role_code\": \"maintainer\"}",
+      "observed": "EMIT",
+      "mismatched_fields": [],
+      "rest_of_manifest_equals_control": true,
+      "pass": true
+    },
+    {
+      "case": "status-missing-both",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "status-missing-s13",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "status-null-both",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "status-empty-both",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "status-blank-both",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "status-nonstring-both",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "status-disagreeing-s01",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "status-disagreeing-s13",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "status-agreed-non-control",
+      "expected": "EMIT {\"account_status\": \"suspended\"}",
+      "observed": "EMIT",
+      "mismatched_fields": [],
+      "rest_of_manifest_equals_control": true,
+      "pass": true
+    },
+    {
+      "case": "project-missing-both",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "project-missing-s13",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "project-null-both",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "project-empty-both",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "project-blank-both",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "project-nonstring-both",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "project-disagreeing-s01",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "project-disagreeing-s13",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "project-agreed-non-control",
+      "expected": "EMIT {\"project_status\": \"archived\"}",
+      "observed": "EMIT",
+      "mismatched_fields": [],
+      "rest_of_manifest_equals_control": true,
+      "pass": true
+    },
+    {
+      "case": "can_request-false",
+      "expected": "EMIT {\"grant_can_request\": false}",
+      "observed": "EMIT",
+      "mismatched_fields": [
+        "grant_can_request"
+      ],
+      "rest_of_manifest_equals_control": true,
+      "pass": false
+    },
+    {
+      "case": "can_request-missing",
+      "expected": "REJECT",
+      "observed": "EMIT",
+      "mismatched_fields": [],
+      "rest_of_manifest_equals_control": true,
+      "pass": false
+    },
+    {
+      "case": "can_request-null",
+      "expected": "REJECT",
+      "observed": "EMIT",
+      "mismatched_fields": [],
+      "rest_of_manifest_equals_control": true,
+      "pass": false
+    },
+    {
+      "case": "can_request-string",
+      "expected": "REJECT",
+      "observed": "EMIT",
+      "mismatched_fields": [],
+      "rest_of_manifest_equals_control": true,
+      "pass": false
+    },
+    {
+      "case": "can_request-int",
+      "expected": "REJECT",
+      "observed": "EMIT",
+      "mismatched_fields": [],
+      "rest_of_manifest_equals_control": true,
+      "pass": false
+    },
+    {
+      "case": "can_approve-false",
+      "expected": "EMIT {\"grant_can_approve\": false}",
+      "observed": "EMIT",
+      "mismatched_fields": [
+        "grant_can_approve"
+      ],
+      "rest_of_manifest_equals_control": true,
+      "pass": false
+    },
+    {
+      "case": "can_approve-missing",
+      "expected": "REJECT",
+      "observed": "EMIT",
+      "mismatched_fields": [],
+      "rest_of_manifest_equals_control": true,
+      "pass": false
+    },
+    {
+      "case": "can_approve-null",
+      "expected": "REJECT",
+      "observed": "EMIT",
+      "mismatched_fields": [],
+      "rest_of_manifest_equals_control": true,
+      "pass": false
+    },
+    {
+      "case": "can_approve-string",
+      "expected": "REJECT",
+      "observed": "EMIT",
+      "mismatched_fields": [],
+      "rest_of_manifest_equals_control": true,
+      "pass": false
+    },
+    {
+      "case": "can_approve-int",
+      "expected": "REJECT",
+      "observed": "EMIT",
+      "mismatched_fields": [],
+      "rest_of_manifest_equals_control": true,
+      "pass": false
+    },
+    {
+      "case": "grant_enabled-false",
+      "expected": "EMIT {\"grant_enabled\": false}",
+      "observed": "EMIT",
+      "mismatched_fields": [
+        "grant_enabled"
+      ],
+      "rest_of_manifest_equals_control": true,
+      "pass": false
+    },
+    {
+      "case": "grant_enabled-missing",
+      "expected": "REJECT",
+      "observed": "EMIT",
+      "mismatched_fields": [],
+      "rest_of_manifest_equals_control": true,
+      "pass": false
+    },
+    {
+      "case": "grant_enabled-null",
+      "expected": "REJECT",
+      "observed": "EMIT",
+      "mismatched_fields": [],
+      "rest_of_manifest_equals_control": true,
+      "pass": false
+    },
+    {
+      "case": "grant_enabled-string",
+      "expected": "REJECT",
+      "observed": "EMIT",
+      "mismatched_fields": [],
+      "rest_of_manifest_equals_control": true,
+      "pass": false
+    },
+    {
+      "case": "grant_enabled-int",
+      "expected": "REJECT",
+      "observed": "EMIT",
+      "mismatched_fields": [],
+      "rest_of_manifest_equals_control": true,
+      "pass": false
+    },
+    {
+      "case": "link_enabled-false",
+      "expected": "EMIT {\"project_kernel_enabled\": false}",
+      "observed": "EMIT",
+      "mismatched_fields": [
+        "project_kernel_enabled"
+      ],
+      "rest_of_manifest_equals_control": true,
+      "pass": false
+    },
+    {
+      "case": "link_enabled-missing",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "KeyError",
+      "pass": true
+    },
+    {
+      "case": "link_enabled-null",
+      "expected": "REJECT",
+      "observed": "EMIT",
+      "mismatched_fields": [],
+      "rest_of_manifest_equals_control": true,
+      "pass": false
+    },
+    {
+      "case": "link_enabled-string",
+      "expected": "REJECT",
+      "observed": "EMIT",
+      "mismatched_fields": [],
+      "rest_of_manifest_equals_control": true,
+      "pass": false
+    },
+    {
+      "case": "link_enabled-int",
+      "expected": "REJECT",
+      "observed": "EMIT",
+      "mismatched_fields": [],
+      "rest_of_manifest_equals_control": true,
+      "pass": false
+    },
+    {
+      "case": "grant-all-false",
+      "expected": "EMIT {\"grant_can_approve\": false, \"grant_can_request\": false, \"grant_enabled\": false}",
+      "observed": "EMIT",
+      "mismatched_fields": [
+        "grant_can_approve",
+        "grant_can_request",
+        "grant_enabled"
+      ],
+      "rest_of_manifest_equals_control": true,
+      "pass": false
+    },
+    {
+      "case": "mapping-enabled-false",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "AssertionError",
+      "pass": true
+    },
+    {
+      "case": "mapping-enabled-missing",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "KeyError",
+      "pass": true
+    },
+    {
+      "case": "all-non-control",
+      "expected": "EMIT {\"account_status\": \"suspended\", \"grant_can_approve\": false, \"grant_can_request\": false, \"grant_enabled\": false, \"project_kernel_enabled\": false, \"project_status\": \"archived\", \"role_code\": \"viewer\"}",
+      "observed": "EMIT",
+      "mismatched_fields": [
+        "grant_can_approve",
+        "grant_can_request",
+        "grant_enabled",
+        "project_kernel_enabled"
+      ],
+      "rest_of_manifest_equals_control": true,
+      "pass": false
+    }
+  ],
+  "failed": [
+    "can_request-false",
+    "can_request-missing",
+    "can_request-null",
+    "can_request-string",
+    "can_request-int",
+    "can_approve-false",
+    "can_approve-missing",
+    "can_approve-null",
+    "can_approve-string",
+    "can_approve-int",
+    "grant_enabled-false",
+    "grant_enabled-missing",
+    "grant_enabled-null",
+    "grant_enabled-string",
+    "grant_enabled-int",
+    "link_enabled-false",
+    "link_enabled-null",
+    "link_enabled-string",
+    "link_enabled-int",
+    "grant-all-false",
+    "all-non-control"
+  ],
+  "status": "FAIL"
+}

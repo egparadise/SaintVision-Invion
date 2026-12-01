@@ -1,0 +1,50 @@
+# node --test tests/acceptance.test.mjs on a scratch copy of operations/visible-claude-db-acceptance with baseline/build_manifest.py replaced by 3eca0abc...0967 and baseline/provenance.json replaced by the 8db2b6bf regenerated provenance 0e2a4902...fb91 (unchanged by this revision), run 2026-12-01 KST
+# PGlite 0.3.14 (in-memory), node v24.10.0, PYTHON=py (3.14.7); SV_REPO = the sibling clone that contains 96afd799 and 44af9eff
+✔ scripts contain no write/DDL statement outside the precheck DO block (2898.571ms)
+✔ reference subjects come from deployed public_subject() and match the seed (193.7561ms)
+✔ APP baseline: all present -> PASS, no FAIL/HOLD, 0068 bridges verified (441.9062ms)
+✔ APP run leaves the database byte-for-byte unchanged (ROLLBACK, read-only) (403.654ms)
+✔ APP account missing -> FAIL ACCOUNT_MISSING (+ membership missing) (394.1099ms)
+✔ APP account recreated under new user_id -> FAIL and points at the new holder (394.0154ms)
+✔ APP sign-in subject changed -> FAIL ACCOUNT_SUBJECT_CHANGED and alignment invariant FAIL (394.5465ms)
+✔ APP account suspended -> FAIL ACCOUNT_STATUS (407.3097ms)
+✔ APP kernel subject missing / disabled -> FAIL (754.3174ms)
+✔ APP project missing / kernel link missing / archived -> FAIL (1167.7907ms)
+✔ APP membership role / grant flags changed -> FAIL (792.2239ms)
+✔ APP node missing from kernel plane / project target -> FAIL (377.0027ms)
+✔ APP node liveness drift after outage -> WARN only, overall PASS (389.7487ms)
+✔ APP node retired / certificate changed / hostname changed -> FAIL (1208.5809ms)
+✔ APP tenant admission row missing -> FAIL; kill switch on -> WARN (790.3047ms)
+✔ APP orphaned identity rows -> INVARIANT_ORPHANS FAIL (462.2546ms)
+✔ APP rows outside baseline: exhaustive -> HOLD, non-exhaustive -> INFO (896.9831ms)
+✔ APP no independent baseline -> HOLD (empty section, circular source) (873.7859ms)
+✔ APP wrong PG major -> WARN (real target is 16) (459.9574ms)
+✔ APP schema not 0068 -> ACCEPTANCE_SCHEMA_MISMATCH, no verdict produced (940.4964ms)
+✔ APP role without BYPASSRLS errors instead of seeing zero rows (489.3334ms)
+✔ IDP baseline -> PASS; subject derived in SQL equals deployed Python derivation (281.1755ms)
+✔ IDP account missing -> FAIL IDP_ACCOUNT_MISSING (267.8963ms)
+✔ IDP account recreated with same username -> FAIL IDP_ACCOUNT_RECREATED (257.0646ms)
+✔ IDP account disabled / realm disabled / client missing -> FAIL (755.7777ms)
+✔ IDP username changed but same sub -> WARN, overall PASS (220.021ms)
+✔ IDP issuer differs -> FAIL IDP_SUBJECT_DIVERGED; malformed issuer -> HOLD (427.5821ms)
+✔ IDP Keycloak version not 26.4 -> WARN (200.8258ms)
+✔ IDP catalog shape differs -> ACCEPTANCE_SCHEMA_MISMATCH (216.8425ms)
+✔ BASELINE manifest is rebuilt byte-for-byte from git evidence at the pre-incident cutoff (14634.3879ms)
+✔ BASELINE on a faithful synthetic replica -> PASS; epoch, channels, floors, kernel-only project checked (433.6596ms)
+✔ BASELINE nodes offline after the outage -> WARN only, overall PASS (391.4649ms)
+✔ BASELINE control epoch / node epoch changed -> FAIL (1085.1797ms)
+✔ BASELINE node channel missing / swapped at same version -> FAIL; re-provisioned later -> WARN (1379.67ms)
+✔ BASELINE rows below the pre-incident count floor -> FAIL; unsupported floor key -> HOLD (1069.4655ms)
+✔ BASELINE public.users subject differs but was never recorded -> ACCOUNT_SUBJECT HOLD (invariant still FAIL) (409.5727ms)
+✔ BASELINE kernel-only project missing from inv.projects -> FAIL (383.3116ms)
+✔ IDP account found by derived subject when kc_sub was not recorded -> PASS (190.8367ms)
+✔ IDP account recreated or disabled (lookup by subject) -> FAIL; no issuer -> HOLD (558.195ms)
+✔ IDP real baseline manifest parses; stub has no owner account -> FAIL IDP_SUBJECT_NOT_FOUND (209.3852ms)
+ℹ tests 40
+ℹ suites 0
+ℹ pass 40
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 38668.2269

@@ -1,0 +1,48 @@
+--- a/baseline/build_manifest.py
++++ b/baseline/build_manifest.py
+@@ -105,6 +105,12 @@
+             raise SystemExit(f"value not recorded: {vals}")
+         return v
+ 
++    def flag(v):
++        # A recorded boolean only; a missing, null or non-boolean value is not evidence.
++        if type(v) is not bool:
++            raise SystemExit(f"flag not recorded: {v!r}")
++        return v
++
+     s01, s02, s03, s09, s10 = d["S01"], d["S02"], d["S03"], d["S09"], d["S10"]
+     tenant = same(s01["tenant"], s01["businessProject"]["tenant_id"], s02["tenant"],
+                   s03["currentConfigIdentity"]["tenant"], d["S12"]["tenantId"], d["S05"]["remote"]["tenant"])
+@@ -124,6 +130,8 @@
+     subject = same(mapping[0]["subject_id"], d["S12"]["subjectId"])
+     grant = s01["kernelGrants"]
+     assert len(grant) == 1 and grant[0]["subject_id"] == subject
++    grant_flags = {k: flag(grant[0].get(k)) for k in ("can_request", "can_approve", "enabled")}
++    link_enabled = flag(s01["businessProjectLink"].get("enabled"))
+     s13 = d["S13"]
+     role = recorded(s01["projectMember"].get("role_code"), s13.get("roleCode"))
+     account_status = recorded(s01["businessUser"].get("status"), s13.get("userStatus"))
+@@ -170,7 +178,7 @@
+          note="no pre-incident record shows public.users.external_subject itself; the kernel API resolves users through inv.business_subjects")
+     bind("accounts[0].idp", "found by derived subject (kc_sub not recorded)", "S12", "C01")
+     bind("projects[0]", portal, "S01", "S02", "S03", "S13", "S14")
+-    bind("projects[0].status/kernel_link", [project_status, s01["businessProjectLink"]["enabled"]], "S01", "S13",
++    bind("projects[0].status/kernel_link", [project_status, link_enabled], "S01", "S13",
+          note="status from S01 and S13; kernel_link from S01")
+     bind("projects[1]", kernel_only, "S03", note="inv.projects only; no public.projects or business link recorded")
+     bind("memberships[0].role_code", role, "S01", "S13")
+@@ -210,12 +218,11 @@
+                       "user_external_subject_recorded": False, "kernel_subject": True, "kernel_enabled": True,
+                       "idp_enabled": True}],
+         "projects": [
+-            {"tenant_id": tenant, "project_id": portal, "status": project_status, "kernel_linked": True, "kernel_enabled": True},
++            {"tenant_id": tenant, "project_id": portal, "status": project_status, "kernel_linked": True, "kernel_enabled": link_enabled},
+             {"tenant_id": tenant, "project_id": kernel_only, "planes": ["inv"], "kernel_linked": False},
+         ],
+         "memberships": [{"tenant_id": tenant, "project_id": portal, "user_id": user, "role_code": role}],
+-        "grants": [{"tenant_id": tenant, "project_id": portal, "subject_id": subject,
+-                    "can_request": True, "can_approve": True, "enabled": True}],
++        "grants": [{"tenant_id": tenant, "project_id": portal, "subject_id": subject, **grant_flags}],
+         "nodes": [node(n, channels[n]) for n in sorted(channels)] + [
+             {"tenant_id": tenant, "node_id": legacy[0]["node_id"], "planes": ["inv"],
+              "kernel_status": legacy[0]["status"], "recovery_epoch": epoch}],
