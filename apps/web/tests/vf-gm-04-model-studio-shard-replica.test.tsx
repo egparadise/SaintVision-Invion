@@ -19,6 +19,7 @@ const NODE_1_ID = 'nod_01JVFGM0400000000000000001';
 const NODE_2_ID = 'nod_01JVFGM0400000000000000002';
 const LOC_0_ID = 'dtl_01JVFGM0400000000000000000';
 const LOC_1_ID = 'dtl_01JVFGM0400000000000000001';
+const LOC_2_ID = 'dtl_01JVFGM0400000000000000002';
 const RUN_PARENT_ID = 'run_01JVFGM0400000000000000001';
 const RUN_CHILD_ID = 'run_01JVFGM0400000000000000002';
 const RUN_ROOT_ID = 'run_01JVFGM0400000000000000000';
@@ -132,8 +133,8 @@ const REPAIR_PLAN_DEGRADED: ReplicaRepairPlanResponse = {
   projectId: PROJECT_ID,
   observedAt: '2026-12-01T14:01:00Z',
   replicaFactor: 2,
-  locations: 2,
-  healthy: 0,
+  locations: 4,
+  healthy: 1,
   underReplicated: 1,
   atRisk: 1,
   unreplicated: 1,
@@ -143,7 +144,7 @@ const REPAIR_PLAN_DEGRADED: ReplicaRepairPlanResponse = {
       ready: 1,
       desired: 2,
       deficit: 1,
-      classification: 'at_risk',
+      classification: 'under_replicated',
       sourceNodes: [NODE_1_ID],
       unusable: { stale: 1 },
     },
@@ -152,9 +153,18 @@ const REPAIR_PLAN_DEGRADED: ReplicaRepairPlanResponse = {
       ready: 0,
       desired: 2,
       deficit: 2,
-      classification: 'unreplicated',
+      classification: 'at_risk',
       sourceNodes: [],
       unusable: { corrupt: 1 },
+    },
+    {
+      locationId: LOC_2_ID,
+      ready: 0,
+      desired: 2,
+      deficit: 2,
+      classification: 'unreplicated',
+      sourceNodes: [],
+      unusable: {},
     },
   ],
   truncated: false,
@@ -261,6 +271,25 @@ describe('VF-GM-04 Model Studio Shard/Replica & Import/Repair/Run Workbench', ()
       isReplicaRepairPlanResponse({
         ...REPAIR_PLAN_DEGRADED,
         repairPerformed: true,
+      })
+    ).toBe(false);
+    // Reject contradictory fleet totals (healthy + underReplicated + atRisk + unreplicated !== locations)
+    expect(
+      isReplicaRepairPlanResponse({
+        ...REPAIR_PLAN_DEGRADED,
+        locations: 2,
+      })
+    ).toBe(false);
+    // Reject misclassified item (ready=1, stale=1 must be under_replicated, not at_risk)
+    expect(
+      isReplicaRepairPlanResponse({
+        ...REPAIR_PLAN_DEGRADED,
+        items: [
+          {
+            ...REPAIR_PLAN_DEGRADED.items[0],
+            classification: 'at_risk',
+          },
+        ],
       })
     ).toBe(false);
   });
@@ -396,9 +425,21 @@ describe('VF-GM-04 Model Studio Shard/Replica & Import/Repair/Run Workbench', ()
       'repairPerformed: false'
     );
     expect(container.querySelector(`[data-testid="repair-plan-row-${LOC_0_ID}"]`)?.textContent).toContain(
+      '복제 부족 (under_replicated)'
+    );
+    expect(container.querySelector(`[data-testid="repair-plan-row-${LOC_0_ID}"]`)?.textContent).toContain(
       'Node-01-WinMain'
     );
     expect(container.querySelector(`[data-testid="repair-plan-row-${LOC_1_ID}"]`)?.textContent).toContain(
+      '위험 (at_risk)'
+    );
+    expect(container.querySelector(`[data-testid="repair-plan-row-${LOC_1_ID}"]`)?.textContent).toContain(
+      'corrupt:1'
+    );
+    expect(container.querySelector(`[data-testid="repair-plan-row-${LOC_2_ID}"]`)?.textContent).toContain(
+      '무복제 (unreplicated)'
+    );
+    expect(container.querySelector(`[data-testid="repair-plan-row-${LOC_2_ID}"]`)?.textContent).toContain(
       '생존 소스 노드 없음'
     );
   });
@@ -650,5 +691,343 @@ describe('VF-GM-04 Model Studio Shard/Replica & Import/Repair/Run Workbench', ()
     const alerts = container.querySelectorAll('[role="alert"]');
     expect(alerts.length).toBe(1);
     expect(alerts[0].textContent).toContain('프로젝트 권한');
+  });
+
+  // ---------------------------------------------------------------------------
+  // Codex 7278c60e Regressions (Findings 1, 2, 4)
+  // ---------------------------------------------------------------------------
+  it('[7278c60e-F1] propagates full character-by-character queried modelId and version to workbench while protecting intentional overrides', async () => {
+    const requestedUrls: string[] = [];
+    globalThis.fetch = vi.fn().mockImplementation((url: string) => {
+      requestedUrls.push(String(url));
+      if (String(url).endsWith('/commitment')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              projectId: PROJECT_ID,
+              modelId: MODEL_ID,
+              version: MODEL_VERSION,
+              manifestHash: SHA_MANIFEST,
+              sourceRunId: RUN_PARENT_ID,
+              committedAt: '2026-12-01T14:00:00Z',
+              commitRecoveryEpoch: '33333333-3333-4333-8333-333333333333',
+              format: 'safetensors',
+              totalBytes: 8192,
+              shardCount: 2,
+              licensePolicy: 'internal-medical-v1',
+              classification: 'restricted',
+              committed: true,
+              currentAvailability: 'unknown',
+              requiresExecutionRevalidation: true,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      }
+      if (String(url).endsWith('/execution-manifest')) {
+        return Promise.resolve(
+          new Response(JSON.stringify(EXECUTION_MANIFEST_HEALTHY), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    await act(async () => {
+      root.render(<ModelStudioView projectId={PROJECT_ID} clusterNodes={CLUSTER_NODES} />);
+    });
+
+    const topModelInput = container.querySelector<HTMLInputElement>('[data-testid="model-id-input"]')!;
+    const topVersionInput = container.querySelector<HTMLInputElement>('[data-testid="model-version-input"]')!;
+
+    // Type one character at a time (ordinary typing)
+    let accModel = '';
+    for (const ch of MODEL_ID) {
+      accModel += ch;
+      await act(async () => {
+        setInputValue(topModelInput, accModel);
+      });
+    }
+    let accVer = '';
+    for (const ch of MODEL_VERSION) {
+      accVer += ch;
+      await act(async () => {
+        setInputValue(topVersionInput, accVer);
+      });
+    }
+
+    // Workbench must NOT freeze at 'm' / '2' during typing
+    expect(container.querySelector<HTMLInputElement>('[data-testid="manifest-model-id-input"]')?.value).toBe('');
+    expect(container.querySelector<HTMLInputElement>('[data-testid="manifest-version-input"]')?.value).toBe('');
+
+    // Query commitment -> confirmed identity seeds both manifest and registry inputs in full
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="query-model-btn"]')!.click();
+    });
+
+    const manifestModelInput = container.querySelector<HTMLInputElement>('[data-testid="manifest-model-id-input"]')!;
+    const manifestVersionInput = container.querySelector<HTMLInputElement>('[data-testid="manifest-version-input"]')!;
+    expect(manifestModelInput.value).toBe(MODEL_ID);
+    expect(manifestVersionInput.value).toBe(MODEL_VERSION);
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="fetch-execution-manifest-btn"]')!.click();
+    });
+    expect(requestedUrls).toContain(
+      `/v1/projects/${PROJECT_ID}/models/${MODEL_ID}/versions/${MODEL_VERSION}/execution-manifest`
+    );
+
+    // Registry inputs also carry full identity
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="workbench-tab-registry"]')!.click();
+    });
+    expect(container.querySelector<HTMLInputElement>('[data-testid="vf-cl-03-model-id-input"]')?.value).toBe(MODEL_ID);
+    expect(container.querySelector<HTMLInputElement>('[data-testid="vf-cl-03-version-input"]')?.value).toBe(
+      MODEL_VERSION
+    );
+
+    // Protect intentional manual override in manifest tab
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="workbench-tab-manifest"]')!.click();
+    });
+    const manifestVerAfterTab = container.querySelector<HTMLInputElement>('[data-testid="manifest-version-input"]')!;
+    await act(async () => {
+      setInputValue(manifestVerAfterTab, '9.9.9');
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="query-model-btn"]')!.click();
+    });
+    expect(container.querySelector<HTMLInputElement>('[data-testid="manifest-version-input"]')?.value).toBe('9.9.9');
+  });
+
+  it('[7278c60e-F2] clears all registry receipts on version change and ignores late responses for the previous version', async () => {
+    let resolveLateRegister: ((resp: Response) => void) | null = null;
+    let registerCall = 0;
+
+    globalThis.fetch = vi.fn().mockImplementation((url: string) => {
+      if (url.endsWith(`/models/${MODEL_ID}/versions`)) {
+        registerCall += 1;
+        if (registerCall === 1) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                modelVersionId: 'mdv_01JVFGM0400000000000000001',
+                modelId: MODEL_ID,
+                version: '2.1.0',
+                stage: 'draft',
+                contentSha256: SHA_A,
+                byteSize: 4096,
+                uri: 'inv://models/cxr-seg@2.1.0',
+                createdAt: '2026-12-01T14:10:00Z',
+              }),
+              { status: 201, headers: { 'Content-Type': 'application/json' } }
+            )
+          );
+        }
+        // Deferred late response for 2.1.1 that resolves AFTER user switches to 2.2.0
+        return new Promise<Response>((resolve) => {
+          resolveLateRegister = resolve;
+        });
+      }
+      if (url.endsWith('/verify')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              modelVersionId: 'mdv_01JVFGM0400000000000000001',
+              modelId: MODEL_ID,
+              version: '2.1.0',
+              stage: 'draft',
+              verifiedAt: '2026-12-01T14:11:00Z',
+              verifiedMeasurementId: MEASUREMENT_ID,
+              contentSha256: SHA_A,
+              newlyVerified: true,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      }
+      if (url.endsWith('/retention-pin')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              modelVersionId: 'mdv_01JVFGM0400000000000000001',
+              modelId: MODEL_ID,
+              version: '2.1.0',
+              stage: 'draft',
+              retentionPinnedUntil: '2027-06-30T23:59:59Z',
+              extended: true,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      }
+      if (url.endsWith('/release')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              modelVersionId: 'mdv_01JVFGM0400000000000000001',
+              modelId: MODEL_ID,
+              version: '2.1.0',
+              stage: 'released',
+              contentSha256: SHA_A,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    await act(async () => {
+      root.render(<ModelStudioView projectId={PROJECT_ID} clusterNodes={CLUSTER_NODES} />);
+    });
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="workbench-tab-registry"]')!.click();
+    });
+
+    const verInput = container.querySelector<HTMLInputElement>('[data-testid="vf-cl-03-version-input"]')!;
+    await act(async () => {
+      setInputValue(container.querySelector<HTMLInputElement>('[data-testid="vf-cl-03-model-id-input"]')!, MODEL_ID);
+      setInputValue(verInput, '2.1.0');
+      setInputValue(container.querySelector<HTMLInputElement>('[data-testid="register-sha256-input"]')!, SHA_A);
+      setInputValue(container.querySelector<HTMLInputElement>('[data-testid="register-bytesize-input"]')!, '4096');
+      setInputValue(
+        container.querySelector<HTMLInputElement>('[data-testid="verify-measurement-id-input"]')!,
+        MEASUREMENT_ID
+      );
+    });
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="register-model-version-btn"]')!.click();
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="verify-model-btn"]')!.click();
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="pin-model-btn"]')!.click();
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="release-model-btn"]')!.click();
+    });
+
+    expect(container.querySelector('[data-testid="registered-version-receipt"]')?.textContent).toContain('2.1.0');
+    expect(container.querySelector('[data-testid="verified-version-receipt"]')?.textContent).toContain('2.1.0');
+    expect(container.querySelector('[data-testid="pinned-version-receipt"]')?.textContent).toContain('2.1.0');
+    expect(container.querySelector('[data-testid="released-version-receipt"]')?.textContent).toContain('2.1.0');
+
+    // Switch target version to 2.2.0 -> ALL 4 receipts & notice MUST disappear
+    await act(async () => {
+      setInputValue(verInput, '2.2.0');
+    });
+    expect(container.querySelector('[data-testid="registered-version-receipt"]')).toBeNull();
+    expect(container.querySelector('[data-testid="verified-version-receipt"]')).toBeNull();
+    expect(container.querySelector('[data-testid="pinned-version-receipt"]')).toBeNull();
+    expect(container.querySelector('[data-testid="released-version-receipt"]')).toBeNull();
+    expect(container.querySelector('[data-testid="registry-workflow-notice"]')).toBeNull();
+
+    // Start in-flight register for 2.1.1, switch to 2.2.0 BEFORE it resolves, then resolve late response
+    await act(async () => {
+      setInputValue(verInput, '2.1.1');
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="register-model-version-btn"]')!.click();
+    });
+    expect(resolveLateRegister).not.toBeNull();
+
+    await act(async () => {
+      setInputValue(verInput, '2.2.0');
+    });
+
+    await act(async () => {
+      resolveLateRegister!(
+        new Response(
+          JSON.stringify({
+            modelVersionId: 'mdv_01JVFGM0400000000000000099',
+            modelId: MODEL_ID,
+            version: '2.1.1',
+            stage: 'draft',
+            contentSha256: SHA_A,
+            byteSize: 4096,
+            uri: 'inv://models/cxr-seg@2.1.1',
+            createdAt: '2026-12-01T14:15:00Z',
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+      await Promise.resolve();
+    });
+
+    // Late 2.1.1 response MUST NOT repopulate receipts on 2.2.0
+    expect(container.querySelector('[data-testid="registered-version-receipt"]')).toBeNull();
+    expect(container.querySelector('[data-testid="registry-workflow-notice"]')).toBeNull();
+  });
+
+  it('[7278c60e-F4] rejects license-only mismatch on release with 409 GRAPH-0002 and succeeds on exact agreement', async () => {
+    const releaseKeys: string[] = [];
+    globalThis.fetch = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      expect(url).toBe(`/v1/projects/${PROJECT_ID}/models/${MODEL_ID}/versions/${MODEL_VERSION}/release`);
+      releaseKeys.push(getHeaderCaseInsensitive(init, 'Idempotency-Key') || '');
+      const body = JSON.parse(String(init?.body || '{}'));
+      if (body.licensePolicy !== 'internal-medical-v1' || body.classification !== 'restricted') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify(
+              makeProblem(409, 'GRAPH-0002', 'GRAPH', 'declaration mismatch: licensePolicy', false)
+            ),
+            { status: 409, headers: { 'Content-Type': 'application/problem+json' } }
+          )
+        );
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            modelVersionId: 'mdv_01JVFGM0400000000000000001',
+            modelId: MODEL_ID,
+            version: MODEL_VERSION,
+            stage: 'released',
+            contentSha256: SHA_A,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+    });
+
+    await act(async () => {
+      root.render(<ModelStudioView projectId={PROJECT_ID} clusterNodes={CLUSTER_NODES} />);
+    });
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="workbench-tab-registry"]')!.click();
+    });
+
+    const licenseInput = container.querySelector<HTMLInputElement>('[data-testid="release-license-input"]')!;
+    await act(async () => {
+      setInputValue(container.querySelector<HTMLInputElement>('[data-testid="vf-cl-03-model-id-input"]')!, MODEL_ID);
+      setInputValue(container.querySelector<HTMLInputElement>('[data-testid="vf-cl-03-version-input"]')!, MODEL_VERSION);
+      // Keep classification='restricted' (correct), change ONLY licensePolicy to mismatched value
+      setInputValue(licenseInput, 'different-license');
+    });
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="release-model-btn"]')!.click();
+    });
+    expect(container.querySelector('[data-testid="registry-workflow-error"]')?.getAttribute('role')).toBe('alert');
+    expect(container.querySelector('[data-testid="registry-workflow-error"]')?.textContent).toContain('GRAPH-0002');
+    expect(container.querySelector('[data-testid="released-version-receipt"]')).toBeNull();
+
+    // Fix licensePolicy to exact match -> succeeds with fresh Idempotency-Key
+    await act(async () => {
+      setInputValue(licenseInput, 'internal-medical-v1');
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="release-model-btn"]')!.click();
+    });
+    expect(container.querySelector('[data-testid="registry-workflow-error"]')).toBeNull();
+    expect(container.querySelector('[data-testid="released-version-receipt"]')?.textContent).toContain('stage=released');
+    expect(releaseKeys.length).toBe(2);
+    expect(releaseKeys[0]).not.toBe(releaseKeys[1]);
   });
 });

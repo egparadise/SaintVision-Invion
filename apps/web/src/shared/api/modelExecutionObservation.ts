@@ -269,6 +269,16 @@ export function isReplicaRepairPlanResponse(
 
   if (expectedProjectId && r.projectId !== expectedProjectId) return false;
 
+  if (
+    (r.healthy as number) +
+      (r.underReplicated as number) +
+      (r.atRisk as number) +
+      (r.unreplicated as number) !==
+    (r.locations as number)
+  ) {
+    return false;
+  }
+
   for (const item of r.items) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
     const it = item as Record<string, unknown>;
@@ -284,6 +294,7 @@ export function isReplicaRepairPlanResponse(
       !isNonNegativeInt(it.desired) ||
       it.desired < 1 ||
       !isNonNegativeInt(it.deficit) ||
+      it.deficit !== Math.max(0, (it.desired as number) - (it.ready as number)) ||
       typeof it.classification !== 'string' ||
       !REPAIR_CLASSIFICATIONS.has(it.classification)
     ) {
@@ -298,14 +309,24 @@ export function isReplicaRepairPlanResponse(
         return false;
       }
     }
+    let unusableTotal = 0;
     if (it.unusable !== undefined) {
       if (!it.unusable || typeof it.unusable !== 'object' || Array.isArray(it.unusable)) {
         return false;
       }
       for (const count of Object.values(it.unusable as Record<string, unknown>)) {
         if (!isNonNegativeInt(count)) return false;
+        unusableTotal += count;
       }
     }
+    // Enforce VF-CL-04 replica_repair._classify consistency:
+    // ready > 0 (< desired) -> under_replicated; ready == 0 && total > 0 -> at_risk; total == 0 -> unreplicated
+    const readyCount = it.ready as number;
+    const desiredCount = it.desired as number;
+    if (readyCount >= desiredCount) return false;
+    const expectedClass =
+      readyCount > 0 ? 'under_replicated' : unusableTotal > 0 ? 'at_risk' : 'unreplicated';
+    if (it.classification !== expectedClass) return false;
   }
 
   return true;

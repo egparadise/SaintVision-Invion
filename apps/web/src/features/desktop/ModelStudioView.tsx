@@ -915,8 +915,8 @@ export const ModelStudioView: React.FC<ModelStudioViewProps> = ({
       <ModelStudioFabricWorkbench
         projectId={projectId}
         clusterNodes={clusterNodes}
-        activeModelId={result?.modelId || modelId}
-        activeVersion={result?.version || version}
+        activeModelId={result?.modelId ?? ''}
+        activeVersion={result?.version ?? ''}
         activeSourceRunId={result?.sourceRunId ?? null}
       />
     </section>

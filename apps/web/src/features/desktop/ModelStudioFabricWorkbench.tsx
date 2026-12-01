@@ -121,6 +121,17 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
   const [pinnedVersion, setPinnedVersion] = useState<RetentionPinResponse | null>(null);
   const [releasedVersion, setReleasedVersion] = useState<ModelReleaseResponse | null>(null);
 
+  // Explicit user-override tracking (Finding 1: preserve intentional workbench overrides without freezing on first char)
+  const manifestModelDirtyRef = useRef(false);
+  const manifestVersionDirtyRef = useRef(false);
+  const regModelDirtyRef = useRef(false);
+  const regVersionDirtyRef = useRef(false);
+  const retryParentRunDirtyRef = useRef(false);
+
+  // Monotonic target sequence + AbortController to guard against late responses repopulating another version (Finding 2)
+  const registryTargetSeqRef = useRef(0);
+  const registryControllerRef = useRef<AbortController | null>(null);
+
   // Idempotency key & post-commit duplicate-POST guards (pre-commit retry reuse + post-commit lock)
   const pendingRegKeyRef = useRef<{ fingerprint: string; key: string } | null>(null);
   const committedRegFingerprintRef = useRef<string | null>(null);
@@ -153,37 +164,10 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
   const pendingRetryKeyRef = useRef<{ fingerprint: string; key: string } | null>(null);
   const committedRetryFingerprintRef = useRef<string | null>(null);
 
-  // Sync queried model identity when user queries in parent ModelStudioView
-  useEffect(() => {
-    if (activeModelId) {
-      setManifestModelId((prev) => (prev ? prev : activeModelId));
-      setRegModelId((prev) => (prev ? prev : activeModelId));
-    }
-  }, [activeModelId]);
-
-  useEffect(() => {
-    if (activeVersion) {
-      setManifestVersion((prev) => (prev ? prev : activeVersion));
-      setRegVersion((prev) => (prev ? prev : activeVersion));
-    }
-  }, [activeVersion]);
-
-  useEffect(() => {
-    if (activeSourceRunId) {
-      setRetryParentRunId((prev) => (prev ? prev : activeSourceRunId));
-    }
-  }, [activeSourceRunId]);
-
-  // Reset all project-scoped state cleanly on projectId change
-  useEffect(() => {
-    manifestControllerRef.current?.abort();
-    repairPlanControllerRef.current?.abort();
-    setManifestLoading(false);
-    setManifestError(null);
-    setManifestData(null);
-    setRepairPlanLoading(false);
-    setRepairPlanError(null);
-    setRepairPlanData(null);
+  function resetRegistryReceiptsForTargetChange(): void {
+    registryTargetSeqRef.current += 1;
+    registryControllerRef.current?.abort();
+    registryControllerRef.current = null;
     setRegistryBusy(null);
     setRegistryError(null);
     setRegistryNotice(null);
@@ -191,10 +175,6 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
     setVerifiedVersion(null);
     setPinnedVersion(null);
     setReleasedVersion(null);
-    setRetryLoading(false);
-    setRetryError(null);
-    setRetryNotice(null);
-    setRetryResult(null);
     pendingRegKeyRef.current = null;
     committedRegFingerprintRef.current = null;
     pendingVerifyKeyRef.current = null;
@@ -203,11 +183,72 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
     committedPinFingerprintRef.current = null;
     pendingReleaseKeyRef.current = null;
     committedReleaseFingerprintRef.current = null;
+  }
+
+  // Sync confirmed queried model identity from parent ModelStudioView while protecting intentional workbench overrides
+  useEffect(() => {
+    if (!activeModelId) return;
+    if (!manifestModelDirtyRef.current) {
+      setManifestModelId(activeModelId);
+    }
+    if (!regModelDirtyRef.current) {
+      setRegModelId((prev) => {
+        if (prev !== activeModelId) {
+          resetRegistryReceiptsForTargetChange();
+        }
+        return activeModelId;
+      });
+    }
+  }, [activeModelId]);
+
+  useEffect(() => {
+    if (!activeVersion) return;
+    if (!manifestVersionDirtyRef.current) {
+      setManifestVersion(activeVersion);
+    }
+    if (!regVersionDirtyRef.current) {
+      setRegVersion((prev) => {
+        if (prev !== activeVersion) {
+          resetRegistryReceiptsForTargetChange();
+        }
+        return activeVersion;
+      });
+    }
+  }, [activeVersion]);
+
+  useEffect(() => {
+    if (!activeSourceRunId) return;
+    if (!retryParentRunDirtyRef.current) {
+      setRetryParentRunId(activeSourceRunId);
+    }
+  }, [activeSourceRunId]);
+
+  // Reset all project-scoped state cleanly on projectId change
+  useEffect(() => {
+    manifestControllerRef.current?.abort();
+    repairPlanControllerRef.current?.abort();
+    manifestModelDirtyRef.current = false;
+    manifestVersionDirtyRef.current = false;
+    regModelDirtyRef.current = false;
+    regVersionDirtyRef.current = false;
+    retryParentRunDirtyRef.current = false;
+    setManifestLoading(false);
+    setManifestError(null);
+    setManifestData(null);
+    setRepairPlanLoading(false);
+    setRepairPlanError(null);
+    setRepairPlanData(null);
+    resetRegistryReceiptsForTargetChange();
+    setRetryLoading(false);
+    setRetryError(null);
+    setRetryNotice(null);
+    setRetryResult(null);
     pendingRetryKeyRef.current = null;
     committedRetryFingerprintRef.current = null;
     return () => {
       manifestControllerRef.current?.abort();
       repairPlanControllerRef.current?.abort();
+      registryControllerRef.current?.abort();
     };
   }, [projectId]);
 
@@ -361,6 +402,11 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
     }
 
     const idempotencyKey = resolvePendingKey(pendingRegKeyRef, 'reg', fingerprint);
+    const requestSeq = registryTargetSeqRef.current;
+    registryControllerRef.current?.abort();
+    const controller = new AbortController();
+    registryControllerRef.current = controller;
+
     setRegistryBusy('register');
     setRegistryError(null);
     setRegistryNotice(null);
@@ -371,15 +417,23 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
         byteSize: bytes,
         ...(runId ? { producedByRunId: runId } : {}),
       };
-      const res = await registerModelVersion(projectId.trim(), mId, payload, { idempotencyKey });
+      const res = await registerModelVersion(projectId.trim(), mId, payload, {
+        idempotencyKey,
+        signal: controller.signal,
+      });
+      if (registryTargetSeqRef.current !== requestSeq || controller.signal.aborted) return;
+      if (res.modelId !== mId || res.version !== ver) return;
       setRegisteredVersion(res);
       committedRegFingerprintRef.current = fingerprint;
       pendingRegKeyRef.current = null;
-      setRegistryNotice(`초안 버전 등록 확인됨: ${res.modelVersionId} (${res.uri})`);
+      setRegistryNotice(`초안 버전 등록 확인됨: ${res.modelId}@${res.version} · ${res.modelVersionId} (${res.uri})`);
     } catch (err) {
+      if (registryTargetSeqRef.current !== requestSeq || controller.signal.aborted) return;
       setRegistryError(formatModelStudioProblem(err, '모델 버전 등록 실패'));
     } finally {
-      setRegistryBusy(null);
+      if (registryTargetSeqRef.current === requestSeq && registryControllerRef.current === controller) {
+        setRegistryBusy(null);
+      }
     }
   }
 
@@ -411,6 +465,11 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
     }
 
     const idempotencyKey = resolvePendingKey(pendingVerifyKeyRef, 'w3', fingerprint);
+    const requestSeq = registryTargetSeqRef.current;
+    registryControllerRef.current?.abort();
+    const controller = new AbortController();
+    registryControllerRef.current = controller;
+
     setRegistryBusy('verify');
     setRegistryError(null);
     setRegistryNotice(null);
@@ -420,18 +479,23 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
         mId,
         ver,
         { measurementId },
-        { idempotencyKey }
+        { idempotencyKey, signal: controller.signal }
       );
+      if (registryTargetSeqRef.current !== requestSeq || controller.signal.aborted) return;
+      if (res.modelId !== mId || res.version !== ver) return;
       setVerifiedVersion(res);
       committedVerifyFingerprintRef.current = fingerprint;
       pendingVerifyKeyRef.current = null;
       setRegistryNotice(
-        `계측 검증 적용됨: ${res.verifiedMeasurementId} (newlyVerified: ${String(res.newlyVerified)})`
+        `계측 검증 적용됨: ${res.modelId}@${res.version} · ${res.verifiedMeasurementId} (newlyVerified: ${String(res.newlyVerified)})`
       );
     } catch (err) {
+      if (registryTargetSeqRef.current !== requestSeq || controller.signal.aborted) return;
       setRegistryError(formatModelStudioProblem(err, '모델 계측 검증 실패'));
     } finally {
-      setRegistryBusy(null);
+      if (registryTargetSeqRef.current === requestSeq && registryControllerRef.current === controller) {
+        setRegistryBusy(null);
+      }
     }
   }
 
@@ -459,6 +523,11 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
     }
 
     const idempotencyKey = resolvePendingKey(pendingPinKeyRef, 'pin', fingerprint);
+    const requestSeq = registryTargetSeqRef.current;
+    registryControllerRef.current?.abort();
+    const controller = new AbortController();
+    registryControllerRef.current = controller;
+
     setRegistryBusy('pin');
     setRegistryError(null);
     setRegistryNotice(null);
@@ -468,18 +537,23 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
         mId,
         ver,
         { until },
-        { idempotencyKey }
+        { idempotencyKey, signal: controller.signal }
       );
+      if (registryTargetSeqRef.current !== requestSeq || controller.signal.aborted) return;
+      if (res.modelId !== mId || res.version !== ver) return;
       setPinnedVersion(res);
       committedPinFingerprintRef.current = fingerprint;
       pendingPinKeyRef.current = null;
       setRegistryNotice(
-        `보존 핀 확인됨: ${res.retentionPinnedUntil} (extended: ${String(res.extended)})`
+        `보존 핀 확인됨: ${res.modelId}@${res.version} · ${res.retentionPinnedUntil} (extended: ${String(res.extended)})`
       );
     } catch (err) {
+      if (registryTargetSeqRef.current !== requestSeq || controller.signal.aborted) return;
       setRegistryError(formatModelStudioProblem(err, '보존 핀 연장 실패'));
     } finally {
-      setRegistryBusy(null);
+      if (registryTargetSeqRef.current === requestSeq && registryControllerRef.current === controller) {
+        setRegistryBusy(null);
+      }
     }
   }
 
@@ -508,6 +582,11 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
     }
 
     const idempotencyKey = resolvePendingKey(pendingReleaseKeyRef, 'rel', fingerprint);
+    const requestSeq = registryTargetSeqRef.current;
+    registryControllerRef.current?.abort();
+    const controller = new AbortController();
+    registryControllerRef.current = controller;
+
     setRegistryBusy('release');
     setRegistryError(null);
     setRegistryNotice(null);
@@ -520,16 +599,21 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
           licensePolicy,
           classification: releaseClassification,
         },
-        { idempotencyKey }
+        { idempotencyKey, signal: controller.signal }
       );
+      if (registryTargetSeqRef.current !== requestSeq || controller.signal.aborted) return;
+      if (res.modelId !== mId || res.version !== ver) return;
       setReleasedVersion(res);
       committedReleaseFingerprintRef.current = fingerprint;
       pendingReleaseKeyRef.current = null;
-      setRegistryNotice(`릴리스 단계 승격 확인됨: ${res.modelVersionId} (stage: ${res.stage})`);
+      setRegistryNotice(`릴리스 단계 승격 확인됨: ${res.modelId}@${res.version} · ${res.modelVersionId} (stage: ${res.stage})`);
     } catch (err) {
+      if (registryTargetSeqRef.current !== requestSeq || controller.signal.aborted) return;
       setRegistryError(formatModelStudioProblem(err, '모델 릴리스 승격 실패'));
     } finally {
-      setRegistryBusy(null);
+      if (registryTargetSeqRef.current === requestSeq && registryControllerRef.current === controller) {
+        setRegistryBusy(null);
+      }
     }
   }
 
@@ -758,7 +842,11 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
                 value={manifestModelId}
                 maxLength={30}
                 placeholder="mdl_..."
-                onChange={(e) => setManifestModelId(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  manifestModelDirtyRef.current = val.trim().length > 0;
+                  setManifestModelId(val);
+                }}
                 style={inputStyle}
               />
             </label>
@@ -769,7 +857,11 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
                 value={manifestVersion}
                 maxLength={64}
                 placeholder="1.0.0"
-                onChange={(e) => setManifestVersion(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  manifestVersionDirtyRef.current = val.trim().length > 0;
+                  setManifestVersion(val);
+                }}
                 style={inputStyle}
               />
             </label>
@@ -1219,15 +1311,10 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
                 maxLength={30}
                 placeholder="mdl_..."
                 onChange={(e) => {
-                  setRegModelId(e.target.value);
-                  pendingRegKeyRef.current = null;
-                  committedRegFingerprintRef.current = null;
-                  pendingVerifyKeyRef.current = null;
-                  committedVerifyFingerprintRef.current = null;
-                  pendingPinKeyRef.current = null;
-                  committedPinFingerprintRef.current = null;
-                  pendingReleaseKeyRef.current = null;
-                  committedReleaseFingerprintRef.current = null;
+                  const val = e.target.value;
+                  regModelDirtyRef.current = val.trim().length > 0;
+                  setRegModelId(val);
+                  resetRegistryReceiptsForTargetChange();
                 }}
                 style={inputStyle}
               />
@@ -1240,15 +1327,10 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
                 maxLength={64}
                 placeholder="1.0.0"
                 onChange={(e) => {
-                  setRegVersion(e.target.value);
-                  pendingRegKeyRef.current = null;
-                  committedRegFingerprintRef.current = null;
-                  pendingVerifyKeyRef.current = null;
-                  committedVerifyFingerprintRef.current = null;
-                  pendingPinKeyRef.current = null;
-                  committedPinFingerprintRef.current = null;
-                  pendingReleaseKeyRef.current = null;
-                  committedReleaseFingerprintRef.current = null;
+                  const val = e.target.value;
+                  regVersionDirtyRef.current = val.trim().length > 0;
+                  setRegVersion(val);
+                  resetRegistryReceiptsForTargetChange();
                 }}
                 style={inputStyle}
               />
@@ -1381,14 +1463,16 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
               >
                 {registryBusy === 'register' ? '초안 등록 중…' : '초안 버전 등록'}
               </button>
-              {registeredVersion && (
-                <span
-                  data-testid="registered-version-receipt"
-                  style={{ fontSize: '0.75rem', fontFamily: 'monospace', color: 'var(--color-text-primary)' }}
-                >
-                  {registeredVersion.modelVersionId} · stage={registeredVersion.stage} · {registeredVersion.uri}
-                </span>
-              )}
+              {registeredVersion &&
+                registeredVersion.modelId === regModelId.trim() &&
+                registeredVersion.version === regVersion.trim() && (
+                  <span
+                    data-testid="registered-version-receipt"
+                    style={{ fontSize: '0.75rem', fontFamily: 'monospace', color: 'var(--color-text-primary)' }}
+                  >
+                    {registeredVersion.modelId}@{registeredVersion.version} · {registeredVersion.modelVersionId} · stage={registeredVersion.stage} · {registeredVersion.uri}
+                  </span>
+                )}
             </div>
           </form>
 
@@ -1433,14 +1517,16 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
                 {registryBusy === 'verify' ? '검증 적용 중…' : '계측 검증 적용'}
               </button>
             </div>
-            {verifiedVersion && (
-              <span
-                data-testid="verified-version-receipt"
-                style={{ fontSize: '0.75rem', fontFamily: 'monospace', color: 'var(--color-text-primary)' }}
-              >
-                verifiedAt={verifiedVersion.verifiedAt} · measurement={verifiedVersion.verifiedMeasurementId} · newlyVerified={String(verifiedVersion.newlyVerified)}
-              </span>
-            )}
+            {verifiedVersion &&
+              verifiedVersion.modelId === regModelId.trim() &&
+              verifiedVersion.version === regVersion.trim() && (
+                <span
+                  data-testid="verified-version-receipt"
+                  style={{ fontSize: '0.75rem', fontFamily: 'monospace', color: 'var(--color-text-primary)' }}
+                >
+                  {verifiedVersion.modelId}@{verifiedVersion.version} · verifiedAt={verifiedVersion.verifiedAt} · measurement={verifiedVersion.verifiedMeasurementId} · newlyVerified={String(verifiedVersion.newlyVerified)}
+                </span>
+              )}
           </div>
 
           {/* Step C: Retention Pin */}
@@ -1482,14 +1568,16 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
                 {registryBusy === 'pin' ? '핀 연장 중…' : '보존 핀 연장'}
               </button>
             </div>
-            {pinnedVersion && (
-              <span
-                data-testid="pinned-version-receipt"
-                style={{ fontSize: '0.75rem', fontFamily: 'monospace', color: 'var(--color-text-primary)' }}
-              >
-                pinnedUntil={pinnedVersion.retentionPinnedUntil} · extended={String(pinnedVersion.extended)}
-              </span>
-            )}
+            {pinnedVersion &&
+              pinnedVersion.modelId === regModelId.trim() &&
+              pinnedVersion.version === regVersion.trim() && (
+                <span
+                  data-testid="pinned-version-receipt"
+                  style={{ fontSize: '0.75rem', fontFamily: 'monospace', color: 'var(--color-text-primary)' }}
+                >
+                  {pinnedVersion.modelId}@{pinnedVersion.version} · pinnedUntil={pinnedVersion.retentionPinnedUntil} · extended={String(pinnedVersion.extended)}
+                </span>
+              )}
           </div>
 
           {/* Step D: Release */}
@@ -1549,14 +1637,16 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
                 {registryBusy === 'release' ? '릴리스 승격 중…' : '릴리스 승격'}
               </button>
             </div>
-            {releasedVersion && (
-              <span
-                data-testid="released-version-receipt"
-                style={{ fontSize: '0.75rem', fontFamily: 'monospace', color: 'var(--color-text-primary)' }}
-              >
-                {releasedVersion.modelVersionId} · stage={releasedVersion.stage} · sha256={releasedVersion.contentSha256.slice(0, 12)}…
-              </span>
-            )}
+            {releasedVersion &&
+              releasedVersion.modelId === regModelId.trim() &&
+              releasedVersion.version === regVersion.trim() && (
+                <span
+                  data-testid="released-version-receipt"
+                  style={{ fontSize: '0.75rem', fontFamily: 'monospace', color: 'var(--color-text-primary)' }}
+                >
+                  {releasedVersion.modelId}@{releasedVersion.version} · {releasedVersion.modelVersionId} · stage={releasedVersion.stage} · sha256={releasedVersion.contentSha256.slice(0, 12)}…
+                </span>
+              )}
           </div>
         </div>
       )}
@@ -1584,7 +1674,9 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
                 maxLength={30}
                 placeholder="run_..."
                 onChange={(e) => {
-                  setRetryParentRunId(e.target.value);
+                  const val = e.target.value;
+                  retryParentRunDirtyRef.current = val.trim().length > 0;
+                  setRetryParentRunId(val);
                   pendingRetryKeyRef.current = null;
                   committedRetryFingerprintRef.current = null;
                 }}

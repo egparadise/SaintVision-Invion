@@ -51,6 +51,13 @@ from playwright.sync_api import Browser, Page, Route, sync_playwright
 from referencing import Registry, Resource
 
 ROOT = Path(__file__).resolve().parent.parent
+SRC_DIR = ROOT / "src"
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
+from saintvision.adapters.model_import import compare_declaration  # noqa: E402
+from saintvision.services.replica_repair import _classify as classify_replica_health  # noqa: E402
+
 WEB_DIR = ROOT / "apps" / "web"
 CONTRACTS_DIR = ROOT / "contracts"
 CORE_SCHEMA_PATH = CONTRACTS_DIR / "v1alpha1" / "core.schema.json"
@@ -59,11 +66,14 @@ PROJECT_ID = "prj_01JVFGM0400000000000000001"
 TENANT_ID = "ten_01JVFGM0400000000000000001"
 MODEL_ID = "mdl_01JVFGM0400000000000000001"
 MODEL_VERSION = "2.1.0"
+MODEL_VERSION_NEXT = "2.2.0"
 MODEL_VERSION_ID = "mdv_01JVFGM0400000000000000001"
 NODE_1_ID = "nod_01JVFGM0400000000000000001"
 NODE_2_ID = "nod_01JVFGM0400000000000000002"
 LOC_0_ID = "dtl_01JVFGM0400000000000000000"
 LOC_1_ID = "dtl_01JVFGM0400000000000000001"
+LOC_2_ID = "dtl_01JVFGM0400000000000000002"
+LOC_HEALTHY_ID = "dtl_01JVFGM0400000000000000003"
 RUN_ROOT_ID = "run_01JVFGM0400000000000000000"
 RUN_PARENT_ID = "run_01JVFGM0400000000000000001"
 RUN_CHILD_ID = "run_01JVFGM0400000000000000002"
@@ -392,35 +402,47 @@ def _build_fixtures(registry: Registry) -> dict[str, Any]:
         _validate_contract(registry, CORE_SCHEMA_PATH, manifest_healthy, "ModelExecutionManifestObservation")
     )
 
+    # Build repair_plan_degraded directly via canonical saintvision.services.replica_repair._classify
+    # Covers all 4 states: healthy (2 ready), under_replicated (1 ready + 1 stale),
+    # at_risk (0 ready + 1 corrupt), and unreplicated (0 copies total).
+    desired_rf = 2
+    fleet_specs = [
+        {"locationId": LOC_HEALTHY_ID, "ready": 2, "unusable": {}, "sourceNodes": [NODE_1_ID, NODE_2_ID]},
+        {"locationId": LOC_0_ID, "ready": 1, "unusable": {"stale": 1}, "sourceNodes": [NODE_1_ID]},
+        {"locationId": LOC_1_ID, "ready": 0, "unusable": {"corrupt": 1}, "sourceNodes": []},
+        {"locationId": LOC_2_ID, "ready": 0, "unusable": {}, "sourceNodes": []},
+    ]
+    tally = {"healthy": 0, "under_replicated": 0, "at_risk": 0, "unreplicated": 0}
+    repair_items: list[dict[str, Any]] = []
+    for spec in fleet_specs:
+        ready = int(spec["ready"])
+        unusable = dict(spec["unusable"])
+        total = ready + sum(unusable.values())
+        cls = classify_replica_health(ready, total, desired_rf)
+        tally[cls] += 1
+        if cls != "healthy":
+            repair_items.append(
+                {
+                    "locationId": spec["locationId"],
+                    "ready": ready,
+                    "desired": desired_rf,
+                    "deficit": max(0, desired_rf - ready),
+                    "classification": cls,
+                    "sourceNodes": list(spec["sourceNodes"]),
+                    "unusable": unusable,
+                }
+            )
+    assert sum(tally.values()) == len(fleet_specs)
     repair_plan_degraded = {
         "projectId": PROJECT_ID,
         "observedAt": "2026-12-01T14:02:00Z",
-        "replicaFactor": 2,
-        "locations": 2,
-        "healthy": 0,
-        "underReplicated": 1,
-        "atRisk": 1,
-        "unreplicated": 1,
-        "items": [
-            {
-                "locationId": LOC_0_ID,
-                "ready": 1,
-                "desired": 2,
-                "deficit": 1,
-                "classification": "at_risk",
-                "sourceNodes": [NODE_1_ID],
-                "unusable": {"stale": 1},
-            },
-            {
-                "locationId": LOC_1_ID,
-                "ready": 0,
-                "desired": 2,
-                "deficit": 2,
-                "classification": "unreplicated",
-                "sourceNodes": [],
-                "unusable": {"corrupt": 1},
-            },
-        ],
+        "replicaFactor": desired_rf,
+        "locations": len(fleet_specs),
+        "healthy": tally["healthy"],
+        "underReplicated": tally["under_replicated"],
+        "atRisk": tally["at_risk"],
+        "unreplicated": tally["unreplicated"],
+        "items": repair_items,
         "truncated": False,
         "repairPerformed": False,
     }
@@ -665,6 +687,7 @@ def run_verification(
     state: dict[str, Any] = {
         "commitmentCalls": 0,
         "manifestCalls": 0,
+        "manifestRequestedPaths": [],
         "repairPlanCalls": 0,
         "registerCalls": 0,
         "registerKeys": [],
@@ -672,6 +695,7 @@ def run_verification(
         "pinCalls": 0,
         "releaseCalls": 0,
         "releaseKeys": [],
+        "releaseMismatchReasons": [],
         "retryCalls": 0,
         "retryKeys": [],
     }
@@ -812,6 +836,7 @@ def run_verification(
                 # 2. Execution Manifest route
                 if path == f"/v1/projects/{PROJECT_ID}/models/{MODEL_ID}/versions/{MODEL_VERSION}/execution-manifest":
                     state["manifestCalls"] += 1
+                    state["manifestRequestedPaths"].append(path)
                     if state["manifestCalls"] == 1:
                         route.fulfill(
                             status=503,
@@ -929,7 +954,7 @@ def run_verification(
                     route.fulfill(status=200, content_type="application/json", body=json.dumps(resp))
                     return
 
-                # 4d. VF-CL-03 Release
+                # 4d. VF-CL-03 Release (uses canonical saintvision.adapters.model_import.compare_declaration)
                 if path == f"/v1/projects/{PROJECT_ID}/models/{MODEL_ID}/versions/{MODEL_VERSION}/release" and method == "POST":
                     state["releaseCalls"] += 1
                     idem = req.headers.get("idempotency-key", "")
@@ -939,12 +964,24 @@ def run_verification(
                     runtime_validated_schemas.add(
                         _validate_contract(registry, CONTRACTS_DIR / "model-release-request.schema.json", body)
                     )
-                    if body["classification"] != "restricted":
+                    manifest_decl = {
+                        "licensePolicy": fixtures["commit_obs"]["licensePolicy"],
+                        "classification": fixtures["commit_obs"]["classification"],
+                    }
+                    mismatch_reasons = compare_declaration(manifest_decl, body)
+                    if mismatch_reasons:
+                        state["releaseMismatchReasons"].append(mismatch_reasons)
                         route.fulfill(
                             status=409,
                             content_type="application/problem+json",
                             body=json.dumps(
-                                _problem(409, "GRAPH-0002", "GRAPH", "release classification mismatch", False)
+                                _problem(
+                                    409,
+                                    "GRAPH-0002",
+                                    "GRAPH",
+                                    f"declaration mismatch: {', '.join(mismatch_reasons)}",
+                                    False,
+                                )
                             ),
                         )
                         return
@@ -998,13 +1035,22 @@ def run_verification(
             # Authenticate via product entry and open Model Studio
             _authenticate_and_open_model_studio(page, base_url)
 
-            # --- Journey 1: Commitment Query + 403 single-alert + Recovery ---
-            page.locator('[data-testid="model-id-input"]').fill(MODEL_ID)
-            page.locator('[data-testid="model-version-input"]').fill(MODEL_VERSION)
+            # --- Journey 1: Ordinary Character-by-Character Typing + Commitment Query + 403 + Recovery (7278c60e F1) ---
+            page.locator('[data-testid="model-id-input"]').click()
+            page.locator('[data-testid="model-id-input"]').press_sequentially(MODEL_ID)
+            page.locator('[data-testid="model-version-input"]').click()
+            page.locator('[data-testid="model-version-input"]').press_sequentially(MODEL_VERSION)
+            # Workbench inputs must NOT be truncated to first character ('m' / '2') during typing
+            assert page.locator('[data-testid="manifest-model-id-input"]').input_value() == ""
+            assert page.locator('[data-testid="manifest-version-input"]').input_value() == ""
+
             page.locator('[data-testid="query-model-btn"]').click()
             page.locator('[data-testid="model-manifest-article"]').wait_for(state="visible", timeout=10000)
             avail_text = page.locator('[data-testid="model-availability-status"]').inner_text()
             assert "알 수 없음 (unknown)" in avail_text and "requiresExecutionRevalidation: true" in avail_text
+            # Full confirmed modelId and version must propagate into manifest workbench inputs
+            assert page.locator('[data-testid="manifest-model-id-input"]').input_value() == MODEL_ID
+            assert page.locator('[data-testid="manifest-version-input"]').input_value() == MODEL_VERSION
 
             # Revoke -> 403 strict single alert & stale manifest cleared
             page.locator('[data-testid="query-model-btn"]').click()
@@ -1017,6 +1063,8 @@ def run_verification(
             # Re-query -> 200 restored
             page.locator('[data-testid="query-model-btn"]').click()
             page.locator('[data-testid="model-manifest-article"]').wait_for(state="visible", timeout=10000)
+            assert page.locator('[data-testid="manifest-model-id-input"]').input_value() == MODEL_ID
+            assert page.locator('[data-testid="manifest-version-input"]').input_value() == MODEL_VERSION
 
             # --- Journey 2: Execution Manifest Shard/Replica Observation ---
             # 1st attempt -> 503 MODEL-0007
@@ -1041,8 +1089,12 @@ def run_verification(
                 }""",
                 timeout=10000,
             )
+            expected_manifest_path = (
+                f"/v1/projects/{PROJECT_ID}/models/{MODEL_ID}/versions/{MODEL_VERSION}/execution-manifest"
+            )
+            assert state["manifestRequestedPaths"] == [expected_manifest_path] * 3
 
-            # --- Journey 3: Replica Repair Plan (Read-Only, repairPerformed: false) ---
+            # --- Journey 3: Replica Repair Plan (VF-CL-04 Service-Aligned Classifications, 7278c60e F3) ---
             page.locator('[data-testid="workbench-tab-repair-plan"]').click()
             page.locator('[data-testid="fetch-repair-plan-btn"]').click()
             page.locator('[data-testid="repair-plan-error"]').wait_for(state="visible", timeout=10000)
@@ -1051,15 +1103,26 @@ def run_verification(
             page.locator('[data-testid="retry-repair-plan-btn"]').click()
             page.locator('[data-testid="replica-repair-plan-result"]').wait_for(state="visible", timeout=10000)
             assert "repairPerformed: false" in page.locator('[data-testid="repair-plan-readonly-notice"]').inner_text()
-            assert "생존 소스 노드 없음" in page.locator(f'[data-testid="repair-plan-row-{LOC_1_ID}"]').inner_text()
+            summary_txt = page.locator('[data-testid="repair-plan-summary"]').inner_text()
+            assert "전체 위치: 4" in summary_txt and "정상: 1" in summary_txt
+            row0_txt = page.locator(f'[data-testid="repair-plan-row-{LOC_0_ID}"]').inner_text()
+            row1_txt = page.locator(f'[data-testid="repair-plan-row-{LOC_1_ID}"]').inner_text()
+            row2_txt = page.locator(f'[data-testid="repair-plan-row-{LOC_2_ID}"]').inner_text()
+            assert "복제 부족 (under_replicated)" in row0_txt and "Node-01-WinMain" in row0_txt and "stale:1" in row0_txt
+            assert "위험 (at_risk)" in row1_txt and "corrupt:1" in row1_txt
+            assert "무복제 (unreplicated)" in row2_txt and "생존 소스 노드 없음" in row2_txt
 
             # Healthy empty state with replicaFactor=1
             page.locator('[data-testid="repair-factor-input"]').fill("1")
             page.locator('[data-testid="fetch-repair-plan-btn"]').click()
             page.locator('[data-testid="repair-plan-empty"]').wait_for(state="visible", timeout=10000)
 
-            # --- Journey 4: VF-CL-03 Import / Register / Verify / Pin / Release ---
+            # --- Journey 4: VF-CL-03 Import / Register / Verify / Pin / Release + Version-Switch Clear (7278c60e F1, F2, F4) ---
             page.locator('[data-testid="workbench-tab-registry"]').click()
+            # Full confirmed identity propagated to registry workbench inputs
+            assert page.locator('[data-testid="vf-cl-03-model-id-input"]').input_value() == MODEL_ID
+            assert page.locator('[data-testid="vf-cl-03-version-input"]').input_value() == MODEL_VERSION
+
             page.locator('[data-testid="register-weight-file-input"]').set_input_files(
                 {
                     "name": "cxr-seg-v2.1.0.bin",
@@ -1108,18 +1171,38 @@ def run_verification(
             page.locator('[data-testid="pinned-version-receipt"]').wait_for(state="visible", timeout=10000)
             assert state["pinCalls"] == 1
 
-            # Release: 1st mismatch (internal -> 409 GRAPH-0002), then restricted -> 200 released
+            # Release 1: classification mismatch (internal + internal-medical-v1 -> 409 GRAPH-0002)
             page.locator('[data-testid="release-classification-select"]').select_option("internal")
             page.locator('[data-testid="release-model-btn"]').click()
             page.locator('[data-testid="registry-workflow-error"]').wait_for(state="visible", timeout=10000)
             assert "GRAPH-0002" in page.locator('[data-testid="registry-workflow-error"]').inner_text()
+            assert page.locator('[data-testid="released-version-receipt"]').count() == 0
 
+            # Release 2 (7278c60e F4): license-only mismatch (restricted + different-license -> 409 GRAPH-0002)
             page.locator('[data-testid="release-classification-select"]').select_option("restricted")
+            page.locator('[data-testid="release-license-input"]').fill("different-license")
+            page.locator('[data-testid="release-model-btn"]').click()
+            page.locator('[data-testid="registry-workflow-error"]').wait_for(state="visible", timeout=10000)
+            assert "GRAPH-0002" in page.locator('[data-testid="registry-workflow-error"]').inner_text()
+            assert "licensePolicy" in page.locator('[data-testid="registry-workflow-error"]').inner_text()
+            assert page.locator('[data-testid="released-version-receipt"]').count() == 0
+
+            # Release 3: exact agreement (restricted + internal-medical-v1 -> 200 released)
+            page.locator('[data-testid="release-license-input"]').fill("internal-medical-v1")
             page.locator('[data-testid="release-model-btn"]').click()
             page.locator('[data-testid="released-version-receipt"]').wait_for(state="visible", timeout=10000)
-            assert state["releaseCalls"] == 2
-            assert state["releaseKeys"][0] != state["releaseKeys"][1]
+            assert state["releaseCalls"] == 3
+            assert len(set(state["releaseKeys"])) == 3
             assert "stage=released" in page.locator('[data-testid="released-version-receipt"]').inner_text()
+
+            # 7278c60e F2: Changing target version to 2.2.0 MUST clear all four 2.1.0 receipts & notices
+            page.locator('[data-testid="vf-cl-03-version-input"]').fill(MODEL_VERSION_NEXT)
+            page.wait_for_timeout(150)
+            assert page.locator('[data-testid="registered-version-receipt"]').count() == 0
+            assert page.locator('[data-testid="verified-version-receipt"]').count() == 0
+            assert page.locator('[data-testid="pinned-version-receipt"]').count() == 0
+            assert page.locator('[data-testid="released-version-receipt"]').count() == 0
+            assert page.locator('[data-testid="registry-workflow-notice"]').count() == 0
 
             # --- Journey 5: Run Journey (Model Retry Prepare) ---
             page.locator('[data-testid="workbench-tab-run-retry"]').click()
