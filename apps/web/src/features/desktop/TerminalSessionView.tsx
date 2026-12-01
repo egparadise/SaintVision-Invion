@@ -141,17 +141,36 @@ function formatShellDisplayName(shell: TerminalShellType): string {
 function findReadyWorkspaceForNode(
   nodeId: string,
   workspaces: WorkspaceItem[],
-  preferredWorkspaceId?: string
+  preferredWorkspaceId?: string,
+  allowUnbound = false
 ): WorkspaceItem | null {
-  const matching = workspaces.filter(
+  const exactMatches = workspaces.filter(
     (w) => w.status === 'ready' && w.targetNodeId === nodeId
   );
-  if (matching.length === 0) return null;
-  if (preferredWorkspaceId) {
-    const preferred = matching.find((w) => w.id === preferredWorkspaceId);
-    if (preferred) return preferred;
+  if (exactMatches.length > 0) {
+    if (preferredWorkspaceId) {
+      const preferred = exactMatches.find((w) => w.id === preferredWorkspaceId);
+      if (preferred) return preferred;
+    }
+    return exactMatches[0];
   }
-  return matching[0];
+  if (allowUnbound) {
+    const unboundMatches = workspaces.filter(
+      (w) => w.status === 'ready' && (w.targetNodeId === null || w.targetNodeId === undefined)
+    );
+    if (unboundMatches.length > 0) {
+      if (preferredWorkspaceId) {
+        const preferred = unboundMatches.find((w) => w.id === preferredWorkspaceId);
+        if (preferred) return preferred;
+      }
+      return unboundMatches[0];
+    }
+  }
+  return null;
+}
+
+function isExplicitlySchedulableNode(node: NodeItem): boolean {
+  return !node.isDraining && !node.observationOnly && node.schedulable !== false;
 }
 
 export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
@@ -226,13 +245,27 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
         ? eligibleNodes.find(
             (n) =>
               n.id === defaultNodeId &&
-              Boolean(findReadyWorkspaceForNode(n.id, workspaceList, defaultWorkspaceId))
+              Boolean(
+                findReadyWorkspaceForNode(
+                  n.id,
+                  workspaceList,
+                  defaultWorkspaceId,
+                  isExplicitlySchedulableNode(n)
+                )
+              )
           )
         : null;
       if (preferredDefault) return preferredDefault;
 
       const firstWithReadyWorkspace = eligibleNodes.find((n) =>
-        Boolean(findReadyWorkspaceForNode(n.id, workspaceList, defaultWorkspaceId))
+        Boolean(
+          findReadyWorkspaceForNode(
+            n.id,
+            workspaceList,
+            defaultWorkspaceId,
+            isExplicitlySchedulableNode(n)
+          )
+        )
       );
       if (firstWithReadyWorkspace) return firstWithReadyWorkspace;
     }
@@ -249,7 +282,12 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
     if (!primaryNode) return [];
     const list: ActiveSessionTab[] = [];
     const primaryWs = hasWorkspaceCatalog
-      ? findReadyWorkspaceForNode(primaryNode.id, workspaceList, defaultWorkspaceId)
+      ? findReadyWorkspaceForNode(
+          primaryNode.id,
+          workspaceList,
+          defaultWorkspaceId,
+          isExplicitlySchedulableNode(primaryNode)
+        )
       : null;
     const primaryShell = deriveShellTypeForNode(primaryNode, primaryWs);
 
@@ -342,7 +380,8 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
           const matchedWs = findReadyWorkspaceForNode(
             node.id,
             workspaceList,
-            tab.workspaceId || defaultWorkspaceId
+            tab.workspaceId || defaultWorkspaceId,
+            isExplicitlySchedulableNode(node)
           );
           const nextWorkspaceId = matchedWs?.id || '';
           const nextShell = deriveShellTypeForNode(node, matchedWs);
@@ -475,7 +514,8 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
       ? findReadyWorkspaceForNode(
           activeNode.id,
           workspaceList,
-          activeSession?.workspaceId || defaultWorkspaceId
+          activeSession?.workspaceId || defaultWorkspaceId,
+          isExplicitlySchedulableNode(activeNode)
         )
       : null;
   const resolvedWorkspaceId = hasWorkspaceCatalog
@@ -523,7 +563,12 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
     hasManualTabSelectionRef.current = true;
     setSessionError(null);
     const matchedWs = hasWorkspaceCatalog
-      ? findReadyWorkspaceForNode(node.id, workspaceList, defaultWorkspaceId)
+      ? findReadyWorkspaceForNode(
+          node.id,
+          workspaceList,
+          defaultWorkspaceId,
+          isExplicitlySchedulableNode(node)
+        )
       : null;
     const shellType = deriveShellTypeForNode(node, matchedWs);
     const newId = `sess_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
