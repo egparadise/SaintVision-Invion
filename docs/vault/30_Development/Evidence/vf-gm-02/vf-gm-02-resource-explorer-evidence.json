@@ -1,0 +1,379 @@
+{
+  "schemaVersion": "1.0.0",
+  "cardId": "VF-GM-02",
+  "title": "My Computer / Resource Explorer (Logical Total + Physical Topology Browser Evidence)",
+  "generatedAtUtc": "2026-12-01T08:45:56.914200+00:00",
+  "status": "PASS_MOCK_CONTRACT_BROWSER_VERIFICATION",
+  "mockContractOnly": true,
+  "realUserOrHardwareAcceptance": false,
+  "provenance": {
+    "sourceRevision": "e38be3cd37edfaf27e824778e33bee4276cf7216",
+    "cleanCheckout": true,
+    "dirtyPaths": [],
+    "toolPath": "tools/verify_vf_gm_02_resource_explorer_browser.py",
+    "toolSha256": "ab53e7e563f55ae42fcf2213adc89bf262256829424251aaa1a1da7e403589bd",
+    "productEntryPath": "apps/web/index.html -> apps/web/src/main.tsx -> apps/web/src/app/App.tsx -> ResourceExplorer"
+  },
+  "consoleErrors": [],
+  "pageErrors": [],
+  "results": {
+    "logicalVsPhysicalTopology": {
+      "passed": true,
+      "expectedTotalCores": 76,
+      "expectedSchedulableCores": 38,
+      "observedUsedCores": "26 Cores",
+      "expectedTotalRamGb": 320,
+      "expectedSchedulableRamGb": 160,
+      "observedUsedRam": "128 GB",
+      "expectedIndependentGpus": 3,
+      "expectedTotalVramGb": 120,
+      "expectedTotalStorageTb": 10,
+      "observationOnlyClampedDisplay": "CPU: 16C (0 가용)",
+      "lostNodeClampedDisplay": "CPU: 12C (0 가용)",
+      "trustBadgeOk": "● 인증서 정상",
+      "adr028DisclaimerVisible": true
+    },
+    "topologyFilters": {
+      "passed": true,
+      "transitions": [
+        {
+          "filter": "all",
+          "ariaPressed": "true",
+          "visibleCards": 5
+        },
+        {
+          "filter": "schedulable",
+          "ariaPressed": "true",
+          "visibleCards": 3
+        },
+        {
+          "filter": "gpu",
+          "ariaPressed": "true",
+          "visibleCards": 2
+        },
+        {
+          "filter": "observe",
+          "ariaPressed": "true",
+          "visibleCards": 1
+        },
+        {
+          "filter": "all",
+          "ariaPressed": "true",
+          "visibleCards": 5
+        }
+      ]
+    },
+    "rovingTablistAndResourceApis": {
+      "passed": true,
+      "transitions": [
+        {
+          "key": "ArrowRight",
+          "tab": "storage",
+          "ariaSelected": "true",
+          "verifiedPayloadText": "sc_vf02_001"
+        },
+        {
+          "key": "ArrowRight",
+          "tab": "pools",
+          "ariaSelected": "true",
+          "verifiedPayloadText": "38C"
+        },
+        {
+          "key": "ArrowRight",
+          "tab": "nodes",
+          "ariaSelected": "true",
+          "verifiedPayloadText": "EPYC 9124"
+        },
+        {
+          "key": "ArrowRight",
+          "tab": "discovery",
+          "ariaSelected": "true",
+          "verifiedPayloadText": "Node-06-PendingEdge"
+        },
+        {
+          "key": "Home",
+          "tab": "overview",
+          "ariaSelected": "true",
+          "verifiedPayloadText": "Node-01-WinGPU"
+        }
+      ],
+      "verifiedEndpoints": [
+        "/v1/discovery/candidates",
+        "/v1/health",
+        "/v1/nodes/nod_01JVF02N000000000000000001",
+        "/v1/pools/pool-default/capacity",
+        "/v1/projects",
+        "/v1/projects/prj_01JVF02F000000000000000001/approvals",
+        "/v1/projects/prj_01JVF02F000000000000000001/node-certificates",
+        "/v1/projects/prj_01JVF02F000000000000000001/nodes",
+        "/v1/projects/prj_01JVF02F000000000000000001/runs",
+        "/v1/projects/prj_01JVF02F000000000000000001/workspaces",
+        "/v1/session",
+        "/v1/storage/contributions",
+        "/v1/storage/locations"
+      ]
+    },
+    "themeContrast": {
+      "passed": true,
+      "darkMinRatio": 5.77,
+      "lightMinRatio": 4.58,
+      "darkSamples": [
+        {
+          "selector": "[data-testid=\"resource-explorer-root\"] h1",
+          "fg": "rgb(249, 250, 251)",
+          "bg": "rgb(17, 24, 39)",
+          "contrastRatio": 16.98
+        },
+        {
+          "selector": "[data-testid=\"logical-vcpu-card\"]",
+          "fg": "rgb(249, 250, 251)",
+          "bg": "rgb(31, 41, 55)",
+          "contrastRatio": 14.05
+        },
+        {
+          "selector": "[data-testid=\"fabric-disclaimer-banner\"]",
+          "fg": "rgb(249, 250, 251)",
+          "bg": "rgb(31, 41, 55)",
+          "contrastRatio": 14.05
+        },
+        {
+          "selector": "[data-testid=\"trust-status-badge\"]",
+          "fg": "rgb(34, 197, 94)",
+          "bg": "rgb(31, 41, 55)",
+          "contrastRatio": 6.44
+        },
+        {
+          "selector": "[data-testid=\"filter-all-btn\"]",
+          "fg": "rgb(96, 165, 250)",
+          "bg": "rgb(31, 41, 55)",
+          "contrastRatio": 5.77
+        }
+      ],
+      "lightSamples": [
+        {
+          "selector": "[data-testid=\"resource-explorer-root\"] h1",
+          "fg": "rgb(15, 23, 42)",
+          "bg": "rgb(255, 255, 255)",
+          "contrastRatio": 17.85
+        },
+        {
+          "selector": "[data-testid=\"logical-vcpu-card\"]",
+          "fg": "rgb(15, 23, 42)",
+          "bg": "rgb(241, 245, 249)",
+          "contrastRatio": 16.3
+        },
+        {
+          "selector": "[data-testid=\"fabric-disclaimer-banner\"]",
+          "fg": "rgb(15, 23, 42)",
+          "bg": "rgb(241, 245, 249)",
+          "contrastRatio": 16.3
+        },
+        {
+          "selector": "[data-testid=\"trust-status-badge\"]",
+          "fg": "rgb(21, 128, 61)",
+          "bg": "rgb(241, 245, 249)",
+          "contrastRatio": 4.58
+        },
+        {
+          "selector": "[data-testid=\"filter-all-btn\"]",
+          "fg": "rgb(37, 99, 235)",
+          "bg": "rgb(241, 245, 249)",
+          "contrastRatio": 4.72
+        }
+      ]
+    },
+    "responsiveMatrix": {
+      "1440x900": {
+        "passed": true,
+        "tabOverflowMetrics": {
+          "overview": {
+            "rootScrollWidth": 1152,
+            "rootClientWidth": 1152,
+            "docScrollWidth": 1440,
+            "innerWidth": 1440,
+            "scrollLeft": 0
+          },
+          "storage": {
+            "rootScrollWidth": 1152,
+            "rootClientWidth": 1152,
+            "docScrollWidth": 1440,
+            "innerWidth": 1440,
+            "scrollLeft": 0
+          },
+          "pools": {
+            "rootScrollWidth": 1152,
+            "rootClientWidth": 1152,
+            "docScrollWidth": 1440,
+            "innerWidth": 1440,
+            "scrollLeft": 0
+          },
+          "nodes": {
+            "rootScrollWidth": 1152,
+            "rootClientWidth": 1152,
+            "docScrollWidth": 1440,
+            "innerWidth": 1440,
+            "scrollLeft": 0
+          },
+          "discovery": {
+            "rootScrollWidth": 1152,
+            "rootClientWidth": 1152,
+            "docScrollWidth": 1440,
+            "innerWidth": 1440,
+            "scrollLeft": 0
+          }
+        },
+        "hitTestSummary": {
+          "hitPoints": 90,
+          "totalPoints": 90
+        }
+      },
+      "1280x800": {
+        "passed": true,
+        "tabOverflowMetrics": {
+          "overview": {
+            "rootScrollWidth": 1152,
+            "rootClientWidth": 1152,
+            "docScrollWidth": 1316,
+            "innerWidth": 1280,
+            "scrollLeft": 0
+          },
+          "storage": {
+            "rootScrollWidth": 1152,
+            "rootClientWidth": 1152,
+            "docScrollWidth": 1316,
+            "innerWidth": 1280,
+            "scrollLeft": 0
+          },
+          "pools": {
+            "rootScrollWidth": 1152,
+            "rootClientWidth": 1152,
+            "docScrollWidth": 1316,
+            "innerWidth": 1280,
+            "scrollLeft": 0
+          },
+          "nodes": {
+            "rootScrollWidth": 1152,
+            "rootClientWidth": 1152,
+            "docScrollWidth": 1316,
+            "innerWidth": 1280,
+            "scrollLeft": 0
+          },
+          "discovery": {
+            "rootScrollWidth": 1152,
+            "rootClientWidth": 1152,
+            "docScrollWidth": 1316,
+            "innerWidth": 1280,
+            "scrollLeft": 0
+          }
+        },
+        "hitTestSummary": {
+          "hitPoints": 90,
+          "totalPoints": 90
+        }
+      },
+      "768x1024": {
+        "passed": true,
+        "tabOverflowMetrics": {
+          "overview": {
+            "rootScrollWidth": 720,
+            "rootClientWidth": 720,
+            "docScrollWidth": 1316,
+            "innerWidth": 768,
+            "scrollLeft": 0
+          },
+          "storage": {
+            "rootScrollWidth": 720,
+            "rootClientWidth": 720,
+            "docScrollWidth": 1316,
+            "innerWidth": 768,
+            "scrollLeft": 0
+          },
+          "pools": {
+            "rootScrollWidth": 720,
+            "rootClientWidth": 720,
+            "docScrollWidth": 1316,
+            "innerWidth": 768,
+            "scrollLeft": 0
+          },
+          "nodes": {
+            "rootScrollWidth": 720,
+            "rootClientWidth": 720,
+            "docScrollWidth": 1316,
+            "innerWidth": 768,
+            "scrollLeft": 0
+          },
+          "discovery": {
+            "rootScrollWidth": 720,
+            "rootClientWidth": 720,
+            "docScrollWidth": 1316,
+            "innerWidth": 768,
+            "scrollLeft": 0
+          }
+        },
+        "hitTestSummary": {
+          "hitPoints": 90,
+          "totalPoints": 90
+        }
+      },
+      "390x844": {
+        "passed": true,
+        "tabOverflowMetrics": {
+          "overview": {
+            "rootScrollWidth": 342,
+            "rootClientWidth": 342,
+            "docScrollWidth": 1316,
+            "innerWidth": 390,
+            "scrollLeft": 0
+          },
+          "storage": {
+            "rootScrollWidth": 342,
+            "rootClientWidth": 342,
+            "docScrollWidth": 1316,
+            "innerWidth": 390,
+            "scrollLeft": 0
+          },
+          "pools": {
+            "rootScrollWidth": 342,
+            "rootClientWidth": 342,
+            "docScrollWidth": 1316,
+            "innerWidth": 390,
+            "scrollLeft": 0
+          },
+          "nodes": {
+            "rootScrollWidth": 342,
+            "rootClientWidth": 342,
+            "docScrollWidth": 1316,
+            "innerWidth": 390,
+            "scrollLeft": 0
+          },
+          "discovery": {
+            "rootScrollWidth": 342,
+            "rootClientWidth": 342,
+            "docScrollWidth": 1316,
+            "innerWidth": 390,
+            "scrollLeft": 0
+          }
+        },
+        "hitTestSummary": {
+          "hitPoints": 90,
+          "totalPoints": 90
+        }
+      }
+    },
+    "webDesktopMyComputerWindow": {
+      "passed": true,
+      "logicalVcpuText": "논리 vCPU 풀 | 76 Cores | 스케줄 가용: 38 Cores · 실시간 점유: 26 Cores"
+    },
+    "faultInjectionAndTrustRenewalRecovery": {
+      "passed": true,
+      "errorStateCardText": "논리 vCPU 풀 | 조회 실패 | 스케줄 가용: 0 Cores · 실시간 점유: 미제공 (API 미노출)",
+      "recoveredCardText": "논리 vCPU 풀 | 76 Cores | 스케줄 가용: 38 Cores · 실시간 점유: 26 Cores",
+      "renewalTrustBanner": "⚠️\n인증서 갱신 창 (갱신 필요) — 만료까지 0일 11시간",
+      "pageErrors": []
+    }
+  },
+  "outstandingManualChecks": [
+    "Live 5-node physical cluster resource telemetry, node-certificate mTLS expiry, and operator portal acceptance (U1-U6).",
+    "Independent Codex code & browser review on this PR head before integration merge."
+  ]
+}
