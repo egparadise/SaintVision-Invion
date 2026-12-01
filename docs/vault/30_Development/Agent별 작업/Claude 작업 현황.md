@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.146"
+version: "1.2.147"
 status: "review"
 author: "Claude"
-updated: "2026-12-01T14:40:00+09:00"
+updated: "2026-12-01T15:40:00+09:00"
 
 
 
@@ -12,6 +12,16 @@ updated: "2026-12-01T14:40:00+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-01 IN-6 flag literal 검토와 status 도메인 (Claude 직접 기록)
+
+- **작업** (task_35450c2d182f / ctx_cd314799fc59, handoff msg_b8ff037396a0): `agent/claude/in6-flag-literals-review`(부모 8db2b6bf 보존). 7fdea0d2는 grant flag 3개와 projects[0].kernel_enabled를 S01 증거에서 가져오도록 고쳤다(기존 리터럴 true는 false 증거와 불일치). 다음 커밋은 96afd799 migration 0001의 CHECK(0068까지 변경 없음)를 C06으로 고정하고 project·account status 도메인을 강제한다.
+- **분류**:
+  - 증거 보호 상수: kernel_linked, kernel_subject, kernel_enabled, tenants kernel.
+  - 의도적 상수: user_external_subject_recorded, kernel 전용 project, node planes, project_nodes enabled.
+  - 미결: idp_enabled(기록된 출처 없음)와 role 도메인(DB 제약 없음, 쓰기 API만 닫힘).
+- **검증**: 64건 회귀 결과는 원본 8, 79d5c963 27, 8db2b6bf 36, 7fdea0d2 57, 이번 64(py 3.10·3.14). manifest는 바이트 동일, provenance는 C06이 추가된다(producer와 함께 교체). acceptance 40/40.
+- **다음 첫 행동/담당**: Codex가 이번 revision을 독립 재현한다. Root가 idp_enabled와 role 도메인을 결정한다. 수락되면 Claude가 operations의 producer와 provenance를 함께 교체한다.
 
 ## 2026-12-01 독립 검토 6건과 IN-6 project status 수정 (Claude 직접 기록)
 

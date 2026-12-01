@@ -1,0 +1,38 @@
+--- a/provenance.json
++++ b/provenance.json
+@@ -146,6 +146,12 @@
+       "commit": "96afd799d49717fd40e4ddabd538d82accbe1958",
+       "blob": "4e90b56599ce03142c33e09c410838873fb97d30",
+       "claim": "Keycloak image pin 26.4.7, IdP PostgreSQL 16.10"
++    },
++    "C06": {
++      "path": "migrations/versions/0001_s02_baseline.py",
++      "commit": "96afd799d49717fd40e4ddabd538d82accbe1958",
++      "blob": "cff8de79168ae6228040cf0c2e02669aba4bb630",
++      "claim": "CHECK users.status IN (active,suspended,retired) and projects.status IN (active,archived); no later migration to 0068 alters them"
+     }
+   },
+   "bindings": [
+@@ -209,7 +215,8 @@
+       "value": "active",
+       "basis": [
+         "S01",
+-        "S13"
++        "S13",
++        "C06"
+       ]
+     },
+     {
+@@ -256,9 +263,10 @@
+       ],
+       "basis": [
+         "S01",
+-        "S13"
++        "S13",
++        "C06"
+       ],
+-      "note": "status from S01 and S13; kernel_link from S01"
++      "note": "status from S01 and S13 within the C06 domain; kernel_link from S01"
+     },
+     {
+       "field": "projects[1]",

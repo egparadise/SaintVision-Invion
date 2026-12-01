@@ -1,0 +1,75 @@
+--- a/baseline/build_manifest.py
++++ b/baseline/build_manifest.py
+@@ -51,7 +51,12 @@
+     "C03": ("services/control-plane/src/inv/node_channels.py", "certificate_sha256 = SHA-256 of the node certificate DER"),
+     "C04": ("services/control-plane/src/inv/business_auth.py", "permission resolves user via inv.business_subjects, not public.users.external_subject"),
+     "C05": ("deploy/intranet/idp-up.sh", "Keycloak image pin 26.4.7, IdP PostgreSQL 16.10"),
++    "C06": ("migrations/versions/0001_s02_baseline.py",
++            "CHECK users.status IN (active,suspended,retired) and projects.status IN (active,archived); no later migration to 0068 alters them"),
+ }
++# Value domains the deployed schema enforces (C06). An evidence value outside them cannot be a real row.
++USER_STATUSES = ("active", "suspended", "retired")
++PROJECT_STATUSES = ("active", "archived")
+ 
+ 
+ def git(repo, *args):
+@@ -79,9 +84,12 @@
+         text = git(repo, "show", f"{API_SHA}:{path}").decode("utf-8")
+         needle = {"C01": "def public_subject", "C02": "p.enabled ORDER BY n.node_id",
+                   "C03": "cert.fingerprint(hashes.SHA256()).hex()", "C04": "FROM inv.business_subjects WHERE subject_id",
+-                  "C05": "# 26.4.7"}[cid]
+-        if needle not in text:
+-            raise SystemExit(f"{cid}: '{needle}' not found in {path}@{API_SHA}")
++                  "C05": "# 26.4.7",
++                  "C06": ("status IN ('active','suspended','retired')\", name=\"status_allowed\"",
++                          "status IN ('active','archived')\", name=\"status_allowed\"")}[cid]
++        for n in (needle,) if isinstance(needle, str) else needle:
++            if n not in text:
++                raise SystemExit(f"{cid}: '{n}' not found in {path}@{API_SHA}")
+     return srcs, docs, code
+ 
+ 
+@@ -98,11 +106,13 @@
+             raise SystemExit(f"sources disagree: {vals}")
+         return vals[0]
+ 
+-    def recorded(*vals):
++    def recorded(*vals, allowed=None):
+         # Both cited sources must state the same non-empty string; the manifest then uses it.
+         v = same(*vals)
+         if not isinstance(v, str) or not v.strip():
+             raise SystemExit(f"value not recorded: {vals}")
++        if allowed is not None and v not in allowed:
++            raise SystemExit(f"value outside the deployed schema domain {allowed}: {v!r}")
+         return v
+ 
+     def flag(v):
+@@ -134,8 +144,8 @@
+     link_enabled = flag(s01["businessProjectLink"].get("enabled"))
+     s13 = d["S13"]
+     role = recorded(s01["projectMember"].get("role_code"), s13.get("roleCode"))
+-    account_status = recorded(s01["businessUser"].get("status"), s13.get("userStatus"))
+-    project_status = recorded(s01["businessProject"].get("status"), s13.get("projectStatus"))
++    account_status = recorded(s01["businessUser"].get("status"), s13.get("userStatus"), allowed=USER_STATUSES)
++    project_status = recorded(s01["businessProject"].get("status"), s13.get("projectStatus"), allowed=PROJECT_STATUSES)
+     issuer = "https://127.0.0.1:8443/realms/saintvision"
+     assert f"issuer='{issuer}'" in d["S11"] and "'audience':'sv-api','client_ids':['sv-portal']" in d["S11"]
+ 
+@@ -172,14 +182,14 @@
+     bind("idp.clients", ["sv-api", "sv-portal"], "S11", note="audience sv-api, client sv-portal")
+     bind("idp.keycloak_version_prefix", "26.4", "C05")
+     bind("accounts[0].user_id", user, "S01", "S13")
+-    bind("accounts[0].status", account_status, "S01", "S13")
++    bind("accounts[0].status", account_status, "S01", "S13", "C06")
+     bind("accounts[0].external_subject", subject, "S01", "S12", note="inv.business_subjects.subject_id; the API session subject for the same login")
+     bind("accounts[0].user_external_subject_recorded", False, "C04",
+          note="no pre-incident record shows public.users.external_subject itself; the kernel API resolves users through inv.business_subjects")
+     bind("accounts[0].idp", "found by derived subject (kc_sub not recorded)", "S12", "C01")
+     bind("projects[0]", portal, "S01", "S02", "S03", "S13", "S14")
+-    bind("projects[0].status/kernel_link", [project_status, link_enabled], "S01", "S13",
+-         note="status from S01 and S13; kernel_link from S01")
++    bind("projects[0].status/kernel_link", [project_status, link_enabled], "S01", "S13", "C06",
++         note="status from S01 and S13 within the C06 domain; kernel_link from S01")
+     bind("projects[1]", kernel_only, "S03", note="inv.projects only; no public.projects or business link recorded")
+     bind("memberships[0].role_code", role, "S01", "S13")
+     bind("grants[0]", grant[0], "S01")
