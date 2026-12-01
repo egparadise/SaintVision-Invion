@@ -1,0 +1,190 @@
+{
+  "prior": {
+    "canonical_sha256": {
+      "manifest": "331d2aa97ad72e514c416b21de93ad535b5aa001ad5da541084951b79b61e989",
+      "provenance": "09e6e1d66cbbedd82e4f3bbe7cdfc0b2632a8070abf06db77c7b8cb50e854d1d"
+    },
+    "checks": {
+      "role/agree": {
+        "manifest": "owner",
+        "provenance": "maintainer",
+        "pass": false
+      },
+      "role/missing_s01": {
+        "rejected": "KeyError",
+        "pass": true
+      },
+      "role/missing_s13": {
+        "manifest": "owner",
+        "provenance": "maintainer",
+        "pass": false
+      },
+      "role/missing_both": {
+        "rejected": "KeyError",
+        "pass": true
+      },
+      "role/conflict": {
+        "manifest": "owner",
+        "provenance": "maintainer",
+        "pass": false
+      },
+      "role/null": {
+        "manifest": "owner",
+        "provenance": null,
+        "pass": false
+      },
+      "role/blank": {
+        "manifest": "owner",
+        "provenance": "  ",
+        "pass": false
+      },
+      "role/non_string": {
+        "manifest": "owner",
+        "provenance": 1,
+        "pass": false
+      },
+      "account/agree": {
+        "manifest": "active",
+        "provenance": "disabled",
+        "pass": false
+      },
+      "account/missing_s01": {
+        "rejected": "KeyError",
+        "pass": true
+      },
+      "account/missing_s13": {
+        "manifest": "active",
+        "provenance": "disabled",
+        "pass": false
+      },
+      "account/missing_both": {
+        "rejected": "KeyError",
+        "pass": true
+      },
+      "account/conflict": {
+        "manifest": "active",
+        "provenance": "disabled",
+        "pass": false
+      },
+      "account/null": {
+        "manifest": "active",
+        "provenance": null,
+        "pass": false
+      },
+      "account/blank": {
+        "manifest": "active",
+        "provenance": "  ",
+        "pass": false
+      },
+      "account/non_string": {
+        "manifest": "active",
+        "provenance": 1,
+        "pass": false
+      }
+    },
+    "project_cases": {
+      "archived": {
+        "S01": "archived",
+        "S13": "archived",
+        "manifest": "active",
+        "provenance": "archived"
+      },
+      "active": {
+        "S01": "archived",
+        "S13": "active",
+        "manifest": "active",
+        "provenance": "archived"
+      }
+    },
+    "producer_sha256": "8053cef62e179a05fcdbf6aadb5e875592a84d69cfa51ada8aea83dbe0706774"
+  },
+  "candidate": {
+    "canonical_sha256": {
+      "manifest": "331d2aa97ad72e514c416b21de93ad535b5aa001ad5da541084951b79b61e989",
+      "provenance": "09e6e1d66cbbedd82e4f3bbe7cdfc0b2632a8070abf06db77c7b8cb50e854d1d"
+    },
+    "checks": {
+      "role/agree": {
+        "manifest": "maintainer",
+        "provenance": "maintainer",
+        "pass": true
+      },
+      "role/missing_s01": {
+        "rejected": "SystemExit",
+        "pass": true
+      },
+      "role/missing_s13": {
+        "rejected": "SystemExit",
+        "pass": true
+      },
+      "role/missing_both": {
+        "rejected": "SystemExit",
+        "pass": true
+      },
+      "role/conflict": {
+        "rejected": "SystemExit",
+        "pass": true
+      },
+      "role/null": {
+        "rejected": "SystemExit",
+        "pass": true
+      },
+      "role/blank": {
+        "rejected": "SystemExit",
+        "pass": true
+      },
+      "role/non_string": {
+        "rejected": "SystemExit",
+        "pass": true
+      },
+      "account/agree": {
+        "manifest": "disabled",
+        "provenance": "disabled",
+        "pass": true
+      },
+      "account/missing_s01": {
+        "rejected": "SystemExit",
+        "pass": true
+      },
+      "account/missing_s13": {
+        "rejected": "SystemExit",
+        "pass": true
+      },
+      "account/missing_both": {
+        "rejected": "SystemExit",
+        "pass": true
+      },
+      "account/conflict": {
+        "rejected": "SystemExit",
+        "pass": true
+      },
+      "account/null": {
+        "rejected": "SystemExit",
+        "pass": true
+      },
+      "account/blank": {
+        "rejected": "SystemExit",
+        "pass": true
+      },
+      "account/non_string": {
+        "rejected": "SystemExit",
+        "pass": true
+      }
+    },
+    "project_cases": {
+      "archived": {
+        "S01": "archived",
+        "S13": "archived",
+        "manifest": "active",
+        "provenance": "archived"
+      },
+      "active": {
+        "S01": "archived",
+        "S13": "active",
+        "manifest": "active",
+        "provenance": "archived"
+      }
+    },
+    "producer_sha256": "8d27f9991f88b0dbccd9a2f7edd67ff249e631095acb8ed3ecf6567b5ad8adce"
+  }
+}
