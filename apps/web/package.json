@@ -10,8 +10,10 @@
     "lint": "eslint . --max-warnings 0",
     "test": "vitest run",
     "eval:check": "vitest run tests/agent-eval-runner.test.ts",
-    "contracts:generate": "node scripts/api-response-contracts.mjs --write",
-    "contracts:check": "node scripts/api-response-contracts.mjs --check"
+    "contracts:generate": "node scripts/api-response-contracts.mjs --write && node scripts/compile-schema-validators.mjs --write",
+    "contracts:check": "node scripts/api-response-contracts.mjs --check && node scripts/compile-schema-validators.mjs --check",
+    "validators:generate": "node scripts/compile-schema-validators.mjs --write",
+    "validators:check": "node scripts/compile-schema-validators.mjs --check"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.66.0",

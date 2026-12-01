@@ -1,10 +1,19 @@
-const CACHE_NAME = 'saintvision-portal-v1.0.0';
+const CACHE_NAME = 'saintvision-portal-static-v2';
 const STATIC_ASSETS = [
-  '/',
-  '/index.html',
   '/manifest.json',
-  '/vite.svg'
+  '/favicon.svg',
 ];
+
+function isCacheableStaticResponse(pathname, response) {
+  if (!response || response.status !== 200 || response.type !== 'basic') {
+    return false;
+  }
+  const cacheControl = (response.headers.get('Cache-Control') || '').toLowerCase();
+  if (cacheControl.includes('no-store')) {
+    return false;
+  }
+  return pathname.startsWith('/assets/') || STATIC_ASSETS.includes(pathname);
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -27,30 +36,33 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
 
-  // Skip API, SSE, and WebSocket proxy paths
-  if (url.origin !== self.location.origin || event.request.method !== 'GET' ||
-      url.pathname.startsWith('/v1') || ['/auth-config.js', '/callback', '/healthz', '/readyz'].includes(url.pathname)) {
+  // Skip cross-origin, non-GET, API, SSE, WebSocket, auth config, OAuth callback, and health probes
+  if (
+    url.origin !== self.location.origin ||
+    event.request.method !== 'GET' ||
+    url.pathname.startsWith('/v1') ||
+    ['/auth-config.js', '/callback', '/healthz', '/readyz'].includes(url.pathname)
+  ) {
     return;
   }
 
-  // Navigation requests: Network-First with cache fallback
+  // Navigation requests always go directly to network so index.html no-store and rollbacks take effect immediately
   if (event.request.mode === 'navigate') {
-    event.respondWith(
-      fetch(event.request).catch(() => {
-        return caches.match('/index.html');
-      })
-    );
     return;
   }
 
-  // Static assets: Cache-First, then network
+  // Only cache hashed /assets/* bundles and static icon/manifest assets
+  if (!url.pathname.startsWith('/assets/') && !STATIC_ASSETS.includes(url.pathname)) {
+    return;
+  }
+
   event.respondWith(
     caches.match(event.request).then((cachedResponse) => {
       if (cachedResponse) {
         return cachedResponse;
       }
       return fetch(event.request).then((networkResponse) => {
-        if (networkResponse && networkResponse.status === 200 && networkResponse.type === 'basic') {
+        if (isCacheableStaticResponse(url.pathname, networkResponse)) {
           const responseToCache = networkResponse.clone();
           caches.open(CACHE_NAME).then((cache) => {
             cache.put(event.request, responseToCache);
