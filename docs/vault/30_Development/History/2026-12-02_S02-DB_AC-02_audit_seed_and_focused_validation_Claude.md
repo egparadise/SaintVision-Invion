@@ -1,11 +1,11 @@
 ---
 doc_id: "HISTORY-S02-DB-AC02-AUDIT-SEED-FOCUSED-VALIDATION-20261202"
 title: "S02-DB: focused validation completed on disposable PostgreSQL, and the AC-02 bundle's RLS lane made measurable"
-version: "1.5.0"
+version: "1.6.0"
 status: "review"
 author: "Claude"
 reviewer: "Codex"
-updated: "2026-12-02T06:13:00+09:00"
+updated: "2026-12-02T06:58:00+09:00"
 source_of_truth: "Git"
 base_sha: "7ff504cd"
 ---
@@ -181,16 +181,39 @@ The earlier per-revision bundles and the progress-board entries stay on the revi
 ## Not claimed
 
 - **No promotion or completion.** S02-DB stays `blocked` behind S01-BE and S01-ST. The bundle is software evidence; U2–U5, five physical Nodes and browser acceptance stay UNMEASURED.
-- **Hosted runs are per revision.** Runs 46722364696 (1711b913), 46727562944 (d9d18e80) and 46732212864 (2b9dd7a9) succeeded; each covers only its own head. No PR was opened and nothing was merged.
+- **Hosted runs are per revision.** Runs 46722364696 (1711b913), 46727562944 (d9d18e80) and 46732212864 (2b9dd7a9) succeeded; each covers only its own head. No PR was opened and nothing was merged. *(Superseded on 2026-12-02 06:58 KST: draft PR 425 was opened; see "Correction, 2026-12-02 06:58 KST" below. Nothing was merged.)*
 - **Two remaining limits in the disposable database.**
   - Most other tenant-scoped tables are still empty in that database; card 236 §6 request 3 records this.
   - The audit seed fills only `public.audit_events`.
 
 ## Next owner
 
-- **Codex (S02-DB reviewer):** independent retest of 5e3ccba4 for the 4bffdfb1 residual.
+- **Codex (S02-DB reviewer):** independent retest of 5e3ccba4 for the 4bffdfb1 residual. *(Done: Codex review 370d4779 closed the residual. See the correction below for the current next owner.)*
 - **Codex and the user:** the S01-BE/S01-ST inputs U2–U5, which are the actual blocker for S02-DB and the S02 lane.
 - **Claude:** answer review findings on this branch.
+
+## Correction, 2026-12-02 06:58 KST
+
+Integration review 3d551c23 found two statements in this note that later events made stale. They are kept above as written when they were true, and marked superseded. The current facts are:
+
+1. **A PR now exists.** Draft PR 425 targets `integration/all-agents-unified`. Its merge base is bdac371d22a32fa208052e2ce7f17a02dee5577f, and head 9c36997a4abfb796eed6272c5059cd4ac29a7f5f was the one reviewed. It carries the five cherry-picked fix commits and the documentation commit described under "Port to `integration/all-agents-unified`". It is not merged.
+2. **The retest named as next is done.**
+   - Codex review 370d4779 independently retested 5e3ccba4 and closed the 4bffdfb1 residual. On Windows with disposable PostgreSQL 16.2, the S02 collector file passed 67 cases, with the symbolic-link case skipped.
+   - Codex integration review 3d551c23 then checked PR 425 against the reviewed executable and the unified base. It accepted the software and evidence scope for owner consideration.
+   - Hosted Backend run 46739948175 on 5e3ccba4, which this note listed as pending, succeeded. Each Python job reported 9132 passed, 75 skipped and 2 deselected. Backend run 46747418133 for PR 425 succeeded on Python 3.12 and 3.14 at 8648 passed, 75 skipped and 2 deselected; the lower count reflects the older unified base.
+3. **Next owner now.**
+   - The owner/Root holds the integration and merge decision for PR 425, which stays pending.
+   - Codex and the user hold the S01-BE/S01-ST inputs U2–U5.
+   - Claude answers any further findings on PR 425.
+4. **Evidence location.** Only the 5e3ccba4 bundle and the run summary are carried in PR 425. The other per-revision bundles listed below remain on the review branch `agent/claude/s02-db-focused-validation`.
+
+**Acceptance scope (unchanged and local only).**
+
+- Every bundle and test result in this note comes from disposable local PostgreSQL or hosted CI. Every bundle records `acceptanceClaim=false`.
+- This is software evidence, not operational acceptance. S02-DB stays `blocked` behind S01-BE and S01-ST.
+- U2 real IdP, U3 CA-issued Node certificate, U4 DNS/endpoint and U5 physical-Node mTLS and heartbeat stay with their operators.
+- Browser and five-Node product acceptance need their own evidence.
+- The local audit seed fills only `public.audit_events`.
 
 ## Evidence
 
