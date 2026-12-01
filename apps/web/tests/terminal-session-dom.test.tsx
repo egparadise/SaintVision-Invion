@@ -34,6 +34,28 @@ class MockWebSocket {
 
   send(data: string) {
     this.sentMessages.push(data);
+    try {
+      const parsed = JSON.parse(data);
+      if (parsed && typeof parsed.ticket === 'string') {
+        const match = this.url.match(/\/terminals\/([^/?#]+)/);
+        const sessionId = match ? decodeURIComponent(match[1]) : '33333333-3333-4333-8333-333333333333';
+        queueMicrotask(() => {
+          if (this.readyState === MockWebSocket.OPEN) {
+            this.onmessage?.({
+              data: JSON.stringify({
+                sessionId,
+                sequence: 0,
+                cursor: 0,
+                text: '',
+                outputMode: 'redacted-complete-lines',
+              }),
+            });
+          }
+        });
+      }
+    } catch {
+      // ignore non-JSON frames
+    }
   }
 
   close() {
@@ -99,6 +121,8 @@ describe('VF-GM-05: Terminal & Virtual IDE Web Session UX DOM Harness', () => {
   const originalWs = globalThis.WebSocket;
 
   beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-09-21T12:00:00Z'));
     (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
     globalThis.WebSocket = MockWebSocket as any;
     container = document.createElement('div');
@@ -125,6 +149,7 @@ describe('VF-GM-05: Terminal & Virtual IDE Web Session UX DOM Harness', () => {
       root.unmount();
     });
     container.remove();
+    vi.useRealTimers();
     vi.restoreAllMocks();
     globalThis.WebSocket = originalWs;
   });
@@ -654,13 +679,34 @@ describe('VF-GM-05: Terminal & Virtual IDE Web Session UX DOM Harness', () => {
       expect(container.textContent).not.toContain('saintvision@wsp_0123456789ABCDEFGHJKMNPQRS:~$');
       expect(container.textContent).toContain('대기 중: 승인된 실행 명령(commandId) 및 30초 일회용 티켓 검증 대기...');
 
-      // Now trigger onopen
+      // Trigger onopen: canonical inv-terminal-v1 MUST remain connecting until server confirms with TerminalBrowserOutput
       await act(async () => {
         DelayedWebSocket.lastInstance?.onopen?.();
         await new Promise((r) => setTimeout(r, 20));
       });
 
+      expect(container.querySelector('[data-testid="terminal-connection-status"]')?.textContent).toBe('(connecting)');
+      expect(container.textContent).not.toContain('Connected via secure WebSocket');
+      expect(
+        container.querySelector<HTMLInputElement>('[data-testid="terminal-command-input"]')?.disabled
+      ).toBe(true);
+
+      // Now server emits confirming TerminalBrowserOutput for the issued sessionId
+      await act(async () => {
+        DelayedWebSocket.lastInstance?.onmessage?.({
+          data: JSON.stringify({
+            sessionId: '33333333-3333-4333-8333-333333333333',
+            sequence: 0,
+            cursor: 0,
+            text: '',
+            outputMode: 'redacted-complete-lines',
+          }),
+        });
+        await new Promise((r) => setTimeout(r, 20));
+      });
+
       // NOW it must contain Connected and shell prompt
+      expect(container.querySelector('[data-testid="terminal-connection-status"]')?.textContent).toBe('(connected)');
       expect(container.textContent).toContain('Connected via secure WebSocket with 30s one-time ticket.');
       expect(container.textContent).toContain('saintvision@wsp_0123456789ABCDEFGHJKMNPQRS:~$');
     } finally {
@@ -721,7 +767,7 @@ describe('VF-GM-05: Terminal & Virtual IDE Web Session UX DOM Harness', () => {
       root.render(
         <WebTerminal
           workspaceId="wsp_0123456789ABCDEFGHJKMNPQRS"
-          commandId="expired-cmd-001"
+          commandId="66666666-6666-4666-8666-666666666666"
         />
       );
     });
@@ -752,14 +798,14 @@ describe('VF-GM-05: Terminal & Virtual IDE Web Session UX DOM Harness', () => {
     const apiSpy = vi.spyOn(client, 'apiClient');
     const mockRuns: RunItem[] = [
       {
-        id: 'run_approved_001',
+        id: '77777777-7777-4777-8777-777777777771',
         projectId: 'prj_01',
         state: 'scheduled',
         step: 'build',
         progress: 0,
       },
       {
-        id: 'run_approved_002',
+        id: '77777777-7777-4777-8777-777777777772',
         projectId: 'prj_01',
         state: 'verifying',
         step: 'test',
@@ -785,7 +831,7 @@ describe('VF-GM-05: Terminal & Virtual IDE Web Session UX DOM Harness', () => {
 
     // Select second run
     await act(async () => {
-      runSelect!.value = 'run_approved_002';
+      runSelect!.value = '77777777-7777-4777-8777-777777777772';
       runSelect!.dispatchEvent(new Event('change', { bubbles: true }));
     });
 
@@ -797,7 +843,7 @@ describe('VF-GM-05: Terminal & Virtual IDE Web Session UX DOM Harness', () => {
       expect.stringContaining('/v1/workspaces/wsp_0123456789ABCDEFGHJKMNPQRS/terminal-tickets'),
       expect.objectContaining({
         method: 'POST',
-        body: JSON.stringify({ commandId: 'run_approved_002' }),
+        body: JSON.stringify({ commandId: '77777777-7777-4777-8777-777777777772' }),
       })
     );
   });
