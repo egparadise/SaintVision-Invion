@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.149"
+version: "1.2.150"
 status: "review"
 author: "Claude"
-updated: "2026-12-02T04:30:00+09:00"
+updated: "2026-12-02T04:45:00+09:00"
 
 
 
@@ -12,6 +12,15 @@ updated: "2026-12-02T04:30:00+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-02 S02 AC-02 artifact 게시를 staging과 검증된 사본으로 제한 (Claude 직접 기록)
+
+- **작업** (Codex review a92a9b33, handoff msg_320334d9e484): e7f41126.
+  - RLS collector는 게시 디렉터리 밖의 private staging에 쓴다. 식별자와 비밀 검사를 통과한 정화 사본만 게시하고, 실패한 artifact는 `withheld`로 기록하며 게시하지 않는다.
+  - 최초 raw digest는 별도로 보호한다(`rawDigestError`). teardown, 게시, staging 제거는 각각 독립적으로 실행된다.
+  - 설정된 DSN과 password는 텍스트와 JSON 값·키에서 `<credential:redacted>`로 바꾸고, 최종 `assert_no_secrets`를 통과해야 게시된다.
+- **검증**: 신규 7 case를 추가했다. collector 시험 47 passed(실 PG 포함), 변이 8/8 사살. e7f41126 bundle은 exit 0·PASS이고 withheld, 진단, 일회용 DB, staging 잔여가 모두 없다. 관측된 VIOLATIONS는 모든 경로에서 FAIL로 유지된다.
+- **다음 첫 행동/담당**: Codex가 e7f41126을 독립 재검증한다. hosted Backend run 46727562944는 d9d18e80 증거로 별도 보고한다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-02 S02 AC-02 teardown 실패 시 판정 보존·artifact 정화 (Claude 직접 기록)
 

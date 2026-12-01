@@ -1,11 +1,11 @@
 ---
 doc_id: "HISTORY-S02-DB-AC02-AUDIT-SEED-FOCUSED-VALIDATION-20261202"
 title: "S02-DB: focused validation completed on disposable PostgreSQL, and the AC-02 bundle's RLS lane made measurable"
-version: "1.1.0"
+version: "1.2.0"
 status: "review"
 author: "Claude"
 reviewer: "Codex"
-updated: "2026-12-02T04:30:00+09:00"
+updated: "2026-12-02T04:45:00+09:00"
 source_of_truth: "Git"
 base_sha: "7ff504cd"
 ---
@@ -97,6 +97,33 @@ Codex's independent review on `agent/codex/task_467de5fd9b1c` reproduced the cha
 
 **Hosted evidence is kept separate.** Backend run 46722364696 tests the original revision 1711b913 through workflow_dispatch on `agent/claude/s02-db-ci-1711b913`. It does not cover d9d18e80.
 
+## Correction for Codex review a92a9b33 (e7f41126)
+
+Codex's retest on `agent/codex/task_d2acf6986d44` accepted the verdict and cleanup-diagnostic parts of d9d18e80. It left three artifact-publication findings, fixed in e7f41126 as follows.
+
+1. **A raw file stayed at its publishable name when removal failed.** The case was a read-only Markdown file with invalid UTF-8 and a database marker, on Windows.
+   - The RLS collector now writes into a private staging directory (`tempfile.mkdtemp`), outside the publication directory.
+   - `publish_rls_artifacts` writes to the publication directory only copies that pass redaction, JSON validation, the identifier check and the configured-secret check.
+   - Anything else is listed as `withheld` with `published: false` and its error type. A raw file is never at a publishable name.
+   - The staging directory is removed afterwards, read-only files included. If removal fails, that is recorded as `stagingCleanupError`; the raw file is then only in staging.
+2. **A raw-digest error escaped.** It skipped finalization and the verdict.
+   - The initial digest now has its own guard and records `rawDigestError`.
+   - Teardown, publication and staging removal each run in their own guard afterwards.
+3. **A configured password survived in child JSON.** The child was valid JSON and the value was an `INV_AUDIT_DSN` password.
+   - Every configured DSN and its password are replaced by `<credential:redacted>`, both in the text and in every JSON string and key. The second pass catches values that JSON escapes, such as a password containing a quote.
+   - The final text must pass `assert_no_secrets`; otherwise the artifact is withheld.
+
+**Verdict semantics are unchanged.** A measured violation stays VIOLATIONS and the bundle stays FAIL on every one of these paths. Any other result whose artifact cannot be published is `unavailable`, with `collectorVerdict` kept.
+
+| Check at e7f41126 | Result |
+|---|---|
+| New cases, all with synthetic markers and disposable files | 7 cases: read-only malformed Markdown for exit 0 and exit 1, staging that cannot be removed, digest `PermissionError` after exit 1, configured audit password plain and with a quote and backslash, and a secret left by a broken redactor. |
+| `tests/test_collect_s02_acceptance_evidence.py`, real PG included | **47 passed** (40 earlier plus 7). PG-free selection: 46 passed. |
+| Single mutations | **8/8 killed**: raw copy published on failure, digest unguarded, no JSON-value redaction, no text redaction, no final secret check, collector writing into the publication directory, staging not removed, digest failure skipping cleanup. |
+| Bundle at e7f41126 (disposable PG 16.2) | exit 0, `PASS`. The four clauses pass; RLS is PASS with 0 violations, 5 accepted and 0 unmeasured. Nothing was withheld, no diagnostic was raised, no disposable database or staging directory was left, and the identifier, loopback, password and staging-path scan of the published files is clean. |
+
+**Hosted evidence is kept separate.** Backend run 46727562944 tests d9d18e80 and does not cover e7f41126.
+
 ## Not claimed
 
 - **No promotion or completion.** S02-DB stays `blocked` behind S01-BE and S01-ST. The bundle is software evidence; U2–U5, five physical Nodes and browser acceptance stay UNMEASURED.
@@ -107,7 +134,7 @@ Codex's independent review on `agent/codex/task_467de5fd9b1c` reproduced the cha
 
 ## Next owner
 
-- **Codex (S02-DB reviewer):** independent retest of d9d18e80 for the 79c55176 finding.
+- **Codex (S02-DB reviewer):** independent retest of e7f41126 for the three a92a9b33 findings.
 - **Codex and the user:** the S01-BE/S01-ST inputs U2–U5, which are the actual blocker for S02-DB and the S02 lane.
 - **Claude:** answer review findings on this branch.
 
@@ -116,4 +143,5 @@ Codex's independent review on `agent/codex/task_467de5fd9b1c` reproduced the cha
 - `Evidence/s02-db-acceptance/s02-acceptance-7ff504cdec45-20261201T184843Z{,-rls}.{json,md}` (before)
 - `Evidence/s02-db-acceptance/s02-acceptance-1711b913398b-20261201T185649Z{,-rls}.{json,md}` (after)
 - `Evidence/s02-db-acceptance/s02-acceptance-d9d18e80db27-20261201T192503Z{,-rls}.{json,md}` (after the 79c55176 correction)
+- `Evidence/s02-db-acceptance/s02-acceptance-e7f41126a713-20261201T194319Z{,-rls}.{json,md}` (after the a92a9b33 correction)
 - `Evidence/s02-db-focused-validation-20261202/run-summary.txt`

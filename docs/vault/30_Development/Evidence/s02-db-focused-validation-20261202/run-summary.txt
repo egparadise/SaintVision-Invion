@@ -52,3 +52,21 @@ evidence sha256 (committed LF copy, then as-written CRLF copy):
 d3adb3bb91ca94f7b536825c9f3c4140260e2bf678aae4eb77e02416ff5cc13d  165242302c890a48844cbff91cb7638a58511403ccfa1042f9392286ae9be3a5  s02-acceptance-d9d18e80db27-20261201T192503Z-rls.md
 e9884b447a55b466ef856c26f459c7aa0eb9ef019a4763afbaf1e9a1d372791a  c926e464fbf3e22a43568b8ad0aad5e4c96e1df3df1b1cf773d84c0fc91a3c09  s02-acceptance-d9d18e80db27-20261201T192503Z.json
 f76b821b62a6b40bb3420b98fe54f169f788aa420f5e7939f7054513334b65e8  f08583d67d8ad2c08cb8ac2e3420628ca599664d0d5bfb4dcd8c3063e646c1ec  s02-acceptance-d9d18e80db27-20261201T192503Z.md
+
+[e7f41126, correction for Codex review a92a9b33]
+test_collect_s02_acceptance_evidence (real PG included) :: 47 passed
+collect_s02_acceptance_evidence at e7f41126 :: exit 0, verdict PASS, 4/4 clauses pass, RLS PASS unmeasured 0, nothing withheld, no diagnostics, acceptanceClaim false; 0 disposable databases and 0 staging directories left
+single mutations against the correction (PG-free selection):
+M12-publish-raw-on-failure :: 6 failed, 40 passed, 1 deselected
+M13-digest-unguarded :: 1 failed, 45 passed, 1 deselected
+M14-no-json-value-redaction :: 1 failed, 45 passed, 1 deselected
+M15-no-text-secret-redaction :: 2 failed, 44 passed, 1 deselected
+M16-no-final-secret-check :: 1 failed, 45 passed, 1 deselected
+M17-collector-writes-to-publication-dir :: 7 failed, 39 passed, 1 deselected
+M18-staging-not-removed :: 6 failed, 40 passed, 1 deselected
+M19-digest-failure-skips-cleanup :: 1 failed, 45 passed, 1 deselected
+evidence sha256 (committed LF copy, then as-written CRLF copy):
+f99c003262fbd41a5ea0244da6df9221525e04fd72d421768601f34ad6bd7b4f  3ae557305eac8ae302af0ffdebc663db2cebdb1aa559a1f49053ae8f960515b6  s02-acceptance-e7f41126a713-20261201T194319Z-rls.json
+9b43dcb8df93dae88f13783bb029d0d0296a7d1f8b0893cff7724f3d5f64d39c  d446f7df16bbda6b1f5e012ca174ab106af3cc13c5c98e247d7a7b090e8c8c34  s02-acceptance-e7f41126a713-20261201T194319Z-rls.md
+416a4aaba238c923584888cca8275b442ac8f87c901f580d184c16ea1139aada  ec335bb2c04ed3bac023737eb238bbfc4c8ebe8af78fd8ee3458071c1b574334  s02-acceptance-e7f41126a713-20261201T194319Z.json
+a3bc7818976271d9ce7017f141c2d4039a7aab502d03e5ffaa279a114c483f35  543f63a088d9174c9d89ca5f2b53cf1ed0375f81a4a31e75ba8a8d2af63fac12  s02-acceptance-e7f41126a713-20261201T194319Z.md
