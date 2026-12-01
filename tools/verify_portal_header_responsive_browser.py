@@ -47,7 +47,29 @@ CONTRACTS_DIR = ROOT / "contracts"
 CORE_SCHEMA_PATH = CONTRACTS_DIR / "v1alpha1" / "core.schema.json"
 
 PROJECT_ID = "prj_01JHD01F000000000000000001"
+PROJECT_ID_02 = "prj_01JHD01F000000000000000002"
+LONG_PROJECT_NAME = "North America Manufacturing Quality Assurance and Validation Project"
 NODE_ID_01 = "nod_01JHD01N000000000000000001"
+
+EXPECTED_NAV_TABS = [
+    "dashboard",
+    "studio",
+    "nodes",
+    "fabric",
+    "workspaces",
+    "editor",
+    "placement",
+    "recovery",
+    "admin",
+    "agent",
+    "mlops",
+    "release",
+    "deployment",
+    "runs",
+    "approvals",
+    "terminal",
+    "login",
+]
 
 
 def _free_port() -> int:
@@ -176,9 +198,23 @@ def _build_fixtures(now_utc: datetime.datetime) -> tuple[dict[str, Any], list[st
                     "roleCode": "owner",
                     "canRequest": True,
                     "canApprove": True,
-                }
+                },
+                {
+                    "projectId": PROJECT_ID_02,
+                    "code": "na-mfg-qa-val",
+                    "displayName": LONG_PROJECT_NAME,
+                    "status": "active",
+                    "memberCount": 3,
+                    "createdAt": enrolled,
+                    "kernelLinked": True,
+                    "kernelEnabled": True,
+                    "kernelNote": "Synthetic schema-valid long displayName project for 390px select clamping regression.",
+                    "roleCode": "owner",
+                    "canRequest": True,
+                    "canApprove": True,
+                },
             ],
-            "count": 1,
+            "count": 2,
         },
         "nodes": {
             "items": [
@@ -262,16 +298,35 @@ def _install_routes(page: Page, fixtures: dict[str, Any]) -> None:
         if path == "/v1/projects":
             _json(route, fixtures["projects"])
             return
-        if path in (f"/v1/projects/{PROJECT_ID}/nodes", "/v1/nodes"):
+        if path in (
+            f"/v1/projects/{PROJECT_ID}/nodes",
+            f"/v1/projects/{PROJECT_ID_02}/nodes",
+            "/v1/nodes",
+        ):
             _json(route, fixtures["nodes"])
             return
-        if path == f"/v1/projects/{PROJECT_ID}/node-certificates":
-            _json(route, fixtures["certs"])
+        if path in (
+            f"/v1/projects/{PROJECT_ID}/node-certificates",
+            f"/v1/projects/{PROJECT_ID_02}/node-certificates",
+        ):
+            certs = dict(fixtures["certs"])
+            if PROJECT_ID_02 in path:
+                certs["projectId"] = PROJECT_ID_02
+            _json(route, certs)
             return
-        if path == f"/v1/projects/{PROJECT_ID}/workspaces":
-            _json(route, fixtures["workspaces"])
+        if path in (
+            f"/v1/projects/{PROJECT_ID}/workspaces",
+            f"/v1/projects/{PROJECT_ID_02}/workspaces",
+        ):
+            ws = dict(fixtures["workspaces"])
+            if PROJECT_ID_02 in path:
+                ws["projectId"] = PROJECT_ID_02
+            _json(route, ws)
             return
-        if path == f"/v1/projects/{PROJECT_ID}/runs":
+        if path in (
+            f"/v1/projects/{PROJECT_ID}/runs",
+            f"/v1/projects/{PROJECT_ID_02}/runs",
+        ):
             _json(route, fixtures["runs"])
             return
         _json(route, {"items": [], "nextCursor": None})
@@ -325,6 +380,7 @@ def _inspect_header_viewport(page: Page, vw: int, vh: int) -> dict[str, Any]:
             { name: 'logout', el: Array.from(header ? header.querySelectorAll('button') : []).find(b => b.textContent && b.textContent.includes('로그아웃')) || null },
             { name: 'web-desktop', el: document.querySelector('button[aria-label="Web Desktop으로 전환"]') },
             { name: 'theme-toggle', el: document.querySelector('button[aria-label="테마 전환"]') },
+            { name: 'project-selector', el: document.querySelector('[data-testid="project-selector"]') },
           ];
           const controlMetrics = {};
           let totalHits = 0;
@@ -386,52 +442,255 @@ def _inspect_header_viewport(page: Page, vw: int, vh: int) -> dict[str, Any]:
     )
 
 
+def _verify_project_selector_long_option_at_390(page: Page) -> dict[str, Any]:
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.wait_for_timeout(120)
+
+    def measure_selector_state() -> dict[str, Any]:
+        return page.evaluate(
+            """() => {
+              const header = document.querySelector('header');
+              const select = document.querySelector('[data-testid="project-selector"]');
+              const label = select ? select.closest('label') : null;
+              const input = document.querySelector('[data-testid="direct-project-input"]');
+              const sRect = select ? select.getBoundingClientRect() : null;
+              const lRect = label ? label.getBoundingClientRect() : null;
+              const iRect = input ? input.getBoundingClientRect() : null;
+              let hits = 0;
+              if (select && sRect && sRect.width > 0 && sRect.height > 0) {
+                const xs = [sRect.left + sRect.width * 0.2, sRect.left + sRect.width * 0.5, sRect.left + sRect.width * 0.8];
+                const ys = [sRect.top + sRect.height * 0.25, sRect.top + sRect.height * 0.5, sRect.top + sRect.height * 0.75];
+                for (const x of xs) {
+                  for (const y of ys) {
+                    const top = document.elementFromPoint(x, y);
+                    if (top && (top === select || select.contains(top))) hits++;
+                  }
+                }
+              }
+              return {
+                selectedProjectId: select ? select.value : '',
+                optionCount: select ? select.options.length : 0,
+                optionTexts: select ? Array.from(select.options).map(o => o.textContent || '') : [],
+                docScrollWidth: document.documentElement.scrollWidth,
+                headerScrollWidth: header ? header.scrollWidth : -1,
+                headerClientWidth: header ? header.clientWidth : -1,
+                scrollX: Math.round(window.scrollX || 0),
+                labelRect: lRect ? { left: Math.round(lRect.left), right: Math.round(lRect.right), width: Math.round(lRect.width) } : null,
+                selectRect: sRect ? { left: Math.round(sRect.left), right: Math.round(sRect.right), width: Math.round(sRect.width) } : null,
+                inputRect: iRect ? { left: Math.round(iRect.left), right: Math.round(iRect.right), width: Math.round(iRect.width) } : null,
+                selectFitsViewportX: !!(sRect && sRect.left >= -1 && sRect.right <= window.innerWidth + 1),
+                labelFitsViewportX: !!(lRect && lRect.left >= -1 && lRect.right <= window.innerWidth + 1),
+                selectHits: hits,
+                selectTotalProbes: 9,
+              };
+            }"""
+        )
+
+    # 1) Initial state: short project selected while long schema-valid project is an UNSELECTED option
+    unselected_long_state = measure_selector_state()
+
+    # 2) Select the long-name project via the native <select> control
+    page.locator('[data-testid="project-selector"]').select_option(PROJECT_ID_02)
+    page.wait_for_function(
+        f"() => document.querySelector('[data-testid=\"project-selector\"]')?.value === '{PROJECT_ID_02}'",
+        timeout=5000,
+    )
+    page.wait_for_timeout(80)
+    selected_long_state = measure_selector_state()
+
+    # 3) Restore the short project via direct ID entry + Enter
+    direct_input = page.locator('[data-testid="direct-project-input"]')
+    direct_input.fill(PROJECT_ID)
+    direct_input.press("Enter")
+    page.wait_for_function(
+        f"() => document.querySelector('[data-testid=\"project-selector\"]')?.value === '{PROJECT_ID}'",
+        timeout=5000,
+    )
+    page.wait_for_timeout(80)
+    restored_direct_id_state = measure_selector_state()
+    direct_input.fill("")
+
+    return {
+        "longOptionDisplayName": LONG_PROJECT_NAME,
+        "unselectedLongOptionState": unselected_long_state,
+        "selectedLongOptionState": selected_long_state,
+        "restoredViaDirectIdEntryState": restored_direct_id_state,
+    }
+
+
 def _verify_keyboard_reachability_at_390(page: Page) -> dict[str, Any]:
     page.set_viewport_size({"width": 390, "height": 844})
     page.wait_for_timeout(120)
-    # Focus the start of document and Tab through header controls
-    page.evaluate("() => { document.body.focus(); window.scrollTo(0, 0); }")
-    reached: list[dict[str, Any]] = []
-    seen_targets: set[str] = set()
-    required_targets = {"tab-dashboard", "tab-fabric", "logout", "web-desktop", "theme-toggle"}
+    # Start cleanly on Dashboard with nav at scrollLeft=0; do NOT manually scroll nav before Tab assertions
+    page.locator('[data-testid="header-tab-dashboard"]').click()
+    page.evaluate(
+        """() => {
+          const nav = document.querySelector('header nav');
+          if (nav) nav.scrollLeft = 0;
+          window.scrollTo(0, 0);
+          if (document.activeElement instanceof HTMLElement) {
+            document.activeElement.blur();
+          }
+        }"""
+    )
 
-    for step in range(45):
-        page.keyboard.press("Tab")
-        info = page.evaluate(
+    def inspect_active_element() -> dict[str, Any] | None:
+        return page.evaluate(
             """() => {
               const el = document.activeElement;
               if (!el) return null;
               const header = document.querySelector('header');
+              const nav = header ? header.querySelector('nav') : null;
               const inHeader = !!(header && header.contains(el));
+              const inNav = !!(nav && nav.contains(el));
               const testId = el.getAttribute('data-testid') || '';
               const aria = el.getAttribute('aria-label') || '';
               const text = (el.textContent || '').trim();
               const r = el.getBoundingClientRect();
+              const nr = nav ? nav.getBoundingClientRect() : null;
+              const cs = getComputedStyle(el);
+              const outlineStyle = cs.outlineStyle || 'none';
+              const outlineWidth = parseFloat(cs.outlineWidth || '0') || 0;
+              const outlineOffset = parseFloat(cs.outlineOffset || '0') || 0;
+              const focusExtent = outlineStyle !== 'none' ? outlineWidth + Math.max(0, outlineOffset) : 0;
+
+              // 9-point hit test including explicit center and right-side probes
+              const xs = [r.left + r.width * 0.2, r.left + r.width * 0.5, r.left + r.width * 0.8];
+              const ys = [r.top + r.height * 0.25, r.top + r.height * 0.5, r.top + r.height * 0.75];
+              let hits = 0;
+              let centerHit = false;
+              let rightHits = 0;
+              for (let xi = 0; xi < xs.length; xi++) {
+                for (let yi = 0; yi < ys.length; yi++) {
+                  const top = document.elementFromPoint(xs[xi], ys[yi]);
+                  const ok = !!(top && (top === el || el.contains(top)));
+                  if (ok) {
+                    hits++;
+                    if (xi === 1 && yi === 1) centerHit = true;
+                    if (xi === 2) rightHits++;
+                  }
+                }
+              }
+
               let tag = '';
-              if (testId === 'header-tab-dashboard') tag = 'tab-dashboard';
-              else if (testId === 'header-tab-fabric') tag = 'tab-fabric';
+              if (testId.startsWith('header-tab-')) tag = testId.replace('header-', '');
               else if (aria === 'Web Desktop으로 전환') tag = 'web-desktop';
               else if (aria === '테마 전환') tag = 'theme-toggle';
               else if (inHeader && text.includes('로그아웃')) tag = 'logout';
+
+              const fitsViewportX = r.left >= -0.5 && r.right <= window.innerWidth + 0.5;
+              const fitsNav = !inNav || !nr ? true : (
+                r.left >= nr.left - 0.5 &&
+                r.right <= nr.right + 0.5 &&
+                r.top >= nr.top - 0.5 &&
+                r.bottom <= nr.bottom + 0.5
+              );
+              const focusIndicatorVisible = outlineStyle !== 'none' && outlineWidth >= 1;
+              const focusIndicatorFitsNav = !inNav || !nr ? true : (
+                (r.left - focusExtent) >= nr.left - 0.5 &&
+                (r.right + focusExtent) <= nr.right + 0.5 &&
+                (r.top - focusExtent) >= nr.top - 0.5 &&
+                (r.bottom + focusExtent) <= nr.bottom + 0.5
+              );
+              const focusIndicatorFitsViewportX = (
+                (r.left - focusExtent) >= -0.5 &&
+                (r.right + focusExtent) <= window.innerWidth + 0.5
+              );
+
               return {
                 inHeader,
+                inNav,
                 tag,
-                left: Math.round(r.left),
-                right: Math.round(r.right),
-                fitsViewportX: r.left >= -1 && r.right <= window.innerWidth + 1,
+                testId,
+                left: Math.round(r.left * 100) / 100,
+                right: Math.round(r.right * 100) / 100,
+                top: Math.round(r.top * 100) / 100,
+                bottom: Math.round(r.bottom * 100) / 100,
+                navLeft: nr ? Math.round(nr.left * 100) / 100 : null,
+                navRight: nr ? Math.round(nr.right * 100) / 100 : null,
+                navTop: nr ? Math.round(nr.top * 100) / 100 : null,
+                navBottom: nr ? Math.round(nr.bottom * 100) / 100 : null,
+                outlineStyle,
+                outlineWidth,
+                outlineOffset,
+                focusExtent,
+                focusIndicatorVisible,
+                fitsViewportX,
+                fitsNav,
+                focusIndicatorFitsNav,
+                focusIndicatorFitsViewportX,
+                hits,
+                totalProbes: 9,
+                centerHit,
+                rightHits,
                 scrollX: Math.round(window.scrollX || 0),
+                ariaCurrent: el.getAttribute('aria-current'),
               };
             }"""
         )
+
+    reached: list[dict[str, Any]] = []
+    nav_tab_checks: list[dict[str, Any]] = []
+    seen_targets: set[str] = set()
+    expected_nav_tags = [f"tab-{tab_id}" for tab_id in EXPECTED_NAV_TABS]
+    required_targets = set(expected_nav_tags) | {"logout", "web-desktop", "theme-toggle"}
+
+    terminal_before_enter_immediate: dict[str, Any] | None = None
+    terminal_before_enter_after_350ms: dict[str, Any] | None = None
+    terminal_enter_activation: dict[str, Any] = {}
+
+    for step in range(45):
+        page.keyboard.press("Tab")
+        info = inspect_active_element()
         if not info:
             continue
         if info["tag"] and info["tag"] not in seen_targets:
             seen_targets.add(info["tag"])
-            reached.append({"step": step + 1, **info})
+            entry = {"step": step + 1, **info}
+            reached.append(entry)
+            if info["inNav"]:
+                nav_tab_checks.append(entry)
+
+            # Codex finding 2 regression: when ordinary Tab reaches Terminal, verify immediate
+            # AND +350ms visibility + focus ring BEFORE pressing Enter (zero manual scroll)
+            if info["testId"] == "header-tab-terminal":
+                terminal_before_enter_immediate = entry
+                page.wait_for_timeout(350)
+                terminal_before_enter_after_350ms = inspect_active_element()
+                page.keyboard.press("Enter")
+                page.locator('[data-testid="terminal-no-workspace-notice"]').wait_for(state="visible", timeout=10000)
+                terminal_enter_activation = page.evaluate(
+                    """() => {
+                      const btn = document.querySelector('[data-testid="header-tab-terminal"]');
+                      const header = document.querySelector('header');
+                      return {
+                        activatedViaEnter: true,
+                        ariaCurrent: btn ? btn.getAttribute('aria-current') : null,
+                        noticeVisible: !!document.querySelector('[data-testid="terminal-no-workspace-notice"]'),
+                        headerScrollWidth: header ? header.scrollWidth : -1,
+                        headerClientWidth: header ? header.clientWidth : -1,
+                        docScrollWidth: document.documentElement.scrollWidth,
+                        scrollX: Math.round(window.scrollX || 0),
+                      };
+                    }"""
+                )
         if required_targets.issubset(seen_targets):
             break
 
-    # Keyboard activation proof at 390px:
+    # Backward Shift+Tab check from last nav tab back toward Terminal & Dashboard
+    page.locator('[data-testid="header-tab-login"]').focus()
+    backward_checks: list[dict[str, Any]] = []
+    for _ in range(16):
+        page.keyboard.press("Shift+Tab")
+        info = inspect_active_element()
+        if info and info["inNav"]:
+            backward_checks.append(info)
+            if info["testId"] == "header-tab-dashboard":
+                break
+
+    # Return to Dashboard before Fabric / Theme / Desktop keyboard activation checks
+    page.locator('[data-testid="header-tab-dashboard"]').click()
+
     # 1) Activate Fabric tab via focus + Enter
     fabric_btn = page.locator('[data-testid="header-tab-fabric"]')
     fabric_btn.focus()
@@ -465,12 +724,49 @@ def _verify_keyboard_reachability_at_390(page: Page) -> dict[str, Any]:
     page.locator('[data-testid="desktop-mode-switcher"]').click()
     page.locator('[data-testid="header-tab-dashboard"]').wait_for(state="visible", timeout=10000)
 
+    all_nav_tabs_in_view_and_unclipped = (
+        len(nav_tab_checks) == len(EXPECTED_NAV_TABS)
+        and all(
+            item["fitsViewportX"]
+            and item["fitsNav"]
+            and item["focusIndicatorVisible"]
+            and item["focusIndicatorFitsNav"]
+            and item["focusIndicatorFitsViewportX"]
+            and item["hits"] == 9
+            and item["centerHit"]
+            and item["rightHits"] == 3
+            and item["scrollX"] == 0
+            for item in nav_tab_checks
+        )
+    )
+    all_backward_nav_tabs_in_view = (
+        len(backward_checks) == len(EXPECTED_NAV_TABS) - 1
+        and all(
+            item["fitsViewportX"]
+            and item["fitsNav"]
+            and item["focusIndicatorVisible"]
+            and item["focusIndicatorFitsNav"]
+            and item["hits"] == 9
+            and item["scrollX"] == 0
+            for item in backward_checks
+        )
+    )
+
     return {
         "requiredTargets": sorted(required_targets),
         "reachedTargets": sorted(seen_targets),
         "allRequiredReachedViaTab": required_targets.issubset(seen_targets),
+        "navTabCountChecked": len(nav_tab_checks),
+        "allNavTabsInViewAndUnclipped": all_nav_tabs_in_view_and_unclipped,
+        "allBackwardNavTabsInView": all_backward_nav_tabs_in_view,
+        "navTabChecks": nav_tab_checks,
+        "terminalBeforeEnterImmediate": terminal_before_enter_immediate,
+        "terminalBeforeEnterAfter350ms": terminal_before_enter_after_350ms,
+        "terminalEnterActivation": terminal_enter_activation,
         "reachedDetails": reached,
-        "allReachedFitWithin390": all(item["fitsViewportX"] and item["scrollX"] == 0 for item in reached),
+        "allReachedFitWithin390": all(
+            item["fitsViewportX"] and item["fitsNav"] and item["scrollX"] == 0 for item in reached
+        ),
         "fabricTabActivatedAt390": True,
         **fabric_metrics,
         "themeToggleActivatedViaKeyboard": True,
@@ -564,6 +860,7 @@ def run_verification(
     console_errors: list[str] = []
     page_errors: list[str] = []
     viewport_results: dict[str, Any] = {}
+    project_selector_390: dict[str, Any] = {}
     keyboard_390: dict[str, Any] = {}
     contrast: dict[str, Any] = {}
 
@@ -594,9 +891,34 @@ def run_verification(
                             f"Control {cname} failed visibility/hit check at {vw}x{vh}: {cdata}"
                         )
 
+            project_selector_390 = _verify_project_selector_long_option_at_390(page)
+            if not report_only:
+                u = project_selector_390["unselectedLongOptionState"]
+                s = project_selector_390["selectedLongOptionState"]
+                r = project_selector_390["restoredViaDirectIdEntryState"]
+                assert u["selectedProjectId"] == PROJECT_ID and u["docScrollWidth"] <= 391 and u["selectFitsViewportX"] and u["labelFitsViewportX"] and u["selectHits"] == 9 and u["scrollX"] == 0, (
+                    f"Unselected long project option overflow at 390px: {u}"
+                )
+                assert s["selectedProjectId"] == PROJECT_ID_02 and s["docScrollWidth"] <= 391 and s["selectFitsViewportX"] and s["labelFitsViewportX"] and s["selectHits"] == 9 and s["scrollX"] == 0, (
+                    f"Selected long project option overflow at 390px: {s}"
+                )
+                assert r["selectedProjectId"] == PROJECT_ID and r["docScrollWidth"] <= 391 and r["scrollX"] == 0, (
+                    f"Direct ID restore failed at 390px: {r}"
+                )
+
             keyboard_390 = _verify_keyboard_reachability_at_390(page)
             if not report_only:
                 assert keyboard_390["allRequiredReachedViaTab"], f"Tab reachability failed: {keyboard_390}"
+                assert keyboard_390["allNavTabsInViewAndUnclipped"], f"Nav tab or focus ring clipped during ordinary Tab: {keyboard_390}"
+                assert keyboard_390["allBackwardNavTabsInView"], f"Nav tab clipped during Shift+Tab: {keyboard_390}"
+                t_after = keyboard_390["terminalBeforeEnterAfter350ms"]
+                assert t_after and t_after["fitsNav"] and t_after["focusIndicatorVisible"] and t_after["focusIndicatorFitsNav"] and t_after["hits"] == 9 and t_after["centerHit"] and t_after["rightHits"] == 3, (
+                    f"Terminal button or focus ring clipped after 350ms before Enter: {t_after}"
+                )
+                t_act = keyboard_390["terminalEnterActivation"]
+                assert t_act.get("activatedViaEnter") and t_act.get("ariaCurrent") == "page" and t_act.get("noticeVisible"), (
+                    f"Terminal Enter activation failed: {t_act}"
+                )
                 assert keyboard_390["allReachedFitWithin390"], f"Focused controls clipped at 390px: {keyboard_390}"
                 assert keyboard_390["fabricTabHeaderScrollWidthAt390"] <= keyboard_390["fabricTabHeaderClientWidthAt390"] + 1, (
                     f"Header overflow on Fabric tab at 390px: {keyboard_390}"
@@ -638,6 +960,7 @@ def run_verification(
         "pageErrors": page_errors,
         "results": {
             "viewportMatrix": viewport_results,
+            "projectSelectorLongOption390": project_selector_390,
             "keyboardReachability390": keyboard_390,
             "themeContrast": contrast,
         },

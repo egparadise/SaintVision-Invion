@@ -77,6 +77,24 @@ export const Header: React.FC<HeaderProps> = ({
     { id: 'login', label: 'SSO 로그인' },
   ];
 
+  const ensureNavButtonInView = (button: HTMLButtonElement) => {
+    const nav = button.parentElement;
+    if (!nav) return;
+    const navRect = nav.getBoundingClientRect();
+    const btnRect = button.getBoundingClientRect();
+    if (navRect.width <= 0 || btnRect.width <= 0) return;
+    const focusMargin = 8;
+    const visibleLeft = navRect.left + focusMargin;
+    const visibleRight = navRect.right - focusMargin;
+    if (btnRect.width + focusMargin * 2 > navRect.width) {
+      nav.scrollLeft += Math.round(btnRect.left - visibleLeft);
+    } else if (btnRect.right > visibleRight) {
+      nav.scrollLeft += Math.ceil(btnRect.right - visibleRight);
+    } else if (btnRect.left < visibleLeft) {
+      nav.scrollLeft -= Math.ceil(visibleLeft - btnRect.left);
+    }
+  };
+
   return (
     <header
       style={{
@@ -86,7 +104,7 @@ export const Header: React.FC<HeaderProps> = ({
         justifyContent: 'space-between',
         rowGap: '8px',
         columnGap: '16px',
-        padding: '8px 16px',
+        padding: '6px 16px',
         minHeight: '60px',
         width: '100%',
         maxWidth: '100%',
@@ -116,17 +134,32 @@ export const Header: React.FC<HeaderProps> = ({
           </span>
         </div>
 
-        <nav aria-label="포털 주요 탐색" style={{ display: 'flex', gap: '8px', overflowX: 'auto', flex: '1 1 220px', minWidth: 0, maxWidth: '100%', scrollbarWidth: 'none' }}>
-          {tabs.map((tab) => {
+        <nav
+          aria-label="포털 주요 탐색"
+          style={{
+            display: 'flex',
+            gap: '8px',
+            overflowX: 'auto',
+            flex: '1 1 220px',
+            minWidth: 0,
+            maxWidth: '100%',
+            padding: '5px 0 5px 8px',
+            scrollPaddingInline: '8px',
+            scrollbarWidth: 'none',
+          }}
+        >
+          {tabs.map((tab, index) => {
             const isActive = activeTab === tab.id;
+            const isLast = index === tabs.length - 1;
             return (
               <button
                 key={tab.id}
                 data-testid={`header-tab-${tab.id}`}
                 aria-current={isActive ? 'page' : undefined}
                 onClick={() => onSelectTab(tab.id)}
+                onFocus={(e) => ensureNavButtonInView(e.currentTarget)}
                 style={{
-                  padding: '8px 12px',
+                  padding: '6px 12px',
                   fontSize: '0.875rem',
                   fontWeight: isActive ? 600 : 500,
                   color: isActive ? 'var(--color-brand-primary)' : 'var(--color-text-secondary)',
@@ -136,6 +169,8 @@ export const Header: React.FC<HeaderProps> = ({
                   borderRadius: 'var(--radius-sm) var(--radius-sm) 0 0',
                   whiteSpace: 'nowrap',
                   flexShrink: 0,
+                  scrollMarginInline: '8px',
+                  marginRight: isLast ? '8px' : undefined,
                 }}
               >
                 {tab.label}
