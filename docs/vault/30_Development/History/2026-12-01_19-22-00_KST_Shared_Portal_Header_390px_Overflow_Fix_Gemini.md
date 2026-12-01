@@ -1,10 +1,10 @@
 ---
 doc_id: "HIST-PORTAL-HEADER-390PX-20261201-001"
 title: "공용 Classic Portal Header 390px 가로 넘침 해소 및 키보드 도달성 검증 보고"
-version: "1.0.0"
+version: "1.1.0"
 status: "proposed"
 author: "Gemini"
-updated: "2026-12-01T19:22:00+09:00"
+updated: "2026-12-01T20:10:00+09:00"
 source_of_truth: "Git"
 ---
 
@@ -49,3 +49,18 @@ source_of_truth: "Git"
   - Classic Portal Fabric 탭 문서 전체 `390px` 적합(`452px → 390px`)은 **PR #420 (`b289c365`)**과 결합 시 완성되며, Web Desktop `My Computer` 창 `390px` 적합(`x=16..374`)은 **PR #419 (`387a3599`)**와 결합 시 완성된다. 3개 PR 모두 격리 워크트리에서 충돌 0건으로 자동 병합 및 전수 통과를 확인했다.
 - **검증 경계**: `mockContractOnly: true`, `realUserOrHardwareAcceptance: false`.
 - **다음 담당자**: `Codex` 독립 검토 → 통합 소유자의 PR #419 / PR #420 / 본 PR 순차 병합 및 실기기 접근성·운영 인수.
+
+## 5. Codex 독립 리뷰(`1ead94aa`) 2건 후속 조치 (Commit A2: `b675270115661f6308f7ef7bf0afd44bc308fbad`)
+
+1. **긴 스키마 유효 프로젝트명(미선택 옵션 포함) 390px 넘침 해소**:
+   - `apps/web/src/shared/ui/ProjectSelectorControl.tsx` 신규 분리 및 `apps/web/src/app/App.tsx` 연동(기존 `App.tsx` `totalStyleAttrs=19` 및 PR #419/#420 비겹침 유지).
+   - `<label>`(`display: inline-flex`, `minWidth: 0`, `maxWidth: 100%`)과 `<select data-testid="project-selector">`(`flex: 0 1 auto`, `minWidth: 0`, `maxWidth: 100%`, `overflow: hidden`, `textOverflow: ellipsis`, `title` 보존)을 제약해, 미선택 두 번째 프로젝트(`"North America Manufacturing Quality Assurance and Validation Project"`)가 존재하거나 선택된 상태 모두에서 `390x844` 문서 폭이 `390px`(선택기 `x=94..366`, `width=272px`, `9/9` 히트)로 유지되며 선택(`onChange`) 및 직접 ID 입력(`direct-project-input` + `Enter`) 복원이 그대로 동작함을 확인했다.
+2. **일반 Tab 탐색 시 `웹 터미널(header-tab-terminal)` 및 포커스 표시기 완전 가시화**:
+   - `apps/web/src/shared/ui/Header.tsx`의 `<nav>`에 `padding: '5px 0 5px 8px'`, `scrollPaddingInline: '8px'`을, 각 탐색 `<button>`에 `scrollMarginInline: '8px'`, 마지막 탭 `marginRight: '8px'` 및 동기 `onFocus` 스크롤 보정(`ensureNavButtonInView`, 좌우 `8px` 포커스 여백 확보)을 추가했다 (`Header.tsx` ACC-09 AST `20/3/11/7/10/4/4` 유지, `1440x900` 헤더 높이 `60px` 유지).
+   - 수동 스크롤 없이 Dashboard에서 일반 `Tab` 순회 시 17개 전 탐색 탭과 역방향 `Shift+Tab` 16단계가 모두 `<nav>`(`16..374` × `42..85`) 안에 버튼 및 `:focus-visible` 포커스 링(`outline: 2px solid`, `outlineOffset: 2px`, 외곽 확장 `4px`)까지 완전 포함되며, `header-tab-terminal`은 `Enter` 이전 즉시 및 `+350ms` 후 `x=282.08..365.94`, `y=47..80`, `9/9` 히트(`centerHit=true`, `rightHits=3/3`, `scrollX=0`)를 기록한 뒤 `Enter`로 활성화(`aria-current="page"`, `[data-testid="terminal-no-workspace-notice"]` 표시)되었다.
+3. **Commit A2 (`b6752701`) 실측 검증 요약 (`toolSha256`: `d7f75d75a49fd26c6fa1f6ed3c6b31d1fe685342cc0105d3e37dca013d920e04`)**:
+   - **웹 정적·단위 게이트**: `npm run lint` + `npm run contracts:check` + `npx tsc -b` + `npm run build` (298 modules) + Vitest 4파일 `71/71` 통과(`portal-header-responsive-a11y.test.tsx` 3/3, `acc09-contrast-tokens.test.tsx` 46/46).
+   - **Python 게이트**: `pytest -p no:typeguard tests/test_route_coverage.py` (`41 passed`), `check_frontend_integrity.py` (`0 violations`), `check_contract_bindings.py` (`57 fixtures`).
+   - **단독 실브라우저 (`b6752701`, `cleanCheckout=true`)**: `390x844` / `768x1024` / `1280x800` / `1440x900` 전 폭 `docScrollWidth == vw`, `headerScrollWidth == vw`, `54/54` 히트, 긴 프로젝트명 미선택/선택/직접 ID 복원 `390/390/390`, 17개 전 탭 Tab·Shift+Tab·Terminal `+350ms` 및 `Enter` 활성화 통과, Dark `5.77:1` / Light `4.72:1`, 콘솔·페이지 오류 0건 (`docs/vault/30_Development/Evidence/portal-header/portal-header-390px-evidence.json`).
+   - **3-PR 격리 결합 실브라우저 (`c7ca994d` = `b6752701` + PR #419 `387a3599` + PR #420 `b289c365`, 충돌 0건, `cleanCheckout=true`)**: 동일 전수 항목 + `--require-fabric-doc-fit-390`(`fabricTabDocScrollWidthAt390=390`) 통과 (`docs/vault/30_Development/Evidence/portal-header/portal-header-combined-pr419-pr420-390px-evidence.json`) + `verify_vf_gm_02_resource_explorer_browser.py --require-mobile-desktop-window-fit` 통과 + 결합 `tsc -b` 및 Vitest `49/49` 통과.
+   - **다음 담당자**: `Codex` 독립 재검증 (Commit A2 `b6752701` 및 증빙 커밋 기준). 실기기 접근성·운영 인수 및 PR 병합은 각 소유자 유지 (`mockContractOnly: true`, `realUserOrHardwareAcceptance: false`).
