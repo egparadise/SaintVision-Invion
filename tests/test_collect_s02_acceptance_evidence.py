@@ -194,10 +194,11 @@ def test_rls_artifacts_are_rewritten_with_placeholders(tmp_path):
         "note": "listener 127.0.0.1:55432",
         "git_sha": "1e8baf04",
     }
-    (tmp_path / "x.json").write_text(json.dumps(raw), encoding="utf-8")
-    (tmp_path / "x.md").write_text("- database: `inv_rls_" + "a" * 32 + "` · tenant A `ff5d8e54-3ac6-4fbb-924e-a7f2f88bbf53` at 127.0.0.1:55432\n",
-                                   encoding="utf-8")
-    summary = tool.redact_rls_artifacts(tmp_path, "x")
+    stage = tmp_path.parent / (tmp_path.name + "-stage"); stage.mkdir()
+    (stage / "x.json").write_text(json.dumps(raw), encoding="utf-8")
+    (stage / "x.md").write_text("- database: `inv_rls_" + "a" * 32 + "` · tenant A `ff5d8e54-3ac6-4fbb-924e-a7f2f88bbf53` at 127.0.0.1:55432\n",
+                                encoding="utf-8")
+    summary = tool.publish_rls_artifacts(stage, tmp_path, "x")
     assert summary["redacted"] is True and summary["jsonSha256"]
     for name in ("x.json", "x.md"):
         text = (tmp_path / name).read_text(encoding="utf-8")
@@ -562,16 +563,152 @@ def test_artifacts_that_cannot_be_sanitized_are_withheld(tmp_path, monkeypatch, 
         calls, code, json_text='{"database": "' + _MARK_DB + '", truncated',
         md_bytes=b"\xff\xfe " + _MARK_UUID.encode()))
     summary = tool.run_rls_collector(tmp_path, "x-rls")
-    assert sorted((w["artifact"], w["reason"], w["removed"]) for w in summary["withheld"]) == [
-        ("x-rls.json", "JSONDecodeError", True), ("x-rls.md", "UnicodeDecodeError", True)]
+    assert sorted((w["artifact"], w["reason"], w["published"]) for w in summary["withheld"]) == [
+        ("x-rls.json", "JSONDecodeError", False), ("x-rls.md", "UnicodeDecodeError", False)]
     assert list(tmp_path.iterdir()) == []
     assert summary["evidenceJson"] is None and summary["verdict"] == lane_verdict
     if code == 0:
         assert summary["collectorVerdict"] == "PASS"
-        assert summary["reason"] == "RLS evidence withheld: it could not be sanitized"
+        assert summary["reason"] == "RLS evidence withheld: it could not be sanitized and published"
     _assert_no_marker_exposed(tmp_path, summary)
     clauses = {k: {"status": "pass"} for k in tool.AC02_CLAUSES}
     assert tool.overall_verdict(clauses, _PASSING_API, summary) == bundle
+
+
+# --- Codex review a92a9b33: staged publication, digest guard, configured secrets -------------
+
+class _StageRoot:
+    """Redirects the collector's private staging directory to a known disposable place."""
+
+    def __init__(self, root: Path):
+        self.root, self.made = root, []
+        root.mkdir()
+
+    def mkdtemp(self, prefix=""):
+        path = self.root / f"{prefix}{len(self.made)}"
+        path.mkdir()
+        self.made.append(path)
+        return str(path)
+
+
+def _staged(monkeypatch, tmp_path) -> tuple[Path, _StageRoot]:
+    import types
+    out = tmp_path / "out"
+    stages = _StageRoot(tmp_path / "stage")
+    monkeypatch.setattr(tool, "tempfile", types.SimpleNamespace(mkdtemp=stages.mkdtemp))
+    return out, stages
+
+
+def _readonly_bad_md_main(calls, code, violations=0):
+    """Valid JSON plus a READ-ONLY Markdown file with invalid UTF-8 and a synthetic DB marker."""
+    inner = _raw_rls_main(calls, code, violations=violations, md_bytes=b"\xff\xfe db " + _MARK_DB.encode())
+
+    def fake_main(argv):
+        result = inner(argv)
+        out = Path(argv[argv.index("--out-dir") + 1]); label = argv[argv.index("--label") + 1]
+        os.chmod(out / f"{label}.md", 0o444)
+        return result
+    return fake_main
+
+
+@pytest.mark.parametrize("code, violations, lane_verdict, bundle", [(0, 0, "UNAVAILABLE", "UNAVAILABLE"),
+                                                                    (1, 1, "VIOLATIONS", "FAIL")])
+def test_read_only_malformed_artifact_never_reaches_the_publication_directory(
+        tmp_path, monkeypatch, code, violations, lane_verdict, bundle):
+    """Finding 1: the raw file is only ever in staging; only the sanitized JSON is published."""
+    calls: list[str] = []
+    out, stages = _staged(monkeypatch, tmp_path)
+    _patch_lane(monkeypatch, calls, _readonly_bad_md_main(calls, code, violations))
+    summary = tool.run_rls_collector(out, "x-rls")
+    assert calls == ["create", "measure", "drop"]
+    assert sorted(p.name for p in out.iterdir()) == ["x-rls.json"]
+    assert summary["withheld"] == [{"artifact": "x-rls.md", "reason": "UnicodeDecodeError", "published": False}]
+    assert summary["verdict"] == lane_verdict
+    assert not stages.made[0].exists() and "stagingCleanupError" not in summary  # read-only staged file removed
+    _assert_no_marker_exposed(out, summary)
+    clauses = {k: {"status": "pass"} for k in tool.AC02_CLAUSES}
+    assert tool.overall_verdict(clauses, _PASSING_API, summary) == bundle
+
+
+def test_staging_that_cannot_be_removed_is_reported_and_still_never_published(tmp_path, monkeypatch):
+    calls: list[str] = []
+    out, stages = _staged(monkeypatch, tmp_path)
+    _patch_lane(monkeypatch, calls, _readonly_bad_md_main(calls, 1, violations=1))
+    monkeypatch.setattr(tool, "_remove_staging", lambda stage: "PermissionError")
+    summary = tool.run_rls_collector(out, "x-rls")
+    assert summary["stagingCleanupError"] == "RLS staging directory not removed: PermissionError"
+    assert (summary["verdict"], summary["exitCode"]) == ("VIOLATIONS", 1)
+    assert sorted(p.name for p in out.iterdir()) == ["x-rls.json"]  # the raw md stayed in staging only
+    assert (stages.made[0] / "x-rls.md").exists()
+    _assert_no_marker_exposed(out, summary)
+
+
+def test_raw_digest_failure_keeps_the_violation_cleanup_and_publication(tmp_path, monkeypatch):
+    """Finding 2: PermissionError from the initial raw JSON read after exit 1."""
+    calls: list[str] = []
+    out, stages = _staged(monkeypatch, tmp_path)
+    _patch_lane(monkeypatch, calls, _raw_rls_main(calls, 1, violations=1))
+    real_read_bytes = Path.read_bytes
+
+    def flaky_read_bytes(self):
+        if self.parent.parent == stages.root and self.suffix == ".json":
+            raise PermissionError("synthetic digest failure")
+        return real_read_bytes(self)
+    monkeypatch.setattr(Path, "read_bytes", flaky_read_bytes)
+    summary = tool.run_rls_collector(out, "x-rls")
+    assert calls == ["create", "measure", "drop"]
+    assert (summary["status"], summary["verdict"], summary["exitCode"]) == ("complete", "VIOLATIONS", 1)
+    assert summary["rawDigestError"] == "raw RLS JSON digest unavailable: PermissionError"
+    assert "rawJsonSha256" not in summary and summary["violations"] == 1
+    assert sorted(p.name for p in out.iterdir()) == ["x-rls.json", "x-rls.md"]
+    assert not stages.made[0].exists()
+    _assert_no_marker_exposed(out, summary)
+    clauses = {k: {"status": "pass"} for k in tool.AC02_CLAUSES}
+    assert tool.overall_verdict(clauses, _PASSING_API, summary) == "FAIL"
+
+
+@pytest.mark.parametrize("password", ["Synth-Audit-Pw-7f3", 'Synth"Quote\\Pw-7f3'])
+def test_configured_credentials_in_child_artifacts_are_redacted_before_publication(tmp_path, monkeypatch, password):
+    """Finding 3: a configured INV_AUDIT_DSN password in valid child JSON and Markdown."""
+    calls: list[str] = []
+    out, stages = _staged(monkeypatch, tmp_path)
+    dsn = f"postgresql://auditor:{password}@db.invalid:5432/audit"
+    child = {"roles": {"inv_app": {}}, "violations": [], "accepted": [], "unmeasured": [],
+             "note": f"audit login {password}", "detail": {f"key {password}": f"dsn {dsn}"},
+             "provenance": {"collector_sha256": "c", "baseline_sha256": "b"}}
+    _patch_lane(monkeypatch, calls, _raw_rls_main(calls, 0, json_text=json.dumps(child),
+                                                 md_bytes=f"- audit `{password}` via {dsn}\n".encode()))
+    monkeypatch.setenv("INV_AUDIT_DSN", dsn)
+    summary = tool.run_rls_collector(out, "x-rls")
+    assert (summary["status"], summary["verdict"]) == ("complete", "PASS")
+    assert "withheld" not in summary
+    published = {p.name: p.read_text(encoding="utf-8") for p in out.iterdir()}
+    assert sorted(published) == ["x-rls.json", "x-rls.md"]
+    for text in published.values():
+        assert password not in text and json.dumps(password)[1:-1] not in text and dsn not in text
+        assert tool.CREDENTIAL_PLACEHOLDER in text
+        tool.assert_no_secrets(text)
+    document = json.loads(published["x-rls.json"])
+    assert document["note"] == "audit login <credential:redacted>"
+    assert document["detail"] == {"key <credential:redacted>": "dsn <credential:redacted>"}
+    assert not stages.made[0].exists()
+
+
+def test_child_artifact_that_still_carries_a_secret_is_withheld(tmp_path, monkeypatch):
+    """If redaction cannot remove a configured secret, the artifact is not published."""
+    calls: list[str] = []
+    out, _stages = _staged(monkeypatch, tmp_path)
+    child = {"roles": {}, "violations": [], "accepted": [], "unmeasured": [], "note": "login Synth-Pw-9",
+             "provenance": {}}
+    _patch_lane(monkeypatch, calls, _raw_rls_main(calls, 0, json_text=json.dumps(child),
+                                                 md_bytes=b"- login Synth-Pw-9\n"))
+    monkeypatch.setenv("INV_AUDIT_DSN", "postgresql://auditor:Synth-Pw-9@db.invalid:5432/audit")
+    monkeypatch.setattr(tool, "redact_secrets", lambda text: text)  # a redactor that misses it
+    summary = tool.run_rls_collector(out, "x-rls")
+    assert sorted((w["artifact"], w["reason"]) for w in summary["withheld"]) == [
+        ("x-rls.json", "ValueError"), ("x-rls.md", "ValueError")]
+    assert list(out.iterdir()) == [] and summary["verdict"] == "UNAVAILABLE"
+    assert summary["collectorVerdict"] == "PASS"
 
 
 def test_rls_evidence_outside_repo_is_recorded_as_placeholder_not_relative_to(tmp_path, monkeypatch):

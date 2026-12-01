@@ -63,6 +63,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 from typing import Any
 import xml.etree.ElementTree as ET
 
@@ -245,16 +246,19 @@ def run_rls_collector(out_dir: Path, label: str) -> dict[str, Any]:
     as ``inv_app``, proven policy-enforced and counted by the owner), then the collector's CLI on
     that database.  Nothing about the measurement or the baseline changes.
 
-    Three outcomes are kept apart and none overwrites another (Codex review 79c55176):
+    Outcomes are kept apart and none overwrites another (Codex reviews 79c55176 and a92a9b33):
 
-    * the measurement -- the collector's exit code once it has returned.  A teardown error after
-      that never turns an observed VIOLATIONS into UNAVAILABLE, and never turns a PASS into one;
+    * the measurement -- the collector's exit code once it has returned.  A teardown, digest or
+      publication error after that never turns an observed VIOLATIONS into anything but a FAIL;
     * the seed -- refused or failed means nothing was measured (unavailable, never a pass);
-    * the teardown -- ``DROP DATABASE`` (or its admin connection) failing is recorded as
-      ``cleanupError`` with the exception type only, next to the measurement.
+    * the teardown -- recorded as ``cleanupError`` with the exception type only;
+    * the raw digest -- recorded as ``rawDigestError`` when the staged JSON cannot be hashed;
+    * publication -- the collector writes into a private staging directory outside ``out_dir``
+      and only validated, sanitized copies are published (:func:`publish_rls_artifacts`).  The
+      staging directory is removed afterwards; a removal failure is ``stagingCleanupError``.
 
-    Whatever happened, every RLS artifact the collector emitted is sanitized in place before this
-    returns, or withheld (removed) when it cannot be; see :func:`redact_rls_artifacts`.
+    Every step after the measurement runs in its own guard, so each one happens even when an
+    earlier one fails.
     """
     from tools import collect_rls_evidence as rls
     from tools import run_ac11_security_threat_reports as ac11
@@ -273,9 +277,12 @@ def run_rls_collector(out_dir: Path, label: str) -> dict[str, Any]:
     code: int | None = None
     seed: dict[str, Any] | None = None
     reason: str | None = None
-    cleanup_error: str | None = None
+    diagnostics: dict[str, str] = {}
     raw_sha: str | None = None
+    finalized: dict[str, Any] = {"redacted": False}
+    stage: Path | None = None
     try:
+        stage = Path(tempfile.mkdtemp(prefix="s02-rls-stage-"))
         try:
             seed = ac11.seed_audit_rows(dsn)
         except ac11.ProducerError as refused:
@@ -287,19 +294,32 @@ def run_rls_collector(out_dir: Path, label: str) -> dict[str, Any]:
             reason = f"audit seed failed: {type(error).__name__}"
         if seed is not None:
             try:
-                code = rls.main(["--dsn", dsn, "--tenant", tenant_a, "--out-dir", str(out_dir),
+                code = rls.main(["--dsn", dsn, "--tenant", tenant_a, "--out-dir", str(stage),
                                  "--label", label])
             except Exception as error:  # noqa: BLE001 - the CLI maps its own failures to exit 2
                 reason = f"RLS collector raised {type(error).__name__}"
+    except Exception as error:  # noqa: BLE001 - e.g. the staging directory could not be created
+        reason = f"RLS lane could not run: {type(error).__name__}"
     finally:
-        # The raw digest is taken before anything else touches the file; only the hash leaves.
-        if json_path.is_file():
-            raw_sha = hashlib.sha256(json_path.read_bytes()).hexdigest()
+        if stage is not None:
+            staged_json = stage / f"{label}.json"
+            try:
+                if staged_json.is_file():
+                    raw_sha = hashlib.sha256(staged_json.read_bytes()).hexdigest()
+            except Exception as error:  # noqa: BLE001 - a digest failure must not skip what follows
+                diagnostics["rawDigestError"] = f"raw RLS JSON digest unavailable: {type(error).__name__}"
         try:
             database.__exit__(None, None, None)
         except Exception as error:  # noqa: BLE001 - DROP/connection messages can carry the DSN
-            cleanup_error = f"disposable database cleanup failed: {type(error).__name__}"
-        finalized = redact_rls_artifacts(out_dir, label)  # placeholders, or the artifact is withheld
+            diagnostics["cleanupError"] = f"disposable database cleanup failed: {type(error).__name__}"
+        if stage is not None:
+            try:
+                finalized = publish_rls_artifacts(stage, out_dir, label)
+            except Exception as error:  # noqa: BLE001 - nothing raw is ever written to out_dir
+                finalized = {"redacted": False, "publicationError": type(error).__name__}
+            removal = _remove_staging(stage)
+            if removal is not None:
+                diagnostics["stagingCleanupError"] = f"RLS staging directory not removed: {removal}"
     if code is None:
         summary: dict[str, Any] = {"status": "unavailable", "verdict": "UNAVAILABLE", "reason": reason}
     else:
@@ -309,27 +329,30 @@ def run_rls_collector(out_dir: Path, label: str) -> dict[str, Any]:
         summary["auditSeed"] = {"table": seed["table"], "path": seed["path"], "role": seed["role"],
                                 "tenants": len(seed["tenants"]), "rowsPerTenant": seed["rowsPerTenant"],
                                 "crossTenantWriteRefused": bool(seed["crossTenantWriteRefusedWith"])}
-    if cleanup_error is not None:
-        summary["cleanupError"] = cleanup_error
+    summary.update(diagnostics)
     summary["evidenceJson"] = evidence_ref(json_path) if json_path.is_file() else None
     if raw_sha is not None:
         summary["rawJsonSha256"] = raw_sha
     summary.update(finalized)
-    if finalized.get("withheld"):
+    if code is not None and (finalized.get("withheld") or finalized.get("publicationError")):
         # A measured violation stays a FAIL even without its artifact.  Anything else cannot be
         # shown, so it is not reported as measured.
         if summary["verdict"] != "VIOLATIONS":
             summary["collectorVerdict"] = summary["verdict"]
             summary["status"], summary["verdict"] = "unavailable", "UNAVAILABLE"
-            summary["reason"] = "RLS evidence withheld: it could not be sanitized"
+            summary["reason"] = "RLS evidence withheld: it could not be sanitized and published"
     if json_path.is_file():
-        payload = json.loads(json_path.read_text(encoding="utf-8"))
-        summary["roles"] = sorted(payload.get("roles", {}).keys())
-        summary["violations"] = len(payload.get("violations", []))
-        summary["accepted"] = len(payload.get("accepted", []))
-        summary["unmeasured"] = len(payload.get("unmeasured", []))
-        summary["collectorSha256"] = (payload.get("provenance") or {}).get("collector_sha256")
-        summary["baselineSha256"] = (payload.get("provenance") or {}).get("baseline_sha256")
+        try:
+            payload = json.loads(json_path.read_text(encoding="utf-8"))
+        except Exception as error:  # noqa: BLE001 - the published copy was validated; be safe anyway
+            summary["publishedReadError"] = type(error).__name__
+        else:
+            summary["roles"] = sorted(payload.get("roles", {}).keys())
+            summary["violations"] = len(payload.get("violations", []))
+            summary["accepted"] = len(payload.get("accepted", []))
+            summary["unmeasured"] = len(payload.get("unmeasured", []))
+            summary["collectorSha256"] = (payload.get("provenance") or {}).get("collector_sha256")
+            summary["baselineSha256"] = (payload.get("provenance") or {}).get("baseline_sha256")
     return summary
 
 
@@ -436,9 +459,13 @@ def render_markdown(evidence: dict[str, Any]) -> str:
         lines.append(f"- RLS lane reason: {rls['reason']}")
     if rls.get("cleanupError"):
         lines.append(f"- RLS lane cleanup (recorded separately from the measurement): {rls['cleanupError']}")
+    for key in ("rawDigestError", "stagingCleanupError"):
+        if rls.get(key):
+            lines.append(f"- RLS lane diagnostic (recorded separately from the measurement): {rls[key]}")
+    if rls.get("publicationError"):
+        lines.append(f"- RLS artifact publication failed: {rls['publicationError']}; nothing was published")
     for item in rls.get("withheld") or []:
-        lines.append(f"- RLS artifact withheld: `{item['artifact']}` ({item['reason']}),"
-                     f" removed: {item['removed']}")
+        lines.append(f"- RLS artifact withheld (not published): `{item['artifact']}` ({item['reason']})")
     lines += [
         "",
         "| external wait | status | value |",
@@ -476,64 +503,130 @@ def assert_redacted(text: str) -> None:
             raise ValueError(f"evidence would embed an unredacted identifier ({placeholder})")
 
 
-def redact_rls_artifacts(out_dir: Path, label: str) -> dict[str, Any]:
-    """Rewrite the RLS collector's JSON/Markdown in place with placeholders; JSON stays valid.
+def publish_rls_artifacts(stage_dir: Path, out_dir: Path, label: str) -> dict[str, Any]:
+    """Publish sanitized copies of the RLS collector's JSON/Markdown from ``stage_dir`` into ``out_dir``.
 
-    Each artifact is finalized on its own.  One that cannot be sanitized -- unreadable, not valid
-    JSON after redaction, or still carrying an identifier -- is removed and listed under
-    ``withheld`` with the error type, never left behind in its raw form (Codex review 79c55176).
+    The collector writes into a private staging directory outside the publication directory, so
+    a raw artifact never sits at a publishable name (Codex review a92a9b33).  Each artifact is
+    validated on its own: identifiers become placeholders, configured credential values become
+    ``<credential:redacted>``, the JSON must still parse, and the final text must pass both the
+    identifier check and the configured-secret check.  Only then is the sanitized text written to
+    ``out_dir``.  An artifact that fails any step is not published; it is listed under ``withheld``
+    with the error type, and its raw form stays in the staging directory, which the caller removes.
     """
     result: dict[str, Any] = {"redacted": False}
     withheld: list[dict[str, Any]] = []
     for suffix in (".json", ".md"):
-        path = out_dir / f"{label}{suffix}"
-        if not path.is_file():
+        staged = stage_dir / f"{label}{suffix}"
+        if not staged.is_file():
+            continue
+        published = out_dir / staged.name
+        try:
+            text = redact_secrets(redact_text(staged.read_text(encoding="utf-8")))
+            if suffix == ".json":
+                document = json.loads(text)  # placeholders never break the document
+                cleaned = _redact_secrets_in_json(document)
+                if cleaned != document:
+                    # A credential inside a JSON string can be escaped in the text; redact the values.
+                    text = json.dumps(cleaned, indent=2, ensure_ascii=False, sort_keys=True) + "\n"
+                    json.loads(text)
+            assert_redacted(text)
+            assert_no_secrets(text)
+        except Exception as error:  # noqa: BLE001 - the content is not echoed
+            withheld.append({"artifact": staged.name, "reason": type(error).__name__, "published": False})
             continue
         try:
-            redacted = redact_text(path.read_text(encoding="utf-8"))
-            if suffix == ".json":
-                json.loads(redacted)  # placeholders never break the document
-            assert_redacted(redacted)
-            path.write_text(redacted, encoding="utf-8")
-        except Exception as error:  # noqa: BLE001 - the content is not echoed
-            entry: dict[str, Any] = {"artifact": path.name, "reason": type(error).__name__}
+            published.write_text(text, encoding="utf-8")
+        except Exception as error:  # noqa: BLE001 - only sanitized text could have been written
+            withheld.append({"artifact": staged.name, "reason": type(error).__name__, "published": False})
             try:
-                path.unlink()
-                entry["removed"] = True
-            except OSError as unlink_error:
-                entry["removed"] = False
-                entry["removeError"] = type(unlink_error).__name__
-            withheld.append(entry)
+                published.unlink(missing_ok=True)  # a partial sanitized copy is not evidence either
+            except OSError:
+                pass
             continue
         result["redacted"] = True
         if suffix == ".json":
-            result["jsonSha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+            result["jsonSha256"] = hashlib.sha256(published.read_bytes()).hexdigest()
     if withheld:
         result["withheld"] = withheld
     return result
 
 
-def assert_no_secrets(text: str) -> None:
-    """Refuse to write evidence that embeds a DSN or a password from the environment."""
+def _remove_staging(stage_dir: Path) -> str | None:
+    """Remove the private staging directory, read-only files included; the error type or None."""
+    import shutil
+    import stat
+
+    def _retry(func, path, *_):  # read-only files (Windows) are made writable once, then retried
+        os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+        func(path)
+
+    try:
+        if sys.version_info >= (3, 12):
+            shutil.rmtree(stage_dir, onexc=_retry)
+        else:  # pragma: no cover - the supported interpreters are 3.12 and 3.14
+            shutil.rmtree(stage_dir, onerror=_retry)
+    except Exception as error:  # noqa: BLE001
+        return type(error).__name__
+    return None
+
+
+SECRET_ENV_KEYS = ("INV_TEST_ADMIN_DSN", "INV_AUDIT_DSN", "INV_DATABASE_URL", "INV_TEST_DATABASE_URL")
+CREDENTIAL_PLACEHOLDER = "<credential:redacted>"
+
+
+def _dsn_password(dsn: str) -> str | None:
     from psycopg.conninfo import conninfo_to_dict
 
-    for key in ("INV_TEST_ADMIN_DSN", "INV_AUDIT_DSN", "INV_DATABASE_URL", "INV_TEST_DATABASE_URL"):
+    try:
+        password = conninfo_to_dict(dsn).get("password")
+    except Exception:
+        password = None
+    if not password:
+        try:
+            password = re.search(r"://[^:/]+:([^@]+)@", dsn).group(1)  # type: ignore[union-attr]
+        except Exception:
+            password = None
+    return password or None
+
+
+def configured_secrets() -> list[tuple[str, str, str]]:
+    """``(env key, kind, value)`` for every configured DSN and its password, longest value first."""
+    found: list[tuple[str, str, str]] = []
+    for key in SECRET_ENV_KEYS:
         dsn = os.environ.get(key)
         if not dsn:
             continue
-        if dsn in text:
-            raise ValueError(f"evidence would embed {key}")
-        try:
-            password = conninfo_to_dict(dsn).get("password")
-        except Exception:
-            password = None
-        if not password:
-            try:
-                password = re.search(r"://[^:/]+:([^@]+)@", dsn).group(1)  # type: ignore[union-attr]
-            except Exception:
-                password = None
-        if password and password in text:
-            raise ValueError(f"evidence would embed the password of {key}")
+        found.append((key, "dsn", dsn))
+        password = _dsn_password(dsn)
+        if password:
+            found.append((key, "password", password))
+    return sorted(found, key=lambda item: len(item[2]), reverse=True)
+
+
+def redact_secrets(text: str) -> str:
+    """Replace every configured DSN and DSN password in ``text`` by a placeholder."""
+    for _key, _kind, value in configured_secrets():
+        text = text.replace(value, CREDENTIAL_PLACEHOLDER)
+    return text
+
+
+def _redact_secrets_in_json(value: Any) -> Any:
+    if isinstance(value, str):
+        return redact_secrets(value)
+    if isinstance(value, list):
+        return [_redact_secrets_in_json(item) for item in value]
+    if isinstance(value, dict):
+        return {redact_secrets(k): _redact_secrets_in_json(v) for k, v in value.items()}
+    return value
+
+
+def assert_no_secrets(text: str) -> None:
+    """Refuse to write evidence that embeds a DSN or a password from the environment."""
+    for key, kind, value in configured_secrets():
+        if value in text:
+            raise ValueError(f"evidence would embed {key}" if kind == "dsn"
+                             else f"evidence would embed the password of {key}")
 
 
 def write_evidence(evidence: dict[str, Any], out_dir: Path, label: str) -> tuple[Path, Path]:
