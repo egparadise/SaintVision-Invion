@@ -1,8 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { WebTerminal } from '@/features/terminal/WebTerminal';
 import { MonacoWorkspaceEditor } from '@/features/editor/MonacoWorkspaceEditor';
 import { NodeItem, RunItem } from '@/contracts/types';
 import { TerminalShellType } from '@/contracts/virtualFabric';
+import { isCanonicalCommandUuid } from '@/shared/api/terminalTicket';
 
 export interface TerminalShellStyle {
   color: string;
@@ -104,10 +105,13 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
   initialSessions: initialSessionsProp,
 }) => {
   const [activeCommandId, setActiveCommandId] = useState<string>(commandId ?? '');
+  const [commandInputDraft, setCommandInputDraft] = useState<string>(commandId ?? '');
 
-  React.useEffect(() => {
+  useEffect(() => {
     if (commandId !== undefined) {
-      setActiveCommandId(commandId ?? '');
+      const next = commandId ?? '';
+      setActiveCommandId(next);
+      setCommandInputDraft(next);
     }
   }, [commandId]);
 
@@ -159,6 +163,24 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
     initialSessions[0]?.id || 'sess_init_01'
   );
   const [sessionError, setSessionError] = useState<string | null>(null);
+
+  // Sync sessions when cluster nodes load asynchronously after initial mount
+  useEffect(() => {
+    if (sessions.length === 0 && initialSessions.length > 0) {
+      setSessions(initialSessions);
+      setActiveSessionId(initialSessions[0].id);
+    }
+  }, [sessions.length, initialSessions]);
+
+  // Backfill workspaceId on sessions when defaultWorkspaceId loads asynchronously
+  useEffect(() => {
+    if (!defaultWorkspaceId) return;
+    setSessions((prev) =>
+      prev.some((s) => !s.workspaceId)
+        ? prev.map((s) => (s.workspaceId ? s : { ...s, workspaceId: defaultWorkspaceId }))
+        : prev
+    );
+  }, [defaultWorkspaceId]);
 
   if (!nodes || nodes.length === 0 || !primaryNode) {
     return (
@@ -257,6 +279,10 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
         display: 'flex',
         flexDirection: 'column',
         height: '100%',
+        width: '100%',
+        maxWidth: '100%',
+        minWidth: 0,
+        boxSizing: 'border-box',
         backgroundColor: 'var(--color-bg-surface)',
         color: 'var(--color-text-primary)',
       }}
@@ -269,14 +295,19 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: '6px',
           backgroundColor: 'var(--color-bg-subtle)',
           borderBottom: '1px solid var(--color-border-subtle)',
-          padding: '0 12px',
-          height: '42px',
+          padding: '4px 12px',
+          minHeight: '42px',
+          maxWidth: '100%',
+          minWidth: 0,
+          boxSizing: 'border-box',
         }}
       >
         {/* Tabs */}
-        <div style={{ display: 'flex', gap: '4px', overflow: 'auto', flex: 1 }}>
+        <div style={{ display: 'flex', gap: '4px', overflow: 'auto', flex: '1 1 180px', minWidth: 0, maxWidth: '100%' }}>
           {sessions.map((sess) => {
             const isActive = sess.id === activeSessionId;
             return (
@@ -330,7 +361,7 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
         </div>
 
         {/* New Session Controls */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0, maxWidth: '100%' }}>
           <select
             data-testid="new-session-select"
             onChange={(e) => {
@@ -348,6 +379,9 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
               backgroundColor: 'var(--color-bg-surface)',
               color: 'inherit',
               border: '1px solid var(--color-border-strong)',
+              maxWidth: '100%',
+              minWidth: 0,
+              boxSizing: 'border-box',
             }}
           >
             <option value="" disabled>
@@ -413,14 +447,19 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
           display: 'flex',
           justifyContent: 'space-between',
           alignItems: 'center',
+          flexWrap: 'wrap',
+          gap: '8px',
           padding: '8px 16px',
           backgroundColor: 'var(--color-bg-subtle)',
           borderBottom: '1px solid var(--color-border-subtle)',
           fontSize: '0.75rem',
           color: 'var(--color-text-muted)',
+          maxWidth: '100%',
+          minWidth: 0,
+          boxSizing: 'border-box',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap', minWidth: 0, overflowWrap: 'anywhere' }}>
           <span>
             대상 노드:{' '}
             <strong
@@ -451,14 +490,18 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
           </span>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', minWidth: 0, maxWidth: '100%' }}>
           {runs && runs.length > 0 && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '4px', minWidth: 0, maxWidth: '100%' }}>
               <span style={{ fontSize: '0.6875rem' }}>승인 Run:</span>
               <select
                 data-testid="terminal-run-select"
                 value={activeCommandId}
-                onChange={(e) => setActiveCommandId(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setActiveCommandId(val);
+                  setCommandInputDraft(val);
+                }}
                 style={{
                   backgroundColor: 'var(--color-bg-surface)',
                   border: '1px solid var(--color-border-strong)',
@@ -466,6 +509,9 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
                   color: 'var(--color-text-primary)',
                   fontSize: '0.6875rem',
                   padding: '2px 6px',
+                  maxWidth: '100%',
+                  minWidth: 0,
+                  boxSizing: 'border-box',
                 }}
               >
                 <option value="">-- 승인 Run 선택 --</option>
@@ -477,13 +523,28 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
               </select>
             </div>
           )}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '4px', minWidth: 0, maxWidth: '100%' }}>
             <span style={{ fontSize: '0.6875rem' }}>명령 ID:</span>
             <input
               type="text"
               data-testid="terminal-command-id-input"
-              value={activeCommandId}
-              onChange={(e) => setActiveCommandId(e.target.value)}
+              value={commandInputDraft}
+              onChange={(e) => {
+                const raw = e.target.value;
+                setCommandInputDraft(raw);
+                const trimmed = raw.trim();
+                if (!trimmed) {
+                  setActiveCommandId('');
+                } else if (isCanonicalCommandUuid(trimmed)) {
+                  setActiveCommandId(trimmed);
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  setActiveCommandId(commandInputDraft.trim());
+                }
+              }}
               placeholder="승인 commandId..."
               style={{
                 backgroundColor: 'var(--color-bg-surface)',
@@ -493,6 +554,9 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
                 fontSize: '0.6875rem',
                 padding: '2px 6px',
                 width: '130px',
+                maxWidth: '100%',
+                minWidth: 0,
+                boxSizing: 'border-box',
               }}
             />
           </div>
@@ -516,11 +580,11 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
       </div>
 
       {/* Session Active Body */}
-      <div style={{ flex: 1, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
+      <div style={{ flex: 1, overflow: 'hidden', display: 'flex', flexDirection: 'column', minWidth: 0, maxWidth: '100%' }}>
         {activeSession.mode === 'terminal' ? (
           <div
             data-testid="active-terminal-container"
-            style={{ flex: 1, padding: '16px', overflow: 'auto', backgroundColor: 'var(--color-bg-surface)' }}
+            style={{ flex: 1, padding: '16px', overflow: 'auto', backgroundColor: 'var(--color-bg-surface)', minWidth: 0, maxWidth: '100%', boxSizing: 'border-box' }}
           >
             <WebTerminal
               workspaceId={activeSession.workspaceId}
@@ -528,7 +592,7 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
             />
           </div>
         ) : (
-          <div data-testid="active-ide-container" style={{ flex: 1, overflow: 'hidden', backgroundColor: 'var(--color-bg-surface)' }}>
+          <div data-testid="active-ide-container" style={{ flex: 1, overflow: 'auto', backgroundColor: 'var(--color-bg-surface)', minWidth: 0, maxWidth: '100%', boxSizing: 'border-box' }}>
             <MonacoWorkspaceEditor
               workspaceId={activeSession.workspaceId}
               projectId={projectId}

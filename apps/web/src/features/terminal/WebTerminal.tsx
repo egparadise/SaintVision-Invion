@@ -1,7 +1,16 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Button } from '@/shared/ui/Button';
-import { WsTerminalClient } from '@/shared/realtime/ws-terminal';
-import { issueTerminalTicket, terminalTicketHandshake } from '@/shared/api/terminalTicket';
+import {
+  WsTerminalClient,
+  type TerminalBrowserOutputFrame,
+  type TerminalCloseDetail,
+} from '@/shared/realtime/ws-terminal';
+import {
+  classifyTerminalProblem,
+  issueTerminalTicket,
+  terminalTicketHandshake,
+} from '@/shared/api/terminalTicket';
+import { TerminalSessionStatusPanel } from './TerminalSessionStatusPanel';
 
 export const PLACEHOLDER_COMMAND_ID = '11111111-1111-4111-8111-111111111111';
 
@@ -118,95 +127,229 @@ export const WebTerminal: React.FC<WebTerminalProps> = ({
   }, [initialConnectionStatus]);
   const [lastError, setLastError] = useState<string | null>(null);
   const [disconnectedCmdAlert, setDisconnectedCmdAlert] = useState<string | null>(null);
+  const [ticketExpiresAt, setTicketExpiresAt] = useState<string | null>(null);
+  const [remainingSeconds, setRemainingSeconds] = useState<number | null>(null);
+  const [ticketExpired, setTicketExpired] = useState<boolean>(false);
+  const [closeDetail, setCloseDetail] = useState<TerminalCloseDetail | null>(null);
+  const [ptyTelemetry, setPtyTelemetry] = useState<TerminalBrowserOutputFrame | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const clientRef = useRef<WsTerminalClient | null>(null);
+  const attemptSeqRef = useRef<number>(0);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const ttlTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  useEffect(() => {
-    if (disableAutoConnect) return;
-    let active = true;
-    const wsProtocol = typeof window !== 'undefined' && window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsHost = typeof window !== 'undefined' && window.location.port === '3000' ? '127.0.0.1:8080' : (typeof window !== 'undefined' ? window.location.host : '127.0.0.1:8080');
+  const clearTtlTimer = () => {
+    if (ttlTimerRef.current !== null) {
+      clearInterval(ttlTimerRef.current);
+      ttlTimerRef.current = null;
+    }
+  };
 
-    const initTerminal = async () => {
-      // Security Invariant: PTY ticket is an authorized execution credential.
-      // If there is no real authorized commandId, do NOT request a ticket at all (zero network calls).
-      if (!isAuthorizedCommandId(commandId)) {
+  const startLiveTicketTtlWatch = (expiresAtIso: string, seq: number) => {
+    clearTtlTimer();
+    const expiresMs = Date.parse(expiresAtIso);
+    const nowMs = Date.now();
+    if (!Number.isFinite(expiresMs)) {
+      setRemainingSeconds(null);
+      setTicketExpired(false);
+      return;
+    }
+    const initialDeltaMs = expiresMs - nowMs;
+    if (initialDeltaMs <= 0) {
+      // Static historical fixture timestamp: display truthfully without forcing a synthetic disconnect
+      setRemainingSeconds(null);
+      setTicketExpired(false);
+      return;
+    }
+    setTicketExpired(false);
+    setRemainingSeconds(Math.max(1, Math.ceil(initialDeltaMs / 1000)));
+    ttlTimerRef.current = setInterval(() => {
+      if (attemptSeqRef.current !== seq) {
+        clearTtlTimer();
+        return;
+      }
+      const leftMs = expiresMs - Date.now();
+      if (leftMs <= 0) {
+        clearTtlTimer();
+        setRemainingSeconds(0);
+        setTicketExpired(true);
+        if (clientRef.current) {
+          clientRef.current.disconnect();
+          clientRef.current = null;
+        }
         setConnectionStatus('disconnected');
-        setLastError(null);
+        setTerminalOutput((prev) => [
+          ...prev,
+          '⏰ [티켓 만료]: 30초 일회용 PTY 티켓 유효기간이 만료되었습니다. [재접속 (새 티켓)]을 실행하십시오.',
+        ]);
+      } else {
+        setRemainingSeconds(Math.ceil(leftMs / 1000));
+      }
+    }, 250);
+  };
+
+  const connectWithFreshTicket = async (isManualReconnect: boolean) => {
+    attemptSeqRef.current += 1;
+    const seq = attemptSeqRef.current;
+    abortControllerRef.current?.abort();
+    clearTtlTimer();
+
+    if (clientRef.current) {
+      clientRef.current.disconnect();
+      clientRef.current = null;
+    }
+
+    const wsProtocol = typeof window !== 'undefined' && window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsHost =
+      typeof window !== 'undefined' && window.location.port === '3000'
+        ? '127.0.0.1:8080'
+        : typeof window !== 'undefined'
+        ? window.location.host
+        : '127.0.0.1:8080';
+
+    if (!isAuthorizedCommandId(commandId)) {
+      setConnectionStatus('disconnected');
+      setLastError(null);
+      setTicketExpiresAt(null);
+      setRemainingSeconds(null);
+      setTicketExpired(false);
+      setCloseDetail(null);
+      setPtyTelemetry(null);
+      if (isManualReconnect) {
+        setDisconnectedCmdAlert(
+          '승인된 실행(commandId)이 선택되지 않아 새 PTY 티켓을 발급받을 수 없습니다. 상단에서 실행을 선택하십시오.'
+        );
+      } else {
         setTerminalOutput((prev) => [
           ...prev,
           '⚠️ [승인 실행 필요]: 유효한 승인 명령 신원(commandId)이 지정되지 않았습니다.',
           '보안 정책: 백엔드 티켓 발급 요청(POST /terminal-tickets) 및 WebSocket 연결을 수행하지 않고 중단했습니다.',
           '상위 파이프라인에서 승인된 실행(Approved Execution)을 선택하십시오. (위조 식별자 합성 방지)',
         ]);
-        return;
       }
+      return;
+    }
 
-      try {
-        setConnectionStatus('connecting');
-        setLastError(null);
-        setTerminalOutput((prev) => [
-          ...prev,
-          `[인계] 제어 평면(/v1/workspaces/${workspaceId}/terminal-tickets)에서 30초 일회용 PTY 티켓 발급 요청 중...`,
-        ]);
-        // Canonical TerminalTicketInput: strictly requires authorized commandId
-        const ticketData = await issueTerminalTicket(workspaceId, { commandId });
-        if (!active) return;
-        setActiveSessionId(ticketData.sessionId);
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
 
-        const handshake = terminalTicketHandshake(ticketData);
-        const finalWsUrl = `${wsProtocol}//${wsHost}${handshake.websocketPath}`;
+    try {
+      setConnectionStatus('connecting');
+      setLastError(null);
+      setDisconnectedCmdAlert(null);
+      setCloseDetail(null);
+      setTicketExpired(false);
+      setTerminalOutput((prev) => [
+        ...prev,
+        isManualReconnect
+          ? '[안내] 신규 30초 일회용 티켓으로 PTY WebSocket 재접속을 요청합니다...'
+          : `[인계] 제어 평면(/v1/workspaces/${workspaceId}/terminal-tickets)에서 30초 일회용 PTY 티켓 발급 요청 중...`,
+      ]);
+      // Canonical TerminalTicketInput: strictly requires authorized commandId
+      const ticketData = await issueTerminalTicket(workspaceId, { commandId }, controller.signal);
+      if (attemptSeqRef.current !== seq || controller.signal.aborted) return;
 
-        // SECURITY INVARIANT: NEVER log ticketData.ticket or its slice/prefix!
-        setTerminalOutput((prev) => [
-          ...prev,
-          '[확인] 30초 일회용 티켓 발급 완료 (유효기간: 30초). PTY WebSocket 연결 시도 중...',
-        ]);
+      setActiveSessionId(ticketData.sessionId);
+      setTicketExpiresAt(ticketData.expiresAt);
+      setPtyTelemetry(null);
+      startLiveTicketTtlWatch(ticketData.expiresAt, seq);
 
-        const client = new WsTerminalClient(
-          finalWsUrl,
-          (data) => {
-            const lines = data.split(/\r?\n/).filter((l) => l.length > 0);
-            if (lines.length > 0) {
-              setTerminalOutput((prev) => [...prev, ...lines]);
+      const handshake = terminalTicketHandshake(ticketData);
+      const finalWsUrl = `${wsProtocol}//${wsHost}${handshake.websocketPath}`;
+
+      // SECURITY INVARIANT: NEVER log ticketData.ticket or its slice/prefix!
+      setTerminalOutput((prev) => [
+        ...prev,
+        isManualReconnect
+          ? '[확인] 신규 30초 일회용 티켓 발급 완료. 재연결 진행 중...'
+          : '[확인] 30초 일회용 티켓 발급 완료 (유효기간: 30초). PTY WebSocket 연결 시도 중...',
+      ]);
+
+      const client = new WsTerminalClient(
+        finalWsUrl,
+        (data) => {
+          if (attemptSeqRef.current !== seq) return;
+          const lines = data.split(/\r?\n/).filter((l) => l.length > 0);
+          if (lines.length > 0) {
+            setTerminalOutput((prev) => [...prev, ...lines]);
+          }
+        },
+        (status) => {
+          if (attemptSeqRef.current !== seq) return;
+          setConnectionStatus(status);
+          if (status === 'connected') {
+            setLastError(null);
+            setDisconnectedCmdAlert(null);
+            setCloseDetail(null);
+            // ONLY append Connected message and shell prompt after connection is actually established!
+            setTerminalOutput((prev) => [
+              ...prev,
+              'Connected via secure WebSocket with 30s one-time ticket.',
+              `saintvision@${workspaceId}:~$ `,
+            ]);
+          }
+        },
+        {
+          protocolMode: 'canonical',
+          onBrowserOutput: (frame) => {
+            if (attemptSeqRef.current !== seq) return;
+            setPtyTelemetry(frame);
+          },
+          onCloseDetail: (detail) => {
+            if (attemptSeqRef.current !== seq) return;
+            clearTtlTimer();
+            setCloseDetail(detail);
+            if (detail.category === 'auth_or_expired') {
+              setLastError('AUTH-0070: WebSocket 4403 거부 (일회용 티켓 만료·재사용 또는 권한 회수)');
+              setTerminalOutput((prev) => [
+                ...prev,
+                `❌ [WebSocket ${detail.code}]: 일회용 티켓 만료·재사용 또는 권한 회수로 PTY 연결이 종료되었습니다.`,
+              ]);
+            } else if (detail.category === 'slot_limit') {
+              setLastError('WebSocket 4429: 동시 터미널 슬롯 한도(32) 초과');
+            } else if (detail.category === 'server_error') {
+              setLastError('WebSocket 1011: 제어 평면 PTY 내부 오류');
             }
           },
-          (status) => {
-            if (active) {
-              setConnectionStatus(status);
-              if (status === 'connected') {
-                setLastError(null);
-                setDisconnectedCmdAlert(null);
-                // ONLY append Connected message and shell prompt after connection is actually established!
-                setTerminalOutput((prev) => [
-                  ...prev,
-                  'Connected via secure WebSocket with 30s one-time ticket.',
-                  `saintvision@${workspaceId}:~$ `,
-                ]);
-              }
-            }
-          }
-        );
+        }
+      );
 
-        clientRef.current = client;
-        client.connect(handshake.authFrame.ticket);
-      } catch (err: any) {
-        if (!active) return;
-        const msg = err?.message || String(err);
-        setConnectionStatus('error');
-        setLastError(msg);
-        setTerminalOutput((prev) => [
-          ...prev,
-          `❌ [티켓 발급 실패]: ${msg}`,
-          '보안 거부: 승인되지 않은 명령이거나 실행 권한이 만료되었습니다. (가상 터미널 표출 차단)',
-        ]);
+      clientRef.current = client;
+      client.connect(handshake.authFrame.ticket);
+    } catch (err: unknown) {
+      if (attemptSeqRef.current !== seq || controller.signal.aborted) return;
+      clearTtlTimer();
+      const classified = classifyTerminalProblem(err);
+      setConnectionStatus('error');
+      setLastError(classified.message);
+      if (
+        classified.category === 'auth_expired' ||
+        classified.category === 'permission_denied' ||
+        classified.category === 'workspace_mismatch'
+      ) {
+        setActiveSessionId(null);
+        setTicketExpiresAt(null);
+        setRemainingSeconds(null);
+        setPtyTelemetry(null);
       }
-    };
+      setTerminalOutput((prev) => [
+        ...prev,
+        isManualReconnect ? `❌ [재접속 실패]: ${classified.message}` : `❌ [티켓 발급 실패]: ${classified.message}`,
+        ...(!isManualReconnect
+          ? ['보안 거부: 승인되지 않은 명령이거나 실행 권한이 만료되었습니다. (가상 터미널 표출 차단)']
+          : []),
+      ]);
+    }
+  };
 
-    initTerminal();
+  useEffect(() => {
+    if (disableAutoConnect) return;
+    void connectWithFreshTicket(false);
 
     return () => {
-      active = false;
+      attemptSeqRef.current += 1;
+      abortControllerRef.current?.abort();
+      clearTtlTimer();
       clientRef.current?.disconnect();
       clientRef.current = null;
     };
@@ -217,71 +360,7 @@ export const WebTerminal: React.FC<WebTerminalProps> = ({
   }, [terminalOutput]);
 
   const handleReconnect = async () => {
-    if (clientRef.current) {
-      clientRef.current.disconnect();
-      clientRef.current = null;
-    }
-    const wsProtocol = typeof window !== 'undefined' && window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsHost = typeof window !== 'undefined' && window.location.port === '3000' ? '127.0.0.1:8080' : (typeof window !== 'undefined' ? window.location.host : '127.0.0.1:8080');
-
-    if (!isAuthorizedCommandId(commandId)) {
-      setConnectionStatus('disconnected');
-      setDisconnectedCmdAlert('승인된 실행(commandId)이 선택되지 않아 새 PTY 티켓을 발급받을 수 없습니다. 상단에서 실행을 선택하십시오.');
-      return;
-    }
-
-    try {
-      setConnectionStatus('connecting');
-      setLastError(null);
-      setDisconnectedCmdAlert(null);
-      setTerminalOutput((prev) => [
-        ...prev,
-        `[안내] 신규 30초 일회용 티켓으로 PTY WebSocket 재접속을 요청합니다...`,
-      ]);
-      const ticketData = await issueTerminalTicket(workspaceId, { commandId });
-      setActiveSessionId(ticketData.sessionId);
-      const handshake = terminalTicketHandshake(ticketData);
-      const finalWsUrl = `${wsProtocol}//${wsHost}${handshake.websocketPath}`;
-
-      // SECURITY INVARIANT: NEVER log ticketData.ticket or its slice/prefix!
-      setTerminalOutput((prev) => [
-        ...prev,
-        '[확인] 신규 30초 일회용 티켓 발급 완료. 재연결 진행 중...',
-      ]);
-
-      const client = new WsTerminalClient(
-        finalWsUrl,
-        (data) => {
-          const lines = data.split(/\r?\n/).filter((l) => l.length > 0);
-          if (lines.length > 0) {
-            setTerminalOutput((prev) => [...prev, ...lines]);
-          }
-        },
-        (status) => {
-          setConnectionStatus(status);
-          if (status === 'connected') {
-            setLastError(null);
-            setDisconnectedCmdAlert(null);
-            setTerminalOutput((prev) => [
-              ...prev,
-              'Connected via secure WebSocket with 30s one-time ticket.',
-              `saintvision@${workspaceId}:~$ `,
-            ]);
-          }
-        }
-      );
-
-      clientRef.current = client;
-      client.connect(handshake.authFrame.ticket);
-    } catch (err: any) {
-      const msg = err?.message || String(err);
-      setConnectionStatus('error');
-      setLastError(msg);
-      setTerminalOutput((prev) => [
-        ...prev,
-        `❌ [재접속 실패]: ${msg}`,
-      ]);
-    }
+    await connectWithFreshTicket(true);
   };
 
   const handleCommandSubmit = (e: React.FormEvent) => {
@@ -315,6 +394,10 @@ export const WebTerminal: React.FC<WebTerminalProps> = ({
         display: 'flex',
         flexDirection: 'column',
         height: '520px',
+        width: '100%',
+        maxWidth: '100%',
+        minWidth: 0,
+        boxSizing: 'border-box',
         backgroundColor: 'var(--color-bg-canvas)',
         color: 'var(--color-text-primary)',
         borderRadius: 'var(--radius-lg)',
@@ -329,13 +412,18 @@ export const WebTerminal: React.FC<WebTerminalProps> = ({
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: '8px',
           padding: '8px 16px',
           backgroundColor: 'var(--color-bg-surface)',
           borderBottom: '1px solid var(--color-border-subtle)',
           fontSize: '0.8125rem',
+          maxWidth: '100%',
+          minWidth: 0,
+          boxSizing: 'border-box',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', minWidth: 0, overflowWrap: 'anywhere' }}>
           {(() => {
             const statusConfig = getWebTerminalConnectionStatusConfig(connectionStatus);
             return (
@@ -381,7 +469,7 @@ export const WebTerminal: React.FC<WebTerminalProps> = ({
           })()}
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', minWidth: 0 }}>
           <Button
             data-testid="terminal-reconnect-btn"
             variant="secondary"
@@ -418,6 +506,15 @@ export const WebTerminal: React.FC<WebTerminalProps> = ({
       </div>
 
       {/* Missing Authorized Command Notice Banner */}
+      <TerminalSessionStatusPanel
+        ticketExpiresAt={ticketExpiresAt}
+        remainingSeconds={remainingSeconds}
+        ticketExpired={ticketExpired}
+        closeDetail={closeDetail}
+        ptyTelemetry={ptyTelemetry}
+        canReconnect={isAuthorizedCommandId(commandId)}
+        onReconnect={() => void handleReconnect()}
+      />
       {!isAuthorizedCommandId(commandId) && (
         <div
           id="terminal-command-required-notice"
@@ -563,6 +660,11 @@ export const WebTerminal: React.FC<WebTerminalProps> = ({
             flex: 1,
             padding: '16px',
             overflowY: 'auto',
+            overflowX: 'auto',
+            maxWidth: '100%',
+            minWidth: 0,
+            boxSizing: 'border-box',
+            overflowWrap: 'anywhere',
             fontFamily: 'SFMono-Regular, Consolas, "Liberation Mono", Menlo, monospace',
             fontSize: '0.8125rem',
             lineHeight: 1.5,
@@ -574,7 +676,7 @@ export const WebTerminal: React.FC<WebTerminalProps> = ({
           <form
             data-testid="terminal-command-form"
             onSubmit={handleCommandSubmit}
-            style={{ display: 'flex', marginTop: '4px' }}
+            style={{ display: 'flex', marginTop: '4px', minWidth: 0, maxWidth: '100%' }}
           >
             <span style={{ color: getWebTerminalConnectionStatusConfig(connectionStatus).promptColor }}>
               {connectionStatus === 'connected'
@@ -590,6 +692,7 @@ export const WebTerminal: React.FC<WebTerminalProps> = ({
               autoFocus
               style={{
                 flex: 1,
+                minWidth: 0,
                 backgroundColor: 'transparent',
                 border: 'none',
                 color: 'var(--color-text-primary)',
