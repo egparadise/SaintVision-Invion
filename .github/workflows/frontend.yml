@@ -109,7 +109,11 @@ jobs:
       - name: Verify five-node portal acceptance check and targeted unit tests
         run: |
           python -m pytest -p no:typeguard tests/test_verify_five_node_browser_acceptance.py -v
-          python tools/verify_five_node_browser_acceptance.py --fixture-mode
+          python tools/verify_five_node_browser_acceptance.py --fixture-mode --scenario normal --poll-duration 6 --report-path artifacts/five-node-browser-acceptance/normal-result.json --screenshot-path artifacts/five-node-browser-acceptance/normal.png
+          python tools/verify_five_node_browser_acceptance.py --fixture-mode --scenario transient-error --poll-duration 12 --report-path artifacts/five-node-browser-acceptance/transient-error-result.json --screenshot-path artifacts/five-node-browser-acceptance/transient-error.png
+          python tools/verify_five_node_browser_acceptance.py --fixture-mode --scenario incomplete --poll-duration 2 --expect-status INCOMPLETE_FLEET --report-path artifacts/five-node-browser-acceptance/incomplete-result.json
+          python tools/verify_five_node_browser_acceptance.py --fixture-mode --scenario unauthenticated --poll-duration 2 --expect-status AUTHENTICATION_REQUIRED --report-path artifacts/five-node-browser-acceptance/unauthenticated-result.json
+          python tools/verify_five_node_browser_acceptance.py --fixture-mode --scenario stale-telemetry --poll-duration 2 --expect-status FAIL --report-path artifacts/five-node-browser-acceptance/stale-telemetry-result.json
 
       - name: Upload five-node browser acceptance evidence
         if: always()

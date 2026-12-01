@@ -1,22 +1,36 @@
-"""Targeted regression and unit tests for verify_five_node_browser_acceptance."""
+"""Targeted regression and contract tests for verify_five_node_browser_acceptance."""
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 from pathlib import Path
+import re
 import time
 from unittest.mock import MagicMock, patch
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
 import pytest
 
 from tools.verify_five_node_browser_acceptance import (
-    validate_five_node_acceptance_config,
-    sanitize_evidence_data,
-    evaluate_heartbeat_freshness,
-    load_nodes_from_inventory,
-    FiveNodeAcceptanceRunner,
     FIXTURE_FIVE_NODE_IDS,
     FIXTURE_PROJECT_ID,
+    FiveNodeAcceptanceRunner,
+    evaluate_heartbeat_freshness,
+    exit_code_for_status,
+    extract_iso_timestamps,
+    load_nodes_from_inventory,
+    sanitize_evidence_data,
+    start_fixture_portal_server,
+    validate_five_node_acceptance_config,
 )
+
+_CROCKFORD_RES_RE = re.compile(r"^res_[0-9A-HJKMNP-TV-Z]{26}$")
+
+
+def _fresh_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
 
 
 def test_validate_config_accepts_five_distinct_nodes():
@@ -29,7 +43,7 @@ def test_validate_config_accepts_five_distinct_nodes():
 
 
 def test_validate_config_rejects_fewer_than_five_nodes():
-    nodes = [f"nod_01M6TESTPC{i}A1B2C3D4E5F6G7H" for i in range(1, 5)]  # only 4 nodes
+    nodes = [f"nod_01M6TESTPC{i}A1B2C3D4E5F6G7H" for i in range(1, 5)]
     result = validate_five_node_acceptance_config(nodes, "prj_test_01")
     assert result["valid"] is False
     assert result["status"] == "PREREQUISITES_MISSING"
@@ -37,7 +51,7 @@ def test_validate_config_rejects_fewer_than_five_nodes():
 
 
 def test_validate_config_rejects_more_than_five_nodes():
-    nodes = [f"nod_01M6TESTPC{i}A1B2C3D4E5F6G7H" for i in range(1, 7)]  # 6 nodes
+    nodes = [f"nod_01M6TESTPC{i}A1B2C3D4E5F6G7H" for i in range(1, 7)]
     result = validate_five_node_acceptance_config(nodes, "prj_test_01")
     assert result["valid"] is False
     assert result["status"] == "PREREQUISITES_MISSING"
@@ -50,7 +64,7 @@ def test_validate_config_rejects_duplicate_node_ids():
         "nod_02M6TESTPC2A1B2C3D4E5F6G7H",
         "nod_03M6TESTPC3A1B2C3D4E5F6G7H",
         "nod_04M6TESTPC4A1B2C3D4E5F6G7H",
-        "nod_01M6TESTPC1A1B2C3D4E5F6G7H",  # duplicate of PC1
+        "nod_01M6TESTPC1A1B2C3D4E5F6G7H",
     ]
     result = validate_five_node_acceptance_config(nodes, "prj_test_01")
     assert result["valid"] is False
@@ -78,7 +92,7 @@ def test_validate_config_rejects_empty_project_id():
     assert any("project_id must be a non-empty string" in err for err in result["errors"])
 
 
-def test_sanitize_evidence_redacts_credentials():
+def test_sanitize_evidence_redacts_credentials_jwts_and_urls():
     dirty = {
         "nodeId": "nod_01M6TESTPC1A1B2C3D4E5F6G7H",
         "authToken": "secret_token_12345",
@@ -88,25 +102,41 @@ def test_sanitize_evidence_redacts_credentials():
         "nested": {
             "credentialKey": "private_key_data",
             "safeField": "public_data",
+            "jwtLeak": "seen eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyMTIzNCJ9.c2lnbmF0dXJlMTIz in log",
         },
         "rawHeader": "Authorization: Bearer supersecretvalue",
+        "callbackUrl": "https://admin:hunter2@portal.sv.lan/callback?code=authcode999&state=xyz&project=prj_1",
+        "prose": "Live portal (target: http://127.0.0.1:3100/studio?project=prj_1&token=secret999)",
     }
     cleaned = sanitize_evidence_data(dirty)
+    dumped = json.dumps(cleaned)
     assert cleaned["authToken"] == "[REDACTED_CREDENTIAL]"
     assert cleaned["bearer_token"] == "[REDACTED_CREDENTIAL]"
     assert cleaned["user_password"] == "[REDACTED_CREDENTIAL]"
     assert cleaned["sessionCookie"] == "[REDACTED_CREDENTIAL]"
     assert cleaned["nested"]["credentialKey"] == "[REDACTED_CREDENTIAL]"
     assert cleaned["nested"]["safeField"] == "public_data"
-    assert "supersecret" not in json.dumps(cleaned)
+    assert "[REDACTED_JWT]" in cleaned["nested"]["jwtLeak"]
+    assert "[REDACTED_USERINFO]" in cleaned["callbackUrl"]
+    assert "project=prj_1" in cleaned["callbackUrl"]
+    assert "hunter2" not in dumped
+    assert "authcode999" not in dumped
+    assert "supersecret" not in dumped
+    assert "secret999" not in dumped
+    assert "%29" not in cleaned["prose"]
 
 
-def test_heartbeat_freshness_evaluation():
+def test_heartbeat_freshness_evaluation_strict_iso():
     now = time.time()
-    # 10 seconds ago -> fresh
     iso_recent = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 10))
     res = evaluate_heartbeat_freshness(iso_recent, now, max_age_seconds=60.0)
     assert res["fresh"] is True
+    assert res["verifiable"] is True
+
+    # Embedded ISO inside CanonicalClusterResources DOM string -> fresh
+    dom_iso = f"공유 CPU\n제공 500m · 관측됨\n서버 관측: {iso_recent}"
+    res_embedded = evaluate_heartbeat_freshness(dom_iso, now, max_age_seconds=60.0)
+    assert res_embedded["fresh"] is True
 
     # 120 seconds ago -> stale
     iso_stale = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 120))
@@ -114,12 +144,31 @@ def test_heartbeat_freshness_evaluation():
     assert res_stale["fresh"] is False
     assert "Heartbeat stale" in res_stale["reason"]
 
+    # Future skew (> 5s ahead) -> rejected
+    iso_future = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now + 30))
+    res_future = evaluate_heartbeat_freshness(iso_future, now, max_age_seconds=60.0)
+    assert res_future["fresh"] is False
+    assert "Future timestamp" in res_future["reason"]
+
     # Absent -> not fresh
     res_absent = evaluate_heartbeat_freshness("미관측 (Heartbeat Absent)", now)
     assert res_absent["fresh"] is False
 
+    # Regression fix: Korean locale time without ISO MUST NOT be blindly marked fresh
+    res_locale = evaluate_heartbeat_freshness("마지막 하트비트: 오후 9:47:39", now)
+    assert res_locale["fresh"] is False
+    assert res_locale["verifiable"] is False
 
-def test_load_nodes_from_inventory(tmp_path: Path):
+
+def test_extract_iso_timestamps():
+    text = "서버 관측: 2026-11-07T19:47:39.667651+00:00, 2026-11-07T19:47:44Z"
+    assert extract_iso_timestamps(text) == [
+        "2026-11-07T19:47:39.667651+00:00",
+        "2026-11-07T19:47:44Z",
+    ]
+
+
+def test_load_nodes_from_inventory_does_not_invent_project_id(tmp_path: Path):
     inv_file = tmp_path / "test-inventory.json"
     inv_data = {
         "projectId": "prj_inv_01",
@@ -129,10 +178,74 @@ def test_load_nodes_from_inventory(tmp_path: Path):
         ],
     }
     inv_file.write_text(json.dumps(inv_data), encoding="utf-8")
-
     nodes, project = load_nodes_from_inventory(inv_file)
     assert len(nodes) == 5
     assert project == "prj_inv_01"
+
+    # When projectId is absent, MUST return empty string (never fabricate FIXTURE_PROJECT_ID)
+    inv_missing = tmp_path / "missing-project.json"
+    inv_missing.write_text(json.dumps({"nodes": inv_data["nodes"]}), encoding="utf-8")
+    nodes2, project2 = load_nodes_from_inventory(inv_missing)
+    assert len(nodes2) == 5
+    assert project2 == ""
+
+
+def test_fixture_server_conforms_to_canonical_execution_kernel_contract():
+    server, port, state = start_fixture_portal_server(
+        FIXTURE_FIVE_NODE_IDS, FIXTURE_PROJECT_ID, scenario="normal"
+    )
+    try:
+        base = f"http://127.0.0.1:{port}"
+        with urlopen(f"{base}/healthz") as resp:
+            assert resp.status == 200
+            assert json.loads(resp.read().decode())["status"] == "ok"
+
+        # Leaked Authorization header to /healthz MUST be rejected
+        req = Request(f"{base}/healthz", headers={"Authorization": "Bearer leak"})
+        with pytest.raises(HTTPError) as exc_info:
+            urlopen(req)
+        assert exc_info.value.code == 500
+        assert state["health_credential_leaks"] == 1
+
+        with urlopen(f"{base}/v1/projects/{FIXTURE_PROJECT_ID}/nodes") as resp:
+            nodes_payload = json.loads(resp.read().decode())
+        assert len(nodes_payload["items"]) == 5
+        assert set(nodes_payload["items"][0].keys()) == {"nodeId", "status", "lastHeartbeatAt"}
+
+        nid = FIXTURE_FIVE_NODE_IDS[0]
+        with urlopen(f"{base}/v1/projects/{FIXTURE_PROJECT_ID}/nodes/{nid}/resource-usage") as resp:
+            usage = json.loads(resp.read().decode())
+        # Must satisfy checkedDashboardResources exact closed keys
+        assert set(usage.keys()) == {"source", "nodeId", "stateAsOf", "resources"}
+        assert usage["source"] == "execution-kernel"
+        assert usage["nodeId"] == nid
+        assert len(usage["resources"]) == 2
+        for row in usage["resources"]:
+            assert set(row.keys()) == {
+                "resourceId",
+                "kind",
+                "unit",
+                "capacity",
+                "offered",
+                "reserved",
+                "spare",
+                "measured",
+                "observedAt",
+            }
+            assert _CROCKFORD_RES_RE.fullmatch(row["resourceId"])
+            assert row["measured"] is True
+    finally:
+        server.shutdown()
+
+
+def test_exit_code_contract():
+    assert exit_code_for_status("PASS") == 0
+    assert exit_code_for_status("FAIL") == 1
+    assert exit_code_for_status("PREREQUISITES_MISSING") == 2
+    assert exit_code_for_status("AUTHENTICATION_REQUIRED") == 2
+    assert exit_code_for_status("INCOMPLETE_FLEET") == 2
+    assert exit_code_for_status("INCOMPLETE_FLEET", expected_status="INCOMPLETE_FLEET") == 0
+    assert exit_code_for_status("PASS", expected_status="INCOMPLETE_FLEET") == 1
 
 
 def test_fixture_mode_never_claims_live_pass():
@@ -152,6 +265,7 @@ def test_fixture_mode_never_claims_live_pass():
     assert "remainingLiveInputs" in report
     assert report["remainingLiveInputs"]["physicalNodes"] != ""
     assert report["remainingLiveInputs"]["controlPlaneState"] != ""
+    assert report["remainingLiveInputs"]["manualAccessibility"] != ""
 
 
 def _setup_mock_playwright(page_mock):
@@ -165,6 +279,75 @@ def _setup_mock_playwright(page_mock):
     cm.__enter__.return_value = pw_mock
     cm.__exit__.return_value = None
     return cm
+
+
+def _make_healthy_locator(
+    observed_nodes=None,
+    *,
+    gateway_text: str = "Gateway: 12ms",
+    stale_banner: str | None = None,
+    stale_node: str | None = None,
+    resource_error_node: str | None = None,
+    oidc_login: bool = False,
+):
+    observed = set(FIXTURE_FIVE_NODE_IDS if observed_nodes is None else observed_nodes)
+    fresh_iso = _fresh_iso()
+
+    def locator_mock(selector: str):
+        loc = MagicMock()
+        loc.first = loc
+        if oidc_login and ("SaintVision 로그인" in selector or "조직 계정으로 로그인" in selector):
+            loc.count.return_value = 1
+            return loc
+        if any(kw in selector for kw in ("login-form", "login-error-alert", "password", "SaintVision 로그인", "조직 계정으로 로그인")):
+            loc.count.return_value = 0
+            return loc
+        if "cluster-stale-warning" in selector:
+            loc.count.return_value = 1 if stale_banner else 0
+            loc.inner_text.return_value = stale_banner or ""
+            return loc
+        if "Control Plane Gateway" in selector or "Gateway:" in selector:
+            loc.count.return_value = 1
+            loc.inner_text.return_value = gateway_text
+            return loc
+        for nid in observed:
+            if f'node-item-{nid}"' in selector:
+                loc.count.return_value = 1
+                loc.inner_text.return_value = (
+                    f"{nid} 자원 조회 실패: HTTP 503" if nid == resource_error_node else f"{nid} ONLINE"
+                )
+                return loc
+            if f'node-status-badge-{nid}"' in selector:
+                loc.count.return_value = 1
+                loc.inner_text.return_value = "● ONLINE"
+                return loc
+            if f'node-cpu-{nid}"' in selector:
+                loc.count.return_value = 1
+                if nid == resource_error_node:
+                    loc.inner_text.return_value = "공유 CPU\n이전 제공 500m · 현재 측정값으로 사용하지 않음"
+                elif nid == stale_node:
+                    loc.inner_text.return_value = "공유 CPU\n이전 관측 / stale\n서버 관측: 2020-01-01T00:00:00Z"
+                else:
+                    loc.inner_text.return_value = f"공유 CPU\n제공 500m · 관측됨\n서버 관측: {fresh_iso}"
+                return loc
+            if f'node-memory-{nid}"' in selector:
+                loc.count.return_value = 1
+                if nid == stale_node:
+                    loc.inner_text.return_value = "공유 메모리\n이전 관측 / stale\n서버 관측: 2020-01-01T00:00:00Z"
+                else:
+                    loc.inner_text.return_value = f"공유 메모리\n제공 64 MiB · 관측됨\n서버 관측: {fresh_iso}"
+                return loc
+            if f'node-heartbeat-{nid}"' in selector:
+                loc.count.return_value = 1
+                loc.inner_text.return_value = (
+                    "2020-01-01T00:00:00Z" if nid == stale_node else f"마지막 하트비트: {fresh_iso}"
+                )
+                return loc
+        loc.count.return_value = 0
+        loc.inner_text.return_value = ""
+        return loc
+
+    return locator_mock
 
 
 def test_runner_detects_unreachable_portal():
@@ -185,67 +368,39 @@ def test_runner_detects_unreachable_portal():
     assert report["realUserOrHardwareAcceptance"] is False
 
 
-def test_runner_distinguishes_authentication_required():
+def test_runner_distinguishes_real_oidc_login_on_studio_url():
+    """Real SaintVision OIDC Login.tsx renders on /studio without password input or /login URL."""
     page_mock = MagicMock()
-    page_mock.url = "http://127.0.0.1:8080/login"
-    login_locator = MagicMock()
-    login_locator.count.return_value = 1
-    page_mock.locator.return_value = login_locator
+    page_mock.url = "http://127.0.0.1:3100/studio"
+    page_mock.goto.return_value = MagicMock(status=200)
+    page_mock.locator.side_effect = _make_healthy_locator(observed_nodes=[], oidc_login=True)
 
     with patch("playwright.sync_api.sync_playwright", return_value=_setup_mock_playwright(page_mock)):
         runner = FiveNodeAcceptanceRunner(
             expected_nodes=FIXTURE_FIVE_NODE_IDS,
             project_id=FIXTURE_PROJECT_ID,
-            portal_url="http://127.0.0.1:8080",
+            portal_url="http://127.0.0.1:3100/studio",
             is_fixture=False,
             skip_socket_probe=True,
         )
         report = runner.run()
 
     assert report["status"] == "AUTHENTICATION_REQUIRED"
-    assert "authentication required" in report["diagnostic"]
+    assert "authentication required" in report["diagnostic"].lower()
     assert report["realUserOrHardwareAcceptance"] is False
 
 
-def test_runner_distinguishes_incomplete_fleet():
+def test_runner_distinguishes_typed_missing_pc1_and_pc5_enrollment_outcome():
     page_mock = MagicMock()
-    page_mock.url = "http://127.0.0.1:8080/dashboard"
-
-    # Mock locator: return count=1 only for PC1, PC2, PC3; count=0 for PC4, PC5
-    observed = set(FIXTURE_FIVE_NODE_IDS[:3])
-    def locator_mock(selector):
-        loc = MagicMock()
-        for nid in observed:
-            if f"node-item-{nid}" in selector:
-                loc.count.return_value = 1
-                return loc
-            if f"node-status-badge-{nid}" in selector:
-                loc.count.return_value = 1
-                loc.inner_text.return_value = "● ONLINE"
-                return loc
-            if f"node-cpu-{nid}" in selector:
-                loc.count.return_value = 1
-                loc.inner_text.return_value = "제공 500m"
-                return loc
-            if f"node-memory-{nid}" in selector:
-                loc.count.return_value = 1
-                loc.inner_text.return_value = "제공 64 MiB"
-                return loc
-            if f"node-heartbeat-{nid}" in selector:
-                loc.count.return_value = 1
-                loc.inner_text.return_value = "오후 9:00:00"
-                return loc
-        loc.count.return_value = 0
-        return loc
-
-    page_mock.locator.side_effect = locator_mock
+    page_mock.url = "http://127.0.0.1:3100/studio"
+    page_mock.goto.return_value = MagicMock(status=200)
+    page_mock.locator.side_effect = _make_healthy_locator(observed_nodes=FIXTURE_FIVE_NODE_IDS[1:4])
 
     with patch("playwright.sync_api.sync_playwright", return_value=_setup_mock_playwright(page_mock)):
         runner = FiveNodeAcceptanceRunner(
             expected_nodes=FIXTURE_FIVE_NODE_IDS,
             project_id=FIXTURE_PROJECT_ID,
-            portal_url="http://127.0.0.1:8080",
-            is_fixture=False,
+            portal_url="http://127.0.0.1:3100/studio",
             skip_socket_probe=True,
         )
         report = runner.run()
@@ -253,53 +408,30 @@ def test_runner_distinguishes_incomplete_fleet():
     assert report["status"] == "INCOMPLETE_FLEET"
     assert report["details"]["observedCount"] == 3
     assert report["details"]["expectedCount"] == 5
-    assert len(report["details"]["missingNodes"]) == 2
+    expected_missing = sorted([FIXTURE_FIVE_NODE_IDS[0], FIXTURE_FIVE_NODE_IDS[4]])
+    assert report["details"]["missingNodes"] == expected_missing
     assert report["realUserOrHardwareAcceptance"] is False
 
 
 def test_runner_verifies_all_five_nodes_and_stable_dom():
     page_mock = MagicMock()
-    page_mock.url = "http://127.0.0.1:8080/dashboard"
-
-    def locator_mock(selector):
-        loc = MagicMock()
-        if any(login_kw in selector for login_kw in ('login-form', 'password')):
-            loc.count.return_value = 0
-            return loc
-        if any(f"node-item-{nid}" in selector for nid in FIXTURE_FIVE_NODE_IDS):
-            loc.count.return_value = 1
-            return loc
-        if any(f"node-status-badge-{nid}" in selector for nid in FIXTURE_FIVE_NODE_IDS):
-            loc.count.return_value = 1
-            loc.inner_text.return_value = "● ONLINE"
-            return loc
-        if any(f"node-cpu-{nid}" in selector for nid in FIXTURE_FIVE_NODE_IDS):
-            loc.count.return_value = 1
-            loc.inner_text.return_value = "제공 500m"
-            return loc
-        if any(f"node-memory-{nid}" in selector for nid in FIXTURE_FIVE_NODE_IDS):
-            loc.count.return_value = 1
-            loc.inner_text.return_value = "제공 64 MiB"
-            return loc
-        if any(f"node-heartbeat-{nid}" in selector for nid in FIXTURE_FIVE_NODE_IDS):
-            loc.count.return_value = 1
-            loc.inner_text.return_value = "오후 9:00:00"
-            return loc
-        if 'node-item-' in selector:
-            loc.count.return_value = 5
-            return loc
-        loc.count.return_value = 0
-        loc.inner_text.return_value = "Gateway: 12ms"
-        return loc
-
-    page_mock.locator.side_effect = locator_mock
-    page_mock.evaluate.return_value = {"initialCards": 5, "removedNodes": 0, "removedDetails": []}
+    page_mock.url = "http://127.0.0.1:3100/studio"
+    page_mock.goto.return_value = MagicMock(status=200)
+    page_mock.locator.side_effect = _make_healthy_locator()
+    page_mock.evaluate.return_value = {
+        "initialCards": 5,
+        "initialBadges": 5,
+        "removedNodes": 0,
+        "removedDetails": [],
+        "cardsConnected": True,
+        "badgesConnected": True,
+    }
 
     with patch("playwright.sync_api.sync_playwright", return_value=_setup_mock_playwright(page_mock)):
         runner = FiveNodeAcceptanceRunner(
             expected_nodes=FIXTURE_FIVE_NODE_IDS,
             project_id=FIXTURE_PROJECT_ID,
-            portal_url="http://127.0.0.1:8080",
+            portal_url="http://127.0.0.1:3100/studio",
             poll_duration_seconds=0.1,
             is_fixture=False,
             skip_socket_probe=True,
@@ -309,43 +441,30 @@ def test_runner_verifies_all_five_nodes_and_stable_dom():
     assert report["status"] == "PASS"
     assert report["details"]["observedCount"] == 5
     assert report["details"]["stableDOM"] is True
+    assert report["details"]["gatewayStatus"]["healthy"] is True
     assert report["realUserOrHardwareAcceptance"] is True
 
 
 def test_runner_captures_card_loss_during_polling():
     page_mock = MagicMock()
-    page_mock.url = "http://127.0.0.1:8080/dashboard"
-
-    def locator_mock(selector):
-        loc = MagicMock()
-        if any(login_kw in selector for login_kw in ('login-form', 'password')):
-            loc.count.return_value = 0
-            return loc
-        if any(f"node-item-{nid}" in selector for nid in FIXTURE_FIVE_NODE_IDS):
-            loc.count.return_value = 1
-            return loc
-        if 'node-item-' in selector:
-            loc.count.return_value = 4  # one card lost
-            return loc
-        loc.count.return_value = 0
-        loc.inner_text.return_value = "ONLINE"
-        return loc
-
-    page_mock.locator.side_effect = locator_mock
-    # Simulate MutationObserver recording that a card was removed
+    page_mock.url = "http://127.0.0.1:3100/studio"
+    page_mock.goto.return_value = MagicMock(status=200)
+    page_mock.locator.side_effect = _make_healthy_locator()
     page_mock.evaluate.return_value = {
         "initialCards": 5,
+        "initialBadges": 5,
         "removedNodes": 1,
-        "removedDetails": ["node-item-nod_01M6PHYPC1A1B2C3D4E5F6G7H"],
+        "removedDetails": [f"node-item-{FIXTURE_FIVE_NODE_IDS[0]}"],
+        "cardsConnected": False,
+        "badgesConnected": False,
     }
 
     with patch("playwright.sync_api.sync_playwright", return_value=_setup_mock_playwright(page_mock)):
         runner = FiveNodeAcceptanceRunner(
             expected_nodes=FIXTURE_FIVE_NODE_IDS,
             project_id=FIXTURE_PROJECT_ID,
-            portal_url="http://127.0.0.1:8080",
+            portal_url="http://127.0.0.1:3100/studio",
             poll_duration_seconds=0.1,
-            is_fixture=False,
             skip_socket_probe=True,
         )
         report = runner.run()
@@ -356,134 +475,172 @@ def test_runner_captures_card_loss_during_polling():
     assert report["realUserOrHardwareAcceptance"] is False
 
 
-def test_runner_rejects_duplicate_node_ids_before_browser_execution():
-    duplicate_nodes = [
-        FIXTURE_FIVE_NODE_IDS[0],
-        FIXTURE_FIVE_NODE_IDS[1],
-        FIXTURE_FIVE_NODE_IDS[2],
-        FIXTURE_FIVE_NODE_IDS[3],
-        FIXTURE_FIVE_NODE_IDS[0],  # duplicate PC1
-    ]
-    runner = FiveNodeAcceptanceRunner(
-        expected_nodes=duplicate_nodes,
-        project_id=FIXTURE_PROJECT_ID,
-        portal_url="http://127.0.0.1:8080",
-        skip_socket_probe=True,
-    )
-    report = runner.run()
-
-    assert report["status"] == "PREREQUISITES_MISSING"
-    assert "Duplicate node IDs" in report["diagnostic"]
-    assert report["realUserOrHardwareAcceptance"] is False
-
-
-def test_runner_distinguishes_typed_missing_pc1_and_pc5_enrollment_outcome():
+def test_runner_fails_when_heartbeat_or_resource_is_stale():
     page_mock = MagicMock()
-    page_mock.url = "http://127.0.0.1:8080/dashboard"
-
-    # PC1 and PC5 are missing; only PC2, PC3, PC4 observed
-    observed = set(FIXTURE_FIVE_NODE_IDS[1:4])
-    def locator_mock(selector):
-        loc = MagicMock()
-        for nid in observed:
-            if f"node-item-{nid}" in selector:
-                loc.count.return_value = 1
-                return loc
-            if f"node-status-badge-{nid}" in selector:
-                loc.count.return_value = 1
-                loc.inner_text.return_value = "● ONLINE"
-                return loc
-            if f"node-cpu-{nid}" in selector:
-                loc.count.return_value = 1
-                loc.inner_text.return_value = "제공 500m"
-                return loc
-            if f"node-memory-{nid}" in selector:
-                loc.count.return_value = 1
-                loc.inner_text.return_value = "제공 64 MiB"
-                return loc
-            if f"node-heartbeat-{nid}" in selector:
-                loc.count.return_value = 1
-                loc.inner_text.return_value = "오후 9:00:00"
-                return loc
-        loc.count.return_value = 0
-        return loc
-
-    page_mock.locator.side_effect = locator_mock
+    page_mock.url = "http://127.0.0.1:3100/studio"
+    page_mock.goto.return_value = MagicMock(status=200)
+    page_mock.locator.side_effect = _make_healthy_locator(stale_node=FIXTURE_FIVE_NODE_IDS[4])
+    page_mock.evaluate.return_value = {
+        "initialCards": 5,
+        "initialBadges": 5,
+        "removedNodes": 0,
+        "removedDetails": [],
+        "cardsConnected": True,
+        "badgesConnected": True,
+    }
 
     with patch("playwright.sync_api.sync_playwright", return_value=_setup_mock_playwright(page_mock)):
         runner = FiveNodeAcceptanceRunner(
             expected_nodes=FIXTURE_FIVE_NODE_IDS,
             project_id=FIXTURE_PROJECT_ID,
-            portal_url="http://127.0.0.1:8080",
-            skip_socket_probe=True,
-        )
-        report = runner.run()
-
-    assert report["status"] == "INCOMPLETE_FLEET"
-    assert report["details"]["observedCount"] == 3
-    assert report["details"]["expectedCount"] == 5
-    expected_missing = sorted([FIXTURE_FIVE_NODE_IDS[0], FIXTURE_FIVE_NODE_IDS[4]])
-    assert report["details"]["missingNodes"] == expected_missing
-    assert FIXTURE_FIVE_NODE_IDS[0] in report["details"]["missingNodes"]
-    assert FIXTURE_FIVE_NODE_IDS[4] in report["details"]["missingNodes"]
-    assert report["realUserOrHardwareAcceptance"] is False
-
-
-def test_runner_fails_when_heartbeat_is_stale_preventing_acceptance():
-    page_mock = MagicMock()
-    page_mock.url = "http://127.0.0.1:8080/dashboard"
-
-    # All 5 nodes present, but PC5 has stale heartbeat (10 minutes old ISO)
-    def locator_mock(selector):
-        loc = MagicMock()
-        if any(login_kw in selector for login_kw in ('login-form', 'password')):
-            loc.count.return_value = 0
-            return loc
-        if any(f"node-item-{nid}" in selector for nid in FIXTURE_FIVE_NODE_IDS):
-            loc.count.return_value = 1
-            return loc
-        if any(f"node-status-badge-{nid}" in selector for nid in FIXTURE_FIVE_NODE_IDS):
-            loc.count.return_value = 1
-            loc.inner_text.return_value = "● ONLINE"
-            return loc
-        if any(f"node-cpu-{nid}" in selector for nid in FIXTURE_FIVE_NODE_IDS):
-            loc.count.return_value = 1
-            loc.inner_text.return_value = "제공 500m"
-            return loc
-        if any(f"node-memory-{nid}" in selector for nid in FIXTURE_FIVE_NODE_IDS):
-            loc.count.return_value = 1
-            loc.inner_text.return_value = "제공 64 MiB"
-            return loc
-        # For PC5, return an old timestamp (>600s ago)
-        if f"node-heartbeat-{FIXTURE_FIVE_NODE_IDS[4]}" in selector:
-            loc.count.return_value = 1
-            loc.inner_text.return_value = "2020-01-01T00:00:00Z"
-            return loc
-        if any(f"node-heartbeat-{nid}" in selector for nid in FIXTURE_FIVE_NODE_IDS):
-            loc.count.return_value = 1
-            loc.inner_text.return_value = "오후 9:00:00"
-            return loc
-        if 'node-item-' in selector:
-            loc.count.return_value = 5
-            return loc
-        loc.count.return_value = 0
-        loc.inner_text.return_value = "Gateway: 12ms"
-        return loc
-
-    page_mock.locator.side_effect = locator_mock
-    page_mock.evaluate.return_value = {"initialCards": 5, "removedNodes": 0, "removedDetails": []}
-
-    with patch("playwright.sync_api.sync_playwright", return_value=_setup_mock_playwright(page_mock)):
-        runner = FiveNodeAcceptanceRunner(
-            expected_nodes=FIXTURE_FIVE_NODE_IDS,
-            project_id=FIXTURE_PROJECT_ID,
-            portal_url="http://127.0.0.1:8080",
+            portal_url="http://127.0.0.1:3100/studio",
             poll_duration_seconds=0.1,
             skip_socket_probe=True,
         )
         report = runner.run()
 
     assert report["status"] == "FAIL"
-    assert "Stale or unobserved heartbeat detected" in report["diagnostic"]
+    assert "Stale or unobserved telemetry" in report["diagnostic"]
     assert FIXTURE_FIVE_NODE_IDS[4] in report["details"]["staleNodes"]
+
+
+def test_runner_fails_when_gateway_is_degraded_or_offline():
+    for bad_text in ("Gateway: 비정상 응답", "Gateway: Offline", "Gateway: 확인 중..."):
+        page_mock = MagicMock()
+        page_mock.url = "http://127.0.0.1:3100/studio"
+        page_mock.goto.return_value = MagicMock(status=200)
+        page_mock.locator.side_effect = _make_healthy_locator(gateway_text=bad_text)
+        page_mock.evaluate.return_value = {
+            "initialCards": 5,
+            "initialBadges": 5,
+            "removedNodes": 0,
+            "removedDetails": [],
+            "cardsConnected": True,
+            "badgesConnected": True,
+        }
+
+        with patch("playwright.sync_api.sync_playwright", return_value=_setup_mock_playwright(page_mock)):
+            runner = FiveNodeAcceptanceRunner(
+                expected_nodes=FIXTURE_FIVE_NODE_IDS,
+                project_id=FIXTURE_PROJECT_ID,
+                portal_url="http://127.0.0.1:3100/studio",
+                poll_duration_seconds=0.1,
+                skip_socket_probe=True,
+            )
+            report = runner.run()
+
+        assert report["status"] == "FAIL", bad_text
+        assert "Gateway health is not healthy" in report["diagnostic"]
+
+
+def test_runner_fails_when_cluster_stale_warning_is_active():
+    page_mock = MagicMock()
+    page_mock.url = "http://127.0.0.1:3100/studio"
+    page_mock.goto.return_value = MagicMock(status=200)
+    page_mock.locator.side_effect = _make_healthy_locator(
+        stale_banner="⚠️ [동기화 실패] 503 · 이전 노드 스냅샷"
+    )
+    page_mock.evaluate.return_value = {
+        "initialCards": 5,
+        "initialBadges": 5,
+        "removedNodes": 0,
+        "removedDetails": [],
+        "cardsConnected": True,
+        "badgesConnected": True,
+    }
+
+    with patch("playwright.sync_api.sync_playwright", return_value=_setup_mock_playwright(page_mock)):
+        runner = FiveNodeAcceptanceRunner(
+            expected_nodes=FIXTURE_FIVE_NODE_IDS,
+            project_id=FIXTURE_PROJECT_ID,
+            portal_url="http://127.0.0.1:3100/studio",
+            poll_duration_seconds=0.1,
+            skip_socket_probe=True,
+        )
+        report = runner.run()
+
+    assert report["status"] == "FAIL"
+    assert "Cluster stale warning" in report["diagnostic"]
+
+
+def test_runner_fails_when_node_shows_resource_fetch_error():
+    page_mock = MagicMock()
+    page_mock.url = "http://127.0.0.1:3100/studio"
+    page_mock.goto.return_value = MagicMock(status=200)
+    page_mock.locator.side_effect = _make_healthy_locator(resource_error_node=FIXTURE_FIVE_NODE_IDS[0])
+    page_mock.evaluate.return_value = {
+        "initialCards": 5,
+        "initialBadges": 5,
+        "removedNodes": 0,
+        "removedDetails": [],
+        "cardsConnected": True,
+        "badgesConnected": True,
+    }
+
+    with patch("playwright.sync_api.sync_playwright", return_value=_setup_mock_playwright(page_mock)):
+        runner = FiveNodeAcceptanceRunner(
+            expected_nodes=FIXTURE_FIVE_NODE_IDS,
+            project_id=FIXTURE_PROJECT_ID,
+            portal_url="http://127.0.0.1:3100/studio",
+            poll_duration_seconds=0.1,
+            skip_socket_probe=True,
+        )
+        report = runner.run()
+
+    assert report["status"] == "FAIL"
+    assert FIXTURE_FIVE_NODE_IDS[0] in report["details"]["resourceErrorNodes"]
+
+
+def test_runner_fails_on_project_scope_mismatch():
+    page_mock = MagicMock()
+    page_mock.url = "http://127.0.0.1:3100/studio"
+    page_mock.goto.return_value = MagicMock(status=200)
+    page_mock.locator.side_effect = _make_healthy_locator()
+
+    handlers = {}
+    page_mock.on.side_effect = lambda event, fn: handlers.__setitem__(event, fn)
+
+    def _goto(_url, timeout=15000):
+        wrong_res = MagicMock()
+        wrong_res.url = "http://127.0.0.1:3100/v1/projects/prj_WRONG_PROJECT/nodes"
+        wrong_res.status = 200
+        wrong_res.json.return_value = {"items": []}
+        handlers["response"](wrong_res)
+        return MagicMock(status=200)
+
+    page_mock.goto.side_effect = _goto
+
+    with patch("playwright.sync_api.sync_playwright", return_value=_setup_mock_playwright(page_mock)):
+        runner = FiveNodeAcceptanceRunner(
+            expected_nodes=FIXTURE_FIVE_NODE_IDS,
+            project_id=FIXTURE_PROJECT_ID,
+            portal_url="http://127.0.0.1:3100/studio",
+            poll_duration_seconds=0.1,
+            skip_socket_probe=True,
+        )
+        report = runner.run()
+
+    assert report["status"] == "FAIL"
+    assert "Project scope mismatch" in report["diagnostic"]
+    assert "prj_WRONG_PROJECT" in report["details"]["observedProjectIds"]
+
+
+def test_runner_rejects_duplicate_node_ids_before_browser_execution():
+    duplicate_nodes = [
+        FIXTURE_FIVE_NODE_IDS[0],
+        FIXTURE_FIVE_NODE_IDS[1],
+        FIXTURE_FIVE_NODE_IDS[2],
+        FIXTURE_FIVE_NODE_IDS[3],
+        FIXTURE_FIVE_NODE_IDS[0],
+    ]
+    runner = FiveNodeAcceptanceRunner(
+        expected_nodes=duplicate_nodes,
+        project_id=FIXTURE_PROJECT_ID,
+        portal_url="http://127.0.0.1:3100/studio",
+        skip_socket_probe=True,
+    )
+    report = runner.run()
+
+    assert report["status"] == "PREREQUISITES_MISSING"
+    assert "Duplicate node IDs" in report["diagnostic"]
     assert report["realUserOrHardwareAcceptance"] is False
