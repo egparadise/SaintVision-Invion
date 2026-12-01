@@ -359,8 +359,8 @@ def test_real_pg_collector_bundle_is_measured_and_redacted(tmp_path):
 class _FakeDisposable:
     """Stands in for ``collect_rls_evidence.disposable_database``; records enter/exit order."""
 
-    def __init__(self, calls: list[str], fail: Exception | None = None):
-        self.calls, self.fail = calls, fail
+    def __init__(self, calls: list[str], fail: Exception | None = None, exit_fail: Exception | None = None):
+        self.calls, self.fail, self.exit_fail = calls, fail, exit_fail
 
     def __call__(self, admin_dsn):
         self.calls.append("create")
@@ -373,6 +373,8 @@ class _FakeDisposable:
 
     def __exit__(self, *exc):
         self.calls.append("drop")
+        if self.exit_fail is not None:
+            raise self.exit_fail
         return False
 
 
@@ -446,6 +448,130 @@ def test_rls_lane_disposable_database_failure_records_only_the_error_type(tmp_pa
     summary = tool.run_rls_collector(tmp_path, "x-rls")
     assert summary == {"status": "unavailable", "verdict": "UNAVAILABLE",
                        "reason": "disposable database unavailable: RuntimeError"}
+
+
+# Synthetic identifiers a raw collector artifact carries before redaction (never real values).
+_MARK_DB = "inv_rls_" + "c" * 32
+_MARK_UUID = "5ca1ab1e-0000-4000-8000-00000000c0de"
+_MARK_HOST = "127.0.0.1:55499"
+_DROP_FAILURE = RuntimeError(f"DROP DATABASE {_MARK_DB} failed at postgresql://inv:secret-pass@{_MARK_HOST}")
+
+
+def _raw_rls_main(calls: list[str], code: int, *, violations: int = 0, json_text: str | None = None,
+                  md_bytes: bytes | None = None, raise_after_write: Exception | None = None):
+    """A collector CLI stand-in that writes RAW (unredacted) artifacts with synthetic markers."""
+    def fake_main(argv):
+        calls.append("measure")
+        out = Path(argv[argv.index("--out-dir") + 1]); label = argv[argv.index("--label") + 1]
+        payload = {"database": {"name": _MARK_DB}, "tenant_guc": {"tenant_a": _MARK_UUID}, "note": _MARK_HOST,
+                   "roles": {"inv_app": {}}, "accepted": [], "unmeasured": [],
+                   "violations": [{"rule": "E4", "role": "inv_app", "table": "public.audit_events",
+                                   "detail": f"tenant {_MARK_UUID}"}] * violations,
+                   "provenance": {"collector_sha256": "c", "baseline_sha256": "b"}}
+        (out / f"{label}.json").write_text(json_text if json_text is not None else json.dumps(payload),
+                                           encoding="utf-8")
+        (out / f"{label}.md").write_bytes(md_bytes if md_bytes is not None
+                                          else f"- db `{_MARK_DB}` tenant {_MARK_UUID} at {_MARK_HOST}\n".encode())
+        if raise_after_write is not None:
+            raise raise_after_write
+        return code
+    return fake_main
+
+
+def _patch_lane(monkeypatch, calls, fake_main, *, exit_fail=None, seed=lambda dsn: _SEED):
+    from tools import collect_rls_evidence as rls
+    from tools import run_ac11_security_threat_reports as ac11
+    monkeypatch.setenv("INV_TEST_ADMIN_DSN", "postgresql://inv:secret-pass@127.0.0.1:1/postgres")
+    monkeypatch.setattr(rls, "disposable_database", _FakeDisposable(calls, exit_fail=exit_fail))
+    monkeypatch.setattr(ac11, "seed_audit_rows", seed)
+    monkeypatch.setattr(rls, "main", fake_main)
+
+
+def _assert_no_marker_exposed(out_dir: Path, summary: dict) -> None:
+    texts = [json.dumps(summary)] + [p.read_bytes().decode("utf-8", "replace") for p in out_dir.iterdir()]
+    for text in texts:
+        for marker in (_MARK_DB, _MARK_UUID, _MARK_HOST, "secret-pass"):
+            assert marker not in text
+        tool.assert_redacted(text)
+
+
+_PASSING_API = {"status": "complete", "exitCode": 0, "counts": {"passed": 20, "failed": 0, "error": 0}}
+
+
+def test_observed_violation_survives_a_failed_teardown_and_artifacts_are_sanitized(tmp_path, monkeypatch):
+    """Codex 79c55176: exit 1 then a DROP failure stayed VIOLATIONS/FAIL, not UNAVAILABLE."""
+    calls: list[str] = []
+    _patch_lane(monkeypatch, calls, _raw_rls_main(calls, 1, violations=1), exit_fail=_DROP_FAILURE)
+    summary = tool.run_rls_collector(tmp_path, "x-rls")
+    assert calls == ["create", "measure", "drop"]
+    assert (summary["status"], summary["verdict"], summary["exitCode"]) == ("complete", "VIOLATIONS", 1)
+    assert summary["violations"] == 1
+    assert summary["cleanupError"] == "disposable database cleanup failed: RuntimeError"
+    assert summary["redacted"] is True and "withheld" not in summary
+    _assert_no_marker_exposed(tmp_path, summary)
+    clauses = {k: {"status": "pass"} for k in tool.AC02_CLAUSES}
+    assert tool.overall_verdict(clauses, _PASSING_API, summary) == "FAIL"
+    md = tool.render_markdown(tool.build_evidence(provenance=_provenance(), api=_api(), rls=summary, note=None))
+    assert "cleanup (recorded separately from the measurement): disposable database cleanup failed" in md
+
+
+def test_successful_measurement_survives_a_failed_teardown_with_the_cleanup_error_recorded(tmp_path, monkeypatch):
+    calls: list[str] = []
+    _patch_lane(monkeypatch, calls, _raw_rls_main(calls, 0), exit_fail=_DROP_FAILURE)
+    summary = tool.run_rls_collector(tmp_path, "x-rls")
+    assert (summary["status"], summary["verdict"], summary["exitCode"]) == ("complete", "PASS", 0)
+    assert summary["cleanupError"] == "disposable database cleanup failed: RuntimeError"
+    assert summary["auditSeed"]["tenants"] == 2
+    _assert_no_marker_exposed(tmp_path, summary)
+    redacted = json.loads((tmp_path / "x-rls.json").read_text(encoding="utf-8"))
+    assert redacted["database"]["name"] == "inv_rls_<redacted>"
+
+
+def test_collector_raising_after_writing_still_tears_down_and_sanitizes(tmp_path, monkeypatch):
+    calls: list[str] = []
+    _patch_lane(monkeypatch, calls, _raw_rls_main(calls, 0, raise_after_write=RuntimeError(_MARK_UUID)),
+                exit_fail=_DROP_FAILURE)
+    summary = tool.run_rls_collector(tmp_path, "x-rls")
+    assert calls == ["create", "measure", "drop"]
+    assert (summary["status"], summary["verdict"]) == ("unavailable", "UNAVAILABLE")
+    assert summary["reason"] == "RLS collector raised RuntimeError"
+    assert summary["cleanupError"] == "disposable database cleanup failed: RuntimeError"
+    _assert_no_marker_exposed(tmp_path, summary)
+
+
+def test_seed_failure_of_any_kind_is_unavailable_and_still_tears_down(tmp_path, monkeypatch):
+    calls: list[str] = []
+
+    def broken(dsn):
+        raise ConnectionError(f"postgresql://inv:secret-pass@{_MARK_HOST}")
+    _patch_lane(monkeypatch, calls, _raw_rls_main(calls, 0), exit_fail=_DROP_FAILURE, seed=broken)
+    summary = tool.run_rls_collector(tmp_path, "x-rls")
+    assert calls == ["create", "drop"]
+    assert summary["reason"] == "audit seed failed: ConnectionError"
+    assert summary["cleanupError"] == "disposable database cleanup failed: RuntimeError"
+    assert summary["verdict"] == "UNAVAILABLE" and "auditSeed" not in summary
+    _assert_no_marker_exposed(tmp_path, summary)
+
+
+@pytest.mark.parametrize("code, lane_verdict, bundle", [(0, "UNAVAILABLE", "UNAVAILABLE"),
+                                                        (1, "VIOLATIONS", "FAIL")])
+def test_artifacts_that_cannot_be_sanitized_are_withheld(tmp_path, monkeypatch, code, lane_verdict, bundle):
+    """Invalid JSON and undecodable Markdown both carry markers: neither may stay on disk."""
+    calls: list[str] = []
+    _patch_lane(monkeypatch, calls, _raw_rls_main(
+        calls, code, json_text='{"database": "' + _MARK_DB + '", truncated',
+        md_bytes=b"\xff\xfe " + _MARK_UUID.encode()))
+    summary = tool.run_rls_collector(tmp_path, "x-rls")
+    assert sorted((w["artifact"], w["reason"], w["removed"]) for w in summary["withheld"]) == [
+        ("x-rls.json", "JSONDecodeError", True), ("x-rls.md", "UnicodeDecodeError", True)]
+    assert list(tmp_path.iterdir()) == []
+    assert summary["evidenceJson"] is None and summary["verdict"] == lane_verdict
+    if code == 0:
+        assert summary["collectorVerdict"] == "PASS"
+        assert summary["reason"] == "RLS evidence withheld: it could not be sanitized"
+    _assert_no_marker_exposed(tmp_path, summary)
+    clauses = {k: {"status": "pass"} for k in tool.AC02_CLAUSES}
+    assert tool.overall_verdict(clauses, _PASSING_API, summary) == bundle
 
 
 def test_rls_evidence_outside_repo_is_recorded_as_placeholder_not_relative_to(tmp_path, monkeypatch):
