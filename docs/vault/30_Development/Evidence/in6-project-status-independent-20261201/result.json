@@ -1,0 +1,264 @@
+{
+  "parent": {
+    "producer_sha256": "8d27f9991f88b0dbccd9a2f7edd67ff249e631095acb8ed3ecf6567b5ad8adce",
+    "cases": {
+      "active": {
+        "manifest": "active",
+        "binding": {
+          "field": "projects[0].status/kernel_link",
+          "value": [
+            "active",
+            true
+          ],
+          "basis": [
+            "S01"
+          ]
+        }
+      },
+      "archived": {
+        "manifest": "active",
+        "binding": {
+          "field": "projects[0].status/kernel_link",
+          "value": [
+            "archived",
+            true
+          ],
+          "basis": [
+            "S01"
+          ]
+        }
+      },
+      "conflict_forward": {
+        "manifest": "active",
+        "binding": {
+          "field": "projects[0].status/kernel_link",
+          "value": [
+            "active",
+            true
+          ],
+          "basis": [
+            "S01"
+          ]
+        }
+      },
+      "conflict_reverse": {
+        "manifest": "active",
+        "binding": {
+          "field": "projects[0].status/kernel_link",
+          "value": [
+            "archived",
+            true
+          ],
+          "basis": [
+            "S01"
+          ]
+        }
+      },
+      "missing_S01": {
+        "rejected": "KeyError"
+      },
+      "missing_S13": {
+        "manifest": "active",
+        "binding": {
+          "field": "projects[0].status/kernel_link",
+          "value": [
+            "active",
+            true
+          ],
+          "basis": [
+            "S01"
+          ]
+        }
+      },
+      "missing_both": {
+        "rejected": "KeyError"
+      },
+      "null": {
+        "manifest": "active",
+        "binding": {
+          "field": "projects[0].status/kernel_link",
+          "value": [
+            null,
+            true
+          ],
+          "basis": [
+            "S01"
+          ]
+        }
+      },
+      "blank": {
+        "manifest": "active",
+        "binding": {
+          "field": "projects[0].status/kernel_link",
+          "value": [
+            "",
+            true
+          ],
+          "basis": [
+            "S01"
+          ]
+        }
+      },
+      "whitespace": {
+        "manifest": "active",
+        "binding": {
+          "field": "projects[0].status/kernel_link",
+          "value": [
+            "  ",
+            true
+          ],
+          "basis": [
+            "S01"
+          ]
+        }
+      },
+      "numeric": {
+        "manifest": "active",
+        "binding": {
+          "field": "projects[0].status/kernel_link",
+          "value": [
+            1,
+            true
+          ],
+          "basis": [
+            "S01"
+          ]
+        }
+      },
+      "boolean": {
+        "manifest": "active",
+        "binding": {
+          "field": "projects[0].status/kernel_link",
+          "value": [
+            true,
+            true
+          ],
+          "basis": [
+            "S01"
+          ]
+        }
+      },
+      "unknown_enum": {
+        "manifest": "active",
+        "binding": {
+          "field": "projects[0].status/kernel_link",
+          "value": [
+            "unknown",
+            true
+          ],
+          "basis": [
+            "S01"
+          ]
+        }
+      },
+      "padded_enum": {
+        "manifest": "active",
+        "binding": {
+          "field": "projects[0].status/kernel_link",
+          "value": [
+            " active ",
+            true
+          ],
+          "basis": [
+            "S01"
+          ]
+        }
+      }
+    }
+  },
+  "candidate": {
+    "producer_sha256": "3906d3b907374e54e82c5b5d47f080051b3a457592be9d92934b4f285132334e",
+    "cases": {
+      "active": {
+        "manifest": "active",
+        "binding": {
+          "field": "projects[0].status/kernel_link",
+          "value": [
+            "active",
+            true
+          ],
+          "basis": [
+            "S01",
+            "S13"
+          ],
+          "note": "status from S01 and S13; kernel_link from S01"
+        }
+      },
+      "archived": {
+        "manifest": "archived",
+        "binding": {
+          "field": "projects[0].status/kernel_link",
+          "value": [
+            "archived",
+            true
+          ],
+          "basis": [
+            "S01",
+            "S13"
+          ],
+          "note": "status from S01 and S13; kernel_link from S01"
+        }
+      },
+      "conflict_forward": {
+        "rejected": "SystemExit"
+      },
+      "conflict_reverse": {
+        "rejected": "SystemExit"
+      },
+      "missing_S01": {
+        "rejected": "SystemExit"
+      },
+      "missing_S13": {
+        "rejected": "SystemExit"
+      },
+      "missing_both": {
+        "rejected": "SystemExit"
+      },
+      "null": {
+        "rejected": "SystemExit"
+      },
+      "blank": {
+        "rejected": "SystemExit"
+      },
+      "whitespace": {
+        "rejected": "SystemExit"
+      },
+      "numeric": {
+        "rejected": "SystemExit"
+      },
+      "boolean": {
+        "rejected": "SystemExit"
+      },
+      "unknown_enum": {
+        "manifest": "unknown",
+        "binding": {
+          "field": "projects[0].status/kernel_link",
+          "value": [
+            "unknown",
+            true
+          ],
+          "basis": [
+            "S01",
+            "S13"
+          ],
+          "note": "status from S01 and S13; kernel_link from S01"
+        }
+      },
+      "padded_enum": {
+        "manifest": " active ",
+        "binding": {
+          "field": "projects[0].status/kernel_link",
+          "value": [
+            " active ",
+            true
+          ],
+          "basis": [
+            "S01",
+            "S13"
+          ],
+          "note": "status from S01 and S13; kernel_link from S01"
+        }
+      }
+    }
+  }
+}
