@@ -1,12 +1,19 @@
 ---
 doc_id: "WORKBOARD-GEMINI-001"
 title: "Gemini 작업 현황"
-version: "1.0.241"
+version: "1.0.242"
 status: "proposed"
 author: "Gemini"
-updated: "2026-11-04T15:45:25+09:00"
+updated: "2026-12-01T15:10:00+09:00"
 source_of_truth: "Git"
 ---
+
+## 2026-12-01 VF-GM 6카드 기계 레지스트리 신설 및 VF-GM-01 반응형·접근성 증거 결속 (Codex 독립 검토 대기)
+
+- 라우팅 기준: `db50377549443d5749dec5ad14247966fcb9dbfb` / 통합 베이스 `origin/integration/all-agents-unified` (`bdac371d22a32fa208052e2ce7f17a02dee5577f`) / 작업 브랜치 `agent/gemini/vf-gm-01-desktop-shell-registry` / 구현 SHA `0e15a9f3b0c63948852bf6de3d9c155689decedd`.
+- 산출물: `docs/vf-gm-task-registry.json`(6카드, `acceptedCards: 0`), `docs/vf-gm-registry-manifest.json`, `tools/check_vf_gm_registry.py`, `tests/core/test_check_vf_gm_registry.py`(11 passed), `DesktopShell.tsx`/`desktopLayout.ts` 반응형 뷰포트 클램핑 및 Space 단축키·테마 토글 ARIA 보강, `apps/web/tests/vf-gm-01-desktop-shell-responsive-a11y.test.tsx`(10 passed), 실브라우저 Chromium 검증기 `tools/verify_vf_gm_01_desktop_shell_browser.py` 및 정본 증거 `docs/vault/30_Development/Evidence/vf-gm-01/vf-gm-01-responsive-a11y-evidence.json`(5/5 뷰포트, 9/9 키보드·ARIA, 10/10 Dark/Light WCAG AA, 2/2 세션/전환, 0 에러, `mockContractOnly: true`, `realUserOrHardwareAcceptance: false`).
+- 로컬 검증: `npm run lint`, `contracts:check`, `npm run build`, Vitest 8파일 126 passed(Card 230 ACC-09 래칫 유지), `check_vf_gm_registry`, `pytest` 52 passed, `check_frontend_integrity`(0 위반), `check_contract_bindings`, `check_docs`, `check_ontology`, `check_doc_single_source --ratchet` 모두 exit 0. 상세 [[2026-12-01_15-10-00_KST_VF-GM-01_Registry_And_Evidence_Gemini]].
+- 남은 수동/후속 항목: 사용자 장비 키보드·스크린리더 수동 점검, 실인증 OIDC/라이브 API E2E, Codex 독립 검토 및 `integration/all-agents-unified` 착지 후 재검증.
 
 ## 2026-11-04 Codex 감독 수신 (수행자 구분)
 

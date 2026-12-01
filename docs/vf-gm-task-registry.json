@@ -29,7 +29,7 @@
       "closedBlockers": [
         {
           "blocker": "no-machine-registry",
-          "closedAt": "candidate",
+          "closedAt": "0e15a9f3b0c63948852bf6de3d9c155689decedd",
           "evidence": [
             "docs/vf-gm-task-registry.json inventories all six VF-GM cards from ROADMAP-VIRTUAL-COMPUTER-001@1.0.0 with separate manifest docs/vf-gm-registry-manifest.json and checker tools/check_vf_gm_registry.py."
           ],
@@ -60,7 +60,7 @@
       "closedBlockers": [
         {
           "blocker": "no-machine-registry",
-          "closedAt": "candidate",
+          "closedAt": "0e15a9f3b0c63948852bf6de3d9c155689decedd",
           "evidence": [
             "Inventoried in docs/vf-gm-task-registry.json and backed by docs/vf-gm-registry-manifest.json."
           ],
@@ -92,7 +92,7 @@
       "closedBlockers": [
         {
           "blocker": "no-machine-registry",
-          "closedAt": "candidate",
+          "closedAt": "0e15a9f3b0c63948852bf6de3d9c155689decedd",
           "evidence": [
             "Inventoried in docs/vf-gm-task-registry.json and backed by docs/vf-gm-registry-manifest.json."
           ],
@@ -124,7 +124,7 @@
       "closedBlockers": [
         {
           "blocker": "no-machine-registry",
-          "closedAt": "candidate",
+          "closedAt": "0e15a9f3b0c63948852bf6de3d9c155689decedd",
           "evidence": [
             "Inventoried in docs/vf-gm-task-registry.json and backed by docs/vf-gm-registry-manifest.json."
           ],
@@ -155,7 +155,7 @@
       "closedBlockers": [
         {
           "blocker": "no-machine-registry",
-          "closedAt": "candidate",
+          "closedAt": "0e15a9f3b0c63948852bf6de3d9c155689decedd",
           "evidence": [
             "Inventoried in docs/vf-gm-task-registry.json and backed by docs/vf-gm-registry-manifest.json."
           ],
@@ -190,7 +190,7 @@
       "closedBlockers": [
         {
           "blocker": "no-machine-registry",
-          "closedAt": "candidate",
+          "closedAt": "0e15a9f3b0c63948852bf6de3d9c155689decedd",
           "evidence": [
             "Inventoried in docs/vf-gm-task-registry.json and backed by docs/vf-gm-registry-manifest.json."
           ],
@@ -200,12 +200,13 @@
     }
   ],
   "verifiedAgainst": {
-    "tree": "bdac371d22a32fa208052e2ce7f17a02dee5577f",
+    "tree": "0e15a9f3b0c63948852bf6de3d9c155689decedd",
     "baseTree": "bdac371d22a32fa208052e2ce7f17a02dee5577f",
     "ref": "agent/gemini/vf-gm-01-desktop-shell-registry",
     "candidate": true,
     "reverifyAt": "integration/all-agents-unified",
     "routingReport": "db50377549443d5749dec5ad14247966fcb9dbfb",
+    "evidenceReceipt": "docs/vault/30_Development/Evidence/vf-gm-01/vf-gm-01-responsive-a11y-evidence.json",
     "scope": "Mock-contract responsive layout and accessibility verification for VF-GM-01 plus six-card VF-GM machine registry baseline. No card is operationallyAccepted and acceptedCards stays 0."
   },
   "verifiedBy": "tools/check_vf_gm_registry.py"
