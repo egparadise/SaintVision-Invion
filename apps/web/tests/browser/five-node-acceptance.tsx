@@ -1,5 +1,9 @@
-// Isolated hosted HTTP replay for five-node portal acceptance.
-// No real operator session, identity, approvals, or physical hardware actions.
+// Isolated hosted HTTP replay harness for five-node portal acceptance.
+// Mounts real portal UI components (Header, ClusterOverview/CanonicalClusterResources,
+// Login) and canonical adapters (observedNode, joinDashboardResources) through
+// Vite proxy; this harness owns its own polling loop and 401->Login routing
+// (full App.tsx OIDC session/project routing is verified separately in Vitest
+// and live operator runs). No real operator session, approvals, or hardware actions.
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Header } from '@/shared/ui/Header';

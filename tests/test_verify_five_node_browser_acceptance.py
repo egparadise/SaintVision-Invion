@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -17,10 +18,13 @@ from tools.verify_five_node_browser_acceptance import (
     FIXTURE_FIVE_NODE_IDS,
     FIXTURE_PROJECT_ID,
     FiveNodeAcceptanceRunner,
+    VALID_STATUSES,
+    compute_tool_provenance,
     evaluate_heartbeat_freshness,
     exit_code_for_status,
     extract_iso_timestamps,
     load_nodes_from_inventory,
+    main as runner_main,
     sanitize_evidence_data,
     start_fixture_portal_server,
     validate_five_node_acceptance_config,
@@ -244,8 +248,86 @@ def test_exit_code_contract():
     assert exit_code_for_status("PREREQUISITES_MISSING") == 2
     assert exit_code_for_status("AUTHENTICATION_REQUIRED") == 2
     assert exit_code_for_status("INCOMPLETE_FLEET") == 2
-    assert exit_code_for_status("INCOMPLETE_FLEET", expected_status="INCOMPLETE_FLEET") == 0
-    assert exit_code_for_status("PASS", expected_status="INCOMPLETE_FLEET") == 1
+    assert (
+        exit_code_for_status(
+            "INCOMPLETE_FLEET", expected_status="INCOMPLETE_FLEET", is_fixture=True
+        )
+        == 0
+    )
+    assert (
+        exit_code_for_status(
+            "PASS", expected_status="INCOMPLETE_FLEET", is_fixture=True
+        )
+        == 1
+    )
+    # Finding 2: expected_status MUST be rejected in live mode and for invalid statuses
+    with pytest.raises(ValueError, match="only permitted in --fixture-mode"):
+        exit_code_for_status("FAIL", expected_status="FAIL", is_fixture=False)
+    with pytest.raises(ValueError, match="Invalid expected_status"):
+        exit_code_for_status("PASS", expected_status="BOGUS", is_fixture=True)
+
+
+def test_cli_rejects_expect_status_in_live_mode_and_invalid_choices():
+    # Live mode + --expect-status must fail fail-closed at CLI parse time
+    with pytest.raises(SystemExit) as exc_live:
+        runner_main(["--expect-status", "FAIL"])
+    assert exc_live.value.code == 2
+
+    # Invalid --expect-status value even in fixture mode must fail fail-closed
+    with pytest.raises(SystemExit) as exc_invalid:
+        runner_main(["--fixture-mode", "--expect-status", "NOT_A_STATUS"])
+    assert exc_invalid.value.code == 2
+
+
+def test_sanitize_preserves_allowlisted_int_bool_and_redacts_secrets():
+    payload = {
+        "unauthorizedResponseCount": 2,
+        "fixtureHealthHeaderLeakCount": 0,
+        "authToken": "secret_value_abc",
+        "credential": "my-secret",
+        # String smuggled under an allowlisted counter key MUST still be redacted
+        "nested": {
+            "unauthorizedResponseCount": "Bearer leaked_secret_string",
+            "password": "hunter2",
+        },
+    }
+    cleaned = sanitize_evidence_data(payload)
+    assert cleaned["unauthorizedResponseCount"] == 2
+    assert cleaned["fixtureHealthHeaderLeakCount"] == 0
+    assert cleaned["authToken"] == "[REDACTED_CREDENTIAL]"
+    assert cleaned["credential"] == "[REDACTED_CREDENTIAL]"
+    assert cleaned["nested"]["unauthorizedResponseCount"] == "[REDACTED_CREDENTIAL]"
+    assert cleaned["nested"]["password"] == "[REDACTED_CREDENTIAL]"
+    dumped = json.dumps(cleaned)
+    assert "secret_value_abc" not in dumped
+    assert "leaked_secret_string" not in dumped
+    assert "hunter2" not in dumped
+
+
+def test_report_records_source_revision_and_tool_sha256_provenance():
+    runner = FiveNodeAcceptanceRunner(
+        expected_nodes=FIXTURE_FIVE_NODE_IDS,
+        project_id=FIXTURE_PROJECT_ID,
+        portal_url="http://127.0.0.1:9999",
+        is_fixture=True,
+    )
+    report = runner._build_report(status="PASS", diagnostic="ok")
+    prov = report["provenance"]
+    expected_sha = hashlib.sha256(
+        (Path(__file__).resolve().parents[1] / "tools" / "verify_five_node_browser_acceptance.py").read_bytes()
+    ).hexdigest()
+    assert prov["toolPath"] == "tools/verify_five_node_browser_acceptance.py"
+    assert prov["toolSha256"] == expected_sha
+    assert len(prov["toolSha256"]) == 64
+    assert isinstance(prov["sourceRevision"], str) and len(prov["sourceRevision"]) >= 7
+    assert compute_tool_provenance()["toolSha256"] == expected_sha
+    assert set(VALID_STATUSES) == {
+        "PASS",
+        "FAIL",
+        "PREREQUISITES_MISSING",
+        "AUTHENTICATION_REQUIRED",
+        "INCOMPLETE_FLEET",
+    }
 
 
 def test_fixture_mode_never_claims_live_pass():
@@ -644,3 +726,171 @@ def test_runner_rejects_duplicate_node_ids_before_browser_execution():
     assert report["status"] == "PREREQUISITES_MISSING"
     assert "Duplicate node IDs" in report["diagnostic"]
     assert report["realUserOrHardwareAcceptance"] is False
+
+
+def test_runner_fixture_pass_uses_fixture_specific_wording():
+    page_mock = MagicMock()
+    page_mock.url = "http://127.0.0.1:5173/tests/browser/five-node-acceptance.html"
+    page_mock.goto.return_value = MagicMock(status=200)
+    page_mock.locator.side_effect = _make_healthy_locator()
+    page_mock.evaluate.return_value = {
+        "initialCards": 5,
+        "initialBadges": 5,
+        "removedNodes": 0,
+        "removedDetails": [],
+        "cardsConnected": True,
+        "badgesConnected": True,
+    }
+
+    with patch("playwright.sync_api.sync_playwright", return_value=_setup_mock_playwright(page_mock)):
+        runner = FiveNodeAcceptanceRunner(
+            expected_nodes=FIXTURE_FIVE_NODE_IDS,
+            project_id=FIXTURE_PROJECT_ID,
+            portal_url="http://127.0.0.1:5173/tests/browser/five-node-acceptance.html",
+            poll_duration_seconds=0.1,
+            min_polls=1,
+            is_fixture=True,
+            skip_socket_probe=True,
+        )
+        report = runner.run()
+
+    assert report["status"] == "PASS"
+    assert report["fixtureOnly"] is True
+    assert report["realUserOrHardwareAcceptance"] is False
+    assert "Isolated fixture replay passed" in report["diagnostic"]
+    assert "not live physical-node acceptance" in report["diagnostic"]
+
+
+def test_runner_requires_advancing_observations_when_min_polls_gte_2():
+    now_dt = datetime.now(timezone.utc)
+    t1 = (now_dt - timedelta(seconds=5)).isoformat()
+    t2 = (now_dt - timedelta(seconds=1)).isoformat()
+
+    def _run_with_poll_timestamps(timestamps_per_poll):
+        page_mock = MagicMock()
+        page_mock.url = "http://127.0.0.1:3100/studio"
+        page_mock.locator.side_effect = _make_healthy_locator()
+        page_mock.evaluate.return_value = {
+            "initialCards": 5,
+            "initialBadges": 5,
+            "removedNodes": 0,
+            "removedDetails": [],
+            "cardsConnected": True,
+            "badgesConnected": True,
+        }
+        handlers = {}
+        page_mock.on.side_effect = lambda ev, fn: handlers.__setitem__(ev, fn)
+
+        def _goto(_url, timeout=15000):
+            for ts in timestamps_per_poll:
+                nodes_res = MagicMock()
+                nodes_res.url = f"http://127.0.0.1:3100/v1/projects/{FIXTURE_PROJECT_ID}/nodes"
+                nodes_res.status = 200
+                nodes_res.json.return_value = {
+                    "items": [
+                        {"nodeId": nid, "status": "online", "lastHeartbeatAt": ts}
+                        for nid in FIXTURE_FIVE_NODE_IDS
+                    ]
+                }
+                handlers["response"](nodes_res)
+                for nid in FIXTURE_FIVE_NODE_IDS:
+                    usage_res = MagicMock()
+                    usage_res.url = f"http://127.0.0.1:3100/v1/projects/{FIXTURE_PROJECT_ID}/nodes/{nid}/resource-usage"
+                    usage_res.status = 200
+                    usage_res.json.return_value = {
+                        "source": "execution-kernel",
+                        "nodeId": nid,
+                        "stateAsOf": ts,
+                        "resources": [],
+                    }
+                    handlers["response"](usage_res)
+            return MagicMock(status=200)
+
+        page_mock.goto.side_effect = _goto
+        with patch("playwright.sync_api.sync_playwright", return_value=_setup_mock_playwright(page_mock)):
+            runner = FiveNodeAcceptanceRunner(
+                expected_nodes=FIXTURE_FIVE_NODE_IDS,
+                project_id=FIXTURE_PROJECT_ID,
+                portal_url="http://127.0.0.1:3100/studio",
+                poll_duration_seconds=0.1,
+                min_polls=2,
+                is_fixture=False,
+                skip_socket_probe=True,
+            )
+            return runner.run()
+
+    # Frozen identical timestamps across 2 polls MUST fail closed
+    frozen_report = _run_with_poll_timestamps([t1, t1])
+    assert frozen_report["status"] == "FAIL"
+    assert "did not advance across repeated polls" in frozen_report["diagnostic"]
+    assert len(frozen_report["details"]["nonAdvancingNodes"]) == 5
+
+    # Advancing timestamps across 2 polls MUST pass with repeated-poll wording
+    advancing_report = _run_with_poll_timestamps([t1, t2])
+    assert advancing_report["status"] == "PASS"
+    assert "fresh advancing telemetry across repeated polls" in advancing_report["diagnostic"]
+    assert advancing_report["realUserOrHardwareAcceptance"] is True
+
+
+def test_runner_single_poll_live_mode_narrows_diagnostic_claim():
+    page_mock = MagicMock()
+    page_mock.url = "http://127.0.0.1:3100/studio"
+    page_mock.goto.return_value = MagicMock(status=200)
+    page_mock.locator.side_effect = _make_healthy_locator()
+    page_mock.evaluate.return_value = {
+        "initialCards": 5,
+        "initialBadges": 5,
+        "removedNodes": 0,
+        "removedDetails": [],
+        "cardsConnected": True,
+        "badgesConnected": True,
+    }
+
+    with patch("playwright.sync_api.sync_playwright", return_value=_setup_mock_playwright(page_mock)):
+        runner = FiveNodeAcceptanceRunner(
+            expected_nodes=FIXTURE_FIVE_NODE_IDS,
+            project_id=FIXTURE_PROJECT_ID,
+            portal_url="http://127.0.0.1:3100/studio",
+            poll_duration_seconds=0.1,
+            min_polls=1,
+            is_fixture=False,
+            skip_socket_probe=True,
+        )
+        report = runner.run()
+
+    assert report["status"] == "PASS"
+    assert "Single-poll snapshot verified" in report["diagnostic"]
+    assert "--min-polls 1" in report["diagnostic"]
+
+
+def test_live_cli_defaults_to_min_polls_two_requiring_advancing_observations():
+    captured = {}
+
+    def _fake_init(self, *args, **kwargs):
+        captured.update(kwargs)
+
+    def _fake_run(self):
+        return {
+            "status": "PREREQUISITES_MISSING",
+            "diagnostic": "test stub",
+            "fixtureOnly": False,
+            "realUserOrHardwareAcceptance": False,
+        }
+
+    with patch.object(FiveNodeAcceptanceRunner, "__init__", _fake_init), patch.object(
+        FiveNodeAcceptanceRunner, "run", _fake_run
+    ):
+        with pytest.raises(SystemExit) as exc:
+            runner_main(
+                [
+                    "--portal-url",
+                    "http://127.0.0.1:3100/studio",
+                    "--project",
+                    FIXTURE_PROJECT_ID,
+                    "--expected-nodes",
+                    ",".join(FIXTURE_FIVE_NODE_IDS),
+                ]
+            )
+    assert exc.value.code == 2
+    assert captured["min_polls"] == 2
+    assert captured["require_advancing_observations"] is True

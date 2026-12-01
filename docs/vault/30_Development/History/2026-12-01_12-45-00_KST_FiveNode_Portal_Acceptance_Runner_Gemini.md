@@ -1,11 +1,11 @@
 ---
 doc_id: "HIST-20261201-FIVENODE-PORTAL-RUNNER-GEMINI"
 title: "Five-Node Portal Acceptance Runner 정본 계약 결속 및 실브라우저 회귀 검증 (Gemini)"
-version: "1.0.0"
+version: "1.1.0"
 status: "proposed"
 author: "Gemini"
 created: "2026-12-01T12:45:00+09:00"
-updated: "2026-12-01T12:45:00+09:00"
+updated: "2026-12-01T13:38:00+09:00"
 source_of_truth: "Git"
 ---
 
@@ -30,9 +30,10 @@ source_of_truth: "Git"
 
 ## 2. 기존 초안(`da7e6f8c`) 감사 결과 및 수정 내역 (8건)
 
-1. **`--fixture-mode`가 실제 React 포털이 아닌 정적 HTML을 서빙하던 결함 해소**:
-   - 기존 `da7e6f8c`는 정적 문자열 HTML을 반환하여 `Header`·`ClusterOverview`·`CanonicalClusterResources`·5초 폴링·Vite 프록시를 전혀 검증하지 못함.
-   - `apps/web/tests/browser/five-node-acceptance.{html,tsx}` 및 `launch_vite_fixture_server()`를 구현하여 실제 `apps/web/vite.config.ts`와 실제 React 컴포넌트를 Chromium에서 실행하도록 전환.
+1. **`--fixture-mode`가 정적 HTML 대신 격리 Vite/React 하네스를 통해 실제 포털 컴포넌트·어댑터를 실행하도록 개선**:
+   - 기존 `da7e6f8c`는 정적 문자열 HTML을 반환하여 `Header`·`ClusterOverview`·`CanonicalClusterResources`·`Login` 및 Vite 프록시를 전혀 검증하지 못함.
+   - `apps/web/tests/browser/five-node-acceptance.{html,tsx}` 및 `launch_vite_fixture_server()`를 구현해 실제 `apps/web/vite.config.ts` 프록시와 실제 포털 UI 컴포넌트(`Header`, `ClusterOverview`/`CanonicalClusterResources`, `Login`)·정본 어댑터(`observedNode`, `joinDashboardResources`)를 Chromium에서 실행하도록 전환함.
+   - **범위 명시(Claude 리뷰 지적 1 반영)**: 격리 하네스 `FiveNodeReplay`는 자체 폴링 루프와 401->`Login` 라우팅을 소유하며 전체 `App.tsx` OIDC 세션/프로젝트 라우팅 자체를 마운트하지 않는다. `App.tsx` 폴링·프로젝트/인증 라우팅은 단위 스위트(`portal-refresh-fleet-ui.test.tsx`, `dashboard-app-join.test.tsx`) 및 실제 운영자 라이브 실행에서 검증된다.
 2. **Fixture API 응답의 정본 스키마 불일치 해소 (`checkedDashboardResources` 계약 준수)**:
    - 기존 `source: "kernel"`, 추가 키 `projectId`, 누락된 `resourceId`를 정본 `source: "execution-kernel"`, 닫힌 키 집합(`source`, `nodeId`, `stateAsOf`, `resources`), 유효한 Crockford Base32 `res_[0-9A-HJKMNP-TV-Z]{26}` 및 반복 폴링 시 변화하는 `observedAt`/`reserved`/`spare` 값으로 수정.
    - `/healthz`에 `Authorization`/`Cookie`가 전달되면 즉시 500으로 거부하여 프록시 자격증명 제거 계약을 검증.
@@ -54,6 +55,17 @@ source_of_truth: "Git"
 8. **CI 아티팩트 생성 및 종료 코드 명확화**:
    - `.github/workflows/frontend.yml`에서 5개 시나리오(`normal`, `transient-error`, `incomplete`, `unauthenticated`, `stale-telemetry`)의 JSON 보고서와 스크린샷을 `artifacts/five-node-browser-acceptance/`에 실제 기록하도록 배선.
    - 프로세스 종료 코드를 `PASS=0`, `PREREQUISITES_MISSING/AUTHENTICATION_REQUIRED/INCOMPLETE_FLEET=2`, `FAIL=1`로 분리 (`--expect-status`로 음성 시나리오 검증 지원).
+
+---
+
+## 2.5 Claude 독립 리뷰(667d49da) 6건 조치 내역
+
+1. **격리 하네스 범위 명시**: `FiveNodeReplay`가 자체 폴링 루프와 401->`Login` 분기를 소유함을 도구 docstring, 하네스 주석, 본 History 및 PR #417 설명에 명시하고 전체 `App.tsx` OIDC 라우팅 검증과 구분함.
+2. **`--expect-status` 격리 모드 및 유효 상태 제한**: `VALID_STATUSES` 선택지 고정 + `--fixture-mode` 없이 `--expect-status` 전달 시 `parser.error` 및 `exit_code_for_status(..., is_fixture=False)`에서 `ValueError`로 fail-closed 차단하여 라이브 실패가 종료 코드 0으로 통과할 수 없도록 함.
+3. **안전한 정수/불리언 카운터 보존 allowlist**: `_SAFE_TELEMETRY_KEYS` (`unauthorizedResponseCount`, `fixtureHealthHeaderLeakCount`)에 대해 `int`/`bool` 타입에 한해 마스킹을 면제하고, 문자열 값·토큰·JWT·비밀번호·URL 자격증명은 기존과 동일하게 엄격 마스킹하며 양측 단위 시험을 추가함.
+4. **Fixture 전용 PASS 진단 문구 분리**: `is_fixture=True`일 때 `"Isolated fixture replay passed: ... (fixtureOnly=true; not live physical-node acceptance)."`를 출력하도록 분리해 실물리 5노드 합격 문구와 혼동되지 않도록 함.
+5. **라이브 반복 갱신 관측 강제 및 단일 폴링 문구 축소**: 라이브 CLI 기본값을 `--min-polls 2` + `require_advancing_observations=True`로 설정해 동일 스냅샷이 정지된 경우 `FAIL (nonAdvancingNodes)` 처리하고, 명시적 `--min-polls 1` 실행 시 `"Single-poll snapshot verified ... (--min-polls 1)"`로 진단 범위를 축소함.
+6. **보고서 출처(Provenance) 기록**: 모든 JSON 보고서에 `provenance` (`sourceRevision`, `toolPath`, `toolSha256`)를 자동 기록함.
 
 ---
 

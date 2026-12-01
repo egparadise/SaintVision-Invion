@@ -3,25 +3,34 @@
 Features:
 - Accepts configured expected five distinct physical node IDs and project scope
   (never invents IDs in live mode).
-- Exercises the real deployed portal contract (`Header` /gateway-healthz,
-  `ClusterOverview` / `CanonicalClusterResources`, `Login` OIDC screen).
+- Exercises the deployed portal UI components (`Header` /gateway-healthz,
+  `ClusterOverview` / `CanonicalClusterResources`, `Login` OIDC screen) and
+  canonical adapters (`observedNode`, `joinDashboardResources`).
 - Checks fresh per-node resource observations (CPU, memory, heartbeat) via
   strict ISO timestamp validation from intercepted wire JSON and DOM
-  `서버 관측:` timestamps, plus repeated-poll update tracking.
+  `서버 관측:` timestamps, and requires repeated advancing observations for
+  live polling acceptance by default (`--min-polls 2`).
 - Captures card loss on continuous polling and transient gateway/resource
   failures using an ancestor-aware MutationObserver + DOM connectivity check.
 - Distinguishes PREREQUISITES_MISSING, AUTHENTICATION_REQUIRED,
-  INCOMPLETE_FLEET, FAIL, and PASS cleanly (no false pass).
-- Strict evidence hygiene: strips all credentials, tokens, JWTs, cookies,
-  basic-auth userinfo, and sensitive query parameters from evidence.
-- Supports both live operator target and hermetic real-Vite/React hosted
-  fixture replay (`--fixture-mode`), always recording remaining live inputs.
+  INCOMPLETE_FLEET, FAIL, and PASS cleanly (no false pass; `--expect-status`
+  is strictly limited to `--fixture-mode`).
+- Strict evidence hygiene: strips credentials, tokens, JWTs, cookies,
+  basic-auth userinfo, and sensitive query parameters while preserving a
+  narrow allowlist of safe integer/boolean telemetry counters.
+- Records source revision and tool SHA-256 provenance in every report.
+- Supports both live operator targets and hermetic real-Vite/React hosted
+  fixture replay (`--fixture-mode`). Note: `--fixture-mode` mounts real portal
+  UI components and adapters via the isolated `FiveNodeReplay` harness (which
+  owns its own polling loop and 401->Login routing); full `App.tsx` OIDC
+  session/project routing is verified separately by unit tests and live runs.
 """
 
 from __future__ import annotations
 
 import argparse
 from datetime import datetime, timedelta, timezone
+import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -40,6 +49,23 @@ from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB_DIR = ROOT / "apps" / "web"
+
+VALID_STATUSES: Tuple[str, ...] = (
+    "PASS",
+    "FAIL",
+    "PREREQUISITES_MISSING",
+    "AUTHENTICATION_REQUIRED",
+    "INCOMPLETE_FLEET",
+)
+
+# Narrow allowlist of strictly non-secret integer/boolean telemetry counters
+# whose key names would otherwise match `_SENSITIVE_KEY_RE`.
+_SAFE_TELEMETRY_KEYS = frozenset(
+    {
+        "unauthorizedResponseCount",
+        "fixtureHealthHeaderLeakCount",
+    }
+)
 
 _NODE_ID_RE = re.compile(r"^nod_[A-Za-z0-9_-]+$")
 _SENSITIVE_KEY_RE = re.compile(
@@ -170,11 +196,15 @@ def _sanitize_url_string(value: str) -> str:
 
 
 def sanitize_evidence_data(payload: Any) -> Any:
-    """Recursively redact credentials, tokens, JWTs, cookies, and sensitive URL params."""
+    """Recursively redact credentials, tokens, JWTs, cookies, and sensitive URL params
+    while preserving a narrow allowlist of safe integer/boolean telemetry counters."""
     if isinstance(payload, dict):
         sanitized: Dict[str, Any] = {}
         for k, v in payload.items():
-            if _SENSITIVE_KEY_RE.search(str(k)):
+            key_str = str(k)
+            if key_str in _SAFE_TELEMETRY_KEYS and type(v) in (int, bool):
+                sanitized[k] = v
+            elif _SENSITIVE_KEY_RE.search(key_str):
                 sanitized[k] = "[REDACTED_CREDENTIAL]"
             else:
                 sanitized[k] = sanitize_evidence_data(v)
@@ -567,6 +597,36 @@ def launch_vite_fixture_server(
         time.sleep(0.15)
 
 
+def compute_tool_provenance() -> Dict[str, str]:
+    """Compute immutable tool digest and current Git revision for report provenance."""
+    tool_path = Path(__file__).resolve()
+    tool_sha256 = hashlib.sha256(tool_path.read_bytes()).hexdigest()
+    try:
+        rel_path = tool_path.relative_to(ROOT).as_posix()
+    except ValueError:
+        rel_path = tool_path.name
+    source_rev = "unknown"
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=True,
+        )
+        candidate = proc.stdout.strip()
+        if candidate:
+            source_rev = candidate
+    except Exception:
+        pass
+    return {
+        "sourceRevision": source_rev,
+        "toolPath": rel_path,
+        "toolSha256": tool_sha256,
+    }
+
+
 class FiveNodeAcceptanceRunner:
     """Orchestrates Playwright browser verification for the five physical nodes."""
 
@@ -578,6 +638,7 @@ class FiveNodeAcceptanceRunner:
         poll_duration_seconds: float = 15.0,
         max_age_seconds: float = 60.0,
         min_polls: int = 1,
+        require_advancing_observations: Optional[bool] = None,
         is_fixture: bool = False,
         headless: bool = True,
         skip_socket_probe: bool = False,
@@ -590,6 +651,11 @@ class FiveNodeAcceptanceRunner:
         self.poll_duration_seconds = poll_duration_seconds
         self.max_age_seconds = max_age_seconds
         self.min_polls = max(1, int(min_polls))
+        self.require_advancing_observations = (
+            (self.min_polls >= 2)
+            if require_advancing_observations is None
+            else bool(require_advancing_observations)
+        )
         self.is_fixture = is_fixture
         self.headless = headless
         self.skip_socket_probe = skip_socket_probe
@@ -801,7 +867,7 @@ class FiveNodeAcceptanceRunner:
                         try:
                             page.wait_for_selector(
                                 f'[data-testid="node-item-{self.expected_nodes[0]}"]',
-                                timeout=6000,
+                                timeout=15000,
                             )
                         except Exception:
                             pass
@@ -940,6 +1006,7 @@ class FiveNodeAcceptanceRunner:
                     stale_nodes: List[str] = []
                     resource_error_nodes: List[str] = []
                     insufficient_poll_nodes: List[str] = []
+                    non_advancing_nodes: List[str] = []
 
                     for nid in self.expected_nodes:
                         card_loc = page.locator(f'[data-testid="node-item-{nid}"]')
@@ -998,7 +1065,13 @@ class FiveNodeAcceptanceRunner:
                         distinct_usage_snapshots = len(
                             {json.dumps(s, sort_keys=True) for s in usage_samples}
                         )
+                        distinct_heartbeats = len(set(wire_hbs))
                         poll_count = max(len(usage_samples), len(wire_hbs))
+                        advancing = (
+                            distinct_usage_snapshots >= 2
+                            or len(set(observed_at_series)) >= 2
+                            or distinct_heartbeats >= 2
+                        )
 
                         is_fresh = bool(hb_freshness["fresh"] and res_freshness["fresh"])
                         if not is_fresh:
@@ -1007,6 +1080,8 @@ class FiveNodeAcceptanceRunner:
                             resource_error_nodes.append(nid)
                         if self.min_polls > 1 and poll_count < self.min_polls:
                             insufficient_poll_nodes.append(nid)
+                        if self.require_advancing_observations and not advancing:
+                            non_advancing_nodes.append(nid)
 
                         node_resources_map[nid] = {
                             "status": status_text,
@@ -1023,8 +1098,8 @@ class FiveNodeAcceptanceRunner:
                             "resourceErrorOrUnmeasured": has_resource_error,
                             "wirePollCount": poll_count,
                             "distinctResourceSnapshots": distinct_usage_snapshots,
-                            "resourceUpdatedAcrossPolls": distinct_usage_snapshots >= 2
-                            or len(set(observed_at_series)) >= 2,
+                            "distinctHeartbeatTimestamps": distinct_heartbeats,
+                            "resourceUpdatedAcrossPolls": advancing,
                         }
 
                     # 7. Check Gateway health indicator (accessible title selector + fallback)
@@ -1139,6 +1214,25 @@ class FiveNodeAcceptanceRunner:
                             },
                         )
 
+                    if non_advancing_nodes:
+                        return self._build_report(
+                            status="FAIL",
+                            diagnostic=(
+                                "Telemetry did not advance across repeated polls for node(s): "
+                                f"{non_advancing_nodes}. Repeated live polling acceptance requires "
+                                "advancing heartbeat or resource observations."
+                            ),
+                            details={
+                                "minPollsRequired": self.min_polls,
+                                "requireAdvancingObservations": self.require_advancing_observations,
+                                "nonAdvancingNodes": non_advancing_nodes,
+                                "nodeResources": node_resources_map,
+                                "stableDOM": stable_dom,
+                                "cardLoss": card_loss_details,
+                                "gatewayStatus": gateway_eval,
+                            },
+                        )
+
                     if page_errors:
                         return self._build_report(
                             status="FAIL",
@@ -1153,16 +1247,34 @@ class FiveNodeAcceptanceRunner:
                             },
                         )
 
+                    if self.is_fixture:
+                        pass_diagnostic = (
+                            "Isolated fixture replay passed: all five fixture nodes verified with "
+                            "fresh synthetic telemetry, healthy fixture CP Gateway, and zero card "
+                            "loss across isolated harness polling (fixtureOnly=true; not live "
+                            "physical-node acceptance)."
+                        )
+                    elif self.min_polls >= 2 and self.require_advancing_observations:
+                        pass_diagnostic = (
+                            "All five physical nodes verified with fresh advancing telemetry "
+                            "across repeated polls, healthy CP Gateway, and zero card loss."
+                        )
+                    else:
+                        pass_diagnostic = (
+                            "Single-poll snapshot verified for all five physical nodes with fresh "
+                            "telemetry, healthy CP Gateway, and zero card loss (repeated advancing "
+                            "polls not required via --min-polls 1)."
+                        )
+
                     return self._build_report(
                         status="PASS",
-                        diagnostic=(
-                            "All five physical nodes verified with fresh telemetry, healthy CP Gateway, "
-                            "and zero card loss across polling cycles."
-                        ),
+                        diagnostic=pass_diagnostic,
                         details={
                             "observedCount": 5,
                             "expectedCount": 5,
                             "observedProjectIds": sorted(observed_project_ids),
+                            "minPollsRequired": self.min_polls,
+                            "requireAdvancingObservations": self.require_advancing_observations,
                             "nodeResources": node_resources_map,
                             "stableDOM": True,
                             "cardLossDetails": card_loss_details,
@@ -1193,6 +1305,7 @@ class FiveNodeAcceptanceRunner:
         report = {
             "schemaVersion": "five-node-browser-acceptance:2",
             "timestamp": datetime.now(timezone.utc).isoformat(),
+            "provenance": compute_tool_provenance(),
             "targetPortalUrl": _sanitize_url_string(self.portal_url),
             "targetProjectId": self.project_id,
             "status": status,
@@ -1300,7 +1413,11 @@ def run_fixture_scenario(
             if scenario == "transient-error"
             else None
         )
-        min_polls = 2 if scenario == "normal" and poll_duration >= 4.0 else 1
+        min_polls = (
+            2
+            if scenario in ("normal", "transient-error") and poll_duration >= 4.0
+            else 1
+        )
         runner = FiveNodeAcceptanceRunner(
             expected_nodes=nodes,
             project_id=project,
@@ -1308,6 +1425,7 @@ def run_fixture_scenario(
             poll_duration_seconds=min(poll_duration, 15.0),
             max_age_seconds=max_age_seconds,
             min_polls=min_polls,
+            require_advancing_observations=(min_polls >= 2),
             is_fixture=True,
             headless=headless,
             screenshot_path=screenshot_path,
@@ -1327,9 +1445,24 @@ def run_fixture_scenario(
         server.shutdown()
 
 
-def exit_code_for_status(status: str, expected_status: Optional[str] = None) -> int:
-    """Return explicit fail-closed process exit codes."""
-    if expected_status:
+def exit_code_for_status(
+    status: str,
+    expected_status: Optional[str] = None,
+    *,
+    is_fixture: bool = False,
+) -> int:
+    """Return explicit fail-closed process exit codes.
+
+    `expected_status` overrides are strictly restricted to fixture mode and
+    valid known status values so a live failure can never exit 0.
+    """
+    if expected_status is not None:
+        if not is_fixture:
+            raise ValueError("--expect-status is only permitted in --fixture-mode")
+        if expected_status not in VALID_STATUSES:
+            raise ValueError(
+                f"Invalid expected_status '{expected_status}'; must be one of {VALID_STATUSES}"
+            )
         return 0 if status == expected_status else 1
     if status == "PASS":
         return 0
@@ -1338,7 +1471,7 @@ def exit_code_for_status(status: str, expected_status: Optional[str] = None) -> 
     return 1
 
 
-def main() -> None:
+def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Repeatable operator-invoked browser acceptance check for five physical nodes."
     )
@@ -1369,8 +1502,8 @@ def main() -> None:
     parser.add_argument(
         "--min-polls",
         type=int,
-        default=1,
-        help="Minimum wire poll observations required per node",
+        default=None,
+        help="Minimum wire poll observations required per node (defaults to 2 in live mode, requiring advancing telemetry; set 1 for single-poll snapshot)",
     )
     parser.add_argument(
         "--report-path",
@@ -1395,12 +1528,22 @@ def main() -> None:
     )
     parser.add_argument(
         "--expect-status",
-        default="",
-        help="Optional expected status for automated negative-scenario verification",
+        default=None,
+        choices=list(VALID_STATUSES),
+        help="Fixture-mode-only expected status for automated negative-scenario verification",
     )
     parser.add_argument("--no-headless", action="store_true", help="Launch browser with GUI")
+    return parser
 
-    args = parser.parse_args()
+
+def main(argv: Optional[List[str]] = None) -> None:
+    parser = build_arg_parser()
+    args = parser.parse_args(argv)
+
+    if args.expect_status is not None and not args.fixture_mode:
+        parser.error("--expect-status is only permitted with --fixture-mode")
+    if args.min_polls is not None and args.min_polls < 1:
+        parser.error("--min-polls must be >= 1")
 
     project = args.project.strip()
     nodes = [n.strip() for n in args.expected_nodes.split(",") if n.strip()]
@@ -1428,13 +1571,15 @@ def main() -> None:
             screenshot_path=screenshot,
         )
     else:
+        live_min_polls = 2 if args.min_polls is None else args.min_polls
         runner = FiveNodeAcceptanceRunner(
             expected_nodes=nodes,
             project_id=project,
             portal_url=args.portal_url,
             poll_duration_seconds=args.poll_duration,
             max_age_seconds=args.max_age_seconds,
-            min_polls=args.min_polls,
+            min_polls=live_min_polls,
+            require_advancing_observations=(live_min_polls >= 2),
             is_fixture=False,
             headless=not args.no_headless,
             screenshot_path=screenshot,
@@ -1449,7 +1594,13 @@ def main() -> None:
         )
 
     print(json.dumps(report, indent=2, ensure_ascii=False))
-    sys.exit(exit_code_for_status(report["status"], expected_status=args.expect_status or None))
+    sys.exit(
+        exit_code_for_status(
+            report["status"],
+            expected_status=args.expect_status,
+            is_fixture=args.fixture_mode,
+        )
+    )
 
 
 if __name__ == "__main__":
