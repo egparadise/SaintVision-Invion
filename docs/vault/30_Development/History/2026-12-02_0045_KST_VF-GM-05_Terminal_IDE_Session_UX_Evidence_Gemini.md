@@ -1,11 +1,11 @@
 ---
 doc_id: "HIST-20261202-VFGM05-GEMINI"
 title: "VF-GM-05 Terminal/IDE/PowerShell/Bash Session UX (Reconnect/Expiry/Permission) Evidence"
-version: "1.1.1"
+version: "1.2.0"
 status: "proposed"
 author: "Gemini"
 created: "2026-12-02T00:45:00+09:00"
-updated: "2026-12-02T02:00:00+09:00"
+updated: "2026-12-02T02:46:00+09:00"
 source_of_truth: "Git"
 ---
 
@@ -20,7 +20,8 @@ source_of_truth: "Git"
 - **통합 베이스**: `origin/integration/all-agents-unified` @ `bdac371d22a32fa208052e2ce7f17a02dee5577f`
 - **작업 브랜치**: `agent/gemini/vf-gm-05-terminal-ide-session-ux`
 - **구현 커밋 (Commit A / 초기)**: `0fadc965c28f601016a1553d9294cb75f66707a3` (PR 초기 증거 헤드 `983741491d7e7a14dfc59b2a9fe91dea04da4f3b`)
-- **리뷰 `302fbc97` 보완 구현 커밋**: `5140e19615be913d4846a04bce61d3a5f2fd910d` + `1d5ff65ed09af6b59cbaf42225d2e63001033278` (최종 구현 헤드)
+- **리뷰 `302fbc97` 보완 구현 커밋**: `5140e19615be913d4846a04bce61d3a5f2fd910d` + `1d5ff65ed09af6b59cbaf42225d2e63001033278` (증거 헤드 `98fe4a53ee15cae350a9c6e0c92020076fbd41e4`)
+- **리뷰 `36e6b0b1` 출력 스키마 검증 보완 구현 커밋**: `514d5e1396205d4c1e612e98993ce6904e982e16` (최종 구현 헤드)
 - **보존된 선행 리뷰 PR 헤드 (무변경 확인)**:
   - PR #419 (`VF-GM-01`): `387a359995e86176ffaf7e4fdc2b90914906b414`
   - PR #420 (`VF-GM-02`): `b289c365c2e230d7fc88be56ad0b7a45abb40561`
@@ -75,7 +76,20 @@ source_of_truth: "Git"
 - **6-PR Combined Clean Receipt (`25ba7e36`, `PR #419 387a3599 + PR #420 b289c365 + PR #421 3eaa0580 + PR #422 30569cab + PR #423 e60d3d7e + VF-GM-05 1d5ff65e`)**: `docs/vault/30_Development/Evidence/vf-gm-05/vf-gm-05-combined-pr419-pr420-pr421-pr422-pr423-390px-evidence.json`
   - 6개 PR 병합 충돌 0건, `cleanCheckout: true`, `finding2ConfirmingOutputHoldMs: 797`, `--require-mobile-desktop-window-fit` 통과 (`390x844`에서 `docScrollWidth: 390`, `windowRect: 16..374`, `rootRect: 17..373`, `terminalRect: 33..357`, `rootOverflowPx: 0`, `terminalOverflowPx: 0`).
 
-## 5. 정직성 경계 및 잔여 실운영 인수 항목
+## 5. 독립 리뷰 `36e6b0b1` 잔여 지적(Finding 2 출력 계약 검증 + 프로덕션 단건 POST) 보완 (`514d5e13`)
+- **완전한 `TerminalBrowserOutput` 스키마·세션 신원 검증 (`terminalTicket.ts`, `ws-terminal.ts`)**:
+  - `apps/web/src/shared/api/terminalTicket.ts`에 `nodeCertificateObservation.ts`와 동일한 정본 `Ajv2020` + `ajv-formats` + `contracts/v1alpha1/core.schema.json#/$defs/TerminalBrowserOutput` 기반 `isValidTerminalBrowserOutput(value, expectedSessionId)`를 추가(CSP 안전 구조 동치 폴백 포함).
+  - `sequence`(`0..4096`), `cursor`(`0..65536`), `text` 코드포인트 최대 길이(`131072`), `additionalProperties: false`, 필수 키 5종, `outputMode: "redacted-complete-lines"`, UUID `sessionId` 및 현재 발급된 `expectedSessionId` 일치 여부를 연결 확정·입력 활성화·텔레메트리·커서·출력 반영 전에 모두 검증.
+- **경계 단위 테스트 (`vf-gm-05-terminal-ide-session-ux.test.tsx` `REVIEW-36e6b0b1-F2-BOUNDARY`)**:
+  - 경계 허용(`sequence: 4096`, `cursor: 65536`, `text.length: 131072`) 및 경계 거부(`sequence: 4097/-1/1.5`, `cursor: 65537/-1`, `text.length: 131073`, `extra` 속성, 필수 필드 누락, 잘못된 `outputMode`, 비UUID/타 `sessionId`)와 거부 후 정상 확인 프레임 수신 시 `(connected)` 전환·입력 활성화·확정 이후 비정상 프레임 무시 검증.
+- **프로덕션 번들(`vite build` + `vite preview`) 제품 진입점 검증 (`514d5e13`, verifier SHA-256 `e430bd2eba67b717e648c62b3d2de09ef4db68660b6ede35fc585610eae91f30`)**:
+  - **로컬 게이트**: `tsc -b`, `eslint --max-warnings 0`, `contracts:check` (41 types), Vitest 9개 핵심 스위트(123 tests, `REVIEW-36e6b0b1-F2-BOUNDARY`, `desktop-layout`, `acc09` 46/46 포함), `check_frontend_integrity.py`, `check_contract_bindings.py`, `pytest tests/test_route_coverage.py` (41/41), `git diff --check` 전부 PASS (exit 0).
+  - **Standalone Clean Receipt (`514d5e13`, `bundleMode: "production-preview"`)**: `docs/vault/30_Development/Evidence/vf-gm-05/vf-gm-05-terminal-session-evidence.json`
+    - `cleanCheckout: true`, `finding2InvalidFramesRejectedBeforeConfirm: 5` (`sequence: 4097`, `cursor: 65537`, `text.length: 131073`, `extra: true`, 타 `sessionId` 모두 거부 및 812ms `connecting`/입력 비활성 유지 후 유효 빈 확인 프레임으로 `(connected)` 및 입력 활성화), 프로덕션 번들 양방향 비동기 로드 모두 정확히 단건 Linux POST(`nodesFirst` `[linux, win]`, `workspacesFirst` `[linux]`), `finding1`/`finding3`/`finding4` 전부 보존, Dark `5.78` / Light `4.57`, `pageErrors: []`, `unexpectedConsoleErrors: []`.
+  - **6-PR Combined Clean Receipt (`3c4f81bb`, `PR #419 387a3599 + PR #420 b289c365 + PR #421 3eaa0580 + PR #422 30569cab + PR #423 e60d3d7e + VF-GM-05 514d5e13`, `bundleMode: "production-preview"`)**: `docs/vault/30_Development/Evidence/vf-gm-05/vf-gm-05-combined-pr419-pr420-pr421-pr422-pr423-390px-evidence.json`
+    - 6개 PR 병합 충돌 0건, `cleanCheckout: true`, `finding2InvalidFramesRejectedBeforeConfirm: 5`, `finding2ConfirmingOutputHoldMs: 811`, 프로덕션 단건 POST 일치, `--require-mobile-desktop-window-fit` 통과 (`390x844` `docScrollWidth: 390`, `windowRect: 16..374`, `rootOverflowPx: 0`, `terminalOverflowPx: 0`).
+
+## 6. 정직성 경계 및 잔여 실운영 인수 항목
 - 본 증거는 `mockContractOnly: true`, `realUserOrHardwareAcceptance: false`인 합성 계약 검증입니다.
 - **잔여 실운영 인수 항목**:
   1. 실제 내부망 제어 평면·mTLS Node PTY(Windows PowerShell / Linux Bash)·PostgreSQL `inv.terminal_tickets` / `inv.terminal_connections` / `inv.terminal_frame_audit` 상에서의 실시간 재접속·30초 만료·권한 회수 및 Monaco IDE 원격 체크아웃 편집 실서버 E2E 인수.

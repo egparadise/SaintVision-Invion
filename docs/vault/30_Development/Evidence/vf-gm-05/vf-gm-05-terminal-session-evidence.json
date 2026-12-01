@@ -1,22 +1,22 @@
 {
-  "schemaVersion": "1.1.0",
+  "schemaVersion": "1.2.0",
   "scope": "vf-gm-05-terminal-ide-session-ux",
   "cardId": "VF-GM-05",
-  "generatedAtUtc": "2026-12-01T16:58:15.923685+00:00",
+  "generatedAtUtc": "2026-12-01T17:44:19.573733+00:00",
   "status": "PASS_MOCK_CONTRACT_BROWSER_VERIFICATION",
   "honestyBoundary": {
     "mockContractOnly": true,
     "realUserOrHardwareAcceptance": false,
-    "notes": "Verified through real Vite product entry and Chromium with Draft 2020-12 JSON-Schema-validated synthetic HTTP/WebSocket fixtures. Live control-plane mTLS Node PTY and real operator-device acceptance remain unverified."
+    "notes": "Verified through real Vite production bundle (vite build + vite preview) and Chromium with Draft 2020-12 JSON-Schema-validated synthetic HTTP/WebSocket fixtures. Live control-plane mTLS Node PTY and real operator-device acceptance remain unverified."
   },
   "provenance": {
-    "sourceRevision": "1d5ff65ed09af6b59cbaf42225d2e63001033278",
+    "sourceRevision": "514d5e1396205d4c1e612e98993ce6904e982e16",
     "cleanCheckout": true,
     "dirtyPaths": [],
     "toolPath": "tools/verify_vf_gm_05_terminal_session_browser.py",
-    "toolSha256": "090efc1d53af077bf58222ea51ea6ffd7daabfbd40cc29857da4030e9f9256ab",
+    "toolSha256": "e430bd2eba67b717e648c62b3d2de09ef4db68660b6ede35fc585610eae91f30",
     "productEntryPath": "apps/web/index.html -> apps/web/src/main.tsx -> apps/web/src/app/App.tsx -> DesktopShell -> TerminalSessionView + WebTerminal + TerminalSessionStatusPanel",
-    "runContext": "standalone-pr424-review-302fbc97"
+    "runContext": "standalone-pr424-review-36e6b0b1-production-preview"
   },
   "validatedSchemas": [
     "contracts/node-page-response.schema.json",
@@ -32,6 +32,7 @@
     "contracts/v1alpha1/core.schema.json#/$defs/TerminalTicketResult"
   ],
   "journeyCounters": {
+    "bundleMode": "production-preview",
     "ticketPostCalls": 8,
     "issuedSessionIds": [
       "33333333-3333-4333-8333-333333333331",
@@ -54,19 +55,17 @@
     "serverClosed4403Count": 1,
     "expiredOnArrivalChecked": true,
     "confirmationHoldMs": 812,
+    "invalidOutputFramesRejected": 5,
     "enterValidationBlockedCount": 2
   },
   "reviewRegressions302fbc97": {
     "finding1ExpiredOnArrivalZeroWs": true,
     "finding2ConfirmingOutputHoldMs": 812,
+    "finding2InvalidFramesRejectedBeforeConfirm": 5,
     "finding3AsyncBindingAndSelection": {
       "nodesFirstThenLinuxWorkspaceAndSelectionChange": {
         "passed": true,
         "ticketPosts": [
-          {
-            "workspaceId": "wsp_01JVFGM0500000000000000002",
-            "commandId": "22222222-2222-4222-8222-222222222222"
-          },
           {
             "workspaceId": "wsp_01JVFGM0500000000000000002",
             "commandId": "22222222-2222-4222-8222-222222222222"
