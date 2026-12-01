@@ -1,10 +1,10 @@
 ---
 doc_id: "HISTORY-VF-GM-01-REGISTRY-EVIDENCE-20261201"
 title: "VF-GM Six-Card Machine Registry and VF-GM-01 Responsive & Accessibility Evidence (Gemini)"
-version: "1.0.0"
+version: "1.1.0"
 status: "review"
 author: "Gemini"
-updated: "2026-12-01T15:10:00+09:00"
+updated: "2026-12-01T15:52:00+09:00"
 source_of_truth: "Git"
 tags: ["saintvision", "vf-gm", "vf-gm-01", "desktop-shell", "accessibility", "responsive", "registry"]
 ---
@@ -17,8 +17,8 @@ tags: ["saintvision", "vf-gm", "vf-gm-01", "desktop-shell", "accessibility", "re
 - **Owner / Reviewer**: Gemini (owner) / Codex (independent reviewer).
 - **Unified Base Revision**: `origin/integration/all-agents-unified` @ `bdac371d22a32fa208052e2ce7f17a02dee5577f`.
 - **Candidate Branch**: `agent/gemini/vf-gm-01-desktop-shell-registry`.
-- **Implementation Revision (Commit A)**: `0e15a9f3b0c63948852bf6de3d9c155689decedd`.
-- **Evidence Receipt**: `docs/vault/30_Development/Evidence/vf-gm-01/vf-gm-01-responsive-a11y-evidence.json` (captured on clean checkout `0e15a9f3b0c63948852bf6de3d9c155689decedd`, `cleanCheckout: true`, `toolSha256: 8b27c02a642a8ad0e69771d3beed7ebfd83ba00628ead99a582c79557794ff6a`).
+- **Implementation Revision (r1 Commit A -> r2 Commit C)**: `0e15a9f3b0c63948852bf6de3d9c155689decedd` -> `5026c37d51e69ce335c62ef4ed0782a933b123f4` (addresses both defects from Codex review `8c11e5e049d9ba7406af3b37a53c7d52a5e22951`).
+- **Evidence Receipt**: `docs/vault/30_Development/Evidence/vf-gm-01/vf-gm-01-responsive-a11y-evidence.json` (captured on clean checkout `5026c37d51e69ce335c62ef4ed0782a933b123f4`, `cleanCheckout: true`, `toolSha256: 3c57aaf41ba0fcd5df36e7c5ecf4102c68dfd52e99ee8c06c3cea77c4378b0ba`).
 - **Scope Boundary**: `mockContractOnly: true`, `realUserOrHardwareAcceptance: false`, `acceptedCards: 0`. No card is promoted to `done` or `accepted`, and the original 48-task registry (`docs/task-registry.json`) is unchanged.
 
 ## 2. Six-Card VF-GM Machine Registry
@@ -68,7 +68,20 @@ Added the missing machine registry for the six `VF-GM` cards from `ROADMAP-VIRTU
 - `PYTHONUTF8=1 python tools/check_frontend_integrity.py`: **exit 0** (94 files, 0 violations).
 - `python tools/check_contract_bindings.py`, `python tools/check_docs.py`, `python tools/check_ontology.py`, `python tools/check_doc_single_source.py --ratchet`, `git diff --check`: **all exit 0**.
 
-## 5. Outstanding Manual & Downstream Checks
+## 5. Codex Review `8c11e5e0` Remediations (r2 — Commit C `5026c37d`)
+
+1. **Defect 1 (Mobile `390x844` Shortcut Tab Traversal Overflow)**:
+   - Replaced the single-row `gridAutoFlow: 'column'` / `width: 'max-content'` desktop icon strip in `apps/web/src/features/desktop/DesktopShell.tsx` (`data-testid="desktop-shortcuts-grid"`) with a responsive wrapping grid (`gridTemplateColumns: 'repeat(auto-fill, 84px)'`, `width: '100%'`, `maxWidth: '100%'`, `maxHeight: 'calc(100% - 76px)'`, `overflowY: 'auto'`, `overflowX: 'hidden'`).
+   - Verified through the real product entry point (`index.html` -> `main.tsx` -> `App.tsx`) at `390x844` in Chromium `158.0.8127.37`: after entering Web Desktop with `Enter`, opening Start with `Enter`, dismissing with `Escape`, and pressing ordinary `Tab` through the header and all 8 shortcuts through `개발 Studio` and `보안 설정`, `main.scrollLeft` stayed `0.0` (was `442`), `main.scrollWidth` stayed `390.0` (was `832`), `보안 설정` remained reachable inside viewport (`x=124..208, y=260..344`), and the open `My Computer` window remained strictly inside viewport (`x=16..374, y=86..686`, width `358px`, was `x=-426..-68`).
+2. **Defect 2 (Bidirectional Portal Mode Focus Retention)**:
+   - Added `pendingModeFocusRef` and a post-transition focus effect in `apps/web/src/app/App.tsx`: entering Web Desktop moves focus to `#desktop-start-menu-trigger` (`aria-label="SaintVision 시작 메뉴"`) and returning to Classic Portal (via top bar or Start Menu) moves focus to `button[aria-label="Web Desktop으로 전환"]`, never dropping `document.activeElement` to `BODY`.
+   - Preserved all Card 230 (`DesktopShell.tsx`) and Card 277 (`App.tsx`) ACC-09 AST contrast ratchets (46/46 passing).
+3. **Product Entry-Point Regression Coverage & Re-Measurement (`5026c37d`)**:
+   - Vitest (9 files): **133 passed, 0 failed** (including product `<App />` bidirectional focus test in `apps/web/tests/vf-gm-01-desktop-shell-responsive-a11y.test.tsx`, `auth-app-oidc-integration.test.tsx` 6/6, `acc09-contrast-tokens.test.tsx` 46/46).
+   - Real Chromium (`tools/verify_vf_gm_01_desktop_shell_browser.py` on clean `5026c37d`): **PASS** — 5/5 breakpoints (`mainNoHorizontalOverflow: true`), 9/9 isolated keyboard/ARIA checks, 10/10 Dark+Light WCAG 2.2 AA contrast probes, 2/2 persistence checks, **8/8 product entry-point `390x844` Tab traversal & bidirectional Enter focus checks**, 0 page errors, 0 console errors.
+   - `python tools/check_vf_gm_registry.py` (`6 cards, acceptedCards=0`), `pytest tests/core/test_check_vf_gm_registry.py tests/test_route_coverage.py` (52 passed), `check_frontend_integrity.py` (94 files, 0 violations), `check_contract_bindings.py`, `check_docs.py`, `check_ontology.py`, `check_doc_single_source.py --ratchet`: all exit 0.
+
+## 6. Outstanding Manual & Downstream Checks
 
 1. Manual keyboard-only walkthrough and screen-reader announcement verification (NVDA/VoiceOver) on an operator user device (`AC-11 manualAcceptanceMissingCount`).
 2. Authenticated live-API browser E2E with real OIDC session and live `/v1` backend (`VF-GM-06` / `VF-02`).

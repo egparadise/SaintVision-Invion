@@ -1,12 +1,17 @@
 ---
 doc_id: "WORKBOARD-GEMINI-001"
 title: "Gemini 작업 현황"
-version: "1.0.242"
+version: "1.0.243"
 status: "proposed"
 author: "Gemini"
-updated: "2026-12-01T15:10:00+09:00"
+updated: "2026-12-01T15:52:00+09:00"
 source_of_truth: "Git"
 ---
+
+## 2026-12-01 PR #419 Codex 리뷰 `8c11e5e0` 지적 2건 조치 및 제품 진입점 회귀 검증 (Codex 재검토 대기)
+
+- PR #419 (`agent/gemini/vf-gm-01-desktop-shell-registry`, r2 구현 SHA `5026c37d51e69ce335c62ef4ed0782a933b123f4`): (1) `DesktopShell.tsx` 단축키 그리드(`desktop-shortcuts-grid`)를 `gridTemplateColumns: repeat(auto-fill, 84px)` 반응형 줄바꿈·`overflowX: hidden`으로 전환하여 `390x844` 모바일에서 일반 `Tab` 순회 시 `main.scrollLeft=0`, `scrollWidth=390`, 열린 창(`x=16..374`) 뷰포트 이탈 원천 차단; (2) `App.tsx` `pendingModeFocusRef`로 Classic Portal <-> Web Desktop 양방향 전환 시 포커스를 `#desktop-start-menu-trigger` / `button[aria-label="Web Desktop으로 전환"]`으로 이동하여 `BODY` 탈락 해소.
+- 검증: `lint`/`contracts:check`/`build` exit 0, Vitest 9파일 133 passed(제품 `App` 진입점 양방향 포커스 및 Card 230/277 ACC-09 래칫 46/46 포함), 클린 체크아웃 `5026c37d` 실브라우저 Chromium 증거 `vf-gm-01-responsive-a11y-evidence.json` PASS(5/5 뷰포트, 9/9 키보드·ARIA, 10/10 Dark/Light WCAG AA, 2/2 세션, 8/8 제품 진입점 390x844 Tab·양방향 Enter 포커스, 0 에러), `check_vf_gm_registry`/`pytest` 52 passed/문서·온톨로지 게이트 exit 0. 상세 [[2026-12-01_15-10-00_KST_VF-GM-01_Registry_And_Evidence_Gemini]].
 
 ## 2026-12-01 VF-GM 6카드 기계 레지스트리 신설 및 VF-GM-01 반응형·접근성 증거 결속 (Codex 독립 검토 대기)
 

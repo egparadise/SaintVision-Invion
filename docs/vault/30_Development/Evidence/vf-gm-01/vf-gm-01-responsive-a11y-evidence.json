@@ -1,13 +1,14 @@
 {
   "schemaVersion": "vf-gm-01-responsive-a11y:1",
   "cardId": "VF-GM-01",
-  "timestamp": "2026-12-01T06:07:57.194105Z",
+  "timestamp": "2026-12-01T06:51:27.785433Z",
   "provenance": {
-    "sourceRevision": "0e15a9f3b0c63948852bf6de3d9c155689decedd",
+    "sourceRevision": "5026c37d51e69ce335c62ef4ed0782a933b123f4",
     "cleanCheckout": true,
     "toolPath": "tools/verify_vf_gm_01_desktop_shell_browser.py",
-    "toolSha256": "8b27c02a642a8ad0e69771d3beed7ebfd83ba00628ead99a582c79557794ff6a",
-    "harnessPath": "apps/web/tests/browser/vf-gm-01-desktop.tsx"
+    "toolSha256": "3c57aaf41ba0fcd5df36e7c5ecf4102c68dfd52e99ee8c06c3cea77c4378b0ba",
+    "harnessPath": "apps/web/tests/browser/vf-gm-01-desktop.tsx",
+    "productEntryPath": "apps/web/src/app/App.tsx"
   },
   "browser": "chromium 158.0.8127.37",
   "mockContractOnly": true,
@@ -22,6 +23,8 @@
     "contrastChecksTotal": 10,
     "persistenceChecksPassed": 2,
     "persistenceChecksTotal": 2,
+    "productPortalChecksPassed": 8,
+    "productPortalChecksTotal": 8,
     "pageErrorCount": 0,
     "consoleErrorCount": 0
   },
@@ -37,7 +40,8 @@
         "windowInsideViewport": true,
         "maximizedWindowInsideViewport": true,
         "startMenuInsideViewport": true,
-        "notificationDrawerInsideViewport": true
+        "notificationDrawerInsideViewport": true,
+        "mainNoHorizontalOverflow": true
       },
       "windowRect": {
         "left": 40,
@@ -54,7 +58,8 @@
         "bottom": 894.5,
         "width": 502,
         "height": 73
-      }
+      },
+      "mainScrollWidth": 1440
     },
     {
       "name": "desktop-standard",
@@ -67,7 +72,8 @@
         "windowInsideViewport": true,
         "maximizedWindowInsideViewport": true,
         "startMenuInsideViewport": true,
-        "notificationDrawerInsideViewport": true
+        "notificationDrawerInsideViewport": true,
+        "mainNoHorizontalOverflow": true
       },
       "windowRect": {
         "left": 40,
@@ -84,7 +90,8 @@
         "bottom": 794.5,
         "width": 502,
         "height": 73
-      }
+      },
+      "mainScrollWidth": 1280
     },
     {
       "name": "tablet-landscape",
@@ -97,7 +104,8 @@
         "windowInsideViewport": true,
         "maximizedWindowInsideViewport": true,
         "startMenuInsideViewport": true,
-        "notificationDrawerInsideViewport": true
+        "notificationDrawerInsideViewport": true,
+        "mainNoHorizontalOverflow": true
       },
       "windowRect": {
         "left": 40,
@@ -114,7 +122,8 @@
         "bottom": 762.5,
         "width": 502,
         "height": 73
-      }
+      },
+      "mainScrollWidth": 1024
     },
     {
       "name": "tablet-portrait",
@@ -127,7 +136,8 @@
         "windowInsideViewport": true,
         "maximizedWindowInsideViewport": true,
         "startMenuInsideViewport": true,
-        "notificationDrawerInsideViewport": true
+        "notificationDrawerInsideViewport": true,
+        "mainNoHorizontalOverflow": true
       },
       "windowRect": {
         "left": 16,
@@ -144,7 +154,8 @@
         "bottom": 1018.5,
         "width": 502,
         "height": 73
-      }
+      },
+      "mainScrollWidth": 768
     },
     {
       "name": "mobile-narrow",
@@ -157,7 +168,8 @@
         "windowInsideViewport": true,
         "maximizedWindowInsideViewport": true,
         "startMenuInsideViewport": true,
-        "notificationDrawerInsideViewport": true
+        "notificationDrawerInsideViewport": true,
+        "mainNoHorizontalOverflow": true
       },
       "windowRect": {
         "left": 16,
@@ -174,7 +186,8 @@
         "bottom": 838.5,
         "width": 374,
         "height": 73
-      }
+      },
+      "mainScrollWidth": 390
     }
   ],
   "keyboardAndAria": {
@@ -283,6 +296,66 @@
   "sessionAndNavigation": {
     "openWindowPersistedAcrossReload": true,
     "portalModeRoundTrip": true
+  },
+  "productPortalMobileAndFocus": {
+    "viewport": {
+      "width": 390,
+      "height": 844
+    },
+    "passed": true,
+    "checks": {
+      "portalToDesktopFocusNotBody": true,
+      "startEnterEscapeRestoresFocus": true,
+      "mobileMainZeroHorizontalScroll": true,
+      "mobileDevStudioReachableInsideViewport": true,
+      "mobileSecuritySettingsReachableInsideViewport": true,
+      "mobileOpenWindowStaysInsideViewportThroughoutTab": true,
+      "desktopToPortalEnterFocusNotBody": true,
+      "portalToDesktopRoundTripEnterFocusAndState": true
+    },
+    "measured": {
+      "maxMainScrollLeft": 0.0,
+      "maxMainScrollWidth": 390.0,
+      "enterDesktopActiveElement": {
+        "tag": "BUTTON",
+        "id": "desktop-start-menu-trigger",
+        "ariaLabel": "SaintVision 시작 메뉴"
+      },
+      "returnPortalActiveElement": {
+        "tag": "BUTTON",
+        "id": "",
+        "ariaLabel": "Web Desktop으로 전환"
+      },
+      "reenterDesktopActiveElement": {
+        "tag": "BUTTON",
+        "id": "desktop-start-menu-trigger",
+        "ariaLabel": "SaintVision 시작 메뉴"
+      },
+      "devStudioWindowRect": {
+        "left": 16,
+        "top": 86,
+        "right": 374,
+        "bottom": 686,
+        "width": 358,
+        "height": 600
+      },
+      "securitySettingsWindowRect": {
+        "left": 16,
+        "top": 86,
+        "right": 374,
+        "bottom": 686,
+        "width": 358,
+        "height": 600
+      },
+      "securitySettingsShortcutRect": {
+        "left": 124,
+        "top": 260,
+        "right": 208,
+        "bottom": 344,
+        "width": 84,
+        "height": 84
+      }
+    }
   },
   "pageErrors": [],
   "consoleErrors": [],
