@@ -109,10 +109,10 @@ describe('Shared Classic Portal Header Responsive Layout & Keyboard Accessibilit
   it('constrains ProjectSelectorControl label and native select even when an unselected option has a long schema-valid displayName', async () => {
     const onSelectProject = vi.fn();
     const projects = [
-      { id: 'prj_short', code: 'short', name: 'Header Responsive Fleet', status: 'active' },
+      { id: 'prj_short', code: 'PRJ-0001', name: 'Header Responsive Fleet', status: 'active' },
       {
         id: 'prj_long',
-        code: 'na-mfg-qa',
+        code: 'PRJ-0002',
         name: 'North America Manufacturing Quality Assurance and Validation Project',
         status: 'active',
       },
