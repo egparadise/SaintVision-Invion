@@ -2540,3 +2540,5 @@ E1 follow-up task_3cfbc21d5762 checks all-history uniqueness, A7, tenant RLS, at
 2026-11-19T09:39+09:00 task_513787a85681 — E1 G1/F2/G2 local PostgreSQL and integrity regressions 28 passed. HOLD. Coordinator owns hosted exact-SHA evidence and independent review. [[2026-11-19_E1_Shared_PostgreSQL_Fence]]
 
 2026-11-19 task_f3a378b07fdd, Codex, base b593d0ec, review a2cd7e6a. H1 fail-closed genesis and H3 transfer regressions passed on disposable PostgreSQL (28 tests). Coordinator owns independent review and hosted follow-up validation. HOLD. [[2026-11-19_E1_Shared_PostgreSQL_Fence]]
+
+S01-BE / S01-ST on bdac371d. Codex verified 186 local tests passed, one skipped. Operator evidence U2/U3/U4 and U1/U5/U6 remains outstanding. [[2026-12-02_S01_Prerequisite_Verification]]
