@@ -2,7 +2,7 @@
   "schemaVersion": "1.0.0",
   "scope": "vf-gm-04-model-studio-shard-replica",
   "cardId": "VF-GM-04",
-  "generatedAtUtc": "2026-12-01T14:08:59.665502+00:00",
+  "generatedAtUtc": "2026-12-01T14:57:49.663794+00:00",
   "status": "PASS_MOCK_CONTRACT_BROWSER_VERIFICATION",
   "honestyBoundary": {
     "mockContractOnly": true,
@@ -10,13 +10,13 @@
     "notes": "Verified through real Vite product entry and Chromium with Draft 2020-12 JSON-Schema-validated synthetic fixtures. Live backend/cluster hardware acceptance remains unverified."
   },
   "provenance": {
-    "sourceRevision": "602ab6488b4743cdb6e516d2b0084bfd4c72c3a4",
+    "sourceRevision": "136ccac26e93b277ca6d076b5839a8f4a776f114",
     "cleanCheckout": true,
     "dirtyPaths": [],
     "toolPath": "tools/verify_vf_gm_04_model_studio_browser.py",
-    "toolSha256": "c53b7fb79c85f33c712a1c40e89b3d8d932612ea33d2db0415beddd27fa8b0da",
+    "toolSha256": "2bcfc163e7b30384841a449bf40388bfecefcbf130987380f7b631b9b5f6e50f",
     "productEntryPath": "apps/web/index.html -> apps/web/src/main.tsx -> apps/web/src/app/App.tsx -> DesktopShell -> ModelStudioView + ModelStudioFabricWorkbench",
-    "runContext": "vf-gm-04-combined-pr419-387a3599-pr420-b289c365-pr421-3eaa0580-pr422-30569cab-vfgm04-777539db"
+    "runContext": "vf-gm-04-combined-pr419-387a3599-pr420-b289c365-pr421-3eaa0580-pr422-30569cab-vfgm04-9baf2027"
   },
   "validatedSchemas": [
     "contracts/model-release-request.schema.json",
@@ -42,23 +42,37 @@
   "journeyCounters": {
     "commitmentCalls": 3,
     "manifestCalls": 3,
+    "manifestRequestedPaths": [
+      "/v1/projects/prj_01JVFGM0400000000000000001/models/mdl_01JVFGM0400000000000000001/versions/2.1.0/execution-manifest",
+      "/v1/projects/prj_01JVFGM0400000000000000001/models/mdl_01JVFGM0400000000000000001/versions/2.1.0/execution-manifest",
+      "/v1/projects/prj_01JVFGM0400000000000000001/models/mdl_01JVFGM0400000000000000001/versions/2.1.0/execution-manifest"
+    ],
     "repairPlanCalls": 3,
     "registerCalls": 2,
     "registerKeys": [
-      "reg_1796134137212_54c735516a6b2569",
-      "reg_1796134137212_54c735516a6b2569"
+      "reg_1796137065943_cb23cfd983ee456c",
+      "reg_1796137065943_cb23cfd983ee456c"
     ],
     "verifyCalls": 1,
     "pinCalls": 1,
-    "releaseCalls": 2,
+    "releaseCalls": 3,
     "releaseKeys": [
-      "rel_1796134137737_c7fcb9b1a85fbbda",
-      "rel_1796134137842_1e547ed1059706a7"
+      "rel_1796137066501_8e32f58e7b70decf",
+      "rel_1796137066604_6eb99bbbb4cb657e",
+      "rel_1796137066710_1ac96434416260d1"
+    ],
+    "releaseMismatchReasons": [
+      [
+        "differs:classification"
+      ],
+      [
+        "differs:licensePolicy"
+      ]
     ],
     "retryCalls": 2,
     "retryKeys": [
-      "retry_1796134137990_8bf7aebe36e4a019",
-      "retry_1796134137990_8bf7aebe36e4a019"
+      "retry_1796137067068_3216f9fb3f3f2e07",
+      "retry_1796137067068_3216f9fb3f3f2e07"
     ]
   },
   "binaryHashCheck": {
@@ -157,5 +171,5 @@
   "mobileDesktopWindowFitRequired": true,
   "pageErrors": [],
   "unexpectedConsoleErrors": [],
-  "injectedHttpErrorConsoleCount": 6
+  "injectedHttpErrorConsoleCount": 7
 }
