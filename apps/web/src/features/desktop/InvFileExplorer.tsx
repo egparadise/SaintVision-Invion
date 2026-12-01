@@ -2,7 +2,17 @@ import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react'
 import { InvFileItem, InvReplicaLocation, InvNamespace } from '@/contracts/virtualFabric';
 import { NodeItem } from '@/contracts/types';
 import { fetchWorkspaceEditView, mapWorkspaceFilesToInvItems } from '@/shared/api/workspaceEditObservation';
-import { fabricObservation as api, replicaStates, type Location, type ReplicaObservation } from '@/shared/api/fabricObservation';
+import {
+  fabricObservation as api,
+  replicaStates,
+  extractInvUriVersion,
+  formatStorageProblemMessage,
+  type Location,
+  type ProjectDataLocation,
+  type ProjectLocationKind,
+  type ReplicaObservation,
+} from '@/shared/api/fabricObservation';
+import { InvCatalogueUploadPanel } from './InvCatalogueUploadPanel';
 
 export interface InvFileExplorerProps {
   projectId?: string;
@@ -49,12 +59,19 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
   // Canonical live storage catalogue state (fabricObservation)
   const [items, setItems] = useState<Location[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
+  const [kindFilter, setKindFilter] = useState<'all' | ProjectLocationKind>('all');
   const [uri, setUri] = useState('');
-  const [detail, setDetail] = useState<{ location: Location; observation: ReplicaObservation } | null>(null);
+  const [detail, setDetail] = useState<{
+    location: Location;
+    observation: ReplicaObservation | null;
+    replicaError: string | null;
+  } | null>(null);
+  const [replicaRetrying, setReplicaRetrying] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const request = useRef<AbortController | null>(null);
+  const scopedProjectId = projectId?.trim() || '';
 
   const begin = useCallback(() => {
     request.current?.abort();
@@ -65,57 +82,205 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
     return controller;
   }, []);
 
+  const fetchCataloguePage = useCallback(
+    (nextCursor: string | undefined, signal: AbortSignal) => {
+      if (scopedProjectId) {
+        return api.projectLocations(
+          scopedProjectId,
+          { kind: kindFilter === 'all' ? undefined : kindFilter, cursor: nextCursor },
+          signal
+        );
+      }
+      return api.locations(nextCursor, signal);
+    },
+    [scopedProjectId, kindFilter]
+  );
+
   useEffect(() => {
     const controller = begin();
     setItems([]);
     setCursor(null);
     setDetail(null);
-    api.locations(undefined, controller.signal).then(page => {
-      if (!controller.signal.aborted) {
-        setItems(page.items);
-        setCursor(page.nextCursor);
-      }
-    }).catch(() => {
-      if (!controller.signal.aborted) setError('저장소 조회에 실패했습니다. 로그인과 권한을 확인하세요.');
-    }).finally(() => {
-      if (!controller.signal.aborted) setLoading(false);
-    });
+    fetchCataloguePage(undefined, controller.signal)
+      .then((page) => {
+        if (!controller.signal.aborted) {
+          setItems(page.items);
+          setCursor(page.nextCursor);
+        }
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) {
+          setError(
+            formatStorageProblemMessage(
+              err,
+              '저장소 조회에 실패했습니다. 로그인과 권한을 확인하세요.'
+            )
+          );
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
     return () => {
       controller.abort();
       request.current?.abort();
     };
-  }, [refresh, begin]);
+  }, [refresh, begin, fetchCataloguePage]);
 
-  const open = useCallback(async (value: string) => {
-    const controller = begin();
-    setUri(value);
-    setDetail(null);
+  const fetchReplicaStatusForLocation = useCallback(
+    (location: Location, signal?: AbortSignal) => {
+      if (scopedProjectId) {
+        return api.projectReplicas(scopedProjectId, location as ProjectDataLocation, signal);
+      }
+      return api.replicas(location, signal);
+    },
+    [scopedProjectId]
+  );
+
+  const open = useCallback(
+    async (value: string) => {
+      const trimmed = value.trim();
+      if (!trimmed) return;
+      const controller = begin();
+      setUri(trimmed);
+      setDetail(null);
+      let resolvedLocation: Location;
+      try {
+        resolvedLocation = scopedProjectId
+          ? await api.resolveProjectLocation(scopedProjectId, trimmed, controller.signal)
+          : await api.resolve(trimmed, controller.signal);
+      } catch (err) {
+        if (!controller.signal.aborted) {
+          setError(
+            formatStorageProblemMessage(
+              err,
+              '파일을 조회할 수 없습니다. URI와 접근 권한을 확인하세요.'
+            )
+          );
+          setLoading(false);
+        }
+        return;
+      }
+
+      if (controller.signal.aborted) return;
+
+      // Partial-failure resilience: preserve resolved location metadata even if replica-status fails
+      try {
+        const observation = await fetchReplicaStatusForLocation(
+          resolvedLocation,
+          controller.signal
+        );
+        if (!controller.signal.aborted) {
+          setDetail({ location: resolvedLocation, observation, replicaError: null });
+        }
+      } catch (err) {
+        if (!controller.signal.aborted) {
+          setDetail({
+            location: resolvedLocation,
+            observation: null,
+            replicaError: formatStorageProblemMessage(
+              err,
+              '복제본 상태 조회에 실패했습니다. 메타데이터는 유지되나 복제본 기록은 미확인 상태입니다.'
+            ),
+          });
+        }
+      } finally {
+        if (!controller.signal.aborted) setLoading(false);
+      }
+    },
+    [begin, scopedProjectId, fetchReplicaStatusForLocation]
+  );
+
+  const retryReplicaObservation = useCallback(async () => {
+    if (!detail?.location) return;
+    const targetLocation = detail.location;
+    setReplicaRetrying(true);
     try {
-      const location = await api.resolve(value, controller.signal);
-      const observation = await api.replicas(location, controller.signal);
-      if (!controller.signal.aborted) setDetail({ location, observation });
-    } catch {
-      if (!controller.signal.aborted) setError('파일을 조회할 수 없습니다. URI와 접근 권한을 확인하세요.');
+      const observation = await fetchReplicaStatusForLocation(targetLocation);
+      setDetail((prev) =>
+        prev && prev.location.locationId === targetLocation.locationId
+          ? { location: prev.location, observation, replicaError: null }
+          : prev
+      );
+    } catch (err) {
+      setDetail((prev) =>
+        prev && prev.location.locationId === targetLocation.locationId
+          ? {
+              location: prev.location,
+              observation: null,
+              replicaError: formatStorageProblemMessage(
+                err,
+                '복제본 상태 재조회에 실패했습니다.'
+              ),
+            }
+          : prev
+      );
     } finally {
-      if (!controller.signal.aborted) setLoading(false);
+      setReplicaRetrying(false);
     }
-  }, [begin]);
+  }, [detail, fetchReplicaStatusForLocation]);
+
+  const handleCatalogued = useCallback(
+    async (created: ProjectDataLocation): Promise<{ refreshError?: string }> => {
+      // Immediately retain the confirmed 201 location in the visible list even if refresh fails
+      setItems((prev) => [created, ...prev.filter((item) => item.locationId !== created.locationId)]);
+      setUri(created.uri);
+      setError('');
+
+      let refreshError: string | undefined;
+      try {
+        const page = await api.projectLocations(scopedProjectId, {
+          kind: kindFilter === 'all' ? undefined : kindFilter,
+        });
+        const merged = page.items.some((item) => item.locationId === created.locationId)
+          ? page.items
+          : [created, ...page.items];
+        setItems(merged);
+        setCursor(page.nextCursor);
+      } catch (err) {
+        refreshError = formatStorageProblemMessage(
+          err,
+          '등록 후 저장소 목록 새로고침에 실패했습니다.'
+        );
+      }
+
+      // Also attempt replica observation without discarding the newly created location on partial failure
+      try {
+        const observation = await api.projectReplicas(scopedProjectId, created);
+        setDetail({ location: created, observation, replicaError: null });
+      } catch (err) {
+        setDetail({
+          location: created,
+          observation: null,
+          replicaError: formatStorageProblemMessage(
+            err,
+            '신규 등록 항목의 복제본 상태를 아직 조회하지 못했습니다.'
+          ),
+        });
+      }
+
+      return { refreshError };
+    },
+    [scopedProjectId, kindFilter]
+  );
 
   const more = useCallback(async () => {
     if (!cursor) return;
     const controller = begin();
     try {
-      const page = await api.locations(cursor, controller.signal);
+      const page = await fetchCataloguePage(cursor, controller.signal);
       if (!controller.signal.aborted) {
-        setItems(prev => [...prev, ...page.items]);
+        setItems((prev) => [...prev, ...page.items]);
         setCursor(page.nextCursor);
       }
-    } catch {
-      if (!controller.signal.aborted) setError('다음 목록 조회에 실패했습니다.');
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        setError(formatStorageProblemMessage(err, '다음 목록 조회에 실패했습니다.'));
+      }
     } finally {
       if (!controller.signal.aborted) setLoading(false);
     }
-  }, [begin, cursor]);
+  }, [begin, cursor, fetchCataloguePage]);
 
   const loadCheckoutFiles = useCallback(async (pId: string, rId: string, cId: string) => {
     setCheckoutLoading(true);
@@ -455,21 +620,26 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
 
   return (
     <section
+      data-testid="inv-file-explorer-root"
       style={{
-        padding: '20px 24px',
+        padding: '16px',
         backgroundColor: 'var(--color-bg-surface)',
         color: 'var(--color-text-primary)',
         display: 'flex',
         flexDirection: 'column',
         gap: '16px',
         minHeight: '100%',
+        width: '100%',
+        maxWidth: '100%',
+        minWidth: 0,
+        boxSizing: 'border-box',
         overflow: 'auto',
       }}
       aria-label="내 저장소"
     >
       {/* 1. Header & Title (Preserves existing heading for regression compatibility) */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <div>
+      <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '8px', minWidth: 0, maxWidth: '100%' }}>
+        <div style={{ minWidth: 0, flex: '1 1 200px' }}>
           <h2 style={{ fontSize: '1.25rem', fontWeight: 700, margin: 0 }}>내 저장소</h2>
           <p style={{ fontSize: '0.8125rem', color: 'var(--color-text-muted)', margin: '2px 0 0 0' }}>
             내가 등록한 활성 저장소의 파일 목록입니다. 현재 접근 가능 여부는 별도 확인이 필요합니다.
@@ -477,6 +647,7 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
         </div>
         <button
           type="button"
+          data-testid="inv-catalogue-refresh-btn"
           onClick={() => setRefresh((n) => n + 1)}
           style={{
             padding: '6px 12px',
@@ -486,11 +657,21 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
             backgroundColor: 'var(--color-bg-subtle)',
             color: 'var(--color-text-muted)',
             cursor: 'pointer',
+            flexShrink: 0,
           }}
         >
           목록 새로고침
         </button>
       </div>
+
+      {/* Project-scoped Upload / Version Registration Panel (VF-CL-01 Card 253) */}
+      {scopedProjectId && (
+        <InvCatalogueUploadPanel
+          projectId={scopedProjectId}
+          defaultRunId={runId}
+          onCatalogued={handleCatalogued}
+        />
+      )}
 
       {/* Canonical Storage Catalogue Query Form & Live Status */}
       <form
@@ -498,11 +679,12 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
           event.preventDefault();
           void open(uri);
         }}
-        style={{ display: 'flex', gap: '8px', alignItems: 'center' }}
+        style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center', minWidth: 0, maxWidth: '100%' }}
       >
-        <label style={{ fontSize: '0.8125rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
-          파일 URI{' '}
+        <label style={{ fontSize: '0.8125rem', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px', flex: '1 1 200px', minWidth: 0, maxWidth: '100%' }}>
+          <span style={{ flexShrink: 0 }}>파일 URI</span>
           <input
+            data-testid="inv-canonical-uri-input"
             value={uri}
             maxLength={2048}
             onChange={(event) => {
@@ -513,12 +695,16 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
               setUri(event.target.value);
             }}
             style={{
+              flex: '1 1 160px',
+              minWidth: 0,
+              maxWidth: '100%',
               padding: '6px 10px',
               fontSize: '0.8125rem',
               borderRadius: '6px',
               border: '1px solid var(--color-border-subtle)',
               backgroundColor: 'var(--color-bg-subtle)',
               color: 'var(--color-text-primary)',
+              boxSizing: 'border-box',
             }}
           />
         </label>
@@ -534,42 +720,153 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
             backgroundColor: !uri || loading ? 'var(--color-bg-subtle)' : 'var(--color-brand-primary-bg)',
             color: !uri || loading ? 'var(--color-text-muted)' : 'var(--color-brand-primary-fg)',
             cursor: !uri || loading ? 'not-allowed' : 'pointer',
+            flexShrink: 0,
           }}
         >
           조회
         </button>
       </form>
-      {loading && <p role="status">조회 중…</p>}
-      {error && <p role="alert">{error}</p>}
-      {!loading && !error && items.length === 0 && <p>등록된 파일이 없습니다.</p>}
-      {items.length > 0 && (
-        <ul style={{ listStyle: 'none', padding: 0, margin: 0, display: 'flex', flexDirection: 'column', gap: '4px' }}>
-          {items.map((item) => (
-            <li key={item.locationId}>
+      {scopedProjectId && (
+        <div
+          role="group"
+          aria-label="카탈로그 유형 필터"
+          data-testid="inv-kind-filter-group"
+          style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', minWidth: 0, maxWidth: '100%' }}
+        >
+          {(['all', 'dataset', 'model', 'workspace', 'artifact'] as const).map((k) => {
+            const active = kindFilter === k;
+            return (
               <button
+                key={k}
                 type="button"
-                disabled={loading}
-                onClick={() => void open(item.uri)}
+                data-testid={`inv-kind-filter-${k}`}
+                aria-pressed={active}
+                onClick={() => setKindFilter(k)}
                 style={{
-                  background: 'none',
-                  border: 'none',
-                  color: 'var(--color-status-active)',
+                  padding: '4px 10px',
+                  fontSize: '0.75rem',
+                  fontWeight: active ? 700 : 500,
+                  borderRadius: '4px',
+                  border: active ? '1px solid var(--color-brand-hover)' : '1px solid var(--color-border-strong)',
+                  backgroundColor: active ? 'var(--color-brand-subtle)' : 'transparent',
+                  color: active ? 'var(--color-brand-hover)' : 'var(--color-text-secondary)',
                   cursor: 'pointer',
-                  padding: 0,
-                  fontSize: '0.8125rem',
-                  textDecoration: 'underline',
                 }}
               >
-                {item.uri}
-              </button>{' '}
-              · {item.byteSize} bytes
-            </li>
-          ))}
+                {k === 'all' ? '전체' : k}
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {loading && <p role="status" data-testid="inv-catalogue-loading">조회 중…</p>}
+      {error && (
+        <div
+          role="alert"
+          data-testid="inv-catalogue-error"
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '8px',
+            padding: '8px 12px',
+            borderRadius: '6px',
+            backgroundColor: 'var(--color-bg-subtle)',
+            border: '1px solid var(--color-status-lost)',
+            color: 'var(--color-status-lost)',
+            fontSize: '0.8125rem',
+            overflowWrap: 'anywhere',
+          }}
+        >
+          <span>{error}</span>
+          <button
+            type="button"
+            data-testid="inv-catalogue-error-retry-btn"
+            onClick={() => setRefresh((n) => n + 1)}
+            style={{
+              padding: '4px 10px',
+              fontSize: '0.75rem',
+              borderRadius: '4px',
+              border: '1px solid var(--color-status-lost)',
+              backgroundColor: 'var(--color-bg-surface)',
+              color: 'var(--color-status-lost)',
+              cursor: 'pointer',
+            }}
+          >
+            다시 시도
+          </button>
+        </div>
+      )}
+      {!loading && !error && items.length === 0 && <p data-testid="inv-catalogue-empty">등록된 파일이 없습니다.</p>}
+      {items.length > 0 && (
+        <ul
+          data-testid="inv-catalogue-list"
+          style={{ listStyle: 'none', padding: 0, margin: 0, display: 'flex', flexDirection: 'column', gap: '6px', minWidth: 0, maxWidth: '100%' }}
+        >
+          {items.map((item) => {
+            const parsedVer = extractInvUriVersion(item.uri);
+            return (
+              <li
+                key={item.locationId}
+                data-testid={`inv-catalogue-item-${item.locationId}`}
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  alignItems: 'center',
+                  gap: '6px',
+                  fontSize: '0.8125rem',
+                  minWidth: 0,
+                  maxWidth: '100%',
+                  overflowWrap: 'anywhere',
+                }}
+              >
+                <button
+                  type="button"
+                  data-testid={`inv-catalogue-open-${item.locationId}`}
+                  disabled={loading}
+                  onClick={() => void open(item.uri)}
+                  style={{
+                    background: 'none',
+                    border: 'none',
+                    color: 'var(--color-status-active)',
+                    cursor: 'pointer',
+                    padding: 0,
+                    fontSize: '0.8125rem',
+                    textDecoration: 'underline',
+                    textAlign: 'left',
+                    overflowWrap: 'anywhere',
+                    wordBreak: 'break-word',
+                  }}
+                >
+                  {item.uri}
+                </button>
+                {parsedVer && (
+                  <span
+                    data-testid={`inv-location-version-${item.locationId}`}
+                    style={{
+                      fontSize: '0.6875rem',
+                      fontWeight: 600,
+                      padding: '1px 6px',
+                      borderRadius: '4px',
+                      backgroundColor: 'var(--color-brand-subtle)',
+                      color: 'var(--color-brand-hover)',
+                      border: '1px solid var(--color-brand-hover)',
+                    }}
+                  >
+                    v{parsedVer}
+                  </span>
+                )}
+                <span style={{ color: 'var(--color-text-muted)' }}>· {item.byteSize} bytes</span>
+              </li>
+            );
+          })}
         </ul>
       )}
       {cursor && (
         <button
           type="button"
+          data-testid="inv-catalogue-more-btn"
           disabled={loading}
           onClick={() => void more()}
           style={{
@@ -588,35 +885,111 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
       )}
       {detail && (
         <article
+          data-testid="inv-canonical-detail"
           style={{
             padding: '12px 16px',
             borderRadius: '8px',
             border: '1px solid var(--color-border-subtle)',
             backgroundColor: 'var(--color-bg-subtle)',
             fontSize: '0.8125rem',
+            minWidth: 0,
+            maxWidth: '100%',
+            boxSizing: 'border-box',
+            overflowWrap: 'anywhere',
           }}
         >
-          <h3 style={{ margin: '0 0 6px 0', fontSize: '0.9375rem' }}>{detail.location.uri}</h3>
-          <p style={{ margin: '2px 0' }}>{detail.location.byteSize} bytes</p>
-          <p style={{ margin: '2px 0' }}>SHA-256: {detail.location.checksumSha256 ?? '미확인'}</p>
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginBottom: '6px' }}>
+            <h3 style={{ margin: 0, fontSize: '0.9375rem', overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
+              {detail.location.uri}
+            </h3>
+            {(extractInvUriVersion(detail.location.uri) || detail.observation?.locationVersion !== undefined) && (
+              <span
+                data-testid="inv-detail-version-badge"
+                style={{
+                  fontSize: '0.6875rem',
+                  fontWeight: 600,
+                  padding: '2px 6px',
+                  borderRadius: '4px',
+                  backgroundColor: 'var(--color-brand-subtle)',
+                  color: 'var(--color-brand-hover)',
+                  border: '1px solid var(--color-brand-hover)',
+                }}
+              >
+                {extractInvUriVersion(detail.location.uri)
+                  ? `v${extractInvUriVersion(detail.location.uri)}`
+                  : `rev ${detail.observation?.locationVersion}`}
+                {detail.observation?.locationVersion !== undefined && extractInvUriVersion(detail.location.uri)
+                  ? ` · rev ${detail.observation.locationVersion}`
+                  : ''}
+              </span>
+            )}
+          </div>
+          <p style={{ margin: '2px 0' }}>{detail.location.byteSize} bytes · kind: {detail.location.kind}</p>
+          <p style={{ margin: '2px 0', overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
+            SHA-256: <code data-testid="inv-detail-sha256">{detail.location.checksumSha256 ?? '미확인'}</code>
+          </p>
           <p style={{ margin: '2px 0' }}>현재 가용성: 미확인 · 실행 시 재검증 필요</p>
-          <p style={{ margin: '2px 0' }}>조회 시각: {detail.observation.observedAt}</p>
-          <p style={{ margin: '6px 0 2px 0', fontWeight: 600 }}>기록된 복제본 상태 (현재 파일 검사 결과가 아님)</p>
-          <ul style={{ margin: '2px 0', paddingLeft: '16px' }}>
-            {replicaStates.map((state) => (
-              <li key={state}>
-                {state}: {detail.observation.recordedStates[state]}
-              </li>
-            ))}
-          </ul>
-          <p style={{ margin: '4px 0 0 0' }}>전체 기록: {detail.observation.totalRecords}</p>
+          {detail.observation ? (
+            <>
+              <p style={{ margin: '2px 0' }}>조회 시각: {detail.observation.observedAt}</p>
+              <p style={{ margin: '6px 0 2px 0', fontWeight: 600 }}>기록된 복제본 상태 (현재 파일 검사 결과가 아님)</p>
+              <ul data-testid="inv-detail-replica-counts" style={{ margin: '2px 0', paddingLeft: '16px' }}>
+                {replicaStates.map((state) => (
+                  <li key={state}>
+                    {state}: {detail.observation!.recordedStates[state]}
+                  </li>
+                ))}
+              </ul>
+              <p style={{ margin: '4px 0 0 0' }}>전체 기록: {detail.observation.totalRecords}</p>
+            </>
+          ) : (
+            <div
+              role="alert"
+              data-testid="inv-replica-partial-error"
+              style={{
+                marginTop: '8px',
+                padding: '8px 10px',
+                borderRadius: '6px',
+                backgroundColor: 'var(--color-bg-surface)',
+                border: '1px solid var(--color-status-degraded)',
+                color: 'var(--color-status-degraded)',
+                fontSize: '0.75rem',
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '8px',
+              }}
+            >
+              <span>
+                ⚠️ 부분 실패 (복제본 상태 미확인): {detail.replicaError || '복제본 기록을 불러오지 못했습니다. 메타데이터만 표시합니다.'}
+              </span>
+              <button
+                type="button"
+                data-testid="inv-replica-retry-btn"
+                disabled={replicaRetrying}
+                onClick={() => void retryReplicaObservation()}
+                style={{
+                  padding: '4px 10px',
+                  fontSize: '0.75rem',
+                  borderRadius: '4px',
+                  border: '1px solid var(--color-status-degraded)',
+                  backgroundColor: 'var(--color-bg-subtle)',
+                  color: 'var(--color-status-degraded)',
+                  cursor: replicaRetrying ? 'not-allowed' : 'pointer',
+                }}
+              >
+                {replicaRetrying ? '재조회 중…' : '복제본 상태 다시 조회'}
+              </button>
+            </div>
+          )}
         </article>
       )}
 
       {/* 2. Address Bar & Namespace Tabs */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-        <form onSubmit={handleAddressSubmit} style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-          <span style={{ fontSize: '1.25rem' }}>📁</span>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', minWidth: 0, maxWidth: '100%' }}>
+        <form onSubmit={handleAddressSubmit} style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center', minWidth: 0, maxWidth: '100%' }}>
+          <span style={{ fontSize: '1.25rem', flexShrink: 0 }}>📁</span>
           <input
             data-testid="inv-address-bar"
             type="text"
@@ -625,7 +998,9 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
             onChange={(e) => setCurrentUri(e.target.value)}
             placeholder="inv://models/..."
             style={{
-              flex: 1,
+              flex: '1 1 160px',
+              minWidth: 0,
+              maxWidth: '100%',
               padding: '8px 12px',
               borderRadius: '6px',
               backgroundColor: 'var(--color-bg-subtle)',
@@ -633,6 +1008,7 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
               color: 'var(--color-text-primary)',
               fontSize: '0.8125rem',
               fontFamily: 'monospace',
+              boxSizing: 'border-box',
             }}
           />
           <button
@@ -647,13 +1023,14 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
               border: '1px solid transparent',
               borderRadius: '6px',
               cursor: 'pointer',
+              flexShrink: 0,
             }}
           >
             이동
           </button>
         </form>
 
-        <div style={{ display: 'flex', gap: '6px' }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', minWidth: 0, maxWidth: '100%' }}>
           {(['models', 'datasets', 'workspaces', 'artifacts'] as const).map((ns) => {
             const active = activeNamespace === ns;
             return (
@@ -685,15 +1062,19 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
             data-testid="workspace-checkout-bar"
             style={{
               display: 'flex',
+              flexWrap: 'wrap',
               gap: '8px',
               alignItems: 'center',
               padding: '8px 12px',
               backgroundColor: 'var(--color-bg-subtle)',
               borderRadius: '6px',
               border: '1px solid var(--color-border-subtle)',
+              minWidth: 0,
+              maxWidth: '100%',
+              boxSizing: 'border-box',
             }}
           >
-            <span style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>커널 체크아웃:</span>
+            <span style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', flexShrink: 0 }}>커널 체크아웃:</span>
             <input
               type="text"
               data-testid="checkout-id-input"
@@ -701,7 +1082,9 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
               onChange={(e) => setInputCheckoutId(e.target.value)}
               placeholder="체크아웃 ID (예: 55555555-5555-4555-8555-555555555555)"
               style={{
-                flex: 1,
+                flex: '1 1 160px',
+                minWidth: 0,
+                maxWidth: '100%',
                 padding: '4px 8px',
                 borderRadius: '4px',
                 backgroundColor: 'var(--color-bg-surface)',
@@ -709,6 +1092,7 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
                 color: 'var(--color-text-primary)',
                 fontSize: '0.75rem',
                 fontFamily: 'monospace',
+                boxSizing: 'border-box',
               }}
             />
             <button
@@ -736,6 +1120,7 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
                 color: (!projectId?.trim() || !runId?.trim() || !inputCheckoutId.trim()) ? 'var(--color-text-muted)' : 'var(--color-brand-primary-fg)',
                 border: (!projectId?.trim() || !runId?.trim() || !inputCheckoutId.trim()) ? '1px solid var(--color-border-subtle)' : '1px solid transparent',
                 cursor: (!projectId?.trim() || !runId?.trim() || !inputCheckoutId.trim()) ? 'not-allowed' : 'pointer',
+                flexShrink: 0,
               }}
             >
               {checkoutLoading ? '로딩 중...' : '체크아웃 파일 로드'}
@@ -769,9 +1154,9 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
       )}
 
       {/* 3. Main Split View: File List on Left, Detail & Integrity & Replicas on Right */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px', flex: 1 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))', gap: '16px', flex: 1, minWidth: 0, maxWidth: '100%' }}>
         {/* Left: Files Explorer */}
-        <div style={{ padding: '16px', backgroundColor: 'var(--color-bg-subtle)', borderRadius: '8px', border: '1px solid var(--color-border-subtle)' }}>
+        <div style={{ padding: '16px', backgroundColor: 'var(--color-bg-subtle)', borderRadius: '8px', border: '1px solid var(--color-border-subtle)', minWidth: 0, maxWidth: '100%', boxSizing: 'border-box' }}>
           <h3 style={{ fontSize: '0.875rem', fontWeight: 600, margin: '0 0 10px 0' }}>
             파일 목록 ({filteredFiles.length}개)
           </h3>
@@ -781,7 +1166,7 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
               네임스페이스에 등록된 파일이 없습니다.
             </p>
           ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', minWidth: 0 }}>
               {filteredFiles.map((file) => {
                 const isSelected = selectedFile?.uri === file.uri;
                 const healthy = file.replicas.filter((r) => r.status === 'healthy').length;
@@ -789,8 +1174,17 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
                 return (
                   <div
                     key={file.uri}
+                    role="button"
+                    tabIndex={0}
+                    aria-pressed={isSelected}
                     data-testid={`file-row-${file.uri}`}
                     onClick={() => handleSelectFile(file)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        handleSelectFile(file);
+                      }
+                    }}
                     onDoubleClick={() => onOpenFile?.(file)}
                     style={{
                       padding: '10px 12px',
@@ -799,13 +1193,17 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
                       border: isSelected ? '1px solid var(--color-brand-primary)' : '1px solid var(--color-border-subtle)',
                       cursor: 'pointer',
                       display: 'flex',
+                      flexWrap: 'wrap',
                       justifyContent: 'space-between',
                       alignItems: 'center',
+                      gap: '8px',
+                      minWidth: 0,
+                      maxWidth: '100%',
                     }}
                   >
-                    <div>
+                    <div style={{ minWidth: 0, flex: '1 1 140px', overflowWrap: 'anywhere' }}>
                       <div style={{ fontWeight: 600, fontSize: '0.8125rem' }}>{file.name}</div>
-                      <div style={{ fontSize: '0.6875rem', color: 'var(--color-text-muted)', fontFamily: 'monospace' }}>
+                      <div style={{ fontSize: '0.6875rem', color: 'var(--color-text-muted)', fontFamily: 'monospace', overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
                         {file.uri}
                       </div>
                     </div>
@@ -836,12 +1234,12 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
         {selectedFile && (
           <div
             data-testid="file-detail-pane"
-            style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}
+            style={{ display: 'flex', flexDirection: 'column', gap: '14px', minWidth: 0, maxWidth: '100%' }}
           >
             {/* File Metadata Card */}
-            <div style={{ padding: '16px', backgroundColor: 'var(--color-bg-subtle)', borderRadius: '8px', border: '1px solid var(--color-border-subtle)' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-                <h3 style={{ fontSize: '0.9375rem', fontWeight: 600, margin: 0 }}>{selectedFile.name}</h3>
+            <div style={{ padding: '16px', backgroundColor: 'var(--color-bg-subtle)', borderRadius: '8px', border: '1px solid var(--color-border-subtle)', minWidth: 0, maxWidth: '100%', boxSizing: 'border-box', overflowWrap: 'anywhere' }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px' }}>
+                <h3 style={{ fontSize: '0.9375rem', fontWeight: 600, margin: 0, overflowWrap: 'anywhere' }}>{selectedFile.name}</h3>
                 <span
                   data-testid="file-version-badge"
                   style={{
@@ -961,11 +1359,11 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
                   </span>
                 </div>
                 <div>
-                  카탈로그 기대 해시: <code data-testid="expected-hash" style={{ color: 'var(--color-status-active)' }}>{selectedFile.contentHash || '미등록'}</code>
+                  카탈로그 기대 해시: <code data-testid="expected-hash" style={{ color: 'var(--color-status-active)', overflowWrap: 'anywhere', wordBreak: 'break-word' }}>{selectedFile.contentHash || '미등록'}</code>
                 </div>
                 <div>
                   클라이언트 계산 해시:{' '}
-                  <code data-testid="calculated-hash" style={{ color: integrityState.status === 'verified' ? 'var(--color-status-online)' : 'var(--color-status-offline)' }}>
+                  <code data-testid="calculated-hash" style={{ color: integrityState.status === 'verified' ? 'var(--color-status-online)' : 'var(--color-status-offline)', overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
                     {integrityState.calculatedHash || '미계산'}
                   </code>
                 </div>
@@ -1173,7 +1571,7 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
                   </div>
                 </div>
               ) : (
-                <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center', minWidth: 0, maxWidth: '100%' }}>
                   <select
                     data-testid="repair-target-node-select"
                     value={targetNodeId || survivingNodes[0]?.id}
@@ -1186,6 +1584,8 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
                       border: '1px solid var(--color-border-subtle)',
                       color: 'var(--color-text-primary)',
                       fontSize: '0.75rem',
+                      maxWidth: '100%',
+                      minWidth: 0,
                     }}
                   >
                     {survivingNodes.map((n) => (
