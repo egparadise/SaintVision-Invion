@@ -2558,3 +2558,5 @@ PR 421 at 197ee4e3. Original header overflow corrected; Gemini owns long project
 PR 421 at 3eaa0580. Codex closed both project selector overflow and clipped navigation focus at 390 px, including the combined tree. [[2026-12-01_PR421_Independent_Review]]
 
 PR 422 at 58afac96. Gemini owns corrections to post-commit retry, canonical version display and binary digest preview. [[2026-12-01_PR422_Independent_Review]]
+
+PR 422 at 30569cab. Codex closed all three local findings on the standalone and combined fixtures. Live storage and landed verification remain open. [[2026-12-01_PR422_Independent_Review]]
