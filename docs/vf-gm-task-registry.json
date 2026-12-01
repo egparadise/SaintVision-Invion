@@ -1,0 +1,213 @@
+{
+  "version": "1.0.0",
+  "source": "ROADMAP-VIRTUAL-COMPUTER-001@1.0.0",
+  "track": "VF-GM",
+  "owner": "Gemini",
+  "acceptanceDenominator": 6,
+  "acceptedCards": 0,
+  "legacyProgressUnchanged": "3475/4800 (Nov 18 audit on 59f0a3c2; formal 2/48; roadmap baseline 2775/4800 unchanged)",
+  "cards": [
+    {
+      "id": "VF-GM-01",
+      "title": "Web Desktop Shell and navigation",
+      "owner": "Gemini",
+      "reviewer": "Codex",
+      "roadmapDependency": "API mock contract",
+      "roadmapPassEvidence": "responsive/accessibility tests",
+      "state": "review",
+      "dependsOn": [],
+      "implemented": true,
+      "locallyVerified": true,
+      "ciVerified": false,
+      "independentlyReviewed": false,
+      "operationallyAccepted": false,
+      "blockers": [
+        "independent-codex-review-pending",
+        "hosted-ci-verification-pending",
+        "user-device-manual-accessibility-and-live-api-acceptance-pending"
+      ],
+      "closedBlockers": [
+        {
+          "blocker": "no-machine-registry",
+          "closedAt": "0e15a9f3b0c63948852bf6de3d9c155689decedd",
+          "evidence": [
+            "docs/vf-gm-task-registry.json inventories all six VF-GM cards from ROADMAP-VIRTUAL-COMPUTER-001@1.0.0 with separate manifest docs/vf-gm-registry-manifest.json and checker tools/check_vf_gm_registry.py."
+          ],
+          "checksIn": "docs/vf-gm-registry-manifest.json"
+        }
+      ]
+    },
+    {
+      "id": "VF-GM-02",
+      "title": "My Computer / Resource Explorer",
+      "owner": "Gemini",
+      "reviewer": "Codex",
+      "roadmapDependency": "resource API",
+      "roadmapPassEvidence": "logical total + physical topology verification",
+      "state": "planned",
+      "dependsOn": [
+        "VF-GM-01"
+      ],
+      "implemented": true,
+      "locallyVerified": false,
+      "ciVerified": false,
+      "independentlyReviewed": false,
+      "operationallyAccepted": false,
+      "blockers": [
+        "roadmap-pass-evidence-logical-total-and-physical-topology-not-independently-accepted",
+        "live-resource-api-e2e-and-codex-review-pending"
+      ],
+      "closedBlockers": [
+        {
+          "blocker": "no-machine-registry",
+          "closedAt": "0e15a9f3b0c63948852bf6de3d9c155689decedd",
+          "evidence": [
+            "Inventoried in docs/vf-gm-task-registry.json and backed by docs/vf-gm-registry-manifest.json."
+          ],
+          "checksIn": "docs/vf-gm-registry-manifest.json"
+        }
+      ]
+    },
+    {
+      "id": "VF-GM-03",
+      "title": "File Explorer and inv:// UX",
+      "owner": "Gemini",
+      "reviewer": "Codex",
+      "roadmapDependency": "VF-CL-01",
+      "roadmapPassEvidence": "upload/version/error/partial failure E2E",
+      "state": "planned",
+      "dependsOn": [
+        "VF-GM-01",
+        "VF-CL-01"
+      ],
+      "implemented": true,
+      "locallyVerified": false,
+      "ciVerified": false,
+      "independentlyReviewed": false,
+      "operationallyAccepted": false,
+      "blockers": [
+        "roadmap-pass-evidence-upload-version-error-partial-failure-e2e-not-independently-accepted",
+        "live-storage-api-e2e-and-codex-review-pending"
+      ],
+      "closedBlockers": [
+        {
+          "blocker": "no-machine-registry",
+          "closedAt": "0e15a9f3b0c63948852bf6de3d9c155689decedd",
+          "evidence": [
+            "Inventoried in docs/vf-gm-task-registry.json and backed by docs/vf-gm-registry-manifest.json."
+          ],
+          "checksIn": "docs/vf-gm-registry-manifest.json"
+        }
+      ]
+    },
+    {
+      "id": "VF-GM-04",
+      "title": "Model Studio and shard/replica state",
+      "owner": "Gemini",
+      "reviewer": "Codex",
+      "roadmapDependency": "VF-CL-03",
+      "roadmapPassEvidence": "import/repair/run journey E2E",
+      "state": "planned",
+      "dependsOn": [
+        "VF-GM-01",
+        "VF-CL-03"
+      ],
+      "implemented": true,
+      "locallyVerified": false,
+      "ciVerified": false,
+      "independentlyReviewed": false,
+      "operationallyAccepted": false,
+      "blockers": [
+        "roadmap-pass-evidence-import-repair-run-journey-e2e-not-independently-accepted",
+        "live-model-registry-e2e-and-codex-review-pending"
+      ],
+      "closedBlockers": [
+        {
+          "blocker": "no-machine-registry",
+          "closedAt": "0e15a9f3b0c63948852bf6de3d9c155689decedd",
+          "evidence": [
+            "Inventoried in docs/vf-gm-task-registry.json and backed by docs/vf-gm-registry-manifest.json."
+          ],
+          "checksIn": "docs/vf-gm-registry-manifest.json"
+        }
+      ]
+    },
+    {
+      "id": "VF-GM-05",
+      "title": "Terminal/IDE/PowerShell/Bash session UX",
+      "owner": "Gemini",
+      "reviewer": "Codex",
+      "roadmapDependency": "PTY API",
+      "roadmapPassEvidence": "reconnect/expiry/permission E2E",
+      "state": "planned",
+      "dependsOn": [
+        "VF-GM-01"
+      ],
+      "implemented": true,
+      "locallyVerified": false,
+      "ciVerified": false,
+      "independentlyReviewed": false,
+      "operationallyAccepted": false,
+      "blockers": [
+        "roadmap-pass-evidence-reconnect-expiry-permission-e2e-not-independently-accepted",
+        "live-pty-api-e2e-and-codex-review-pending"
+      ],
+      "closedBlockers": [
+        {
+          "blocker": "no-machine-registry",
+          "closedAt": "0e15a9f3b0c63948852bf6de3d9c155689decedd",
+          "evidence": [
+            "Inventoried in docs/vf-gm-task-registry.json and backed by docs/vf-gm-registry-manifest.json."
+          ],
+          "checksIn": "docs/vf-gm-registry-manifest.json"
+        }
+      ]
+    },
+    {
+      "id": "VF-GM-06",
+      "title": "External HTTPS, browser matrix, rollback",
+      "owner": "Gemini",
+      "reviewer": "Codex",
+      "roadmapDependency": "W0~W4",
+      "roadmapPassEvidence": "real-browser acceptance report",
+      "state": "planned",
+      "dependsOn": [
+        "VF-GM-01",
+        "VF-GM-02",
+        "VF-GM-03",
+        "VF-GM-04",
+        "VF-GM-05"
+      ],
+      "implemented": true,
+      "locallyVerified": false,
+      "ciVerified": false,
+      "independentlyReviewed": false,
+      "operationallyAccepted": false,
+      "blockers": [
+        "roadmap-pass-evidence-real-browser-acceptance-report-not-independently-accepted",
+        "live-https-browser-matrix-and-operator-rollback-acceptance-pending"
+      ],
+      "closedBlockers": [
+        {
+          "blocker": "no-machine-registry",
+          "closedAt": "0e15a9f3b0c63948852bf6de3d9c155689decedd",
+          "evidence": [
+            "Inventoried in docs/vf-gm-task-registry.json and backed by docs/vf-gm-registry-manifest.json."
+          ],
+          "checksIn": "docs/vf-gm-registry-manifest.json"
+        }
+      ]
+    }
+  ],
+  "verifiedAgainst": {
+    "tree": "46b0a30bfbde6210d08b66c9df65f8eebb39555e",
+    "baseTree": "bdac371d22a32fa208052e2ce7f17a02dee5577f",
+    "ref": "agent/gemini/vf-gm-01-desktop-shell-registry",
+    "candidate": true,
+    "reverifyAt": "integration/all-agents-unified",
+    "routingReport": "db50377549443d5749dec5ad14247966fcb9dbfb",
+    "evidenceReceipt": "docs/vault/30_Development/Evidence/vf-gm-01/vf-gm-01-responsive-a11y-evidence.json",
+    "scope": "Mock-contract responsive layout and accessibility verification for VF-GM-01 (including product entry-point 390x844 Tab traversal, 9-point elementFromPoint unoccluded shortcut visibility, and bidirectional portal focus checks) plus six-card VF-GM machine registry baseline. No card is operationallyAccepted and acceptedCards stays 0."
+  },
+  "verifiedBy": "tools/check_vf_gm_registry.py"
+}
