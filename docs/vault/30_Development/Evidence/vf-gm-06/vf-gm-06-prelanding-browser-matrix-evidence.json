@@ -1,0 +1,543 @@
+{
+  "schemaVersion": "vf-gm-06-prelanding-browser-matrix-v1",
+  "generatedAtUtc": "2026-12-01T23:24:39.732522Z",
+  "honestyBoundary": {
+    "mockContractOnly": true,
+    "disposableLoopbackTls": true,
+    "realUserOrHardwareAcceptance": false,
+    "vfGm06Accepted": false
+  },
+  "distDir": "C:\\Users\\inviz\\AppData\\Roaming\\orca\\acp-temp\\antigravity\\run-Hz0RUD\\sv-vf-gm-06-combined-6pr\\apps\\web\\dist",
+  "discoveredBrowsers": {
+    "chrome": {
+      "label": "Google Chrome (Blink)",
+      "engine": "blink",
+      "driver": "playwright-chromium",
+      "executablePath": "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+      "installed": true
+    },
+    "edge": {
+      "label": "Microsoft Edge (Blink)",
+      "engine": "blink",
+      "driver": "playwright-chromium",
+      "executablePath": "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+      "installed": true
+    },
+    "chromium": {
+      "label": "Playwright Chromium (Blink)",
+      "engine": "blink",
+      "driver": "playwright-chromium",
+      "executablePath": "C:\\Users\\inviz\\AppData\\Local\\ms-playwright\\chromium-1234\\chrome-win64\\chrome.exe",
+      "installed": true
+    },
+    "firefox": {
+      "label": "Mozilla Firefox (Gecko)",
+      "engine": "gecko",
+      "driver": "webdriver-bidi",
+      "playwrightPatchedBinaryInstalled": false,
+      "executablePath": "C:\\Program Files\\Mozilla Firefox\\firefox.exe",
+      "installed": true
+    },
+    "webkit": {
+      "label": "WebKit / Safari",
+      "engine": "webkit",
+      "driver": "unavailable",
+      "executablePath": null,
+      "installed": false
+    }
+  },
+  "transportLayer": {
+    "httpHealthz": {
+      "status": 200,
+      "body": "OK"
+    },
+    "httpToHttpsRedirect": {
+      "status": 301,
+      "location": "https://127.0.0.1:62376/studio",
+      "pass": true
+    },
+    "tlsNegotiation": {
+      "version": "TLSv1.3",
+      "cipher": "TLS_AES_256_GCM_SHA384",
+      "pass": true
+    },
+    "unknownCaFailClosed": {
+      "rejected": true,
+      "error": "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: self signed certificate (_ssl.c:1007)"
+    },
+    "headersParity": {
+      "indexHtml": {
+        "status": 200,
+        "cacheControl": "no-cache, no-store, must-revalidate",
+        "hsts": "max-age=31536000; includeSubDomains",
+        "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' https://idp.sv.lan; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self';",
+        "xContentTypeOptions": "nosniff",
+        "xFrameOptions": "DENY"
+      },
+      "authConfig": {
+        "status": 200,
+        "cacheControl": "no-cache, no-store, must-revalidate",
+        "hsts": "max-age=31536000; includeSubDomains",
+        "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' https://idp.sv.lan; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self';",
+        "xContentTypeOptions": "nosniff",
+        "xFrameOptions": "DENY"
+      },
+      "callback": {
+        "status": 200,
+        "cacheControl": "no-store",
+        "hsts": "max-age=31536000; includeSubDomains",
+        "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' https://idp.sv.lan; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self';",
+        "xContentTypeOptions": "nosniff",
+        "xFrameOptions": "DENY"
+      },
+      "hashedAsset": {
+        "status": 200,
+        "cacheControl": "public, immutable",
+        "hsts": "max-age=31536000; includeSubDomains",
+        "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' https://idp.sv.lan; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self';",
+        "xContentTypeOptions": "nosniff",
+        "xFrameOptions": "DENY"
+      },
+      "missingStaticJs": {
+        "status": 404,
+        "cacheControl": null,
+        "hsts": "max-age=31536000; includeSubDomains",
+        "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' https://idp.sv.lan; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self';",
+        "bodySnippet": "Static file not found"
+      },
+      "fixtureError404": {
+        "status": 404,
+        "cacheControl": "no-store",
+        "hsts": "max-age=31536000; includeSubDomains",
+        "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' https://idp.sv.lan; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self';",
+        "bodySnippet": "{\"type\": \"about:blank\", \"title\": \"Not Found\", \"status\": 404, \"code\": \"FIXTURE-404\", \"category\": \"FIXTURE\", \"detail\": \"Fixture 404 preserved\", \"retryable\": false"
+      },
+      "fixtureError503": {
+        "status": 503,
+        "cacheControl": "no-store",
+        "hsts": "max-age=31536000; includeSubDomains",
+        "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' https://idp.sv.lan; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self';",
+        "bodySnippet": "{\"type\": \"about:blank\", \"title\": \"Service Unavailable\", \"status\": 503, \"code\": \"not_ready\", \"category\": \"SYS\", \"detail\": \"Fixture 503 preserved\", \"retryable\": t"
+      }
+    }
+  },
+  "browserMatrix": {
+    "chrome": {
+      "browser": "chrome",
+      "executablePath": "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+      "tlsPinMode": "spki-pin-only (--ignore-certificate-errors-spki-list)",
+      "version": "158.0.8127.37",
+      "strictPortalCspProbe": {
+        "profile": "deploy/intranet/portal/security-headers.conf",
+        "loginRendered": false,
+        "rootHtmlLength": 0,
+        "whiteScreened": true,
+        "pageErrors": [
+          "Evaluating a string as JavaScript violates the following Content Security Policy directive because 'unsafe-eval' is not an allowed source of script: script-src 'self'\".\n"
+        ],
+        "consoleErrors": [
+          "Error compiling schema, function code: const schema1 = scope.schema[1];const schema2 = scope.schema[2];const schema3 = scope.schema[3];const schema5 = scope.schema[4];const pattern0 = scope.pattern[0];const pattern1 = scope.pattern[1];return function validate1",
+          "Error compiling schema, function code: const schema1 = scope.schema[1];const schema2 = scope.schema[2];const schema3 = scope.schema[3];const schema5 = scope.schema[4];const pattern0 = scope.pattern[0];const pattern1 = scope.pattern[1];return function validate1",
+          "Failed to load resource: the server responded with a status of 404 (Not Found)"
+        ],
+        "cspViolationCount": 2,
+        "cspViolationsSample": [
+          {
+            "violatedDirective": "script-src",
+            "effectiveDirective": "script-src",
+            "blockedURI": "eval",
+            "sourceFile": "https://127.0.0.1:62376/assets/index-DkuxUw2g.js",
+            "lineNumber": 29,
+            "columnNumber": 27394
+          },
+          {
+            "violatedDirective": "script-src",
+            "effectiveDirective": "script-src",
+            "blockedURI": "eval",
+            "sourceFile": "https://127.0.0.1:62376/assets/index-DkuxUw2g.js",
+            "lineNumber": 29,
+            "columnNumber": 27394
+          }
+        ]
+      },
+      "baselineHttpsMatrix": {
+        "profile": "apps/web/security-headers.conf",
+        "pkceExchanges": [
+          "valid_pkce_s256"
+        ],
+        "storageAfterLogin": {
+          "localStorageLength": 0,
+          "sessionStorageLength": 0,
+          "cacheKeys": [
+            "saintvision-portal-v1.0.0"
+          ],
+          "cacheEntries": {
+            "saintvision-portal-v1.0.0": []
+          }
+        },
+        "s11ReleaseCandidate": {
+          "unexposedNoticeVisible": true,
+          "rollbackExecuted": true,
+          "actionNotice": "✔ [모의 시뮬레이션] AC-11 롤백 절차 검증 완료: 로컬 활성 버전이 [v1.0.0-rc.1] (Build 39699e9)로 전환되었습니다. (백엔드 릴리스 제어 API 미노출 상태로 실제 인프라 및 CDN 캐시 미반영)"
+        },
+        "s12IntranetDeployment": {
+          "unexposedNoticeVisible": true,
+          "releaseManifestApiHits": 1,
+          "releaseManifestDetailApiHits": 1,
+          "serverReleaseIdRendered": true
+        },
+        "webDesktop": {
+          "darkMetrics": {
+            "theme": "dark",
+            "bodyContrast": 18.59,
+            "docScrollWidth": 1440,
+            "innerWidth": 1440
+          },
+          "lightMetrics": {
+            "theme": "light",
+            "bodyContrast": 17.06,
+            "docScrollWidth": 1440,
+            "innerWidth": 1440
+          },
+          "mobile390Metrics": {
+            "theme": "dark",
+            "bodyContrast": 18.59,
+            "docScrollWidth": 390,
+            "innerWidth": 390
+          },
+          "mobileZeroOverflow": true,
+          "vfGm02NodeCertApiHits": 1,
+          "vfGm02Observed": true,
+          "vfGm03StorageApiHits": 1,
+          "vfGm03Observed": true,
+          "vfGm04ModelStudioVisible": true,
+          "vfGm05TerminalTicketPosts": 1,
+          "vfGm05RealWssHandshakes": [
+            {
+              "path": "/v1/workspaces/wsp_vfgm06_win01/terminals/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+              "subprotocol": "inv-terminal-v1",
+              "sessionId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+              "ticketVerified": true,
+              "echoedInput": false
+            }
+          ]
+        },
+        "pageErrors": [],
+        "consoleErrors": [],
+        "passed": true
+      }
+    },
+    "edge": {
+      "browser": "edge",
+      "executablePath": "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+      "tlsPinMode": "spki-pin-only (--ignore-certificate-errors-spki-list)",
+      "version": "158.0.4370.45",
+      "strictPortalCspProbe": {
+        "profile": "deploy/intranet/portal/security-headers.conf",
+        "loginRendered": false,
+        "rootHtmlLength": 0,
+        "whiteScreened": true,
+        "pageErrors": [
+          "Evaluating a string as JavaScript violates the following Content Security Policy directive because 'unsafe-eval' is not an allowed source of script: script-src 'self'\".\n"
+        ],
+        "consoleErrors": [
+          "Error compiling schema, function code: const schema1 = scope.schema[1];const schema2 = scope.schema[2];const schema3 = scope.schema[3];const schema5 = scope.schema[4];const pattern0 = scope.pattern[0];const pattern1 = scope.pattern[1];return function validate1",
+          "Error compiling schema, function code: const schema1 = scope.schema[1];const schema2 = scope.schema[2];const schema3 = scope.schema[3];const schema5 = scope.schema[4];const pattern0 = scope.pattern[0];const pattern1 = scope.pattern[1];return function validate1",
+          "Failed to load resource: the server responded with a status of 404 (Not Found)"
+        ],
+        "cspViolationCount": 2,
+        "cspViolationsSample": [
+          {
+            "violatedDirective": "script-src",
+            "effectiveDirective": "script-src",
+            "blockedURI": "eval",
+            "sourceFile": "https://127.0.0.1:62376/assets/index-DkuxUw2g.js",
+            "lineNumber": 29,
+            "columnNumber": 27394
+          },
+          {
+            "violatedDirective": "script-src",
+            "effectiveDirective": "script-src",
+            "blockedURI": "eval",
+            "sourceFile": "https://127.0.0.1:62376/assets/index-DkuxUw2g.js",
+            "lineNumber": 29,
+            "columnNumber": 27394
+          }
+        ]
+      },
+      "baselineHttpsMatrix": {
+        "profile": "apps/web/security-headers.conf",
+        "pkceExchanges": [
+          "valid_pkce_s256"
+        ],
+        "storageAfterLogin": {
+          "localStorageLength": 0,
+          "sessionStorageLength": 0,
+          "cacheKeys": [
+            "saintvision-portal-v1.0.0"
+          ],
+          "cacheEntries": {
+            "saintvision-portal-v1.0.0": []
+          }
+        },
+        "s11ReleaseCandidate": {
+          "unexposedNoticeVisible": true,
+          "rollbackExecuted": true,
+          "actionNotice": "✔ [모의 시뮬레이션] AC-11 롤백 절차 검증 완료: 로컬 활성 버전이 [v1.0.0-rc.1] (Build 39699e9)로 전환되었습니다. (백엔드 릴리스 제어 API 미노출 상태로 실제 인프라 및 CDN 캐시 미반영)"
+        },
+        "s12IntranetDeployment": {
+          "unexposedNoticeVisible": true,
+          "releaseManifestApiHits": 1,
+          "releaseManifestDetailApiHits": 1,
+          "serverReleaseIdRendered": true
+        },
+        "webDesktop": {
+          "darkMetrics": {
+            "theme": "dark",
+            "bodyContrast": 18.59,
+            "docScrollWidth": 1440,
+            "innerWidth": 1440
+          },
+          "lightMetrics": {
+            "theme": "light",
+            "bodyContrast": 17.06,
+            "docScrollWidth": 1440,
+            "innerWidth": 1440
+          },
+          "mobile390Metrics": {
+            "theme": "dark",
+            "bodyContrast": 18.59,
+            "docScrollWidth": 390,
+            "innerWidth": 390
+          },
+          "mobileZeroOverflow": true,
+          "vfGm02NodeCertApiHits": 1,
+          "vfGm02Observed": true,
+          "vfGm03StorageApiHits": 1,
+          "vfGm03Observed": true,
+          "vfGm04ModelStudioVisible": true,
+          "vfGm05TerminalTicketPosts": 1,
+          "vfGm05RealWssHandshakes": [
+            {
+              "path": "/v1/workspaces/wsp_vfgm06_win01/terminals/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+              "subprotocol": "inv-terminal-v1",
+              "sessionId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+              "ticketVerified": true,
+              "echoedInput": false
+            }
+          ]
+        },
+        "pageErrors": [],
+        "consoleErrors": [],
+        "passed": true
+      }
+    },
+    "chromium": {
+      "browser": "chromium",
+      "executablePath": "C:\\Users\\inviz\\AppData\\Local\\ms-playwright\\chromium-1234\\chrome-win64\\chrome.exe",
+      "tlsPinMode": "spki-pin-only (--ignore-certificate-errors-spki-list)",
+      "version": "151.0.7922.34",
+      "strictPortalCspProbe": {
+        "profile": "deploy/intranet/portal/security-headers.conf",
+        "loginRendered": false,
+        "rootHtmlLength": 0,
+        "whiteScreened": true,
+        "pageErrors": [
+          "Evaluating a string as JavaScript violates the following Content Security Policy directive because 'unsafe-eval' is not an allowed source of script: script-src 'self'\".\n"
+        ],
+        "consoleErrors": [
+          "Error compiling schema, function code: const schema1 = scope.schema[1];const schema2 = scope.schema[2];const schema3 = scope.schema[3];const schema5 = scope.schema[4];const pattern0 = scope.pattern[0];const pattern1 = scope.pattern[1];return function validate1",
+          "Error compiling schema, function code: const schema1 = scope.schema[1];const schema2 = scope.schema[2];const schema3 = scope.schema[3];const schema5 = scope.schema[4];const pattern0 = scope.pattern[0];const pattern1 = scope.pattern[1];return function validate1",
+          "Failed to load resource: the server responded with a status of 404 (Not Found)"
+        ],
+        "cspViolationCount": 2,
+        "cspViolationsSample": [
+          {
+            "violatedDirective": "script-src",
+            "effectiveDirective": "script-src",
+            "blockedURI": "eval",
+            "sourceFile": "https://127.0.0.1:62376/assets/index-DkuxUw2g.js",
+            "lineNumber": 29,
+            "columnNumber": 27394
+          },
+          {
+            "violatedDirective": "script-src",
+            "effectiveDirective": "script-src",
+            "blockedURI": "eval",
+            "sourceFile": "https://127.0.0.1:62376/assets/index-DkuxUw2g.js",
+            "lineNumber": 29,
+            "columnNumber": 27394
+          }
+        ]
+      },
+      "baselineHttpsMatrix": {
+        "profile": "apps/web/security-headers.conf",
+        "pkceExchanges": [
+          "valid_pkce_s256"
+        ],
+        "storageAfterLogin": {
+          "localStorageLength": 0,
+          "sessionStorageLength": 0,
+          "cacheKeys": [
+            "saintvision-portal-v1.0.0"
+          ],
+          "cacheEntries": {
+            "saintvision-portal-v1.0.0": []
+          }
+        },
+        "s11ReleaseCandidate": {
+          "unexposedNoticeVisible": true,
+          "rollbackExecuted": true,
+          "actionNotice": "✔ [모의 시뮬레이션] AC-11 롤백 절차 검증 완료: 로컬 활성 버전이 [v1.0.0-rc.1] (Build 39699e9)로 전환되었습니다. (백엔드 릴리스 제어 API 미노출 상태로 실제 인프라 및 CDN 캐시 미반영)"
+        },
+        "s12IntranetDeployment": {
+          "unexposedNoticeVisible": true,
+          "releaseManifestApiHits": 1,
+          "releaseManifestDetailApiHits": 1,
+          "serverReleaseIdRendered": true
+        },
+        "webDesktop": {
+          "darkMetrics": {
+            "theme": "dark",
+            "bodyContrast": 18.59,
+            "docScrollWidth": 1440,
+            "innerWidth": 1440
+          },
+          "lightMetrics": {
+            "theme": "light",
+            "bodyContrast": 17.06,
+            "docScrollWidth": 1440,
+            "innerWidth": 1440
+          },
+          "mobile390Metrics": {
+            "theme": "dark",
+            "bodyContrast": 18.59,
+            "docScrollWidth": 390,
+            "innerWidth": 390
+          },
+          "mobileZeroOverflow": true,
+          "vfGm02NodeCertApiHits": 1,
+          "vfGm02Observed": true,
+          "vfGm03StorageApiHits": 1,
+          "vfGm03Observed": true,
+          "vfGm04ModelStudioVisible": true,
+          "vfGm05TerminalTicketPosts": 1,
+          "vfGm05RealWssHandshakes": [
+            {
+              "path": "/v1/workspaces/wsp_vfgm06_win01/terminals/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+              "subprotocol": "inv-terminal-v1",
+              "sessionId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+              "ticketVerified": true,
+              "echoedInput": false
+            }
+          ]
+        },
+        "pageErrors": [],
+        "consoleErrors": [],
+        "passed": true
+      }
+    },
+    "firefox": {
+      "browser": "firefox",
+      "executablePath": "C:\\Program Files\\Mozilla Firefox\\firefox.exe",
+      "driver": "native-w3c-webdriver-bidi",
+      "tlsPinMode": "bidi-acceptInsecureCerts-ephemeral-loopback (Windows NSS certutil absent; unknown-CA rejection verified separately in transport check)",
+      "version": "Firefox/127.0",
+      "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:127.0) Gecko/20100101 Firefox/127.0",
+      "strictPortalCspProbe": {
+        "profile": "deploy/intranet/portal/security-headers.conf",
+        "loginRendered": false,
+        "rootHtmlLength": 0,
+        "whiteScreened": true,
+        "logErrors": [
+          "Error compiling schema, function code: const schema1 = scope.schema[1];const schema2 = scope.schema[2];const schema3 = scope.schema[3];const schema5 = scope.schema[4];const pattern0 = scope.pattern[0];const pattern1 = scope.pattern[1];return function validate1",
+          "Error compiling schema, function code: const schema1 = scope.schema[1];const schema2 = scope.schema[2];const schema3 = scope.schema[3];const schema5 = scope.schema[4];const pattern0 = scope.pattern[0];const pattern1 = scope.pattern[1];return function validate1",
+          "EvalError: call to Function() blocked by CSP",
+          "Content-Security-Policy: 다음 지시자를 위반하기 때문에 페이지 설정에서 JavaScript 평가(script-src)가 실행되지 않도록 차단했습니다: “script-src 'self'” ('unsafe-eval' 누락)",
+          "Content-Security-Policy: 다음 지시자를 위반하기 때문에 페이지 설정에서 JavaScript 평가(script-src)가 실행되지 않도록 차단했습니다: “script-src 'self'” ('unsafe-eval' 누락)"
+        ],
+        "cspViolationCount": 2,
+        "cspViolationsSample": [
+          {
+            "violatedDirective": "script-src",
+            "effectiveDirective": "script-src",
+            "blockedURI": "eval",
+            "sourceFile": "https://127.0.0.1:62376/assets/index-DkuxUw2g.js",
+            "lineNumber": 29
+          },
+          {
+            "violatedDirective": "script-src",
+            "effectiveDirective": "script-src",
+            "blockedURI": "eval",
+            "sourceFile": "https://127.0.0.1:62376/assets/index-DkuxUw2g.js",
+            "lineNumber": 29
+          }
+        ]
+      },
+      "baselineHttpsMatrix": {
+        "profile": "apps/web/security-headers.conf",
+        "pkceExchanges": [
+          "valid_pkce_s256"
+        ],
+        "storageAfterLogin": {
+          "localStorageLength": 0,
+          "sessionStorageLength": 0
+        },
+        "s11ReleaseCandidate": {
+          "unexposedNoticeVisible": true,
+          "rollbackExecuted": true
+        },
+        "s12IntranetDeployment": {
+          "unexposedNoticeVisible": true,
+          "releaseManifestApiHits": 1,
+          "releaseManifestDetailApiHits": 1,
+          "serverReleaseIdRendered": true
+        },
+        "webDesktop": {
+          "mobile390Metrics": {
+            "docScrollWidth": 390,
+            "innerWidth": 390
+          },
+          "mobileZeroOverflow": true,
+          "vfGm02NodeCertApiHits": 1,
+          "vfGm03StorageApiHits": 1,
+          "vfGm05TerminalTicketPosts": 1,
+          "vfGm05RealWssHandshakes": [
+            {
+              "path": "/v1/workspaces/wsp_vfgm06_win01/terminals/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+              "subprotocol": "inv-terminal-v1",
+              "sessionId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+              "ticketVerified": true,
+              "echoedInput": false
+            }
+          ]
+        },
+        "logErrors": [],
+        "passed": true
+      }
+    },
+    "webkit": {
+      "browser": "webkit",
+      "status": "not_installed",
+      "reason": "WebKit/Safari unavailable on Windows host without Playwright WebKit binary or macOS"
+    }
+  },
+  "summary": {
+    "executedBrowsers": [
+      "chrome:158.0.8127.37",
+      "edge:158.0.4370.45",
+      "chromium:151.0.7922.34",
+      "firefox:Firefox/127.0"
+    ],
+    "unexecutedEngines": [
+      "webkit"
+    ],
+    "baselineHttpsAllExecutedBrowsersPassed": true,
+    "strictPortalCspBlockingBrowsers": [
+      "chrome",
+      "edge",
+      "chromium",
+      "firefox"
+    ]
+  }
+}
