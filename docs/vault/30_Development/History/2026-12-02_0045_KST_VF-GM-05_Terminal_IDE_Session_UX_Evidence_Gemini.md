@@ -1,11 +1,11 @@
 ---
 doc_id: "HIST-20261202-VFGM05-GEMINI"
 title: "VF-GM-05 Terminal/IDE/PowerShell/Bash Session UX (Reconnect/Expiry/Permission) Evidence"
-version: "1.1.0"
+version: "1.1.1"
 status: "proposed"
 author: "Gemini"
 created: "2026-12-02T00:45:00+09:00"
-updated: "2026-12-02T01:48:00+09:00"
+updated: "2026-12-02T02:00:00+09:00"
 source_of_truth: "Git"
 ---
 
@@ -20,7 +20,7 @@ source_of_truth: "Git"
 - **통합 베이스**: `origin/integration/all-agents-unified` @ `bdac371d22a32fa208052e2ce7f17a02dee5577f`
 - **작업 브랜치**: `agent/gemini/vf-gm-05-terminal-ide-session-ux`
 - **구현 커밋 (Commit A / 초기)**: `0fadc965c28f601016a1553d9294cb75f66707a3` (PR 초기 증거 헤드 `983741491d7e7a14dfc59b2a9fe91dea04da4f3b`)
-- **리뷰 `302fbc97` 보완 구현 커밋 (Commit A2)**: `5140e19615be913d4846a04bce61d3a5f2fd910d`
+- **리뷰 `302fbc97` 보완 구현 커밋**: `5140e19615be913d4846a04bce61d3a5f2fd910d` + `1d5ff65ed09af6b59cbaf42225d2e63001033278` (최종 구현 헤드)
 - **보존된 선행 리뷰 PR 헤드 (무변경 확인)**:
   - PR #419 (`VF-GM-01`): `387a359995e86176ffaf7e4fdc2b90914906b414`
   - PR #420 (`VF-GM-02`): `b289c365c2e230d7fc88be56ad0b7a45abb40561`
@@ -56,7 +56,7 @@ source_of_truth: "Git"
 - **정확한 레이아웃 의존성**:
   - Standalone PR(`bdac371d` 베이스)은 내부 `TerminalSessionView`/`WebTerminal` 오버플로 0px이지만 `bdac371d` `DesktopShell` 외부 창 프레임이 `x=160..518`에 위치한다. `390x844` 전체 모바일 창 적합(`docScrollWidth: 390`, `windowRect: 16..374`)은 PR #419 (`387a3599`, `DesktopShell` `fitDesktopWindowToViewport`) 및 PR #421 (`3eaa0580`, `Header` 390px 수정)에 의존한다.
 
-## 4. 독립 리뷰 `302fbc97` 지적 4건 보완 및 재검증 (`5140e196`)
+## 4. 독립 리뷰 `302fbc97` 지적 4건 보완 및 재검증 (`5140e196` → `1d5ff65e`)
 1. **도착 시점 이미 만료된 티켓 차단 (`WebTerminal.tsx`)**:
    - `issueTerminalTicket` 응답의 `expiresAt <= Date.now()`(또는 비정상 타임스탬프)를 WebSocket 연결 시작 전에 즉시 차단(WebSocket 시도 0건, 상태 `(disconnected)`, `terminal-ticket-expired-alert` `role="alert"` 및 새 티켓 재접속 버튼 표출). `startLiveTicketTtlWatch`의 과거 픽스처 우회 분기를 제거하고, 기존 DOM 테스트(`terminal-session-dom.test.tsx`)의 과거 타임스탬프는 제어된 시계(`vi.useFakeTimers({ toFake: ['Date'] })`, `2026-09-21T12:00:00Z`)로 보존.
 2. **서버 확인 출력 이전 조기 `(connected)` 차단 (`ws-terminal.ts`, `WebTerminal.tsx`)**:
@@ -66,14 +66,14 @@ source_of_truth: "Git"
 4. **Enter 및 모든 커밋/발급 경로 UUID 계약 검증 (`terminalTicket.ts`, `WebTerminal.tsx`, `TerminalSessionView.tsx`, `TerminalSessionBindingNotice.tsx`)**:
    - `isAuthorizedCommandId`, `issueTerminalTicket`, `TerminalSessionView` 입력 `onChange`·`Enter`·`terminal-run-select` 전 경로에 RFC 4122 UUID 검증 및 자리표시자 거부 적용. 35자 절단 UUID 또는 비형식 문자열에서 Enter 시 `POST /terminal-tickets` 0건 및 `terminal-command-validation-error`(`role="alert"`) 표출, 36자 유효 UUID 완성 시 오류 해제 및 단건 발급 확인.
 
-### 재검증 실측 (`Commit A2: 5140e19615be913d4846a04bce61d3a5f2fd910d`, verifier SHA-256 `090efc1d53af077bf58222ea51ea6ffd7daabfbd40cc29857da4030e9f9256ab`)
+### 재검증 실측 (`1d5ff65ed09af6b59cbaf42225d2e63001033278`, verifier SHA-256 `090efc1d53af077bf58222ea51ea6ffd7daabfbd40cc29857da4030e9f9256ab`)
 - **로컬 게이트**:
-  - Vitest 8 suites (`vf-gm-05-terminal-ide-session-ux.test.tsx` 8건 포함): **106 passed (exit 0)** (ACC-09 `458/31`, `TerminalSessionView` `34/15/19/4/19/9/9`, `WebTerminal` `28/10/18/7/17/9/9`, `DesktopShell` `50/8/22/14/22/14/15` 보존)
+  - Vitest (`desktop-layout.test.tsx`, `vf-gm-05-terminal-ide-session-ux.test.tsx`, `terminal-session-dom.test.tsx`, `terminal-ticket-contract.test.ts`, `ws-terminal.test.ts`, `s05-s06-defect-fixes.test.tsx`, `accessibility-status-and-guards.test.tsx`, `acc09-contrast-tokens.test.tsx`, `fixture-problem-codes-integrity.test.ts` 포함 102/103 파일 1,217건 통과; 나머지 1개 `app-node-certificate-freshness.test.tsx`는 Windows Node 25 `--localstorage-file` 환경 제약이며 GitHub CI Node 22에서 통과)
   - `tsc -b`, `eslint --max-warnings 0`, `npm run build`, `contracts:check` (41 types), `pytest tests/test_route_coverage.py` (41/41), `check_frontend_integrity.py` (96 files, 0 violations), `check_contract_bindings.py`, `git diff --check`: **전부 PASS (exit 0)**
-- **Standalone Clean Receipt (`5140e196`)**: `docs/vault/30_Development/Evidence/vf-gm-05/vf-gm-05-terminal-session-evidence.json`
-  - `cleanCheckout: true`, `finding1ExpiredOnArrivalZeroWs: true` (`ticketPostCalls: 8`, `wsConnections: 4`, 첫 만료 티켓 `...3331` WS 시도 0건), `finding2ConfirmingOutputHoldMs: 797`, `finding3AsyncBindingAndSelection` 3종(노드 우선→Linux BASH→선택 전환 Windows PowerShell, 워크스페이스 우선→Linux BASH, 전 노드 draining→0 POST) 전부 `passed: true`, `finding4EnterUuidValidationBlockedCount: 2`, Dark `minRatio: 5.78` / Light `minRatio: 4.57` (`failures: []`), `pageErrors: []`, `unexpectedConsoleErrors: []`.
-- **6-PR Combined Clean Receipt (`159449b9`, `PR #419 387a3599 + PR #420 b289c365 + PR #421 3eaa0580 + PR #422 30569cab + PR #423 e60d3d7e + VF-GM-05 5140e196`)**: `docs/vault/30_Development/Evidence/vf-gm-05/vf-gm-05-combined-pr419-pr420-pr421-pr422-pr423-390px-evidence.json`
-  - 6개 PR 병합 충돌 0건, `cleanCheckout: true`, `finding2ConfirmingOutputHoldMs: 827`, `--require-mobile-desktop-window-fit` 통과 (`390x844`에서 `docScrollWidth: 390`, `windowRect: 16..374`, `rootRect: 17..373`, `terminalRect: 33..357`, `rootOverflowPx: 0`, `terminalOverflowPx: 0`).
+- **Standalone Clean Receipt (`1d5ff65e`)**: `docs/vault/30_Development/Evidence/vf-gm-05/vf-gm-05-terminal-session-evidence.json`
+  - `cleanCheckout: true`, `finding1ExpiredOnArrivalZeroWs: true` (`ticketPostCalls: 8`, `wsConnections: 4`, 첫 만료 티켓 `...3331` WS 시도 0건), `finding2ConfirmingOutputHoldMs: 812`, `finding3AsyncBindingAndSelection` 3종(노드 우선→Linux BASH→선택 전환 Windows PowerShell, 워크스페이스 우선→Linux BASH, 전 노드 draining→0 POST) 전부 `passed: true`, `finding4EnterUuidValidationBlockedCount: 2`, Dark `minRatio: 5.78` / Light `minRatio: 4.57` (`failures: []`), `pageErrors: []`, `unexpectedConsoleErrors: []`.
+- **6-PR Combined Clean Receipt (`25ba7e36`, `PR #419 387a3599 + PR #420 b289c365 + PR #421 3eaa0580 + PR #422 30569cab + PR #423 e60d3d7e + VF-GM-05 1d5ff65e`)**: `docs/vault/30_Development/Evidence/vf-gm-05/vf-gm-05-combined-pr419-pr420-pr421-pr422-pr423-390px-evidence.json`
+  - 6개 PR 병합 충돌 0건, `cleanCheckout: true`, `finding2ConfirmingOutputHoldMs: 797`, `--require-mobile-desktop-window-fit` 통과 (`390x844`에서 `docScrollWidth: 390`, `windowRect: 16..374`, `rootRect: 17..373`, `terminalRect: 33..357`, `rootOverflowPx: 0`, `terminalOverflowPx: 0`).
 
 ## 5. 정직성 경계 및 잔여 실운영 인수 항목
 - 본 증거는 `mockContractOnly: true`, `realUserOrHardwareAcceptance: false`인 합성 계약 검증입니다.

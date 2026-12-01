@@ -2,7 +2,7 @@
   "schemaVersion": "1.1.0",
   "scope": "vf-gm-05-terminal-ide-session-ux",
   "cardId": "VF-GM-05",
-  "generatedAtUtc": "2026-12-01T16:45:49.164951+00:00",
+  "generatedAtUtc": "2026-12-01T16:58:15.923685+00:00",
   "status": "PASS_MOCK_CONTRACT_BROWSER_VERIFICATION",
   "honestyBoundary": {
     "mockContractOnly": true,
@@ -10,7 +10,7 @@
     "notes": "Verified through real Vite product entry and Chromium with Draft 2020-12 JSON-Schema-validated synthetic HTTP/WebSocket fixtures. Live control-plane mTLS Node PTY and real operator-device acceptance remain unverified."
   },
   "provenance": {
-    "sourceRevision": "5140e19615be913d4846a04bce61d3a5f2fd910d",
+    "sourceRevision": "1d5ff65ed09af6b59cbaf42225d2e63001033278",
     "cleanCheckout": true,
     "dirtyPaths": [],
     "toolPath": "tools/verify_vf_gm_05_terminal_session_browser.py",
@@ -53,12 +53,12 @@
     ],
     "serverClosed4403Count": 1,
     "expiredOnArrivalChecked": true,
-    "confirmationHoldMs": 797,
+    "confirmationHoldMs": 812,
     "enterValidationBlockedCount": 2
   },
   "reviewRegressions302fbc97": {
     "finding1ExpiredOnArrivalZeroWs": true,
-    "finding2ConfirmingOutputHoldMs": 797,
+    "finding2ConfirmingOutputHoldMs": 812,
     "finding3AsyncBindingAndSelection": {
       "nodesFirstThenLinuxWorkspaceAndSelectionChange": {
         "passed": true,
