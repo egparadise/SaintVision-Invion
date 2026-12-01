@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.153"
+version: "1.2.154"
 status: "review"
 author: "Claude"
-updated: "2026-12-02T06:48:00+09:00"
+updated: "2026-12-02T08:12:00+09:00"
 
 
 
@@ -12,6 +12,19 @@ updated: "2026-12-02T06:48:00+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-02 S01-BE·S01-ST U1–U6 운영자 receipt 재확인 (Claude 직접 기록)
+
+- **작업** (task_90625a496553): 지정 증거 기록(registry v1.0.1, S01 합격조건표, Codex 0c737025 S01 선행조건 검증, supervision u2-u4-confirmation, fleet5 inventory 대조, 공유 Obsidian, main tree `.work`)에서 0c737025(03:37 KST) 이후 새 U1–U6 운영자 receipt를 찾았다. 새 receipt, 승인된 inventory, IdP·CA·DNS 입력, storage attestation은 없다. `INV_S01_*` 입력도 설정되어 있지 않다.
+- **검증**: unified bdac371d와 동일한 `tools/s01_readiness_preflight.py`를 INV_* 입력을 모두 제거하고 scratch 출력으로 실행했다. exit 2, overallStatus BLOCKED, readOnly·redacted true, 9개 check 모두 입력 부재로 BLOCKED, U1–U6 모두 `input-blocked`. live 관측과 live 변경은 0건이다.
+- **부족한 입력과 담당**:
+  - U1·U5: ADR-100 topology(worker 4 + CP 겸 Node 1을 한 번 셈)에 맞는 보호 5-slot inventory(측정 NTP, 자원·폴더 허용 포함)와 LAN state. 사용자/운영자와 장비 소유자가 제공하고, Claude가 inventory 증거를 관리한다.
+  - U2: 승인된 IdP issuer·audience·client id, JWKS bundle(7일 이내 만료), HTTPS base URL과 access token. identity custodian이 제공한다.
+  - U3: Node CA bundle과 등록 Node chain. PKI custodian이 제공한다.
+  - U4: 승인된 CP·portal·IdP DNS. DNS custodian이 제공한다.
+  - U6: 운영 object-store profile, round-trip receipt, 운영자 attestation. storage 운영자가 제공한다.
+  - 모든 항목에서 Codex가 preflight를 실행하고 Claude가 검토한다.
+- **다음 첫 행동/담당**: 사용자/운영자와 각 custodian이 보호 채널로 입력을 제공한다. S01-BE·S01-ST registry는 blocked를 유지한다. [[2026-09-22_S01-BE_S01-ST_잔여_합격조건표_Claude]]
 
 ## 2026-12-02 S02 audit collector draft PR #425 (Claude 직접 기록)
 
