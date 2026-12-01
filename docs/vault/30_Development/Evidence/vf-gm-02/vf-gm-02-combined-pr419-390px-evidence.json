@@ -1,0 +1,374 @@
+{
+  "schemaVersion": "2.0.0",
+  "cardId": "VF-GM-02",
+  "title": "My Computer / Resource Explorer (Schema-Validated Resource Contract & Pagination Browser Evidence)",
+  "generatedAtUtc": "2026-12-01T09:37:36.914669+00:00",
+  "status": "PASS_MOCK_CONTRACT_BROWSER_VERIFICATION",
+  "mockContractOnly": true,
+  "realUserOrHardwareAcceptance": false,
+  "provenance": {
+    "sourceRevision": "faa783ff8cb5fc97962e3716e0009e6e3d23e676",
+    "cleanCheckout": true,
+    "dirtyPaths": [],
+    "toolPath": "tools/verify_vf_gm_02_resource_explorer_browser.py",
+    "toolSha256": "240006eb8ec43502539d44285406318f4d1ad6db8673328ca2bb01be659e3817",
+    "productEntryPath": "apps/web/index.html -> apps/web/src/main.tsx -> apps/web/src/app/App.tsx -> ResourceExplorer",
+    "runContext": "isolated-combined-pr420-709ad3d5-plus-pr419-387a3599"
+  },
+  "consoleErrors": [],
+  "pageErrors": [],
+  "results": {
+    "schemaValidation": {
+      "passed": true,
+      "validator": "jsonschema.Draft202012Validator",
+      "validatedSchemas": [
+        "contracts/contribution-page-response.schema.json",
+        "contracts/data-location-page-response.schema.json",
+        "contracts/discovery-candidates-response.schema.json",
+        "contracts/node-detail-response.schema.json",
+        "contracts/node-page-response.schema.json",
+        "contracts/pool-capacity-response.schema.json",
+        "contracts/project-list-response.schema.json",
+        "contracts/project-workspaces-response.schema.json",
+        "contracts/v1alpha1/core.schema.json#/$defs/ControlRunPage",
+        "contracts/v1alpha1/core.schema.json#/$defs/NodeResourceUsageResponse",
+        "contracts/v1alpha1/core.schema.json#/$defs/ProjectNodeCertificateObservationResponse"
+      ]
+    },
+    "canonicalResourceContractScenario": {
+      "passed": true,
+      "paginatedRequestsObserved": [
+        "/v1/nodes",
+        "/v1/nodes?cursor=cursor_page_2",
+        "/v1/nodes/nod_01JVF02N000000000000000001",
+        "/v1/nodes/nod_01JVF02N000000000000000001",
+        "/v1/nodes/nod_01JVF02N000000000000000001",
+        "/v1/nodes/nod_01JVF02N000000000000000001",
+        "/v1/nodes/nod_01JVF02N000000000000000001",
+        "/v1/nodes/nod_01JVF02N000000000000000001"
+      ],
+      "canonicalUnknownLabelsVerified": {
+        "vcpuAllocatable": "미확인",
+        "ramAllocatable": "미확인",
+        "gpuCardHasDeviceUnknown": true,
+        "gpuVram": "미확인",
+        "worker1Cpu": "CPU: 용량 미확인 (가용 미확인)"
+      },
+      "page2LostNodeVisibleInPortalAndDesktop": true,
+      "rovingTablistAndCanonicalApis": [
+        {
+          "key": "ArrowRight",
+          "tab": "storage",
+          "verifiedPayloadText": "sc_vf02_001"
+        },
+        {
+          "key": "ArrowRight",
+          "tab": "pools",
+          "verifiedPayloadText": "worker-contract-01"
+        },
+        {
+          "key": "ArrowRight",
+          "tab": "nodes",
+          "verifiedPayloadText": "execution-kernel"
+        },
+        {
+          "key": "ArrowRight",
+          "tab": "discovery",
+          "verifiedPayloadText": "Node-06-PendingEdge"
+        },
+        {
+          "key": "Home",
+          "tab": "overview",
+          "verifiedPayloadText": "worker-contract-01"
+        }
+      ],
+      "trustBadgeOk": "● 인증서 정상",
+      "themeContrast": {
+        "darkMinRatio": 5.77,
+        "lightMinRatio": 4.58
+      }
+    },
+    "scopedResponsiveMatrix": {
+      "portalExplorerContainer": {
+        "1440x900": {
+          "containerPassed": true,
+          "scopeNote": "Measures ResourceExplorer container fit; shared Header.tsx portalDocScrollWidth reported separately.",
+          "tabOverflowMetrics": {
+            "overview": {
+              "rootScrollWidth": 1152,
+              "rootClientWidth": 1152,
+              "portalDocScrollWidth": 1440,
+              "innerWidth": 1440
+            },
+            "storage": {
+              "rootScrollWidth": 1152,
+              "rootClientWidth": 1152,
+              "portalDocScrollWidth": 1440,
+              "innerWidth": 1440
+            },
+            "pools": {
+              "rootScrollWidth": 1152,
+              "rootClientWidth": 1152,
+              "portalDocScrollWidth": 1440,
+              "innerWidth": 1440
+            },
+            "nodes": {
+              "rootScrollWidth": 1152,
+              "rootClientWidth": 1152,
+              "portalDocScrollWidth": 1440,
+              "innerWidth": 1440
+            },
+            "discovery": {
+              "rootScrollWidth": 1152,
+              "rootClientWidth": 1152,
+              "portalDocScrollWidth": 1440,
+              "innerWidth": 1440
+            }
+          },
+          "hitTestSummary": {
+            "hitPoints": 90,
+            "totalPoints": 90
+          }
+        },
+        "1280x800": {
+          "containerPassed": true,
+          "scopeNote": "Measures ResourceExplorer container fit; shared Header.tsx portalDocScrollWidth reported separately.",
+          "tabOverflowMetrics": {
+            "overview": {
+              "rootScrollWidth": 1152,
+              "rootClientWidth": 1152,
+              "portalDocScrollWidth": 1308,
+              "innerWidth": 1280
+            },
+            "storage": {
+              "rootScrollWidth": 1152,
+              "rootClientWidth": 1152,
+              "portalDocScrollWidth": 1308,
+              "innerWidth": 1280
+            },
+            "pools": {
+              "rootScrollWidth": 1152,
+              "rootClientWidth": 1152,
+              "portalDocScrollWidth": 1308,
+              "innerWidth": 1280
+            },
+            "nodes": {
+              "rootScrollWidth": 1152,
+              "rootClientWidth": 1152,
+              "portalDocScrollWidth": 1308,
+              "innerWidth": 1280
+            },
+            "discovery": {
+              "rootScrollWidth": 1152,
+              "rootClientWidth": 1152,
+              "portalDocScrollWidth": 1308,
+              "innerWidth": 1280
+            }
+          },
+          "hitTestSummary": {
+            "hitPoints": 90,
+            "totalPoints": 90
+          }
+        },
+        "768x1024": {
+          "containerPassed": true,
+          "scopeNote": "Measures ResourceExplorer container fit; shared Header.tsx portalDocScrollWidth reported separately.",
+          "tabOverflowMetrics": {
+            "overview": {
+              "rootScrollWidth": 720,
+              "rootClientWidth": 720,
+              "portalDocScrollWidth": 1308,
+              "innerWidth": 768
+            },
+            "storage": {
+              "rootScrollWidth": 720,
+              "rootClientWidth": 720,
+              "portalDocScrollWidth": 1308,
+              "innerWidth": 768
+            },
+            "pools": {
+              "rootScrollWidth": 720,
+              "rootClientWidth": 720,
+              "portalDocScrollWidth": 1308,
+              "innerWidth": 768
+            },
+            "nodes": {
+              "rootScrollWidth": 720,
+              "rootClientWidth": 720,
+              "portalDocScrollWidth": 1308,
+              "innerWidth": 768
+            },
+            "discovery": {
+              "rootScrollWidth": 720,
+              "rootClientWidth": 720,
+              "portalDocScrollWidth": 1308,
+              "innerWidth": 768
+            }
+          },
+          "hitTestSummary": {
+            "hitPoints": 90,
+            "totalPoints": 90
+          }
+        },
+        "390x844": {
+          "containerPassed": true,
+          "scopeNote": "Measures ResourceExplorer container fit; shared Header.tsx portalDocScrollWidth reported separately.",
+          "tabOverflowMetrics": {
+            "overview": {
+              "rootScrollWidth": 342,
+              "rootClientWidth": 342,
+              "portalDocScrollWidth": 1308,
+              "innerWidth": 390
+            },
+            "storage": {
+              "rootScrollWidth": 342,
+              "rootClientWidth": 342,
+              "portalDocScrollWidth": 1308,
+              "innerWidth": 390
+            },
+            "pools": {
+              "rootScrollWidth": 342,
+              "rootClientWidth": 342,
+              "portalDocScrollWidth": 1308,
+              "innerWidth": 390
+            },
+            "nodes": {
+              "rootScrollWidth": 342,
+              "rootClientWidth": 342,
+              "portalDocScrollWidth": 1308,
+              "innerWidth": 390
+            },
+            "discovery": {
+              "rootScrollWidth": 342,
+              "rootClientWidth": 342,
+              "portalDocScrollWidth": 1308,
+              "innerWidth": 390
+            }
+          },
+          "hitTestSummary": {
+            "hitPoints": 90,
+            "totalPoints": 90
+          }
+        }
+      },
+      "webDesktopMyComputerWindow": {
+        "1440x900": {
+          "windowFound": true,
+          "windowX": 40,
+          "windowY": 86,
+          "windowWidth": 920,
+          "windowRight": 960,
+          "innerWidth": 1440,
+          "innerHeight": 900,
+          "windowFitsViewport": true,
+          "rootScrollWidth": 918,
+          "rootClientWidth": 918,
+          "desktopDocScrollWidth": 1440,
+          "desktopScrollLeft": 0
+        },
+        "1280x800": {
+          "windowFound": true,
+          "windowX": 40,
+          "windowY": 86,
+          "windowWidth": 920,
+          "windowRight": 960,
+          "innerWidth": 1280,
+          "innerHeight": 800,
+          "windowFitsViewport": true,
+          "rootScrollWidth": 918,
+          "rootClientWidth": 918,
+          "desktopDocScrollWidth": 1280,
+          "desktopScrollLeft": 0
+        },
+        "768x1024": {
+          "windowFound": true,
+          "windowX": 16,
+          "windowY": 86,
+          "windowWidth": 736,
+          "windowRight": 752,
+          "innerWidth": 768,
+          "innerHeight": 1024,
+          "windowFitsViewport": true,
+          "rootScrollWidth": 734,
+          "rootClientWidth": 734,
+          "desktopDocScrollWidth": 768,
+          "desktopScrollLeft": 0
+        },
+        "390x844": {
+          "windowFound": true,
+          "windowX": 16,
+          "windowY": 86,
+          "windowWidth": 358,
+          "windowRight": 374,
+          "innerWidth": 390,
+          "innerHeight": 844,
+          "windowFitsViewport": true,
+          "rootScrollWidth": 356,
+          "rootClientWidth": 356,
+          "desktopDocScrollWidth": 390,
+          "desktopScrollLeft": 0,
+          "mobile390AllTabsFit": true,
+          "mobile390HitTestSummary": {
+            "hitPoints": 36,
+            "totalPoints": 36
+          }
+        }
+      },
+      "mobileDesktopWindowFitRequired": true
+    },
+    "paginationFailureAndProductRecoveryScenario": {
+      "passed": true,
+      "page2FailureSuppressedPartialInventory": true,
+      "myComputerInitialErrorForwardedAndRetried": true,
+      "myComputerPostSuccessFailureClearedAndRetried": true,
+      "classicPortalRecoveryRetained": true,
+      "renewalTrustBanner": "⚠️\n인증서 갱신 창 (갱신 필요) — 만료까지 0일 11시간",
+      "pageErrors": []
+    },
+    "legacyEnrichedCompatibilityScenario": {
+      "passed": true,
+      "canonicalSchemaFixture": false,
+      "label": "Non-canonical enriched compatibility projection (separate from canonical NodePageResponse)",
+      "paginatedPage2LostNodeVisibleAndClampedToZero": true,
+      "totalCores": 76,
+      "schedulableCores": 38,
+      "usedCores": "26 Cores",
+      "totalRamGb": 320,
+      "schedulableRamGb": 160,
+      "independentGpus": 3,
+      "totalVramGb": 120,
+      "totalStorageTb": 10,
+      "filterTransitions": [
+        {
+          "filter": "all",
+          "ariaPressed": "true",
+          "visibleCards": 5
+        },
+        {
+          "filter": "schedulable",
+          "ariaPressed": "true",
+          "visibleCards": 3
+        },
+        {
+          "filter": "gpu",
+          "ariaPressed": "true",
+          "visibleCards": 2
+        },
+        {
+          "filter": "observe",
+          "ariaPressed": "true",
+          "visibleCards": 1
+        },
+        {
+          "filter": "all",
+          "ariaPressed": "true",
+          "visibleCards": 5
+        }
+      ]
+    }
+  },
+  "outstandingManualChecks": [
+    "Live 5-node physical cluster resource telemetry, node-certificate mTLS expiry, and operator portal acceptance (U1-U6).",
+    "Independent Codex re-review on the updated PR 420 revision before integration merge."
+  ]
+}

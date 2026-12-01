@@ -68,6 +68,9 @@ export interface DesktopShellProps {
   tenantId?: string;
   checkoutId?: string;
   nodes: NodeItem[];
+  nodesState?: 'idle' | 'loading' | 'success' | 'error';
+  nodesError?: string | null;
+  lastNodesFetchedAt?: Date | null;
   runs: RunItem[];
   approvals: ApprovalItem[];
   workspaces: WorkspaceItem[];
@@ -199,6 +202,9 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
   checkoutId,
   currentReviewerId,
   nodes = [],
+  nodesState,
+  nodesError = null,
+  lastNodesFetchedAt = null,
   runs = [],
   approvals = [],
   workspaces = [],
@@ -983,6 +989,10 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
               {win.appId === 'my-computer' && (
                 <ResourceExplorer
                   nodes={nodes}
+                  nodesState={nodesState}
+                  nodesError={nodesError}
+                  onRetryNodes={onRefreshNodes}
+                  lastFetchedAt={lastNodesFetchedAt}
                   tenantId={tenantId}
                   projectId={projectId}
                   runId={runs[0]?.id}
