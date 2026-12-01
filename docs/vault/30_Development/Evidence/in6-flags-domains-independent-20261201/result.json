@@ -1,0 +1,568 @@
+{
+  "8db2b6bf": {
+    "flags": {
+      "can_request/true": {
+        "manifest": true,
+        "provenance": true
+      },
+      "can_request/false": {
+        "manifest": true,
+        "provenance": false
+      },
+      "can_request/missing": {
+        "manifest": true,
+        "provenance": "<missing>"
+      },
+      "can_request/null": {
+        "manifest": true,
+        "provenance": null
+      },
+      "can_request/zero": {
+        "manifest": true,
+        "provenance": 0
+      },
+      "can_request/one": {
+        "manifest": true,
+        "provenance": 1
+      },
+      "can_request/text": {
+        "manifest": true,
+        "provenance": "false"
+      },
+      "can_request/empty": {
+        "manifest": true,
+        "provenance": ""
+      },
+      "can_approve/true": {
+        "manifest": true,
+        "provenance": true
+      },
+      "can_approve/false": {
+        "manifest": true,
+        "provenance": false
+      },
+      "can_approve/missing": {
+        "manifest": true,
+        "provenance": "<missing>"
+      },
+      "can_approve/null": {
+        "manifest": true,
+        "provenance": null
+      },
+      "can_approve/zero": {
+        "manifest": true,
+        "provenance": 0
+      },
+      "can_approve/one": {
+        "manifest": true,
+        "provenance": 1
+      },
+      "can_approve/text": {
+        "manifest": true,
+        "provenance": "false"
+      },
+      "can_approve/empty": {
+        "manifest": true,
+        "provenance": ""
+      },
+      "enabled/true": {
+        "manifest": true,
+        "provenance": true
+      },
+      "enabled/false": {
+        "manifest": true,
+        "provenance": false
+      },
+      "enabled/missing": {
+        "manifest": true,
+        "provenance": "<missing>"
+      },
+      "enabled/null": {
+        "manifest": true,
+        "provenance": null
+      },
+      "enabled/zero": {
+        "manifest": true,
+        "provenance": 0
+      },
+      "enabled/one": {
+        "manifest": true,
+        "provenance": 1
+      },
+      "enabled/text": {
+        "manifest": true,
+        "provenance": "false"
+      },
+      "enabled/empty": {
+        "manifest": true,
+        "provenance": ""
+      },
+      "kernel_enabled/true": {
+        "manifest": true,
+        "provenance": true
+      },
+      "kernel_enabled/false": {
+        "manifest": true,
+        "provenance": false
+      },
+      "kernel_enabled/missing": {
+        "rejected": "KeyError"
+      },
+      "kernel_enabled/null": {
+        "manifest": true,
+        "provenance": null
+      },
+      "kernel_enabled/zero": {
+        "manifest": true,
+        "provenance": 0
+      },
+      "kernel_enabled/one": {
+        "manifest": true,
+        "provenance": 1
+      },
+      "kernel_enabled/text": {
+        "manifest": true,
+        "provenance": "false"
+      },
+      "kernel_enabled/empty": {
+        "manifest": true,
+        "provenance": ""
+      }
+    },
+    "statuses": {
+      "project/'active'": {
+        "manifest": "active",
+        "provenance": "active"
+      },
+      "project/'archived'": {
+        "manifest": "archived",
+        "provenance": "archived"
+      },
+      "project/'unknown'": {
+        "manifest": "unknown",
+        "provenance": "unknown"
+      },
+      "project/' active '": {
+        "manifest": " active ",
+        "provenance": " active "
+      },
+      "project/''": {
+        "rejected": "SystemExit"
+      },
+      "project/None": {
+        "rejected": "SystemExit"
+      },
+      "project/1": {
+        "rejected": "SystemExit"
+      },
+      "project/True": {
+        "rejected": "SystemExit"
+      },
+      "project/'retired'": {
+        "manifest": "retired",
+        "provenance": "retired"
+      },
+      "account/'active'": {
+        "manifest": "active",
+        "provenance": "active"
+      },
+      "account/'suspended'": {
+        "manifest": "suspended",
+        "provenance": "suspended"
+      },
+      "account/'retired'": {
+        "manifest": "retired",
+        "provenance": "retired"
+      },
+      "account/'unknown'": {
+        "manifest": "unknown",
+        "provenance": "unknown"
+      },
+      "account/' active '": {
+        "manifest": " active ",
+        "provenance": " active "
+      },
+      "account/''": {
+        "rejected": "SystemExit"
+      },
+      "account/None": {
+        "rejected": "SystemExit"
+      },
+      "account/1": {
+        "rejected": "SystemExit"
+      },
+      "account/True": {
+        "rejected": "SystemExit"
+      },
+      "account/'archived'": {
+        "manifest": "archived",
+        "provenance": "archived"
+      }
+    },
+    "residuals": {
+      "agreed_unlisted_role": "unlisted-role",
+      "idp_enabled": true
+    },
+    "producer_sha256": "3906d3b907374e54e82c5b5d47f080051b3a457592be9d92934b4f285132334e"
+  },
+  "7fdea0d2": {
+    "flags": {
+      "can_request/true": {
+        "manifest": true,
+        "provenance": true
+      },
+      "can_request/false": {
+        "manifest": false,
+        "provenance": false
+      },
+      "can_request/missing": {
+        "rejected": "SystemExit"
+      },
+      "can_request/null": {
+        "rejected": "SystemExit"
+      },
+      "can_request/zero": {
+        "rejected": "SystemExit"
+      },
+      "can_request/one": {
+        "rejected": "SystemExit"
+      },
+      "can_request/text": {
+        "rejected": "SystemExit"
+      },
+      "can_request/empty": {
+        "rejected": "SystemExit"
+      },
+      "can_approve/true": {
+        "manifest": true,
+        "provenance": true
+      },
+      "can_approve/false": {
+        "manifest": false,
+        "provenance": false
+      },
+      "can_approve/missing": {
+        "rejected": "SystemExit"
+      },
+      "can_approve/null": {
+        "rejected": "SystemExit"
+      },
+      "can_approve/zero": {
+        "rejected": "SystemExit"
+      },
+      "can_approve/one": {
+        "rejected": "SystemExit"
+      },
+      "can_approve/text": {
+        "rejected": "SystemExit"
+      },
+      "can_approve/empty": {
+        "rejected": "SystemExit"
+      },
+      "enabled/true": {
+        "manifest": true,
+        "provenance": true
+      },
+      "enabled/false": {
+        "manifest": false,
+        "provenance": false
+      },
+      "enabled/missing": {
+        "rejected": "SystemExit"
+      },
+      "enabled/null": {
+        "rejected": "SystemExit"
+      },
+      "enabled/zero": {
+        "rejected": "SystemExit"
+      },
+      "enabled/one": {
+        "rejected": "SystemExit"
+      },
+      "enabled/text": {
+        "rejected": "SystemExit"
+      },
+      "enabled/empty": {
+        "rejected": "SystemExit"
+      },
+      "kernel_enabled/true": {
+        "manifest": true,
+        "provenance": true
+      },
+      "kernel_enabled/false": {
+        "manifest": false,
+        "provenance": false
+      },
+      "kernel_enabled/missing": {
+        "rejected": "SystemExit"
+      },
+      "kernel_enabled/null": {
+        "rejected": "SystemExit"
+      },
+      "kernel_enabled/zero": {
+        "rejected": "SystemExit"
+      },
+      "kernel_enabled/one": {
+        "rejected": "SystemExit"
+      },
+      "kernel_enabled/text": {
+        "rejected": "SystemExit"
+      },
+      "kernel_enabled/empty": {
+        "rejected": "SystemExit"
+      }
+    },
+    "statuses": {
+      "project/'active'": {
+        "manifest": "active",
+        "provenance": "active"
+      },
+      "project/'archived'": {
+        "manifest": "archived",
+        "provenance": "archived"
+      },
+      "project/'unknown'": {
+        "manifest": "unknown",
+        "provenance": "unknown"
+      },
+      "project/' active '": {
+        "manifest": " active ",
+        "provenance": " active "
+      },
+      "project/''": {
+        "rejected": "SystemExit"
+      },
+      "project/None": {
+        "rejected": "SystemExit"
+      },
+      "project/1": {
+        "rejected": "SystemExit"
+      },
+      "project/True": {
+        "rejected": "SystemExit"
+      },
+      "project/'retired'": {
+        "manifest": "retired",
+        "provenance": "retired"
+      },
+      "account/'active'": {
+        "manifest": "active",
+        "provenance": "active"
+      },
+      "account/'suspended'": {
+        "manifest": "suspended",
+        "provenance": "suspended"
+      },
+      "account/'retired'": {
+        "manifest": "retired",
+        "provenance": "retired"
+      },
+      "account/'unknown'": {
+        "manifest": "unknown",
+        "provenance": "unknown"
+      },
+      "account/' active '": {
+        "manifest": " active ",
+        "provenance": " active "
+      },
+      "account/''": {
+        "rejected": "SystemExit"
+      },
+      "account/None": {
+        "rejected": "SystemExit"
+      },
+      "account/1": {
+        "rejected": "SystemExit"
+      },
+      "account/True": {
+        "rejected": "SystemExit"
+      },
+      "account/'archived'": {
+        "manifest": "archived",
+        "provenance": "archived"
+      }
+    },
+    "residuals": {
+      "agreed_unlisted_role": "unlisted-role",
+      "idp_enabled": true
+    },
+    "producer_sha256": "3eca0abcc479f346593d094dcfcad11d609b4783ce6173aad4b7e01ccb520967"
+  },
+  "80b2bc08": {
+    "flags": {
+      "can_request/true": {
+        "manifest": true,
+        "provenance": true
+      },
+      "can_request/false": {
+        "manifest": false,
+        "provenance": false
+      },
+      "can_request/missing": {
+        "rejected": "SystemExit"
+      },
+      "can_request/null": {
+        "rejected": "SystemExit"
+      },
+      "can_request/zero": {
+        "rejected": "SystemExit"
+      },
+      "can_request/one": {
+        "rejected": "SystemExit"
+      },
+      "can_request/text": {
+        "rejected": "SystemExit"
+      },
+      "can_request/empty": {
+        "rejected": "SystemExit"
+      },
+      "can_approve/true": {
+        "manifest": true,
+        "provenance": true
+      },
+      "can_approve/false": {
+        "manifest": false,
+        "provenance": false
+      },
+      "can_approve/missing": {
+        "rejected": "SystemExit"
+      },
+      "can_approve/null": {
+        "rejected": "SystemExit"
+      },
+      "can_approve/zero": {
+        "rejected": "SystemExit"
+      },
+      "can_approve/one": {
+        "rejected": "SystemExit"
+      },
+      "can_approve/text": {
+        "rejected": "SystemExit"
+      },
+      "can_approve/empty": {
+        "rejected": "SystemExit"
+      },
+      "enabled/true": {
+        "manifest": true,
+        "provenance": true
+      },
+      "enabled/false": {
+        "manifest": false,
+        "provenance": false
+      },
+      "enabled/missing": {
+        "rejected": "SystemExit"
+      },
+      "enabled/null": {
+        "rejected": "SystemExit"
+      },
+      "enabled/zero": {
+        "rejected": "SystemExit"
+      },
+      "enabled/one": {
+        "rejected": "SystemExit"
+      },
+      "enabled/text": {
+        "rejected": "SystemExit"
+      },
+      "enabled/empty": {
+        "rejected": "SystemExit"
+      },
+      "kernel_enabled/true": {
+        "manifest": true,
+        "provenance": true
+      },
+      "kernel_enabled/false": {
+        "manifest": false,
+        "provenance": false
+      },
+      "kernel_enabled/missing": {
+        "rejected": "SystemExit"
+      },
+      "kernel_enabled/null": {
+        "rejected": "SystemExit"
+      },
+      "kernel_enabled/zero": {
+        "rejected": "SystemExit"
+      },
+      "kernel_enabled/one": {
+        "rejected": "SystemExit"
+      },
+      "kernel_enabled/text": {
+        "rejected": "SystemExit"
+      },
+      "kernel_enabled/empty": {
+        "rejected": "SystemExit"
+      }
+    },
+    "statuses": {
+      "project/'active'": {
+        "manifest": "active",
+        "provenance": "active"
+      },
+      "project/'archived'": {
+        "manifest": "archived",
+        "provenance": "archived"
+      },
+      "project/'unknown'": {
+        "rejected": "SystemExit"
+      },
+      "project/' active '": {
+        "rejected": "SystemExit"
+      },
+      "project/''": {
+        "rejected": "SystemExit"
+      },
+      "project/None": {
+        "rejected": "SystemExit"
+      },
+      "project/1": {
+        "rejected": "SystemExit"
+      },
+      "project/True": {
+        "rejected": "SystemExit"
+      },
+      "project/'retired'": {
+        "rejected": "SystemExit"
+      },
+      "account/'active'": {
+        "manifest": "active",
+        "provenance": "active"
+      },
+      "account/'suspended'": {
+        "manifest": "suspended",
+        "provenance": "suspended"
+      },
+      "account/'retired'": {
+        "manifest": "retired",
+        "provenance": "retired"
+      },
+      "account/'unknown'": {
+        "rejected": "SystemExit"
+      },
+      "account/' active '": {
+        "rejected": "SystemExit"
+      },
+      "account/''": {
+        "rejected": "SystemExit"
+      },
+      "account/None": {
+        "rejected": "SystemExit"
+      },
+      "account/1": {
+        "rejected": "SystemExit"
+      },
+      "account/True": {
+        "rejected": "SystemExit"
+      },
+      "account/'archived'": {
+        "rejected": "SystemExit"
+      }
+    },
+    "residuals": {
+      "agreed_unlisted_role": "unlisted-role",
+      "idp_enabled": true
+    },
+    "producer_sha256": "ba1f3dbe16c3bb3e7b476b332e5dde004a91ab94830160d98c1b1101ab25f5d2"
+  }
+}
