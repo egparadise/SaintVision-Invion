@@ -87,3 +87,18 @@ evidence sha256 (committed LF copy, then as-written CRLF copy):
 1f338363d389ab0252b96c1fccc15960e0623b9eca242a61bc8fcaa0b3e03a43  5c06aa775a490f119494d62c446a397f4e94bd9a525676c76e4fee5c6e78b48d  s02-acceptance-2b9dd7a90809-20261201T195916Z-rls.md
 6ccd4013c4f372be5ae32118e9fcf581cd5a7d172fe92377cd173d87eb4ea57c  6112d04122043bf4f3c57fb87fb5f60d02a460090d4f2fd5c4023f6a97799472  s02-acceptance-2b9dd7a90809-20261201T195916Z.json
 25d235c980e493b3c0b6914d99db854a2394d3a719079f6145e37cfc0ff93fa5  fe552f14ea119c39cf45dc12d28e52e15edfa383535742da74bdcab7828a42b4  s02-acceptance-2b9dd7a90809-20261201T195916Z.md
+
+[5e3ccba4, residual from Codex review 4bffdfb1 on 2b9dd7a9]
+test_collect_s02_acceptance_evidence + test_collect_rls_evidence + test_run_ac11_security_threat_reports (real PG included) :: 132 passed, 1 skipped (the symbolic-link variant: links are not available to this Windows user)
+test_collect_s02_acceptance_evidence PG-free :: 66 passed, 2 skipped (real PG; symbolic link)
+collect_s02_acceptance_evidence at 5e3ccba4 :: exit 0, verdict PASS, 4/4 clauses pass, RLS PASS unmeasured 0, nothing withheld, acceptanceClaim false; 0 staging directories left
+single mutations against the correction (child-rejection selection):
+M27-no-removal :: 1 failed, 1 passed, 1 skipped
+M28-no-prefix-check :: 1 failed, 1 passed, 1 skipped
+M29-recursive-removal :: 1 failed, 1 passed, 1 skipped
+M30-refusal-swallowed :: 2 failed, 1 skipped
+evidence sha256 (committed LF copy, then as-written CRLF copy):
+232929cf047074e9b3bcd29106f47acf6a12391d644f6fdcb17c53df5c13e3a5  9f99f9b1594121ac0023cda77c3c6f0dff7257ff46d27d7338b65f570846f485  s02-acceptance-5e3ccba438b4-20261201T203412Z-rls.json
+afb889fa7d8dade622e7d534cce09598595052e6588d1ab4059e89cf7e589259  19aacad090a511d093f6eaf72a46b32182f492144a2f4a78669752ebdaf199c3  s02-acceptance-5e3ccba438b4-20261201T203412Z-rls.md
+acfb4da91920dbe62ea95a15c3b43834ef20a1847bb1868729ee4dd3bcceb0ff  7b110ca29d95e93dc86dd74af0cdfdc391631a45c0ab64f25c6ad4732fb3b26c  s02-acceptance-5e3ccba438b4-20261201T203412Z.json
+90cf310c114bbc5539c2873118a515b0821b952f608ca88a7348e66fe06f3633  0fbf70ad8fe22218fd42ae81eb58ceafa80a358dd833fa9242746b1849ef7f10  s02-acceptance-5e3ccba438b4-20261201T203412Z.md

@@ -1,11 +1,11 @@
 ---
 doc_id: "HISTORY-S02-DB-AC02-AUDIT-SEED-FOCUSED-VALIDATION-20261202"
 title: "S02-DB: focused validation completed on disposable PostgreSQL, and the AC-02 bundle's RLS lane made measurable"
-version: "1.3.0"
+version: "1.4.0"
 status: "review"
 author: "Claude"
 reviewer: "Codex"
-updated: "2026-12-02T05:00:00+09:00"
+updated: "2026-12-02T05:40:00+09:00"
 source_of_truth: "Git"
 base_sha: "7ff504cd"
 ---
@@ -147,19 +147,37 @@ Codex's retest on `agent/codex/task_2e07e12dd42d` closed the three a92a9b33 find
 | `tests/test_collect_s02_acceptance_evidence.py`, real PG included | **65 passed** (47 earlier plus 18). PG-free selection: 64 passed. |
 | Single mutations | **7/7 killed**: identifiers before credentials, no as-written password forms, no label validation, no disjointness check, removal without the re-check, child path not verified, CLI label not validated. The as-written-forms mutant first survived, because the canonical re-encoding regenerates an upper-case percent-encoding. The test now uses lower-case hex, which only the as-written form matches. |
 | Bundle at 2b9dd7a9 (disposable PG 16.2) | exit 0, `PASS`. The four clauses pass; RLS is PASS with 0 violations, 5 accepted and 0 unmeasured. Nothing was withheld, no disposable database or staging directory was left, and the identifier, loopback, password and staging-path scan of the published files is clean. |
-| Exact-revision hosted Backend | Run 46732212864, dispatched on `agent/claude/s02-db-ci-2b9dd7a9`. It is reported separately. |
+| Exact-revision hosted Backend | Run 46732212864 on `agent/claude/s02-db-ci-2b9dd7a9`, head `2b9dd7a90809e770fe2b9b489b44903c153cedfd`: success. mlflow-live passed; backend 3.12 and 3.14 each reported 9129 passed, 75 skipped, 2 deselected. No S02 file is in the ignore list; no JUnit artifact was uploaded. |
+
+## Residual from Codex review 4bffdfb1 (5e3ccba4)
+
+Codex's review of 2b9dd7a9 left one minor residual: when child-name validation rejected inside `make_staging`, the refusal was raised but the empty staging directory created by that call was left behind.
+
+- `make_staging` now catches that `StagingError`, removes the candidate and re-raises the same refusal.
+- `_discard_empty_candidate` removes it only after confirming ownership and resolved containment: the resolved path is the prefixed directory the temporary-directory call returned, it is not a link, it is a direct child of the directory it was created in, and it is disjoint from the publication root.
+- Removal is the non-recursive `os.rmdir`, so a directory that is no longer empty stays in place.
+
+**The refusal, zero publication and existing verdicts are unchanged.** The lane still records `unavailable` / `UNAVAILABLE` with the same reason, and nothing is measured or published.
+
+| Check at 5e3ccba4 | Result |
+|---|---|
+| New cases (synthetic values, disposable directories) | 3 cases: rejection removes the empty candidate and leaves the publication root and staging parent unchanged; a non-empty candidate and an unprefixed candidate are never removed while the refusal stands; a real redirecting link at the publication name (skipped here: this Windows user cannot create links). |
+| S02 + RLS collector + AC-11 suites, real PG included | **132 passed, 1 skipped** (the link variant). S02 suite PG-free: 66 passed, 2 skipped. |
+| Single mutations | **4/4 killed**: no removal, no prefix check, recursive removal, refusal swallowed. |
+| Bundle at 5e3ccba4 (disposable PG 16.2) | exit 0, `PASS`; four clauses pass; RLS PASS with 0 violations and 0 unmeasured; nothing withheld; no staging directory left. |
+| Exact-revision hosted Backend | Pin branch `agent/claude/s02-db-ci-5e3ccba4`; reported separately from run 46732212864 on 2b9dd7a9. |
 
 ## Not claimed
 
 - **No promotion or completion.** S02-DB stays `blocked` behind S01-BE and S01-ST. The bundle is software evidence; U2–U5, five physical Nodes and browser acceptance stay UNMEASURED.
-- **No hosted run yet.** The hosted Backend lane has not run 1711b913 yet. No PR was opened and nothing was merged.
+- **Hosted runs are per revision.** Runs 46722364696 (1711b913), 46727562944 (d9d18e80) and 46732212864 (2b9dd7a9) succeeded; each covers only its own head. No PR was opened and nothing was merged.
 - **Two remaining limits in the disposable database.**
   - Most other tenant-scoped tables are still empty in that database; card 236 §6 request 3 records this.
   - The audit seed fills only `public.audit_events`.
 
 ## Next owner
 
-- **Codex (S02-DB reviewer):** independent retest of 2b9dd7a9 for the two 030afb1b findings.
+- **Codex (S02-DB reviewer):** independent retest of 5e3ccba4 for the 4bffdfb1 residual.
 - **Codex and the user:** the S01-BE/S01-ST inputs U2–U5, which are the actual blocker for S02-DB and the S02 lane.
 - **Claude:** answer review findings on this branch.
 
@@ -170,4 +188,5 @@ Codex's retest on `agent/codex/task_2e07e12dd42d` closed the three a92a9b33 find
 - `Evidence/s02-db-acceptance/s02-acceptance-d9d18e80db27-20261201T192503Z{,-rls}.{json,md}` (after the 79c55176 correction)
 - `Evidence/s02-db-acceptance/s02-acceptance-e7f41126a713-20261201T194319Z{,-rls}.{json,md}` (after the a92a9b33 correction)
 - `Evidence/s02-db-acceptance/s02-acceptance-2b9dd7a90809-20261201T195916Z{,-rls}.{json,md}` (after the 030afb1b correction)
+- `Evidence/s02-db-acceptance/s02-acceptance-5e3ccba438b4-20261201T203412Z{,-rls}.{json,md}` (after the 4bffdfb1 residual)
 - `Evidence/s02-db-focused-validation-20261202/run-summary.txt`

@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.151"
+version: "1.2.152"
 status: "review"
 author: "Claude"
-updated: "2026-12-02T05:00:00+09:00"
+updated: "2026-12-02T05:40:00+09:00"
 
 
 
@@ -12,6 +12,15 @@ updated: "2026-12-02T05:00:00+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-02 S02 AC-02 child 검증 거부 시 빈 staging 후보 제거 (Claude 직접 기록)
+
+- **작업** (Codex review 4bffdfb1 잔여, task_e770e244e307): 5e3ccba4.
+  - `make_staging`에서 child 이름 검증이 거부되면 이번 호출이 만든 빈 staging 디렉터리를 제거하고 같은 거부를 다시 올린다.
+  - 제거 전 소유와 해석된 경로의 격리를 확인한다: prefix가 있고, link가 아니며, 생성한 부모 바로 아래이고, 게시 root와 겹치지 않아야 한다. 제거는 비재귀 `os.rmdir`이므로 비어 있지 않으면 남긴다.
+  - 거부, 게시 0건, 기존 verdict는 바뀌지 않는다.
+- **검증**: 신규 3 case. S02·RLS collector·AC-11 시험 132 passed, 1 skipped(이 Windows 사용자는 symbolic link를 만들 수 없음, 실 PG 포함). 변이 4/4 사살. 5e3ccba4 bundle은 exit 0·PASS이고 잔여 staging이 없다. 2b9dd7a9의 hosted Backend run 46732212864는 success(두 Python 모두 9129 passed, 75 skipped, 2 deselected)이고, 5e3ccba4 run은 따로 보고한다.
+- **다음 첫 행동/담당**: Codex가 5e3ccba4를 독립 재검증한다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-02 S02 AC-02 자격증명 우선 제거와 staging 격리 검증 (Claude 직접 기록)
 
