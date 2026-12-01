@@ -1,8 +1,8 @@
 {
-  "schemaVersion": "1.0.0",
+  "schemaVersion": "1.1.0",
   "scope": "vf-gm-05-terminal-ide-session-ux",
   "cardId": "VF-GM-05",
-  "generatedAtUtc": "2026-12-01T15:44:57.032459+00:00",
+  "generatedAtUtc": "2026-12-01T16:46:50.110802+00:00",
   "status": "PASS_MOCK_CONTRACT_BROWSER_VERIFICATION",
   "honestyBoundary": {
     "mockContractOnly": true,
@@ -10,13 +10,13 @@
     "notes": "Verified through real Vite product entry and Chromium with Draft 2020-12 JSON-Schema-validated synthetic HTTP/WebSocket fixtures. Live control-plane mTLS Node PTY and real operator-device acceptance remain unverified."
   },
   "provenance": {
-    "sourceRevision": "f64fac843b9485eba4e551110f4a28c800900675",
+    "sourceRevision": "159449b925d316161d8670823b5684017be4a6a5",
     "cleanCheckout": true,
     "dirtyPaths": [],
     "toolPath": "tools/verify_vf_gm_05_terminal_session_browser.py",
-    "toolSha256": "d7710c6c7211f8182ac6e44458b6a1c4a22a62d48c478f7d1740dec888ecd0d6",
+    "toolSha256": "090efc1d53af077bf58222ea51ea6ffd7daabfbd40cc29857da4030e9f9256ab",
     "productEntryPath": "apps/web/index.html -> apps/web/src/main.tsx -> apps/web/src/app/App.tsx -> DesktopShell -> TerminalSessionView + WebTerminal + TerminalSessionStatusPanel",
-    "runContext": "vf-gm-05-combined-pr419-387a3599-pr420-b289c365-pr421-3eaa0580-pr422-30569cab-pr423-e60d3d7e-vfgm05-0fadc965"
+    "runContext": "combined-pr419-420-421-422-423-424-review-302fbc97"
   },
   "validatedSchemas": [
     "contracts/node-page-response.schema.json",
@@ -32,25 +32,66 @@
     "contracts/v1alpha1/core.schema.json#/$defs/TerminalTicketResult"
   ],
   "journeyCounters": {
-    "ticketPostCalls": 7,
+    "ticketPostCalls": 8,
     "issuedSessionIds": [
       "33333333-3333-4333-8333-333333333331",
       "33333333-3333-4333-8333-333333333332",
       "33333333-3333-4333-8333-333333333333",
-      "33333333-3333-4333-8333-333333333334"
+      "33333333-3333-4333-8333-333333333334",
+      "33333333-3333-4333-8333-333333333335"
     ],
     "redeemedTicketCount": 4,
     "wsConnections": 4,
     "wsUrls": [
-      "/v1/workspaces/wsp_01JVFGM0500000000000000001/terminals/33333333-3333-4333-8333-333333333331",
       "/v1/workspaces/wsp_01JVFGM0500000000000000001/terminals/33333333-3333-4333-8333-333333333332",
       "/v1/workspaces/wsp_01JVFGM0500000000000000001/terminals/33333333-3333-4333-8333-333333333333",
-      "/v1/workspaces/wsp_01JVFGM0500000000000000001/terminals/33333333-3333-4333-8333-333333333334"
+      "/v1/workspaces/wsp_01JVFGM0500000000000000001/terminals/33333333-3333-4333-8333-333333333334",
+      "/v1/workspaces/wsp_01JVFGM0500000000000000001/terminals/33333333-3333-4333-8333-333333333335"
     ],
     "receivedCommands": [
       "Get-Location"
     ],
-    "serverClosed4403Count": 1
+    "serverClosed4403Count": 1,
+    "expiredOnArrivalChecked": true,
+    "confirmationHoldMs": 827,
+    "enterValidationBlockedCount": 2
+  },
+  "reviewRegressions302fbc97": {
+    "finding1ExpiredOnArrivalZeroWs": true,
+    "finding2ConfirmingOutputHoldMs": 827,
+    "finding3AsyncBindingAndSelection": {
+      "nodesFirstThenLinuxWorkspaceAndSelectionChange": {
+        "passed": true,
+        "ticketPosts": [
+          {
+            "workspaceId": "wsp_01JVFGM0500000000000000002",
+            "commandId": "22222222-2222-4222-8222-222222222222"
+          },
+          {
+            "workspaceId": "wsp_01JVFGM0500000000000000002",
+            "commandId": "22222222-2222-4222-8222-222222222222"
+          },
+          {
+            "workspaceId": "wsp_01JVFGM0500000000000000001",
+            "commandId": "22222222-2222-4222-8222-222222222222"
+          }
+        ]
+      },
+      "workspacesFirstThenNodes": {
+        "passed": true,
+        "ticketPosts": [
+          {
+            "workspaceId": "wsp_01JVFGM0500000000000000002",
+            "commandId": "22222222-2222-4222-8222-222222222222"
+          }
+        ]
+      },
+      "allNodesDisabledUnavailable": {
+        "passed": true,
+        "ticketPosts": 0
+      }
+    },
+    "finding4EnterUuidValidationBlockedCount": 2
   },
   "contrast": {
     "dark": {
