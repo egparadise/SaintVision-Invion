@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.145"
+version: "1.2.146"
 status: "review"
 author: "Claude"
-updated: "2026-12-01T13:50:00+09:00"
+updated: "2026-12-01T14:40:00+09:00"
 
 
 
@@ -12,6 +12,19 @@ updated: "2026-12-01T13:50:00+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-01 독립 검토 6건과 IN-6 project status 수정 (Claude 직접 기록)
+
+- **검토** (task_b77c779f7980 / ctx_88e0fcfb7ce7). 모두 정확한 SHA worktree에서 실행했고, 판정은 각 handoff에 회신했다.
+  - PR 417 4498fea6: 6건 모두 해소, 수락. 단위 31/31, 시나리오 5종, 변이 4/4.
+  - PR 418 ac9f086d: 46파일이 abb7074e와 바이트 동일, 수락. lint/build/contracts 통과, Vitest 1307/1308(부하성 5초 timeout 1건), 417을 올려도 통과.
+  - A1 6eb256ed: 지적 7 종결.
+  - A1 9f37dc77: 지적 3 쓰기 경로 해소. probe 23/23, 경합 30회, 변이 6/6.
+  - A1 d3157934: 지적 8 종결.
+  - A1 5fd27a29: 지적 2 회귀 수락. hold 해제는 미해결.
+  - A1 네 브랜치는 코드 충돌 없이 병합된다(보드 문서만 충돌).
+- **IN-6**: `agent/claude/in6-project-status-repair`(부모 79d5c963)에서 `projects[0].status`를 S01·S13 일치 값으로 바꿨다. 회귀 24건: 원본 4, 79d5c963 17, 이번 수정 24(py 3.10·3.14). manifest는 바이트 동일이고, provenance.json은 basis·note만 바뀐다(함께 교체해야 함). acceptance 40/40.
+- **다음 첫 행동/담당**: Codex가 3906d3b9…를 독립 재현한다. 수락되면 Claude가 operations의 producer와 provenance를 함께 교체한다. 남은 리터럴(kernel_linked/enabled, grant flags)은 LOW다.
 
 ## 2026-12-01 IN-6 restore-manifest producer 역할·계정상태 provenance 수정 (Claude 직접 기록)
 

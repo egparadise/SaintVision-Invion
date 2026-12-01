@@ -1,0 +1,252 @@
+{
+  "schema": "in6-role-status-project-provenance-regression:2",
+  "synthetic": true,
+  "real_evidence_read": false,
+  "producer_sha256": "3906d3b907374e54e82c5b5d47f080051b3a457592be9d92934b4f285132334e",
+  "fixture_generator_sha256": "b6264d6412352a22715c1acdcbae2fdff0e54ea5d3a0199b4083edc01be17428",
+  "runner_sha256": "85fd4f98dbfc2e514c0872c5fc521ed292949f54871cdc482c059619962ba2cb",
+  "s13_shape": "top-level roleCode/userStatus/projectStatus as in the pre-incident permission.json",
+  "python": "3.10.11",
+  "cases": [
+    {
+      "case": "control",
+      "expected": [
+        "owner",
+        "active",
+        "active"
+      ],
+      "observed": "EMIT",
+      "manifest": [
+        "owner",
+        "active",
+        "active"
+      ],
+      "provenance": [
+        "owner",
+        "active",
+        "active"
+      ],
+      "rest_of_manifest_equals_control": true,
+      "pass": true
+    },
+    {
+      "case": "role-missing-both",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "role-missing-s13",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "role-null-both",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "role-empty-both",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "role-blank-both",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "role-nonstring-both",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "role-disagreeing-s01",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "role-disagreeing-s13",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "role-agreed-non-control",
+      "expected": [
+        "maintainer",
+        "active",
+        "active"
+      ],
+      "observed": "EMIT",
+      "manifest": [
+        "maintainer",
+        "active",
+        "active"
+      ],
+      "provenance": [
+        "maintainer",
+        "active",
+        "active"
+      ],
+      "rest_of_manifest_equals_control": true,
+      "pass": true
+    },
+    {
+      "case": "status-missing-both",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "status-missing-s13",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "status-null-both",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "status-empty-both",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "status-conflicting",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "status-agreed-non-control",
+      "expected": [
+        "owner",
+        "suspended",
+        "active"
+      ],
+      "observed": "EMIT",
+      "manifest": [
+        "owner",
+        "suspended",
+        "active"
+      ],
+      "provenance": [
+        "owner",
+        "suspended",
+        "active"
+      ],
+      "rest_of_manifest_equals_control": true,
+      "pass": true
+    },
+    {
+      "case": "project-missing-both",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "project-missing-s13",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "project-null-both",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "project-empty-both",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "project-disagreeing-s01-archived",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "project-disagreeing-s13-archived",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "project-agreed-archived",
+      "expected": [
+        "owner",
+        "active",
+        "archived"
+      ],
+      "observed": "EMIT",
+      "manifest": [
+        "owner",
+        "active",
+        "archived"
+      ],
+      "provenance": [
+        "owner",
+        "active",
+        "archived"
+      ],
+      "rest_of_manifest_equals_control": true,
+      "pass": true
+    },
+    {
+      "case": "all-agreed-non-control",
+      "expected": [
+        "viewer",
+        "suspended",
+        "archived"
+      ],
+      "observed": "EMIT",
+      "manifest": [
+        "viewer",
+        "suspended",
+        "archived"
+      ],
+      "provenance": [
+        "viewer",
+        "suspended",
+        "archived"
+      ],
+      "rest_of_manifest_equals_control": true,
+      "pass": true
+    }
+  ],
+  "failed": [],
+  "status": "PASS"
+}

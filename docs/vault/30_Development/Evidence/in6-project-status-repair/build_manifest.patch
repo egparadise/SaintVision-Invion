@@ -1,0 +1,29 @@
+--- a/baseline/build_manifest.py
++++ b/baseline/build_manifest.py
+@@ -127,6 +127,7 @@
+     s13 = d["S13"]
+     role = recorded(s01["projectMember"].get("role_code"), s13.get("roleCode"))
+     account_status = recorded(s01["businessUser"].get("status"), s13.get("userStatus"))
++    project_status = recorded(s01["businessProject"].get("status"), s13.get("projectStatus"))
+     issuer = "https://127.0.0.1:8443/realms/saintvision"
+     assert f"issuer='{issuer}'" in d["S11"] and "'audience':'sv-api','client_ids':['sv-portal']" in d["S11"]
+ 
+@@ -169,7 +170,8 @@
+          note="no pre-incident record shows public.users.external_subject itself; the kernel API resolves users through inv.business_subjects")
+     bind("accounts[0].idp", "found by derived subject (kc_sub not recorded)", "S12", "C01")
+     bind("projects[0]", portal, "S01", "S02", "S03", "S13", "S14")
+-    bind("projects[0].status/kernel_link", [s01["businessProject"]["status"], s01["businessProjectLink"]["enabled"]], "S01")
++    bind("projects[0].status/kernel_link", [project_status, s01["businessProjectLink"]["enabled"]], "S01", "S13",
++         note="status from S01 and S13; kernel_link from S01")
+     bind("projects[1]", kernel_only, "S03", note="inv.projects only; no public.projects or business link recorded")
+     bind("memberships[0].role_code", role, "S01", "S13")
+     bind("grants[0]", grant[0], "S01")
+@@ -208,7 +210,7 @@
+                       "user_external_subject_recorded": False, "kernel_subject": True, "kernel_enabled": True,
+                       "idp_enabled": True}],
+         "projects": [
+-            {"tenant_id": tenant, "project_id": portal, "status": "active", "kernel_linked": True, "kernel_enabled": True},
++            {"tenant_id": tenant, "project_id": portal, "status": project_status, "kernel_linked": True, "kernel_enabled": True},
+             {"tenant_id": tenant, "project_id": kernel_only, "planes": ["inv"], "kernel_linked": False},
+         ],
+         "memberships": [{"tenant_id": tenant, "project_id": portal, "user_id": user, "role_code": role}],
