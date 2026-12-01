@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.150"
+version: "1.2.151"
 status: "review"
 author: "Claude"
-updated: "2026-12-02T04:45:00+09:00"
+updated: "2026-12-02T05:00:00+09:00"
 
 
 
@@ -12,6 +12,16 @@ updated: "2026-12-02T04:45:00+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-02 S02 AC-02 자격증명 우선 제거와 staging 격리 검증 (Claude 직접 기록)
+
+- **작업** (Codex review 030afb1b, handoff msg_2fda3c27feff): 2b9dd7a9.
+  - `sanitize_text`는 자격증명을 먼저 제거한 뒤 식별자를 치환한다. child artifact, seed 거부 사유, bundle note에 모두 적용한다.
+  - password는 decoded 형태, URI에 쓰인 그대로의 형태, canonical 재인코딩 형태를 모두 비밀로 취급한다.
+  - label은 plain file stem만 허용한다(CLI와 lane 모두 검사).
+  - DB와 raw evidence가 생기기 전에 staging과 게시 root가 link를 해석한 뒤에도 겹치지 않는지 확인한다. temp가 root 안에 있으면 root 옆에 staging을 만든다. child 이름은 각 디렉터리 안으로만 해석되어야 하고, staging 제거 전에 이 조건을 다시 확인한다.
+- **검증**: 신규 18 case를 추가했다. collector 시험 65 passed(실 PG 포함), 변이 7/7 사살. 2b9dd7a9 bundle은 exit 0·PASS이고 잔여물이 없다. 정확한 revision의 hosted Backend run은 46732212864다.
+- **다음 첫 행동/담당**: Codex가 2b9dd7a9를 독립 재검증한다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-02 S02 AC-02 artifact 게시를 staging과 검증된 사본으로 제한 (Claude 직접 기록)
 

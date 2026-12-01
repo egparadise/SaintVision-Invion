@@ -1,11 +1,11 @@
 ---
 doc_id: "HISTORY-S02-DB-AC02-AUDIT-SEED-FOCUSED-VALIDATION-20261202"
 title: "S02-DB: focused validation completed on disposable PostgreSQL, and the AC-02 bundle's RLS lane made measurable"
-version: "1.2.0"
+version: "1.3.0"
 status: "review"
 author: "Claude"
 reviewer: "Codex"
-updated: "2026-12-02T04:45:00+09:00"
+updated: "2026-12-02T05:00:00+09:00"
 source_of_truth: "Git"
 base_sha: "7ff504cd"
 ---
@@ -124,6 +124,31 @@ Codex's retest on `agent/codex/task_d2acf6986d44` accepted the verdict and clean
 
 **Hosted evidence is kept separate.** Backend run 46727562944 tests d9d18e80 and does not cover e7f41126.
 
+## Correction for Codex review 030afb1b (2b9dd7a9)
+
+Codex's retest on `agent/codex/task_2e07e12dd42d` closed the three a92a9b33 findings for the cases exercised. It left two source-level findings, fixed in 2b9dd7a9 as follows.
+
+1. **Credential removal came after identifier substitution.** Identifier substitution could rewrite the `IPv4:port` inside a configured URI before the exact-DSN check ran. A percent-encoded password in that URI then survived, because the secret list held only the decoded password.
+   - `sanitize_text` now removes credentials first and identifiers second.
+   - It is used for published child artifacts, the seed-refusal reason and the bundle note.
+   - Every password form counts as a secret: the decoded form, the form as written in the URI, and the canonical re-encodings.
+2. **The label and the staging location were not verified.**
+   - The label must be a plain file stem of letters, digits, `.`, `_` or `-`, with no `..`. Both the CLI and the lane check this.
+   - Before any database or raw evidence exists, the staging directory must be disjoint from the publication root after resolving links. If the system temporary directory lies inside the publication root, a fresh directory beside the root is used instead. A rejected candidate is removed with `rmdir`, which only works on the empty directory just created.
+   - Both child names must resolve directly inside staging and inside the publication root.
+   - Publication resolves each child again, and a traversing name is withheld.
+   - Staging removal re-checks the prefix and the disjointness and refuses anything else, so no other directory can be deleted.
+
+**Verdict and withholding behaviour are unchanged.**
+
+| Check at 2b9dd7a9 | Result |
+|---|---|
+| New cases, all with synthetic values and disposable directories | 18 cases: an encoded password in a URI with a documentation-range `IPv4:port` (child JSON and Markdown); note redaction plus the set of password forms; 10 unsafe labels; CLI refusal before measuring; staging falling back beside the root; no disjoint staging means no measurement; an ancestor candidate never deleted; child-path resolution; removal refusals. |
+| `tests/test_collect_s02_acceptance_evidence.py`, real PG included | **65 passed** (47 earlier plus 18). PG-free selection: 64 passed. |
+| Single mutations | **7/7 killed**: identifiers before credentials, no as-written password forms, no label validation, no disjointness check, removal without the re-check, child path not verified, CLI label not validated. The as-written-forms mutant first survived, because the canonical re-encoding regenerates an upper-case percent-encoding. The test now uses lower-case hex, which only the as-written form matches. |
+| Bundle at 2b9dd7a9 (disposable PG 16.2) | exit 0, `PASS`. The four clauses pass; RLS is PASS with 0 violations, 5 accepted and 0 unmeasured. Nothing was withheld, no disposable database or staging directory was left, and the identifier, loopback, password and staging-path scan of the published files is clean. |
+| Exact-revision hosted Backend | Run 46732212864, dispatched on `agent/claude/s02-db-ci-2b9dd7a9`. It is reported separately. |
+
 ## Not claimed
 
 - **No promotion or completion.** S02-DB stays `blocked` behind S01-BE and S01-ST. The bundle is software evidence; U2–U5, five physical Nodes and browser acceptance stay UNMEASURED.
@@ -134,7 +159,7 @@ Codex's retest on `agent/codex/task_d2acf6986d44` accepted the verdict and clean
 
 ## Next owner
 
-- **Codex (S02-DB reviewer):** independent retest of e7f41126 for the three a92a9b33 findings.
+- **Codex (S02-DB reviewer):** independent retest of 2b9dd7a9 for the two 030afb1b findings.
 - **Codex and the user:** the S01-BE/S01-ST inputs U2–U5, which are the actual blocker for S02-DB and the S02 lane.
 - **Claude:** answer review findings on this branch.
 
@@ -144,4 +169,5 @@ Codex's retest on `agent/codex/task_d2acf6986d44` accepted the verdict and clean
 - `Evidence/s02-db-acceptance/s02-acceptance-1711b913398b-20261201T185649Z{,-rls}.{json,md}` (after)
 - `Evidence/s02-db-acceptance/s02-acceptance-d9d18e80db27-20261201T192503Z{,-rls}.{json,md}` (after the 79c55176 correction)
 - `Evidence/s02-db-acceptance/s02-acceptance-e7f41126a713-20261201T194319Z{,-rls}.{json,md}` (after the a92a9b33 correction)
+- `Evidence/s02-db-acceptance/s02-acceptance-2b9dd7a90809-20261201T195916Z{,-rls}.{json,md}` (after the 030afb1b correction)
 - `Evidence/s02-db-focused-validation-20261202/run-summary.txt`

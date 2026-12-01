@@ -70,3 +70,20 @@ f99c003262fbd41a5ea0244da6df9221525e04fd72d421768601f34ad6bd7b4f  3ae557305eac8a
 9b43dcb8df93dae88f13783bb029d0d0296a7d1f8b0893cff7724f3d5f64d39c  d446f7df16bbda6b1f5e012ca174ab106af3cc13c5c98e247d7a7b090e8c8c34  s02-acceptance-e7f41126a713-20261201T194319Z-rls.md
 416a4aaba238c923584888cca8275b442ac8f87c901f580d184c16ea1139aada  ec335bb2c04ed3bac023737eb238bbfc4c8ebe8af78fd8ee3458071c1b574334  s02-acceptance-e7f41126a713-20261201T194319Z.json
 a3bc7818976271d9ce7017f141c2d4039a7aab502d03e5ffaa279a114c483f35  543f63a088d9174c9d89ca5f2b53cf1ed0375f81a4a31e75ba8a8d2af63fac12  s02-acceptance-e7f41126a713-20261201T194319Z.md
+
+[2b9dd7a9, correction for Codex review 030afb1b]
+test_collect_s02_acceptance_evidence (real PG included) :: 65 passed
+collect_s02_acceptance_evidence at 2b9dd7a9 :: exit 0, verdict PASS, 4/4 clauses pass, RLS PASS unmeasured 0, nothing withheld, acceptanceClaim false; 0 disposable databases and 0 staging directories left
+single mutations against the correction (PG-free selection):
+M20-identifiers-before-credentials :: 1 failed, 63 passed, 1 deselected
+M21-no-encoded-password-forms :: 2 failed, 62 passed, 1 deselected
+M22-no-label-validation :: 11 failed, 53 passed, 1 deselected
+M23-no-disjoint-check :: 3 failed, 61 passed, 1 deselected
+M24-removal-without-recheck :: 1 failed, 63 passed, 1 deselected
+M25-child-not-verified :: 1 failed, 63 passed, 1 deselected
+M26-cli-label-not-validated :: 1 failed, 63 passed, 1 deselected
+evidence sha256 (committed LF copy, then as-written CRLF copy):
+9a4e4ff77bd9c2fdc9ddf16698a1563adf48c151509cfe8a004502abe10d2b2f  0a1c1056b44f233b8bf05bf759b1b211b7d847a17b60a7e4a1a219d84fd4211e  s02-acceptance-2b9dd7a90809-20261201T195916Z-rls.json
+1f338363d389ab0252b96c1fccc15960e0623b9eca242a61bc8fcaa0b3e03a43  5c06aa775a490f119494d62c446a397f4e94bd9a525676c76e4fee5c6e78b48d  s02-acceptance-2b9dd7a90809-20261201T195916Z-rls.md
+6ccd4013c4f372be5ae32118e9fcf581cd5a7d172fe92377cd173d87eb4ea57c  6112d04122043bf4f3c57fb87fb5f60d02a460090d4f2fd5c4023f6a97799472  s02-acceptance-2b9dd7a90809-20261201T195916Z.json
+25d235c980e493b3c0b6914d99db854a2394d3a719079f6145e37cfc0ff93fa5  fe552f14ea119c39cf45dc12d28e52e15edfa383535742da74bdcab7828a42b4  s02-acceptance-2b9dd7a90809-20261201T195916Z.md
