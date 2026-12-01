@@ -2554,3 +2554,5 @@ PR 420 at 48b079e7. Enriched topology arithmetic reproduced. Gemini owns canonic
 PR 420 b289c365. Codex verified canonical measurements, pagination and retries. Mobile passes on the PR 419 combination; integration and live evidence remain with their owners. [[2026-12-01_PR420_Independent_Review]]
 
 PR 421 at 197ee4e3. Original header overflow corrected; Gemini owns long project selector overflow and partially clipped Terminal keyboard focus. [[2026-12-01_PR421_Independent_Review]]
+
+PR 421 at 3eaa0580. Codex closed both project selector overflow and clipped navigation focus at 390 px, including the combined tree. [[2026-12-01_PR421_Independent_Review]]
