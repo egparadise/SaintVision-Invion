@@ -78,7 +78,7 @@ source_of_truth: "Git"
 
 ## 5. 독립 리뷰 `36e6b0b1` 잔여 지적(Finding 2 출력 계약 검증 + 프로덕션 단건 POST) 보완 (`514d5e13`)
 - **완전한 `TerminalBrowserOutput` 스키마·세션 신원 검증 (`terminalTicket.ts`, `ws-terminal.ts`)**:
-  - `apps/web/src/shared/api/terminalTicket.ts`에 `nodeCertificateObservation.ts`와 동일한 정본 `Ajv2020` + `ajv-formats` + `contracts/v1alpha1/core.schema.json#/$defs/TerminalBrowserOutput` 기반 `isValidTerminalBrowserOutput(value, expectedSessionId)`를 추가(CSP 안전 구조 동치 폴백 포함).
+  - `apps/web/src/shared/api/terminalTicket.ts`에 `nodeCertificateObservation.ts`와 동일한 정본 `Ajv2020` + `ajv-formats` + `contracts/v1alpha1/core.schema.json` (`$defs.TerminalBrowserOutput`) 기반 `isValidTerminalBrowserOutput(value, expectedSessionId)`를 추가(CSP 안전 구조 동치 폴백 포함).
   - `sequence`(`0..4096`), `cursor`(`0..65536`), `text` 코드포인트 최대 길이(`131072`), `additionalProperties: false`, 필수 키 5종, `outputMode: "redacted-complete-lines"`, UUID `sessionId` 및 현재 발급된 `expectedSessionId` 일치 여부를 연결 확정·입력 활성화·텔레메트리·커서·출력 반영 전에 모두 검증.
 - **경계 단위 테스트 (`vf-gm-05-terminal-ide-session-ux.test.tsx` `REVIEW-36e6b0b1-F2-BOUNDARY`)**:
   - 경계 허용(`sequence: 4096`, `cursor: 65536`, `text.length: 131072`) 및 경계 거부(`sequence: 4097/-1/1.5`, `cursor: 65537/-1`, `text.length: 131073`, `extra` 속성, 필수 필드 누락, 잘못된 `outputMode`, 비UUID/타 `sessionId`)와 거부 후 정상 확인 프레임 수신 시 `(connected)` 전환·입력 활성화·확정 이후 비정상 프레임 무시 검증.
