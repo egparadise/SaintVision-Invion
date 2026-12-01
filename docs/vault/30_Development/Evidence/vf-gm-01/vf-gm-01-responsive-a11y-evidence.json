@@ -1,12 +1,12 @@
 {
   "schemaVersion": "vf-gm-01-responsive-a11y:1",
   "cardId": "VF-GM-01",
-  "timestamp": "2026-12-01T06:51:27.785433Z",
+  "timestamp": "2026-12-01T07:37:29.291934Z",
   "provenance": {
-    "sourceRevision": "5026c37d51e69ce335c62ef4ed0782a933b123f4",
+    "sourceRevision": "46b0a30bfbde6210d08b66c9df65f8eebb39555e",
     "cleanCheckout": true,
     "toolPath": "tools/verify_vf_gm_01_desktop_shell_browser.py",
-    "toolSha256": "3c57aaf41ba0fcd5df36e7c5ecf4102c68dfd52e99ee8c06c3cea77c4378b0ba",
+    "toolSha256": "50409dadec9b6a0a276057ba753ec0c40ba04257aad1318e32b40455e6d2dd8a",
     "harnessPath": "apps/web/tests/browser/vf-gm-01-desktop.tsx",
     "productEntryPath": "apps/web/src/app/App.tsx"
   },
@@ -23,8 +23,8 @@
     "contrastChecksTotal": 10,
     "persistenceChecksPassed": 2,
     "persistenceChecksTotal": 2,
-    "productPortalChecksPassed": 8,
-    "productPortalChecksTotal": 8,
+    "productPortalChecksPassed": 10,
+    "productPortalChecksTotal": 10,
     "pageErrorCount": 0,
     "consoleErrorCount": 0
   },
@@ -307,8 +307,10 @@
       "portalToDesktopFocusNotBody": true,
       "startEnterEscapeRestoresFocus": true,
       "mobileMainZeroHorizontalScroll": true,
+      "mobileAllEightShortcutsUnoccludedOnTab": true,
       "mobileDevStudioReachableInsideViewport": true,
-      "mobileSecuritySettingsReachableInsideViewport": true,
+      "mobileSecuritySettingsUnoccludedAndReachable": true,
+      "mobileShortcutRestoresStackingOnBlur": true,
       "mobileOpenWindowStaysInsideViewportThroughoutTab": true,
       "desktopToPortalEnterFocusNotBody": true,
       "portalToDesktopRoundTripEnterFocusAndState": true
@@ -316,6 +318,161 @@
     "measured": {
       "maxMainScrollLeft": 0.0,
       "maxMainScrollWidth": 390.0,
+      "reachedShortcutsCount": 8,
+      "shortcutsVisibility": [
+        {
+          "label": "💻내 컴퓨터",
+          "rect": {
+            "left": 24,
+            "top": 60,
+            "right": 108,
+            "bottom": 144,
+            "width": 84,
+            "height": 84
+          },
+          "insideViewport": true,
+          "occlusion": {
+            "visiblePoints": 9,
+            "totalPoints": 9,
+            "centerHitInside": true,
+            "occludedSamples": [],
+            "zIndex": "20"
+          }
+        },
+        {
+          "label": "📁inv:// 파일",
+          "rect": {
+            "left": 124,
+            "top": 60,
+            "right": 208,
+            "bottom": 144,
+            "width": 84,
+            "height": 84
+          },
+          "insideViewport": true,
+          "occlusion": {
+            "visiblePoints": 9,
+            "totalPoints": 9,
+            "centerHitInside": true,
+            "occludedSamples": [],
+            "zIndex": "20"
+          }
+        },
+        {
+          "label": "🧠Model Studio",
+          "rect": {
+            "left": 224,
+            "top": 60,
+            "right": 308,
+            "bottom": 144,
+            "width": 84,
+            "height": 84
+          },
+          "insideViewport": true,
+          "occlusion": {
+            "visiblePoints": 9,
+            "totalPoints": 9,
+            "centerHitInside": true,
+            "occludedSamples": [],
+            "zIndex": "20"
+          }
+        },
+        {
+          "label": "⌨️웹 터미널",
+          "rect": {
+            "left": 24,
+            "top": 160,
+            "right": 108,
+            "bottom": 244,
+            "width": 84,
+            "height": 84
+          },
+          "insideViewport": true,
+          "occlusion": {
+            "visiblePoints": 9,
+            "totalPoints": 9,
+            "centerHitInside": true,
+            "occludedSamples": [],
+            "zIndex": "20"
+          }
+        },
+        {
+          "label": "🚀개발 Studio",
+          "rect": {
+            "left": 124,
+            "top": 160,
+            "right": 208,
+            "bottom": 244,
+            "width": 84,
+            "height": 84
+          },
+          "insideViewport": true,
+          "occlusion": {
+            "visiblePoints": 9,
+            "totalPoints": 9,
+            "centerHitInside": true,
+            "occludedSamples": [],
+            "zIndex": "20"
+          }
+        },
+        {
+          "label": "🛡️승인 센터",
+          "rect": {
+            "left": 224,
+            "top": 160,
+            "right": 308,
+            "bottom": 244,
+            "width": 84,
+            "height": 84
+          },
+          "insideViewport": true,
+          "occlusion": {
+            "visiblePoints": 9,
+            "totalPoints": 9,
+            "centerHitInside": true,
+            "occludedSamples": [],
+            "zIndex": "20"
+          }
+        },
+        {
+          "label": "📊클러스터",
+          "rect": {
+            "left": 24,
+            "top": 260,
+            "right": 108,
+            "bottom": 344,
+            "width": 84,
+            "height": 84
+          },
+          "insideViewport": true,
+          "occlusion": {
+            "visiblePoints": 9,
+            "totalPoints": 9,
+            "centerHitInside": true,
+            "occludedSamples": [],
+            "zIndex": "20"
+          }
+        },
+        {
+          "label": "⚙️보안 설정",
+          "rect": {
+            "left": 124,
+            "top": 260,
+            "right": 208,
+            "bottom": 344,
+            "width": 84,
+            "height": 84
+          },
+          "insideViewport": true,
+          "occlusion": {
+            "visiblePoints": 9,
+            "totalPoints": 9,
+            "centerHitInside": true,
+            "occludedSamples": [],
+            "zIndex": "20"
+          }
+        }
+      ],
       "enterDesktopActiveElement": {
         "tag": "BUTTON",
         "id": "desktop-start-menu-trigger",

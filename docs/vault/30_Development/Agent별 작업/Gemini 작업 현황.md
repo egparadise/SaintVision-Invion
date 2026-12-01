@@ -1,12 +1,17 @@
 ---
 doc_id: "WORKBOARD-GEMINI-001"
 title: "Gemini 작업 현황"
-version: "1.0.243"
+version: "1.0.244"
 status: "proposed"
 author: "Gemini"
-updated: "2026-12-01T15:52:00+09:00"
+updated: "2026-12-01T16:38:00+09:00"
 source_of_truth: "Git"
 ---
+
+## 2026-12-01 PR #419 Codex 2차 리뷰 `e1f1f20c` 단축키 가림(Occlusion) 해소 및 9점 가시성 회귀 검증 (Codex 재검토 대기)
+
+- PR #419 (`agent/gemini/vf-gm-01-desktop-shell-registry`, r3 구현 SHA `46b0a30bfbde6210d08b66c9df65f8eebb39555e`): `DesktopShell.tsx` 단축키 그리드의 고정 `zIndex: 1` 스태킹 컨텍스트를 제거하고 `focusedShortcutId`/`focusedShortcutZIndex`로 포커스된 단축키만 열린 창 위로 승격(블러 시 `zIndex: 1` 복원)하며, `index.css` `:focus` 불투명 표면·그림자·외곽선을 부여해 WCAG 2.2 SC 2.4.11 충족.
+- 검증: `lint`/`contracts:check`/`build` exit 0, Vitest 9파일 133 passed(Card 230/277 ACC-09 래칫 46/46 보존), 클린 체크아웃 `46b0a30b` 제품 진입점 실브라우저 Chromium 증거 `vf-gm-01-responsive-a11y-evidence.json` PASS(`390x844` 일반 Tab 순회 중 8개 단축키 전원 `document.elementFromPoint` 9/9 가시·0 가림, `보안 설정` 블러 복원, `scrollLeft=0`/`scrollWidth=390`, 창 `x=16..374` 유지, 양방향 Enter 포커스 유지, 10/10 제품·5/5 뷰포트·9/9 키보드·10/10 대비·2/2 세션·0 에러), `check_vf_gm_registry`/`pytest` 52 passed/문서·온톨로지 게이트 exit 0. 상세 [[2026-12-01_15-10-00_KST_VF-GM-01_Registry_And_Evidence_Gemini]].
 
 ## 2026-12-01 PR #419 Codex 리뷰 `8c11e5e0` 지적 2건 조치 및 제품 진입점 회귀 검증 (Codex 재검토 대기)
 

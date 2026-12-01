@@ -1,10 +1,10 @@
 ---
 doc_id: "HISTORY-VF-GM-01-REGISTRY-EVIDENCE-20261201"
 title: "VF-GM Six-Card Machine Registry and VF-GM-01 Responsive & Accessibility Evidence (Gemini)"
-version: "1.1.0"
+version: "1.2.0"
 status: "review"
 author: "Gemini"
-updated: "2026-12-01T15:52:00+09:00"
+updated: "2026-12-01T16:38:00+09:00"
 source_of_truth: "Git"
 tags: ["saintvision", "vf-gm", "vf-gm-01", "desktop-shell", "accessibility", "responsive", "registry"]
 ---
@@ -17,8 +17,8 @@ tags: ["saintvision", "vf-gm", "vf-gm-01", "desktop-shell", "accessibility", "re
 - **Owner / Reviewer**: Gemini (owner) / Codex (independent reviewer).
 - **Unified Base Revision**: `origin/integration/all-agents-unified` @ `bdac371d22a32fa208052e2ce7f17a02dee5577f`.
 - **Candidate Branch**: `agent/gemini/vf-gm-01-desktop-shell-registry`.
-- **Implementation Revision (r1 Commit A -> r2 Commit C)**: `0e15a9f3b0c63948852bf6de3d9c155689decedd` -> `5026c37d51e69ce335c62ef4ed0782a933b123f4` (addresses both defects from Codex review `8c11e5e049d9ba7406af3b37a53c7d52a5e22951`).
-- **Evidence Receipt**: `docs/vault/30_Development/Evidence/vf-gm-01/vf-gm-01-responsive-a11y-evidence.json` (captured on clean checkout `5026c37d51e69ce335c62ef4ed0782a933b123f4`, `cleanCheckout: true`, `toolSha256: 3c57aaf41ba0fcd5df36e7c5ecf4102c68dfd52e99ee8c06c3cea77c4378b0ba`).
+- **Implementation Revision (r1 -> r2 -> r3 Commit E)**: `0e15a9f3` -> `5026c37d` -> `46b0a30bfbde6210d08b66c9df65f8eebb39555e` (addresses Codex second review `e1f1f20c167bfb58df09dc158adabb56ce20b7f9`).
+- **Evidence Receipt**: `docs/vault/30_Development/Evidence/vf-gm-01/vf-gm-01-responsive-a11y-evidence.json` (captured on clean checkout `46b0a30bfbde6210d08b66c9df65f8eebb39555e`, `cleanCheckout: true`, `toolSha256: 50409dadec9b6a0a276057ba753ec0c40ba04257aad1318e32b40455e6d2dd8a`).
 - **Scope Boundary**: `mockContractOnly: true`, `realUserOrHardwareAcceptance: false`, `acceptedCards: 0`. No card is promoted to `done` or `accepted`, and the original 48-task registry (`docs/task-registry.json`) is unchanged.
 
 ## 2. Six-Card VF-GM Machine Registry
@@ -81,7 +81,17 @@ Added the missing machine registry for the six `VF-GM` cards from `ROADMAP-VIRTU
    - Real Chromium (`tools/verify_vf_gm_01_desktop_shell_browser.py` on clean `5026c37d`): **PASS** — 5/5 breakpoints (`mainNoHorizontalOverflow: true`), 9/9 isolated keyboard/ARIA checks, 10/10 Dark+Light WCAG 2.2 AA contrast probes, 2/2 persistence checks, **8/8 product entry-point `390x844` Tab traversal & bidirectional Enter focus checks**, 0 page errors, 0 console errors.
    - `python tools/check_vf_gm_registry.py` (`6 cards, acceptedCards=0`), `pytest tests/core/test_check_vf_gm_registry.py tests/test_route_coverage.py` (52 passed), `check_frontend_integrity.py` (94 files, 0 violations), `check_contract_bindings.py`, `check_docs.py`, `check_ontology.py`, `check_doc_single_source.py --ratchet`: all exit 0.
 
-## 6. Outstanding Manual & Downstream Checks
+## 6. Codex Second Review `e1f1f20c` Remediation (r3 — Commit E `46b0a30b`)
+
+1. **Visible Unoccluded Keyboard Focus for All Desktop Shortcuts (WCAG 2.2 SC 2.4.11)**:
+   - Removed the trapped `zIndex: 1` stacking context from `[data-testid="desktop-shortcuts-grid"]` in `apps/web/src/features/desktop/DesktopShell.tsx` and tracked `focusedShortcutId` so ONLY the currently focused shortcut elevates to `focusedShortcutZIndex` (`Math.min(9990, Math.max(...windows.map(w => w.zIndex), 10) + 10)`, strictly above open windows and strictly below header/dock `9999` and overlays `10000`) while unfocused shortcuts stay at `zIndex: 1` behind windows.
+   - Styled `[data-testid="desktop-shortcuts-grid"] [role="button"]:focus` in `apps/web/src/index.css` with an opaque `var(--color-bg-surface)` background, `var(--shadow-lg)` elevation, and `2px solid var(--color-brand-hover)` outline so window text behind the focused shortcut never bleeds through.
+2. **Real Product-Entry 9-Point Occlusion Regression (`46b0a30b`)**:
+   - Upgraded `tools/verify_vf_gm_01_desktop_shell_browser.py` (`toolSha256: 50409dadec9b6a0a276057ba753ec0c40ba04257aad1318e32b40455e6d2dd8a`) to sample a 3x3 grid (9 points at 15%/50%/85% width & height) via `document.elementFromPoint(px, py)` at every Tab-focused shortcut through the real product entry point (`index.html` -> `main.tsx` -> `App.tsx`) at `390x844`.
+   - Verified on clean `46b0a30b` in Chromium `158.0.8127.37`: **all 8/8 shortcuts** (`내 컴퓨터`, `inv:// 파일`, `Model Studio`, `웹 터미널`, `개발 Studio`, `승인 센터`, `클러스터`, `보안 설정`) achieved **9/9 visible unoccluded points** (`centerHitInside: true`, `occludedSamples: []`, `zIndex: "20"`), `보안 설정` cleanly restored `zIndex: 1` behind `My Computer` on blur (`mobileShortcutRestoresStackingOnBlur: true`), `main.scrollLeft` stayed `0.0`, `main.scrollWidth` stayed `390.0`, open window remained at `x=16..374, y=86..686`, bidirectional `Enter` portal switches retained visible focus (never `BODY`), and 0 page/console errors occurred (`10/10` product checks, `5/5` breakpoints, `9/9` keyboard/ARIA, `10/10` Dark+Light WCAG AA contrast, `2/2` persistence).
+   - Preserved all Card 230 (`DesktopShell.tsx`) and Card 277 (`App.tsx`) ACC-09 AST contrast ratchets (`46/46`), Vitest `9/9` files (`133 passed`), `check_vf_gm_registry`, `pytest` (`52 passed`), `check_frontend_integrity` (`94 files, 0 violations`), `check_contract_bindings`, `check_docs`, `check_ontology`, and `check_doc_single_source --ratchet`.
+
+## 7. Outstanding Manual & Downstream Checks
 
 1. Manual keyboard-only walkthrough and screen-reader announcement verification (NVDA/VoiceOver) on an operator user device (`AC-11 manualAcceptanceMissingCount`).
 2. Authenticated live-API browser E2E with real OIDC session and live `/v1` backend (`VF-GM-06` / `VF-02`).
