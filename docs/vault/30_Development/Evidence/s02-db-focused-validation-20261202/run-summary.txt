@@ -35,3 +35,20 @@ e9f62cc45d980aef72871b1976b23d591aea2a19636deed00212f5d3b5af9294  06fddcac86424b
 fe78af4a6cc07eeaeb856c81147b91d03302775dba6c88088aa8618b14b74162  aeba980dbef07c50ea84df380eea527738eef8db641244433576b40d933da0d0  s02-acceptance-7ff504cdec45-20261201T184843Z-rls.md
 521a5f360b69692f82be21253b89a22b9d83898b742787a108c3fef5959ca441  3447c20837e0d7fe9db722e9fb76a3f16200b986fd3c21818f6a93ecd5dc45dd  s02-acceptance-7ff504cdec45-20261201T184843Z.json
 78732e38bf32beefd9bdbc60201687cd0b9025bd85185c1a26f6c16e3e06ba37  5aed3e257addb1fc9f2b513b9a128dfe5d60ca9d7104934a6a20c058cd4365f8  s02-acceptance-7ff504cdec45-20261201T184843Z.md
+
+[d9d18e80, correction for Codex review 79c55176]
+test_collect_s02_acceptance_evidence (real PG included) :: 40 passed
+collect_s02_acceptance_evidence at d9d18e80 :: exit 0, verdict PASS, 4/4 clauses pass, RLS PASS unmeasured 0, acceptanceClaim false; 0 disposable databases left
+single mutations against the correction (PG-free selection):
+M5-cleanup-masks-measurement :: 2 failed, 37 passed, 1 deselected
+M6-no-sanitize-on-cleanup-failure :: 3 failed, 36 passed, 1 deselected
+M7-withhold-without-removal :: 2 failed, 37 passed, 1 deselected
+M8-withheld-pass-stays-pass :: 1 failed, 38 passed, 1 deselected
+M9-withheld-violation-downgraded :: 1 failed, 38 passed, 1 deselected
+M10-seed-generic-error-escapes :: 1 failed, 38 passed, 1 deselected
+M11-cleanup-error-dropped :: 4 failed, 35 passed, 1 deselected
+evidence sha256 (committed LF copy, then as-written CRLF copy):
+9a8c33d21cfc57e64a5783c6cf91860d3bdc05cb10245c565488fcc3f6e0add7  23cafc658aed70ae29c3761d483c874da6026434498b266c6a10baf10739a486  s02-acceptance-d9d18e80db27-20261201T192503Z-rls.json
+d3adb3bb91ca94f7b536825c9f3c4140260e2bf678aae4eb77e02416ff5cc13d  165242302c890a48844cbff91cb7638a58511403ccfa1042f9392286ae9be3a5  s02-acceptance-d9d18e80db27-20261201T192503Z-rls.md
+e9884b447a55b466ef856c26f459c7aa0eb9ef019a4763afbaf1e9a1d372791a  c926e464fbf3e22a43568b8ad0aad5e4c96e1df3df1b1cf773d84c0fc91a3c09  s02-acceptance-d9d18e80db27-20261201T192503Z.json
+f76b821b62a6b40bb3420b98fe54f169f788aa420f5e7939f7054513334b65e8  f08583d67d8ad2c08cb8ac2e3420628ca599664d0d5bfb4dcd8c3063e646c1ec  s02-acceptance-d9d18e80db27-20261201T192503Z.md

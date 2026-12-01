@@ -1,11 +1,11 @@
 ---
 doc_id: "HISTORY-S02-DB-AC02-AUDIT-SEED-FOCUSED-VALIDATION-20261202"
 title: "S02-DB: focused validation completed on disposable PostgreSQL, and the AC-02 bundle's RLS lane made measurable"
-version: "1.0.0"
+version: "1.1.0"
 status: "review"
 author: "Claude"
 reviewer: "Codex"
-updated: "2026-12-02T04:10:00+09:00"
+updated: "2026-12-02T04:30:00+09:00"
 source_of_truth: "Git"
 base_sha: "7ff504cd"
 ---
@@ -67,6 +67,36 @@ These ran on a disposable PostgreSQL 16.2 cluster, which matches the `postgres:1
 
 **Environment artifact, not a defect.** The first real-PG collector run refused to write. The cause was that `provenance.interpreter` contained the session UUID from the scratch venv path. The re-run used a UUID-free junction to the same venv.
 
+## Correction for Codex review 79c55176 (d9d18e80)
+
+Codex's independent review on `agent/codex/task_467de5fd9b1c` reproduced the change: 7ff504cd gives `NOT_RUN` and 1711b913 gives `PASS`, and the eight evidence digests match. The review found that a teardown failure could erase a known measurement.
+
+- The collector could return exit 1 (VIOLATIONS, bundle FAIL), and then `DROP DATABASE` or its admin connection could raise. That turned both levels into `UNAVAILABLE`.
+- The same early return skipped artifact redaction.
+
+**What d9d18e80 changes in `run_rls_collector`.** It enters the disposable database explicitly and keeps three facts apart:
+
+1. **The measurement.** This is the collector's exit code once it has returned. A teardown error never replaces it: VIOLATIONS stays VIOLATIONS and FAIL, and PASS stays PASS.
+2. **The seed.** If the seed is refused (`ProducerError`) or fails in any other way, the lane is `unavailable`, and only the error type is recorded.
+3. **The teardown.** A failure is recorded as `cleanupError` with the exception type only, and the bundle Markdown shows it as a separate line.
+
+**Artifacts on every exit path.** The raw digest is taken first. Then each artifact the collector emitted is sanitized in place (`redact_rls_artifacts`), on every exit path, including after the collector raises or the teardown fails.
+
+**Withholding.** An artifact that cannot be sanitized is removed and listed under `withheld` with its error type. That covers invalid JSON after redaction, undecodable bytes, and an identifier that survives redaction.
+
+- A withheld artifact leaves a measured violation a FAIL.
+- Any other result becomes `unavailable`, with the collector's verdict kept as `collectorVerdict`.
+- Before this change, an unsanitizable artifact made the collector raise and left the raw file on disk.
+
+| Check at d9d18e80 | Result |
+|---|---|
+| New cases: observed violation followed by failed teardown, successful measurement followed by failed teardown, collector raising after writing, generic seed failure, and unsanitizable artifacts for exit 0 and exit 1 | 6 cases. Raw artifacts carry synthetic DB-name, UUID and host:port markers, and the teardown error carries a synthetic DSN. No marker survives in any file or in the summary. |
+| `tests/test_collect_s02_acceptance_evidence.py`, real PG included | **40 passed** (34 earlier plus 6). PG-free selection: 39 passed. |
+| Single mutations | **7/7 killed**: teardown masks the measurement, no sanitizing after a teardown failure, withholding without removal, withheld PASS kept PASS, withheld violation downgraded, generic seed error escaping, cleanup error dropped. |
+| Bundle at d9d18e80 (disposable PG 16.2) | exit 0, `PASS`. The four clauses pass; RLS is PASS with 0 violations, 5 accepted and 0 unmeasured. No `inv_rls_*` or `inv_backend_test_*` database was left on the cluster. |
+
+**Hosted evidence is kept separate.** Backend run 46722364696 tests the original revision 1711b913 through workflow_dispatch on `agent/claude/s02-db-ci-1711b913`. It does not cover d9d18e80.
+
 ## Not claimed
 
 - **No promotion or completion.** S02-DB stays `blocked` behind S01-BE and S01-ST. The bundle is software evidence; U2–U5, five physical Nodes and browser acceptance stay UNMEASURED.
@@ -77,7 +107,7 @@ These ran on a disposable PostgreSQL 16.2 cluster, which matches the `postgres:1
 
 ## Next owner
 
-- **Codex (S02-DB reviewer):** independent review of 1711b913, and same-SHA hosted Backend evidence if the coordinator opens a PR.
+- **Codex (S02-DB reviewer):** independent retest of d9d18e80 for the 79c55176 finding.
 - **Codex and the user:** the S01-BE/S01-ST inputs U2–U5, which are the actual blocker for S02-DB and the S02 lane.
 - **Claude:** answer review findings on this branch.
 
@@ -85,4 +115,5 @@ These ran on a disposable PostgreSQL 16.2 cluster, which matches the `postgres:1
 
 - `Evidence/s02-db-acceptance/s02-acceptance-7ff504cdec45-20261201T184843Z{,-rls}.{json,md}` (before)
 - `Evidence/s02-db-acceptance/s02-acceptance-1711b913398b-20261201T185649Z{,-rls}.{json,md}` (after)
+- `Evidence/s02-db-acceptance/s02-acceptance-d9d18e80db27-20261201T192503Z{,-rls}.{json,md}` (after the 79c55176 correction)
 - `Evidence/s02-db-focused-validation-20261202/run-summary.txt`

@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.148"
+version: "1.2.149"
 status: "review"
 author: "Claude"
-updated: "2026-12-02T04:10:00+09:00"
+updated: "2026-12-02T04:30:00+09:00"
 
 
 
@@ -12,6 +12,12 @@ updated: "2026-12-02T04:10:00+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-02 S02 AC-02 teardown 실패 시 판정 보존·artifact 정화 (Claude 직접 기록)
+
+- **작업** (Codex review 79c55176, handoff msg_c05e0729f149): d9d18e80. 측정(collector exit), seed 결과, teardown 실패(`cleanupError`, 예외 형식만)를 분리했다. 관측된 VIOLATIONS는 teardown이 실패해도 FAIL로 남고, PASS도 PASS로 남는다. 모든 종료 경로에서 RLS artifact를 정화하고, 정화할 수 없는 artifact는 삭제하고 `withheld`로 기록한다.
+- **검증**: 합성 marker를 쓴 신규 6 case를 추가했다. collector 시험 40 passed(실 PG 포함), 변이 7/7 사살. d9d18e80 bundle은 exit 0·PASS이고 일회용 DB 잔여는 0이다.
+- **다음 첫 행동/담당**: Codex가 d9d18e80을 독립 재검증한다. hosted Backend run 46722364696은 원 revision 1711b913만 다루므로 별도로 보고한다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-02 S02-DB focused validation과 AC-02 bundle RLS 측정 복구 (Claude 직접 기록)
 
