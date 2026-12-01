@@ -268,28 +268,40 @@ def run_rls_collector(out_dir: Path, label: str) -> dict[str, Any]:
         return {"status": "unavailable", "verdict": "UNAVAILABLE", "reason": "INV_TEST_ADMIN_DSN is absent"}
     out_dir.mkdir(parents=True, exist_ok=True)
     json_path = out_dir / f"{label}.json"
+    # Staging is created and verified before any raw evidence exists or any database is made:
+    # the label is a plain file stem, every child name resolves inside its own directory, and the
+    # staging directory and the publication directory are disjoint (Codex review 030afb1b).
+    try:
+        stage = make_staging(out_dir, label)
+    except StagingError as error:
+        return {"status": "unavailable", "verdict": "UNAVAILABLE", "reason": f"RLS staging rejected: {error}"}
+    except Exception as error:  # noqa: BLE001
+        return {"status": "unavailable", "verdict": "UNAVAILABLE",
+                "reason": f"RLS staging unavailable: {type(error).__name__}"}
     try:
         database = rls.disposable_database(admin)
         dsn, tenant_a = database.__enter__()
     except Exception as error:  # noqa: BLE001 - creation messages can carry the admin DSN
-        return {"status": "unavailable", "verdict": "UNAVAILABLE",
-                "reason": f"disposable database unavailable: {type(error).__name__}"}
+        summary = {"status": "unavailable", "verdict": "UNAVAILABLE",
+                   "reason": f"disposable database unavailable: {type(error).__name__}"}
+        removal = _remove_staging(stage, out_dir)
+        if removal is not None:
+            summary["stagingCleanupError"] = f"RLS staging directory not removed: {removal}"
+        return summary
     code: int | None = None
     seed: dict[str, Any] | None = None
     reason: str | None = None
     diagnostics: dict[str, str] = {}
     raw_sha: str | None = None
     finalized: dict[str, Any] = {"redacted": False}
-    stage: Path | None = None
     try:
-        stage = Path(tempfile.mkdtemp(prefix="s02-rls-stage-"))
         try:
             seed = ac11.seed_audit_rows(dsn)
         except ac11.ProducerError as refused:
             # A seed that is not exactly the policy-enforced rows it meant to write leaves the
             # comparison unproven: unavailable, never a pass over an empty or wrong table.
             print(f"audit seed refused: {refused}", file=sys.stderr)
-            reason = "audit seed refused: " + redact_text(str(refused))
+            reason = "audit seed refused: " + sanitize_text(str(refused))
         except Exception as error:  # noqa: BLE001 - driver messages can carry the DSN
             reason = f"audit seed failed: {type(error).__name__}"
         if seed is not None:
@@ -298,28 +310,26 @@ def run_rls_collector(out_dir: Path, label: str) -> dict[str, Any]:
                                  "--label", label])
             except Exception as error:  # noqa: BLE001 - the CLI maps its own failures to exit 2
                 reason = f"RLS collector raised {type(error).__name__}"
-    except Exception as error:  # noqa: BLE001 - e.g. the staging directory could not be created
+    except Exception as error:  # noqa: BLE001
         reason = f"RLS lane could not run: {type(error).__name__}"
     finally:
-        if stage is not None:
-            staged_json = stage / f"{label}.json"
-            try:
-                if staged_json.is_file():
-                    raw_sha = hashlib.sha256(staged_json.read_bytes()).hexdigest()
-            except Exception as error:  # noqa: BLE001 - a digest failure must not skip what follows
-                diagnostics["rawDigestError"] = f"raw RLS JSON digest unavailable: {type(error).__name__}"
+        staged_json = stage / f"{label}.json"
+        try:
+            if staged_json.is_file():
+                raw_sha = hashlib.sha256(staged_json.read_bytes()).hexdigest()
+        except Exception as error:  # noqa: BLE001 - a digest failure must not skip what follows
+            diagnostics["rawDigestError"] = f"raw RLS JSON digest unavailable: {type(error).__name__}"
         try:
             database.__exit__(None, None, None)
         except Exception as error:  # noqa: BLE001 - DROP/connection messages can carry the DSN
             diagnostics["cleanupError"] = f"disposable database cleanup failed: {type(error).__name__}"
-        if stage is not None:
-            try:
-                finalized = publish_rls_artifacts(stage, out_dir, label)
-            except Exception as error:  # noqa: BLE001 - nothing raw is ever written to out_dir
-                finalized = {"redacted": False, "publicationError": type(error).__name__}
-            removal = _remove_staging(stage)
-            if removal is not None:
-                diagnostics["stagingCleanupError"] = f"RLS staging directory not removed: {removal}"
+        try:
+            finalized = publish_rls_artifacts(stage, out_dir, label)
+        except Exception as error:  # noqa: BLE001 - nothing raw is ever written to out_dir
+            finalized = {"redacted": False, "publicationError": type(error).__name__}
+        removal = _remove_staging(stage, out_dir)
+        if removal is not None:
+            diagnostics["stagingCleanupError"] = f"RLS staging directory not removed: {removal}"
     if code is None:
         summary: dict[str, Any] = {"status": "unavailable", "verdict": "UNAVAILABLE", "reason": reason}
     else:
@@ -517,12 +527,17 @@ def publish_rls_artifacts(stage_dir: Path, out_dir: Path, label: str) -> dict[st
     result: dict[str, Any] = {"redacted": False}
     withheld: list[dict[str, Any]] = []
     for suffix in (".json", ".md"):
-        staged = stage_dir / f"{label}{suffix}"
+        name = f"{label}{suffix}"
+        try:
+            staged = _child(stage_dir.resolve(), name)
+            published = _child(out_dir.resolve(), name)
+        except StagingError as error:
+            withheld.append({"artifact": name, "reason": type(error).__name__, "published": False})
+            continue
         if not staged.is_file():
             continue
-        published = out_dir / staged.name
         try:
-            text = redact_secrets(redact_text(staged.read_text(encoding="utf-8")))
+            text = sanitize_text(staged.read_text(encoding="utf-8"))
             if suffix == ".json":
                 document = json.loads(text)  # placeholders never break the document
                 cleaned = _redact_secrets_in_json(document)
@@ -552,10 +567,76 @@ def publish_rls_artifacts(stage_dir: Path, out_dir: Path, label: str) -> dict[st
     return result
 
 
-def _remove_staging(stage_dir: Path) -> str | None:
-    """Remove the private staging directory, read-only files included; the error type or None."""
+#: A label is a plain file stem: it names files, never directories (Codex review 030afb1b).
+LABEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}")
+STAGING_PREFIX = "s02-rls-stage-"
+
+
+class StagingError(ValueError):
+    """The staging or publication layout is unsafe; the message never carries a path."""
+
+
+def validate_label(label: str) -> str:
+    if not LABEL_RE.fullmatch(label) or ".." in label:
+        raise StagingError("the label must be a plain file stem of letters, digits, '.', '_' or '-'")
+    return label
+
+
+def _inside(path: Path, root: Path) -> bool:
+    try:
+        path.relative_to(root)
+    except ValueError:
+        return False
+    return True
+
+
+def _disjoint(stage: Path, out_root: Path) -> bool:
+    return not _inside(stage, out_root) and not _inside(out_root, stage)
+
+
+def _child(root: Path, name: str) -> Path:
+    """``root / name`` only when it resolves to a direct child of ``root``."""
+    path = (root / name).resolve()
+    if path.parent != root:
+        raise StagingError("an artifact name does not resolve inside its directory")
+    return path
+
+
+def make_staging(out_dir: Path, label: str) -> Path:
+    """A fresh, verified private staging directory for the RLS collector's raw output.
+
+    It is created in the system temporary directory; when that lies inside the publication
+    directory, a fresh directory beside the publication root is used instead.  Before it is
+    returned: the label is a plain file stem, both child names resolve directly inside staging and
+    inside the publication root, and the two directories are disjoint after resolving links.
+    A rejected candidate is removed only if it is the empty directory just created here.
+    """
+    validate_label(label)
+    out_root = out_dir.resolve()
+    for parent in (None, out_root.parent):
+        stage = Path(tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=None if parent is None else str(parent))).resolve()
+        if not _disjoint(stage, out_root):
+            os.rmdir(stage)  # empty: created on the line above, nothing else has used it
+            continue
+        for name in (f"{label}.json", f"{label}.md"):
+            _child(stage, name)
+            _child(out_root, name)
+        return stage
+    raise StagingError("no staging directory disjoint from the publication directory was available")
+
+
+def _remove_staging(stage_dir: Path, out_dir: Path) -> str | None:
+    """Remove the private staging directory, read-only files included; the error type or None.
+
+    The layout is checked again first: a directory that is not a verified staging directory
+    disjoint from the publication root is never deleted.
+    """
     import shutil
     import stat
+
+    stage = stage_dir.resolve()
+    if not stage.name.startswith(STAGING_PREFIX) or not _disjoint(stage, out_dir.resolve()):
+        return "StagingContainmentError"
 
     def _retry(func, path, *_):  # read-only files (Windows) are made writable once, then retried
         os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
@@ -575,32 +656,42 @@ SECRET_ENV_KEYS = ("INV_TEST_ADMIN_DSN", "INV_AUDIT_DSN", "INV_DATABASE_URL", "I
 CREDENTIAL_PLACEHOLDER = "<credential:redacted>"
 
 
-def _dsn_password(dsn: str) -> str | None:
+def _dsn_passwords(dsn: str) -> set[str]:
+    """Every form the DSN's password can take in text: decoded, as written in the URI, re-encoded.
+
+    A URI may carry a percent-encoded password (``p%40ss``) while libpq reports the decoded one
+    (``p@ss``); evidence can contain either, so both -- and the canonical re-encodings -- are
+    secrets (Codex review 030afb1b).
+    """
+    from urllib.parse import quote, unquote
+
     from psycopg.conninfo import conninfo_to_dict
 
+    forms: set[str] = set()
     try:
-        password = conninfo_to_dict(dsn).get("password")
+        decoded = conninfo_to_dict(dsn).get("password")
     except Exception:
-        password = None
-    if not password:
-        try:
-            password = re.search(r"://[^:/]+:([^@]+)@", dsn).group(1)  # type: ignore[union-attr]
-        except Exception:
-            password = None
-    return password or None
+        decoded = None
+    if decoded:
+        forms.add(decoded)
+    match = re.search(r"://[^:/@]+:([^@]+)@", dsn)
+    if match:
+        written = match.group(1)
+        forms.update({written, unquote(written)})
+    for value in list(forms):
+        forms.update({quote(value, safe=""), quote(value)})
+    return {value for value in forms if value}
 
 
 def configured_secrets() -> list[tuple[str, str, str]]:
-    """``(env key, kind, value)`` for every configured DSN and its password, longest value first."""
+    """``(env key, kind, value)`` for every configured DSN and every form of its password, longest first."""
     found: list[tuple[str, str, str]] = []
     for key in SECRET_ENV_KEYS:
         dsn = os.environ.get(key)
         if not dsn:
             continue
         found.append((key, "dsn", dsn))
-        password = _dsn_password(dsn)
-        if password:
-            found.append((key, "password", password))
+        found.extend((key, "password", value) for value in sorted(_dsn_passwords(dsn)))
     return sorted(found, key=lambda item: len(item[2]), reverse=True)
 
 
@@ -609,6 +700,16 @@ def redact_secrets(text: str) -> str:
     for _key, _kind, value in configured_secrets():
         text = text.replace(value, CREDENTIAL_PLACEHOLDER)
     return text
+
+
+def sanitize_text(text: str) -> str:
+    """Credentials first, then ephemeral identifiers.
+
+    The order matters: identifier substitution rewrites ``IPv4:port`` and UUIDs, which can change a
+    configured URI so that the exact-DSN match no longer finds it.  Removing credentials first means
+    nothing a later substitution does can hide them (Codex review 030afb1b).
+    """
+    return redact_text(redact_secrets(text))
 
 
 def _redact_secrets_in_json(value: Any) -> Any:
@@ -679,6 +780,12 @@ def main(argv: list[str] | None = None) -> int:
     sha12 = (provenance.get("commit_sha") or "nogit")[:12]
     label = args.label or f"s02-acceptance-{sha12}-{dt.datetime.now(dt.timezone.utc):%Y%m%dT%H%M%SZ}"
     out_dir = args.out_dir
+    try:
+        validate_label(label)
+        validate_label(f"{label}-rls")
+    except StagingError as error:
+        print(f"refusing the label: {error}", file=sys.stderr)
+        return 2
     if existing := existing_outputs(out_dir, label, (f"{label}-rls.json", f"{label}-rls.md")):
         print(f"refusing to overwrite existing evidence: {[p.name for p in existing]}", file=sys.stderr)
         return 2
@@ -691,7 +798,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     api = run_api_suite(args.junit_dir / f"{label}-api.xml")
     rls = run_rls_collector(out_dir, f"{label}-rls")
-    note = redact_text(args.note) if args.note else None  # free text: placeholders only, see docstring
+    note = sanitize_text(args.note) if args.note else None  # free text: placeholders only, see docstring
     evidence = build_evidence(provenance=provenance, api=api, rls=rls, note=note)
     try:
         json_path, md_path = write_evidence(evidence, out_dir, label)
