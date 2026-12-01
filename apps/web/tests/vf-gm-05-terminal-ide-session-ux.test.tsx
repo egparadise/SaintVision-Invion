@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TerminalSessionView } from '../src/features/desktop/TerminalSessionView';
 import { WebTerminal } from '../src/features/terminal/WebTerminal';
 import { ApiError } from '../src/shared/api/client';
+import { isValidTerminalBrowserOutput } from '../src/shared/api/terminalTicket';
 import type { NodeItem, ProblemDetails, WorkspaceItem } from '../src/contracts/types';
 
 const WORKSPACE_ID = 'wsp_01JVFGM0500000000000000001';
@@ -772,5 +773,115 @@ describe('VF-GM-05 Terminal/IDE/PowerShell/Bash Session UX (Reconnect / Expiry /
     });
     expect(container.querySelector('[data-testid="terminal-command-validation-error"]')).toBeNull();
     expect(ticketBodies).toEqual([JSON.stringify({ commandId: COMMAND_ID_2 })]);
+  });
+
+  it('[REVIEW-36e6b0b1-F2-BOUNDARY] enforces full TerminalBrowserOutput contract bounds and session identity before confirming or mutating state', async () => {
+    // 1. Direct canonical validator boundary assertions
+    const baseValid = {
+      sessionId: SESSION_ID_1,
+      sequence: 0,
+      cursor: 0,
+      text: '',
+      outputMode: 'redacted-complete-lines' as const,
+    };
+    expect(isValidTerminalBrowserOutput(baseValid, SESSION_ID_1)).toBe(true);
+    expect(
+      isValidTerminalBrowserOutput(
+        { ...baseValid, sequence: 4096, cursor: 65536, text: 'a'.repeat(131072) },
+        SESSION_ID_1
+      )
+    ).toBe(true);
+
+    // Reject upper-bound violations, negative/non-integer numbers, additionalProperties, missing fields, wrong mode/UUID/sessionId
+    expect(isValidTerminalBrowserOutput({ ...baseValid, sequence: 4097 }, SESSION_ID_1)).toBe(false);
+    expect(isValidTerminalBrowserOutput({ ...baseValid, sequence: -1 }, SESSION_ID_1)).toBe(false);
+    expect(isValidTerminalBrowserOutput({ ...baseValid, sequence: 1.5 }, SESSION_ID_1)).toBe(false);
+    expect(isValidTerminalBrowserOutput({ ...baseValid, cursor: 65537 }, SESSION_ID_1)).toBe(false);
+    expect(isValidTerminalBrowserOutput({ ...baseValid, cursor: -1 }, SESSION_ID_1)).toBe(false);
+    expect(isValidTerminalBrowserOutput({ ...baseValid, text: 'x'.repeat(131073) }, SESSION_ID_1)).toBe(false);
+    expect(isValidTerminalBrowserOutput({ ...baseValid, extra: true }, SESSION_ID_1)).toBe(false);
+    expect(isValidTerminalBrowserOutput({ ...baseValid, outputMode: 'raw' }, SESSION_ID_1)).toBe(false);
+    expect(
+      isValidTerminalBrowserOutput({ sessionId: SESSION_ID_1, sequence: 0, cursor: 0, text: '' }, SESSION_ID_1)
+    ).toBe(false);
+    expect(isValidTerminalBrowserOutput({ ...baseValid, sessionId: 'not-a-uuid' }, SESSION_ID_1)).toBe(false);
+    expect(isValidTerminalBrowserOutput({ ...baseValid, sessionId: SESSION_ID_2 }, SESSION_ID_1)).toBe(false);
+
+    // 2. WebTerminal UI: inject invalid matching-session frames BEFORE valid confirmation
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          ticket: TICKET_1,
+          expiresAt: new Date(Date.now() + 30_000).toISOString(),
+          sessionId: SESSION_ID_1,
+          websocketPath: `/v1/workspaces/${WORKSPACE_ID}/terminals/${SESSION_ID_1}`,
+        }),
+        { status: 201, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+
+    await act(async () => {
+      root.render(<WebTerminal workspaceId={WORKSPACE_ID} commandId={COMMAND_ID_1} />);
+      await new Promise((r) => setTimeout(r, 40));
+    });
+
+    const ws = ControllableWebSocket.instances[0];
+    const cmdInput = container.querySelector<HTMLInputElement>('[data-testid="terminal-command-input"]')!;
+    expect(container.querySelector('[data-testid="terminal-connection-status"]')?.textContent).toBe('(connecting)');
+    expect(cmdInput.disabled).toBe(true);
+
+    const invalidFrames: unknown[] = [
+      { ...baseValid, sequence: 4097, text: 'reject-seq-4097' },
+      { ...baseValid, cursor: 65537, text: 'reject-cursor-65537' },
+      { ...baseValid, text: 'z'.repeat(131073) },
+      { ...baseValid, extra: 'unexpected', text: 'reject-extra-prop' },
+      { ...baseValid, outputMode: 'unredacted', text: 'reject-mode' },
+      { ...baseValid, sessionId: SESSION_ID_2, text: 'reject-other-session' },
+    ];
+
+    for (const bad of invalidFrames) {
+      await act(async () => {
+        ws.emitServerMessage(bad);
+      });
+      expect(container.querySelector('[data-testid="terminal-connection-status"]')?.textContent).toBe('(connecting)');
+      expect(cmdInput.disabled).toBe(true);
+      expect(container.querySelector('[data-testid="terminal-pty-telemetry"]')).toBeNull();
+    }
+    expect(container.textContent).not.toContain('reject-seq-4097');
+    expect(container.textContent).not.toContain('reject-cursor-65537');
+    expect(container.textContent).not.toContain('reject-extra-prop');
+    expect(container.textContent).not.toContain('reject-other-session');
+    expect(container.textContent).not.toContain('Connected via secure WebSocket');
+
+    // Valid matching frame immediately confirms, enables input, and records telemetry
+    await act(async () => {
+      ws.emitServerMessage({
+        sessionId: SESSION_ID_1,
+        sequence: 4096,
+        cursor: 65536,
+        text: '',
+        outputMode: 'redacted-complete-lines',
+      });
+    });
+    expect(container.querySelector('[data-testid="terminal-connection-status"]')?.textContent).toBe('(connected)');
+    expect(cmdInput.disabled).toBe(false);
+    expect(container.querySelector('[data-testid="terminal-pty-telemetry"]')?.textContent).toContain(
+      'cursor=65536 · seq=4096'
+    );
+
+    // Post-confirmation invalid frame MUST NOT mutate telemetry cursor or inject output
+    await act(async () => {
+      ws.emitServerMessage({
+        sessionId: SESSION_ID_1,
+        sequence: 4097,
+        cursor: 12,
+        text: 'post-connect-invalid-seq',
+        outputMode: 'redacted-complete-lines',
+      });
+    });
+    expect(container.querySelector('[data-testid="terminal-pty-telemetry"]')?.textContent).toContain(
+      'cursor=65536 · seq=4096'
+    );
+    expect(container.textContent).not.toContain('post-connect-invalid-seq');
   });
 });

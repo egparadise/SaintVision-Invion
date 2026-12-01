@@ -691,11 +691,9 @@ def _run_async_binding_regressions(
     )
     assert p1.locator(f'[data-testid="option-node-{NODE_LIN_ID}"]').is_enabled()
     assert p1.locator(f'[data-testid="option-node-{NODE_WIN_ID}"]').is_disabled()
-    assert len(o1_state["ticketPosts"]) >= 1 and all(
-        post == {"workspaceId": WORKSPACE_LIN_ID, "commandId": COMMAND_ID}
-        for post in o1_state["ticketPosts"]
-    ), f"Expected ticket POSTs strictly to Linux workspace, got {o1_state['ticketPosts']}"
-    linux_posts_count = len(o1_state["ticketPosts"])
+    assert o1_state["ticketPosts"] == [
+        {"workspaceId": WORKSPACE_LIN_ID, "commandId": COMMAND_ID}
+    ], f"Expected exactly 1 Linux ticket POST in production build, got {o1_state['ticketPosts']}"
 
     # Selection change: next workspace poll adds ready Windows workspace -> select Windows node tab
     o1_state["workspacesPayload"] = fixtures["workspacesBoth"]
@@ -718,11 +716,10 @@ def _run_async_binding_regressions(
         }""",
         timeout=10000,
     )
-    win_posts = o1_state["ticketPosts"][linux_posts_count:]
-    assert len(win_posts) >= 1 and all(
-        post == {"workspaceId": WORKSPACE_WIN_ID, "commandId": COMMAND_ID}
-        for post in win_posts
-    ), f"Expected post-selection ticket POSTs strictly to Windows workspace, got {win_posts}"
+    assert o1_state["ticketPosts"] == [
+        {"workspaceId": WORKSPACE_LIN_ID, "commandId": COMMAND_ID},
+        {"workspaceId": WORKSPACE_WIN_ID, "commandId": COMMAND_ID},
+    ], f"Expected exactly 1 Windows ticket POST after selection change, got {o1_state['ticketPosts']}"
     ctx1.close()
 
     # --- Order 2: Workspaces released FIRST -> Nodes released SECOND ---
@@ -795,10 +792,9 @@ def _run_async_binding_regressions(
         }""",
         timeout=10000,
     )
-    assert len(o2_state["ticketPosts"]) >= 1 and all(
-        post == {"workspaceId": WORKSPACE_LIN_ID, "commandId": COMMAND_ID}
-        for post in o2_state["ticketPosts"]
-    ), f"Expected Order-2 ticket POSTs strictly to Linux workspace, got {o2_state['ticketPosts']}"
+    assert o2_state["ticketPosts"] == [
+        {"workspaceId": WORKSPACE_LIN_ID, "commandId": COMMAND_ID}
+    ], f"Expected exactly 1 Order-2 Linux ticket POST in production build, got {o2_state['ticketPosts']}"
     ctx2.close()
 
     # --- Order 3: All nodes draining + ready workspace -> unavailable state & 0 POSTs ---
@@ -870,8 +866,11 @@ def run_verification(
     port = _free_port()
     base_url = f"http://127.0.0.1:{port}"
     npm_cmd = "npm.cmd" if os.name == "nt" else "npm"
+    # Build and serve the actual production bundle (vite preview) so production
+    # single-POST counts (without React StrictMode dev double-mount) are verified directly.
+    subprocess.run([npm_cmd, "run", "build"], cwd=str(WEB_DIR), check=True)
     proc = subprocess.Popen(
-        [npm_cmd, "run", "dev", "--", "--host", "127.0.0.1", "--port", str(port), "--strictPort"],
+        [npm_cmd, "run", "preview", "--", "--host", "127.0.0.1", "--port", str(port), "--strictPort"],
         cwd=str(WEB_DIR),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -892,7 +891,9 @@ def run_verification(
         "serverClosed4403Count": 0,
         "expiredOnArrivalChecked": False,
         "confirmationHoldMs": 0,
+        "invalidOutputFramesRejected": 0,
         "enterValidationBlockedCount": 0,
+        "bundleMode": "production-preview",
     }
     active_ws_routes: list[WebSocketRoute] = []
     pending_confirm_ws: list[dict[str, Any]] = []
@@ -1169,7 +1170,7 @@ def run_verification(
             assert "Connected via secure WebSocket" not in page.locator('[data-testid="web-terminal-container"]').inner_text()
             state["expiredOnArrivalChecked"] = True
 
-            # --- Journey 4 (Finding 2): Reconnect -> Ticket #2 -> Hold server frames >= 750ms -> Empty ack confirms ---
+            # --- Journey 4 (Finding 2 & 36e6b0b1): Reconnect -> Ticket #2 -> Hold >= 750ms + reject invalid frames -> Empty ack confirms ---
             page.locator('[data-testid="terminal-expired-reconnect-btn"]').click()
             page.wait_for_function("() => document.querySelector('[data-testid=\"terminal-connection-status\"]')?.textContent === '(connecting)'", timeout=5000)
             deadline = time.time() + 10.0
@@ -1177,19 +1178,78 @@ def run_verification(
                 page.wait_for_timeout(50)
             assert len(pending_confirm_ws) == 1, "Expected Ticket #2 WebSocket auth frame to be received"
 
+            held_entry = pending_confirm_ws.pop(0)
+            issued_sid = held_entry["session"]["sessionId"]
+            # Confirm pinned schema rejects every boundary violation before injecting them
+            schema_invalid_frames = [
+                {
+                    "sessionId": issued_sid,
+                    "sequence": 4097,
+                    "cursor": 0,
+                    "text": "reject-seq-4097",
+                    "outputMode": "redacted-complete-lines",
+                },
+                {
+                    "sessionId": issued_sid,
+                    "sequence": 0,
+                    "cursor": 65537,
+                    "text": "reject-cursor-65537",
+                    "outputMode": "redacted-complete-lines",
+                },
+                {
+                    "sessionId": issued_sid,
+                    "sequence": 0,
+                    "cursor": 0,
+                    "text": "x" * 131073,
+                    "outputMode": "redacted-complete-lines",
+                },
+                {
+                    "sessionId": issued_sid,
+                    "sequence": 0,
+                    "cursor": 0,
+                    "text": "reject-extra-prop",
+                    "outputMode": "redacted-complete-lines",
+                    "extra": True,
+                },
+            ]
+            for bad_frame in schema_invalid_frames:
+                rejected = False
+                try:
+                    _validate_contract(registry, CORE_SCHEMA_PATH, bad_frame, "TerminalBrowserOutput")
+                except AssertionError:
+                    rejected = True
+                assert rejected, f"Pinned schema unexpectedly accepted invalid frame: {bad_frame}"
+
+            wrong_session_frame = {
+                "sessionId": "00000000-0000-4000-8000-000000000099",
+                "sequence": 0,
+                "cursor": 0,
+                "text": "reject-wrong-session",
+                "outputMode": "redacted-complete-lines",
+            }
+            runtime_validated_schemas.add(
+                _validate_contract(registry, CORE_SCHEMA_PATH, wrong_session_frame, "TerminalBrowserOutput")
+            )
+
             hold_start = time.monotonic()
+            for injected in [*schema_invalid_frames, wrong_session_frame]:
+                held_entry["ws"].send(json.dumps(injected))
+                state["invalidOutputFramesRejected"] += 1
             page.wait_for_timeout(800)
             hold_ms = int((time.monotonic() - hold_start) * 1000)
             state["confirmationHoldMs"] = hold_ms
             assert hold_ms >= 750
             assert page.locator('[data-testid="terminal-connection-status"]').inner_text() == "(connecting)"
             assert page.locator('[data-testid="terminal-command-input"]').is_disabled()
-            assert "Connected via secure WebSocket" not in page.locator('[data-testid="web-terminal-container"]').inner_text()
+            assert page.locator('[data-testid="terminal-pty-telemetry"]').count() == 0
+            term_text = page.locator('[data-testid="web-terminal-container"]').inner_text()
+            assert "Connected via secure WebSocket" not in term_text
+            for forbidden in ("reject-seq-4097", "reject-cursor-65537", "reject-extra-prop", "reject-wrong-session"):
+                assert forbidden not in term_text, f"Rejected frame text leaked into terminal DOM: {forbidden}"
 
-            # Release empty-text confirming TerminalBrowserOutput -> transitions to (connected) & enables input
-            held_entry = pending_confirm_ws.pop(0)
+            # Release valid empty-text confirming TerminalBrowserOutput -> transitions to (connected) & enables input
             confirm_frame = {
-                "sessionId": held_entry["session"]["sessionId"],
+                "sessionId": issued_sid,
                 "sequence": 0,
                 "cursor": 0,
                 "text": "",
@@ -1378,7 +1438,7 @@ def run_verification(
             browser.close()
 
         return {
-            "schemaVersion": "1.1.0",
+            "schemaVersion": "1.2.0",
             "scope": "vf-gm-05-terminal-ide-session-ux",
             "cardId": "VF-GM-05",
             "generatedAtUtc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
@@ -1387,7 +1447,7 @@ def run_verification(
                 "mockContractOnly": True,
                 "realUserOrHardwareAcceptance": False,
                 "notes": (
-                    "Verified through real Vite product entry and Chromium with Draft 2020-12 "
+                    "Verified through real Vite production bundle (vite build + vite preview) and Chromium with Draft 2020-12 "
                     "JSON-Schema-validated synthetic HTTP/WebSocket fixtures. Live control-plane "
                     "mTLS Node PTY and real operator-device acceptance remain unverified."
                 ),
@@ -1395,6 +1455,7 @@ def run_verification(
             "provenance": provenance,
             "validatedSchemas": sorted(runtime_validated_schemas),
             "journeyCounters": {
+                "bundleMode": state["bundleMode"],
                 "ticketPostCalls": state["ticketPostCalls"],
                 "issuedSessionIds": state["issuedTickets"],
                 "redeemedTicketCount": len(state["redeemedTickets"]),
@@ -1404,11 +1465,13 @@ def run_verification(
                 "serverClosed4403Count": state["serverClosed4403Count"],
                 "expiredOnArrivalChecked": state["expiredOnArrivalChecked"],
                 "confirmationHoldMs": state["confirmationHoldMs"],
+                "invalidOutputFramesRejected": state["invalidOutputFramesRejected"],
                 "enterValidationBlockedCount": state["enterValidationBlockedCount"],
             },
             "reviewRegressions302fbc97": {
                 "finding1ExpiredOnArrivalZeroWs": state["expiredOnArrivalChecked"],
                 "finding2ConfirmingOutputHoldMs": state["confirmationHoldMs"],
+                "finding2InvalidFramesRejectedBeforeConfirm": state["invalidOutputFramesRejected"],
                 "finding3AsyncBindingAndSelection": async_binding_results,
                 "finding4EnterUuidValidationBlockedCount": state["enterValidationBlockedCount"],
             },

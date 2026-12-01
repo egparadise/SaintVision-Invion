@@ -1,4 +1,8 @@
+import Ajv2020, { type ValidateFunction } from 'ajv/dist/2020.js';
+import addFormats from 'ajv-formats';
+import coreSchema from '../../../../../contracts/v1alpha1/core.schema.json';
 import type {
+  TerminalBrowserOutput as CanonicalTerminalBrowserOutput,
   TerminalTicketAuthFrame as CanonicalTerminalTicketAuthFrame,
   TerminalTicketInput as CanonicalTerminalTicketInput,
   TerminalTicketResult as CanonicalTerminalTicketResult,
@@ -6,6 +10,7 @@ import type {
 import { ApiError, apiClient, isProblemDetails } from './client';
 import type { ProblemDetails } from '@/contracts/types';
 
+export type TerminalBrowserOutput = CanonicalTerminalBrowserOutput;
 export type TerminalTicketInput = CanonicalTerminalTicketInput;
 export type TerminalTicketResult = CanonicalTerminalTicketResult;
 export type TerminalTicketAuthFrame = CanonicalTerminalTicketAuthFrame;
@@ -13,6 +18,84 @@ export type TerminalTicketAuthFrame = CanonicalTerminalTicketAuthFrame;
 const TICKET_PATTERN = /^[0-9a-f]{64}$/;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const REDACT_64_HEX = /\b[0-9a-f]{64}\b/gi;
+const TERMINAL_BROWSER_OUTPUT_KEYS = ['cursor', 'outputMode', 'sequence', 'sessionId', 'text'].join(',');
+const MAX_TERMINAL_OUTPUT_SEQUENCE = 4096;
+const MAX_TERMINAL_OUTPUT_CURSOR = 65536;
+const MAX_TERMINAL_OUTPUT_TEXT_LENGTH = 131072;
+
+let compiledTerminalBrowserOutputValidator: ValidateFunction<CanonicalTerminalBrowserOutput> | null = null;
+try {
+  const ajv = new Ajv2020({ strict: false });
+  addFormats(ajv);
+  ajv.addSchema(coreSchema);
+  compiledTerminalBrowserOutputValidator = ajv.compile<CanonicalTerminalBrowserOutput>({
+    $ref: `${coreSchema.$id}#/$defs/TerminalBrowserOutput`,
+  });
+} catch {
+  compiledTerminalBrowserOutputValidator = null;
+}
+
+function unicodeCodePointLength(text: string): number {
+  if (text.length <= MAX_TERMINAL_OUTPUT_TEXT_LENGTH) return text.length;
+  let count = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+      }
+    }
+    count += 1;
+    if (count > MAX_TERMINAL_OUTPUT_TEXT_LENGTH) return count;
+  }
+  return count;
+}
+
+function isStructurallyValidTerminalBrowserOutput(
+  value: unknown,
+): value is CanonicalTerminalBrowserOutput {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const r = value as Record<string, unknown>;
+  if (Object.keys(r).sort().join(',') !== TERMINAL_BROWSER_OUTPUT_KEYS) return false;
+  return (
+    typeof r.sessionId === 'string' &&
+    UUID_PATTERN.test(r.sessionId) &&
+    typeof r.sequence === 'number' &&
+    Number.isInteger(r.sequence) &&
+    r.sequence >= 0 &&
+    r.sequence <= MAX_TERMINAL_OUTPUT_SEQUENCE &&
+    typeof r.cursor === 'number' &&
+    Number.isInteger(r.cursor) &&
+    r.cursor >= 0 &&
+    r.cursor <= MAX_TERMINAL_OUTPUT_CURSOR &&
+    typeof r.text === 'string' &&
+    unicodeCodePointLength(r.text) <= MAX_TERMINAL_OUTPUT_TEXT_LENGTH &&
+    r.outputMode === 'redacted-complete-lines'
+  );
+}
+
+/**
+ * Runtime-validate a canonical TerminalBrowserOutput frame against
+ * contracts/v1alpha1/core.schema.json#/$defs/TerminalBrowserOutput
+ * and optionally verify it binds to expectedSessionId.
+ */
+export function isValidTerminalBrowserOutput(
+  value: unknown,
+  expectedSessionId?: string,
+): value is CanonicalTerminalBrowserOutput {
+  const schemaValid = compiledTerminalBrowserOutputValidator
+    ? Boolean(compiledTerminalBrowserOutputValidator(value))
+    : isStructurallyValidTerminalBrowserOutput(value);
+  if (!schemaValid) return false;
+  const frame = value as CanonicalTerminalBrowserOutput;
+  if (expectedSessionId !== undefined) {
+    if (!UUID_PATTERN.test(expectedSessionId) || frame.sessionId !== expectedSessionId) {
+      return false;
+    }
+  }
+  return true;
+}
 
 export type TerminalProblemCategory =
   | 'auth_expired'

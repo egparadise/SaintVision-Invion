@@ -7,6 +7,11 @@
  * and maintains backward compatibility with legacy frame mocks.
  */
 
+import {
+  isValidTerminalBrowserOutput,
+  type TerminalBrowserOutput,
+} from '@/shared/api/terminalTicket';
+
 export interface TerminalMessage {
   type: 'data' | 'resize' | 'ping' | 'pong';
   payload?: string;
@@ -15,13 +20,7 @@ export interface TerminalMessage {
   sequence?: number;
 }
 
-export interface TerminalBrowserOutputFrame {
-  sessionId: string;
-  sequence: number;
-  cursor: number;
-  text: string;
-  outputMode: 'redacted-complete-lines';
-}
+export type TerminalBrowserOutputFrame = TerminalBrowserOutput;
 
 export interface TerminalFrameInput {
   sequence: number;
@@ -80,23 +79,6 @@ function encodeUtf8Base64(text: string): string {
     binary += String.fromCharCode(bytes[i]);
   }
   return btoa(binary);
-}
-
-function isTerminalBrowserOutputFrame(value: unknown): value is TerminalBrowserOutputFrame {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const r = value as Record<string, unknown>;
-  return (
-    typeof r.sessionId === 'string' &&
-    r.sessionId.length > 0 &&
-    typeof r.sequence === 'number' &&
-    Number.isInteger(r.sequence) &&
-    r.sequence >= 0 &&
-    typeof r.cursor === 'number' &&
-    Number.isInteger(r.cursor) &&
-    r.cursor >= 0 &&
-    typeof r.text === 'string' &&
-    r.outputMode === 'redacted-complete-lines'
-  );
 }
 
 export function classifyTerminalCloseCode(code: number): TerminalCloseCategory {
@@ -164,18 +146,14 @@ export class WsTerminalClient {
       if (typeof event.data !== 'string') return;
       try {
         const parsed: unknown = JSON.parse(event.data);
-        if (isTerminalBrowserOutputFrame(parsed)) {
-          if (this.options.protocolMode === 'canonical') {
-            if (
-              this.options.expectedSessionId &&
-              parsed.sessionId !== this.options.expectedSessionId
-            ) {
-              return;
-            }
-            if (!this.hasConfirmedSession) {
-              this.hasConfirmedSession = true;
-              this.onStatus('connected');
-            }
+        if (this.options.protocolMode === 'canonical') {
+          const expectedSessionId = this.options.expectedSessionId;
+          if (!expectedSessionId || !isValidTerminalBrowserOutput(parsed, expectedSessionId)) {
+            return;
+          }
+          if (!this.hasConfirmedSession) {
+            this.hasConfirmedSession = true;
+            this.onStatus('connected');
           }
           this.acknowledgedCursor = parsed.cursor;
           this.options.onBrowserOutput?.(parsed);
@@ -184,7 +162,12 @@ export class WsTerminalClient {
           }
           return;
         }
-        if (this.options.protocolMode === 'canonical') {
+        if (isValidTerminalBrowserOutput(parsed)) {
+          this.acknowledgedCursor = parsed.cursor;
+          this.options.onBrowserOutput?.(parsed);
+          if (parsed.text.length > 0) {
+            this.onData(parsed.text);
+          }
           return;
         }
         const msg = parsed as TerminalMessage;
