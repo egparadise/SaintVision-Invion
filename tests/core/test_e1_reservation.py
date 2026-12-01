@@ -207,24 +207,28 @@ def test_pc1_transactions(e1_database):
             assert conn.execute("SELECT count(*) FROM fleet_writer.transfer_journal").fetchone() == (0,)
 
         start = Barrier(2)
-        def compete():
+        def compete(transfer_id):
             with psycopg.connect(dsn, autocommit=True) as contender:
                 contender.execute("SELECT set_config('inv.tenant_id',%s,false)", (tenant,))
                 start.wait(timeout=10)
                 try:
                     contender.execute("SELECT fleet_writer.transfer(%s,'first',1,session_user,'second',%s,%s,%s)",
-                                      (tenant, operation, binding["planDigest"], binding["fenceToken"]))
+                                      (tenant, transfer_id, binding["planDigest"], binding["fenceToken"]))
                 except psycopg.errors.RaiseException as exc:
-                    assert "stale or unauthorized transfer" in str(exc)
+                    assert exc.diag.message_primary == "stale or unauthorized transfer"
                     return False
                 return True
 
+        transfer_ids = [uuid4(), uuid4()]
         with ThreadPoolExecutor(2) as workers:
-            results = [workers.submit(compete) for _ in range(2)]
-            assert sorted(result.result(timeout=15) for result in results) == [False, True]
-        assert conn.execute("SELECT count(*) FROM fleet_writer.transfer_journal").fetchone() == (1,)
+            futures = [workers.submit(compete, transfer_id) for transfer_id in transfer_ids]
+            outcomes = [future.result(timeout=15) for future in futures]
+        assert sorted(outcomes) == [False, True]
+        journal_ids = conn.execute("SELECT transfer_id FROM fleet_writer.transfer_journal").fetchall()
+        assert journal_ids == [(transfer_ids[outcomes.index(True)],)]
+        committed_transfer_id = journal_ids[0][0]
         with pytest.raises(psycopg.errors.UniqueViolation), conn.transaction():
-            transfer("second", 2, "third", operation)
+            transfer("second", 2, "third", committed_transfer_id)
         assert conn.execute("SELECT holder,generation FROM fleet_writer.authority").fetchone() == ("second", 2)
         assert conn.execute("""SELECT previous_holder,next_holder,actor=session_user,plan_digest,fence_token
             FROM fleet_writer.transfer_journal""").fetchone() == (

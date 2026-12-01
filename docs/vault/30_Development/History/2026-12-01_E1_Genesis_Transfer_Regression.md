@@ -16,4 +16,6 @@ The E1 PostgreSQL suite now supplies a principal with a matching tenant for the 
 
 Windows, Python 3.14.7, disposable PostgreSQL 18.6 on loopback. The command `python -m pytest -q tests/core/test_e1_reservation.py tests/test_db_integrity_static.py tests/core/test_serving_anchors.py tests/test_route_coverage.py` passed all 78 cases, zero skips, exit 0. The test created and dropped a private database and the disposable cluster stopped. An initial Python 3.10 run failed during collection on StrEnum and the global Python 3.14 lacked pytest. The successful run used the project's existing Python 3.14 virtual environment.
 
-Next card is independent review of K3/K4 against the delivery revision. Authenticated A1 bootstrap, production writer privileges, and fleet admission remain under the existing operator HOLD.
+Claude independently ran 78 tests at 31590d49 and accepted K3. K4 required distinct operation IDs for the competing transfers. Both contenders now present different IDs and the same expected holder and generation. The loser must receive the exact stale-holder exception. The sole journal ID must identify the successful contender, and the replay test reuses that persisted ID.
+
+Next card is independent re-review of K4 against the revised delivery. Authenticated A1 bootstrap, production writer privileges, and fleet admission remain under the existing operator HOLD.
