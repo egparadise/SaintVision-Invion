@@ -1,0 +1,177 @@
+{
+  "schema": "in6-role-status-provenance-regression:1",
+  "synthetic": true,
+  "real_evidence_read": false,
+  "producer_sha256": "8d27f9991f88b0dbccd9a2f7edd67ff249e631095acb8ed3ecf6567b5ad8adce",
+  "fixture_generator_sha256": "b6264d6412352a22715c1acdcbae2fdff0e54ea5d3a0199b4083edc01be17428",
+  "runner_sha256": "e8c99892c59db30d59b2d38b02f71ecaf572a2f4d88ead59f0fc77124a45aa1e",
+  "s13_shape": "top-level roleCode/userStatus as in the pre-incident permission.json",
+  "python": "3.10.11",
+  "cases": [
+    {
+      "case": "control",
+      "expected": [
+        "owner",
+        "active"
+      ],
+      "observed": "EMIT",
+      "manifest": [
+        "owner",
+        "active"
+      ],
+      "provenance": [
+        "owner",
+        "active"
+      ],
+      "rest_of_manifest_equals_control": true,
+      "pass": true
+    },
+    {
+      "case": "role-missing-both",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "role-missing-s13",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "role-null-both",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "role-empty-both",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "role-blank-both",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "role-nonstring-both",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "role-disagreeing-s01",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "role-disagreeing-s13",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "role-agreed-non-control",
+      "expected": [
+        "maintainer",
+        "active"
+      ],
+      "observed": "EMIT",
+      "manifest": [
+        "maintainer",
+        "active"
+      ],
+      "provenance": [
+        "maintainer",
+        "active"
+      ],
+      "rest_of_manifest_equals_control": true,
+      "pass": true
+    },
+    {
+      "case": "status-missing-both",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "status-missing-s13",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "status-null-both",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "status-empty-both",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "status-conflicting",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "SystemExit",
+      "pass": true
+    },
+    {
+      "case": "status-agreed-non-control",
+      "expected": [
+        "owner",
+        "suspended"
+      ],
+      "observed": "EMIT",
+      "manifest": [
+        "owner",
+        "suspended"
+      ],
+      "provenance": [
+        "owner",
+        "suspended"
+      ],
+      "rest_of_manifest_equals_control": true,
+      "pass": true
+    },
+    {
+      "case": "both-agreed-non-control",
+      "expected": [
+        "viewer",
+        "suspended"
+      ],
+      "observed": "EMIT",
+      "manifest": [
+        "viewer",
+        "suspended"
+      ],
+      "provenance": [
+        "viewer",
+        "suspended"
+      ],
+      "rest_of_manifest_equals_control": true,
+      "pass": true
+    }
+  ],
+  "failed": [],
+  "status": "PASS"
+}

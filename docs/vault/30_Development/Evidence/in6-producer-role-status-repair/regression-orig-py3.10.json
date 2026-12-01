@@ -1,0 +1,280 @@
+{
+  "schema": "in6-role-status-provenance-regression:1",
+  "synthetic": true,
+  "real_evidence_read": false,
+  "producer_sha256": "8053cef62e179a05fcdbf6aadb5e875592a84d69cfa51ada8aea83dbe0706774",
+  "fixture_generator_sha256": "b6264d6412352a22715c1acdcbae2fdff0e54ea5d3a0199b4083edc01be17428",
+  "runner_sha256": "e8c99892c59db30d59b2d38b02f71ecaf572a2f4d88ead59f0fc77124a45aa1e",
+  "s13_shape": "top-level roleCode/userStatus as in the pre-incident permission.json",
+  "python": "3.10.11",
+  "cases": [
+    {
+      "case": "control",
+      "expected": [
+        "owner",
+        "active"
+      ],
+      "observed": "EMIT",
+      "manifest": [
+        "owner",
+        "active"
+      ],
+      "provenance": [
+        "owner",
+        "active"
+      ],
+      "rest_of_manifest_equals_control": true,
+      "pass": true
+    },
+    {
+      "case": "role-missing-both",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "KeyError",
+      "pass": true
+    },
+    {
+      "case": "role-missing-s13",
+      "expected": "REJECT",
+      "observed": "EMIT",
+      "manifest": [
+        "owner",
+        "active"
+      ],
+      "provenance": [
+        "owner",
+        "active"
+      ],
+      "rest_of_manifest_equals_control": true,
+      "pass": false
+    },
+    {
+      "case": "role-null-both",
+      "expected": "REJECT",
+      "observed": "EMIT",
+      "manifest": [
+        "owner",
+        "active"
+      ],
+      "provenance": [
+        null,
+        "active"
+      ],
+      "rest_of_manifest_equals_control": true,
+      "pass": false
+    },
+    {
+      "case": "role-empty-both",
+      "expected": "REJECT",
+      "observed": "EMIT",
+      "manifest": [
+        "owner",
+        "active"
+      ],
+      "provenance": [
+        "",
+        "active"
+      ],
+      "rest_of_manifest_equals_control": true,
+      "pass": false
+    },
+    {
+      "case": "role-blank-both",
+      "expected": "REJECT",
+      "observed": "EMIT",
+      "manifest": [
+        "owner",
+        "active"
+      ],
+      "provenance": [
+        "  ",
+        "active"
+      ],
+      "rest_of_manifest_equals_control": true,
+      "pass": false
+    },
+    {
+      "case": "role-nonstring-both",
+      "expected": "REJECT",
+      "observed": "EMIT",
+      "manifest": [
+        "owner",
+        "active"
+      ],
+      "provenance": [
+        1,
+        "active"
+      ],
+      "rest_of_manifest_equals_control": true,
+      "pass": false
+    },
+    {
+      "case": "role-disagreeing-s01",
+      "expected": "REJECT",
+      "observed": "EMIT",
+      "manifest": [
+        "owner",
+        "active"
+      ],
+      "provenance": [
+        "maintainer",
+        "active"
+      ],
+      "rest_of_manifest_equals_control": true,
+      "pass": false
+    },
+    {
+      "case": "role-disagreeing-s13",
+      "expected": "REJECT",
+      "observed": "EMIT",
+      "manifest": [
+        "owner",
+        "active"
+      ],
+      "provenance": [
+        "owner",
+        "active"
+      ],
+      "rest_of_manifest_equals_control": true,
+      "pass": false
+    },
+    {
+      "case": "role-agreed-non-control",
+      "expected": [
+        "maintainer",
+        "active"
+      ],
+      "observed": "EMIT",
+      "manifest": [
+        "owner",
+        "active"
+      ],
+      "provenance": [
+        "maintainer",
+        "active"
+      ],
+      "rest_of_manifest_equals_control": true,
+      "pass": false
+    },
+    {
+      "case": "status-missing-both",
+      "expected": "REJECT",
+      "observed": "REJECT",
+      "error_type": "KeyError",
+      "pass": true
+    },
+    {
+      "case": "status-missing-s13",
+      "expected": "REJECT",
+      "observed": "EMIT",
+      "manifest": [
+        "owner",
+        "active"
+      ],
+      "provenance": [
+        "owner",
+        "active"
+      ],
+      "rest_of_manifest_equals_control": true,
+      "pass": false
+    },
+    {
+      "case": "status-null-both",
+      "expected": "REJECT",
+      "observed": "EMIT",
+      "manifest": [
+        "owner",
+        "active"
+      ],
+      "provenance": [
+        "owner",
+        null
+      ],
+      "rest_of_manifest_equals_control": true,
+      "pass": false
+    },
+    {
+      "case": "status-empty-both",
+      "expected": "REJECT",
+      "observed": "EMIT",
+      "manifest": [
+        "owner",
+        "active"
+      ],
+      "provenance": [
+        "owner",
+        ""
+      ],
+      "rest_of_manifest_equals_control": true,
+      "pass": false
+    },
+    {
+      "case": "status-conflicting",
+      "expected": "REJECT",
+      "observed": "EMIT",
+      "manifest": [
+        "owner",
+        "active"
+      ],
+      "provenance": [
+        "owner",
+        "suspended"
+      ],
+      "rest_of_manifest_equals_control": true,
+      "pass": false
+    },
+    {
+      "case": "status-agreed-non-control",
+      "expected": [
+        "owner",
+        "suspended"
+      ],
+      "observed": "EMIT",
+      "manifest": [
+        "owner",
+        "active"
+      ],
+      "provenance": [
+        "owner",
+        "suspended"
+      ],
+      "rest_of_manifest_equals_control": true,
+      "pass": false
+    },
+    {
+      "case": "both-agreed-non-control",
+      "expected": [
+        "viewer",
+        "suspended"
+      ],
+      "observed": "EMIT",
+      "manifest": [
+        "owner",
+        "active"
+      ],
+      "provenance": [
+        "viewer",
+        "suspended"
+      ],
+      "rest_of_manifest_equals_control": true,
+      "pass": false
+    }
+  ],
+  "failed": [
+    "role-missing-s13",
+    "role-null-both",
+    "role-empty-both",
+    "role-blank-both",
+    "role-nonstring-both",
+    "role-disagreeing-s01",
+    "role-disagreeing-s13",
+    "role-agreed-non-control",
+    "status-missing-s13",
+    "status-null-both",
+    "status-empty-both",
+    "status-conflicting",
+    "status-agreed-non-control",
+    "both-agreed-non-control"
+  ],
+  "status": "FAIL"
+}

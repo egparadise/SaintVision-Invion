@@ -1,0 +1,31 @@
+## membership-role-behavior-r2/run_regression.py, unchanged runner, producer orig sha256 8053cef62e179a05fcdbf6aadb5e875592a84d69cfa51ada8aea83dbe0706774, py -3.10
+CONTROL_PASS=True
+CASE_MISSING=REJECT;PASS=True
+CASE_NULL=EMIT;PASS=False
+CASE_DISAGREEING=EMIT;PASS=False
+ORIGINAL_ARTIFACTS_PRESERVED=True
+FAILED_CASES=2
+STATUS=FAIL
+exit=1
+## account-status-r1/run_regression.py, unchanged runner, producer orig sha256 8053cef62e179a05fcdbf6aadb5e875592a84d69cfa51ada8aea83dbe0706774, py -3.10
+CONTROL_PASS=True
+CASE_NULL=EMIT;PASS=False
+CASE_CONFLICTING=EMIT;PASS=False
+PRESERVED_ARTIFACTS_UNCHANGED=True
+FAILED_CASES=2
+STATUS=FAIL
+exit=1
+## account-status-r1/run_agreed_valid_status.py, unchanged runner, producer orig sha256 8053cef62e179a05fcdbf6aadb5e875592a84d69cfa51ada8aea83dbe0706774, py -3.10
+MANIFEST_EQUALS_INPUT=False
+PROVENANCE_EQUALS_INPUT=True
+STATUS=FAIL
+exit=1
+## membership-role-behavior-r2/run_regression.py, unchanged runner, producer fixed sha256 8d27f9991f88b0dbccd9a2f7edd67ff249e631095acb8ed3ecf6567b5ad8adce, py -3.10
+sources disagree: ('owner', None)
+exit=1
+## account-status-r1/run_regression.py, unchanged runner, producer fixed sha256 8d27f9991f88b0dbccd9a2f7edd67ff249e631095acb8ed3ecf6567b5ad8adce, py -3.10
+a preserved producer, role artifact or receipt changed
+exit=1
+## account-status-r1/run_agreed_valid_status.py, unchanged runner, producer fixed sha256 8d27f9991f88b0dbccd9a2f7edd67ff249e631095acb8ed3ecf6567b5ad8adce, py -3.10
+sources disagree: ('owner', None)
+exit=1

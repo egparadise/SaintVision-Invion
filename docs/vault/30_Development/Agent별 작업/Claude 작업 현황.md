@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.144"
+version: "1.2.145"
 status: "review"
 author: "Claude"
-updated: "2026-12-01T13:20:00+09:00"
+updated: "2026-12-01T13:50:00+09:00"
 
 
 
@@ -12,6 +12,14 @@ updated: "2026-12-01T13:20:00+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-01 IN-6 restore-manifest producer 역할·계정상태 provenance 수정 (Claude 직접 기록)
+
+- **작업** (task_a42368a042a0 / ctx_843a2deeef3e): Claude 소유 producer `operations/visible-claude-db-acceptance/baseline/build_manifest.py`(8053cef6…)의 membership role·account status를 S01·S13이 같은 비어 있지 않은 문자열을 말할 때만 manifest와 provenance에 쓰도록 고쳤다. 이전에는 manifest가 owner/active를 하드코딩했다. 수정본·patch·회귀·영수증은 `agent/claude/in6-producer-role-status-repair`(부모 ea452526)의 `Evidence/in6-producer-role-status-repair/`에 있다.
+- **fence**: `consumer_fenced`는 과거 run_e57ecd84a7bc의 ctx_b8fab4507843 inbox에만 적용된다. 그 run과 inbox는 건드리지 않았다.
+- **검증**: `--check` 원본·수정본 모두 PASS(바이트 동일). 합성 회귀 17건이 원본 3/17, 수정본 17/17(py 3.10.11·3.14.7). acceptance.test.mjs 40/40(PGlite 0.3.14).
+- **잔여**: Kimi runner는 원본 실패를 그대로 재현하지만 수정본은 평가하지 못한다(S13 fixture에 실제 `roleCode`/`userStatus` 키가 없고, status runner는 producer hash를 고정). operations 사본 교체는 독립 검토 뒤에 한다. `projects[0].status`도 같은 유형이다(LOW). live restore·operator acceptance는 별도이며 바뀌지 않았다.
+- **다음 첫 행동/담당**: 독립 검토자가 실제 S13 형태의 fixture로 8d27f999…를 재현한다. 수락되면 Claude가 operations 사본을 교체한다.
 
 ## 2026-12-01 FLEET5 A1 3988ecd7 검토 미실행 항목 완료·2차 재현 (Claude 직접 기록)
 

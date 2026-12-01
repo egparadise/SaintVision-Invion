@@ -1,0 +1,61 @@
+--- a/baseline/build_manifest.py
++++ b/baseline/build_manifest.py
+@@ -98,6 +98,13 @@
+             raise SystemExit(f"sources disagree: {vals}")
+         return vals[0]
+ 
++    def recorded(*vals):
++        # Both cited sources must state the same non-empty string; the manifest then uses it.
++        v = same(*vals)
++        if not isinstance(v, str) or not v.strip():
++            raise SystemExit(f"value not recorded: {vals}")
++        return v
++
+     s01, s02, s03, s09, s10 = d["S01"], d["S02"], d["S03"], d["S09"], d["S10"]
+     tenant = same(s01["tenant"], s01["businessProject"]["tenant_id"], s02["tenant"],
+                   s03["currentConfigIdentity"]["tenant"], d["S12"]["tenantId"], d["S05"]["remote"]["tenant"])
+@@ -117,6 +124,9 @@
+     subject = same(mapping[0]["subject_id"], d["S12"]["subjectId"])
+     grant = s01["kernelGrants"]
+     assert len(grant) == 1 and grant[0]["subject_id"] == subject
++    s13 = d["S13"]
++    role = recorded(s01["projectMember"].get("role_code"), s13.get("roleCode"))
++    account_status = recorded(s01["businessUser"].get("status"), s13.get("userStatus"))
+     issuer = "https://127.0.0.1:8443/realms/saintvision"
+     assert f"issuer='{issuer}'" in d["S11"] and "'audience':'sv-api','client_ids':['sv-portal']" in d["S11"]
+ 
+@@ -153,7 +163,7 @@
+     bind("idp.clients", ["sv-api", "sv-portal"], "S11", note="audience sv-api, client sv-portal")
+     bind("idp.keycloak_version_prefix", "26.4", "C05")
+     bind("accounts[0].user_id", user, "S01", "S13")
+-    bind("accounts[0].status", s01["businessUser"]["status"], "S01", "S13")
++    bind("accounts[0].status", account_status, "S01", "S13")
+     bind("accounts[0].external_subject", subject, "S01", "S12", note="inv.business_subjects.subject_id; the API session subject for the same login")
+     bind("accounts[0].user_external_subject_recorded", False, "C04",
+          note="no pre-incident record shows public.users.external_subject itself; the kernel API resolves users through inv.business_subjects")
+@@ -161,7 +171,7 @@
+     bind("projects[0]", portal, "S01", "S02", "S03", "S13", "S14")
+     bind("projects[0].status/kernel_link", [s01["businessProject"]["status"], s01["businessProjectLink"]["enabled"]], "S01")
+     bind("projects[1]", kernel_only, "S03", note="inv.projects only; no public.projects or business link recorded")
+-    bind("memberships[0].role_code", s01["projectMember"]["role_code"], "S01", "S13")
++    bind("memberships[0].role_code", role, "S01", "S13")
+     bind("grants[0]", grant[0], "S01")
+     for n in sorted(channels):
+         pc3 = n == d["S05"]["remote"]["node"]
+@@ -194,14 +204,14 @@
+         "tenants": [{"tenant_id": tenant, "kernel": True,
+                      "count_floors": {k: counts[k] for k in ("public.users", "public.workspaces", "inv.nodes", "inv.resources")}
+                                      | {"inv.node_channels": len(channels), "inv.project_nodes": len(channels), "inv.projects": 2}}],
+-        "accounts": [{"tenant_id": tenant, "user_id": user, "external_subject": subject, "status": "active",
++        "accounts": [{"tenant_id": tenant, "user_id": user, "external_subject": subject, "status": account_status,
+                       "user_external_subject_recorded": False, "kernel_subject": True, "kernel_enabled": True,
+                       "idp_enabled": True}],
+         "projects": [
+             {"tenant_id": tenant, "project_id": portal, "status": "active", "kernel_linked": True, "kernel_enabled": True},
+             {"tenant_id": tenant, "project_id": kernel_only, "planes": ["inv"], "kernel_linked": False},
+         ],
+-        "memberships": [{"tenant_id": tenant, "project_id": portal, "user_id": user, "role_code": "owner"}],
++        "memberships": [{"tenant_id": tenant, "project_id": portal, "user_id": user, "role_code": role}],
+         "grants": [{"tenant_id": tenant, "project_id": portal, "subject_id": subject,
+                     "can_request": True, "can_approve": True, "enabled": True}],
+         "nodes": [node(n, channels[n]) for n in sorted(channels)] + [
