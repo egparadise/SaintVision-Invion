@@ -1,18 +1,18 @@
 {
   "schemaVersion": "1.0.0",
   "scope": "shared-portal-header-390px-responsive-a11y",
-  "generatedAtUtc": "2026-12-01T11:06:57.204423+00:00",
+  "generatedAtUtc": "2026-12-01T11:19:44.042483+00:00",
   "status": "PASS_MOCK_CONTRACT_BROWSER_VERIFICATION",
   "mockContractOnly": true,
   "realUserOrHardwareAcceptance": false,
   "provenance": {
-    "sourceRevision": "b675270115661f6308f7ef7bf0afd44bc308fbad",
+    "sourceRevision": "db4dee39d1b22f33dfc7c1fc607c61a07b0ef847",
     "cleanCheckout": true,
     "dirtyPaths": [],
     "toolPath": "tools/verify_portal_header_responsive_browser.py",
     "toolSha256": "d7f75d75a49fd26c6fa1f6ed3c6b31d1fe685342cc0105d3e37dca013d920e04",
     "productEntryPath": "apps/web/index.html -> apps/web/src/main.tsx -> apps/web/src/app/App.tsx -> Header",
-    "runContext": "standalone-header-fix-r1-on-bdac371d"
+    "runContext": "standalone-header-fix-r2-on-bdac371d"
   },
   "validatedSchemas": [
     "contracts/node-page-response.schema.json",
