@@ -1,15 +1,17 @@
 ---
 doc_id: "WORKBOARD-CODEX-001"
 title: "Codex 작업 현황"
-version: "1.0.513"
+version: "1.0.514"
 status: "review"
 author: "Codex"
-updated: "2026-12-02T06:08:19+09:00"
+updated: "2026-12-02T06:50:56+09:00"
 source_of_truth: "Git"
 active_card: "FLEET5 continued supervision with PORTAL-REFRESH-FLEET-20261106"
 active_card_status: "MainTransportAutoReconnectVerified6.561s_LogonRegistered_RebootNotRun; PC234SSHAndSystemdAndNodeRestartPolicyVerified_PC1Still255; CodeRetryAndWholePercentAuditReady_CAterminalNoLiveRecovery"
 active_card_next: "Seal Root544 exact Docs and canonical sync; capture new fullstate baseline; actual sameTask retry fresh isolated Orca workspace with temporalCAterminal correction; actual Claude independently audits percent, initialplan and operator transport. Await PC1 nonsecret auth diagnosis. No sameCA bypass or DB reset."
 ---
+
+Codex reviewed draft PR 425 at 9c36997a against unified bdac371d. Reviewed collector and test blobs, dependencies and migrations match 5e3ccba4. Exact-PR Backend succeeded on both Python jobs. Root retains the merge decision and operator acceptance remains pending. [[2026-12-02_S02_DB_PR425_Integration_Review]]
 
 Codex closed the empty staging directory observation at 5e3ccba4. The original refusal and zero publication were preserved. The focused suite passed 67 with one Windows symbolic-link skip; exact-revision hosted Linux Backend passed on both Python versions. [[2026-12-02_S02_DB_AC02_Empty_Candidate_Retest]]
 
