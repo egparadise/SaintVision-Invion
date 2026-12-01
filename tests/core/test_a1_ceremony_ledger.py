@@ -27,8 +27,13 @@ def ceremony(tmp_path):
     return path, plan, owner
 
 
-@pytest.mark.parametrize("conflict", ["second-key", "id-reuse", "wrong-leaf", "unknown"])
-def test_complete_snapshot_and_conflicts(ceremony, conflict):
+@pytest.mark.parametrize(("conflict", "expected_hold"), [
+    ("second-key", "HOLD_CUSTODY_UNRESOLVED"),
+    ("id-reuse", "HOLD_DUPLICATE_EVIDENCE"),
+    ("wrong-leaf", "HOLD_FOREIGN_WRITER"),
+    ("unknown", "HOLD_FOREIGN_WRITER"),
+])
+def test_complete_snapshot_and_conflicts(ceremony, conflict, expected_hold):
     path, plan, owner = ceremony
     key = plan["newAuthority"]["caPublicKeySHA256"]
     log = plan["checkpoint"]["readback"]["ceremonyLog"]
@@ -47,6 +52,10 @@ def test_complete_snapshot_and_conflicts(ceremony, conflict):
     for _ in range(2):
         with pytest.raises(ValueError):
             ledger.record(path, plan, *args)
+    inspection = ledger.inspect(path, plan)
+    assert inspection["state"] == "conflicting"
+    assert inspection["hold"] == expected_hold
+    assert inspection["ceremonyLog"] is None
     script = """
 import json, sys
 from pathlib import Path
