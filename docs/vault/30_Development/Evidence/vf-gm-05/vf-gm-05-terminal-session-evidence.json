@@ -1,0 +1,187 @@
+{
+  "schemaVersion": "1.2.0",
+  "scope": "vf-gm-05-terminal-ide-session-ux",
+  "cardId": "VF-GM-05",
+  "generatedAtUtc": "2026-12-01T17:44:19.573733+00:00",
+  "status": "PASS_MOCK_CONTRACT_BROWSER_VERIFICATION",
+  "honestyBoundary": {
+    "mockContractOnly": true,
+    "realUserOrHardwareAcceptance": false,
+    "notes": "Verified through real Vite production bundle (vite build + vite preview) and Chromium with Draft 2020-12 JSON-Schema-validated synthetic HTTP/WebSocket fixtures. Live control-plane mTLS Node PTY and real operator-device acceptance remain unverified."
+  },
+  "provenance": {
+    "sourceRevision": "514d5e1396205d4c1e612e98993ce6904e982e16",
+    "cleanCheckout": true,
+    "dirtyPaths": [],
+    "toolPath": "tools/verify_vf_gm_05_terminal_session_browser.py",
+    "toolSha256": "e430bd2eba67b717e648c62b3d2de09ef4db68660b6ede35fc585610eae91f30",
+    "productEntryPath": "apps/web/index.html -> apps/web/src/main.tsx -> apps/web/src/app/App.tsx -> DesktopShell -> TerminalSessionView + WebTerminal + TerminalSessionStatusPanel",
+    "runContext": "standalone-pr424-review-36e6b0b1-production-preview"
+  },
+  "validatedSchemas": [
+    "contracts/node-page-response.schema.json",
+    "contracts/project-list-response.schema.json",
+    "contracts/project-workspaces-response.schema.json",
+    "contracts/v1alpha1/core.schema.json#/$defs/ControlRunPage",
+    "contracts/v1alpha1/core.schema.json#/$defs/ProblemDetails",
+    "contracts/v1alpha1/core.schema.json#/$defs/ProjectNodeCertificateObservationResponse",
+    "contracts/v1alpha1/core.schema.json#/$defs/TerminalBrowserOutput",
+    "contracts/v1alpha1/core.schema.json#/$defs/TerminalFrameInput",
+    "contracts/v1alpha1/core.schema.json#/$defs/TerminalTicketAuthFrame",
+    "contracts/v1alpha1/core.schema.json#/$defs/TerminalTicketInput",
+    "contracts/v1alpha1/core.schema.json#/$defs/TerminalTicketResult"
+  ],
+  "journeyCounters": {
+    "bundleMode": "production-preview",
+    "ticketPostCalls": 8,
+    "issuedSessionIds": [
+      "33333333-3333-4333-8333-333333333331",
+      "33333333-3333-4333-8333-333333333332",
+      "33333333-3333-4333-8333-333333333333",
+      "33333333-3333-4333-8333-333333333334",
+      "33333333-3333-4333-8333-333333333335"
+    ],
+    "redeemedTicketCount": 4,
+    "wsConnections": 4,
+    "wsUrls": [
+      "/v1/workspaces/wsp_01JVFGM0500000000000000001/terminals/33333333-3333-4333-8333-333333333332",
+      "/v1/workspaces/wsp_01JVFGM0500000000000000001/terminals/33333333-3333-4333-8333-333333333333",
+      "/v1/workspaces/wsp_01JVFGM0500000000000000001/terminals/33333333-3333-4333-8333-333333333334",
+      "/v1/workspaces/wsp_01JVFGM0500000000000000001/terminals/33333333-3333-4333-8333-333333333335"
+    ],
+    "receivedCommands": [
+      "Get-Location"
+    ],
+    "serverClosed4403Count": 1,
+    "expiredOnArrivalChecked": true,
+    "confirmationHoldMs": 812,
+    "invalidOutputFramesRejected": 5,
+    "enterValidationBlockedCount": 2
+  },
+  "reviewRegressions302fbc97": {
+    "finding1ExpiredOnArrivalZeroWs": true,
+    "finding2ConfirmingOutputHoldMs": 812,
+    "finding2InvalidFramesRejectedBeforeConfirm": 5,
+    "finding3AsyncBindingAndSelection": {
+      "nodesFirstThenLinuxWorkspaceAndSelectionChange": {
+        "passed": true,
+        "ticketPosts": [
+          {
+            "workspaceId": "wsp_01JVFGM0500000000000000002",
+            "commandId": "22222222-2222-4222-8222-222222222222"
+          },
+          {
+            "workspaceId": "wsp_01JVFGM0500000000000000001",
+            "commandId": "22222222-2222-4222-8222-222222222222"
+          }
+        ]
+      },
+      "workspacesFirstThenNodes": {
+        "passed": true,
+        "ticketPosts": [
+          {
+            "workspaceId": "wsp_01JVFGM0500000000000000002",
+            "commandId": "22222222-2222-4222-8222-222222222222"
+          }
+        ]
+      },
+      "allNodesDisabledUnavailable": {
+        "passed": true,
+        "ticketPosts": 0
+      }
+    },
+    "finding4EnterUuidValidationBlockedCount": 2
+  },
+  "contrast": {
+    "dark": {
+      "theme": "dark",
+      "checked": 19,
+      "minRatio": 5.78,
+      "failures": []
+    },
+    "light": {
+      "theme": "light",
+      "checked": 19,
+      "minRatio": 4.57,
+      "failures": []
+    }
+  },
+  "viewportMetrics": {
+    "1280x800": {
+      "viewportWidth": 1280,
+      "viewportHeight": 800,
+      "docScrollWidth": 1280,
+      "rootClientWidth": 878,
+      "rootScrollWidth": 878,
+      "rootOverflowPx": 0,
+      "terminalOverflowPx": 0,
+      "rootRect": {
+        "left": 161,
+        "right": 1039,
+        "width": 878
+      },
+      "terminalRect": {
+        "left": 177,
+        "right": 1023,
+        "width": 846
+      },
+      "windowRect": {
+        "left": 160,
+        "right": 1040,
+        "width": 880
+      }
+    },
+    "1440x900": {
+      "viewportWidth": 1440,
+      "viewportHeight": 900,
+      "docScrollWidth": 1440,
+      "rootClientWidth": 878,
+      "rootScrollWidth": 878,
+      "rootOverflowPx": 0,
+      "terminalOverflowPx": 0,
+      "rootRect": {
+        "left": 161,
+        "right": 1039,
+        "width": 878
+      },
+      "terminalRect": {
+        "left": 177,
+        "right": 1023,
+        "width": 846
+      },
+      "windowRect": {
+        "left": 160,
+        "right": 1040,
+        "width": 880
+      }
+    },
+    "390x844": {
+      "viewportWidth": 390,
+      "viewportHeight": 844,
+      "docScrollWidth": 390,
+      "rootClientWidth": 356,
+      "rootScrollWidth": 356,
+      "rootOverflowPx": 0,
+      "terminalOverflowPx": 0,
+      "rootRect": {
+        "left": 161,
+        "right": 517,
+        "width": 356
+      },
+      "terminalRect": {
+        "left": 177,
+        "right": 501,
+        "width": 324
+      },
+      "windowRect": {
+        "left": 160,
+        "right": 518,
+        "width": 358
+      }
+    }
+  },
+  "mobileDesktopWindowFitRequired": false,
+  "pageErrors": [],
+  "unexpectedConsoleErrors": [],
+  "injectedHttpErrorConsoleCount": 3
+}

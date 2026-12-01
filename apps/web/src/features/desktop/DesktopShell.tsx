@@ -1029,8 +1029,9 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
                 <div style={{ height: '100%' }}>
                   <TerminalSessionView
                     nodes={nodes}
-                    defaultNodeId={nodes.find((n) => !n.observationOnly && n.schedulable !== false)?.id || nodes[0]?.id}
-                    defaultWorkspaceId={workspaces[0]?.id || ''}
+                    workspaces={workspaces}
+                    defaultNodeId={nodes.find((n) => !n.observationOnly && n.schedulable !== false)?.id}
+                    defaultWorkspaceId={workspaces.find((w) => w.status === 'ready')?.id || ''}
                     projectId={projectId}
                     commandId={runs.find((r) => r.state === 'scheduled' || r.state === 'verifying')?.id || runs[0]?.id || null}
                   />

@@ -9705,7 +9705,7 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
         <WebTerminal
           workspaceId="wsp_test_term"
           sessionId="sess_1"
-          commandId="cmd_authorized_1"
+          commandId="22222222-2222-4222-8222-222222222222"
         />
       );
     });
@@ -9741,7 +9741,7 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
         <WebTerminal
           workspaceId="wsp_test_term"
           sessionId="sess_1"
-          commandId="cmd_authorized_1"
+          commandId="22222222-2222-4222-8222-222222222222"
           disableAutoConnect={true}
           // @ts-expect-error testing out-of-contract state fail-closed DOM fallback
           initialConnectionStatus="out_of_contract_state"

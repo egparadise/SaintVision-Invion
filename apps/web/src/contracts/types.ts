@@ -120,6 +120,7 @@ export interface WorkspaceItem {
   projectId: string;
   name: string;
   targetNodeId: string | null;
+  toolName?: string;
   isolationMode: 'process_sandbox' | 'container_isolated';
   allowedPaths: string[];
   prohibitedPaths: string[];
