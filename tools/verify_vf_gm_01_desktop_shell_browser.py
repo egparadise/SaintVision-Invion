@@ -1,31 +1,25 @@
 #!/usr/bin/env python3
 """VF-GM-01 Real Chromium Responsive Layout & Accessibility Verifier.
 
-Starts a local Vite dev server serving apps/web/tests/browser/vf-gm-01-desktop.html
-(mounting the real DesktopShell component against mock API contract props per
-ROADMAP-VIRTUAL-COMPUTER-001 VF-GM-01) and drives headless Chromium via Playwright to
-verify:
+Starts a local Vite dev server and drives headless Chromium via Playwright across:
 
-1. Responsive layout containment across 5 breakpoints:
-   - 1440x900 (wide desktop)
-   - 1280x800 (standard desktop)
-   - 1024x768 (tablet landscape)
-   - 768x1024 (tablet portrait)
-   - 390x844 (mobile narrow)
-   Header, bottom dock, active window (normal & maximized), Start Menu dialog,
-   and Notification Center drawer must remain strictly inside viewport bounds.
-2. Keyboard & WAI-ARIA accessibility in a real browser:
-   - Landmarks (role="application", header, main, footer, role="toolbar")
-   - Start Menu auto-focus, ArrowDown/ArrowUp/Home/End navigation, Tab/Shift+Tab
-     focus trap, Escape focus return to trigger
-   - Notification drawer auto-focus, Tab focus trap, mutual exclusion with Start
-     Menu, Escape focus return to trigger
-   - Desktop shortcuts activation via Enter and Space with focus transfer to the
-     newly opened window title (#window-title-*)
-   - Alt+Tab window cycling and traffic-light minimize/maximize/restore/close
-3. Light & Dark theme computed WCAG 2.2 AA contrast ratios via window.getComputedStyle
-   (>= 4.5:1 text contrast, >= 3.0:1 UI boundary contrast).
-4. Session layout persistence across page.reload() and Classic Portal view switcher.
+1. Isolated mock-contract DesktopShell harness (apps/web/tests/browser/vf-gm-01-desktop.html):
+   - 5 responsive breakpoints: 1440x900, 1280x800, 1024x768, 768x1024, 390x844
+     (header, dock, normal & maximized window, Start Menu, Notification drawer inside viewport)
+   - Real browser keyboard & WAI-ARIA checks (landmarks, Start Menu Arrow/End/Tab trap + Escape,
+     overlay mutual exclusion, Notification trap + Escape, Space shortcut activation, Alt+Tab)
+   - Dark & Light theme computed WCAG 2.2 AA contrast probes via window.getComputedStyle
+   - Layout persistence across page.reload() and portal mode round trip
+2. Product entry point (index.html -> src/main.tsx -> App.tsx via /callback with synthetic
+   local OAuth token, /v1/session, and /v1/projects responses):
+   - Mobile 390x844 ordinary Tab traversal from Start Menu through header and all 8 desktop
+     shortcuts (including 개발 Studio and 보안 설정), asserting main.scrollLeft === 0,
+     main.scrollWidth <= 390, reachable shortcuts inside viewport, and the default open
+     My Computer window remaining strictly inside the 390x844 viewport
+   - Bidirectional Classic Portal <-> Web Desktop keyboard (Enter) transitions verifying
+     document.activeElement moves to a predictable visible control in both directions
+     (#desktop-start-menu-trigger and button[aria-label="Web Desktop으로 전환"]) and
+     never drops to BODY, while preserving open desktop window state
 
 Scope boundary: mock-contract shell verification only (`mockContractOnly: true`,
 `realUserOrHardwareAcceptance: false`). Does not replace real authenticated API E2E,
@@ -101,6 +95,7 @@ def _compute_provenance() -> dict[str, Any]:
         "toolPath": rel_path,
         "toolSha256": tool_sha256,
         "harnessPath": "apps/web/tests/browser/vf-gm-01-desktop.tsx",
+        "productEntryPath": "apps/web/src/app/App.tsx",
     }
 
 
@@ -250,16 +245,339 @@ def _launch_browser(playwright_instance: Any) -> Any:
         raise
 
 
+def _verify_product_entry_point(browser: Any, base_url: str, page_errors: list[str], console_errors: list[str]) -> dict[str, Any]:
+    """Exercise the real product entry point (index.html -> main.tsx -> App.tsx) at 390x844."""
+    context = browser.new_context(viewport={"width": 390, "height": 844})
+    page = context.new_page()
+    page.on("pageerror", lambda exc: page_errors.append(f"[product] {exc}"))
+    page.on(
+        "console",
+        lambda msg: console_errors.append(f"[product] {msg.text}") if msg.type == "error" else None,
+    )
+
+    now_sec = int(time.time())
+    observed_iso = dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z")
+    project_id = "prj_01M6NDBHVD2DZQ1Q38DCKN1XE3"
+
+    def handle_route(route: Any) -> None:
+        req_url = route.request.url
+        if req_url.endswith("/favicon.ico"):
+            route.fulfill(status=204, body="")
+            return
+        if "/oauth/token" in req_url:
+            route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps(
+                    {
+                        "access_token": "mock_vf_gm_01_product_token",
+                        "token_type": "Bearer",
+                        "expires_in": 1800,
+                    }
+                ),
+            )
+            return
+        if "/v1/" not in req_url:
+            route.continue_()
+            return
+        if "/v1/session" in req_url:
+            route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps(
+                    {
+                        "subjectId": "oidc:" + ("a" * 64),
+                        "tenantId": "00000000-0000-4000-8000-000000000001",
+                        "displayName": "VF-GM-01 Product Operator",
+                        "role": "operator",
+                        "expiresAt": now_sec + 1800,
+                    }
+                ),
+            )
+            return
+        if req_url.endswith("/v1/projects"):
+            route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps(
+                    {
+                        "projects": [
+                            {
+                                "id": project_id,
+                                "projectId": project_id,
+                                "name": "VF-GM-01 Mock Project",
+                                "displayName": "VF-GM-01 Mock Project",
+                                "createdAt": observed_iso,
+                                "kernelLinked": True,
+                                "kernelEnabled": True,
+                            }
+                        ],
+                        "count": 1,
+                    }
+                ),
+            )
+            return
+        if "/node-certificates" in req_url:
+            route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps(
+                    {
+                        "projectId": project_id,
+                        "observedAt": observed_iso,
+                        "items": [],
+                        "trust": {
+                            "earliestCertificateNotAfter": None,
+                            "renewalWindowStartsAt": None,
+                            "secondsUntilEarliestExpiry": None,
+                            "state": "unknown",
+                        },
+                    }
+                ),
+            )
+            return
+        if "/nodes" in req_url:
+            route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps(
+                    {
+                        "items": [
+                            {
+                                "nodeId": "nod_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+                                "hostname": "Node-01-WinMain",
+                                "status": "online",
+                                "os": "windows",
+                                "cpuCores": 16,
+                                "allocatableCores": 12,
+                                "cpuUsagePercent": 24,
+                                "memoryTotalBytes": 64 * 1024**3,
+                                "allocatableMemoryBytes": 40 * 1024**3,
+                                "memoryUsedBytes": 20 * 1024**3,
+                                "storageTotalBytes": 2000 * 1024**3,
+                                "storageUsedBytes": 600 * 1024**3,
+                                "gpuCount": 1,
+                                "gpuName": "NVIDIA RTX 4090",
+                                "gpuVramTotalBytes": 24 * 1024**3,
+                                "gpuVramUsedBytes": 6 * 1024**3,
+                                "schedulable": True,
+                                "observationOnly": False,
+                                "heartbeatAt": observed_iso,
+                            }
+                        ],
+                        "count": 1,
+                    }
+                ),
+            )
+            return
+        if "/workspaces" in req_url:
+            route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps({"projectId": project_id, "workspaces": []}),
+            )
+            return
+        if "/runs" in req_url or "/approvals" in req_url:
+            route.fulfill(status=200, content_type="application/json", body=json.dumps({"items": [], "nextCursor": None}))
+            return
+        if "/v1/" in req_url:
+            route.fulfill(status=200, content_type="application/json", body=json.dumps({"items": []}))
+            return
+        route.continue_()
+
+    page.route("**/v1/**", handle_route)
+    page.route("**/oauth/**", handle_route)
+    page.route("**/favicon.ico", handle_route)
+    page.add_init_script(
+        f"""
+        const testConfig = {{
+            clientId: 'saintvision-web',
+            scope: 'openid profile email',
+            idpAuthorizeUrl: '{base_url}/oauth/authorize',
+            idpTokenUrl: '{base_url}/oauth/token',
+            redirectUri: '{base_url}/callback'
+        }};
+        try {{
+            Object.defineProperty(window, '__SAINTVISION_CONFIG__', {{
+                get() {{ return testConfig; }},
+                set() {{}},
+                configurable: true
+            }});
+        }} catch {{
+            window.__SAINTVISION_CONFIG__ = testConfig;
+        }}
+        sessionStorage.setItem('saintvision.oauth.transaction', JSON.stringify({{
+            state: 'vf_gm_01_product_state',
+            verifier: 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk',
+            createdAt: Date.now(),
+            redirectUri: '{base_url}/callback',
+            config: testConfig
+        }}));
+        """
+    )
+
+    try:
+        page.goto(f"{base_url}/callback?code=mock_code&state=vf_gm_01_product_state", wait_until="domcontentloaded", timeout=20000)
+        desktop_switch = page.locator('button[aria-label="Web Desktop으로 전환"]')
+        try:
+            desktop_switch.wait_for(state="visible", timeout=10000)
+        except Exception as exc:
+            body_preview = page.evaluate("document.body ? document.body.innerText.slice(0, 400) : ''")
+            raise RuntimeError(f"Product entry did not render Web Desktop switcher ({exc}); body={body_preview!r}") from exc
+
+        # 1. Enter Web Desktop via keyboard Enter from product portal
+        desktop_switch.focus()
+        page.keyboard.press("Enter")
+        page.wait_for_selector('[data-testid="desktop-shell-container"]', timeout=10000)
+        page.wait_for_selector('[aria-labelledby="window-title-win_my_computer"]', timeout=10000)
+        enter_desktop_active = page.evaluate(
+            """() => ({
+                tag: document.activeElement?.tagName || '',
+                id: document.activeElement?.id || '',
+                ariaLabel: document.activeElement?.getAttribute('aria-label') || '',
+            })"""
+        )
+
+        # 2. Open Start with Enter, dismiss with Escape, then Tab through header + all shortcuts to Security Settings
+        page.keyboard.press("Enter")
+        page.wait_for_selector("#desktop-start-menu-dropdown", timeout=5000)
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(100)
+        after_escape_id = page.evaluate("document.activeElement?.id || ''")
+
+        max_scroll_left = 0.0
+        max_scroll_width = 0.0
+        dev_studio_snapshot: dict[str, Any] | None = None
+        security_settings_snapshot: dict[str, Any] | None = None
+        window_always_inside = True
+
+        for _ in range(30):
+            page.keyboard.press("Tab")
+            snap = page.evaluate(
+                """() => {
+                    const main = document.querySelector('main');
+                    const win = document.querySelector('[aria-labelledby="window-title-win_my_computer"]');
+                    const active = document.activeElement;
+                    const rectOf = (el) => {
+                        if (!el) return null;
+                        const r = el.getBoundingClientRect();
+                        return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+                    };
+                    return {
+                        text: (active?.textContent || '').trim(),
+                        role: active?.getAttribute?.('role') || '',
+                        activeRect: rectOf(active),
+                        mainScrollLeft: main ? main.scrollLeft : -1,
+                        mainScrollWidth: main ? main.scrollWidth : -1,
+                        mainClientWidth: main ? main.clientWidth : -1,
+                        windowRect: rectOf(win),
+                    };
+                }"""
+            )
+            max_scroll_left = max(max_scroll_left, float(snap["mainScrollLeft"]))
+            max_scroll_width = max(max_scroll_width, float(snap["mainScrollWidth"]))
+            if not _rect_inside_viewport(snap["windowRect"], 390, 844):
+                window_always_inside = False
+            if snap["role"] == "button" and "개발 Studio" in snap["text"]:
+                dev_studio_snapshot = snap
+            if snap["role"] == "button" and "보안 설정" in snap["text"]:
+                security_settings_snapshot = snap
+                break
+
+        # 3. Open Approvals via Space, then round-trip Desktop -> Classic Portal -> Web Desktop using Enter
+        page.evaluate(
+            """() => {
+                const el = Array.from(document.querySelectorAll('main [role="button"][tabindex="0"]'))
+                    .find((n) => (n.textContent || '').includes('승인 센터'));
+                el?.focus();
+            }"""
+        )
+        page.keyboard.press("Space")
+        page.wait_for_selector("#window-title-win_approvals", timeout=5000)
+
+        portal_btn = page.locator('[data-testid="desktop-mode-switcher"]')
+        portal_btn.focus()
+        page.keyboard.press("Enter")
+        desktop_switch.wait_for(state="visible", timeout=10000)
+        return_portal_active = page.evaluate(
+            """() => ({
+                tag: document.activeElement?.tagName || '',
+                id: document.activeElement?.id || '',
+                ariaLabel: document.activeElement?.getAttribute('aria-label') || '',
+            })"""
+        )
+
+        # Press Enter directly from focused portal button to return to Web Desktop
+        page.keyboard.press("Enter")
+        page.wait_for_selector('[data-testid="desktop-shell-container"]', timeout=10000)
+        page.wait_for_selector("#window-title-win_approvals", timeout=10000)
+        reenter_desktop_active = page.evaluate(
+            """() => ({
+                tag: document.activeElement?.tagName || '',
+                id: document.activeElement?.id || '',
+                ariaLabel: document.activeElement?.getAttribute('aria-label') || '',
+            })"""
+        )
+
+        checks = {
+            "portalToDesktopFocusNotBody": (
+                enter_desktop_active["tag"] != "BODY"
+                and enter_desktop_active["id"] == "desktop-start-menu-trigger"
+            ),
+            "startEnterEscapeRestoresFocus": after_escape_id == "desktop-start-menu-trigger",
+            "mobileMainZeroHorizontalScroll": max_scroll_left == 0.0 and max_scroll_width <= 390.0,
+            "mobileDevStudioReachableInsideViewport": (
+                dev_studio_snapshot is not None
+                and _rect_inside_viewport(dev_studio_snapshot["activeRect"], 390, 844)
+                and _rect_inside_viewport(dev_studio_snapshot["windowRect"], 390, 844)
+            ),
+            "mobileSecuritySettingsReachableInsideViewport": (
+                security_settings_snapshot is not None
+                and _rect_inside_viewport(security_settings_snapshot["activeRect"], 390, 844)
+                and _rect_inside_viewport(security_settings_snapshot["windowRect"], 390, 844)
+            ),
+            "mobileOpenWindowStaysInsideViewportThroughoutTab": window_always_inside,
+            "desktopToPortalEnterFocusNotBody": (
+                return_portal_active["tag"] != "BODY"
+                and return_portal_active["ariaLabel"] == "Web Desktop으로 전환"
+            ),
+            "portalToDesktopRoundTripEnterFocusAndState": (
+                reenter_desktop_active["tag"] != "BODY"
+                and reenter_desktop_active["id"] == "desktop-start-menu-trigger"
+            ),
+        }
+
+        return {
+            "viewport": {"width": 390, "height": 844},
+            "passed": all(checks.values()),
+            "checks": checks,
+            "measured": {
+                "maxMainScrollLeft": max_scroll_left,
+                "maxMainScrollWidth": max_scroll_width,
+                "enterDesktopActiveElement": enter_desktop_active,
+                "returnPortalActiveElement": return_portal_active,
+                "reenterDesktopActiveElement": reenter_desktop_active,
+                "devStudioWindowRect": dev_studio_snapshot["windowRect"] if dev_studio_snapshot else None,
+                "securitySettingsWindowRect": security_settings_snapshot["windowRect"] if security_settings_snapshot else None,
+                "securitySettingsShortcutRect": security_settings_snapshot["activeRect"] if security_settings_snapshot else None,
+            },
+        }
+    finally:
+        context.close()
+
+
 def run_verification(output_path: Path | None = None) -> dict[str, Any]:
     port = _pick_free_port()
     vite_proc = _start_vite(port)
-    url = f"http://127.0.0.1:{port}/tests/browser/vf-gm-01-desktop.html"
+    base_url = f"http://127.0.0.1:{port}"
+    url = f"{base_url}/tests/browser/vf-gm-01-desktop.html"
     page_errors: list[str] = []
     console_errors: list[str] = []
     viewport_results: list[dict[str, Any]] = []
     keyboard_checks: dict[str, bool] = {}
     contrast_results: list[dict[str, Any]] = []
     persistence_checks: dict[str, bool] = {}
+    product_portal_results: dict[str, Any] = {}
     browser_version = "unknown"
 
     try:
@@ -292,10 +610,13 @@ def run_verification(output_path: Path | None = None) -> dict[str, Any]:
                             const r = el.getBoundingClientRect();
                             return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
                         };
+                        const main = document.querySelector('main');
                         return {
                             header: rectOf('header'),
                             dock: rectOf('[data-testid="desktop-taskbar"]'),
                             window: rectOf('[aria-labelledby="window-title-win_my_computer"]'),
+                            mainScrollWidth: main ? main.scrollWidth : 0,
+                            mainClientWidth: main ? main.clientWidth : 0,
                         };
                     }"""
                 )
@@ -341,6 +662,7 @@ def run_verification(output_path: Path | None = None) -> dict[str, Any]:
                     "maximizedWindowInsideViewport": _rect_inside_viewport(max_rect, w, h),
                     "startMenuInsideViewport": _rect_inside_viewport(start_rect, w, h),
                     "notificationDrawerInsideViewport": _rect_inside_viewport(notif_rect, w, h),
+                    "mainNoHorizontalOverflow": rects["mainScrollWidth"] <= rects["mainClientWidth"],
                 }
                 viewport_results.append(
                     {
@@ -351,6 +673,7 @@ def run_verification(output_path: Path | None = None) -> dict[str, Any]:
                         "checks": checks,
                         "windowRect": rects["window"],
                         "dockRect": rects["dock"],
+                        "mainScrollWidth": rects["mainScrollWidth"],
                     }
                 )
 
@@ -448,6 +771,10 @@ def run_verification(output_path: Path | None = None) -> dict[str, Any]:
             page.click('[data-testid="vf-gm-01-return-desktop"]')
             page.wait_for_selector('[data-testid="desktop-shell-container"]', timeout=5000)
             persistence_checks["portalModeRoundTrip"] = True
+            context.close()
+
+            # 5. Product entry-point mobile Tab traversal + bidirectional Enter portal focus
+            product_portal_results = _verify_product_entry_point(browser, base_url, page_errors, console_errors)
 
             browser.close()
     finally:
@@ -457,15 +784,18 @@ def run_verification(output_path: Path | None = None) -> dict[str, Any]:
     all_keyboard_passed = all(keyboard_checks.values())
     all_contrast_passed = bool(contrast_results) and all(c["passed"] for c in contrast_results)
     all_persistence_passed = all(persistence_checks.values())
+    product_portal_passed = bool(product_portal_results.get("passed"))
     zero_runtime_errors = len(page_errors) == 0 and len(console_errors) == 0
     overall_passed = (
         all_viewports_passed
         and all_keyboard_passed
         and all_contrast_passed
         and all_persistence_passed
+        and product_portal_passed
         and zero_runtime_errors
     )
 
+    product_checks = product_portal_results.get("checks", {})
     report = {
         "schemaVersion": SCHEMA_VERSION,
         "cardId": "VF-GM-01",
@@ -484,6 +814,8 @@ def run_verification(output_path: Path | None = None) -> dict[str, Any]:
             "contrastChecksTotal": len(contrast_results),
             "persistenceChecksPassed": sum(1 for v in persistence_checks.values() if v),
             "persistenceChecksTotal": len(persistence_checks),
+            "productPortalChecksPassed": sum(1 for v in product_checks.values() if v),
+            "productPortalChecksTotal": len(product_checks),
             "pageErrorCount": len(page_errors),
             "consoleErrorCount": len(console_errors),
         },
@@ -491,6 +823,7 @@ def run_verification(output_path: Path | None = None) -> dict[str, Any]:
         "keyboardAndAria": keyboard_checks,
         "computedContrastAA": contrast_results,
         "sessionAndNavigation": persistence_checks,
+        "productPortalMobileAndFocus": product_portal_results,
         "pageErrors": page_errors,
         "consoleErrors": console_errors,
         "outstandingManualChecks": OUTSTANDING_MANUAL_CHECKS,

@@ -92,10 +92,22 @@ const MOCK_NOTIFICATIONS: DesktopNotification[] = [
 const VfGm01DesktopHarness: React.FC = () => {
   const [theme, setTheme] = useState<'light' | 'dark'>('dark');
   const [viewMode, setViewMode] = useState<'desktop' | 'portal'>('desktop');
+  const pendingFocusRef = React.useRef<'desktop' | 'portal' | null>(null);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
+
+  useEffect(() => {
+    const target = pendingFocusRef.current;
+    if (!target) return;
+    pendingFocusRef.current = null;
+    if (target === 'portal' && viewMode === 'portal') {
+      document.querySelector<HTMLElement>('[data-testid="vf-gm-01-return-desktop"]')?.focus();
+    } else if (target === 'desktop' && viewMode === 'desktop') {
+      document.getElementById('desktop-start-menu-trigger')?.focus();
+    }
+  }, [viewMode]);
 
   if (viewMode === 'portal') {
     return (
@@ -112,7 +124,10 @@ const VfGm01DesktopHarness: React.FC = () => {
         <button
           type="button"
           data-testid="vf-gm-01-return-desktop"
-          onClick={() => setViewMode('desktop')}
+          onClick={() => {
+            pendingFocusRef.current = 'desktop';
+            setViewMode('desktop');
+          }}
         >
           Web Desktop으로 복귀
         </button>
@@ -132,7 +147,10 @@ const VfGm01DesktopHarness: React.FC = () => {
       onApprove={async () => {}}
       onReject={async () => {}}
       onChangeUser={() => {}}
-      onSwitchToPortalView={() => setViewMode('portal')}
+      onSwitchToPortalView={() => {
+        pendingFocusRef.current = 'portal';
+        setViewMode('portal');
+      }}
       currentTheme={theme}
       onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
       notifications={MOCK_NOTIFICATIONS}

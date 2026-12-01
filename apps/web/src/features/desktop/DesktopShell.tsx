@@ -887,12 +887,16 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
       >
         {/* Desktop Icons */}
         <div
+          data-testid="desktop-shortcuts-grid"
           style={{
             display: 'grid',
-            gridAutoFlow: 'column',
-            gridTemplateRows: 'repeat(auto-fill, 90px)',
+            gridTemplateColumns: 'repeat(auto-fill, 84px)',
             gap: '16px',
-            width: 'max-content',
+            width: '100%',
+            maxWidth: '100%',
+            maxHeight: 'calc(100% - 76px)',
+            overflowY: 'auto',
+            overflowX: 'hidden',
             zIndex: 1,
             position: 'relative',
           }}

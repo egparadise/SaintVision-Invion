@@ -5,7 +5,15 @@ import React, { act } from 'react';
 import { createRoot, Root } from 'react-dom/client';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { DesktopShell, DESKTOP_SHORTCUTS } from '../src/features/desktop/DesktopShell';
+import { App } from '../src/app/App';
 import { fitDesktopWindowToViewport } from '../src/features/desktop/desktopLayout';
+import * as sessionModule from '../src/features/auth/session';
+import * as clientModule from '../src/shared/api/client';
+import * as projectObsModule from '../src/shared/api/projectObservation';
+import * as runApprovalObsModule from '../src/shared/api/runApprovalObservation';
+import * as nodeCertObsModule from '../src/shared/api/nodeCertificateObservation';
+import * as fabricApi from '../src/features/desktop/fabricControlApi';
+import * as storageObsApi from '../src/shared/api/storageObservation';
 import type { DesktopNotification, DesktopWindow } from '../src/contracts/virtualFabric';
 import type { NodeItem, RunItem, ApprovalItem, WorkspaceItem } from '../src/contracts/types';
 
@@ -165,6 +173,7 @@ describe('VF-GM-01: Web Desktop Shell Responsive Layout & Accessibility Suite', 
 
     const header = container.querySelector('header') as HTMLElement;
     const dock = container.querySelector('[data-testid="desktop-taskbar"]') as HTMLElement;
+    const shortcutsGrid = container.querySelector('[data-testid="desktop-shortcuts-grid"]') as HTMLElement;
     const dialog = container.querySelector('[role="dialog"][aria-labelledby="window-title-win_my_computer"]') as HTMLElement;
 
     expect(header).not.toBeNull();
@@ -172,6 +181,10 @@ describe('VF-GM-01: Web Desktop Shell Responsive Layout & Accessibility Suite', 
     expect(dock).not.toBeNull();
     expect(dock.style.maxWidth).toBe('calc(100vw - 16px)');
     expect(dock.style.overflowX).toBe('auto');
+    expect(shortcutsGrid).not.toBeNull();
+    expect(shortcutsGrid.style.gridTemplateColumns).toBe('repeat(auto-fill, 84px)');
+    expect(shortcutsGrid.style.width).toBe('100%');
+    expect(shortcutsGrid.style.overflowX).toBe('hidden');
     expect(dialog).not.toBeNull();
     expect(dialog.style.width).toBe('920px');
 
@@ -334,5 +347,125 @@ describe('VF-GM-01: Web Desktop Shell Responsive Layout & Accessibility Suite', 
     const notifDrawer = container.querySelector('#desktop-notification-drawer') as HTMLElement;
     expect(notifDrawer.style.maxWidth).toBe('calc(100vw - 32px)');
     expect(container.querySelectorAll('[data-testid="desktop-notification-item"]').length).toBe(2);
+  });
+
+  it('Product entry point (App): moves focus predictably on Classic Portal <-> Web Desktop switches in both directions (never drops to BODY)', async () => {
+    vi.useRealTimers();
+    (window as any).__SAINTVISION_CONFIG__ = {
+      issuer: 'https://idp.sv.lan/realms/saintvision',
+      clientId: 'sv-portal',
+    };
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({}) }));
+    vi.spyOn(sessionModule, 'hasLoginCallback').mockReturnValue(true);
+    vi.spyOn(sessionModule, 'completeLogin').mockResolvedValue({
+      token: 'jwt-vf-gm-01-test-token',
+      user: { id: 'usr_vf_gm_01', name: 'Portal Operator', role: 'operator', tenantId: 'ten_vf_gm_01' },
+      expiresAt: Math.floor(Date.now() / 1000) + 1800,
+    });
+    vi.spyOn(clientModule, 'apiClient').mockImplementation(async (path: string) => {
+      if (path === '/v1/projects') {
+        return [{ id: 'prj_vf_gm_01', name: 'VF-GM-01 Project', tenantId: 'ten_vf_gm_01', createdAt: '2026-12-01T00:00:00Z' }];
+      }
+      if (path.includes('/nodes')) {
+        return { items: [], total: 0 };
+      }
+      return {};
+    });
+    vi.spyOn(projectObsModule, 'fetchProjects').mockResolvedValue([
+      { id: 'prj_vf_gm_01', name: 'VF-GM-01 Project', tenantId: 'ten_vf_gm_01', createdAt: '2026-12-01T00:00:00Z' },
+    ]);
+    vi.spyOn(projectObsModule, 'fetchProjectWorkspaces').mockResolvedValue([]);
+    vi.spyOn(runApprovalObsModule, 'fetchObservedRuns').mockResolvedValue([]);
+    vi.spyOn(runApprovalObsModule, 'fetchObservedApprovals').mockResolvedValue([]);
+    vi.spyOn(nodeCertObsModule, 'fetchProjectNodeCertificates').mockResolvedValue({
+      projectId: 'prj_vf_gm_01',
+      observedAt: '2026-12-01T05:00:00Z',
+      items: [],
+      trust: {
+        earliestCertificateNotAfter: null,
+        renewalWindowStartsAt: null,
+        secondsUntilEarliestExpiry: null,
+        state: 'unknown',
+      },
+    });
+    vi.spyOn(fabricApi, 'getDiscoveryCandidates').mockResolvedValue([]);
+    vi.spyOn(fabricApi, 'getStorageContributions').mockResolvedValue([]);
+    vi.spyOn(fabricApi, 'getNodeResourceUsage').mockResolvedValue(null);
+    vi.spyOn(storageObsApi, 'fetchStorageObservation').mockResolvedValue({
+      source: 'storage-kernel',
+      observedAt: '2026-12-01T05:00:00Z',
+      clusterId: 'cluster-vf-gm-01',
+      observation: {
+        currentHealth: 'unknown',
+        operationalAcceptanceAssessed: false,
+        replicaCount: 0,
+        underReplicatedCount: 0,
+        unrecoverableCount: 0,
+        integrityVerified: true,
+      },
+    });
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 80));
+    });
+
+    // Select project if not auto-selected
+    const selector = container.querySelector('[data-testid="project-selector"]') as HTMLSelectElement | null;
+    if (selector && !selector.value) {
+      await act(async () => {
+        selector.value = 'prj_vf_gm_01';
+        selector.dispatchEvent(new Event('change', { bubbles: true }));
+        await new Promise((r) => setTimeout(r, 50));
+      });
+    }
+
+    // 1. Classic Portal -> Web Desktop: focus moves to #desktop-start-menu-trigger (not BODY)
+    const toDesktopBtn = container.querySelector('button[aria-label="Web Desktop으로 전환"]') as HTMLButtonElement;
+    expect(toDesktopBtn).not.toBeNull();
+    toDesktopBtn.focus();
+    await act(async () => {
+      toDesktopBtn.click();
+    });
+    const startTrigger = container.querySelector('#desktop-start-menu-trigger') as HTMLButtonElement;
+    expect(startTrigger).not.toBeNull();
+    expect(document.activeElement).toBe(startTrigger);
+    expect(document.activeElement?.tagName).not.toBe('BODY');
+
+    // 2. Web Desktop -> Classic Portal via top-bar switcher: focus moves to Web Desktop button (not BODY)
+    const toPortalBtn = container.querySelector('[data-testid="desktop-mode-switcher"]') as HTMLButtonElement;
+    expect(toPortalBtn).not.toBeNull();
+    toPortalBtn.focus();
+    await act(async () => {
+      toPortalBtn.click();
+    });
+    const returnedDesktopBtn = container.querySelector('button[aria-label="Web Desktop으로 전환"]') as HTMLButtonElement;
+    expect(returnedDesktopBtn).not.toBeNull();
+    expect(document.activeElement).toBe(returnedDesktopBtn);
+    expect(document.activeElement?.tagName).not.toBe('BODY');
+
+    // 3. Re-enter Web Desktop and exit via Start Menu portal button: focus again returns to Web Desktop button
+    await act(async () => {
+      returnedDesktopBtn.click();
+    });
+    const startTriggerAgain = container.querySelector('#desktop-start-menu-trigger') as HTMLButtonElement;
+    expect(document.activeElement).toBe(startTriggerAgain);
+    await act(async () => {
+      startTriggerAgain.click();
+    });
+    const startExitBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('#desktop-start-menu-dropdown button')).find(
+      (b) => b.textContent?.includes('클래식 브라우저 포털 뷰로 나가기')
+    );
+    expect(startExitBtn).toBeDefined();
+    await act(async () => {
+      startExitBtn!.click();
+    });
+    const returnedDesktopBtn2 = container.querySelector('button[aria-label="Web Desktop으로 전환"]') as HTMLButtonElement;
+    expect(document.activeElement).toBe(returnedDesktopBtn2);
+    expect(document.activeElement?.tagName).not.toBe('BODY');
+
+    vi.unstubAllGlobals();
   });
 });

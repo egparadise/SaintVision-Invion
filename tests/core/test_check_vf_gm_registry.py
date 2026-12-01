@@ -18,7 +18,8 @@ VALID_SHA = "a" * 40
 
 def _build_synthetic_tree(tmp_path: Path) -> tuple[dict, dict]:
     files = {
-        "apps/web/src/features/desktop/DesktopShell.tsx": 'role="application" data-testid="desktop-taskbar" <ResourceExplorer <InvFileExplorer <ModelStudioView <TerminalSessionView',
+        "apps/web/src/app/App.tsx": "const pendingModeFocusRef = useRef(null);",
+        "apps/web/src/features/desktop/DesktopShell.tsx": 'role="application" data-testid="desktop-taskbar" data-testid="desktop-shortcuts-grid" <ResourceExplorer <InvFileExplorer <ModelStudioView <TerminalSessionView',
         "apps/web/src/features/desktop/DesktopWindow.tsx": "export const DesktopWindowComponent = () => null;",
         "apps/web/src/features/desktop/desktopLayout.ts": "export function fitDesktopWindowToViewport() {}",
         "apps/web/src/features/desktop/ResourceExplorer.tsx": "export const ResourceExplorer = () => null;",

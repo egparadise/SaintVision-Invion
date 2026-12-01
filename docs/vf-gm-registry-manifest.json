@@ -37,6 +37,16 @@
           "text": "data-testid=\"desktop-taskbar\""
         },
         {
+          "kind": "references",
+          "path": "apps/web/src/features/desktop/DesktopShell.tsx",
+          "text": "data-testid=\"desktop-shortcuts-grid\""
+        },
+        {
+          "kind": "references",
+          "path": "apps/web/src/app/App.tsx",
+          "text": "pendingModeFocusRef"
+        },
+        {
           "kind": "path-exists",
           "path": "apps/web/tests/desktop-shell-a11y.test.tsx"
         },

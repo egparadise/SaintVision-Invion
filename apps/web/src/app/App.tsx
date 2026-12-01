@@ -118,6 +118,29 @@ export const App: React.FC = () => {
   const sessionRef = useRef(0);
   const scopeRef = useRef(0);
   const activeProject = useRef('');
+  const pendingModeFocusRef = useRef<'desktop' | 'portal' | null>(null);
+
+  useEffect(() => {
+    const targetMode = pendingModeFocusRef.current;
+    if (!targetMode) return;
+    if (targetMode === 'desktop' && desktop && currentUser && projectId) {
+      pendingModeFocusRef.current = null;
+      const startBtn = document.getElementById('desktop-start-menu-trigger');
+      if (startBtn) {
+        startBtn.focus();
+      } else {
+        document.querySelector<HTMLElement>('[data-testid="desktop-mode-switcher"]')?.focus();
+      }
+    } else if (targetMode === 'portal' && !desktop && currentUser) {
+      pendingModeFocusRef.current = null;
+      const desktopBtn = document.querySelector<HTMLElement>('button[aria-label="Web Desktop으로 전환"]');
+      if (desktopBtn) {
+        desktopBtn.focus();
+      } else {
+        document.querySelector<HTMLElement>('header button, main h1, main [tabindex]')?.focus();
+      }
+    }
+  }, [desktop, currentUser, projectId]);
   const runRequest = useRef(0);
   const approvalRequest = useRef(0);
   const workspaceRequest = useRef(0);
@@ -553,7 +576,10 @@ export const App: React.FC = () => {
         nodes={nodes} runs={runs} approvals={approvals} workspaces={workspaces}
         currentReviewerId={currentUser.id} onRefreshNodes={fetchNodes}
         onApprove={handleApprove} onReject={handleReject} onChangeUser={() => {}}
-        onSwitchToPortalView={() => setDesktop(false)} currentTheme={theme}
+        onSwitchToPortalView={() => {
+          pendingModeFocusRef.current = 'portal';
+          setDesktop(false);
+        }} currentTheme={theme}
         onToggleTheme={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
         trust={clusterTrust} />
     </>
@@ -563,7 +589,10 @@ export const App: React.FC = () => {
     <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column' }}>
       {globalErrorBanner}
       <Header
-        onSwitchToDesktop={currentUser && projectId ? () => setDesktop(true) : undefined}
+        onSwitchToDesktop={currentUser && projectId ? () => {
+          pendingModeFocusRef.current = 'desktop';
+          setDesktop(true);
+        } : undefined}
         currentTheme={theme}
         onToggleTheme={toggleTheme}
         onlineNodesCount={nodes.filter((n) => n.status === 'online').length}
