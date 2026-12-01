@@ -81,10 +81,16 @@ export const Header: React.FC<HeaderProps> = ({
     <header
       style={{
         display: 'flex',
+        flexWrap: 'wrap',
         alignItems: 'center',
         justifyContent: 'space-between',
-        padding: '0 24px',
-        height: '60px',
+        rowGap: '8px',
+        columnGap: '16px',
+        padding: '8px 16px',
+        minHeight: '60px',
+        width: '100%',
+        maxWidth: '100%',
+        boxSizing: 'border-box',
         backgroundColor: 'var(--color-bg-surface)',
         borderBottom: '1px solid var(--color-border-subtle)',
         position: 'sticky',
@@ -92,7 +98,7 @@ export const Header: React.FC<HeaderProps> = ({
         zIndex: 50,
       }}
     >
-      <div style={{ display: 'flex', alignItems: 'center', gap: '24px', flex: 1, minWidth: 0 }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', rowGap: '6px', columnGap: '16px', flex: '1 1 280px', minWidth: 0, maxWidth: '100%' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexShrink: 0 }}>
           <span style={{ fontSize: '1.25rem', fontWeight: 700, color: 'var(--color-brand-primary)' }}>
             SaintVision
@@ -110,7 +116,7 @@ export const Header: React.FC<HeaderProps> = ({
           </span>
         </div>
 
-        <nav style={{ display: 'flex', gap: '8px', overflowX: 'auto', flex: 1, minWidth: 0, scrollbarWidth: 'none' }}>
+        <nav aria-label="포털 주요 탐색" style={{ display: 'flex', gap: '8px', overflowX: 'auto', flex: '1 1 220px', minWidth: 0, maxWidth: '100%', scrollbarWidth: 'none' }}>
           {tabs.map((tab) => {
             const isActive = activeTab === tab.id;
             return (
@@ -139,7 +145,7 @@ export const Header: React.FC<HeaderProps> = ({
         </nav>
       </div>
 
-      <div style={{ display: 'flex', alignItems: 'center', gap: '16px', flexShrink: 0, whiteSpace: 'nowrap' }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px', flex: '0 1 auto', minWidth: 0, maxWidth: '100%' }}>
         <div
           style={{
             display: 'flex',
@@ -195,6 +201,7 @@ export const Header: React.FC<HeaderProps> = ({
           <div
             style={{
               display: 'flex',
+              flexWrap: 'wrap',
               alignItems: 'center',
               gap: '8px',
               padding: '4px 10px',
@@ -202,9 +209,23 @@ export const Header: React.FC<HeaderProps> = ({
               border: '1px solid var(--color-border-strong)',
               borderRadius: 'var(--radius-md)',
               fontSize: '0.8125rem',
+              minWidth: 0,
+              maxWidth: '100%',
             }}
           >
-            <span style={{ fontWeight: 600, color: 'var(--color-brand-primary)' }}>
+            <span
+              title={currentUser.name}
+              style={{
+                fontWeight: 600,
+                color: 'var(--color-brand-primary)',
+                maxWidth: '180px',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+                display: 'inline-block',
+                verticalAlign: 'bottom',
+              }}
+            >
               👤 {currentUser.name}
             </span>
             <span
