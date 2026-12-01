@@ -7,8 +7,14 @@ pair:
 * ``tests/test_api.py`` (TestClient -> API -> real PostgreSQL) for the four AC-02
   clauses: allowed Node registration/readback, bootstrap token replay blocking,
   cross-tenant/project isolation, and denial recording;
-* ``tools/collect_rls_evidence.py --disposable`` for the row-level-security
-  boundary of every measured database role.
+* ``tools/collect_rls_evidence.py`` for the row-level-security boundary of every
+  measured database role, on that collector's own disposable database after
+  ``public.audit_events`` has been seeded by the product's own writers
+  (``run_ac11_security_threat_reports.seed_audit_rows``, card 236).  Without the
+  seed the ``inv_cancel_bridge_owner`` identity comparison runs over zero rows,
+  which the collector correctly reports as UNMEASURED (card 225), so the bundle
+  could never measure that boundary.  A seed that cannot be written, writes the
+  wrong rows or is not policy-enforced makes the RLS lane unavailable, never a pass.
 
 Nothing here re-implements a check.  The clause table below is the card-5 review
 package's "AC-02 clause <-> evidence" table; the tests are reused unchanged, and a
@@ -231,18 +237,44 @@ def run_api_suite(junit_path: Path, *, python: str = sys.executable) -> dict[str
 
 
 def run_rls_collector(out_dir: Path, label: str) -> dict[str, Any]:
-    """Run the existing RLS boundary collector against a disposable database."""
-    from tools import collect_rls_evidence as rls
+    """Run the existing RLS boundary collector against a disposable database with seeded audit rows.
 
-    if not os.environ.get("INV_TEST_ADMIN_DSN"):
+    The database, the seed and the measurement are the existing tools' own: the collector's
+    ``disposable_database`` (migrated, two tenants with a project each, dropped on exit), the
+    AC-11 producer's ``seed_audit_rows`` (two rows per tenant through the product's audit writers
+    as ``inv_app``, proven policy-enforced and counted by the owner), then the collector's CLI on
+    that database.  Nothing about the measurement or the baseline changes.
+    """
+    from tools import collect_rls_evidence as rls
+    from tools import run_ac11_security_threat_reports as ac11
+
+    admin = os.environ.get("INV_TEST_ADMIN_DSN")
+    if not admin:
         return {"status": "unavailable", "verdict": "UNAVAILABLE", "reason": "INV_TEST_ADMIN_DSN is absent"}
     out_dir.mkdir(parents=True, exist_ok=True)
-    code = rls.main(["--disposable", "--out-dir", str(out_dir), "--label", label])
+    try:
+        with rls.disposable_database(admin) as (dsn, tenant_a):
+            try:
+                seed = ac11.seed_audit_rows(dsn)
+            except ac11.ProducerError as refused:
+                # A seed that is not exactly the policy-enforced rows it meant to write leaves the
+                # comparison unproven: unavailable, never a pass over an empty or wrong table.
+                print(f"audit seed refused: {refused}", file=sys.stderr)
+                return {"status": "unavailable", "verdict": "UNAVAILABLE",
+                        "reason": "audit seed refused: " + redact_text(str(refused))}
+            code = rls.main(["--dsn", dsn, "--tenant", tenant_a, "--out-dir", str(out_dir), "--label", label])
+    except Exception as error:  # noqa: BLE001 - creation messages can carry the admin DSN
+        return {"status": "unavailable", "verdict": "UNAVAILABLE",
+                "reason": f"disposable database unavailable: {type(error).__name__}"}
     verdict = RLS_EXIT_VERDICT.get(code, "UNAVAILABLE")
     summary: dict[str, Any] = {"status": "complete" if code in (0, 1, 3) else "unavailable",
                                "verdict": verdict, "exitCode": code,
                                "evidenceJson": evidence_ref(out_dir / f"{label}.json")
-                               if (out_dir / f"{label}.json").is_file() else None}
+                               if (out_dir / f"{label}.json").is_file() else None,
+                               "auditSeed": {"table": seed["table"], "path": seed["path"], "role": seed["role"],
+                                             "tenants": len(seed["tenants"]),
+                                             "rowsPerTenant": seed["rowsPerTenant"],
+                                             "crossTenantWriteRefused": bool(seed["crossTenantWriteRefusedWith"])}}
     json_path = out_dir / f"{label}.json"
     if json_path.is_file():
         summary["rawJsonSha256"] = hashlib.sha256(json_path.read_bytes()).hexdigest()
@@ -350,6 +382,15 @@ def render_markdown(evidence: dict[str, Any]) -> str:
         f"- RLS boundary: **{rls.get('verdict')}** (exit {rls.get('exitCode')}), roles {rls.get('roles')},"
         f" violations {rls.get('violations')}, accepted {rls.get('accepted')}, unmeasured {rls.get('unmeasured')}"
         f" → `{rls.get('evidenceJson')}`",
+    ]
+    seed = rls.get("auditSeed")
+    if seed:
+        lines.append(f"- audit seed before measuring: {seed['tenants']} tenants x {seed['rowsPerTenant']} rows"
+                     f" in `{seed['table']}` as `{seed['role']}`, cross-tenant write refused:"
+                     f" {seed['crossTenantWriteRefused']}")
+    elif rls.get("reason"):
+        lines.append(f"- RLS lane reason: {rls['reason']}")
+    lines += [
         "",
         "| external wait | status | value |",
         "|---|---|---|",
