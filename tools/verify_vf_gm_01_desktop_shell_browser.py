@@ -449,6 +449,7 @@ def _verify_product_entry_point(browser: Any, base_url: str, page_errors: list[s
         max_scroll_width = 0.0
         dev_studio_snapshot: dict[str, Any] | None = None
         security_settings_snapshot: dict[str, Any] | None = None
+        shortcut_occlusion_results: list[dict[str, Any]] = []
         window_always_inside = True
 
         for _ in range(30):
@@ -463,10 +464,49 @@ def _verify_product_entry_point(browser: Any, base_url: str, page_errors: list[s
                         const r = el.getBoundingClientRect();
                         return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
                     };
+                    const activeRect = rectOf(active);
+                    const inShortcutGrid = Boolean(active && active.closest && active.closest('[data-testid="desktop-shortcuts-grid"]'));
+                    let occlusion = null;
+                    if (inShortcutGrid && activeRect && activeRect.width > 0 && activeRect.height > 0) {
+                        const fracs = [0.15, 0.5, 0.85];
+                        let visiblePoints = 0;
+                        let centerHitInside = false;
+                        const occludedSamples = [];
+                        for (const fx of fracs) {
+                            for (const fy of fracs) {
+                                const px = activeRect.left + activeRect.width * fx;
+                                const py = activeRect.top + activeRect.height * fy;
+                                const hit = document.elementFromPoint(px, py);
+                                const inside = Boolean(hit && (hit === active || active.contains(hit)));
+                                if (inside) {
+                                    visiblePoints += 1;
+                                } else {
+                                    occludedSamples.push({
+                                        x: Math.round(px),
+                                        y: Math.round(py),
+                                        hitTag: hit ? hit.tagName : null,
+                                        hitRole: hit?.getAttribute?.('role') || null,
+                                    });
+                                }
+                                if (fx === 0.5 && fy === 0.5) {
+                                    centerHitInside = inside;
+                                }
+                            }
+                        }
+                        occlusion = {
+                            visiblePoints,
+                            totalPoints: 9,
+                            centerHitInside,
+                            occludedSamples,
+                            zIndex: getComputedStyle(active).zIndex,
+                        };
+                    }
                     return {
                         text: (active?.textContent || '').trim(),
                         role: active?.getAttribute?.('role') || '',
-                        activeRect: rectOf(active),
+                        inShortcutGrid,
+                        activeRect,
+                        occlusion,
                         mainScrollLeft: main ? main.scrollLeft : -1,
                         mainScrollWidth: main ? main.scrollWidth : -1,
                         mainClientWidth: main ? main.clientWidth : -1,
@@ -478,11 +518,33 @@ def _verify_product_entry_point(browser: Any, base_url: str, page_errors: list[s
             max_scroll_width = max(max_scroll_width, float(snap["mainScrollWidth"]))
             if not _rect_inside_viewport(snap["windowRect"], 390, 844):
                 window_always_inside = False
+            if snap["inShortcutGrid"] and snap["role"] == "button":
+                shortcut_occlusion_results.append(
+                    {
+                        "label": snap["text"],
+                        "rect": snap["activeRect"],
+                        "insideViewport": _rect_inside_viewport(snap["activeRect"], 390, 844),
+                        "occlusion": snap["occlusion"],
+                    }
+                )
             if snap["role"] == "button" and "개발 Studio" in snap["text"]:
                 dev_studio_snapshot = snap
             if snap["role"] == "button" and "보안 설정" in snap["text"]:
                 security_settings_snapshot = snap
                 break
+
+        # Advance one more Tab out of shortcuts into My Computer and verify Security Settings restores zIndex behind window
+        page.keyboard.press("Tab")
+        security_dropped_behind_after_blur = page.evaluate(
+            """() => {
+                const sec = Array.from(document.querySelectorAll('[data-testid="desktop-shortcuts-grid"] [role="button"]'))
+                    .find((n) => (n.textContent || '').includes('보안 설정'));
+                if (!sec) return false;
+                const r = sec.getBoundingClientRect();
+                const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+                return Number(getComputedStyle(sec).zIndex) === 1 && Boolean(hit && !sec.contains(hit));
+            }"""
+        )
 
         # 3. Open Approvals via Space, then round-trip Desktop -> Classic Portal -> Web Desktop using Enter
         page.evaluate(
@@ -519,6 +581,23 @@ def _verify_product_entry_point(browser: Any, base_url: str, page_errors: list[s
             })"""
         )
 
+        all_eight_shortcuts_unoccluded = (
+            len(shortcut_occlusion_results) == 8
+            and all(
+                item["insideViewport"]
+                and item["occlusion"] is not None
+                and item["occlusion"]["visiblePoints"] == 9
+                and item["occlusion"]["centerHitInside"] is True
+                for item in shortcut_occlusion_results
+            )
+        )
+        security_unoccluded = (
+            security_settings_snapshot is not None
+            and security_settings_snapshot["occlusion"] is not None
+            and security_settings_snapshot["occlusion"]["visiblePoints"] == 9
+            and security_settings_snapshot["occlusion"]["centerHitInside"] is True
+        )
+
         checks = {
             "portalToDesktopFocusNotBody": (
                 enter_desktop_active["tag"] != "BODY"
@@ -526,16 +605,20 @@ def _verify_product_entry_point(browser: Any, base_url: str, page_errors: list[s
             ),
             "startEnterEscapeRestoresFocus": after_escape_id == "desktop-start-menu-trigger",
             "mobileMainZeroHorizontalScroll": max_scroll_left == 0.0 and max_scroll_width <= 390.0,
+            "mobileAllEightShortcutsUnoccludedOnTab": all_eight_shortcuts_unoccluded,
             "mobileDevStudioReachableInsideViewport": (
                 dev_studio_snapshot is not None
                 and _rect_inside_viewport(dev_studio_snapshot["activeRect"], 390, 844)
                 and _rect_inside_viewport(dev_studio_snapshot["windowRect"], 390, 844)
+                and dev_studio_snapshot["occlusion"] is not None
+                and dev_studio_snapshot["occlusion"]["visiblePoints"] == 9
             ),
-            "mobileSecuritySettingsReachableInsideViewport": (
-                security_settings_snapshot is not None
+            "mobileSecuritySettingsUnoccludedAndReachable": (
+                security_unoccluded
                 and _rect_inside_viewport(security_settings_snapshot["activeRect"], 390, 844)
                 and _rect_inside_viewport(security_settings_snapshot["windowRect"], 390, 844)
             ),
+            "mobileShortcutRestoresStackingOnBlur": bool(security_dropped_behind_after_blur),
             "mobileOpenWindowStaysInsideViewportThroughoutTab": window_always_inside,
             "desktopToPortalEnterFocusNotBody": (
                 return_portal_active["tag"] != "BODY"
@@ -554,6 +637,8 @@ def _verify_product_entry_point(browser: Any, base_url: str, page_errors: list[s
             "measured": {
                 "maxMainScrollLeft": max_scroll_left,
                 "maxMainScrollWidth": max_scroll_width,
+                "reachedShortcutsCount": len(shortcut_occlusion_results),
+                "shortcutsVisibility": shortcut_occlusion_results,
                 "enterDesktopActiveElement": enter_desktop_active,
                 "returnPortalActiveElement": return_portal_active,
                 "reenterDesktopActiveElement": reenter_desktop_active,

@@ -184,9 +184,24 @@ describe('VF-GM-01: Web Desktop Shell Responsive Layout & Accessibility Suite', 
     expect(shortcutsGrid).not.toBeNull();
     expect(shortcutsGrid.style.gridTemplateColumns).toBe('repeat(auto-fill, 84px)');
     expect(shortcutsGrid.style.width).toBe('100%');
-    expect(shortcutsGrid.style.overflowX).toBe('hidden');
+    expect(shortcutsGrid.style.zIndex).toBe('');
     expect(dialog).not.toBeNull();
     expect(dialog.style.width).toBe('920px');
+
+    // Focusing a desktop shortcut elevates ONLY that shortcut above open windows (WCAG 2.4.11)
+    const securityShortcut = Array.from(shortcutsGrid.querySelectorAll<HTMLElement>('[role="button"]')).find(
+      (el) => el.textContent?.includes('보안 설정')
+    )!;
+    expect(securityShortcut).toBeDefined();
+    expect(Number(securityShortcut.style.zIndex)).toBe(1);
+    await act(async () => {
+      securityShortcut.focus();
+    });
+    expect(Number(securityShortcut.style.zIndex)).toBeGreaterThan(Number(dialog.style.zIndex));
+    await act(async () => {
+      securityShortcut.blur();
+    });
+    expect(Number(securityShortcut.style.zIndex)).toBe(1);
 
     // Resize down to mobile narrow viewport (390x844)
     await act(async () => {

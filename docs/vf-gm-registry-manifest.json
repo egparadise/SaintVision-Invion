@@ -43,6 +43,11 @@
         },
         {
           "kind": "references",
+          "path": "apps/web/src/features/desktop/DesktopShell.tsx",
+          "text": "focusedShortcutZIndex"
+        },
+        {
+          "kind": "references",
           "path": "apps/web/src/app/App.tsx",
           "text": "pendingModeFocusRef"
         },

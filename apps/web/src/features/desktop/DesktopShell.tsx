@@ -224,6 +224,7 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
   });
 
   const [activeWindowId, setActiveWindowId] = useState<string | null>('win_my_computer');
+  const [focusedShortcutId, setFocusedShortcutId] = useState<AppId | null>(null);
   const [viewport, setViewport] = useState<{ width: number; height: number }>(() => ({
     width: typeof window === 'undefined' ? 1280 : window.innerWidth,
     height: typeof window === 'undefined' ? 800 : window.innerHeight,
@@ -521,6 +522,7 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
   };
 
   const activeWindow = windows.find((w) => w.id === activeWindowId && w.isOpen && !w.isMinimized);
+  const focusedShortcutZIndex = Math.min(9990, Math.max(...windows.map((w) => w.zIndex), 10) + 10);
 
   return (
     <div
@@ -894,71 +896,74 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
             gap: '16px',
             width: '100%',
             maxWidth: '100%',
-            maxHeight: 'calc(100% - 76px)',
-            overflowY: 'auto',
-            overflowX: 'hidden',
-            zIndex: 1,
             position: 'relative',
           }}
         >
-          {DESKTOP_SHORTCUTS.map((item) => (
-            <div
-              key={item.appId}
-              role="button"
-              tabIndex={0}
-              onClick={() => openApp(item.appId)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  if (e.key === ' ') e.preventDefault();
-                  openApp(item.appId);
-                }
-              }}
-              style={{
-                width: '84px',
-                height: '84px',
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                justifyContent: 'center',
-                borderRadius: '10px',
-                cursor: 'pointer',
-                padding: '6px',
-                transition: 'background-color 0.15s ease',
-              }}
-              onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = 'var(--color-bg-subtle)')}
-              onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
-            >
+          {DESKTOP_SHORTCUTS.map((item) => {
+            const isFocusedShortcut = focusedShortcutId === item.appId;
+            return (
               <div
+                key={item.appId}
+                role="button"
+                tabIndex={0}
+                onClick={() => openApp(item.appId)}
+                onFocus={() => setFocusedShortcutId(item.appId)}
+                onBlur={() => setFocusedShortcutId((prev) => (prev === item.appId ? null : prev))}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    if (e.key === ' ') e.preventDefault();
+                    openApp(item.appId);
+                  }
+                }}
                 style={{
-                  width: '44px',
-                  height: '44px',
-                  borderRadius: '12px',
-                  backgroundColor: 'var(--color-bg-surface)',
-                  backdropFilter: 'blur(8px)',
+                  width: '84px',
+                  height: '84px',
                   display: 'flex',
+                  flexDirection: 'column',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  fontSize: '1.5rem',
-                  boxShadow: 'var(--shadow-md)',
-                  border: '1px solid var(--color-border-subtle)',
+                  borderRadius: '10px',
+                  cursor: 'pointer',
+                  padding: '6px',
+                  position: 'relative',
+                  zIndex: isFocusedShortcut ? focusedShortcutZIndex : 1,
+                  transition: 'background-color 0.15s ease',
                 }}
+                onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = 'var(--color-bg-subtle)')}
+                onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = '')}
               >
-                {item.icon}
+                <div
+                  style={{
+                    width: '44px',
+                    height: '44px',
+                    borderRadius: '12px',
+                    backgroundColor: 'var(--color-bg-surface)',
+                    backdropFilter: 'blur(8px)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    fontSize: '1.5rem',
+                    boxShadow: 'var(--shadow-md)',
+                    border: '1px solid var(--color-border-subtle)',
+                  }}
+                >
+                  {item.icon}
+                </div>
+                <span
+                  style={{
+                    marginTop: '6px',
+                    fontSize: '0.6875rem',
+                    fontWeight: 600,
+                    color: 'var(--color-text-primary)',
+                    textAlign: 'center',
+                    lineHeight: 1.2,
+                  }}
+                >
+                  {item.title}
+                </span>
               </div>
-              <span
-                style={{
-                  marginTop: '6px',
-                  fontSize: '0.6875rem',
-                  fontWeight: 600,
-                  color: 'var(--color-text-primary)',
-                  textAlign: 'center',
-                  lineHeight: 1.2,
-                }}
-              >
-                {item.title}
-              </span>
-            </div>
-          ))}
+            );
+          })}
         </div>
 
         {/* Windows Rendering Area */}
