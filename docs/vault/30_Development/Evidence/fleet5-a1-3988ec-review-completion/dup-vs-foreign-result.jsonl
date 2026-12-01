@@ -1,0 +1,2 @@
+{"variant": "original", "state": "conflicting", "hold": "HOLD_FOREIGN_WRITER"}
+{"variant": "mutant", "state": "conflicting", "hold": "HOLD_DUPLICATE_EVIDENCE"}

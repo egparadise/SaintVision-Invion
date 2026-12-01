@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.143"
+version: "1.2.144"
 status: "review"
 author: "Claude"
-updated: "2026-11-19T09:10:00+09:00"
+updated: "2026-12-01T13:20:00+09:00"
 
 
 
@@ -12,6 +12,26 @@ updated: "2026-11-19T09:10:00+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-01 FLEET5 A1 3988ecd7 검토 미실행 항목 완료·2차 재현 (Claude 직접 기록)
+
+- **작업** (task_fc5def731b94 / ctx_8269cc58fba3, task_0e33db2a2535 / ctx_bdfa250f7a95): 1f458b46이 메모리 부족으로 남긴 미실행 항목을 정확한 SHA 3988ecd7·cfbd678c 격리 worktree에서 한 번의 순차 실행으로 마쳤다. 별도로 작성한 탐침으로 2차 재현도 했다. 1f458b46과 Codex 브랜치는 바꾸지 않았다. 기록은 `agent/claude/fleet5-a1-3988ec-review-completion`(부모 1f458b46)에 있다.
+- **판정**: 1f458b46의 HOLD-only 수락을 유지한다. 차단 결함은 없다.
+- **정정**: 12-01 재현 보고에서 "3988ecd7 검토 없음"이라고 한 것은 오류다. 원격만 확인했고, push되지 않은 로컬 1f458b46을 놓쳤다.
+- **완료한 미실행 항목**:
+  - 3.10.11 최종판 탐침이 20/20이었다. 경합 40회 중 transfer 전 행이 있는 경우가 36회, 없는 경우가 4회로 두 순서가 모두 나왔다.
+  - 변이 3개를 실행했다. `fence-change-not-typed`와 `early-provenance-dropped`는 잡혔다(각 3건 실패). `duplicate-before-foreign`은 **생존**했다(20/20). 이로써 변이 5개를 모두 실행했고 4개가 잡혔다.
+- **2차 재현**: `replication_probe.py` 24건이 3.14.7과 3.10.11에서 각각 24/24였다. ledger 테스트는 3.10에서 13, ledger·fence 테스트는 3.14에서 16 통과했다. 7파일 세트는 517 passed와 git checkout이 필요한 PKI 1건 실패였다(3988 무변경 파일, hosted Core가 통과). hosted 4건이 정확한 SHA에서 success다.
+- **지적**(비차단, 1f458b46의 1–6은 유지):
+  7. 이미 수락된 subject에 다른 fingerprint가 오면 원본은 FOREIGN_WRITER, 변이는 DUPLICATE_EVIDENCE를 낸다. 이 우선순위를 확인하는 시험이 없다(Codex).
+  8. 테이블이 하나뿐인 legacy ledger를 record는 reconciliation 필요로, inspect는 DB_READBACK으로 분류한다. 라벨만 다르고 둘 다 fail-closed다.
+  9. early-leaf 재생 뒤 inspect는 `complete`를 내지만 readback은 거부한다. 지적 1의 재확인이다.
+- **하지 않은 것**: 실제 key·signer 사용, fleet 연결, 등록, 배포, 활성화, merge, PR, vault export
+- **다음 첫 행동/담당**:
+  - Codex: 지적 7, 1f458b46 지적 2·3, 인증된 signer ledger, fleet-wide writer 강제
+  - Root: custody, reviewed-plan 출처, 공유 PostgreSQL authority·E1, 통합·canonical export
+  - Claude: Codex 수정 뒤 또는 inspect/readback 소비자 연결 전에 재검토
+  - [[2026-12-01_FLEET5_A1_3988ec_Review_Completion]]
 
 ## 2026-11-19 FLEET5 A1 ceremony inspection·정확 early-leaf 재생 독립 검토 3988ecd7 (Claude 직접 기록)
 

@@ -1,0 +1,321 @@
+{
+  "candidate": "3988ecd7d06807d2d7abb7304005704008ee54f6",
+  "legacy": "cfbd678cadbd9dd5a46d2278a357b3985e56f9e8",
+  "python": "3.10.11",
+  "sqlite": "3.40.1",
+  "schemaHoldCodes": 16,
+  "passed": 20,
+  "total": 20,
+  "results": [
+    {
+      "area": "classify",
+      "probe": "fenced ledger without ceremony tables is absent, not zero",
+      "ok": true,
+      "detail": {
+        "inspect": {
+          "hold": "HOLD_CUSTODY_UNRESOLVED",
+          "state": "absent",
+          "ceremonyLog": null,
+          "zeroObservations": [],
+          "conflicts": [],
+          "reconciled": []
+        },
+        "readback": "OperationalError: no such table: ceremony_event"
+      },
+      "seconds": 0.642
+    },
+    {
+      "area": "classify",
+      "probe": "missing, non-database and fence-less files fail closed without being created",
+      "ok": true,
+      "detail": {
+        "missing": "HOLD_DB_READBACK_REQUIRED",
+        "junk": "HOLD_DB_READBACK_REQUIRED",
+        "bare": "HOLD_DB_READBACK_REQUIRED"
+      },
+      "seconds": 1.606
+    },
+    {
+      "area": "classify",
+      "probe": "explicit zero observation is distinct, idempotent and never readback-complete",
+      "ok": true,
+      "detail": {
+        "inspect": {
+          "hold": "HOLD_CUSTODY_UNRESOLVED",
+          "state": "zero",
+          "ceremonyLog": {
+            "caKeysCreated": 0,
+            "signed": []
+          },
+          "zeroObservations": [
+            "custody-001",
+            "custody-002"
+          ],
+          "conflicts": [],
+          "reconciled": []
+        },
+        "readback": "Incomplete or conflicting ceremony evidence"
+      },
+      "seconds": 0.723
+    },
+    {
+      "area": "classify",
+      "probe": "missing or blank zero observation reference is refused before any write",
+      "ok": true,
+      "detail": [
+        "Missing zero-key observation reference",
+        "Missing zero-key observation reference",
+        "Missing zero-key observation reference",
+        "Missing zero-key observation reference"
+      ],
+      "seconds": 0.712
+    },
+    {
+      "area": "classify",
+      "probe": "CA alone and CA plus a leaf subset are partial with exact logs; full set is complete",
+      "ok": true,
+      "detail": {
+        "leaves": 5,
+        "complete_hold": "HOLD_CUSTODY_UNRESOLVED"
+      },
+      "seconds": 1.865
+    },
+    {
+      "area": "classify",
+      "probe": "positive evidence on either side of a zero attestation is conflicting with custody precedence",
+      "ok": true,
+      "detail": {
+        "zero-then-ca": {
+          "surfaced": [
+            "ok",
+            "ok"
+          ],
+          "zeroObservations": [
+            "c1"
+          ]
+        },
+        "ca-then-zero": {
+          "surfaced": [
+            "ok",
+            "ok"
+          ],
+          "zeroObservations": [
+            "c1"
+          ]
+        },
+        "zero-then-early-leaf": {
+          "surfaced": [
+            "ok",
+            "refused"
+          ],
+          "zeroObservations": [
+            "c1"
+          ]
+        },
+        "zero-then-foreign": {
+          "surfaced": [
+            "ok",
+            "ok",
+            "refused"
+          ],
+          "zeroObservations": [
+            "c1"
+          ]
+        },
+        "zero-then-duplicate": {
+          "surfaced": [
+            "ok",
+            "ok",
+            "ok",
+            "refused"
+          ],
+          "zeroObservations": [
+            "c1"
+          ]
+        },
+        "complete-then-zero": {
+          "surfaced": [
+            "ok",
+            "ok",
+            "ok",
+            "ok",
+            "ok",
+            "ok",
+            "ok"
+          ],
+          "zeroObservations": [
+            "late"
+          ]
+        }
+      },
+      "seconds": 4.294
+    },
+    {
+      "area": "hold",
+      "probe": "HOLD precedence: CA conflict > foreign leaf > duplicate leaf > unresolved custody",
+      "ok": true,
+      "detail": {
+        "duplicate": "HOLD_DUPLICATE_EVIDENCE",
+        "foreign-subject": "HOLD_FOREIGN_WRITER",
+        "wrong-leaf-planned-subject": "HOLD_FOREIGN_WRITER",
+        "foreign+duplicate": "HOLD_FOREIGN_WRITER",
+        "second-ca": "HOLD_CUSTODY_UNRESOLVED",
+        "wrong-ca": "HOLD_CUSTODY_UNRESOLVED",
+        "second-ca+foreign+duplicate": "HOLD_CUSTODY_UNRESOLVED",
+        "unreplayed-early-leaf": "HOLD_CUSTODY_UNRESOLVED",
+        "unreplayed-early+duplicate": "HOLD_CUSTODY_UNRESOLVED",
+        "unreplayed-early+foreign": "HOLD_FOREIGN_WRITER",
+        "id-reuse-planned-leaf": "HOLD_CUSTODY_UNRESOLVED"
+      },
+      "seconds": 7.536
+    },
+    {
+      "area": "hold",
+      "probe": "HOLD and snapshot are independent of post-CA conflict arrival order (all 24 permutations)",
+      "ok": true,
+      "detail": {
+        "permutations": 30,
+        "distinct_snapshots": 1
+      },
+      "seconds": 7.544
+    },
+    {
+      "area": "hold",
+      "probe": "stale fence dominates content: HOLD_WRITER_FENCE for absent, zero, partial and conflicting ledgers",
+      "ok": true,
+      "detail": {
+        "absent": "HOLD_WRITER_FENCE",
+        "partial": "HOLD_WRITER_FENCE",
+        "conflicting": "HOLD_WRITER_FENCE",
+        "zero-same-plan-new-token": "HOLD_WRITER_FENCE"
+      },
+      "seconds": 2.392
+    },
+    {
+      "area": "hold",
+      "probe": "ledger write-locked by another process maps to HOLD_DB_READBACK_REQUIRED, not a stale snapshot",
+      "ok": true,
+      "detail": {
+        "hold": "HOLD_DB_READBACK_REQUIRED",
+        "waited_s": 7.13
+      },
+      "seconds": 7.767
+    },
+    {
+      "area": "hold",
+      "probe": "altered or unreviewed plan is refused by inspect with ValueError (no HOLD dict, no write)",
+      "ok": true,
+      "detail": "ValueError: Unreviewed or invalid R2 ceremony plan",
+      "seconds": 0.116
+    },
+    {
+      "area": "replay",
+      "probe": "early planned leaf refused, then exact replay after CA reconciles, survives restart",
+      "ok": true,
+      "detail": {
+        "strict_readback": "Incomplete or conflicting ceremony evidence",
+        "complete_readback": "Incomplete or conflicting ceremony evidence"
+      },
+      "seconds": 1.932
+    },
+    {
+      "area": "replay",
+      "probe": "non-exact replays never reconcile an early leaf",
+      "ok": true,
+      "detail": {
+        "new-event-id": {
+          "surfaced": "ok",
+          "hold": "HOLD_DUPLICATE_EVIDENCE"
+        },
+        "other-fingerprint": {
+          "surfaced": "refused",
+          "hold": "HOLD_FOREIGN_WRITER"
+        },
+        "other-subject": {
+          "surfaced": "ok",
+          "hold": "HOLD_CUSTODY_UNRESOLVED"
+        },
+        "early-id-collides-with-ca": "HOLD_CUSTODY_UNRESOLVED",
+        "two-early-ids-one-replayed": "HOLD_DUPLICATE_EVIDENCE"
+      },
+      "seconds": 3.421
+    },
+    {
+      "area": "replay",
+      "probe": "early leaf before a wrong CA key, then correct CA and replay, stays custody-held",
+      "ok": true,
+      "detail": "HOLD_CUSTODY_UNRESOLVED",
+      "seconds": 0.682
+    },
+    {
+      "area": "replay",
+      "probe": "legacy cfbd678c early-leaf conflict has no ordering provenance and stays unresolved after replay",
+      "ok": true,
+      "detail": {
+        "legacy": "refused",
+        "hold": "HOLD_DUPLICATE_EVIDENCE"
+      },
+      "seconds": 1.087
+    },
+    {
+      "area": "replay",
+      "probe": "crash at COMMIT of an early-leaf refusal or a zero attestation stores nothing",
+      "ok": true,
+      "detail": {
+        "zero": {
+          "exit": 73,
+          "state": "absent"
+        },
+        "early": {
+          "exit": 73,
+          "state": "absent"
+        }
+      },
+      "seconds": 2.073
+    },
+    {
+      "area": "restart",
+      "probe": "every conflict kind survives process restart, retry is idempotent, rows stay single",
+      "ok": true,
+      "detail": {
+        "second-key": "HOLD_CUSTODY_UNRESOLVED",
+        "wrong-key": "HOLD_CUSTODY_UNRESOLVED",
+        "id-reuse": "HOLD_DUPLICATE_EVIDENCE",
+        "wrong-leaf": "HOLD_FOREIGN_WRITER",
+        "unknown": "HOLD_FOREIGN_WRITER",
+        "duplicate": "HOLD_DUPLICATE_EVIDENCE"
+      },
+      "seconds": 13.419
+    },
+    {
+      "area": "restart",
+      "probe": "zero attestation and contradiction persist across restart",
+      "ok": true,
+      "detail": "conflicting",
+      "seconds": 1.529
+    },
+    {
+      "area": "stale",
+      "probe": "stale writer cannot record, attest zero, or read back; nothing is written",
+      "ok": true,
+      "detail": {
+        "record": "Writer fence changed",
+        "record-conflict": "Writer fence changed",
+        "attest_zero": "Writer fence changed",
+        "readback": "Writer fence changed",
+        "successor": "ValueError: Unreviewed or invalid R2 ceremony plan"
+      },
+      "seconds": 0.717
+    },
+    {
+      "area": "stale",
+      "probe": "transfer racing attest_zero/record: every stored row was written under the matching fence",
+      "ok": true,
+      "detail": {
+        "trials": 40,
+        "trials_with_pre_transfer_rows": 36
+      },
+      "seconds": 28.527
+    }
+  ]
+}

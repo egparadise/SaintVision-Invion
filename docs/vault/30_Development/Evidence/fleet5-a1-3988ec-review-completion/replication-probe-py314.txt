@@ -1,0 +1,26 @@
+PASS absent-readonly :: {'hold': 'HOLD_CUSTODY_UNRESOLVED', 'state': 'absent', 'ceremonyLog': None, 'zeroObservations': [], 'conflicts': [], 'reconciled': []}
+PASS missing-file-hold :: HOLD_DB_READBACK_REQUIRED
+PASS early-cp-refused
+PASS early-cp-unreplayed-custody :: conflicting
+PASS early-cp-replay-ok
+PASS early-cp-reconciled-partial :: {'hold': 'HOLD_CUSTODY_UNRESOLVED', 'state': 'partial', 'ceremonyLog': {'caKeysCreated': 1, 'signed': [{'subject': 'control-plane', 'leafSHA256': 'd0e948b0d16a3a5ab1ca26252bd5e461966e008fd13b41a7d63296d2d612b684'}]}, 'zeroObservations': [], 'conflicts': [('cp-1', 'control-plane', 'd0e948b0d16a3a5ab1ca26252bd5e461966e008fd13b41a7d63296d2d612b684')], 'reconciled': [('cp-1', 'control-plane', 'd0e948b0d16a3a5ab1ca26252bd5e461966e008fd13b41a7d63296d2d612b684')]}
+PASS early-cp-strict-rejects
+PASS early-cp-restart-stable
+PASS complete-with-reconciled-yet-strict-rejects :: ('complete', 'HOLD_CUSTODY_UNRESOLVED', 'rejected:ValueError')
+PASS complete-still-hold
+PASS early-then-other-id-duplicate :: ('refused:Conflicting ceremony event', 'HOLD_DUPLICATE_EVIDENCE')
+PASS early-id-collides-ca-custody :: ('refused:Conflicting ceremony event', 'HOLD_CUSTODY_UNRESOLVED', 'conflicting')
+PASS pre-zero-strict-accepts
+PASS late-zero-conflicting :: conflicting
+PASS late-zero-strict-rejects
+PASS ca-conflict-precedence :: HOLD_CUSTODY_UNRESOLVED
+PASS legacy-one-table-hold :: HOLD_DB_READBACK_REQUIRED
+PASS legacy-conflict-not-reconciled :: ('conflicting', 'HOLD_DUPLICATE_EVIDENCE')
+PASS stale-fence :: ('HOLD_WRITER_FENCE', 'refused')
+PASS snapshot-excludes-uncommitted :: partial
+PASS exclusive-lock-hold :: ('HOLD_DB_READBACK_REQUIRED', 7.0)
+PASS zero-id-validation
+PASS zero-state :: {'hold': 'HOLD_CUSTODY_UNRESOLVED', 'state': 'zero', 'ceremonyLog': {'caKeysCreated': 0, 'signed': []}, 'zeroObservations': ['o1', 'o2'], 'conflicts': [], 'reconciled': []}
+PASS zero-strict-rejects
+
+24/24 passed; python 3.14.7 sqlite 3.50.4

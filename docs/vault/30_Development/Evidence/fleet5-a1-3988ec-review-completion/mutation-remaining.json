@@ -1,0 +1,33 @@
+{
+  "candidate": "3988ecd7d06807d2d7abb7304005704008ee54f6",
+  "mutants": [
+    {
+      "mutant": "duplicate-before-foreign",
+      "passed": 20,
+      "total": 20,
+      "killedBy": []
+    },
+    {
+      "mutant": "fence-change-not-typed",
+      "passed": 17,
+      "total": 20,
+      "killedBy": [
+        "stale fence dominates content: HOLD_WRITER_FENCE for absent, zero, partial and conflicting ledgers",
+        "stale writer cannot record, attest zero, or read back; nothing is written",
+        "transfer racing attest_zero/record: every stored row was written under the matching fence"
+      ]
+    },
+    {
+      "mutant": "early-provenance-dropped",
+      "passed": 17,
+      "total": 20,
+      "killedBy": [
+        "early planned leaf refused, then exact replay after CA reconciles, survives restart",
+        "non-exact replays never reconcile an early leaf",
+        "early leaf before a wrong CA key, then correct CA and replay, stays custody-held"
+      ]
+    }
+  ],
+  "killed": 2,
+  "total": 3
+}
