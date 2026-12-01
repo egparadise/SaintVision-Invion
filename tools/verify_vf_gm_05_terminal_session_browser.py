@@ -7,31 +7,38 @@ Exercises the actual Vite product entry point (apps/web/index.html -> main.tsx -
 authenticated via the canonical OAuth PKCE callback with Draft 2020-12 JSON-Schema-validated
 PTY ticket, WebSocket inv-terminal-v1 frames, and shell fixtures.
 
-Verifies:
-  1. Initial missing-command guard (0 ticket POSTs on mount), Windows PowerShell shell badge,
-     observation-only node guard in new-session selector, and PTY <-> Monaco IDE mode switching.
-  2. Character-by-character UUID typing (press_sequentially) into terminal-command-id-input:
-     0 premature partial-UUID ticket POSTs, then exactly 1 canonical POST /terminal-tickets
-     validated against TerminalTicketInput and TerminalTicketResult.
-  3. Real browser WebSocket handshake (page.route_web_socket):
-     - URL carries NO query string or ticket credential.
-     - First client frame validates against TerminalTicketAuthFrame ({ ticket }).
-     - Single-use ticket redemption enforced (reuse rejected with 4403).
-     - Server emits canonical TerminalBrowserOutput (redacted-complete-lines, cursor=24) ->
-       rendered in terminal stream + telemetry bar.
-     - User submits interactive command -> client sends schema-valid TerminalFrameInput
-       (operation=input, cursor=24, sequence=1, base64 payload, 64-hex nonce) -> server replies
-       with updated TerminalBrowserOutput (cursor=48).
-     - Zero bearer ticket credential or 12-char prefix leaked in DOM or accessible screen-reader view.
-  4. Reconnect, Expiry & Permission E2E:
-     - Server closes active socket with 4403 -> UI surfaces role="alert" WebSocket 4403 diagnostic,
-       rejects offline command submission without fake exit codes, and reconnects with Ticket #2.
-     - Ticket #2 carries a short live TTL (450ms) -> countdown elapses -> UI surfaces
-       terminal-ticket-expired-alert (role="alert") and disconnects -> reconnects with Ticket #3.
-     - Permission & conflict RFC 9457 surfacing: 409 RES-0007 -> 403 AUTH-0030 (clears stale
-       sessionId fail-closed) -> 403 AUTH-0070 -> 201 Ticket #4 recovery to (connected).
-  5. Responsive root fit (1280x800, 1440x900, 390x844 + optional --require-mobile-desktop-window-fit)
-     and Dark/Light WCAG 2.2 AA contrast (>= 4.5:1) with zero pageerrors.
+Verifies all registry criteria plus all four independent review (302fbc97) regressions:
+  1. Initial missing-command guard (0 ticket POSTs on mount), eligible PowerShell node binding,
+     disabled/draining node guard in new-session selector, and PTY <-> Monaco IDE mode switching.
+  2. Finding 4 (UUID validation on Enter & every commit path):
+     - Typing 35-character truncated UUID + pressing Enter -> 0 POSTs + role="alert" validation message.
+     - Submitting malformed non-UUID + pressing Enter -> 0 POSTs + validation message.
+     - Completing full 36-char canonical UUID -> validation clears + exactly 1 schema-valid POST.
+  3. Finding 1 (Expiry on arrival):
+     - Ticket #1 arrives with expiresAt 5 seconds in the past -> 0 WebSocket connections attempted,
+       status stays (disconnected), terminal-ticket-expired-alert (role="alert") visible,
+       reconnect button issues fresh Ticket #2.
+  4. Finding 2 (Connection status precedes confirmation):
+     - Ticket #2 upgrades WebSocket, sends canonical { ticket }, and server holds all frames >= 750ms ->
+       status remains (connecting), terminal-command-input is disabled, no premature connected prompt.
+     - Server releases empty-text confirming TerminalBrowserOutput (text="") for issued sessionId ->
+       transitions to (connected) and enables input.
+     - Server emits cursor=24 output -> interactive command sends schema-valid TerminalFrameInput
+       (cursor=24, sequence=1, 64-hex nonce) -> server replies cursor=48. Zero credential leaks.
+  5. Reconnect, Live TTL Expiry & RFC 9457 Permission E2E:
+     - Active WS 4403 close -> role="alert" diagnostic + offline cmd rejection -> reconnect Ticket #3
+       (550ms live TTL) -> countdown expires -> reconnect Ticket #4 -> 409 RES-0007 -> 403 AUTH-0030
+       (clears stale sessionId) -> 403 AUTH-0070 -> Ticket #5 recovery to (connected).
+  6. Finding 3 (Node/workspace binding across BOTH async loading orders, selection change & disabled default):
+     - Order 1 (nodes first -> UUID entered -> Linux ready workspace with toolName=bash released):
+       0 POSTs before workspace arrives, then resolves to Node-02-LinuxGPU + BASH + Linux workspace;
+       selection change after Windows ready workspace arrives rebinds to Node-01-WinMain + POWERSHELL + Windows workspace.
+     - Order 2 (workspaces first -> nodes second):
+       immediately resolves to Node-02-LinuxGPU + BASH + Linux workspace without Windows fallback.
+     - Disabled default (all nodes draining + ready workspace):
+       shows unavailable state and sends 0 ticket POSTs even with complete UUID.
+  7. Dark/Light WCAG 2.2 AA contrast (>= 4.5:1) and responsive fit (1280x800, 1440x900, 390x844
+     + optional --require-mobile-desktop-window-fit) with zero pageerrors.
 
 NOTE: Uses synthetic fixtures only (mockContractOnly=true, realUserOrHardwareAcceptance=false).
 """
@@ -64,9 +71,11 @@ CORE_SCHEMA_PATH = CONTRACTS_DIR / "v1alpha1" / "core.schema.json"
 
 PROJECT_ID = "prj_01JVFGM0500000000000000001"
 TENANT_ID = "ten_01JVFGM0500000000000000001"
-WORKSPACE_ID = "wsp_01JVFGM0500000000000000001"
+WORKSPACE_WIN_ID = "wsp_01JVFGM0500000000000000001"
+WORKSPACE_LIN_ID = "wsp_01JVFGM0500000000000000002"
 NODE_WIN_ID = "nod_01JVFGM0500000000000000001"
 NODE_LIN_ID = "nod_01JVFGM0500000000000000002"
+NODE_DRAIN_ID = "nod_01JVFGM0500000000000000003"
 COMMAND_ID = "22222222-2222-4222-8222-222222222222"
 TRACE_ID = "0123456789abcdef0123456789abcdef"
 
@@ -75,12 +84,14 @@ SESSION_IDS = [
     "33333333-3333-4333-8333-333333333332",
     "33333333-3333-4333-8333-333333333333",
     "33333333-3333-4333-8333-333333333334",
+    "33333333-3333-4333-8333-333333333335",
 ]
 TICKETS = [
     "a" * 63 + "1",
     "b" * 63 + "2",
     "c" * 63 + "3",
     "d" * 63 + "4",
+    "e" * 63 + "5",
 ]
 
 
@@ -265,25 +276,51 @@ def _build_fixtures(registry: Registry) -> dict[str, Any]:
                 "heartbeatSequence": 24,
                 "labels": {"pool": "linux-gpu"},
             },
+            {
+                "nodeId": NODE_DRAIN_ID,
+                "hostname": "Node-03-Draining",
+                "osType": "linux",
+                "osVersion": "Ubuntu 24.04",
+                "agentVersion": "0.1.0",
+                "status": "draining",
+                "enrolledAt": enrolled,
+                "lastHeartbeatAt": hb,
+                "heartbeatSequence": 23,
+                "labels": {"pool": "drain"},
+            },
         ],
         "nextCursor": None,
     }
-    workspaces = {
-        "projectId": PROJECT_ID,
-        "workspaces": [
-            {
-                "workspaceId": WORKSPACE_ID,
-                "projectId": PROJECT_ID,
-                "name": "cxr-dev-workspace",
-                "status": "ready",
-                "nodeId": NODE_WIN_ID,
-                "toolName": "powershell",
-                "createdAt": enrolled,
-                "allowedNext": ["suspended", "deleting"],
-            }
+    nodes_all_draining = {
+        "items": [
+            {**nodes["items"][0], "status": "draining"},
+            {**nodes["items"][1], "status": "draining"},
         ],
-        "count": 1,
+        "nextCursor": None,
     }
+    win_ws = {
+        "workspaceId": WORKSPACE_WIN_ID,
+        "projectId": PROJECT_ID,
+        "name": "cxr-dev-workspace",
+        "status": "ready",
+        "nodeId": NODE_WIN_ID,
+        "toolName": "powershell",
+        "createdAt": enrolled,
+        "allowedNext": ["suspended", "deleting"],
+    }
+    lin_ws = {
+        "workspaceId": WORKSPACE_LIN_ID,
+        "projectId": PROJECT_ID,
+        "name": "gpu-bash-workspace",
+        "status": "ready",
+        "nodeId": NODE_LIN_ID,
+        "toolName": "bash",
+        "createdAt": enrolled,
+        "allowedNext": ["suspended", "deleting"],
+    }
+    workspaces_win = {"projectId": PROJECT_ID, "workspaces": [win_ws], "count": 1}
+    workspaces_lin = {"projectId": PROJECT_ID, "workspaces": [lin_ws], "count": 1}
+    workspaces_both = {"projectId": PROJECT_ID, "workspaces": [lin_ws, win_ws], "count": 2}
     runs = {"items": [], "nextCursor": None}
     certs = {
         "source": "execution-kernel",
@@ -294,6 +331,7 @@ def _build_fixtures(registry: Registry) -> dict[str, Any]:
         "items": [
             {"nodeId": NODE_WIN_ID, "channelEnabled": True, "certificateNotAfter": _iso_utc(earliest)},
             {"nodeId": NODE_LIN_ID, "channelEnabled": True, "certificateNotAfter": _iso_utc(earliest)},
+            {"nodeId": NODE_DRAIN_ID, "channelEnabled": True, "certificateNotAfter": _iso_utc(earliest)},
         ],
         "trust": {
             "state": "ok",
@@ -306,7 +344,10 @@ def _build_fixtures(registry: Registry) -> dict[str, Any]:
     validated = [
         _validate_contract(registry, CONTRACTS_DIR / "project-list-response.schema.json", projects),
         _validate_contract(registry, CONTRACTS_DIR / "node-page-response.schema.json", nodes),
-        _validate_contract(registry, CONTRACTS_DIR / "project-workspaces-response.schema.json", workspaces),
+        _validate_contract(registry, CONTRACTS_DIR / "node-page-response.schema.json", nodes_all_draining),
+        _validate_contract(registry, CONTRACTS_DIR / "project-workspaces-response.schema.json", workspaces_win),
+        _validate_contract(registry, CONTRACTS_DIR / "project-workspaces-response.schema.json", workspaces_lin),
+        _validate_contract(registry, CONTRACTS_DIR / "project-workspaces-response.schema.json", workspaces_both),
         _validate_contract(registry, CORE_SCHEMA_PATH, runs, "ControlRunPage"),
         _validate_contract(registry, CORE_SCHEMA_PATH, certs, "ProjectNodeCertificateObservationResponse"),
         _validate_contract(
@@ -332,14 +373,17 @@ def _build_fixtures(registry: Registry) -> dict[str, Any]:
     return {
         "projects": projects,
         "nodes": nodes,
-        "workspaces": workspaces,
+        "nodesAllDraining": nodes_all_draining,
+        "workspacesWin": workspaces_win,
+        "workspacesLin": workspaces_lin,
+        "workspacesBoth": workspaces_both,
         "runs": runs,
         "certs": certs,
         "validatedSchemas": sorted(set(validated)),
     }
 
 
-def _authenticate_and_open_terminal(page: Page, base_url: str) -> None:
+def _authenticate_and_open_terminal(page: Page, base_url: str, state_suffix: str = "01") -> None:
     cfg = {
         "clientId": "saintvision-vfgm05-check",
         "scope": "inv.api",
@@ -348,7 +392,7 @@ def _authenticate_and_open_terminal(page: Page, base_url: str) -> None:
         "redirectUri": f"{base_url}/callback",
     }
     tx = {
-        "state": "vfgm05-state-01",
+        "state": f"vfgm05-state-{state_suffix}",
         "verifier": "f" * 48,
         "createdAt": int(time.time() * 1000) - 1000,
         "redirectUri": f"{base_url}/callback",
@@ -358,13 +402,16 @@ def _authenticate_and_open_terminal(page: Page, base_url: str) -> None:
     page.add_init_script(
         f"""
         window.__SAINTVISION_CONFIG__ = {json.dumps(cfg)};
-        if (!sessionStorage.getItem('vfgm05_tx_seeded')) {{
+        if (!sessionStorage.getItem('vfgm05_tx_seeded_{state_suffix}')) {{
           sessionStorage.setItem('saintvision.oauth.transaction', {json.dumps(json.dumps(tx))});
-          sessionStorage.setItem('vfgm05_tx_seeded', '1');
+          sessionStorage.setItem('vfgm05_tx_seeded_{state_suffix}', '1');
         }}
         """
     )
-    page.goto(f"{base_url}/callback?code=vfgm05-code-01&state=vfgm05-state-01", wait_until="domcontentloaded")
+    page.goto(
+        f"{base_url}/callback?code=vfgm05-code-{state_suffix}&state=vfgm05-state-{state_suffix}",
+        wait_until="domcontentloaded",
+    )
     page.locator('button[aria-label="Web Desktop으로 전환"]').wait_for(state="visible", timeout=20000)
     page.locator('button[aria-label="Web Desktop으로 전환"]').click()
     page.locator('[data-testid="desktop-dock-tile-terminal"]').wait_for(state="visible", timeout=15000)
@@ -472,6 +519,345 @@ def _measure_contrast(page: Page) -> dict[str, Any]:
     )
 
 
+def _run_async_binding_regressions(
+    browser: Browser,
+    base_url: str,
+    fixtures: dict[str, Any],
+    registry: Registry,
+    runtime_validated_schemas: set[str],
+    page_errors: list[str],
+    unexpected_console_errors: list[str],
+) -> dict[str, Any]:
+    """Verify Finding 3 through the real product entry:
+    - Order 1: nodes first -> UUID entered -> Linux ready workspace (toolName=bash) arrives -> selection change to Windows
+    - Order 2: workspaces first -> nodes second -> immediate Linux Bash binding
+    - Disabled default: all nodes draining + ready workspace -> unavailable state, 0 ticket POSTs
+    """
+
+    def common_static_reply(route: Route, path: str) -> bool:
+        if path == "/favicon.ico":
+            route.fulfill(status=204, body="")
+            return True
+        if path == "/oauth/token":
+            route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps({"access_token": _make_jwt(), "token_type": "Bearer", "expires_in": 3600}),
+            )
+            return True
+        if path == "/v1/health":
+            route.fulfill(status=200, content_type="application/json", body=json.dumps({"status": "ok"}))
+            return True
+        if path == "/v1/session":
+            route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps(
+                    {
+                        "subjectId": "oidc:" + ("a" * 64),
+                        "tenantId": TENANT_ID,
+                        "expiresAt": int(time.time()) + 3000,
+                    }
+                ),
+            )
+            return True
+        if path == "/v1/projects":
+            route.fulfill(status=200, content_type="application/json", body=json.dumps(fixtures["projects"]))
+            return True
+        if path == f"/v1/projects/{PROJECT_ID}/runs":
+            route.fulfill(status=200, content_type="application/json", body=json.dumps(fixtures["runs"]))
+            return True
+        if path == f"/v1/projects/{PROJECT_ID}/node-certificates":
+            route.fulfill(status=200, content_type="application/json", body=json.dumps(fixtures["certs"]))
+            return True
+        return False
+
+    # --- Order 1: Hold both -> release nodes -> enter UUID -> release Linux ready workspace -> selection change ---
+    ctx1 = browser.new_context(viewport={"width": 1280, "height": 800})
+    p1 = ctx1.new_page()
+    p1.on("pageerror", lambda err: page_errors.append(f"[order1] {err}"))
+    p1.on("console", lambda m: unexpected_console_errors.append(f"[order1] {m.text}") if m.type == "error" else None)
+
+    o1_state: dict[str, Any] = {
+        "holdNodes": True,
+        "holdWorkspaces": True,
+        "workspacesPayload": fixtures["workspacesLin"],
+        "heldNodes": [],
+        "heldWorkspaces": [],
+        "ticketPosts": [],
+        "ticketCounter": 0,
+    }
+
+    def o1_route(route: Route) -> None:
+        req = route.request
+        path = urllib.parse.urlparse(req.url).path
+        if common_static_reply(route, path):
+            return
+        if path in (f"/v1/projects/{PROJECT_ID}/nodes", "/v1/nodes"):
+            if o1_state["holdNodes"]:
+                o1_state["heldNodes"].append(route)
+                return
+            route.fulfill(status=200, content_type="application/json", body=json.dumps(fixtures["nodes"]))
+            return
+        if path == f"/v1/projects/{PROJECT_ID}/workspaces":
+            if o1_state["holdWorkspaces"]:
+                o1_state["heldWorkspaces"].append(route)
+                return
+            route.fulfill(
+                status=200, content_type="application/json", body=json.dumps(o1_state["workspacesPayload"])
+            )
+            return
+        if path.startswith("/v1/workspaces/") and path.endswith("/terminal-tickets") and req.method.upper() == "POST":
+            wsp_id = path.split("/")[3]
+            body = json.loads(req.post_data or "{}")
+            runtime_validated_schemas.add(_validate_contract(registry, CORE_SCHEMA_PATH, body, "TerminalTicketInput"))
+            o1_state["ticketPosts"].append({"workspaceId": wsp_id, "commandId": body["commandId"]})
+            o1_state["ticketCounter"] += 1
+            idx = (o1_state["ticketCounter"] - 1) % len(SESSION_IDS)
+            resp = {
+                "ticket": TICKETS[idx],
+                "expiresAt": _iso_utc(datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=30)),
+                "sessionId": SESSION_IDS[idx],
+                "websocketPath": f"/v1/workspaces/{wsp_id}/terminals/{SESSION_IDS[idx]}",
+            }
+            runtime_validated_schemas.add(_validate_contract(registry, CORE_SCHEMA_PATH, resp, "TerminalTicketResult"))
+            route.fulfill(status=201, content_type="application/json", body=json.dumps(resp))
+            return
+        if path.startswith("/v1/"):
+            route.fulfill(status=200, content_type="application/json", body=json.dumps({"items": []}))
+            return
+        route.continue_()
+
+    def o1_ws(ws: WebSocketRoute) -> None:
+        sess_id = urllib.parse.urlparse(ws.url).path.rstrip("/").split("/")[-1]
+
+        def on_msg(msg: str | bytes) -> None:
+            parsed = json.loads(msg if isinstance(msg, str) else msg.decode())
+            if "ticket" in parsed:
+                out = {
+                    "sessionId": sess_id,
+                    "sequence": 0,
+                    "cursor": 0,
+                    "text": "",
+                    "outputMode": "redacted-complete-lines",
+                }
+                ws.send(json.dumps(out))
+
+        ws.on_message(on_msg)
+
+    p1.route("**/oauth/**", o1_route)
+    p1.route("**/v1/**", o1_route)
+    p1.route("**/favicon.ico", o1_route)
+    p1.route_web_socket("**/v1/workspaces/*/terminals/*", o1_ws)
+
+    _authenticate_and_open_terminal(p1, base_url, state_suffix="o1")
+    # While both held -> empty nodes notice & 0 POSTs
+    p1.locator('[data-testid="terminal-empty-nodes-notice"]').wait_for(state="visible", timeout=10000)
+    assert len(o1_state["ticketPosts"]) == 0
+
+    # Release nodes ONLY (workspaces still held)
+    o1_state["holdNodes"] = False
+    while o1_state["heldNodes"]:
+        o1_state["heldNodes"].pop(0).fulfill(
+            status=200, content_type="application/json", body=json.dumps(fixtures["nodes"])
+        )
+
+    p1.locator('[data-testid="terminal-binding-unavailable"]').wait_for(state="visible", timeout=10000)
+    assert p1.locator(f'[data-testid="option-node-{NODE_WIN_ID}"]').is_disabled()
+    assert p1.locator(f'[data-testid="option-node-{NODE_LIN_ID}"]').is_disabled()
+
+    # Enter complete UUID while workspaces are still held -> MUST send 0 POSTs
+    p1.locator('[data-testid="terminal-command-id-input"]').fill(COMMAND_ID)
+    p1.wait_for_timeout(200)
+    assert len(o1_state["ticketPosts"]) == 0, f"Unexpected POST before workspace arrived: {o1_state['ticketPosts']}"
+
+    # Release schema-valid ready workspace bound to Linux node with toolName=bash
+    o1_state["holdWorkspaces"] = False
+    while o1_state["heldWorkspaces"]:
+        o1_state["heldWorkspaces"].pop(0).fulfill(
+            status=200, content_type="application/json", body=json.dumps(fixtures["workspacesLin"])
+        )
+
+    p1.wait_for_function(
+        """() => {
+          const host = document.querySelector('[data-testid="active-node-hostname"]');
+          const shell = document.querySelector('[data-testid="active-shell-type"]');
+          const status = document.querySelector('[data-testid="terminal-connection-status"]');
+          return host && host.textContent === 'Node-02-LinuxGPU'
+            && shell && shell.textContent === 'BASH'
+            && status && status.textContent === '(connected)';
+        }""",
+        timeout=10000,
+    )
+    assert p1.locator(f'[data-testid="option-node-{NODE_LIN_ID}"]').is_enabled()
+    assert p1.locator(f'[data-testid="option-node-{NODE_WIN_ID}"]').is_disabled()
+    assert len(o1_state["ticketPosts"]) >= 1 and all(
+        post == {"workspaceId": WORKSPACE_LIN_ID, "commandId": COMMAND_ID}
+        for post in o1_state["ticketPosts"]
+    ), f"Expected ticket POSTs strictly to Linux workspace, got {o1_state['ticketPosts']}"
+    linux_posts_count = len(o1_state["ticketPosts"])
+
+    # Selection change: next workspace poll adds ready Windows workspace -> select Windows node tab
+    o1_state["workspacesPayload"] = fixtures["workspacesBoth"]
+    p1.wait_for_function(
+        f"""() => {{
+          const opt = document.querySelector('[data-testid="option-node-{NODE_WIN_ID}"]');
+          return opt && !opt.disabled;
+        }}""",
+        timeout=10000,
+    )
+    p1.locator('[data-testid="new-session-select"]').select_option(f"terminal:{NODE_WIN_ID}")
+    p1.wait_for_function(
+        """() => {
+          const host = document.querySelector('[data-testid="active-node-hostname"]');
+          const shell = document.querySelector('[data-testid="active-shell-type"]');
+          const status = document.querySelector('[data-testid="terminal-connection-status"]');
+          return host && host.textContent === 'Node-01-WinMain'
+            && shell && shell.textContent === 'POWERSHELL'
+            && status && status.textContent === '(connected)';
+        }""",
+        timeout=10000,
+    )
+    win_posts = o1_state["ticketPosts"][linux_posts_count:]
+    assert len(win_posts) >= 1 and all(
+        post == {"workspaceId": WORKSPACE_WIN_ID, "commandId": COMMAND_ID}
+        for post in win_posts
+    ), f"Expected post-selection ticket POSTs strictly to Windows workspace, got {win_posts}"
+    ctx1.close()
+
+    # --- Order 2: Workspaces released FIRST -> Nodes released SECOND ---
+    ctx2 = browser.new_context(viewport={"width": 1280, "height": 800})
+    p2 = ctx2.new_page()
+    p2.on("pageerror", lambda err: page_errors.append(f"[order2] {err}"))
+    p2.on("console", lambda m: unexpected_console_errors.append(f"[order2] {m.text}") if m.type == "error" else None)
+
+    o2_state: dict[str, Any] = {"holdNodes": True, "heldNodes": [], "ticketPosts": []}
+
+    def o2_route(route: Route) -> None:
+        req = route.request
+        path = urllib.parse.urlparse(req.url).path
+        if common_static_reply(route, path):
+            return
+        if path in (f"/v1/projects/{PROJECT_ID}/nodes", "/v1/nodes"):
+            if o2_state["holdNodes"]:
+                o2_state["heldNodes"].append(route)
+                return
+            route.fulfill(status=200, content_type="application/json", body=json.dumps(fixtures["nodes"]))
+            return
+        if path == f"/v1/projects/{PROJECT_ID}/workspaces":
+            route.fulfill(status=200, content_type="application/json", body=json.dumps(fixtures["workspacesLin"]))
+            return
+        if path.startswith("/v1/workspaces/") and path.endswith("/terminal-tickets") and req.method.upper() == "POST":
+            wsp_id = path.split("/")[3]
+            body = json.loads(req.post_data or "{}")
+            o2_state["ticketPosts"].append({"workspaceId": wsp_id, "commandId": body["commandId"]})
+            resp = {
+                "ticket": TICKETS[0],
+                "expiresAt": _iso_utc(datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=30)),
+                "sessionId": SESSION_IDS[0],
+                "websocketPath": f"/v1/workspaces/{wsp_id}/terminals/{SESSION_IDS[0]}",
+            }
+            route.fulfill(status=201, content_type="application/json", body=json.dumps(resp))
+            return
+        if path.startswith("/v1/"):
+            route.fulfill(status=200, content_type="application/json", body=json.dumps({"items": []}))
+            return
+        route.continue_()
+
+    p2.route("**/oauth/**", o2_route)
+    p2.route("**/v1/**", o2_route)
+    p2.route("**/favicon.ico", o2_route)
+    p2.route_web_socket("**/v1/workspaces/*/terminals/*", o1_ws)
+
+    _authenticate_and_open_terminal(p2, base_url, state_suffix="o2")
+    p2.locator('[data-testid="terminal-empty-nodes-notice"]').wait_for(state="visible", timeout=10000)
+    assert len(o2_state["ticketPosts"]) == 0
+
+    o2_state["holdNodes"] = False
+    while o2_state["heldNodes"]:
+        o2_state["heldNodes"].pop(0).fulfill(
+            status=200, content_type="application/json", body=json.dumps(fixtures["nodes"])
+        )
+
+    p2.wait_for_function(
+        """() => {
+          const host = document.querySelector('[data-testid="active-node-hostname"]');
+          const shell = document.querySelector('[data-testid="active-shell-type"]');
+          return host && host.textContent === 'Node-02-LinuxGPU' && shell && shell.textContent === 'BASH';
+        }""",
+        timeout=10000,
+    )
+    p2.locator('[data-testid="terminal-command-id-input"]').fill(COMMAND_ID)
+    p2.wait_for_function(
+        """() => {
+          const status = document.querySelector('[data-testid="terminal-connection-status"]');
+          return status && status.textContent === '(connected)';
+        }""",
+        timeout=10000,
+    )
+    assert len(o2_state["ticketPosts"]) >= 1 and all(
+        post == {"workspaceId": WORKSPACE_LIN_ID, "commandId": COMMAND_ID}
+        for post in o2_state["ticketPosts"]
+    ), f"Expected Order-2 ticket POSTs strictly to Linux workspace, got {o2_state['ticketPosts']}"
+    ctx2.close()
+
+    # --- Order 3: All nodes draining + ready workspace -> unavailable state & 0 POSTs ---
+    ctx3 = browser.new_context(viewport={"width": 1280, "height": 800})
+    p3 = ctx3.new_page()
+    p3.on("pageerror", lambda err: page_errors.append(f"[disabled] {err}"))
+    p3.on("console", lambda m: unexpected_console_errors.append(f"[disabled] {m.text}") if m.type == "error" else None)
+
+    o3_posts: list[str] = []
+
+    def o3_route(route: Route) -> None:
+        req = route.request
+        path = urllib.parse.urlparse(req.url).path
+        if common_static_reply(route, path):
+            return
+        if path in (f"/v1/projects/{PROJECT_ID}/nodes", "/v1/nodes"):
+            route.fulfill(status=200, content_type="application/json", body=json.dumps(fixtures["nodesAllDraining"]))
+            return
+        if path == f"/v1/projects/{PROJECT_ID}/workspaces":
+            route.fulfill(status=200, content_type="application/json", body=json.dumps(fixtures["workspacesLin"]))
+            return
+        if path.endswith("/terminal-tickets"):
+            o3_posts.append(path)
+            route.fulfill(status=500, body="should not be called")
+            return
+        if path.startswith("/v1/"):
+            route.fulfill(status=200, content_type="application/json", body=json.dumps({"items": []}))
+            return
+        route.continue_()
+
+    p3.route("**/oauth/**", o3_route)
+    p3.route("**/v1/**", o3_route)
+    p3.route("**/favicon.ico", o3_route)
+
+    _authenticate_and_open_terminal(p3, base_url, state_suffix="o3")
+    p3.locator('[data-testid="terminal-binding-unavailable"]').wait_for(state="visible", timeout=10000)
+    assert p3.locator(f'[data-testid="option-node-{NODE_WIN_ID}"]').is_disabled()
+    assert p3.locator(f'[data-testid="option-node-{NODE_LIN_ID}"]').is_disabled()
+    p3.locator('[data-testid="terminal-command-id-input"]').fill(COMMAND_ID)
+    p3.wait_for_timeout(200)
+    assert len(o3_posts) == 0, f"Draining nodes must issue 0 ticket POSTs, got {o3_posts}"
+    ctx3.close()
+
+    return {
+        "nodesFirstThenLinuxWorkspaceAndSelectionChange": {
+            "passed": True,
+            "ticketPosts": o1_state["ticketPosts"],
+        },
+        "workspacesFirstThenNodes": {
+            "passed": True,
+            "ticketPosts": o2_state["ticketPosts"],
+        },
+        "allNodesDisabledUnavailable": {
+            "passed": True,
+            "ticketPosts": len(o3_posts),
+        },
+    }
+
+
 def run_verification(
     require_mobile_desktop_window_fit: bool = False,
     run_context: str = "",
@@ -504,8 +890,12 @@ def run_verification(
         "wsUrls": [],
         "receivedCommands": [],
         "serverClosed4403Count": 0,
+        "expiredOnArrivalChecked": False,
+        "confirmationHoldMs": 0,
+        "enterValidationBlockedCount": 0,
     }
     active_ws_routes: list[WebSocketRoute] = []
+    pending_confirm_ws: list[dict[str, Any]] = []
     issued_ticket_map: dict[str, str] = {}  # ticket -> sessionId
 
     try:
@@ -569,7 +959,9 @@ def run_verification(
                     route.fulfill(status=200, content_type="application/json", body=json.dumps(fixtures["nodes"]))
                     return
                 if path == f"/v1/projects/{PROJECT_ID}/workspaces":
-                    route.fulfill(status=200, content_type="application/json", body=json.dumps(fixtures["workspaces"]))
+                    route.fulfill(
+                        status=200, content_type="application/json", body=json.dumps(fixtures["workspacesWin"])
+                    )
                     return
                 if path == f"/v1/projects/{PROJECT_ID}/runs":
                     route.fulfill(status=200, content_type="application/json", body=json.dumps(fixtures["runs"]))
@@ -579,7 +971,7 @@ def run_verification(
                     return
 
                 # Canonical PTY single-use ticket issuance
-                if path == f"/v1/workspaces/{WORKSPACE_ID}/terminal-tickets" and method == "POST":
+                if path == f"/v1/workspaces/{WORKSPACE_WIN_ID}/terminal-tickets" and method == "POST":
                     state["ticketPostCalls"] += 1
                     body = json.loads(req.post_data or "{}")
                     runtime_validated_schemas.add(
@@ -588,9 +980,10 @@ def run_verification(
                     assert body["commandId"] == COMMAND_ID, f"Unexpected commandId: {body['commandId']}"
 
                     n = state["ticketPostCalls"]
-                    # Calls 1, 2 (short TTL), 3 (normal) succeed; 4 -> 409 RES-0007; 5 -> 403 AUTH-0030;
-                    # 6 -> 403 AUTH-0070; 7 -> 201 final recovery
-                    if n == 4:
+                    # n=1 -> already expired (-5s) [Finding 1]; n=2 -> fresh 30s (held confirmation >=750ms) [Finding 2];
+                    # n=3 -> short 550ms live TTL; n=4 -> fresh 30s;
+                    # n=5 -> 409 RES-0007; n=6 -> 403 AUTH-0030; n=7 -> 403 AUTH-0070; n=8 -> 201 final recovery
+                    if n == 5:
                         route.fulfill(
                             status=409,
                             content_type="application/problem+json",
@@ -599,7 +992,7 @@ def run_verification(
                             ),
                         )
                         return
-                    if n == 5:
+                    if n == 6:
                         route.fulfill(
                             status=403,
                             content_type="application/problem+json",
@@ -608,7 +1001,7 @@ def run_verification(
                             ),
                         )
                         return
-                    if n == 6:
+                    if n == 7:
                         route.fulfill(
                             status=403,
                             content_type="application/problem+json",
@@ -618,9 +1011,14 @@ def run_verification(
                         )
                         return
 
-                    idx = {1: 0, 2: 1, 3: 2, 7: 3}[n]
-                    ttl_ms = 550 if n == 2 else 30_000
-                    expires_dt = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(milliseconds=ttl_ms)
+                    idx = {1: 0, 2: 1, 3: 2, 4: 3, 8: 4}[n]
+                    if n == 1:
+                        expires_dt = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=5)
+                    elif n == 3:
+                        expires_dt = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(milliseconds=550)
+                    else:
+                        expires_dt = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=30)
+
                     ticket = TICKETS[idx]
                     session_id = SESSION_IDS[idx]
                     issued_ticket_map[ticket] = session_id
@@ -629,7 +1027,7 @@ def run_verification(
                         "ticket": ticket,
                         "expiresAt": _iso_utc(expires_dt),
                         "sessionId": session_id,
-                        "websocketPath": f"/v1/workspaces/{WORKSPACE_ID}/terminals/{session_id}",
+                        "websocketPath": f"/v1/workspaces/{WORKSPACE_WIN_ID}/terminals/{session_id}",
                     }
                     runtime_validated_schemas.add(
                         _validate_contract(registry, CORE_SCHEMA_PATH, resp, "TerminalTicketResult")
@@ -646,9 +1044,10 @@ def run_verification(
                 url = ws.url
                 assert "?" not in url, f"WebSocket URL must never carry query parameters/tickets: {url}"
                 state["wsConnections"] += 1
+                ws_num = state["wsConnections"]
                 state["wsUrls"].append(urllib.parse.urlparse(url).path)
                 active_ws_routes.append(ws)
-                authed_session: dict[str, Any] = {"sessionId": None, "cursor": 0}
+                authed_session: dict[str, Any] = {"sessionId": None, "cursor": 0, "seq": 0}
 
                 def on_message(message: str | bytes) -> None:
                     assert isinstance(message, str), "Expected JSON text frame"
@@ -664,12 +1063,19 @@ def run_verification(
                         sess_id = issued_ticket_map[tk]
                         state["redeemedTickets"].append(tk)
                         authed_session["sessionId"] = sess_id
+
+                        # First WebSocket connection (Ticket #2): deliberately hold confirmation
+                        # so the test can assert >= 750ms pending (connecting) status + disabled input!
+                        if ws_num == 1:
+                            pending_confirm_ws.append({"ws": ws, "session": authed_session})
+                            return
+
                         authed_session["cursor"] = 24
                         out = {
                             "sessionId": sess_id,
                             "sequence": 0,
                             "cursor": 24,
-                            "text": f"PS C:\\workspace\\{WORKSPACE_ID}> session-ready\n",
+                            "text": f"PS C:\\workspace\\{WORKSPACE_WIN_ID}> session-ready\n",
                             "outputMode": "redacted-complete-lines",
                         }
                         runtime_validated_schemas.add(
@@ -688,11 +1094,12 @@ def run_verification(
                     cmd_text = base64.b64decode(parsed["dataBase64"]).decode("utf-8")
                     state["receivedCommands"].append(cmd_text.strip())
                     authed_session["cursor"] += 24
+                    authed_session["seq"] += 1
                     out = {
                         "sessionId": authed_session["sessionId"],
                         "sequence": parsed["sequence"],
                         "cursor": authed_session["cursor"],
-                        "text": f"C:\\workspace\\{WORKSPACE_ID}\n",
+                        "text": f"C:\\workspace\\{WORKSPACE_WIN_ID}\n",
                         "outputMode": "redacted-complete-lines",
                     }
                     runtime_validated_schemas.add(
@@ -708,13 +1115,16 @@ def run_verification(
             page.route_web_socket("**/v1/workspaces/*/terminals/*", handle_ws)
 
             # Authenticate & open Terminal from desktop dock
-            _authenticate_and_open_terminal(page, base_url)
+            _authenticate_and_open_terminal(page, base_url, state_suffix="main")
 
-            # --- Journey 1: Initial guard, PowerShell badge, observation-only guard, IDE mode switch ---
+            # --- Journey 1: Initial guard, PowerShell badge, observation-only/draining guard, IDE switch ---
+            assert page.locator('[data-testid="active-node-hostname"]').inner_text() == "Node-01-WinMain"
             assert page.locator('[data-testid="active-shell-type"]').inner_text() == "POWERSHELL"
             page.locator('[data-testid="terminal-command-required-notice"]').wait_for(state="visible", timeout=10000)
             assert state["ticketPostCalls"] == 0, "Must make 0 ticket calls before authorized commandId"
+            assert page.locator(f'[data-testid="option-node-{NODE_WIN_ID}"]').is_enabled()
             assert page.locator(f'[data-testid="option-node-{NODE_LIN_ID}"]').is_disabled()
+            assert page.locator(f'[data-testid="option-node-{NODE_DRAIN_ID}"]').is_disabled()
 
             # Toggle PTY -> Monaco IDE -> PTY
             page.locator('[data-testid="switch-mode-btn"]').click()
@@ -722,10 +1132,73 @@ def run_verification(
             page.locator('[data-testid="switch-mode-btn"]').click()
             page.locator('[data-testid="active-terminal-container"]').wait_for(state="visible", timeout=10000)
 
-            # --- Journey 2: Character-by-character UUID typing -> Ticket #1 -> Canonical WS I/O ---
+            # --- Journey 2 (Finding 4): 35-char truncated UUID + Enter & malformed + Enter -> 0 POSTs ---
             cmd_id_input = page.locator('[data-testid="terminal-command-id-input"]')
             cmd_id_input.click()
+            cmd_id_input.press_sequentially(COMMAND_ID[:35])
+            assert state["ticketPostCalls"] == 0, "Partial 35-char typing must issue 0 POSTs"
+            cmd_id_input.press("Enter")
+            page.locator('[data-testid="terminal-command-validation-error"]').wait_for(state="visible", timeout=5000)
+            page.wait_for_timeout(150)
+            assert state["ticketPostCalls"] == 0, "Enter on 35-char truncated UUID must issue 0 POSTs"
+            state["enterValidationBlockedCount"] += 1
+
+            cmd_id_input.fill("not-a-valid-uuid")
+            cmd_id_input.press("Enter")
+            page.locator('[data-testid="terminal-command-validation-error"]').wait_for(state="visible", timeout=5000)
+            page.wait_for_timeout(150)
+            assert state["ticketPostCalls"] == 0, "Enter on malformed string must issue 0 POSTs"
+            state["enterValidationBlockedCount"] += 1
+
+            # Complete valid 36-char canonical UUID -> validation clears + Ticket #1 (already expired!)
+            cmd_id_input.fill("")
             cmd_id_input.press_sequentially(COMMAND_ID)
+            page.wait_for_function(
+                "() => !document.querySelector('[data-testid=\"terminal-command-validation-error\"]')",
+                timeout=5000,
+            )
+
+            # --- Journey 3 (Finding 1): Ticket #1 expired 5s earlier -> 0 WS connections + expired alert ---
+            page.locator('[data-testid="terminal-ticket-expired-alert"]').wait_for(state="visible", timeout=10000)
+            page.wait_for_timeout(200)
+            assert state["ticketPostCalls"] == 1
+            assert state["wsConnections"] == 0, (
+                f"Already-expired ticket must open 0 WebSockets, got {state['wsConnections']}"
+            )
+            assert page.locator('[data-testid="terminal-connection-status"]').inner_text() == "(disconnected)"
+            assert "Connected via secure WebSocket" not in page.locator('[data-testid="web-terminal-container"]').inner_text()
+            state["expiredOnArrivalChecked"] = True
+
+            # --- Journey 4 (Finding 2): Reconnect -> Ticket #2 -> Hold server frames >= 750ms -> Empty ack confirms ---
+            page.locator('[data-testid="terminal-expired-reconnect-btn"]').click()
+            page.wait_for_function("() => document.querySelector('[data-testid=\"terminal-connection-status\"]')?.textContent === '(connecting)'", timeout=5000)
+            deadline = time.time() + 10.0
+            while not pending_confirm_ws and time.time() < deadline:
+                page.wait_for_timeout(50)
+            assert len(pending_confirm_ws) == 1, "Expected Ticket #2 WebSocket auth frame to be received"
+
+            hold_start = time.monotonic()
+            page.wait_for_timeout(800)
+            hold_ms = int((time.monotonic() - hold_start) * 1000)
+            state["confirmationHoldMs"] = hold_ms
+            assert hold_ms >= 750
+            assert page.locator('[data-testid="terminal-connection-status"]').inner_text() == "(connecting)"
+            assert page.locator('[data-testid="terminal-command-input"]').is_disabled()
+            assert "Connected via secure WebSocket" not in page.locator('[data-testid="web-terminal-container"]').inner_text()
+
+            # Release empty-text confirming TerminalBrowserOutput -> transitions to (connected) & enables input
+            held_entry = pending_confirm_ws.pop(0)
+            confirm_frame = {
+                "sessionId": held_entry["session"]["sessionId"],
+                "sequence": 0,
+                "cursor": 0,
+                "text": "",
+                "outputMode": "redacted-complete-lines",
+            }
+            runtime_validated_schemas.add(
+                _validate_contract(registry, CORE_SCHEMA_PATH, confirm_frame, "TerminalBrowserOutput")
+            )
+            held_entry["ws"].send(json.dumps(confirm_frame))
             page.wait_for_function(
                 """() => {
                   const el = document.querySelector('[data-testid="terminal-connection-status"]');
@@ -733,12 +1206,30 @@ def run_verification(
                 }""",
                 timeout=10000,
             )
-            assert state["ticketPostCalls"] == 1, f"Expected 1 ticket POST after sequential UUID typing, got {state['ticketPostCalls']}"
-            page.locator('[data-testid="terminal-pty-telemetry"]').wait_for(state="visible", timeout=10000)
-            assert "cursor=24" in page.locator('[data-testid="terminal-pty-telemetry"]').inner_text()
+            assert page.locator('[data-testid="terminal-command-input"]').is_enabled()
+
+            # Emit initial prompt output (cursor=24) and verify interactive command -> cursor=48
+            held_entry["session"]["cursor"] = 24
+            banner_frame = {
+                "sessionId": held_entry["session"]["sessionId"],
+                "sequence": 1,
+                "cursor": 24,
+                "text": f"PS C:\\workspace\\{WORKSPACE_WIN_ID}> session-ready\n",
+                "outputMode": "redacted-complete-lines",
+            }
+            runtime_validated_schemas.add(
+                _validate_contract(registry, CORE_SCHEMA_PATH, banner_frame, "TerminalBrowserOutput")
+            )
+            held_entry["ws"].send(json.dumps(banner_frame))
+            page.wait_for_function(
+                """() => {
+                  const el = document.querySelector('[data-testid="terminal-pty-telemetry"]');
+                  return el && el.textContent && el.textContent.includes('cursor=24');
+                }""",
+                timeout=10000,
+            )
             assert "session-ready" in page.locator('[data-testid="terminal-raw-stream"]').inner_text()
 
-            # Submit interactive command -> canonical TerminalFrameInput -> updated TerminalBrowserOutput
             page.locator('[data-testid="terminal-command-input"]').fill("Get-Location")
             page.locator('[data-testid="terminal-command-input"]').press("Enter")
             page.wait_for_function(
@@ -761,19 +1252,18 @@ def run_verification(
                 assert tk not in a11y_text and tk[:12] not in a11y_text
             page.locator('[data-testid="terminal-toggle-a11y-btn"]').click()
 
-            # --- Journey 3: Server WS 4403 close -> offline cmd rejection -> short-TTL expiry -> reconnect ---
+            # --- Journey 5: WS 4403 close -> offline cmd rejection -> short-TTL live expiry -> reconnect ---
             active_ws_routes[-1].close(code=4403, reason="ticket-expired")
             state["serverClosed4403Count"] += 1
             page.locator('[data-testid="terminal-close-diagnostic"]').wait_for(state="visible", timeout=10000)
             assert "WebSocket 4403" in page.locator('[data-testid="terminal-close-diagnostic"]').inner_text()
             assert page.locator('[data-testid="terminal-connection-status"]').inner_text() == "(error)"
 
-            # Offline command rejection without fake exit code
             page.locator('[data-testid="terminal-command-input"]').fill("whoami")
             page.locator('[data-testid="terminal-command-input"]').press("Enter")
             page.locator('[data-testid="terminal-disconnected-cmd-alert"]').wait_for(state="visible", timeout=10000)
 
-            # Reconnect -> Ticket #2 (550ms live TTL) -> wait for TTL expiration alert
+            # Reconnect -> Ticket #3 (550ms live TTL) -> connected -> TTL expires -> disconnected
             page.locator('[data-testid="terminal-close-reconnect-btn"]').click()
             page.wait_for_function(
                 """() => {
@@ -785,7 +1275,7 @@ def run_verification(
             page.locator('[data-testid="terminal-ticket-expired-alert"]').wait_for(state="visible", timeout=5000)
             assert page.locator('[data-testid="terminal-connection-status"]').inner_text() == "(disconnected)"
 
-            # Reconnect from expired alert -> Ticket #3 (30s TTL) -> connected
+            # Reconnect from expired alert -> Ticket #4 (30s TTL) -> connected
             page.locator('[data-testid="terminal-expired-reconnect-btn"]').click()
             page.wait_for_function(
                 """() => {
@@ -796,7 +1286,7 @@ def run_verification(
             )
             assert page.locator('[data-testid="terminal-ticket-expired-alert"]').count() == 0
 
-            # --- Journey 4: Permission & Conflict RFC 9457 handling (409 RES-0007 -> 403 AUTH-0030 -> 403 AUTH-0070 -> 201) ---
+            # --- Journey 6: RFC 9457 Permission & Conflict handling (409 RES-0007 -> 403 AUTH-0030 -> 403 AUTH-0070 -> 201) ---
             page.locator('[data-testid="terminal-reconnect-btn"]').click()
             page.locator('[data-testid="terminal-error-alert"]').wait_for(state="visible", timeout=10000)
             assert "RES-0007" in page.locator('[data-testid="terminal-error-alert"]').inner_text()
@@ -820,7 +1310,7 @@ def run_verification(
                 timeout=10000,
             )
 
-            # Final retry -> Ticket #4 (201) -> connected cleanly
+            # Final retry -> Ticket #5 (201) -> connected cleanly
             page.locator('[data-testid="terminal-error-retry-btn"]').click()
             page.wait_for_function(
                 """() => {
@@ -831,14 +1321,20 @@ def run_verification(
             )
             assert page.locator('[data-testid="terminal-error-alert"]').count() == 0
 
-            # --- Journey 5: Dark/Light WCAG 2.2 AA Contrast ---
+            # --- Journey 7: Dark/Light WCAG 2.2 AA Contrast ---
             contrast_results: dict[str, Any] = {}
             dark_c = _measure_contrast(page)
             contrast_results["dark"] = dark_c
             assert not dark_c["failures"], f"Dark theme contrast failures: {dark_c['failures']}"
 
-            page.evaluate("() => { document.documentElement.setAttribute('data-theme', 'light'); }")
-            page.wait_for_timeout(300)
+            page.evaluate(
+                """async () => {
+                  document.documentElement.setAttribute('data-theme', 'light');
+                  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+                  await Promise.all(document.getAnimations().map((a) => a.finished.catch(() => {})));
+                }"""
+            )
+            page.wait_for_timeout(350)
             light_c = _measure_contrast(page)
             contrast_results["light"] = light_c
             assert not light_c["failures"], f"Light theme contrast failures: {light_c['failures']}"
@@ -846,7 +1342,7 @@ def run_verification(
             page.evaluate("() => { document.documentElement.setAttribute('data-theme', 'dark'); }")
             page.wait_for_timeout(150)
 
-            # --- Journey 6: Responsive Fit (1280x800, 1440x900, 390x844) ---
+            # --- Journey 8: Responsive Fit (1280x800, 1440x900, 390x844) ---
             viewport_metrics: dict[str, Any] = {}
             for vw, vh in [(1280, 800), (1440, 900)]:
                 m = _measure_root_fit(page, vw, vh)
@@ -864,13 +1360,25 @@ def run_verification(
                     f"Combined mobile Terminal window exceeds 390px: {mobile_390}"
                 )
 
+            context.close()
+
+            # --- Journey 9 (Finding 3): Both async loading orders, selection change & disabled default ---
+            async_binding_results = _run_async_binding_regressions(
+                browser=browser,
+                base_url=base_url,
+                fixtures=fixtures,
+                registry=registry,
+                runtime_validated_schemas=runtime_validated_schemas,
+                page_errors=page_errors,
+                unexpected_console_errors=unexpected_console_errors,
+            )
+
             assert not page_errors, f"Uncaught page errors: {page_errors}"
             assert not unexpected_console_errors, f"Unexpected console errors: {unexpected_console_errors}"
-            context.close()
             browser.close()
 
         return {
-            "schemaVersion": "1.0.0",
+            "schemaVersion": "1.1.0",
             "scope": "vf-gm-05-terminal-ide-session-ux",
             "cardId": "VF-GM-05",
             "generatedAtUtc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
@@ -894,6 +1402,15 @@ def run_verification(
                 "wsUrls": state["wsUrls"],
                 "receivedCommands": state["receivedCommands"],
                 "serverClosed4403Count": state["serverClosed4403Count"],
+                "expiredOnArrivalChecked": state["expiredOnArrivalChecked"],
+                "confirmationHoldMs": state["confirmationHoldMs"],
+                "enterValidationBlockedCount": state["enterValidationBlockedCount"],
+            },
+            "reviewRegressions302fbc97": {
+                "finding1ExpiredOnArrivalZeroWs": state["expiredOnArrivalChecked"],
+                "finding2ConfirmingOutputHoldMs": state["confirmationHoldMs"],
+                "finding3AsyncBindingAndSelection": async_binding_results,
+                "finding4EnterUuidValidationBlockedCount": state["enterValidationBlockedCount"],
             },
             "contrast": contrast_results,
             "viewportMetrics": viewport_metrics,

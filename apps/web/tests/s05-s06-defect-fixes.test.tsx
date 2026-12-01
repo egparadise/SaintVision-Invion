@@ -403,7 +403,7 @@ describe('S05-FE & S06-FE Product Defect Fixes Regression Suite', () => {
           nodes={mockNodes as any}
           defaultNodeId="node-01"
           projectId="prj-01"
-          commandId="cmd_authorized_123"
+          commandId="22222222-2222-4222-8222-222222222222"
         />
       );
     });

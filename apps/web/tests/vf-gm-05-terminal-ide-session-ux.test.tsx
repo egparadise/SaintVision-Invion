@@ -5,9 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TerminalSessionView } from '../src/features/desktop/TerminalSessionView';
 import { WebTerminal } from '../src/features/terminal/WebTerminal';
 import { ApiError } from '../src/shared/api/client';
-import type { NodeItem, ProblemDetails } from '../src/contracts/types';
+import type { NodeItem, ProblemDetails, WorkspaceItem } from '../src/contracts/types';
 
 const WORKSPACE_ID = 'wsp_01JVFGM0500000000000000001';
+const WORKSPACE_LINUX_ID = 'wsp_01JVFGM0500000000000000002';
 const COMMAND_ID_1 = '22222222-2222-4222-8222-222222222222';
 const COMMAND_ID_2 = '55555555-5555-4555-8555-555555555555';
 const SESSION_ID_1 = '33333333-3333-4333-8333-333333333333';
@@ -226,6 +227,17 @@ describe('VF-GM-05 Terminal/IDE/PowerShell/Bash Session UX (Reconnect / Expiry /
     expect(ticketCalls).toBe(2);
     const ws2 = ControllableWebSocket.instances[1];
     expect(JSON.parse(ws2.sentMessages[0])).toEqual({ ticket: TICKET_2 });
+    // Still connecting until server sends confirming output for SESSION_ID_2
+    expect(container.querySelector('[data-testid="terminal-connection-status"]')?.textContent).toBe('(connecting)');
+    await act(async () => {
+      ws2.emitServerMessage({
+        sessionId: SESSION_ID_2,
+        sequence: 0,
+        cursor: 0,
+        text: '',
+        outputMode: 'redacted-complete-lines',
+      });
+    });
     expect(container.querySelector('[data-testid="terminal-connection-status"]')?.textContent).toBe('(connected)');
     expect(container.querySelector('[data-testid="terminal-close-diagnostic"]')).toBeNull();
     // Zero credential leak in DOM
@@ -255,7 +267,16 @@ describe('VF-GM-05 Terminal/IDE/PowerShell/Bash Session UX (Reconnect / Expiry /
 
     await act(async () => {
       root.render(<WebTerminal workspaceId={WORKSPACE_ID} commandId={COMMAND_ID_1} />);
-      await new Promise((r) => setTimeout(r, 60));
+      await new Promise((r) => setTimeout(r, 40));
+    });
+    await act(async () => {
+      ControllableWebSocket.instances[0].emitServerMessage({
+        sessionId: SESSION_ID_1,
+        sequence: 0,
+        cursor: 0,
+        text: '',
+        outputMode: 'redacted-complete-lines',
+      });
     });
     expect(container.querySelector('[data-testid="terminal-connection-status"]')?.textContent).toBe('(connected)');
 
@@ -269,10 +290,19 @@ describe('VF-GM-05 Terminal/IDE/PowerShell/Bash Session UX (Reconnect / Expiry /
     expect(expAlert?.getAttribute('role')).toBe('alert');
     expect(container.querySelector('[data-testid="terminal-connection-status"]')?.textContent).toBe('(disconnected)');
 
-    // Reconnect with fresh ticket clears expired alert
+    // Reconnect with fresh ticket clears expired alert once confirmed
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-testid="terminal-expired-reconnect-btn"]')!.click();
-      await new Promise((r) => setTimeout(r, 60));
+      await new Promise((r) => setTimeout(r, 40));
+    });
+    await act(async () => {
+      ControllableWebSocket.instances[1].emitServerMessage({
+        sessionId: SESSION_ID_2,
+        sequence: 0,
+        cursor: 0,
+        text: '',
+        outputMode: 'redacted-complete-lines',
+      });
     });
     expect(call).toBe(2);
     expect(container.querySelector('[data-testid="terminal-ticket-expired-alert"]')).toBeNull();
@@ -399,6 +429,348 @@ describe('VF-GM-05 Terminal/IDE/PowerShell/Bash Session UX (Reconnect / Expiry /
       setInputValue(input, COMMAND_ID_2);
       await new Promise((r) => setTimeout(r, 40));
     });
+    expect(ticketBodies).toEqual([JSON.stringify({ commandId: COMMAND_ID_2 })]);
+  });
+
+  it('[REVIEW-302fbc97-F1] rejects an already-expired ticket before initiating any WebSocket connection and allows fresh reconnect', async () => {
+    let call = 0;
+    globalThis.fetch = vi.fn().mockImplementation(() => {
+      call += 1;
+      const expiresAt =
+        call === 1
+          ? new Date(Date.now() - 5_000).toISOString()
+          : new Date(Date.now() + 30_000).toISOString();
+      const sessionId = call === 1 ? SESSION_ID_1 : SESSION_ID_2;
+      const ticket = call === 1 ? TICKET_1 : TICKET_2;
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            ticket,
+            expiresAt,
+            sessionId,
+            websocketPath: `/v1/workspaces/${WORKSPACE_ID}/terminals/${sessionId}`,
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+    });
+
+    await act(async () => {
+      root.render(<WebTerminal workspaceId={WORKSPACE_ID} commandId={COMMAND_ID_1} />);
+      await new Promise((r) => setTimeout(r, 40));
+    });
+
+    expect(call).toBe(1);
+    expect(ControllableWebSocket.instances.length).toBe(0);
+    expect(container.querySelector('[data-testid="terminal-connection-status"]')?.textContent).toBe('(disconnected)');
+    expect(container.querySelector('[data-testid="terminal-ticket-expired-alert"]')?.getAttribute('role')).toBe('alert');
+    expect(container.textContent).not.toContain('Connected via secure WebSocket');
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="terminal-expired-reconnect-btn"]')!.click();
+      await new Promise((r) => setTimeout(r, 40));
+    });
+    expect(call).toBe(2);
+    expect(ControllableWebSocket.instances.length).toBe(1);
+    expect(container.querySelector('[data-testid="terminal-connection-status"]')?.textContent).toBe('(connecting)');
+
+    await act(async () => {
+      ControllableWebSocket.instances[0].emitServerMessage({
+        sessionId: SESSION_ID_2,
+        sequence: 0,
+        cursor: 0,
+        text: '',
+        outputMode: 'redacted-complete-lines',
+      });
+    });
+    expect(container.querySelector('[data-testid="terminal-connection-status"]')?.textContent).toBe('(connected)');
+    expect(container.querySelector('[data-testid="terminal-ticket-expired-alert"]')).toBeNull();
+  });
+
+  it('[REVIEW-302fbc97-F2] remains connecting and disables input until confirming TerminalBrowserOutput matches issued sessionId', async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          ticket: TICKET_1,
+          expiresAt: new Date(Date.now() + 30_000).toISOString(),
+          sessionId: SESSION_ID_1,
+          websocketPath: `/v1/workspaces/${WORKSPACE_ID}/terminals/${SESSION_ID_1}`,
+        }),
+        { status: 201, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+
+    await act(async () => {
+      root.render(<WebTerminal workspaceId={WORKSPACE_ID} commandId={COMMAND_ID_1} />);
+      await new Promise((r) => setTimeout(r, 40));
+    });
+
+    const ws = ControllableWebSocket.instances[0];
+    expect(ws).toBeDefined();
+    expect(JSON.parse(ws.sentMessages[0])).toEqual({ ticket: TICKET_1 });
+    expect(container.querySelector('[data-testid="terminal-connection-status"]')?.textContent).toBe('(connecting)');
+    expect(container.textContent).not.toContain('Connected via secure WebSocket');
+    const cmdInput = container.querySelector<HTMLInputElement>('[data-testid="terminal-command-input"]')!;
+    expect(cmdInput.disabled).toBe(true);
+
+    // Mismatched sessionId frame MUST NOT confirm connection
+    await act(async () => {
+      ws.emitServerMessage({
+        sessionId: SESSION_ID_2,
+        sequence: 0,
+        cursor: 0,
+        text: 'wrong-session',
+        outputMode: 'redacted-complete-lines',
+      });
+    });
+    expect(container.querySelector('[data-testid="terminal-connection-status"]')?.textContent).toBe('(connecting)');
+    expect(cmdInput.disabled).toBe(true);
+
+    // Empty-text confirming TerminalBrowserOutput for issued SESSION_ID_1 transitions to connected
+    await act(async () => {
+      ws.emitServerMessage({
+        sessionId: SESSION_ID_1,
+        sequence: 0,
+        cursor: 0,
+        text: '',
+        outputMode: 'redacted-complete-lines',
+      });
+    });
+    expect(container.querySelector('[data-testid="terminal-connection-status"]')?.textContent).toBe('(connected)');
+    expect(cmdInput.disabled).toBe(false);
+    expect(container.textContent).toContain('Connected via secure WebSocket with 30s one-time ticket.');
+  });
+
+  it('[REVIEW-302fbc97-F3] binds async workspace updates to eligible displayed node across both loading orders, selection changes, and disabled defaults', async () => {
+    const ticketUrls: string[] = [];
+    globalThis.fetch = vi.fn().mockImplementation((url: string) => {
+      ticketUrls.push(url);
+      const match = url.match(/\/v1\/workspaces\/([^/]+)\/terminal-tickets/);
+      const wsp = match ? decodeURIComponent(match[1]) : WORKSPACE_LINUX_ID;
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            ticket: TICKET_1,
+            expiresAt: new Date(Date.now() + 30_000).toISOString(),
+            sessionId: SESSION_ID_1,
+            websocketPath: `/v1/workspaces/${wsp}/terminals/${SESSION_ID_1}`,
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+    });
+
+    const linuxReadyWorkspace: WorkspaceItem = {
+      id: WORKSPACE_LINUX_ID,
+      projectId: 'prj_01',
+      name: 'linux-bash-ws',
+      targetNodeId: NODES[1].id,
+      toolName: 'bash',
+      isolationMode: 'process_sandbox',
+      allowedPaths: ['./workspace'],
+      prohibitedPaths: ['/etc'],
+      cpuLimitCores: 4,
+      memoryLimitBytes: 8 * 1024 ** 3,
+      status: 'ready',
+      createdAt: '2026-12-01T00:00:00Z',
+    };
+    const winReadyWorkspace: WorkspaceItem = {
+      id: WORKSPACE_ID,
+      projectId: 'prj_01',
+      name: 'win-ps-ws',
+      targetNodeId: NODES[0].id,
+      toolName: 'powershell',
+      isolationMode: 'process_sandbox',
+      allowedPaths: ['./workspace'],
+      prohibitedPaths: ['C:\\Windows'],
+      cpuLimitCores: 4,
+      memoryLimitBytes: 8 * 1024 ** 3,
+      status: 'ready',
+      createdAt: '2026-12-01T00:00:00Z',
+    };
+
+    // Case A: All nodes observation-only/disabled -> unavailable state and 0 POSTs even with ready workspace + valid UUID
+    const allDisabledNodes: NodeItem[] = NODES.map((n) => ({
+      ...n,
+      observationOnly: true,
+      schedulable: false,
+    }));
+    await act(async () => {
+      root.render(
+        <TerminalSessionView
+          nodes={allDisabledNodes}
+          workspaces={[linuxReadyWorkspace]}
+          projectId="prj_01"
+          commandId={COMMAND_ID_1}
+        />
+      );
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    expect(container.querySelector('[data-testid="terminal-binding-unavailable"]')).not.toBeNull();
+    expect(ticketUrls.length).toBe(0);
+
+    // Case B: Nodes arrive first -> user enters valid UUID -> Linux ready workspace arrives second
+    await act(async () => {
+      root.render(<TerminalSessionView key="order1" nodes={[]} workspaces={[]} projectId="prj_01" />);
+    });
+    await act(async () => {
+      root.render(
+        <TerminalSessionView
+          key="order1"
+          nodes={NODES}
+          workspaces={[]}
+          defaultNodeId={NODES[0].id}
+          projectId="prj_01"
+        />
+      );
+    });
+    expect(container.querySelector('[data-testid="terminal-binding-unavailable"]')).not.toBeNull();
+
+    const cmdInput = container.querySelector<HTMLInputElement>('[data-testid="terminal-command-id-input"]')!;
+    await act(async () => {
+      setInputValue(cmdInput, COMMAND_ID_1);
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    expect(ticketUrls.length).toBe(0);
+
+    // Now release Linux ready workspace (toolName: bash) -> UI switches to Node-02-LinuxGPU + BASH + Linux workspace
+    await act(async () => {
+      root.render(
+        <TerminalSessionView
+          key="order1"
+          nodes={NODES}
+          workspaces={[linuxReadyWorkspace]}
+          defaultNodeId={NODES[0].id}
+          projectId="prj_01"
+        />
+      );
+      await new Promise((r) => setTimeout(r, 40));
+    });
+    expect(container.querySelector('[data-testid="active-node-hostname"]')?.textContent).toBe('Node-02-LinuxGPU');
+    expect(container.querySelector('[data-testid="active-shell-type"]')?.textContent).toBe('BASH');
+    expect(ticketUrls).toEqual([`/v1/workspaces/${WORKSPACE_LINUX_ID}/terminal-tickets`]);
+
+    // User switches tab to Node-01-WinMain (no ready workspace yet) -> unavailable state, 0 extra POSTs
+    const winTab = container.querySelector<HTMLElement>('[data-testid="session-tab-sess_init_01"]')!;
+    await act(async () => {
+      winTab.click();
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    expect(container.querySelector('[data-testid="active-node-hostname"]')?.textContent).toBe('Node-01-WinMain');
+    expect(container.querySelector('[data-testid="active-shell-type"]')?.textContent).toBe('POWERSHELL');
+    expect(container.querySelector('[data-testid="terminal-binding-unavailable"]')).not.toBeNull();
+    expect(ticketUrls.length).toBe(1);
+
+    // Late arrival of ready Windows workspace binds the selected Windows tab without jumping back to Linux
+    await act(async () => {
+      root.render(
+        <TerminalSessionView
+          key="order1"
+          nodes={NODES}
+          workspaces={[linuxReadyWorkspace, winReadyWorkspace]}
+          defaultNodeId={NODES[0].id}
+          projectId="prj_01"
+        />
+      );
+      await new Promise((r) => setTimeout(r, 40));
+    });
+    expect(container.querySelector('[data-testid="active-node-hostname"]')?.textContent).toBe('Node-01-WinMain');
+    expect(ticketUrls).toEqual([
+      `/v1/workspaces/${WORKSPACE_LINUX_ID}/terminal-tickets`,
+      `/v1/workspaces/${WORKSPACE_ID}/terminal-tickets`,
+    ]);
+
+    // Case C: Reverse loading order (workspaces arrive first, then nodes arrive second)
+    ticketUrls.length = 0;
+    await act(async () => {
+      root.render(
+        <TerminalSessionView
+          key="order2"
+          nodes={[]}
+          workspaces={[linuxReadyWorkspace]}
+          projectId="prj_01"
+          commandId={COMMAND_ID_2}
+        />
+      );
+    });
+    expect(ticketUrls.length).toBe(0);
+
+    await act(async () => {
+      root.render(
+        <TerminalSessionView
+          key="order2"
+          nodes={NODES}
+          workspaces={[linuxReadyWorkspace]}
+          defaultNodeId={NODES[0].id}
+          projectId="prj_01"
+          commandId={COMMAND_ID_2}
+        />
+      );
+      await new Promise((r) => setTimeout(r, 40));
+    });
+    expect(container.querySelector('[data-testid="active-node-hostname"]')?.textContent).toBe('Node-02-LinuxGPU');
+    expect(container.querySelector('[data-testid="active-shell-type"]')?.textContent).toBe('BASH');
+    expect(ticketUrls).toEqual([`/v1/workspaces/${WORKSPACE_LINUX_ID}/terminal-tickets`]);
+  });
+
+  it('[REVIEW-302fbc97-F4] rejects truncated or malformed commandId on Enter with validation alert and zero ticket POSTs', async () => {
+    const ticketBodies: string[] = [];
+    globalThis.fetch = vi.fn().mockImplementation((_url: string, init?: RequestInit) => {
+      ticketBodies.push(String(init?.body || ''));
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            ticket: TICKET_1,
+            expiresAt: new Date(Date.now() + 30_000).toISOString(),
+            sessionId: SESSION_ID_1,
+            websocketPath: `/v1/workspaces/${WORKSPACE_ID}/terminals/${SESSION_ID_1}`,
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+    });
+
+    await act(async () => {
+      root.render(
+        <TerminalSessionView
+          nodes={NODES}
+          defaultNodeId={NODES[0].id}
+          defaultWorkspaceId={WORKSPACE_ID}
+          projectId="prj_01"
+        />
+      );
+    });
+
+    const input = container.querySelector<HTMLInputElement>('[data-testid="terminal-command-id-input"]')!;
+    const truncated35 = COMMAND_ID_2.slice(0, 35);
+
+    // Truncated 35-char UUID + Enter -> 0 POSTs + validation alert
+    await act(async () => {
+      setInputValue(input, truncated35);
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    expect(ticketBodies.length).toBe(0);
+    const valErr = container.querySelector('[data-testid="terminal-command-validation-error"]');
+    expect(valErr).not.toBeNull();
+    expect(valErr?.getAttribute('role')).toBe('alert');
+    expect(valErr?.textContent).toContain('35자');
+
+    // Arbitrary malformed string + Enter -> 0 POSTs + validation alert
+    await act(async () => {
+      setInputValue(input, 'not-a-uuid');
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    expect(ticketBodies.length).toBe(0);
+    expect(container.querySelector('[data-testid="terminal-command-validation-error"]')).not.toBeNull();
+
+    // Complete 36-char canonical UUID -> validation alert clears + exactly 1 POST
+    await act(async () => {
+      setInputValue(input, COMMAND_ID_2);
+      await new Promise((r) => setTimeout(r, 40));
+    });
+    expect(container.querySelector('[data-testid="terminal-command-validation-error"]')).toBeNull();
     expect(ticketBodies).toEqual([JSON.stringify({ commandId: COMMAND_ID_2 })]);
   });
 });

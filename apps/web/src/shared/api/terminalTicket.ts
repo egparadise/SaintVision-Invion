@@ -32,7 +32,7 @@ export interface ClassifiedTerminalProblem {
   retryable: boolean;
 }
 
-export function isCanonicalCommandUuid(value?: string | null): value is string {
+export function isCanonicalCommandUuid(value?: string | null): boolean {
   if (!value || typeof value !== 'string') return false;
   return UUID_PATTERN.test(value.trim());
 }
@@ -198,9 +198,13 @@ export async function issueTerminalTicket(
   signal?: AbortSignal,
 ): Promise<TerminalTicketResult> {
   if (!workspaceId) throw new Error('TerminalTicket workspaceId is required');
+  if (!isCanonicalCommandUuid(input?.commandId)) {
+    throw new Error('TerminalTicket commandId must be a canonical UUID');
+  }
+  const normalizedInput: TerminalTicketInput = { commandId: input.commandId.trim() };
   const options = signal
-    ? { method: 'POST', body: JSON.stringify(input), signal }
-    : { method: 'POST', body: JSON.stringify(input) };
+    ? { method: 'POST', body: JSON.stringify(normalizedInput), signal }
+    : { method: 'POST', body: JSON.stringify(normalizedInput) };
   const response = await apiClient<unknown>(
     `/v1/workspaces/${encodeURIComponent(workspaceId)}/terminal-tickets`,
     options,

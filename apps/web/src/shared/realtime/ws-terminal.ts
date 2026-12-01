@@ -49,6 +49,7 @@ export interface TerminalCloseDetail {
 
 export interface WsTerminalClientOptions {
   protocolMode?: 'legacy' | 'canonical';
+  expectedSessionId?: string;
   rows?: number;
   columns?: number;
   onBrowserOutput?: (frame: TerminalBrowserOutputFrame) => void;
@@ -113,6 +114,7 @@ export class WsTerminalClient {
   private onStatus: TerminalStatusHandler;
   private options: WsTerminalClientOptions;
   private isClosed = false;
+  private hasConfirmedSession = false;
   private sequenceCounter = 0;
   private acknowledgedCursor = 0;
   private rows: number;
@@ -134,6 +136,7 @@ export class WsTerminalClient {
 
   connect(oneTimeTicket: string): void {
     this.isClosed = false;
+    this.hasConfirmedSession = false;
     this.acknowledgedCursor = 0;
     this.sequenceCounter = 0;
     this.onStatus('connecting');
@@ -149,7 +152,12 @@ export class WsTerminalClient {
         this.onStatus('error');
         return;
       }
-      this.onStatus('connected');
+      // Canonical inv-terminal-v1 stays 'connecting' until server confirms
+      // ticket redemption with an initial TerminalBrowserOutput for sessionId.
+      if (this.options.protocolMode !== 'canonical') {
+        this.hasConfirmedSession = true;
+        this.onStatus('connected');
+      }
     };
 
     this.ws.onmessage = (event) => {
@@ -157,6 +165,18 @@ export class WsTerminalClient {
       try {
         const parsed: unknown = JSON.parse(event.data);
         if (isTerminalBrowserOutputFrame(parsed)) {
+          if (this.options.protocolMode === 'canonical') {
+            if (
+              this.options.expectedSessionId &&
+              parsed.sessionId !== this.options.expectedSessionId
+            ) {
+              return;
+            }
+            if (!this.hasConfirmedSession) {
+              this.hasConfirmedSession = true;
+              this.onStatus('connected');
+            }
+          }
           this.acknowledgedCursor = parsed.cursor;
           this.options.onBrowserOutput?.(parsed);
           if (parsed.text.length > 0) {
@@ -164,12 +184,18 @@ export class WsTerminalClient {
           }
           return;
         }
+        if (this.options.protocolMode === 'canonical') {
+          return;
+        }
         const msg = parsed as TerminalMessage;
         if (msg && msg.type === 'data' && typeof msg.payload === 'string') {
           this.onData(msg.payload);
         }
       } catch {
-        // Fallback for raw text frame
+        if (this.options.protocolMode === 'canonical') {
+          return;
+        }
+        // Fallback for raw text frame (legacy mode only)
         this.onData(event.data);
       }
     };
@@ -179,6 +205,7 @@ export class WsTerminalClient {
     };
 
     this.ws.onclose = (event?: CloseEvent) => {
+      this.hasConfirmedSession = false;
       if (!this.isClosed) {
         const code = typeof event?.code === 'number' ? event.code : 1000;
         const reason = typeof event?.reason === 'string' ? event.reason : '';
@@ -195,6 +222,9 @@ export class WsTerminalClient {
   }
 
   sendInput(data: string): void {
+    if (this.options.protocolMode === 'canonical' && !this.hasConfirmedSession) {
+      return;
+    }
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.sequenceCounter++;
       if (this.options.protocolMode === 'canonical') {
@@ -227,9 +257,16 @@ export class WsTerminalClient {
     return this.acknowledgedCursor;
   }
 
+  isSessionConfirmed(): boolean {
+    return this.hasConfirmedSession;
+  }
+
   sendResize(cols: number, rows: number): void {
     this.columns = Math.max(1, Math.min(400, Math.round(cols)));
     this.rows = Math.max(1, Math.min(200, Math.round(rows)));
+    if (this.options.protocolMode === 'canonical' && !this.hasConfirmedSession) {
+      return;
+    }
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       if (this.options.protocolMode === 'canonical') {
         this.sequenceCounter++;
@@ -256,6 +293,7 @@ export class WsTerminalClient {
 
   disconnect(): void {
     this.isClosed = true;
+    this.hasConfirmedSession = false;
     if (this.ws) {
       this.ws.close();
       this.ws = null;

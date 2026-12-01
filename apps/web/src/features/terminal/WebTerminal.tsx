@@ -7,6 +7,7 @@ import {
 } from '@/shared/realtime/ws-terminal';
 import {
   classifyTerminalProblem,
+  isCanonicalCommandUuid,
   issueTerminalTicket,
   terminalTicketHandshake,
 } from '@/shared/api/terminalTicket';
@@ -18,7 +19,7 @@ export function isAuthorizedCommandId(id?: string | null): id is string {
   if (!id || typeof id !== 'string') return false;
   const trimmed = id.trim();
   if (!trimmed || trimmed === PLACEHOLDER_COMMAND_ID) return false;
-  return true;
+  return isCanonicalCommandUuid(trimmed);
 }
 
 export interface WebTerminalProps {
@@ -149,18 +150,17 @@ export const WebTerminal: React.FC<WebTerminalProps> = ({
     clearTtlTimer();
     const expiresMs = Date.parse(expiresAtIso);
     const nowMs = Date.now();
-    if (!Number.isFinite(expiresMs)) {
-      setRemainingSeconds(null);
-      setTicketExpired(false);
+    if (!Number.isFinite(expiresMs) || expiresMs <= nowMs) {
+      setRemainingSeconds(0);
+      setTicketExpired(true);
+      if (clientRef.current) {
+        clientRef.current.disconnect();
+        clientRef.current = null;
+      }
+      setConnectionStatus('disconnected');
       return;
     }
     const initialDeltaMs = expiresMs - nowMs;
-    if (initialDeltaMs <= 0) {
-      // Static historical fixture timestamp: display truthfully without forcing a synthetic disconnect
-      setRemainingSeconds(null);
-      setTicketExpired(false);
-      return;
-    }
     setTicketExpired(false);
     setRemainingSeconds(Math.max(1, Math.ceil(initialDeltaMs / 1000)));
     ttlTimerRef.current = setInterval(() => {
@@ -207,6 +207,17 @@ export const WebTerminal: React.FC<WebTerminalProps> = ({
         ? window.location.host
         : '127.0.0.1:8080';
 
+    if (!workspaceId || !workspaceId.trim()) {
+      setConnectionStatus('disconnected');
+      setLastError(null);
+      setTicketExpiresAt(null);
+      setRemainingSeconds(null);
+      setTicketExpired(false);
+      setCloseDetail(null);
+      setPtyTelemetry(null);
+      return;
+    }
+
     if (!isAuthorizedCommandId(commandId)) {
       setConnectionStatus('disconnected');
       setLastError(null);
@@ -230,6 +241,7 @@ export const WebTerminal: React.FC<WebTerminalProps> = ({
       return;
     }
 
+    const normalizedCommandId = commandId.trim();
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
@@ -245,13 +257,35 @@ export const WebTerminal: React.FC<WebTerminalProps> = ({
           ? '[안내] 신규 30초 일회용 티켓으로 PTY WebSocket 재접속을 요청합니다...'
           : `[인계] 제어 평면(/v1/workspaces/${workspaceId}/terminal-tickets)에서 30초 일회용 PTY 티켓 발급 요청 중...`,
       ]);
-      // Canonical TerminalTicketInput: strictly requires authorized commandId
-      const ticketData = await issueTerminalTicket(workspaceId, { commandId }, controller.signal);
+      // Canonical TerminalTicketInput: strictly requires authorized commandId UUID
+      const ticketData = await issueTerminalTicket(
+        workspaceId,
+        { commandId: normalizedCommandId },
+        controller.signal
+      );
       if (attemptSeqRef.current !== seq || controller.signal.aborted) return;
 
       setActiveSessionId(ticketData.sessionId);
       setTicketExpiresAt(ticketData.expiresAt);
       setPtyTelemetry(null);
+
+      // Fail closed if the returned ticket is already expired on arrival:
+      // NEVER initiate a WebSocket connection with an expired ticket.
+      const expiresMs = Date.parse(ticketData.expiresAt);
+      if (!Number.isFinite(expiresMs) || expiresMs <= Date.now()) {
+        clearTtlTimer();
+        setRemainingSeconds(0);
+        setTicketExpired(true);
+        setCloseDetail(null);
+        setLastError(null);
+        setConnectionStatus('disconnected');
+        setTerminalOutput((prev) => [
+          ...prev,
+          '⏰ [티켓 만료]: 발급된 30초 일회용 PTY 티켓이 이미 만료되어 WebSocket 연결을 시작하지 않았습니다. [새 티켓으로 재접속]을 실행하십시오.',
+        ]);
+        return;
+      }
+
       startLiveTicketTtlWatch(ticketData.expiresAt, seq);
 
       const handshake = terminalTicketHandshake(ticketData);
@@ -281,7 +315,7 @@ export const WebTerminal: React.FC<WebTerminalProps> = ({
             setLastError(null);
             setDisconnectedCmdAlert(null);
             setCloseDetail(null);
-            // ONLY append Connected message and shell prompt after connection is actually established!
+            // ONLY append Connected message and shell prompt after server confirms session!
             setTerminalOutput((prev) => [
               ...prev,
               'Connected via secure WebSocket with 30s one-time ticket.',
@@ -291,6 +325,7 @@ export const WebTerminal: React.FC<WebTerminalProps> = ({
         },
         {
           protocolMode: 'canonical',
+          expectedSessionId: ticketData.sessionId,
           onBrowserOutput: (frame) => {
             if (attemptSeqRef.current !== seq) return;
             setPtyTelemetry(frame);
@@ -689,6 +724,9 @@ export const WebTerminal: React.FC<WebTerminalProps> = ({
               type="text"
               value={currentInput}
               onChange={(e) => setCurrentInput(e.target.value)}
+              disabled={connectionStatus === 'connecting'}
+              aria-disabled={connectionStatus === 'connecting'}
+              placeholder={connectionStatus === 'connecting' ? '서버 세션 확인 대기 중...' : undefined}
               autoFocus
               style={{
                 flex: 1,

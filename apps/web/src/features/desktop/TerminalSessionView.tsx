@@ -1,9 +1,14 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { WebTerminal } from '@/features/terminal/WebTerminal';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  PLACEHOLDER_COMMAND_ID,
+  WebTerminal,
+  isAuthorizedCommandId,
+} from '@/features/terminal/WebTerminal';
 import { MonacoWorkspaceEditor } from '@/features/editor/MonacoWorkspaceEditor';
-import { NodeItem, RunItem } from '@/contracts/types';
+import { NodeItem, RunItem, WorkspaceItem } from '@/contracts/types';
 import { TerminalShellType } from '@/contracts/virtualFabric';
 import { isCanonicalCommandUuid } from '@/shared/api/terminalTicket';
+import { TerminalSessionBindingNotice } from './TerminalSessionBindingNotice';
 
 export interface TerminalShellStyle {
   color: string;
@@ -74,6 +79,7 @@ export function getPtyAuthStatusConfig(status: unknown): PtyAuthStatusStyle {
 
 export interface TerminalSessionViewProps {
   nodes?: NodeItem[];
+  workspaces?: WorkspaceItem[];
   runs?: RunItem[];
   defaultNodeId?: string;
   defaultWorkspaceId?: string;
@@ -93,8 +99,64 @@ export interface ActiveSessionTab {
   workspaceId: string;
 }
 
+const KNOWN_TERMINAL_SHELLS = new Set<TerminalShellType>(['powershell', 'bash', 'zsh', 'cmd']);
+
+function isNodePtyEligible(
+  node: NodeItem,
+  hasWorkspaceCatalog: boolean,
+  workspaces: WorkspaceItem[]
+): boolean {
+  if (node.isDraining) return false;
+  if (!node.observationOnly && node.schedulable !== false) {
+    return true;
+  }
+  if (
+    hasWorkspaceCatalog &&
+    node.telemetryUnavailable === true &&
+    (node.status === 'active' || node.status === 'online')
+  ) {
+    return findReadyWorkspaceForNode(node.id, workspaces) !== null;
+  }
+  return false;
+}
+
+function deriveShellTypeForNode(
+  node: NodeItem,
+  workspace?: WorkspaceItem | null
+): TerminalShellType {
+  const tool = workspace?.toolName?.trim().toLowerCase();
+  if (tool && KNOWN_TERMINAL_SHELLS.has(tool as TerminalShellType)) {
+    return tool as TerminalShellType;
+  }
+  return node.os === 'windows' ? 'powershell' : 'bash';
+}
+
+function formatShellDisplayName(shell: TerminalShellType): string {
+  if (shell === 'powershell') return 'PowerShell';
+  if (shell === 'bash') return 'Bash';
+  if (shell === 'zsh') return 'Zsh';
+  return 'CMD';
+}
+
+function findReadyWorkspaceForNode(
+  nodeId: string,
+  workspaces: WorkspaceItem[],
+  preferredWorkspaceId?: string
+): WorkspaceItem | null {
+  const matching = workspaces.filter(
+    (w) => w.status === 'ready' && w.targetNodeId === nodeId
+  );
+  if (matching.length === 0) return null;
+  if (preferredWorkspaceId) {
+    const preferred = matching.find((w) => w.id === preferredWorkspaceId);
+    if (preferred) return preferred;
+  }
+  return matching[0];
+}
+
 export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
   nodes = [],
+  workspaces,
   runs = [],
   defaultNodeId,
   defaultWorkspaceId = '',
@@ -104,25 +166,81 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
   onCreateSessionError,
   initialSessions: initialSessionsProp,
 }) => {
-  const [activeCommandId, setActiveCommandId] = useState<string>(commandId ?? '');
-  const [commandInputDraft, setCommandInputDraft] = useState<string>(commandId ?? '');
+  const hasWorkspaceCatalog = workspaces !== undefined;
+  const workspaceList = workspaces ?? [];
+  const initialAuthorizedCommand = isAuthorizedCommandId(commandId) ? commandId.trim() : '';
+
+  const [activeCommandId, setActiveCommandId] = useState<string>(initialAuthorizedCommand);
+  const [commandInputDraft, setCommandInputDraft] = useState<string>(initialAuthorizedCommand);
+  const [commandValidationError, setCommandValidationError] = useState<string | null>(null);
+  const hasManualTabSelectionRef = useRef<boolean>(false);
+
+  const commitCommandDraft = (raw: string, showValidationOnInvalid: boolean) => {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      setActiveCommandId('');
+      setCommandValidationError(null);
+      return;
+    }
+    if (trimmed === PLACEHOLDER_COMMAND_ID) {
+      setActiveCommandId('');
+      if (showValidationOnInvalid) {
+        setCommandValidationError(
+          '예약된 자리표시자 명령 ID는 사용할 수 없습니다. 실제 승인된 commandId UUID(36자)를 입력하십시오.'
+        );
+      }
+      return;
+    }
+    if (isCanonicalCommandUuid(trimmed)) {
+      setActiveCommandId(trimmed);
+      setCommandValidationError(null);
+      return;
+    }
+    setActiveCommandId('');
+    if (showValidationOnInvalid) {
+      setCommandValidationError(
+        `명령 ID는 RFC 4122 UUID(36자) 형식이어야 합니다. (현재 ${trimmed.length}자 입력 — 티켓 발급 요청을 차단했습니다)`
+      );
+    }
+  };
 
   useEffect(() => {
     if (commandId !== undefined) {
-      const next = commandId ?? '';
+      const next = isAuthorizedCommandId(commandId) ? commandId.trim() : '';
       setActiveCommandId(next);
       setCommandInputDraft(next);
+      setCommandValidationError(null);
     }
   }, [commandId]);
 
   const eligibleNodes = useMemo(() => {
-    return (nodes || []).filter((n) => !n.observationOnly && n.schedulable !== false);
-  }, [nodes]);
+    return (nodes || []).filter((n) =>
+      isNodePtyEligible(n, hasWorkspaceCatalog, workspaceList)
+    );
+  }, [nodes, hasWorkspaceCatalog, workspaceList]);
 
   const primaryNode = useMemo(() => {
-    if (!nodes || nodes.length === 0) return null;
-    return (defaultNodeId ? nodes.find((n) => n.id === defaultNodeId) : null) || eligibleNodes[0] || nodes[0];
-  }, [nodes, defaultNodeId, eligibleNodes]);
+    if (eligibleNodes.length === 0) return null;
+    if (hasWorkspaceCatalog) {
+      const preferredDefault = defaultNodeId
+        ? eligibleNodes.find(
+            (n) =>
+              n.id === defaultNodeId &&
+              Boolean(findReadyWorkspaceForNode(n.id, workspaceList, defaultWorkspaceId))
+          )
+        : null;
+      if (preferredDefault) return preferredDefault;
+
+      const firstWithReadyWorkspace = eligibleNodes.find((n) =>
+        Boolean(findReadyWorkspaceForNode(n.id, workspaceList, defaultWorkspaceId))
+      );
+      if (firstWithReadyWorkspace) return firstWithReadyWorkspace;
+    }
+    return (
+      (defaultNodeId ? eligibleNodes.find((n) => n.id === defaultNodeId) : null) ||
+      eligibleNodes[0]
+    );
+  }, [eligibleNodes, hasWorkspaceCatalog, defaultNodeId, workspaceList, defaultWorkspaceId]);
 
   const initialSessions: ActiveSessionTab[] = useMemo(() => {
     if (initialSessionsProp && initialSessionsProp.length > 0) {
@@ -130,33 +248,59 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
     }
     if (!primaryNode) return [];
     const list: ActiveSessionTab[] = [];
-    const isWin = primaryNode.os === 'windows';
-    const shell: TerminalShellType = isWin ? 'powershell' : 'bash';
+    const primaryWs = hasWorkspaceCatalog
+      ? findReadyWorkspaceForNode(primaryNode.id, workspaceList, defaultWorkspaceId)
+      : null;
+    const primaryShell = deriveShellTypeForNode(primaryNode, primaryWs);
 
     list.push({
       id: 'sess_init_01',
-      title: `${primaryNode.hostname} (${initialMode === 'ide' ? 'IDE' : isWin ? 'PowerShell' : 'Bash'})`,
+      title: `${primaryNode.hostname} (${
+        initialMode === 'ide' ? 'IDE' : formatShellDisplayName(primaryShell)
+      })`,
       nodeId: primaryNode.id,
-      shellType: shell,
+      shellType: primaryShell,
       mode: initialMode,
-      workspaceId: defaultWorkspaceId,
+      workspaceId: hasWorkspaceCatalog ? primaryWs?.id || '' : defaultWorkspaceId,
     });
 
-    const secondaryNode = eligibleNodes.find((n) => n.id !== primaryNode.id);
+    const secondaryNodes = eligibleNodes.filter((n) => n.id !== primaryNode.id);
+    const orderedSecondary = hasWorkspaceCatalog
+      ? [
+          ...secondaryNodes.filter((n) =>
+            Boolean(findReadyWorkspaceForNode(n.id, workspaceList))
+          ),
+          ...secondaryNodes.filter(
+            (n) => !findReadyWorkspaceForNode(n.id, workspaceList)
+          ),
+        ]
+      : secondaryNodes;
+    const secondaryNode = orderedSecondary[0];
     if (secondaryNode) {
-      const secIsWin = secondaryNode.os === 'windows';
+      const secWs = hasWorkspaceCatalog
+        ? findReadyWorkspaceForNode(secondaryNode.id, workspaceList)
+        : null;
+      const secShell = deriveShellTypeForNode(secondaryNode, secWs);
       list.push({
         id: 'sess_init_02',
-        title: `${secondaryNode.hostname} (${secIsWin ? 'PowerShell' : 'Bash'})`,
+        title: `${secondaryNode.hostname} (${formatShellDisplayName(secShell)})`,
         nodeId: secondaryNode.id,
-        shellType: secIsWin ? 'powershell' : 'bash',
+        shellType: secShell,
         mode: 'terminal',
-        workspaceId: defaultWorkspaceId,
+        workspaceId: hasWorkspaceCatalog ? secWs?.id || '' : defaultWorkspaceId,
       });
     }
 
     return list;
-  }, [primaryNode, defaultWorkspaceId, initialMode, eligibleNodes]);
+  }, [
+    initialSessionsProp,
+    primaryNode,
+    hasWorkspaceCatalog,
+    workspaceList,
+    defaultWorkspaceId,
+    initialMode,
+    eligibleNodes,
+  ]);
 
   const [sessions, setSessions] = useState<ActiveSessionTab[]>(initialSessions);
   const [activeSessionId, setActiveSessionId] = useState<string>(
@@ -164,25 +308,123 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
   );
   const [sessionError, setSessionError] = useState<string | null>(null);
 
-  // Sync sessions when cluster nodes load asynchronously after initial mount
+  // Sync and re-evaluate tabs when cluster nodes or workspaces update asynchronously
   useEffect(() => {
-    if (sessions.length === 0 && initialSessions.length > 0) {
-      setSessions(initialSessions);
-      setActiveSessionId(initialSessions[0].id);
+    if (initialSessionsProp && initialSessionsProp.length > 0) {
+      return;
     }
-  }, [sessions.length, initialSessions]);
 
-  // Backfill workspaceId on sessions when defaultWorkspaceId loads asynchronously
+    if (eligibleNodes.length === 0) {
+      setSessions((prev) => {
+        const ideOnly = prev.filter((s) => s.mode === 'ide');
+        return ideOnly.length === prev.length ? prev : ideOnly;
+      });
+      return;
+    }
+
+    setSessions((prev) => {
+      if (prev.length === 0) {
+        return initialSessions;
+      }
+
+      const eligibleById = new Map(eligibleNodes.map((n) => [n.id, n]));
+      let changed = false;
+
+      // Drop terminal sessions whose node is no longer eligible
+      const filtered: ActiveSessionTab[] = [];
+      for (const tab of prev) {
+        const node = eligibleById.get(tab.nodeId);
+        if (tab.mode === 'terminal' && !node) {
+          changed = true;
+          continue;
+        }
+        if (hasWorkspaceCatalog && node) {
+          const matchedWs = findReadyWorkspaceForNode(
+            node.id,
+            workspaceList,
+            tab.workspaceId || defaultWorkspaceId
+          );
+          const nextWorkspaceId = matchedWs?.id || '';
+          const nextShell = deriveShellTypeForNode(node, matchedWs);
+          const nextTitle = `${node.hostname} (${
+            tab.mode === 'ide' ? 'IDE' : formatShellDisplayName(nextShell)
+          })`;
+          if (
+            tab.workspaceId !== nextWorkspaceId ||
+            tab.shellType !== nextShell ||
+            tab.title !== nextTitle
+          ) {
+            changed = true;
+            filtered.push({
+              ...tab,
+              workspaceId: nextWorkspaceId,
+              shellType: nextShell,
+              title: nextTitle,
+            });
+            continue;
+          }
+        } else if (!hasWorkspaceCatalog && defaultWorkspaceId && !tab.workspaceId && node) {
+          changed = true;
+          filtered.push({ ...tab, workspaceId: defaultWorkspaceId });
+          continue;
+        }
+        filtered.push(tab);
+      }
+
+      // Ensure an eligible node that now has a matching ready workspace has a tab
+      if (hasWorkspaceCatalog) {
+        for (const node of eligibleNodes) {
+          const matchedWs = findReadyWorkspaceForNode(node.id, workspaceList);
+          if (matchedWs && !filtered.some((t) => t.nodeId === node.id)) {
+            const shell = deriveShellTypeForNode(node, matchedWs);
+            changed = true;
+            filtered.push({
+              id: `sess_node_${node.id}`,
+              title: `${node.hostname} (${formatShellDisplayName(shell)})`,
+              nodeId: node.id,
+              shellType: shell,
+              mode: 'terminal',
+              workspaceId: matchedWs.id,
+            });
+          }
+        }
+      }
+
+      if (filtered.length === 0 && initialSessions.length > 0) {
+        return initialSessions;
+      }
+      return changed ? filtered : prev;
+    });
+  }, [
+    initialSessionsProp,
+    eligibleNodes,
+    initialSessions,
+    hasWorkspaceCatalog,
+    workspaceList,
+    defaultWorkspaceId,
+  ]);
+
+  // Keep activeSessionId bound to an eligible tab with a matching ready workspace
+  // when async updates arrive before the user has manually selected a tab.
   useEffect(() => {
-    if (!defaultWorkspaceId) return;
-    setSessions((prev) =>
-      prev.some((s) => !s.workspaceId)
-        ? prev.map((s) => (s.workspaceId ? s : { ...s, workspaceId: defaultWorkspaceId }))
-        : prev
-    );
-  }, [defaultWorkspaceId]);
+    if (sessions.length === 0) return;
+    const current = sessions.find((s) => s.id === activeSessionId);
+    if (!current) {
+      const preferred =
+        (hasWorkspaceCatalog ? sessions.find((s) => Boolean(s.workspaceId)) : null) ||
+        sessions[0];
+      setActiveSessionId(preferred.id);
+      return;
+    }
+    if (hasWorkspaceCatalog && !hasManualTabSelectionRef.current && !current.workspaceId) {
+      const readyTab = sessions.find((s) => s.mode === 'terminal' && Boolean(s.workspaceId));
+      if (readyTab && readyTab.id !== current.id) {
+        setActiveSessionId(readyTab.id);
+      }
+    }
+  }, [sessions, activeSessionId, hasWorkspaceCatalog]);
 
-  if (!nodes || nodes.length === 0 || !primaryNode) {
+  if (!nodes || nodes.length === 0) {
     return (
       <div
         data-testid="terminal-session-view-container"
@@ -221,32 +463,79 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
   }
 
   const activeSession =
-    sessions.find((s) => s.id === activeSessionId) || sessions[0] || initialSessions[0];
-  const activeNode =
-    nodes.find((n) => n.id === activeSession.nodeId) || primaryNode;
+    sessions.find((s) => s.id === activeSessionId) || sessions[0] || null;
+  const activeNode = activeSession
+    ? nodes.find((n) => n.id === activeSession.nodeId) || null
+    : null;
+  const activeNodeEligible = Boolean(
+    activeNode && isNodePtyEligible(activeNode, hasWorkspaceCatalog, workspaceList)
+  );
+  const matchedActiveWorkspace =
+    hasWorkspaceCatalog && activeNode && activeNodeEligible
+      ? findReadyWorkspaceForNode(
+          activeNode.id,
+          workspaceList,
+          activeSession?.workspaceId || defaultWorkspaceId
+        )
+      : null;
+  const resolvedWorkspaceId = hasWorkspaceCatalog
+    ? matchedActiveWorkspace?.id || ''
+    : activeSession?.workspaceId || defaultWorkspaceId;
+  const resolvedShellType =
+    initialSessionsProp && initialSessionsProp.length > 0
+      ? activeSession?.shellType
+      : activeNode && hasWorkspaceCatalog
+      ? deriveShellTypeForNode(activeNode, matchedActiveWorkspace)
+      : activeSession?.shellType;
+
+  let bindingUnavailableTitle: string | null = null;
+  let bindingUnavailableDetail: string | null = null;
+  if (!activeSession || activeSession.mode === 'terminal') {
+    if (eligibleNodes.length === 0) {
+      bindingUnavailableTitle = '대화형 PTY 연결 불가: 스케줄 가능한 실행 노드가 없습니다.';
+      bindingUnavailableDetail =
+        '현재 클러스터의 모든 노드가 관측 전용(observation-only)이거나 스케줄 불가 상태입니다. PTY 티켓 발급 요청을 차단했습니다.';
+    } else if (!activeNode || !activeNodeEligible) {
+      bindingUnavailableTitle = '대화형 PTY 연결 불가: 선택된 노드는 PTY 세션을 지원하지 않습니다.';
+      bindingUnavailableDetail =
+        '관측 전용이 아닌 스케줄 가능 노드를 선택하십시오. PTY 티켓 발급 요청을 차단했습니다.';
+    } else if (hasWorkspaceCatalog && !matchedActiveWorkspace) {
+      bindingUnavailableTitle = `대화형 PTY 연결 불가: 노드 ${activeNode.hostname}에 준비(ready)된 워크스페이스가 없습니다.`;
+      bindingUnavailableDetail =
+        '표시된 노드와 일치하는 ready 상태 워크스페이스가 확인될 때까지 PTY 티켓 발급 요청을 차단합니다. 다른 준비된 노드 탭을 선택하거나 워크스페이스 준비 완료를 기다리십시오.';
+    }
+  }
 
   const handleCreateSession = (mode: 'terminal' | 'ide', targetNodeId: string) => {
     const node = nodes.find((n) => n.id === targetNodeId) || nodes[0];
 
     // Observation-only / unschedulable node guard (ADR-028 & ADR-041)
-    if (mode === 'terminal' && (node.observationOnly || node.schedulable === false)) {
+    if (
+      mode === 'terminal' &&
+      !isNodePtyEligible(node, hasWorkspaceCatalog, workspaceList)
+    ) {
       const err = `노드 ${node.hostname}은(는) 관측 전용 노드로 대화형 PTY 세션을 생성할 수 없습니다.`;
       setSessionError(err);
       onCreateSessionError?.(err);
       return;
     }
 
+    hasManualTabSelectionRef.current = true;
     setSessionError(null);
-    const isWin = node.os === 'windows';
-    const shellType: TerminalShellType = isWin ? 'powershell' : 'bash';
+    const matchedWs = hasWorkspaceCatalog
+      ? findReadyWorkspaceForNode(node.id, workspaceList, defaultWorkspaceId)
+      : null;
+    const shellType = deriveShellTypeForNode(node, matchedWs);
     const newId = `sess_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     const newTab: ActiveSessionTab = {
       id: newId,
-      title: `${node.hostname} (${mode === 'ide' ? 'IDE' : isWin ? 'PowerShell' : 'Bash'})`,
+      title: `${node.hostname} (${
+        mode === 'ide' ? 'IDE' : formatShellDisplayName(shellType)
+      })`,
       nodeId: node.id,
       shellType,
       mode,
-      workspaceId: defaultWorkspaceId,
+      workspaceId: hasWorkspaceCatalog ? matchedWs?.id || '' : defaultWorkspaceId,
     };
 
     setSessions((prev) => [...prev, newTab]);
@@ -255,6 +544,7 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
 
   const handleCloseSession = (id: string) => {
     if (sessions.length <= 1) return;
+    hasManualTabSelectionRef.current = true;
     const remaining = sessions.filter((s) => s.id !== id);
     setSessions(remaining);
     if (activeSessionId === id) {
@@ -263,13 +553,14 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
   };
 
   const handleToggleMode = () => {
+    if (!activeSession) return;
     const nextMode = activeSession.mode === 'terminal' ? 'ide' : 'terminal';
     setSessions((prev) =>
       prev.map((s) => (s.id === activeSession.id ? { ...s, mode: nextMode } : s))
     );
   };
 
-  const currentShellConfig = getTerminalShellConfig(activeSession.shellType);
+  const currentShellConfig = getTerminalShellConfig(resolvedShellType);
   const currentPtyStatusConfig = getPtyAuthStatusConfig(derivePtyAuthStatus(activeCommandId));
 
   return (
@@ -316,7 +607,10 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
                 role="tab"
                 aria-selected={isActive}
                 data-testid={`session-tab-${sess.id}`}
-                onClick={() => setActiveSessionId(sess.id)}
+                onClick={() => {
+                  hasManualTabSelectionRef.current = true;
+                  setActiveSessionId(sess.id);
+                }}
                 style={{
                   display: 'flex',
                   alignItems: 'center',
@@ -388,7 +682,7 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
               ➕ 새 세션 열기...
             </option>
             {nodes.map((n) => {
-              const isObs = n.observationOnly || n.schedulable === false;
+              const isObs = !isNodePtyEligible(n, hasWorkspaceCatalog, workspaceList);
               return (
                 <option
                   key={`term:${n.id}`}
@@ -401,7 +695,7 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
                 </option>
               );
             })}
-            <option value={`ide:${primaryNode.id}`} data-testid="option-ide-mode">
+            <option value={`ide:${primaryNode?.id ?? nodes[0].id}`} data-testid="option-ide-mode">
               📝 웹 IDE (Monaco Workspace Editor)
             </option>
           </select>
@@ -466,9 +760,9 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
               data-testid="active-node-hostname"
               style={{ color: 'var(--color-text-primary)' }}
             >
-              {activeNode.hostname}
+              {activeNode ? activeNode.hostname : '이용 가능한 PTY 노드 없음'}
             </strong>{' '}
-            ({activeNode.ipAddress || '127.0.0.1'})
+            ({activeNode?.ipAddress || '미할당'})
           </span>
           <span>
             쉘 유형:{' '}
@@ -499,8 +793,8 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
                 value={activeCommandId}
                 onChange={(e) => {
                   const val = e.target.value;
-                  setActiveCommandId(val);
                   setCommandInputDraft(val);
+                  commitCommandDraft(val, Boolean(val.trim()));
                 }}
                 style={{
                   backgroundColor: 'var(--color-bg-surface)',
@@ -532,17 +826,12 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
               onChange={(e) => {
                 const raw = e.target.value;
                 setCommandInputDraft(raw);
-                const trimmed = raw.trim();
-                if (!trimmed) {
-                  setActiveCommandId('');
-                } else if (isCanonicalCommandUuid(trimmed)) {
-                  setActiveCommandId(trimmed);
-                }
+                commitCommandDraft(raw, Boolean(commandValidationError));
               }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   e.preventDefault();
-                  setActiveCommandId(commandInputDraft.trim());
+                  commitCommandDraft(commandInputDraft, true);
                 }
               }}
               placeholder="승인 commandId..."
@@ -574,29 +863,44 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
               cursor: 'pointer',
             }}
           >
-            {activeSession.mode === 'terminal' ? '📝 IDE 모드로 전환' : '⌨️ PTY 터미널로 전환'}
+            {activeSession?.mode === 'ide' ? '⌨️ PTY 터미널로 전환' : '📝 IDE 모드로 전환'}
           </button>
         </div>
       </div>
 
+      <TerminalSessionBindingNotice
+        commandValidationError={commandValidationError}
+        onDismissCommandValidationError={() => setCommandValidationError(null)}
+        bindingUnavailableTitle={null}
+        bindingUnavailableDetail={null}
+      />
+
       {/* Session Active Body */}
       <div style={{ flex: 1, overflow: 'hidden', display: 'flex', flexDirection: 'column', minWidth: 0, maxWidth: '100%' }}>
-        {activeSession.mode === 'terminal' ? (
+        {activeSession?.mode === 'ide' ? (
+          <div data-testid="active-ide-container" style={{ flex: 1, overflow: 'auto', backgroundColor: 'var(--color-bg-surface)', minWidth: 0, maxWidth: '100%', boxSizing: 'border-box' }}>
+            <MonacoWorkspaceEditor
+              workspaceId={resolvedWorkspaceId}
+              projectId={projectId}
+            />
+          </div>
+        ) : (
           <div
             data-testid="active-terminal-container"
             style={{ flex: 1, padding: '16px', overflow: 'auto', backgroundColor: 'var(--color-bg-surface)', minWidth: 0, maxWidth: '100%', boxSizing: 'border-box' }}
           >
-            <WebTerminal
-              workspaceId={activeSession.workspaceId}
-              commandId={activeCommandId.trim() ? activeCommandId.trim() : null}
-            />
-          </div>
-        ) : (
-          <div data-testid="active-ide-container" style={{ flex: 1, overflow: 'auto', backgroundColor: 'var(--color-bg-surface)', minWidth: 0, maxWidth: '100%', boxSizing: 'border-box' }}>
-            <MonacoWorkspaceEditor
-              workspaceId={activeSession.workspaceId}
-              projectId={projectId}
-            />
+            {bindingUnavailableTitle ? (
+              <TerminalSessionBindingNotice
+                commandValidationError={null}
+                bindingUnavailableTitle={bindingUnavailableTitle}
+                bindingUnavailableDetail={bindingUnavailableDetail}
+              />
+            ) : (
+              <WebTerminal
+                workspaceId={resolvedWorkspaceId}
+                commandId={activeCommandId.trim() ? activeCommandId.trim() : null}
+              />
+            )}
           </div>
         )}
       </div>
