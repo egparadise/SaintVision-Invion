@@ -1,0 +1,161 @@
+{
+  "schemaVersion": "1.0.0",
+  "scope": "vf-gm-04-model-studio-shard-replica",
+  "cardId": "VF-GM-04",
+  "generatedAtUtc": "2026-12-01T14:08:59.665502+00:00",
+  "status": "PASS_MOCK_CONTRACT_BROWSER_VERIFICATION",
+  "honestyBoundary": {
+    "mockContractOnly": true,
+    "realUserOrHardwareAcceptance": false,
+    "notes": "Verified through real Vite product entry and Chromium with Draft 2020-12 JSON-Schema-validated synthetic fixtures. Live backend/cluster hardware acceptance remains unverified."
+  },
+  "provenance": {
+    "sourceRevision": "602ab6488b4743cdb6e516d2b0084bfd4c72c3a4",
+    "cleanCheckout": true,
+    "dirtyPaths": [],
+    "toolPath": "tools/verify_vf_gm_04_model_studio_browser.py",
+    "toolSha256": "c53b7fb79c85f33c712a1c40e89b3d8d932612ea33d2db0415beddd27fa8b0da",
+    "productEntryPath": "apps/web/index.html -> apps/web/src/main.tsx -> apps/web/src/app/App.tsx -> DesktopShell -> ModelStudioView + ModelStudioFabricWorkbench",
+    "runContext": "vf-gm-04-combined-pr419-387a3599-pr420-b289c365-pr421-3eaa0580-pr422-30569cab-vfgm04-777539db"
+  },
+  "validatedSchemas": [
+    "contracts/model-release-request.schema.json",
+    "contracts/model-release-response.schema.json",
+    "contracts/model-verify-request.schema.json",
+    "contracts/model-verify-response.schema.json",
+    "contracts/model-version-register-request.schema.json",
+    "contracts/model-version-response.schema.json",
+    "contracts/node-page-response.schema.json",
+    "contracts/project-list-response.schema.json",
+    "contracts/project-workspaces-response.schema.json",
+    "contracts/replica-repair-plan-response.schema.json",
+    "contracts/retention-pin-request.schema.json",
+    "contracts/retention-pin-response.schema.json",
+    "contracts/v1alpha1/core.schema.json#/$defs/ControlRunPage",
+    "contracts/v1alpha1/core.schema.json#/$defs/ModelCommitObservation",
+    "contracts/v1alpha1/core.schema.json#/$defs/ModelExecutionManifestObservation",
+    "contracts/v1alpha1/core.schema.json#/$defs/ModelRetryPrepareInput",
+    "contracts/v1alpha1/core.schema.json#/$defs/ModelRetryPrepareResult",
+    "contracts/v1alpha1/core.schema.json#/$defs/ProblemDetails",
+    "contracts/v1alpha1/core.schema.json#/$defs/ProjectNodeCertificateObservationResponse"
+  ],
+  "journeyCounters": {
+    "commitmentCalls": 3,
+    "manifestCalls": 3,
+    "repairPlanCalls": 3,
+    "registerCalls": 2,
+    "registerKeys": [
+      "reg_1796134137212_54c735516a6b2569",
+      "reg_1796134137212_54c735516a6b2569"
+    ],
+    "verifyCalls": 1,
+    "pinCalls": 1,
+    "releaseCalls": 2,
+    "releaseKeys": [
+      "rel_1796134137737_c7fcb9b1a85fbbda",
+      "rel_1796134137842_1e547ed1059706a7"
+    ],
+    "retryCalls": 2,
+    "retryKeys": [
+      "retry_1796134137990_8bf7aebe36e4a019",
+      "retry_1796134137990_8bf7aebe36e4a019"
+    ]
+  },
+  "binaryHashCheck": {
+    "inputHex": "ff008041",
+    "expectedSha256": "b600fe4ff8c3ad2b50a235b441ddac056313063262356f1a008f4757b1d5f638",
+    "byteSize": 4
+  },
+  "contrast": {
+    "dark": {
+      "theme": "dark",
+      "checked": 52,
+      "minRatio": 6.44,
+      "failures": []
+    },
+    "light": {
+      "theme": "light",
+      "checked": 52,
+      "minRatio": 4.58,
+      "failures": []
+    }
+  },
+  "viewportMetrics": {
+    "1280x800": {
+      "viewportWidth": 1280,
+      "viewportHeight": 800,
+      "docScrollWidth": 1280,
+      "rootClientWidth": 998,
+      "rootScrollWidth": 998,
+      "rootOverflowPx": 0,
+      "workbenchOverflowPx": 0,
+      "rootRect": {
+        "left": 121,
+        "right": 1119,
+        "width": 998
+      },
+      "workbenchRect": {
+        "left": 137,
+        "right": 1103,
+        "width": 966
+      },
+      "windowRect": {
+        "left": 120,
+        "right": 1120,
+        "width": 1000
+      }
+    },
+    "1440x900": {
+      "viewportWidth": 1440,
+      "viewportHeight": 900,
+      "docScrollWidth": 1440,
+      "rootClientWidth": 998,
+      "rootScrollWidth": 998,
+      "rootOverflowPx": 0,
+      "workbenchOverflowPx": 0,
+      "rootRect": {
+        "left": 121,
+        "right": 1119,
+        "width": 998
+      },
+      "workbenchRect": {
+        "left": 137,
+        "right": 1103,
+        "width": 966
+      },
+      "windowRect": {
+        "left": 120,
+        "right": 1120,
+        "width": 1000
+      }
+    },
+    "390x844": {
+      "viewportWidth": 390,
+      "viewportHeight": 844,
+      "docScrollWidth": 390,
+      "rootClientWidth": 356,
+      "rootScrollWidth": 356,
+      "rootOverflowPx": 0,
+      "workbenchOverflowPx": 0,
+      "rootRect": {
+        "left": 17,
+        "right": 373,
+        "width": 356
+      },
+      "workbenchRect": {
+        "left": 33,
+        "right": 357,
+        "width": 324
+      },
+      "windowRect": {
+        "left": 16,
+        "right": 374,
+        "width": 358
+      }
+    }
+  },
+  "mobileDesktopWindowFitRequired": true,
+  "pageErrors": [],
+  "unexpectedConsoleErrors": [],
+  "injectedHttpErrorConsoleCount": 6
+}
