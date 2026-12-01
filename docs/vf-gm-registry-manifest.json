@@ -1,0 +1,280 @@
+{
+  "schemaVersion": "vf-gm-registry-manifest:1",
+  "purpose": "Per-card assertions re-derived from the tree for VF-GM-01..VF-GM-06, kept apart from docs/vf-gm-task-registry.json so editing the registry cannot relax the checks it is judged against. tools/check_vf_gm_registry.py refuses to run without this file, refuses any uncovered card, and refuses any closed blocker without tree checks.",
+  "note": "impliesImplemented states what the tree shows when every check holds. impliesCiVerified stays null until an exact-head per-card hosted CI attestation exists, and whyCiVerified states that explicitly. forbiddenBlockers lists retired blocker ids that may not reopen.",
+  "cards": {
+    "VF-GM-01": {
+      "impliesImplemented": true,
+      "impliesCiVerified": null,
+      "whyCiVerified": "Frontend Build & Test runs the full apps/web Vitest suite rather than an attested per-card receipt; hosted CI verification for VF-GM-01 is tracked separately on the PR head until attested.",
+      "ciVerifiedChecks": [],
+      "checks": [
+        {
+          "kind": "path-exists",
+          "path": "apps/web/src/features/desktop/DesktopShell.tsx"
+        },
+        {
+          "kind": "path-exists",
+          "path": "apps/web/src/features/desktop/DesktopWindow.tsx"
+        },
+        {
+          "kind": "path-exists",
+          "path": "apps/web/src/features/desktop/desktopLayout.ts"
+        },
+        {
+          "kind": "references",
+          "path": "apps/web/src/features/desktop/desktopLayout.ts",
+          "text": "export function fitDesktopWindowToViewport("
+        },
+        {
+          "kind": "references",
+          "path": "apps/web/src/features/desktop/DesktopShell.tsx",
+          "text": "role=\"application\""
+        },
+        {
+          "kind": "references",
+          "path": "apps/web/src/features/desktop/DesktopShell.tsx",
+          "text": "data-testid=\"desktop-taskbar\""
+        },
+        {
+          "kind": "path-exists",
+          "path": "apps/web/tests/desktop-shell-a11y.test.tsx"
+        },
+        {
+          "kind": "path-exists",
+          "path": "apps/web/tests/vf-gm-01-desktop-shell-responsive-a11y.test.tsx"
+        },
+        {
+          "kind": "path-exists",
+          "path": "tools/verify_vf_gm_01_desktop_shell_browser.py"
+        }
+      ],
+      "closedBlockers": {
+        "no-machine-registry": [
+          {
+            "kind": "path-exists",
+            "path": "docs/vf-gm-task-registry.json"
+          },
+          {
+            "kind": "path-exists",
+            "path": "docs/vf-gm-registry-manifest.json"
+          },
+          {
+            "kind": "path-exists",
+            "path": "tools/check_vf_gm_registry.py"
+          }
+        ]
+      },
+      "forbiddenBlockers": [
+        "no-machine-registry"
+      ]
+    },
+    "VF-GM-02": {
+      "impliesImplemented": true,
+      "impliesCiVerified": null,
+      "whyCiVerified": "No per-card attested hosted CI receipt exists for VF-GM-02; independent resource-API E2E and review are pending.",
+      "ciVerifiedChecks": [],
+      "checks": [
+        {
+          "kind": "path-exists",
+          "path": "apps/web/src/features/desktop/ResourceExplorer.tsx"
+        },
+        {
+          "kind": "references",
+          "path": "apps/web/src/features/desktop/DesktopShell.tsx",
+          "text": "<ResourceExplorer"
+        },
+        {
+          "kind": "path-exists",
+          "path": "apps/web/tests/resource-explorer-dom.test.tsx"
+        }
+      ],
+      "closedBlockers": {
+        "no-machine-registry": [
+          {
+            "kind": "path-exists",
+            "path": "docs/vf-gm-task-registry.json"
+          },
+          {
+            "kind": "path-exists",
+            "path": "docs/vf-gm-registry-manifest.json"
+          },
+          {
+            "kind": "path-exists",
+            "path": "tools/check_vf_gm_registry.py"
+          }
+        ]
+      },
+      "forbiddenBlockers": [
+        "no-machine-registry"
+      ]
+    },
+    "VF-GM-03": {
+      "impliesImplemented": true,
+      "impliesCiVerified": null,
+      "whyCiVerified": "No per-card attested hosted CI receipt exists for VF-GM-03; live upload/version/error/partial-failure E2E and independent review are pending.",
+      "ciVerifiedChecks": [],
+      "checks": [
+        {
+          "kind": "path-exists",
+          "path": "apps/web/src/features/desktop/InvFileExplorer.tsx"
+        },
+        {
+          "kind": "references",
+          "path": "apps/web/src/features/desktop/DesktopShell.tsx",
+          "text": "<InvFileExplorer"
+        },
+        {
+          "kind": "path-exists",
+          "path": "apps/web/tests/inv-file-explorer-dom.test.tsx"
+        }
+      ],
+      "closedBlockers": {
+        "no-machine-registry": [
+          {
+            "kind": "path-exists",
+            "path": "docs/vf-gm-task-registry.json"
+          },
+          {
+            "kind": "path-exists",
+            "path": "docs/vf-gm-registry-manifest.json"
+          },
+          {
+            "kind": "path-exists",
+            "path": "tools/check_vf_gm_registry.py"
+          }
+        ]
+      },
+      "forbiddenBlockers": [
+        "no-machine-registry"
+      ]
+    },
+    "VF-GM-04": {
+      "impliesImplemented": true,
+      "impliesCiVerified": null,
+      "whyCiVerified": "No per-card attested hosted CI receipt exists for VF-GM-04; import/repair/run journey E2E and independent review are pending.",
+      "ciVerifiedChecks": [],
+      "checks": [
+        {
+          "kind": "path-exists",
+          "path": "apps/web/src/features/desktop/ModelStudioView.tsx"
+        },
+        {
+          "kind": "references",
+          "path": "apps/web/src/features/desktop/DesktopShell.tsx",
+          "text": "<ModelStudioView"
+        },
+        {
+          "kind": "path-exists",
+          "path": "apps/web/tests/model-studio-dom.test.tsx"
+        }
+      ],
+      "closedBlockers": {
+        "no-machine-registry": [
+          {
+            "kind": "path-exists",
+            "path": "docs/vf-gm-task-registry.json"
+          },
+          {
+            "kind": "path-exists",
+            "path": "docs/vf-gm-registry-manifest.json"
+          },
+          {
+            "kind": "path-exists",
+            "path": "tools/check_vf_gm_registry.py"
+          }
+        ]
+      },
+      "forbiddenBlockers": [
+        "no-machine-registry"
+      ]
+    },
+    "VF-GM-05": {
+      "impliesImplemented": true,
+      "impliesCiVerified": null,
+      "whyCiVerified": "No per-card attested hosted CI receipt exists for VF-GM-05; reconnect/expiry/permission PTY E2E and independent review are pending.",
+      "ciVerifiedChecks": [],
+      "checks": [
+        {
+          "kind": "path-exists",
+          "path": "apps/web/src/features/desktop/TerminalSessionView.tsx"
+        },
+        {
+          "kind": "references",
+          "path": "apps/web/src/features/desktop/DesktopShell.tsx",
+          "text": "<TerminalSessionView"
+        },
+        {
+          "kind": "path-exists",
+          "path": "apps/web/tests/terminal-session-dom.test.tsx"
+        }
+      ],
+      "closedBlockers": {
+        "no-machine-registry": [
+          {
+            "kind": "path-exists",
+            "path": "docs/vf-gm-task-registry.json"
+          },
+          {
+            "kind": "path-exists",
+            "path": "docs/vf-gm-registry-manifest.json"
+          },
+          {
+            "kind": "path-exists",
+            "path": "tools/check_vf_gm_registry.py"
+          }
+        ]
+      },
+      "forbiddenBlockers": [
+        "no-machine-registry"
+      ]
+    },
+    "VF-GM-06": {
+      "impliesImplemented": true,
+      "impliesCiVerified": null,
+      "whyCiVerified": "No per-card attested hosted CI receipt exists for VF-GM-06; live HTTPS external-browser matrix and operator rollback acceptance are pending.",
+      "ciVerifiedChecks": [],
+      "checks": [
+        {
+          "kind": "path-exists",
+          "path": "deploy/intranet/portal/Dockerfile"
+        },
+        {
+          "kind": "path-exists",
+          "path": "deploy/intranet/portal/nginx.conf"
+        },
+        {
+          "kind": "path-exists",
+          "path": "deploy/intranet/portal/portal-up.sh"
+        },
+        {
+          "kind": "path-exists",
+          "path": "deploy/intranet/portal/portal-down.sh"
+        },
+        {
+          "kind": "path-exists",
+          "path": "apps/web/tests/browser-matrix-acceptance.test.tsx"
+        }
+      ],
+      "closedBlockers": {
+        "no-machine-registry": [
+          {
+            "kind": "path-exists",
+            "path": "docs/vf-gm-task-registry.json"
+          },
+          {
+            "kind": "path-exists",
+            "path": "docs/vf-gm-registry-manifest.json"
+          },
+          {
+            "kind": "path-exists",
+            "path": "tools/check_vf_gm_registry.py"
+          }
+        ]
+      },
+      "forbiddenBlockers": [
+        "no-machine-registry"
+      ]
+    }
+  }
+}

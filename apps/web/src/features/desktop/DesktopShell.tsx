@@ -1,4 +1,4 @@
-import { restoreDesktopLayout } from './desktopLayout';
+import { fitDesktopWindowToViewport, restoreDesktopLayout } from './desktopLayout';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   AppId,
@@ -224,6 +224,10 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
   });
 
   const [activeWindowId, setActiveWindowId] = useState<string | null>('win_my_computer');
+  const [viewport, setViewport] = useState<{ width: number; height: number }>(() => ({
+    width: typeof window === 'undefined' ? 1280 : window.innerWidth,
+    height: typeof window === 'undefined' ? 800 : window.innerHeight,
+  }));
   const [currentTime, setCurrentTime] = useState<string>('');
   const [notifications] = useState<DesktopNotification[]>(initialNotifications || []);
 
@@ -299,6 +303,16 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
       firstBtn?.focus();
     }
   }, [activeOverlay]);
+
+  // Track viewport resizes for responsive window clamping (VF-GM-01)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleResize = () => {
+      setViewport({ width: window.innerWidth, height: window.innerHeight });
+    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
 
   // Clock timer
   useEffect(() => {
@@ -539,7 +553,10 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
+          gap: '12px',
           padding: '0 16px',
+          overflowX: 'auto',
+          flexShrink: 0,
           zIndex: 9999,
           color: 'var(--color-text-primary)',
           fontSize: '0.8125rem',
@@ -622,6 +639,8 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
           <button
             type="button"
             onClick={onToggleTheme}
+            aria-label="테마 전환"
+            aria-pressed={currentTheme === 'dark'}
             style={{
               background: 'none',
               border: 'none',
@@ -694,6 +713,9 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
             top: '40px',
             left: '16px',
             width: '280px',
+            maxWidth: 'calc(100vw - 32px)',
+            maxHeight: 'calc(100vh - 120px)',
+            overflowY: 'auto',
             backgroundColor: 'var(--color-bg-surface)',
             backdropFilter: 'blur(20px)',
             border: '1px solid var(--color-border-subtle)',
@@ -777,6 +799,9 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
             top: '40px',
             right: '16px',
             width: '320px',
+            maxWidth: 'calc(100vw - 32px)',
+            maxHeight: 'calc(100vh - 120px)',
+            overflowY: 'auto',
             backgroundColor: 'var(--color-bg-surface)',
             backdropFilter: 'blur(20px)',
             border: '1px solid var(--color-border-subtle)',
@@ -879,7 +904,10 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
               tabIndex={0}
               onClick={() => openApp(item.appId)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') openApp(item.appId);
+                if (e.key === 'Enter' || e.key === ' ') {
+                  if (e.key === ' ') e.preventDefault();
+                  openApp(item.appId);
+                }
               }}
               style={{
                 width: '84px',
@@ -931,10 +959,11 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
 
         {/* Windows Rendering Area */}
         {windows.map((win) => {
+          const fittedWindow = fitDesktopWindowToViewport(win, viewport.width, viewport.height);
           return (
             <DesktopWindowComponent
               key={win.id}
-              window={win}
+              window={fittedWindow}
               isActive={activeWindowId === win.id}
               isOverlayOpen={isStartMenuOpen || isNotifOpen}
               onFocus={() => focusWindow(win.id)}
@@ -1045,6 +1074,8 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
             display: 'flex',
             alignItems: 'center',
             gap: '8px',
+            maxWidth: 'calc(100vw - 16px)',
+            overflowX: 'auto',
             padding: '6px 14px',
             backgroundColor: 'var(--color-bg-surface)',
             backdropFilter: 'blur(24px)',
