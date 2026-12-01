@@ -342,19 +342,120 @@ def test_real_pg_collector_bundle_is_measured_and_redacted(tmp_path):
     assert admin not in text
     assert not any(k for k in os.environ if k.endswith("_PASSWORD") and os.environ[k] and os.environ[k] in text)
     assert (tmp_path / "real-rls.json").is_file()
+    # The audit seed makes the cancel-bridge identity comparison non-vacuous: without it the
+    # collector compares zero rows and reports that pair as unmeasured (card 225).
+    seed = payload["rlsBoundary"]["auditSeed"]
+    assert (seed["table"], seed["role"], seed["tenants"], seed["rowsPerTenant"]) == (
+        "public.audit_events", "inv_app", 2, 2)
+    assert seed["crossTenantWriteRefused"] is True
+    rls_payload = json.loads((tmp_path / "real-rls.json").read_text(encoding="utf-8"))
+    assert not [u for u in rls_payload["unmeasured"]
+                if (u["role"], u["table"]) == ("inv_cancel_bridge_owner", "public.audit_events")]
+    identity = rls_payload["roles"]["inv_cancel_bridge_owner"]["tables"]["public.audit_events"]["visible"]["identity"]
+    assert identity["method"] == "owner-verified-key" and identity["match"] is True
+    assert identity["ownerDistinctness"]["rows"] == 2
+
+
+class _FakeDisposable:
+    """Stands in for ``collect_rls_evidence.disposable_database``; records enter/exit order."""
+
+    def __init__(self, calls: list[str], fail: Exception | None = None):
+        self.calls, self.fail = calls, fail
+
+    def __call__(self, admin_dsn):
+        self.calls.append("create")
+        return self
+
+    def __enter__(self):
+        if self.fail is not None:
+            raise self.fail
+        return "postgresql://owner:pw@127.0.0.1:1/inv_rls_x", "00000000-0000-4000-8000-00000000000a"
+
+    def __exit__(self, *exc):
+        self.calls.append("drop")
+        return False
+
+
+_SEED = {"table": "public.audit_events", "role": "inv_app", "path": "record_denial_out_of_band + record_event",
+         "tenants": ["a", "b"], "rowsPerTenant": 2,
+         "crossTenantWriteRefusedWith": 'new row violates row-level security policy for table "audit_events"'}
+_RLS_PAYLOAD = {"roles": {"inv_app": {}}, "violations": [], "accepted": [], "unmeasured": [],
+                "provenance": {"collector_sha256": "c", "baseline_sha256": "b"}, "verdict": "PASS"}
+
+
+def _fake_rls_main(calls: list[str], argvs: list[list[str]], code: int = 0):
+    def fake_main(argv):
+        calls.append("measure")
+        argvs.append(list(argv))
+        out = Path(argv[argv.index("--out-dir") + 1]); label = argv[argv.index("--label") + 1]
+        (out / f"{label}.json").write_text(json.dumps(_RLS_PAYLOAD), encoding="utf-8")
+        (out / f"{label}.md").write_text("md", encoding="utf-8")
+        return code
+    return fake_main
+
+
+def test_rls_lane_seeds_audit_rows_on_the_disposable_database_before_measuring(tmp_path, monkeypatch):
+    from tools import collect_rls_evidence as rls
+    from tools import run_ac11_security_threat_reports as ac11
+    calls: list[str] = []; argvs: list[list[str]] = []
+    monkeypatch.setenv("INV_TEST_ADMIN_DSN", "postgresql://inv:pw@127.0.0.1:1/postgres")
+    monkeypatch.setattr(rls, "disposable_database", _FakeDisposable(calls))
+    monkeypatch.setattr(ac11, "seed_audit_rows", lambda dsn: calls.append("seed:" + dsn.rsplit("/", 1)[1]) or _SEED)
+    monkeypatch.setattr(rls, "main", _fake_rls_main(calls, argvs))
+    summary = tool.run_rls_collector(tmp_path, "x-rls")
+    # One database: seeded, then measured, then dropped -- the measurement is on the seeded rows.
+    assert calls == ["create", "seed:inv_rls_x", "measure", "drop"]
+    argv = argvs[0]
+    assert "--disposable" not in argv
+    assert argv[argv.index("--dsn") + 1].endswith("/inv_rls_x")
+    assert argv[argv.index("--tenant") + 1] == "00000000-0000-4000-8000-00000000000a"
+    assert summary["status"] == "complete" and summary["verdict"] == "PASS"
+    assert summary["auditSeed"] == {"table": "public.audit_events", "path": _SEED["path"], "role": "inv_app",
+                                    "tenants": 2, "rowsPerTenant": 2, "crossTenantWriteRefused": True}
+
+
+def test_rls_lane_refused_seed_is_unavailable_and_never_measured(tmp_path, monkeypatch):
+    from tools import collect_rls_evidence as rls
+    from tools import run_ac11_security_threat_reports as ac11
+    calls: list[str] = []; argvs: list[list[str]] = []
+    monkeypatch.setenv("INV_TEST_ADMIN_DSN", "postgresql://inv:pw@127.0.0.1:1/postgres")
+    monkeypatch.setattr(rls, "disposable_database", _FakeDisposable(calls))
+
+    def refuse(dsn):
+        raise ac11.ProducerError("the seed wrote {'3f1c0e2a-0000-4000-8000-000000000001': 3} rows")
+    monkeypatch.setattr(ac11, "seed_audit_rows", refuse)
+    monkeypatch.setattr(rls, "main", _fake_rls_main(calls, argvs))
+    summary = tool.run_rls_collector(tmp_path, "x-rls")
+    assert calls == ["create", "drop"] and argvs == []
+    assert summary["status"] == "unavailable" and summary["verdict"] == "UNAVAILABLE"
+    assert summary["reason"].startswith("audit seed refused: ")
+    tool.assert_redacted(summary["reason"])  # the tenant UUID in the refusal is a placeholder
+    assert "auditSeed" not in summary
+    # An unavailable RLS lane never lets the bundle pass.
+    clauses = {k: {"status": "pass"} for k in tool.AC02_CLAUSES}
+    api = {"status": "complete", "exitCode": 0, "counts": {"passed": 20, "failed": 0, "error": 0}}
+    assert tool.overall_verdict(clauses, api, summary) == "UNAVAILABLE"
+
+
+def test_rls_lane_disposable_database_failure_records_only_the_error_type(tmp_path, monkeypatch):
+    from tools import collect_rls_evidence as rls
+    calls: list[str] = []
+    monkeypatch.setenv("INV_TEST_ADMIN_DSN", "postgresql://inv:secret-pass@127.0.0.1:1/postgres")
+    monkeypatch.setattr(rls, "disposable_database",
+                        _FakeDisposable(calls, fail=RuntimeError("postgresql://inv:secret-pass@127.0.0.1:1")))
+    summary = tool.run_rls_collector(tmp_path, "x-rls")
+    assert summary == {"status": "unavailable", "verdict": "UNAVAILABLE",
+                       "reason": "disposable database unavailable: RuntimeError"}
 
 
 def test_rls_evidence_outside_repo_is_recorded_as_placeholder_not_relative_to(tmp_path, monkeypatch):
     """Hosted CI writes to /tmp: relative_to(REPO_ROOT) must never raise or leak the absolute path."""
     from tools import collect_rls_evidence as rls
-    payload = {"roles": {"inv_app": {}}, "violations": [], "accepted": [], "unmeasured": [],
-               "provenance": {"collector_sha256": "c", "baseline_sha256": "b"}, "verdict": "PASS"}
-    def fake_main(argv):
-        out = Path(argv[argv.index("--out-dir") + 1]); label = argv[argv.index("--label") + 1]
-        (out / f"{label}.json").write_text(json.dumps(payload), encoding="utf-8")
-        (out / f"{label}.md").write_text("md", encoding="utf-8")
-        return 0
-    monkeypatch.setattr(rls, "main", fake_main)
+    from tools import run_ac11_security_threat_reports as ac11
+    calls: list[str] = []
+    monkeypatch.setattr(rls, "disposable_database", _FakeDisposable(calls))
+    monkeypatch.setattr(ac11, "seed_audit_rows", lambda dsn: _SEED)
+    monkeypatch.setattr(rls, "main", _fake_rls_main(calls, []))
     monkeypatch.setenv("INV_TEST_ADMIN_DSN", "postgresql://inv:pw@127.0.0.1:1/postgres")
     outside = tmp_path / "outside"
     summary = tool.run_rls_collector(outside, "x-rls")
