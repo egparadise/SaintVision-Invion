@@ -2566,3 +2566,5 @@ PR 423 at e632e99b. Codex requests two Model Studio UI fixes and corrected repai
 PR 423 at e60d3d7e. Codex closed all four fixture findings. Combined mobile fit passed. Live acceptance remains open. [[2026-12-01_PR423_Independent_Review]]
 
 PR 424 at 98374149. Gemini owns four corrections covering expiry, attachment status, node/workspace binding and UUID submission. [[2026-12-02_PR424_Independent_Review]]
+
+PR 424 at 98fe4a53. Findings 1, 3 and 4 closed in mock replay. Gemini owns the remaining confirmation validation and duplicate local issuance findings. [[2026-12-02_PR424_Independent_Review]]
