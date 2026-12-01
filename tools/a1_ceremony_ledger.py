@@ -47,6 +47,8 @@ def _prepare(db):
     db.execute("""CREATE TABLE IF NOT EXISTS ceremony_conflict (
         plan TEXT NOT NULL, event_id TEXT NOT NULL, subject TEXT NOT NULL, fingerprint TEXT NOT NULL,
         PRIMARY KEY(plan, event_id, subject, fingerprint))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS ceremony_zero (
+        plan TEXT, observation_id TEXT, PRIMARY KEY(plan, observation_id))""")
 
 
 def record(path, plan, event_id, subject, fingerprint):
@@ -60,23 +62,24 @@ def record(path, plan, event_id, subject, fingerprint):
         raise ValueError("Invalid subject")
     with _transaction(path, plan, True) as (db, digest):
         _prepare(db)
-        previous = db.execute("SELECT subject, fingerprint FROM ceremony_event WHERE plan=? AND event_id=?",
-                              (digest, event_id)).fetchone()
-        if previous == (subject, fingerprint):
-            return
-        ca_present = db.execute("SELECT 1 FROM ceremony_event WHERE plan=? AND subject='' AND fingerprint=?",
-                                (digest, expected[""])).fetchone()
-        if expected.get(subject) == fingerprint and (not subject or ca_present):
-            inserted = db.execute("INSERT OR IGNORE INTO ceremony_event VALUES (?, ?, ?, ?)",
-                                  (digest, event_id, subject, fingerprint))
-            if inserted.rowcount:
+        if not db.execute("SELECT 1 FROM ceremony_zero WHERE plan=? LIMIT 1", (digest,)).fetchone():
+            previous = db.execute("SELECT subject, fingerprint FROM ceremony_event WHERE plan=? AND event_id=?",
+                                  (digest, event_id)).fetchone()
+            if previous == (subject, fingerprint):
                 return
-        if subject and expected.get(subject) == fingerprint and not ca_present and not previous:
-            db.execute("""CREATE TABLE IF NOT EXISTS ceremony_early_leaf (
-                plan TEXT, event_id TEXT, subject TEXT, fingerprint TEXT,
-                PRIMARY KEY(plan,event_id,subject,fingerprint))""")
-            db.execute("INSERT OR IGNORE INTO ceremony_early_leaf VALUES (?,?,?,?)",
-                       (digest, event_id, subject, fingerprint))
+            ca_present = db.execute("SELECT 1 FROM ceremony_event WHERE plan=? AND subject='' AND fingerprint=?",
+                                    (digest, expected[""])).fetchone()
+            if expected.get(subject) == fingerprint and (not subject or ca_present):
+                inserted = db.execute("INSERT OR IGNORE INTO ceremony_event VALUES (?, ?, ?, ?)",
+                                      (digest, event_id, subject, fingerprint))
+                if inserted.rowcount:
+                    return
+            if subject and expected.get(subject) == fingerprint and not ca_present and not previous:
+                db.execute("""CREATE TABLE IF NOT EXISTS ceremony_early_leaf (
+                    plan TEXT, event_id TEXT, subject TEXT, fingerprint TEXT,
+                    PRIMARY KEY(plan,event_id,subject,fingerprint))""")
+                db.execute("INSERT OR IGNORE INTO ceremony_early_leaf VALUES (?,?,?,?)",
+                           (digest, event_id, subject, fingerprint))
         db.execute("INSERT OR IGNORE INTO ceremony_conflict VALUES (?, ?, ?, ?)",
                    (digest, event_id, subject, fingerprint))
     # Surface the conflict only after its transaction commits.
@@ -106,9 +109,13 @@ def attest_zero(path, plan, observation_id):
         raise ValueError("Missing zero-key observation reference")
     with _transaction(path, plan, True) as (db, binding):
         _prepare(db)
-        db.execute("""CREATE TABLE IF NOT EXISTS ceremony_zero (
-            plan TEXT, observation_id TEXT, PRIMARY KEY(plan, observation_id))""")
+        # Retain the observation reference even when it contradicts prior evidence.
         db.execute("INSERT OR IGNORE INTO ceremony_zero VALUES (?,?)", (binding, observation_id))
+        db.execute("""INSERT OR IGNORE INTO ceremony_conflict(plan,event_id,subject,fingerprint)
+                      SELECT plan,event_id,subject,fingerprint FROM ceremony_event WHERE plan=?""", (binding,))
+        if not db.execute("SELECT 1 FROM ceremony_conflict WHERE plan=? LIMIT 1", (binding,)).fetchone():
+            return
+    raise ValueError("Zero observation conflicts with ceremony evidence")
 
 
 class _FenceChanged(ValueError):

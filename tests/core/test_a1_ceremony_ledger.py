@@ -5,6 +5,7 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import sys
+from threading import Barrier
 
 import pytest
 
@@ -141,16 +142,90 @@ def test_zero_requires_explicit_observation(ceremony):
     result = ledger.inspect(path, plan)
     assert result["zeroObservations"] == ["custody-001"]
     assert result["ceremonyLog"] == {"caKeysCreated": 0, "signed": []}
-    ledger.record(path, plan, "key", "", plan["newAuthority"]["caPublicKeySHA256"])
-    for leaf in plan["checkpoint"]["readback"]["ceremonyLog"]["signed"]:
-        ledger.record(path, plan, leaf["subject"], leaf["subject"], leaf["leafSHA256"])
-    assert ledger.inspect(path, plan)["state"] == "conflicting"
+    key = ("key", "", plan["newAuthority"]["caPublicKeySHA256"])
+    leaf = plan["checkpoint"]["readback"]["ceremonyLog"]["signed"][0]
+    refused = [key, ("leaf", leaf["subject"], leaf["leafSHA256"])]
+    for event in refused * 2:
+        with pytest.raises(ValueError, match="Conflicting ceremony event"):
+            ledger.record(path, plan, *event)
+    result = ledger.inspect(path, plan)
+    assert (result["state"], result["hold"], result["ceremonyLog"]) == (
+        "conflicting", "HOLD_CUSTODY_UNRESOLVED", None)
+    assert result["conflicts"] == refused
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT count(*) FROM ceremony_event").fetchone() == (0,)
     with pytest.raises(ValueError):
         ledger.readback(path, plan)
     fence.transfer(path, owner, "next", "token")
     assert ledger.inspect(path, plan)["hold"] == "HOLD_WRITER_FENCE"
     with pytest.raises(ValueError):
         ledger.attest_zero(path, plan, "stale")
+
+
+@pytest.mark.parametrize("prior", ["complete", "refused-leaf"])
+def test_zero_after_event_evidence_is_journaled_and_refused(ceremony, prior):
+    path, plan, _ = ceremony
+    leaves = plan["checkpoint"]["readback"]["ceremonyLog"]["signed"]
+    if prior == "complete":
+        events = [("key", "", plan["newAuthority"]["caPublicKeySHA256"])]
+        events += [(leaf["subject"], leaf["subject"], leaf["leafSHA256"]) for leaf in leaves]
+        for event in events:
+            ledger.record(path, plan, *event)
+        assert ledger.readback(path, plan)["caKeysCreated"] == 1
+    else:
+        events = [("early", leaves[0]["subject"], leaves[0]["leafSHA256"])]
+        with pytest.raises(ValueError, match="Conflicting ceremony event"):
+            ledger.record(path, plan, *events[0])
+    for _ in range(2):
+        with pytest.raises(ValueError, match="Zero observation conflicts"):
+            ledger.attest_zero(path, plan, "custody-001")
+    result = ledger.inspect(path, plan)
+    assert result["zeroObservations"] == ["custody-001"]
+    assert result["conflicts"] == sorted(events)
+    assert (result["state"], result["hold"], result["ceremonyLog"]) == (
+        "conflicting", "HOLD_CUSTODY_UNRESOLVED", None)
+    with pytest.raises(ValueError, match="conflicting"):
+        ledger.readback(path, plan)
+    with pytest.raises(ValueError, match="Conflicting ceremony event"):
+        ledger.record(path, plan, *events[0])
+
+
+def test_simultaneous_zero_and_key_accept_only_first_observation(ceremony):
+    path, plan, _ = ceremony
+    key = ("key", "", plan["newAuthority"]["caPublicKeySHA256"])
+    start = Barrier(2, timeout=10)
+
+    def observe(method, args):
+        start.wait()
+        method(path, plan, *args)
+
+    with ThreadPoolExecutor(2) as pool:
+        zero = pool.submit(observe, ledger.attest_zero, ("ref",))
+        event = pool.submit(observe, ledger.record, key)
+        errors = [task.exception(timeout=15) for task in (zero, event)]
+    assert errors.count(None) == 1
+    if errors[0] is None:
+        assert isinstance(errors[1], ValueError) and str(errors[1]) == "Conflicting ceremony event"
+    else:
+        assert isinstance(errors[0], ValueError) and str(errors[0]) == "Zero observation conflicts with ceremony evidence"
+    result = ledger.inspect(path, plan)
+    assert (result["hold"], result["state"], result["ceremonyLog"]) == (
+        "HOLD_CUSTODY_UNRESOLVED", "conflicting", None)
+    assert result["zeroObservations"] == ["ref"]
+    assert result["conflicts"] == [key]
+
+
+def test_failed_conflict_journal_rolls_back_zero_reference(ceremony):
+    path, plan, _ = ceremony
+    ledger.record(path, plan, "key", "", plan["newAuthority"]["caPublicKeySHA256"])
+    with sqlite3.connect(path) as db:
+        db.execute("""CREATE TRIGGER journal_fault BEFORE INSERT ON ceremony_conflict
+                      BEGIN SELECT RAISE(ABORT, 'journal unavailable'); END""")
+    with pytest.raises(sqlite3.IntegrityError, match="journal unavailable"):
+        ledger.attest_zero(path, plan, "ref")
+    inspection = ledger.inspect(path, plan)
+    assert inspection["state"] == "partial"
+    assert inspection["zeroObservations"] == inspection["conflicts"] == []
 
 
 def test_ordering_reconciliation_survives_restart(ceremony):
