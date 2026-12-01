@@ -1,64 +1,54 @@
 ---
 doc_id: "HIST-VF-GM-02-20261201-001"
 title: "VF-GM-02 My Computer / Resource Explorer 논리 총합 vs 물리 토폴로지 검증 보고"
-version: "1.0.0"
+version: "1.1.0"
 status: "proposed"
 author: "Gemini"
-updated: "2026-12-01T17:46:00+09:00"
+updated: "2026-12-01T18:38:00+09:00"
 source_of_truth: "Git"
 ---
 
 # VF-GM-02 My Computer / Resource Explorer 논리 총합 vs 물리 토폴로지 검증 보고
 
-## 1. 작업 범위 및 선행 조건 확인
+## 1. 작업 범위 및 Codex 리뷰 (`85055928`) 조치 요약
 
 - **대상 카드**: `VF-GM-02` (My Computer / Resource Explorer — 논리 총합 + 물리 토폴로지 검증)
 - **소유 / 독립 검토**: Owner `Gemini` / Reviewer `Codex`
 - **작업 브랜치 / 베이스 SHA**: `agent/gemini/vf-gm-02-resource-explorer-evidence` (base `bdac371d22a32fa208052e2ce7f17a02dee5577f` = `origin/integration/all-agents-unified`)
-- **PR #419 (`VF-GM-01`) 보존**: PR #419 reviewed head `387a359995e86176ffaf7e4fdc2b90914906b414` (Codex 리뷰 해소 `c18445d5`)를 수정하지 않기 위해 `DesktopShell.tsx`, `App.tsx`, `docs/vf-gm-task-registry.json`, `Gemini 작업 현황.md`, `전체 개발 진행 현황.md`를 본 브랜치에서 건드리지 않았다.
-- **선행 Resource API 확인 (`bdac371d`)**:
-  - `src/saintvision/api/v1/nodes.py` (`GET /v1/nodes`, `GET /v1/nodes/{node_id}`)
-  - `src/saintvision/api/v1/pools.py` (`GET /v1/pools`, `GET /v1/pools/{pool_id}/capacity`, `GET /v1/discovery/candidates`)
-  - `src/saintvision/api/v1/storage.py` (`GET /v1/storage/contributions`, `GET /v1/storage/locations`)
-  - `services/control-plane/src/inv/app.py` (`GET /v1/projects/{project}/nodes`, `GET /v1/projects/{project}/node-certificates`)
+- **PR #419 (`VF-GM-01`) 보존**: PR #419 reviewed head `387a359995e86176ffaf7e4fdc2b90914906b414`는 수정·머지하지 않고 원형 보존했다. `App.tsx`와 `DesktopShell.tsx`의 이번 수정은 PR #419와 겹치지 않는 영역에 배치되어 격리 워크트리 병합 시 충돌 0건(`Auto-merging`)을 확인했다.
 
-## 2. 구현 변경 사항 (Commit A: `e38be3cd37edfaf27e824778e33bee4276cf7216`)
+### Codex 독립 리뷰 (`85055928`) 4건 전수 조치 (Commit A2: `709ad3d51035700479985c298211952579544043`)
 
-1. **`apps/web/src/features/desktop/ResourceExplorer.tsx`**:
-   - **ADR-041 관측 전용 및 단절(lost/offline) 노드 스케줄 가용치 강제 격리**: 와이어 응답에 0이 아닌 `allocatableCores` / `allocatableMemoryBytes`가 포함되더라도 `observationOnly === true`, `schedulable === false`, 또는 `offline`/`lost`/`retired`/`unknown` 상태 노드의 스케줄 가용 기여치를 `logicalSummary`와 개별 물리 노드 카드(`CPU: XC (0 가용)`) 모두에서 `0`으로 강제 클램프했다.
-   - **물리 토폴로지 필터 ARIA 및 정직한 빈 필터 상태**: 필터 막대에 `role="group"` / `aria-label="물리 노드 토폴로지 필터"` 및 각 필터 버튼에 `aria-pressed`를 부여했다. 전체 노드가 존재하지만 현재 필터 일치 건수가 0일 때는 클러스터 0대 등록으로 오해시키지 않고 필터 일치 0대 안내 및 `전체 노드 보기` 초기화 버튼(`data-testid="reset-topology-filter-btn"`)을 제공한다.
-   - **전 탭 좁은 뷰포트(`390x844` / `768x1024`) 가로 넘침 해소**: 헤더·배지·탭 목록·필터·카드 그리드(`minmax(min(100%, ...), 1fr)`)·테이블(`overflowX: 'auto'` + `minWidth: 0`)·SHA-256 해시/긴 ULID 경로(`wordBreak: 'break-all'`, `overflowWrap: 'anywhere'`)를 정비하여 ACC-09 원시 색상 0건 래칫을 유지한 채 5개 전 탭에서 `ResourceExplorer` 가로 넘침 0px을 달성했다.
-2. **`apps/web/tests/vf-gm-02-resource-explorer-topology.test.tsx`**:
-   - 5노드 이기종 플릿 기준 논리 총합 vs 물리 토폴로지 산술 일치, 관측 전용/`lost` 노드 가용치 0 클램프, 필터 `aria-pressed` 및 빈 필터 초기화, WAI-ARIA 탭 목록 로빙 키보드 탐색 단위 회귀 3건을 추가했다.
-3. **`tools/verify_vf_gm_02_resource_explorer_browser.py`**:
-   - 실제 제품 진입점(`apps/web/index.html -> main.tsx -> App.tsx -> ResourceExplorer`)으로 실제 headless Chromium을 구동하는 재현 검증기를 추가했다 (`toolSha256`: `ab53e7e563f55ae42fcf2213adc89bf262256829424251aaa1a1da7e403589bd`).
+1. **정본 리소스 계약 결속 및 미관측 텔레메트리 vs 실측 0 구분 (`ResourceExplorer.tsx`, `verify_vf_gm_02_resource_explorer_browser.py`)**:
+   - 정본 `NodePageResponse` (`contracts/node-page-response.schema.json`)는 설계상 텔레메트리를 생략하며 `active` 상태를 사용한다. 기존에는 텔레메트리가 부재할 때 `logical-gpu-card`가 `없음 (0장)` / `0 B`를, `logical-vcpu-card`가 `스케줄 가용: 0 Cores`를, 노드 카드가 `(0 가용)`을 출력하던 결함을 수정했다.
+   - 이제 텔레메트리 부재 시 `용량 미확인`, `스케줄 가용: 미확인`, `장치 미확인`, `총 VRAM: 미확인`, `CPU: 용량 미확인 (가용 미확인)`으로 명시하고, 실측 0대 GPU일 때만 `없음 (0장)` / `0 B`를 출력하며, GPU 대수는 있으나 VRAM이 `NaN`/부재일 때도 `총 VRAM: 미확인`을 유지한다. 정본 `active` 노드를 온라인/활성 카운트에 반영했다.
+   - 문서화된 정본 용량·사용량 출처인 `PoolCapacityResponse` (`nodes[]` 실측/미측정 분해표 + `unmeasuredNodes` 배너)와 `NodeResourceUsageResponse` (`GET /v1/projects/{project}/nodes/{nodeId}/resource-usage`, `execution-kernel`, `measured: true/false` 구분)를 `ResourceExplorer`의 자원 풀 탭과 노드 상세 탭에 결속했다 (`border-subtle` 458/31 ACC-09 래칫 0건 변동).
+   - 브라우저 검증기의 모든 정본 픽스처를 `jsonschema.Draft202012Validator`로 11개 스키마에 대해 사전 검증하도록 교체했으며, 기존 5노드 확장 호환 시나리오는 `legacyEnrichedCompatibilityScenario` (`canonicalSchemaFixture: false`)로 명확히 분리했다.
+2. **문서화된 인벤토리 페이지네이션 추적 (`App.tsx`)**:
+   - `fetchNodes()`가 `/v1/projects/{project}/nodes` 미지원(404) 시 `/v1/nodes`로 폴백한 뒤 `nextCursor` (`?cursor=...`)를 순환 방지(`seenCursors`) 및 상한 가드(`MAX_NODE_PAGES=100`)와 함께 끝까지 수집하도록 수정했다.
+   - 2페이지의 `lost` 노드가 인벤토리 표시와 스케줄 가용치 합계(0 클램프) 양쪽에 정확히 반영되며, 페이지네이션 도중 2페이지 HTTP 500 발생 시 부분 1페이지 합계를 노출하지 않고 fail-closed 에러 및 재시도로 전환됨을 검증했다.
+3. **Web Desktop `My Computer` 장애·재시도 상태 전달 (`App.tsx`, `DesktopShell.tsx`)**:
+   - `App.tsx` → `DesktopShell.tsx` → `ResourceExplorer` (`my-computer` 창)로 `nodesState`, `nodesError`, `lastNodesFetchedAt`, `onRetryNodes={onRefreshNodes}`를 전달했다.
+   - 초기 HTTP 500 상태에서 Web Desktop 진입 시 거짓 빈 레지스트리 문구 대신 `nodes-fetch-error-banner` (`role="alert"`) + `nodes-retry-btn`이 표시되며, 창 내부 재시도로 복구되고, 기존 성공 후 후속 조회 실패 시에도 잔존 카드를 비우고 창 내부 재시도로 복구됨을 실브라우저로 검증했다 (Classic Portal 복구 검증 유지).
+4. **모바일 `390x844` 증거 범위 명시 및 PR #419 (`387a3599`) 격리 결합 검증**:
+   - 단독 PR #420 (`bdac371d` 베이스) 증거에서는 포털 `ResourceExplorer` 컨테이너 적합성(`342/342`, 5개 전 탭, `90/90` 9-point 히트)과 공유 `Header.tsx` 문서 폭(`1316px`) 및 PR #419 미병합 `My Computer` 창 좌표(`x=40..398`, `windowFitsViewport: false`)를 분리·정직하게 기록했다.
+   - 별도 임시 격리 워크트리에서 Commit A2 (`709ad3d5`) + PR #419 (`387a3599`)를 무충돌 병합(`faa783ff`)한 뒤 `--require-mobile-desktop-window-fit`으로 실행해 `390x844` `My Computer` 창 좌표 `x=16..374` (`width=358`, `windowFitsViewport: true`), `desktopDocScrollWidth=390`, `desktopScrollLeft=0`, 창 내부 `ResourceExplorer` `356/356` (5개 전 탭 0px 넘침), `36/36` 히트 테스트를 실측했다.
 
-## 3. 실측 검증 결과 (Commit A `e38be3cd37edfaf27e824778e33bee4276cf7216`)
+## 2. 실측 검증 결과 (Commit A2: `709ad3d51035700479985c298211952579544043`)
 
 | 검증 항목 | 명령 | 결과 | 비고 |
 | --- | --- | --- | --- |
 | ESLint | `cd apps/web && npm run lint` | exit `0` | 0 errors, 0 warnings |
 | API 응답 계약 검증 | `cd apps/web && npm run contracts:check` | exit `0` | 41 API response TS types PASS |
 | TypeScript & Vite 빌드 | `cd apps/web && npx tsc -b && npm run build` | exit `0` | 297 modules built |
-| Vitest 회귀 (8파일) | `npx vitest run tests/vf-gm-02-resource-explorer-topology.test.tsx ...` | exit `0` | 8 files / 145 passed (ACC-09 46건 포함) |
+| Vitest 회귀 (9파일) | `npx vitest run tests/vf-gm-02-resource-explorer-topology.test.tsx ...` | exit `0` | 9 files / 162 passed (ACC-09 `458/31` 포함) |
 | 라우트 커버리지 & 불변식 | `python -m pytest -p no:typeguard tests/test_route_coverage.py` | exit `0` | 41 passed |
 | 프런트엔드 무결성 | `PYTHONUTF8=1 python tools/check_frontend_integrity.py` | exit `0` | 94 files, 9 rules, 0 violations |
 | 계약 바인딩 | `python tools/check_contract_bindings.py` | exit `0` | 57 fixtures, 21 bound types, 14 replay guards |
-| 실브라우저 Chromium 검증 (clean checkout) | `python tools/verify_vf_gm_02_resource_explorer_browser.py --output docs/vault/30_Development/Evidence/vf-gm-02/vf-gm-02-resource-explorer-evidence.json` | exit `0` | `sourceRevision=e38be3cd37edfaf27e824778e33bee4276cf7216`, `cleanCheckout=true` |
+| 단독 실브라우저 Chromium 검증 (clean checkout) | `python tools/verify_vf_gm_02_resource_explorer_browser.py --run-context standalone-pr420-against-bdac371d --output docs/vault/30_Development/Evidence/vf-gm-02/vf-gm-02-resource-explorer-evidence.json` | exit `0` | `sourceRevision=709ad3d51035700479985c298211952579544043`, `cleanCheckout=true`, `toolSha256=240006eb8ec43502539d44285406318f4d1ad6db8673328ca2bb01be659e3817` |
+| 격리 결합 실브라우저 검증 (PR #420 + PR #419 `387a3599`) | `python tools/verify_vf_gm_02_resource_explorer_browser.py --require-mobile-desktop-window-fit --run-context isolated-combined-pr420-709ad3d5-plus-pr419-387a3599 --output docs/vault/30_Development/Evidence/vf-gm-02/vf-gm-02-combined-pr419-390px-evidence.json` | exit `0` | `sourceRevision=faa783ff8cb5fc97962e3716e0009e6e3d23e676`, `390x844` 창 `x=16..374`, `356/356` 5탭 0px 넘침, `36/36` 히트 |
 
-### 실브라우저 Chromium 핵심 측정치 (`docs/vault/30_Development/Evidence/vf-gm-02/vf-gm-02-resource-explorer-evidence.json`)
+## 3. 검증 경계 및 잔여 인수 항목
 
-- **논리 총합 vs 물리 토폴로지 (5노드 이기종 합성 정본 계약 플릿)**:
-  - 총 물리 CPU `76 Cores`, 스케줄 가용 `38 Cores` (관측 전용 `Node-04` 14C·단절 `Node-05` 10C 가용치 `0 가용` 강제 격리), 실시간 점유 `26 Cores` (`telemetryUnavailable` 제외)
-  - 총 물리 RAM `320 GB`, 스케줄 가용 `160 GB`, 점유 `128 GB`
-  - 독립 GPU `3 장 (독립)`, 총 VRAM `120 GB`, 분산 스토리지 `10 TB`
-  - ADR-028 / ARCH-WEB-FABRIC-001 분산 보존 고지 배너 및 AJV 검증 인증서 신뢰 배지(`● 인증서 정상`) 확인
-- **필터 및 로빙 키보드 탐색**: `all(5)`, `schedulable(3)`, `gpu(2)`, `observe(1)` 전환 및 `aria-pressed="true"` 확인; `ArrowRight`×4/`Home` 로빙 탐색으로 5개 탭 및 13개 정본 HTTP 경로 응답 렌더링 확인.
-- **반응형 매트릭스 및 히트 테스트**: `1440x900`, `1280x800`, `768x1024`, `390x844` 4개 뷰포트 × 5개 전 탭에서 `ResourceExplorer` `scrollWidth === clientWidth` (390px 기준 `342/342`) 및 핵심 제어 10종 9-point `elementFromPoint` `90/90` (전 뷰포트 360/360) 비차폐 확인.
-- **테마 대비 & 장애 복구**: Dark 최소 `5.77:1`, Light 최소 `4.58:1` (WCAG 2.2 AA 충족); Web Desktop `My Computer` 창 마운트 확인; HTTP 500 장애 시 `조회 실패` 및 0개 합성 카드 확인 후 Retry 복구 및 `renewal-window` 인증서 만료 경고 배너 확인. 콘솔/페이지 오류 `0건`.
-
-## 4. 검증 경계 및 잔여 인수 항목
-
-- **합성 정본 계약 범위 명시**: 본 브라우저 증거는 `mockContractOnly: true`, `realUserOrHardwareAcceptance: false`이며, 실제 5노드 물리 장비 텔레메트리·실제 IdP 로그인·운영자 인수(`U1-U6`) 합격으로 승격하지 않는다.
-- **관측된 외부 범위 메모**: 포털 상단 공통 `Header.tsx`는 69자 `oidc:...` subjectId 표시 시 1280px 이하에서 문서 가로 폭(`docScrollWidth: 1308`)이 넓어지나 `ResourceExplorer` 자체 컨테이너는 전 뷰포트 5개 탭에서 넘침 0px을 유지한다(`Header.tsx`는 본 카드 범위 외).
-- **다음 담당자 및 첫 행동**: `Codex` — PR 원격 CI 전수 녹색 확인 후 Commit A (`e38be3cd37edfaf27e824778e33bee4276cf7216`)와 결속된 증거 JSON 및 `ResourceExplorer.tsx` 변경 사항을 독립 검토한다.
+- **합성 정본 계약 범위 명시**: 두 브라우저 증거 파일(`vf-gm-02-resource-explorer-evidence.json`, `vf-gm-02-combined-pr419-390px-evidence.json`) 모두 `mockContractOnly: true`, `realUserOrHardwareAcceptance: false`이며, 실제 5노드 물리 장비 텔레메트리·실제 IdP 로그인·운영자 인수(`U1-U6`) 합격으로 승격하지 않는다.
+- **다음 담당자 및 첫 행동**: `Codex` — PR #420 원격 CI 전수 녹색 확인 후 Commit A2 (`709ad3d51035700479985c298211952579544043`)와 갱신된 단독/결합 증거 2건을 독립 재검토한다. 병합과 실환경 인수는 각 담당 소유자에게 유지한다.
