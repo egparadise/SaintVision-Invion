@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.154"
+version: "1.2.155"
 status: "review"
 author: "Claude"
-updated: "2026-12-02T08:12:00+09:00"
+updated: "2026-12-02T08:58:00+09:00"
 
 
 
@@ -12,6 +12,16 @@ updated: "2026-12-02T08:12:00+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-02 PR 426 gateway health service-worker freshness 독립 검토 (Claude 직접 기록)
+
+- **작업** (task_09715d7afe88): Codex PR 426을 정확한 head 4f794e95dff0281b2c715ab8ea3af9df99314a2d에서, PR 418 head ac9f086dcd4423cab1c4c20d41245f9c8b649913 대비로 검토했다. diff는 3파일이다: `sw.js`에서 `/gateway-healthz`를 network-only 경로에 추가, 새 회귀 도구, Frontend workflow step과 path filter.
+- **검증**: 일회용 worktree에서 Chrome과 Node 26으로 실행했다. head 빌드는 200 → 503, upstream 호출 2회로 PASS다. `sw.js`만 ac9f086d로 되돌린 빌드는 ([200, 200], 1)로 FAIL했다. hosted frontend run 46769748818 로그에도 같은 PASS 줄이 있다.
+- **판정**: ACCEPT, 차단 finding은 없다. 비차단 메모 세 가지:
+  - cache 이름이 그대로라 예전 health 항목이 남지만, 새 worker는 이를 제공하지 않는다.
+  - 장애 뒤 회복은 별도 poll이 아니라 구조상 보장된다.
+  - 빈 port probe에 작은 bind race가 있다.
+- **다음 첫 행동/담당**: PR 418 이후의 merge 결정은 owner에게 남긴다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-02 S01-BE·S01-ST U1–U6 운영자 receipt 재확인 (Claude 직접 기록)
 
