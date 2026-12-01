@@ -1,0 +1,147 @@
+{
+  "schemaVersion": "1.0.0",
+  "scope": "vf-gm-05-terminal-ide-session-ux",
+  "cardId": "VF-GM-05",
+  "generatedAtUtc": "2026-12-01T15:44:22.526780+00:00",
+  "status": "PASS_MOCK_CONTRACT_BROWSER_VERIFICATION",
+  "honestyBoundary": {
+    "mockContractOnly": true,
+    "realUserOrHardwareAcceptance": false,
+    "notes": "Verified through real Vite product entry and Chromium with Draft 2020-12 JSON-Schema-validated synthetic HTTP/WebSocket fixtures. Live control-plane mTLS Node PTY and real operator-device acceptance remain unverified."
+  },
+  "provenance": {
+    "sourceRevision": "0fadc965c28f601016a1553d9294cb75f66707a3",
+    "cleanCheckout": true,
+    "dirtyPaths": [],
+    "toolPath": "tools/verify_vf_gm_05_terminal_session_browser.py",
+    "toolSha256": "d7710c6c7211f8182ac6e44458b6a1c4a22a62d48c478f7d1740dec888ecd0d6",
+    "productEntryPath": "apps/web/index.html -> apps/web/src/main.tsx -> apps/web/src/app/App.tsx -> DesktopShell -> TerminalSessionView + WebTerminal + TerminalSessionStatusPanel",
+    "runContext": "vf-gm-05-standalone-0fadc965"
+  },
+  "validatedSchemas": [
+    "contracts/node-page-response.schema.json",
+    "contracts/project-list-response.schema.json",
+    "contracts/project-workspaces-response.schema.json",
+    "contracts/v1alpha1/core.schema.json#/$defs/ControlRunPage",
+    "contracts/v1alpha1/core.schema.json#/$defs/ProblemDetails",
+    "contracts/v1alpha1/core.schema.json#/$defs/ProjectNodeCertificateObservationResponse",
+    "contracts/v1alpha1/core.schema.json#/$defs/TerminalBrowserOutput",
+    "contracts/v1alpha1/core.schema.json#/$defs/TerminalFrameInput",
+    "contracts/v1alpha1/core.schema.json#/$defs/TerminalTicketAuthFrame",
+    "contracts/v1alpha1/core.schema.json#/$defs/TerminalTicketInput",
+    "contracts/v1alpha1/core.schema.json#/$defs/TerminalTicketResult"
+  ],
+  "journeyCounters": {
+    "ticketPostCalls": 7,
+    "issuedSessionIds": [
+      "33333333-3333-4333-8333-333333333331",
+      "33333333-3333-4333-8333-333333333332",
+      "33333333-3333-4333-8333-333333333333",
+      "33333333-3333-4333-8333-333333333334"
+    ],
+    "redeemedTicketCount": 4,
+    "wsConnections": 4,
+    "wsUrls": [
+      "/v1/workspaces/wsp_01JVFGM0500000000000000001/terminals/33333333-3333-4333-8333-333333333331",
+      "/v1/workspaces/wsp_01JVFGM0500000000000000001/terminals/33333333-3333-4333-8333-333333333332",
+      "/v1/workspaces/wsp_01JVFGM0500000000000000001/terminals/33333333-3333-4333-8333-333333333333",
+      "/v1/workspaces/wsp_01JVFGM0500000000000000001/terminals/33333333-3333-4333-8333-333333333334"
+    ],
+    "receivedCommands": [
+      "Get-Location"
+    ],
+    "serverClosed4403Count": 1
+  },
+  "contrast": {
+    "dark": {
+      "theme": "dark",
+      "checked": 19,
+      "minRatio": 5.78,
+      "failures": []
+    },
+    "light": {
+      "theme": "light",
+      "checked": 19,
+      "minRatio": 4.57,
+      "failures": []
+    }
+  },
+  "viewportMetrics": {
+    "1280x800": {
+      "viewportWidth": 1280,
+      "viewportHeight": 800,
+      "docScrollWidth": 1280,
+      "rootClientWidth": 878,
+      "rootScrollWidth": 878,
+      "rootOverflowPx": 0,
+      "terminalOverflowPx": 0,
+      "rootRect": {
+        "left": 161,
+        "right": 1039,
+        "width": 878
+      },
+      "terminalRect": {
+        "left": 177,
+        "right": 1023,
+        "width": 846
+      },
+      "windowRect": {
+        "left": 160,
+        "right": 1040,
+        "width": 880
+      }
+    },
+    "1440x900": {
+      "viewportWidth": 1440,
+      "viewportHeight": 900,
+      "docScrollWidth": 1440,
+      "rootClientWidth": 878,
+      "rootScrollWidth": 878,
+      "rootOverflowPx": 0,
+      "terminalOverflowPx": 0,
+      "rootRect": {
+        "left": 161,
+        "right": 1039,
+        "width": 878
+      },
+      "terminalRect": {
+        "left": 177,
+        "right": 1023,
+        "width": 846
+      },
+      "windowRect": {
+        "left": 160,
+        "right": 1040,
+        "width": 880
+      }
+    },
+    "390x844": {
+      "viewportWidth": 390,
+      "viewportHeight": 844,
+      "docScrollWidth": 390,
+      "rootClientWidth": 356,
+      "rootScrollWidth": 356,
+      "rootOverflowPx": 0,
+      "terminalOverflowPx": 0,
+      "rootRect": {
+        "left": 161,
+        "right": 517,
+        "width": 356
+      },
+      "terminalRect": {
+        "left": 177,
+        "right": 501,
+        "width": 324
+      },
+      "windowRect": {
+        "left": 160,
+        "right": 518,
+        "width": 358
+      }
+    }
+  },
+  "mobileDesktopWindowFitRequired": false,
+  "pageErrors": [],
+  "unexpectedConsoleErrors": [],
+  "injectedHttpErrorConsoleCount": 3
+}
