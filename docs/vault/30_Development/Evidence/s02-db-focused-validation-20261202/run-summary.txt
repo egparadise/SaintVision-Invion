@@ -1,0 +1,37 @@
+S02-DB focused validation run summary (disposable data only)
+environment: portable PostgreSQL 16.2 (pgserver 0.1.4 wheel binaries), scratch cluster bound to loopback, superuser/database named as in backend.yml; CPython 3.14.7 venv with requirements-core and requirements-test; Windows 11
+product source: 7ff504cd (S02 pins equal the 2026-10-28 review pins); collector change: 1711b913
+
+[7ff504cd, product files unchanged at 1711b913]
+focused :: 32 passed
+test_migrations :: 27 passed
+test_database :: 22 passed, 1 warning
+test_audit_events_isolation :: 18 passed, 1 warning
+test_collect_rls_evidence :: 33 passed
+test_collect_s02_acceptance_evidence (before change, venv path with session UUID) :: 1 failed, 30 passed  -- refused: provenance.interpreter embedded a UUID (environment artifact)
+test_collect_s02_acceptance_evidence (before change, UUID-free interpreter path) :: 31 passed
+collect_s02_acceptance_evidence at 7ff504cd :: exit 3, verdict NOT_RUN, RLS UNMEASURED (inv_cancel_bridge_owner public.audit_events compared over 0 rows)
+
+[1711b913]
+test_collect_s02_acceptance_evidence :: 34 passed
+test_run_ac11_security_threat_reports :: 32 passed
+test_api :: 33 passed, 66 warnings
+collect_s02_acceptance_evidence at 1711b913 :: exit 0, verdict PASS, 4/4 clauses pass, RLS PASS unmeasured 0, acceptanceClaim false
+
+single mutations against the new tests (PG-free selection):
+M1-no-seed :: 2 failed, 2 passed, 30 deselected
+M2-swallow-refusal :: 1 failed, 3 passed, 30 deselected
+M3-measure-first :: 2 failed, 2 passed, 30 deselected
+M4-disposable-flag :: 1 failed, 3 passed, 30 deselected
+
+evidence sha256 in docs/vault/30_Development/Evidence/s02-db-acceptance
+(committed LF copy, then the CRLF copy as the collector wrote it on Windows; the
+ collector's own rawJsonSha256/jsonSha256 fields refer to the as-written copy):
+7eef043ca053e425465be1ea3b9c7676df705671a6d18416eab05b9d862dfa65  e7949f4d6e49aa90f3b76e4182fa62381cacdeb8556e50984016481e3be6e3e0  s02-acceptance-1711b913398b-20261201T185649Z-rls.json
+3c71ce7ac2fb2a1fe7c6e9977a01b7c2ded9a76ff89639ea1270cbb7b06488c4  694f3304d09477a380eb687889618e916d6eafeaef7b36e9e0c2f03e431dbaa2  s02-acceptance-1711b913398b-20261201T185649Z-rls.md
+5dc02f773cd5622e132622a73b2f1eb5427496e68e85a23761373fd7d810ecb5  34ae5e0aefeb52cd5ef129f2c6791f5849800d92d477884a16d25088656b8523  s02-acceptance-1711b913398b-20261201T185649Z.json
+e9f62cc45d980aef72871b1976b23d591aea2a19636deed00212f5d3b5af9294  06fddcac86424bed6fd39f80aa05819204ea980eeaa46098ff14256a9100eee7  s02-acceptance-1711b913398b-20261201T185649Z.md
+4fc5c9fc2c9c8add3aa37fc4266518d3a75c770b1b3aab54fd066106250a6d95  e02d447290cef0a147bc9f36e2ebe6c0ea02d3356015972e1fcb52b90c73d6db  s02-acceptance-7ff504cdec45-20261201T184843Z-rls.json
+fe78af4a6cc07eeaeb856c81147b91d03302775dba6c88088aa8618b14b74162  aeba980dbef07c50ea84df380eea527738eef8db641244433576b40d933da0d0  s02-acceptance-7ff504cdec45-20261201T184843Z-rls.md
+521a5f360b69692f82be21253b89a22b9d83898b742787a108c3fef5959ca441  3447c20837e0d7fe9db722e9fb76a3f16200b986fd3c21818f6a93ecd5dc45dd  s02-acceptance-7ff504cdec45-20261201T184843Z.json
+78732e38bf32beefd9bdbc60201687cd0b9025bd85185c1a26f6c16e3e06ba37  5aed3e257addb1fc9f2b513b9a128dfe5d60ca9d7104934a6a20c058cd4365f8  s02-acceptance-7ff504cdec45-20261201T184843Z.md

@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.147"
+version: "1.2.148"
 status: "review"
 author: "Claude"
-updated: "2026-12-01T15:40:00+09:00"
+updated: "2026-12-02T04:10:00+09:00"
 
 
 
@@ -12,6 +12,19 @@ updated: "2026-12-01T15:40:00+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-02 S02-DB focused validation과 AC-02 bundle RLS 측정 복구 (Claude 직접 기록)
+
+- **작업** (task_67af671065e7 / ctx_0fc58f8807e8): registry v1.0.1에서 S02-DB(owner Claude, reviewer Codex)는 `blocked`다. 선행 S01-BE·S01-ST(Codex)가 U2–U5 사용자/실환경 입력을 기다리며 `blocked`다. S02-FE의 선행은 S01 네 장뿐이고, S02-DB를 선행으로 두는 것은 S03-FE다.
+- **수행한 단계**:
+  - 10-28 review slice에서 환경 차단이던 focused 시험을 CPython 3.14.7에서 실행했다(32 passed).
+  - S02 실 PG 파일을 일회용 PostgreSQL 16.2에서 실행했다.
+  - 그 과정에서 AC-02 bundle이 빈 `audit_events` 때문에 항상 `NOT_RUN`인 것을 발견했다. 1711b913은 AC-11 producer의 제품 경로 seed(card 236)를 같은 일회용 DB에 먼저 적용한 뒤, 변경 없는 RLS collector로 측정한다. card 225의 차단 사유였던 `inv_audit_reader` 예외는 card 268/0067로 없어졌다.
+- **검증**:
+  - bundle 7ff504cd는 exit 3·NOT_RUN, 1711b913은 exit 0·PASS다(4/4 clause, RLS unmeasured 0). acceptanceClaim은 false다.
+  - collector 시험 34 passed, api 33, ac11 producer 32, migrations 27, database 22, audit isolation 18, rls collector 33. 변이 4/4 사살.
+  - RLS collector와 baseline blob은 AC-11 pin과 동일하다. Docker를 시작하지 않아 LAN pilot은 건드리지 않았다.
+- **다음 첫 행동/담당**: Codex가 1711b913을 독립 검토한다. hosted Backend lane은 아직 실행되지 않았다. Codex와 사용자가 S01-BE/ST의 U2–U5를 해결해야 S02 체인이 진행된다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-01 IN-6 flag literal 검토와 status 도메인 (Claude 직접 기록)
 
