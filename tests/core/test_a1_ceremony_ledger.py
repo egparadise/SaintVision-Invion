@@ -183,3 +183,25 @@ print(json.dumps(inspect(sys.argv[1], json.loads(Path(sys.argv[2]).read_bytes())
     with pytest.raises(ValueError):
         ledger.record(path, plan, "second", "", plan["newAuthority"]["caPublicKeySHA256"])
     assert ledger.inspect(path, plan)["hold"] == "HOLD_CUSTODY_UNRESOLVED"
+
+
+def test_complete_inspection_after_exact_replay_still_refuses_strict_readback(ceremony):
+    path, plan, _ = ceremony
+    planned_log = plan["checkpoint"]["readback"]["ceremonyLog"]
+    early, *remaining = planned_log["signed"]
+    event = ("stable-early-leaf", early["subject"], early["leafSHA256"])
+    with pytest.raises(ValueError, match="Conflicting ceremony event"):
+        ledger.record(path, plan, *event)
+    ledger.record(path, plan, "key", "", plan["newAuthority"]["caPublicKeySHA256"])
+    ledger.record(path, plan, *event)
+    for leaf in remaining:
+        ledger.record(path, plan, leaf["subject"], leaf["subject"], leaf["leafSHA256"])
+
+    snapshot = ledger.inspect(path, plan)
+    assert snapshot["state"] == "complete"
+    assert snapshot["hold"] == "HOLD_CUSTODY_UNRESOLVED"
+    assert snapshot["conflicts"] == snapshot["reconciled"] == [event]
+    assert snapshot["ceremonyLog"] == {
+        "caKeysCreated": 1, "signed": sorted(planned_log["signed"], key=lambda leaf: leaf["subject"])}
+    with pytest.raises(ValueError, match="Incomplete or conflicting ceremony evidence"):
+        ledger.readback(path, plan)
