@@ -1,10 +1,10 @@
 ---
 doc_id: "HIST-VF-GM-03-20261201-001"
 title: "VF-GM-03 File Explorer 및 inv:// 업로드·버전·오류·부분 실패 UX 구현 및 실브라우저 검증 보고"
-version: "1.0.0"
+version: "1.1.0"
 status: "proposed"
 author: "Gemini"
-updated: "2026-12-01T21:15:00+09:00"
+updated: "2026-12-01T21:30:00+09:00"
 source_of_truth: "Git"
 ---
 
@@ -34,15 +34,17 @@ source_of_truth: "Git"
    - **반응형·키보드 접근성**: `boxSizing: 'border-box'`, `flexWrap: 'wrap'`, `repeat(auto-fit, minmax(min(100%, 260px), 1fr))` 분할 그리드, `overflowWrap: 'anywhere'` 적용으로 390px 창 내부 가로 넘침 0px를 달성하고, 파일 행에 `role="button"`, `tabIndex={0}`, `aria-pressed`, `Enter`/`Space` 키보드 선택을 부여했다.
    - **ACC-09 래칫 보존**: 색상 리터럴 0건, 전역 `var(--color-border-subtle)` `458 / 31` 래칫 100% 보존.
 
-## 3. 실측 검증 결과 (Commit A: `05f034b6a10e3b73db0f26a165dd26d448721aaa`)
+## 3. 실측 검증 결과 (최종 구현 Commit A2: `a6a06506b52138a73354ca800e1b5757092fc900`, 기반 `05f034b6`)
+
+- **호스티드 `desktop-browser` CI 정합 보정 (`a6a06506`)**: `tests/integration/test_desktop_browser.py`의 `test_browser_real_catalogue_owner_scope_and_revocation`이 `401` 위조 토큰 조회 실패 시 `'저장소 조회에 실패'` 한국어 문구를 검증함에 따라, `InvFileExplorer.tsx`의 목록·URI 해석·페이지네이션 오류 메시지에 정본 한국어 접두사(`저장소 조회에 실패했습니다.` / `파일을 조회할 수 없습니다.` / `다음 목록 조회에 실패했습니다.`)와 RFC 9457 `ProblemDetails` 상세(`[status code] detail`)를 함께 보존하고 단위 회귀를 추가했다.
 
 | 검증 항목 | 명령 | 결과 | 핵심 수치 |
 | --- | --- | --- | --- |
 | 웹 Lint / 계약 / 타입 / 빌드 | `cd apps/web && npm run lint && npm run contracts:check && npx tsc -b && npm run build` | exit `0` | 0 warnings, 41 API types, 298 modules |
-| Vitest (VF-GM-03 + 기존 DOM + ACC-09 + ProblemCode) | `npx vitest run tests/vf-gm-03-file-explorer-ux.test.tsx tests/inv-file-explorer-dom.test.tsx tests/fabric-observation.test.tsx tests/acc09-contrast-tokens.test.tsx tests/fixture-problem-codes-integrity.test.ts tests/accessibility-status-and-guards.test.tsx` | exit `0` | 6 files / 108 passed (`border-subtle` `458/31`) |
+| Vitest (VF-GM-03 + 기존 DOM + ACC-09 + ProblemCode) | `npx vitest run tests/vf-gm-03-file-explorer-ux.test.tsx tests/inv-file-explorer-dom.test.tsx tests/fabric-observation.test.tsx tests/acc09-contrast-tokens.test.tsx tests/fixture-problem-codes-integrity.test.ts` | exit `0` | 5 files / 93 passed (`vf-gm-03` 6/6, `border-subtle` `458/31`) |
 | Python 라우트·무결성·계약 게이트 | `pytest -p no:typeguard tests/test_route_coverage.py` + `check_frontend_integrity.py` + `check_contract_bindings.py` | exit `0` | 41 passed, 0 violations, 57 fixtures |
-| 단독 제품 진입점 실브라우저 (`05f034b6`, `cleanCheckout=true`) | `python tools/verify_vf_gm_03_file_explorer_browser.py --run-context standalone-vf-gm-03-on-bdac371d --output docs/vault/30_Development/Evidence/vf-gm-03/vf-gm-03-file-explorer-evidence.json` | exit `0` | 10 Draft 2020-12 스키마 검증(실시간 POST 5건), `v1.0.0→v2.0.0` 파일 피커·503 동일 Idempotency-Key 재시도·키 회전, `409 GRAPH-0002`·`403 AUTH-0030`, 부분 실패 2종(`resolve+replica 503` 재조회 복구, `POST 201+refresh 503` 보존), `1280/1440/390` 내부 넘침 `0px`, Dark `5.78:1` / Light `5.02:1` |
-| 4-PR 격리 결합 실브라우저 (`dafd942d` = `05f034b6` + PR #419 `387a3599` + PR #420 `b289c365` + PR #421 `3eaa0580`, 충돌 0건, `cleanCheckout=true`) | `python tools/verify_vf_gm_03_file_explorer_browser.py --require-mobile-desktop-window-fit --run-context isolated-combined-vfgm03-05f034b6-plus-pr419-pr420-pr421 --output docs/vault/30_Development/Evidence/vf-gm-03/vf-gm-03-combined-pr419-pr420-pr421-390px-evidence.json` + 결합 `tsc -b` + Vitest 52/52 | exit `0` | 충돌 0건, `390x844` `docScrollWidth=390`, `windowRect=16..374 (width=358)`, `rootOverflowPx=0`, Dark `5.78:1` / Light `5.02:1` |
+| 단독 제품 진입점 실브라우저 (`a6a06506`, `cleanCheckout=true`) | `python tools/verify_vf_gm_03_file_explorer_browser.py --run-context standalone-vf-gm-03-r1-on-bdac371d --output docs/vault/30_Development/Evidence/vf-gm-03/vf-gm-03-file-explorer-evidence.json` | exit `0` | 10 Draft 2020-12 스키마 검증(실시간 POST 5건), `v1.0.0→v2.0.0` 파일 피커·503 동일 Idempotency-Key 재시도·키 회전, `409 GRAPH-0002`·`403 AUTH-0030`, 부분 실패 2종(`resolve+replica 503` 재조회 복구, `POST 201+refresh 503` 보존), `1280/1440/390` 내부 넘침 `0px`, Dark `5.78:1` / Light `5.02:1` |
+| 4-PR 격리 결합 실브라우저 (`9527447a` = `a6a06506` + PR #419 `387a3599` + PR #420 `b289c365` + PR #421 `3eaa0580`, 충돌 0건, `cleanCheckout=true`) | `python tools/verify_vf_gm_03_file_explorer_browser.py --require-mobile-desktop-window-fit --run-context isolated-combined-vfgm03-r1-plus-pr419-pr420-pr421 --output docs/vault/30_Development/Evidence/vf-gm-03/vf-gm-03-combined-pr419-pr420-pr421-390px-evidence.json` | exit `0` | 충돌 0건, `390x844` `docScrollWidth=390`, `windowRect=16..374 (width=358)`, `rootOverflowPx=0`, Dark `5.78:1` / Light `5.02:1` |
 
 - **검증기 SHA-256 (`tools/verify_vf_gm_03_file_explorer_browser.py`)**: `0ae413edb2665196747f537f99588be35825cdf37bab47d6247e43611e4f858c`.
 - **검증 경계**: `mockContractOnly: true`, `realUserOrHardwareAcceptance: false`.

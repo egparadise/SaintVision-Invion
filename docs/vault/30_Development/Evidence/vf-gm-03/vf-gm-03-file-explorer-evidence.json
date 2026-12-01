@@ -2,18 +2,18 @@
   "schemaVersion": "1.0.0",
   "scope": "vf-gm-03-file-explorer-inv-ux",
   "cardId": "VF-GM-03",
-  "generatedAtUtc": "2026-12-01T12:14:00.331785+00:00",
+  "generatedAtUtc": "2026-12-01T12:29:03.505518+00:00",
   "status": "PASS_MOCK_CONTRACT_BROWSER_VERIFICATION",
   "mockContractOnly": true,
   "realUserOrHardwareAcceptance": false,
   "provenance": {
-    "sourceRevision": "05f034b6a10e3b73db0f26a165dd26d448721aaa",
+    "sourceRevision": "a6a06506b52138a73354ca800e1b5757092fc900",
     "cleanCheckout": true,
     "dirtyPaths": [],
     "toolPath": "tools/verify_vf_gm_03_file_explorer_browser.py",
     "toolSha256": "0ae413edb2665196747f537f99588be35825cdf37bab47d6247e43611e4f858c",
     "productEntryPath": "apps/web/index.html -> apps/web/src/main.tsx -> apps/web/src/app/App.tsx -> DesktopShell -> InvFileExplorer",
-    "runContext": "standalone-vf-gm-03-on-bdac371d"
+    "runContext": "standalone-vf-gm-03-r1-on-bdac371d"
   },
   "validatedSchemas": [
     "contracts/contribution-page-response.schema.json",
