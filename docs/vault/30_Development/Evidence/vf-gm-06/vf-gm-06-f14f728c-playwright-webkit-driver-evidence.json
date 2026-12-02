@@ -1,0 +1,665 @@
+{
+  "schemaVersion": "vf-gm-06-strict-csp-browser-matrix-v2",
+  "generatedAtUtc": "2026-12-02T01:19:29.561623Z",
+  "honestyBoundary": {
+    "mockContractOnly": true,
+    "disposableLoopbackTls": true,
+    "realUserOrHardwareAcceptance": false,
+    "vfGm06Accepted": false
+  },
+  "provenance": {
+    "sourceRevision": "f14f728c1f3852c885e151ddf90c766908341862",
+    "cleanCheckout": true,
+    "dirtyPaths": [],
+    "verifierPath": "tools/verify_vf_gm_06_browser_matrix_https.py",
+    "verifierSha256": "3e633b3be77db737a313cfb9919ae0c092db5e221327c994a30366352e391a29",
+    "cspSha256": "8347a787b010c7769d10bd22e68d7bdb93ec8fcf6ba0925565600f127eaef966",
+    "distFileCount": 14,
+    "distSha256": {
+      "assets/icons-DVYUNEhE.js": "94f3f917fa843a4e312937688a83f400ea3d5617d1f1e1f36d6bc643f78ffa9e",
+      "assets/icons-DVYUNEhE.js.map": "bdc634b37b1574e46b91990a227c6ecf862e6364ec9219a524c88741ee294ea3",
+      "assets/index-DZXdWX46.js": "69dac7a40f3d7af867b1199a7e229585f7fda07c40069f46dcf5cbcbd463f465",
+      "assets/index-DZXdWX46.js.map": "4e69d8c3bd84b318a62e1c116b0ef0b4c0fc18468d0e252062b61149f37a137d",
+      "assets/index-GlV21sf1.css": "c733c091c8491b419557f7285d489b304a30bda306a10561654a38f86562f4b6",
+      "assets/query-DtERyQJL.js": "3a24ebe459ff24b83ef333288347529de609b65f1c25d5c5b74f2f8b20e2904d",
+      "assets/query-DtERyQJL.js.map": "d584967ed9a938c701324896050b1db23187d2a79840fe5fac55791a2eafc500",
+      "assets/vendor-CYSfZuHu.js": "d967cddbe86b7822415ceafb696d97dea5a491621955cb4127e0f3f96e5497eb",
+      "assets/vendor-CYSfZuHu.js.map": "037070c1858eff839f466f2431a724493a80f81c8f47484c4c6c21698885d15e",
+      "auth-config.js": "5b9a14cc56ea56e4ae58359adbc17de4a1ee2d9ca3da04973fb4f144f42a60e1",
+      "favicon.svg": "14f298462f0d041e104739b5aa6b398c49314d9b77f46ac50592afcbbe226b44",
+      "index.html": "3f6b11079c31113e361e24efe0e8985750ff87cba7dfa91dec04d6a96f2feede",
+      "manifest.json": "90e83cf461169b000c259e58baf7ef5f602673a99ce380371e447d1307cba79c",
+      "sw.js": "62a0489fbf4668535e37f4dba62ad95bc9df8f6beafdb93f30149a42f5916afa"
+    },
+    "platform": "win32"
+  },
+  "testCertificateHandling": {
+    "ephemeralCertificate": "Throwaway ECDSA P-256 self-signed leaf certificate for localhost / 127.0.0.1 generated inside a per-run TemporaryDirectory and removed on exit; never installed in OS or browser trust stores.",
+    "unknownCaFailClosed": "Verified independently at the Python TLS transport layer (transportLayer.unknownCaFailClosed.rejected == true) using system default trust roots.",
+    "chromiumBlink": "Leaf SPKI pin only via --ignore-certificate-errors-spki-list=<base64-sha256-spki> (no blanket ignore_https_errors).",
+    "firefoxGecko": "BiDi session capability acceptInsecureCerts=true scoped to a throwaway headless profile for the ephemeral loopback port (Windows NSS certutil absent).",
+    "playwrightWebkit": "Context option ignore_https_errors=true scoped to the disposable Playwright WebKit context because Playwright WebKit exposes no SPKI-pin CLI switch; weaker than Chromium SPKI pin and does not verify macOS/iOS Safari trust store, network stack, ITP, or Safari Service Worker policy."
+  },
+  "distDir": "<checkout>\\apps\\web\\dist",
+  "discoveredBrowsers": {
+    "chrome": {
+      "label": "Google Chrome (Blink)",
+      "engine": "blink",
+      "driver": "playwright-chromium",
+      "executablePath": "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+      "installed": true
+    },
+    "edge": {
+      "label": "Microsoft Edge (Blink)",
+      "engine": "blink",
+      "driver": "playwright-chromium",
+      "executablePath": "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+      "installed": true
+    },
+    "chromium": {
+      "label": "Playwright Chromium (Blink)",
+      "engine": "blink",
+      "driver": "playwright-chromium",
+      "executablePath": null,
+      "installed": false
+    },
+    "firefox": {
+      "label": "Mozilla Firefox (Gecko)",
+      "engine": "gecko",
+      "driver": "webdriver-bidi",
+      "playwrightPatchedBinaryInstalled": false,
+      "executablePath": "C:\\Program Files\\Mozilla Firefox\\firefox.exe",
+      "installed": true
+    },
+    "webkit": {
+      "label": "Playwright WebKit (engine only, not Safari)",
+      "engine": "webkit",
+      "driver": "playwright-webkit",
+      "coverageScope": "webkit-engine-only-not-safari",
+      "executablePath": "<PLAYWRIGHT_BROWSERS_PATH>\\webkit-2359\\Playwright.exe",
+      "installed": true
+    }
+  },
+  "transportLayer": {
+    "httpHealthz": {
+      "status": 200,
+      "body": "OK"
+    },
+    "httpToHttpsRedirect": {
+      "status": 301,
+      "location": "https://127.0.0.1:60846/studio",
+      "pass": true
+    },
+    "tlsNegotiation": {
+      "version": "TLSv1.3",
+      "cipher": "TLS_AES_256_GCM_SHA384",
+      "pass": true
+    },
+    "unknownCaFailClosed": {
+      "rejected": true,
+      "error": "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: self signed certificate (_ssl.c:1007)"
+    },
+    "headersParity": {
+      "indexHtml": {
+        "status": 200,
+        "contentType": "text/html; charset=utf-8",
+        "cacheControl": "no-cache, no-store, must-revalidate",
+        "hsts": "max-age=31536000; includeSubDomains",
+        "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' https://idp.sv.lan; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self';",
+        "xContentTypeOptions": "nosniff",
+        "xFrameOptions": "DENY"
+      },
+      "authConfig": {
+        "status": 200,
+        "contentType": "application/javascript; charset=utf-8",
+        "cacheControl": "no-cache, no-store, must-revalidate",
+        "hsts": "max-age=31536000; includeSubDomains",
+        "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' https://idp.sv.lan; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self';",
+        "xContentTypeOptions": "nosniff",
+        "xFrameOptions": "DENY"
+      },
+      "callback": {
+        "status": 200,
+        "contentType": "text/html; charset=utf-8",
+        "cacheControl": "no-store",
+        "hsts": "max-age=31536000; includeSubDomains",
+        "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' https://idp.sv.lan; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self';",
+        "xContentTypeOptions": "nosniff",
+        "xFrameOptions": "DENY"
+      },
+      "swJs": {
+        "status": 200,
+        "contentType": "application/javascript",
+        "cacheControl": null,
+        "hsts": "max-age=31536000; includeSubDomains",
+        "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' https://idp.sv.lan; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self';",
+        "xContentTypeOptions": "nosniff",
+        "xFrameOptions": "DENY"
+      },
+      "manifestJson": {
+        "status": 200,
+        "contentType": "application/json",
+        "cacheControl": null,
+        "hsts": "max-age=31536000; includeSubDomains",
+        "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' https://idp.sv.lan; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self';",
+        "xContentTypeOptions": "nosniff",
+        "xFrameOptions": "DENY"
+      },
+      "faviconSvg": {
+        "status": 200,
+        "contentType": "image/svg+xml",
+        "cacheControl": null,
+        "hsts": "max-age=31536000; includeSubDomains",
+        "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' https://idp.sv.lan; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self';",
+        "xContentTypeOptions": "nosniff",
+        "xFrameOptions": "DENY"
+      },
+      "hashedAsset": {
+        "status": 200,
+        "contentType": "application/javascript",
+        "cacheControl": "public, immutable",
+        "hsts": "max-age=31536000; includeSubDomains",
+        "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' https://idp.sv.lan; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self';",
+        "xContentTypeOptions": "nosniff",
+        "xFrameOptions": "DENY"
+      },
+      "missingStaticJs": {
+        "status": 404,
+        "cacheControl": null,
+        "hsts": "max-age=31536000; includeSubDomains",
+        "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' https://idp.sv.lan; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self';",
+        "bodySnippet": "Static file not found"
+      },
+      "fixtureError404": {
+        "status": 404,
+        "cacheControl": "no-store",
+        "hsts": "max-age=31536000; includeSubDomains",
+        "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' https://idp.sv.lan; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self';",
+        "bodySnippet": "{\"type\": \"about:blank\", \"title\": \"Not Found\", \"status\": 404, \"code\": \"FIXTURE-404\", \"category\": \"FIXTURE\", \"detail\": \"Fixture 404 preserved\", \"retryable\": false"
+      },
+      "fixtureError503": {
+        "status": 503,
+        "cacheControl": "no-store",
+        "hsts": "max-age=31536000; includeSubDomains",
+        "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' https://idp.sv.lan; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self';",
+        "bodySnippet": "{\"type\": \"about:blank\", \"title\": \"Service Unavailable\", \"status\": 503, \"code\": \"not_ready\", \"category\": \"SYS\", \"detail\": \"Fixture 503 preserved\", \"retryable\": t"
+      }
+    }
+  },
+  "browserMatrix": {
+    "chrome": {
+      "browser": "chrome",
+      "driver": "playwright-chromium",
+      "executablePath": "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+      "tlsPinMode": "spki-pin-only (--ignore-certificate-errors-spki-list)",
+      "version": "158.0.8127.37",
+      "strictPortalCspFullMatrix": {
+        "profile": "deploy/intranet/portal/security-headers.conf",
+        "whiteScreened": false,
+        "loginUi": {
+          "rootHtmlLength": 670,
+          "h1VisibleSize": [
+            416,
+            48
+          ],
+          "loginBtnVisibleSize": [
+            168,
+            37
+          ],
+          "loginBtnBg": "rgb(29, 78, 216)"
+        },
+        "pkceExchanges": [
+          "valid_pkce_s256"
+        ],
+        "storageAndServiceWorker": {
+          "localStorageLength": 0,
+          "sessionStorageLength": 0,
+          "cacheKeys": [
+            "saintvision-portal-static-v2"
+          ],
+          "cacheEntries": {
+            "saintvision-portal-static-v2": [
+              "/assets/index-DZXdWX46.js",
+              "/assets/index-GlV21sf1.css",
+              "/assets/query-DtERyQJL.js",
+              "/assets/vendor-CYSfZuHu.js",
+              "/favicon.svg",
+              "/manifest.json"
+            ]
+          },
+          "serviceWorkers": [
+            {
+              "scope": "/",
+              "hasActive": true,
+              "hasWaiting": false,
+              "hasInstalling": false
+            }
+          ]
+        },
+        "forbiddenCachedPaths": [],
+        "httpErrors4xx5xx": [],
+        "s11ReleaseCandidate": {
+          "unexposedNoticeVisible": true,
+          "headerPointerIntercepted": false,
+          "rollbackExecuted": true
+        },
+        "s12IntranetDeployment": {
+          "unexposedNoticeVisible": true,
+          "headerPointerIntercepted": false,
+          "releaseManifestApiHits": 1,
+          "releaseManifestDetailApiHits": 1,
+          "serverReleaseIdRendered": true
+        },
+        "webDesktop": {
+          "darkMetrics": {
+            "theme": "dark",
+            "bodyContrast": 18.59,
+            "docScrollWidth": 1440,
+            "innerWidth": 1440,
+            "dialogStyle": {
+              "position": "absolute",
+              "backgroundColor": "rgb(17, 24, 39)",
+              "widthPx": 920,
+              "heightPx": 600
+            }
+          },
+          "lightMetrics": {
+            "theme": "light",
+            "bodyContrast": 17.06,
+            "docScrollWidth": 1440,
+            "innerWidth": 1440,
+            "dialogStyle": {
+              "position": "absolute",
+              "backgroundColor": "rgb(255, 255, 255)",
+              "widthPx": 920,
+              "heightPx": 600
+            }
+          },
+          "mobile390Metrics": {
+            "theme": "dark",
+            "bodyContrast": 18.59,
+            "docScrollWidth": 390,
+            "innerWidth": 390,
+            "dialogStyle": {
+              "position": "absolute",
+              "backgroundColor": "rgb(17, 24, 39)",
+              "widthPx": 358,
+              "heightPx": 600
+            }
+          },
+          "mobileZeroOverflow": true,
+          "vfGm02NodeCertApiHits": 1,
+          "vfGm02Observed": true,
+          "vfGm03StorageApiHits": 1,
+          "vfGm03Observed": true,
+          "vfGm04ModelStudioVisible": true,
+          "vfGm05TerminalTicketPosts": 1,
+          "vfGm05RealWssHandshakes": [
+            {
+              "path": "/v1/workspaces/wsp_vfgm06_win01/terminals/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+              "subprotocol": "inv-terminal-v1",
+              "sessionId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+              "ticketVerified": true
+            }
+          ]
+        },
+        "cspViolationCount": 0,
+        "cspViolationsByDirective": {},
+        "cspViolationsSample": [],
+        "scriptCspViolations": 0,
+        "styleCspViolations": 0,
+        "pageErrors": [],
+        "consoleErrors": [],
+        "passed": true
+      }
+    },
+    "edge": {
+      "browser": "edge",
+      "driver": "playwright-chromium",
+      "executablePath": "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+      "tlsPinMode": "spki-pin-only (--ignore-certificate-errors-spki-list)",
+      "version": "158.0.4370.45",
+      "strictPortalCspFullMatrix": {
+        "profile": "deploy/intranet/portal/security-headers.conf",
+        "whiteScreened": false,
+        "loginUi": {
+          "rootHtmlLength": 670,
+          "h1VisibleSize": [
+            416,
+            48
+          ],
+          "loginBtnVisibleSize": [
+            168,
+            37
+          ],
+          "loginBtnBg": "rgb(29, 78, 216)"
+        },
+        "pkceExchanges": [
+          "valid_pkce_s256"
+        ],
+        "storageAndServiceWorker": {
+          "localStorageLength": 0,
+          "sessionStorageLength": 0,
+          "cacheKeys": [
+            "saintvision-portal-static-v2"
+          ],
+          "cacheEntries": {
+            "saintvision-portal-static-v2": [
+              "/assets/index-DZXdWX46.js",
+              "/assets/index-GlV21sf1.css",
+              "/assets/query-DtERyQJL.js",
+              "/assets/vendor-CYSfZuHu.js",
+              "/favicon.svg",
+              "/manifest.json"
+            ]
+          },
+          "serviceWorkers": [
+            {
+              "scope": "/",
+              "hasActive": true,
+              "hasWaiting": false,
+              "hasInstalling": false
+            }
+          ]
+        },
+        "forbiddenCachedPaths": [],
+        "httpErrors4xx5xx": [],
+        "s11ReleaseCandidate": {
+          "unexposedNoticeVisible": true,
+          "headerPointerIntercepted": false,
+          "rollbackExecuted": true
+        },
+        "s12IntranetDeployment": {
+          "unexposedNoticeVisible": true,
+          "headerPointerIntercepted": false,
+          "releaseManifestApiHits": 1,
+          "releaseManifestDetailApiHits": 1,
+          "serverReleaseIdRendered": true
+        },
+        "webDesktop": {
+          "darkMetrics": {
+            "theme": "dark",
+            "bodyContrast": 18.59,
+            "docScrollWidth": 1440,
+            "innerWidth": 1440,
+            "dialogStyle": {
+              "position": "absolute",
+              "backgroundColor": "rgb(17, 24, 39)",
+              "widthPx": 920,
+              "heightPx": 600
+            }
+          },
+          "lightMetrics": {
+            "theme": "light",
+            "bodyContrast": 17.06,
+            "docScrollWidth": 1440,
+            "innerWidth": 1440,
+            "dialogStyle": {
+              "position": "absolute",
+              "backgroundColor": "rgb(255, 255, 255)",
+              "widthPx": 920,
+              "heightPx": 600
+            }
+          },
+          "mobile390Metrics": {
+            "theme": "dark",
+            "bodyContrast": 18.59,
+            "docScrollWidth": 390,
+            "innerWidth": 390,
+            "dialogStyle": {
+              "position": "absolute",
+              "backgroundColor": "rgb(17, 24, 39)",
+              "widthPx": 358,
+              "heightPx": 600
+            }
+          },
+          "mobileZeroOverflow": true,
+          "vfGm02NodeCertApiHits": 1,
+          "vfGm02Observed": true,
+          "vfGm03StorageApiHits": 1,
+          "vfGm03Observed": true,
+          "vfGm04ModelStudioVisible": true,
+          "vfGm05TerminalTicketPosts": 1,
+          "vfGm05RealWssHandshakes": [
+            {
+              "path": "/v1/workspaces/wsp_vfgm06_win01/terminals/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+              "subprotocol": "inv-terminal-v1",
+              "sessionId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+              "ticketVerified": true
+            }
+          ]
+        },
+        "cspViolationCount": 0,
+        "cspViolationsByDirective": {},
+        "cspViolationsSample": [],
+        "scriptCspViolations": 0,
+        "styleCspViolations": 0,
+        "pageErrors": [],
+        "consoleErrors": [],
+        "passed": true
+      }
+    },
+    "firefox": {
+      "browser": "firefox",
+      "executablePath": "C:\\Program Files\\Mozilla Firefox\\firefox.exe",
+      "driver": "native-w3c-webdriver-bidi",
+      "tlsPinMode": "bidi-acceptInsecureCerts-ephemeral-loopback (Windows NSS certutil absent; unknown-CA rejection verified separately in transport check)",
+      "version": "Firefox/127.0",
+      "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:127.0) Gecko/20100101 Firefox/127.0",
+      "strictPortalCspFullMatrix": {
+        "profile": "deploy/intranet/portal/security-headers.conf",
+        "whiteScreened": false,
+        "loginUi": {
+          "rootHtmlLength": 670,
+          "h1VisibleSize": [
+            416,
+            36
+          ]
+        },
+        "pkceExchanges": [
+          "valid_pkce_s256"
+        ],
+        "storageAfterLogin": {
+          "localStorageLength": 0,
+          "sessionStorageLength": 0
+        },
+        "serverNotFoundPaths": [],
+        "s11ReleaseCandidate": {
+          "unexposedNoticeVisible": true,
+          "rollbackExecuted": true
+        },
+        "s12IntranetDeployment": {
+          "unexposedNoticeVisible": true,
+          "releaseManifestApiHits": 1,
+          "releaseManifestDetailApiHits": 1,
+          "serverReleaseIdRendered": true
+        },
+        "webDesktop": {
+          "desktopMetrics": {
+            "theme": "dark",
+            "bodyContrast": 18.59,
+            "docScrollWidth": 1440,
+            "innerWidth": 1440,
+            "dialogStyle": {
+              "position": "absolute",
+              "backgroundColor": "rgb(17, 24, 39)",
+              "widthPx": 920,
+              "heightPx": 600
+            }
+          },
+          "mobile390Metrics": {
+            "docScrollWidth": 390,
+            "innerWidth": 390
+          },
+          "mobileZeroOverflow": true,
+          "vfGm02NodeCertApiHits": 1,
+          "vfGm03StorageApiHits": 1,
+          "vfGm05TerminalTicketPosts": 1,
+          "vfGm05RealWssHandshakes": [
+            {
+              "path": "/v1/workspaces/wsp_vfgm06_win01/terminals/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+              "subprotocol": "inv-terminal-v1",
+              "sessionId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+              "ticketVerified": true
+            }
+          ]
+        },
+        "cspViolationCount": 0,
+        "cspViolationsByDirective": {},
+        "cspViolationsSample": [],
+        "scriptCspViolations": 0,
+        "styleCspViolations": 0,
+        "logErrors": [],
+        "passed": true
+      }
+    },
+    "webkit": {
+      "browser": "webkit",
+      "driver": "playwright-webkit",
+      "executablePath": "<PLAYWRIGHT_BROWSERS_PATH>\\webkit-2359\\Playwright.exe",
+      "tlsPinMode": "ignore_https_errors-ephemeral-loopback (Playwright WebKit has no SPKI-pin switch; weaker than Chromium SPKI pin; unknown-CA fail-closed verified separately in transportLayer.unknownCaFailClosed)",
+      "coverageBoundary": "Playwright WebKit engine only (not macOS/iOS Safari app, OS CA trust store, ITP, or Safari Service Worker lifecycle)",
+      "version": "26.6",
+      "strictPortalCspFullMatrix": {
+        "profile": "deploy/intranet/portal/security-headers.conf",
+        "whiteScreened": false,
+        "loginUi": {
+          "rootHtmlLength": 670,
+          "h1VisibleSize": [
+            416,
+            48
+          ],
+          "loginBtnVisibleSize": [
+            168,
+            37
+          ],
+          "loginBtnBg": "rgb(29, 78, 216)"
+        },
+        "pkceExchanges": [
+          "valid_pkce_s256"
+        ],
+        "storageAndServiceWorker": {
+          "localStorageLength": 0,
+          "sessionStorageLength": 0,
+          "cacheKeys": [
+            "saintvision-portal-static-v2"
+          ],
+          "cacheEntries": {
+            "saintvision-portal-static-v2": [
+              "/assets/index-DZXdWX46.js",
+              "/assets/index-GlV21sf1.css",
+              "/assets/query-DtERyQJL.js",
+              "/assets/vendor-CYSfZuHu.js",
+              "/favicon.svg",
+              "/manifest.json"
+            ]
+          },
+          "serviceWorkers": [
+            {
+              "scope": "/",
+              "hasActive": true,
+              "hasWaiting": false,
+              "hasInstalling": false
+            }
+          ]
+        },
+        "forbiddenCachedPaths": [],
+        "httpErrors4xx5xx": [],
+        "s11ReleaseCandidate": {
+          "unexposedNoticeVisible": true,
+          "headerPointerIntercepted": false,
+          "rollbackExecuted": true
+        },
+        "s12IntranetDeployment": {
+          "unexposedNoticeVisible": true,
+          "headerPointerIntercepted": false,
+          "releaseManifestApiHits": 1,
+          "releaseManifestDetailApiHits": 1,
+          "serverReleaseIdRendered": true
+        },
+        "webDesktop": {
+          "darkMetrics": {
+            "theme": "dark",
+            "bodyContrast": 18.59,
+            "docScrollWidth": 1440,
+            "innerWidth": 1440,
+            "dialogStyle": {
+              "position": "absolute",
+              "backgroundColor": "rgb(17, 24, 39)",
+              "widthPx": 920,
+              "heightPx": 600
+            }
+          },
+          "lightMetrics": {
+            "theme": "light",
+            "bodyContrast": 17.06,
+            "docScrollWidth": 1440,
+            "innerWidth": 1440,
+            "dialogStyle": {
+              "position": "absolute",
+              "backgroundColor": "rgb(255, 255, 255)",
+              "widthPx": 920,
+              "heightPx": 600
+            }
+          },
+          "mobile390Metrics": {
+            "theme": "dark",
+            "bodyContrast": 18.59,
+            "docScrollWidth": 390,
+            "innerWidth": 390,
+            "dialogStyle": {
+              "position": "absolute",
+              "backgroundColor": "rgb(17, 24, 39)",
+              "widthPx": 358,
+              "heightPx": 600
+            }
+          },
+          "mobileZeroOverflow": true,
+          "vfGm02NodeCertApiHits": 2,
+          "vfGm02Observed": true,
+          "vfGm03StorageApiHits": 1,
+          "vfGm03Observed": true,
+          "vfGm04ModelStudioVisible": true,
+          "vfGm05TerminalTicketPosts": 1,
+          "vfGm05RealWssHandshakes": [
+            {
+              "path": "/v1/workspaces/wsp_vfgm06_win01/terminals/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+              "subprotocol": "inv-terminal-v1",
+              "sessionId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+              "ticketVerified": true
+            }
+          ]
+        },
+        "cspViolationCount": 0,
+        "cspViolationsByDirective": {},
+        "cspViolationsSample": [],
+        "scriptCspViolations": 0,
+        "styleCspViolations": 0,
+        "pageErrors": [],
+        "consoleErrors": [],
+        "passed": true
+      }
+    }
+  },
+  "summary": {
+    "requestedBrowsers": [
+      "chrome",
+      "edge",
+      "firefox",
+      "webkit"
+    ],
+    "executedBrowserCount": 4,
+    "executedBrowsers": [
+      "chrome:158.0.8127.37",
+      "edge:158.0.4370.45",
+      "firefox:Firefox/127.0",
+      "webkit:26.6"
+    ],
+    "requestedUnavailableBrowsers": [],
+    "unexecutedEngines": [],
+    "transportLayerPassed": true,
+    "strictPortalCspAllExecutedBrowsersPassed": true,
+    "requestedCoverageComplete": true,
+    "strictPortalCspBlockingBrowsers": []
+  }
+}
