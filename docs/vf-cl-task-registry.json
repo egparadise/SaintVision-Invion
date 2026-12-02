@@ -1,5 +1,5 @@
 {
- "version": "1.6.5",
+ "version": "1.6.6",
  "source": "ROADMAP-VIRTUAL-COMPUTER-001@1.0.0",
  "track": "VF-CL",
  "owner": "Claude",
@@ -177,15 +177,15 @@
      ]
     }
    ],
-   "ciVerifiedNote": "Run 41792498330 explicitly dispatched .github/workflows/s12-acceptance-evidence.yml at exact landed head fd1530d9b46e6b90a708daa59b4394599684309a on refs/heads/integration/all-agents-unified. Its unprivileged producer ran tools/collect_s12_acceptance_evidence.py and shape-checked the S12 evidence bundle, then the dispatch-only OIDC job created the authoritative VF-CL-04 receipt, signed it through GitHub artifact attestation, and verified the Sigstore identity, workflow, branch, head SHA, and exact receipt bytes. Codex root and Claude independently downloaded the receipt and bundle and re-ran tools/verify_vf_cl_ci_attestation.py with the same exact expectations; each returned VERIFIED. Claude's negative expected-head ad0132b35d7216552bbe929730562819af15e3bd was refused with exit 2. This proves the card's hosted CI derivation only. It does not grant operational acceptance or change the 48-task score.",
+   "ciVerifiedNote": "Run 46819299476 explicitly dispatched .github/workflows/s12-acceptance-evidence.yml at exact landed head bdac371d22a32fa208052e2ce7f17a02dee5577f on refs/heads/integration/all-agents-unified. Its unprivileged producer ran tools/collect_s12_acceptance_evidence.py and shape-checked the S12 evidence bundle, then the dispatch-only OIDC job created the authoritative VF-CL-04 receipt, signed it through GitHub artifact attestation, and verified the Sigstore identity, workflow, branch, head SHA, and exact receipt bytes. Codex root and Claude independently downloaded the receipt and bundle and re-ran tools/verify_vf_cl_ci_attestation.py with the same exact expectations; each returned VERIFIED. Claude's negative expected-head ad0132b35d7216552bbe929730562819af15e3bd was refused with exit 2. This proves the card's hosted CI derivation only. It does not grant operational acceptance or change the 48-task score.",
    "ciVerifiedAttestation": {
-    "runId": "41792498330",
-    "headSha": "fd1530d9b46e6b90a708daa59b4394599684309a",
+    "runId": "46819299476",
+    "headSha": "bdac371d22a32fa208052e2ce7f17a02dee5577f",
     "headRef": "refs/heads/integration/all-agents-unified",
     "evidenceArtifact": {
-     "id": "13304081651",
-     "digest": "sha256:87bcbda1e0a98e5869bbca1719ab2b34557d0012bfa8a354b3dfa1b1e878b4a3",
-     "expiresAt": "2026-12-04T07:29:03Z"
+     "id": "15575800051",
+     "digest": "sha256:2c30c455a5e69d10a4c4970ea4fb218100e9ae85a23513c0b48c228bcbdec510",
+     "expiresAt": "2027-01-01T05:45:04Z"
     },
     "receipt": "docs/vf-cl-ci-receipts/VF-CL-04.json",
     "bundle": "docs/vf-cl-ci-attestations/VF-CL-04.bundle.json"

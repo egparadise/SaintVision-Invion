@@ -169,13 +169,13 @@
   "VF-CL-04": {
    "impliesImplemented": true,
    "impliesCiVerified": true,
-   "whyCiVerified": "Run 41792498330 produced the exact-head receipt named by ciVerifiedAttestation in CI, signed it with the dispatch-only GitHub OIDC identity, and verified the receipt bytes, workflow, branch, repository and head through Sigstore. The tracked receipt and bundle make the claim independently re-checkable until the named evidence artifact expires; this proves hosted CI derivation only and does not grant operational acceptance.",
+   "whyCiVerified": "Run 46819299476 produced the exact-head receipt named by ciVerifiedAttestation in CI, signed it with the dispatch-only GitHub OIDC identity, and verified the receipt bytes, workflow, branch, repository and head through Sigstore. The tracked receipt and bundle make the claim independently re-checkable until the named evidence artifact expires; this proves hosted CI derivation only and does not grant operational acceptance.",
    "ciVerifiedAttestation": {
     "receiptPath": "docs/vf-cl-ci-receipts/VF-CL-04.json",
     "bundlePath": "docs/vf-cl-ci-attestations/VF-CL-04.bundle.json",
     "repository": "egparadise/SaintVision-Invion",
     "workflowPath": ".github/workflows/s12-acceptance-evidence.yml",
-    "headSha": "fd1530d9b46e6b90a708daa59b4394599684309a",
+    "headSha": "bdac371d22a32fa208052e2ce7f17a02dee5577f",
     "headRef": "refs/heads/integration/all-agents-unified"
    },
    "ciVerifiedChecks": [
