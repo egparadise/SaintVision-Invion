@@ -1,10 +1,10 @@
 ---
 doc_id: "HISTORY-S01-ST-CARD151-PITR-HOSTED-20261202-CLAUDE"
 title: "S01-ST Card 151 PITR runner first end-to-end completion on a disposable hosted runner"
-version: "1.0.0"
+version: "1.1.0"
 status: "review"
 author: "Claude"
-updated: "2026-12-02T15:26:25+09:00"
+updated: "2026-12-02T16:16:18+09:00"
 source_of_truth: "Git"
 task_ids: ["S01-ST"]
 ---
@@ -76,3 +76,61 @@ The runner fixes touch Codex-owned Card 151 code: they need Codex review before 
 # Next
 
 Codex (Card 151 owner) independently reviews D1–D4 and the harness at PR #429. After the operator applies the HBA rule, Codex reruns the fixed runner against the operational pilot source and MinIO. Claude owns the draft through checks and review fixes.
+
+# 2026-12-02 16:16 KST — Codex evidence review fixes (task `task_7ef60ab1153e`)
+
+Codex reviewed head `0419eebf` and accepted the four runner fixes. It routed four harness and evidence findings back to Claude. All four are addressed. The exact revision for independent review is **`bc09f801d3fdb5b636819bc4342761b2ff7643fd`**.
+
+1. **Provenance.** The runner takes `SV_PITR_SOURCE_KIND`, which defaults to `lan-pilot` and also accepts `disposable-ci`. It is validated before any side effect (unit test: exit 2, no work dir) and written into both the PASS and the BLOCKED_EXTERNAL reports. The harness declares `disposable-ci` and checks `report-source-kind-disposable`. A real node's default report is unchanged.
+2. **Inventory before zero uploads.** The bucket listing records its exit code and stderr. `bucket-inventory-succeeded` is its own check, and `nothing-uploaded` requires a successful inventory. In the pass case, `inventory-lists-uploaded-report` requires the inventory to list the report.
+3. **Absent vs null.** `report_field` prints `<absent>` for a missing key or an unreadable report. `rto-explicit-null` and `rpo-explicit-null` therefore require the key to be present. A unit test runs the helper program taken from the harness against null, absent, nested and missing-file inputs. The pass case checks `rto-measured-number`.
+4. **Outer teardown.** Harness containers carry repo-classified labels: owner `claude-ci`, task `s01-st-pitr-harness`, run `<tag>`. Teardown removes each container with `docker rm -f -v` and records every exit code in `teardown.tsv`. A separate workflow step, `verify-outer-teardown.sh`, runs after the harness process. It inventories the daemon for:
+   - containers labelled with the harness tag
+   - containers labelled with the runner run id
+   - volumes created since a baseline taken before the first container
+   - the scratch directory
+   - the harness removal record
+
+   Pulled images are explicitly out of scope on a disposable runner.
+
+**Controls.** Each control is a hosted fault injection. `assert_expectation.py` (unit-tested, 8 cases) decides every job from the evidence: the failed set (harness plus `outer:`) must equal the expected set exactly.
+
+| Control | Expected failed set |
+|---|---|
+| `inventory-failure` (list a missing bucket) | `bucket-inventory-succeeded`, `nothing-uploaded` |
+| `metric-key-absent` (drop `measuredRtoSeconds` from the evidence copy) | `rto-explicit-null` |
+| `teardown-leak` (teardown skips the source container) | `outer:no-harness-containers`, `outer:no-new-volumes` |
+
+**D5, a fifth runner defect found by the outer check.** Hosted run 46830840190 at `0e576a9f` covered all five jobs. Every job's harness removals exited 0, yet each job left exactly one extra new anonymous volume; the leak control left two. Runner containers started with `--rm` take their volumes with them, and the restore container bind-mounts its data directory. That leaves the `pg_receivewal` receiver: it runs the postgres image (`VOLUME /var/lib/postgresql/data`) detached without a data mount, and `remove_owned` used `docker rm -f` without `-v`. Real-node rehearsals therefore leaked one anonymous volume each run. This attribution is by elimination. The intervention confirmed it: after `docker rm -f -v` in `remove_owned` (regression test added), the next run had zero new volumes.
+
+**Final hosted run [46831093134](https://github.com/egparadise/SaintVision-Invion/actions/runs/46831093134) at `bc09f801`: 5/5 jobs MET.**
+
+- `hba-negative/none`: harness PASS 14/14, outer CLEAN 6/6, `source.kind=disposable-ci`, RTO and RPO explicitly null.
+- `pass/none`: harness PASS 24/24, outer CLEAN 6/6, `source.kind=disposable-ci`, RTO 3.417 s, RPO explicitly null. This includes the admin re-download digests, the directory tree, the independent target-time restore holding only `before`, and the PITR identity denials.
+- Each control tripped exactly its expected set; the outer teardown was CLEAN for the two non-leak controls.
+
+Local: `tests/test_intranet_storage_bundle.py` 23 passed, with `tests/test_cleanup_owned_docker_label_inventory.py` passing too (owner venv, Python 3.14).
+
+| File (Evidence/s01-st-card151-pitr-hosted-20261202/) | sha256 (LF) |
+|---|---|
+| r2-bc09f801/hba-negative-inventory-failure-expectation.json | `02ee02adcd7d361696f251b716d0f3b3513c025c3f669da25162efac72758341` |
+| r2-bc09f801/hba-negative-inventory-failure-outer-teardown.json | `334e09e89aac383a1f205920b8f08e2cf55f46749fdb1c8e29b5288826f51b1c` |
+| r2-bc09f801/hba-negative-inventory-failure-verdict.json | `0dd7869affb0b9b37c29401ada28af84cf8ca1de514209a8341b23573efeeb63` |
+| r2-bc09f801/hba-negative-metric-key-absent-expectation.json | `ad5b67840bd819f7e9cf1d2ed1b4fc618747a4ceb12c5d528c170a6b33539170` |
+| r2-bc09f801/hba-negative-metric-key-absent-outer-teardown.json | `f1ee1ec22115eceb4654363ac1929a96ee7136f72cc1059414b35c62b43cd54d` |
+| r2-bc09f801/hba-negative-metric-key-absent-verdict.json | `a86153139b51bdbde37202d4f74b225fb4391c007a48ac6924ff7aa84749fd6e` |
+| r2-bc09f801/hba-negative-none-expectation.json | `eac48239de2484f3327b90d4b4cfd5e52a699f8e6ab77c381b8c4f5ce073f28e` |
+| r2-bc09f801/hba-negative-none-outer-teardown.json | `afd9b7db537bca505e96e977eee67da2ccd8befba931836ec24962db6c4bfb5c` |
+| r2-bc09f801/hba-negative-none-pitr-report.json | `0ffb6e0abfc66cc71901f02d3a2c67fff356d0cb834245ba1019f10c4cb88188` |
+| r2-bc09f801/hba-negative-none-verdict.json | `caa3abdb80aea1651eace9a40bb029c6c706ae714204ff99ea7c139ee6c1c0e8` |
+| r2-bc09f801/hba-negative-teardown-leak-expectation.json | `e5153375144f3b10d6e2bf3b06cb809ede17f3a05a1e7105d6fd237d48180148` |
+| r2-bc09f801/hba-negative-teardown-leak-outer-teardown.json | `a34e80fa40ffd31df920dfb4aacd764325a412957c253df94b4d4940527ba673` |
+| r2-bc09f801/hba-negative-teardown-leak-verdict.json | `8e166cf31eb26d3cdfb7d8d169094512cc6fc7c66355710cc44154b741be2953` |
+| r2-bc09f801/pass-none-expectation.json | `eac48239de2484f3327b90d4b4cfd5e52a699f8e6ab77c381b8c4f5ce073f28e` |
+| r2-bc09f801/pass-none-outer-teardown.json | `f926a4342d6414d76c4680bdae90f53244a19061314f8cd699fc95abf97c037a` |
+| r2-bc09f801/pass-none-pitr-report.json | `1d618c50115155c68ff855c31f24e420cb88ca612c110b0b296291b4d12831f4` |
+| r2-bc09f801/pass-none-verdict.json | `da7d320fef6e6c451b4ad88774410583b7fa73f80004caeae96ea1d76ff27610` |
+
+Integration note: the S01-only candidate `f4dbad3b` does not contain this PITR delta. The delta stays separate on PR #429, pending independent disposition.
+
+Next: Codex independently reviews `bc09f801`, covering D5, the harness and the controls. Boundaries are unchanged: this is not operational acceptance, and the open gates listed above still apply.

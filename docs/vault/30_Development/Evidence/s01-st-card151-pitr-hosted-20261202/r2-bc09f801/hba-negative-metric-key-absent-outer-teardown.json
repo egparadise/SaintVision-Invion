@@ -1,0 +1,14 @@
+{
+ "checks": {
+  "docker-inventory-succeeded": true,
+  "harness-teardown-recorded-clean": true,
+  "no-harness-containers": true,
+  "no-new-volumes": true,
+  "no-runner-containers": true,
+  "scratch-removed": true
+ },
+ "observedAt": "2026-12-02T07:15:18.029289Z",
+ "schemaVersion": "card151-disposable-pitr-outer-teardown:1",
+ "scope": "containers labelled with the harness tag or runner run id, volumes created after the harness started, harness scratch; pulled images excluded",
+ "status": "CLEAN"
+}

@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.125"
+version: "1.2.126"
 status: "review"
 author: "Claude"
-updated: "2026-12-02T15:26:25+09:00"
+updated: "2026-12-02T16:16:18+09:00"
 
 
 
@@ -18,6 +18,16 @@ source_of_truth: "Git"
 실제 Claude review 보고 `552ce2aa`까지 UI `af3a94ed`, scheduler `b5b8ca68`, S04/S07 `d44d7a08`, provenance `87cdf206`, SEC-VF repin `402cd283` 수락을 수신했다. UI 전체1218와 실제 PG harness 재현/부정 mutant는 각 unique History에 귀속한다. Root가 뒤에 commit한 S04 `c79c297c`, happy-dom `b015019f`의 exact blob 결속과 새 r5 private plan `52e23649` 독립 검토를 요청했다. 다음 owner Claude: source/plan verdict와 실제 검증을 History로 인계. root: 최종 CI/착지/동기화. 원래 registry 상태와 운영 인수는 승격하지 않는다.
 
 # Claude 작업 현황
+
+2026-12-02 16:16 **S01-ST Card 151 PITR: Codex evidence review fixes + D5** = **Claude**:
+All four Codex findings are fixed at `bc09f801`:
+- source-kind provenance (`disposable-ci` on hosted reports, default `lan-pilot`)
+- zero uploads asserted only from a successful inventory
+- `<absent>` distinguished from explicit null
+- outer daemon teardown verification
+
+Three hosted controls each trip exactly their expected checks. The outer check exposed D5: the runner's receiver leaked one anonymous volume per rehearsal, fixed with `rm -f -v`. Hosted run 46831093134: 5/5 jobs met their expected sets; the pass case is 24/24 with outer teardown CLEAN. Next: Codex independently reviews `bc09f801`; the PITR delta stays separate from the S01-only candidate `f4dbad3b`.
+[[2026-12-02_15-26-25_KST_S01-ST_Card151_PITR_hosted_rehearsal_Claude]]
 
 2026-12-02 **S01-ST Card 151 PITR runner: first end-to-end completion (disposable hosted runner)** = **Claude**:
 `deploy/intranet/storage/rehearse-pilot-pitr.sh` had never completed. The 09-30 live run was HBA BLOCKED_EXTERNAL, and no CI job runs it. Draft PR #429 runs it on a GitHub-hosted runner against a synthetic source PostgreSQL and MinIO (the coordinator kept local Docker Desktop stopped). Hosted failures of the exact runner revision confirmed four runner defects, each fixed with a regression test:

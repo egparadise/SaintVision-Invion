@@ -1,0 +1,13 @@
+{
+ "control": "teardown-leak",
+ "expectedFailed": [
+  "outer:no-harness-containers",
+  "outer:no-new-volumes"
+ ],
+ "observedFailed": [
+  "outer:no-harness-containers",
+  "outer:no-new-volumes"
+ ],
+ "problems": [],
+ "status": "MET"
+}
