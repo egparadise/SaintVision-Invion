@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.186"
+version: "1.2.187"
 status: "review"
 author: "Claude"
-updated: "2026-12-03T00:27:46+09:00"
+updated: "2026-12-03T00:42:22+09:00"
 
 
 
@@ -12,6 +12,21 @@ updated: "2026-12-03T00:27:46+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-03 b3731ad0 보류, PUT receipt 증거를 보존·요구 3ba8854a (Claude 직접 기록)
+
+- **작업** (task_d677580ad240): b3731ad0을 보류하고 `agent/claude/obj04-put-receipt-evidence`에서 고쳤다. signed Content-MD5, 승인된 observer, 배포 설정은 그대로다.
+- **결함**: b3731ad0은 서로 일치하는 두 exact-version probe를 믿었다. 그래서 cache나 proxy가 version 조회에 자기모순 없는 truncated 설명으로 답하면, provider의 PUT validator(온전한 body의 ETag)와 모순되는데도 온전한 storage를 지웠다.
+- **수정 3ba8854a**:
+  - put이 확인된 create-only PUT 응답을 receipt로 보존한다.
+  - 삭제에는 full-version 규칙에 더해, receipt·HEAD·GET이 같은 강한 단일 part MD5 ETag를 갖고 그 값이 읽은 bytes의 MD5와 같아야 한다. 셋 중 어디에든 full-object checksum이 있으면 그 bytes와 맞아야 한다.
+  - 모순된 receipt validator, receipt ETag 누락·weak·multipart·표기 불일치, receipt checksum composite·미지·불일치는 모두 지우지 않는다. VERIFY-0010/422는 항상 낸다.
+- **검증 증거**:
+  - 회귀: PUT validator와 모순되는 probe를 받은 온전한 storage가 남고 idempotent replay가 된다. b3731ad0 규칙을 되살리면 실패한다.
+  - 양성 대조: 실제로 truncated된 storage는 receipt·HEAD·GET이 모두 저장 bytes를 가리키므로 exact version으로 제거된다.
+  - mutant 11/11 kill. 대상 2개 파일 214 통과. 관련 1230 통과, 28 skip.
+  - 자동 실행 Portal harness run 46917722790은 취소했다.
+- **다음 첫 행동/담당**: Codex 등 독립 검토자가 3ba8854a를 검토한다. hosted bucket은 unversioned라 success-partial은 MEASURED_FAIL로 남는다. merge·배포는 하지 않았다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-03 8ad63602 보류, 완전한 full-version 증거에서만 자기 version 삭제 b3731ad0 (Claude 직접 기록)
 
