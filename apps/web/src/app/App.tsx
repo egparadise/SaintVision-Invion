@@ -4,6 +4,7 @@ import { ResourceExplorer } from '@/features/desktop/ResourceExplorer';
 import { approveReviewed, type ReviewedAction } from '@/shared/api/approvalReview';
 import React, { useState, useEffect, useRef } from 'react';
 import { Header } from '@/shared/ui/Header';
+import { ProjectSelectorControl } from '@/shared/ui/ProjectSelectorControl';
 import { ClusterOverview } from '@/features/dashboard/ClusterOverview';
 import { NodeList } from '@/features/nodes/NodeList';
 import { NodeDetail } from '@/features/nodes/NodeDetail';
@@ -797,18 +798,19 @@ export const App: React.FC = () => {
         }}
       />
 
-      <main style={{ flex: 1, padding: '32px 24px', maxWidth: '1200px', margin: '0 auto', width: '100%' }}>
+      <main style={{ flex: 1, padding: '32px 24px', maxWidth: '1200px', margin: '0 auto', width: '100%', boxSizing: 'border-box' }}>
         {currentUser && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '16px' }}>
-            <label>프로젝트 <select aria-label="프로젝트" data-testid="project-selector" value={projectId} onChange={e => chooseProject(e.target.value)}>
-              <option value="">프로젝트 선택</option>
-              {projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
-            </select></label>
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px', marginBottom: '16px', width: '100%', maxWidth: '100%', minWidth: 0 }}>
+            <ProjectSelectorControl
+              projects={projects}
+              projectId={projectId}
+              onSelectProject={chooseProject}
+            />
             <input
               type="text"
               placeholder="직접 입력 (Project ID)"
               data-testid="direct-project-input"
-              style={{ fontSize: '0.8rem', padding: '2px 6px', borderRadius: '4px', border: '1px solid var(--color-border-subtle)' }}
+              style={{ fontSize: '0.8rem', padding: '2px 6px', borderRadius: '4px', border: '1px solid var(--color-border-subtle)', maxWidth: '100%', minWidth: 0 }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   const val = (e.target as HTMLInputElement).value.trim();

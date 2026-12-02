@@ -119,14 +119,38 @@ export const Header: React.FC<HeaderProps> = ({
     { id: 'login', label: 'SSO 로그인' },
   ];
 
+  const ensureNavButtonInView = (button: HTMLButtonElement) => {
+    const nav = button.parentElement;
+    if (!nav) return;
+    const navRect = nav.getBoundingClientRect();
+    const btnRect = button.getBoundingClientRect();
+    if (navRect.width <= 0 || btnRect.width <= 0) return;
+    const focusMargin = 8;
+    const visibleLeft = navRect.left + focusMargin;
+    const visibleRight = navRect.right - focusMargin;
+    if (btnRect.width + focusMargin * 2 > navRect.width) {
+      nav.scrollLeft += Math.round(btnRect.left - visibleLeft);
+    } else if (btnRect.right > visibleRight) {
+      nav.scrollLeft += Math.ceil(btnRect.right - visibleRight);
+    } else if (btnRect.left < visibleLeft) {
+      nav.scrollLeft -= Math.ceil(visibleLeft - btnRect.left);
+    }
+  };
+
   return (
     <header
       style={{
         display: 'flex',
+        flexWrap: 'wrap',
         alignItems: 'center',
         justifyContent: 'space-between',
-        padding: '0 24px',
-        height: '60px',
+        rowGap: '8px',
+        columnGap: '16px',
+        padding: '6px 16px',
+        minHeight: '60px',
+        width: '100%',
+        maxWidth: '100%',
+        boxSizing: 'border-box',
         backgroundColor: 'var(--color-bg-surface)',
         borderBottom: '1px solid var(--color-border-subtle)',
         position: 'sticky',
@@ -134,7 +158,7 @@ export const Header: React.FC<HeaderProps> = ({
         zIndex: 50,
       }}
     >
-      <div style={{ display: 'flex', alignItems: 'center', gap: '24px', flex: 1, minWidth: 0 }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', rowGap: '6px', columnGap: '16px', flex: '1 1 280px', minWidth: 0, maxWidth: '100%' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexShrink: 0 }}>
           <span style={{ fontSize: '1.25rem', fontWeight: 700, color: 'var(--color-brand-primary)' }}>
             SaintVision
@@ -152,17 +176,32 @@ export const Header: React.FC<HeaderProps> = ({
           </span>
         </div>
 
-        <nav style={{ display: 'flex', gap: '8px', overflowX: 'auto', flex: 1, minWidth: 0, scrollbarWidth: 'none' }}>
-          {tabs.map((tab) => {
+        <nav
+          aria-label="포털 주요 탐색"
+          style={{
+            display: 'flex',
+            gap: '8px',
+            overflowX: 'auto',
+            flex: '1 1 220px',
+            minWidth: 0,
+            maxWidth: '100%',
+            padding: '5px 0 5px 8px',
+            scrollPaddingInline: '8px',
+            scrollbarWidth: 'none',
+          }}
+        >
+          {tabs.map((tab, index) => {
             const isActive = activeTab === tab.id;
+            const isLast = index === tabs.length - 1;
             return (
               <button
                 key={tab.id}
                 data-testid={`header-tab-${tab.id}`}
                 aria-current={isActive ? 'page' : undefined}
                 onClick={() => onSelectTab(tab.id)}
+                onFocus={(e) => ensureNavButtonInView(e.currentTarget)}
                 style={{
-                  padding: '8px 12px',
+                  padding: '6px 12px',
                   fontSize: '0.875rem',
                   fontWeight: isActive ? 600 : 500,
                   color: isActive ? 'var(--color-brand-primary)' : 'var(--color-text-secondary)',
@@ -172,6 +211,8 @@ export const Header: React.FC<HeaderProps> = ({
                   borderRadius: 'var(--radius-sm) var(--radius-sm) 0 0',
                   whiteSpace: 'nowrap',
                   flexShrink: 0,
+                  scrollMarginInline: '8px',
+                  marginRight: isLast ? '8px' : undefined,
                 }}
               >
                 {tab.label}
@@ -181,7 +222,7 @@ export const Header: React.FC<HeaderProps> = ({
         </nav>
       </div>
 
-      <div style={{ display: 'flex', alignItems: 'center', gap: '16px', flexShrink: 0, whiteSpace: 'nowrap' }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px', flex: '0 1 auto', minWidth: 0, maxWidth: '100%' }}>
         <div
           style={{
             display: 'flex',
@@ -263,9 +304,13 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
 
         {currentUser ? (
+          (() => {
+            const formattedUserName = formatUserDisplayName(currentUser.name);
+            return (
           <div
             style={{
               display: 'flex',
+              flexWrap: 'wrap',
               alignItems: 'center',
               gap: '8px',
               padding: '4px 10px',
@@ -273,10 +318,24 @@ export const Header: React.FC<HeaderProps> = ({
               border: '1px solid var(--color-border-strong)',
               borderRadius: 'var(--radius-md)',
               fontSize: '0.8125rem',
+              minWidth: 0,
+              maxWidth: '100%',
             }}
           >
-            <span style={{ fontWeight: 600, color: 'var(--color-brand-primary)' }}>
-              👤 {formatUserDisplayName(currentUser.name)}
+            <span
+              title={formattedUserName}
+              style={{
+                fontWeight: 600,
+                color: 'var(--color-brand-primary)',
+                maxWidth: '180px',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+                display: 'inline-block',
+                verticalAlign: 'bottom',
+              }}
+            >
+              👤 {formattedUserName}
             </span>
             <span
               style={{
@@ -295,6 +354,8 @@ export const Header: React.FC<HeaderProps> = ({
               </Button>
             )}
           </div>
+            );
+          })()
         ) : (
           <Button variant="primary" size="sm" onClick={() => onSelectTab('login')}>
             SSO 로그인

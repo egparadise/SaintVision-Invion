@@ -547,6 +547,17 @@ describe('PORTAL-REFRESH-FLEET-20261106: Stable Polling, Honest Gateway & Identi
 
       expect(container.textContent).toContain('사용자 (3f790914…)');
       expect(container.textContent).not.toContain('3f79091432574632c62c37f25aaddb37f91e37a5864422525048eb82fe54247c');
+      expect(container.innerHTML).not.toContain('3f79091432574632c62c37f25aaddb37f91e37a5864422525048eb82fe54247c');
+      const userSpan = container.querySelector<HTMLSpanElement>('span[title="사용자 (3f790914…)"]');
+      expect(userSpan).not.toBeNull();
+      expect(userSpan?.style.textOverflow).toBe('ellipsis');
+      expect(userSpan?.style.maxWidth).toBe('180px');
+      for (const el of Array.from(container.querySelectorAll('*'))) {
+        for (const attr of Array.from(el.attributes)) {
+          expect(attr.value).not.toContain(rawOidcSub);
+          expect(attr.value).not.toContain('3f79091432574632c62c37f25aaddb37f91e37a5864422525048eb82fe54247c');
+        }
+      }
       expect(container.textContent).toContain('프로젝트별 권한');
     });
 
