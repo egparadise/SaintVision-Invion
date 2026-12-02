@@ -387,6 +387,7 @@ def _verify_product_entry_point(browser: Any, base_url: str, page_errors: list[s
 
     page.route("**/v1/**", handle_route)
     page.route("**/oauth/**", handle_route)
+    page.route("**/gateway-healthz", lambda route: route.fulfill(json={"status": "ok"}))
     page.route("**/favicon.ico", handle_route)
     page.add_init_script(
         f"""
