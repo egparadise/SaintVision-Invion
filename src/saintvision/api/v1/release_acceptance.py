@@ -298,6 +298,7 @@ async def decide(
     try:
         stored = replay_or_reserve(
             session,
+            key_lock_held=True,
             principal=principal,
             endpoint=endpoint,
             idempotency_key=key,
@@ -469,6 +470,7 @@ async def confirm(
     try:
         stored = replay_or_reserve(
             session,
+            key_lock_held=True,
             principal=principal,
             endpoint=endpoint,
             idempotency_key=key,
@@ -600,6 +602,7 @@ async def withdraw(
     try:
         stored = replay_or_reserve(
             session,
+            key_lock_held=True,
             principal=principal,
             endpoint=endpoint,
             idempotency_key=key,

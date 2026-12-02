@@ -232,6 +232,7 @@ def catalogue_project_location(
 
         replayed = replay_or_reserve(
             session,
+            key_lock_held=True,
             principal=principal,
             endpoint=ENDPOINT,
             idempotency_key=key,

@@ -462,6 +462,7 @@ async def release_model(
                 try:
                     replayed = replay_or_reserve(
                         session,
+                        key_lock_held=False,
                         principal=principal,
                         endpoint=ENDPOINT,
                         idempotency_key=key,
@@ -480,7 +481,7 @@ async def release_model(
                     return replayed
 
     # (2) The observation, with no transaction open. Reached only on a ledger
-    # miss: nothing stored under this key yet.
+    # miss: the key is absent or its stored response has expired.
     observation = await _observation(
         request, project_id=project_id, model_id=model_id, version=version
     )
@@ -507,6 +508,7 @@ async def release_model(
                 try:
                     replayed = replay_or_reserve(
                         session,
+                        key_lock_held=True,
                         principal=principal,
                         endpoint=ENDPOINT,
                         idempotency_key=key,

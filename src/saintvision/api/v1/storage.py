@@ -105,6 +105,7 @@ def register_contribution(
             )
         replayed = replay_or_reserve(
             session,
+            key_lock_held=idempotency_key is not None,
             principal=principal,
             endpoint=endpoint,
             idempotency_key=idempotency_key,
