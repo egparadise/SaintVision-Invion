@@ -28,6 +28,7 @@ CONTROL_PLANE_SRC = ROOT / "services" / "control-plane" / "src"
 if str(CONTROL_PLANE_SRC) not in sys.path:
     sys.path.insert(0, str(CONTROL_PLANE_SRC))
 
+from inv.contracts import validate_contract
 from inv.node_channels import certificate_identity
 from inv.tooling import NodePrincipal
 
@@ -134,7 +135,7 @@ def lint_inventory(payload: dict[str, Any] | None) -> dict[str, Any]:
         if payload.get("schemaVersion") is not None:
             invalid += 1
     topology = payload.get("topology")
-    if topology not in {"five-workers-dedicated-cp", "cp-colocated-plus-four-workers"}:
+    if topology not in ("five-workers-dedicated-cp", "cp-colocated-plus-four-workers"):
         if topology is not None:
             invalid += 1
 
@@ -254,7 +255,7 @@ def lint_inventory(payload: dict[str, Any] | None) -> dict[str, Any]:
                     invalid += 1
                 else:
                     unique_fields["certificateSHA256"].add(fingerprint)
-            if node.get("profile") not in {"lan-workspace-v1", "lan-observe-v1"}:
+            if node.get("profile") not in ("lan-workspace-v1", "lan-observe-v1"):
                 if node.get("profile") is not None:
                     invalid += 1
             role = node.get("role")
@@ -262,7 +263,7 @@ def lint_inventory(payload: dict[str, Any] | None) -> dict[str, Any]:
                 colocated_count += 1
             elif role != "worker" and role is not None:
                 invalid += 1
-            if node.get("storageRole") not in {"provider", "archive", "none"}:
+            if node.get("storageRole") not in ("provider", "archive", "none"):
                 if node.get("storageRole") is not None:
                     invalid += 1
 
@@ -377,8 +378,7 @@ def lint_inventory(payload: dict[str, Any] | None) -> dict[str, Any]:
                 if skew is not None and (
                     not isinstance(skew, (int, float))
                     or isinstance(skew, bool)
-                    or skew < 0
-                    or skew > 5
+                    or not 0 <= skew <= 5
                 ):
                     invalid += 1
 
@@ -607,9 +607,9 @@ def probe_control_plane(
             authenticated_status, authenticated_body, _ = fetch(
                 "/v1/session", authenticated=True
             )
-            authenticated_valid = authenticated_status == 200 and isinstance(
-                authenticated_body, dict
-            )
+            if authenticated_status == 200:
+                validate_contract("SessionView", authenticated_body)
+                authenticated_valid = True
         except Exception:
             authenticated_valid = False
         boundary_valid = anonymous_valid and authenticated_valid and not anonymous_failed
@@ -680,28 +680,27 @@ def probe_dns(
     *,
     resolver: Callable[..., Any] = socket.getaddrinfo,
 ) -> dict[str, Any]:
-    lint = lint_inventory(inventory)
     if inventory is None:
         return _check("dns-resolution", "BLOCKED", "inventory-input-missing", hostnameCount=0, resolvedCount=0)
-    if lint["status"] != "PASS":
-        return _check("dns-resolution", "BLOCKED", "inventory-not-ready", hostnameCount=0, resolvedCount=0)
-    hostnames: list[str] = []
-    groups = inventory.get("hostnames") if isinstance(inventory, dict) else None
-    if isinstance(groups, dict):
-        for field in ("controlPlane", "portal", "idp"):
-            values = groups.get(field)
-            if isinstance(values, list):
-                hostnames.extend(value for value in values if isinstance(value, str) and value)
-    nodes = inventory.get("nodes") if isinstance(inventory, dict) else None
-    if isinstance(nodes, list):
-        hostnames.extend(
-            node.get("dnsName")
-            for node in nodes
-            if isinstance(node, dict) and isinstance(node.get("dnsName"), str) and node.get("dnsName")
-        )
-    hostnames = list(dict.fromkeys(hostnames))
-    if not hostnames:
-        return _check("dns-resolution", "BLOCKED", "dns-input-missing", hostnameCount=0, resolvedCount=0)
+    incomplete = _check("dns-resolution", "BLOCKED", "inventory-not-ready", hostnameCount=0, resolvedCount=0)
+    groups = inventory.get("hostnames")
+    nodes = inventory.get("nodes")
+    if not isinstance(groups, dict) or not isinstance(nodes, list) or len(nodes) != 5:
+        return incomplete
+
+    service_names: list[str] = []
+    for field in ("controlPlane", "portal", "idp"):
+        names = groups.get(field)
+        if not isinstance(names, list) or not names:
+            return incomplete
+        service_names.extend(names)
+    node_names = [node.get("dnsName") if isinstance(node, dict) else None for node in nodes]
+    for names in (service_names, node_names):
+        if any(not isinstance(name, str) or not name.strip() for name in names):
+            return incomplete
+        if len(set(names)) != len(names):
+            return incomplete
+    hostnames = list(dict.fromkeys(service_names + node_names))
     resolved = 0
     for hostname in hostnames:
         try:
@@ -790,8 +789,17 @@ def probe_certificate_chain(
 ) -> dict[str, Any]:
     if state_path is None or inventory is None:
         return _check("node-certificate-chain", "BLOCKED", "certificate-input-missing", registeredLeafCount=0, verifiedLeafCount=0)
-    if lint_inventory(inventory)["status"] != "PASS":
+    nodes = inventory.get("nodes")
+    if not isinstance(nodes, list) or len(nodes) != 5 or any(
+        not isinstance(node, dict) or node.get("nodeId") is None or node.get("certificateSHA256") is None
+        for node in nodes
+    ):
         return _check("node-certificate-chain", "BLOCKED", "inventory-not-ready", registeredLeafCount=0, verifiedLeafCount=0)
+    for field, pattern in (("nodeId", _NODE_ID), ("certificateSHA256", _HEX_64)):
+        values = [node[field] for node in nodes]
+        if any(not isinstance(value, str) or not pattern.fullmatch(value) for value in values) or len(set(values)) != 5:
+            return _check("node-certificate-chain", "FAIL", "certificate-input-invalid", registeredLeafCount=0, verifiedLeafCount=0)
+    inventory_nodes = {node["nodeId"]: node for node in nodes}
     state_file = state_path / "private-state.json"
     if not state_file.is_file():
         return _check("node-certificate-chain", "FAIL", "pilot-state-invalid", registeredLeafCount=0, verifiedLeafCount=0)
@@ -822,16 +830,8 @@ def probe_certificate_chain(
     epoch = state.get("epoch")
     if not isinstance(tenant_id, str) or not tenant_id or not isinstance(epoch, str) or not epoch:
         return _check("node-certificate-chain", "BLOCKED", "certificate-identity-input-missing", registeredLeafCount=0, verifiedLeafCount=0)
-    raw_inventory_nodes = inventory.get("nodes")
-    if not isinstance(raw_inventory_nodes, list):
-        return _check("node-certificate-chain", "BLOCKED", "inventory-not-ready", registeredLeafCount=0, verifiedLeafCount=0)
-    inventory_nodes = {
-        node.get("nodeId"): node
-        for node in raw_inventory_nodes
-        if isinstance(node, dict)
-    }
-    candidates = [node for node in _state_nodes(state) if node.get("provisioned")]
-    candidate_ids = {node.get("nodeId") for node in candidates}
+    candidates = [node for node in _state_nodes(state) if node.get("provisioned") is True]
+    candidate_ids = {node["nodeId"] for node in candidates if isinstance(node.get("nodeId"), str)}
     if len(candidates) != 5 or candidate_ids != set(inventory_nodes):
         return _check("node-certificate-chain", "BLOCKED", "registered-node-certificates-incomplete", registeredLeafCount=len(candidates), verifiedLeafCount=0)
     verified = 0
