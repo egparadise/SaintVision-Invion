@@ -38,13 +38,13 @@ DEFAULT_ALLOWLIST = (
     ROOT / ALLOWLIST_REPO_PATH
 )
 TARGET_REGISTRY_PATH = "docs/vault/30_Development/Evidence/s11-ac11-target-registry-v0.json"
-TARGET_REGISTRY_BLOB = "d53b11f8b0e32e70911f30c6c73c24d7ed4e104c"
+TARGET_REGISTRY_BLOB = "966a59b893c018dc29c538d4311a428314f78cfb"
 ALLOWLIST_BLOB = "6169da8fc55094701e2ecb04857644edccb36af6"
 ALLOWLIST_CANONICAL_SHA256 = "79e8d7d0f3fd97e3ea3550b9a6d29d7e4f32491ea01da210eeade848f7d1101c"
 SCAN_ALLOWLIST_REPO_PATH = (
     "docs/vault/30_Development/Evidence/s11-security-dependency-sast-allowlist-v1.json"
 )
-SCAN_ALLOWLIST_BLOB = "b5b4265e935cd1db04fef8ada795d0df1377bd09"
+SCAN_ALLOWLIST_BLOB = "1748580149175736de76ab8a605b81f7a3168daa"
 #: The importer that may write this axis's envelopes, pinned by path here and by blob in
 #: the reviewed allowlist above (#313 F-R3).
 SECURITY_IMPORTER_REPO_PATH = "tools/import_ac11_security_scan.py"
