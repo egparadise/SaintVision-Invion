@@ -29,6 +29,16 @@ OUT = Path(__file__).with_name("receipts_63123265.json")
 SEED = "s09-o2-context-reproducibility-v1"
 DIGEST = "a" * 64
 
+
+def _grantees_sha256(*names):
+    """The 0054 reader's grantee digest: sorted names joined by NUL, sha256."""
+    return hashlib.sha256("\0".join(sorted(names)).encode("utf-8")).hexdigest()
+
+
+#: Migration 0054 grants UPDATE to inv_app only; this is the expected digest an
+#: actual reader records.
+DECLARED = _grantees_sha256("inv_app")
+
 ENFORCEMENT_PASS = {
     "checkPresent": True,
     "checkMatchesExpected": True,
@@ -38,8 +48,8 @@ ENFORCEMENT_PASS = {
     "fkValidated": True,
     "fkShapeElementCount": 10,
     "nonOwnerUpdateGrantCount": 1,
-    "updateGranteesSha256": "d" * 64,
-    "expectedUpdateGranteesSha256": "d" * 64,
+    "updateGranteesSha256": DECLARED,
+    "expectedUpdateGranteesSha256": DECLARED,
     "updateGranteesMatchExpected": True,
     "publicUpdateGrant": False,
 }
@@ -108,9 +118,16 @@ CASES = {
         "enforcement": {
             **ENFORCEMENT_PASS,
             "nonOwnerUpdateGrantCount": 2,
-            "updateGranteesSha256": "e" * 64,
+            "updateGranteesSha256": _grantees_sha256("PUBLIC", "inv_app"),
             "updateGranteesMatchExpected": False,
             "publicUpdateGrant": True,
+        }
+    },
+    "o11-wrong-grantee": {
+        "enforcement": {
+            **ENFORCEMENT_PASS,
+            "updateGranteesSha256": _grantees_sha256("different_role"),
+            "updateGranteesMatchExpected": False,
         }
     },
     "o14-pass": {"freshness": _freshness(3)},

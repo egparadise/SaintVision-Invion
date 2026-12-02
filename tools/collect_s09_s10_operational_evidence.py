@@ -41,6 +41,7 @@ invalid input, 3 NOT_OBSERVED.
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 from pathlib import Path
@@ -861,11 +862,28 @@ V1_SHAPES: dict[str, tuple[tuple[frozenset[str], Any], ...]] = {
 }
 
 #: Migration 0054 expects the CHECK and the FK validated (EXPECTED_CHECK[2] and
-#: EXPECTED_FK[-1] are True) and declares exactly one non-owner UPDATE grantee.
-#: The reader compares whole tuples, so "matches expected" implies "present"
-#: and "validated".  tests pin these to the migration.
+#: EXPECTED_FK[-1] are True).  The reader compares whole tuples, so "matches
+#: expected" implies "present" and "validated".  tests pin this to the migration.
 O11_EXPECTED_VALIDATED = True
-O11_EXPECTED_GRANTEE_COUNT = 1
+
+
+@functools.lru_cache(maxsize=1)
+def o11_declared_grantees() -> tuple[str, ...]:
+    """The non-owner UPDATE grantees migration 0054's GRANT declares.
+
+    Read from the migration, never from the record under validation: a record
+    that supplies both the observed and the expected grantee digest could
+    otherwise agree with itself about any role.
+    """
+
+    return tuple(sorted(load_enforcement_expectation()["expected_update_grantees"]))
+
+
+def o11_expected_grantees_sha256() -> str:
+    """The digest the reader records as ``expectedUpdateGranteesSha256``."""
+
+    return sha256_text("\0".join(o11_declared_grantees()))
+
 O11_BOOLEAN_FIELDS = (
     "checkPresent",
     "checkMatchesExpected",
@@ -906,11 +924,16 @@ def _o11_consistent(observation: dict[str, Any]) -> None:
     ):
         if not isinstance(digest, str) or not _HEX64.fullmatch(digest):
             raise ValueError(f"O11_PRIME.{name} must be a sha256 digest")
+    declared = o11_expected_grantees_sha256()
+    if expected != declared:
+        raise ValueError(
+            "O11_PRIME.expectedUpdateGranteesSha256 is not migration 0054's declared grantee set"
+        )
     grantees_match = observation["updateGranteesMatchExpected"]
-    if grantees_match != (observed == expected):
+    if grantees_match != (observed == declared):
         raise ValueError("O11_PRIME grantee match contradicts the recorded grantee digests")
     if grantees_match and (
-        count != O11_EXPECTED_GRANTEE_COUNT or observation["publicUpdateGrant"]
+        count != len(o11_declared_grantees()) or observation["publicUpdateGrant"]
     ):
         raise ValueError("O11_PRIME grantee match contradicts the recorded grant summary")
     if observation["publicUpdateGrant"] and count < 1:
@@ -920,6 +943,9 @@ def _o11_consistent(observation: dict[str, Any]) -> None:
 def _o14_consistent(observation: dict[str, Any]) -> None:
     """Stale and unmatched rows are disjoint subsets of the verified rows."""
 
+    for name in ("verifiedRows", "staleRows", "unmatchedRows", "maxAgeSeconds"):
+        if name in observation and type(observation[name]) is not int:
+            raise ValueError(f"O14.{name} must be an integer")
     verified = observation.get("verifiedRows", 0)
     subset = observation.get("staleRows", 0) + observation.get("unmatchedRows", 0)
     if subset > verified:

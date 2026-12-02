@@ -781,6 +781,16 @@ def _freshness(verified, stale=0, unmatched=0, max_age=600):
     }
 
 
+def _grantees_sha256(*names):
+    """The reader's grantee digest: sorted names joined by NUL."""
+    return shared.sha256_text("\0".join(sorted(names)))
+
+
+#: The expected digest an actual migration 0054 reader records (GRANT ... TO
+#: inv_app).  Written out here so the test does not reuse the collector's own
+#: derivation.
+DECLARED_GRANTEES_SHA256 = "47fe7b428ac44854b1ccef36b13bf729f429d9939bc83abe67961f9ca3dccb4f"
+
 PASSING_ENFORCEMENT = {
     "checkPresent": True,
     "checkMatchesExpected": True,
@@ -789,8 +799,8 @@ PASSING_ENFORCEMENT = {
     "fkMatchesExpected": True,
     "fkValidated": True,
     "nonOwnerUpdateGrantCount": 1,
-    "updateGranteesSha256": "d" * 64,
-    "expectedUpdateGranteesSha256": "d" * 64,
+    "updateGranteesSha256": DECLARED_GRANTEES_SHA256,
+    "expectedUpdateGranteesSha256": DECLARED_GRANTEES_SHA256,
     "updateGranteesMatchExpected": True,
     "publicUpdateGrant": False,
 }
@@ -799,7 +809,7 @@ PASSING_ENFORCEMENT = {
 PUBLIC_GRANT_ENFORCEMENT = {
     **PASSING_ENFORCEMENT,
     "nonOwnerUpdateGrantCount": 2,
-    "updateGranteesSha256": "e" * 64,
+    "updateGranteesSha256": _grantees_sha256("PUBLIC", "inv_app"),
     "updateGranteesMatchExpected": False,
     "publicUpdateGrant": True,
 }
@@ -923,7 +933,7 @@ def _v1(name):
 
 def test_the_v1_receipts_come_from_the_original_writer():
     assert V1_DOCUMENT["writerRevision"] == "63123265405fdb2f3226222c2c637a0d2b4f4a3b"
-    assert len(V1_RECEIPTS) == 23
+    assert len(V1_RECEIPTS) == 24
     for item in V1_RECEIPTS.values():
         assert item["evidence"]["schemaVersion"] == collector.SCHEMA_VERSION
         assert item["evidence"]["provenance"]["collectorSha256"] == V1_DOCUMENT["writerSha256"]
@@ -1030,7 +1040,99 @@ def test_the_o11_invariants_are_migration_0054s_own():
     shapes = collector.load_enforcement_expectation()
     assert shapes["expected_check"][2] is collector.O11_EXPECTED_VALIDATED
     assert shapes["expected_fk"][-1] is collector.O11_EXPECTED_VALIDATED
-    assert len(shapes["expected_update_grantees"]) == collector.O11_EXPECTED_GRANTEE_COUNT
+    assert collector.o11_declared_grantees() == ("inv_app",)
+    assert collector.o11_expected_grantees_sha256() == DECLARED_GRANTEES_SHA256
+    assert _grantees_sha256("inv_app") == DECLARED_GRANTEES_SHA256
+
+
+@pytest.mark.parametrize(
+    "declared",
+    [
+        None,  # migration 0054 as written: GRANT ... TO inv_app
+        ("zeta_role", "alpha_role"),  # an unsorted multi-grantee declaration
+    ],
+)
+def test_the_expected_grantee_digest_is_what_the_reader_records(monkeypatch, declared):
+    """The validator's digest uses the reader's encoding: sorted, NUL-joined."""
+    real = collector.load_enforcement_expectation()
+    shapes = dict(real)
+    if declared is not None:
+        shapes["expected_update_grantees"] = declared
+    grantees = list(reversed(shapes["expected_update_grantees"]))
+
+    class _Rows:
+        def fetchall(self):
+            return [{"grantee": name} for name in grantees]
+
+    class _Conn:
+        def execute(self, statement, params=None):
+            return _Rows()
+
+    def _positional(conn, statement):
+        if statement == shapes["check_sql"]:
+            return [shapes["expected_check"]]
+        return [tuple(shapes["expected_fk"])]
+
+    monkeypatch.setattr(collector, "load_enforcement_expectation", lambda: shapes)
+    monkeypatch.setattr(collector, "_positional_rows", _positional)
+    collector.o11_declared_grantees.cache_clear()
+    try:
+        summary = collector.read_enforcement_shape(_Conn())
+        assert summary["expectedUpdateGranteesSha256"] == (
+            collector.o11_expected_grantees_sha256()
+        )
+        assert summary["expectedUpdateGranteesSha256"] == _grantees_sha256(
+            *shapes["expected_update_grantees"]
+        )
+        assert summary["nonOwnerUpdateGrantCount"] == len(collector.o11_declared_grantees())
+        evidence = _evidence(enforcement=summary)
+        assert evidence["observations"]["O11_PRIME"]["status"] == "MEASURED_PASS"
+        if declared is None:
+            assert summary["expectedUpdateGranteesSha256"] == DECLARED_GRANTEES_SHA256
+    finally:
+        collector.o11_declared_grantees.cache_clear()
+
+
+def test_validation_refuses_a_self_consistent_pass_for_another_role():
+    """Both digests supplied by the record agree, but about a role 0054 never names."""
+    other = _grantees_sha256("different_role")
+    evidence = _evidence()
+    evidence["observations"]["O11_PRIME"] = {
+        **_o11_pass_record(),
+        "updateGranteesSha256": other,
+        "expectedUpdateGranteesSha256": other,
+    }
+    assert evidence["observations"]["O11_PRIME"]["status"] == "MEASURED_PASS"
+    assert evidence["observations"]["O11_PRIME"]["nonOwnerUpdateGrantCount"] == 1
+    _recomputed(evidence)
+    with pytest.raises(ValueError, match="declared grantee set"):
+        collector.validate_evidence(evidence)
+    with pytest.raises(ValueError, match="declared grantee set"):
+        _evidence(
+            enforcement={
+                **PASSING_ENFORCEMENT,
+                "updateGranteesSha256": other,
+                "expectedUpdateGranteesSha256": other,
+            }
+        )
+
+
+def test_a_genuine_wrong_grantee_is_a_measured_failure():
+    summary = {
+        **PASSING_ENFORCEMENT,
+        "updateGranteesSha256": _grantees_sha256("different_role"),
+        "updateGranteesMatchExpected": False,
+    }
+    evidence = _evidence(enforcement=summary)
+    record = evidence["observations"]["O11_PRIME"]
+    assert record["status"] == "MEASURED_FAIL"
+    assert record["expectedUpdateGranteesSha256"] == DECLARED_GRANTEES_SHA256
+    assert evidence["verdict"] == "FAIL"
+    collector.validate_evidence(deepcopy(evidence))
+    # claiming that wrong grantee matches is refused
+    evidence["observations"]["O11_PRIME"]["updateGranteesMatchExpected"] = True
+    with pytest.raises(ValueError, match="O11_PRIME"):
+        collector.validate_evidence(evidence)
 
 
 def _o11_pass_record():
@@ -1049,6 +1151,7 @@ def _o11_pass_record():
         {"expectedUpdateGranteesSha256": "not-a-digest"},
         {"updateGranteesSha256": "D" * 64, "expectedUpdateGranteesSha256": "D" * 64},
         {"updateGranteesSha256": "e" * 64},
+        {"expectedUpdateGranteesSha256": "e" * 64},
         {"nonOwnerUpdateGrantCount": True},
         {"nonOwnerUpdateGrantCount": 0},
         {"nonOwnerUpdateGrantCount": 2},
@@ -1080,8 +1183,11 @@ def test_validation_refuses_an_impossible_o11_pass(change):
         {**PASSING_ENFORCEMENT, "fkMatchesExpected": False, "fkValidated": "true"},
         # grantee match that contradicts the digests or the PUBLIC grant
         {**PUBLIC_GRANT_ENFORCEMENT, "updateGranteesMatchExpected": True},
-        {**PUBLIC_GRANT_ENFORCEMENT, "updateGranteesSha256": "d" * 64},
+        {**PUBLIC_GRANT_ENFORCEMENT, "updateGranteesSha256": DECLARED_GRANTEES_SHA256},
         {**PUBLIC_GRANT_ENFORCEMENT, "nonOwnerUpdateGrantCount": 0},
+        # an observed grantee digest that no reader writes
+        {**PASSING_ENFORCEMENT, "updateGranteesSha256": "not-a-digest",
+         "updateGranteesMatchExpected": False},
     ],
 )
 def test_validation_refuses_an_impossible_o11_failure(summary):
@@ -1111,10 +1217,11 @@ def test_validation_refuses_an_impossible_o11_failure(summary):
         # PUBLIC or an undeclared grantee holds the UPDATE grant
         PUBLIC_GRANT_ENFORCEMENT,
         {**PASSING_ENFORCEMENT, "nonOwnerUpdateGrantCount": 2,
-         "updateGranteesSha256": "e" * 64, "updateGranteesMatchExpected": False},
+         "updateGranteesSha256": _grantees_sha256("inv_app", "other_role"),
+         "updateGranteesMatchExpected": False},
         # no grant at all
         {**PASSING_ENFORCEMENT, "nonOwnerUpdateGrantCount": 0,
-         "updateGranteesSha256": "f" * 64, "updateGranteesMatchExpected": False},
+         "updateGranteesSha256": _grantees_sha256(), "updateGranteesMatchExpected": False},
     ],
 )
 def test_genuine_o11_failures_are_still_measured(summary):
@@ -1141,6 +1248,24 @@ def test_validation_refuses_more_stale_or_unmatched_rows_than_verified(summary):
     assert evidence["observations"]["O14"]["status"] == "MEASURED_FAIL"
     _recomputed(evidence)
     with pytest.raises(ValueError, match="cannot exceed"):
+        collector.validate_evidence(evidence)
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("staleRows", "oops"),
+        ("unmatchedRows", "2"),
+        ("verifiedRows", [3]),
+        ("verifiedRows", None),
+        ("maxAgeSeconds", "600"),
+    ],
+)
+def test_validation_refuses_o14_counts_that_are_not_integers(name, value):
+    evidence = _evidence(freshness=_freshness(3))
+    assert evidence["observations"]["O14"]["status"] == "MEASURED_PASS"
+    evidence["observations"]["O14"][name] = value
+    with pytest.raises(ValueError, match=f"O14.{name} must be an integer"):
         collector.validate_evidence(evidence)
 
 
