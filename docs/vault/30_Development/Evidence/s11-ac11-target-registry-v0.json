@@ -57,9 +57,9 @@
       "targetId": "s11-security-critical-high-zero-v0",
       "axis": "security-critical-high-zero",
       "sourceDocument": {
-        "commit": "20f11b23358f0322bcaa8716858ce24e83b813ed",
+        "commit": "ba28a5c7bb9c1cf9b1a84610b6718b0a246f0538",
         "path": "docs/vault/30_Development/Evidence/s11-security-allowlist-v0.json",
-        "blob": "f55d49e3d95a3e60252297edc79dc9744ab2bbe9"
+        "blob": "6169da8fc55094701e2ecb04857644edccb36af6"
       },
       "criteria": {},
       "requiredEnvironment": {
