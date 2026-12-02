@@ -1263,10 +1263,13 @@ async def _run_firefox_bidi_async(
                             return obj.get("result", {})
                         events.append(obj)
 
-                async def eval_js(ctx_id: str, expr: str) -> Any:
+                async def eval_js(ctx_id: str, expr: str, sandbox: str | None = None) -> Any:
+                    target: dict[str, Any] = {"context": ctx_id}
+                    if sandbox:
+                        target["sandbox"] = sandbox
                     res = await cmd(
                         "script.evaluate",
-                        {"expression": expr, "target": {"context": ctx_id}, "awaitPromise": True, "resultOwnership": "none"},
+                        {"expression": expr, "target": target, "awaitPromise": True, "resultOwnership": "none"},
                     )
                     if res.get("type") == "exception":
                         raise RuntimeError(f"JS exception: {res.get('exceptionDetails')}")
@@ -1289,13 +1292,17 @@ async def _run_firefox_bidi_async(
 
                 srv.header_profile = "strict_portal_csp"
                 srv.fixtures.reset_telemetry()
+                # Use an isolated BiDi sandbox so Firefox 127 does not trigger its
+                # default-realm window-global-created Xray 'Permission denied to access property "length"' race.
+                csp_sandbox = "vf_csp_probe"
                 await cmd(
                     "script.addPreloadScript",
                     {
+                        "sandbox": csp_sandbox,
                         "functionDeclaration": """() => {
-                          window.__cspViolations = [];
+                          globalThis.__cspViolations = [];
                           document.addEventListener('securitypolicyviolation', (e) => {
-                            window.__cspViolations.push({
+                            globalThis.__cspViolations.push({
                               violatedDirective: e.violatedDirective,
                               effectiveDirective: e.effectiveDirective,
                               blockedURI: e.blockedURI,
@@ -1303,7 +1310,7 @@ async def _run_firefox_bidi_async(
                               lineNumber: e.lineNumber,
                             });
                           });
-                        }"""
+                        }""",
                     },
                 )
                 events.clear()
@@ -1318,6 +1325,9 @@ async def _run_firefox_bidi_async(
                           h1VisibleSize: (() => { const r = document.querySelector('h1')?.getBoundingClientRect(); return r ? [Math.round(r.width), Math.round(r.height)] : null; })(),
                         })""",
                     )
+                )
+                pre_login_csp_violations = json.loads(
+                    await eval_js(ctx_id, "JSON.stringify(globalThis.__cspViolations || [])", sandbox=csp_sandbox)
                 )
 
                 await eval_js(
@@ -1399,7 +1409,10 @@ async def _run_firefox_bidi_async(
                     )
                 )
 
-                csp_violations = json.loads(await eval_js(ctx_id, "JSON.stringify(window.__cspViolations || [])"))
+                post_login_csp_violations = json.loads(
+                    await eval_js(ctx_id, "JSON.stringify(globalThis.__cspViolations || [])", sandbox=csp_sandbox)
+                )
+                csp_violations = pre_login_csp_violations + post_login_csp_violations
                 csp_summary = _summarize_csp(csp_violations)
                 script_violations = csp_summary["cspViolationsByDirective"].get("script-src", 0) + csp_summary["cspViolationsByDirective"].get("script-src-elem", 0)
                 style_violations = (
