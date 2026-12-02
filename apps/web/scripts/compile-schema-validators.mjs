@@ -43,14 +43,16 @@ let rawCode = standaloneCode(ajv, targets).replace(/\r\n/g, '\n');
 
 const esmImports = [];
 if (rawCode.includes('require("ajv-formats/dist/formats").fullFormats')) {
-  esmImports.push("import __ajvFormatsMod from 'ajv-formats/dist/formats.js';");
-  esmImports.push('const __ajvFullFormats = __ajvFormatsMod.fullFormats;');
+  esmImports.push("import * as __ajvFormatsNs from 'ajv-formats/dist/formats.js';");
+  esmImports.push(
+    'const __ajvFullFormats = __ajvFormatsNs.fullFormats ?? __ajvFormatsNs.default?.fullFormats;',
+  );
   rawCode = rawCode.replaceAll('require("ajv-formats/dist/formats").fullFormats', '__ajvFullFormats');
 }
 if (rawCode.includes('require("ajv/dist/runtime/ucs2length").default')) {
-  esmImports.push("import __ajvUcs2LengthMod from 'ajv/dist/runtime/ucs2length.js';");
+  esmImports.push("import * as __ajvUcs2LengthNs from 'ajv/dist/runtime/ucs2length.js';");
   esmImports.push(
-    "const __ajvUcs2Length = typeof __ajvUcs2LengthMod === 'function' ? __ajvUcs2LengthMod : __ajvUcs2LengthMod.default;",
+    "const __ajvUcs2Length = typeof __ajvUcs2LengthNs.default === 'function' ? __ajvUcs2LengthNs.default : __ajvUcs2LengthNs.default?.default;",
   );
   rawCode = rawCode.replaceAll('require("ajv/dist/runtime/ucs2length").default', '__ajvUcs2Length');
 }

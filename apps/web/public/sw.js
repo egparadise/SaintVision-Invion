@@ -18,7 +18,19 @@ function isCacheableStaticResponse(pathname, response) {
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => {
-      return cache.addAll(STATIC_ASSETS);
+      return Promise.all(
+        STATIC_ASSETS.map((assetPath) =>
+          fetch(assetPath).then((response) => {
+            if (!response || !response.ok) {
+              throw new Error(`Failed to fetch static asset during install: ${assetPath}`);
+            }
+            if (isCacheableStaticResponse(assetPath, response)) {
+              return cache.put(assetPath, response.clone());
+            }
+            return undefined;
+          })
+        )
+      );
     }).then(() => self.skipWaiting())
   );
 });

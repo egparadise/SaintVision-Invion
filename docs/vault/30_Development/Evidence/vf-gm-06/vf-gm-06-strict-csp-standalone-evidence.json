@@ -1,6 +1,6 @@
 {
   "schemaVersion": "vf-gm-06-strict-csp-browser-matrix-v2",
-  "generatedAtUtc": "2026-12-01T23:40:32.149546Z",
+  "generatedAtUtc": "2026-12-02T00:00:40.425995Z",
   "honestyBoundary": {
     "mockContractOnly": true,
     "disposableLoopbackTls": true,
@@ -53,7 +53,7 @@
     },
     "httpToHttpsRedirect": {
       "status": 301,
-      "location": "https://127.0.0.1:54020/studio",
+      "location": "https://127.0.0.1:63523/studio",
       "pass": true
     },
     "tlsNegotiation": {
@@ -184,7 +184,7 @@
           ],
           "cacheEntries": {
             "saintvision-portal-static-v2": [
-              "/assets/index-CS1zTcNq.js",
+              "/assets/index-D1zaUfq6.js",
               "/assets/index-kKrfL4r3.css",
               "/assets/query-DtERyQJL.js",
               "/assets/vendor-CYSfZuHu.js",
@@ -298,7 +298,7 @@
           ],
           "cacheEntries": {
             "saintvision-portal-static-v2": [
-              "/assets/index-CS1zTcNq.js",
+              "/assets/index-D1zaUfq6.js",
               "/assets/index-kKrfL4r3.css",
               "/assets/query-DtERyQJL.js",
               "/assets/vendor-CYSfZuHu.js",
@@ -412,7 +412,7 @@
           ],
           "cacheEntries": {
             "saintvision-portal-static-v2": [
-              "/assets/index-CS1zTcNq.js",
+              "/assets/index-D1zaUfq6.js",
               "/assets/index-kKrfL4r3.css",
               "/assets/query-DtERyQJL.js",
               "/assets/vendor-CYSfZuHu.js",
@@ -576,16 +576,25 @@
     }
   },
   "summary": {
+    "requestedBrowsers": [
+      "chrome",
+      "edge",
+      "chromium",
+      "firefox"
+    ],
+    "executedBrowserCount": 4,
     "executedBrowsers": [
       "chrome:158.0.8127.37",
       "edge:158.0.4370.45",
       "chromium:151.0.7922.34",
       "firefox:Firefox/127.0"
     ],
+    "requestedUnavailableBrowsers": [],
     "unexecutedEngines": [
       "webkit"
     ],
     "strictPortalCspAllExecutedBrowsersPassed": true,
+    "requestedCoverageComplete": true,
     "strictPortalCspBlockingBrowsers": []
   }
 }

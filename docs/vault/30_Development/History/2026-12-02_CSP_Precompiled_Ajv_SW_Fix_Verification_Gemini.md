@@ -1,11 +1,11 @@
 ---
 doc_id: "GEMINI-CSP-PRECOMPILED-AJV-SW-FIX-20261202"
 title: "Strict Deployment CSP Boot Failure Fix (Precompiled Standalone Ajv + Service Worker Asset Alignment) Verification Report"
-version: "1.0.0"
+version: "1.0.1"
 status: "review"
 author: "Gemini"
 reviewer: "Codex"
-updated: "2026-12-02T08:45:00+09:00"
+updated: "2026-12-02T09:01:00+09:00"
 source_of_truth: "Git"
 tags: ["vf-gm-06", "csp", "ajv-standalone", "service-worker", "browser-matrix", "https", "wss", "gemini"]
 ---
@@ -69,7 +69,9 @@ In `c8a5d6ad`, testing the production bundle under `deploy/intranet/portal/secur
 - `npx tsc -b`: PASS (0 errors)
 - `npm run lint` (`eslint . --max-warnings 0`): PASS (0 warnings, 0 errors)
 - `npm run build`: PASS (`dist/assets/index-CS1zTcNq.js` 1,065.12 kB; 0 `new Function(`, 0 `eval(` across all `dist/assets/*.js`)
-- `vitest run` (`csp-static-validators-and-sw.test.ts`, `node-certificate-observation-contract.test.ts`, `app-node-certificate-freshness.test.tsx` with `--no-experimental-webstorage` on local Node 25): 28/28 PASS
+- `vitest run` (`csp-static-validators-and-sw.test.ts`, `node-certificate-observation-contract.test.ts`, `app-node-certificate-freshness.test.tsx` with `--no-experimental-webstorage` on local Node 25): 30/30 PASS (including `sw.js` `install` + `fetch` `Cache-Control: no-store` behavior regressions)
+- Vite dev server real Chrome verification (`node node_modules/vite/bin/vite.js` -> `/studio`): PASS (`root_len=751`, 0 page errors, 0 console errors), fixing `desktop-browser` `test_studio_browser.py` ESM namespace interop (`import * as __ajvFormatsNs` / `__ajvUcs2LengthNs`)
+- Fail-closed zero-browser matrix verification (`python tools/verify_vf_gm_06_browser_matrix_https.py --dist-dir apps/web/dist --browsers webkit`): exit 1 (`executedBrowserCount: 0`, `strictPortalCspAllExecutedBrowsersPassed: false`, `requestedCoverageComplete: false`, `requestedUnavailableBrowsers: ["webkit"]`)
 - `pytest tests/test_route_coverage.py`: 41/41 PASS
 - `python tools/check_frontend_integrity.py`: PASS (94 files, 0 violations)
 - `python tools/check_contract_bindings.py`: PASS

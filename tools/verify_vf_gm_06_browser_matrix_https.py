@@ -1286,7 +1286,6 @@ async def _run_firefox_bidi_async(
 
                 srv.header_profile = "strict_portal_csp"
                 srv.fixtures.reset_telemetry()
-                events.clear()
                 await cmd(
                     "script.addPreloadScript",
                     {
@@ -1304,6 +1303,7 @@ async def _run_firefox_bidi_async(
                         }"""
                     },
                 )
+                events.clear()
 
                 await cmd("browsingContext.navigate", {"context": ctx_id, "url": f"{srv.origin}/studio", "wait": "complete"})
                 await wait_js(ctx_id, "(document.body?.innerText || '').includes('SaintVision 로그인')")
@@ -1523,18 +1523,26 @@ def main() -> int:
                     "reason": "WebKit/Safari unavailable on Windows host without Playwright WebKit binary or macOS",
                 }
 
-            all_strict_passed = all(
-                res.get("strictPortalCspFullMatrix", {}).get("passed", False)
-                for k, res in browser_results.items()
-                if k in requested and res.get("status") != "not_installed"
+            executed_requested = [
+                k
+                for k in requested
+                if k in browser_results and browser_results[k].get("status") != "not_installed"
+            ]
+            unavailable_requested = [
+                k
+                for k in requested
+                if k not in executed_requested
+            ]
+            all_strict_passed = len(executed_requested) > 0 and all(
+                browser_results[k].get("strictPortalCspFullMatrix", {}).get("passed", False)
+                for k in executed_requested
             )
             strict_csp_blocking = [
                 k
-                for k, res in browser_results.items()
-                if k in requested
-                and res.get("status") != "not_installed"
-                and not res.get("strictPortalCspFullMatrix", {}).get("passed", False)
+                for k in executed_requested
+                if not browser_results[k].get("strictPortalCspFullMatrix", {}).get("passed", False)
             ]
+            matrix_exit_ok = all_strict_passed and len(unavailable_requested) == 0
 
             receipt = {
                 "schemaVersion": "vf-gm-06-strict-csp-browser-matrix-v2",
@@ -1550,9 +1558,13 @@ def main() -> int:
                 "transportLayer": transport,
                 "browserMatrix": browser_results,
                 "summary": {
-                    "executedBrowsers": [f"{k}:{res.get('version')}" for k, res in browser_results.items() if "version" in res],
+                    "requestedBrowsers": requested,
+                    "executedBrowserCount": len(executed_requested),
+                    "executedBrowsers": [f"{k}:{browser_results[k].get('version')}" for k in executed_requested],
+                    "requestedUnavailableBrowsers": unavailable_requested,
                     "unexecutedEngines": [k for k, res in browser_results.items() if res.get("status") == "not_installed"],
                     "strictPortalCspAllExecutedBrowsersPassed": all_strict_passed,
+                    "requestedCoverageComplete": len(executed_requested) > 0 and len(unavailable_requested) == 0,
                     "strictPortalCspBlockingBrowsers": strict_csp_blocking,
                 },
             }
@@ -1562,7 +1574,7 @@ def main() -> int:
                 args.output.write_text(json.dumps(receipt, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
             print(json.dumps(receipt["summary"], indent=2, ensure_ascii=False))
-            return 0 if all_strict_passed else 1
+            return 0 if matrix_exit_ok else 1
         finally:
             srv.stop()
 
