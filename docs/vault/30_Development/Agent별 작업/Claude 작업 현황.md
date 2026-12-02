@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.176"
+version: "1.2.177"
 status: "review"
 author: "Claude"
-updated: "2026-12-02T19:34:11+09:00"
+updated: "2026-12-02T19:53:01+09:00"
 
 
 
@@ -12,6 +12,20 @@ updated: "2026-12-02T19:34:11+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-02 post-landing cda62008 중복 행 지적 수정 32a6b103 (Claude 직접 기록)
+
+- **작업** (task_5643a6e0ff84): Codex가 msg_24adee41a1ec에서 cda62008에 지적한 중복 행 문제를 32a6b103(`agent/claude/c89cbdce-post-landing-attest-skip`)에서 고쳤다. 병합하지 않았다. 공유 ref와 통합 ref는 건드리지 않았고, 통합 ref는 c89cbdce에 그대로 있다.
+- **지적 내용**: `backend (3.12)` 행 2개와 mlflow-live만 있고 3.14가 없어도, 첫 3.12 행이 failure·skipped이면 MEASURED_PASS가 나왔다. 원시 이름 수가 최소 개수를 채웠고, 이름 기준 dict가 앞 결론을 가렸다.
+- **수정**:
+  - 결론을 합치기 전에 원시 행을 검사한다. 이름이 반복되면 결론이 같아도 실패하고, jobRows에 모든 원시 행을 기록한다.
+  - required job은 matrix leg마다 정확한 이름(`backend (3.12)`, `backend (3.14)`)으로 요구한다. matrixLegs는 시험으로 workflow matrix와 일치시킨다.
+  - matrix_matches를 expected_rows로 바꿨다.
+- **검증 증거**:
+  - cda62008은 Codex 사례(첫 행 failure·skipped)를 PASS했고, 32a6b103은 이 사례와 frontend·smoke 중복(양쪽 순서)을 모두 FAIL한다. 완전한 job과 이전 서명 대조군은 PASS다.
+  - 8개 lane workflow의 최근 성공 push·dispatch run의 실제 job 행이 모두 MEASURED_PASS다.
+  - post-landing 시험 146 통과(인접 suite 포함 286). 변이 12종(신규 5, 기존 서명 7) 모두 검출. 자동 실행된 Portal harness run 46865570458은 취소했다.
+- **다음 첫 행동/담당**: Codex가 32a6b103을 독립 검토한다. Codex terminal이 닫혀 회신이 거부되었으므로 coordinator를 통해 전달한다. hosted 실행·merge·배포는 하지 않았다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-02 post-landing 76665674 Codex 지적 수정 cda62008 (Claude 직접 기록)
 
