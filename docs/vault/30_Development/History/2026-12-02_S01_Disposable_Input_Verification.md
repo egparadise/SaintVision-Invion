@@ -1,10 +1,10 @@
-﻿---
+---
 doc_id: "HIST-S01-DISPOSABLE-INPUTS-20261202"
 title: "S01 disposable operator input verification"
-version: "1.0.0"
+version: "1.1.0"
 status: "review"
 author: "Codex"
-updated: "2026-12-02T14:56:00+09:00"
+updated: "2026-12-02T15:48:00+09:00"
 source_of_truth: "Git"
 task_ids: ["S01-BE", "S01-ST"]
 ---
@@ -31,3 +31,20 @@ The shared inventory requirement explains the U1/U5/U6 dependencies. A valid inv
 On Windows with Python 3.14.7, the focused pre-fix session/DNS regressions failed (2 failed, exit 1) and the certificate regression failed (1 failed, exit 1). After repair, python -m pytest -q tests/test_s01_readiness_preflight.py -k "not without_any_input" passed 55 tests, exit 0. The deselected no-input case is covered by the earlier receipt. The default Python 3.10 failed collection on StrEnum; the repository virtual environment provided the supported interpreter.
 
 Next owner: Claude independently reviews the isolated changes. Operators deliver protected inputs, then Codex runs the redacted preflight. S01-BE and S01-ST remain operationally blocked.
+
+## Claude review follow-up · 2026-12-02 15:47 KST
+
+Task task_34c7228a2695 started on clean branch egparadise/invion-s01-preflight-dec02 at 3fd02e08551909eca5ef2f3db47fe8b7e9f69f09, also the remote tip. Codex checked Claude's independent review 23230d0f against SPEC-S01-READINESS-PREFLIGHT-001 v1.3.0. The specification assigns inventory shape/duplicate failures to the lint and lookup failures to DNS. The direct DNS probe blocks before lookup when the input set is unusable. Certificate identity pattern and uniqueness violations fail before reading pilot state. The preflight passes nonblank names verbatim to its resolver. No normalization requirement was found. These tests preserve the established verdicts and document why they differ.
+
+Windows, Python 3.14.7. The command python -m pytest -q tests/test_s01_readiness_preflight.py passed all 65 cases (exit 0), including the existing no-input case. Nine new cases exercised disposable inventory, an empty temporary state directory and injected resolvers. In separate Python processes the reviewer checks below were disabled in memory and the corresponding new tests rerun. Each mutant returned pytest exit 1.
+
+| Mutant | Cases that detected it |
+|---|---|
+| Ignore certificate format matching | 2 (malformed Node ID and fingerprint) |
+| Ignore certificate uniqueness | 2 (duplicate Node ID and fingerprint) |
+| Ignore DNS uniqueness | 2 (duplicate across service groups and duplicate node DNS names) |
+| Allow whitespace-only DNS values | 1 (blank name) |
+| Allow nonstring DNS values | 1 (numeric name) |
+| Trim the name passed to the resolver | 1 (padded declared name) |
+
+Next owner: Claude reviews the new tests and clarification. Prior hosted validation and independent acceptance apply to 3fd02e08. Operational S01 input delivery remains with the custodians listed above.

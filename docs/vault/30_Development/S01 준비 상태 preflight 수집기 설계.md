@@ -1,11 +1,11 @@
 ---
 doc_id: "SPEC-S01-READINESS-PREFLIGHT-001"
 title: "S01-BE·S01-ST 준비 상태 preflight 수집기 설계"
-version: "1.3.0"
+version: "1.3.1"
 status: "review"
 author: "Codex"
 reviewer: "Claude"
-updated: "2026-09-28T14:40:00+09:00"
+updated: "2026-12-02T15:48:00+09:00"
 timezone: "Asia/Seoul"
 source_of_truth: "Git"
 tags: ["S01-BE", "S01-ST", "preflight", "read-only", "redaction"]
@@ -49,6 +49,8 @@ CPU는 millicores, memory/storage는 bytes, GPU는 devices, network는 bitsPerSe
 | inventory lint | U1·U5·U6 | 5 Node와 필수 값·단위·상한·폴더·NTP가 정합 | 값/형식/중복/상한 위반 | 파일 또는 필수 사용자 값 없음 |
 | pilot PG 대조 | U5 | read-only transaction에서 등록 5 Node의 CPU/RAM/profile/cert가 inventory와 일치 | DB/등록/관측 값 불일치 | state/DSN/inventory 없음 |
 | Storage 왕복 evidence | U6 | operational·PASS, 필수 check 6개 true, HEAD 조상 `codeSha`, 24시간 이내 UTC `observedAt`, 별도 운영자 attestation 결속 | operational evidence 자체가 `status=FAIL` | 파일/형식/조건/attestation 중 하나라도 미충족 |
+
+DNS는 CP·portal·IdP 그룹 전체 안의 중복과 다섯 Node 이름 안의 중복을 각각 검사한다. 중복, 공백뿐인 값 또는 문자열이 아닌 값이 있으면 lookup 전 `inventory-not-ready`(BLOCKED)이고, 별도의 inventory lint는 잘못된 입력을 FAIL로 기록한다. 앞뒤 공백이 있는 비어 있지 않은 이름은 선언된 그대로 조회하며, 해석에 실패하면 `dns-resolution-failed`(FAIL)이다. 운영자는 공백 없는 이름을 제출한다. 인증서 검사는 제공된 Node ID·fingerprint의 형식 오류와 중복을 `certificate-input-invalid`(FAIL)로 기록한다.
 
 U 항목 판정은 연결된 검사 중 `FAIL > BLOCKED > PASS` 우선순위로 집계한다. 이 보고서는
 S01 자동 `done` 판정이 아니며 Storage retention/GC·제품 adapter·독립 검토·운영 인수를
