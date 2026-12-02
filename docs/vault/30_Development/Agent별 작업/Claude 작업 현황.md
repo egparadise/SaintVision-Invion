@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.158"
+version: "1.2.159"
 status: "review"
 author: "Claude"
-updated: "2026-12-02T09:48:21+09:00"
+updated: "2026-12-02T10:06:13+09:00"
 
 
 
@@ -12,6 +12,24 @@ updated: "2026-12-02T09:48:21+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-02 VF-GM-06 WebKit 엔진 범위 평가 (Claude 직접 기록)
+
+- **작업** (task_d68d3df2c6ee): 결합 source 16708b74, verifier 2d114fc8의 WebKit 범위를 평가했다. CI run을 시작하지 않았고 배포하지 않았다.
+- **발견**:
+  - verifier는 Playwright WebKit binary를 찾지만 driver를 `unavailable`로 고정해 WebKit을 실행하지 못한다.
+  - 이 host의 Playwright에는 chromium만 있었다.
+  - hosted CI 14개 workflow는 모두 ubuntu에서 Chromium만 설치한다.
+  - Gemini 4-browser receipt에는 source revision과 verifier hash 기록이 없다.
+- **결과**:
+  - Playwright WebKit 2388(엔진 27.2)을 scratchpad 경로에 설치했다.
+  - 수정하지 않은 verifier를 runtime shim으로 clean 2d114fc8에서 WebKit으로 돌렸다. `apps`·`deploy`는 16708b74와 같다. TLS는 Chromium SPKI pin 대신 ignore_https_errors이며, 더 약하다고 기록했다.
+  - 3/3 PASS였다: PKCE, SW, S11/S12, Web Desktop 대비, 390px, 실제 wss, CSP 위반 0.
+  - inline script 변이는 `script-src-elem` 1건으로 FAIL했다.
+  - 증거는 branch `agent/claude/vf-gm-06-webkit-2d114fc8` 06a95b36에 있다. receipt는 source revision, verifier sha256 73bee2fa…, shim sha256 53431cdc…에 묶인다.
+  - pull_request CI 중복을 피하려고 PR은 열지 않았다. push로 자동 시작된 harness run 1건은 취소했다.
+- **범위 구분**: 이것은 WebKit 엔진 범위다. Linux WebKit CI, macOS Safari 앱(safaridriver), iOS와 실제 operator 기기는 열려 있다.
+- **다음 첫 행동/담당**: Gemini가 verifier에 playwright-webkit driver 분기를 넣는다(약 20줄). Codex가 기존 ubuntu job에 `playwright install --with-deps webkit`을 넣을지 조정한다. Safari 앱과 기기 평가는 operator 몫이다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-02 Header cd9602e8 증거 보강 (Claude 직접 기록)
 
