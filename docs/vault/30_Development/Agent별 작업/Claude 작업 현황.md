@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.170"
+version: "1.2.171"
 status: "review"
 author: "Claude"
-updated: "2026-12-02T16:14:11+09:00"
+updated: "2026-12-02T16:23:47+09:00"
 
 
 
@@ -12,6 +12,23 @@ updated: "2026-12-02T16:14:11+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-02 VF-CX-01 route accounting 수정 1b3f0c0c (Claude 직접 기록)
+
+- **작업** (task_f864e058e11f): 격리 commit 1b3f0c0c를 `agent/claude/vf-cx-01-route-accounting`(parent bdac371d)에 올렸다. 변경은 `tools/route_coverage.py`와 `tests/test_route_coverage.py` 두 파일뿐이다. 병합하지 않았고 Codex 검토를 기다린다.
+- **원인**: source scan은 browser path 13개를 unserved로 보고했다. 그중 12개는 실제로 제공된다. projects router(prefix `/v1`)가 `<module>.register(router)`를 부르고, 각 module이 `add_api_route(PATH_CONSTANT, ...)`로 route를 추가하는데, decorator 정규식은 이것을 보지 못했다.
+- **수정**:
+  - AST로 module path 상수(literal, 이름, `a + b`), 직접 `add_api_route` 호출, sibling `register(router)` 호출을 호출자 prefix와 함께 해석한다.
+  - 해석하지 못한 등록은 `unresolvedRegistrations`에 남기고 served로 세지 않는다.
+  - client 전용 `/v1/nodes/${id}/${targetAction}`는 `unserved`가 아니라 `clientDynamic`에 후보(control, drain, heartbeats, offers, resume, undrain)와 함께 적는다. 마지막 segment가 서로 다른 literal 후보가 2개 이상일 때만 client 전용으로 분류한다.
+- **검증 증거**:
+  - bdac371d, Docs workflow와 같은 인자: unserved 13 → 0, client 전용 1, unresolved 0.
+  - 정적 결과가 실제 projects.router와 같다: 18개 = decorator 4 + 등록 14.
+  - 시험: 49/49 통과. route coverage와 deployment surface를 합치면 84 통과.
+  - 다음 경우는 모두 여전히 exit 1이다: 없는 route, 호출되지 않은 register(), 해석 불가 path, 후보가 0개 또는 1개인 마지막 hole.
+  - 변이 5종이 각각 1건 이상 실패한다.
+  - PostgreSQL이 필요한 integration route-surface 시험은 로컬에서 돌리지 않았다.
+- **다음 첫 행동/담당**: Codex가 1b3f0c0c를 검토하고 hosted 실행을 맡는다. merge·배포는 하지 않았다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-02 S01·frontend 밖 operator-free software gap 조사 (Claude 직접 기록)
 
