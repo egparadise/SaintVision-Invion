@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import collections
 import itertools
 import json
 import re
@@ -194,8 +195,31 @@ class Unions:
             (match.start(), match.group(1),
              tuple(sorted(set(re.findall(r"['\"]([\w\-]+)['\"]", match.group(2))))))
             for match in _LITERAL_UNION_BINDING.finditer(text)
-            if self.code[match.start()] and self.code[match.start(1)]
+            if self._complete_binding(match)
         ]
+
+    def _complete_binding(self, match: re.Match[str]) -> bool:
+        """The whole ``const name: 'a' | 'b' = `` is code, and the type ends at ``=``.
+
+        Every character of the match except the quoted values themselves must be
+        code, so a union written partly in a comment is not one. After the union,
+        skipping only whitespace and comments, the next code must be the
+        initializer's ``=``: ``'a' | 'b' /* note */ | string`` widens the type to
+        any string, and ``'a' | 'b'[]`` is an array, so neither is a finite set.
+        """
+        values = {
+            index
+            for quoted in re.finditer(r"['\"][\w\-]+['\"]", match.group(2))
+            for index in range(match.start(2) + quoted.start(), match.start(2) + quoted.end())
+        }
+        if any(not self.code[index] for index in range(match.start(), match.end())
+               if index not in values and not self.text[index].isspace()):
+            return False
+        index = match.end()
+        while index < len(self.text) and (self.text[index].isspace() or not self.code[index]):
+            index += 1
+        return (self.text.startswith("=", index)
+                and not self.text.startswith(("==", "=>"), index))
 
     def _chain(self, offset: int) -> list[tuple[int, int]]:
         return [b for b in self.blocks or () if b[0] < offset < b[1]]
@@ -394,6 +418,29 @@ def _string_value(node: ast.AST, constants: dict[str, str]) -> str | None:
     return None
 
 
+def _binding_counts(tree: ast.AST) -> "collections.Counter[str]":
+    """How many times each name is bound anywhere in the module, in any scope."""
+    counts: collections.Counter[str] = collections.Counter()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            counts[node.id] += 1
+        elif isinstance(node, ast.arg):
+            counts[node.arg] += 1
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            counts[node.name] += 1
+        elif isinstance(node, ast.alias):
+            counts[(node.asname or node.name).split(".")[0]] += 1
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            counts.update(node.names)
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            counts[node.name] += 1
+        elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name:
+            counts[node.name] += 1
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            counts[node.rest] += 1
+    return counts
+
+
 def _may_exit(statement: ast.stmt) -> bool:
     """Whether ``statement`` can leave the enclosing function (``return``/``raise``).
 
@@ -443,6 +490,10 @@ class _ModuleRoutes:
         except SyntaxError:
             return
         siblings = set()
+        # A name bound more than once anywhere in the file -- reassigned, augmented,
+        # a parameter, a local, an import alias, a def -- is not a constant: the
+        # literal it was first given may not be the value a route sees.
+        bound = _binding_counts(tree)
         for node in tree.body:
             if isinstance(node, ast.ImportFrom) and node.level == 1 and node.module is None:
                 siblings.update(alias.asname or alias.name for alias in node.names)
@@ -451,7 +502,7 @@ class _ModuleRoutes:
                 target, value = node.targets[0], node.value
             elif isinstance(node, ast.AnnAssign) and node.value is not None:
                 target, value = node.target, node.value
-            if not isinstance(target, ast.Name):
+            if not isinstance(target, ast.Name) or bound[target.id] != 1:
                 continue
             text_value = _string_value(value, self.constants)
             if text_value is not None:
