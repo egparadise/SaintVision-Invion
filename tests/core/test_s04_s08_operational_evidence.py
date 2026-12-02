@@ -178,6 +178,33 @@ def test_evidence_binds_database_time_criteria_and_excludes_kernel_boundary():
         collector.validate_evidence(changed)
 
 
+@pytest.mark.parametrize(
+    ("key", "expected"),
+    [("O5", "BLOCKED_EXTERNAL"), ("O9", "NOT_REGISTERED"),
+     ("O11", "BLOCKED_EXTERNAL"), ("O12", "BLOCKED_EXTERNAL")],
+)
+def test_unavailable_observations_require_their_source_status(key, expected, tmp_path):
+    evidence = collector.build_evidence(
+        database=_database(), provenance=_provenance(), source_env="INV_AUDIT_DSN"
+    )
+    observations = evidence["observations"]
+    assert observations[key]["status"] == expected
+    for status in ("MEASURED_PASS", "MEASURED_FAIL", "RECORDED_ONLY", "NOT_OBSERVED",
+                   "NOT_REGISTERED", "BLOCKED_EXTERNAL", None):
+        if status == expected:
+            continue
+        if status is None:
+            del observations[key]
+        else:
+            observations[key] = {"status": status}
+        evidence["verdict"] = "FAIL" if status == "MEASURED_FAIL" else "NOT_OBSERVED"
+        with pytest.raises(ValueError, match=key):
+            collector.validate_evidence(evidence)
+        with pytest.raises(ValueError, match=key):
+            collector.write_evidence(evidence, tmp_path, "invalid")
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_writer_refuses_overwrite_and_redacts_configured_secret(tmp_path, monkeypatch):
     secret = "postgresql://operator:never-print-this@example.invalid/db"
     monkeypatch.setenv("INV_AUDIT_DSN", secret)

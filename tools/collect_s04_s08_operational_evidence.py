@@ -398,6 +398,13 @@ def validate_evidence(evidence: dict[str, Any]) -> None:
         },
         required=REQUIRED_OBSERVATIONS,
     )
+    # These criteria have no measurement source in this collector.
+    observations = evidence["observations"]
+    defaults = default_unobserved()
+    for key in ("O5", "O9", "O11", "O12"):
+        expected = defaults[key]["status"]
+        if observations.get(key, {}).get("status") != expected:
+            raise ValueError(f"{key} must remain {expected} until its source is bound")
     if (evidence.get("excludedBoundaries") or {}).get("C1-K", {}).get("status") != "NOT_OBSERVED":
         raise ValueError("C1-K must remain explicitly excluded")
     o3 = (evidence.get("observations") or {}).get("O3") or {}
@@ -435,6 +442,7 @@ def render_markdown(evidence: dict[str, Any]) -> str:
 
 
 def write_evidence(evidence: dict[str, Any], out_dir: Path, label: str) -> tuple[Path, Path]:
+    validate_evidence(evidence)
     return _write_evidence_pair(evidence, out_dir, label, render_markdown=render_markdown)
 
 
