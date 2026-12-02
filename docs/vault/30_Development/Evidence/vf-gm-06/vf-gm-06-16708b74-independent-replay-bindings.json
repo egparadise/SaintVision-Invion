@@ -1,0 +1,236 @@
+{
+  "schemaVersion": "vf-gm-06-firefox-bidi-evidence-correction-v1",
+  "recordedAtUtc": "2026-12-02T01:02:00Z",
+  "honestyBoundary": {
+    "mockContractOnly": true,
+    "disposableLoopbackTls": true,
+    "realUserOrHardwareAcceptance": false,
+    "vfGm06Accepted": false,
+    "productOrVerifierModifiedInThisCorrection": false
+  },
+  "historicalReceiptPreserved": {
+    "path": "docs/vault/30_Development/Evidence/vf-gm-06/vf-gm-06-16708b74-firefox-sandbox-fix-4browser-evidence.json",
+    "unmodified": true,
+    "provenanceLimitations": [
+      "Records local distDir path and browser outputs without immutable verifier SHA-256, Git commit SHA, or built dist file SHA-256 hashes.",
+      "Standalone raw JSON files for the 6 A_baseline_full trials and 5 reported Firefox-only verifier repeats were not preserved in the repository."
+    ]
+  },
+  "independentHashBoundReplay": {
+    "sourceReport": "inv-bidi-1c032096/report.txt (2026-12-02 KST)",
+    "createdUtc": "2026-12-02T00:59:03.560008+00:00",
+    "verifierRevision": "2d114fc892dbdd14343496bd8a2c2b2e616fff37",
+    "verifierTree": "981cc04b6033b66ce1bb02f9bcfc752db0bdf26c",
+    "productRevision": "16708b74b00fce8fae168112ba8302de68757088",
+    "webTree": "c4fe28fa9f6a43688b6a8917240bae7c10aa5e87",
+    "verifierSha256": "73bee2fa1263feb5edcd5b76dd6972cd0c008418fe58213dbf852568d38fe2cd",
+    "cspSha256": "1365881a4f7a50e65c41d4083735fc547d8e6103439abe3759227b37a87bc731",
+    "distSha256": {
+      "assets/icons-DVYUNEhE.js": "94f3f917fa843a4e312937688a83f400ea3d5617d1f1e1f36d6bc643f78ffa9e",
+      "assets/icons-DVYUNEhE.js.map": "bdc634b37b1574e46b91990a227c6ecf862e6364ec9219a524c88741ee294ea3",
+      "assets/index-DZXdWX46.js": "69dac7a40f3d7af867b1199a7e229585f7fda07c40069f46dcf5cbcbd463f465",
+      "assets/index-DZXdWX46.js.map": "4e69d8c3bd84b318a62e1c116b0ef0b4c0fc18468d0e252062b61149f37a137d",
+      "assets/index-GlV21sf1.css": "c733c091c8491b419557f7285d489b304a30bda306a10561654a38f86562f4b6",
+      "assets/query-DtERyQJL.js": "3a24ebe459ff24b83ef333288347529de609b65f1c25d5c5b74f2f8b20e2904d",
+      "assets/query-DtERyQJL.js.map": "d584967ed9a938c701324896050b1db23187d2a79840fe5fac55791a2eafc500",
+      "assets/vendor-CYSfZuHu.js": "d967cddbe86b7822415ceafb696d97dea5a491621955cb4127e0f3f96e5497eb",
+      "assets/vendor-CYSfZuHu.js.map": "037070c1858eff839f466f2431a724493a80f81c8f47484c4c6c21698885d15e",
+      "auth-config.js": "5b9a14cc56ea56e4ae58359adbc17de4a1ee2d9ca3da04973fb4f144f42a60e1",
+      "favicon.svg": "14f298462f0d041e104739b5aa6b398c49314d9b77f46ac50592afcbbe226b44",
+      "index.html": "3f6b11079c31113e361e24efe0e8985750ff87cba7dfa91dec04d6a96f2feede",
+      "manifest.json": "90e83cf461169b000c259e58baf7ef5f602673a99ce380371e447d1307cba79c",
+      "sw.js": "62a0489fbf4668535e37f4dba62ad95bc9df8f6beafdb93f30149a42f5916afa"
+    },
+    "replayReceiptSha256": {
+      "firefox.json": "8cfb8b27882275c3ca999c8e51872d3541532a4922d7cbedaf517cb85d170e49",
+      "positive.json": "eb0b6af8246036f446332949d2edd7267821defe98ecb0a1e714f56f664c2e12"
+    },
+    "replayOutcomes": {
+      "cleanFirefox127ProductJourney": {
+        "passed": true,
+        "scriptCspViolations": 0,
+        "styleCspViolations": 0,
+        "nativeErrorLogs": 0
+      },
+      "positiveCspMutationControl": {
+        "unmodifiedVerifierExitCode": 1,
+        "capturedScriptSrcElemViolations": 2,
+        "capturedStyleSrcElemViolations": 2,
+        "geckoNativeBlockingLogs": 4
+      }
+    }
+  },
+  "auditedTrialArithmetic": {
+    "defaultRealmCspListenerArms": {
+      "cells": [
+        {
+          "arm": "A_baseline_full",
+          "hits": 1,
+          "trials": 6,
+          "rawJsonPreserved": false
+        },
+        {
+          "arm": "1_minimal_html_WITH_preload",
+          "hits": 0,
+          "trials": 12,
+          "rawJsonPreserved": true,
+          "rawFile": "firefox_nav_isolation.json"
+        },
+        {
+          "arm": "3_product_WITH_preload",
+          "hits": 0,
+          "trials": 12,
+          "rawJsonPreserved": true,
+          "rawFile": "firefox_nav_isolation.json"
+        },
+        {
+          "arm": "5_product_prime_origin_then_preload",
+          "hits": 3,
+          "trials": 12,
+          "rawJsonPreserved": true,
+          "rawFile": "firefox_nav_isolation.json"
+        },
+        {
+          "arm": "K1_minimal_html_WITH_csp_preload",
+          "hits": 1,
+          "trials": 12,
+          "rawJsonPreserved": true,
+          "rawFile": "firefox_knockout.json"
+        }
+      ],
+      "allListedTotal": {
+        "hits": 5,
+        "trials": 54
+      },
+      "rawJsonOnlySubset": {
+        "hits": 4,
+        "trials": 48
+      },
+      "priorErroneousClaimCorrectedFrom": "5/42"
+    },
+    "emptyDefaultRealmPreloadControl": {
+      "arm": "K4_product_WITH_empty_noop_preload",
+      "hits": 0,
+      "trials": 12,
+      "rawJsonPreserved": true
+    },
+    "noPreloadControls": {
+      "cells": [
+        {
+          "arm": "2_minimal_html_NO_preload",
+          "hits": 0,
+          "trials": 12,
+          "rawJsonPreserved": true
+        },
+        {
+          "arm": "4_product_NO_preload",
+          "hits": 0,
+          "trials": 12,
+          "rawJsonPreserved": true
+        },
+        {
+          "arm": "K2_minimal_html_NO_preload",
+          "hits": 0,
+          "trials": 12,
+          "rawJsonPreserved": true
+        },
+        {
+          "arm": "K3_product_NO_preload",
+          "hits": 0,
+          "trials": 12,
+          "rawJsonPreserved": true
+        },
+        {
+          "arm": "no_preload_native_log",
+          "hits": 0,
+          "trials": 15,
+          "rawJsonPreserved": true
+        }
+      ],
+      "total": {
+        "hits": 0,
+        "trials": 63
+      }
+    },
+    "sandboxedPreloadRuns": {
+      "diagnosticStudyOverlapNote": "The 12 K5_product_WITH_sandbox_preload trials are ALREADY included inside the 126 diagnostic study trials (6 + 60 + 60) and must not be double-counted.",
+      "cells": [
+        {
+          "arm": "K5_product_WITH_sandbox_preload",
+          "hits": 0,
+          "trials": 12,
+          "overlapsDiagnostic126": true,
+          "rawJsonPreserved": true
+        },
+        {
+          "arm": "sandbox_preload_full_journeys",
+          "hits": 0,
+          "trials": 15,
+          "overlapsDiagnostic126": false,
+          "rawJsonPreserved": true
+        },
+        {
+          "arm": "firefox_only_verifier_repeats_reported",
+          "hits": 0,
+          "trials": 5,
+          "overlapsDiagnostic126": false,
+          "rawJsonPreserved": false
+        },
+        {
+          "arm": "committed_4browser_matrix_firefox_leg",
+          "hits": 0,
+          "trials": 1,
+          "overlapsDiagnostic126": false,
+          "rawJsonPreserved": true,
+          "lacksHashBinding": true
+        },
+        {
+          "arm": "independent_hash_bound_replay_firefox_json",
+          "hits": 0,
+          "trials": 1,
+          "overlapsDiagnostic126": false,
+          "rawJsonPreserved": true,
+          "hashBound": true
+        }
+      ],
+      "historicalPublishedTotalIncludingK5Overlap": {
+        "hits": 0,
+        "trials": 33
+      },
+      "historicalUniquePostDiagnosticNonOverlapping": {
+        "hits": 0,
+        "trials": 21
+      },
+      "totalIncludingIndependentReplay": {
+        "hits": 0,
+        "trials": 34
+      },
+      "uniquePostDiagnosticIncludingIndependentReplay": {
+        "hits": 0,
+        "trials": 22
+      }
+    },
+    "deduplicatedStudyTotals": {
+      "diagnosticTrials": 126,
+      "candidateStudyFullJourneys": 30,
+      "historicalVerifierRuns": 6,
+      "independentReplayCleanJourneys": 1,
+      "totalUniqueBrowserJourneys": 163
+    }
+  },
+  "hostedCiStatus": {
+    "exactHeadQueryObservedRuns": [
+      {
+        "workflow": "Portal Login Journey Harness",
+        "runId": "46783028647"
+      }
+    ],
+    "outstanding": [
+      "Hosted composed-source CI on exact combined head",
+      "Explicit hosted Firefox acceptance",
+      "WebKit/Safari browser coverage (unavailable on Windows host)",
+      "Operator-only live device, internal Root CA/TLS deployment, and 5-node fleet acceptance"
+    ],
+    "sharedIntegrationUnchanged": "bdac371d22a32fa208052e2ce7f17a02dee5577f"
+  }
+}
