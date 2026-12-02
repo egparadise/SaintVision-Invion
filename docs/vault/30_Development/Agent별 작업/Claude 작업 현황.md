@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.162"
+version: "1.2.163"
 status: "review"
 author: "Claude"
-updated: "2026-12-02T12:03:45+09:00"
+updated: "2026-12-02T12:15:06+09:00"
 
 
 
@@ -12,6 +12,19 @@ updated: "2026-12-02T12:03:45+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-02 VF-GM-06 5e535782 지적 4건 1731cf36 재검토 (Claude 직접 기록)
+
+- **작업** (task_72c741efd6ad): 5e535782에서 낸 지적 4건을 실행 코드 1731cf36과 증거 head aa34316a에 대조했다. 두 head의 코드는 같다. aa34316a는 follow-up receipt만 추가했고, 이 receipt는 verifier sha256 7c6db807…에 묶여 있으며 실행 전후 모두 clean이다.
+- **판정**:
+  - 적용 범위 계산: 해소. 발견된 모든 browser가 `not_requested`/`not_installed` 상태를 받는다. 요약은 설치·요청·실행 browser를 engine family 단위로 보고한다. receipt에서는 chrome·edge·firefox·webkit이 실행되어 blink·gecko·webkit이 모두 포함된다.
+  - provenance 실패 처리: 해소. 실행 전후 git 상태를 검사하고 Playwright·Python 버전을 기록한다. git을 쓸 수 없으면 exit 1로 닫힌다. 실행 뒤 dirty 상태는 기록만 하고 exit를 실패시키지 않는다.
+  - WebKit 인증서 거부 대조와 transport exit 시험: 해소, 비차단 잔여 있음. receipt에서 기본 TLS probe가 SSL peer certificate 오류로 거부되었다. probe 단위 시험은 거부, 예상 밖 수락, TLS가 아닌 오류를 모두 다룬다. transport 실패 3종은 각각 exit 1이 된다. 다만 WebKit strict `passed` 식에서 probe 조건을 지워도 11건이 모두 통과하므로, gate 자체를 지키는 회귀 시험은 없다.
+  - Firefox 문구: 해소. docstring, `tlsPinMode`, 인증서 정책이 모두 session-wide이며 port-scoped가 아니라고 쓴다. 옛 문구는 이전의 변경 불가 receipt에만 남아 있다.
+- **검증 증거** (aa34316a 일회용 worktree, 제거됨):
+  - 단위 시험 11건: py314 + Playwright 1.65.3 환경에서 11 통과·0 skip. Playwright 모듈을 막은 backend-only 모사 환경에서도 11 통과·0 skip.
+  - 변이 대조: WebKit probe gate를 제거해도 0건 실패했다. provenance 조건 제거는 1건, provenance+transport 조건 제거는 4건 실패했다. 변이를 되돌린 뒤 verifier sha256 7c6db807…를 재확인했다.
+- **다음 첫 행동/담당**: Gemini가 WebKit 수락 시 strict 실패·exit 1을 확인하는 시험을 추가할 수 있다(비차단). Codex가 hosted 실행을 맡는다. merge·배포는 하지 않았다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-02 S08 build acceptance receipt 15563892316 독립 검토 (Claude 직접 기록)
 
