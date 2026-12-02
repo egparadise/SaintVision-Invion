@@ -1,0 +1,28 @@
+{
+ "case": "hba-negative",
+ "checks": {
+  "bucket-inventory-succeeded": true,
+  "nothing-uploaded": true,
+  "owned-containers-removed": true,
+  "reason-hba-rejected": true,
+  "report-blocked-external": true,
+  "report-code-sha": true,
+  "report-source-kind-disposable": true,
+  "restore-not-attempted": true,
+  "rpo-explicit-null": true,
+  "rto-explicit-null": true,
+  "runner-exit-2": true,
+  "source-database-set-unchanged": true,
+  "source-not-mutated": true,
+  "source-rehearsal-database-dropped": true
+ },
+ "codeSha": "bc09f801d3fdb5b636819bc4342761b2ff7643fd",
+ "control": "none",
+ "githubRunAttempt": "1",
+ "githubRunId": "46831093134",
+ "observedAt": "2026-12-02T07:15:25.713396Z",
+ "runnerExit": 2,
+ "schemaVersion": "card151-disposable-pitr-harness:2",
+ "scope": "synthetic source and MinIO on a disposable hosted runner; not operational acceptance",
+ "status": "PASS"
+}

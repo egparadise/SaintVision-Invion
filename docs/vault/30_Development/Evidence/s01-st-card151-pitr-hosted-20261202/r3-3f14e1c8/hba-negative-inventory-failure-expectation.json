@@ -1,0 +1,13 @@
+{
+ "control": "inventory-failure",
+ "expectedFailed": [
+  "bucket-inventory-succeeded",
+  "nothing-uploaded"
+ ],
+ "observedFailed": [
+  "bucket-inventory-succeeded",
+  "nothing-uploaded"
+ ],
+ "problems": [],
+ "status": "MET"
+}
