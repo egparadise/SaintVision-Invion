@@ -80,7 +80,7 @@
       "workflow": null,
       "producer": "tools/run_ac11_composite_long_soak.py",
       "importer": "tools/import_ac11_composite_long_soak.py",
-      "importerArchiveFlag": "--archive",
+      "importerArchiveFlag": null,
       "artifactNamePrefix": null,
       "envelopeMember": null,
       "importerEmitsAxes": [
