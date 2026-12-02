@@ -2,8 +2,10 @@
 from dataclasses import replace
 import copy
 import importlib.util
+import os
 from pathlib import Path
 import sqlite3
+import stat
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -26,7 +28,52 @@ def refused(code, call):
     assert failure.value.code == code
 
 
-@pytest.mark.parametrize('raw', [b'{"a":1,"a":2}',b'{"a":1.0}',b'{"a":1e1}',b'{"a":NaN}',b'{"a":9007199254740992}',b'{ "a":1}',b'{}{}',b'[]',b'x'*65537])
+@pytest.fixture
+def ledger_primitives(monkeypatch, tmp_path):
+    if os.name == "posix":
+        return
+
+    monkeypatch.setattr(r.os, "O_NOFOLLOW", 0, raising=False)
+    monkeypatch.setattr(r.os, "geteuid", lambda: 0, raising=False)
+    real_lstat = Path.lstat
+
+    def disposable_posix_lstat(path):
+        observed = real_lstat(path)
+        if path.parent != tmp_path or path.name not in {"reference.sqlite", "ledger"}:
+            return observed
+        values = list(observed)
+        values[0] = stat.S_IFREG | 0o600
+        values[3] = 1
+        values[4] = 0
+        return os.stat_result(values)
+
+    monkeypatch.setattr(Path, "lstat", disposable_posix_lstat)
+
+
+def test_reference_ledger_keeps_posix_no_follow_enforcement(tmp_path, monkeypatch):
+    f = Fixture()
+    body, _ = f.authorization()
+    initial = {m["nodeId"]: (m["priorC"], m["priorP"]) for m in body["members"]}
+    path = tmp_path / "reference.sqlite"
+    if os.name != "posix":
+        with pytest.raises(AttributeError, match="O_NOFOLLOW"):
+            r.CandidateLedger.create_reference(path, f.trust, initial)
+        assert not path.exists()
+        return
+
+    flags = []
+    real_open = r.os.open
+
+    def capture_open(path, mode, *args):
+        flags.append(mode)
+        return real_open(path, mode, *args)
+
+    monkeypatch.setattr(r.os, "open", capture_open)
+    r.CandidateLedger.create_reference(path, f.trust, initial)
+    assert flags == [os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW]
+
+
+@pytest.mark.parametrize('raw', [b'{"a":1,"a":2}',b'{"a":1.0}',b'{"a":1e1}',b'{"a":NaN}',b'{"a":9007199254740992}',b'{ "a":1}',b'{}{}',b'[]',pytest.param(b'x'*65537,id='oversized-document')])
 def test_bounded_exact_parser(raw):
     with pytest.raises(r.Refusal):
         r.parse(raw)
@@ -117,7 +164,7 @@ def test_signed_proof_binding_not_live_or_other_binary():
     refused('RECOVERY_PROOF_SHAPE',lambda:r.verify_proofs(env,requests,proofs,f.trust))
 
 
-def test_reference_atomic_cas_uncertain_retry_and_counter(tmp_path):
+def test_reference_atomic_cas_uncertain_retry_and_counter(tmp_path, ledger_primitives):
     f=Fixture(); body,env=f.authorization(); req,proof=f.reference_proofs(body,env)
     ledger=r.CandidateLedger.create_reference(tmp_path/'reference.sqlite',f.trust,{m['nodeId']:(m['priorC'],m['priorP']) for m in body['members']})
     acks=r.checkpoint_requests(env,req,proof,f.trust,f.authorizer); records=f.reference_records(body,req,proof,acks)
@@ -138,7 +185,7 @@ def test_reference_atomic_cas_uncertain_retry_and_counter(tmp_path):
     refused('RECOVERY_COUNTER_REUSE',lambda:ledger.prepare(other_env,req2,proof2))
 
 
-def test_reference_cas_rolls_back_all_three_and_unknown_phase(tmp_path):
+def test_reference_cas_rolls_back_all_three_and_unknown_phase(tmp_path, ledger_primitives):
     f=Fixture(); body,env=f.authorization(); req,proof=f.reference_proofs(body,env)
     ledger=r.CandidateLedger.create_reference(tmp_path/'reference.sqlite',f.trust,{m['nodeId']:(m['priorC'],m['priorP']) for m in body['members']})
     acks=r.checkpoint_requests(env,req,proof,f.trust,f.authorizer); records=f.reference_records(body,req,proof,acks)
@@ -153,7 +200,7 @@ def test_reference_cas_rolls_back_all_three_and_unknown_phase(tmp_path):
         assert db.execute('SELECT COUNT(*) FROM audit').fetchone()[0]==0
 
 
-def test_partial_record_and_replayed_nonce_are_not_success(tmp_path):
+def test_partial_record_and_replayed_nonce_are_not_success(tmp_path, ledger_primitives):
     f=Fixture(); body,env=f.authorization(); req,proof=f.reference_proofs(body,env)
     ledger=r.CandidateLedger.create_reference(tmp_path/'reference.sqlite',f.trust,{m['nodeId']:(m['priorC'],m['priorP']) for m in body['members']})
     ledger.prepare(env,req,proof)
@@ -184,7 +231,7 @@ def test_proposed_schema_closed_shapes_and_actual_signed_payloads():
     assert list(validator.iter_errors(body))
 
 
-def test_existing_reference_ledger_cannot_be_rebound_to_other_authority(tmp_path):
+def test_existing_reference_ledger_cannot_be_rebound_to_other_authority(tmp_path, ledger_primitives):
     first=Fixture(); body,env=first.authorization(); req,proof=first.reference_proofs(body,env)
     path=tmp_path/'reference.sqlite'
     ledger=r.CandidateLedger.create_reference(path,first.trust,{m['nodeId']:(m['priorC'],m['priorP']) for m in body['members']})
@@ -201,7 +248,7 @@ def test_existing_reference_ledger_cannot_be_rebound_to_other_authority(tmp_path
     # Node names/C/P, proves the refusal was not setup/table/EXECUTE failure.
     assert ledger.prepare(env,req,proof)['phase']=='PREPARED'
 
-def test_prepared_expiry_requires_original_forward_reconciliation(tmp_path, monkeypatch):
+def test_prepared_expiry_requires_original_forward_reconciliation(tmp_path, ledger_primitives, monkeypatch):
     f=Fixture()
     auth,env=f.authorization()
     req,proof=f.reference_proofs(auth,env)
