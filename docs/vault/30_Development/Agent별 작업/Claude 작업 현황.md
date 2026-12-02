@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.181"
+version: "1.2.182"
 status: "review"
 author: "Claude"
-updated: "2026-12-02T22:43:24+09:00"
+updated: "2026-12-02T22:51:53+09:00"
 
 
 
@@ -12,6 +12,21 @@ updated: "2026-12-02T22:43:24+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-02 S3 put 삭제 경로 제거와 9dedae3d 정정 cc086b4c (Claude 직접 기록)
+
+- **작업** (task_661041fbbc5a): Codex가 9dedae3d에서 재현한 결함을 고쳤다. 같은 bytes·같은 ETag를 쓰고 자기 write를 검증한 나중 writer가 opt-in ETag 조건부 정리에 지워졌다. ETag는 내용을 묶을 뿐 소유를 묶지 않는다.
+- **정정**: 아래 9dedae3d 기록의 "200/204면 정확한 generation 하나의 제거가 확인된다"는 서술은 틀렸다. DELETE status는 무엇이 지워졌는지 확인해 주지 못한다.
+- **수정 cc086b4c** (`agent/claude/s11-obj04-residue-classification`):
+  - put의 삭제 경로, `conditional_delete` capability, S3Client `if_match` plumbing을 제거했다. s3_object_store.py·s3_client.py는 903c261f와 byte 동일하고, 이 branch에 production 변경은 없다.
+  - hosted producer의 OBJ-04 분류 수정은 유지했다.
+- **동작**: published read-back 불일치는 VERIFY-0010을 내고 bytes를 정직한 미해결 finding으로 남긴다. 읽기 불가는 STORE-0001, unpublished 충돌은 STORE-0005이고 셋 다 지우지 않는다.
+- **신규 disposable 회귀**:
+  - 같은 ETag의 나중 검증 writer가 남는다.
+  - 그 object에 대한 원 body retry는 STORE-0005 정직 충돌이다.
+  - put에 delete가 없음을 구조 guard로 막는다.
+- **검증 증거**: eb38b4f0, 9dedae3d, capability를 켠 9dedae3d 모두 신규 시험에 실패한다. producer mutant 7 kill. 관련 1107 통과. 자동 실행 Portal harness run 46895930028은 취소했다.
+- **다음 첫 행동/담당**: Codex·Gemini 독립 검토. 기대 hosted 판정은 MEASURED_FAIL 1건(success-partial residue)이다. merge·배포는 하지 않았다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-02 S3 corrupt write 삭제를 증거·exact generation 조건으로 제한 9dedae3d (Claude 직접 기록)
 
