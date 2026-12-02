@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.188"
+version: "1.2.189"
 status: "review"
 author: "Claude"
-updated: "2026-12-03T03:22:36+09:00"
+updated: "2026-12-03T03:55:08+09:00"
 
 
 
@@ -12,6 +12,27 @@ updated: "2026-12-03T03:22:36+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-03 65f330a8 보류, v1 receipt 판독·O11'/O14 가능한 기록만 허용 2c2e4aed (Claude 직접 기록)
+
+- **작업** (task_55df1f0c002e): Codex 검토 `.work/s09-s10-review-65f330a8.md`에 따라 65f330a8을 보류하고, 같은 branch에서 2c2e4aed로 고쳤다. 공유 validator는 바꾸지 않았다.
+- **결함**:
+  - 63123265 writer가 만든 실제 v1 receipt를 거부했다. 대상은 O2 hash mismatch, O2 빈 표본, O6 1건 최소 미만이며, v1 writer가 현재 evaluator가 기록하는 입력을 생략했기 때문이다.
+  - O11'은 checkValidated=false, fkPresent=false, 잘못된 digest, bool count인 불가능한 pass를 받았다.
+  - O14는 verified 0에 stale 2인 FAIL을 받았다.
+  - list나 string observations가 들어오면 AttributeError가 났다.
+- **수정 2c2e4aed**:
+  - `V1_SHAPES`: 바뀐 O2 세 분기와 O6 최소 미만 분기의 정확한 v1 field set을 둔다. v1 writer가 그 분기 전에 이미 확정한 입력(등록 seed, verified·matched = sampled)을 합쳐 현재 evaluator의 fixed point일 때만 받는다. 기록에 값을 추가하지 않으며, v1 field set으로는 pass가 불가능하다.
+  - O11': boolean은 boolean이어야 한다. migration 0054와 일치하면 존재·validated여야 하고, 부재면 validated 상태가 없어야 한다. digest는 sha256이어야 하고, grantee 일치는 digest, 단일 선언 grantee, PUBLIC 없음과 맞아야 한다.
+  - O14: stale + unmatched <= verified, maxAgeSeconds > 0.
+  - evidence나 observations가 object가 아니면 ValueError다.
+- **검증 증거**:
+  - 63123265 writer로 생성하고 그 validator가 승인한 receipt 23건을 그대로 받는다. 재생성은 byte 동일하다(2c2e4aed의 s09_s10_v1 fixture와 generator).
+  - 변경된 v1 기록, 불가능한 O11' pass·fail, 불가능한 O14 count는 거부한다.
+  - 실제 O11' 부재·미검증·정의 변경·PUBLIC·추가 grantee·grant 없음 실패는 계속 build된다.
+  - 대상 파일 253 통과. 65f330a8은 50 실패, base는 115 실패. mutant 32/32 kill.
+  - 관련 test 261 통과, 12 skip(PG DSN 없음).
+- **다음 첫 행동/담당**: Codex가 2c2e4aed를 독립 재검토한다. merge·배포·hosted 실행은 하지 않았다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-03 S09/S10 O1/O8/O12 미측정 상태 강제, O2/O6 label을 evaluator count에 결속 65f330a8 (Claude 직접 기록)
 
