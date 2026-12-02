@@ -106,13 +106,14 @@ log "source ready: $(tr '\n' ' ' < "$OUT/source-settings.txt")"
 docker run -d --name "$MINIO" --network host \
   -e "MINIO_ROOT_USER=$MROOT" -e "MINIO_ROOT_PASSWORD=$MROOTP" \
   "$MINIO_IMAGE" server /data --address 127.0.0.1:9000 --console-address 127.0.0.1:9001 >/dev/null
+# The pinned MinIO image's ENTRYPOINT is `minio`; client calls must override it.
 mc_admin() {
   docker run --rm --network host --user "$(id -u):$(id -g)" --env-file "$SCRATCH/admin.env" \
-    -e HOME=/tmp -v "$BUNDLE:/bundle:ro" -v "$VERIFY:/verify" "$MINIO_IMAGE" /usr/bin/mc "$@"
+    -e HOME=/tmp -v "$BUNDLE:/bundle:ro" -v "$VERIFY:/verify" --entrypoint /usr/bin/mc "$MINIO_IMAGE" "$@"
 }
 mc_pitr() {
   docker run --rm --network host --user "$(id -u):$(id -g)" -e HOME=/tmp \
-    -v "$CFG/pitr-service-user.env:/run/secrets/pitr.env:ro" "$MINIO_IMAGE" /bin/sh -ceu \
+    -v "$CFG/pitr-service-user.env:/run/secrets/pitr.env:ro" --entrypoint /bin/sh "$MINIO_IMAGE" -ceu \
     '. /run/secrets/pitr.env; export MC_HOST_pitr="http://${PITR_KEY}:${PITR_SECRET}@127.0.0.1:9000"; exec /usr/bin/mc "$@"' shell "$@"
 }
 live=false
@@ -126,7 +127,7 @@ mc_admin mb --ignore-existing local/saintvision-pitr >/dev/null
 mc_admin version enable local/saintvision-pitr >/dev/null
 mc_admin admin policy create local saintvision-pitr /bundle/pitr-policy.json >/dev/null
 printf '%s\n%s\n' "$PK" "$PS" | docker run --rm -i --network host --env-file "$SCRATCH/admin.env" -e HOME=/tmp \
-  "$MINIO_IMAGE" /usr/bin/mc admin user add local >/dev/null
+  --entrypoint /usr/bin/mc "$MINIO_IMAGE" admin user add local >/dev/null
 mc_admin admin policy attach local saintvision-pitr --user "$PK" >/dev/null
 log "minio ready with repository pitr-policy.json and a scoped PITR user"
 
