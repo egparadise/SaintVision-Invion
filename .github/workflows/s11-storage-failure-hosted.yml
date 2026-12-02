@@ -136,13 +136,18 @@ jobs:
           import json
           import os
           from pathlib import Path
+          import sys
           import xml.etree.ElementTree as ET
+
+          sys.path.insert(0, 'tools')
+          from run_s11_storage_failure_hosted import require_complete_zero_cleanup
 
           raw = json.loads(Path(os.environ['INV_S11_STORAGE_REPORT']).read_text(encoding='utf-8'))
           evidence = json.loads(Path(os.environ['INV_S11_STORAGE_EVIDENCE']).read_text(encoding='utf-8'))
           junit = ET.parse(os.environ['INV_S11_STORAGE_JUNIT']).getroot()
           assert raw['sourceHeadSha'] == os.environ['SOURCE_HEAD_SHA']
-          assert raw['caseCount'] == 10 and raw['cleanup'] == {'performed': True, 'residueCount': 0}
+          assert raw['caseCount'] == 10
+          require_complete_zero_cleanup(raw)
           assert evidence['referenceOnly'] is True
           assert evidence['axis'] is None and evidence['targetRef'] is None
           assert evidence['verdict'] in {'MEASURED_PASS', 'MEASURED_FAIL', 'NOT_OBSERVED'}

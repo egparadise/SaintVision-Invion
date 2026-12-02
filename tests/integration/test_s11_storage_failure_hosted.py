@@ -72,4 +72,6 @@ def test_hosted_storage_failure_reference_matrix(env):
 
     assert tuple(case["caseIdentity"] for case in report["cases"]) == runner.HOSTED_CASES
     assert report["caseCount"] == 10
-    assert report["cleanup"] == {"performed": True, "residueCount": 0}
+    # Gate only after the raw JSON and JUnit are on disk, so they are uploaded
+    # as diagnostics when it fails.
+    runner.require_complete_zero_cleanup(report)

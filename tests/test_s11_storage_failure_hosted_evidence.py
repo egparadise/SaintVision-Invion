@@ -1413,3 +1413,87 @@ def test_cap02_case_records_the_lower_bound():
 
     source = inspect.getsource(producer._provider_507_case)
     assert "cleanupResidueLowerBound=residue_floor" in source
+
+
+# Hosted zero-residue gates.  cleanup.residueCount is now a confirmed lower
+# bound, so both current-format gates (the hosted integration test and the
+# workflow's artifact step) must also require cleanupResidueComplete is True.
+# The controls run the real gate function and the workflow's own script.
+
+_GATE_REPORTS = {
+    "complete-zero": lambda: report(),
+    "incomplete-zero": lambda: _report_with_cap02(None, 0),
+    "missing-completeness": lambda: _older(report()),
+    "positive-residue": lambda: _report_with_cap02(1, 1),
+    "incomplete-positive": lambda: _report_with_cap02(None, 1),
+}
+_GATE_PASSES = {"complete-zero"}
+
+
+@pytest.mark.parametrize("name", sorted(_GATE_REPORTS))
+def test_complete_zero_cleanup_gate_controls(name):
+    raw = _GATE_REPORTS[name]()
+    if name in _GATE_PASSES:
+        producer.require_complete_zero_cleanup(raw)
+    else:
+        with pytest.raises(producer.CleanupGateError):
+            producer.require_complete_zero_cleanup(raw)
+
+
+def _workflow_gate_script() -> str:
+    import textwrap
+
+    workflow = (ROOT / ".github/workflows/s11-storage-failure-hosted.yml").read_text(encoding="utf-8")
+    step = workflow.split("- name: Require complete reference-only artifacts", 1)[1]
+    body = step.split("python - <<'PY'\n", 1)[1].split("\n          PY\n", 1)[0]
+    return textwrap.dedent(body)
+
+
+@pytest.mark.parametrize("name", sorted(_GATE_REPORTS))
+def test_workflow_artifact_gate_controls(name, tmp_path):
+    import os
+    import subprocess
+
+    raw = _GATE_REPORTS[name]()
+    # Every control is still importable offline, the older shape included, so
+    # only the hosted gate decides; the importer keeps reading legacy reports.
+    evidence = importer.import_evidence(raw, producer.junit_xml(raw), FakeGit())
+    paths = {
+        "INV_S11_STORAGE_REPORT": tmp_path / "raw.json",
+        "INV_S11_STORAGE_JUNIT": tmp_path / "raw.xml",
+        "INV_S11_STORAGE_EVIDENCE": tmp_path / "reference.json",
+    }
+    paths["INV_S11_STORAGE_REPORT"].write_text(json.dumps(raw), encoding="utf-8")
+    paths["INV_S11_STORAGE_JUNIT"].write_bytes(producer.junit_xml(raw))
+    paths["INV_S11_STORAGE_EVIDENCE"].write_text(json.dumps(evidence), encoding="utf-8")
+    env = {**os.environ, **{key: str(path) for key, path in paths.items()}, "SOURCE_HEAD_SHA": SOURCE}
+    result = subprocess.run(
+        [sys.executable, "-"],
+        input=_workflow_gate_script(),
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+        env=env,
+        timeout=60,
+    )
+    if name in _GATE_PASSES:
+        assert result.returncode == 0, result.stderr
+    else:
+        assert result.returncode != 0
+        assert "CleanupGateError" in result.stderr, result.stderr
+    # The raw diagnostics the upload step publishes are untouched by the gate.
+    assert json.loads(paths["INV_S11_STORAGE_REPORT"].read_text(encoding="utf-8")) == raw
+    assert paths["INV_S11_STORAGE_JUNIT"].read_bytes() == producer.junit_xml(raw)
+
+
+def test_both_hosted_gates_use_the_complete_zero_check_after_writing_diagnostics():
+    integration = (ROOT / "tests/integration/test_s11_storage_failure_hosted.py").read_text(encoding="utf-8")
+    assert "runner.require_complete_zero_cleanup(report)" in integration
+    assert integration.index("runner.write_outputs(") < integration.index("runner.require_complete_zero_cleanup(")
+    assert "\"residueCount\": 0}" not in integration, "the bare lower-bound check must not return"
+    workflow = (ROOT / ".github/workflows/s11-storage-failure-hosted.yml").read_text(encoding="utf-8")
+    assert "require_complete_zero_cleanup(raw)" in _workflow_gate_script()
+    assert "'residueCount': 0}" not in workflow
+    upload = workflow.split("- name: Upload S11 storage reference evidence", 1)[1]
+    assert upload.lstrip().startswith("if: always()")
+    assert "path: evidence/" in upload

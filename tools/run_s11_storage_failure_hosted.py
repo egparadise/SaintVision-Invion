@@ -1660,6 +1660,32 @@ def git_value(*args: str) -> str:
     return completed.stdout.strip()
 
 
+class CleanupGateError(AssertionError):
+    """The hosted run did not prove a complete, zero-residue cleanup."""
+
+
+def require_complete_zero_cleanup(report: dict[str, Any]) -> None:
+    """Current-format hosted gate: cleanup must be proven complete *and* zero.
+
+    ``cleanup.residueCount`` is only the confirmed lower bound, so a zero there
+    with an unknown cleanup outcome is not a clean run.  The gate therefore
+    requires ``cleanupResidueComplete is True``; a report without the key
+    (an older format) or with an incomplete cleanup fails, as does any
+    confirmed residue.  It is applied after the raw JSON and JUnit are written,
+    so those diagnostics survive a gate failure.  The offline importer does
+    not apply it and still reads older reports.
+    """
+
+    complete = report.get("cleanupResidueComplete")
+    if complete is not True:
+        raise CleanupGateError(
+            f"cleanup residue is not proven complete (cleanupResidueComplete={complete!r})"
+        )
+    cleanup = report.get("cleanup")
+    if cleanup != {"performed": True, "residueCount": 0}:
+        raise CleanupGateError(f"cleanup residue is not zero (cleanup={cleanup!r})")
+
+
 def write_outputs(report: dict[str, Any], report_path: Path, junit_path: Path) -> None:
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
