@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.179"
+version: "1.2.180"
 status: "review"
 author: "Claude"
-updated: "2026-12-02T22:16:19+09:00"
+updated: "2026-12-02T22:31:23+09:00"
 
 
 
@@ -12,6 +12,19 @@ updated: "2026-12-02T22:16:19+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-02 S11 OBJ-04 residue 분류와 S3 corrupt write 제거 eb38b4f0 (Claude 직접 기록)
+
+- **작업** (task_9ae80993f8b4): hosted reference run 46888886589(903c261f, artifact 15608727430)의 OBJ-04 finding 2건을 정본 기준(S11-ST 설계 2.1), producer, cleanup 의미와 대조했다. 두 row 모두 오류 표면은 기대와 같았고, 각각 partialResidueCount 1이라 MEASURED_FAIL이었다.
+- **ambiguous-put-different-byte = measurement 결함**: 남은 bytes는 fixture가 직접 올린, 이미 존재하는 immutable object의 대역이다. 기준은 이 object가 byte 단위로 보존되기를 요구하는데, producer는 보존된 사실을 product partial residue로 셌다.
+- **success-partial = product 결함**: PUT이 조건부(If-None-Match: *)라 2xx는 이 요청이 key를 만들었다는 뜻이다. 남은 corrupt bytes는 자기 write이고, 이후 모든 retry를 STORE-0005로 막는다.
+- **수정 eb38b4f0** (격리 branch `agent/claude/s11-obj04-residue-classification`, base 903c261f):
+  - S3Objects.put은 published 뒤 read-back이 다르면 자기 write를 best effort로 지우고 VERIFY-0010을 그대로 낸다. unpublished 충돌은 지우지 않는다.
+  - producer는 bytes 작성자로 분류하고, 기존 object 손실을 committed loss로 세며, canonical key를 확인하고, 예상 밖 status는 0이 아니라 None으로 남긴다.
+  - cleanup은 run 고유 prefix의 두 key만 지운다.
+- **unobserved 5**: S3 temp residue는 관측하지 않은 채 둔다. 관측하려면 서명된 ListObjectsV2가 필요하고, 그것은 product signer 확장이다. 수정 뒤 기대 판정은 PASS가 아니라 NOT_OBSERVED다.
+- **검증 증거**: focused 89 통과, mutant 11 전부 kill. S11/AC-11 815 통과, object-store 321 통과. 자동 실행된 Portal harness run 46892231015는 취소했다.
+- **다음 첫 행동/담당**: Codex 독립 검토(msg_3dfe08f9d0e8)와 eb38b4f0 hosted 재측정. merge·배포는 하지 않았다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-02 S01-ST·S05 정본 lane과 903c261f receipt 대응 (Claude 직접 기록)
 
