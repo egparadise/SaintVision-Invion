@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from copy import deepcopy
 import json
+from pathlib import Path
 
 import pytest
 
 from tools import collect_s04_s08_operational_evidence as collector
+from tools.operational_evidence import overall_verdict
 from saintvision.services import runs as run_service
 
 
@@ -180,8 +182,10 @@ def test_evidence_binds_database_time_criteria_and_excludes_kernel_boundary():
 
 @pytest.mark.parametrize(
     ("key", "expected"),
-    [("O5", "BLOCKED_EXTERNAL"), ("O9", "NOT_REGISTERED"),
-     ("O11", "BLOCKED_EXTERNAL"), ("O12", "BLOCKED_EXTERNAL")],
+    [("O2", "NOT_OBSERVED"), ("O4", "NOT_OBSERVED"), ("O5", "BLOCKED_EXTERNAL"),
+     ("O6", "NOT_REGISTERED"), ("O8_PRIME", "NOT_REGISTERED"), ("O9", "NOT_REGISTERED"),
+     ("O10", "NOT_REGISTERED"), ("O11", "BLOCKED_EXTERNAL"), ("O12", "BLOCKED_EXTERNAL"),
+     ("O13", "BLOCKED_EXTERNAL")],
 )
 def test_unavailable_observations_require_their_source_status(key, expected, tmp_path):
     evidence = collector.build_evidence(
@@ -289,6 +293,8 @@ def test_genuine_blocked_rows_match_the_documented_shape():
     assert rows["O9"] == {"status": "NOT_REGISTERED", "reason": "traceId denial probe has not been implemented"}
     assert rows["O11"] == {"status": "BLOCKED_EXTERNAL", "reason": "operational backup G-21 and D6 RPO/RTO declaration absent"}
     assert rows["O12"] == {"status": "BLOCKED_EXTERNAL", "reason": "Tier-A PITR/off-device drill G-22 remains deferred"}
+    for key, row in RESIDUAL_DEFAULTS.items():
+        assert rows[key] == row
 
 
 @pytest.mark.parametrize(
@@ -476,3 +482,179 @@ def test_cli_dsn_choices_are_the_supported_environments():
         == collector.DSN_ENVIRONMENTS
         == ("INV_AUDIT_DSN", "INV_TEST_DATABASE_URL")
     )
+
+
+# Residual rows O2/O4/O6/O8'/O10/O13.  Every collector revision, 0d37a610
+# through 19c095c7, set them only from ``default_unobserved()``; the rows below
+# are written out here rather than read from the collector under test.  Before
+# they were pinned, a MEASURED_PASS with metrics, a MEASURED_FAIL, another
+# status, a metrics object, an edited reason or an extra claim on any of them
+# validated and was written.
+
+RESIDUAL_DEFAULTS = {
+    "O2": {
+        "status": "NOT_OBSERVED",
+        "reason": "broker redelivery and E1 effect identity input absent",
+    },
+    "O4": {
+        "status": "NOT_OBSERVED",
+        "reason": "independent request fingerprint producer is not deployed",
+    },
+    "O6": {
+        "status": "NOT_REGISTERED",
+        "reason": "audited bounded outbox disposition command does not exist",
+    },
+    "O8_PRIME": {
+        "status": "NOT_REGISTERED",
+        "reason": "continuous DB audit/change-feed integrity source is absent",
+    },
+    "O10": {
+        "status": "NOT_REGISTERED",
+        "reason": "D1 retention and D5 deletion executor are undecided",
+    },
+    "O13": {
+        "status": "BLOCKED_EXTERNAL",
+        "reason": "product GC cycle and G-20 pin evidence absent",
+    },
+}
+STATUSES = (
+    "MEASURED_PASS",
+    "MEASURED_FAIL",
+    "RECORDED_ONLY",
+    "NOT_OBSERVED",
+    "NOT_REGISTERED",
+    "BLOCKED_EXTERNAL",
+)
+HISTORICAL = json.loads(
+    (Path(__file__).parent / "fixtures" / "s04_s08_v1_1" / "receipts.json").read_text(
+        encoding="utf-8"
+    )
+)
+WRITERS = (
+    "3434ba251560dce9c2192bc9ccf3554c819e3e56",
+    "a98b520845b486030358814a5eb78ca1aaf9fcea",
+    "a4cca755c7edb2d8dd30c8755ee9a7772b6b727e",
+    "75939b99698c963c187a772abd0691e8fa58afc2",
+    "19c095c7c6d967dfc52efaea5aeaa1a8463fc87a",
+)
+
+
+def _recompute(evidence):
+    """Keep the verdict consistent so only the row itself can be refused."""
+    evidence["verdict"] = overall_verdict(evidence["observations"], collector.REQUIRED_OBSERVATIONS)
+    evidence["acceptanceClaim"] = evidence["verdict"] == "PASS"
+    return evidence
+
+
+def _altered(evidence, key, alter):
+    evidence = deepcopy(evidence)
+    alter(evidence["observations"], key)
+    return _recompute(evidence)
+
+
+def _row(**changes):
+    def alter(observations, key):
+        observations[key] = {**RESIDUAL_DEFAULTS[key], **changes}
+
+    return alter
+
+
+def _without_row(observations, key):
+    del observations[key]
+
+
+def _without_reason(observations, key):
+    del observations[key]["reason"]
+
+
+_ALTERATIONS = {
+    "pass-with-metrics": _row(
+        status="MEASURED_PASS", metrics={"eventCount": 120, "mismatchCount": 0}
+    ),
+    "fail-with-metrics": _row(status="MEASURED_FAIL", metrics={"gapCount": 2}),
+    "metrics": _row(metrics={"gapCount": 0}),
+    "null-metrics": _row(metrics=None),
+    "edited-reason": _row(reason="verified: zero gaps over a 30-day window"),
+    "empty-reason": _row(reason=""),
+    "extra-claim": _row(verified=True),
+    "missing-row": _without_row,
+    "missing-reason": _without_reason,
+}
+
+
+def test_residual_rows_are_pinned_as_unsourced():
+    assert set(RESIDUAL_DEFAULTS) <= set(collector.UNSOURCED_OBSERVATIONS)
+    assert set(RESIDUAL_DEFAULTS) <= set(collector.REQUIRED_OBSERVATIONS)
+
+
+@pytest.mark.parametrize(
+    ("key", "status"),
+    [
+        (key, status)
+        for key, row in RESIDUAL_DEFAULTS.items()
+        for status in STATUSES
+        if status != row["status"]
+    ],
+)
+def test_residual_rows_refuse_every_other_status(key, status, tmp_path):
+    evidence = _altered(_evidence(), key, _row(status=status))
+    _rejected_by_both(evidence, tmp_path / "out", f"{key} must remain exactly")
+
+
+@pytest.mark.parametrize("key", RESIDUAL_DEFAULTS)
+@pytest.mark.parametrize("alteration", _ALTERATIONS)
+def test_residual_rows_refuse_unsupported_claims(key, alteration, tmp_path):
+    evidence = _altered(_evidence(), key, _ALTERATIONS[alteration])
+    _rejected_by_both(evidence, tmp_path / "out", key)
+
+
+@pytest.mark.parametrize("key", RESIDUAL_DEFAULTS)
+def test_residual_rows_in_the_supported_shape_are_written(key, tmp_path):
+    evidence = _altered(_evidence(), key, _row())
+    json_path, md_path = collector.write_evidence(evidence, tmp_path, "receipt")
+    receipt = json.loads(json_path.read_text(encoding="utf-8"))
+    collector.validate_evidence(receipt)
+    assert receipt["observations"][key] == RESIDUAL_DEFAULTS[key]
+    assert RESIDUAL_DEFAULTS[key]["reason"] in md_path.read_text(encoding="utf-8")
+
+
+def test_historical_fixture_covers_every_current_schema_writer():
+    assert tuple(w["revision"] for w in HISTORICAL["writers"]) == WRITERS
+    assert len(HISTORICAL["receipts"]) == 30
+    for receipt in HISTORICAL["receipts"]:
+        assert receipt["evidence"]["schemaVersion"] == "s04-s08-operational-evidence:1.1"
+        assert receipt["evidence"]["criteria"]["version"] == "1.3.1"
+
+
+@pytest.mark.parametrize(
+    "receipt",
+    HISTORICAL["receipts"],
+    ids=[f"{r['writerRevision'][:8]}-{r['name']}" for r in HISTORICAL["receipts"]],
+)
+def test_historical_receipts_still_validate_and_round_trip(receipt, tmp_path):
+    evidence = receipt["evidence"]
+    for key, row in RESIDUAL_DEFAULTS.items():
+        assert evidence["observations"][key] == row
+    before = deepcopy(evidence)
+    collector.validate_evidence(evidence)
+    assert evidence == before
+    json_path, _ = collector.write_evidence(evidence, tmp_path, "receipt")
+    reloaded = json.loads(json_path.read_text(encoding="utf-8"))
+    collector.validate_evidence(reloaded)
+    assert reloaded == before
+
+
+@pytest.mark.parametrize("writer", WRITERS)
+@pytest.mark.parametrize("key", RESIDUAL_DEFAULTS)
+@pytest.mark.parametrize(
+    "alteration", ["pass-with-metrics", "fail-with-metrics", "edited-reason", "missing-row"]
+)
+def test_altered_historical_receipts_are_refused(writer, key, alteration, tmp_path):
+    receipt = next(
+        r
+        for r in HISTORICAL["receipts"]
+        if r["writerRevision"] == writer and r["name"] == "c1-clean"
+    )
+    collector.validate_evidence(deepcopy(receipt["evidence"]))
+    evidence = _altered(receipt["evidence"], key, _ALTERATIONS[alteration])
+    _rejected_by_both(evidence, tmp_path / "out", key)
