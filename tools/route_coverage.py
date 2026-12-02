@@ -123,13 +123,20 @@ _LITERAL_UNION_BINDING = re.compile(
 )
 
 def _code_blocks(text: str) -> list[tuple[int, int]] | None:
-    """``(open, close)`` offsets of every ``{...}`` in code, or ``None`` if unsure.
+    """``(open, close)`` offsets of every ``{...}`` in code, or ``None`` if unsure."""
+    return _scan_code(text)[0]
+
+
+def _scan_code(text: str) -> tuple[list[tuple[int, int]] | None, bytearray]:
+    """Code blocks, and a mask that is 1 exactly where ``text`` is code.
 
     Strings, comments and template text are skipped; template holes are code. Any
     imbalance (a regex literal with a brace, JSX text with a stray quote) returns
-    ``None`` and the caller then trusts no binding in the file: scope that cannot
-    be measured is not evidence.
+    ``None`` blocks and the caller then trusts no binding in the file: scope that
+    cannot be measured is not evidence. The mask is what keeps a declaration
+    written in a comment or a string from being taken for one.
     """
+    code = bytearray(len(text))
     blocks: list[tuple[int, int]] = []
     opened: list[int] = []
     # Mode stack: "code" or "template"; a hole pushes "code" with its brace depth.
@@ -152,7 +159,7 @@ def _code_blocks(text: str) -> list[tuple[int, int]] | None:
         if text.startswith("/*", i):
             end = text.find("*/", i + 2)
             if end < 0:
-                return None
+                return None, code
             i = end + 2; continue
         if ch in "'\"":
             j = i + 1
@@ -161,17 +168,18 @@ def _code_blocks(text: str) -> list[tuple[int, int]] | None:
             i = j + 1; continue
         if ch == "`":
             modes.append(("template", 0)); i += 1; continue
+        code[i] = 1
         if ch == "{":
             opened.append(i)
         elif ch == "}":
             if len(modes) > 1 and len(opened) == hole_depth:
                 modes.pop()  # closes a template hole
             elif not opened:
-                return None
+                return None, code
             else:
                 blocks.append((opened.pop(), i))
         i += 1
-    return blocks if not opened and len(modes) == 1 else None
+    return (blocks if not opened and len(modes) == 1 else None), code
 
 
 class Unions:
@@ -179,11 +187,14 @@ class Unions:
 
     def __init__(self, text: str) -> None:
         self.text = text
-        self.blocks = _code_blocks(text)
+        self.blocks, self.code = _scan_code(text)
+        # A binding counts only when its keyword and its name are code: the same
+        # words in a ``//`` or ``/* */`` comment, or inside a string, declare nothing.
         self.bindings = [
             (match.start(), match.group(1),
              tuple(sorted(set(re.findall(r"['\"]([\w\-]+)['\"]", match.group(2))))))
             for match in _LITERAL_UNION_BINDING.finditer(text)
+            if self.code[match.start()] and self.code[match.start(1)]
         ]
 
     def _chain(self, offset: int) -> list[tuple[int, int]]:
@@ -383,6 +394,25 @@ def _string_value(node: ast.AST, constants: dict[str, str]) -> str | None:
     return None
 
 
+def _may_exit(statement: ast.stmt) -> bool:
+    """Whether ``statement`` can leave the enclosing function (``return``/``raise``).
+
+    Nested functions, lambdas and classes are not entered: their ``return`` leaves
+    them, not the function being read.
+    """
+    if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return False
+    stack: list[ast.AST] = [statement]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.Return, ast.Raise)):
+            return True
+        for child in ast.iter_child_nodes(node):
+            if not isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+                stack.append(child)
+    return False
+
+
 class _ModuleRoutes:
     """What one module registers through ``add_api_route`` instead of a decorator.
 
@@ -444,13 +474,28 @@ class _ModuleRoutes:
                 # Only an unconditional statement of the function body registers on
                 # every call. One under ``if``/``for``/``try``/``with`` or in a nested
                 # function may never run, so it is reported and withheld.
-                top_level = {
-                    id(statement.value) for statement in node.body
-                    if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call)
-                }
+                # A statement after an unconditional ``return``/``raise`` never runs,
+                # and one after a statement that only *may* return or raise runs
+                # conditionally; neither is credited.
+                top_level: set[int] = set()
+                unreachable: set[int] = set()
+                exit_seen = may_exit = False
+                for statement in node.body:
+                    if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call):
+                        if exit_seen:
+                            unreachable.add(id(statement.value))
+                        elif not may_exit:
+                            top_level.add(id(statement.value))
+                    if isinstance(statement, (ast.Return, ast.Raise)):
+                        exit_seen = True
+                    elif _may_exit(statement):
+                        may_exit = True
                 for call in ast.walk(node):
                     receiver = self._registration_receiver(call)
                     if receiver not in params:
+                        continue
+                    if id(call) in unreachable:
+                        self.unresolved.append(f"{self.path}:{call.lineno} unreachable registration")
                         continue
                     if id(call) not in top_level:
                         self.unresolved.append(f"{self.path}:{call.lineno} conditional registration")

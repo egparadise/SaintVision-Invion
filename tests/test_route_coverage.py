@@ -848,3 +848,121 @@ def test_a_binding_in_an_enclosing_block_still_expands(tmp_path, monkeypatch, ca
     code, report = _run(monkeypatch, capsys, _server(tmp_path, RUNS_SERVER), _client(tmp_path, source))
     assert (code, report["unserved"]) == (0, [])
     assert report["clientDynamic"] == {"/v1/runs/{}": ["/v1/runs/active", "/v1/runs/queued"]}
+
+
+# --- Codex review of 4d36cfc8: comments are not declarations, dead code is not a route ---
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        # The review's case: the declaration is a line comment inside getRun.
+        "function getRun(id: string) {\n  // const id: 'queued' | 'active' = pick();\n"
+        "  return fetch(`/v1/runs/${id}`);\n}\n",
+        "function getRun(id: string) {\n  /* const id: 'queued' | 'active' = pick(); */\n"
+        "  return fetch(`/v1/runs/${id}`);\n}\n",
+        "function getRun(id: string) {\n  const note = \"const id: 'queued' | 'active' = x\";\n"
+        "  return fetch(`/v1/runs/${id}`);\n}\n",
+    ],
+    ids=["line-comment", "block-comment", "string-literal"],
+)
+def test_a_declaration_in_a_comment_or_string_is_not_evidence(tmp_path, monkeypatch, capsys, source):
+    code, report = _run(monkeypatch, capsys, _server(tmp_path, RUNS_SERVER), _client(tmp_path, source))
+    assert code == 1
+    assert report["unserved"] == ["/v1/runs/{}"]
+    assert report["clientDynamic"] == {}
+
+
+def test_a_real_declaration_next_to_a_commented_one_still_expands(tmp_path, monkeypatch, capsys):
+    source = (
+        "function show(ok: boolean) {\n"
+        "  // const id: 'other' | 'thing' = never;\n"
+        "  const id: 'queued' | 'active' = ok ? 'active' : 'queued';\n"
+        "  return fetch(`/v1/runs/${id}`);\n}\n"
+    )
+    code, report = _run(monkeypatch, capsys, _server(tmp_path, RUNS_SERVER), _client(tmp_path, source))
+    assert (code, report["unserved"]) == (0, [])
+    assert report["clientDynamic"] == {"/v1/runs/{}": ["/v1/runs/active", "/v1/runs/queued"]}
+
+
+def _register_package(tmp_path: Path, body: str) -> tuple[Path, Path]:
+    package = tmp_path / "srv" / "api"
+    package.mkdir(parents=True)
+    callee = package / "flow.py"
+    callee.write_text(
+        'LIVE = "/projects/{project_id}/live"\n'
+        'DEAD = "/projects/{project_id}/dead"\n'
+        "def register(router, flag=False):\n" + body,
+        encoding="utf-8",
+    )
+    (package / "projects.py").write_text(
+        "from fastapi import APIRouter\n"
+        'router = APIRouter(prefix="/v1")\n'
+        "from . import flow\n"
+        "flow.register(router)\n",
+        encoding="utf-8",
+    )
+    return tmp_path / "srv", callee
+
+
+@pytest.mark.parametrize(
+    "body,label,line",
+    [
+        # The review's case: a sibling registration after an unconditional return.
+        ("    router.add_api_route(LIVE, lambda: {}, methods=['GET'])\n"
+         "    return\n"
+         "    router.add_api_route(DEAD, lambda: {}, methods=['GET'])\n",
+         "unreachable registration", 6),
+        ("    router.add_api_route(LIVE, lambda: {}, methods=['GET'])\n"
+         "    raise RuntimeError('stop')\n"
+         "    router.add_api_route(DEAD, lambda: {}, methods=['GET'])\n",
+         "unreachable registration", 6),
+        # After a return that only may happen, the registration is conditional.
+        ("    router.add_api_route(LIVE, lambda: {}, methods=['GET'])\n"
+         "    if not flag:\n        return\n"
+         "    router.add_api_route(DEAD, lambda: {}, methods=['GET'])\n",
+         "conditional registration", 7),
+    ],
+    ids=["after-return", "after-raise", "after-conditional-return"],
+)
+def test_a_registration_after_return_or_raise_is_withheld(tmp_path, monkeypatch, capsys, body, label, line):
+    srv, callee = _register_package(tmp_path, body)
+    from fastapi import APIRouter
+
+    real_router = APIRouter(prefix="/v1")
+    try:
+        _import_file(callee, f"rc_flow_{line}_{label[:4]}").register(real_router)
+    except RuntimeError:
+        pass
+    assert {route.path for route in real_router.routes} == {"/v1/projects/{project_id}/live"}
+
+    client = _client(tmp_path, "fetch(`/v1/projects/${p}/live`); fetch(`/v1/projects/${p}/dead`);")
+    code, report = _run(monkeypatch, capsys, srv, client)
+    assert code == 1
+    assert report["unserved"] == ["/v1/projects/{}/dead"]
+    assert any(item.endswith(f"flow.py:{line} {label}") for item in report["unresolvedRegistrations"])
+
+
+def test_registrations_before_a_trailing_return_and_around_a_nested_def_are_credited(
+    tmp_path, monkeypatch, capsys
+):
+    """Positive control: a nested function's ``return`` leaves that function only,
+    and a ``return`` after the last registration removes nothing."""
+    srv, callee = _register_package(
+        tmp_path,
+        '    """Docstring."""\n'
+        "    def helper():\n        return 1\n"
+        "    router.add_api_route(LIVE, lambda: {}, methods=['GET'])\n"
+        "    router.add_api_route(DEAD, lambda: {}, methods=['GET'])\n"
+        "    return None\n",
+    )
+    from fastapi import APIRouter
+
+    real_router = APIRouter(prefix="/v1")
+    _import_file(callee, "rc_flow_positive").register(real_router)
+    assert {route.path for route in real_router.routes} == {
+        "/v1/projects/{project_id}/live", "/v1/projects/{project_id}/dead"}
+
+    client = _client(tmp_path, "fetch(`/v1/projects/${p}/live`); fetch(`/v1/projects/${p}/dead`);")
+    code, report = _run(monkeypatch, capsys, srv, client)
+    assert (code, report["unserved"], report["unresolvedRegistrations"]) == (0, [], [])
