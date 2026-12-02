@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.182"
+version: "1.2.183"
 status: "review"
 author: "Claude"
-updated: "2026-12-02T22:51:53+09:00"
+updated: "2026-12-02T23:13:22+09:00"
 
 
 
@@ -12,6 +12,21 @@ updated: "2026-12-02T22:51:53+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-02 S3 provider 검증 write 무결성 Content-MD5 91d638a6 (Claude 직접 기록)
+
+- **작업** (task_6d18312871b6): corrupt bytes가 publish되지 않도록 provider가 검증하는 write 무결성을 조사하고 구현했다. cc086b4c 기반 격리 branch `agent/claude/s3-write-integrity`.
+- **수정 91d638a6**: S3Client.put이 정확한 body의 Content-MD5를 서명된 header로 보낸다. 기존에 서명된 x-amz-content-sha256과 함께 쓴다. 둘 중 하나라도 검증하는 provider는 전송 중 손상된 bytes를 400으로 거부한다. 그래서 아무것도 publish되지 않고, 동시 writer의 object는 그대로이며, S3Objects.put은 read·delete 없이 retryable STORE-0001을 낸다.
+- **provider 한계(숨기지 않음)**:
+  - 두 digest를 모두 검증하지 않는 provider는 손상 bytes를 publish한다. 이때 read-back이 VERIFY-0010을 내고 residue는 남는다. put에는 여전히 delete가 없다.
+  - 수락 후의 storage 측 손상(OBJ-04 success-partial fixture)은 client digest로 막을 수 없다. 그 finding은 유지된다.
+  - x-amz-checksum-sha256은 provider 지원이 달라 추가하지 않았다.
+- **검증 증거**:
+  - disposable fake 회귀: md5-only·sha256-only·이중 검증 provider에서 손상 bytes가 거부되고 publish되지 않는다. 동시 writer가 보존되고 DELETE가 없다. 검증하지 않는 provider는 VERIFY-0010과 residue를 남긴다.
+  - Content-MD5 mutant 3개가 kill되었다(put 미전달, header 미설정, 다른 bytes의 md5).
+  - 관련 1113 통과, 28 skip(Linux 전용).
+  - 자동 실행 Portal harness run 46899973746은 취소했다.
+- **다음 첫 행동/담당**: Codex가 `tools/test_s3_object_store_hosted.py`의 hosted MinIO probe를 실행한다. 실패하면 provider 한계로 기록한다. 이후 Codex·Gemini가 독립 검토한다. merge·배포는 하지 않았다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-02 S3 put 삭제 경로 제거와 9dedae3d 정정 cc086b4c (Claude 직접 기록)
 
