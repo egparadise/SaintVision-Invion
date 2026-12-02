@@ -577,7 +577,7 @@ def _multipart_xml(
     uploads: list[tuple[str, str]] = (),
     *,
     bucket: str = _OBSERVER_BUCKET,
-    prefix: str = f"{_OBSERVER_RUN_PREFIX}/",
+    prefix: str = "",
     truncated: str = "false",
     next_key_marker: str = "",
     next_upload_id_marker: str = "",
@@ -662,22 +662,23 @@ def test_observe_s3_temp_residue_counts_zero_for_clean_run_scoped_inventory():
     assert f"{_OBSERVER_BUCKET}/{_OBSERVER_RUN_PREFIX}/" in calls[1][2][-1]
     assert len(mp_transport.calls) == 1
     assert mp_transport.calls[0][0] == "GET"
-    assert f"prefix=s11-hosted%2F{_OBSERVER_OWNER}%2F&uploads=" in mp_transport.calls[0][1]
+    assert mp_transport.calls[0][1].endswith("?uploads=")
 
 
 def test_observe_s3_temp_residue_counts_stray_objects_and_paginated_multipart_uploads():
     stray = f"{_OBSERVER_RUN_PREFIX}/case0/v1/tenants/t/projects/p/objects/tmp-stray"
     mp_a = f"{_OBSERVER_RUN_PREFIX}/case1/v1/tenants/t/projects/p/objects/multipart-a"
     mp_b = f"{_OBSERVER_RUN_PREFIX}/case1/v1/tenants/t/projects/p/objects/multipart-b"
+    other_run_mp = "s11-hosted/other-run/case1/v1/tenants/t/projects/p/objects/unrelated"
     mp_transport = _FakeMultipartTransport([
         producer.HttpResponse(
             200,
             {},
             _multipart_xml(
-                [(mp_a, "uid-1"), (mp_a, "uid-2")],
+                [(mp_a, "uid-1"), (mp_a, "uid-2"), (other_run_mp, "uid-other")],
                 truncated="true",
-                next_key_marker=mp_a,
-                next_upload_id_marker="uid-2",
+                next_key_marker=other_run_mp,
+                next_upload_id_marker="uid-other",
             ),
         ),
         producer.HttpResponse(
@@ -706,7 +707,7 @@ def test_observe_s3_temp_residue_counts_stray_objects_and_paginated_multipart_up
     assert observed == 4
     assert len(mp_transport.calls) == 2
     assert "key-marker=" in mp_transport.calls[1][1]
-    assert "upload-id-marker=uid-2" in mp_transport.calls[1][1]
+    assert "upload-id-marker=uid-other" in mp_transport.calls[1][1]
 
 
 def test_observe_s3_temp_residue_accepts_full_object_url_and_no_url_shapes():
@@ -755,7 +756,7 @@ def test_observe_s3_temp_residue_accepts_full_object_url_and_no_url_shapes():
         pytest.param({"multipart_transport": _FakeMultipartTransport([producer.HttpResponse(200, {}, _multipart_xml(bucket="other-bucket"))])}, id="multipart-wrong-bucket"),
         pytest.param({"multipart_transport": _FakeMultipartTransport([producer.HttpResponse(200, {}, _multipart_xml(prefix="s11-hosted/other/"))])}, id="multipart-wrong-prefix"),
         pytest.param({"multipart_transport": _FakeMultipartTransport([producer.HttpResponse(200, {}, _multipart_xml(truncated="maybe"))])}, id="multipart-invalid-truncated"),
-        pytest.param({"multipart_transport": _FakeMultipartTransport([producer.HttpResponse(200, {}, _multipart_xml([(f"s11-hosted/other/key", "uid-1")]))])}, id="multipart-out-of-scope-key"),
+        pytest.param({"multipart_transport": _FakeMultipartTransport([producer.HttpResponse(200, {}, _multipart_xml([(f"{_OBSERVER_RUN_PREFIX}/../escape", "uid-1")]))])}, id="multipart-traversal-key"),
         pytest.param({"multipart_transport": _FakeMultipartTransport([producer.HttpResponse(200, {}, _multipart_xml([(_OBSERVER_PART, "")]))])}, id="multipart-missing-upload-id"),
         pytest.param({"multipart_transport": _FakeMultipartTransport([producer.HttpResponse(200, {}, _multipart_xml([(_OBSERVER_PART, "uid-1")], truncated="true"))])}, id="multipart-truncated-without-markers"),
         pytest.param({"multipart_transport": _FakeMultipartTransport([

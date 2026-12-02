@@ -651,9 +651,14 @@ def _parse_list_multipart_uploads_xml(
     body: bytes,
     *,
     bucket: str,
-    run_prefix: str,
 ) -> tuple[list[tuple[str, str]], bool, str, str] | None:
-    """Parse one S3 ``ListMultipartUploadsResult`` XML page fail-closed."""
+    """Parse one bucket-wide S3 ``ListMultipartUploadsResult`` XML page fail-closed.
+
+    MinIO hashes full object keys under ``.minio.sys/multipart/<sha256>/``, so
+    a partial ``prefix`` query misses nested active uploads; we therefore query
+    ``GET /{bucket}?uploads=`` with empty prefix and scope strictly to
+    ``run_prefix/`` after validating every returned upload entry.
+    """
 
     try:
         root = ET.fromstring(body)
@@ -661,7 +666,6 @@ def _parse_list_multipart_uploads_xml(
         return None
     if _xml_local_name(root.tag) != "ListMultipartUploadsResult":
         return None
-    scope_prefix = f"{run_prefix}/"
     truncated: bool | None = None
     next_key_marker = ""
     next_upload_id_marker = ""
@@ -671,7 +675,7 @@ def _parse_list_multipart_uploads_xml(
         text = (child.text or "").strip()
         if name == "Bucket" and text != bucket:
             return None
-        elif name == "Prefix" and text != scope_prefix:
+        elif name == "Prefix" and text != "":
             return None
         elif name == "IsTruncated":
             if text == "true":
@@ -693,12 +697,7 @@ def _parse_list_multipart_uploads_xml(
                     key_val = field.text or ""
                 elif field_name == "UploadId":
                     upload_id_val = (field.text or "").strip()
-            if (
-                not key_val
-                or not upload_id_val
-                or not key_val.startswith(scope_prefix)
-                or ".." in key_val.split("/")
-            ):
+            if not key_val or not upload_id_val or ".." in key_val.split("/"):
                 return None
             uploads.append((key_val, upload_id_val))
     if truncated is None:
@@ -714,19 +713,23 @@ def observe_s3_multipart_uploads(
 ) -> int | None:
     """Enumerate all active multipart uploads under ``run_prefix/`` via S3 ``ListMultipartUploads``.
 
-    Includes active uploads that have zero uploaded parts, follows
+    Queries bucket-wide ``GET /{bucket}?uploads=`` (because MinIO's hashed
+    multipart storage misses partial-prefix queries), follows
     ``key-marker`` / ``upload-id-marker`` pagination while ``IsTruncated`` is
-    ``true``, and returns ``None`` on any HTTP/transport/XML error, missing
-    pagination marker, marker loop, or page/entry cap overflow.
+    ``true``, scopes the count strictly to keys under ``run_prefix/`` (including
+    active uploads with zero uploaded parts), and returns ``None`` on any
+    HTTP/transport/XML error, missing pagination marker, marker loop, or
+    page/entry cap overflow.
     """
 
     scope_prefix = f"{run_prefix}/"
-    seen_uploads: set[tuple[str, str]] = set()
+    seen_all: set[tuple[str, str]] = set()
+    scoped_uploads: set[tuple[str, str]] = set()
     seen_markers: set[tuple[str, str]] = set()
     key_marker = ""
     upload_id_marker = ""
     for _page in range(_MAX_MULTIPART_PAGES):
-        params: dict[str, str] = {"uploads": "", "prefix": scope_prefix}
+        params: dict[str, str] = {"uploads": ""}
         if key_marker:
             params["key-marker"] = key_marker
         if upload_id_marker:
@@ -737,16 +740,18 @@ def observe_s3_multipart_uploads(
         parsed = _parse_list_multipart_uploads_xml(
             response.body,
             bucket=config.bucket,
-            run_prefix=run_prefix,
         )
         if parsed is None:
             return None
         uploads, is_truncated, next_key, next_upload_id = parsed
-        seen_uploads.update(uploads)
-        if len(seen_uploads) > _MAX_ENUMERATED_ENTRIES:
+        seen_all.update(uploads)
+        if len(seen_all) > _MAX_ENUMERATED_ENTRIES:
             return None
+        for key_val, upload_id_val in uploads:
+            if key_val.startswith(scope_prefix):
+                scoped_uploads.add((key_val, upload_id_val))
         if not is_truncated:
-            return len(seen_uploads)
+            return len(scoped_uploads)
         if not next_key and not next_upload_id:
             return None
         marker_pair = (next_key, next_upload_id)
