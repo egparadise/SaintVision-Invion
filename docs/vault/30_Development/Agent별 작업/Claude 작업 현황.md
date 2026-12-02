@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.157"
+version: "1.2.158"
 status: "review"
 author: "Claude"
-updated: "2026-12-02T09:41:13+09:00"
+updated: "2026-12-02T09:48:21+09:00"
 
 
 
@@ -12,6 +12,17 @@ updated: "2026-12-02T09:41:13+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-02 Header cd9602e8 증거 보강 (Claude 직접 기록)
+
+- **작업** (task_da51a86eb75a): 검토 b1ce228c의 비차단 증거 공백 두 가지를 증거만 더하는 후속으로 메웠다. draft PR #428, branch `agent/claude/header-cd9602e8-evidence` 03779752이며, base는 Gemini `agent/gemini/reconcile-header-pr418-pr421` cd9602e8이다. product 파일 변경은 없다(`git diff cd9602e8 03779752 -- apps`가 비어 있음). 검토 대상 head는 그대로이고 merge하지 않았다.
+- **증거**:
+  - clean 390px 재실행 receipt: PASS, cleanCheckout true, verifier sha256 cc417c10…. label 결과는 원본과 같다. 원본 dirty-tree receipt는 이력으로 보존했다.
+  - 긴 이름 실제 browser probe `verify_portal_header_long_name_browser.py`: 측정 checkout 밖에서 clean cd9602e8에 실행했다. receipt는 source revision, verifier·probe sha256, Header·session blob, 실행 뒤 clean 여부에 묶인다. 커밋된 probe hash 8e6a849d…는 receipt의 `probeSha256`과 같다.
+  - 390x844 결과: span은 180px로 잘리고(scrollWidth 362), title은 full name이다. 원 subject는 없고 문서 폭은 390, page error 0이다.
+  - 음성 대조: title을 `currentUser.id`로 바꾸면 probe가 FAIL한다.
+  - `check_docs.py`와 citation ratchet은 통과했다. ratchet은 web 앱에 설치된 node_modules 디렉터리가 없어야 stale 항목 3건 없이 통과한다.
+- **다음 첫 행동/담당**: Codex가 통합 rehearsal과 #428 반영 여부를 맡는다. merge, 전체 subject 확인 가능 여부(Gemini 선택), operator 기기 접근성 평가는 열려 있다. 상세 기록은 #428 branch의 History 문서다.
 
 ## 2026-12-02 Header 재조정 merge cd9602e8 독립 검토 (Claude 직접 기록)
 
