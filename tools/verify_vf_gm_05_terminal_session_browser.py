@@ -647,6 +647,7 @@ def _run_async_binding_regressions(
 
     p1.route("**/oauth/**", o1_route)
     p1.route("**/v1/**", o1_route)
+    p1.route("**/gateway-healthz", lambda route: route.fulfill(json={"status": "ok"}))
     p1.route("**/favicon.ico", o1_route)
     p1.route_web_socket("**/v1/workspaces/*/terminals/*", o1_ws)
 
@@ -763,6 +764,7 @@ def _run_async_binding_regressions(
 
     p2.route("**/oauth/**", o2_route)
     p2.route("**/v1/**", o2_route)
+    p2.route("**/gateway-healthz", lambda route: route.fulfill(json={"status": "ok"}))
     p2.route("**/favicon.ico", o2_route)
     p2.route_web_socket("**/v1/workspaces/*/terminals/*", o1_ws)
 
@@ -827,6 +829,7 @@ def _run_async_binding_regressions(
 
     p3.route("**/oauth/**", o3_route)
     p3.route("**/v1/**", o3_route)
+    p3.route("**/gateway-healthz", lambda route: route.fulfill(json={"status": "ok"}))
     p3.route("**/favicon.ico", o3_route)
 
     _authenticate_and_open_terminal(p3, base_url, state_suffix="o3")
@@ -1112,6 +1115,7 @@ def run_verification(
 
             page.route("**/oauth/**", handle_route)
             page.route("**/v1/**", handle_route)
+            page.route("**/gateway-healthz", lambda route: route.fulfill(json={"status": "ok"}))
             page.route("**/favicon.ico", handle_route)
             page.route_web_socket("**/v1/workspaces/*/terminals/*", handle_ws)
 
