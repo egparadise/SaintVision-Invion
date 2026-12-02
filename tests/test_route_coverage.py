@@ -966,3 +966,117 @@ def test_registrations_before_a_trailing_return_and_around_a_nested_def_are_cred
     client = _client(tmp_path, "fetch(`/v1/projects/${p}/live`); fetch(`/v1/projects/${p}/dead`);")
     code, report = _run(monkeypatch, capsys, srv, client)
     assert (code, report["unserved"], report["unresolvedRegistrations"]) == (0, [], [])
+
+
+# --- Codex review of b6940dd5: complete bindings only, single-assignment constants only ---
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        # The review's case: a comment hides that the union continues with ``| string``.
+        "const id: 'queued' | 'active' /* narrow */ | string = pick();",
+        "const id: 'queued' | 'active' // narrow\n    | string = pick();",
+        # An array of the literals is not one of them.
+        "const id: 'queued' | 'active'[] = pick();",
+        # No initializer: the binding is not complete where it is declared.
+        "let id: 'queued' | 'active';\n  id = pick();",
+        # The union is only in a comment, though the next code is the wrapped ``=``.
+        "const id: string // was: const id: 'queued' | 'active'\n    = pick();",
+    ],
+    ids=["block-comment-then-string", "line-comment-then-string", "array", "no-initializer",
+         "commented-union-before-wrapped-initializer"],
+)
+def test_an_incomplete_or_widened_union_binding_is_not_evidence(tmp_path, monkeypatch, capsys, declaration):
+    source = f"function show() {{\n  {declaration}\n  return fetch(`/v1/runs/${{id}}`);\n}}\n"
+    code, report = _run(monkeypatch, capsys, _server(tmp_path, RUNS_SERVER), _client(tmp_path, source))
+    assert code == 1
+    assert report["unserved"] == ["/v1/runs/{}"]
+    assert report["clientDynamic"] == {}
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        "const id: 'queued' | 'active' /* both served */ = pick();",
+        "const id:\n    'queued' |\n    'active' = pick();",
+    ],
+    ids=["comment-before-initializer", "multi-line-union"],
+)
+def test_a_complete_union_binding_still_expands(tmp_path, monkeypatch, capsys, declaration):
+    source = f"function show() {{\n  {declaration}\n  return fetch(`/v1/runs/${{id}}`);\n}}\n"
+    code, report = _run(monkeypatch, capsys, _server(tmp_path, RUNS_SERVER), _client(tmp_path, source))
+    assert (code, report["unserved"]) == (0, [])
+    assert report["clientDynamic"] == {"/v1/runs/{}": ["/v1/runs/active", "/v1/runs/queued"]}
+
+
+def _constant_package(tmp_path: Path, module: str) -> tuple[Path, Path]:
+    package = tmp_path / "srv" / "api"
+    package.mkdir(parents=True)
+    callee = package / "paths.py"
+    callee.write_text(module, encoding="utf-8")
+    (package / "projects.py").write_text(
+        "from fastapi import APIRouter\n"
+        'router = APIRouter(prefix="/v1")\n'
+        "from . import paths\n"
+        "paths.register(router)\n",
+        encoding="utf-8",
+    )
+    return tmp_path / "srv", callee
+
+
+CONFIGURED = "def configured_path():\n    return '/projects/{project_id}/new'\n"
+REGISTER_PATH = "    router.add_api_route(PATH, lambda: {}, methods=['GET'])\n"
+
+
+@pytest.mark.parametrize(
+    "module",
+    [
+        # The review's case: PATH reassigned to configured_path().
+        CONFIGURED + "PATH = '/projects/{project_id}/old'\nPATH = configured_path()\n"
+        "def register(router):\n" + REGISTER_PATH,
+        # A local of the same name shadows the module constant.
+        CONFIGURED + "PATH = '/projects/{project_id}/old'\n"
+        "def register(router):\n    PATH = configured_path()\n" + REGISTER_PATH,
+        # So does a parameter.
+        CONFIGURED + "PATH = '/projects/{project_id}/old'\n"
+        "def register(router, PATH=configured_path()):\n" + REGISTER_PATH,
+        # And an augmented assignment changes it.
+        "PATH = '/projects/{project_id}/old'\nPATH += ''.join(['/n', 'ew'])\n"
+        "PATH = PATH.replace('/old/new', '/new')\n"
+        "def register(router):\n" + REGISTER_PATH,
+    ],
+    ids=["reassigned", "local-shadow", "parameter-shadow", "augmented"],
+)
+def test_a_constant_bound_more_than_once_is_not_credited(tmp_path, monkeypatch, capsys, module):
+    srv, callee = _constant_package(tmp_path, module)
+    from fastapi import APIRouter
+
+    real_router = APIRouter(prefix="/v1")
+    _import_file(callee, f"rc_paths_{abs(hash(module))}").register(real_router)
+    assert {route.path for route in real_router.routes} == {"/v1/projects/{project_id}/new"}
+
+    client = _client(tmp_path, "fetch(`/v1/projects/${p}/old`);")
+    code, report = _run(monkeypatch, capsys, srv, client)
+    assert code == 1
+    assert report["unserved"] == ["/v1/projects/{}/old"]
+    assert any(item.endswith("paths.py:" + str(module.count("\n"))) for item in report["unresolvedRegistrations"])
+
+
+def test_a_single_assignment_constant_next_to_rebound_names_is_credited(tmp_path, monkeypatch, capsys):
+    """Positive control: rebinding *other* names does not cost ``PATH`` its value."""
+    srv, callee = _constant_package(
+        tmp_path,
+        "BASE = '/projects/{project_id}'\nPATH = BASE + '/live'\n"
+        "other = 1\nother = 2\n"
+        "def register(router, other=None):\n" + REGISTER_PATH,
+    )
+    from fastapi import APIRouter
+
+    real_router = APIRouter(prefix="/v1")
+    _import_file(callee, "rc_paths_positive").register(real_router)
+    assert {route.path for route in real_router.routes} == {"/v1/projects/{project_id}/live"}
+
+    client = _client(tmp_path, "fetch(`/v1/projects/${p}/live`);")
+    code, report = _run(monkeypatch, capsys, srv, client)
+    assert (code, report["unserved"], report["unresolvedRegistrations"]) == (0, [], [])
