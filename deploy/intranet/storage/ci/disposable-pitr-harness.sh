@@ -78,6 +78,7 @@ docker pull -q "$POSTGRES_IMAGE" >/dev/null
 docker pull -q "$MINIO_IMAGE" >/dev/null
 docker image inspect --format '{{json .RepoDigests}}' "$POSTGRES_IMAGE" > "$OUT/postgres-image.json"
 docker image inspect --format '{{json .RepoDigests}}' "$MINIO_IMAGE" > "$OUT/minio-image.json"
+docker image inspect --format '{{json .Config.Entrypoint}}' "$MINIO_IMAGE" > "$OUT/minio-image-entrypoint.json"
 
 # --- synthetic source ------------------------------------------------------
 docker run -d --name "$SRC" --network host --env-file "$CFG/pilot-postgres.env" \
@@ -188,7 +189,7 @@ else
   check pitr-identity-cannot-delete '! mc_pitr rm "pitr/saintvision-pitr/pilot/rehearsals/$RUN_ID/pitr-report.json" >/dev/null 2>&1 && mc_admin stat "local/saintvision-pitr/pilot/rehearsals/$RUN_ID/pitr-report.json" >/dev/null 2>&1'
   check pitr-identity-cannot-write-outside-prefix '! mc_pitr cp /etc/hostname pitr/saintvision-pitr/outside-prefix/probe >/dev/null 2>&1 && ! mc_admin stat local/saintvision-pitr/outside-prefix/probe >/dev/null 2>&1'
   # Independent restore of the admin-downloaded copy to the reported target time.
-  TARGET="$(report_field restore.recoveryTargetTime)"
+  TARGET="$(report_field restore.recoveryTargetTime || true)"
   RESTORED=""; PROMOTED=""; BEFORE_OK=""
   base="$(ls -d "$VERIFY"/dl/backups/base-* 2>/dev/null | head -1)"
   if [ -n "$TARGET" ] && [ "$TARGET" != null ] && [ -n "$base" ]; then

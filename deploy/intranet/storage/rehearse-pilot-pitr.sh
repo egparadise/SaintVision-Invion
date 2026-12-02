@@ -93,6 +93,8 @@ remove_owned() {
   fi
 }
 
+# The pinned MinIO image's ENTRYPOINT is `minio`, so every client call runs
+# /bin/sh explicitly; callers pass the shell arguments after the image.
 mc_container() {
   if [ "$MINIO_SCHEME" = https ]; then
     docker run --rm \
@@ -106,6 +108,7 @@ mc_container() {
       --security-opt no-new-privileges \
       --cap-drop ALL \
       --network host \
+      --entrypoint /bin/sh \
       -e "SV_MINIO_SCHEME=$MINIO_SCHEME" \
       -e "SV_MINIO_AUTHORITY=$MINIO_AUTHORITY" \
       -e SSL_CERT_FILE=/ca/ca-chain.pem \
@@ -124,6 +127,7 @@ mc_container() {
       --security-opt no-new-privileges \
       --cap-drop ALL \
       --network host \
+      --entrypoint /bin/sh \
       -e "SV_MINIO_SCHEME=$MINIO_SCHEME" \
       -e "SV_MINIO_AUTHORITY=$MINIO_AUTHORITY" \
       -v "$PITR_ENV:/run/secrets/pitr.env:ro" \
@@ -234,7 +238,7 @@ python3 "$RETENTION_TOOL" --archive "$ARCHIVE" --backups "$BACKUPS" --days 7 > "
 # is never mounted.
 mc_container \
   -v "$RUN_DIR:/evidence:ro" \
-  "$MINIO_IMAGE" /bin/sh -ceu "$MC_WRAPPER" shell /usr/bin/mc mirror --overwrite /evidence \
+  "$MINIO_IMAGE" -ceu "$MC_WRAPPER" shell /usr/bin/mc mirror --overwrite /evidence \
   "pitr/saintvision-pitr/pilot/rehearsals/$RUN_ID" >/dev/null
 
 restore_started_ns="$(date +%s%N)"
@@ -242,7 +246,7 @@ mkdir -p "$DOWNLOAD"
 chmod 700 "$DOWNLOAD"
 mc_container \
   -v "$DOWNLOAD:/download" \
-  "$MINIO_IMAGE" /bin/sh -ceu "$MC_WRAPPER" shell /usr/bin/mc mirror \
+  "$MINIO_IMAGE" -ceu "$MC_WRAPPER" shell /usr/bin/mc mirror \
   "pitr/saintvision-pitr/pilot/rehearsals/$RUN_ID" /download >/dev/null
 
 (cd "$RUN_DIR" && find backups wal -type f -print0 | sort -z | xargs -0 sha256sum) > "$RUN_DIR/source-sha256.txt"
@@ -327,7 +331,7 @@ PY
 
 mc_container \
   -v "$REPORT:/pitr-report.json:ro" \
-  "$MINIO_IMAGE" /bin/sh -ceu "$MC_WRAPPER" shell /usr/bin/mc cp /pitr-report.json \
+  "$MINIO_IMAGE" -ceu "$MC_WRAPPER" shell /usr/bin/mc cp /pitr-report.json \
   "pitr/saintvision-pitr/pilot/rehearsals/$RUN_ID/pitr-report.json" >/dev/null
 
 remove_owned "$RESTORE_CONTAINER"

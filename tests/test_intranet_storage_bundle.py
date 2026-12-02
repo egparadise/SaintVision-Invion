@@ -130,3 +130,16 @@ def test_redacted_operational_evidence_is_sha_and_time_bound():
     assert evidence["pitrPreflight"]["status"] == "BLOCKED_EXTERNAL"
     assert evidence["pitrPreflight"]["sourceMutated"] is False
     assert evidence["pitrPreflight"]["measuredRpoSeconds"] is None
+
+
+def test_pitr_transfer_containers_override_the_minio_image_entrypoint():
+    """The pinned MinIO image's ENTRYPOINT is `minio`.
+
+    Hosted run 46822358167 executed the unmodified runner: `docker run IMAGE /bin/sh ...`
+    became `minio /bin/sh ...`, the upload exited 1 and nothing reached the bucket.
+    """
+    script = (BUNDLE / "rehearse-pilot-pitr.sh").read_text(encoding="utf-8")
+    body = script[script.index("mc_container() {"):script.index("MC_WRAPPER=")]
+    assert body.count("--entrypoint /bin/sh") == 2
+    assert script.count('"$MINIO_IMAGE" -ceu "$MC_WRAPPER" shell /usr/bin/mc') == 3
+    assert '"$MINIO_IMAGE" /bin/sh' not in script
