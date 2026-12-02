@@ -196,6 +196,7 @@ def evaluate_context_reproducibility(summary: dict[str, Any] | None) -> dict[str
             verified=verified,
             mismatched=mismatched,
             errored=errored,
+            sampleSeed=seed,
         )
     if mismatched or errored:
         return _measured(
@@ -206,13 +207,18 @@ def evaluate_context_reproducibility(summary: dict[str, Any] | None) -> dict[str
             mismatched=mismatched,
             errored=errored,
             minimumSample=O2_MINIMUM_SAMPLE,
+            sampleSeed=seed,
         )
     if sampled < O2_MINIMUM_SAMPLE:
         return _measured(
             "NOT_OBSERVED",
             reason="fewer sealed bundles exist than the pre-registered minimum sample",
             sampled=sampled,
+            verified=verified,
+            mismatched=0,
+            errored=0,
             minimumSample=O2_MINIMUM_SAMPLE,
+            sampleSeed=seed,
         )
     return _measured(
         "MEASURED_PASS",
@@ -264,6 +270,8 @@ def evaluate_reverse_lookup(summary: dict[str, Any] | None) -> dict[str, Any]:
             "NOT_OBSERVED",
             reason="fewer untruncated dataset digests exist than the pre-registered minimum sample",
             sampled=sampled,
+            matched=matched,
+            mismatched=0,
             excludedTruncated=excluded_truncated,
             minimumSample=O6_MINIMUM_SAMPLE,
         )
@@ -785,7 +793,68 @@ def build_evidence(
     return evidence
 
 
+#: Observations this collector cannot measure from one reading, with the
+#: criteria section that says why.  The only supported record is NOT_OBSERVED:
+#: a measured label of either polarity -- a pass or a failure -- would claim a
+#: comparison of two observation points (O1, O12) or a threshold (O8) that does
+#: not exist, and a failure would turn the overall verdict into an unsupported
+#: FAIL.
+UNMEASURABLE_HERE = {
+    "O1": ("5-1", "O1 is a net-change observation and cannot pass or fail from one reading"),
+    "O12": ("5-1", "O12 is a net-change observation and cannot pass or fail from one reading"),
+    "O8": ("3-2", "O8 has no pre-registered threshold and cannot pass or fail"),
+}
+
+#: The four measured observations and the evaluator that owns each label.
+MEASURED_EVALUATORS = {
+    "O2": "evaluate_context_reproducibility",
+    "O6": "evaluate_reverse_lookup",
+    "O11_PRIME": "evaluate_enforcement_shape",
+    "O14": "evaluate_measurement_freshness",
+}
+
+#: Observations whose numeric fields are counts or a bound in seconds.
+COUNT_OBSERVATIONS = ("O2", "O6", "O14")
+
+
+def _bind_to_evaluator(key: str, observation: Any) -> None:
+    """A measured label must be exactly what its evaluator makes of its counts.
+
+    Each evaluator returns the inputs it judged alongside the label, so feeding
+    a recorded observation back in reproduces it unchanged.  A label that does
+    not follow from the recorded counts -- a bare MEASURED_PASS with no sample,
+    a pass below the pre-registered minimum, a failure whose counts pass, or a
+    NOT_OBSERVED hiding a measurable result -- is therefore refused.  The one
+    record without counts is the evaluator's own "not read" output.
+    """
+
+    if not isinstance(observation, dict):
+        raise ValueError(f"{key} must be an observation object")
+    if key in COUNT_OBSERVATIONS:
+        for name, value in observation.items():
+            if isinstance(value, (bool, int, float)) and (
+                type(value) is not int or value < 0
+            ):
+                raise ValueError(f"{key}.{name} must be a non-negative integer count")
+    evaluate = globals()[MEASURED_EVALUATORS[key]]
+    if observation == evaluate(None):
+        return
+    try:
+        reproduced = evaluate(observation)
+    except (TypeError, ValueError):
+        raise ValueError(f"{key} counts are not readable as counts") from None
+    if reproduced != observation:
+        raise ValueError(
+            f"{key} label is not what its evaluator produces from the recorded counts"
+        )
+
+
 def validate_evidence(evidence: dict[str, Any]) -> None:
+    # Checked before the shared validator reads ``status`` from each record, so
+    # a record that is not an object is refused as a defect, not a crash.
+    for key, item in (evidence.get("observations") or {}).items():
+        if not isinstance(item, dict):
+            raise ValueError(f"{key} must be an observation object")
     validate_common(
         evidence,
         schema_version=SCHEMA_VERSION,
@@ -803,11 +872,12 @@ def validate_evidence(evidence: dict[str, Any]) -> None:
         raise ValueError("every registered observation must be present")
     if evidence.get("measuredHere") != ["O2", "O6", "O11_PRIME", "O14"]:
         raise ValueError("measuredHere must name exactly the four measurable observations")
-    for key in ("O1", "O12"):
-        if observations[key]["status"] == "MEASURED_PASS":
-            raise ValueError(f"{key} is a net-change observation and cannot pass from one reading")
-    if observations["O8"]["status"] == "MEASURED_PASS":
-        raise ValueError("O8 has no pre-registered threshold and cannot pass")
+    for key, (section, refusal) in UNMEASURABLE_HERE.items():
+        item = observations[key]
+        if item.get("status") != "NOT_OBSERVED" or item.get("criteriaSection") != section:
+            raise ValueError(refusal)
+    for key in MEASURED_EVALUATORS:
+        _bind_to_evaluator(key, observations[key])
     for key in ("O3", "O5", "O9", "O10", "O13"):
         if observations[key]["status"] != "BLOCKED_EXTERNAL":
             raise ValueError(f"{key} waits on an external precondition and must say so")

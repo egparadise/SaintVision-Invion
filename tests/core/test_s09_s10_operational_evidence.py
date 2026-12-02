@@ -590,3 +590,313 @@ def test_a_missing_fk_row_is_reported_as_absent():
     assert summary["checkPresent"] is False
     assert summary["fkShapeElementCount"] == 0
     assert collector.evaluate_enforcement_shape(summary)["status"] == "MEASURED_FAIL"
+
+
+# ------------------------------- labels the collector cannot or did not derive
+#
+# Dispatch 63123265 priority 2: with the empty fixture, replacing O1, O8 or O12
+# by MEASURED_FAIL and recomputing the verdict validated as FAIL, and O2 or O6
+# accepted a bare MEASURED_PASS without a sample.  The controls after these
+# keep genuinely measured failures and valid samples accepted.
+
+
+def _recomputed(evidence):
+    evidence["verdict"] = shared.overall_verdict(
+        evidence["observations"], collector.REQUIRED_OBSERVATIONS
+    )
+    evidence["acceptanceClaim"] = evidence["verdict"] == "PASS"
+    return evidence
+
+
+UNMEASURABLE = [
+    ("O1", "5-1", "net-change"),
+    ("O12", "5-1", "net-change"),
+    ("O8", "3-2", "threshold"),
+]
+
+
+@pytest.mark.parametrize(("key", "section", "message"), UNMEASURABLE)
+def test_validation_refuses_an_unmeasurable_observation_that_claims_a_failure(
+    key, section, message
+):
+    evidence = _evidence()
+    evidence["observations"][key] = {
+        "status": "MEASURED_FAIL",
+        "criteriaSection": section,
+        "reason": "one reading",
+    }
+    _recomputed(evidence)
+    assert evidence["verdict"] == "FAIL"  # the unsupported verdict the defect produced
+    with pytest.raises(ValueError, match=message):
+        collector.validate_evidence(evidence)
+
+
+@pytest.mark.parametrize(("key", "section", "message"), UNMEASURABLE)
+@pytest.mark.parametrize(
+    "status", ["MEASURED_PASS", "BLOCKED_EXTERNAL", "RECORDED_ONLY", "NOT_REGISTERED"]
+)
+def test_validation_permits_only_not_observed_for_an_unmeasurable_observation(
+    key, section, message, status
+):
+    evidence = _evidence()
+    evidence["observations"][key] = {**evidence["observations"][key], "status": status}
+    _recomputed(evidence)
+    with pytest.raises(ValueError, match=message):
+        collector.validate_evidence(evidence)
+
+
+@pytest.mark.parametrize(("key", "section", "message"), UNMEASURABLE)
+def test_validation_binds_an_unmeasurable_observation_to_its_criteria_section(
+    key, section, message
+):
+    evidence = _evidence()
+    assert evidence["observations"][key]["criteriaSection"] == section
+    evidence["observations"][key]["criteriaSection"] = "9-9"
+    with pytest.raises(ValueError, match=message):
+        collector.validate_evidence(evidence)
+
+
+@pytest.mark.parametrize("key", ["O2", "O6", "O11_PRIME", "O14"])
+def test_validation_refuses_a_bare_measured_pass(key):
+    evidence = _evidence()
+    evidence["observations"][key] = {"status": "MEASURED_PASS"}
+    _recomputed(evidence)
+    with pytest.raises(ValueError, match="evaluator"):
+        collector.validate_evidence(evidence)
+
+
+@pytest.mark.parametrize("key", ["O2", "O6", "O11_PRIME", "O14"])
+def test_validation_refuses_a_bare_measured_failure(key):
+    evidence = _evidence()
+    evidence["observations"][key] = {"status": "MEASURED_FAIL"}
+    _recomputed(evidence)
+    with pytest.raises(ValueError, match="evaluator"):
+        collector.validate_evidence(evidence)
+
+
+def _o2(sampled, verified, mismatched=0, errored=0, seed=SEED):
+    return collector.evaluate_context_reproducibility(
+        {"sampled": sampled, "verified": verified, "mismatched": mismatched,
+         "errored": errored, "sampleSeed": seed}
+    )
+
+
+def _o6(sampled, matched, mismatched=0, excluded=0):
+    return collector.evaluate_reverse_lookup(
+        {"sampled": sampled, "matched": matched, "mismatched": mismatched,
+         "excludedTruncated": excluded}
+    )
+
+
+def _relabelled(observation, status):
+    return {**observation, "status": status}
+
+
+@pytest.mark.parametrize(
+    ("key", "observation"),
+    [
+        # a pass below the pre-registered minimum sample
+        ("O2", _relabelled(_o2(19, 19), "MEASURED_PASS")),
+        ("O6", _relabelled(_o6(29, 29), "MEASURED_PASS")),
+        # a pass whose counts contain a mismatch or an error
+        ("O2", _relabelled(_o2(40, 39, mismatched=1), "MEASURED_PASS")),
+        ("O2", _relabelled(_o2(40, 39, errored=1), "MEASURED_PASS")),
+        ("O6", _relabelled(_o6(40, 39, mismatched=1), "MEASURED_PASS")),
+        # a pass whose counts do not add up
+        ("O2", {**_o2(20, 20), "verified": 10}),
+        ("O6", {**_o6(30, 30), "matched": 10}),
+        # a pass sampled with a seed nobody registered
+        ("O2", {**_o2(20, 20), "sampleSeed": "chosen-after-the-fact"}),
+        # a minimum sample rewritten next to the counts
+        ("O2", {**_o2(5, 5), "minimumSample": 5, "status": "MEASURED_PASS"}),
+        # a failure whose counts pass
+        ("O2", _relabelled(_o2(20, 20), "MEASURED_FAIL")),
+        ("O6", _relabelled(_o6(30, 30), "MEASURED_FAIL")),
+        # NOT_OBSERVED hiding a measured mismatch
+        ("O2", _relabelled(_o2(40, 39, mismatched=1), "NOT_OBSERVED")),
+        ("O6", _relabelled(_o6(40, 39, mismatched=1), "NOT_OBSERVED")),
+        # NOT_OBSERVED with no record of what was read
+        ("O2", {"status": "NOT_OBSERVED"}),
+        ("O6", {"status": "NOT_OBSERVED"}),
+    ],
+)
+def test_validation_refuses_a_label_its_counts_do_not_produce(key, observation):
+    evidence = _evidence()
+    evidence["observations"][key] = observation
+    _recomputed(evidence)
+    with pytest.raises(ValueError, match="evaluator"):
+        collector.validate_evidence(evidence)
+
+
+@pytest.mark.parametrize(
+    ("key", "observation"),
+    [
+        ("O2", {**_o2(20, 20), "sampled": True, "verified": True}),
+        ("O2", {**_o2(20, 20), "sampled": 20.0}),
+        ("O2", {**_o2(40, 39, mismatched=1), "mismatched": -1, "verified": 41}),
+        ("O6", {**_o6(30, 30), "sampled": 30.0, "matched": 30.0}),
+        ("O6", {**_o6(30, 30), "excludedTruncated": -3}),
+        ("O14", {**collector.evaluate_measurement_freshness(
+            {"verifiedRows": 3, "staleRows": 0, "unmatchedRows": 0, "maxAgeSeconds": 600}
+        ), "maxAgeSeconds": True}),
+    ],
+)
+def test_validation_refuses_counts_that_are_not_non_negative_integers(key, observation):
+    evidence = _evidence()
+    evidence["observations"][key] = observation
+    _recomputed(evidence)
+    with pytest.raises(ValueError, match="non-negative integer"):
+        collector.validate_evidence(evidence)
+
+
+@pytest.mark.parametrize("value", ["twenty", [20], {"n": 20}])
+def test_validation_refuses_counts_that_are_not_readable(value):
+    evidence = _evidence()
+    evidence["observations"]["O2"] = {**_o2(20, 20), "sampled": value}
+    _recomputed(evidence)
+    with pytest.raises(ValueError):
+        collector.validate_evidence(evidence)
+
+
+@pytest.mark.parametrize("key", ["O2", "O6", "O11_PRIME", "O14"])
+def test_validation_refuses_a_measured_observation_that_is_not_an_object(key):
+    evidence = _evidence()
+    evidence["observations"][key] = "MEASURED_PASS"
+    with pytest.raises(ValueError, match="observation object"):
+        collector.validate_evidence(evidence)
+
+
+# Positive controls: everything an evaluator genuinely produces still builds,
+# validates and keeps its recomputed verdict.
+
+def _summary(sampled, verified, mismatched=0, errored=0, seed=SEED):
+    return {
+        "sampled": sampled,
+        "verified": verified,
+        "mismatched": mismatched,
+        "errored": errored,
+        "sampleSeed": seed,
+    }
+
+
+def _freshness(verified, stale=0, unmatched=0, max_age=600):
+    return {
+        "verifiedRows": verified,
+        "staleRows": stale,
+        "unmatchedRows": unmatched,
+        "maxAgeSeconds": max_age,
+    }
+
+
+PASSING_ENFORCEMENT = {
+    "checkPresent": True,
+    "checkMatchesExpected": True,
+    "checkValidated": True,
+    "fkPresent": True,
+    "fkMatchesExpected": True,
+    "fkValidated": True,
+    "nonOwnerUpdateGrantCount": 1,
+    "updateGranteesSha256": "d" * 64,
+    "expectedUpdateGranteesSha256": "d" * 64,
+    "updateGranteesMatchExpected": True,
+    "publicUpdateGrant": False,
+}
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "key", "status", "verdict"),
+    [
+        ({"context": _summary(40, 39, mismatched=1)},
+         "O2", "MEASURED_FAIL", "FAIL"),
+        ({"context": _summary(40, 39, errored=1)},
+         "O2", "MEASURED_FAIL", "FAIL"),
+        ({"context": _summary(40, 10)},
+         "O2", "MEASURED_FAIL", "FAIL"),
+        ({"context": {"sampled": 20, "verified": 20, "mismatched": 0, "errored": 0}},
+         "O2", "MEASURED_FAIL", "FAIL"),
+        ({"context": _summary(20, 20, seed="other")},
+         "O2", "MEASURED_FAIL", "FAIL"),
+        ({"context": _summary(19, 19)},
+         "O2", "NOT_OBSERVED", "NOT_OBSERVED"),
+        ({"context": _summary(20, 20)},
+         "O2", "MEASURED_PASS", "NOT_OBSERVED"),
+        ({"reverse": {"sampled": 100, "matched": 99, "mismatched": 1, "excludedTruncated": 3}},
+         "O6", "MEASURED_FAIL", "FAIL"),
+        ({"reverse": {"sampled": 40, "matched": 10, "mismatched": 0}},
+         "O6", "MEASURED_FAIL", "FAIL"),
+        ({"reverse": {"sampled": 29, "matched": 29, "mismatched": 0, "excludedTruncated": 2}},
+         "O6", "NOT_OBSERVED", "NOT_OBSERVED"),
+        ({"reverse": {"sampled": 30, "matched": 30, "mismatched": 0, "excludedTruncated": 12}},
+         "O6", "MEASURED_PASS", "NOT_OBSERVED"),
+        ({"enforcement": PASSING_ENFORCEMENT}, "O11_PRIME", "MEASURED_PASS", "NOT_OBSERVED"),
+        ({"enforcement": {**PASSING_ENFORCEMENT, "publicUpdateGrant": True}},
+         "O11_PRIME", "MEASURED_FAIL", "FAIL"),
+        ({"freshness": _freshness(3, stale=0, unmatched=0, max_age=600)},
+         "O14", "MEASURED_PASS", "NOT_OBSERVED"),
+        ({"freshness": _freshness(5, stale=1, unmatched=0, max_age=600)},
+         "O14", "MEASURED_FAIL", "FAIL"),
+        ({"freshness": _freshness(0, stale=0, unmatched=0, max_age=600)},
+         "O14", "NOT_OBSERVED", "NOT_OBSERVED"),
+        ({"freshness": _freshness(5, stale=0, unmatched=0, max_age=None)},
+         "O14", "MEASURED_FAIL", "FAIL"),
+    ],
+)
+def test_genuinely_measured_results_still_build_and_keep_their_verdict(
+    kwargs, key, status, verdict
+):
+    evidence = _evidence(**kwargs)
+    assert evidence["observations"][key]["status"] == status
+    assert evidence["verdict"] == verdict
+    assert evidence["acceptanceClaim"] is False
+    collector.validate_evidence(deepcopy(evidence))
+    for unmeasurable, section, _ in UNMEASURABLE:
+        assert evidence["observations"][unmeasurable] == {
+            **evidence["observations"][unmeasurable],
+            "status": "NOT_OBSERVED",
+            "criteriaSection": section,
+        }
+
+
+def test_a_valid_sample_across_every_measured_observation_still_validates():
+    evidence = _evidence(
+        context={"sampled": 25, "verified": 25, "mismatched": 0, "errored": 0, "sampleSeed": SEED},
+        reverse={"sampled": 31, "matched": 31, "mismatched": 0, "excludedTruncated": 0},
+        enforcement=PASSING_ENFORCEMENT,
+        freshness={"verifiedRows": 2, "staleRows": 0, "unmatchedRows": 0, "maxAgeSeconds": 600},
+    )
+    for key in ("O2", "O6", "O11_PRIME", "O14"):
+        assert evidence["observations"][key]["status"] == "MEASURED_PASS"
+    # O1/O8/O12 and the externally blocked rows keep the overall verdict open.
+    assert evidence["verdict"] == "NOT_OBSERVED"
+    assert evidence["acceptanceClaim"] is False
+    collector.validate_evidence(deepcopy(evidence))
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        {"sampled": 40, "verified": 10, "mismatched": 0, "errored": 0, "sampleSeed": SEED},
+        {"sampled": 40, "verified": 39, "mismatched": 1, "errored": 0, "sampleSeed": SEED},
+        {"sampled": 19, "verified": 19, "mismatched": 0, "errored": 0, "sampleSeed": SEED},
+        {"sampled": 20, "verified": 20, "mismatched": 0, "errored": 0, "sampleSeed": SEED},
+        {"sampled": 20, "verified": 20, "mismatched": 0, "errored": 0, "sampleSeed": "other"},
+        {"sampled": 20, "verified": 20, "mismatched": 0, "errored": 0},
+    ],
+)
+def test_o2_records_every_input_it_judged(summary):
+    result = collector.evaluate_context_reproducibility(summary)
+    assert collector.evaluate_context_reproducibility(result) == result
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        {"sampled": 40, "matched": 10, "mismatched": 0},
+        {"sampled": 100, "matched": 99, "mismatched": 1, "excludedTruncated": 3},
+        {"sampled": 29, "matched": 29, "mismatched": 0, "excludedTruncated": 2},
+        {"sampled": 30, "matched": 30, "mismatched": 0, "excludedTruncated": 12},
+    ],
+)
+def test_o6_records_every_input_it_judged(summary):
+    result = collector.evaluate_reverse_lookup(summary)
+    assert collector.evaluate_reverse_lookup(result) == result
