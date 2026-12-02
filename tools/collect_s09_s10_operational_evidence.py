@@ -109,6 +109,23 @@ def _measured(status: str, **fields: Any) -> dict[str, Any]:
     return {"status": status, **fields}
 
 
+def _raw_count(summary: dict[str, Any], name: str) -> int:
+    """A count exactly as the reader produced it: absent means zero.
+
+    Checked before any conversion or arithmetic.  ``int()`` would truncate
+    0.5 stale rows to none, read True as one row, parse "3" and fail on None
+    with TypeError, so a malformed count could become a pass.  Every reader
+    returns plain non-negative ints; anything else is a defect, not a count.
+    """
+
+    if name not in summary:
+        return 0
+    value = summary[name]
+    if type(value) is not int or value < 0:
+        raise ValueError(f"{name} must be a non-negative integer count")
+    return value
+
+
 def default_unobserved() -> dict[str, dict[str, Any]]:
     """The eight observations this collector cannot measure, and why."""
     return {
@@ -185,10 +202,10 @@ def evaluate_context_reproducibility(summary: dict[str, Any] | None) -> dict[str
             sampleSeed=seed,
             registeredSeed=O2_SAMPLE_SEED,
         )
-    sampled = int(summary.get("sampled", 0))
-    verified = int(summary.get("verified", 0))
-    mismatched = int(summary.get("mismatched", 0))
-    errored = int(summary.get("errored", 0))
+    sampled = _raw_count(summary, "sampled")
+    verified = _raw_count(summary, "verified")
+    mismatched = _raw_count(summary, "mismatched")
+    errored = _raw_count(summary, "errored")
     if sampled != verified + mismatched + errored:
         return _measured(
             "MEASURED_FAIL",
@@ -244,10 +261,10 @@ def evaluate_reverse_lookup(summary: dict[str, Any] | None) -> dict[str, Any]:
             reason="dataset digests were not walked",
             minimumSample=O6_MINIMUM_SAMPLE,
         )
-    sampled = int(summary.get("sampled", 0))
-    matched = int(summary.get("matched", 0))
-    mismatched = int(summary.get("mismatched", 0))
-    excluded_truncated = int(summary.get("excludedTruncated", 0))
+    sampled = _raw_count(summary, "sampled")
+    matched = _raw_count(summary, "matched")
+    mismatched = _raw_count(summary, "mismatched")
+    excluded_truncated = _raw_count(summary, "excludedTruncated")
     if sampled != matched + mismatched:
         return _measured(
             "MEASURED_FAIL",
@@ -346,10 +363,12 @@ def evaluate_measurement_freshness(summary: dict[str, Any] | None) -> dict[str, 
     """
     if summary is None:
         return _measured("NOT_OBSERVED", reason="verified rows were not read")
-    verified_rows = int(summary.get("verifiedRows", 0))
-    stale_rows = int(summary.get("staleRows", 0))
-    unmatched_rows = int(summary.get("unmatchedRows", 0))
+    verified_rows = _raw_count(summary, "verifiedRows")
+    stale_rows = _raw_count(summary, "staleRows")
+    unmatched_rows = _raw_count(summary, "unmatchedRows")
     max_age = summary.get("maxAgeSeconds")
+    if isinstance(max_age, bool):
+        raise ValueError("maxAgeSeconds must be a number of seconds, not a boolean")
     if not isinstance(max_age, int) or max_age <= 0:
         return _measured("MEASURED_FAIL", reason="the configured freshness bound was not recorded")
     if stale_rows or unmatched_rows:
@@ -995,7 +1014,7 @@ def _bind_to_evaluator(key: str, observation: Any) -> None:
         reproduced = evaluate(observation)
         if reproduced == observation or _matches_v1_record(key, observation, evaluate):
             return
-    except (TypeError, ValueError):
+    except ValueError:
         raise ValueError(f"{key} counts are not readable as counts") from None
     raise ValueError(
         f"{key} label is not what its evaluator produces from the recorded counts"
@@ -1013,6 +1032,8 @@ def validate_evidence(evidence: dict[str, Any]) -> None:
     for key, item in observations.items():
         if not isinstance(item, dict):
             raise ValueError(f"{key} must be an observation object")
+        if not isinstance(item.get("status"), str):
+            raise ValueError(f"{key}.status must be a status name")
     validate_common(
         evidence,
         schema_version=SCHEMA_VERSION,

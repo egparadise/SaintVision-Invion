@@ -1307,3 +1307,119 @@ def test_malformed_observations_are_refused_cleanly(observations):
 def test_malformed_evidence_is_refused_cleanly(evidence):
     with pytest.raises(ValueError, match="evidence must be an object"):
         collector.validate_evidence(evidence)
+
+
+# -------------------------------------------- raw counts are checked as read
+#
+# Review of d1f54bb8: the evaluators converted raw counts with int() before any
+# check, so build_evidence truncated 0.5 stale rows to a pass, read True as a
+# row and "3" as three, and raised TypeError on None.
+
+MALFORMED_COUNTS = [0.5, 2.0, True, False, "0", "3", None, -1, [1]]
+O14_COUNTS = ("verifiedRows", "staleRows", "unmatchedRows")
+
+
+@pytest.mark.parametrize("value", MALFORMED_COUNTS)
+@pytest.mark.parametrize("name", O14_COUNTS)
+def test_o14_build_refuses_a_malformed_raw_count(name, value):
+    summary = {**_freshness(3), name: value}
+    with pytest.raises(ValueError, match=f"{name} must be a non-negative integer count"):
+        collector.evaluate_measurement_freshness(summary)
+    with pytest.raises(ValueError, match=f"{name} must be a non-negative integer count"):
+        _evidence(freshness=summary)
+
+
+@pytest.mark.parametrize("value", [0.5, 0.9, False, "0"])
+def test_a_fractional_or_textual_stale_count_is_no_longer_a_pass(value):
+    """These all built a MEASURED_PASS at d1f54bb8."""
+    with pytest.raises(ValueError):
+        _evidence(freshness={**_freshness(3), "staleRows": value})
+
+
+@pytest.mark.parametrize("value", MALFORMED_COUNTS)
+@pytest.mark.parametrize("name", O14_COUNTS)
+@pytest.mark.parametrize(
+    "summary",
+    [_freshness(3), _freshness(5, stale=1, unmatched=1), _freshness(0)],
+    ids=["pass", "fail", "not-observed"],
+)
+def test_o14_validation_refuses_a_malformed_recorded_count(summary, name, value):
+    evidence = _evidence(freshness=summary)
+    evidence["observations"]["O14"][name] = value
+    _recomputed(evidence)
+    with pytest.raises(ValueError):
+        collector.validate_evidence(evidence)
+
+
+def test_o14_build_refuses_a_boolean_bound():
+    with pytest.raises(ValueError, match="boolean"):
+        _evidence(freshness=_freshness(3, max_age=True))
+
+
+@pytest.mark.parametrize("bound", [None, 600.0, "600", 0, -5])
+def test_o14_an_unusable_bound_is_still_a_measured_failure(bound):
+    """Historical semantics: a bound that is not a positive int was not recorded."""
+    evidence = _evidence(freshness=_freshness(3, max_age=bound))
+    record = evidence["observations"]["O14"]
+    assert record == {
+        "status": "MEASURED_FAIL",
+        "reason": "the configured freshness bound was not recorded",
+    }
+    collector.validate_evidence(deepcopy(evidence))
+
+
+@pytest.mark.parametrize(
+    ("row", "status"),
+    [
+        ({"verified_rows": 3, "stale_rows": 0, "unmatched_rows": 0}, "MEASURED_PASS"),
+        ({"verified_rows": 5, "stale_rows": 1, "unmatched_rows": 2}, "MEASURED_FAIL"),
+        ({"verified_rows": 0, "stale_rows": 0, "unmatched_rows": 0}, "NOT_OBSERVED"),
+    ],
+)
+def test_legitimate_o14_reader_output_still_builds(row, status):
+    class _Result:
+        def fetchone(self):
+            return row
+
+    class _Conn:
+        def execute(self, statement, params=None):
+            return _Result()
+
+    summary = collector.read_measurement_freshness(_Conn(), max_age_seconds=86_400)
+    assert all(type(value) is int for value in summary.values())
+    evidence = _evidence(freshness=summary)
+    assert evidence["observations"]["O14"]["status"] == status
+    collector.validate_evidence(deepcopy(evidence))
+
+
+@pytest.mark.parametrize("value", [20.5, True, "20", None, -1])
+@pytest.mark.parametrize("name", ["sampled", "verified", "mismatched", "errored"])
+def test_o2_build_refuses_a_malformed_raw_count(name, value):
+    with pytest.raises(ValueError, match=f"{name} must be a non-negative integer count"):
+        _evidence(context={**_summary(20, 20), name: value})
+
+
+@pytest.mark.parametrize("value", [30.5, True, "30", None, -1])
+@pytest.mark.parametrize("name", ["sampled", "matched", "mismatched", "excludedTruncated"])
+def test_o6_build_refuses_a_malformed_raw_count(name, value):
+    summary = {"sampled": 30, "matched": 30, "mismatched": 0, "excludedTruncated": 0}
+    with pytest.raises(ValueError, match=f"{name} must be a non-negative integer count"):
+        _evidence(reverse={**summary, name: value})
+
+
+def test_absent_counts_still_read_as_zero():
+    """Records of the not-observed branches omit counts; that stays readable."""
+    assert collector.evaluate_measurement_freshness({"maxAgeSeconds": 600})["status"] == (
+        "NOT_OBSERVED"
+    )
+    assert collector.evaluate_reverse_lookup({})["status"] == "NOT_OBSERVED"
+
+
+@pytest.mark.parametrize("status", [["MEASURED_PASS"], {"s": 1}, None, 1])
+@pytest.mark.parametrize("key", ["O14", "O2", "O1", "O3"])
+def test_a_status_that_is_not_a_name_is_refused_cleanly(key, status):
+    """An unhashable status used to reach the shared verdict as TypeError."""
+    evidence = _evidence()
+    evidence["observations"][key]["status"] = status
+    with pytest.raises(ValueError, match="status must be a status name"):
+        collector.validate_evidence(evidence)
