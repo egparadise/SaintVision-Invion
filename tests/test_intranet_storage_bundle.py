@@ -319,3 +319,14 @@ def test_expectation_requires_the_exact_failed_set(tmp_path, failed_harness, fai
     _write_evidence(out, "ctl", failed_harness, failed_outer, drop)
     assert (assert_expectation.main(["x", str(out), "ctl", expect]) == 0) is met
     assert json.loads((out / "expectation.json").read_text())["status"] == ("MET" if met else "NOT_MET")
+
+
+def test_pitr_runner_removes_owned_containers_with_their_anonymous_volumes():
+    """Hosted run 46830840190: every case left exactly one new anonymous volume after the
+    harness removed its own containers with -v. The WAL receiver runs the postgres image
+    (VOLUME /var/lib/postgresql/data) detached without a data mount, and remove_owned
+    used `docker rm -f` without -v."""
+    script = (BUNDLE / "rehearse-pilot-pitr.sh").read_text(encoding="utf-8")
+    body = script[script.index("remove_owned() {"):script.index("mc_container() {")]
+    assert 'docker rm -f -v "$name"' in body
+    assert 'docker rm -f "$name"' not in script

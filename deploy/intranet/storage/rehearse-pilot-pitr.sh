@@ -94,7 +94,9 @@ remove_owned() {
     owner="$(docker inspect --format '{{ index .Config.Labels "ai.saintvision.owner" }}' "$name")"
     run="$(docker inspect --format '{{ index .Config.Labels "ai.saintvision.run" }}' "$name")"
     [ "$owner" = codex ] && [ "$run" = "$RUN_ID" ] || fail 'refusing to remove an unowned container'
-    docker rm -f "$name" >/dev/null
+    # -v: the receiver runs the postgres image, whose declared VOLUME would
+    # otherwise leave one anonymous volume behind per rehearsal.
+    docker rm -f -v "$name" >/dev/null
   fi
 }
 
