@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.191"
+version: "1.2.192"
 status: "review"
 author: "Claude"
-updated: "2026-12-03T04:40:16+09:00"
+updated: "2026-12-03T04:51:15+09:00"
 
 
 
@@ -12,6 +12,21 @@ updated: "2026-12-03T04:40:16+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-03 13c9069a 보류, 제공된 O2/O6/O14 summary에 reader count 전부 요구 896d4d81 (Claude 직접 기록)
+
+- **작업** (task_dd546197d177): 13c9069a를 보류하고 같은 branch에서 896d4d81로 고쳤다.
+- **결함**: build 시점에도 없는 count를 0으로 읽었다. 그래서 staleRows, mismatched·errored, excludedTruncated가 빠진 summary가 명시적 0과 구분되지 않는 MEASURED_PASS로 build되었다.
+- **수정 896d4d81**:
+  - build_evidence가 먼저 `require_reader_counts`를 호출한다. None은 미판독(NOT_OBSERVED, 그대로)이다. 제공된 summary는 object여야 하고 reader가 항상 돌려주는 count를 모두 가져야 하며, 아니면 빠진 field를 모두 밝힌 ValueError다. 명시적 0은 build된다.
+  - 검증은 바꾸지 않았다. 기록된 observation은 직렬화 형태를 유지하므로, 빠진 count를 0으로 읽은 v1 기록도 그대로 판독한다.
+  - v1 fixture를 재생성했다. count가 빠진 summary로 63123265 writer가 만든 receipt 6건과 receipt별 readerCountsComplete flag를 추가했다. 기존 24건의 inputs·evidence는 byte 동일하다.
+- **검증 증거**:
+  - count 하나씩 누락과 전부 누락(명시적 0·pass·빈 summary 기준)은 build와 main() 모두에서 거부되며, main은 아무것도 쓰지 않는다. 명시적 0과 완전한 summary는 build·기록·검증된다.
+  - count 누락 v1 receipt 6건은 그대로 검증을 통과하고, 현재 writer는 그 입력을 거부한다. 명시적 0으로 보완하면 v1 label과 field를 유지한다.
+  - 대상 파일 520 통과, 13c9069a는 56 실패. 새 mutant 10/10 kill.
+  - 관련 test 528 통과, 12 skip(PG DSN 없음). Portal harness run 46956567834는 취소했다.
+- **다음 첫 행동/담당**: Codex가 896d4d81을 독립 재검토한다. merge·배포·hosted 실행은 하지 않았다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-03 d1f54bb8 보류, O14·O2·O6 원시 count를 변환 전에 검사 13c9069a (Claude 직접 기록)
 
