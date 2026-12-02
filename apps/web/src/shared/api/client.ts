@@ -74,14 +74,75 @@ export function isProblemDetails(value: unknown, expectedStatus?: number): value
     (!('instance' in problem) || problem.instance === null || (typeof problem.instance === 'string' && problem.instance.length <= 500));
 }
 
+export interface AuthSessionState {
+  readonly authenticated: boolean;
+  readonly epoch: number;
+}
+
 let inMemoryAuthToken: string | null = null;
+let authSessionEpoch = 0;
+
+// Module-private listener registries: never exposed on globalThis and never receive raw credentials.
+const authTeardownListeners = new Set<() => void>();
+const authSessionListeners = new Set<(state: AuthSessionState) => void>();
+
+declare global {
+  var __sv_has_auth_token: (() => boolean) | undefined;
+}
+
+if (typeof globalThis !== 'undefined') {
+  globalThis.__sv_has_auth_token = () => inMemoryAuthToken !== null;
+}
+
+function buildAuthSessionState(): AuthSessionState {
+  return Object.freeze({
+    authenticated: inMemoryAuthToken !== null,
+    epoch: authSessionEpoch,
+  });
+}
+
+function notifyAuthTeardown(): void {
+  for (const fn of Array.from(authTeardownListeners)) {
+    try {
+      fn();
+    } catch {
+      // ignore listener errors during teardown
+    }
+  }
+}
+
+function notifyAuthSessionChange(): void {
+  const snapshot = buildAuthSessionState();
+  for (const fn of Array.from(authSessionListeners)) {
+    try {
+      fn(snapshot);
+    } catch {
+      // ignore listener errors during session transition
+    }
+  }
+}
 
 /**
  * Set the current in-memory access token (OIDC / OAuth Bearer).
  * Strict adherence to memory-only storage: NEVER persisted to localStorage/sessionStorage.
  */
 export function setAuthToken(token: string | null): void {
+  if (token === null) {
+    clearAuthToken();
+    return;
+  }
+  const previous = inMemoryAuthToken;
+  if (previous === token) {
+    return;
+  }
+  if (previous !== null) {
+    inMemoryAuthToken = null;
+    authSessionEpoch += 1;
+    notifyAuthTeardown();
+  }
   inMemoryAuthToken = token;
+  authSessionEpoch += 1;
+  notifyAuthSessionChange();
 }
 
 /**
@@ -91,41 +152,36 @@ export function getAuthToken(): string | null {
   return inMemoryAuthToken;
 }
 
-declare global {
-  var __sv_auth_teardown_listeners: Set<() => void> | undefined;
-  var __sv_has_auth_token: (() => boolean) | undefined;
-}
-
-if (typeof globalThis !== 'undefined') {
-  globalThis.__sv_has_auth_token = () => inMemoryAuthToken !== null;
-}
-
 export function hasAuthToken(): boolean {
   return inMemoryAuthToken !== null;
 }
 
+export function getAuthSessionState(): AuthSessionState {
+  return buildAuthSessionState();
+}
+
 export function onAuthTeardown(listener: () => void): () => void {
-  if (!globalThis.__sv_auth_teardown_listeners) {
-    globalThis.__sv_auth_teardown_listeners = new Set();
-  }
-  globalThis.__sv_auth_teardown_listeners.add(listener);
+  authTeardownListeners.add(listener);
   return () => {
-    globalThis.__sv_auth_teardown_listeners?.delete(listener);
+    authTeardownListeners.delete(listener);
+  };
+}
+
+export function onAuthSessionChange(listener: (state: AuthSessionState) => void): () => void {
+  authSessionListeners.add(listener);
+  return () => {
+    authSessionListeners.delete(listener);
   };
 }
 
 /**
- * Clear the in-memory access token on logout and notify teardown listeners.
+ * Clear the in-memory access token on logout and notify teardown & session listeners.
  */
 export function clearAuthToken(): void {
   inMemoryAuthToken = null;
-  globalThis.__sv_auth_teardown_listeners?.forEach((fn) => {
-    try {
-      fn();
-    } catch {
-      // ignore listener errors during teardown
-    }
-  });
+  authSessionEpoch += 1;
+  notifyAuthTeardown();
+  notifyAuthSessionChange();
 }
 
 export type UnauthorizedHandler = (problem: ProblemDetails) => void;

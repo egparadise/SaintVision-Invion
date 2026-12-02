@@ -5,7 +5,10 @@ import { apiClient } from '../src/shared/api/client';
 import { fetchObservedRuns, fetchObservedApprovals } from '../src/shared/api/runApprovalObservation';
 import { ApprovalCenter } from '../src/features/approvals/ApprovalCenter';
 import { RunList } from '../src/features/runs/RunList';
-vi.mock('../src/shared/api/client', () => ({ apiClient: vi.fn() }));
+vi.mock('../src/shared/api/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/shared/api/client')>();
+  return { ...actual, apiClient: vi.fn() };
+});
 const api = vi.mocked(apiClient);
 beforeEach(() => { api.mockReset(); });
 const run = { runId: 'run', tenantId: 'tenant', projectId: 'project', state: 'running', version: 3, attempt: 0 };
