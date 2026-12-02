@@ -16,7 +16,7 @@ from contextlib import contextmanager
 from typing import Any
 
 from fastapi import Depends, Header, Request
-from sqlalchemy import text
+from sqlalchemy import delete, text
 from sqlalchemy.orm import Session
 
 from ..config import Settings
@@ -196,6 +196,14 @@ def replay_or_reserve(
         .one_or_none()
     )
     if existing is None:
+        return None
+    if now > existing.expires_at:
+        # The exact expiry instant is still in the replay window. Under the
+        # per-key lock, retire only the expired generation before reusing it.
+        # A concurrent sweep may already have removed that same record.
+        session.execute(
+            delete(IdempotencyRecord).where(IdempotencyRecord.record_id == existing.record_id)
+        )
         return None
     if existing.request_sha256 != digest:
         raise InvError(
