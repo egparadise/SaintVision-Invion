@@ -143,6 +143,108 @@ def test_conditional_put_conflict_preserves_existing_bytes_and_is_not_success():
     assert [call[0] for call in client.calls] == ["PUT", "GET"]
 
 
+@pytest.mark.parametrize(
+    "outcome",
+    [HttpResponse(409, {}, b""), HttpResponse(503, {}, b""), TimeoutError("ambiguous")],
+    ids=["409", "503", "timeout"],
+)
+def test_unpublished_put_never_deletes_the_differing_existing_object(outcome):
+    client = FakeClient()
+    if isinstance(outcome, BaseException):
+        client.put_error = outcome
+    else:
+        client.put_response = outcome
+    different = b"bytes that lost the immutable race"
+    with pytest.raises(DomainError) as error:
+        store(client).put(LOCATOR, different, hashlib.sha256(different).hexdigest())
+    assert error.value.code == "STORE-0005"
+    assert "DELETE" not in [call[0] for call in client.calls]
+
+
+@pytest.mark.parametrize(
+    "readback",
+    [
+        HttpResponse(200, {"x-amz-meta-content-sha256": SHA}, BODY[:7]),
+        HttpResponse(200, {"x-amz-meta-content-sha256": "0" * 64}, BODY),
+    ],
+    ids=["truncated-body", "metadata-digest"],
+)
+def test_published_put_that_reads_back_differently_removes_its_own_write(readback):
+    client = FakeClient()
+    client.get_response = readback
+    with pytest.raises(DomainError) as error:
+        store(client).put(LOCATOR, BODY, SHA)
+    assert (error.value.code, error.value.status, error.value.retryable) == ("VERIFY-0010", 422, False)
+    key = LOCATOR
+    assert client.calls == [("PUT", key, BODY, SHA), ("GET", key), ("DELETE", key)]
+
+
+@pytest.mark.parametrize(
+    "failure", [HttpResponse(500, {}, b""), OSError("delete transport down")], ids=["500", "raises"]
+)
+def test_failed_cleanup_does_not_mask_the_verification_failure(failure):
+    client = FakeClient()
+    client.get_response = HttpResponse(200, {"x-amz-meta-content-sha256": SHA}, BODY[:7])
+    if isinstance(failure, BaseException):
+        def delete(key):
+            client.calls.append(("DELETE", key))
+            raise failure
+        client.delete = delete
+    else:
+        client.delete_response = failure
+    with pytest.raises(DomainError) as error:
+        store(client).put(LOCATOR, BODY, SHA)
+    assert error.value.code == "VERIFY-0010"
+    assert [call[0] for call in client.calls] == ["PUT", "GET", "DELETE"]
+
+
+class ConditionalStore:
+    """In-memory provider honouring If-None-Match: * that truncates one write."""
+
+    def __init__(self, truncate_first):
+        self.objects = {}
+        self.truncate = truncate_first
+
+    def put(self, key, body, digest):
+        if key in self.objects:
+            return HttpResponse(412, {}, b"")
+        stored = body[:7] if self.truncate else body
+        self.truncate = False
+        self.objects[key] = HttpResponse(200, {"x-amz-meta-content-sha256": digest}, stored)
+        return HttpResponse(200, {}, b"")
+
+    def get(self, key):
+        return self.objects.get(key, HttpResponse(404, {}, b""))
+
+    def head(self, key):
+        return HttpResponse(200 if key in self.objects else 404, {}, b"")
+
+    def delete(self, key):
+        self.objects.pop(key, None)
+        return HttpResponse(204, {}, b"")
+
+
+def test_a_retry_after_a_corrupt_published_write_succeeds():
+    provider = store(ConditionalStore(truncate_first=True))
+    with pytest.raises(DomainError) as error:
+        provider.put(LOCATOR, BODY, SHA)
+    assert error.value.code == "VERIFY-0010"
+    assert not provider.exists(LOCATOR)
+    provider.put(LOCATOR, BODY, SHA)
+    assert provider.get(LOCATOR, SHA, len(BODY)) == BODY
+
+
+def test_an_existing_object_survives_a_conflicting_put_in_the_conditional_store():
+    client = ConditionalStore(truncate_first=False)
+    provider = store(client)
+    provider.put(LOCATOR, BODY, SHA)
+    different = b"a different immutable byte string"
+    with pytest.raises(DomainError) as error:
+        provider.put(LOCATOR, different, hashlib.sha256(different).hexdigest())
+    assert error.value.code == "STORE-0005"
+    assert provider.get(LOCATOR, SHA, len(BODY)) == BODY
+
+
 @pytest.mark.parametrize("damage", ["body", "metadata", "size"])
 def test_get_fails_closed_on_every_integrity_drift(damage):
     client = FakeClient()

@@ -380,6 +380,47 @@ def _delete_control(client: S3Client, key: str) -> int:
     return 0 if client.head(key).status == 404 else 1
 
 
+def obj04_residue(
+    identity: str,
+    *,
+    body: bytes,
+    alternate: bytes,
+    part_status: int,
+    part_body: bytes,
+    canonical_status: int,
+) -> tuple[int | None, int | None]:
+    """Return ``(partialResidueCount, providerLossCount)`` for an OBJ-04 S3 row.
+
+    The criterion (S11-ST design 2.1) is: the previous object is unchanged
+    byte for byte, no new canonical partial, no metadata commit.  The fixture
+    publishes ``alternate`` itself, so who owns the surviving part bytes
+    differs by case:
+
+    * ``ambiguous-put-different-byte``: ``alternate`` stands for an immutable
+      object already at the key when the product's PUT timed out.  The product
+      must leave it untouched, so its survival is required preservation, not
+      residue; losing or altering it is a provider-object loss.
+    * ``success-partial``: ``alternate`` is the truncated result of the
+      product's own acknowledged PUT, so any surviving bytes other than the
+      full body are the product's partial residue.
+
+    The canonical key of an upload that never finalized must not exist.  An
+    unexpected provider status is unobserved (``None``), never a zero.
+    """
+
+    if part_status not in {200, 404} or canonical_status not in {200, 404}:
+        return None, None
+    canonical_partial = int(canonical_status == 200)
+    present = part_status == 200
+    if identity == "OBJ-04/s3/ambiguous-put-different-byte":
+        preserved = present and part_body == alternate
+        foreign_partial = int(present and part_body not in {alternate, body})
+        return canonical_partial + foreign_partial, int(not preserved)
+    if identity == "OBJ-04/s3/success-partial":
+        return canonical_partial + int(present and part_body != body), 0
+    raise ValueError(f"not an OBJ-04 S3 case: {identity}")
+
+
 def _s3_corruption_case(identity: str, env) -> dict[str, Any]:
     from inv.snapshots import SnapshotStore
 
@@ -399,6 +440,7 @@ def _s3_corruption_case(identity: str, env) -> dict[str, Any]:
     ready_before = 0
     ready_after = 0
     partial_residue: int | None = None
+    provider_loss: int | None = 0
     with psycopg.connect(env.owner) as owner:
         _set_budget(owner, env.tenant, env.project, 1024 * 1024)
     before = _count_storage_rows(env)
@@ -465,10 +507,21 @@ def _s3_corruption_case(identity: str, env) -> dict[str, Any]:
             ).fetchone()["quota_bytes"]
         # A finalized object's retained part is an intentional reconciliation
         # source (snapshots.py), not a failed-upload residue.  Only uploading
-        # rows classify a surviving part as partial residue here.
-        partial_residue = (
-            0 if ready_after else int(control.head(part_locator).status == 200)
-        )
+        # rows are classified, and OBJ-04 rows by who wrote the surviving bytes.
+        if ready_after:
+            partial_residue = 0
+        elif "transport" in locals():
+            part = control.get(part_locator)
+            partial_residue, provider_loss = obj04_residue(
+                identity,
+                body=body,
+                alternate=alternate,
+                part_status=part.status,
+                part_body=part.body,
+                canonical_status=control.head(locator).status,
+            )
+        else:
+            partial_residue = int(control.head(part_locator).status == 200)
     finally:
         residue = _delete_control(control, locator) + _delete_control(control, part_locator)
     after = _count_storage_rows(env)
@@ -479,7 +532,9 @@ def _s3_corruption_case(identity: str, env) -> dict[str, Any]:
         dbRowDelta=after - before,
         readyTransitionCount=max(0, ready_after - ready_before),
         quotaOvershootBytes=max(0, int(used) - int(quota)),
-        committedObjectLossCount=max(0, ready_before - ready_after),
+        committedObjectLossCount=(
+            None if provider_loss is None else max(0, ready_before - ready_after) + provider_loss
+        ),
         partialResidueCount=partial_residue,
         tempResidueCount=None,
         cleanupResidueCount=residue,

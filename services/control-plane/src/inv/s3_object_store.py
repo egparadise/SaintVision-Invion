@@ -143,6 +143,15 @@ class S3Objects:
             return
         if not published:
             raise DomainError("STORE-0005", "Immutable object already differs", 409)
+        # The PUT is conditional (If-None-Match: *), so a 2xx means this request
+        # created the key: the differing bytes are its own corrupt write, not a
+        # pre-existing object.  Left in place they would turn every retry into
+        # a STORE-0005 immutable conflict.  Removal is best effort and never
+        # replaces the verification failure the caller must see.
+        try:
+            self.client.delete(key)
+        except Exception:
+            pass
         raise DomainError("VERIFY-0010", "Stored object checksum differs", 422)
 
     def get(self, locator, expected_sha256, expected_size):
