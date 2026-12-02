@@ -57,7 +57,7 @@ def sse_replay_proxy(upstream_base_url: str, target_run_id: str, on_before_repla
     """Transparent loopback HTTP proxy that captures real wire SSE IDs and triggers one
     clean-EOF disconnect followed by an at-least-once cursor rollback replay against real CP."""
 
-    upstream = upstream_base_url.rstrip("/")
+    upstream = str(upstream_base_url).rstrip("/")
     lock = Lock()
     stop_event = Event()
     conn1_closed = Event()
