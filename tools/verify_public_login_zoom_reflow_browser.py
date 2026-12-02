@@ -167,7 +167,8 @@ MEASURE_JS = """() => {
     const cs = getComputedStyle(active);
     const ow = parseFloat(cs.outlineWidth) || 0;
     const oo = parseFloat(cs.outlineOffset) || 0;
-    const exp = cs.outlineStyle !== 'none' ? ow + Math.max(0, oo) : 0;
+    const hasOutline = cs.outlineStyle !== 'none' && cs.outlineStyle !== 'hidden' && ow > 0;
+    const exp = hasOutline ? (ow + Math.max(0, oo)) : 0;
     const ring = { left: r.left - exp, top: r.top - exp, right: r.right + exp, bottom: r.bottom + exp };
     for (const other of contentEls) {
       if (other === active || active.contains(other) || other.contains(active)) continue;
@@ -193,12 +194,17 @@ MEASURE_JS = """() => {
       }
     }
     const outlineRgb = parseRgb(cs.outlineColor);
+    const outlineAlpha = outlineRgb ? outlineRgb[3] : 0;
     activeInfo = {
       tag: active.tagName.toLowerCase(),
       focusVisible: active.matches(':focus-visible'),
       rect: rectObj(active),
-      ringExpand: exp,
-      outlineContrastVsCanvas: cs.outlineStyle !== 'none' ? contrast(outlineRgb, bodyBg) : null,
+      outlineStyle: cs.outlineStyle,
+      outlineWidthPx: Math.round(ow * 100) / 100,
+      outlineOffsetPx: Math.round(oo * 100) / 100,
+      outlineColor: cs.outlineColor,
+      ringExpand: Math.round(exp * 100) / 100,
+      outlineContrastVsCanvas: (hasOutline && outlineAlpha > 0) ? contrast(outlineRgb, bodyBg) : null,
       btnInViewport: r.left >= -0.5 && r.top >= -0.5 && r.right <= vw + 0.5 && r.bottom <= vh + 0.5,
       ringInViewport: ring.left >= -0.5 && ring.top >= -0.5 && ring.right <= vw + 0.5 && ring.bottom <= vh + 0.5,
       ringClippedSides: {
@@ -337,6 +343,15 @@ class DisposablePortalServer:
                 if path == "/healthz":
                     self._send(200, b'{"status":"ok"}', "application/json")
                     return
+                if path == "/__negative-control/csp-inline-script":
+                    index_html = (parent.dist_dir / "index.html").read_text(encoding="utf-8")
+                    mutated = index_html.replace(
+                        "</body>",
+                        "<script>window.__csp_neg_probe = 1;</script></body>",
+                        1,
+                    )
+                    self._send(200, mutated.encode("utf-8"), "text/html; charset=utf-8")
+                    return
 
                 rel = path.lstrip("/") or "index.html"
                 candidate = (parent.dist_dir / rel).resolve()
@@ -370,20 +385,48 @@ class DisposablePortalServer:
             self._server = None
 
 
-def _evaluate_scenario(sc: dict[str, Any], initial: dict[str, Any], after_tab1: dict[str, Any], tab2_tag: str | None, shift_tab_tag: str | None, csp_violations: list[Any], page_errors: list[str], console_errors: list[str]) -> dict[str, Any]:
+def _evaluate_scenario(
+    sc: dict[str, Any],
+    initial: dict[str, Any],
+    after_tab1: dict[str, Any],
+    tab2_tag: str | None,
+    shift_tab_tag: str | None,
+    csp_violations: list[Any] | None,
+    page_errors: list[str],
+    console_errors: list[str],
+    *,
+    csp_monitor_installed: bool = False,
+) -> dict[str, Any]:
     a1 = after_tab1.get("activeInfo") or {}
+    outline_style = a1.get("outlineStyle")
+    outline_width_px = a1.get("outlineWidthPx")
+    ring_expand = a1.get("ringExpand")
+    outline_contrast = a1.get("outlineContrastVsCanvas")
+    monitor_ok = bool(csp_monitor_installed and isinstance(csp_violations, list))
+    recorded_violations = csp_violations if isinstance(csp_violations, list) else []
     checks = {
         "zeroHorizontalOverflow": initial["hOverflow"] == 0 and after_tab1["hOverflow"] == 0,
         "singleMainLandmark": initial["mainLandmarkCount"] == 1,
         "zeroElementOverlaps": len(initial["overlaps"]) == 0,
         "tabFocusesButton": a1.get("tag") == "button",
         "focusVisible": bool(a1.get("focusVisible")),
+        "visibleOutlineExtent": (
+            outline_style not in (None, "", "none", "hidden")
+            and isinstance(outline_width_px, (int, float))
+            and outline_width_px >= 1.5
+            and isinstance(ring_expand, (int, float))
+            and ring_expand >= 2.0
+        ),
+        "outlineContrastSufficient": (
+            isinstance(outline_contrast, (int, float)) and outline_contrast >= 3.0
+        ),
         "zeroFocusRingOverlaps": len(after_tab1["focusRingOverlaps"]) == 0,
         "buttonInViewportAfterTab": bool(a1.get("btnInViewport")),
         "focusRingUnclippedAfterTab": bool(a1.get("ringInViewport")),
         "buttonHit9": a1.get("hit9") == 9,
         "noKeyboardTrap": tab2_tag in ("body", "html") and shift_tab_tag == "button",
-        "zeroCspViolations": len(csp_violations) == 0,
+        "cspMonitorInstalled": monitor_ok,
+        "zeroCspViolations": monitor_ok and len(recorded_violations) == 0,
         "zeroPageAndConsoleErrors": len(page_errors) == 0 and len(console_errors) == 0,
     }
     if sc["id"] in ("zoom400_wcag_320x256", "zoom400_320x200"):
@@ -419,7 +462,9 @@ def _evaluate_scenario(sc: dict[str, Any], initial: dict[str, Any], after_tab1: 
         },
         "tab2Tag": tab2_tag,
         "shiftTabTag": shift_tab_tag,
-        "cspViolationCount": len(csp_violations),
+        "cspMonitorInstalled": monitor_ok,
+        "cspViolationCount": len(recorded_violations) if monitor_ok else None,
+        "cspViolations": recorded_violations[:10] if monitor_ok else None,
         "pageErrors": page_errors,
         "consoleErrors": console_errors,
         "checks": checks,
@@ -503,6 +548,24 @@ def _discover_browsers() -> dict[str, dict[str, Any]]:
     }
 
 
+PLAYWRIGHT_CSP_INIT_SCRIPT = """(() => {
+  window.__cspViolations = [];
+  window.__cspMonitorInstalled = true;
+  document.addEventListener('securitypolicyviolation', (e) => {
+    window.__cspViolations.push({
+      effectiveDirective: e.effectiveDirective || '',
+      violatedDirective: e.violatedDirective || '',
+      blockedURI: e.blockedURI || '',
+    });
+  });
+})();"""
+
+READ_CSP_MONITOR_JS = """() => ({
+  installed: window.__cspMonitorInstalled === true && Array.isArray(window.__cspViolations),
+  violations: Array.isArray(window.__cspViolations) ? window.__cspViolations : null,
+})"""
+
+
 def _run_playwright_engine(engine: str, srv: DisposablePortalServer) -> dict[str, Any]:
     from playwright.sync_api import sync_playwright
 
@@ -525,18 +588,7 @@ def _run_playwright_engine(engine: str, srv: DisposablePortalServer) -> dict[str
                 console_errors: list[str] = []
                 page.on("pageerror", lambda e: page_errors.append(str(e)))
                 page.on("console", lambda m: console_errors.append(m.text) if m.type == "error" else None)
-                page.add_init_script(
-                    """() => {
-                      window.__cspViolations = [];
-                      document.addEventListener('securitypolicyviolation', (e) => {
-                        window.__cspViolations.push({
-                          effectiveDirective: e.effectiveDirective,
-                          violatedDirective: e.violatedDirective,
-                          blockedURI: e.blockedURI,
-                        });
-                      });
-                    }"""
-                )
+                page.add_init_script(PLAYWRIGHT_CSP_INIT_SCRIPT)
                 page.goto(f"{srv.origin}{sc['path']}", wait_until="networkidle", timeout=15000)
                 page.locator("h1").wait_for(state="visible", timeout=10000)
                 page.wait_for_timeout(150)
@@ -563,12 +615,110 @@ def _run_playwright_engine(engine: str, srv: DisposablePortalServer) -> dict[str
                 page.keyboard.press("Shift+Tab")
                 page.wait_for_timeout(150)
                 shift_tab_tag = page.evaluate("() => document.activeElement ? document.activeElement.tagName.toLowerCase() : null")
-                csp_violations = page.evaluate("() => window.__cspViolations || []")
+                csp_state = page.evaluate(READ_CSP_MONITOR_JS)
 
                 res["scenarios"][sc["id"]] = _evaluate_scenario(
-                    sc, initial, after_tab1, tab2_tag, shift_tab_tag, csp_violations, page_errors, console_errors
+                    sc,
+                    initial,
+                    after_tab1,
+                    tab2_tag,
+                    shift_tab_tag,
+                    csp_state["violations"],
+                    page_errors,
+                    console_errors,
+                    csp_monitor_installed=bool(csp_state["installed"]),
                 )
                 ctx.close()
+
+            # Negative control 1: real inline-script CSP violation is recorded by the init listener and fails _evaluate_scenario
+            neg_csp_sc = {"id": "neg_csp_inline_script", "path": "/__negative-control/csp-inline-script", "vw": 1280, "vh": 800, "dpr": 1, "textPct": 100, "mode": "top"}
+            ctx = browser.new_context(viewport={"width": 1280, "height": 800})
+            page = ctx.new_page()
+            neg_page_errors: list[str] = []
+            neg_console_errors: list[str] = []
+            page.on("pageerror", lambda e: neg_page_errors.append(str(e)))
+            page.on("console", lambda m: neg_console_errors.append(m.text) if m.type == "error" else None)
+            page.add_init_script(PLAYWRIGHT_CSP_INIT_SCRIPT)
+            page.goto(f"{srv.origin}{neg_csp_sc['path']}", wait_until="networkidle", timeout=15000)
+            page.locator("h1").wait_for(state="visible", timeout=10000)
+            page.wait_for_timeout(150)
+            neg_init = page.evaluate(MEASURE_JS)
+            page.keyboard.press("Tab")
+            page.wait_for_timeout(200)
+            neg_tab1 = page.evaluate(MEASURE_JS)
+            neg_csp_state = page.evaluate(READ_CSP_MONITOR_JS)
+            neg_csp_eval = _evaluate_scenario(
+                neg_csp_sc,
+                neg_init,
+                neg_tab1,
+                "body",
+                "button",
+                neg_csp_state["violations"],
+                neg_page_errors,
+                neg_console_errors,
+                csp_monitor_installed=bool(neg_csp_state["installed"]),
+            )
+            ctx.close()
+
+            # Negative control 2: mutating focused button outlineStyle='none' fails _evaluate_scenario on visibleOutlineExtent & outlineContrastSufficient
+            neg_outline_sc = dict(SCENARIOS[0], id="neg_missing_outline")
+            ctx = browser.new_context(viewport={"width": 1280, "height": 800})
+            page = ctx.new_page()
+            page.add_init_script(PLAYWRIGHT_CSP_INIT_SCRIPT)
+            page.goto(f"{srv.origin}/", wait_until="networkidle", timeout=15000)
+            page.locator("h1").wait_for(state="visible", timeout=10000)
+            page.wait_for_timeout(150)
+            neg_out_init = page.evaluate(MEASURE_JS)
+            page.keyboard.press("Tab")
+            page.wait_for_timeout(200)
+            page.evaluate("() => { if (document.activeElement) document.activeElement.style.outlineStyle = 'none'; }")
+            page.wait_for_timeout(50)
+            neg_out_tab1 = page.evaluate(MEASURE_JS)
+            neg_out_csp = page.evaluate(READ_CSP_MONITOR_JS)
+            neg_out_eval = _evaluate_scenario(
+                neg_outline_sc,
+                neg_out_init,
+                neg_out_tab1,
+                "body",
+                "button",
+                neg_out_csp["violations"],
+                [],
+                [],
+                csp_monitor_installed=bool(neg_out_csp["installed"]),
+            )
+            ctx.close()
+
+            res["negativeControls"] = {
+                "cspInlineScriptViolation": {
+                    "cspMonitorInstalled": neg_csp_eval["cspMonitorInstalled"],
+                    "cspViolationCount": neg_csp_eval["cspViolationCount"],
+                    "cspViolations": neg_csp_eval["cspViolations"],
+                    "zeroCspViolationsCheck": neg_csp_eval["checks"]["zeroCspViolations"],
+                    "scenarioPassed": neg_csp_eval["passed"],
+                    "failedForIntendedReason": (
+                        neg_csp_eval["cspMonitorInstalled"] is True
+                        and (neg_csp_eval["cspViolationCount"] or 0) >= 1
+                        and neg_csp_eval["checks"]["zeroCspViolations"] is False
+                        and neg_csp_eval["passed"] is False
+                    ),
+                },
+                "missingOutlineRejected": {
+                    "outlineStyle": (neg_out_eval["afterTab1"]["activeInfo"] or {}).get("outlineStyle"),
+                    "outlineWidthPx": (neg_out_eval["afterTab1"]["activeInfo"] or {}).get("outlineWidthPx"),
+                    "ringExpand": (neg_out_eval["afterTab1"]["activeInfo"] or {}).get("ringExpand"),
+                    "outlineContrastVsCanvas": (neg_out_eval["afterTab1"]["activeInfo"] or {}).get("outlineContrastVsCanvas"),
+                    "visibleOutlineExtentCheck": neg_out_eval["checks"]["visibleOutlineExtent"],
+                    "outlineContrastSufficientCheck": neg_out_eval["checks"]["outlineContrastSufficient"],
+                    "scenarioPassed": neg_out_eval["passed"],
+                    "failedForIntendedReason": (
+                        (neg_out_eval["afterTab1"]["activeInfo"] or {}).get("outlineStyle") == "none"
+                        and (neg_out_eval["afterTab1"]["activeInfo"] or {}).get("ringExpand") == 0
+                        and neg_out_eval["checks"]["visibleOutlineExtent"] is False
+                        and neg_out_eval["checks"]["outlineContrastSufficient"] is False
+                        and neg_out_eval["passed"] is False
+                    ),
+                },
+            }
 
             # Normal login initiation preservation check
             srv.authorize_requests.clear()
@@ -592,7 +742,12 @@ def _run_playwright_engine(engine: str, srv: DisposablePortalServer) -> dict[str
             }
             ctx.close()
 
-            res["passed"] = all(v["passed"] for v in res["scenarios"].values()) and res["normalLoginInitiation"]["passed"]
+            res["passed"] = (
+                all(v["passed"] for v in res["scenarios"].values())
+                and res["normalLoginInitiation"]["passed"]
+                and res["negativeControls"]["cspInlineScriptViolation"]["failedForIntendedReason"]
+                and res["negativeControls"]["missingOutlineRejected"]["failedForIntendedReason"]
+            )
             return res
         finally:
             browser.close()
@@ -706,15 +861,21 @@ async def _run_firefox_bidi_async(exe_path: str, srv: DisposablePortalServer) ->
                         "sandbox": csp_sandbox,
                         "functionDeclaration": """() => {
                           globalThis.__cspViolations = [];
+                          globalThis.__cspMonitorInstalled = true;
                           document.addEventListener('securitypolicyviolation', (e) => {
                             globalThis.__cspViolations.push({
-                              effectiveDirective: e.effectiveDirective,
-                              violatedDirective: e.violatedDirective,
-                              blockedURI: e.blockedURI,
+                              effectiveDirective: e.effectiveDirective || '',
+                              violatedDirective: e.violatedDirective || '',
+                              blockedURI: e.blockedURI || '',
                             });
                           });
                         }""",
                     },
+                )
+
+                read_bidi_csp_expr = (
+                    "({ installed: globalThis.__cspMonitorInstalled === true && Array.isArray(globalThis.__cspViolations), "
+                    "violations: Array.isArray(globalThis.__cspViolations) ? globalThis.__cspViolations : null })"
                 )
 
                 for sc in SCENARIOS:
@@ -746,6 +907,8 @@ async def _run_firefox_bidi_async(exe_path: str, srv: DisposablePortalServer) ->
                     await press_key(ctx_id, "\uE004")  # Tab out (proves no keyboard trap)
                     await asyncio.sleep(0.15)
                     tab2_tag = await eval_json(ctx_id, "document.activeElement ? document.activeElement.tagName.toLowerCase() : null")
+                    csp_first = await eval_json(ctx_id, read_bidi_csp_expr, sandbox=csp_sandbox)
+
                     # Reverse Shift+Tab from a fresh document focus (Firefox's Tab-2 enters browser chrome)
                     await cmd("browsingContext.navigate", {"context": ctx_id, "url": f"{srv.origin}{sc['path']}", "wait": "complete"})
                     await wait_pred(ctx_id, "document.querySelector('#root button')")
@@ -754,7 +917,11 @@ async def _run_firefox_bidi_async(exe_path: str, srv: DisposablePortalServer) ->
                     await asyncio.sleep(0.2)
                     shift_tab_tag = await eval_json(ctx_id, "document.activeElement ? document.activeElement.tagName.toLowerCase() : null")
 
-                    csp_violations = await eval_json(ctx_id, "globalThis.__cspViolations || []", sandbox=csp_sandbox)
+                    csp_second = await eval_json(ctx_id, read_bidi_csp_expr, sandbox=csp_sandbox)
+                    monitor_ok = bool(csp_first and csp_first.get("installed") and csp_second and csp_second.get("installed"))
+                    combined_csp: list[Any] | None = (
+                        (csp_first["violations"] + csp_second["violations"]) if monitor_ok else None
+                    )
                     page_errors = [
                         e.get("params", {}).get("text", "")
                         for e in events
@@ -766,9 +933,105 @@ async def _run_firefox_bidi_async(exe_path: str, srv: DisposablePortalServer) ->
                         if e.get("method") == "log.entryAdded" and e.get("params", {}).get("type") == "console" and e.get("params", {}).get("level") == "error"
                     ]
                     res["scenarios"][sc["id"]] = _evaluate_scenario(
-                        sc, initial, after_tab1, tab2_tag, shift_tab_tag, csp_violations, page_errors, console_errors
+                        sc,
+                        initial,
+                        after_tab1,
+                        tab2_tag,
+                        shift_tab_tag,
+                        combined_csp,
+                        page_errors,
+                        console_errors,
+                        csp_monitor_installed=monitor_ok,
                     )
                     await cmd("browsingContext.close", {"context": ctx_id})
+
+                # Negative control 1 (Firefox BiDi): real inline-script CSP violation recorded by preload monitor
+                neg_csp_sc = {"id": "neg_csp_inline_script", "path": "/__negative-control/csp-inline-script", "vw": 1280, "vh": 800, "dpr": 1, "textPct": 100, "mode": "top"}
+                created = await cmd("browsingContext.create", {"type": "tab"})
+                ctx_id = created["context"]
+                events.clear()
+                await cmd("browsingContext.setViewport", {"context": ctx_id, "viewport": {"width": 1280, "height": 800}})
+                await cmd("browsingContext.navigate", {"context": ctx_id, "url": f"{srv.origin}{neg_csp_sc['path']}", "wait": "complete"})
+                await wait_pred(ctx_id, "document.querySelector('#root h1') && document.querySelector('#root button')")
+                await asyncio.sleep(0.15)
+                neg_init = await eval_json(ctx_id, f"({MEASURE_JS})()")
+                await press_key(ctx_id, "\uE004")
+                await asyncio.sleep(0.2)
+                neg_tab1 = await eval_json(ctx_id, f"({MEASURE_JS})()")
+                neg_csp_state = await eval_json(ctx_id, read_bidi_csp_expr, sandbox=csp_sandbox)
+                neg_csp_eval = _evaluate_scenario(
+                    neg_csp_sc,
+                    neg_init,
+                    neg_tab1,
+                    "body",
+                    "button",
+                    neg_csp_state["violations"] if neg_csp_state else None,
+                    [],
+                    [],
+                    csp_monitor_installed=bool(neg_csp_state and neg_csp_state.get("installed")),
+                )
+                await cmd("browsingContext.close", {"context": ctx_id})
+
+                # Negative control 2 (Firefox BiDi): outlineStyle='none' on focused button fails _evaluate_scenario
+                neg_outline_sc = dict(SCENARIOS[0], id="neg_missing_outline")
+                created = await cmd("browsingContext.create", {"type": "tab"})
+                ctx_id = created["context"]
+                events.clear()
+                await cmd("browsingContext.setViewport", {"context": ctx_id, "viewport": {"width": 1280, "height": 800}})
+                await cmd("browsingContext.navigate", {"context": ctx_id, "url": f"{srv.origin}/", "wait": "complete"})
+                await wait_pred(ctx_id, "document.querySelector('#root h1') && document.querySelector('#root button')")
+                await asyncio.sleep(0.15)
+                neg_out_init = await eval_json(ctx_id, f"({MEASURE_JS})()")
+                await press_key(ctx_id, "\uE004")
+                await asyncio.sleep(0.2)
+                await eval_json(ctx_id, "(document.activeElement && (document.activeElement.style.outlineStyle = 'none'), true)")
+                await asyncio.sleep(0.05)
+                neg_out_tab1 = await eval_json(ctx_id, f"({MEASURE_JS})()")
+                neg_out_csp = await eval_json(ctx_id, read_bidi_csp_expr, sandbox=csp_sandbox)
+                neg_out_eval = _evaluate_scenario(
+                    neg_outline_sc,
+                    neg_out_init,
+                    neg_out_tab1,
+                    "body",
+                    "button",
+                    neg_out_csp["violations"] if neg_out_csp else None,
+                    [],
+                    [],
+                    csp_monitor_installed=bool(neg_out_csp and neg_out_csp.get("installed")),
+                )
+                await cmd("browsingContext.close", {"context": ctx_id})
+
+                res["negativeControls"] = {
+                    "cspInlineScriptViolation": {
+                        "cspMonitorInstalled": neg_csp_eval["cspMonitorInstalled"],
+                        "cspViolationCount": neg_csp_eval["cspViolationCount"],
+                        "cspViolations": neg_csp_eval["cspViolations"],
+                        "zeroCspViolationsCheck": neg_csp_eval["checks"]["zeroCspViolations"],
+                        "scenarioPassed": neg_csp_eval["passed"],
+                        "failedForIntendedReason": (
+                            neg_csp_eval["cspMonitorInstalled"] is True
+                            and (neg_csp_eval["cspViolationCount"] or 0) >= 1
+                            and neg_csp_eval["checks"]["zeroCspViolations"] is False
+                            and neg_csp_eval["passed"] is False
+                        ),
+                    },
+                    "missingOutlineRejected": {
+                        "outlineStyle": (neg_out_eval["afterTab1"]["activeInfo"] or {}).get("outlineStyle"),
+                        "outlineWidthPx": (neg_out_eval["afterTab1"]["activeInfo"] or {}).get("outlineWidthPx"),
+                        "ringExpand": (neg_out_eval["afterTab1"]["activeInfo"] or {}).get("ringExpand"),
+                        "outlineContrastVsCanvas": (neg_out_eval["afterTab1"]["activeInfo"] or {}).get("outlineContrastVsCanvas"),
+                        "visibleOutlineExtentCheck": neg_out_eval["checks"]["visibleOutlineExtent"],
+                        "outlineContrastSufficientCheck": neg_out_eval["checks"]["outlineContrastSufficient"],
+                        "scenarioPassed": neg_out_eval["passed"],
+                        "failedForIntendedReason": (
+                            (neg_out_eval["afterTab1"]["activeInfo"] or {}).get("outlineStyle") == "none"
+                            and (neg_out_eval["afterTab1"]["activeInfo"] or {}).get("ringExpand") == 0
+                            and neg_out_eval["checks"]["visibleOutlineExtent"] is False
+                            and neg_out_eval["checks"]["outlineContrastSufficient"] is False
+                            and neg_out_eval["passed"] is False
+                        ),
+                    },
+                }
 
                 # Normal login initiation preservation check
                 srv.authorize_requests.clear()
@@ -794,7 +1057,12 @@ async def _run_firefox_bidi_async(exe_path: str, srv: DisposablePortalServer) ->
                 }
                 await cmd("browsingContext.close", {"context": ctx_id})
 
-            res["passed"] = all(v["passed"] for v in res["scenarios"].values()) and res["normalLoginInitiation"]["passed"]
+            res["passed"] = (
+                all(v["passed"] for v in res["scenarios"].values())
+                and res["normalLoginInitiation"]["passed"]
+                and res["negativeControls"]["cspInlineScriptViolation"]["failedForIntendedReason"]
+                and res["negativeControls"]["missingOutlineRejected"]["failedForIntendedReason"]
+            )
             return res
         finally:
             proc.terminate()
@@ -898,10 +1166,14 @@ def main(argv: list[str] | None = None) -> int:
     for k in executed:
         br = results[k]
         failed_sc = [sid for sid, sc in br["scenarios"].items() if not sc["passed"]]
+        nc = br.get("negativeControls") or {}
+        neg_csp_ok = (nc.get("cspInlineScriptViolation") or {}).get("failedForIntendedReason")
+        neg_out_ok = (nc.get("missingOutlineRejected") or {}).get("failedForIntendedReason")
         print(
             f"  {k} ({br['version']}): passed={br['passed']} "
             f"scenarios={len(br['scenarios'])-len(failed_sc)}/{len(br['scenarios'])} "
-            f"normalLogin={br['normalLoginInitiation']['passed']} failed={failed_sc}"
+            f"normalLogin={br['normalLoginInitiation']['passed']} "
+            f"negCsp={neg_csp_ok} negOutline={neg_out_ok} failed={failed_sc}"
         )
     return 0 if overall_pass else 1
 
