@@ -35,9 +35,12 @@ Test certificate handling:
 - Unknown-CA fail-closed rejection is verified independently at the Python TLS transport layer
   (`transportLayer.unknownCaFailClosed.rejected == true`) using system default trust roots.
 - Chromium/Chrome/Edge pin only the ephemeral leaf SPKI (`--ignore-certificate-errors-spki-list=<b64>`).
-- Firefox uses a throwaway headless profile with BiDi `acceptInsecureCerts=true` scoped to the ephemeral port.
-- Playwright WebKit has no SPKI-pin switch and uses context-scoped `ignore_https_errors=True` (weaker than
-  Chromium SPKI pinning; does NOT test OS/Safari trust stores or Safari-specific network/ITP/SW policy).
+- Firefox sets WebDriver BiDi `acceptInsecureCerts=true` session-wide on a throwaway headless profile
+  (not port-scoped; weaker than Chromium leaf SPKI pinning; Windows NSS `certutil` absent).
+- Playwright WebKit has no SPKI-pin switch: every WebKit run first executes a default-TLS negative control
+  context (without `ignore_https_errors`) proving WebKit rejects the ephemeral self-signed certificate, then
+  uses context-scoped `ignore_https_errors=True` for the functional matrix (weaker than Chromium SPKI pinning;
+  does NOT test OS/Safari trust stores or Safari-specific network/ITP/SW policy).
 
 Honesty boundary:
 - Uses disposable loopback TLS certificates and disposable contract fixture services.
@@ -52,10 +55,12 @@ import base64
 import collections
 import datetime
 import hashlib
+import importlib.metadata
 import json
 import mimetypes
 import os
 import pathlib
+import platform
 import secrets
 import shutil
 import socket
@@ -1050,6 +1055,34 @@ def _summarize_csp(violations: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _probe_webkit_default_tls_rejection(browser: Any, origin: str) -> dict[str, Any]:
+    """Verify Playwright WebKit rejects the ephemeral self-signed cert without ignore_https_errors."""
+    neg_ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+    try:
+        neg_page = neg_ctx.new_page()
+        try:
+            neg_page.goto(f"{origin}/healthz", wait_until="domcontentloaded", timeout=10000)
+            return {
+                "rejected": False,
+                "error": None,
+                "note": "WebKit unexpectedly accepted untrusted ephemeral self-signed certificate without ignore_https_errors",
+            }
+        except Exception as exc:
+            err_text = str(exc)[:260]
+            lowered = err_text.lower()
+            tls_signal = any(
+                tok in lowered
+                for tok in ("cert", "ssl", "tls", "sec_", "untrusted", "self-signed", "self signed", "issuer", "authority")
+            )
+            return {
+                "rejected": tls_signal,
+                "error": err_text,
+                "tlsErrorRecognized": tls_signal,
+            }
+    finally:
+        neg_ctx.close()
+
+
 def _run_playwright_browser(
     browser_key: str,
     exe_path: str,
@@ -1063,11 +1096,13 @@ def _run_playwright_browser(
     is_webkit = engine == "webkit"
     report: dict[str, Any] = {
         "browser": browser_key,
+        "engine": "webkit" if is_webkit else "blink",
         "driver": "playwright-webkit" if is_webkit else "playwright-chromium",
         "executablePath": exe_path,
         "tlsPinMode": (
             "ignore_https_errors-ephemeral-loopback (Playwright WebKit has no SPKI-pin switch; "
-            "weaker than Chromium SPKI pin; unknown-CA fail-closed verified separately in transportLayer.unknownCaFailClosed)"
+            "default-TLS rejection verified first via tlsNegativeControlWithoutIgnoreHttpsErrors; "
+            "weaker than Chromium SPKI pin; unknown-CA fail-closed also verified in transportLayer.unknownCaFailClosed)"
             if is_webkit
             else "spki-pin-only (--ignore-certificate-errors-spki-list)"
         ),
@@ -1090,6 +1125,11 @@ def _run_playwright_browser(
             report["version"] = browser.version
             srv.header_profile = "strict_portal_csp"
             srv.fixtures.reset_telemetry()
+
+            webkit_tls_neg: dict[str, Any] | None = None
+            if is_webkit:
+                webkit_tls_neg = _probe_webkit_default_tls_rejection(browser, srv.origin)
+                report["tlsNegativeControlWithoutIgnoreHttpsErrors"] = webkit_tls_neg
 
             ctx_kwargs: dict[str, Any] = {"viewport": {"width": 1440, "height": 900}}
             if is_webkit:
@@ -1324,6 +1364,7 @@ def _run_playwright_browser(
                     and style_violations == 0
                     and len(page_errors) == 0
                     and len(console_errors) == 0
+                    and (not is_webkit or bool(webkit_tls_neg and webkit_tls_neg.get("rejected")))
                 ),
             }
             ctx.close()
@@ -1363,9 +1404,14 @@ async def _run_firefox_bidi_async(
 
     report: dict[str, Any] = {
         "browser": "firefox",
+        "engine": "gecko",
         "executablePath": exe_path,
         "driver": "native-w3c-webdriver-bidi",
-        "tlsPinMode": "bidi-acceptInsecureCerts-ephemeral-loopback (Windows NSS certutil absent; unknown-CA rejection verified separately in transport check)",
+        "tlsPinMode": (
+            "bidi-acceptInsecureCerts-session-wide (throwaway headless profile; session-wide across the BiDi session, "
+            "not port-scoped; weaker than Chromium leaf SPKI pin; Windows NSS certutil absent; unknown-CA rejection "
+            "verified separately in transportLayer.unknownCaFailClosed)"
+        ),
     }
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile_dir:
@@ -1642,39 +1688,93 @@ def _bidi_unwrap(val: Any) -> Any:
     return val
 
 
-def _collect_provenance(dist_dir: pathlib.Path) -> dict[str, Any]:
-    verifier_path = pathlib.Path(__file__).resolve()
-    verifier_sha256 = hashlib.sha256(verifier_path.read_bytes()).hexdigest()
-    source_rev = None
-    clean_checkout = None
-    dirty_paths: list[str] = []
+def _playwright_package_version() -> str | None:
+    try:
+        return importlib.metadata.version("playwright")
+    except Exception:
+        return None
+
+
+def _inspect_git_state(repo_root: pathlib.Path) -> dict[str, Any]:
     try:
         source_rev = subprocess.check_output(
-            ["git", "rev-parse", "HEAD"], cwd=str(ROOT), text=True, stderr=subprocess.DEVNULL
+            ["git", "rev-parse", "HEAD"], cwd=str(repo_root), text=True, stderr=subprocess.PIPE
         ).strip()
         porcelain = subprocess.check_output(
-            ["git", "status", "--porcelain"], cwd=str(ROOT), text=True, stderr=subprocess.DEVNULL
+            ["git", "status", "--porcelain"], cwd=str(repo_root), text=True, stderr=subprocess.PIPE
         )
         dirty_paths = [line for line in porcelain.splitlines() if line.strip()]
-        clean_checkout = len(dirty_paths) == 0
-    except Exception:
-        pass
+        if not source_rev:
+            return {
+                "available": False,
+                "sourceRevision": None,
+                "clean": False,
+                "dirtyPaths": [],
+                "error": "git rev-parse HEAD returned empty output",
+            }
+        return {
+            "available": True,
+            "sourceRevision": source_rev,
+            "clean": len(dirty_paths) == 0,
+            "dirtyPaths": dirty_paths,
+            "error": None,
+        }
+    except Exception as exc:
+        return {
+            "available": False,
+            "sourceRevision": None,
+            "clean": False,
+            "dirtyPaths": [],
+            "error": str(exc)[:260],
+        }
+
+
+def _collect_provenance(
+    dist_dir: pathlib.Path,
+    pre_git: dict[str, Any],
+    post_git: dict[str, Any],
+) -> dict[str, Any]:
+    verifier_path = pathlib.Path(__file__).resolve()
+    verifier_sha256 = hashlib.sha256(verifier_path.read_bytes()).hexdigest()
     dist_sha256: dict[str, str] = {}
     if dist_dir.is_dir():
         for fp in sorted(p for p in dist_dir.rglob("*") if p.is_file()):
             rel = fp.relative_to(dist_dir).as_posix()
             dist_sha256[rel] = hashlib.sha256(fp.read_bytes()).hexdigest()
     rel_verifier = verifier_path.relative_to(ROOT).as_posix() if verifier_path.is_relative_to(ROOT) else str(verifier_path)
+
+    rev_before = pre_git.get("sourceRevision")
+    rev_after = post_git.get("sourceRevision")
+    rev_stable = bool(rev_before and rev_after and rev_before == rev_after)
+    git_available = bool(pre_git.get("available") and post_git.get("available") and rev_stable)
+    git_error = pre_git.get("error") or post_git.get("error")
+    if pre_git.get("available") and post_git.get("available") and not rev_stable:
+        git_error = f"HEAD changed during run ({rev_before} -> {rev_after})"
+
+    clean_before = bool(pre_git.get("clean")) if pre_git.get("available") else False
+    clean_after = bool(post_git.get("clean")) if post_git.get("available") else False
+    provenance_complete = bool(git_available and len(verifier_sha256) == 64 and len(dist_sha256) > 0)
+
     return {
-        "sourceRevision": source_rev,
-        "cleanCheckout": clean_checkout,
-        "dirtyPaths": dirty_paths,
+        "sourceRevision": rev_before,
+        "sourceRevisionAfter": rev_after,
+        "gitProvenanceAvailable": git_available,
+        "gitProvenanceError": git_error,
+        "cleanCheckoutBefore": clean_before,
+        "cleanCheckoutAfter": clean_after,
+        "cleanCheckout": bool(clean_before and clean_after),
+        "dirtyPathsBefore": list(pre_git.get("dirtyPaths", [])),
+        "dirtyPathsAfter": list(post_git.get("dirtyPaths", [])),
+        "dirtyPaths": list(post_git.get("dirtyPaths", [])),
         "verifierPath": rel_verifier,
         "verifierSha256": verifier_sha256,
         "cspSha256": hashlib.sha256(STRICT_PORTAL_CSP.encode("utf-8")).hexdigest(),
         "distFileCount": len(dist_sha256),
         "distSha256": dist_sha256,
+        "playwrightVersion": _playwright_package_version(),
+        "pythonVersion": platform.python_version(),
         "platform": sys.platform,
+        "provenanceComplete": provenance_complete,
     }
 
 
@@ -1690,13 +1790,14 @@ def _test_certificate_handling_policy() -> dict[str, str]:
         ),
         "chromiumBlink": "Leaf SPKI pin only via --ignore-certificate-errors-spki-list=<base64-sha256-spki> (no blanket ignore_https_errors).",
         "firefoxGecko": (
-            "BiDi session capability acceptInsecureCerts=true scoped to a throwaway headless profile "
-            "for the ephemeral loopback port (Windows NSS certutil absent)."
+            "WebDriver BiDi session capability acceptInsecureCerts=true applied session-wide on a throwaway headless "
+            "profile (not port-scoped; weaker than Chromium leaf SPKI pin; Windows NSS certutil absent)."
         ),
         "playwrightWebkit": (
-            "Context option ignore_https_errors=true scoped to the disposable Playwright WebKit context "
-            "because Playwright WebKit exposes no SPKI-pin CLI switch; weaker than Chromium SPKI pin and "
-            "does not verify macOS/iOS Safari trust store, network stack, ITP, or Safari Service Worker policy."
+            "Each WebKit run first verifies default-TLS rejection without ignore_https_errors "
+            "(tlsNegativeControlWithoutIgnoreHttpsErrors.rejected == true), then uses context-scoped "
+            "ignore_https_errors=true for the functional matrix because Playwright WebKit exposes no SPKI-pin CLI switch; "
+            "weaker than Chromium SPKI pin and does not verify macOS/iOS Safari trust store, network stack, ITP, or Safari Service Worker policy."
         ),
     }
 
@@ -1721,15 +1822,15 @@ def main() -> int:
 
     discovered = _discover_browsers()
     requested = [b.strip().lower() for b in args.browsers.split(",") if b.strip()]
-    provenance = _collect_provenance(dist_dir)
+    pre_git = _inspect_git_state(ROOT)
 
+    browser_results: dict[str, Any] = {}
     with tempfile.TemporaryDirectory() as cert_tmp:
         cert_path, key_path, spki_b64 = _generate_ephemeral_cert(pathlib.Path(cert_tmp))
         srv = SingleOriginHttpsWssServer(dist_dir, cert_path, key_path)
         srv.start()
         try:
             transport = _check_transport_layer(srv, cert_path)
-            browser_results: dict[str, Any] = {}
 
             for key in requested:
                 info = discovered.get(key)
@@ -1739,7 +1840,15 @@ def main() -> int:
                         if key == "webkit"
                         else f"{key} binary not installed on host"
                     )
-                    browser_results[key] = {"browser": key, "status": "not_installed", "reason": reason}
+                    browser_results[key] = {
+                        "browser": key,
+                        "engine": info.get("engine") if info else None,
+                        "driver": info.get("driver") if info else None,
+                        "status": "not_installed",
+                        "installed": False,
+                        "requested": True,
+                        "reason": reason,
+                    }
                     continue
                 exe = info["executablePath"]
                 driver = info.get("driver")
@@ -1756,92 +1865,137 @@ def main() -> int:
                 else:
                     browser_results[key] = {
                         "browser": key,
+                        "engine": info.get("engine"),
+                        "driver": driver,
                         "status": "unsupported_driver",
+                        "installed": True,
+                        "requested": True,
                         "reason": f"Unsupported driver {driver!r} for browser {key}",
                     }
-
-            if "webkit" not in browser_results:
-                webkit_info = discovered.get("webkit", {})
-                if webkit_info.get("installed"):
-                    browser_results["webkit"] = {
-                        "browser": "webkit",
-                        "status": "not_requested",
-                        "reason": "Playwright WebKit binary installed but not included in --browsers",
-                    }
-                else:
-                    browser_results["webkit"] = {
-                        "browser": "webkit",
-                        "status": "not_installed",
-                        "reason": "Playwright WebKit binary not installed (run: python -m playwright install webkit)",
-                    }
-
-            non_executed_statuses = {"not_installed", "not_requested", "unsupported_driver"}
-            executed_requested = [
-                k
-                for k in requested
-                if k in browser_results
-                and browser_results[k].get("status") not in non_executed_statuses
-                and "strictPortalCspFullMatrix" in browser_results[k]
-            ]
-            unavailable_requested = [
-                k
-                for k in requested
-                if k not in executed_requested
-            ]
-            all_strict_passed = len(executed_requested) > 0 and all(
-                browser_results[k].get("strictPortalCspFullMatrix", {}).get("passed", False)
-                for k in executed_requested
-            )
-            strict_csp_blocking = [
-                k
-                for k in executed_requested
-                if not browser_results[k].get("strictPortalCspFullMatrix", {}).get("passed", False)
-            ]
-            transport_ok = bool(
-                transport.get("httpToHttpsRedirect", {}).get("pass")
-                and transport.get("tlsNegotiation", {}).get("pass")
-                and transport.get("unknownCaFailClosed", {}).get("rejected")
-            )
-            matrix_exit_ok = transport_ok and all_strict_passed and len(unavailable_requested) == 0
-
-            receipt = {
-                "schemaVersion": "vf-gm-06-strict-csp-browser-matrix-v2",
-                "generatedAtUtc": _iso_utc(datetime.datetime.now(datetime.timezone.utc)),
-                "honestyBoundary": {
-                    "mockContractOnly": True,
-                    "disposableLoopbackTls": True,
-                    "realUserOrHardwareAcceptance": False,
-                    "vfGm06Accepted": False,
-                },
-                "provenance": provenance,
-                "testCertificateHandling": _test_certificate_handling_policy(),
-                "distDir": str(dist_dir),
-                "discoveredBrowsers": discovered,
-                "transportLayer": transport,
-                "browserMatrix": browser_results,
-                "summary": {
-                    "requestedBrowsers": requested,
-                    "executedBrowserCount": len(executed_requested),
-                    "executedBrowsers": [f"{k}:{browser_results[k].get('version')}" for k in executed_requested],
-                    "requestedUnavailableBrowsers": unavailable_requested,
-                    "unexecutedEngines": [
-                        k for k, res in browser_results.items() if res.get("status") in non_executed_statuses
-                    ],
-                    "transportLayerPassed": transport_ok,
-                    "strictPortalCspAllExecutedBrowsersPassed": all_strict_passed,
-                    "requestedCoverageComplete": len(executed_requested) > 0 and len(unavailable_requested) == 0,
-                    "strictPortalCspBlockingBrowsers": strict_csp_blocking,
-                },
-            }
-
-            if args.output:
-                args.output.parent.mkdir(parents=True, exist_ok=True)
-                args.output.write_text(json.dumps(receipt, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-
-            print(json.dumps(receipt["summary"], indent=2, ensure_ascii=False))
-            return 0 if matrix_exit_ok else 1
         finally:
             srv.stop()
+
+    post_git = _inspect_git_state(ROOT)
+    provenance = _collect_provenance(dist_dir, pre_git, post_git)
+
+    for key, info in discovered.items():
+        if key in browser_results:
+            continue
+        if info.get("installed"):
+            browser_results[key] = {
+                "browser": key,
+                "engine": info.get("engine"),
+                "driver": info.get("driver"),
+                "status": "not_requested",
+                "installed": True,
+                "requested": False,
+                "reason": f"{key} binary installed on host but not included in --browsers",
+            }
+        else:
+            browser_results[key] = {
+                "browser": key,
+                "engine": info.get("engine"),
+                "driver": info.get("driver"),
+                "status": "not_installed",
+                "installed": False,
+                "requested": False,
+                "reason": (
+                    "Playwright WebKit binary not installed (run: python -m playwright install webkit)"
+                    if key == "webkit"
+                    else f"{key} binary not installed on host"
+                ),
+            }
+
+    non_executed_statuses = {"not_installed", "not_requested", "unsupported_driver"}
+    executed_requested = [
+        k
+        for k in requested
+        if k in browser_results
+        and browser_results[k].get("status") not in non_executed_statuses
+        and "strictPortalCspFullMatrix" in browser_results[k]
+    ]
+    unavailable_requested = [k for k in requested if k not in executed_requested]
+    installed_browsers = [k for k, info in discovered.items() if info.get("installed")]
+    installed_unrequested = [k for k in installed_browsers if k not in requested]
+    unexecuted_browsers = [k for k in discovered if k not in executed_requested]
+
+    known_engine_families = sorted({info["engine"] for info in discovered.values() if info.get("engine")})
+    executed_engine_families = sorted(
+        {
+            discovered[k]["engine"]
+            for k in executed_requested
+            if k in discovered and discovered[k].get("engine")
+        }
+    )
+    unexecuted_engine_families = [eng for eng in known_engine_families if eng not in executed_engine_families]
+    engine_family_coverage = {
+        eng: {
+            "installedBrowsers": [k for k, info in discovered.items() if info.get("engine") == eng and info.get("installed")],
+            "requestedBrowsers": [k for k in requested if discovered.get(k, {}).get("engine") == eng],
+            "executedBrowsers": [k for k in executed_requested if discovered.get(k, {}).get("engine") == eng],
+            "executed": eng in executed_engine_families,
+        }
+        for eng in known_engine_families
+    }
+
+    all_strict_passed = len(executed_requested) > 0 and all(
+        browser_results[k].get("strictPortalCspFullMatrix", {}).get("passed", False)
+        for k in executed_requested
+    )
+    strict_csp_blocking = [
+        k
+        for k in executed_requested
+        if not browser_results[k].get("strictPortalCspFullMatrix", {}).get("passed", False)
+    ]
+    transport_ok = bool(
+        transport.get("httpToHttpsRedirect", {}).get("pass")
+        and transport.get("tlsNegotiation", {}).get("pass")
+        and transport.get("unknownCaFailClosed", {}).get("rejected")
+    )
+    provenance_ok = bool(provenance.get("provenanceComplete"))
+    matrix_exit_ok = provenance_ok and transport_ok and all_strict_passed and len(unavailable_requested) == 0
+
+    receipt = {
+        "schemaVersion": "vf-gm-06-strict-csp-browser-matrix-v2",
+        "generatedAtUtc": _iso_utc(datetime.datetime.now(datetime.timezone.utc)),
+        "honestyBoundary": {
+            "mockContractOnly": True,
+            "disposableLoopbackTls": True,
+            "realUserOrHardwareAcceptance": False,
+            "vfGm06Accepted": False,
+        },
+        "provenance": provenance,
+        "testCertificateHandling": _test_certificate_handling_policy(),
+        "distDir": str(dist_dir),
+        "discoveredBrowsers": discovered,
+        "transportLayer": transport,
+        "browserMatrix": browser_results,
+        "summary": {
+            "requestedBrowsers": requested,
+            "installedBrowsers": installed_browsers,
+            "installedUnrequestedBrowsers": installed_unrequested,
+            "executedBrowserCount": len(executed_requested),
+            "executedBrowsers": [f"{k}:{browser_results[k].get('version')}" for k in executed_requested],
+            "requestedUnavailableBrowsers": unavailable_requested,
+            "unexecutedBrowsers": unexecuted_browsers,
+            "executedEngineFamilies": executed_engine_families,
+            "unexecutedEngineFamilies": unexecuted_engine_families,
+            "unexecutedEngines": unexecuted_engine_families,
+            "engineFamilyCoverage": engine_family_coverage,
+            "provenanceComplete": provenance_ok,
+            "transportLayerPassed": transport_ok,
+            "strictPortalCspAllExecutedBrowsersPassed": all_strict_passed,
+            "requestedCoverageComplete": len(executed_requested) > 0 and len(unavailable_requested) == 0,
+            "strictPortalCspBlockingBrowsers": strict_csp_blocking,
+        },
+    }
+
+    if args.output:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(json.dumps(receipt, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    print(json.dumps(receipt["summary"], indent=2, ensure_ascii=False))
+    return 0 if matrix_exit_ok else 1
 
 
 if __name__ == "__main__":
