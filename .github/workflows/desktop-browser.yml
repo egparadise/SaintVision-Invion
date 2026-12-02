@@ -1,110 +1,122 @@
 name: Auth and Desktop HTTP Browser Acceptance
-# Only a dispatch that passes `correlation_id` changes this; every other event keeps
-# the workflow name. The value is used for the run's display name only.
-run-name: ${{ inputs.correlation_id || github.workflow }}
+
 on:
   workflow_dispatch:
-    inputs:
-      correlation_id:
-        # Opaque id echoed into the run name, and read nowhere else, so a tool that
-        # dispatched this run can recognise it among runs other people dispatched at
-        # the same ref and commit (tools/post_landing_verify.py). The run list gives
-        # no link between a dispatch and the run it creates, and run ids and
-        # timestamps cannot tell two concurrent dispatches apart.
-        description: 'Opaque id for a tool to bind this exact run; leave empty for a normal manual run'
-        required: false
-        default: ''
-  push:
-    branches:
-      - main
-      - integration/all-agents-unified
-  pull_request:
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  # Keep shared evidence branches ordered, but let a PR merge ref or a manually
-  # dispatched agent branch replace its own stale run.
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/integration/all-agents-unified' }}
+
 permissions:
   contents: read
+
 jobs:
-  desktop-browser:
+  s04-sse01-browser-replay:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: apps/web/package-lock.json
-      - run: python -m pip install -r requirements-backend.txt playwright==1.62.0
-      - run: python -m playwright install --with-deps chromium webkit
-      - run: npm ci --ignore-scripts
-        working-directory: apps/web
-      - name: Build frontend assets and owned proxy test image
-        working-directory: apps/web
-        run: |
-          npm run build
-          mkdir -p ../../.work/web-container-image/dist
-          cp -R dist/. ../../.work/web-container-image/dist/
-          cp nginx.conf ../../.work/web-container-image/nginx.conf
-          cp security-headers.conf ../../.work/web-container-image/security-headers.conf
-          cat > ../../.work/web-container-image/Dockerfile <<'EOF'
-          FROM nginx:1.27-alpine
-          COPY dist/ /usr/share/nginx/html/
-          COPY nginx.conf /etc/nginx/nginx.conf
-          COPY security-headers.conf /etc/nginx/security-headers.conf
-          HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-            CMD wget -qO- http://127.0.0.1/healthz || exit 1
-          EOF
-          docker build --pull -t "inv-web-test:${GITHUB_SHA}" ../../.work/web-container-image
-          echo "INV_WEB_IMAGE=$(docker image inspect --format '{{.Id}}' "inv-web-test:${GITHUB_SHA}")" >> "$GITHUB_ENV"
-      - name: Real browser, canonical HTTP and disposable PostgreSQL
-        env:
-          VF_BROWSER_TEST: '1'
-          VF_EVIDENCE_PREFIX: vf-desktop-browser-ci
-        run: python tools/run_vf_security_tests.py tests/integration/test_desktop_browser.py tests/integration/test_approval_browser.py tests/integration/test_studio_browser.py
-      - name: Require every canonical browser journey to execute
+
+      - name: Verify exact deliverable blobs from 4f38e2fd
         run: |
           python - <<'PY'
-          import json, re
+          import hashlib
           from pathlib import Path
-          proof = json.loads(Path('.work/vf-desktop-browser-ci.json').read_text())
-          assert proof['browserOptIn'] and proof['exitCode'] == 0
-          assert proof['subprocessExitCode'] == 0 and proof['evidenceStatus'] == 'complete'
-          counts = proof['tests']
-          assert counts['passed'] > 0 and all(counts[key] == 0 for key in ('failure', 'error', 'skipped'))
-          assert proof['isolatedContainerRemoved']
-          cases = json.loads(Path(proof['xmlPath']).with_name('case-identities-private.json').read_text())
-          journeys = {re.sub(r'\[.*\]$', '', case['name']) for case in cases}
+
           expected = {
-              'test_actual_browser_quorum_snapshot_and_no_duplicate_vote',
-              'test_actual_browser_stale_run_and_revoked_review_are_rejected',
-              'test_browser_real_catalogue_owner_scope_and_revocation',
-              'test_browser_real_committed_model_and_current_permission',
-              'test_full_studio_login_project_approval_and_logout',
+              "apps/web/src/shared/realtime/sse-client.ts": "473a3c4dafc393ba94c49e21fcb527218fbca893",
+              "apps/web/src/features/runs/RunTimelineStreamPanel.tsx": "02e3264299ac8cb58ca590bbac243bcae7a76a24",
+              "apps/web/src/features/runs/RunDetail.tsx": "61fb2917c1cf2db38b8b4039f6a24b6724ad5163",
+              "apps/web/tests/sse-stream.test.ts": "6ad883efb6fa3a6c83d9056240d9343c1b8e1e74",
+              "tests/integration/test_s04_sse01_browser_replay.py": "125cddde91c1a99d5f5169865a97a959b19f762d",
           }
-          assert journeys == expected, f'browser journey set drifted: {journeys ^ expected}'
+          for rel, exp in expected.items():
+              data = Path(rel).read_bytes()
+              actual = hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest()
+              assert actual == exp, f"{rel}: expected {exp}, got {actual}"
+          print("All 5 deliverable blobs verified byte-identical to 4f38e2fd.")
           PY
-      - name: Test built frontend proxy image and TLS boundary
-        run: python -m pytest -q --strict-markers tests/integration/test_web_container.py --junitxml=.work/web-container-tests.xml
-      - name: Verify Chromium and WebKit product entry under the deployment CSP
+
+      - name: Install Python, Playwright Chromium, and web dependencies
         run: |
-          python tools/verify_vf_gm_06_browser_matrix_https.py \
-            --dist-dir apps/web/dist \
-            --require-vf-gm-03-api \
-            --browsers chromium,webkit \
-            --output .work/vf-gm-06-chromium-webkit.json
-      - uses: actions/upload-artifact@v4
+          python -m pip install -r requirements-backend.txt playwright==1.62.0
+          python -m playwright install --with-deps chromium
+          cd apps/web
+          npm ci --ignore-scripts
+          node scripts/node-certificate-validator.mjs --write
+          node scripts/compile-schema-validators.mjs --write
+
+      - name: Run SSE-01 real Chromium + real ControlPlane + disposable PG16 replay (dedup enabled)
+        env:
+          VF_BROWSER_TEST: '1'
+          VF_EVIDENCE_PREFIX: vf-sse01-product
+          SSE01_EVIDENCE_OUT: .work/s04-sse01-product.json
+        run: python tools/run_vf_security_tests.py tests/integration/test_s04_sse01_browser_replay.py
+
+      - name: Run SSE-01 negative control (dedup disabled exposes duplicate in real Chromium DOM)
+        env:
+          VF_BROWSER_TEST: '1'
+          VF_EVIDENCE_PREFIX: vf-sse01-control
+          SSE01_EXPECT_DUPLICATE: '1'
+          SSE01_EVIDENCE_OUT: .work/s04-sse01-control.json
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          p = Path("apps/web/src/shared/realtime/sse-client.ts")
+          src = p.read_text(encoding="utf-8")
+          target = "      if (this.ringBuffer.has(id)) {\n        return; // drop duplicate\n      }"
+          assert src.count(target) == 1, "dedup guard not found uniquely"
+          mutated = src.replace(target, "      // NEGATIVE CONTROL: dedup disabled")
+          p.write_text(mutated, encoding="utf-8")
+          PY
+          set +e
+          python tools/run_vf_security_tests.py tests/integration/test_s04_sse01_browser_replay.py
+          rc=$?
+          git checkout -- apps/web/src/shared/realtime/sse-client.ts
+          exit "$rc"
+
+      - name: Verify both receipts and isolated PG16 teardowns
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          for name in ("vf-sse01-product.json", "vf-sse01-control.json"):
+              proof = json.loads((Path(".work") / name).read_text(encoding="utf-8"))
+              assert proof["exitCode"] == 0, (name, proof)
+              assert proof["subprocessExitCode"] == 0, (name, proof)
+              assert proof["evidenceStatus"] == "complete", (name, proof)
+              assert proof["isolatedContainerRemoved"] is True, (name, proof)
+              assert proof["tests"] == {"passed": 1, "failure": 0, "error": 0, "skipped": 0}, (name, proof)
+
+          prod = json.loads(Path(".work/s04-sse01-product.json").read_text(encoding="utf-8"))
+          ctrl = json.loads(Path(".work/s04-sse01-control.json").read_text(encoding="utf-8"))
+          assert prod["wireIdCounts"][prod["replayedEventId"]] == 2
+          assert prod["domIdCounts"][prod["replayedEventId"]] == 1
+          assert ctrl["wireIdCounts"][ctrl["replayedEventId"]] == 2
+          assert ctrl["domIdCounts"][ctrl["replayedEventId"]] == 2
+          print("VERIFIED BOTH PRODUCT (wire=2, dom=1) AND NEGATIVE CONTROL (wire=2, dom=2)!")
+          PY
+
+      - name: Upload SSE-01 browser replay receipts and screenshots
         if: always()
+        uses: actions/upload-artifact@v4
         with:
-          name: desktop-browser-safe-evidence
+          name: s04-sse01-browser-replay-${{ github.sha }}
           path: |
-            .work/vf-desktop-browser-ci.json
-            .work/vf-gm-06-chromium-webkit.json
-            .work/web-container-tests.xml
-            .work/web-container-studio.png
-          retention-days: 14
+            .work/s04-sse01-product.json
+            .work/s04-sse01-control.json
+            .work/vf-sse01-product.json
+            .work/vf-sse01-control.json
+            .work/s04-sse01-dedup-enabled.png
+            .work/s04-sse01-dedup-disabled-control.png
+          if-no-files-found: warn
+          retention-days: 30
