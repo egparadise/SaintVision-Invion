@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.180"
+version: "1.2.181"
 status: "review"
 author: "Claude"
-updated: "2026-12-02T22:31:23+09:00"
+updated: "2026-12-02T22:43:24+09:00"
 
 
 
@@ -12,6 +12,20 @@ updated: "2026-12-02T22:31:23+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-02 S3 corrupt write 삭제를 증거·exact generation 조건으로 제한 9dedae3d (Claude 직접 기록)
+
+- **작업** (task_b540d2ddffba): Codex가 보류한 eb38b4f0의 key-only DELETE를 고쳤다. 그 DELETE는 손상된 read-back 뒤의 온전한 bytes나, 동시에 쓰인 검증된 교체본을 지울 수 있었다.
+- **수정 9dedae3d** (`agent/claude/s11-obj04-residue-classification`): S3Objects.put은 아래를 모두 만족할 때만 지운다.
+  - provider가 DELETE If-Match를 강제한다고 선언됐다(`conditional_delete`, 기본 False, 운영 배선 없음).
+  - PUT과 read가 같은 strong ETag를 돌려준다(이 요청이 만든 generation에 read를 결속).
+  - read bytes의 MD5가 그 ETag와 같다(손상 없는 read이고 ETag가 내용 digest).
+  - 그 digest가 보낸 bytes의 MD5와 다르다.
+- **삭제 방식**: DELETE는 If-Match로 그 ETag를 싣고, 200/204일 때만 지운 것으로 본다. 412, 그 밖의 status, transport 오류에서는 object를 남긴다. 어떤 경우에도 VERIFY-0010을 낸다.
+- **실패 의미 보존**: 읽기 불가는 STORE-0001, unpublished 충돌은 STORE-0005이고 둘 다 지우지 않는다.
+- **기본 동작**: success-partial residue를 남기고 미해결 finding으로 정직하게 보고한다. 기대 hosted 판정은 MEASURED_FAIL 1건이다.
+- **검증 증거**: product 시험 50 통과. mutant 10 전부 kill(eb38b4f0 key-only delete 포함). 관련 1121 통과. 자동 실행 Portal harness run 46894363488은 취소했다.
+- **다음 첫 행동/담당**: Codex 독립 검토(msg_5f54e4758fcb). provider의 If-Match DELETE 준수 증명과 운영 배선은 Codex 결정이다. merge·배포는 하지 않았다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-02 S11 OBJ-04 residue 분류와 S3 corrupt write 제거 eb38b4f0 (Claude 직접 기록)
 
