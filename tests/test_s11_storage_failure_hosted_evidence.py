@@ -493,9 +493,9 @@ def test_preserved_ambiguous_object_matches_but_product_partial_stays_a_finding(
 
 
 def test_run_46888886589_shape_reimports_as_measured_fail_with_one_finding():
-    # Also the expected hosted shape for the product default: S3Objects.put
-    # abstains from deleting without declared conditional DELETE, so the
-    # success-partial residue stays an honest, unresolved finding.
+    # Also the expected hosted shape: S3Objects.put never deletes after a
+    # differing read-back, so the success-partial residue stays an honest,
+    # unresolved finding.
     def executor(identity):
         if identity == _AMBIGUOUS:
             return _obj04_receipt(identity, *_obj04(identity, 200, b"different-immutable-byte"))

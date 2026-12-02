@@ -13,14 +13,6 @@ from .s3_client import S3Client
 _SEGMENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 _PROVIDER_ID = re.compile(r"[a-z0-9][a-z0-9.-]{0,63}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
-_STRONG_MD5_ETAG = re.compile(r'"([0-9a-fA-F]{32})"')
-
-
-def _strong_md5_etag(value):
-    """Return the lowercase MD5 of a strong quoted ETag, else ``None``."""
-
-    match = _STRONG_MD5_ETAG.fullmatch(value) if isinstance(value, str) else None
-    return match.group(1).lower() if match else None
 _NAMESPACES = frozenset({"objects", "run-outputs", "workspace-outputs", "checkpoints"})
 _RESERVED_PROVIDER_IDS = frozenset({"local-bounded-v1"})
 
@@ -49,24 +41,13 @@ def make_s3_locator(prefix, tenant_id, project_id, namespace, object_id):
 class S3Objects:
     """Bounded immutable provider using persisted scoped opaque locators."""
 
-    def __init__(
-        self,
-        provider_id: str,
-        prefix: str,
-        client: S3Client,
-        *,
-        conditional_delete: bool = False,
-    ):
+    def __init__(self, provider_id: str, prefix: str, client: S3Client):
         if not _PROVIDER_ID.fullmatch(provider_id) or provider_id in _RESERVED_PROVIDER_IDS:
             raise ValueError("Stable provider id required")
-        if type(conditional_delete) is not bool:
-            raise ValueError("conditional_delete must be a bool")
         self.provider_id = provider_id
         self._prefix = _prefix_segments(prefix)
         self.prefix = "/".join(self._prefix)
         self.client = client
-        # Declared only for a provider shown to enforce If-Match on DELETE.
-        self.conditional_delete = conditional_delete
 
     def locator(self, tenant_id, project_id, namespace, object_id):
         return make_s3_locator(self.prefix, tenant_id, project_id, namespace, object_id)
@@ -162,45 +143,7 @@ class S3Objects:
             return
         if not published:
             raise DomainError("STORE-0005", "Immutable object already differs", 409)
-        self._remove_proven_corrupt_generation(key, body, response, observed)
         raise DomainError("VERIFY-0010", "Stored object checksum differs", 422)
-
-    def _remove_proven_corrupt_generation(self, key, body, put_response, observed):
-        """Delete the generation this PUT created only when it is provably corrupt.
-
-        A key-only delete after a differing read could remove a concurrent
-        writer's verified replacement, or intact bytes behind a damaged read.
-        This therefore abstains, leaving the residue for the caller's
-        VERIFY-0010 to report, unless every condition holds:
-
-        * the provider is declared to enforce ``If-Match`` on DELETE, so the
-          removal is atomic for one exact generation (off by default);
-        * the PUT and the read return the same strong ETag, so the read observed
-          the generation this request created and not a replacement;
-        * the read bytes hash (MD5) to that ETag, so the read is undamaged and the
-          ETag is a content digest (multipart and encrypted ETags never match);
-        * that digest differs from the MD5 of the bytes sent, so the provider
-          itself reports stored content other than this request's body.
-
-        Only a 200/204 answer to the conditional DELETE removes anything; 412,
-        any other status or a transport error leaves the object in place.  The
-        outcome never changes the verification failure the caller sees.
-        """
-
-        if not self.conditional_delete:
-            return False
-        created = _strong_md5_etag(put_response.headers.get("etag"))
-        if created is None or _strong_md5_etag(observed.headers.get("etag")) != created:
-            return False
-        if hashlib.md5(observed.body, usedforsecurity=False).hexdigest() != created:
-            return False
-        if hashlib.md5(body, usedforsecurity=False).hexdigest() == created:
-            return False
-        try:
-            response = self.client.delete(key, if_match=f'"{created}"')
-        except Exception:
-            return False
-        return response.status in {200, 204}
 
     def get(self, locator, expected_sha256, expected_size):
         key = self._key(locator)

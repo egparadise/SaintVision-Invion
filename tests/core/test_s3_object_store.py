@@ -166,33 +166,6 @@ def _md5(data):
 
 
 TRUNCATED = BODY[:7]
-CORRUPT_ETAG = f'"{_md5(TRUNCATED)}"'
-INTACT_ETAG = f'"{_md5(BODY)}"'
-
-
-class EvidenceClient(FakeClient):
-    """Fake whose PUT/GET/DELETE answers carry ETags and record If-Match."""
-
-    def __init__(self, put_etag, read_etag, read_body, delete_status=204, read_meta=SHA):
-        super().__init__()
-        self.put_response = HttpResponse(200, {"ETag": put_etag} if put_etag else {}, b"")
-        headers = {"x-amz-meta-content-sha256": read_meta}
-        if read_etag:
-            headers["ETag"] = read_etag
-        self.get_response = HttpResponse(200, headers, read_body)
-        self.delete_response = HttpResponse(delete_status, {}, b"")
-
-    def delete(self, key, if_match=None):
-        self.calls.append(("DELETE", key, if_match))
-        return self.delete_response
-
-
-def conditional(client):
-    return S3Objects("s3-compatible-v1", "product", client, conditional_delete=True)
-
-
-def deletes(client):
-    return [call for call in client.calls if call[0] == "DELETE"]
 
 
 def verify_failure(provider):
@@ -201,57 +174,21 @@ def verify_failure(provider):
     assert (error.value.code, error.value.status, error.value.retryable) == ("VERIFY-0010", 422, False)
 
 
-def test_proven_corrupt_generation_is_removed_only_by_a_conditional_delete():
-    client = EvidenceClient(CORRUPT_ETAG, CORRUPT_ETAG, TRUNCATED)
-    verify_failure(conditional(client))
-    assert deletes(client) == [("DELETE", LOCATOR, CORRUPT_ETAG)]
-
-
 @pytest.mark.parametrize(
-    ("put_etag", "read_etag", "read_body", "read_meta"),
+    "readback",
     [
-        # A concurrent writer's verified replacement is read: other generation.
-        pytest.param(CORRUPT_ETAG, INTACT_ETAG, BODY[:-1] + b"?", SHA, id="replacement-generation"),
-        # Intact stored bytes behind a damaged read: the read does not hash to the ETag.
-        pytest.param(INTACT_ETAG, INTACT_ETAG, TRUNCATED, SHA, id="damaged-read-of-intact-bytes"),
-        # The provider reports it stored exactly the bytes sent; only metadata differs.
-        pytest.param(INTACT_ETAG, INTACT_ETAG, BODY, "0" * 64, id="stored-bytes-equal-sent"),
-        pytest.param(None, CORRUPT_ETAG, TRUNCATED, SHA, id="put-without-etag"),
-        pytest.param(CORRUPT_ETAG, None, TRUNCATED, SHA, id="read-without-etag"),
-        pytest.param('W/' + CORRUPT_ETAG, 'W/' + CORRUPT_ETAG, TRUNCATED, SHA, id="weak-etag"),
-        pytest.param('"' + "a" * 32 + '-2"', '"' + "a" * 32 + '-2"', TRUNCATED, SHA, id="multipart-etag"),
-        pytest.param('"' + "b" * 32 + '"', '"' + "b" * 32 + '"', TRUNCATED, SHA, id="non-content-etag"),
+        HttpResponse(200, {"x-amz-meta-content-sha256": SHA, "ETag": f'"{_md5(TRUNCATED)}"'}, TRUNCATED),
+        HttpResponse(200, {"x-amz-meta-content-sha256": "0" * 64, "ETag": f'"{_md5(BODY)}"'}, BODY),
     ],
+    ids=["truncated-body", "metadata-digest"],
 )
-def test_without_reliable_evidence_the_put_abstains_and_still_fails(put_etag, read_etag, read_body, read_meta):
-    client = EvidenceClient(put_etag, read_etag, read_body, read_meta=read_meta)
-    verify_failure(conditional(client))
-    assert deletes(client) == []
-
-
-def test_without_declared_conditional_delete_the_put_abstains():
-    client = EvidenceClient(CORRUPT_ETAG, CORRUPT_ETAG, TRUNCATED)
+def test_published_mismatch_abstains_from_any_delete(readback):
+    # No read or ETag proves which writer owns the stored generation, so the
+    # put never deletes; VERIFY-0010 reports the residue instead.
+    client = FakeClient()
+    client.get_response = readback
     verify_failure(store(client))
-    assert deletes(client) == []
-
-
-@pytest.mark.parametrize("status", [412, 500, 403])
-def test_a_refused_conditional_delete_leaves_the_failure_unchanged(status):
-    client = EvidenceClient(CORRUPT_ETAG, CORRUPT_ETAG, TRUNCATED, delete_status=status)
-    verify_failure(conditional(client))
-    assert deletes(client) == [("DELETE", LOCATOR, CORRUPT_ETAG)]
-
-
-def test_a_cleanup_transport_error_does_not_mask_the_verification_failure():
-    client = EvidenceClient(CORRUPT_ETAG, CORRUPT_ETAG, TRUNCATED)
-
-    def delete(key, if_match=None):
-        client.calls.append(("DELETE", key, if_match))
-        raise OSError("delete transport down")
-
-    client.delete = delete
-    verify_failure(conditional(client))
-    assert len(deletes(client)) == 1
+    assert client.calls == [("PUT", LOCATOR, BODY, SHA), ("GET", LOCATOR)]
 
 
 @pytest.mark.parametrize(
@@ -259,7 +196,7 @@ def test_a_cleanup_transport_error_does_not_mask_the_verification_failure():
     ids=["500", "404", "raises"],
 )
 def test_an_unavailable_read_stays_retryable_unavailable_and_never_deletes(read):
-    client = EvidenceClient(CORRUPT_ETAG, CORRUPT_ETAG, TRUNCATED)
+    client = FakeClient()
     if isinstance(read, BaseException):
         def get(key):
             client.calls.append(("GET", key))
@@ -268,24 +205,20 @@ def test_an_unavailable_read_stays_retryable_unavailable_and_never_deletes(read)
     else:
         client.get_response = read
     with pytest.raises(DomainError) as error:
-        conditional(client).put(LOCATOR, BODY, SHA)
+        store(client).put(LOCATOR, BODY, SHA)
     assert (error.value.code, error.value.retryable) == ("STORE-0001", True)
-    assert deletes(client) == []
-
-
-def test_conditional_delete_must_be_declared_as_a_bool():
-    with pytest.raises(ValueError):
-        S3Objects("s3-compatible-v1", "product", FakeClient(), conditional_delete="yes")
+    assert "DELETE" not in [call[0] for call in client.calls]
 
 
 class ConditionalStore:
-    """In-memory provider enforcing If-None-Match on PUT and If-Match on DELETE."""
+    """In-memory provider honouring If-None-Match: * with content ETags."""
 
     def __init__(self, truncate_first):
         self.objects = {}
         self.truncate = truncate_first
+        self.deletes = []
 
-    def _etag(self, key):
+    def etag(self, key):
         return f'"{_md5(self.objects[key].body)}"'
 
     def put(self, key, body, digest):
@@ -294,35 +227,60 @@ class ConditionalStore:
         stored = body[:7] if self.truncate else body
         self.truncate = False
         self.objects[key] = HttpResponse(200, {"x-amz-meta-content-sha256": digest}, stored)
-        return HttpResponse(200, {"ETag": self._etag(key)}, b"")
+        return HttpResponse(200, {"ETag": self.etag(key)}, b"")
 
     def get(self, key):
         if key not in self.objects:
             return HttpResponse(404, {}, b"")
         stored = self.objects[key]
-        return HttpResponse(200, {**stored.headers, "ETag": self._etag(key)}, stored.body)
+        return HttpResponse(200, {**stored.headers, "ETag": self.etag(key)}, stored.body)
 
     def head(self, key):
         return HttpResponse(200 if key in self.objects else 404, {}, b"")
 
-    def delete(self, key, if_match=None):
-        if key in self.objects and if_match is not None and if_match != self._etag(key):
-            return HttpResponse(412, {}, b"")
+    def delete(self, key, *args, **kwargs):
+        self.deletes.append(key)
         self.objects.pop(key, None)
         return HttpResponse(204, {}, b"")
 
 
-def test_a_retry_succeeds_once_a_proven_corrupt_generation_is_removed():
-    provider = conditional(ConditionalStore(truncate_first=True))
+def test_a_later_verified_writer_with_the_same_bytes_and_etag_survives():
+    # Codex reproduction on 9dedae3d: this request's PUT stored truncated bytes;
+    # before its cleanup another actor removed them and a later writer
+    # published identical bytes, verified its own read and so owns them.  The
+    # ETag matches what this request observed, so an ETag-conditioned DELETE
+    # would remove the later writer's object.  Nothing may be deleted.
+    client = ConditionalStore(truncate_first=True)
+    provider = store(client)
+    later = store(client)
+    truncated_sha = hashlib.sha256(TRUNCATED).hexdigest()
+    observed_etags = []
+    original_get = client.get
+
+    def get_then_replace(key):
+        observed = original_get(key)
+        observed_etags.append(observed.headers.get("etag"))
+        client.get = original_get
+        client.objects.pop(key)
+        later.put(LOCATOR, TRUNCATED, truncated_sha)
+        return observed
+
+    client.get = get_then_replace
     verify_failure(provider)
-    assert not provider.exists(LOCATOR)
-    provider.put(LOCATOR, BODY, SHA)
-    assert provider.get(LOCATOR, SHA, len(BODY)) == BODY
+
+    assert client.deletes == []
+    assert observed_etags == [client.etag(LOCATOR)]
+    assert later.get(LOCATOR, truncated_sha, len(TRUNCATED)) == TRUNCATED
+    # A retry of the original body meets the later writer's immutable object:
+    # an honest conflict, never a success and never a delete.
+    with pytest.raises(DomainError) as error:
+        provider.put(LOCATOR, BODY, SHA)
+    assert error.value.code == "STORE-0005"
+    assert client.deletes == []
+    assert later.get(LOCATOR, truncated_sha, len(TRUNCATED)) == TRUNCATED
 
 
-def test_without_conditional_delete_the_corrupt_residue_stays_and_blocks_a_retry():
-    # Abstaining is the honest default: the residue is left for the caller to
-    # report and the retry is refused rather than silently papered over.
+def test_own_corrupt_residue_stays_and_a_retry_is_an_honest_conflict():
     client = ConditionalStore(truncate_first=True)
     provider = store(client)
     verify_failure(provider)
@@ -330,55 +288,30 @@ def test_without_conditional_delete_the_corrupt_residue_stays_and_blocks_a_retry
     with pytest.raises(DomainError) as error:
         provider.put(LOCATOR, BODY, SHA)
     assert error.value.code == "STORE-0005"
-
-
-def test_a_replacement_written_after_the_read_survives_the_conditional_delete():
-    client = ConditionalStore(truncate_first=True)
-    provider = conditional(client)
-    original_get = client.get
-
-    def get_then_replace(key):
-        observed = original_get(key)
-        # Another actor removes the corrupt object and publishes verified bytes
-        # between this request's read and its cleanup.
-        client.objects.pop(key)
-        client.objects[key] = HttpResponse(200, {"x-amz-meta-content-sha256": SHA}, BODY)
-        return observed
-
-    client.get = get_then_replace
-    verify_failure(provider)
-    assert client.objects[LOCATOR].body == BODY
+    assert client.deletes == []
 
 
 def test_an_existing_object_survives_a_conflicting_put_in_the_conditional_store():
     client = ConditionalStore(truncate_first=False)
-    provider = conditional(client)
+    provider = store(client)
     provider.put(LOCATOR, BODY, SHA)
     different = b"a different immutable byte string"
     with pytest.raises(DomainError) as error:
         provider.put(LOCATOR, different, hashlib.sha256(different).hexdigest())
     assert error.value.code == "STORE-0005"
     assert provider.get(LOCATOR, SHA, len(BODY)) == BODY
+    assert client.deletes == []
 
 
-def test_delete_signs_the_if_match_precondition():
-    calls = []
+def test_put_has_no_delete_path_and_the_client_no_conditional_delete():
+    import inspect
 
-    class Transport:
-        def request(self, method, url, headers, body):
-            calls.append((method, dict(headers)))
-            return HttpResponse(204, {}, b"")
+    from inv import s3_client, s3_object_store
 
-    client = S3Client(
-        S3Config("https://objects.example", "bucket", "AKIDEXAMPLE", "secret", "us-east-1"),
-        transport=Transport(),
-    )
-    client.delete("a/b", if_match=CORRUPT_ETAG)
-    client.delete("a/b")
-    (_, conditional_headers), (_, plain_headers) = calls
-    assert conditional_headers["if-match"] == CORRUPT_ETAG
-    assert "if-match;" in conditional_headers["authorization"] or "if-match," in conditional_headers["authorization"]
-    assert "if-match" not in plain_headers
+    put_source = inspect.getsource(s3_object_store.S3Objects.put)
+    assert "delete" not in put_source
+    assert "conditional_delete" not in inspect.getsource(s3_object_store)
+    assert "if_match" not in inspect.getsource(s3_client)
 
 
 @pytest.mark.parametrize("damage", ["body", "metadata", "size"])
