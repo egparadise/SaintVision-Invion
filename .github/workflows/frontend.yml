@@ -613,6 +613,7 @@ jobs:
         with:
           artifact-ids: ${{ env.RELEASE_ARTIFACT_ID }}
           path: .work/portal-release-download
+          merge-multiple: true
 
       - name: Read current-run artifact metadata
         env:
