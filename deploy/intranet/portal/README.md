@@ -151,6 +151,30 @@ bash deploy/intranet/portal/portal-load-release.sh \
   --verify-only
 ```
 
+기존 v1 Evidence와 위 호출 형식은 그대로 지원한다. 새로운 서명된 rollback 후보는 아래 v2 절차를 사용한다.
+
+### 서명된 rollback 후보 선택
+
+Frontend Build & Test를 대상 source branch에서 `workflow_dispatch`로 실행하고 의도한 후보의 `release_id`(예: `RC.1`)를 입력한다. 일반 PR/push job에는 서명 권한이 없으며, dispatch에서 producer가 성공하고 `release_id`가 명시된 경우에만 별도 attestation job이 Sigstore bundle을 만든다. 이 서명은 CI provenance이며 운영자 인수나 운영자 대신 서명하는 행위가 아니다.
+
+같은 producing run에서 unsigned package artifact의 `portal-image.tar`와 signed artifact의 `portal-release-evidence.json` 및 Sigstore bundle을 받는다. v2 Evidence는 tarball SHA-256, Docker config image ID, release ID, producing run/attempt, repository, workflow, source SHA/ref, 원본 Actions artifact digest와 만료 시각을 결속한다. 만료된 artifact는 서명이 유효하더라도 거부된다.
+
+```bash
+bash deploy/intranet/portal/portal-load-release.sh \
+  --evidence /path/to/signed/portal-release-evidence.json \
+  --bundle /path/to/signed/portal-release-evidence.bundle.json \
+  --tar /path/to/package/portal-image.tar \
+  --release-id RC.1 \
+  --expected-code-sha <intended-40-hex-source-sha> \
+  --expected-run-id <intended-producing-run-id> \
+  --expected-ref refs/heads/<intended-branch> \
+  --verify-only
+```
+
+`--release-id`와 `--expected-*`는 각각 독립적인 exact-match 선택 조건이다. 후보, source, run 또는 ref가 하나라도 일치하지 않으면, bundle이 없거나, Evidence bytes가 서명 subject와 일치하지 않으면 Docker load 전에 거부한다. v2 Evidence를 bundle 없이 v1처럼 전달하는 downgrade도 거부한다. 기존 v1 caller는 새 옵션 없이 동일하게 동작하지만, 그 경로는 서명된 rollback 후보 인수 증거로 사용하지 않는다.
+
+`--verify-only`를 빼면 검증된 image ID만 기존 `portal-up.sh`로 전달된다. preflight canary와 production swap/rollback 정책은 기존과 같으며, 실제 Node 2 실행은 별도 승인과 실측 Evidence가 필요하다.
+
 
 ---
 

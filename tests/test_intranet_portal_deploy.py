@@ -1786,7 +1786,7 @@ def test_behavioral_load_release_invalid_schema_version_rejected():
     tar_file.write_bytes(b"dummy tar content")
 
     payload = {
-        "schemaVersion": "2.0.0",
+        "schemaVersion": "3.0.0",
         "codeSha": "a" * 40,
         "imageId": "sha256:" + "b" * 64,
         "tarSha256": "c" * 64,
@@ -1798,7 +1798,7 @@ def test_behavioral_load_release_invalid_schema_version_rejected():
     res = subprocess.run([bash_path, script_posix, "--evidence", to_posix_path(ev_file), "--tar", to_posix_path(tar_file)],
                          capture_output=True, text=True, encoding="utf-8")
     assert res.returncode == 1
-    assert "Unsupported schemaVersion: 2.0.0" in res.stderr
+    assert "Unsupported schemaVersion: 3.0.0" in res.stderr
     shutil.rmtree(temp_dir, ignore_errors=True)
 
 
