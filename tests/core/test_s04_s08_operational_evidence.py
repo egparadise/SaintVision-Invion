@@ -554,7 +554,7 @@ def _altered(evidence, key, alter):
 
 def _row(**changes):
     def alter(observations, key):
-        observations[key] = {**RESIDUAL_DEFAULTS[key], **changes}
+        observations[key] = {**PINNED_DEFAULTS[key], **changes}
 
     return alter
 
@@ -650,6 +650,103 @@ def test_historical_receipts_still_validate_and_round_trip(receipt, tmp_path):
     "alteration", ["pass-with-metrics", "fail-with-metrics", "edited-reason", "missing-row"]
 )
 def test_altered_historical_receipts_are_refused(writer, key, alteration, tmp_path):
+    receipt = next(
+        r
+        for r in HISTORICAL["receipts"]
+        if r["writerRevision"] == writer and r["name"] == "c1-clean"
+    )
+    collector.validate_evidence(deepcopy(receipt["evidence"]))
+    evidence = _altered(receipt["evidence"], key, _ALTERATIONS[alteration])
+    _rejected_by_both(evidence, tmp_path / "out", key)
+
+
+# O7 and O8.  The criteria measure O7 with tools/collect_rls_evidence.py, whose
+# output this collector neither runs nor binds, and make O8 record-only (never
+# done evidence) from two snapshots this collector never reads.  Every writer
+# revision emitted both rows only from ``default_unobserved()``.  Before they
+# were pinned, any status, metrics, an edited reason, an extra claim or a
+# missing row validated and was written, including an O8 MEASURED_PASS, which
+# the criteria forbid outright.
+
+SOURCE_BOUNDARY_DEFAULTS = {
+    "O7": {
+        "status": "NOT_OBSERVED",
+        "reason": "collect_rls_evidence output is not bound to this snapshot",
+    },
+    "O8": {
+        "status": "NOT_OBSERVED",
+        "reason": "two-point audit/grant snapshots were not supplied; O8 is record-only",
+    },
+}
+PINNED_DEFAULTS = {**RESIDUAL_DEFAULTS, **SOURCE_BOUNDARY_DEFAULTS}
+
+
+def test_o7_o8_are_pinned_and_only_o7_is_required():
+    assert set(SOURCE_BOUNDARY_DEFAULTS) <= set(collector.UNSOURCED_OBSERVATIONS)
+    assert "O7" in collector.REQUIRED_OBSERVATIONS
+    assert "O8" not in collector.REQUIRED_OBSERVATIONS
+    for key, row in SOURCE_BOUNDARY_DEFAULTS.items():
+        assert collector.default_unobserved()[key] == row
+        assert _evidence()["observations"][key] == row
+
+
+@pytest.mark.parametrize(
+    ("key", "status"),
+    [
+        (key, status)
+        for key, row in SOURCE_BOUNDARY_DEFAULTS.items()
+        for status in STATUSES
+        if status != row["status"]
+    ],
+)
+def test_o7_o8_refuse_every_other_status(key, status, tmp_path):
+    evidence = _altered(_evidence(), key, _row(status=status))
+    _rejected_by_both(evidence, tmp_path / "out", f"{key} must remain exactly")
+
+
+@pytest.mark.parametrize("key", SOURCE_BOUNDARY_DEFAULTS)
+@pytest.mark.parametrize("alteration", _ALTERATIONS)
+def test_o7_o8_refuse_unsupported_claims(key, alteration, tmp_path):
+    evidence = _altered(_evidence(), key, _ALTERATIONS[alteration])
+    _rejected_by_both(evidence, tmp_path / "out", key)
+
+
+def test_fabricated_o8_pass_is_refused_although_it_leaves_the_verdict_unchanged(tmp_path):
+    evidence = _evidence()
+    altered = _altered(
+        evidence,
+        "O8",
+        _row(
+            status="MEASURED_PASS",
+            metrics={"netChangeCount": 0, "grantSnapshot": "INSERT only"},
+        ),
+    )
+    assert altered["verdict"] == evidence["verdict"]
+    _rejected_by_both(altered, tmp_path / "out", "O8 must remain exactly")
+
+
+@pytest.mark.parametrize("key", SOURCE_BOUNDARY_DEFAULTS)
+def test_o7_o8_in_the_supported_shape_are_written(key, tmp_path):
+    evidence = _altered(_evidence(), key, _row())
+    json_path, md_path = collector.write_evidence(evidence, tmp_path, "receipt")
+    receipt = json.loads(json_path.read_text(encoding="utf-8"))
+    collector.validate_evidence(receipt)
+    assert receipt["observations"][key] == SOURCE_BOUNDARY_DEFAULTS[key]
+    assert SOURCE_BOUNDARY_DEFAULTS[key]["reason"] in md_path.read_text(encoding="utf-8")
+
+
+def test_historical_receipts_carry_the_o7_o8_defaults():
+    for receipt in HISTORICAL["receipts"]:
+        for key, row in SOURCE_BOUNDARY_DEFAULTS.items():
+            assert receipt["evidence"]["observations"][key] == row
+
+
+@pytest.mark.parametrize("writer", WRITERS)
+@pytest.mark.parametrize("key", SOURCE_BOUNDARY_DEFAULTS)
+@pytest.mark.parametrize(
+    "alteration", ["pass-with-metrics", "fail-with-metrics", "edited-reason", "missing-row"]
+)
+def test_altered_historical_o7_o8_rows_are_refused(writer, key, alteration, tmp_path):
     receipt = next(
         r
         for r in HISTORICAL["receipts"]

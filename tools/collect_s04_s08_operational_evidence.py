@@ -387,22 +387,29 @@ def build_evidence(
     return evidence
 
 
-# Required criteria with no measurement source in this collector.  Every
-# collector revision, 0d37a610 through 19c095c7, built them only from
+# Criteria with no measurement source in this collector.  Every collector
+# revision, 0d37a610 through 19c095c7, built them only from
 # ``default_unobserved()`` (``build_evidence`` overwrites O1 and O3 alone), so
 # every genuine row is exactly that entry: ``status`` and ``reason`` only, text
 # unchanged since the first revision.  Anything else, such as another status,
 # a ``metrics`` object or an edited reason claiming a result, is fabricated.
 #   O2  broker redelivery / E1 effect identity    O4  request fingerprint producer
 #   O5  physical Node resume (G-19/G-24)          O6  audited disposition command
+#   O7  collect_rls_evidence output, not bound    O8  two-point snapshots, not read
 #   O8' continuous audit/change-feed source       O9  traceId denial probe
 #   O10 D1 retention / D5 deletion executor       O11 backup G-21, D6 RPO/RTO
 #   O12 PITR/off-device drill G-22                O13 product GC cycle, G-20 pins
+# O7 is measured by tools/collect_rls_evidence.py in its own receipt; nothing
+# here runs or binds that output to this snapshot.  O8 is record-only under the
+# criteria (never done evidence, so never MEASURED_PASS) and is not required,
+# but this collector never reads the two snapshots, so its row is pinned too.
 UNSOURCED_OBSERVATIONS = (
     "O2",
     "O4",
     "O5",
     "O6",
+    "O7",
+    "O8",
     "O8_PRIME",
     "O9",
     "O10",
