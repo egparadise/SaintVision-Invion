@@ -816,6 +816,127 @@ MEASURED_EVALUATORS = {
 #: Observations whose numeric fields are counts or a bound in seconds.
 COUNT_OBSERVATIONS = ("O2", "O6", "O14")
 
+#: Version-1 records written before 65f330a8, under the same schema version.
+#: The v1 writer (63123265) left out of three branches the inputs it had
+#: already established before reaching them; each entry is the exact v1 field
+#: set of such a branch and those established inputs.  A v1 record is accepted
+#: only if, together with them, it is exactly what the current evaluator
+#: produces -- so it carries the same counts and label the v1 writer could have
+#: written.  The established inputs are used for that check only and are never
+#: added to the record.  No MEASURED_PASS shape changed, so no pass is read here.
+V1_SHAPES: dict[str, tuple[tuple[frozenset[str], Any], ...]] = {
+    "O2": (
+        # accounting failure: reached only after the registered seed matched
+        (
+            frozenset({"status", "reason", "sampled", "verified", "mismatched", "errored"}),
+            lambda record: {"sampleSeed": O2_SAMPLE_SEED},
+        ),
+        # mismatch or rebuild failure: same precondition
+        (
+            frozenset(
+                {"status", "reason", "sampled", "verified", "mismatched", "errored",
+                 "minimumSample"}
+            ),
+            lambda record: {"sampleSeed": O2_SAMPLE_SEED},
+        ),
+        # below the minimum sample: reached only with the registered seed, the
+        # accounting adding up and no mismatch or error, i.e. verified == sampled
+        (
+            frozenset({"status", "reason", "sampled", "minimumSample"}),
+            lambda record: {
+                "sampleSeed": O2_SAMPLE_SEED,
+                "verified": record["sampled"],
+                "mismatched": 0,
+                "errored": 0,
+            },
+        ),
+    ),
+    "O6": (
+        # below the minimum sample: reached only when matched == sampled
+        (
+            frozenset({"status", "reason", "sampled", "excludedTruncated", "minimumSample"}),
+            lambda record: {"matched": record["sampled"], "mismatched": 0},
+        ),
+    ),
+}
+
+#: Migration 0054 expects the CHECK and the FK validated (EXPECTED_CHECK[2] and
+#: EXPECTED_FK[-1] are True) and declares exactly one non-owner UPDATE grantee.
+#: The reader compares whole tuples, so "matches expected" implies "present"
+#: and "validated".  tests pin these to the migration.
+O11_EXPECTED_VALIDATED = True
+O11_EXPECTED_GRANTEE_COUNT = 1
+O11_BOOLEAN_FIELDS = (
+    "checkPresent",
+    "checkMatchesExpected",
+    "fkPresent",
+    "fkMatchesExpected",
+    "updateGranteesMatchExpected",
+    "publicUpdateGrant",
+)
+_HEX64 = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _o11_consistent(observation: dict[str, Any]) -> None:
+    """Refuse an O11' record that no read of the database could produce."""
+
+    for name in O11_BOOLEAN_FIELDS:
+        if type(observation.get(name)) is not bool:
+            raise ValueError(f"O11_PRIME.{name} must be a boolean")
+    for prefix in ("check", "fk"):
+        present = observation[f"{prefix}Present"]
+        validated = observation.get(f"{prefix}Validated")
+        matches = observation[f"{prefix}MatchesExpected"]
+        if present and type(validated) is not bool:
+            raise ValueError(f"O11_PRIME.{prefix}Validated must be read when the constraint exists")
+        if not present and (validated is not None or matches):
+            raise ValueError(f"O11_PRIME {prefix} constraint is absent yet described as read")
+        if matches and validated is not O11_EXPECTED_VALIDATED:
+            raise ValueError(
+                f"O11_PRIME {prefix} cannot match migration 0054 without being validated"
+            )
+    count = observation.get("nonOwnerUpdateGrantCount")
+    if type(count) is not int or count < 0:
+        raise ValueError("O11_PRIME.nonOwnerUpdateGrantCount must be a non-negative integer")
+    observed = observation.get("updateGranteesSha256")
+    expected = observation.get("expectedUpdateGranteesSha256")
+    for name, digest in (
+        ("updateGranteesSha256", observed),
+        ("expectedUpdateGranteesSha256", expected),
+    ):
+        if not isinstance(digest, str) or not _HEX64.fullmatch(digest):
+            raise ValueError(f"O11_PRIME.{name} must be a sha256 digest")
+    grantees_match = observation["updateGranteesMatchExpected"]
+    if grantees_match != (observed == expected):
+        raise ValueError("O11_PRIME grantee match contradicts the recorded grantee digests")
+    if grantees_match and (
+        count != O11_EXPECTED_GRANTEE_COUNT or observation["publicUpdateGrant"]
+    ):
+        raise ValueError("O11_PRIME grantee match contradicts the recorded grant summary")
+    if observation["publicUpdateGrant"] and count < 1:
+        raise ValueError("O11_PRIME records a PUBLIC grant without any grantee")
+
+
+def _o14_consistent(observation: dict[str, Any]) -> None:
+    """Stale and unmatched rows are disjoint subsets of the verified rows."""
+
+    verified = observation.get("verifiedRows", 0)
+    subset = observation.get("staleRows", 0) + observation.get("unmatchedRows", 0)
+    if subset > verified:
+        raise ValueError("O14 stale and unmatched rows cannot exceed the verified rows")
+    if "maxAgeSeconds" in observation and observation["maxAgeSeconds"] <= 0:
+        raise ValueError("O14.maxAgeSeconds must be a positive bound")
+
+
+def _matches_v1_record(key: str, observation: dict[str, Any], evaluate: Any) -> bool:
+    # No v1 field set contains the pass-only fields (sampleOrder, scope), so a
+    # completed v1 record can never be a fixed point labelled MEASURED_PASS.
+    for fields, established in V1_SHAPES.get(key, ()):
+        if set(observation) == fields:
+            completed = {**observation, **established(observation)}
+            return evaluate(completed) == completed
+    return False
+
 
 def _bind_to_evaluator(key: str, observation: Any) -> None:
     """A measured label must be exactly what its evaluator makes of its counts.
@@ -825,7 +946,8 @@ def _bind_to_evaluator(key: str, observation: Any) -> None:
     not follow from the recorded counts -- a bare MEASURED_PASS with no sample,
     a pass below the pre-registered minimum, a failure whose counts pass, or a
     NOT_OBSERVED hiding a measurable result -- is therefore refused.  The one
-    record without counts is the evaluator's own "not read" output.
+    record without counts is the evaluator's own "not read" output; records of
+    the v1 writer are read through ``V1_SHAPES``.
     """
 
     if not isinstance(observation, dict):
@@ -839,20 +961,30 @@ def _bind_to_evaluator(key: str, observation: Any) -> None:
     evaluate = globals()[MEASURED_EVALUATORS[key]]
     if observation == evaluate(None):
         return
+    if key == "O11_PRIME":
+        _o11_consistent(observation)
+    if key == "O14":
+        _o14_consistent(observation)
     try:
         reproduced = evaluate(observation)
+        if reproduced == observation or _matches_v1_record(key, observation, evaluate):
+            return
     except (TypeError, ValueError):
         raise ValueError(f"{key} counts are not readable as counts") from None
-    if reproduced != observation:
-        raise ValueError(
-            f"{key} label is not what its evaluator produces from the recorded counts"
-        )
+    raise ValueError(
+        f"{key} label is not what its evaluator produces from the recorded counts"
+    )
 
 
 def validate_evidence(evidence: dict[str, Any]) -> None:
-    # Checked before the shared validator reads ``status`` from each record, so
-    # a record that is not an object is refused as a defect, not a crash.
-    for key, item in (evidence.get("observations") or {}).items():
+    # Checked before the shared validator reads the containers, so malformed
+    # evidence is refused as a defect, not a crash.
+    if not isinstance(evidence, dict):
+        raise ValueError("evidence must be an object")
+    observations = evidence.get("observations")
+    if not isinstance(observations, dict):
+        raise ValueError("observations must be an object keyed by observation")
+    for key, item in observations.items():
         if not isinstance(item, dict):
             raise ValueError(f"{key} must be an observation object")
     validate_common(
@@ -867,7 +999,6 @@ def validate_evidence(evidence: dict[str, Any]) -> None:
     )
     if evidence.get("taskIds") != ["S09-DB", "S10-DB", "S10-ST"]:
         raise ValueError("taskIds must name the three judged tasks")
-    observations = evidence.get("observations") or {}
     if set(observations) != set(REQUIRED_OBSERVATIONS):
         raise ValueError("every registered observation must be present")
     if evidence.get("measuredHere") != ["O2", "O6", "O11_PRIME", "O14"]:
