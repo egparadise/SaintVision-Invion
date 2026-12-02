@@ -143,6 +143,177 @@ def test_conditional_put_conflict_preserves_existing_bytes_and_is_not_success():
     assert [call[0] for call in client.calls] == ["PUT", "GET"]
 
 
+@pytest.mark.parametrize(
+    "outcome",
+    [HttpResponse(409, {}, b""), HttpResponse(503, {}, b""), TimeoutError("ambiguous")],
+    ids=["409", "503", "timeout"],
+)
+def test_unpublished_put_never_deletes_the_differing_existing_object(outcome):
+    client = FakeClient()
+    if isinstance(outcome, BaseException):
+        client.put_error = outcome
+    else:
+        client.put_response = outcome
+    different = b"bytes that lost the immutable race"
+    with pytest.raises(DomainError) as error:
+        store(client).put(LOCATOR, different, hashlib.sha256(different).hexdigest())
+    assert error.value.code == "STORE-0005"
+    assert "DELETE" not in [call[0] for call in client.calls]
+
+
+def _md5(data):
+    return hashlib.md5(data, usedforsecurity=False).hexdigest()
+
+
+TRUNCATED = BODY[:7]
+
+
+def verify_failure(provider):
+    with pytest.raises(DomainError) as error:
+        provider.put(LOCATOR, BODY, SHA)
+    assert (error.value.code, error.value.status, error.value.retryable) == ("VERIFY-0010", 422, False)
+
+
+@pytest.mark.parametrize(
+    "readback",
+    [
+        HttpResponse(200, {"x-amz-meta-content-sha256": SHA, "ETag": f'"{_md5(TRUNCATED)}"'}, TRUNCATED),
+        HttpResponse(200, {"x-amz-meta-content-sha256": "0" * 64, "ETag": f'"{_md5(BODY)}"'}, BODY),
+    ],
+    ids=["truncated-body", "metadata-digest"],
+)
+def test_published_mismatch_abstains_from_any_delete(readback):
+    # No read or ETag proves which writer owns the stored generation, so the
+    # put never deletes; VERIFY-0010 reports the residue instead.
+    client = FakeClient()
+    client.get_response = readback
+    verify_failure(store(client))
+    assert client.calls == [("PUT", LOCATOR, BODY, SHA), ("GET", LOCATOR)]
+
+
+@pytest.mark.parametrize(
+    "read", [HttpResponse(500, {}, b""), HttpResponse(404, {}, b""), OSError("read down")],
+    ids=["500", "404", "raises"],
+)
+def test_an_unavailable_read_stays_retryable_unavailable_and_never_deletes(read):
+    client = FakeClient()
+    if isinstance(read, BaseException):
+        def get(key):
+            client.calls.append(("GET", key))
+            raise read
+        client.get = get
+    else:
+        client.get_response = read
+    with pytest.raises(DomainError) as error:
+        store(client).put(LOCATOR, BODY, SHA)
+    assert (error.value.code, error.value.retryable) == ("STORE-0001", True)
+    assert "DELETE" not in [call[0] for call in client.calls]
+
+
+class ConditionalStore:
+    """In-memory provider honouring If-None-Match: * with content ETags."""
+
+    def __init__(self, truncate_first):
+        self.objects = {}
+        self.truncate = truncate_first
+        self.deletes = []
+
+    def etag(self, key):
+        return f'"{_md5(self.objects[key].body)}"'
+
+    def put(self, key, body, digest):
+        if key in self.objects:
+            return HttpResponse(412, {}, b"")
+        stored = body[:7] if self.truncate else body
+        self.truncate = False
+        self.objects[key] = HttpResponse(200, {"x-amz-meta-content-sha256": digest}, stored)
+        return HttpResponse(200, {"ETag": self.etag(key)}, b"")
+
+    def get(self, key):
+        if key not in self.objects:
+            return HttpResponse(404, {}, b"")
+        stored = self.objects[key]
+        return HttpResponse(200, {**stored.headers, "ETag": self.etag(key)}, stored.body)
+
+    def head(self, key):
+        return HttpResponse(200 if key in self.objects else 404, {}, b"")
+
+    def delete(self, key, *args, **kwargs):
+        self.deletes.append(key)
+        self.objects.pop(key, None)
+        return HttpResponse(204, {}, b"")
+
+
+def test_a_later_verified_writer_with_the_same_bytes_and_etag_survives():
+    # Codex reproduction on 9dedae3d: this request's PUT stored truncated bytes;
+    # before its cleanup another actor removed them and a later writer
+    # published identical bytes, verified its own read and so owns them.  The
+    # ETag matches what this request observed, so an ETag-conditioned DELETE
+    # would remove the later writer's object.  Nothing may be deleted.
+    client = ConditionalStore(truncate_first=True)
+    provider = store(client)
+    later = store(client)
+    truncated_sha = hashlib.sha256(TRUNCATED).hexdigest()
+    observed_etags = []
+    original_get = client.get
+
+    def get_then_replace(key):
+        observed = original_get(key)
+        observed_etags.append(observed.headers.get("etag"))
+        client.get = original_get
+        client.objects.pop(key)
+        later.put(LOCATOR, TRUNCATED, truncated_sha)
+        return observed
+
+    client.get = get_then_replace
+    verify_failure(provider)
+
+    assert client.deletes == []
+    assert observed_etags == [client.etag(LOCATOR)]
+    assert later.get(LOCATOR, truncated_sha, len(TRUNCATED)) == TRUNCATED
+    # A retry of the original body meets the later writer's immutable object:
+    # an honest conflict, never a success and never a delete.
+    with pytest.raises(DomainError) as error:
+        provider.put(LOCATOR, BODY, SHA)
+    assert error.value.code == "STORE-0005"
+    assert client.deletes == []
+    assert later.get(LOCATOR, truncated_sha, len(TRUNCATED)) == TRUNCATED
+
+
+def test_own_corrupt_residue_stays_and_a_retry_is_an_honest_conflict():
+    client = ConditionalStore(truncate_first=True)
+    provider = store(client)
+    verify_failure(provider)
+    assert client.objects[LOCATOR].body == TRUNCATED
+    with pytest.raises(DomainError) as error:
+        provider.put(LOCATOR, BODY, SHA)
+    assert error.value.code == "STORE-0005"
+    assert client.deletes == []
+
+
+def test_an_existing_object_survives_a_conflicting_put_in_the_conditional_store():
+    client = ConditionalStore(truncate_first=False)
+    provider = store(client)
+    provider.put(LOCATOR, BODY, SHA)
+    different = b"a different immutable byte string"
+    with pytest.raises(DomainError) as error:
+        provider.put(LOCATOR, different, hashlib.sha256(different).hexdigest())
+    assert error.value.code == "STORE-0005"
+    assert provider.get(LOCATOR, SHA, len(BODY)) == BODY
+    assert client.deletes == []
+
+
+def test_put_has_no_delete_path_and_the_client_no_conditional_delete():
+    import inspect
+
+    from inv import s3_client, s3_object_store
+
+    put_source = inspect.getsource(s3_object_store.S3Objects.put)
+    assert "delete" not in put_source
+    assert "conditional_delete" not in inspect.getsource(s3_object_store)
+    assert "if_match" not in inspect.getsource(s3_client)
+
+
 @pytest.mark.parametrize("damage", ["body", "metadata", "size"])
 def test_get_fails_closed_on_every_integrity_drift(damage):
     client = FakeClient()

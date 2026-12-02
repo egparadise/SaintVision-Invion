@@ -424,3 +424,98 @@ def test_cleanup_inventory_and_migration_fixture_cover_merged_inputs():
         .read_text(encoding="utf-8")
     )
     assert {row["revision"] for row in manifest["revisions"]} >= {"0047_audit_events_isolation"}
+
+
+_OBJ04_BODY = b"saintvision-s11-hosted-object"
+_AMBIGUOUS = "OBJ-04/s3/ambiguous-put-different-byte"
+_PARTIAL = "OBJ-04/s3/success-partial"
+
+
+def _obj04(identity, part_status, part_body, canonical_status=404):
+    alternate = b"different-immutable-byte" if "ambiguous" in identity else _OBJ04_BODY[:7]
+    return producer.obj04_residue(
+        identity,
+        body=_OBJ04_BODY,
+        alternate=alternate,
+        part_status=part_status,
+        part_body=part_body,
+        canonical_status=canonical_status,
+    )
+
+
+@pytest.mark.parametrize(
+    ("identity", "part_status", "part_body", "canonical_status", "expected"),
+    [
+        # Run 46888886589 shape: the pre-existing object survives untouched.
+        pytest.param(_AMBIGUOUS, 200, b"different-immutable-byte", 404, (0, 0), id="ambiguous-preserved"),
+        pytest.param(_AMBIGUOUS, 404, b"", 404, (0, 1), id="ambiguous-deleted-is-loss"),
+        pytest.param(_AMBIGUOUS, 200, _OBJ04_BODY, 404, (0, 1), id="ambiguous-overwritten-is-loss"),
+        pytest.param(_AMBIGUOUS, 200, b"saintvi", 404, (1, 1), id="ambiguous-unexplained-bytes"),
+        pytest.param(_AMBIGUOUS, 200, b"different-immutable-byte", 200, (1, 0), id="ambiguous-canonical-partial"),
+        # Run 46888886589 shape: the product's own truncated bytes remain.
+        pytest.param(_PARTIAL, 200, b"saintvi", 404, (1, 0), id="partial-residue-stays-a-finding"),
+        pytest.param(_PARTIAL, 404, b"", 404, (0, 0), id="partial-removed"),
+        pytest.param(_PARTIAL, 200, _OBJ04_BODY, 404, (0, 0), id="partial-full-body"),
+        pytest.param(_PARTIAL, 404, b"", 200, (1, 0), id="partial-canonical-partial"),
+        pytest.param(_PARTIAL, 503, b"", 404, (None, None), id="part-status-unknown"),
+        pytest.param(_AMBIGUOUS, 200, b"different-immutable-byte", 500, (None, None), id="canonical-status-unknown"),
+    ],
+)
+def test_obj04_residue_is_classified_by_who_wrote_the_surviving_bytes(
+    identity, part_status, part_body, canonical_status, expected
+):
+    assert _obj04(identity, part_status, part_body, canonical_status) == expected
+
+
+def test_obj04_residue_refuses_other_cases():
+    with pytest.raises(ValueError):
+        _obj04("OBJ-01/s3/body-byte", 200, b"x")
+
+
+def _obj04_receipt(identity, partial, loss):
+    values = copy.deepcopy(producer.EXPECTED_INVARIANTS[identity])
+    values.update(
+        dbRowDelta=1,
+        readyTransitionCount=0,
+        partialResidueCount=partial,
+        committedObjectLossCount=loss,
+        tempResidueCount=None,
+        providerPutCount=1,
+    )
+    return producer._receipt(identity, copy.deepcopy(producer.EXPECTED[identity]), **values)
+
+
+def test_preserved_ambiguous_object_matches_but_product_partial_stays_a_finding():
+    assert _obj04_receipt(_AMBIGUOUS, *_obj04(_AMBIGUOUS, 200, b"different-immutable-byte"))["matched"]
+    assert not _obj04_receipt(_AMBIGUOUS, *_obj04(_AMBIGUOUS, 404, b""))["matched"]
+    assert not _obj04_receipt(_PARTIAL, *_obj04(_PARTIAL, 200, b"saintvi"))["matched"]
+    assert _obj04_receipt(_PARTIAL, *_obj04(_PARTIAL, 404, b""))["matched"]
+
+
+def test_run_46888886589_shape_reimports_as_measured_fail_with_one_finding():
+    # Also the expected hosted shape: S3Objects.put never deletes after a
+    # differing read-back, so the success-partial residue stays an honest,
+    # unresolved finding.
+    def executor(identity):
+        if identity == _AMBIGUOUS:
+            return _obj04_receipt(identity, *_obj04(identity, 200, b"different-immutable-byte"))
+        if identity == _PARTIAL:
+            return _obj04_receipt(identity, *_obj04(identity, 200, b"saintvi"))
+        return matching_case(identity)
+
+    raw = report(executor)
+    evidence = importer.import_evidence(raw, producer.junit_xml(raw), FakeGit())
+    assert raw["findingCount"] == 1
+    assert evidence["verdict"] == "MEASURED_FAIL"
+    assert evidence["metrics"]["partialResidueCount"] == 1
+    assert evidence["metrics"]["committedObjectLossCount"] == 0
+
+
+def test_s3_corruption_case_classifies_obj04_through_both_keys():
+    import inspect
+
+    source = inspect.getsource(producer._s3_corruption_case)
+    assert "obj04_residue(" in source
+    assert "control.get(part_locator)" in source
+    assert "control.head(locator)" in source
+    assert "provider_loss" in source.split("committedObjectLossCount=")[1].split("partialResidueCount=")[0]
