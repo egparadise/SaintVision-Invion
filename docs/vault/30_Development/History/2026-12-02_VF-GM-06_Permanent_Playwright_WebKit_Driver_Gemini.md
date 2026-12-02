@@ -1,11 +1,11 @@
 ---
 doc_id: "GEMINI-VF-GM-06-PLAYWRIGHT-WEBKIT-DRIVER-20261202"
 title: "VF-GM-06 영구 Playwright WebKit 드라이버 구현 및 CLI 검증 보고 (f14f728c)"
-version: "1.2.0"
+version: "1.3.0"
 status: "review"
 author: "Gemini"
 reviewer: "Codex, Claude"
-updated: "2026-12-02T12:09:30+09:00"
+updated: "2026-12-02T12:20:00+09:00"
 source_of_truth: "Git"
 tags: ["vf-gm-06", "webkit", "playwright", "browser-matrix", "strict-csp", "https-wss", "gemini", "codex-handoff"]
 ---
@@ -140,5 +140,17 @@ python tools/verify_vf_gm_06_browser_matrix_https.py \
 
 ### 잔여 사항 (Residuals)
 
-- 본 후속 커밋(`1731cf36`)에 대한 hosted Linux(`ubuntu-latest`) CI 재실행 및 독립 검토는 아직 수행되지 않았다(공유 병합·배포 미수행).
+- Hosted run `46800822900`이 실행한 `tools/verify_vf_gm_06_browser_matrix_https.py`(`verifierSha256`: `7c6db8078a6d7c73420fe340586117f333d2bbfacad47463577cec8e1948a60b`)는 아래 섹션 8 회귀 테스트 추가 시 무수정 유지되어 그대로 재사용된다.
 - macOS/iOS Safari 앱(`safaridriver`), 실제 운영자 기기·사내 CA 신뢰 저장소·배포 인수는 기존과 동일하게 별도 운영 인수 범위로 남는다.
+
+## 8. Claude `e61257a8` 비차단 잔여 회귀 테스트 보강 (WebKit 기본 TLS 수락 시 CLI exit 1)
+
+- **배경**: Claude 재검토 `e61257a8`에서 `tools/verify_vf_gm_06_browser_matrix_https.py`의 WebKit `strictPortalCspFullMatrix["passed"]` 식에서 `webkit_tls_neg.get("rejected")` 항을 제거해도 기존 11개 단위 테스트가 모두 통과한다는 비차단 잔여를 지적했다.
+- **추가 테스트 (`tests/test_verify_vf_gm_06_browser_matrix_https.py`만 수정, verifier 무수정)**:
+  - `test_main_exits_1_when_webkit_default_tls_accepts_disposable_cert_despite_passing_matrix`: 실제 `SingleOriginHttpsWssServer`와 일회용 ECDSA P-256 인증서, 실제 `_check_transport_layer`, 실제 `_run_playwright_browser(..., engine="webkit")`, 실제 `main()` CLI 판정을 거쳐:
+    - 기본 WebKit TLS가 일회용 인증서를 정상 거부할 때 모든 관찰이 통과하여 **exit 0**임을 기준선으로 확인하고,
+    - 동일한 통과 매트릭스에서 기본 WebKit TLS가 일회용 인증서를 무단 수락할 때 `tlsNegativeControlWithoutIgnoreHttpsErrors.rejected == False`, `strictPortalCspFullMatrix.passed == False`, `strictPortalCspBlockingBrowsers == ["webkit"]`, 전체 CLI 판정 **exit 1**임을 단언한다.
+- **검증 및 변이 대조 결과**:
+  - 원본 verifier(`7c6db8078a6d7c73420fe340586117f333d2bbfacad47463577cec8e1948a60b`): **12 passed, 0 skipped** (Playwright 환경 0.99s; `tests/test_route_coverage.py` 결합 **53 passed**; Playwright 미설치 Clean Backend/Core Python 3.14.7 venv에서도 **12 passed, 0 skipped**).
+  - 변이 대조(`strictPortalCspFullMatrix["passed"]`에서 WebKit TLS 거부 조건 제거): **1 failed, 11 passed** (`test_main_exits_1_when_webkit_default_tls_accepts_disposable_cert_despite_passing_matrix`가 `assert 0 == 1`로 실패, exit 1).
+  - 변이 복구 후 `tools/verify_vf_gm_06_browser_matrix_https.py` SHA-256 `7c6db8078a6d7c73420fe340586117f333d2bbfacad47463577cec8e1948a60b` 바이트 동일 확인(hosted run `46800822900` 재사용, 병합·배포 미수행).

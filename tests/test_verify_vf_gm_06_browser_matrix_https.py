@@ -506,3 +506,226 @@ def test_main_records_post_run_cleanliness_and_fails_closed_when_git_provenance_
     assert receipt_unavail["provenance"]["gitProvenanceError"] == "git missing"
     assert receipt_unavail["provenance"]["provenanceComplete"] is False
     assert receipt_unavail["summary"]["provenanceComplete"] is False
+
+
+def test_main_exits_1_when_webkit_default_tls_accepts_disposable_cert_despite_passing_matrix(tmp_path, monkeypatch):
+    """Regression for Claude e61257a8: unexpected default-TLS acceptance in WebKit must flip CLI exit to 1."""
+    vm = _load_verifier()
+    dist_dir = tmp_path / "dist"
+    (dist_dir / "assets").mkdir(parents=True)
+    (dist_dir / "index.html").write_text("<!doctype html><html><body><div id='root'></div></body></html>", encoding="utf-8")
+    (dist_dir / "assets" / "index-test.js").write_text("console.log('ok');", encoding="utf-8")
+    (dist_dir / "sw.js").write_text("self.addEventListener('fetch', () => {});", encoding="utf-8")
+    (dist_dir / "manifest.json").write_text('{"name":"SaintVision"}', encoding="utf-8")
+    (dist_dir / "favicon.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'></svg>", encoding="utf-8")
+
+    created_servers: list = []
+    orig_server_cls = vm.SingleOriginHttpsWssServer
+
+    class _TrackingServer(orig_server_cls):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            created_servers.append(self)
+
+    def _run_cli_with_default_tls_outcome(neg_goto_exc: Exception | None, out_name: str):
+        out_path = tmp_path / out_name
+
+        class _FakeLocator:
+            def __init__(self, page, selector: str):
+                self._page = page
+                self._selector = selector
+
+            @property
+            def first(self):
+                return self
+
+            def wait_for(self, **kwargs):
+                return None
+
+            def click(self, **kwargs):
+                if "롤백 실행" in self._selector:
+                    self._page.rolled_back = True
+                if "조직 계정으로 로그인" in self._selector:
+                    srv = created_servers[-1]
+                    srv.fixtures.pkce_exchanges.append("valid_pkce_s256")
+                    srv.fixtures.release_manifest_hits += 1
+                    srv.fixtures.release_manifest_detail_hits += 1
+                    srv.fixtures.node_cert_hits += 1
+                    srv.fixtures.storage_location_hits += 1
+                    srv.fixtures.terminal_ticket_posts += 1
+                    srv.fixtures.wss_handshakes.append(
+                        {"path": "/v1/workspaces/wsp/terminals/s", "subprotocol": "inv-terminal-v1", "ticketVerified": True}
+                    )
+
+            def fill(self, value: str):
+                return None
+
+            def input_value(self) -> str:
+                return vm.PROJECT_ID
+
+            def select_option(self, value: str):
+                return None
+
+            def inner_text(self) -> str:
+                if "active-candidate-card" in self._selector:
+                    return "active-after-rollback" if self._page.rolled_back else "active-before-rollback"
+                if self._selector == "main":
+                    return f"Release {vm.RELEASE_ID}"
+                return ""
+
+            def count(self) -> int:
+                return 1
+
+            def is_visible(self) -> bool:
+                return True
+
+        class _FakeFunctionalPage:
+            def __init__(self):
+                self.rolled_back = False
+                self.viewport_width = 1440
+                self.theme = "dark"
+
+            def on(self, event: str, handler):
+                return None
+
+            def add_init_script(self, script: str):
+                return None
+
+            def goto(self, url: str, **kwargs):
+                return None
+
+            def get_by_role(self, role: str, name: str = ""):
+                return _FakeLocator(self, f"role:{role}:{name}")
+
+            def locator(self, selector: str):
+                return _FakeLocator(self, selector)
+
+            def wait_for_timeout(self, ms: int):
+                return None
+
+            def wait_for_function(self, expr: str, **kwargs):
+                return None
+
+            def set_viewport_size(self, size: dict):
+                self.viewport_width = int(size["width"])
+
+            def evaluate(self, script: str):
+                if "rootHtmlLength" in script:
+                    return {
+                        "rootHtmlLength": 512,
+                        "h1VisibleSize": [400, 48],
+                        "loginBtnVisibleSize": [168, 37],
+                        "loginBtnBg": "rgb(29, 78, 216)",
+                    }
+                if "__cspViolations" in script:
+                    return []
+                if "caches.keys" in script:
+                    return {
+                        "localStorageLength": 0,
+                        "sessionStorageLength": 0,
+                        "cacheKeys": ["saintvision-portal-static-v2"],
+                        "cacheEntries": {"saintvision-portal-static-v2": ["/favicon.svg", "/manifest.json"]},
+                        "serviceWorkers": [{"scope": "/", "hasActive": True, "hasWaiting": False, "hasInstalling": False}],
+                    }
+                if "bodyContrast" in script:
+                    w = self.viewport_width
+                    return {
+                        "theme": self.theme,
+                        "bodyContrast": 18.59,
+                        "docScrollWidth": w,
+                        "innerWidth": w,
+                        "dialogStyle": {
+                            "position": "absolute",
+                            "backgroundColor": "rgb(17, 24, 39)",
+                            "widthPx": 358 if w <= 400 else 920,
+                            "heightPx": 600,
+                        },
+                    }
+                return None
+
+        class _FakeNegPage:
+            def goto(self, url: str, **kwargs):
+                if neg_goto_exc is not None:
+                    raise neg_goto_exc
+                return None
+
+        class _FakeCtx:
+            def __init__(self, page):
+                self._page = page
+
+            def new_page(self):
+                return self._page
+
+            def close(self):
+                return None
+
+        class _FakeBrowser:
+            version = "26.6-gate-test"
+
+            def new_context(self, **kwargs):
+                if kwargs.get("ignore_https_errors"):
+                    return _FakeCtx(_FakeFunctionalPage())
+                return _FakeCtx(_FakeNegPage())
+
+            def close(self):
+                return None
+
+        class _FakeCM:
+            def __enter__(self):
+                return SimpleNamespace(webkit=SimpleNamespace(launch=lambda **kw: _FakeBrowser()))
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+        monkeypatch.setattr(vm, "SingleOriginHttpsWssServer", _TrackingServer)
+        monkeypatch.setattr(vm, "sync_playwright", lambda: _FakeCM())
+        monkeypatch.setattr(
+            vm,
+            "_discover_browsers",
+            lambda: {
+                "webkit": {
+                    "label": "Playwright WebKit (engine only, not Safari)",
+                    "engine": "webkit",
+                    "driver": "playwright-webkit",
+                    "coverageScope": "webkit-engine-only-not-safari",
+                    "executablePath": "/pw/webkit",
+                    "installed": True,
+                },
+            },
+        )
+        monkeypatch.setattr(vm, "_inspect_git_state", lambda repo_root: _stub_clean_git())
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                str(VERIFIER_PATH),
+                "--dist-dir",
+                str(dist_dir),
+                "--require-vf-gm-03-api",
+                "--browsers",
+                "webkit",
+                "--output",
+                str(out_path),
+            ],
+        )
+        rc = vm.main()
+        return rc, json.loads(out_path.read_text(encoding="utf-8"))
+
+    # Baseline: when default WebKit TLS rejects the disposable self-signed cert, all observations pass -> exit 0.
+    rc_pass, receipt_pass = _run_cli_with_default_tls_outcome(
+        RuntimeError("SSL peer certificate or SSH remote key was not OK"),
+        "webkit-tls-rejected.json",
+    )
+    assert rc_pass == 0
+    assert receipt_pass["browserMatrix"]["webkit"]["tlsNegativeControlWithoutIgnoreHttpsErrors"]["rejected"] is True
+    assert receipt_pass["browserMatrix"]["webkit"]["strictPortalCspFullMatrix"]["passed"] is True
+    assert receipt_pass["summary"]["strictPortalCspAllExecutedBrowsersPassed"] is True
+
+    # Regression: when default WebKit TLS unexpectedly accepts the disposable cert with identical passing observations -> exit 1.
+    rc_fail, receipt_fail = _run_cli_with_default_tls_outcome(None, "webkit-tls-accepted.json")
+    assert rc_fail == 1
+    assert receipt_fail["browserMatrix"]["webkit"]["tlsNegativeControlWithoutIgnoreHttpsErrors"]["rejected"] is False
+    assert receipt_fail["browserMatrix"]["webkit"]["strictPortalCspFullMatrix"]["passed"] is False
+    assert receipt_fail["summary"]["strictPortalCspAllExecutedBrowsersPassed"] is False
+    assert receipt_fail["summary"]["strictPortalCspBlockingBrowsers"] == ["webkit"]
+
