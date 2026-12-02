@@ -76,6 +76,17 @@ CASES = {
         "INV_AUDIT_DSN",
     ),
     "test-dsn-no-migration-head": ({"migrationHead": None}, "INV_TEST_DATABASE_URL"),
+    # Appended after the first 30 receipts: the windowed failure the reader
+    # actually writes.  "outbox-failed" above carries outbox counts with a null
+    # window, which ``collect_database`` never produces; the current validator
+    # refuses it (see test_windowless_outbox_receipts_are_refused).
+    "outbox-failed-window": (
+        {
+            "outbox": {"event_count": 10, "published_count": 8, "failed_count": 2},
+            "windowStartedAt": "2026-09-28T00:00:00Z",
+        },
+        "INV_AUDIT_DSN",
+    ),
 }
 
 
