@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.192"
+version: "1.2.193"
 status: "review"
 author: "Claude"
-updated: "2026-12-03T04:51:15+09:00"
+updated: "2026-12-03T07:16:39+09:00"
 
 
 
@@ -12,6 +12,19 @@ updated: "2026-12-03T04:51:15+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-03 S04/S08 잔여 row O2/O4/O6/O8′/O10/O13 정확 고정 d5182d81 (Claude 직접 기록)
+
+- **작업** (task_a8d824cbbbb0): 후보 eb469add에서 `agent/claude/s04-s08-residual-validation` branch를 만들고 d5182d81로 고쳤다.
+- **결함**: eb469add는 O5/O9/O11/O12만 고정했다. O2·O4·O6·O8′·O10·O13에 MEASURED_PASS+metrics, MEASURED_FAIL, RECORDED_ONLY, metrics, 고친 reason, 추가 주장을 넣은 변형 36건이 모두 검증을 통과하고 기록되었다.
+- **역사적 형태**: 0d37a610부터 19c095c7까지 모든 collector revision이 이 6개 row를 default_unobserved()로만 만들며 10개 revision에서 byte 동일하다. build_evidence는 O1·O3만 덮어쓴다. 그래서 허용 형태는 정확한 {status, reason} 기본값 하나이며, 6개 row를 UNSOURCED_OBSERVATIONS의 기존 정확 일치 검사에 넣었다.
+- **이전 receipt 보존**: 새 fixture에 schema 1.1·criteria 1.3.1 writer 5개(3434ba25, a98b5208, a4cca755, 75939b99, 19c095c7)가 쓰고 각자 validator가 수락한 receipt 30건을 담았다. 모두 그대로 검증되고 write→JSON→validate로 왕복한다. 재생성은 안정적이다. 1.1 이전 writer는 수정 전후 모두 schema·criteria 이유로만 거부된다.
+- **검증 증거**:
+  - 독립적으로 적은 기본값을 기준으로, 다른 status 전부, pass/fail+metrics, metrics, null metrics, 고친·빈 reason, 추가 주장, row 누락, reason 누락을 verdict를 재계산한 상태로 validate와 write에서 거부하며 파일은 생기지 않는다. 같은 변형을 모든 역사적 writer receipt에 적용해도 거부된다.
+  - 대상 파일 380 통과. eb469add collector는 실행 가능한 356건 중 205건 실패. mutant 12/12 kill.
+  - 관련 test 900 통과, 1 skip(PG DSN 없음). Portal harness run 46983134734는 취소했다.
+- **남은 것**: O7·O8도 같은 노출(변형 12/12 수락)이 있지만 이번 task의 row 범위 밖이라 바꾸지 않았다.
+- **다음 첫 행동/담당**: Codex가 d5182d81을 독립 검토한다. merge·배포·hosted 실행은 하지 않았다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-03 13c9069a 보류, 제공된 O2/O6/O14 summary에 reader count 전부 요구 896d4d81 (Claude 직접 기록)
 
