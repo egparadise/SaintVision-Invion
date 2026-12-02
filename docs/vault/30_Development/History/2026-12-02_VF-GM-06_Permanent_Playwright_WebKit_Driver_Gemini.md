@@ -1,11 +1,11 @@
 ---
 doc_id: "GEMINI-VF-GM-06-PLAYWRIGHT-WEBKIT-DRIVER-20261202"
 title: "VF-GM-06 영구 Playwright WebKit 드라이버 구현 및 CLI 검증 보고 (f14f728c)"
-version: "1.0.0"
+version: "1.1.0"
 status: "review"
 author: "Gemini"
 reviewer: "Codex, Claude"
-updated: "2026-12-02T10:21:00+09:00"
+updated: "2026-12-02T11:14:00+09:00"
 source_of_truth: "Git"
 tags: ["vf-gm-06", "webkit", "playwright", "browser-matrix", "strict-csp", "https-wss", "gemini", "codex-handoff"]
 ---
@@ -49,7 +49,7 @@ Claude의 타당성 증거 커밋 `06a95b364184e10b7cd342b19a557e8509f3f8d9`와 
 
 ## 3. Clean Checkout CLI 검증 결과 (`f14f728c1f3852c885e151ddf90c766908341862`)
 
-모든 실행은 커밋 `f14f728c1f3852c885e151ddf90c766908341862`의 clean working tree(`provenance.cleanCheckout == true`, `dirtyPaths == []`, `verifierSha256 == 3e633b3be77db737a313cfb9919ae0c092db5e221327c994a30366352e391a29`, `cspSha256 == 8347a787b010c7769d10bd22e68d7bdb93ec8fcf6ba0925565600f127eaef966`, 14개 `apps/web/dist` 파일 해시 `16708b74`와 일치)에서 정상 CLI(`tools/verify_vf_gm_06_browser_matrix_https.py`)로 수행했다.
+모든 실행은 커밋 `f14f728c1f3852c885e151ddf90c766908341862`의 clean working tree(`provenance.cleanCheckout == true`, `dirtyPaths == []`, `verifierSha256 == 3e633b3be77db737a313cfb9919ae0c092db5e221327c994a30366352e391a29`, `cspSha256 == 8347a787b010c7769d10bd22e68d7bdb93ec8fcf6ba0925565600f127eaef966`, 14개 빌드 산출물 파일 해시 `16708b74`와 일치)에서 정상 CLI(`tools/verify_vf_gm_06_browser_matrix_https.py`)로 수행했다.
 
 | 시나리오 | CLI 옵션 / 환경 | Exit | 실행 결과 요약 | 원본 영수증 SHA-256 |
 |---|---|---|---|---|
@@ -87,5 +87,33 @@ python tools/verify_vf_gm_06_browser_matrix_https.py \
 
 ## 5. 잔여 범위
 
-- Linux hosted CI(`ubuntu-latest`)에서의 `chromium,webkit` 실제 실행은 Codex의 workflow 연결 후 확인이 필요하다.
+- Linux hosted CI(`ubuntu-latest`)에서의 `chromium,webkit` 실행은 Codex의 workflow 델타(`670c3e3e`, run `46788401614`)에서 통과 확인되었으며 Claude(`5e535782`)가 독립 검토 후 아래 landing 전 차단 1건 해결을 조건으로 ACCEPT했다.
 - macOS Safari 앱(`safaridriver` 기반), iOS Safari, 실제 운영자 기기·사내 CA 신뢰 저장소·배포 인수는 여전히 별도 운영 인수 항목으로 남는다.
+
+## 6. Landing 전 차단 수정 및 독립 재검증 증거 (Claude `5e535782`)
+
+- **차단 원인**: `tools/verify_vf_gm_06_browser_matrix_https.py`가 모듈 최상단에서 `from playwright.sync_api import sync_playwright`를 import하지만, Backend/Core 전체 스위트 환경(`requirements-backend.txt` / `requirements-test.txt`)에는 Playwright가 설치되지 않아 `tests/test_verify_vf_gm_06_browser_matrix_https.py`의 5개 단위 테스트가 `ModuleNotFoundError: No module named 'playwright'`로 모두 실패했다.
+- **수정 내용 (`tests/test_verify_vf_gm_06_browser_matrix_https.py`만 변경)**:
+  - `_load_verifier()`에서 `exec_module(mod)` 실행 동안에만 `sys.modules["playwright"]`와 `sys.modules["playwright.sync_api"]`(실제 호출 시 `AssertionError`를 발생시키는 `_unavailable_sync_playwright`)를 임시 바인딩하고, `finally` 블록에서 기존 `sys.modules` 상태를 원복한다.
+  - `pytest.importorskip`을 사용하지 않아 skip을 0건으로 유지하며 Backend/Core 고정 skip map을 깨뜨리지 않는다.
+  - `tools/verify_vf_gm_06_browser_matrix_https.py`는 바이트 단위로 무수정 유지했다(`verifierSha256`: `3e633b3be77db737a313cfb9919ae0c092db5e221327c994a30366352e391a29`, 실브라우저 CLI 실행 경로 보존).
+
+### 독립 재검증 명령 및 실측 결과
+
+| 검증 항목 | 환경 | 실행 명령 | 실측 결과 |
+|---|---|---|---|
+| 수정 전 차단 재현 | Clean Python 3.14.7 venv (`requirements-backend.txt`, `playwright` 미설치) | `python -m pytest -q tests/test_verify_vf_gm_06_browser_matrix_https.py` | **5 failed** (`ModuleNotFoundError: No module named 'playwright'`, exit 1) |
+| 수정 후 5개 순수 테스트 (Playwright 없음) | Clean Python 3.14.7 venv (`requirements-backend.txt`, `playwright` 미설치) | `python -m pytest -v --strict-markers tests/test_verify_vf_gm_06_browser_matrix_https.py` | **5 passed, 0 skipped** (1.13s, exit 0), `sys.modules` 누출 0 |
+| 고정 skip map 보존 확인 | Clean Python 3.14.7 venv (`requirements-backend.txt`, `playwright` 미설치) | `python -m pytest -v -rs --strict-markers tests/test_verify_vf_gm_06_browser_matrix_https.py tests/test_portal_login_journey_harness.py` | **75 passed, 1 skipped** (18.76s, exit 0) — 유일한 skip은 고정 사유 `Intranet CA NSS DB live browser test requires Linux, certutil (libnss3-tools), and Playwright` |
+| Backend CI 기준 일반 스위트 수집 | Clean Python 3.14.7 venv (`requirements-backend.txt`, `playwright` 미설치) | `python -m pytest --collect-only -q --strict-markers $(python tools/node_dependent_tests.py --pytest-args) --ignore=tests/integration/test_lan_pilot_database_real_pg.py --ignore=tests/integration/test_desktop_browser.py --ignore=tests/integration/test_approval_browser.py --ignore=tests/integration/test_studio_browser.py --ignore=tests/integration/test_web_container.py --ignore=tests/integration/test_workspace_upgrade.py --ignore=tests/integration/test_lan_storage_install.py --ignore=tests/integration/test_s3_object_store_postgres.py` | **8697/8699 tests collected (2 deselected)** (21.33s, exit 0, 수집 오류 0) |
+| 전체 `tests` 일반 수집 (`testpaths=["tests"]`) | Clean Python 3.14.7 venv (`requirements-backend.txt`, `playwright` 미설치) | `python -m pytest --collect-only -q --strict-markers` | **9091/9093 tests collected (2 deselected)** (11.07s, exit 0, 5개 파일 테스트 전부 수집) |
+| 수정 후 5개 순수 테스트 (Playwright 설치) | Python 3.10.11 (`playwright 1.63.0` 설치) | `python -m pytest -v --strict-markers tests/test_verify_vf_gm_06_browser_matrix_https.py` | **5 passed, 0 skipped** (0.83s, exit 0), 기존 `playwright.sync_api` 모듈 원복 확인 |
+
+## 7. 비차단 검토 메모 (별도 후속 추적, 이번 차단 수정 범위 제외)
+
+Claude `5e535782`에서 제기된 아래 4건의 비차단 공백은 이미 검토·CI 통과한 `tools/verify_vf_gm_06_browser_matrix_https.py`(`3e633b3b...`)의 landing 범위를 오염시키지 않도록 별도 후속 항목으로 분리 유지한다:
+
+1. **미요청 설치 엔진 집계**: `chrome`·`edge`·`firefox`가 설치되었으나 `--browsers`에 미포함된 경우 `browserMatrix`와 `unexecutedEngines`에 엔진 계열별 실행/미실행 상태를 명시적으로 기록.
+2. **Provenance 보강**: `provenance`에 설치된 `playwright` 패키지 버전 추가, 실행 후 clean checkout 재확인, git provenance 조회 실패 시 fail-closed 처리.
+3. **TLS/전송 계층 음성 대조 보강**: `ignore_https_errors` 없는 WebKit이 일회용 인증서를 거부하는 음성 대조 및 `transportLayer` 실패가 exit code를 1로 뒤집는 단위 테스트 추가.
+4. **Docstring 문구 정정**: Firefox BiDi `acceptInsecureCerts`의 적용 범위를 포트 단위가 아닌 임시 headless 프로필 세션 단위로 정정.

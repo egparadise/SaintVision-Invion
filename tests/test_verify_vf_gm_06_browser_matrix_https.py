@@ -6,6 +6,7 @@ import importlib.util
 import json
 import pathlib
 import sys
+import types
 from types import SimpleNamespace
 
 import pytest
@@ -15,11 +16,49 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 VERIFIER_PATH = ROOT / "tools" / "verify_vf_gm_06_browser_matrix_https.py"
 
 
+def _unavailable_sync_playwright():
+    raise AssertionError(
+        "Pure verifier unit tests must stub sync_playwright or _playwright_managed_paths "
+        "rather than launching a real Playwright runtime."
+    )
+
+
 def _load_verifier():
+    """Load the verifier with a scoped playwright.sync_api stub only during exec_module.
+
+    Backend/Core CI jobs install requirements-backend.txt / requirements-test.txt
+    without optional Playwright and pin an exact skip map. Stubbing
+    playwright.sync_api strictly across exec_module keeps all five pure unit tests
+    executable without adding any skip entry and restores sys.modules immediately
+    so Playwright-dependent tests still observe the true host environment.
+    """
     spec = importlib.util.spec_from_file_location("verify_vf_gm_06_browser_matrix_https", VERIFIER_PATH)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+
+    sentinel = object()
+    prior_playwright = sys.modules.get("playwright", sentinel)
+    prior_sync_api = sys.modules.get("playwright.sync_api", sentinel)
+
+    pw_pkg = types.ModuleType("playwright")
+    pw_pkg.__path__ = []
+    pw_sync_api = types.ModuleType("playwright.sync_api")
+    pw_sync_api.sync_playwright = _unavailable_sync_playwright
+    pw_pkg.sync_api = pw_sync_api
+
+    sys.modules["playwright"] = pw_pkg
+    sys.modules["playwright.sync_api"] = pw_sync_api
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        if prior_sync_api is sentinel:
+            sys.modules.pop("playwright.sync_api", None)
+        else:
+            sys.modules["playwright.sync_api"] = prior_sync_api
+        if prior_playwright is sentinel:
+            sys.modules.pop("playwright", None)
+        else:
+            sys.modules["playwright"] = prior_playwright
     return mod
 
 
