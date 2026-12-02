@@ -372,5 +372,6 @@ if [[ ! -f "$PORTAL_UP_SCRIPT" ]]; then
 fi
 
 echo "Proceeding to launch production portal container via portal-up.sh..."
+export PORTAL_IMAGE="${PORTAL_IMAGE:-$LOADED_ID}"
 export PORTAL_IMAGE_ID="$EXP_IMAGE_ID"
 exec bash "$PORTAL_UP_SCRIPT" "$@"

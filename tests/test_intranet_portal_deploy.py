@@ -2457,3 +2457,51 @@ def test_behavioral_load_release_rejects_schema_invalid_types():
     assert "Unknown field(s) in Evidence JSON (fail-closed)" in res.stderr
 
     shutil.rmtree(temp_dir, ignore_errors=True)
+
+@pytest.mark.parametrize("override", [None, "", "fixture:matching", "fixture:different"])
+def test_loader_handoff_validates_the_selected_image(tmp_path, override):
+    """Exercise legacy positional loading through the launcher's actual image check."""
+    approved = "sha256:" + "1" * 64
+    other = "sha256:" + "2" * 64
+    tar = tmp_path / "image.tar"
+    tar.write_bytes(b"disposable portal release")
+    evidence = tmp_path / "release.json"
+    evidence.write_text(json.dumps({
+        "schemaVersion": "1.0.0", "codeSha": "a" * 40, "imageId": approved,
+        "tarSha256": hashlib.sha256(tar.read_bytes()).hexdigest(),
+        "buildRunId": "12345", "buildTimestamp": "2026-09-30T04:00:00Z",
+    }), encoding="utf-8")
+    loader = shutil.copy(PORTAL_LOAD_RELEASE_SH, tmp_path)
+    shutil.copy(PORTAL_RELEASE_SCHEMA, tmp_path)
+    # Stop at the launcher's identity check, before any container operations.
+    (tmp_path / "portal-up.sh").write_text(
+        f'set -eu\nsource "{to_posix_path(PORTAL_UP_SH)}"\nvalidate_image_and_id\n'
+        'echo "Startup image: $TARGET_IMAGE"\n', encoding="utf-8", newline="\n",
+    )
+    docker = tmp_path / "docker"
+    docker.write_text(
+        '#!/usr/bin/env bash\n'
+        'if [[ "$1" == load ]]; then exit 0; fi\n'
+        '[[ "$1 $2" == "image inspect" ]] || exit 1\n'
+        'case "${!#}" in\n'
+        f'  {approved}|fixture:matching) echo "{approved}" ;;\n'
+        f'  fixture:different) echo "{other}" ;;\n'
+        '  *) exit 1 ;;\nesac\n', encoding="utf-8", newline="\n",
+    )
+    docker.chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PORTAL_")}
+    if override is not None:
+        env["PORTAL_IMAGE"] = override
+    result = subprocess.run(
+        [get_git_bash(), "-c", 'export PATH="$1:$PATH"; exec bash "$2" "$3" "$4"', "fixture",
+         to_posix_path(tmp_path), to_posix_path(Path(loader)), to_posix_path(evidence), to_posix_path(tar)],
+        env=env, capture_output=True, text=True, encoding="utf-8",
+    )
+    assert f"Inspecting target image {override or approved}..." in result.stdout
+    if override == "fixture:different":
+        assert result.returncode != 0
+        assert f"Expected {approved}, got {other}" in result.stderr
+        assert "Startup image:" not in result.stdout
+    else:
+        assert result.returncode == 0, result.stderr
+        assert f"Startup image: {approved}" in result.stdout
