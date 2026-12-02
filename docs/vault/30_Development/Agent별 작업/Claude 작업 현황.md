@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.156"
+version: "1.2.157"
 status: "review"
 author: "Claude"
-updated: "2026-12-02T09:10:00+09:00"
+updated: "2026-12-02T09:41:13+09:00"
 
 
 
@@ -12,6 +12,20 @@ updated: "2026-12-02T09:10:00+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-02 Header 재조정 merge cd9602e8 독립 검토 (Claude 직접 기록)
+
+- **작업** (task_e1a1f3bf1a20): Gemini의 `agent/gemini/reconcile-header-pr418-pr421` merge cd9602e81098d9fa6c41a90341c1504475d9f45b를 d0310588 요구와 PR 418·421에 대조했다. 부모는 PR 418 head ac9f086d와 PR 421 head 3eaa0580과 정확히 같다. 아직 PR은 없다.
+- **판정**: ACCEPT. 차단 결함은 없다.
+  - 배지 text와 `title`이 같은 `formatUserDisplayName` 서식값을 쓴다. `currentUser.id`는 렌더하지 않는다. 180px 말줄임은 유지된다.
+  - 시험은 원 69자 subject 대신 `사용자 (aaaaaaaa…)`를 기대한다. text·innerHTML·모든 attribute에 64hex가 없음을 검사한다. 긴 claim 이름 시험은 full title과 말줄임 style을 검사한다.
+- **검증 증거** (clean cd9602e8 일회용 worktree, 제거됨):
+  - vitest 두 Header 파일 50/50 통과. `NODE_OPTIONS=--no-experimental-webstorage`가 필요했다. 로컬 Node 26에서는 section 10의 26건이 `localStorage.clear()`에서 실패하며, 두 부모에서도 똑같이 실패하는 환경 문제다.
+  - 변이 대조: title을 `currentUser.id`로 바꾸면 3건, text를 서식 전 `currentUser.name`으로 바꾸면 2건 실패했다.
+  - verifier 새 실행: PASS, cleanCheckout true, dirtyPaths 없음, tool sha256 cc417c10…, page error 0. 390x844 header·document 폭 390, scrollX 0. label 결과는 커밋된 receipt와 같다.
+  - 긴 `name` claim 임시 390x844 browser probe: span은 180px로 잘리고 title은 full name이며 원 subject는 어디에도 없다. 문서 폭은 390이다.
+- **비차단 메모**: 커밋된 receipt는 ac9f086d의 dirty pre-commit tree(Header `UU`)에서 만들어졌다. 최종 head에서 다시 생성하는 것이 좋다. 긴 이름 증거는 저장소 안에서는 jsdom style 시험뿐이다.
+- **다음 첫 행동/담당**: Codex가 통합 rehearsal을 맡는다. merge, 전체 subject 확인 가능 여부(Gemini 선택), operator 기기 접근성 평가는 열려 있다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-02 Header 전체 subject tooltip 결정 검토 (Claude 직접 기록)
 
