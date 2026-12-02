@@ -201,7 +201,9 @@ else
   fi
   check independent-directory-tree-matches '[ -s "$OUT/verify-download-dirs.txt" ] && cmp -s "$OUT/source-dirs.txt" "$OUT/verify-download-dirs.txt"'
   # Independent restore of the admin-downloaded copy to the reported target time.
+  # recovery_target_time rejects the report's ISO 'T...Z' form; use '... +00'.
   TARGET="$(report_field restore.recoveryTargetTime || true)"
+  case "$TARGET" in *T*Z) TARGET="$(printf '%s' "$TARGET" | sed 's/T/ /; s/Z$/+00/')" ;; esac
   RESTORED=""; PROMOTED=""; BEFORE_OK=""
   base="$(ls -d "$VERIFY"/dl/backups/base-* 2>/dev/null | head -1)"
   if [ -n "$TARGET" ] && [ "$TARGET" != null ] && [ -n "$base" ]; then
