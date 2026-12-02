@@ -5,15 +5,17 @@
 #
 # Usage:
 #   portal-load-release.sh --evidence <evidence.json> --tar <portal-image.tar> [--verify-only]
-#   or:
-#   portal-load-release.sh <evidence.json> <portal-image.tar> [--verify-only]
+#   Signed v2 loading requires --bundle <bundle.json> --release-id <id> and independent exact
+#   --expected-code-sha, --expected-run-id and --expected-ref constraints.
+#   The legacy positional <evidence.json> <portal-image.tar> form remains supported.
 #
 # Verification Pipeline:
 #   1. Strict Evidence Schema Validation (fail-closed on unknown fields, missing fields, or format mismatch)
-#   2. Release Tarball SHA-256 Checksum Verification
-#   3. Docker Image Load ('docker load -i')
-#   4. Docker Config .Id Verification against Evidence imageId
-#   5. Hand-off to portal-up.sh with verified PORTAL_IMAGE_ID
+#   2. Signed evidence identity, freshness, exact bytes and rollback candidate verification
+#   3. Release Tarball SHA-256 Checksum Verification
+#   4. Docker Image Load ('docker load -i')
+#   5. Docker Config .Id Verification against Evidence imageId
+#   6. Hand-off to portal-up.sh with verified PORTAL_IMAGE_ID
 # =============================================================================
 
 set -euo pipefail
@@ -23,6 +25,11 @@ PORTAL_UP_SCRIPT="${SCRIPT_DIR}/portal-up.sh"
 
 EVIDENCE_FILE=""
 TAR_FILE=""
+BUNDLE_FILE=""
+RELEASE_ID=""
+EXPECTED_CODE_SHA=""
+EXPECTED_RUN_ID=""
+EXPECTED_REF=""
 VERIFY_ONLY="false"
 
 # Parse CLI arguments
@@ -36,12 +43,32 @@ while [[ $# -gt 0 ]]; do
             TAR_FILE="$2"
             shift 2
             ;;
+        --bundle)
+            BUNDLE_FILE="$2"
+            shift 2
+            ;;
+        --release-id)
+            RELEASE_ID="$2"
+            shift 2
+            ;;
+        --expected-code-sha)
+            EXPECTED_CODE_SHA="$2"
+            shift 2
+            ;;
+        --expected-run-id)
+            EXPECTED_RUN_ID="$2"
+            shift 2
+            ;;
+        --expected-ref)
+            EXPECTED_REF="$2"
+            shift 2
+            ;;
         --verify-only)
             VERIFY_ONLY="true"
             shift
             ;;
         -h|--help)
-            echo "Usage: $0 [--evidence <evidence.json>] [--tar <portal-image.tar>] [--verify-only]"
+            echo "Usage: $0 [--evidence <evidence.json>] [--tar <portal-image.tar>] [--bundle <bundle.json>] [--release-id <id>] [--expected-code-sha <sha>] [--expected-run-id <id>] [--expected-ref <ref>] [--verify-only]"
             exit 0
             ;;
         *)
@@ -149,6 +176,15 @@ if not additional_properties:
     if unknown_keys:
         sys.exit(f"ERROR: Unknown field(s) in Evidence JSON (fail-closed): {sorted(unknown_keys)}")
 
+if data.get("schemaVersion") == "1.0.0":
+    legacy_keys = {
+        "$schema", "schemaVersion", "codeSha", "imageId", "tarSha256",
+        "buildRunId", "buildTimestamp",
+    }
+    mixed_keys = set(data.keys()) - legacy_keys
+    if mixed_keys:
+        sys.exit(f"ERROR: v1 Evidence contains v2-only field(s) (fail-closed): {sorted(mixed_keys)}")
+
 # 2. Required fields check
 for k in required_keys:
     if k not in data or data[k] is None:
@@ -181,13 +217,14 @@ for k, val in data.items():
         if any(c in val for c in ("\r", "\n", "\0")):
             sys.exit(f"ERROR: Field '{k}' value contains forbidden newline or control character (fail-closed).")
 
-# Emit exactly 5 verified values separated by NUL (\x00) bytes (NO NEWLINE AMBIGUITY, NO EVAL!)
+# Emit exactly 6 verified values separated by NUL (\x00) bytes (NO NEWLINE AMBIGUITY, NO EVAL!)
 items = [
     data["imageId"].encode("utf-8"),
     data["tarSha256"].encode("utf-8"),
     data["codeSha"].encode("utf-8"),
     data["buildRunId"].encode("utf-8"),
     data["buildTimestamp"].encode("utf-8"),
+    data["schemaVersion"].encode("utf-8"),
     b"",
 ]
 sys.stdout.buffer.write(b"\x00".join(items))
@@ -205,10 +242,11 @@ fi
     IFS= read -r -d '' EXP_CODE_SHA
     IFS= read -r -d '' EXP_BUILD_RUN_ID
     IFS= read -r -d '' EXP_BUILD_TIMESTAMP
+    IFS= read -r -d '' EXP_SCHEMA_VERSION
 } < "$TMP_PARSED"
 rm -f "$TMP_PARSED"
 
-if [[ -z "$EXP_IMAGE_ID" || -z "$EXP_TAR_SHA256" || -z "$EXP_CODE_SHA" || -z "$EXP_BUILD_RUN_ID" || -z "$EXP_BUILD_TIMESTAMP" ]]; then
+if [[ -z "$EXP_IMAGE_ID" || -z "$EXP_TAR_SHA256" || -z "$EXP_CODE_SHA" || -z "$EXP_BUILD_RUN_ID" || -z "$EXP_BUILD_TIMESTAMP" || -z "$EXP_SCHEMA_VERSION" ]]; then
     echo "ERROR: Failed to extract all required fields from release evidence (fail-closed)." >&2
     exit 1
 fi
@@ -219,6 +257,43 @@ echo "  Sealed Tar SHA256: $EXP_TAR_SHA256"
 echo "  Sealed Code SHA:   $EXP_CODE_SHA"
 echo "  Sealed Run ID:     $EXP_BUILD_RUN_ID"
 echo "  Sealed Build Time: $EXP_BUILD_TIMESTAMP"
+
+if [[ "$EXP_SCHEMA_VERSION" == "2.0.0" && -z "$BUNDLE_FILE" ]]; then
+    echo "ERROR: Signed release evidence requires --bundle; an unsigned v2 record is not a release authorization." >&2
+    exit 1
+fi
+if [[ "$EXP_SCHEMA_VERSION" == "2.0.0" && ( -z "$RELEASE_ID" || -z "$EXPECTED_CODE_SHA" || -z "$EXPECTED_RUN_ID" || -z "$EXPECTED_REF" ) ]]; then
+    echo "ERROR: Signed v2 loading requires all four independent selectors: --release-id, --expected-code-sha, --expected-run-id and --expected-ref." >&2
+    exit 1
+fi
+if [[ -z "$BUNDLE_FILE" && ( -n "$RELEASE_ID" || -n "$EXPECTED_CODE_SHA" || -n "$EXPECTED_RUN_ID" || -n "$EXPECTED_REF" ) ]]; then
+    echo "ERROR: Explicit rollback selection requires signed evidence and --bundle." >&2
+    exit 1
+fi
+if [[ -n "$BUNDLE_FILE" ]]; then
+    RELEASE_VERIFIER="${SCRIPT_DIR}/../../../tools/portal_release_attestation.py"
+    if [[ ! -f "$RELEASE_VERIFIER" ]]; then
+        echo "ERROR: Portal release attestation verifier not found." >&2
+        exit 1
+    fi
+    VERIFY_ARGS=(verify --evidence "$EVIDENCE_FILE" --bundle "$BUNDLE_FILE")
+    if [[ -n "$RELEASE_ID" ]]; then
+        VERIFY_ARGS+=(--release-id "$RELEASE_ID")
+    fi
+    if [[ -n "$EXPECTED_CODE_SHA" ]]; then
+        VERIFY_ARGS+=(--expected-code-sha "$EXPECTED_CODE_SHA")
+    fi
+    if [[ -n "$EXPECTED_RUN_ID" ]]; then
+        VERIFY_ARGS+=(--expected-run-id "$EXPECTED_RUN_ID")
+    fi
+    if [[ -n "$EXPECTED_REF" ]]; then
+        VERIFY_ARGS+=(--expected-ref "$EXPECTED_REF")
+    fi
+    if ! "$PYTHON_BIN" "$RELEASE_VERIFIER" "${VERIFY_ARGS[@]}"; then
+        echo "ERROR: Signed portal release verification or rollback candidate selection failed." >&2
+        exit 1
+    fi
+fi
 
 # -----------------------------------------------------------------------------
 # 2. Release Tarball SHA-256 Checksum Verification

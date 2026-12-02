@@ -14,6 +14,10 @@ on:
         description: 'Opaque id for a tool to bind this exact run; leave empty for a normal manual run'
         required: false
         default: ''
+      release_id:
+        description: 'Optional signed rollback candidate id, for example RC.1; empty skips attestation'
+        required: false
+        default: ''
   push:
     branches:
       - main
@@ -25,7 +29,9 @@ on:
       - 'packages/contracts-ts/**'
       - 'deploy/intranet/portal/**'
       - 'tests/test_intranet_portal_deploy.py'
+      - 'tests/test_portal_release_attestation.py'
       - 'tests/test_verify_five_node_browser_acceptance.py'
+      - 'tools/portal_release_attestation.py'
       - 'tools/verify_five_node_browser_acceptance.py'
       - 'tools/verify_vite_direct_launch.py'
       - 'tools/verify_gateway_health_freshness.py'
@@ -148,6 +154,10 @@ jobs:
   portal-runtime-smoke:
     name: Portal Container Build & Hardened Runtime Smoke
     runs-on: ubuntu-latest
+    outputs:
+      release-artifact-id: ${{ steps.portal-release-upload.outputs.artifact-id }}
+      release-artifact-name: saintvision-portal-release
+      release-artifact-digest: ${{ steps.portal-release-upload.outputs.artifact-digest }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -203,12 +213,14 @@ jobs:
           cat "$EVIDENCE_FILE"
 
       - name: Upload Portal Release Artifacts (Tarball & Evidence JSON)
+        id: portal-release-upload
         uses: actions/upload-artifact@v4
         with:
           name: saintvision-portal-release
           path: |
             /tmp/portal-release/portal-image.tar
             /tmp/portal-release/portal-release-evidence.json
+          if-no-files-found: error
           retention-days: 14
 
       - name: Verify Portal Load Release Script (--verify-only)
@@ -557,3 +569,99 @@ jobs:
         if: always()
         run: |
           bash deploy/intranet/portal/portal-down.sh || true
+
+  attest-portal-release:
+    # Only an explicit dispatch with a candidate ID receives signing permissions.
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      inputs.release_id != '' &&
+      needs.portal-runtime-smoke.result == 'success'
+    needs: portal-runtime-smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: portal-release-attestation-${{ github.run_id }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    env:
+      SOURCE_HEAD_SHA: ${{ github.sha }}
+      RELEASE_ID: ${{ inputs.release_id }}
+      RELEASE_ARTIFACT_ID: ${{ needs.portal-runtime-smoke.outputs.release-artifact-id }}
+      RELEASE_ARTIFACT_NAME: ${{ needs.portal-runtime-smoke.outputs.release-artifact-name }}
+      RELEASE_ARTIFACT_DIGEST: ${{ needs.portal-runtime-smoke.outputs.release-artifact-digest }}
+      RELEASE_DIR: .work/portal-release-attestation
+      RELEASE_EVIDENCE_PATH: .work/portal-release-attestation/portal-release-evidence.json
+    steps:
+      - name: Checkout the exact attested source head
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Download the exact unsigned package artifact
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ env.RELEASE_ARTIFACT_ID }}
+          path: .work/portal-release-download
+          merge-multiple: true
+
+      - name: Read current-run artifact metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RELEASE_DIR"
+          gh api "/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$RELEASE_ARTIFACT_NAME" \
+            > "$RELEASE_DIR/artifacts.json"
+
+      - name: Bind signed evidence to the selected package and source
+        run: |
+          python tools/portal_release_attestation.py create \
+            --evidence .work/portal-release-download/portal-release-evidence.json \
+            --tar .work/portal-release-download/portal-image.tar \
+            --artifact-metadata "$RELEASE_DIR/artifacts.json" \
+            --artifact-id "$RELEASE_ARTIFACT_ID" \
+            --artifact-name "$RELEASE_ARTIFACT_NAME" \
+            --expected-artifact-digest "$RELEASE_ARTIFACT_DIGEST" \
+            --release-id "$RELEASE_ID" \
+            --producer-conclusion '${{ needs.portal-runtime-smoke.result }}' \
+            --out "$RELEASE_EVIDENCE_PATH"
+
+      - name: Attest the signed portal release evidence
+        id: portal-release-attestation
+        uses: actions/attest@v4
+        with:
+          subject-path: ${{ env.RELEASE_EVIDENCE_PATH }}
+
+      - name: Verify release signature, identity, source, selection, and bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python tools/portal_release_attestation.py verify \
+            --evidence "$RELEASE_EVIDENCE_PATH" \
+            --bundle '${{ steps.portal-release-attestation.outputs.bundle-path }}' \
+            --release-id "$RELEASE_ID" \
+            --expected-code-sha "$SOURCE_HEAD_SHA" \
+            --expected-run-id "$GITHUB_RUN_ID" \
+            --expected-ref "$GITHUB_REF" \
+            --output "$RELEASE_DIR/verification.json"
+
+      - name: Upload signed release evidence and Sigstore bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: saintvision-portal-release-attestation-${{ github.sha }}
+          path: |
+            ${{ env.RELEASE_EVIDENCE_PATH }}
+            ${{ steps.portal-release-attestation.outputs.bundle-path }}
+            ${{ env.RELEASE_DIR }}/verification.json
+          if-no-files-found: error
+          retention-days: 14

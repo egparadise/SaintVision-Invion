@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "deploy/intranet/portal/portal-release-evidence.schema.json",
-  "title": "PortalReleaseEvidenceSchemaV1_0",
-  "description": "Schema for SaintVision Card 156 Intranet Portal release provenance evidence",
+  "title": "PortalReleaseEvidenceSchema",
+  "description": "Portal release provenance. Version 1 preserves the legacy unsigned input and key set; version 2 requires a verified Sigstore bundle and all four independent exact-release selectors in the loader.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -19,13 +19,34 @@
     },
     "schemaVersion": {
       "type": "string",
-      "enum": ["1.0.0"]
+      "enum": ["1.0.0", "2.0.0"]
+    },
+    "releaseId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+    },
+    "repository": {
+      "type": "string",
+      "enum": ["egparadise/SaintVision-Invion"]
+    },
+    "workflowPath": {
+      "type": "string",
+      "enum": [".github/workflows/frontend.yml"]
+    },
+    "event": {
+      "type": "string",
+      "enum": ["workflow_dispatch"]
     },
     "codeSha": {
       "type": "string",
       "pattern": "^[0-9a-f]{40}$"
     },
+    "headRef": {
+      "type": "string",
+      "pattern": "^refs/heads/[A-Za-z0-9._/-]+$"
+    },
     "imageId": {
+      "description": "Docker-reported image ID from the producing job; not an OCI config digest claim",
       "type": "string",
       "pattern": "^sha256:[0-9a-f]{64}$"
     },
@@ -38,9 +59,80 @@
       "minLength": 1,
       "pattern": "^[0-9A-Za-z._-]+$"
     },
+    "runAttempt": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]*$"
+    },
     "buildTimestamp": {
       "type": "string",
       "format": "date-time"
+    },
+    "releaseArtifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "digest", "createdAt", "expiresAt"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[0-9]+$"
+        },
+        "name": {
+          "type": "string",
+          "enum": ["saintvision-portal-release"]
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
     }
-  }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "schemaVersion": {"const": "1.0.0"}
+        }
+      },
+      "then": {
+        "not": {
+          "anyOf": [
+            {"required": ["releaseId"]},
+            {"required": ["repository"]},
+            {"required": ["workflowPath"]},
+            {"required": ["event"]},
+            {"required": ["headRef"]},
+            {"required": ["runAttempt"]},
+            {"required": ["releaseArtifact"]}
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "schemaVersion": {"const": "2.0.0"}
+        }
+      },
+      "then": {
+        "required": [
+          "releaseId",
+          "repository",
+          "workflowPath",
+          "event",
+          "headRef",
+          "runAttempt",
+          "releaseArtifact"
+        ]
+      }
+    }
+  ]
 }
