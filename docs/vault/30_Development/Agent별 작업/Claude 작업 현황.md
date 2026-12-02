@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.166"
+version: "1.2.167"
 status: "review"
 author: "Claude"
-updated: "2026-12-02T14:42:35+09:00"
+updated: "2026-12-02T15:16:17+09:00"
 
 
 
@@ -12,6 +12,20 @@ updated: "2026-12-02T14:42:35+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-02 VF-CL-04 attestation 재결속 0cfbe3d2 (Claude 직접 기록)
+
+- **작업** (task_d4144f1775ce): Codex가 증거 전용 dispatch를 실행했다. run 46819299476은 workflow_dispatch, attempt 1, success이며 정확한 integration head bdac371d에서 돌았다. 이 결과로 격리 branch `agent/claude/vf-cl-04-attestation-rebind`에 0cfbe3d2(부모 bdac371d)를 만들었다.
+  - 선례 f0536e95·5ac8e315와 같이 4개 파일만 바꿨다.
+  - receipt와 Sigstore bundle은 바이트 그대로 복사했다(receiptSha256 8abe131f…).
+  - manifest 기대 headSha와 VF-CL-04 registry 기록을 갱신했다: runId, head, artifact 15575800051·digest, 만료 2027-01-01T05:45:04Z, version 1.6.6.
+- **검증 증거**:
+  - Codex와 Claude가 내려받은 파일을 각각 검증해 VERIFIED를 얻었다. 잘못된 head, 잘못된 ref, 변조된 receipt는 각각 exit 2로 거부된다.
+  - checker는 exit 0이다. Core checker 시험 215 통과, attestation 시험 29 통과.
+  - 만료 검증은 그대로다. 시계를 옮긴 checker는 2027-01-01T05:45:03Z까지 0건이고 05:45:05Z부터 만료 finding을 낸다.
+  - 로컬 전체 suite: 6897 통과, 5 실패, 2 error. 모두 integration 전용 test_proposed_expired_policy_recovery 시험에서 나며 손대지 않은 bdac371d에서도 똑같다. 원인은 Windows 한계(`os.O_NOFOLLOW` 없음, 32767자 환경 변수 제한)다.
+  - push로 자동 시작된 Portal harness run 46821490204는 취소했다.
+- **다음 첫 행동/담당**: 2026-12-04T07:29:03Z(16:29 KST) 전에 `integration/all-agents-unified`에 착지해야 한다. 5ac8e315 계보는 10:06:19Z에 만료되고 이 4개 파일에서 충돌하는데, 새 receipt 쪽으로 해소하면 된다. 다음 만료는 2027-01-01 14:45 KST다. hosted 재시험과 merge 결정은 Codex가 맡는다. 공유 merge와 배포는 하지 않았다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-02 다음 수행 가능 작업 점검과 VF-CL-04 attestation 만료 발견 (Claude 직접 기록)
 
