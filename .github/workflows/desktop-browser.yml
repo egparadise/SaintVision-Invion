@@ -59,7 +59,22 @@ jobs:
           VF_BROWSER_TEST: '1'
           VF_EVIDENCE_PREFIX: vf-sse01-product
           SSE01_EVIDENCE_OUT: .work/s04-sse01-product.json
-        run: python tools/run_vf_security_tests.py tests/integration/test_s04_sse01_browser_replay.py
+        run: |
+          set +e
+          python tools/run_vf_security_tests.py tests/integration/test_s04_sse01_browser_replay.py
+          rc=$?
+          if [ "$rc" -ne 0 ]; then
+            python - <<'PY'
+          import json, re
+          from pathlib import Path
+          proof = json.loads(Path(".work/vf-sse01-product.json").read_text())
+          log = Path(proof["xmlPath"]).with_name("private.log").read_text(encoding="utf-8", errors="replace")
+          redacted = re.sub(r"://[^@\s]+@", "://[REDACTED]@", log)
+          redacted = re.sub(r"Bearer\s+[A-Za-z0-9._-]+", "Bearer [REDACTED]", redacted)
+          print(redacted[-4000:])
+          PY
+          fi
+          exit "$rc"
 
       - name: Run SSE-01 negative control (dedup disabled exposes duplicate in real Chromium DOM)
         env:
