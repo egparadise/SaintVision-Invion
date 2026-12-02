@@ -171,6 +171,30 @@ def declared_axes(source: str, label: str) -> set[str]:
     return axes
 
 
+def declared_options(source: str, label: str) -> set[str]:
+    """Every ``--option`` string literal the importer passes to an ``add_argument`` call.
+
+    Read with ``ast`` for the same reason as ``declared_axes``: a comment, a docstring or
+    a help string that mentions ``--archive`` is not an option the importer accepts, and
+    the source is never executed to find out.
+    """
+    try:
+        module = ast.parse(source)
+    except SyntaxError:
+        raise Refused(f"{label} does not parse, so its command-line options cannot be read")
+    return {
+        argument.value
+        for node in ast.walk(module)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "add_argument"
+        for argument in node.args
+        if isinstance(argument, ast.Constant)
+        and isinstance(argument.value, str)
+        and argument.value.startswith("--")
+    }
+
+
 def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     seen: dict[str, Any] = {}
     for key, value in pairs:
@@ -298,6 +322,22 @@ def load_sources(path: Path) -> list[dict[str, Any]]:
             if entry["envelopeMember"] not in workflow_text:
                 raise Refused(
                     f"{axis}: {entry['workflow']} does not name {entry['envelopeMember']!r}"
+                )
+        archive_flag = entry["importerArchiveFlag"]
+        if archive_flag is not None:
+            # Checked on every chain, not only complete ones: an incomplete row is still a
+            # statement of how its importer is called, and the long-soak row once named an
+            # ``--archive`` its importer never had. A row that names a flag must name one
+            # its importer really takes, and a row with no importer names none.
+            if not entry["importer"]:
+                raise Refused(f"{axis}: importerArchiveFlag without an importer to take it")
+            options = declared_options(
+                (REPO_ROOT / entry["importer"]).read_text(encoding="utf-8"), entry["importer"]
+            )
+            if archive_flag not in options:
+                raise Refused(
+                    f"{axis}: importerArchiveFlag is {archive_flag!r} but {entry['importer']} "
+                    f"accepts only {sorted(options)}"
                 )
         if entry["chain"] == "complete":
             for field in ("workflow", "producer", "importer", "importerArchiveFlag",

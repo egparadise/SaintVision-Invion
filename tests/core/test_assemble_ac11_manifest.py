@@ -731,3 +731,69 @@ def test_the_physical_import_path_exists_and_both_operator_resources_are_require
     assert long_soak_importer.REQUIRED_RESOURCES == frozenset({"G-19", "G-24"})
     assert long_soak_importer.DRY_RUN_PURPOSE == "s11-ac11-composite-long-soak-dry-run"
     assert long_soak_importer.EMITTED_AXES == ("long-soak",)
+
+
+# --- an importerArchiveFlag must be an option its importer really takes ---------------
+
+
+def _row(document, axis):
+    return next(entry for entry in document["axes"] if entry["axis"] == axis)
+
+
+def _incomplete_long_soak(document, flag):
+    row = _row(document, "long-soak")
+    row.update({
+        "chain": "incomplete", "producer": "tools/run_ac11_composite_long_soak.py",
+        "importer": "tools/import_ac11_composite_long_soak.py", "importerArchiveFlag": flag,
+        "importerEmitsAxes": ["long-soak"], "reason": "the physical run does not exist yet",
+    })
+    return document
+
+
+def test_an_incomplete_row_cannot_name_an_archive_flag_its_importer_lacks(tmp_path):
+    """The long-soak row named ``--archive``; its importer takes --report, two references
+    and --output. Incomplete rows were never checked, so the claim stood unread."""
+    document = _incomplete_long_soak(sources(), "--archive")
+    with pytest.raises(assembler.Refused, match="importerArchiveFlag is '--archive'"):
+        assembler.load_sources(sources_file(tmp_path, document))
+
+
+def test_an_incomplete_row_without_an_archive_flag_loads(tmp_path):
+    document = _incomplete_long_soak(sources(), None)
+    rows = {entry["axis"]: entry for entry in assembler.load_sources(sources_file(tmp_path, document))}
+    assert rows["long-soak"]["importerArchiveFlag"] is None
+
+
+def test_an_incomplete_row_may_name_a_flag_its_importer_does_take(tmp_path):
+    """Positive control: the check reads the importer, it does not forbid the field."""
+    document = _incomplete_long_soak(sources(), "--report")
+    assembler.load_sources(sources_file(tmp_path, document))
+
+
+def test_an_archive_flag_without_an_importer_is_refused(tmp_path):
+    document = sources()
+    _row(document, "long-soak")["importerArchiveFlag"] = "--archive"
+    with pytest.raises(assembler.Refused, match="without an importer"):
+        assembler.load_sources(sources_file(tmp_path, document))
+
+
+def test_every_archive_flag_in_the_real_sources_is_an_importer_option():
+    for entry in assembler.load_sources(assembler.DEFAULT_SOURCES):
+        flag = entry["importerArchiveFlag"]
+        if flag is None:
+            continue
+        source = (assembler.REPO_ROOT / entry["importer"]).read_text(encoding="utf-8")
+        assert flag in assembler.declared_options(source, entry["importer"]), entry["axis"]
+    rows = {entry["axis"]: entry for entry in assembler.load_sources(assembler.DEFAULT_SOURCES)}
+    assert rows["long-soak"]["importerArchiveFlag"] is None
+    assert rows["long-soak"]["chain"] == "incomplete", "this change does not complete the axis"
+
+
+def test_options_are_read_from_calls_not_from_comments_or_help_text():
+    source = (
+        "# parser.add_argument('--archive')\n"
+        "'''add_argument(\"--archive\")'''\n"
+        "parser.add_argument('--report', help='not --archive')\n"
+        "group.add_argument('-o', '--output')\n"
+    )
+    assert assembler.declared_options(source, "fixture") == {"--report", "--output"}
