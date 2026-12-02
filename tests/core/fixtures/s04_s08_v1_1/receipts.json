@@ -801,6 +801,144 @@
     {
       "evidence": {
         "acceptanceClaim": false,
+        "codeSha": "3434ba251560dce9c2192bc9ccf3554c819e3e56",
+        "criteria": {
+          "path": "docs/vault/30_Development/S04-DB_S08-DB_\uc6b4\uc601_\ud310\uc815_\uae30\uc900.md",
+          "sourceHead": "1efda4ed328599b8ca4165c6f5aaf7fbe21ca303",
+          "version": "1.3.1"
+        },
+        "excludedBoundaries": {
+          "C1-K": {
+            "reason": "kernel inv.approval_requests recovery_epoch/bound_run_version is a separate collector contract",
+            "status": "NOT_OBSERVED"
+          }
+        },
+        "observations": {
+          "O1": {
+            "metrics": {
+              "eventCount": 10,
+              "failedCount": 2,
+              "maxPublishAttempts": 0,
+              "publishedCount": 8,
+              "stalePendingCount": 0
+            },
+            "reason": "failed or older-than-10-minute pending outbox rows were observed",
+            "status": "MEASURED_FAIL"
+          },
+          "O10": {
+            "reason": "D1 retention and D5 deletion executor are undecided",
+            "status": "NOT_REGISTERED"
+          },
+          "O11": {
+            "reason": "operational backup G-21 and D6 RPO/RTO declaration absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O12": {
+            "reason": "Tier-A PITR/off-device drill G-22 remains deferred",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O13": {
+            "reason": "product GC cycle and G-20 pin evidence absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O2": {
+            "reason": "broker redelivery and E1 effect identity input absent",
+            "status": "NOT_OBSERVED"
+          },
+          "O3": {
+            "metrics": {
+              "attemptCount": 1,
+              "cancelHistoryBindingStatus": "RECORDED_ONLY",
+              "cancelHistorySource": "public.audit_events:run.cancel.requested",
+              "validCount": 1,
+              "violationCount": 0,
+              "violationsByReason": {
+                "approval_digest_mismatch": 0,
+                "approval_expired": 0,
+                "cancelled_before_attempt": 0,
+                "no_approved_before_attempt": 0
+              }
+            },
+            "reason": "approval, digest and exact cancel-audit predicates were clean, but the producer deployment identity and observation window are not bound",
+            "status": "RECORDED_ONLY"
+          },
+          "O4": {
+            "reason": "independent request fingerprint producer is not deployed",
+            "status": "NOT_OBSERVED"
+          },
+          "O5": {
+            "reason": "physical Node resume evidence G-19/G-24 absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O6": {
+            "reason": "audited bounded outbox disposition command does not exist",
+            "status": "NOT_REGISTERED"
+          },
+          "O7": {
+            "reason": "collect_rls_evidence output is not bound to this snapshot",
+            "status": "NOT_OBSERVED"
+          },
+          "O8": {
+            "reason": "two-point audit/grant snapshots were not supplied; O8 is record-only",
+            "status": "NOT_OBSERVED"
+          },
+          "O8_PRIME": {
+            "reason": "continuous DB audit/change-feed integrity source is absent",
+            "status": "NOT_REGISTERED"
+          },
+          "O9": {
+            "reason": "traceId denial probe has not been implemented",
+            "status": "NOT_REGISTERED"
+          }
+        },
+        "provenance": {
+          "branch": "disposable-v1.1-receipt",
+          "collectorSha256": "3d35fb50ac9ab46d262f717e54a642336bc901629a84496426aaed018b5b2435",
+          "contentClean": true,
+          "executor": "Claude",
+          "workingTreeClean": true
+        },
+        "schemaVersion": "s04-s08-operational-evidence:1.1",
+        "source": {
+          "database": {
+            "databaseIdentitySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "databaseNameSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "databaseOid": "16384",
+            "migrationHead": "0055_example",
+            "observedAt": "2026-09-29T00:00:00Z",
+            "serverVersionNum": "160004",
+            "snapshotSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "systemIdentifierObserved": true,
+            "transactionIsolation": "repeatable read",
+            "transactionReadOnly": "on"
+          },
+          "dsnEnvironment": "INV_AUDIT_DSN",
+          "inputBindingSha256": "4285c349a8156df96a1671c04c11fc4769f2f80b8f0f9588899f927ac78975bd",
+          "kind": "core-postgresql",
+          "sourceFinishedAt": "2026-09-29T00:00:01Z",
+          "sourceStartedAt": "2026-09-29T00:00:00Z",
+          "windowStartedAt": "2026-09-28T00:00:00Z"
+        },
+        "taskIds": [
+          "S04-DB",
+          "S08-DB"
+        ],
+        "verdict": "FAIL"
+      },
+      "inputs": {
+        "outbox": {
+          "event_count": 10,
+          "failed_count": 2,
+          "published_count": 8
+        },
+        "windowStartedAt": "2026-09-28T00:00:00Z"
+      },
+      "name": "outbox-failed-window",
+      "writerRevision": "3434ba251560dce9c2192bc9ccf3554c819e3e56"
+    },
+    {
+      "evidence": {
+        "acceptanceClaim": false,
         "codeSha": "a98b520845b486030358814a5eb78ca1aaf9fcea",
         "criteria": {
           "path": "docs/vault/30_Development/S04-DB_S08-DB_\uc6b4\uc601_\ud310\uc815_\uae30\uc900.md",
@@ -1592,6 +1730,144 @@
         "migrationHead": null
       },
       "name": "test-dsn-no-migration-head",
+      "writerRevision": "a98b520845b486030358814a5eb78ca1aaf9fcea"
+    },
+    {
+      "evidence": {
+        "acceptanceClaim": false,
+        "codeSha": "a98b520845b486030358814a5eb78ca1aaf9fcea",
+        "criteria": {
+          "path": "docs/vault/30_Development/S04-DB_S08-DB_\uc6b4\uc601_\ud310\uc815_\uae30\uc900.md",
+          "sourceHead": "1efda4ed328599b8ca4165c6f5aaf7fbe21ca303",
+          "version": "1.3.1"
+        },
+        "excludedBoundaries": {
+          "C1-K": {
+            "reason": "kernel inv.approval_requests recovery_epoch/bound_run_version is a separate collector contract",
+            "status": "NOT_OBSERVED"
+          }
+        },
+        "observations": {
+          "O1": {
+            "metrics": {
+              "eventCount": 10,
+              "failedCount": 2,
+              "maxPublishAttempts": 0,
+              "publishedCount": 8,
+              "stalePendingCount": 0
+            },
+            "reason": "failed or older-than-10-minute pending outbox rows were observed",
+            "status": "MEASURED_FAIL"
+          },
+          "O10": {
+            "reason": "D1 retention and D5 deletion executor are undecided",
+            "status": "NOT_REGISTERED"
+          },
+          "O11": {
+            "reason": "operational backup G-21 and D6 RPO/RTO declaration absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O12": {
+            "reason": "Tier-A PITR/off-device drill G-22 remains deferred",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O13": {
+            "reason": "product GC cycle and G-20 pin evidence absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O2": {
+            "reason": "broker redelivery and E1 effect identity input absent",
+            "status": "NOT_OBSERVED"
+          },
+          "O3": {
+            "metrics": {
+              "attemptCount": 1,
+              "cancelHistoryBindingStatus": "RECORDED_ONLY",
+              "cancelHistorySource": "public.audit_events:run.cancel.requested",
+              "validCount": 1,
+              "violationCount": 0,
+              "violationsByReason": {
+                "approval_digest_mismatch": 0,
+                "approval_expired": 0,
+                "cancelled_before_attempt": 0,
+                "no_approved_before_attempt": 0
+              }
+            },
+            "reason": "approval, digest and exact cancel-audit predicates were clean, but the producer deployment identity and observation window are not bound",
+            "status": "RECORDED_ONLY"
+          },
+          "O4": {
+            "reason": "independent request fingerprint producer is not deployed",
+            "status": "NOT_OBSERVED"
+          },
+          "O5": {
+            "reason": "physical Node resume evidence G-19/G-24 absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O6": {
+            "reason": "audited bounded outbox disposition command does not exist",
+            "status": "NOT_REGISTERED"
+          },
+          "O7": {
+            "reason": "collect_rls_evidence output is not bound to this snapshot",
+            "status": "NOT_OBSERVED"
+          },
+          "O8": {
+            "reason": "two-point audit/grant snapshots were not supplied; O8 is record-only",
+            "status": "NOT_OBSERVED"
+          },
+          "O8_PRIME": {
+            "reason": "continuous DB audit/change-feed integrity source is absent",
+            "status": "NOT_REGISTERED"
+          },
+          "O9": {
+            "reason": "traceId denial probe has not been implemented",
+            "status": "NOT_REGISTERED"
+          }
+        },
+        "provenance": {
+          "branch": "disposable-v1.1-receipt",
+          "collectorSha256": "8bfc04cb5502972027ce059541f2ee1e1c5e87b496be62278cc9705c2142eb77",
+          "contentClean": true,
+          "executor": "Claude",
+          "workingTreeClean": true
+        },
+        "schemaVersion": "s04-s08-operational-evidence:1.1",
+        "source": {
+          "database": {
+            "databaseIdentitySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "databaseNameSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "databaseOid": "16384",
+            "migrationHead": "0055_example",
+            "observedAt": "2026-09-29T00:00:00Z",
+            "serverVersionNum": "160004",
+            "snapshotSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "systemIdentifierObserved": true,
+            "transactionIsolation": "repeatable read",
+            "transactionReadOnly": "on"
+          },
+          "dsnEnvironment": "INV_AUDIT_DSN",
+          "inputBindingSha256": "3075c0c45a74130b4e0ad0707949cec76ea857250f3b97bcf7bb593ce0742e64",
+          "kind": "core-postgresql",
+          "sourceFinishedAt": "2026-09-29T00:00:01Z",
+          "sourceStartedAt": "2026-09-29T00:00:00Z",
+          "windowStartedAt": "2026-09-28T00:00:00Z"
+        },
+        "taskIds": [
+          "S04-DB",
+          "S08-DB"
+        ],
+        "verdict": "FAIL"
+      },
+      "inputs": {
+        "outbox": {
+          "event_count": 10,
+          "failed_count": 2,
+          "published_count": 8
+        },
+        "windowStartedAt": "2026-09-28T00:00:00Z"
+      },
+      "name": "outbox-failed-window",
       "writerRevision": "a98b520845b486030358814a5eb78ca1aaf9fcea"
     },
     {
@@ -2393,6 +2669,144 @@
     {
       "evidence": {
         "acceptanceClaim": false,
+        "codeSha": "a4cca755c7edb2d8dd30c8755ee9a7772b6b727e",
+        "criteria": {
+          "path": "docs/vault/30_Development/S04-DB_S08-DB_\uc6b4\uc601_\ud310\uc815_\uae30\uc900.md",
+          "sourceHead": "1efda4ed328599b8ca4165c6f5aaf7fbe21ca303",
+          "version": "1.3.1"
+        },
+        "excludedBoundaries": {
+          "C1-K": {
+            "reason": "kernel inv.approval_requests recovery_epoch/bound_run_version is a separate collector contract",
+            "status": "NOT_OBSERVED"
+          }
+        },
+        "observations": {
+          "O1": {
+            "metrics": {
+              "eventCount": 10,
+              "failedCount": 2,
+              "maxPublishAttempts": 0,
+              "publishedCount": 8,
+              "stalePendingCount": 0
+            },
+            "reason": "failed or older-than-10-minute pending outbox rows were observed",
+            "status": "MEASURED_FAIL"
+          },
+          "O10": {
+            "reason": "D1 retention and D5 deletion executor are undecided",
+            "status": "NOT_REGISTERED"
+          },
+          "O11": {
+            "reason": "operational backup G-21 and D6 RPO/RTO declaration absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O12": {
+            "reason": "Tier-A PITR/off-device drill G-22 remains deferred",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O13": {
+            "reason": "product GC cycle and G-20 pin evidence absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O2": {
+            "reason": "broker redelivery and E1 effect identity input absent",
+            "status": "NOT_OBSERVED"
+          },
+          "O3": {
+            "metrics": {
+              "attemptCount": 1,
+              "cancelHistoryBindingStatus": "RECORDED_ONLY",
+              "cancelHistorySource": "public.audit_events:run.cancel.requested",
+              "validCount": 1,
+              "violationCount": 0,
+              "violationsByReason": {
+                "approval_digest_mismatch": 0,
+                "approval_expired": 0,
+                "cancelled_before_attempt": 0,
+                "no_approved_before_attempt": 0
+              }
+            },
+            "reason": "approval, digest and exact cancel-audit predicates were clean, but the producer deployment identity and observation window are not bound",
+            "status": "RECORDED_ONLY"
+          },
+          "O4": {
+            "reason": "independent request fingerprint producer is not deployed",
+            "status": "NOT_OBSERVED"
+          },
+          "O5": {
+            "reason": "physical Node resume evidence G-19/G-24 absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O6": {
+            "reason": "audited bounded outbox disposition command does not exist",
+            "status": "NOT_REGISTERED"
+          },
+          "O7": {
+            "reason": "collect_rls_evidence output is not bound to this snapshot",
+            "status": "NOT_OBSERVED"
+          },
+          "O8": {
+            "reason": "two-point audit/grant snapshots were not supplied; O8 is record-only",
+            "status": "NOT_OBSERVED"
+          },
+          "O8_PRIME": {
+            "reason": "continuous DB audit/change-feed integrity source is absent",
+            "status": "NOT_REGISTERED"
+          },
+          "O9": {
+            "reason": "traceId denial probe has not been implemented",
+            "status": "NOT_REGISTERED"
+          }
+        },
+        "provenance": {
+          "branch": "disposable-v1.1-receipt",
+          "collectorSha256": "477e6551d00efbe1b09b96838992b0e1e7eca96a24839f7cd6f97bd9b60eb770",
+          "contentClean": true,
+          "executor": "Claude",
+          "workingTreeClean": true
+        },
+        "schemaVersion": "s04-s08-operational-evidence:1.1",
+        "source": {
+          "database": {
+            "databaseIdentitySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "databaseNameSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "databaseOid": "16384",
+            "migrationHead": "0055_example",
+            "observedAt": "2026-09-29T00:00:00Z",
+            "serverVersionNum": "160004",
+            "snapshotSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "systemIdentifierObserved": true,
+            "transactionIsolation": "repeatable read",
+            "transactionReadOnly": "on"
+          },
+          "dsnEnvironment": "INV_AUDIT_DSN",
+          "inputBindingSha256": "69d0c509e2caa9138a61992d3150df507f5910fd9ea8fc57a81fe12a3a3ac658",
+          "kind": "core-postgresql",
+          "sourceFinishedAt": "2026-09-29T00:00:01Z",
+          "sourceStartedAt": "2026-09-29T00:00:00Z",
+          "windowStartedAt": "2026-09-28T00:00:00Z"
+        },
+        "taskIds": [
+          "S04-DB",
+          "S08-DB"
+        ],
+        "verdict": "FAIL"
+      },
+      "inputs": {
+        "outbox": {
+          "event_count": 10,
+          "failed_count": 2,
+          "published_count": 8
+        },
+        "windowStartedAt": "2026-09-28T00:00:00Z"
+      },
+      "name": "outbox-failed-window",
+      "writerRevision": "a4cca755c7edb2d8dd30c8755ee9a7772b6b727e"
+    },
+    {
+      "evidence": {
+        "acceptanceClaim": false,
         "codeSha": "75939b99698c963c187a772abd0691e8fa58afc2",
         "criteria": {
           "path": "docs/vault/30_Development/S04-DB_S08-DB_\uc6b4\uc601_\ud310\uc815_\uae30\uc900.md",
@@ -3189,6 +3603,144 @@
     {
       "evidence": {
         "acceptanceClaim": false,
+        "codeSha": "75939b99698c963c187a772abd0691e8fa58afc2",
+        "criteria": {
+          "path": "docs/vault/30_Development/S04-DB_S08-DB_\uc6b4\uc601_\ud310\uc815_\uae30\uc900.md",
+          "sourceHead": "1efda4ed328599b8ca4165c6f5aaf7fbe21ca303",
+          "version": "1.3.1"
+        },
+        "excludedBoundaries": {
+          "C1-K": {
+            "reason": "kernel inv.approval_requests recovery_epoch/bound_run_version is a separate collector contract",
+            "status": "NOT_OBSERVED"
+          }
+        },
+        "observations": {
+          "O1": {
+            "metrics": {
+              "eventCount": 10,
+              "failedCount": 2,
+              "maxPublishAttempts": 0,
+              "publishedCount": 8,
+              "stalePendingCount": 0
+            },
+            "reason": "failed or older-than-10-minute pending outbox rows were observed",
+            "status": "MEASURED_FAIL"
+          },
+          "O10": {
+            "reason": "D1 retention and D5 deletion executor are undecided",
+            "status": "NOT_REGISTERED"
+          },
+          "O11": {
+            "reason": "operational backup G-21 and D6 RPO/RTO declaration absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O12": {
+            "reason": "Tier-A PITR/off-device drill G-22 remains deferred",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O13": {
+            "reason": "product GC cycle and G-20 pin evidence absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O2": {
+            "reason": "broker redelivery and E1 effect identity input absent",
+            "status": "NOT_OBSERVED"
+          },
+          "O3": {
+            "metrics": {
+              "attemptCount": 1,
+              "cancelHistoryBindingStatus": "RECORDED_ONLY",
+              "cancelHistorySource": "public.audit_events:run.cancel.requested",
+              "validCount": 1,
+              "violationCount": 0,
+              "violationsByReason": {
+                "approval_digest_mismatch": 0,
+                "approval_expired": 0,
+                "cancelled_before_attempt": 0,
+                "no_approved_before_attempt": 0
+              }
+            },
+            "reason": "approval, digest and exact cancel-audit predicates were clean, but the producer deployment identity and observation window are not bound",
+            "status": "RECORDED_ONLY"
+          },
+          "O4": {
+            "reason": "independent request fingerprint producer is not deployed",
+            "status": "NOT_OBSERVED"
+          },
+          "O5": {
+            "reason": "physical Node resume evidence G-19/G-24 absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O6": {
+            "reason": "audited bounded outbox disposition command does not exist",
+            "status": "NOT_REGISTERED"
+          },
+          "O7": {
+            "reason": "collect_rls_evidence output is not bound to this snapshot",
+            "status": "NOT_OBSERVED"
+          },
+          "O8": {
+            "reason": "two-point audit/grant snapshots were not supplied; O8 is record-only",
+            "status": "NOT_OBSERVED"
+          },
+          "O8_PRIME": {
+            "reason": "continuous DB audit/change-feed integrity source is absent",
+            "status": "NOT_REGISTERED"
+          },
+          "O9": {
+            "reason": "traceId denial probe has not been implemented",
+            "status": "NOT_REGISTERED"
+          }
+        },
+        "provenance": {
+          "branch": "disposable-v1.1-receipt",
+          "collectorSha256": "e1826da3cd95c2e205101d50aab30cc315ddeda7678ac32a079b4eda581b4f04",
+          "contentClean": true,
+          "executor": "Claude",
+          "workingTreeClean": true
+        },
+        "schemaVersion": "s04-s08-operational-evidence:1.1",
+        "source": {
+          "database": {
+            "databaseIdentitySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "databaseNameSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "databaseOid": "16384",
+            "migrationHead": "0055_example",
+            "observedAt": "2026-09-29T00:00:00Z",
+            "serverVersionNum": "160004",
+            "snapshotSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "systemIdentifierObserved": true,
+            "transactionIsolation": "repeatable read",
+            "transactionReadOnly": "on"
+          },
+          "dsnEnvironment": "INV_AUDIT_DSN",
+          "inputBindingSha256": "7af13abbf2db608457e73105a8b25e0e1d66f23fa24d197445beda49725ccf1d",
+          "kind": "core-postgresql",
+          "sourceFinishedAt": "2026-09-29T00:00:01Z",
+          "sourceStartedAt": "2026-09-29T00:00:00Z",
+          "windowStartedAt": "2026-09-28T00:00:00Z"
+        },
+        "taskIds": [
+          "S04-DB",
+          "S08-DB"
+        ],
+        "verdict": "FAIL"
+      },
+      "inputs": {
+        "outbox": {
+          "event_count": 10,
+          "failed_count": 2,
+          "published_count": 8
+        },
+        "windowStartedAt": "2026-09-28T00:00:00Z"
+      },
+      "name": "outbox-failed-window",
+      "writerRevision": "75939b99698c963c187a772abd0691e8fa58afc2"
+    },
+    {
+      "evidence": {
+        "acceptanceClaim": false,
         "codeSha": "19c095c7c6d967dfc52efaea5aeaa1a8463fc87a",
         "criteria": {
           "path": "docs/vault/30_Development/S04-DB_S08-DB_\uc6b4\uc601_\ud310\uc815_\uae30\uc900.md",
@@ -3980,6 +4532,144 @@
         "migrationHead": null
       },
       "name": "test-dsn-no-migration-head",
+      "writerRevision": "19c095c7c6d967dfc52efaea5aeaa1a8463fc87a"
+    },
+    {
+      "evidence": {
+        "acceptanceClaim": false,
+        "codeSha": "19c095c7c6d967dfc52efaea5aeaa1a8463fc87a",
+        "criteria": {
+          "path": "docs/vault/30_Development/S04-DB_S08-DB_\uc6b4\uc601_\ud310\uc815_\uae30\uc900.md",
+          "sourceHead": "1efda4ed328599b8ca4165c6f5aaf7fbe21ca303",
+          "version": "1.3.1"
+        },
+        "excludedBoundaries": {
+          "C1-K": {
+            "reason": "kernel inv.approval_requests recovery_epoch/bound_run_version is a separate collector contract",
+            "status": "NOT_OBSERVED"
+          }
+        },
+        "observations": {
+          "O1": {
+            "metrics": {
+              "eventCount": 10,
+              "failedCount": 2,
+              "maxPublishAttempts": 0,
+              "publishedCount": 8,
+              "stalePendingCount": 0
+            },
+            "reason": "failed or older-than-10-minute pending outbox rows were observed",
+            "status": "MEASURED_FAIL"
+          },
+          "O10": {
+            "reason": "D1 retention and D5 deletion executor are undecided",
+            "status": "NOT_REGISTERED"
+          },
+          "O11": {
+            "reason": "operational backup G-21 and D6 RPO/RTO declaration absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O12": {
+            "reason": "Tier-A PITR/off-device drill G-22 remains deferred",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O13": {
+            "reason": "product GC cycle and G-20 pin evidence absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O2": {
+            "reason": "broker redelivery and E1 effect identity input absent",
+            "status": "NOT_OBSERVED"
+          },
+          "O3": {
+            "metrics": {
+              "attemptCount": 1,
+              "cancelHistoryBindingStatus": "RECORDED_ONLY",
+              "cancelHistorySource": "public.audit_events:run.cancel.requested",
+              "validCount": 1,
+              "violationCount": 0,
+              "violationsByReason": {
+                "approval_digest_mismatch": 0,
+                "approval_expired": 0,
+                "cancelled_before_attempt": 0,
+                "no_approved_before_attempt": 0
+              }
+            },
+            "reason": "approval, digest and exact cancel-audit predicates were clean, but the producer deployment identity and observation window are not bound",
+            "status": "RECORDED_ONLY"
+          },
+          "O4": {
+            "reason": "independent request fingerprint producer is not deployed",
+            "status": "NOT_OBSERVED"
+          },
+          "O5": {
+            "reason": "physical Node resume evidence G-19/G-24 absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O6": {
+            "reason": "audited bounded outbox disposition command does not exist",
+            "status": "NOT_REGISTERED"
+          },
+          "O7": {
+            "reason": "collect_rls_evidence output is not bound to this snapshot",
+            "status": "NOT_OBSERVED"
+          },
+          "O8": {
+            "reason": "two-point audit/grant snapshots were not supplied; O8 is record-only",
+            "status": "NOT_OBSERVED"
+          },
+          "O8_PRIME": {
+            "reason": "continuous DB audit/change-feed integrity source is absent",
+            "status": "NOT_REGISTERED"
+          },
+          "O9": {
+            "reason": "traceId denial probe has not been implemented",
+            "status": "NOT_REGISTERED"
+          }
+        },
+        "provenance": {
+          "branch": "disposable-v1.1-receipt",
+          "collectorSha256": "c7a489103fd7a18ff500166e43168dcb0a4d8794ac26117dff6d935f953edfa2",
+          "contentClean": true,
+          "executor": "Claude",
+          "workingTreeClean": true
+        },
+        "schemaVersion": "s04-s08-operational-evidence:1.1",
+        "source": {
+          "database": {
+            "databaseIdentitySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "databaseNameSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "databaseOid": "16384",
+            "migrationHead": "0055_example",
+            "observedAt": "2026-09-29T00:00:00Z",
+            "serverVersionNum": "160004",
+            "snapshotSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "systemIdentifierObserved": true,
+            "transactionIsolation": "repeatable read",
+            "transactionReadOnly": "on"
+          },
+          "dsnEnvironment": "INV_AUDIT_DSN",
+          "inputBindingSha256": "814270d87e31823ff1c44d6a3ab9773e3f2820b3d29e00a35c7b55b87a4b4e2c",
+          "kind": "core-postgresql",
+          "sourceFinishedAt": "2026-09-29T00:00:01Z",
+          "sourceStartedAt": "2026-09-29T00:00:00Z",
+          "windowStartedAt": "2026-09-28T00:00:00Z"
+        },
+        "taskIds": [
+          "S04-DB",
+          "S08-DB"
+        ],
+        "verdict": "FAIL"
+      },
+      "inputs": {
+        "outbox": {
+          "event_count": 10,
+          "failed_count": 2,
+          "published_count": 8
+        },
+        "windowStartedAt": "2026-09-28T00:00:00Z"
+      },
+      "name": "outbox-failed-window",
       "writerRevision": "19c095c7c6d967dfc52efaea5aeaa1a8463fc87a"
     }
   ],

@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from copy import deepcopy
+import datetime as dt
 import json
 from pathlib import Path
 
 import pytest
 
 from tools import collect_s04_s08_operational_evidence as collector
-from tools.operational_evidence import overall_verdict
+from tools.operational_evidence import input_binding_sha256, iso, overall_verdict
 from saintvision.services import runs as run_service
 
 
@@ -31,7 +32,11 @@ def _summary(**changes):
     return value
 
 
+WINDOW = "2026-09-28T00:00:00Z"
+
+
 def _database(c1=None, outbox=None):
+    # Mirrors collect_database: the outbox is read only for an explicit window.
     return {
         "identity": {
             "databaseIdentitySha256": DIGEST,
@@ -47,7 +52,7 @@ def _database(c1=None, outbox=None):
         },
         "sourceStartedAt": "2026-09-29T00:00:00Z",
         "sourceFinishedAt": "2026-09-29T00:00:01Z",
-        "windowStartedAt": None,
+        "windowStartedAt": None if outbox is None else WINDOW,
         "c1": c1 or _summary(),
         "outbox": outbox,
     }
@@ -620,16 +625,37 @@ def test_residual_rows_in_the_supported_shape_are_written(key, tmp_path):
 
 def test_historical_fixture_covers_every_current_schema_writer():
     assert tuple(w["revision"] for w in HISTORICAL["writers"]) == WRITERS
-    assert len(HISTORICAL["receipts"]) == 30
+    assert len(HISTORICAL["receipts"]) == 35
+    assert len(READER_SHAPED) == 30 and len(WINDOWLESS_OUTBOX) == 5
     for receipt in HISTORICAL["receipts"]:
         assert receipt["evidence"]["schemaVersion"] == "s04-s08-operational-evidence:1.1"
         assert receipt["evidence"]["criteria"]["version"] == "1.3.1"
 
 
+def _windowless_outbox(receipt):
+    source = receipt["evidence"]["source"]
+    return source["windowStartedAt"] is None and receipt["inputs"].get("outbox") is not None
+
+
+# "outbox-failed" fed outbox counts with a null window straight to build_evidence.
+# collect_database, byte-identical in every listed writer, never produces that:
+# it reads the outbox only for --window-start and records that instant.
+WINDOWLESS_OUTBOX = [r for r in HISTORICAL["receipts"] if _windowless_outbox(r)]
+READER_SHAPED = [r for r in HISTORICAL["receipts"] if not _windowless_outbox(r)]
+
+
+def test_windowless_outbox_receipts_are_refused(tmp_path):
+    assert {r["name"] for r in WINDOWLESS_OUTBOX} == {"outbox-failed"}
+    assert {r["writerRevision"] for r in WINDOWLESS_OUTBOX} == set(WRITERS)
+    for receipt in WINDOWLESS_OUTBOX:
+        evidence = deepcopy(receipt["evidence"])
+        _rejected_by_both(evidence, tmp_path / receipt["writerRevision"], "windowStartedAt")
+
+
 @pytest.mark.parametrize(
     "receipt",
-    HISTORICAL["receipts"],
-    ids=[f"{r['writerRevision'][:8]}-{r['name']}" for r in HISTORICAL["receipts"]],
+    READER_SHAPED,
+    ids=[f"{r['writerRevision'][:8]}-{r['name']}" for r in READER_SHAPED],
 )
 def test_historical_receipts_still_validate_and_round_trip(receipt, tmp_path):
     evidence = receipt["evidence"]
@@ -803,3 +829,271 @@ def test_empty_outbox_with_positive_max_attempts_is_rejected(tmp_path):
     evidence = _evidence(outbox={"event_count": 0})
     evidence["observations"]["O1"]["metrics"]["maxPublishAttempts"] = 1
     _rejected_by_both(evidence, tmp_path / "out", "empty outbox")
+
+
+# O1 window binding.  Before it, a windowed MEASURED_FAIL could be swapped for
+# the no-window row (verdict FAIL -> NOT_OBSERVED, exit 1 -> 3) and a windowless
+# receipt could carry injected outbox counts; both validated and were written.
+
+
+def _historical(name, writer):
+    return deepcopy(
+        next(
+            r["evidence"]
+            for r in HISTORICAL["receipts"]
+            if r["writerRevision"] == writer and r["name"] == name
+        )
+    )
+
+
+@pytest.mark.parametrize("writer", WRITERS)
+def test_windowed_failure_cannot_be_relabelled_as_no_window(writer, tmp_path):
+    evidence = _historical("outbox-failed-window", writer)
+    collector.validate_evidence(deepcopy(evidence))
+    assert evidence["verdict"] == "FAIL"
+    evidence["observations"]["O1"] = collector.evaluate_outbox_summary(None)
+    _recompute(evidence)
+    assert evidence["verdict"] == "NOT_OBSERVED"
+    _rejected_by_both(evidence, tmp_path / "out", "windowStartedAt is recorded")
+
+
+@pytest.mark.parametrize("writer", WRITERS)
+@pytest.mark.parametrize(
+    "outbox",
+    [
+        {"event_count": 10, "published_count": 8, "failed_count": 2},
+        {"event_count": 120, "published_count": 120},
+        {"event_count": 0},
+    ],
+    ids=["fail", "recorded-only", "empty"],
+)
+def test_windowless_receipt_cannot_carry_outbox_counts(writer, outbox, tmp_path):
+    evidence = _historical("c1-clean", writer)
+    evidence["observations"]["O1"] = collector.evaluate_outbox_summary(outbox)
+    _rejected_by_both(_recompute(evidence), tmp_path / "out", "require source.windowStartedAt")
+
+
+@pytest.mark.parametrize(
+    "window",
+    [
+        "yesterday",
+        5,
+        ["2026-09-28T00:00:00Z"],
+        "2026-09-28T09:00:00+09:00",
+        "2026-09-28T00:00:00.5Z",
+        "2026-02-30T00:00:00Z",
+        "",
+    ],
+)
+def test_malformed_window_is_refused(window, tmp_path):
+    evidence = _historical("outbox-clean-window", WRITERS[-1])
+    evidence["source"]["windowStartedAt"] = window
+    _rejected_by_both(evidence, tmp_path / "out", "windowStartedAt")
+
+
+def test_missing_window_key_is_refused(tmp_path):
+    evidence = _historical("c1-clean", WRITERS[-1])
+    del evidence["source"]["windowStartedAt"]
+    _rejected_by_both(evidence, tmp_path / "out", "windowStartedAt must be present")
+
+
+def test_window_after_snapshot_cannot_contain_events(tmp_path):
+    evidence = _evidence(outbox={"event_count": 120, "published_count": 120})
+    evidence["source"]["windowStartedAt"] = "2026-09-29T00:00:02Z"
+    _rejected_by_both(evidence, tmp_path / "out", "contains no outbox events")
+
+
+@pytest.mark.parametrize("window", ["2026-09-29T00:00:01Z", "2026-09-29T00:00:02Z"])
+def test_reader_shaped_late_windows_still_round_trip(window, tmp_path):
+    # Same-second and later windows: the reader's query over an empty interval
+    # returns zero rows, and a same-second window may still hold events.
+    database = _database(outbox={"event_count": 0})
+    database["windowStartedAt"] = window
+    evidence = collector.build_evidence(
+        database=database, provenance=_provenance(), source_env="INV_AUDIT_DSN"
+    )
+    json_path, _ = collector.write_evidence(evidence, tmp_path, "receipt")
+    collector.validate_evidence(json.loads(json_path.read_text(encoding="utf-8")))
+    database = _database(outbox={"event_count": 5, "published_count": 5})
+    database["windowStartedAt"] = "2026-09-29T00:00:01Z"
+    collector.build_evidence(
+        database=database, provenance=_provenance(), source_env="INV_AUDIT_DSN"
+    )
+
+
+def test_writer_refuses_outbox_counts_without_a_window():
+    database = _database(outbox={"event_count": 10, "published_count": 8, "failed_count": 2})
+    database["windowStartedAt"] = None
+    with pytest.raises(ValueError, match="require source.windowStartedAt"):
+        collector.build_evidence(
+            database=database, provenance=_provenance(), source_env="INV_AUDIT_DSN"
+        )
+
+
+# inputBindingSha256 is recomputed from the fields it hashes, each of which is
+# also emitted elsewhere in the receipt.  Before, only its hex shape was
+# checked, so the window (or any bound field) could be edited freely.
+
+
+def _binding(evidence):
+    source = evidence["source"]
+    return {
+        "codeSha": evidence["codeSha"],
+        "collectorSha256": evidence["provenance"]["collectorSha256"],
+        "databaseIdentitySha256": source["database"]["databaseIdentitySha256"],
+        "snapshotSha256": source["database"]["snapshotSha256"],
+        "sourceStartedAt": source["sourceStartedAt"],
+        "sourceFinishedAt": source["sourceFinishedAt"],
+        "windowStartedAt": source["windowStartedAt"],
+    }
+
+
+def _rebind(evidence):
+    """What an editor who also recomputes the unkeyed hash would write."""
+    evidence["source"]["inputBindingSha256"] = input_binding_sha256(_binding(evidence))
+    return evidence
+
+
+@pytest.mark.parametrize(
+    "receipt", READER_SHAPED, ids=[f"{r['writerRevision'][:8]}-{r['name']}" for r in READER_SHAPED]
+)
+def test_historical_bindings_recompute_from_emitted_fields(receipt):
+    evidence = receipt["evidence"]
+    assert evidence["source"]["inputBindingSha256"] == input_binding_sha256(_binding(evidence))
+
+
+_BOUND_EDITS = {
+    "codeSha": lambda e: e.update(codeSha="2" * 40),
+    "collectorSha256": lambda e: e["provenance"].update(collectorSha256="d" * 64),
+    "databaseIdentitySha256": lambda e: e["source"]["database"].update(
+        databaseIdentitySha256="e" * 64
+    ),
+    "snapshotSha256": lambda e: e["source"]["database"].update(snapshotSha256="f" * 64),
+    "sourceStartedAt": lambda e: e["source"].update(sourceStartedAt="2026-09-28T23:59:59Z"),
+    "sourceFinishedAt": lambda e: e["source"].update(sourceFinishedAt="2026-09-29T00:00:02Z"),
+    "windowStartedAt": lambda e: e["source"].update(windowStartedAt="2026-09-28T00:00:01Z"),
+    "inputBindingSha256": lambda e: e["source"].update(inputBindingSha256="0" * 64),
+}
+
+
+@pytest.mark.parametrize("writer", WRITERS)
+@pytest.mark.parametrize("field", _BOUND_EDITS)
+def test_edited_bound_field_is_refused(writer, field, tmp_path):
+    evidence = _historical("outbox-clean-window", writer)
+    _BOUND_EDITS[field](evidence)
+    _rejected_by_both(evidence, tmp_path / "out", "inputBindingSha256 does not match")
+
+
+@pytest.mark.parametrize("writer", WRITERS)
+def test_failure_to_unobserved_edit_is_refused(writer, tmp_path):
+    # The coordinated edit: null the window and use the no-window O1 row, so the
+    # window/O1 pair is self-consistent and the verdict drops FAIL -> NOT_OBSERVED.
+    evidence = _historical("outbox-failed-window", writer)
+    assert evidence["verdict"] == "FAIL"
+    evidence["source"]["windowStartedAt"] = None
+    evidence["observations"]["O1"] = collector.evaluate_outbox_summary(None)
+    _recompute(evidence)
+    assert evidence["verdict"] == "NOT_OBSERVED"
+    _rejected_by_both(evidence, tmp_path / "out", "inputBindingSha256 does not match")
+
+
+def test_recomputed_unkeyed_binding_is_the_documented_boundary():
+    # Not a defect this validator can close: the receipt carries no key, so an
+    # editor who recomputes the hash is indistinguishable from a genuine run.
+    evidence = _historical("outbox-failed-window", WRITERS[-1])
+    evidence["source"]["windowStartedAt"] = None
+    evidence["observations"]["O1"] = collector.evaluate_outbox_summary(None)
+    collector.validate_evidence(_rebind(_recompute(evidence)))
+
+
+# stalePendingCount: OUTBOX_SQL counts pending rows with
+# windowStartedAt <= created_at < sourceFinishedAt - 10 minutes.  Both instants
+# are serialized truncated to whole seconds, so a serialized interval d means a
+# real one in (d - 1, d + 1): under 600 serialized seconds no stale row can
+# exist; exactly 600 may hide a real 600.x seconds and stays accepted.
+
+STALE_OUTBOX = {"event_count": 3, "published_count": 2, "stale_pending_count": 1}
+
+
+def test_stale_threshold_matches_the_reader_sql():
+    assert collector.STALE_PENDING_SECONDS == 600
+    assert "created_at < %(finished_at)s - interval '10 minutes'" in collector.OUTBOX_SQL
+
+
+def _windowed(outbox, window, finished="2026-09-29T00:10:00Z"):
+    database = _database(outbox=outbox)
+    database["windowStartedAt"] = window
+    database["sourceStartedAt"] = finished
+    database["sourceFinishedAt"] = finished
+    return database
+
+
+def _build(database):
+    return collector.build_evidence(
+        database=database, provenance=_provenance(), source_env="INV_AUDIT_DSN"
+    )
+
+
+@pytest.mark.parametrize(
+    "window",
+    ["2026-09-29T00:10:00Z", "2026-09-29T00:09:59Z", "2026-09-29T00:00:01Z"],
+    ids=["0s", "1s", "599s"],
+)
+def test_writer_refuses_stale_rows_in_a_short_window(window):
+    with pytest.raises(ValueError, match="stalePendingCount requires a window longer"):
+        _build(_windowed(STALE_OUTBOX, window))
+
+
+@pytest.mark.parametrize(
+    "window", ["2026-09-29T00:09:59Z", "2026-09-29T00:00:01Z"], ids=["1s", "599s"]
+)
+def test_short_window_stale_receipt_is_refused_even_when_rebound(window, tmp_path):
+    evidence = _build(_windowed(STALE_OUTBOX, "2026-09-28T00:00:00Z"))
+    assert evidence["observations"]["O1"]["status"] == "MEASURED_FAIL"
+    evidence["source"]["windowStartedAt"] = window
+    _rejected_by_both(_rebind(evidence), tmp_path / "out", "stalePendingCount requires")
+
+
+@pytest.mark.parametrize(
+    "window", ["2026-09-29T00:00:00Z", "2026-09-28T23:59:59Z"], ids=["600s", "601s"]
+)
+def test_stale_rows_at_and_beyond_the_threshold_round_trip(window, tmp_path):
+    evidence = _build(_windowed(STALE_OUTBOX, window))
+    assert evidence["observations"]["O1"]["status"] == "MEASURED_FAIL"
+    json_path, _ = collector.write_evidence(evidence, tmp_path, "receipt")
+    receipt = json.loads(json_path.read_text(encoding="utf-8"))
+    collector.validate_evidence(receipt)
+    assert receipt == evidence
+
+
+@pytest.mark.parametrize(
+    ("window", "finished", "accepted"),
+    [
+        # real 600.9s: a stale row is genuinely possible; serialized 600 -> kept
+        ("2026-09-29T00:00:00.000000", "2026-09-29T00:10:00.900000", True),
+        # real 599.2s: impossible, but serialized 600 is indistinguishable -> kept
+        ("2026-09-29T00:00:00.900000", "2026-09-29T00:10:00.100000", True),
+        # real 599.9s: serialized 599 -> every real value is under 600 -> refused
+        ("2026-09-29T00:00:00.100000", "2026-09-29T00:09:59.999999", False),
+        # real 600.000001s: truncation serializes 601, never under 600 -> kept
+        ("2026-09-29T00:00:00.999999", "2026-09-29T00:10:01.000000", True),
+    ],
+    ids=["real-600.9", "real-599.2", "real-599.9", "real-600.000001"],
+)
+def test_sub_second_instants_serialize_to_the_preserved_boundary(window, finished, accepted):
+    utc = dt.timezone.utc
+    start = iso(dt.datetime.fromisoformat(window).replace(tzinfo=utc))
+    end = iso(dt.datetime.fromisoformat(finished).replace(tzinfo=utc))
+    database = _windowed(STALE_OUTBOX, start, end)
+    if accepted:
+        collector.validate_evidence(_build(database))
+    else:
+        with pytest.raises(ValueError, match="stalePendingCount requires"):
+            _build(database)
+
+
+def test_short_window_without_stale_rows_still_round_trips(tmp_path):
+    outbox = {"event_count": 10, "published_count": 8, "failed_count": 2}
+    evidence = _build(_windowed(outbox, "2026-09-29T00:09:59Z"))
+    json_path, _ = collector.write_evidence(evidence, tmp_path, "receipt")
+    collector.validate_evidence(json.loads(json_path.read_text(encoding="utf-8")))

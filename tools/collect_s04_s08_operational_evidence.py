@@ -140,6 +140,9 @@ SELECT count(*)::bigint AS attempt_count,
   FROM evaluated
 """
 
+#: Matches ``interval '10 minutes'`` in OUTBOX_SQL's stale_pending_count.
+STALE_PENDING_SECONDS = 600
+
 OUTBOX_SQL = """
 SELECT count(*)::bigint AS event_count,
        count(*) FILTER (WHERE status = 'published')::bigint AS published_count,
@@ -438,6 +441,15 @@ def _require_object(value: Any, name: str) -> dict[str, Any]:
     return value
 
 
+def _producer_timestamp(value: Any, name: str) -> dt.datetime:
+    if type(value) is not str or not _PRODUCER_TIMESTAMP.fullmatch(value):
+        raise ValueError(f"{name} must be a UTC timestamp YYYY-MM-DDTHH:MM:SSZ")
+    try:
+        return dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError(f"{name} is not a valid calendar timestamp") from exc
+
+
 def _require_containers(evidence: Any) -> None:
     """Reject malformed containers with ValueError before any field is read.
 
@@ -463,13 +475,7 @@ def _require_containers(evidence: Any) -> None:
     ):
         raise ValueError(f"source.dsnEnvironment must be one of {', '.join(DSN_ENVIRONMENTS)}")
     for name in ("sourceStartedAt", "sourceFinishedAt"):
-        value = source.get(name)
-        if type(value) is not str or not _PRODUCER_TIMESTAMP.fullmatch(value):
-            raise ValueError(f"source.{name} must be a UTC timestamp YYYY-MM-DDTHH:MM:SSZ")
-        try:
-            dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
-        except ValueError as exc:
-            raise ValueError(f"source.{name} is not a valid calendar timestamp") from exc
+        _producer_timestamp(source.get(name), f"source.{name}")
     # Rendered verbatim; the producer writes the alembic head or None.
     if "migrationHead" not in database or not (
         database["migrationHead"] is None or type(database["migrationHead"]) is str
@@ -516,6 +522,79 @@ def _validate_measured_rows(observations: dict[str, Any]) -> None:
         )
 
 
+def _validate_o1_window(evidence: dict[str, Any]) -> None:
+    """Bind O1 to the window metadata exactly as the reader records it.
+
+    ``collect_database`` (byte-identical in every writer since c92f1471) reads
+    the outbox only when ``--window-start`` is given and then records that
+    instant as ``source.windowStartedAt``; without it the outbox is not read,
+    the field is null and O1 is the no-window row.  The outbox query covers
+    ``[windowStartedAt, sourceFinishedAt]``, so a window starting after the
+    snapshot finished matches no rows.  Without this binding a windowed
+    MEASURED_FAIL could be swapped for the no-window row (verdict FAIL ->
+    NOT_OBSERVED), or a windowless receipt could carry injected O1 counts.
+    """
+    source = evidence["source"]
+    if "windowStartedAt" not in source:
+        raise ValueError("source.windowStartedAt must be present (null when no window was read)")
+    window = source["windowStartedAt"]
+    metrics = evidence["observations"]["O1"].get("metrics")
+    if window is None:
+        if metrics is not None:
+            raise ValueError(
+                "O1 outbox counts require source.windowStartedAt; the reader reads no "
+                "outbox without an explicit window"
+            )
+        return
+    started = _producer_timestamp(window, "source.windowStartedAt")
+    if metrics is None:
+        raise ValueError(
+            "source.windowStartedAt is recorded, so O1 must carry the outbox counts "
+            "read for that window"
+        )
+    finished = _producer_timestamp(source["sourceFinishedAt"], "source.sourceFinishedAt")
+    if started > finished and metrics["eventCount"] != 0:
+        raise ValueError("a window starting after sourceFinishedAt contains no outbox events")
+    # A stale row needs windowStartedAt <= created_at < sourceFinishedAt - 600s,
+    # so the real interval must exceed 600s.  Both instants are serialized
+    # truncated to whole seconds, so a serialized interval of exactly 600s may
+    # hide a real one up to 601s; only an interval strictly under 600s is
+    # impossible.
+    serialized_seconds = (finished - started).total_seconds()
+    if metrics["stalePendingCount"] and serialized_seconds < STALE_PENDING_SECONDS:
+        raise ValueError(
+            "stalePendingCount requires a window longer than the 600-second stale "
+            "threshold; the serialized window is shorter"
+        )
+
+
+def _validate_input_binding(evidence: dict[str, Any]) -> None:
+    """Recompute ``source.inputBindingSha256`` from the emitted fields.
+
+    ``build_evidence`` (the same binding in every writer since 3434ba25)
+    hashes exactly these values; each is also written elsewhere in the
+    receipt, so an edit to any of them, such as nulling the window, shows as
+    a mismatch.  The hash is unkeyed: an editor who recomputes it is not
+    detected, and nothing in the receipt can detect that.
+    """
+    source = evidence["source"]
+    database = source["database"]
+    binding = {
+        "codeSha": evidence.get("codeSha"),
+        "collectorSha256": evidence["provenance"].get("collectorSha256"),
+        "databaseIdentitySha256": database.get("databaseIdentitySha256"),
+        "snapshotSha256": database.get("snapshotSha256"),
+        "sourceStartedAt": source["sourceStartedAt"],
+        "sourceFinishedAt": source["sourceFinishedAt"],
+        "windowStartedAt": source["windowStartedAt"],
+    }
+    if source.get("inputBindingSha256") != input_binding_sha256(binding):
+        raise ValueError(
+            "source.inputBindingSha256 does not match the emitted code, collector, "
+            "database, snapshot and window fields"
+        )
+
+
 def validate_evidence(evidence: dict[str, Any]) -> None:
     _require_containers(evidence)
     validate_common(
@@ -540,6 +619,8 @@ def validate_evidence(evidence: dict[str, Any]) -> None:
     if (evidence.get("excludedBoundaries") or {}).get("C1-K", {}).get("status") != "NOT_OBSERVED":
         raise ValueError("C1-K must remain explicitly excluded")
     _validate_measured_rows(observations)
+    _validate_o1_window(evidence)
+    _validate_input_binding(evidence)
 
 
 def render_markdown(evidence: dict[str, Any]) -> str:
