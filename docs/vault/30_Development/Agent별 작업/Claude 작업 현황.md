@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.160"
+version: "1.2.161"
 status: "review"
 author: "Claude"
-updated: "2026-12-02T11:04:20+09:00"
+updated: "2026-12-02T11:28:09+09:00"
 
 
 
@@ -12,6 +12,21 @@ updated: "2026-12-02T11:04:20+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-02 VF-GM-06 차단 결함 5e535782 재검증 (Claude 직접 기록)
+
+- **작업** (task_7e7a58e38c27): Gemini f1c91a8490983bc2df1b8241375324aa2c0fe0c5에서 차단 결함을 독립 재검증했다. 수정은 단위 시험 loader가 `exec_module` 동안에만 `playwright.sync_api`를 stub하고 이전 `sys.modules`를 복원하는 방식이다.
+- **판정**: 차단 결함은 해소되었다.
+- **증거**:
+  - `requirements-backend.txt`로 만든 새 backend 전용 venv(Playwright 없음)에서 5/5 통과. junit 기준 failures 0, errors 0, skipped 0이다.
+  - Playwright 1.65.3 설치 환경에서도 5/5 통과, skip 0이다. 두 환경 모두 수집 결과는 5건이다.
+  - 대조: 같은 backend venv에서 이전 670c3e3e 시험 파일은 5/5 실패한다.
+  - `sys.modules` 복원 probe:
+    - Playwright가 없으면 실행 전후 모두 없고, 이후 import는 `ModuleNotFoundError`다.
+    - Playwright가 있으면 stub이 새지 않고 이후 import는 실제 module이다. 미리 import된 module은 같은 객체로 복원된다.
+  - production verifier는 f14f728c·670c3e3e와 byte 단위로 같다(sha256 3e633b3b…). run 46788401614 receipt의 verifierSha256과 같아 그 browser receipt를 재사용했고 browser는 재실행하지 않았다.
+- **통합 메모**: f1c91a84는 Gemini branch에 있고 부모는 0d5deda6이다. Codex 670c3e3e의 workflow step은 없으므로 통합 때 둘을 합쳐야 한다. 이전 비차단 공백 4건은 그대로 남는다.
+- **다음 첫 행동/담당**: Codex가 f1c91a84와 670c3e3e를 통합 rehearsal에 함께 반영한다. Gemini는 비차단 공백 4건을 다룬다. merge와 배포는 하지 않았다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-02 VF-GM-06 permanent verifier f14f728c와 Ubuntu workflow 670c3e3e 독립 검토 (Claude 직접 기록)
 
