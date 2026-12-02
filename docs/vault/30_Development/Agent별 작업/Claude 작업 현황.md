@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.193"
+version: "1.2.194"
 status: "review"
 author: "Claude"
-updated: "2026-12-03T07:16:39+09:00"
+updated: "2026-12-03T07:29:08+09:00"
 
 
 
@@ -12,6 +12,21 @@ updated: "2026-12-03T07:16:39+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-03 S04/S08 O7·O8 정확 고정 6fa0759a (Claude 직접 기록)
+
+- **작업** (task_6424454f4c6d): d5182d81에서 `agent/claude/s04-s08-o7-o8-validation` branch를 만들고 6fa0759a로 고쳤다.
+- **결함**: d5182d81에서 O7·O8 변형 14건(MEASURED_PASS+metrics, MEASURED_FAIL, RECORDED_ONLY, metrics, 고친 reason, 추가 주장, row 누락)이 모두 검증을 통과하고 기록되었다.
+- **기준과 역사적 형태**:
+  - 기준 1.3.1(결속 head 1efda4ed, 이후 수정은 O7·O8과 무관)은 O7을 `tools/collect_rls_evidence.py` 실행으로 측정한다. 이 collector는 그 도구를 실행하지도, 결과를 snapshot에 결속하지도 않는다.
+  - O8은 기록 전용이라 done 증거가 아니며 MEASURED_PASS가 될 수 없다. 두 시점 snapshot이 필요한데 이 collector는 읽지 않는다.
+  - 모든 writer revision이 두 row를 default로만 만들었으므로, 정확한 {status, reason}만 허용한다. O8은 required 밖에 두며, verdict를 바꾸지 않는 O8 위조 pass도 거부한다.
+- **검증 증거**:
+  - 역사적 receipt 30건은 그대로 검증되고, RLS collector는 바꾸지 않았다.
+  - 다른 status 전부와 변형 행렬을 validate와 write에서 거부하며 파일은 생기지 않는다. 다섯 writer receipt에 대한 O7·O8 변형도 거부된다.
+  - 대상 파일 461 통과. d5182d81 collector는 68 실패. 새 mutant 8/8, 기존 12/12 kill.
+  - 관련 test 1006 통과, 21 skip(PG DSN 없음). Portal harness run 46985327662는 취소했다.
+- **다음 첫 행동/담당**: Codex가 6fa0759a(d5182d81 대비 delta)를 독립 검토한다. merge·배포·hosted 실행은 하지 않았다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-03 S04/S08 잔여 row O2/O4/O6/O8′/O10/O13 정확 고정 d5182d81 (Claude 직접 기록)
 
