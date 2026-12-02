@@ -9,7 +9,7 @@
  * - Client latency measurement (run_event_delivery_lag_ms)
  */
 
-import { getAuthToken, onAuthTeardown } from '@/shared/api/client';
+import { getAuthSessionState, getAuthToken, onAuthTeardown } from '@/shared/api/client';
 
 export interface SseEvent<T = unknown> {
   id: string;
@@ -85,7 +85,7 @@ export class SseStreamManager {
   private retryAttempt = 0;
   private isClosed = false;
   private sessionGeneration = 0;
-  private sessionToken: string | null = null;
+  private sessionEpoch: number | null = null;
   private readonly tokenProvider: () => string | null;
   private readonly acceptEvent?: (event: SseEvent) => boolean;
   private readonly onError?: (error: SseStreamError) => void;
@@ -130,13 +130,13 @@ export class SseStreamManager {
 
   start(): void {
     this.clearPendingConnection();
-    const currentToken = this.tokenProvider();
-    if (this.sessionToken !== null && currentToken !== this.sessionToken) {
+    const currentEpoch = getAuthSessionState().epoch;
+    if (this.sessionEpoch !== null && currentEpoch !== this.sessionEpoch) {
       this.lastEventId = null;
       this.ringBuffer.clear();
       this.retryAttempt = 0;
     }
-    this.sessionToken = currentToken;
+    this.sessionEpoch = currentEpoch;
     this.isClosed = false;
     const generation = ++this.sessionGeneration;
     if (!this.unsubscribeAuthTeardown) {
@@ -179,7 +179,7 @@ export class SseStreamManager {
       this.unsubscribeAuthTeardown = null;
     }
     // Clear all session-owned replay cursor, dedup, and backoff state.
-    this.sessionToken = null;
+    this.sessionEpoch = null;
     this.lastEventId = null;
     this.ringBuffer.clear();
     this.retryAttempt = 0;

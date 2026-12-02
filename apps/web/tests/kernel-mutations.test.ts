@@ -5,13 +5,22 @@ import { approvalReviewFixture } from './fixtures/approval-review';
 import { approvalChallengeFixture } from './fixtures/approval-challenge';
 
 let traceCount = 0;
-vi.mock('@/shared/api/client', () => ({
-  apiClient: vi.fn(),
-  generateTraceId: () => `test-intent-key-${++traceCount}`,
-  clearAuthToken: () => {
-    globalThis.__sv_auth_teardown_listeners?.forEach((fn) => fn());
-  },
-}));
+vi.mock('@/shared/api/client', () => {
+  const teardownListeners = new Set<() => void>();
+  return {
+    apiClient: vi.fn(),
+    generateTraceId: () => `test-intent-key-${++traceCount}`,
+    onAuthTeardown: (listener: () => void) => {
+      teardownListeners.add(listener);
+      return () => {
+        teardownListeners.delete(listener);
+      };
+    },
+    clearAuthToken: () => {
+      teardownListeners.forEach((fn) => fn());
+    },
+  };
+});
 const api = vi.mocked(apiClient);
 beforeEach(() => {
   api.mockReset();

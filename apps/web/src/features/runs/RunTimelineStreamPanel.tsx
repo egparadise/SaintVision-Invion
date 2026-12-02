@@ -1,5 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { hasAuthToken, onAuthTeardown, onAuthTokenChange } from '@/shared/api/client';
+import {
+  getAuthSessionState,
+  onAuthSessionChange,
+  onAuthTeardown,
+  type AuthSessionState,
+} from '@/shared/api/client';
 import {
   SseStreamManager,
   type SseConnectionState,
@@ -66,8 +71,7 @@ export const RunTimelineStreamPanel: React.FC<RunTimelineStreamPanelProps> = ({
   const [events, setEvents] = useState<RunTimelineEvent[]>([]);
   const [streamState, setStreamState] = useState<SseConnectionState | 'idle'>('idle');
   const [streamError, setStreamError] = useState<SseStreamError | null>(null);
-  const [authenticated, setAuthenticated] = useState<boolean>(() => hasAuthToken());
-  const [authSessionEpoch, setAuthSessionEpoch] = useState<number>(0);
+  const [authSession, setAuthSession] = useState<AuthSessionState>(() => getAuthSessionState());
   const activeGenerationRef = useRef<number>(0);
 
   useEffect(() => {
@@ -80,26 +84,28 @@ export const RunTimelineStreamPanel: React.FC<RunTimelineStreamPanelProps> = ({
 
     const unsubscribeTeardown = onAuthTeardown(() => {
       clearMountedSessionState();
-      setAuthenticated(false);
-      setAuthSessionEpoch((epoch) => epoch + 1);
+      setAuthSession(getAuthSessionState());
     });
 
-    const unsubscribeTokenChange = onAuthTokenChange((token) => {
-      const nextAuth = token !== null;
-      if (!nextAuth) {
+    const unsubscribeSessionChange = onAuthSessionChange((nextState) => {
+      if (!nextState.authenticated) {
         clearMountedSessionState();
       } else {
         activeGenerationRef.current += 1;
         setEvents([]);
         setStreamError(null);
       }
-      setAuthenticated(nextAuth);
-      setAuthSessionEpoch((epoch) => epoch + 1);
+      setAuthSession(nextState);
     });
+
+    const latest = getAuthSessionState();
+    setAuthSession((prev) =>
+      prev.authenticated === latest.authenticated && prev.epoch === latest.epoch ? prev : latest,
+    );
 
     return () => {
       unsubscribeTeardown();
-      unsubscribeTokenChange();
+      unsubscribeSessionChange();
     };
   }, []);
 
@@ -110,7 +116,7 @@ export const RunTimelineStreamPanel: React.FC<RunTimelineStreamPanelProps> = ({
     setEvents([]);
     setStreamError(null);
 
-    if (!projectId || !runId || !authenticated || !hasAuthToken()) {
+    if (!projectId || !runId || !authSession.authenticated || !getAuthSessionState().authenticated) {
       setStreamState('idle');
       return () => {
         disposed = true;
@@ -169,7 +175,7 @@ export const RunTimelineStreamPanel: React.FC<RunTimelineStreamPanelProps> = ({
       unsubscribeClosed();
       manager.stop();
     };
-  }, [projectId, runId, authenticated, authSessionEpoch]);
+  }, [projectId, runId, authSession.authenticated, authSession.epoch]);
 
   return (
     <section

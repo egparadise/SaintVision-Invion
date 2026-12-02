@@ -1,7 +1,14 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { RingBuffer, SseStreamManager } from '../src/shared/realtime/sse-client';
 import { parseRunTimelineEvent } from '../src/features/runs/RunTimelineStreamPanel';
-import { clearAuthToken, setAuthToken } from '../src/shared/api/client';
+import {
+  clearAuthToken,
+  getAuthSessionState,
+  onAuthSessionChange,
+  onAuthTeardown,
+  setAuthToken,
+  type AuthSessionState,
+} from '../src/shared/api/client';
 
 function sseResponse(
   chunks: string[],
@@ -54,9 +61,9 @@ function controlledSseResponse(): ControlledStream {
 
 describe('S01-FE: SSE Real-Time Stream Manager & Deduplication', () => {
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.useRealTimers();
     clearAuthToken();
-    vi.restoreAllMocks();
   });
 
   describe('RingBuffer Data Structure', () => {
@@ -449,6 +456,170 @@ describe('S01-FE: SSE Real-Time Stream Manager & Deduplication', () => {
           'run_1',
         ),
       ).toBeNull();
+    });
+
+    it('resets cursor and dedup state on in-place token replacement while active and while stopped', async () => {
+      const synthA = 'synthetic-sse-cred-alpha';
+      const synthB = 'synthetic-sse-cred-beta';
+      const synthC = 'synthetic-sse-cred-gamma';
+      setAuthToken(synthA);
+
+      const seenHeaders: Array<Record<string, string>> = [];
+      let streamA!: ControlledStream;
+      let streamB!: ControlledStream;
+      let streamC!: ControlledStream;
+      let call = 0;
+
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+        call += 1;
+        seenHeaders.push({ ...((init?.headers as Record<string, string>) || {}) });
+        if (call === 1) {
+          streamA = controlledSseResponse();
+          return streamA.response;
+        }
+        if (call === 2) {
+          streamB = controlledSseResponse();
+          return streamB.response;
+        }
+        streamC = controlledSseResponse();
+        return streamC.response;
+      });
+
+      const received: string[] = [];
+      const authResets = vi.fn();
+      const manager = new SseStreamManager('/v1/projects/prj_01/runs/run_01/events', {
+        baseReconnectDelayMs: 5,
+        maxJitterMs: 0,
+        onAuthReset: authResets,
+      });
+      manager.on('inv.event', (ev) => received.push(ev.id));
+
+      manager.start();
+      await vi.waitFor(() => expect(call).toBe(1));
+      streamA.push(
+        'id: ep1:run_01:1\nevent: inv.event\ndata: {"id":"ep1:run_01:1","eventId":"e1","eventType":"inv.run.created","runId":"run_01","sequence":1}\n\n',
+      );
+      await vi.waitFor(() => expect(received).toEqual(['ep1:run_01:1']));
+      expect(manager.getLastEventId()).toBe('ep1:run_01:1');
+
+      // Active in-place token replacement triggers teardown, clears cursor/dedup, and blocks stale chunks.
+      setAuthToken(synthB);
+      expect(authResets).toHaveBeenCalledTimes(1);
+      expect(manager.getLastEventId()).toBeNull();
+      streamA.push(
+        'id: ep1:run_01:2\nevent: inv.event\ndata: {"id":"ep1:run_01:2","eventId":"e2","eventType":"inv.run.stale","runId":"run_01","sequence":2}\n\n',
+      );
+      streamA.close();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(received).toEqual(['ep1:run_01:1']);
+
+      // Restarting manager after replacement uses synthB cursorless and accepts ep1:run_01:1 again.
+      manager.start();
+      await vi.waitFor(() => expect(call).toBe(2));
+      expect(seenHeaders[1].Authorization).toBe(`Bearer ${synthB}`);
+      expect(seenHeaders[1]['Last-Event-ID']).toBeUndefined();
+      streamB.push(
+        'id: ep1:run_01:1\nevent: inv.event\ndata: {"id":"ep1:run_01:1","eventId":"e1","eventType":"inv.run.created","runId":"run_01","sequence":1}\n\n',
+      );
+      await vi.waitFor(() => expect(received).toEqual(['ep1:run_01:1', 'ep1:run_01:1']));
+      expect(manager.getLastEventId()).toBe('ep1:run_01:1');
+
+      // Replacement while manager is stopped still resets cursor/dedup via non-secret session epoch.
+      manager.stop();
+      streamB.close();
+      setAuthToken(synthC);
+      manager.start();
+      await vi.waitFor(() => expect(call).toBe(3));
+      expect(seenHeaders[2].Authorization).toBe(`Bearer ${synthC}`);
+      expect(seenHeaders[2]['Last-Event-ID']).toBeUndefined();
+      streamC.push(
+        'id: ep1:run_01:1\nevent: inv.event\ndata: {"id":"ep1:run_01:1","eventId":"e1","eventType":"inv.run.created","runId":"run_01","sequence":1}\n\n',
+      );
+      await vi.waitFor(() => expect(received).toEqual(['ep1:run_01:1', 'ep1:run_01:1', 'ep1:run_01:1']));
+      manager.stop();
+      streamC.close();
+    });
+  });
+
+  describe('Private credential-free auth session notification interface', () => {
+    it('keeps listener registries private and emits only session presence and epoch across acquisition, replacement, and logout', () => {
+      const synthAcquire = 'synthetic-cred-acquire-9a7f';
+      const synthReplace = 'synthetic-cred-replace-4c2e';
+
+      clearAuthToken();
+      const initial = getAuthSessionState();
+      expect(initial.authenticated).toBe(false);
+
+      // No globally accessible mutable listener sets on globalThis.
+      const globalRecord = globalThis as Record<string, unknown>;
+      expect('__sv_auth_teardown_listeners' in globalRecord).toBe(false);
+      expect('__sv_auth_token_change_listeners' in globalRecord).toBe(false);
+
+      const events: Array<{ kind: 'teardown' | 'session'; args: unknown[]; observedDuringCallback: AuthSessionState }> = [];
+      const unsubTeardown = onAuthTeardown((...args: unknown[]) => {
+        events.push({ kind: 'teardown', args, observedDuringCallback: getAuthSessionState() });
+      });
+      const unsubSession = onAuthSessionChange((...args: unknown[]) => {
+        events.push({ kind: 'session', args, observedDuringCallback: getAuthSessionState() });
+      });
+
+      // 1. Acquisition (unauthenticated -> synthAcquire)
+      setAuthToken(synthAcquire);
+      expect(events).toHaveLength(1);
+      expect(events[0].kind).toBe('session');
+      expect(events[0].args).toHaveLength(1);
+      const acquireState = events[0].args[0] as AuthSessionState;
+      expect(Object.keys(acquireState).sort()).toEqual(['authenticated', 'epoch']);
+      expect(Object.isFrozen(acquireState)).toBe(true);
+      expect(acquireState.authenticated).toBe(true);
+      expect(acquireState.epoch).toBeGreaterThan(initial.epoch);
+
+      // 2. Idempotent same-value call does not spuriously emit teardown or session notifications.
+      setAuthToken(synthAcquire);
+      expect(events).toHaveLength(1);
+
+      // 3. Replacement (synthAcquire -> synthReplace) triggers teardown then session notification with incremented epoch.
+      setAuthToken(synthReplace);
+      expect(events).toHaveLength(3);
+      expect(events[1].kind).toBe('teardown');
+      expect(events[1].args).toEqual([]);
+      expect(events[1].observedDuringCallback.authenticated).toBe(false);
+      expect(events[1].observedDuringCallback.epoch).toBeGreaterThan(acquireState.epoch);
+
+      expect(events[2].kind).toBe('session');
+      expect(events[2].args).toHaveLength(1);
+      const replaceState = events[2].args[0] as AuthSessionState;
+      expect(Object.keys(replaceState).sort()).toEqual(['authenticated', 'epoch']);
+      expect(Object.isFrozen(replaceState)).toBe(true);
+      expect(replaceState.authenticated).toBe(true);
+      expect(replaceState.epoch).toBeGreaterThan(events[1].observedDuringCallback.epoch);
+
+      // 4. Logout via setAuthToken(null) and clearAuthToken() emits teardown then { authenticated: false, epoch }.
+      setAuthToken(null);
+      expect(events).toHaveLength(5);
+      expect(events[3].kind).toBe('teardown');
+      expect(events[3].args).toEqual([]);
+      expect(events[4].kind).toBe('session');
+      const logoutState = events[4].args[0] as AuthSessionState;
+      expect(Object.keys(logoutState).sort()).toEqual(['authenticated', 'epoch']);
+      expect(logoutState.authenticated).toBe(false);
+      expect(logoutState.epoch).toBeGreaterThan(replaceState.epoch);
+
+      // Verify zero credential leakage in any notification argument or globalThis key/value.
+      const serializedNotifications = JSON.stringify(events);
+      expect(serializedNotifications).not.toContain(synthAcquire);
+      expect(serializedNotifications).not.toContain(synthReplace);
+      expect(serializedNotifications).not.toContain('synthetic-cred');
+      expect('__sv_auth_teardown_listeners' in globalRecord).toBe(false);
+      expect('__sv_auth_token_change_listeners' in globalRecord).toBe(false);
+
+      // Unsubscribe stops further delivery.
+      unsubTeardown();
+      unsubSession();
+      const countBeforeUnsubCheck = events.length;
+      setAuthToken(synthAcquire);
+      clearAuthToken();
+      expect(events).toHaveLength(countBeforeUnsubCheck);
     });
   });
 });

@@ -1,4 +1,4 @@
-import { apiClient, generateTraceId } from './client';
+import { apiClient, generateTraceId, onAuthTeardown } from './client';
 import type {
   ApprovalChallenge,
   ApprovalDecisionInput,
@@ -37,14 +37,9 @@ export function _resetKernelMutationCache() {
 }
 
 // Invariant: Bind mutation cache lifetime to auth session lifecycle (C2)
-if (typeof globalThis !== 'undefined') {
-  if (!globalThis.__sv_auth_teardown_listeners) {
-    globalThis.__sv_auth_teardown_listeners = new Set();
-  }
-  globalThis.__sv_auth_teardown_listeners.add(() => {
-    _resetKernelMutationCache();
-  });
-}
+onAuthTeardown(() => {
+  _resetKernelMutationCache();
+});
 
 /**
  * Determines whether a mutation failure should preserve the idempotency cache for retry.
