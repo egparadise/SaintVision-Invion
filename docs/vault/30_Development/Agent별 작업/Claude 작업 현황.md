@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.177"
+version: "1.2.178"
 status: "review"
 author: "Claude"
-updated: "2026-12-02T19:53:01+09:00"
+updated: "2026-12-02T20:59:27+09:00"
 
 
 
@@ -12,6 +12,25 @@ updated: "2026-12-02T19:53:01+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-02 AC-11 long-soak 기준·receipt 감사와 archive flag drift 수정 3f3939b9 (Claude 직접 기록)
+
+- **작업** (task_91f4d54de713): 정본 AC-11 long-soak 기준과 producer·importer receipt를 감사했다. 운영 soak는 시작하지 않았고, PITR 작업은 반복하지 않았으며, 채점은 바꾸지 않았다.
+- **정본**: target registry의 `s11-ac11-composite-long-soak-v0`. criteria 48개, windowSeconds >= 86400, physical-five-node, faultInjection controlled-v1.
+- **receipt 확인**:
+  - importer는 22-key 물리 report와 두 child reference를 이미 받는다.
+  - hosted reference producer(`import_s11_storage_failure_hosted_evidence.py`)의 출력 필드와 case digest(0509d94a…)가 long-soak importer의 요구와 일치한다.
+- **남은 것은 software가 아니라 증거다**:
+  - physical producer는 G-19(5노드 인벤토리)에서 멈추고, 인벤토리가 있으면 G-24(이 저장소가 소유하지 않은 fault-control adapter)에서 BLOCKED_EXTERNAL로 멈춘다.
+  - external-monotonic-v1 관측자와 24시간 창은 운영자 자원이다.
+  - physical storage reference(`s11-storage-soak-physical-reference-v0`)도 같은 물리 창이 필요하고 producer가 없다.
+- **확인된 operator-free 공백 1건**: axis map이 long-soak importer에 `--archive`를 선언했지만 importer에는 그런 option이 없다. assembler는 complete chain에서만 이 필드를 검사했다.
+- **수정**: 격리 branch `agent/claude/ac11-long-soak-archive-flag`의 3f3939b9.
+  - long-soak flag를 null로 바꿨다.
+  - assembler가 모든 chain에서 선언된 flag를 importer의 실제 `add_argument` option(ast로 읽음)과 대조한다.
+  - chain은 incomplete로 유지되고, 축·criteria·채점은 바뀌지 않는다.
+- **검증 증거**: manifest 시험 81 통과(신규 6). 관련 suite 355·213 통과. 검사를 제거하면 거부 시험 2건이 실패한다. 자동 실행된 Portal harness run 46876572929는 취소했다.
+- **다음 첫 행동/담당**: Codex가 3f3939b9를 검토한다. long-soak 축 자체는 사용자·외부 자산(물리 5노드 인벤토리, G-24 adapter, 외부 관측자, 24시간 창)이 들어올 때까지 진행할 수 없다. merge·배포는 하지 않았다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-02 post-landing cda62008 중복 행 지적 수정 32a6b103 (Claude 직접 기록)
 
