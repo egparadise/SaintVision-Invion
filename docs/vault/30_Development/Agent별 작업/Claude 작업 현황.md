@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.174"
+version: "1.2.175"
 status: "review"
 author: "Claude"
-updated: "2026-12-02T17:12:54+09:00"
+updated: "2026-12-02T19:15:24+09:00"
 
 
 
@@ -12,6 +12,22 @@ updated: "2026-12-02T17:12:54+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-02 c89cbdce 보안 allowlist·registry pin 감사와 post-landing drift 수정 76665674 (Claude 직접 기록)
+
+- **작업** (task_f9f3e9ec44e9): 통합 commit c89cbdce(signed portal release selection)를 읽기 전용으로 감사했다. frontend workflow 변경 뒤 보안 allowlist binding과 registry pin이 낡았는지 확인했다.
+- **결과 — pin 정상**:
+  - AC-11 allowlist blob pin 2건(6169da8f, 17485801)과 allowlist 내부 path/blob binding 9건이 c89cbdce와 그 부모 ba05d13e의 tree와 일치한다.
+  - 변경된 파일의 이전 내용을 pin한 곳이 없다.
+  - VF-CL·VF-GM registry checker가 PASS다. VF-CL 만료는 2027-01-01T05:45:04Z로 그대로다(refreshBy 2026-12-25T05:45:04Z).
+  - VF-CL signer는 s12-acceptance-evidence.yml에 고정되어 있어 frontend.yml의 서명을 VF-CL 승인으로 쓸 수 없다.
+- **결과 — drift 1건**: 새 attest-portal-release job은 `release_id` dispatch 입력이 있어야 실행된다. 따라서 landing push와 post_landing_verify의 dispatch(correlation_id만 전달)에서는 항상 skipped가 된다. 그런데 judge_lane은 모든 job이 success여야 하므로, 실제 job이 모두 성공해도 frontend lane이 MEASURED_FAIL이 된다. offline으로 재현했다.
+- **수정**: 격리 branch `agent/claude/c89cbdce-post-landing-attest-skip`의 76665674. 병합하지 않았다.
+  - frontend lane의 `skippableJobs`에 이 job 하나만 넣었다. 이 job은 `skipped`만 허용되고 failure·cancelled·timed_out은 실패로 남는다.
+  - required job과 다른 lane에는 예외가 적용되지 않는다. 통과 기록은 skippedByDesign에 이 job을 남기고, criterion 문구에도 예외를 명시했다.
+  - sync 시험이 `skippableJobs`를 workflow에서 `if:`가 inputs.*를 읽는 job 집합과 양방향으로 일치시킨다.
+- **검증 증거**: 감사 대상 시험 703 통과, 8 skip(PostgreSQL DSN 필요). post-landing 시험 109 통과(98에서 증가). 인접 suite 249 통과. 변이 5종 모두 검출. 자동 실행된 Portal harness run 46858999212는 취소했다.
+- **다음 첫 행동/담당**: Codex(통합 owner)가 76665674를 검토하고 통합 branch 반영 여부를 정한다. 대안은 서명을 dispatch 전용 workflow로 분리하는 것이다. Codex의 종료된 dispatch에는 직접 mail을 보낼 수 없어 coordinator를 통해 전달했다. hosted 실행·merge·배포는 하지 않았다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-02 route coverage b6940dd5 지적 2건 수정 3bad7bb0 (Claude 직접 기록)
 
