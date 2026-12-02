@@ -1,0 +1,1 @@
+{"codeSha":"90ff5ff1f56bc6197cfdc9b2076d2e5fff051cc6","measuredRpoSeconds":null,"measuredRtoSeconds":null,"observedAt":"2026-12-02T06:23:43.941476Z","reason":"physical-replication-hba-rejected","restoreAttempted":false,"runId":"cihbanegative46824234924x1","schemaVersion":"intranet-pitr-rehearsal:1","sourceMutated":false,"status":"BLOCKED_EXTERNAL"}
