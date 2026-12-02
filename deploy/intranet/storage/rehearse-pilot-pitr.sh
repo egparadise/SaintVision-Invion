@@ -231,6 +231,10 @@ remove_owned "$RECEIVER"
 
 RETENTION_TOOL_SHA256="$(sha256sum "$RETENTION_TOOL" | awk '{print $1}')"
 python3 "$RETENTION_TOOL" --archive "$ARCHIVE" --backups "$BACKUPS" --days 7 > "$RUN_DIR/retention-plan.json"
+# Object storage keeps no empty directories, and a base backup needs several
+# (pg_notify, pg_replslot, pg_tblspc, ...). Record the tree so it travels with
+# the bytes and can be checked and rebuilt after download.
+(cd "$RUN_DIR" && find backups wal -type d -print | LC_ALL=C sort) > "$RUN_DIR/source-dirs.txt"
 
 # The transient transfer container mounts only the scoped credential file, the
 # data mount, and (for HTTPS) the public CA chain. The secret never appears in
@@ -252,6 +256,16 @@ mc_container \
 (cd "$RUN_DIR" && find backups wal -type f -print0 | sort -z | xargs -0 sha256sum) > "$RUN_DIR/source-sha256.txt"
 (cd "$DOWNLOAD" && find backups wal -type f -print0 | sort -z | xargs -0 sha256sum) > "$RUN_DIR/download-sha256.txt"
 cmp "$RUN_DIR/source-sha256.txt" "$RUN_DIR/download-sha256.txt" >/dev/null || fail 'downloaded backup or WAL differs from uploaded bytes'
+cmp "$RUN_DIR/source-dirs.txt" "$DOWNLOAD/source-dirs.txt" >/dev/null || fail 'downloaded directory manifest differs from the uploaded one'
+while IFS= read -r dir; do
+  case "$dir" in
+    *..*|*//*|*/) fail 'directory manifest entry is not a plain relative path' ;;
+    backups|wal|backups/*|wal/*) mkdir -p "$DOWNLOAD/$dir" ;;
+    *) fail 'directory manifest entry is outside backups/ and wal/' ;;
+  esac
+done < "$RUN_DIR/source-dirs.txt"
+(cd "$DOWNLOAD" && find backups wal -type d -print | LC_ALL=C sort) > "$RUN_DIR/download-dirs.txt"
+cmp "$RUN_DIR/source-dirs.txt" "$RUN_DIR/download-dirs.txt" >/dev/null || fail 'downloaded directory tree differs from the source tree'
 
 cp -a "$DOWNLOAD/backups/base-$RUN_ID" "$RESTORE"
 # Object storage does not carry POSIX modes: the downloaded base backup comes
@@ -313,7 +327,7 @@ payload = {
     "codeSha": code_sha,
     "observedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
     "source": {"kind": "lan-pilot", "archiveModeObserved": archive_mode, "serverVersionNum": int(server_version_num)},
-    "storage": {"provider": "s3-compatible-v1", "bucketScope": "pilot/rehearsals", "uploadDownloadDigestMatched": True},
+    "storage": {"provider": "s3-compatible-v1", "bucketScope": "pilot/rehearsals", "uploadDownloadDigestMatched": True, "directoryTreeRebuiltAndMatched": True},
     "physicalBackup": {"pgBasebackup": True, "continuousWalReceiver": True, "completedWalSegmentCount": int(segments)},
     "restore": {"recoveryTargetTime": target_at.isoformat().replace("+00:00", "Z"), "beforeMarkerPresent": True, "afterMarkerAbsent": True, "promoted": True},
     "measuredRtoSeconds": round((int(ready) - int(started)) / 1_000_000_000, 3),

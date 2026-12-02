@@ -141,7 +141,7 @@ RC=$?
 set -e
 log "runner exit=$RC"
 RUN_DIR="$WORK/$RUN_ID"
-for f in pitr-report.json retention-plan.json source-sha256.txt download-sha256.txt; do
+for f in pitr-report.json retention-plan.json source-sha256.txt download-sha256.txt source-dirs.txt download-dirs.txt; do
   [ -f "$RUN_DIR/$f" ] && cp "$RUN_DIR/$f" "$OUT/$f"
 done
 (cd "$WORK" && find . -maxdepth 3 -printf '%M %p\n' | sort -k2) > "$OUT/workdir-listing.txt" 2>/dev/null || true
@@ -188,6 +188,18 @@ else
   # Scope negatives for the PITR identity the runner used.
   check pitr-identity-cannot-delete '! mc_pitr rm "pitr/saintvision-pitr/pilot/rehearsals/$RUN_ID/pitr-report.json" >/dev/null 2>&1 && mc_admin stat "local/saintvision-pitr/pilot/rehearsals/$RUN_ID/pitr-report.json" >/dev/null 2>&1'
   check pitr-identity-cannot-write-outside-prefix '! mc_pitr cp /etc/hostname pitr/saintvision-pitr/outside-prefix/probe >/dev/null 2>&1 && ! mc_admin stat local/saintvision-pitr/outside-prefix/probe >/dev/null 2>&1'
+  check report-directory-tree-matched '[ "$(report_field storage.directoryTreeRebuiltAndMatched)" = true ]'
+  check runner-directory-lists-equal '[ -s "$OUT/source-dirs.txt" ] && cmp -s "$OUT/source-dirs.txt" "$OUT/download-dirs.txt"'
+  check uploaded-directory-manifest-matches '[ -f "$VERIFY/dl/source-dirs.txt" ] && cmp -s "$VERIFY/dl/source-dirs.txt" "$OUT/source-dirs.txt"'
+  # Object storage drops empty directories; rebuild them in the independent copy
+  # from the manifest that was just compared, then require an identical tree.
+  if [ -f "$OUT/source-dirs.txt" ] && [ -d "$VERIFY/dl" ]; then
+    while IFS= read -r dir; do
+      case "$dir" in *..*) continue ;; backups|wal|backups/*|wal/*) mkdir -p "$VERIFY/dl/$dir" ;; esac
+    done < "$OUT/source-dirs.txt"
+    (cd "$VERIFY/dl" && find backups wal -type d -print | LC_ALL=C sort) > "$OUT/verify-download-dirs.txt"
+  fi
+  check independent-directory-tree-matches '[ -s "$OUT/verify-download-dirs.txt" ] && cmp -s "$OUT/source-dirs.txt" "$OUT/verify-download-dirs.txt"'
   # Independent restore of the admin-downloaded copy to the reported target time.
   TARGET="$(report_field restore.recoveryTargetTime || true)"
   RESTORED=""; PROMOTED=""; BEFORE_OK=""

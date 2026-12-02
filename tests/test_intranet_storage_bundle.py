@@ -153,3 +153,18 @@ def test_pitr_restore_directory_is_reset_to_0700_after_the_object_store_roundtri
     chmod = script.index('chmod 700 "$RESTORE"')
     start = script.index('--name "$RESTORE_CONTAINER"')
     assert copy < chmod < start
+
+
+def test_pitr_rebuilds_the_empty_directories_object_storage_drops():
+    """Hosted run 46823124539: after the mode fix the restored PostgreSQL stopped with
+    `could not open directory "pg_notify"` -- S3 keeps no empty directories."""
+    script = (BUNDLE / "rehearse-pilot-pitr.sh").read_text(encoding="utf-8")
+    manifest = script.index('find backups wal -type d -print | LC_ALL=C sort) > "$RUN_DIR/source-dirs.txt"')
+    upload = script.index("mc mirror --overwrite /evidence")
+    rebuild = script.index('mkdir -p "$DOWNLOAD/$dir"')
+    restore = script.index('cp -a "$DOWNLOAD/backups/base-$RUN_ID" "$RESTORE"')
+    assert manifest < upload < rebuild < restore
+    assert "downloaded directory manifest differs from the uploaded one" in script
+    assert "downloaded directory tree differs from the source tree" in script
+    assert "directory manifest entry is outside backups/ and wal/" in script
+    assert '"directoryTreeRebuiltAndMatched": True' in script
