@@ -1,10 +1,10 @@
 ---
 doc_id: "HISTORY-S01-ST-CARD151-PITR-HOSTED-20261202-CLAUDE"
 title: "S01-ST Card 151 PITR runner first end-to-end completion on a disposable hosted runner"
-version: "1.1.0"
+version: "1.2.0"
 status: "review"
 author: "Claude"
-updated: "2026-12-02T16:16:18+09:00"
+updated: "2026-12-02T17:13:09+09:00"
 source_of_truth: "Git"
 task_ids: ["S01-ST"]
 ---
@@ -134,3 +134,51 @@ Local: `tests/test_intranet_storage_bundle.py` 23 passed, with `tests/test_clean
 Integration note: the S01-only candidate `f4dbad3b` does not contain this PITR delta. The delta stays separate on PR #429, pending independent disposition.
 
 Next: Codex independently reviews `bc09f801`, covering D5, the harness and the controls. Boundaries are unchanged: this is not operational acceptance, and the open gates listed above still apply.
+
+# 2026-12-02 17:13 KST — Volume inventory exit status (task `task_e6e19497b8e3`)
+
+Codex review found that `docker volume ls -q | sort` reported sort's exit status. A failed baseline or final volume inventory therefore looked like a valid empty one. The exact revision for independent review is **`3f14e1c87fb430ae70c911372e00da80e4d6bf6e`**.
+
+- **Baseline:** the harness writes `docker volume ls`'s own exit status to `volumes-before.exit`, keeps stderr, and sorts in a separate step.
+- **Final:** `verify-outer-teardown.sh` records `volumes-after.exit` the same way.
+- **Separate checks:** the outer step now reports `container-inventory-succeeded`, `baseline-volume-inventory-succeeded` and `final-volume-inventory-succeeded` individually. `no-new-volumes`, and therefore `CLEAN`, is withheld unless both volume inventories succeeded. A missing baseline exit file also counts as a failure.
+- **Valid empty inventory preserved:** exit 0 with no output stays `CLEAN`. On the hosted runner both real cases had 0 volumes before, 0 after, 0 new, and were `CLEAN`.
+
+**New controls.** Both make `docker volume ls` fail with an invalid filter (daemon: `invalid filter`, exit 1).
+
+| Control | Expected failed set |
+|---|---|
+| `baseline-inventory-failure` | `outer:baseline-volume-inventory-succeeded`, `outer:no-new-volumes` |
+| `final-inventory-failure` | `outer:final-volume-inventory-succeeded`, `outer:no-new-volumes` |
+
+**Unit tests.** `verify-outer-teardown.sh` runs against a fake `docker` in eight cases: valid empty, unchanged non-empty, new volume, failed baseline, missing baseline exit, failed final with empty output (the case the pipeline hid), the final control, and leftover containers. A static test forbids any `docker volume ls ... |` pipeline. Locally, `tests/test_intranet_storage_bundle.py` and `tests/test_cleanup_owned_docker_label_inventory.py` pass 33/33 (owner venv, Python 3.14).
+
+**Hosted run [46839064995](https://github.com/egparadise/SaintVision-Invion/actions/runs/46839064995) at `3f14e1c8`: 7/7 jobs MET.**
+
+- Both real cases are harness PASS (14/14 and 24/24) with outer CLEAN 8/8.
+- Each of the five controls tripped exactly its expected set. The two new controls recorded exit 1 for the failed phase and exit 0 for the other.
+
+| File (Evidence/s01-st-card151-pitr-hosted-20261202/) | sha256 (LF) |
+|---|---|
+| r3-3f14e1c8/hba-negative-baseline-inventory-failure-expectation.json | `59896db2eb6a063e839e1caf46fed2ad534806c9a340956d64f3f7ee5a62aa7d` |
+| r3-3f14e1c8/hba-negative-baseline-inventory-failure-outer-teardown.json | `2a17fef8a4a29fbda2067ab9421693f34753f18cd4efea99bd9b3fb81e277d7b` |
+| r3-3f14e1c8/hba-negative-baseline-inventory-failure-volumes-after.exit | `9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa` |
+| r3-3f14e1c8/hba-negative-baseline-inventory-failure-volumes-before.exit | `4355a46b19d348dc2f57c046f8ef63d4538ebb936000f3c9ee954a27460dd865` |
+| r3-3f14e1c8/hba-negative-final-inventory-failure-expectation.json | `3b7952b096e98f7b7dccb0e71711190325b0810f9cc49b72e0a11e565d9cd105` |
+| r3-3f14e1c8/hba-negative-final-inventory-failure-outer-teardown.json | `696a55c20b5dc36f90429af0678dc4a93b8f5eb3da9ea1e256f92daa3d573b21` |
+| r3-3f14e1c8/hba-negative-final-inventory-failure-volumes-after.exit | `4355a46b19d348dc2f57c046f8ef63d4538ebb936000f3c9ee954a27460dd865` |
+| r3-3f14e1c8/hba-negative-final-inventory-failure-volumes-before.exit | `9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa` |
+| r3-3f14e1c8/hba-negative-inventory-failure-expectation.json | `02ee02adcd7d361696f251b716d0f3b3513c025c3f669da25162efac72758341` |
+| r3-3f14e1c8/hba-negative-metric-key-absent-expectation.json | `ad5b67840bd819f7e9cf1d2ed1b4fc618747a4ceb12c5d528c170a6b33539170` |
+| r3-3f14e1c8/hba-negative-none-expectation.json | `eac48239de2484f3327b90d4b4cfd5e52a699f8e6ab77c381b8c4f5ce073f28e` |
+| r3-3f14e1c8/hba-negative-none-outer-teardown.json | `1ff9f1b6e66ab3266f5e13071f997f3a0dc823316d3c36091454ee60fc5b777e` |
+| r3-3f14e1c8/hba-negative-none-volumes-after.exit | `9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa` |
+| r3-3f14e1c8/hba-negative-none-volumes-before.exit | `9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa` |
+| r3-3f14e1c8/hba-negative-teardown-leak-expectation.json | `e5153375144f3b10d6e2bf3b06cb809ede17f3a05a1e7105d6fd237d48180148` |
+| r3-3f14e1c8/pass-none-expectation.json | `eac48239de2484f3327b90d4b4cfd5e52a699f8e6ab77c381b8c4f5ce073f28e` |
+| r3-3f14e1c8/pass-none-outer-teardown.json | `6a74ec14fb0a57db6221dc2e7f3d8f5b6f7fedba60faea0c5125d46bb4b418b1` |
+| r3-3f14e1c8/pass-none-verdict.json | `98da1f5c9fbdb36f31b7ff7ac5048e0a1ac8bf484b1dc32150334140c514fcd5` |
+| r3-3f14e1c8/pass-none-volumes-after.exit | `9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa` |
+| r3-3f14e1c8/pass-none-volumes-before.exit | `9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa` |
+
+Next: Codex independently reviews `3f14e1c8`. The PITR delta stays separate from the S01-only candidate `f4dbad3b`.

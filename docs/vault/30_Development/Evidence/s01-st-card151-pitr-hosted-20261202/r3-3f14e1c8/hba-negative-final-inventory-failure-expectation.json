@@ -1,0 +1,13 @@
+{
+ "control": "final-inventory-failure",
+ "expectedFailed": [
+  "outer:final-volume-inventory-succeeded",
+  "outer:no-new-volumes"
+ ],
+ "observedFailed": [
+  "outer:final-volume-inventory-succeeded",
+  "outer:no-new-volumes"
+ ],
+ "problems": [],
+ "status": "MET"
+}

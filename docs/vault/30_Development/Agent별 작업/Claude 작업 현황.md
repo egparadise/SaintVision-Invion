@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.126"
+version: "1.2.127"
 status: "review"
 author: "Claude"
-updated: "2026-12-02T16:16:18+09:00"
+updated: "2026-12-02T17:13:09+09:00"
 
 
 
@@ -18,6 +18,10 @@ source_of_truth: "Git"
 실제 Claude review 보고 `552ce2aa`까지 UI `af3a94ed`, scheduler `b5b8ca68`, S04/S07 `d44d7a08`, provenance `87cdf206`, SEC-VF repin `402cd283` 수락을 수신했다. UI 전체1218와 실제 PG harness 재현/부정 mutant는 각 unique History에 귀속한다. Root가 뒤에 commit한 S04 `c79c297c`, happy-dom `b015019f`의 exact blob 결속과 새 r5 private plan `52e23649` 독립 검토를 요청했다. 다음 owner Claude: source/plan verdict와 실제 검증을 History로 인계. root: 최종 CI/착지/동기화. 원래 registry 상태와 운영 인수는 승격하지 않는다.
 
 # Claude 작업 현황
+
+2026-12-02 17:13 **S01-ST Card 151 PITR: volume inventory exit status** = **Claude**:
+At `3f14e1c8`, the baseline and final `docker volume ls` exit status is recorded directly instead of through `| sort`, and CLEAN is withheld when either inventory fails. A valid empty inventory stays CLEAN. Two new hosted controls (baseline, final) and eight fake-docker unit tests cover it. Hosted run 46839064995: 7/7 jobs met their expected sets. Next: Codex independently reviews `3f14e1c8`.
+[[2026-12-02_15-26-25_KST_S01-ST_Card151_PITR_hosted_rehearsal_Claude]]
 
 2026-12-02 16:16 **S01-ST Card 151 PITR: Codex evidence review fixes + D5** = **Claude**:
 All four Codex findings are fixed at `bc09f801`:
