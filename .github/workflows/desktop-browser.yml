@@ -36,7 +36,7 @@ jobs:
               "apps/web/src/features/runs/RunTimelineStreamPanel.tsx": "02e3264299ac8cb58ca590bbac243bcae7a76a24",
               "apps/web/src/features/runs/RunDetail.tsx": "61fb2917c1cf2db38b8b4039f6a24b6724ad5163",
               "apps/web/tests/sse-stream.test.ts": "6ad883efb6fa3a6c83d9056240d9343c1b8e1e74",
-              "tests/integration/test_s04_sse01_browser_replay.py": "e5efa8bc7339986d51c6999a9abba3243132c99a",
+              "tests/integration/test_s04_sse01_browser_replay.py": "5fef687a9892b540a409a8d63477a233742a3a04",
           }
           for rel, exp in expected.items():
               data = Path(rel).read_bytes()
