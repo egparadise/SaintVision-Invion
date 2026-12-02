@@ -1,10 +1,25 @@
-import { apiClient, generateTraceId, onAuthTeardown } from './client';
+import {
+  apiClient,
+  generateTraceId,
+  getAuthSessionState,
+  onAuthSessionChange,
+  onAuthTeardown,
+} from './client';
 import type {
   ApprovalChallenge,
   ApprovalDecisionInput,
   ApprovalView,
   ControlRunDetail,
 } from '../../../../../packages/contracts-ts/src';
+
+export class StaleAuthSessionError extends Error {
+  readonly code = 'AUTH-SESSION-CHANGED';
+
+  constructor(message = '인증 세션이 변경되어 요청이 중단되었습니다. 다시 시도하세요.') {
+    super(message);
+    this.name = 'StaleAuthSessionError';
+  }
+}
 
 interface ApprovalIntent {
   id: string;
@@ -20,6 +35,8 @@ function scope(projectId: string | undefined): string {
 interface CachedCancellation {
   idempotencyKey: string;
   expectedVersion: number;
+  sessionEpoch: number;
+  resetGeneration: number;
 }
 
 const cancelMutationCache = new Map<string, CachedCancellation>();
@@ -27,17 +44,43 @@ const cancelMutationCache = new Map<string, CachedCancellation>();
 interface CachedDecision {
   idempotencyKey: string;
   input: ApprovalDecisionInput;
+  sessionEpoch: number;
+  resetGeneration: number;
 }
 
 const decisionMutationCache = new Map<string, CachedDecision>();
 
+let cacheResetGeneration = 0;
+
+function readAuthSessionEpoch(): number {
+  return getAuthSessionState().epoch;
+}
+
+function isSessionCurrent(initiatingEpoch: number, initiatingResetGeneration: number): boolean {
+  return (
+    readAuthSessionEpoch() === initiatingEpoch &&
+    cacheResetGeneration === initiatingResetGeneration
+  );
+}
+
+function assertSessionCurrent(initiatingEpoch: number, initiatingResetGeneration: number): void {
+  if (!isSessionCurrent(initiatingEpoch, initiatingResetGeneration)) {
+    throw new StaleAuthSessionError();
+  }
+}
+
 export function _resetKernelMutationCache() {
+  cacheResetGeneration += 1;
   cancelMutationCache.clear();
   decisionMutationCache.clear();
 }
 
 // Invariant: Bind mutation cache lifetime to auth session lifecycle (C2)
 onAuthTeardown(() => {
+  _resetKernelMutationCache();
+});
+
+onAuthSessionChange(() => {
   _resetKernelMutationCache();
 });
 
@@ -78,41 +121,71 @@ export async function decideApproval(
   decision: 'approve' | 'reject',
   options?: { idempotencyKey?: string }
 ) {
+  const initiatingEpoch = readAuthSessionEpoch();
+  const initiatingResetGeneration = cacheResetGeneration;
   const base = `${scope(intent.projectId)}/approvals/${encodeURIComponent(intent.id)}`;
   const actionDigest = intent.actionDigest;
   if (!actionDigest) throw new Error('승인 내용을 새로고침한 뒤 다시 시도하세요.');
 
   const opKey = `${intent.projectId ?? ''}:${intent.id}:${decision}:${actionDigest}`;
-  let idempotencyKey: string;
-  let input: ApprovalDecisionInput;
+  let activeEntry: CachedDecision;
 
   const cached = decisionMutationCache.get(opKey);
-  if (cached) {
+  if (
+    cached &&
+    cached.sessionEpoch === initiatingEpoch &&
+    cached.resetGeneration === initiatingResetGeneration
+  ) {
     // Invariant: Once dispatched, retry uses the authoritative cached key and payload (C2)
-    idempotencyKey = cached.idempotencyKey;
-    input = cached.input;
+    activeEntry = cached;
   } else {
-    const challenge = await apiClient<ApprovalChallenge>(`${base}/challenge`, {
-      method: 'POST', body: JSON.stringify({}),
-    });
+    let challenge: ApprovalChallenge;
+    try {
+      challenge = await apiClient<ApprovalChallenge>(`${base}/challenge`, {
+        method: 'POST', body: JSON.stringify({}),
+      });
+    } catch (err) {
+      assertSessionCurrent(initiatingEpoch, initiatingResetGeneration);
+      throw err;
+    }
+    assertSessionCurrent(initiatingEpoch, initiatingResetGeneration);
     if (!challenge?.nonce) throw new Error('승인 확인 정보를 받지 못했습니다.');
-    idempotencyKey = options?.idempotencyKey || generateTraceId();
-    input = { decision, nonce: challenge.nonce, actionDigest };
-    decisionMutationCache.set(opKey, { idempotencyKey, input });
+    const idempotencyKey = options?.idempotencyKey || generateTraceId();
+    const input: ApprovalDecisionInput = { decision, nonce: challenge.nonce, actionDigest };
+    activeEntry = {
+      idempotencyKey,
+      input,
+      sessionEpoch: initiatingEpoch,
+      resetGeneration: initiatingResetGeneration,
+    };
+    decisionMutationCache.set(opKey, activeEntry);
   }
+
+  assertSessionCurrent(initiatingEpoch, initiatingResetGeneration);
 
   try {
     const result = await apiClient<ApprovalView>(`${base}/decision`, {
       method: 'POST',
-      body: JSON.stringify(input),
-      idempotencyKey,
+      body: JSON.stringify(activeEntry.input),
+      idempotencyKey: activeEntry.idempotencyKey,
     });
-    decisionMutationCache.delete(opKey);
-    return result;
-  } catch (err) {
-    if (!isRetryableMutationError(err)) {
+    if (
+      isSessionCurrent(initiatingEpoch, initiatingResetGeneration) &&
+      decisionMutationCache.get(opKey) === activeEntry
+    ) {
       decisionMutationCache.delete(opKey);
     }
+    assertSessionCurrent(initiatingEpoch, initiatingResetGeneration);
+    return result;
+  } catch (err) {
+    if (
+      !isRetryableMutationError(err) &&
+      isSessionCurrent(initiatingEpoch, initiatingResetGeneration) &&
+      decisionMutationCache.get(opKey) === activeEntry
+    ) {
+      decisionMutationCache.delete(opKey);
+    }
+    assertSessionCurrent(initiatingEpoch, initiatingResetGeneration);
     throw err;
   }
 }
@@ -123,39 +196,69 @@ export async function cancelKernelRun(
   runId: string,
   options?: { idempotencyKey?: string }
 ) {
+  const initiatingEpoch = readAuthSessionEpoch();
+  const initiatingResetGeneration = cacheResetGeneration;
   const base = `${scope(projectId)}/runs/${encodeURIComponent(runId)}`;
   const opKey = `${projectId ?? ''}:${runId}`;
 
-  let idempotencyKey: string;
-  let expectedVersion: number;
+  let activeEntry: CachedCancellation;
 
   const cached = cancelMutationCache.get(opKey);
-  if (cached) {
+  if (
+    cached &&
+    cached.sessionEpoch === initiatingEpoch &&
+    cached.resetGeneration === initiatingResetGeneration
+  ) {
     // Invariant: Once dispatched, retry uses the authoritative cached key and payload (C2)
-    idempotencyKey = cached.idempotencyKey;
-    expectedVersion = cached.expectedVersion;
+    activeEntry = cached;
   } else {
-    const current = await apiClient<ControlRunDetail>(base);
+    let current: ControlRunDetail;
+    try {
+      current = await apiClient<ControlRunDetail>(base);
+    } catch (err) {
+      assertSessionCurrent(initiatingEpoch, initiatingResetGeneration);
+      throw err;
+    }
+    assertSessionCurrent(initiatingEpoch, initiatingResetGeneration);
     if (current?.runId !== runId || !Number.isSafeInteger(current.version) || current.version < 1) {
       throw new Error('실행 버전을 확인하지 못했습니다. 새로고침한 뒤 다시 시도하세요.');
     }
-    idempotencyKey = options?.idempotencyKey || generateTraceId();
-    expectedVersion = current.version;
-    cancelMutationCache.set(opKey, { idempotencyKey, expectedVersion });
+    const idempotencyKey = options?.idempotencyKey || generateTraceId();
+    const expectedVersion = current.version;
+    activeEntry = {
+      idempotencyKey,
+      expectedVersion,
+      sessionEpoch: initiatingEpoch,
+      resetGeneration: initiatingResetGeneration,
+    };
+    cancelMutationCache.set(opKey, activeEntry);
   }
+
+  assertSessionCurrent(initiatingEpoch, initiatingResetGeneration);
 
   try {
     const result = await apiClient(`${base}/cancel`, {
       method: 'POST',
-      body: JSON.stringify({ expectedVersion }),
-      idempotencyKey,
+      body: JSON.stringify({ expectedVersion: activeEntry.expectedVersion }),
+      idempotencyKey: activeEntry.idempotencyKey,
     });
-    cancelMutationCache.delete(opKey);
-    return result;
-  } catch (err) {
-    if (!isRetryableMutationError(err)) {
+    if (
+      isSessionCurrent(initiatingEpoch, initiatingResetGeneration) &&
+      cancelMutationCache.get(opKey) === activeEntry
+    ) {
       cancelMutationCache.delete(opKey);
     }
+    assertSessionCurrent(initiatingEpoch, initiatingResetGeneration);
+    return result;
+  } catch (err) {
+    if (
+      !isRetryableMutationError(err) &&
+      isSessionCurrent(initiatingEpoch, initiatingResetGeneration) &&
+      cancelMutationCache.get(opKey) === activeEntry
+    ) {
+      cancelMutationCache.delete(opKey);
+    }
+    assertSessionCurrent(initiatingEpoch, initiatingResetGeneration);
     throw err;
   }
 }
