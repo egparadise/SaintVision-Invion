@@ -801,3 +801,50 @@ def test_static_registration_matches_the_real_projects_router() -> None:
     assert unresolved == []
     assert real == decorated | registered
     assert registered <= real
+
+
+# --- Codex review of 82d3c977: the binding must be the one actually in scope ---
+
+RUNS_SERVER = '@api.get("/v1/runs/queued")\n@api.get("/v1/runs/active")\n'
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        # The review's case: an unrelated function's local const.
+        "function label() {\n  const id: 'queued' | 'active' = pick();\n  return id;\n}\n"
+        "function getRun(id: string) {\n  return fetch(`/v1/runs/${id}`);\n}\n",
+        # The same without a parameter: ``id`` is a module-level import, and only
+        # the block scope says the local const does not reach it.
+        "import { id } from './current';\n"
+        "function label() {\n  const id: 'queued' | 'active' = pick();\n  return id;\n}\n"
+        "function getRun() {\n  return fetch(`/v1/runs/${id}`);\n}\n",
+        # A parameter of an enclosing function shadows an outer binding.
+        "const id: 'queued' | 'active' = 'queued';\n"
+        "function getRun(id: string) {\n  return fetch(`/v1/runs/${id}`);\n}\n",
+        # So does an arrow function's parameter, with or without a block.
+        "const id: 'queued' | 'active' = 'queued';\n"
+        "const getRun = (id: string) => fetch(`/v1/runs/${id}`);\n",
+        # Braces the scanner cannot measure: no binding in the file is trusted.
+        "const id: 'queued' | 'active' = 'queued';\nconst re = /x{/;\n"
+        "fetch(`/v1/runs/${id}`);\n",
+    ],
+    ids=["unrelated-function", "unrelated-function-import", "parameter-shadow", "arrow-shadow",
+         "unmeasurable-braces"],
+)
+def test_a_binding_out_of_scope_or_shadowed_is_not_evidence(tmp_path, monkeypatch, capsys, source):
+    code, report = _run(monkeypatch, capsys, _server(tmp_path, RUNS_SERVER), _client(tmp_path, source))
+    assert code == 1
+    assert report["unserved"] == ["/v1/runs/{}"]
+    assert report["clientDynamic"] == {}
+
+
+def test_a_binding_in_an_enclosing_block_still_expands(tmp_path, monkeypatch, capsys):
+    source = (
+        "function show(ok: boolean) {\n"
+        "  const id: 'queued' | 'active' = ok ? 'active' : 'queued';\n"
+        "  if (ok) {\n    return fetch(`/v1/runs/${id}`);\n  }\n}\n"
+    )
+    code, report = _run(monkeypatch, capsys, _server(tmp_path, RUNS_SERVER), _client(tmp_path, source))
+    assert (code, report["unserved"]) == (0, [])
+    assert report["clientDynamic"] == {"/v1/runs/{}": ["/v1/runs/active", "/v1/runs/queued"]}
