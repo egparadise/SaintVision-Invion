@@ -90,22 +90,26 @@ def mc_list_versions(bucket: str, exact_key: str = "") -> list[dict]:
     for item in _parse_ndjson(out):
         if item.get("status") == "error":
             raise AssertionError(f"mc ls error for {target}: {item}")
-        if item.get("type") not in {None, "file"}:
+        item_type = item.get("type")
+        if item_type == "folder":
             continue
         key = item.get("key")
         if not key:
             continue
         if exact_key and key != exact_key:
             continue
+        is_dm = bool(item.get("isDeleteMarker", False)) or item_type in {"del", "delete-marker", "deleteMarker"}
         entries.append(
             {
                 "key": key,
+                "type": item_type,
                 "versionId": item.get("versionId") or None,
-                "isDeleteMarker": bool(item.get("isDeleteMarker", False)),
-                "isLatest": bool(item.get("isLatest", False)),
+                "isDeleteMarker": is_dm,
                 "size": item.get("size"),
                 "etag": item.get("etag"),
+                "versionIndex": item.get("versionIndex"),
                 "versionOrdinal": item.get("versionOrdinal"),
+                "raw": item,
             }
         )
     return entries
@@ -265,7 +269,8 @@ def run_v1_corrupt_removed_and_retry_succeeds(control: S3Client) -> dict:
     assert after_retry_counts == {"totalEntries": 1, "versionCount": 1, "deleteMarkerCount": 0}, after_retry_history
     v2 = after_retry_history[0]["versionId"]
     assert v2 and v2 != v1 and v2 != "null"
-    assert after_retry_history[0]["isLatest"] is True
+    latest_after_retry = control.get(key)
+    assert latest_after_retry.status == 200 and latest_after_retry.headers.get("x-amz-version-id") == v2
     assert after_retry_history[0]["size"] == len(body)
 
     return {
@@ -339,7 +344,7 @@ def run_v2a_later_writer_after_delete_same_bytes_etag(control: S3Client) -> dict
     history = mc_list_versions(VERSIONED_BUCKET, key)
     counts = _count_history(history)
     assert counts == {"totalEntries": 1, "versionCount": 1, "deleteMarkerCount": 0}, history
-    assert history[0]["versionId"] == v2 and history[0]["isLatest"] is True
+    assert history[0]["versionId"] == v2 and history[0]["isDeleteMarker"] is False
 
     return {
         "scenario": "V2a_later_writer_same_bytes_etag_after_actor_delete",
@@ -406,7 +411,7 @@ def run_v2b_later_writer_same_bytes_etag_toctou(control: S3Client) -> dict:
     history = mc_list_versions(VERSIONED_BUCKET, key)
     counts = _count_history(history)
     assert counts == {"totalEntries": 1, "versionCount": 1, "deleteMarkerCount": 0}, history
-    assert history[0]["versionId"] == v2 and history[0]["isLatest"] is True
+    assert history[0]["versionId"] == v2 and history[0]["isDeleteMarker"] is False
 
     return {
         "scenario": "V2b_later_writer_same_bytes_etag_between_version_get_and_delete",
@@ -523,7 +528,9 @@ def run_v3_intact_own_version_behind_damaged_read(control: S3Client) -> dict:
     history = mc_list_versions(VERSIONED_BUCKET, key)
     counts = _count_history(history)
     assert counts == {"totalEntries": 1, "versionCount": 1, "deleteMarkerCount": 0}, history
-    assert history[0]["versionId"] == v_intact and history[0]["isLatest"] is True
+    assert history[0]["versionId"] == v_intact and history[0]["isDeleteMarker"] is False
+    latest_v3 = control.get(key)
+    assert latest_v3.status == 200 and latest_v3.headers.get("x-amz-version-id") == v_intact
 
     return {
         "scenario": "V3_intact_own_version_behind_damaged_read_preserved",
