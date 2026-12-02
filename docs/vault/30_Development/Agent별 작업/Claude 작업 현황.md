@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.164"
+version: "1.2.165"
 status: "review"
 author: "Claude"
-updated: "2026-12-02T13:01:40+09:00"
+updated: "2026-12-02T13:38:33+09:00"
 
 
 
@@ -12,6 +12,23 @@ updated: "2026-12-02T13:01:40+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-02 SEC-VF-001 desktop-browser workflow pin 교정 (Claude 직접 기록)
+
+- **작업** (task_bf02110b64f5): 08c8835e hosted run 46807142816의 Backend 실패 2건을 분석했다. `test_the_reviewed_security_allowlist_exactly_describes_this_tree`와 `test_sec_vf_001_stays_bound_to_the_browser_lane_not_the_scan_lane`이다. 원인은 reviewed AC-11 allowlist가 `.github/workflows/desktop-browser.yml`을 bb5708a8로 고정하고 있는데, Gemini 927083d0이 이 파일을 3c457430으로 바꾼 것이다.
+- **증거 owner**: reviewed source는 reviewer 소유다. SEC-DEF-001 검토 문서는 Codex가 작성하고 Claude가 지정 reviewer다. 2026-11-04의 SEC-VF runner 재고정(20f11b23 → 2542f689 → 6184961f)이 Claude 선례다.
+- **독립 평가**: delta는 Chromium 옆에 WebKit을 설치하고, 바뀌지 않은 SEC-VF-001 runner·journey 수 검사 뒤에 VF-GM-06 verifier 단계와 artifact member 1개를 더한다.
+  - runner, 시험 파일, node ID, artifact 이름, proof member, trigger, permissions는 그대로다.
+  - importer는 추가 member를 허용한다. 새 단계가 실패하면 run이 실패하므로 SEC-VF-001 증거는 닫힌 쪽으로 실패한다. 약화는 없다.
+- **교정**: 격리 branch `agent/claude/sec-vf-001-desktop-browser-repin`, base 08c8835e, commit 3개.
+  - ba28a5c7: `secVf001.workflow.blob`만 옮기고 allowlist를 재생성했다(blob 6169da8f, canonical 79e8d7d0…).
+  - 450ed281: security target `sourceDocument`를 다시 고정했다.
+  - 2322d02c: registry blob 966a59b8과 REGISTRY_COMMIT 450ed281을 집계기·importer에 넣었다. security importer blob 246ceec0을 dependency/SAST allowlist에, `SCAN_ALLOWLIST_BLOB` 17485801을 집계기에 넣었다. 옛 pin은 남지 않았다.
+- **검증 증거**:
+  - AC-11 시험 16개 파일: 703 통과, 8 skip(PostgreSQL 전용). 실패하던 2건은 통과한다. writer `--check`는 exit 0이다.
+  - 음성 drift 검사: workflow 1바이트 변경, 옛 bb5708a8 내용, WebKit 단계 제거는 각각 두 시험을 모두 실패시킨다. source pin만 바꾸고 재생성하지 않으면 writer `--check`가 exit 2이고 writer 시험이 실패한다. 따라서 allowlist 강제는 유지된다.
+  - push로 자동 시작된 Portal harness run 46811270890은 취소했다.
+- **다음 첫 행동/담당**: Codex가 2322d02c에서 hosted Backend 재시험을 하고 이 보안 재고정을 검토한다. 공유 merge, policy 확장, 배포는 하지 않았다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-02 VF-GM-06 WebKit TLS gate 회귀 시험 08c8835e 독립 검토 (Claude 직접 기록)
 
