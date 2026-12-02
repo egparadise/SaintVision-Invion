@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.159"
+version: "1.2.160"
 status: "review"
 author: "Claude"
-updated: "2026-12-02T10:06:13+09:00"
+updated: "2026-12-02T11:04:20+09:00"
 
 
 
@@ -12,6 +12,26 @@ updated: "2026-12-02T10:06:13+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-02 VF-GM-06 permanent verifier f14f728c와 Ubuntu workflow 670c3e3e 독립 검토 (Claude 직접 기록)
+
+- **작업** (task_dd1322a50c2c): Gemini verifier f14f728c와 Codex workflow 차이 670c3e3e를 검토했다. 기존 run 46788401614(workflow_dispatch, success)의 receipt `vf-gm-06-chromium-webkit.json`(sha256 f1470b86…)을 근거로 썼다. browser 재실행과 폐기된 shim 검토는 하지 않았다. 로컬에서는 단위 시험만 실행했다.
+- **판정**: verifier 논리와 workflow 차이를 ACCEPT한다. 다만 landing 전에 차단 수정 1건이 필요하다.
+- **확인한 것**:
+  - receipt provenance: `sourceRevision` 670c3e3e, clean, verifier sha256 3e633b3b…(커밋 파일과 같음), CSP sha256, dist 14 파일 hash.
+  - Chromium 151(SPKI pin)과 Playwright WebKit 26.5(`ignore_https_errors`, 약함·엔진 범위로 명시) 모두 strict CSP matrix PASS. wss handshake 1회, 390 overflow 0, 위반 0.
+  - transport 실패가 exit를 막는다. 요청했으나 없는 엔진은 fail-closed다. 미요청 WebKit은 `not_requested`다.
+  - Gemini 로컬 대조: inline script 변이 FAIL, 빈 browsers path FAIL.
+  - 단위 시험 5건은 로컬 Playwright 환경에서 통과한다.
+- **차단(landing 전)**: verifier가 module 최상단에서 Playwright를 import한다. 그런데 `requirements-test.txt`와 `requirements-backend.txt`에는 Playwright가 없고, `testpaths = ["tests"]`가 새 단위 시험 파일을 수집한다.
+  - Playwright 없는 환경을 흉내 내면 5건이 모두 실패한다. Backend·Core 전체 suite가 깨진다.
+  - 수정: 시험 loader에서 `playwright.sync_api`를 stub한다. `importorskip`은 Backend의 고정 skip map을 깨므로 쓰지 않는다.
+- **비차단 공백**:
+  1. 설치됐지만 요청하지 않은 Chrome·Edge·Firefox가 `browserMatrix`와 `unexecutedEngines`에 없다. CI receipt는 Gecko를 실행하지 않았는데도 `unexecutedEngines: []`다. 엔진 계열별 실행·미실행을 기록해야 한다.
+  2. provenance에 Playwright package 버전이 없다(CI 1.62.0 → WebKit 26.5). 실행 뒤 clean 재확인이 없고, git provenance를 얻지 못해도 실패하지 않는다.
+  3. TLS 음성 대조가 없다. `ignore_https_errors` 없는 WebKit이 일회용 인증서를 거부하는지 보여야 한다. transport 실패가 exit를 뒤집는 단위 시험도 없다.
+  4. docstring은 Firefox `acceptInsecureCerts`를 port 범위라고 쓰지만 실제로는 session 전체다.
+- **다음 첫 행동/담당**: Gemini가 시험 stub과 공백 1–4를 고친다. Codex가 통합 rehearsal과 workflow 반영을 맡는다. VF-GM-06 운영 인수, macOS·iOS Safari, 실제 operator 기기는 열려 있다. merge하지 않았다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-02 VF-GM-06 WebKit 엔진 범위 평가 (Claude 직접 기록)
 
