@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.194"
+version: "1.2.195"
 status: "review"
 author: "Claude"
-updated: "2026-12-03T07:29:08+09:00"
+updated: "2026-12-03T08:34:23+09:00"
 
 
 
@@ -12,6 +12,19 @@ updated: "2026-12-03T07:29:08+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-03 core broker·E1 mapping 점검, 격리 계약 시험 9beed043 (Claude 직접 기록)
+
+- **작업** (task_fec11f955174): 21f1f489 기준으로 kernel inv.outbox와 분리해 core `public.outbox_events`·`inbox_events`의 broker·E1 mapping을 점검했다. 시험만 9beed043(`agent/claude/s04-core-broker-e1-inspection`)에 더했다.
+- **발견**:
+  - claim·publish 결과·inbox helper와 mirror consumer `deliver_outbox_event`에 제품 호출자가 없고 broker client도 없다.
+  - inv.run.succeeded·failed를 만드는 complete_run·fail_run도 제품 호출자가 없다. 제품에서 도달 가능한 event type은 inv.mlflow.mirror.requested 하나다.
+  - 기준의 O2 예시 inv.run.completed는 발행되지 않고, E1 registry도 코드에 없다. 그래서 O2 NOT_OBSERVED가 맞다.
+  - mirror consumer는 inbox 대신 (outbox_event_id, delivery_no=publish_attempts+1)로 delivery identity를 둔다. 한 publish의 broker 재배달은 같은 delivery_no로 sink를 다시 부른 뒤 중복 attempt 행에서 거부된다.
+  - 결함 3건(strict xfail): mark_publish_failed와 mark_published에 status guard가 없고, last_error는 주석과 달리 truncate만 하고 redact하지 않는다.
+- **검증 증거**: DB 없는 시험 11 통과·3 xfail. source mutant 13/13 kill. 각 수정 적용 시 해당 xfail이 XPASS(strict) 실패로 바뀐다. 관련 suite 34 통과·131 skip(PG DSN 없음, Docker 미기동). Portal harness run 46995676633은 취소했다.
+- **남은 운영 전제**: broker 선택·배포와 delivery identity→delivery_no 대응, core publisher worker(결함 3건 선행), O2 대상 consumer 배포, event type별 E1 등록과 기준 예시 정정(기준 owner 결정), run 이벤트의 제품 경로 연결, 실 재배달 장애 주입과 published ≥ 100 창. 보고서는 공유 `.work`의 core-broker-e1-21f1f489 문서다.
+- **다음 첫 행동/담당**: publisher·broker 구현 owner가 결함 3건을 먼저 처리하고, 기준 owner가 E1 예시를 정정한다. merge·배포·hosted 실행은 하지 않았다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-03 S04/S08 O7·O8 정확 고정 6fa0759a (Claude 직접 기록)
 
