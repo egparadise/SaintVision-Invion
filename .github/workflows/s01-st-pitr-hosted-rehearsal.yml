@@ -1,0 +1,62 @@
+name: S01-ST Card 151 PITR Hosted Rehearsal
+
+# Runs the Card 151 runner (deploy/intranet/storage/rehearse-pilot-pitr.sh) end to
+# end against a synthetic source PostgreSQL and a synthetic MinIO on the hosted
+# runner's own Docker daemon. No repository secret, deployment credential, pilot
+# host or LAN address is used. A PASS here is a disposable software rehearsal,
+# not operational PITR acceptance.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'deploy/intranet/storage/**'
+      - 'tools/pitr_archive_retention.py'
+      - '.github/workflows/s01-st-pitr-hosted-rehearsal.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  card151-pitr:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [hba-negative, pass]
+    concurrency:
+      group: s01-st-pitr-${{ matrix.case }}-${{ github.event.pull_request.head.sha || github.sha }}
+      cancel-in-progress: false
+    env:
+      SV_CODE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      CASE: ${{ matrix.case }}
+      OUT: ${{ github.workspace }}/evidence/${{ matrix.case }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Record runner identity
+        run: |
+          mkdir -p "$OUT"
+          {
+            echo "uid=$(id -u) gid=$(id -g)"
+            docker version --format 'docker server {{.Server.Version}} api {{.Server.APIVersion}}'
+            python3 --version
+            git rev-parse HEAD
+          } | tee "$OUT/runner-identity.txt"
+      - name: Run Card 151 runner and independent checks
+        run: sh deploy/intranet/storage/ci/disposable-pitr-harness.sh
+      - name: Show runner output
+        if: always()
+        run: |
+          for f in verdict.json checks.tsv runner.stdout runner.stderr pitr-report.json; do
+            [ -f "$OUT/$f" ] && { echo "== $f"; cat "$OUT/$f"; }
+          done
+          true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: s01-st-card151-pitr-${{ matrix.case }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: evidence/${{ matrix.case }}/
+          retention-days: 30
