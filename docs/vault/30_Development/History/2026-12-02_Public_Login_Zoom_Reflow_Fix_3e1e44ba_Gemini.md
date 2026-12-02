@@ -1,11 +1,11 @@
 ---
 doc_id: "GEMINI-PUBLIC-LOGIN-ZOOM-REFLOW-FIX-20261202"
 title: "Scoped Public Login Zoom, Reflow, Landmark, Error-Alert, and Focus-Ring Fix on 3e1e44ba"
-version: "1.0.0"
+version: "1.1.0"
 status: "review"
 author: "Gemini"
 reviewer: "Codex, Claude"
-updated: "2026-12-02T15:24:00+09:00"
+updated: "2026-12-02T15:55:00+09:00"
 timezone: "Asia/Seoul"
 source_of_truth: "Git"
 task_ids: ["S11-FE"]
@@ -77,8 +77,36 @@ Commit A (`2d23f9ae44703297c24ec5e40df63dcd8a1c760e`) changes exactly three file
 
 ---
 
-## 3. Handoff & Remaining Items
+## 3. Codex Independent Review Follow-Up (`02492f69` — Verifier Corrections Only)
 
-- **Integration Owner Review**: Review Commit A (`2d23f9ae`) and Commit B on `agent/gemini/login-zoom-reflow-3e1e44ba` (stacked on `3e1e44ba`); no shared merge or deployment performed.
-- **WebKit Engine Run**: Run `python tools/verify_public_login_zoom_reflow_browser.py --browsers chromium,webkit --require-all-requested` (after `npm run build` in `apps/web`) in an Ubuntu/hosted environment where Playwright WebKit is installed (not available in this host's default cache).
-- **Operator Acceptance**: Real user-device manual accessibility acceptance (`ACC-MANUAL-ZOOM-REFLOW`) and live deployment remain separate external gates.
+Codex independent review (`login-webkit-independent-review-2d23f9ae.md`, WebKit 26.0 build 2215) confirmed all product behavior on `2d23f9ae` and identified two verifier defects, both closed in Commit A2 (`02492f695fefe346ddb6c6cc94dc00c423d1c053`) without altering any product source file (`Login.tsx` remains blob `7bed8b1844a74479078cd9e1001ed410edadd633`, `Button.tsx` `02136312`, `index.css` `0d022ed9`, built `distSha256` `359ccd437489a66281c2c71671d684718ee29f8c8bb75795b8b68203baf92df7`):
+
+1. **Missing CSP listener in Playwright `add_init_script` (Fixed)**:
+   - Replaced the uninvoked arrow function with an immediately invoked IIFE (`PLAYWRIGHT_CSP_INIT_SCRIPT`) setting `window.__cspViolations = []` and `window.__cspMonitorInstalled = true` (and equivalent Firefox BiDi preload flags across both navigations).
+   - Replaced `window.__cspViolations || []` with explicit `cspMonitorInstalled` detection in `READ_CSP_MONITOR_JS` and `_evaluate_scenario`, adding fail-closed checks `cspMonitorInstalled` and `zeroCspViolations` so an absent monitor records `cspViolationCount: null` and fails (`passed: false`) instead of passing as `[]`.
+   - Added an in-run real inline-script CSP negative control route (`/__negative-control/csp-inline-script`) recorded under `negativeControls.cspInlineScriptViolation`.
+2. **Missing-outline false pass in `_evaluate_scenario` (Fixed)**:
+   - Extended `MEASURE_JS` `activeInfo` with `outlineStyle`, `outlineWidthPx`, `outlineOffsetPx`, `outlineColor`, alpha-guarded `outlineContrastVsCanvas`, and `ringExpand = 0` when `outlineStyle` is `none`/`hidden` or `outlineWidth <= 0`.
+   - Added fail-closed checks `visibleOutlineExtent` (`outlineStyle` visible, `outlineWidthPx >= 1.5`, `ringExpand >= 2.0`) and `outlineContrastSufficient` (`outlineContrastVsCanvas >= 3.0`, WCAG 2.2 SC 1.4.11).
+   - Added an in-run missing-outline negative control mutating `document.activeElement.style.outlineStyle = 'none'` recorded under `negativeControls.missingOutlineRejected`.
+3. **Playwright-Free Unit Tests (`tests/test_verify_public_login_zoom_reflow_browser.py`, SHA-256 `fed55181...`)**:
+   - `pytest -p no:typeguard -v tests/test_verify_public_login_zoom_reflow_browser.py tests/test_route_coverage.py`: `47 passed` (6 new verifier regressions + 41 route coverage).
+   - Verified `6 passed` with `playwright` blocked in `sys.modules` (Backend/Core venv safe).
+
+### 3.1 Clean-Checkout Normal Journey & External CLI Negative Control Receipts (`02492f69`)
+
+All three runs executed against clean checkout `02492f695fefe346ddb6c6cc94dc00c423d1c053` (`cleanCheckout: true`, `cleanCheckoutAfter: true`, `verifierSha256: 14054813784c75009ca8f9fa9a45f8c77f099d0fda2716f7b1b59c96edbba960`):
+
+| Run | Target Bundle | Exit | Receipt Path & SHA-256 | Measured Outcome |
+|---|---|---:|---|---|
+| Normal journey (clean) | Built unmodified `2d23f9ae` bundle (`distSha256` `359ccd43...`) | `0` | `docs/vault/30_Development/Evidence/public-login-zoom-reflow/public-login-zoom-reflow-02492f69-clean-evidence.json` (`6daf3e608fb70a64a4c95c2245eb5b6f8a53499fd9263856f99625738771fbde`) | Firefox `127.0` and Chromium `151.0.7922.34`: `9/9` scenarios PASS (`cspMonitorInstalled=true`, `zeroCspViolations=true`, `visibleOutlineExtent=true`, `outlineContrastSufficient=true`, `ringExpand=4.0`, `outlineContrast=7.64`), `normalLogin=true`, `negCsp=true`, `negOutline=true`; WebKit `not_installed` on host |
+| Negative control 1 (CLI inline `<script>` mutant) | Temp bundle copy with inline `<script>` in `index.html` | `1` | `docs/vault/30_Development/Evidence/public-login-zoom-reflow/public-login-zoom-reflow-02492f69-neg-csp-evidence.json` (`cbe7722508d49a2b1fcf2ed524ef8c56dbf91135b5b8a9b9db8778db75f1def6`) | `overallPassed=false`; `0/9` scenarios in both Chromium (`cspMonitorInstalled=true`, `cspViolationCount=1`, `script-src-elem`/`inline`, `zeroCspViolations=false`) and Firefox (`cspMonitorInstalled=true`, `cspViolationCount=2`, `script-src-elem`/`inline`, `zeroCspViolations=false`) |
+| Negative control 2 (CLI missing-outline CSS mutant) | Temp bundle copy with `:focus-visible{outline:none}` in CSS | `1` | `docs/vault/30_Development/Evidence/public-login-zoom-reflow/public-login-zoom-reflow-02492f69-neg-outline-evidence.json` (`a4225e3f5cbc73e4ad2fa898cb3456cff1a2a9a069fe8f03f203008547d71cc0`) | `overallPassed=false`; `0/9` scenarios in both Chromium (`outlineStyle="none"`, `ringExpand=0`, `outlineContrastVsCanvas=null`, `visibleOutlineExtent=false`, `outlineContrastSufficient=false`) and Firefox (same) |
+
+---
+
+## 4. Handoff & Boundaries (Product Findings vs Manual Acceptance Kept Separate)
+
+- **Independent Retest Ready**: Exact code/verifier revision `02492f695fefe346ddb6c6cc94dc00c423d1c053` plus evidence commit on isolated branch `agent/gemini/login-zoom-reflow-3e1e44ba` (base `3e1e44ba`); ready for Codex WebKit (`--browsers webkit --require-all-requested`) independent retest and integration-owner review.
+- **Product Findings vs Manual Acceptance**: Automated multi-engine product-entry verification covers `Login.tsx` reflow, zoom, text resize, callback error alert, `<main>` landmark, CSP monitor, and `:focus-visible` outline extent/contrast on a disposable loopback server. Real operator-device manual accessibility acceptance (`ACC-MANUAL-ZOOM-REFLOW`, assistive technology, authenticated journeys) and live deployment remain strictly separate and unattested.
+- **No Shared Merge or Deployment**: No shared branch merge, live connection change, or deployment was performed.
