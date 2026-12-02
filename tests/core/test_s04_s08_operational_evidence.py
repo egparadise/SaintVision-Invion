@@ -755,3 +755,51 @@ def test_altered_historical_o7_o8_rows_are_refused(writer, key, alteration, tmp_
     collector.validate_evidence(deepcopy(receipt["evidence"]))
     evidence = _altered(receipt["evidence"], key, _ALTERATIONS[alteration])
     _rejected_by_both(evidence, tmp_path / "out", key)
+
+
+@pytest.mark.parametrize(
+    ("key", "path", "value"),
+    [
+        ("O1", ("status",), "MEASURED_PASS"),
+        ("O1", ("metrics",), None),
+        ("O1", ("metrics", "publishedCount"), True),
+        ("O1", ("metrics", "stalePendingCount"), 1),
+        ("O1", ("metrics", "failedCount"), "2"),
+        ("O1", ("metrics", "eventCount"), 10.0),
+        ("O1", ("reason",), "deployment verified"),
+        ("O3", ("status",), "RECORDED_ONLY"),
+        ("O3", ("metrics", "violationCount"), -1),
+        ("O3", ("metrics", "attemptCount"), 2),
+        ("O3", ("metrics", "validCount"), False),
+        ("O3", ("metrics", "violationsByReason", "approval_expired"), 0),
+        ("O3", ("metrics", "violationsByReason", "cancelled_before_attempt"), 0.0),
+        ("O3", ("metrics", "violationsByReason", "unregistered"), 0),
+    ],
+)
+def test_inconsistent_measured_rows_are_refused_before_write(key, path, value, tmp_path):
+    evidence = _evidence(
+        outbox={"event_count": 10, "published_count": 8, "failed_count": 2},
+        c1=_summary(valid_count=0, violation_count=1, approval_expired=1),
+    )
+    _set(("observations", key, *path), value)(evidence)
+    _recompute(evidence)
+    _rejected_by_both(evidence, tmp_path / "out", ".")
+
+
+def test_o1_pass_without_metrics_or_deployment_is_rejected(tmp_path):
+    evidence = _evidence()
+    evidence["observations"]["O1"] = {"status": "MEASURED_PASS", "reason": "clean"}
+    _rejected_by_both(_recompute(evidence), tmp_path / "out", "O1")
+
+
+@pytest.mark.parametrize("field", ["publishedCount", "maxPublishAttempts"])
+def test_missing_zero_count_does_not_default_on_import(field, tmp_path):
+    evidence = _evidence(outbox={"event_count": 0})
+    del evidence["observations"]["O1"]["metrics"][field]
+    _rejected_by_both(evidence, tmp_path / "out", field)
+
+
+def test_empty_outbox_with_positive_max_attempts_is_rejected(tmp_path):
+    evidence = _evidence(outbox={"event_count": 0})
+    evidence["observations"]["O1"]["metrics"]["maxPublishAttempts"] = 1
+    _rejected_by_both(evidence, tmp_path / "out", "empty outbox")

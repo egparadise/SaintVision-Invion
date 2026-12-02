@@ -160,7 +160,7 @@ def evaluate_c1_summary(summary: dict[str, int]) -> dict[str, Any]:
     violation_count = int(summary.get("violation_count", 0))
     valid_count = int(summary.get("valid_count", 0))
     reasons = {reason: int(summary.get(reason, 0)) for reason in sorted(C1_REASONS)}
-    if attempt_count < 0 or valid_count < 0 or violation_count < 0:
+    if min(attempt_count, valid_count, violation_count, *reasons.values()) < 0:
         raise ValueError("C1 counts cannot be negative")
     if valid_count + violation_count != attempt_count:
         raise ValueError("C1 count identity does not hold")
@@ -196,6 +196,15 @@ def evaluate_c1_summary(summary: dict[str, int]) -> dict[str, Any]:
     }
 
 
+_OUTBOX_COUNTS = {
+    "eventCount": "event_count",
+    "publishedCount": "published_count",
+    "failedCount": "failed_count",
+    "stalePendingCount": "stale_pending_count",
+    "maxPublishAttempts": "max_publish_attempts",
+}
+
+
 def evaluate_outbox_summary(summary: dict[str, int] | None) -> dict[str, Any]:
     """Record O1 without treating DB rows as deployed publisher evidence.
 
@@ -209,17 +218,14 @@ def evaluate_outbox_summary(summary: dict[str, int] | None) -> dict[str, Any]:
             "reason": "no explicit observation window was supplied",
             "metrics": None,
         }
-    metrics = {
-        "eventCount": int(summary.get("event_count", 0)),
-        "publishedCount": int(summary.get("published_count", 0)),
-        "failedCount": int(summary.get("failed_count", 0)),
-        "stalePendingCount": int(summary.get("stale_pending_count", 0)),
-        "maxPublishAttempts": int(summary.get("max_publish_attempts", 0)),
-    }
+    metrics = {field: int(summary.get(column, 0)) for field, column in _OUTBOX_COUNTS.items()}
     if any(value < 0 for value in metrics.values()):
         raise ValueError("outbox counts cannot be negative")
-    if metrics["publishedCount"] + metrics["failedCount"] > metrics["eventCount"]:
-        raise ValueError("outbox terminal counts exceed eventCount")
+    classified = metrics["publishedCount"] + metrics["failedCount"] + metrics["stalePendingCount"]
+    if classified > metrics["eventCount"]:
+        raise ValueError("disjoint outbox status counts exceed eventCount")
+    if metrics["eventCount"] == 0 and metrics["maxPublishAttempts"] != 0:
+        raise ValueError("empty outbox cannot have publish attempts")
     if metrics["eventCount"] == 0:
         return {
             "status": "NOT_OBSERVED",
@@ -475,6 +481,41 @@ def _require_containers(evidence: Any) -> None:
     _require_object(o3.get("metrics"), "observation O3 metrics")
 
 
+def _count(metrics: dict[str, Any], field: str) -> int:
+    value = metrics.get(field)
+    if type(value) is not int or value < 0:
+        raise ValueError(f"{field} must be a nonnegative integer")
+    return value
+
+
+def _validate_measured_rows(observations: dict[str, Any]) -> None:
+    # Reuse the producer's count identities, thresholds, reasons and binding
+    # disclosures. Serialized JSON counts must not be coerced or defaulted.
+    o1 = _require_object(observations.get("O1"), "observation O1")
+    metrics = o1.get("metrics")
+    outbox = None
+    if metrics is not None:
+        metrics = _require_object(metrics, "O1 metrics")
+        outbox = {column: _count(metrics, field) for field, column in _OUTBOX_COUNTS.items()}
+    if o1 != evaluate_outbox_summary(outbox):
+        raise ValueError("O1 must match the outbox counts and their supported status and reason")
+
+    o3 = observations["O3"]
+    metrics = o3["metrics"]
+    reasons = _require_object(metrics.get("violationsByReason"), "O3 violationsByReason")
+    summary = {reason: _count(reasons, reason) for reason in C1_REASONS}
+    summary.update(
+        attempt_count=_count(metrics, "attemptCount"),
+        valid_count=_count(metrics, "validCount"),
+        violation_count=_count(metrics, "violationCount"),
+    )
+    if o3 != evaluate_c1_summary(summary):
+        raise ValueError(
+            "O3 must match the C1 counts and cancel history; deployment is not bound "
+            "and O3 cannot pass"
+        )
+
+
 def validate_evidence(evidence: dict[str, Any]) -> None:
     _require_containers(evidence)
     validate_common(
@@ -498,13 +539,7 @@ def validate_evidence(evidence: dict[str, Any]) -> None:
             )
     if (evidence.get("excludedBoundaries") or {}).get("C1-K", {}).get("status") != "NOT_OBSERVED":
         raise ValueError("C1-K must remain explicitly excluded")
-    o3 = (evidence.get("observations") or {}).get("O3") or {}
-    if (o3.get("metrics") or {}).get("cancelHistorySource") != CANCEL_HISTORY_SOURCE:
-        raise ValueError("O3 must disclose the exact core cancel-history source")
-    if (o3.get("metrics") or {}).get("cancelHistoryBindingStatus") != CANCEL_HISTORY_BINDING_STATUS:
-        raise ValueError("O3 must disclose that the producer deployment is not bound")
-    if o3.get("status") == "MEASURED_PASS":
-        raise ValueError("O3 cannot pass without producer deployment and window binding")
+    _validate_measured_rows(observations)
 
 
 def render_markdown(evidence: dict[str, Any]) -> str:
