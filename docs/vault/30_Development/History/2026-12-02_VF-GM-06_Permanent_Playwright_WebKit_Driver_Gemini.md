@@ -1,11 +1,11 @@
 ---
 doc_id: "GEMINI-VF-GM-06-PLAYWRIGHT-WEBKIT-DRIVER-20261202"
 title: "VF-GM-06 영구 Playwright WebKit 드라이버 구현 및 CLI 검증 보고 (f14f728c)"
-version: "1.1.0"
+version: "1.2.0"
 status: "review"
 author: "Gemini"
 reviewer: "Codex, Claude"
-updated: "2026-12-02T11:14:00+09:00"
+updated: "2026-12-02T12:09:30+09:00"
 source_of_truth: "Git"
 tags: ["vf-gm-06", "webkit", "playwright", "browser-matrix", "strict-csp", "https-wss", "gemini", "codex-handoff"]
 ---
@@ -109,11 +109,36 @@ python tools/verify_vf_gm_06_browser_matrix_https.py \
 | 전체 `tests` 일반 수집 (`testpaths=["tests"]`) | Clean Python 3.14.7 venv (`requirements-backend.txt`, `playwright` 미설치) | `python -m pytest --collect-only -q --strict-markers` | **9091/9093 tests collected (2 deselected)** (11.07s, exit 0, 5개 파일 테스트 전부 수집) |
 | 수정 후 5개 순수 테스트 (Playwright 설치) | Python 3.10.11 (`playwright 1.63.0` 설치) | `python -m pytest -v --strict-markers tests/test_verify_vf_gm_06_browser_matrix_https.py` | **5 passed, 0 skipped** (0.83s, exit 0), 기존 `playwright.sync_api` 모듈 원복 확인 |
 
-## 7. 비차단 검토 메모 (별도 후속 추적, 이번 차단 수정 범위 제외)
+## 7. 비차단 검토 메모 4건 해결 보고 (`927083d0` 후속 격리 브랜치 `1731cf36`)
 
-Claude `5e535782`에서 제기된 아래 4건의 비차단 공백은 이미 검토·CI 통과한 `tools/verify_vf_gm_06_browser_matrix_https.py`(`3e633b3b...`)의 landing 범위를 오염시키지 않도록 별도 후속 항목으로 분리 유지한다:
+격리 후속 브랜치 `agent/gemini/vf-gm-06-review-5e535782-followups`(기준 `927083d069b723737c63d407cde52c627277f5ee`, 구현 커밋 `1731cf36e1665ddfa212e5cdd2b9d2626983fd18`, `verifierSha256`: `7c6db8078a6d7c73420fe340586117f333d2bbfacad47463577cec8e1948a60b`)에서 Claude `5e535782`의 4개 관찰 항목을 모두 해결하고 기존 브라우저 보호(Chromium SPKI leaf pin, Python TLS unknown-CA fail-closed, 스코프 단위 테스트 로더 및 고정 skip map)를 그대로 보존했다:
 
-1. **미요청 설치 엔진 집계**: `chrome`·`edge`·`firefox`가 설치되었으나 `--browsers`에 미포함된 경우 `browserMatrix`와 `unexecutedEngines`에 엔진 계열별 실행/미실행 상태를 명시적으로 기록.
-2. **Provenance 보강**: `provenance`에 설치된 `playwright` 패키지 버전 추가, 실행 후 clean checkout 재확인, git provenance 조회 실패 시 fail-closed 처리.
-3. **TLS/전송 계층 음성 대조 보강**: `ignore_https_errors` 없는 WebKit이 일회용 인증서를 거부하는 음성 대조 및 `transportLayer` 실패가 exit code를 1로 뒤집는 단위 테스트 추가.
-4. **Docstring 문구 정정**: Firefox BiDi `acceptInsecureCerts`의 적용 범위를 포트 단위가 아닌 임시 headless 프로필 세션 단위로 정정.
+1. **요청·설치·실행 엔진 계열 정확 구분**:
+   - `browserMatrix`에 미요청 설치 브라우저(`chrome`·`edge`·`firefox` 등)도 `status: "not_requested"`(`installed: true, requested: false`)로 기록하고, 미설치 브라우저는 `status: "not_installed"`로 기록한다.
+   - `summary`에 `requestedBrowsers`, `installedBrowsers`, `installedUnrequestedBrowsers`, `unexecutedBrowsers`, `executedEngineFamilies`, `unexecutedEngineFamilies`, `unexecutedEngines`(= `unexecutedEngineFamilies`), `engineFamilyCoverage`(`blink`·`gecko`·`webkit`별 `installedBrowsers`/`requestedBrowsers`/`executedBrowsers`/`executed`)를 명시한다. `--browsers chromium,webkit` 실행 시 Gecko 미실행이 `unexecutedEngines: ["gecko"]`로 정직하게 보고된다.
+2. **소스/빌드 Provenance 완결 및 실행 후 Clean 확인 + Fail-Closed**:
+   - `provenance`에 `playwrightVersion`, `pythonVersion`, `sourceRevision`, `sourceRevisionAfter`, `cleanCheckoutBefore`, `cleanCheckoutAfter`, `dirtyPathsBefore`, `dirtyPathsAfter`, `gitProvenanceAvailable`, `gitProvenanceError`, `provenanceComplete`를 추가했다.
+   - `srv.stop()` 및 임시 인증서 디렉터리 정리 직후에 `post_git`을 재측정하며, git provenance를 읽지 못하거나 실행 중 `HEAD`가 바뀌면 `provenanceComplete: false`로 **exit 1 fail-closed** 처리한다.
+3. **WebKit 기본 TLS 거부 음성 대조 및 Transport 실패 판정 커버리지**:
+   - `_probe_webkit_default_tls_rejection()`이 WebKit 실행마다 `ignore_https_errors` 없는 기본 TLS 컨텍스트를 먼저 열어 일회용 자체 서명 인증서 거부를 실측하고(`tlsNegativeControlWithoutIgnoreHttpsErrors`), TLS 오류가 인식·거부되지 않으면 WebKit `passed`를 `false`(exit 1)로 판정한다.
+   - `tests/test_verify_vf_gm_06_browser_matrix_https.py`를 11개 테스트로 확장하여 WebKit 기본 TLS 음성 대조(거부/무단수락/비TLS오류), 엔진 계열별 집계, 3종 transport 실패(`unknownCaFailClosed`·`tlsNegotiation`·`httpToHttpsRedirect`)의 exit 1 전환, 실행 후 clean 체크 및 git provenance 부재 시 fail-closed를 모두 고정했다.
+4. **Firefox `acceptInsecureCerts` 문구 정정**:
+   - `tools/verify_vf_gm_06_browser_matrix_https.py`의 docstring, `_run_firefox_bidi_async`의 `tlsPinMode`, `_test_certificate_handling_policy()` 모두 Firefox BiDi `acceptInsecureCerts=true`가 포트 범위가 아닌 임시 headless 프로필의 **세션 전체(session-wide, not port-scoped)** 범위이며 Chromium leaf SPKI 핀보다 약함을 정확히 기술했다.
+
+### Clean Checkout `1731cf36` 검증 실측 결과
+
+| 검증 항목 | 환경 / 명령 | 실측 결과 | 원본 영수증 SHA-256 |
+|---|---|---|---|
+| Clean Live Run A (`--browsers webkit`) | `PLAYWRIGHT_BROWSERS_PATH`=`webkit-2359` | **PASS (exit 0)**: `webkit:26.6`, `cleanBefore=True`, `cleanAfter=True`, `playwrightVersion=1.63.0`, `tlsNegativeControlWithoutIgnoreHttpsErrors.rejected=True` (`SSL peer certificate or SSH remote key was not OK`), `unexecutedEngines=["blink","gecko"]` | `2cfaaa45d5e5ce6ae2446ed505b630ae2b9932f11de46794dc59c85a30714dc4` |
+| Clean Live Run B (`--browsers chrome,edge,firefox,webkit`) | `PLAYWRIGHT_BROWSERS_PATH`=`webkit-2359` | **PASS (exit 0)**: 4/4 브라우저·3/3 엔진 계열(`blink`, `gecko`, `webkit`) 실행, `unexecutedEngineFamilies=[]`, `unexecutedBrowsers=["chromium"]`, `cleanBefore=True`, `cleanAfter=True` | `bf7b387113af96b5507d3ef31b3c57f05f2fa083e335c4badb249cbedbb0519a` |
+| Clean Live Run C (`--browsers chrome,edge,chromium,firefox`) | 기본 환경 (`PLAYWRIGHT_BROWSERS_PATH` 미설정) | **PASS (exit 0)**: 기존 4엔진 4/4 통과, `unexecutedEngines=["webkit"]`, `cleanBefore=True`, `cleanAfter=True` | `1d78d220b005ac7d0545a962146b97140cca6289262eae6ed20677c1ca052777` |
+| Clean Backend/Core venv (Playwright 없음) | Python 3.14.7 (`requirements-backend.txt`) | 단위 **11 passed, 0 skipped** (0.63s); `tests/test_portal_login_journey_harness.py` 결합 **81 passed, 1 skipped** (고정 skip 사유 1건 보존); 전체 수집 **9097/9099 collected (2 deselected, exit 0)** | — |
+| Playwright 설치 환경 | Python 3.10.11 (`playwright 1.63.0`) | `tests/test_verify_vf_gm_06_browser_matrix_https.py` + `tests/test_route_coverage.py` **52 passed, 0 skipped** (1.87s); `tools/check_frontend_integrity.py` PASS | — |
+
+커밋된 정본 증거 영수증(Clean Live Run B에서 로컬 절대 경로만 `<checkout>` 및 `<PLAYWRIGHT_BROWSERS_PATH>`로 치환):
+- `docs/vault/30_Development/Evidence/vf-gm-06/vf-gm-06-1731cf36-review-5e535782-followups-evidence.json` (SHA-256: `f4b35b9245967a1f81cf4abf8c5fabede76b7042762108b13247a3dc068e5dee`)
+
+### 잔여 사항 (Residuals)
+
+- 본 후속 커밋(`1731cf36`)에 대한 hosted Linux(`ubuntu-latest`) CI 재실행 및 독립 검토는 아직 수행되지 않았다(공유 병합·배포 미수행).
+- macOS/iOS Safari 앱(`safaridriver`), 실제 운영자 기기·사내 CA 신뢰 저장소·배포 인수는 기존과 동일하게 별도 운영 인수 범위로 남는다.
