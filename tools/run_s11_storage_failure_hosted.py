@@ -794,12 +794,51 @@ def observe_s3_temp_residue(
     or missing positive anchor key from ``expected_present_keys``.
     """
 
-    if not _RUN_OWNER_RE.fullmatch(owner) or run_prefix != f"s11-hosted/{owner}":
-        return None
     scope_prefix = f"{run_prefix}/"
     allowed = frozenset(allowed_keys)
     expected_present = frozenset(expected_present_keys)
     if not expected_present.issubset(allowed) or any(not key.startswith(scope_prefix) for key in allowed):
+        return None
+    inventory = observe_s3_run_inventory(
+        config,
+        owner=owner,
+        run_prefix=run_prefix,
+        expected_present_keys=expected_present,
+        container=container,
+        docker_runner=docker_runner,
+        mc_runner=mc_runner,
+        multipart_transport=multipart_transport,
+    )
+    if inventory is None:
+        return None
+    observed_keys, incomplete_uploads = inventory
+    return len(observed_keys - allowed) + incomplete_uploads
+
+
+def observe_s3_run_inventory(
+    config: S3Config,
+    *,
+    owner: str,
+    run_prefix: str,
+    expected_present_keys: set[str] | frozenset[str],
+    container: str | None = None,
+    docker_runner: Callable[..., subprocess.CompletedProcess[bytes]] | None = None,
+    mc_runner: Callable[[str, str, tuple[str, ...]], subprocess.CompletedProcess[bytes] | None] | None = None,
+    multipart_transport: Any = None,
+) -> tuple[frozenset[str], int] | None:
+    """Return ``(object keys, active multipart uploads)`` under ``run_prefix/``.
+
+    This is the read-only inventory behind :func:`observe_s3_temp_residue`,
+    exposed so a caller can reconcile individual keys (for example a part a
+    HEAD reported missing) instead of only receiving a count.  It returns
+    ``None`` under exactly the same conditions as the observer.
+    """
+
+    if not _RUN_OWNER_RE.fullmatch(owner) or run_prefix != f"s11-hosted/{owner}":
+        return None
+    scope_prefix = f"{run_prefix}/"
+    expected_present = frozenset(expected_present_keys)
+    if any(not key.startswith(scope_prefix) for key in expected_present):
         return None
     mc_host = _mc_host_env(config)
     if mc_host is None:
@@ -845,7 +884,6 @@ def observe_s3_temp_residue(
     observed_keys, _ = parsed_objects
     if not expected_present.issubset(observed_keys):
         return None
-    stray_objects = len(observed_keys - allowed)
 
     # 3. Authoritatively enumerate active multipart uploads under the run-scoped
     #    prefix (including active uploads with zero uploaded parts).
@@ -857,7 +895,7 @@ def observe_s3_temp_residue(
     if incomplete_uploads is None:
         return None
 
-    return stray_objects + incomplete_uploads
+    return frozenset(observed_keys), incomplete_uploads
 
 
 def _s3_corruption_case(identity: str, env, *, owner: str) -> dict[str, Any]:
@@ -1096,6 +1134,34 @@ def _quota_case(identity: str, env) -> dict[str, Any]:
 
 
 _CAP02_ANCHOR_BODY = b"s11-cap02-visibility-anchor"
+_CAP02_WRITTEN = frozenset({200, 201, 204})
+
+
+def _cap02_status(call: Callable[[], HttpResponse]) -> int | None:
+    """Return a provider status, or ``None`` when the request itself failed (e.g. timed out)."""
+
+    try:
+        return call().status
+    except Exception:
+        return None
+
+
+def _cap02_presence(control: S3Client, key: str) -> int | None:
+    """Re-read ``key``: 1 present, 0 absent, ``None`` for any other answer."""
+
+    return {200: 1, 404: 0}.get(_cap02_status(lambda: control.head(key)))
+
+
+def _cap02_remove(control: S3Client, key: str) -> int | None:
+    """Delete one owned key and re-read it; the re-read, not the DELETE reply, decides.
+
+    A DELETE that times out may still have been applied, so its outcome is
+    taken from the following HEAD.  If that re-read is also unknown the
+    residue is ``None`` rather than a guessed 0 or 1.
+    """
+
+    _cap02_status(lambda: control.delete(key))
+    return _cap02_presence(control, key)
 
 
 def _cap02_residue(
@@ -1106,45 +1172,71 @@ def _cap02_residue(
     run_prefix: str,
     case_prefix: str,
     key: str,
-    observe: Callable[..., int | None] | None = None,
-) -> tuple[int | None, int | None, int]:
+    inventory: Callable[..., tuple[frozenset[str], int] | None] | None = None,
+) -> tuple[int | None, int | None, int | None]:
     """Measure CAP-02 partial and temp residue after the injected 507, then clean up.
 
     S11-ST design ``CAP-02`` requires ``partial/temp residue 0`` and says the
-    temp key and S3 canonical key are re-read after the failure, so
-    ``tempResidueCount`` is observed rather than asserted.  The 507 leaves
-    nothing to anchor a listing on, so a harness-owned visibility anchor is
-    written under the case prefix first: the observer must see it, which
-    proves the read-only inventory covers this prefix before a zero counts.
-    Any unknown provider answer, a failed anchor write, or an unobservable
-    inventory keeps the value ``None`` (unobserved).  The anchor and the part
-    key are both removed and their removal is part of the cleanup residue.
+    temp key and S3 canonical key are re-read after the failure, so both are
+    observed rather than asserted:
+
+    * The part key is read twice, by HEAD and in the run-prefix listing.  A
+      zero needs both: HEAD 404 alone is not enough, and a part the listing
+      shows but HEAD reports missing (or the reverse) leaves partial and temp
+      residue ``None``, so a listed part can never produce a zero.  A part HEAD
+      sees is reported as residue even when no listing could be taken.
+    * The 507 leaves nothing to anchor a listing on, so a harness visibility
+      anchor is written under the case prefix with ``If-None-Match: *`` and
+      the listing must show it before a zero counts.  The anchor is owned only
+      when that conditional PUT succeeds.  A 412 means it already existed: it
+      is preserved and temp residue abstains.  Any other answer (a refusal,
+      a timeout, an unknown status) makes ownership ambiguous: the anchor is
+      never deleted, temp residue abstains, and if the anchor is present
+      afterwards cleanup residue is ``None``.
+    * Every owned key (the part, and the anchor if owned) gets its own
+      delete-and-re-read, so a timeout on one never skips the other.  Cleanup
+      residue is ``None`` if any outcome is unknown.
 
     Returns ``(partialResidueCount, tempResidueCount, cleanupResidueCount)``.
     """
 
-    run_observer = observe or observe_s3_temp_residue
+    run_inventory = inventory or observe_s3_run_inventory
     anchor = f"{case_prefix}/s11-cap02-anchor-{uuid4().hex}"
-    part_status = control.head(key).status
-    partial = int(part_status == 200) if part_status in {200, 404} else None
+    head_partial = _cap02_presence(control, key)
+    # A zero must be corroborated by the listing below; a present part is
+    # residue on HEAD alone.
+    partial = head_partial if head_partial == 1 else None
     temp: int | None = None
+    anchor_status: int | None = None
     try:
-        try:
-            anchored = control.put(
+        anchor_status = _cap02_status(
+            lambda: control.put(
                 anchor, _CAP02_ANCHOR_BODY, hashlib.sha256(_CAP02_ANCHOR_BODY).hexdigest()
-            ).status in {200, 201, 204}
-        except Exception:
-            anchored = False
-        if anchored and partial is not None:
-            temp = run_observer(
+            )
+        )
+        if anchor_status in _CAP02_WRITTEN and head_partial is not None:
+            listed = run_inventory(
                 config,
                 owner=owner,
                 run_prefix=run_prefix,
-                allowed_keys={key, anchor},
-                expected_present_keys={anchor} | ({key} if partial else set()),
+                expected_present_keys={anchor},
             )
+            if listed is not None:
+                keys, incomplete_uploads = listed
+                if (key in keys) == bool(head_partial):
+                    partial = head_partial
+                    temp = len(keys - {key, anchor}) + incomplete_uploads
+                else:
+                    partial = None
     finally:
-        residue = _delete_control(control, key) + _delete_control(control, anchor)
+        outcomes = [_cap02_remove(control, key)]
+        if anchor_status in _CAP02_WRITTEN:
+            outcomes.append(_cap02_remove(control, anchor))
+        elif anchor_status != 412:
+            # Ambiguous ownership: never delete, but an anchor that may be
+            # ours and is still present cannot be called clean.
+            outcomes.append({0: 0}.get(_cap02_presence(control, anchor)))
+    residue = None if None in outcomes else sum(outcomes)
     return partial, temp, residue
 
 

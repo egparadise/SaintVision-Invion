@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 from datetime import datetime, timezone
+import functools
 import hashlib
 import importlib.util
 import io
@@ -972,58 +973,123 @@ def test_success_partial_through_the_real_client_path(monkeypatch, versioned):
 # CAP-02: tempResidueCount was a hard-coded 0.  S11-ST design CAP-02 requires
 # "partial/temp residue 0" and re-reading the temp key after the failure, and
 # hard-coded invariants already cost the lane its first MEASURED_PASS, so the
-# value has to come from the observer or stay unobserved.
+# value has to come from the observer or stay unobserved.  The fakes below feed
+# raw ``mc ls --json`` lines and ListMultipartUploads XML through the real
+# inventory parser rather than returning a ready-made count.
 
 _CAP02_OWNER = "46920861025-1"
 _CAP02_RUN_PREFIX = f"s11-hosted/{_CAP02_OWNER}"
 _CAP02_CASE_PREFIX = f"{_CAP02_RUN_PREFIX}/0123456789abcdef0123456789abcdef"
 _CAP02_KEY = f"{_CAP02_CASE_PREFIX}/v1/tenants/t/projects/p/objects/part"
+_CAP02_ANCHOR_PREFIX = f"{_CAP02_CASE_PREFIX}/s11-cap02-anchor-"
 
 
 class _Cap02Control:
-    """Stands in for the control S3Client: part HEAD, anchor PUT, deletes."""
+    """A control S3Client over an in-memory bucket.
 
-    def __init__(self, *, part_status=404, put_status=200, put_raises=False, delete_status=204):
-        self.part_status = part_status
+    PUT honours ``If-None-Match: *`` like the real client, so an existing key
+    answers 412.  ``head_status`` overrides HEAD for one key without changing
+    what the listing sees, which is how HEAD and the listing are made to
+    disagree.  ``*_raises`` makes one request time out; ``put_stores_then_raises``
+    models a timed-out PUT the provider applied anyway.
+    """
+
+    def __init__(
+        self,
+        *,
+        objects=(),
+        head_status=None,
+        put_status=None,
+        put_raises=False,
+        put_stores_then_raises=False,
+        delete_status=204,
+        delete_raises=(),
+        head_raises=(),
+    ):
+        self.objects: set[str] = set(objects)
+        self.head_status = dict(head_status or {})
         self.put_status = put_status
         self.put_raises = put_raises
+        self.put_stores_then_raises = put_stores_then_raises
         self.delete_status = delete_status
-        self.objects: set[str] = set()
+        self.delete_raises = set(delete_raises)
+        self.head_raises = set(head_raises)
         self.calls: list[tuple[str, str]] = []
+
+    def _anchor(self):
+        return next(key for method, key in self.calls if method == "PUT")
+
+    def _keys(self, names):
+        # "ANCHOR" names the anchor key once it has been PUT.
+        written = any(method == "PUT" for method, _ in self.calls)
+        return {self._anchor() if k == "ANCHOR" else k for k in names if k != "ANCHOR" or written}
 
     def head(self, key):
         self.calls.append(("HEAD", key))
-        if key == _CAP02_KEY and self.part_status != 404:
-            return producer.HttpResponse(self.part_status, {}, b"")
+        if key in self._keys(self.head_raises):
+            raise TimeoutError("HEAD timed out")
+        if key in self.head_status:
+            return producer.HttpResponse(self.head_status[key], {}, b"")
         return producer.HttpResponse(200 if key in self.objects else 404, {}, b"")
 
     def put(self, key, body, digest):
         self.calls.append(("PUT", key))
         assert hashlib.sha256(body).hexdigest() == digest
+        if self.put_stores_then_raises:
+            self.objects.add(key)
+            raise TimeoutError("anchor write timed out after the provider stored it")
         if self.put_raises:
             raise TimeoutError("anchor write timed out")
-        if self.put_status in {200, 201, 204}:
-            self.objects.add(key)
-        return producer.HttpResponse(self.put_status, {}, b"")
+        if self.put_status is not None:
+            return producer.HttpResponse(self.put_status, {}, b"")
+        if key in self.objects:
+            return producer.HttpResponse(412, {}, b"")
+        self.objects.add(key)
+        return producer.HttpResponse(200, {}, b"")
 
     def delete(self, key):
         self.calls.append(("DELETE", key))
+        if key in self._keys(self.delete_raises):
+            raise TimeoutError("DELETE timed out")
         if self.delete_status in {200, 202, 204}:
             self.objects.discard(key)
-            if key == _CAP02_KEY:
-                self.part_status = 404
+            self.head_status.pop(key, None)
         return producer.HttpResponse(self.delete_status, {}, b"")
 
 
-def _cap02(control, observed):
-    seen = []
+def _cap02_mc_entry(full_key):
+    return {
+        "status": "success",
+        "type": "file",
+        "key": full_key.removeprefix(f"{_CAP02_RUN_PREFIX}/"),
+        "url": f"http://127.0.0.1:9000/{_OBSERVER_BUCKET}/{_CAP02_RUN_PREFIX}/",
+    }
 
-    def observe(config, **kwargs):
-        seen.append(kwargs)
-        anchor = next(k for k in kwargs["allowed_keys"] if k != _CAP02_KEY)
-        assert anchor in control.objects, "the anchor must exist while the inventory is read"
-        return observed
 
+def _cap02(control, *, also_listed=(), hidden=(), uploads=(), objects_res=None, inventory=True):
+    """Run ``_cap02_residue`` against ``control`` with the real inventory parser.
+
+    The ``mc ls`` stream is rendered from the bucket at the moment it is read,
+    plus ``also_listed`` minus ``hidden``.
+    """
+
+    listings = []
+
+    def mc(container, mc_host, args):
+        if args[:2] == ("/usr/bin/mc", "stat"):
+            return _completed(stdout=_mc_json_lines({"status": "success", "type": "folder"}))
+        if objects_res is not None:
+            return objects_res
+        keys = sorted((control.objects | set(also_listed)) - set(hidden))
+        listings.append(keys)
+        return _completed(stdout=_mc_json_lines(*(_cap02_mc_entry(k) for k in keys)))
+
+    run_inventory = functools.partial(
+        producer.observe_s3_run_inventory,
+        docker_runner=_owned_docker(_CAP02_OWNER),
+        mc_runner=mc,
+        multipart_transport=_FakeMultipartTransport([producer.HttpResponse(200, {}, _multipart_xml(list(uploads)))]),
+    )
     result = producer._cap02_residue(
         control,
         _observer_config(),
@@ -1031,61 +1097,141 @@ def _cap02(control, observed):
         run_prefix=_CAP02_RUN_PREFIX,
         case_prefix=_CAP02_CASE_PREFIX,
         key=_CAP02_KEY,
-        observe=observe,
+        inventory=run_inventory if inventory else None,
     )
-    return result, seen
+    return result, listings
 
 
-def test_cap02_temp_residue_is_observed_with_a_visibility_anchor_and_cleaned_up():
+def _anchors(keys):
+    return {k for k in keys if k.startswith(_CAP02_ANCHOR_PREFIX)}
+
+
+def test_cap02_clean_run_is_observed_zero_with_the_anchor_listed_and_removed():
     control = _Cap02Control()
-    (partial, temp, residue), seen = _cap02(control, 0)
+    (partial, temp, residue), listings = _cap02(control)
     assert (partial, temp, residue) == (0, 0, 0)
-    [call] = seen
-    anchor = next(k for k in call["allowed_keys"] if k != _CAP02_KEY)
-    assert anchor.startswith(f"{_CAP02_CASE_PREFIX}/s11-cap02-anchor-")
-    assert call["owner"] == _CAP02_OWNER and call["run_prefix"] == _CAP02_RUN_PREFIX
-    assert call["allowed_keys"] == {_CAP02_KEY, anchor}
-    assert call["expected_present_keys"] == {anchor}
+    [listed] = listings
+    assert len(_anchors(listed)) == 1, "the anchor must be in the listing that yields the zero"
     assert control.objects == set()
+    anchor = control._anchor()
     assert ("DELETE", anchor) in control.calls and ("DELETE", _CAP02_KEY) in control.calls
 
 
-def test_cap02_temp_residue_reports_what_the_observer_counts():
-    (_, temp, _), _ = _cap02(_Cap02Control(), 2)
-    assert temp == 2
+def test_cap02_counts_stray_objects_and_active_uploads_from_the_parsed_inventory():
+    stray = f"{_CAP02_CASE_PREFIX}/v1/tenants/t/projects/p/objects/part.tmp"
+    upload = (f"{_CAP02_CASE_PREFIX}/v1/tenants/t/projects/p/objects/multipart", "upload-1")
+    elsewhere = ("s11-hosted/other-run/x", "upload-2")
+    (partial, temp, _), _ = _cap02(_Cap02Control(), also_listed={stray}, uploads=[upload, elsewhere])
+    assert (partial, temp) == (0, 2)
 
 
-def test_cap02_surviving_part_is_partial_residue_and_a_required_anchor():
-    control = _Cap02Control(part_status=200)
-    (partial, temp, residue), seen = _cap02(control, 0)
+def test_cap02_surviving_part_agreed_by_head_and_listing_is_partial_residue():
+    control = _Cap02Control(objects={_CAP02_KEY})
+    (partial, temp, residue), _ = _cap02(control)
     assert (partial, temp, residue) == (1, 0, 0)
-    assert _CAP02_KEY in seen[0]["expected_present_keys"]
+    assert control.objects == set()
+
+
+# Codex finding 1: a part present in the pre-cleanup listing must never yield
+# zero residue just because HEAD reported it missing (and the reverse).
+@pytest.mark.parametrize(
+    "control, also_listed, hidden",
+    [
+        (_Cap02Control(), {_CAP02_KEY}, ()),
+        (_Cap02Control(objects={_CAP02_KEY}, head_status={_CAP02_KEY: 404}), (), ()),
+        (_Cap02Control(objects={_CAP02_KEY}), (), {_CAP02_KEY}),
+    ],
+    ids=["listed-but-head-404", "stored-but-head-404", "head-200-but-unlisted"],
+)
+def test_cap02_head_and_listing_disagreeing_on_the_part_abstains(control, also_listed, hidden):
+    (partial, temp, _), listings = _cap02(control, also_listed=also_listed, hidden=hidden)
+    assert listings, "the listing must have been read"
+    assert partial is None and temp is None
+
+
+# Codex finding 2: an anchor that already existed (412 on If-None-Match) is
+# preserved; an anchor whose ownership is ambiguous is never deleted.
+def test_cap02_preexisting_anchor_is_preserved_on_412_and_temp_abstains(monkeypatch):
+    fixed = "f" * 32
+    anchor = f"{_CAP02_ANCHOR_PREFIX}{fixed}"
+    monkeypatch.setattr(producer, "uuid4", lambda: type("U", (), {"hex": fixed})())
+    control = _Cap02Control(objects={anchor})
+    (partial, temp, residue), listings = _cap02(control)
+    assert ("PUT", anchor) in control.calls
+    assert ("DELETE", anchor) not in control.calls
+    assert anchor in control.objects
+    assert listings == [], "a foreign anchor must not prove visibility"
+    assert (partial, temp, residue) == (None, None, 0), "a zero part needs a listing"
 
 
 @pytest.mark.parametrize(
-    "control, observed, expected_partial, observer_called",
+    "control, expected_residue, anchor_left",
     [
-        (_Cap02Control(), None, 0, True),
-        (_Cap02Control(put_status=403), 0, 0, False),
-        (_Cap02Control(put_raises=True), 0, 0, False),
-        (_Cap02Control(part_status=500), 0, None, False),
+        (_Cap02Control(put_stores_then_raises=True), None, True),
+        (_Cap02Control(put_raises=True), 0, False),
+        (_Cap02Control(put_status=403), 0, False),
+        (_Cap02Control(put_status=500), 0, False),
     ],
-    ids=["inventory-unobservable", "anchor-refused", "anchor-timeout", "part-status-unknown"],
+    ids=["timeout-after-store", "timeout-not-stored", "refused", "server-error"],
 )
-def test_cap02_temp_residue_stays_unobserved_without_proof(control, observed, expected_partial, observer_called):
-    (partial, temp, residue), seen = _cap02(control, observed)
-    assert temp is None
-    assert partial == expected_partial
-    assert bool(seen) is observer_called
-    assert not any(k.startswith(f"{_CAP02_CASE_PREFIX}/s11-cap02-anchor-") for k in control.objects)
-    assert residue == 0
+def test_cap02_ambiguous_anchor_is_never_deleted_and_unknown_stays_unknown(control, expected_residue, anchor_left):
+    (partial, temp, residue), listings = _cap02(control)
+    anchor = control._anchor()
+    assert ("DELETE", anchor) not in control.calls
+    assert listings == []
+    assert (partial, temp) == (None, None)
+    assert residue == expected_residue
+    assert (anchor in control.objects) is anchor_left
 
 
-def test_cap02_failed_anchor_cleanup_is_counted_as_cleanup_residue():
-    control = _Cap02Control(delete_status=500)
-    (_, temp, residue), _ = _cap02(control, 0)
+# Codex finding 3: each owned cleanup is attempted on its own, and an outcome
+# that cannot be re-read is recorded as unknown.
+def test_cap02_part_delete_timeout_does_not_skip_anchor_cleanup():
+    control = _Cap02Control(objects={_CAP02_KEY}, delete_raises={_CAP02_KEY})
+    (partial, temp, residue), _ = _cap02(control)
+    assert ("DELETE", control._anchor()) in control.calls
+    assert _anchors(control.objects) == set()
+    assert (partial, temp, residue) == (1, 0, 1), "the part re-read still shows it"
+
+
+def test_cap02_anchor_delete_timeout_after_part_cleanup_is_reread():
+    control = _Cap02Control(delete_raises={"ANCHOR"})
+    (_, temp, residue), _ = _cap02(control)
+    assert temp == 0
+    assert ("DELETE", _CAP02_KEY) in control.calls
+    assert residue == 1, "the anchor is still there after its DELETE timed out"
+
+
+def test_cap02_cleanup_outcome_that_cannot_be_reread_is_unknown_not_zero():
+    control = _Cap02Control(delete_raises={_CAP02_KEY}, head_raises={"ANCHOR"})
+    (_, temp, residue), _ = _cap02(control)
+    assert temp == 0
+    assert ("DELETE", control._anchor()) in control.calls
+    assert residue is None
+
+
+def test_cap02_failed_deletes_are_counted_as_cleanup_residue():
+    control = _Cap02Control(objects={_CAP02_KEY}, delete_status=500)
+    (_, temp, residue), _ = _cap02(control)
     assert temp == 0
     assert residue == 2
+
+
+@pytest.mark.parametrize(
+    "control, objects_res, expected_partial",
+    [
+        (_Cap02Control(), _completed(stdout=b"not json\n"), None),
+        (_Cap02Control(), _completed(stdout=_mc_json_lines(_cap02_mc_entry(_CAP02_KEY))), None),
+        (_Cap02Control(head_status={_CAP02_KEY: 500}), None, None),
+        (_Cap02Control(head_raises={_CAP02_KEY}), None, None),
+    ],
+    ids=["inventory-malformed", "anchor-not-listed", "part-status-unknown", "part-head-timeout"],
+)
+def test_cap02_temp_residue_stays_unobserved_without_proof(control, objects_res, expected_partial):
+    (partial, temp, residue), _ = _cap02(control, objects_res=objects_res)
+    assert temp is None
+    assert partial == expected_partial
+    assert _anchors(control.objects) == set()
 
 
 def test_cap02_case_observes_temp_residue_instead_of_asserting_zero():
