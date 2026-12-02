@@ -44,7 +44,9 @@ jobs:
 
           ACTUAL_BLOB=$(git rev-parse HEAD:tools/portal_release_attestation.py)
           test "$ACTUAL_BLOB" = "$EXPECTED_VERIFIER_BLOB"
+          VERIFIER_BLOB="$ACTUAL_BLOB"
           VERIFIER_SHA256=$(sha256sum tools/portal_release_attestation.py | awk '{print $1}')
+          export VERIFIER_BLOB VERIFIER_SHA256
           echo "VERIFIER_BLOB=$ACTUAL_BLOB" >> "$GITHUB_ENV"
           echo "VERIFIER_SHA256=$VERIFIER_SHA256" >> "$GITHUB_ENV"
 
@@ -68,6 +70,7 @@ jobs:
           CAND_EV=$(find "/tmp/a$CAND_SIG_ID" -name portal-release-evidence.json)
           CAND_BN=$(find "/tmp/a$CAND_SIG_ID" -name attestation.json)
           CAND_TAR=$(find "/tmp/a$CAND_PKG_ID" -name portal-image.tar)
+          export BASE_EV BASE_BN BASE_TAR CAND_EV CAND_BN CAND_TAR
 
           {
             echo "BASE_EV=$BASE_EV"
