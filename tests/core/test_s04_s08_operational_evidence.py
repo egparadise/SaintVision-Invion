@@ -352,3 +352,91 @@ def test_malformed_containers_fail_cleanly_through_both_entry_points(mutate, mat
 @pytest.mark.parametrize("evidence", [None, [], "evidence", 3])
 def test_non_object_evidence_fails_cleanly(evidence, tmp_path):
     _rejected_by_both(evidence, tmp_path / "out", "evidence must be a JSON object")
+
+
+def _drop(path):
+    def mutate(evidence):
+        target = evidence
+        for part in path[:-1]:
+            target = target[part]
+        del target[path[-1]]
+    return mutate
+
+
+_CONTAINERS = [["2026-09-29T00:00:00Z"], {"at": "2026-09-29T00:00:00Z"}, 1790640000, 1.5, None, True]
+_SOURCE_FIELDS = {
+    "kind": ("source.kind must be core-postgresql", ["postgresql", "CORE-POSTGRESQL", ""]),
+    "dsnEnvironment": (
+        "source.dsnEnvironment must be one of",
+        ["INV_PROD_DSN", "inv_audit_dsn", "postgresql://user:secret@db/inv", ""],
+    ),
+    "sourceStartedAt": (
+        "source.sourceStartedAt must be a UTC timestamp",
+        ["2026-09-29T09:00:00+09:00", "2026-09-29T00:00:00.123456Z", "2026-09-29 00:00:00Z", "2026-09-29", "yesterday", ""],
+    ),
+    "sourceFinishedAt": (
+        "source.sourceFinishedAt must be a UTC timestamp",
+        ["2026-09-29T00:00:01+00:00", "2026-09-29T00:00:01", "2026-09-29T00:00:01z", "2026-09-29T00:00:01Z\n", ""],
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    "field, value, match",
+    [
+        (field, value, match)
+        for field, (match, wrong) in _SOURCE_FIELDS.items()
+        for value in _CONTAINERS + wrong
+    ],
+)
+def test_unsupported_source_shapes_fail_before_parsing_or_rendering(field, value, match, tmp_path):
+    evidence = _evidence()
+    evidence["source"][field] = value
+    _rejected_by_both(evidence, tmp_path / "out", match)
+
+
+@pytest.mark.parametrize("field", list(_SOURCE_FIELDS))
+def test_missing_source_fields_fail_cleanly(field, tmp_path):
+    evidence = _evidence()
+    _drop(("source", field))(evidence)
+    _rejected_by_both(evidence, tmp_path / "out", _SOURCE_FIELDS[field][0])
+
+
+@pytest.mark.parametrize("field", ["sourceStartedAt", "sourceFinishedAt"])
+def test_impossible_calendar_timestamps_fail_cleanly(field, tmp_path):
+    evidence = _evidence()
+    evidence["source"][field] = "2026-02-30T00:00:00Z"
+    _rejected_by_both(evidence, tmp_path / "out", f"source.{field} is not a valid calendar timestamp")
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [_set(("source", "database", "migrationHead"), value) for value in (["0042"], {"rev": "0042"}, 42, True)]
+    + [_drop(("source", "database", "migrationHead"))],
+    ids=["list", "dict", "int", "bool", "missing"],
+)
+def test_rendered_migration_head_must_be_producer_shaped(mutate, tmp_path):
+    evidence = _evidence()
+    mutate(evidence)
+    _rejected_by_both(evidence, tmp_path / "out", "source.database.migrationHead must be a string or null")
+
+
+@pytest.mark.parametrize("source_env", collector.DSN_ENVIRONMENTS)
+@pytest.mark.parametrize("migration_head", ["20260901_0042", None])
+def test_genuine_source_shapes_from_both_dsn_environments_round_trip(source_env, migration_head, tmp_path):
+    database = _database()
+    database["identity"]["migrationHead"] = migration_head
+    evidence = collector.build_evidence(database=database, provenance=_provenance(), source_env=source_env)
+    assert evidence["source"]["kind"] == "core-postgresql"
+    json_path, md_path = collector.write_evidence(evidence, tmp_path, "receipt")
+    receipt = json.loads(json_path.read_text(encoding="utf-8"))
+    collector.validate_evidence(receipt)
+    assert receipt["source"]["dsnEnvironment"] == source_env
+    assert receipt["source"]["sourceStartedAt"] == "2026-09-29T00:00:00Z"
+    assert receipt["source"]["sourceFinishedAt"] == "2026-09-29T00:00:01Z"
+    assert source_env in md_path.read_text(encoding="utf-8")
+
+
+def test_cli_dsn_choices_are_the_supported_environments():
+    action = next(a for a in collector.parser()._actions if "--dsn-env" in a.option_strings)
+    assert tuple(action.choices) == collector.DSN_ENVIRONMENTS == ("INV_AUDIT_DSN", "INV_TEST_DATABASE_URL")

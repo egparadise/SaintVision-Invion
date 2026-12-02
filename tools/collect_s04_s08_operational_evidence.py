@@ -367,7 +367,7 @@ def build_evidence(
             "collectorSha256": collector_sha,
         },
         "source": {
-            "kind": "core-postgresql",
+            "kind": SOURCE_KIND,
             "dsnEnvironment": source_env,
             "sourceStartedAt": database["sourceStartedAt"],
             "sourceFinishedAt": database["sourceFinishedAt"],
@@ -394,6 +394,13 @@ def build_evidence(
 # edited reason claiming a result, is fabricated.
 UNSOURCED_OBSERVATIONS = ("O5", "O9", "O11", "O12")
 
+# Producer shapes for the source block, unchanged since the first collector
+# revision: one source kind, the two DSN environment names the CLI accepts,
+# and UTC second-precision timestamps written by ``iso()``.
+SOURCE_KIND = "core-postgresql"
+DSN_ENVIRONMENTS = ("INV_AUDIT_DSN", "INV_TEST_DATABASE_URL")
+_PRODUCER_TIMESTAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
+
 
 def _require_object(value: Any, name: str) -> dict[str, Any]:
     if not isinstance(value, dict):
@@ -417,7 +424,24 @@ def _require_containers(evidence: Any) -> None:
             raise ValueError(f"observation {key} requires string status and reason")
     _require_object(evidence.get("provenance"), "provenance")
     source = _require_object(evidence.get("source"), "source")
-    _require_object(source.get("database"), "source.database")
+    database = _require_object(source.get("database"), "source.database")
+    if source.get("kind") != SOURCE_KIND:
+        raise ValueError(f"source.kind must be {SOURCE_KIND}")
+    if type(source.get("dsnEnvironment")) is not str or source["dsnEnvironment"] not in DSN_ENVIRONMENTS:
+        raise ValueError(f"source.dsnEnvironment must be one of {', '.join(DSN_ENVIRONMENTS)}")
+    for name in ("sourceStartedAt", "sourceFinishedAt"):
+        value = source.get(name)
+        if type(value) is not str or not _PRODUCER_TIMESTAMP.fullmatch(value):
+            raise ValueError(f"source.{name} must be a UTC timestamp YYYY-MM-DDTHH:MM:SSZ")
+        try:
+            dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise ValueError(f"source.{name} is not a valid calendar timestamp") from exc
+    # Rendered verbatim; the producer writes the alembic head or None.
+    if "migrationHead" not in database or not (
+        database["migrationHead"] is None or type(database["migrationHead"]) is str
+    ):
+        raise ValueError("source.database.migrationHead must be a string or null")
     boundaries = _require_object(evidence.get("excludedBoundaries"), "excludedBoundaries")
     _require_object(boundaries.get("C1-K"), "excludedBoundaries.C1-K")
     o3 = _require_object(observations.get("O3"), "observation O3")
@@ -489,7 +513,7 @@ def write_evidence(evidence: dict[str, Any], out_dir: Path, label: str) -> tuple
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
     result.add_argument(
-        "--dsn-env", choices=("INV_AUDIT_DSN", "INV_TEST_DATABASE_URL"), default="INV_AUDIT_DSN"
+        "--dsn-env", choices=DSN_ENVIRONMENTS, default="INV_AUDIT_DSN"
     )
     result.add_argument("--window-start", help="RFC3339 start of the O1 operational window")
     result.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
