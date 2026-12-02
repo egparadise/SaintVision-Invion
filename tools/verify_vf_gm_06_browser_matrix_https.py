@@ -12,12 +12,12 @@ Playwright route mocking of API or WebSocket traffic:
    - Service worker & static icon/manifest 200 OK (/sw.js, /manifest.json, /favicon.svg)
    - RFC 9457 error preservation (/v1/fixture/error-404, /v1/fixture/error-503)
 2. Full Authenticated Functional UI & Style Matrix under `deploy/intranet/portal/security-headers.conf`
-   STRICT CSP (`script-src 'self'; style-src 'self'; ...`) across all installed browser engines:
+   STRICT CSP (`script-src 'self'; style-src 'self'; ...`) across installed browser engines:
    - Google Chrome (Blink, SPKI-pinned)
    - Microsoft Edge (Blink, SPKI-pinned)
    - Playwright Chromium (Blink, SPKI-pinned)
    - Mozilla Firefox (Gecko, native W3C WebDriver BiDi)
-   - Explicitly reports WebKit/Safari availability
+   - Playwright WebKit (WebKit engine only — NOT macOS/iOS Safari app)
    Verifies:
    - Zero boot white-screen, zero `script-src` violations, measured `style-src` behavior and
      actual computed CSS layout/colors on Login, Portal, S11, S12, and Web Desktop floating windows
@@ -28,6 +28,16 @@ Playwright route mocking of API or WebSocket traffic:
    - Web Desktop (My Computer node certificates via precompiled standalone Ajv validator,
      File Explorer inv://, Model Studio, Terminal/IDE over real TLS `wss://` `inv-terminal-v1`,
      Dark/Light WCAG contrast, and Mobile 390x844 zero horizontal overflow).
+
+Test certificate handling:
+- Every run creates a throwaway ECDSA P-256 self-signed leaf certificate for `localhost`/`127.0.0.1`
+  inside a temporary directory and deletes it on exit; it is NEVER installed into OS or browser trust stores.
+- Unknown-CA fail-closed rejection is verified independently at the Python TLS transport layer
+  (`transportLayer.unknownCaFailClosed.rejected == true`) using system default trust roots.
+- Chromium/Chrome/Edge pin only the ephemeral leaf SPKI (`--ignore-certificate-errors-spki-list=<b64>`).
+- Firefox uses a throwaway headless profile with BiDi `acceptInsecureCerts=true` scoped to the ephemeral port.
+- Playwright WebKit has no SPKI-pin switch and uses context-scoped `ignore_https_errors=True` (weaker than
+  Chromium SPKI pinning; does NOT test OS/Safari trust stores or Safari-specific network/ITP/SW policy).
 
 Honesty boundary:
 - Uses disposable loopback TLS certificates and disposable contract fixture services.
@@ -47,6 +57,7 @@ import mimetypes
 import os
 import pathlib
 import secrets
+import shutil
 import socket
 import ssl
 import struct
@@ -885,24 +896,117 @@ def _contrast_and_style_js() -> str:
     }"""
 
 
+def _default_playwright_cache_dir() -> pathlib.Path | None:
+    env_path = os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "").strip()
+    if env_path and env_path != "0":
+        return pathlib.Path(env_path)
+    if sys.platform == "win32":
+        local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+        return pathlib.Path(local_app_data) / "ms-playwright" if local_app_data else None
+    if sys.platform == "darwin":
+        return pathlib.Path.home() / "Library" / "Caches" / "ms-playwright"
+    xdg_cache = os.environ.get("XDG_CACHE_HOME", "").strip()
+    return (pathlib.Path(xdg_cache) if xdg_cache else pathlib.Path.home() / ".cache") / "ms-playwright"
+
+
+def _playwright_managed_paths() -> dict[str, pathlib.Path | None]:
+    paths: dict[str, pathlib.Path | None] = {"chromium": None, "firefox": None, "webkit": None}
+    try:
+        with sync_playwright() as p:
+            for name in ("chromium", "firefox", "webkit"):
+                ep = getattr(p, name).executable_path
+                if ep:
+                    candidate = pathlib.Path(ep)
+                    if candidate.is_file():
+                        paths[name] = candidate
+    except Exception:
+        pass
+    return paths
+
+
+def _first_existing_path(candidates: list[pathlib.Path | str | None]) -> pathlib.Path | None:
+    for item in candidates:
+        if not item:
+            continue
+        p = pathlib.Path(item)
+        if p.is_file():
+            return p
+    return None
+
+
+def _first_glob_file(root: pathlib.Path | None, patterns: list[str]) -> pathlib.Path | None:
+    if not root or not root.is_dir():
+        return None
+    for pat in patterns:
+        match = next((p for p in root.glob(pat) if p.is_file()), None)
+        if match is not None:
+            return match
+    return None
+
+
 def _discover_browsers() -> dict[str, dict[str, Any]]:
-    pw_root = pathlib.Path(os.environ.get("LOCALAPPDATA", "")) / "ms-playwright"
-    pw_chromium = next(pw_root.glob("chromium-*/chrome-win64/chrome.exe"), None) if pw_root.is_dir() else None
-    pw_firefox = next(pw_root.glob("firefox-*/firefox/firefox.exe"), None) if pw_root.is_dir() else None
-    pw_webkit = next(pw_root.glob("webkit-*/Playwright.exe"), None) if pw_root.is_dir() else None
+    pw_root = _default_playwright_cache_dir()
+    pw_managed = _playwright_managed_paths()
+
+    pw_chromium = pw_managed.get("chromium") or _first_glob_file(
+        pw_root,
+        [
+            "chromium-*/chrome-win64/chrome.exe",
+            "chromium-*/chrome-linux/chrome",
+            "chromium-*/chrome-linux64/chrome",
+            "chromium-*/chrome-mac*/Chromium.app/Contents/MacOS/Chromium",
+        ],
+    )
+    pw_firefox = pw_managed.get("firefox") or _first_glob_file(
+        pw_root,
+        [
+            "firefox-*/firefox/firefox.exe",
+            "firefox-*/firefox/firefox",
+            "firefox-*/firefox/Nightly.app/Contents/MacOS/firefox",
+        ],
+    )
+    # Require the exact Playwright-managed WebKit binary matching the active playwright package
+    # (respects PLAYWRIGHT_BROWSERS_PATH and OS default cache cleanly on Windows, Linux, and macOS).
+    pw_webkit = pw_managed.get("webkit")
+
+    chrome_path = _first_existing_path(
+        [
+            pathlib.Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe") if sys.platform == "win32" else None,
+            pathlib.Path(r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe") if sys.platform == "win32" else None,
+            pathlib.Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome") if sys.platform == "darwin" else None,
+            shutil.which("google-chrome"),
+            shutil.which("google-chrome-stable"),
+        ]
+    )
+    edge_path = _first_existing_path(
+        [
+            pathlib.Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe") if sys.platform == "win32" else None,
+            pathlib.Path(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe") if sys.platform == "win32" else None,
+            pathlib.Path("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge") if sys.platform == "darwin" else None,
+            shutil.which("microsoft-edge"),
+            shutil.which("microsoft-edge-stable"),
+        ]
+    )
+    firefox_path = _first_existing_path(
+        [
+            pathlib.Path(r"C:\Program Files\Mozilla Firefox\firefox.exe") if sys.platform == "win32" else None,
+            pathlib.Path("/Applications/Firefox.app/Contents/MacOS/firefox") if sys.platform == "darwin" else None,
+            shutil.which("firefox"),
+        ]
+    )
 
     candidates = {
         "chrome": {
             "label": "Google Chrome (Blink)",
             "engine": "blink",
             "driver": "playwright-chromium",
-            "path": pathlib.Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+            "path": chrome_path,
         },
         "edge": {
             "label": "Microsoft Edge (Blink)",
             "engine": "blink",
             "driver": "playwright-chromium",
-            "path": pathlib.Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
+            "path": edge_path,
         },
         "chromium": {
             "label": "Playwright Chromium (Blink)",
@@ -914,13 +1018,14 @@ def _discover_browsers() -> dict[str, dict[str, Any]]:
             "label": "Mozilla Firefox (Gecko)",
             "engine": "gecko",
             "driver": "webdriver-bidi",
-            "path": pathlib.Path(r"C:\Program Files\Mozilla Firefox\firefox.exe"),
+            "path": firefox_path,
             "playwrightPatchedBinaryInstalled": bool(pw_firefox and pw_firefox.is_file()),
         },
         "webkit": {
-            "label": "WebKit / Safari",
+            "label": "Playwright WebKit (engine only, not Safari)",
             "engine": "webkit",
-            "driver": "unavailable",
+            "driver": "playwright-webkit",
+            "coverageScope": "webkit-engine-only-not-safari",
             "path": pw_webkit,
         },
     }
@@ -945,32 +1050,51 @@ def _summarize_csp(violations: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _run_chromium_browser(
+def _run_playwright_browser(
     browser_key: str,
     exe_path: str,
     srv: SingleOriginHttpsWssServer,
     spki_b64: str,
     require_vf_gm_03_api: bool = False,
+    *,
+    engine: str = "chromium",
 ) -> dict[str, Any]:
     """Run FULL authenticated functional UI & style verification under strict deployment CSP."""
+    is_webkit = engine == "webkit"
     report: dict[str, Any] = {
         "browser": browser_key,
+        "driver": "playwright-webkit" if is_webkit else "playwright-chromium",
         "executablePath": exe_path,
-        "tlsPinMode": "spki-pin-only (--ignore-certificate-errors-spki-list)",
+        "tlsPinMode": (
+            "ignore_https_errors-ephemeral-loopback (Playwright WebKit has no SPKI-pin switch; "
+            "weaker than Chromium SPKI pin; unknown-CA fail-closed verified separately in transportLayer.unknownCaFailClosed)"
+            if is_webkit
+            else "spki-pin-only (--ignore-certificate-errors-spki-list)"
+        ),
     }
+    if is_webkit:
+        report["coverageBoundary"] = (
+            "Playwright WebKit engine only (not macOS/iOS Safari app, OS CA trust store, ITP, or Safari Service Worker lifecycle)"
+        )
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(
-            headless=True,
-            executable_path=exe_path,
-            args=[f"--ignore-certificate-errors-spki-list={spki_b64}", "--disable-gpu"],
-        )
+        if is_webkit:
+            browser = p.webkit.launch(headless=True)
+        else:
+            browser = p.chromium.launch(
+                headless=True,
+                executable_path=exe_path,
+                args=[f"--ignore-certificate-errors-spki-list={spki_b64}", "--disable-gpu"],
+            )
         try:
             report["version"] = browser.version
             srv.header_profile = "strict_portal_csp"
             srv.fixtures.reset_telemetry()
 
-            ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+            ctx_kwargs: dict[str, Any] = {"viewport": {"width": 1440, "height": 900}}
+            if is_webkit:
+                ctx_kwargs["ignore_https_errors"] = True
+            ctx = browser.new_context(**ctx_kwargs)
             page = ctx.new_page()
             page_errors: list[str] = []
             console_errors: list[str] = []
@@ -1012,6 +1136,8 @@ def _run_chromium_browser(
                   };
                 }"""
             )
+
+            pre_login_csp_violations = page.evaluate("() => window.__cspViolations || []")
 
             # 2. OIDC PKCE S256 login
             page.get_by_role("button", name="조직 계정으로 로그인").click()
@@ -1135,7 +1261,8 @@ def _run_chromium_browser(
             page.wait_for_timeout(300)
             mobile_metrics = page.evaluate(_contrast_and_style_js())
 
-            csp_violations = page.evaluate("() => window.__cspViolations || []")
+            post_login_csp_violations = page.evaluate("() => window.__cspViolations || []")
+            csp_violations = pre_login_csp_violations + post_login_csp_violations
             csp_summary = _summarize_csp(csp_violations)
             script_violations = csp_summary["cspViolationsByDirective"].get("script-src", 0) + csp_summary["cspViolationsByDirective"].get("script-src-elem", 0)
             style_violations = (
@@ -1203,6 +1330,24 @@ def _run_chromium_browser(
         finally:
             browser.close()
     return report
+
+
+def _run_chromium_browser(
+    browser_key: str,
+    exe_path: str,
+    srv: SingleOriginHttpsWssServer,
+    spki_b64: str,
+    require_vf_gm_03_api: bool = False,
+) -> dict[str, Any]:
+    """Backwards-compatible entry point for Playwright Chromium-family browsers."""
+    return _run_playwright_browser(
+        browser_key,
+        exe_path,
+        srv,
+        spki_b64,
+        require_vf_gm_03_api,
+        engine="chromium",
+    )
 
 
 async def _run_firefox_bidi_async(
@@ -1497,11 +1642,75 @@ def _bidi_unwrap(val: Any) -> Any:
     return val
 
 
+def _collect_provenance(dist_dir: pathlib.Path) -> dict[str, Any]:
+    verifier_path = pathlib.Path(__file__).resolve()
+    verifier_sha256 = hashlib.sha256(verifier_path.read_bytes()).hexdigest()
+    source_rev = None
+    clean_checkout = None
+    dirty_paths: list[str] = []
+    try:
+        source_rev = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=str(ROOT), text=True, stderr=subprocess.DEVNULL
+        ).strip()
+        porcelain = subprocess.check_output(
+            ["git", "status", "--porcelain"], cwd=str(ROOT), text=True, stderr=subprocess.DEVNULL
+        )
+        dirty_paths = [line for line in porcelain.splitlines() if line.strip()]
+        clean_checkout = len(dirty_paths) == 0
+    except Exception:
+        pass
+    dist_sha256: dict[str, str] = {}
+    if dist_dir.is_dir():
+        for fp in sorted(p for p in dist_dir.rglob("*") if p.is_file()):
+            rel = fp.relative_to(dist_dir).as_posix()
+            dist_sha256[rel] = hashlib.sha256(fp.read_bytes()).hexdigest()
+    rel_verifier = verifier_path.relative_to(ROOT).as_posix() if verifier_path.is_relative_to(ROOT) else str(verifier_path)
+    return {
+        "sourceRevision": source_rev,
+        "cleanCheckout": clean_checkout,
+        "dirtyPaths": dirty_paths,
+        "verifierPath": rel_verifier,
+        "verifierSha256": verifier_sha256,
+        "cspSha256": hashlib.sha256(STRICT_PORTAL_CSP.encode("utf-8")).hexdigest(),
+        "distFileCount": len(dist_sha256),
+        "distSha256": dist_sha256,
+        "platform": sys.platform,
+    }
+
+
+def _test_certificate_handling_policy() -> dict[str, str]:
+    return {
+        "ephemeralCertificate": (
+            "Throwaway ECDSA P-256 self-signed leaf certificate for localhost / 127.0.0.1 "
+            "generated inside a per-run TemporaryDirectory and removed on exit; never installed in OS or browser trust stores."
+        ),
+        "unknownCaFailClosed": (
+            "Verified independently at the Python TLS transport layer "
+            "(transportLayer.unknownCaFailClosed.rejected == true) using system default trust roots."
+        ),
+        "chromiumBlink": "Leaf SPKI pin only via --ignore-certificate-errors-spki-list=<base64-sha256-spki> (no blanket ignore_https_errors).",
+        "firefoxGecko": (
+            "BiDi session capability acceptInsecureCerts=true scoped to a throwaway headless profile "
+            "for the ephemeral loopback port (Windows NSS certutil absent)."
+        ),
+        "playwrightWebkit": (
+            "Context option ignore_https_errors=true scoped to the disposable Playwright WebKit context "
+            "because Playwright WebKit exposes no SPKI-pin CLI switch; weaker than Chromium SPKI pin and "
+            "does not verify macOS/iOS Safari trust store, network stack, ITP, or Safari Service Worker policy."
+        ),
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="VF-GM-06 multi-browser & local-HTTPS verifier under strict deployment CSP")
     parser.add_argument("--dist-dir", type=pathlib.Path, default=DEFAULT_DIST_DIR, help="Built apps/web/dist directory")
     parser.add_argument("--output", type=pathlib.Path, default=None, help="Optional JSON receipt output path")
-    parser.add_argument("--browsers", type=str, default="chrome,edge,chromium,firefox", help="Comma-separated browser keys")
+    parser.add_argument(
+        "--browsers",
+        type=str,
+        default="chrome,edge,chromium,firefox",
+        help="Comma-separated browser keys (supported: chrome,edge,chromium,firefox,webkit)",
+    )
     parser.add_argument("--require-vf-gm-03-api", action="store_true", help="Require VF-GM-03 /storage/locations API hit (combined PRs)")
     args = parser.parse_args()
 
@@ -1512,6 +1721,7 @@ def main() -> int:
 
     discovered = _discover_browsers()
     requested = [b.strip().lower() for b in args.browsers.split(",") if b.strip()]
+    provenance = _collect_provenance(dist_dir)
 
     with tempfile.TemporaryDirectory() as cert_tmp:
         cert_path, key_path, spki_b64 = _generate_ephemeral_cert(pathlib.Path(cert_tmp))
@@ -1524,25 +1734,54 @@ def main() -> int:
             for key in requested:
                 info = discovered.get(key)
                 if not info or not info.get("installed"):
-                    browser_results[key] = {"browser": key, "status": "not_installed", "reason": f"{key} binary not installed on host"}
+                    reason = (
+                        "Playwright WebKit binary not installed for active playwright package (run: python -m playwright install webkit)"
+                        if key == "webkit"
+                        else f"{key} binary not installed on host"
+                    )
+                    browser_results[key] = {"browser": key, "status": "not_installed", "reason": reason}
                     continue
                 exe = info["executablePath"]
-                if info["driver"] == "playwright-chromium":
-                    browser_results[key] = _run_chromium_browser(key, exe, srv, spki_b64, args.require_vf_gm_03_api)
-                elif info["driver"] == "webdriver-bidi":
+                driver = info.get("driver")
+                if driver == "playwright-chromium":
+                    browser_results[key] = _run_playwright_browser(
+                        key, exe, srv, spki_b64, args.require_vf_gm_03_api, engine="chromium"
+                    )
+                elif driver == "playwright-webkit":
+                    browser_results[key] = _run_playwright_browser(
+                        key, exe, srv, spki_b64, args.require_vf_gm_03_api, engine="webkit"
+                    )
+                elif driver == "webdriver-bidi":
                     browser_results[key] = asyncio.run(_run_firefox_bidi_async(exe, srv, args.require_vf_gm_03_api))
+                else:
+                    browser_results[key] = {
+                        "browser": key,
+                        "status": "unsupported_driver",
+                        "reason": f"Unsupported driver {driver!r} for browser {key}",
+                    }
 
             if "webkit" not in browser_results:
-                browser_results["webkit"] = {
-                    "browser": "webkit",
-                    "status": "not_installed",
-                    "reason": "WebKit/Safari unavailable on Windows host without Playwright WebKit binary or macOS",
-                }
+                webkit_info = discovered.get("webkit", {})
+                if webkit_info.get("installed"):
+                    browser_results["webkit"] = {
+                        "browser": "webkit",
+                        "status": "not_requested",
+                        "reason": "Playwright WebKit binary installed but not included in --browsers",
+                    }
+                else:
+                    browser_results["webkit"] = {
+                        "browser": "webkit",
+                        "status": "not_installed",
+                        "reason": "Playwright WebKit binary not installed (run: python -m playwright install webkit)",
+                    }
 
+            non_executed_statuses = {"not_installed", "not_requested", "unsupported_driver"}
             executed_requested = [
                 k
                 for k in requested
-                if k in browser_results and browser_results[k].get("status") != "not_installed"
+                if k in browser_results
+                and browser_results[k].get("status") not in non_executed_statuses
+                and "strictPortalCspFullMatrix" in browser_results[k]
             ]
             unavailable_requested = [
                 k
@@ -1558,7 +1797,12 @@ def main() -> int:
                 for k in executed_requested
                 if not browser_results[k].get("strictPortalCspFullMatrix", {}).get("passed", False)
             ]
-            matrix_exit_ok = all_strict_passed and len(unavailable_requested) == 0
+            transport_ok = bool(
+                transport.get("httpToHttpsRedirect", {}).get("pass")
+                and transport.get("tlsNegotiation", {}).get("pass")
+                and transport.get("unknownCaFailClosed", {}).get("rejected")
+            )
+            matrix_exit_ok = transport_ok and all_strict_passed and len(unavailable_requested) == 0
 
             receipt = {
                 "schemaVersion": "vf-gm-06-strict-csp-browser-matrix-v2",
@@ -1569,6 +1813,8 @@ def main() -> int:
                     "realUserOrHardwareAcceptance": False,
                     "vfGm06Accepted": False,
                 },
+                "provenance": provenance,
+                "testCertificateHandling": _test_certificate_handling_policy(),
                 "distDir": str(dist_dir),
                 "discoveredBrowsers": discovered,
                 "transportLayer": transport,
@@ -1578,7 +1824,10 @@ def main() -> int:
                     "executedBrowserCount": len(executed_requested),
                     "executedBrowsers": [f"{k}:{browser_results[k].get('version')}" for k in executed_requested],
                     "requestedUnavailableBrowsers": unavailable_requested,
-                    "unexecutedEngines": [k for k, res in browser_results.items() if res.get("status") == "not_installed"],
+                    "unexecutedEngines": [
+                        k for k, res in browser_results.items() if res.get("status") in non_executed_statuses
+                    ],
+                    "transportLayerPassed": transport_ok,
                     "strictPortalCspAllExecutedBrowsersPassed": all_strict_passed,
                     "requestedCoverageComplete": len(executed_requested) > 0 and len(unavailable_requested) == 0,
                     "strictPortalCspBlockingBrowsers": strict_csp_blocking,
