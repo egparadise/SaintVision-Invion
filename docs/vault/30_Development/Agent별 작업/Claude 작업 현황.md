@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.190"
+version: "1.2.191"
 status: "review"
 author: "Claude"
-updated: "2026-12-03T04:20:09+09:00"
+updated: "2026-12-03T04:40:16+09:00"
 
 
 
@@ -12,6 +12,22 @@ updated: "2026-12-03T04:20:09+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-03 d1f54bb8 보류, O14·O2·O6 원시 count를 변환 전에 검사 13c9069a (Claude 직접 기록)
+
+- **작업** (task_d28564bd1fc2): d1f54bb8을 보류하고 같은 branch에서 13c9069a로 고쳤다.
+- **결함**: evaluator가 검사 전에 원시 count를 int()로 변환했다. 그래서 build_evidence에서 staleRows 0.5·0.9·False·"0"이 MEASURED_PASS가 되었고, True는 1행으로 읽혔으며, None은 TypeError를 냈다. validator는 변환된 int만 보았다.
+- **수정 13c9069a**:
+  - `_raw_count`: 없는 count는 0이다(미관측 기록은 count를 생략한다). 있는 count는 음이 아닌 순수 int여야 하며, 아니면 ValueError다. O14·O2·O6 evaluator가 함께 쓰므로 build와 검증이 일치한다.
+  - O14: boolean maxAgeSeconds는 ValueError다. None·float·문자열·0 이하 bound는 기존처럼 "bound 미기록" 실패로 남는다.
+  - 문자열이 아닌 status는 공유 verdict 전에 거부한다. 이전에는 unhashable status가 TypeError를 냈다.
+  - 도달 불가가 된 evaluator 결속의 TypeError 분기를 제거했다.
+- **검증 증거**:
+  - 소수·boolean·문자열·null·음수·list count는 evaluate·build·validate 모두에서 ValueError다. 정상 reader 출력과 v1 receipt 전부는 그대로 받는다(fixture 재생성 byte 동일).
+  - 대상 파일 444 통과, d1f54bb8은 80 실패. 새 mutant 11/11 kill.
+  - build·validate 3900건 fuzz에서 ValueError 외 예외 0건.
+  - 관련 test 452 통과, 12 skip(PG DSN 없음). Portal harness run 46954431821은 취소했다.
+- **다음 첫 행동/담당**: Codex가 13c9069a를 독립 재검토한다. merge·배포·hosted 실행은 하지 않았다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-03 2c2e4aed 보류, O11' 기대 grantee를 migration 0054에서 도출·O14 count 타입 검사 d1f54bb8 (Claude 직접 기록)
 
