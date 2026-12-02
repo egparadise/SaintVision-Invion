@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.165"
+version: "1.2.166"
 status: "review"
 author: "Claude"
-updated: "2026-12-02T13:38:33+09:00"
+updated: "2026-12-02T14:42:35+09:00"
 
 
 
@@ -12,6 +12,20 @@ updated: "2026-12-02T13:38:33+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-02 다음 수행 가능 작업 점검과 VF-CL-04 attestation 만료 발견 (Claude 직접 기록)
+
+- **작업** (task_ddde3203d6a4): Claude 배정과 branch에서 portal 연결, 대기 중인 merge, live 운영자 입력과 무관한 다음 작업을 찾았다.
+  - task registry v1.0.1의 Claude 행(S02-BE/DB/ST, S03-DB/ST, S09-DB/ST, S10-BE/DB/ST, S12-DB/ST)은 모두 S01을 거친다. S01은 U1–U6 운영자 입력 때문에 blocked다.
+  - v1.21 재채점의 남은 항목은 모두 운영·외부 인수다: G-15/G-18 실 IdP, G-19 물리 5 Node, G-21 24시간 soak, G-22 실 PITR, G-23/G-25/G-26.
+  - VF-CL 다섯 카드는 implemented·ciVerified·reviewed이고, 남은 것은 운영 인수뿐이다.
+  - 진행 중 작업(PR #425·#428, SEC-VF repin 2322d02c, IN-6 producer 교체)은 merge나 Codex를 기다린다.
+- **발견** (운영자와 무관하고 기한이 있음): VF-CL-04 CI attestation artifact의 보존 기간은 30일이다. checker는 만료된 artifact를 거부하므로, 만료 뒤에는 hosted Core에서 `test_the_shipped_registry_agrees_with_this_tree`가 모든 branch에서 실패한다.
+  - 증거: 변경 없는 checker를 시계만 옮겨 실행했다. 만료 전 0건, 만료 뒤 1건이다.
+  - integration tip bdac371d(run 41792498330, fd1530d9): 2026-12-04T07:29:03Z(16:29 KST)부터 실패한다.
+  - 5ac8e315 계보(run 41811861496, 59f0a3c2): 10:06:19Z(19:06 KST)부터 실패한다.
+- **필요한 조치**: `.github/workflows/s12-acceptance-evidence.yml`을 `refs/heads/integration/all-agents-unified`에서 새로 서명된 hosted 실행으로 dispatch해야 한다. 그 뒤 VF-CL-04 receipt·bundle·manifest 기대값·registry 기록을 함께 다시 결속한다(선례 f0536e95). checker 규칙은 약화하지 않았다.
+- **다음 첫 행동/담당**: Codex가 만료 전에 dispatch한다(hosted 실행 owner). run이 생기면 Claude가 격리 ref에서 결속한다. 30일마다 반복되는 만료를 어떻게 다룰지는 Codex 정책 판단이다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-02 SEC-VF-001 desktop-browser workflow pin 교정 (Claude 직접 기록)
 
