@@ -1,6 +1,12 @@
 import json
+import os
 import re
+import shutil
+import subprocess
+import sys
 from pathlib import Path
+
+import pytest
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -179,3 +185,137 @@ def test_pitr_marker_timestamps_are_read_without_the_insert_command_tag():
     assert len(inserts) == 2
     for line in inserts:
         assert 'source_psql "$DB" -qAt -c' in line
+
+
+CI = BUNDLE / "ci"
+
+
+def test_pitr_report_source_kind_defaults_to_lan_pilot_and_is_enumerated():
+    """Codex review finding 1: the hosted reports said `lan-pilot`. A real node keeps
+    that default; the disposable harness declares `disposable-ci` explicitly."""
+    script = (BUNDLE / "rehearse-pilot-pitr.sh").read_text(encoding="utf-8")
+    assert 'SOURCE_KIND="${SV_PITR_SOURCE_KIND:-lan-pilot}"' in script
+    assert "SV_PITR_SOURCE_KIND must be lan-pilot or disposable-ci" in script
+    assert '"source": {"kind": source_kind, "archiveModeObserved"' in script
+    assert '"source": {"kind": source_kind},' in script  # BLOCKED_EXTERNAL report too
+    assert '"kind": "lan-pilot"' not in script
+    harness = (CI / "disposable-pitr-harness.sh").read_text(encoding="utf-8")
+    assert "SV_PITR_SOURCE_KIND=disposable-ci sh \"$RUNNER\"" in harness
+    assert "check report-source-kind-disposable" in harness
+
+
+def test_pitr_runner_refuses_an_unknown_source_kind_before_any_side_effect(tmp_path):
+    sh = shutil.which("sh")
+    if sh is None:
+        pytest.skip("POSIX sh is not available")
+    env = dict(os.environ)
+    env.update(
+        SV_CODE_SHA="0" * 40,
+        SV_PITR_SOURCE_KIND="bogus",
+        SV_STORAGE_CONFIG_DIR=str(tmp_path / "cfg"),
+        SV_PITR_WORK_ROOT=str(tmp_path / "work"),
+        PATH=str(tmp_path / "nobin") + os.pathsep + env.get("PATH", ""),
+    )
+    result = subprocess.run(
+        [sh, str(BUNDLE / "rehearse-pilot-pitr.sh")], env=env, capture_output=True, text=True, timeout=30
+    )
+    assert result.returncode == 2
+    assert "SV_PITR_SOURCE_KIND must be lan-pilot or disposable-ci" in result.stderr
+    assert not (tmp_path / "work").exists()
+
+
+def _report_field_program() -> str:
+    harness = (CI / "disposable-pitr-harness.sh").read_text(encoding="utf-8")
+    start = harness.index("report_field() { python3 -c '") + len("report_field() { python3 -c '")
+    end = harness.index("' \"$OUT/pitr-report.json\" \"$1\"; }", start)
+    return harness[start:end]
+
+
+def test_harness_report_field_distinguishes_absent_from_explicit_null(tmp_path):
+    """Codex review finding 3: `<absent>` for a missing key or unreadable report, so an
+    explicit-null assertion cannot pass on a missing metric."""
+    program = _report_field_program()
+    report = tmp_path / "report.json"
+
+    def field(path: str) -> str:
+        return subprocess.run(
+            [sys.executable, "-c", program, str(report), path], capture_output=True, text=True, check=True
+        ).stdout.strip()
+
+    report.write_text(json.dumps({"measuredRpoSeconds": None, "status": "PASS", "restore": {"promoted": True}}))
+    assert field("measuredRpoSeconds") == "null"
+    assert field("measuredRtoSeconds") == "<absent>"
+    assert field("status") == "PASS"
+    assert field("restore.promoted") == "true"
+    assert field("restore.missing") == "<absent>"
+    assert field("status.deeper") == "<absent>"
+    report.unlink()
+    assert field("measuredRpoSeconds") == "<absent>"
+
+
+def test_harness_asserts_zero_uploads_only_from_a_successful_inventory():
+    """Codex review finding 2."""
+    harness = (CI / "disposable-pitr-harness.sh").read_text(encoding="utf-8")
+    assert "|| true\n" not in harness.split("# --- independent checks")[0].split("INVENTORY_TARGET=")[1]
+    nothing = next(line for line in harness.splitlines() if "check nothing-uploaded" in line)
+    assert '[ "$INVENTORY_RC" -eq 0 ]' in nothing and "bucket-versions.stderr" in nothing
+    assert "check bucket-inventory-succeeded" in harness
+
+
+def test_outer_teardown_covers_labelled_containers_new_volumes_and_scratch():
+    """Codex review finding 4: removal errors are recorded, anonymous volumes are
+    removed with the container, and a separate step inventories the daemon after."""
+    harness = (CI / "disposable-pitr-harness.sh").read_text(encoding="utf-8")
+    assert 'docker rm -f -v "$name"' in harness
+    assert "rm-exit-%s" in harness
+    assert 'docker volume ls -q | LC_ALL=C sort > "$OUT/volumes-before.txt"' in harness
+    outer = (CI / "verify-outer-teardown.sh").read_text(encoding="utf-8")
+    for name in ("no-harness-containers", "no-runner-containers", "no-new-volumes", "scratch-removed",
+                 "docker-inventory-succeeded", "harness-teardown-recorded-clean"):
+        assert f"check {name} " in outer
+    workflow = (ROOT / ".github/workflows/s01-st-pitr-hosted-rehearsal.yml").read_text(encoding="utf-8")
+    assert workflow.index("verify-outer-teardown.sh") < workflow.index("assert_expectation.py")
+    for control, expect in (
+        ("inventory-failure", "bucket-inventory-succeeded,nothing-uploaded"),
+        ("metric-key-absent", "rto-explicit-null"),
+        ("teardown-leak", "outer:no-harness-containers,outer:no-new-volumes"),
+    ):
+        assert f"control: {control}\n            expect: '{expect}'" in workflow
+
+
+def _write_evidence(out, control, failed_harness=(), failed_outer=(), drop=()):
+    out.mkdir()
+    if "verdict" not in drop:
+        (out / "verdict.json").write_text(json.dumps({
+            "control": control,
+            "checks": {"a": "a" not in failed_harness, "b": "b" not in failed_harness},
+        }))
+    if "outer" not in drop:
+        (out / "outer-teardown.json").write_text(json.dumps({
+            "checks": {"x": "x" not in failed_outer, "y": "y" not in failed_outer},
+        }))
+
+
+@pytest.mark.parametrize(
+    ("failed_harness", "failed_outer", "expect", "drop", "met"),
+    [
+        ((), (), "", (), True),
+        (("a",), (), "a", (), True),
+        ((), ("x",), "outer:x", (), True),
+        (("a",), (), "", (), False),          # unexpected failure
+        ((), (), "a", (), False),             # control that trips nothing
+        (("b",), (), "a", (), False),         # control that trips the wrong check
+        ((), (), "", ("verdict",), False),    # harness did not complete
+        ((), (), "", ("outer",), False),      # outer teardown not verified
+    ],
+)
+def test_expectation_requires_the_exact_failed_set(tmp_path, failed_harness, failed_outer, expect, drop, met):
+    sys.path.insert(0, str(CI))
+    try:
+        import assert_expectation
+    finally:
+        sys.path.pop(0)
+    out = tmp_path / "out"
+    _write_evidence(out, "ctl", failed_harness, failed_outer, drop)
+    assert (assert_expectation.main(["x", str(out), "ctl", expect]) == 0) is met
+    assert json.loads((out / "expectation.json").read_text())["status"] == ("MET" if met else "NOT_MET")

@@ -5,6 +5,10 @@ name: S01-ST Card 151 PITR Hosted Rehearsal
 # runner's own Docker daemon. No repository secret, deployment credential, pilot
 # host or LAN address is used. A PASS here is a disposable software rehearsal,
 # not operational PITR acceptance.
+#
+# Each job passes only when the failed checks (harness verdict + outer teardown)
+# equal its `expect` set exactly: empty for the two real cases, and precisely the
+# checks a control's injected fault must trip.
 
 on:
   workflow_dispatch:
@@ -19,19 +23,36 @@ permissions:
 
 jobs:
   card151-pitr:
+    name: card151-pitr (${{ matrix.case }}, control ${{ matrix.control }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        case: [hba-negative, pass]
+        include:
+          - case: hba-negative
+            control: none
+            expect: ''
+          - case: pass
+            control: none
+            expect: ''
+          - case: hba-negative
+            control: inventory-failure
+            expect: 'bucket-inventory-succeeded,nothing-uploaded'
+          - case: hba-negative
+            control: metric-key-absent
+            expect: 'rto-explicit-null'
+          - case: hba-negative
+            control: teardown-leak
+            expect: 'outer:no-harness-containers,outer:no-new-volumes'
     concurrency:
-      group: s01-st-pitr-${{ matrix.case }}-${{ github.event.pull_request.head.sha || github.sha }}
+      group: s01-st-pitr-${{ matrix.case }}-${{ matrix.control }}-${{ github.event.pull_request.head.sha || github.sha }}
       cancel-in-progress: false
     env:
       SV_CODE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       CASE: ${{ matrix.case }}
-      OUT: ${{ github.workspace }}/evidence/${{ matrix.case }}
+      CONTROL: ${{ matrix.control }}
+      OUT: ${{ github.workspace }}/evidence/${{ matrix.case }}-${{ matrix.control }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -47,16 +68,22 @@ jobs:
           } | tee "$OUT/runner-identity.txt"
       - name: Run Card 151 runner and independent checks
         run: sh deploy/intranet/storage/ci/disposable-pitr-harness.sh
-      - name: Show runner output
+      - name: Verify outer teardown of owned resources
+        if: always()
+        run: sh deploy/intranet/storage/ci/verify-outer-teardown.sh
+      - name: Show evidence
         if: always()
         run: |
-          for f in verdict.json checks.tsv runner.stdout runner.stderr pitr-report.json; do
+          for f in verdict.json outer-teardown.json teardown.tsv runner.stdout runner.stderr pitr-report.json; do
             [ -f "$OUT/$f" ] && { echo "== $f"; cat "$OUT/$f"; }
           done
           true
+      - name: Assert the expected check outcome
+        if: always()
+        run: python3 deploy/intranet/storage/ci/assert_expectation.py "$OUT" "$CONTROL" "${{ matrix.expect }}"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: s01-st-card151-pitr-${{ matrix.case }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: evidence/${{ matrix.case }}/
+          name: s01-st-card151-pitr-${{ matrix.case }}-${{ matrix.control }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: evidence/${{ matrix.case }}-${{ matrix.control }}/
           retention-days: 30

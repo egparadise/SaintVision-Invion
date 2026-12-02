@@ -13,6 +13,9 @@ SOURCE_PORT="${SV_PITR_SOURCE_PORT:-55440}"
 MINIO_ENDPOINT="${SV_PITR_MINIO_ENDPOINT:-http://127.0.0.1:9000}"
 RUN_ID="${SV_PITR_RUN_ID:-$(date -u +%Y%m%dT%H%M%SZ)}"
 CODE_SHA="${SV_CODE_SHA:-UNMEASURED}"
+# Provenance written into every report. A real node keeps the default; the
+# disposable CI harness declares its synthetic source explicitly.
+SOURCE_KIND="${SV_PITR_SOURCE_KIND:-lan-pilot}"
 
 case "$RUN_ID" in
   *[!A-Za-z0-9_-]*|'') printf 'invalid run id\n' >&2; exit 2 ;;
@@ -37,16 +40,17 @@ fail() {
 
 case "$CODE_SHA" in *[!0-9a-f]*|'') fail 'SV_CODE_SHA must be a lowercase 40-hex commit' ;; esac
 [ "${#CODE_SHA}" -eq 40 ] || fail 'SV_CODE_SHA must be a lowercase 40-hex commit'
+case "$SOURCE_KIND" in lan-pilot|disposable-ci) ;; *) fail 'SV_PITR_SOURCE_KIND must be lan-pilot or disposable-ci' ;; esac
 
 write_blocked_report() {
   reason="$1"
-  python3 - "$REPORT" "$RUN_ID" "$CODE_SHA" "$reason" <<'PY'
+  python3 - "$REPORT" "$RUN_ID" "$CODE_SHA" "$reason" "$SOURCE_KIND" <<'PY'
 from datetime import datetime, timezone
 import json
 from pathlib import Path
 import sys
 
-path, run_id, code_sha, reason = sys.argv[1:]
+path, run_id, code_sha, reason, source_kind = sys.argv[1:]
 payload = {
     "schemaVersion": "intranet-pitr-rehearsal:1",
     "status": "BLOCKED_EXTERNAL",
@@ -54,6 +58,7 @@ payload = {
     "codeSha": code_sha,
     "observedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
     "reason": reason,
+    "source": {"kind": source_kind},
     "sourceMutated": False,
     "restoreAttempted": False,
     "measuredRtoSeconds": None,
@@ -308,7 +313,7 @@ PROMOTED="$(docker exec "$RESTORE_CONTAINER" psql -h /tmp -v ON_ERROR_STOP=1 -U 
 [ "$RESTORED" = before ] || fail 'target-time restore did not preserve/exclude the expected markers'
 [ "$PROMOTED" = t ] || fail 'target-time restore did not promote'
 
-python3 - "$REPORT" "$RUN_ID" "$CODE_SHA" "$BEFORE_TIME" "$TARGET_TIME" "$AFTER_TIME" "$restore_started_ns" "$restore_ready_ns" "$complete_segments" "$SOURCE_ARCHIVE_MODE" "$SOURCE_SERVER_VERSION_NUM" "$RETENTION_TOOL_SHA256" <<'PY'
+python3 - "$REPORT" "$RUN_ID" "$CODE_SHA" "$BEFORE_TIME" "$TARGET_TIME" "$AFTER_TIME" "$restore_started_ns" "$restore_ready_ns" "$complete_segments" "$SOURCE_ARCHIVE_MODE" "$SOURCE_SERVER_VERSION_NUM" "$RETENTION_TOOL_SHA256" "$SOURCE_KIND" <<'PY'
 from datetime import datetime, timezone
 import json
 from pathlib import Path
@@ -318,7 +323,7 @@ def stamp(value):
     parsed = datetime.fromisoformat(value.replace(" ", "T"))
     return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
 
-path, run_id, code_sha, before, target, after, started, ready, segments, archive_mode, server_version_num, retention_sha = sys.argv[1:]
+path, run_id, code_sha, before, target, after, started, ready, segments, archive_mode, server_version_num, retention_sha, source_kind = sys.argv[1:]
 before_at, target_at, after_at = map(stamp, (before, target, after))
 payload = {
     "schemaVersion": "intranet-pitr-rehearsal:1",
@@ -326,7 +331,7 @@ payload = {
     "runId": run_id,
     "codeSha": code_sha,
     "observedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-    "source": {"kind": "lan-pilot", "archiveModeObserved": archive_mode, "serverVersionNum": int(server_version_num)},
+    "source": {"kind": source_kind, "archiveModeObserved": archive_mode, "serverVersionNum": int(server_version_num)},
     "storage": {"provider": "s3-compatible-v1", "bucketScope": "pilot/rehearsals", "uploadDownloadDigestMatched": True, "directoryTreeRebuiltAndMatched": True},
     "physicalBackup": {"pgBasebackup": True, "continuousWalReceiver": True, "completedWalSegmentCount": int(segments)},
     "restore": {"recoveryTargetTime": target_at.isoformat().replace("+00:00", "Z"), "beforeMarkerPresent": True, "afterMarkerAbsent": True, "promoted": True},
