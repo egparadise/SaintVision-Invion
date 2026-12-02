@@ -595,6 +595,59 @@ def test_pilot_certificate_chain_rejects_wrong_spiffe_identity(tmp_path: Path):
     assert result["facts"]["verifiedLeafCount"] == 4
 
 
+@pytest.mark.parametrize("field,invalid", [("nodeId", "node-1"), ("certificateSHA256", "a" * 63)])
+def test_certificate_probe_rejects_malformed_identity_field(tmp_path, field, invalid):
+    value = inventory()
+    value["nodes"][1][field] = invalid
+    result = probe_certificate_chain(tmp_path, value, None)
+    assert (result["status"], result["code"]) == ("FAIL", "certificate-input-invalid")
+
+
+@pytest.mark.parametrize("field", ["nodeId", "certificateSHA256"])
+def test_certificate_probe_rejects_duplicate_identity_field(tmp_path, field):
+    value = inventory()
+    value["nodes"][1][field] = value["nodes"][0][field]
+    result = probe_certificate_chain(tmp_path, value, None)
+    assert (result["status"], result["code"]) == ("FAIL", "certificate-input-invalid")
+
+
+@pytest.mark.parametrize("duplicate_in", ["service", "node"])
+def test_dns_probe_blocks_duplicate_names_before_lookup(duplicate_in):
+    value = inventory()
+    if duplicate_in == "service":
+        value["hostnames"]["portal"] = value["hostnames"]["controlPlane"].copy()
+    else:
+        value["nodes"][1]["dnsName"] = value["nodes"][0]["dnsName"]
+    result = probe_dns(value, resolver=lambda *_: pytest.fail("unexpected DNS lookup"))
+    assert (result["status"], result["code"]) == ("BLOCKED", "inventory-not-ready")
+    assert lint_inventory(value)["status"] == "FAIL"
+
+
+@pytest.mark.parametrize("name", ["   ", 17])
+def test_dns_probe_blocks_unusable_name_before_lookup(name):
+    value = inventory()
+    value["hostnames"]["portal"] = [name]
+    result = probe_dns(value, resolver=lambda *_: pytest.fail("unexpected DNS lookup"))
+    assert (result["status"], result["code"]) == ("BLOCKED", "inventory-not-ready")
+    assert lint_inventory(value)["status"] == "FAIL"
+
+
+def test_dns_probe_resolves_the_declared_name_verbatim():
+    value = inventory()
+    declared = " portal.internal.example "
+    value["hostnames"]["portal"] = [declared]
+    lookups = []
+
+    def resolver(host, _port):
+        lookups.append(host)
+        return [(None,)] if host != declared else []
+
+    assert lint_inventory(value)["status"] == "PASS"
+    result = probe_dns(value, resolver=resolver)
+    assert declared in lookups
+    assert (result["status"], result["code"]) == ("FAIL", "dns-resolution-failed")
+
+
 def test_dns_probe_pass_fail_and_blocked_are_redacted():
     value = inventory()
     hostnames = 3 + len(value["nodes"])
