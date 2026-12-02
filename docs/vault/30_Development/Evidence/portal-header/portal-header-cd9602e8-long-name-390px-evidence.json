@@ -1,0 +1,81 @@
+{
+  "schemaVersion": 1,
+  "scope": "Shared Classic Portal Header badge: long human display name at 390x844 (real browser, mock contract)",
+  "status": "PASS_MOCK_CONTRACT_BROWSER_VERIFICATION",
+  "mockContractOnly": true,
+  "realUserOrHardwareAcceptance": false,
+  "generatedAtUtc": "2026-12-02T00:46:14.509362+00:00",
+  "provenance": {
+    "sourceRevision": "cd9602e81098d9fa6c41a90341c1504475d9f45b",
+    "cleanCheckout": true,
+    "dirtyPaths": [],
+    "probePath": "tools/verify_portal_header_long_name_browser.py",
+    "probeSha256": "8e6a849de1dbb6827ed3ddac32695b63eaf7c63a80b9519054cc04e78ec01a8d",
+    "verifierPath": "tools/verify_portal_header_responsive_browser.py",
+    "verifierSha256": "cc417c1063e5ebc580d88508de0581024e9a3123c5a99d4fa0e2ff63110764e9",
+    "productBlobs": {
+      "apps/web/src/shared/ui/Header.tsx": "213fd3712276772198955b38ed77865ac09b9d20",
+      "apps/web/src/features/auth/session.ts": "5c7ce76a26eaef39b1e571fa5c3aa66c1456b2b9"
+    },
+    "productEntryPath": "apps/web/index.html -> apps/web/src/main.tsx -> apps/web/src/app/App.tsx -> Header",
+    "pythonVersion": "3.14.7",
+    "nodeVersion": "v26.12.1",
+    "runContext": "claude-evidence-followup-cd9602e8",
+    "browserVersion": "158.0.8127.37"
+  },
+  "input": {
+    "sessionSubjectId": "oidc:<64 x 'a'> (synthetic, from the verifier's /v1/session mock)",
+    "idTokenNameClaim": "Dr. Elizabeth Montgomery-Worthington Chief Radiologist",
+    "idToken": "unsigned synthetic JWT, aud=saintvision-header-check; no jwks/issuer/nonce configured in the mock"
+  },
+  "results": {
+    "longNameBadge390": {
+      "spanFound": true,
+      "spanTitle": "Dr. Elizabeth Montgomery-Worthington Chief Radiologist",
+      "spanText": "👤 Dr. Elizabeth Montgomery-Worthington Chief Radiologist",
+      "titleEqualsFullName": true,
+      "truncatedByEllipsis": true,
+      "spanScrollWidth": 362,
+      "spanClientWidth": 180,
+      "spanRect": {
+        "left": 27,
+        "right": 207,
+        "width": 180
+      },
+      "ellipsisStyle": {
+        "maxWidth": "180px",
+        "overflow": "hidden",
+        "textOverflow": "ellipsis",
+        "whiteSpace": "nowrap"
+      },
+      "rawSubjectAbsentFromText": true,
+      "rawSubjectAbsentFromAttributes": true,
+      "rawSubjectAbsentFromHeaderHtml": true,
+      "headerScrollWidth": 390,
+      "headerClientWidth": 390,
+      "docScrollWidth": 390,
+      "scrollX": 0,
+      "viewport": {
+        "width": 390,
+        "height": 844
+      }
+    }
+  },
+  "checks": {
+    "spanFound": true,
+    "textShowsClaimName": true,
+    "titleEqualsFullName": true,
+    "truncatedByEllipsis": true,
+    "ellipsisStyle180": true,
+    "rawSubjectAbsent": true,
+    "noHorizontalOverflow390": true,
+    "noPageErrors": true,
+    "checkoutStillClean": true
+  },
+  "pageErrors": [],
+  "consoleErrors": [],
+  "outstandingManualChecks": [
+    "Keyboard, touch and screen-reader assessment on operator devices",
+    "Whether the full subject must be discoverable at all (Gemini owner choice)"
+  ]
+}
