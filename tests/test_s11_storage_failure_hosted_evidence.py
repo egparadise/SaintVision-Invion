@@ -573,11 +573,54 @@ def _mc_file_entry(full_key: str, *, base_url: str | None = None, status: str = 
     return {"status": status, "type": "file", "key": rel, "url": base_url, **extra}
 
 
+def _multipart_xml(
+    uploads: list[tuple[str, str]] = (),
+    *,
+    bucket: str = _OBSERVER_BUCKET,
+    prefix: str = f"{_OBSERVER_RUN_PREFIX}/",
+    truncated: str = "false",
+    next_key_marker: str = "",
+    next_upload_id_marker: str = "",
+    xmlns: bool = True,
+) -> bytes:
+    ns = ' xmlns="http://s3.amazonaws.com/doc/2006-03-01/"' if xmlns else ""
+    parts = [
+        f"<ListMultipartUploadsResult{ns}>",
+        f"<Bucket>{bucket}</Bucket>",
+        f"<Prefix>{prefix}</Prefix>",
+        f"<IsTruncated>{truncated}</IsTruncated>",
+    ]
+    if next_key_marker:
+        parts.append(f"<NextKeyMarker>{next_key_marker}</NextKeyMarker>")
+    if next_upload_id_marker:
+        parts.append(f"<NextUploadIdMarker>{next_upload_id_marker}</NextUploadIdMarker>")
+    for key, upload_id in uploads:
+        parts.append(f"<Upload><Key>{key}</Key><UploadId>{upload_id}</UploadId></Upload>")
+    parts.append("</ListMultipartUploadsResult>")
+    return "".join(parts).encode("utf-8")
+
+
+class _FakeMultipartTransport:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = []
+
+    def request(self, method, url, headers, body):
+        self.calls.append((method, url, dict(headers), body))
+        item = self.responses.pop(0)
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+
+def _empty_multipart_transport():
+    return _FakeMultipartTransport([producer.HttpResponse(200, {}, _multipart_xml())])
+
+
 def _fake_mc(
     *,
     stat_res=None,
     objects_res=None,
-    incomplete_res=None,
     calls: list | None = None,
 ):
     stat_default = _completed(stdout=_mc_json_lines({"status": "success", "type": "folder", "name": _OBSERVER_BUCKET}))
@@ -587,15 +630,12 @@ def _fake_mc(
             _mc_file_entry(_OBSERVER_PART),
         )
     )
-    inc_default = _completed(stdout=b"")
 
     def runner(container, mc_host, args):
         if calls is not None:
             calls.append((container, mc_host, args))
         if args[:2] == ("/usr/bin/mc", "stat"):
             return stat_default if stat_res is None else stat_res
-        if "--incomplete" in args:
-            return inc_default if incomplete_res is None else incomplete_res
         return obj_default if objects_res is None else objects_res
 
     return runner
@@ -603,6 +643,7 @@ def _fake_mc(
 
 def test_observe_s3_temp_residue_counts_zero_for_clean_run_scoped_inventory():
     calls = []
+    mp_transport = _empty_multipart_transport()
     observed = producer.observe_s3_temp_residue(
         _observer_config(),
         owner=_OBSERVER_OWNER,
@@ -611,19 +652,40 @@ def test_observe_s3_temp_residue_counts_zero_for_clean_run_scoped_inventory():
         expected_present_keys={_OBSERVER_LOCATOR, _OBSERVER_PART},
         docker_runner=_owned_docker(),
         mc_runner=_fake_mc(calls=calls),
+        multipart_transport=mp_transport,
     )
     assert observed == 0
     assert [args[:2] for _, _, args in calls] == [
         ("/usr/bin/mc", "stat"),
         ("/usr/bin/mc", "ls"),
-        ("/usr/bin/mc", "ls"),
     ]
-    assert all(f"{_OBSERVER_BUCKET}/{_OBSERVER_RUN_PREFIX}/" in args[-1] for _, _, args in calls[1:])
+    assert f"{_OBSERVER_BUCKET}/{_OBSERVER_RUN_PREFIX}/" in calls[1][2][-1]
+    assert len(mp_transport.calls) == 1
+    assert mp_transport.calls[0][0] == "GET"
+    assert f"prefix=s11-hosted%2F{_OBSERVER_OWNER}%2F&uploads=" in mp_transport.calls[0][1]
 
 
-def test_observe_s3_temp_residue_counts_stray_objects_and_incomplete_uploads():
+def test_observe_s3_temp_residue_counts_stray_objects_and_paginated_multipart_uploads():
     stray = f"{_OBSERVER_RUN_PREFIX}/case0/v1/tenants/t/projects/p/objects/tmp-stray"
-    incomplete_a = f"{_OBSERVER_RUN_PREFIX}/case1/v1/tenants/t/projects/p/objects/multipart-a"
+    mp_a = f"{_OBSERVER_RUN_PREFIX}/case1/v1/tenants/t/projects/p/objects/multipart-a"
+    mp_b = f"{_OBSERVER_RUN_PREFIX}/case1/v1/tenants/t/projects/p/objects/multipart-b"
+    mp_transport = _FakeMultipartTransport([
+        producer.HttpResponse(
+            200,
+            {},
+            _multipart_xml(
+                [(mp_a, "uid-1"), (mp_a, "uid-2")],
+                truncated="true",
+                next_key_marker=mp_a,
+                next_upload_id_marker="uid-2",
+            ),
+        ),
+        producer.HttpResponse(
+            200,
+            {},
+            _multipart_xml([(mp_b, "uid-3")], truncated="false"),
+        ),
+    ])
     observed = producer.observe_s3_temp_residue(
         _observer_config(),
         owner=_OBSERVER_OWNER,
@@ -638,15 +700,13 @@ def test_observe_s3_temp_residue_counts_stray_objects_and_incomplete_uploads():
                     _mc_file_entry(stray),
                 )
             ),
-            incomplete_res=_completed(
-                stdout=_mc_json_lines(
-                    _mc_file_entry(incomplete_a),
-                    _mc_file_entry(incomplete_a),
-                )
-            ),
         ),
+        multipart_transport=mp_transport,
     )
-    assert observed == 3
+    assert observed == 4
+    assert len(mp_transport.calls) == 2
+    assert "key-marker=" in mp_transport.calls[1][1]
+    assert "upload-id-marker=uid-2" in mp_transport.calls[1][1]
 
 
 def test_observe_s3_temp_residue_accepts_full_object_url_and_no_url_shapes():
@@ -664,6 +724,7 @@ def test_observe_s3_temp_residue_accepts_full_object_url_and_no_url_shapes():
             expected_present_keys={_OBSERVER_PART},
             docker_runner=_owned_docker(),
             mc_runner=_fake_mc(objects_res=_completed(stdout=_mc_json_lines(entry))),
+            multipart_transport=_empty_multipart_transport(),
         )
         assert observed == 0
 
@@ -686,10 +747,21 @@ def test_observe_s3_temp_residue_accepts_full_object_url_and_no_url_shapes():
         pytest.param({"mc_runner": _fake_mc(objects_res=_completed(stdout=_mc_json_lines(_mc_file_entry(_OBSERVER_LOCATOR))))}, id="missing-positive-anchor-partial"),
         pytest.param({"mc_runner": _fake_mc(objects_res=_completed(stdout=_mc_json_lines(_mc_file_entry(_OBSERVER_PART, base_url="http://127.0.0.1:9000/other-bucket/s11-hosted/46897001230-1/"))))}, id="wrong-bucket-url"),
         pytest.param({"mc_runner": _fake_mc(objects_res=_completed(stdout=_mc_json_lines({"status": "success", "type": "file", "key": "x", "url": f"http://127.0.0.1:9000/{_OBSERVER_BUCKET}/s11-hosted/other-run/"})))}, id="wrong-run-prefix-scope"),
-        pytest.param({"mc_runner": _fake_mc(incomplete_res=_completed(returncode=1))}, id="incomplete-ls-failed"),
-        pytest.param({"mc_runner": _fake_mc(incomplete_res=_completed(stderr=b"err"))}, id="incomplete-ls-stderr"),
-        pytest.param({"mc_runner": _fake_mc(incomplete_res=_completed(stdout=b'{"status":"error"}\n'))}, id="incomplete-ls-error-json"),
-        pytest.param({"mc_runner": _fake_mc(incomplete_res=_completed(stdout=_mc_json_lines(_mc_file_entry(_OBSERVER_PART, truncated=True))))}, id="incomplete-ls-truncated"),
+        pytest.param({"multipart_transport": _FakeMultipartTransport([producer.HttpResponse(500, {}, b"")])}, id="multipart-http-500"),
+        pytest.param({"multipart_transport": _FakeMultipartTransport([producer.HttpResponse(403, {}, b"")])}, id="multipart-http-403"),
+        pytest.param({"multipart_transport": _FakeMultipartTransport([TimeoutError("s3 timeout")])}, id="multipart-transport-error"),
+        pytest.param({"multipart_transport": _FakeMultipartTransport([producer.HttpResponse(200, {}, b"<broken")])}, id="multipart-malformed-xml"),
+        pytest.param({"multipart_transport": _FakeMultipartTransport([producer.HttpResponse(200, {}, b"<Error><Code>AccessDenied</Code></Error>")])}, id="multipart-wrong-root-xml"),
+        pytest.param({"multipart_transport": _FakeMultipartTransport([producer.HttpResponse(200, {}, _multipart_xml(bucket="other-bucket"))])}, id="multipart-wrong-bucket"),
+        pytest.param({"multipart_transport": _FakeMultipartTransport([producer.HttpResponse(200, {}, _multipart_xml(prefix="s11-hosted/other/"))])}, id="multipart-wrong-prefix"),
+        pytest.param({"multipart_transport": _FakeMultipartTransport([producer.HttpResponse(200, {}, _multipart_xml(truncated="maybe"))])}, id="multipart-invalid-truncated"),
+        pytest.param({"multipart_transport": _FakeMultipartTransport([producer.HttpResponse(200, {}, _multipart_xml([(f"s11-hosted/other/key", "uid-1")]))])}, id="multipart-out-of-scope-key"),
+        pytest.param({"multipart_transport": _FakeMultipartTransport([producer.HttpResponse(200, {}, _multipart_xml([(_OBSERVER_PART, "")]))])}, id="multipart-missing-upload-id"),
+        pytest.param({"multipart_transport": _FakeMultipartTransport([producer.HttpResponse(200, {}, _multipart_xml([(_OBSERVER_PART, "uid-1")], truncated="true"))])}, id="multipart-truncated-without-markers"),
+        pytest.param({"multipart_transport": _FakeMultipartTransport([
+            producer.HttpResponse(200, {}, _multipart_xml([(_OBSERVER_PART, "uid-1")], truncated="true", next_key_marker=_OBSERVER_PART, next_upload_id_marker="uid-1")),
+            producer.HttpResponse(200, {}, _multipart_xml([(_OBSERVER_PART, "uid-1")], truncated="true", next_key_marker=_OBSERVER_PART, next_upload_id_marker="uid-1")),
+        ])}, id="multipart-pagination-stall-loop"),
         pytest.param({"run_prefix": "s11-hosted/other-owner"}, id="mismatched-run-prefix"),
     ],
 )
@@ -702,9 +774,31 @@ def test_observe_s3_temp_residue_preserves_unknown_on_incomplete_or_untrusted_en
         "expected_present_keys": {_OBSERVER_LOCATOR, _OBSERVER_PART},
         "docker_runner": _owned_docker(),
         "mc_runner": _fake_mc(),
+        "multipart_transport": _empty_multipart_transport(),
     }
     params.update(kwargs)
     assert producer.observe_s3_temp_residue(**params) is None
+
+
+def test_observe_s3_multipart_uploads_preserves_unknown_on_page_cap_overflow():
+    pages = [
+        producer.HttpResponse(
+            200,
+            {},
+            _multipart_xml(
+                [(f"{_OBSERVER_RUN_PREFIX}/case1/k-{i}", f"uid-{i}")],
+                truncated="true",
+                next_key_marker=f"{_OBSERVER_RUN_PREFIX}/case1/k-{i}",
+                next_upload_id_marker=f"uid-{i}",
+            ),
+        )
+        for i in range(producer._MAX_MULTIPART_PAGES + 1)
+    ]
+    assert producer.observe_s3_multipart_uploads(
+        _observer_config(),
+        run_prefix=_OBSERVER_RUN_PREFIX,
+        transport=_FakeMultipartTransport(pages),
+    ) is None
 
 
 def test_observe_s3_temp_residue_preserves_unknown_above_enumeration_cap():
@@ -722,6 +816,7 @@ def test_observe_s3_temp_residue_preserves_unknown_above_enumeration_cap():
         expected_present_keys={_OBSERVER_PART},
         docker_runner=_owned_docker(),
         mc_runner=_fake_mc(objects_res=_completed(stdout=over_cap)),
+        multipart_transport=_empty_multipart_transport(),
     ) is None
 
 

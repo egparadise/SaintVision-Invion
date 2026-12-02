@@ -11,6 +11,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
@@ -267,6 +268,7 @@ _BUCKET_SEGMENT_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _READONLY_MC_SUBCOMMANDS = frozenset({"stat", "ls"})
 _MAX_ENUMERATED_ENTRIES = 1000
+_MAX_MULTIPART_PAGES = 50
 
 
 def _surface(exc: BaseException | None) -> dict[str, Any]:
@@ -578,6 +580,183 @@ def _parse_mc_ls_json(
     return keys, file_entries
 
 
+def _sigv4_hmac(key: bytes, value: str) -> bytes:
+    return hmac.new(key, value.encode("utf-8"), hashlib.sha256).digest()
+
+
+def _signed_readonly_bucket_query(
+    config: S3Config,
+    query_params: dict[str, str],
+    *,
+    transport: Any = None,
+    now: datetime | None = None,
+) -> HttpResponse | None:
+    """Issue one read-only SigV4 ``GET /{bucket}?<query>`` against loopback MinIO."""
+
+    if _mc_host_env(config) is None:
+        return None
+    timestamp = now or datetime.now(timezone.utc)
+    parsed = urlsplit(config.endpoint)
+    host = parsed.netloc
+    canonical_uri = "/" + quote(config.bucket, safe="-_.~")
+    encoded_pairs = sorted(
+        (quote(str(k), safe="-_.~"), quote(str(v), safe="-_.~"))
+        for k, v in query_params.items()
+    )
+    canonical_query = "&".join(f"{k}={v}" for k, v in encoded_pairs)
+    url = f"{config.endpoint}{canonical_uri}?{canonical_query}"
+    payload_hash = hashlib.sha256(b"").hexdigest()
+    amz_date = timestamp.strftime("%Y%m%dT%H%M%SZ")
+    date_stamp = amz_date[:8]
+    headers = {
+        "host": host,
+        "x-amz-content-sha256": payload_hash,
+        "x-amz-date": amz_date,
+    }
+    signed_names = ";".join(sorted(headers))
+    canonical_headers = "".join(f"{name}:{headers[name].strip()}\n" for name in sorted(headers))
+    canonical_request = "\n".join(
+        ["GET", canonical_uri, canonical_query, canonical_headers, signed_names, payload_hash]
+    )
+    scope = f"{date_stamp}/{config.region}/s3/aws4_request"
+    string_to_sign = "\n".join(
+        [
+            "AWS4-HMAC-SHA256",
+            amz_date,
+            scope,
+            hashlib.sha256(canonical_request.encode("utf-8")).hexdigest(),
+        ]
+    )
+    k_date = _sigv4_hmac(("AWS4" + config.secret_key).encode("utf-8"), date_stamp)
+    k_region = _sigv4_hmac(k_date, config.region)
+    k_service = _sigv4_hmac(k_region, "s3")
+    k_signing = _sigv4_hmac(k_service, "aws4_request")
+    signature = hmac.new(k_signing, string_to_sign.encode("utf-8"), hashlib.sha256).hexdigest()
+    headers["authorization"] = (
+        f"AWS4-HMAC-SHA256 Credential={config.access_key}/{scope}, "
+        f"SignedHeaders={signed_names}, Signature={signature}"
+    )
+    client_transport = transport or UrlLibTransport()
+    try:
+        return client_transport.request("GET", url, headers, b"")
+    except Exception:
+        return None
+
+
+def _xml_local_name(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1] if "}" in tag else tag
+
+
+def _parse_list_multipart_uploads_xml(
+    body: bytes,
+    *,
+    bucket: str,
+    run_prefix: str,
+) -> tuple[list[tuple[str, str]], bool, str, str] | None:
+    """Parse one S3 ``ListMultipartUploadsResult`` XML page fail-closed."""
+
+    try:
+        root = ET.fromstring(body)
+    except ET.ParseError:
+        return None
+    if _xml_local_name(root.tag) != "ListMultipartUploadsResult":
+        return None
+    scope_prefix = f"{run_prefix}/"
+    truncated: bool | None = None
+    next_key_marker = ""
+    next_upload_id_marker = ""
+    uploads: list[tuple[str, str]] = []
+    for child in root:
+        name = _xml_local_name(child.tag)
+        text = (child.text or "").strip()
+        if name == "Bucket" and text != bucket:
+            return None
+        elif name == "Prefix" and text != scope_prefix:
+            return None
+        elif name == "IsTruncated":
+            if text == "true":
+                truncated = True
+            elif text == "false":
+                truncated = False
+            else:
+                return None
+        elif name == "NextKeyMarker":
+            next_key_marker = child.text or ""
+        elif name == "NextUploadIdMarker":
+            next_upload_id_marker = text
+        elif name == "Upload":
+            key_val = ""
+            upload_id_val = ""
+            for field in child:
+                field_name = _xml_local_name(field.tag)
+                if field_name == "Key":
+                    key_val = field.text or ""
+                elif field_name == "UploadId":
+                    upload_id_val = (field.text or "").strip()
+            if (
+                not key_val
+                or not upload_id_val
+                or not key_val.startswith(scope_prefix)
+                or ".." in key_val.split("/")
+            ):
+                return None
+            uploads.append((key_val, upload_id_val))
+    if truncated is None:
+        return None
+    return uploads, truncated, next_key_marker, next_upload_id_marker
+
+
+def observe_s3_multipart_uploads(
+    config: S3Config,
+    *,
+    run_prefix: str,
+    transport: Any = None,
+) -> int | None:
+    """Enumerate all active multipart uploads under ``run_prefix/`` via S3 ``ListMultipartUploads``.
+
+    Includes active uploads that have zero uploaded parts, follows
+    ``key-marker`` / ``upload-id-marker`` pagination while ``IsTruncated`` is
+    ``true``, and returns ``None`` on any HTTP/transport/XML error, missing
+    pagination marker, marker loop, or page/entry cap overflow.
+    """
+
+    scope_prefix = f"{run_prefix}/"
+    seen_uploads: set[tuple[str, str]] = set()
+    seen_markers: set[tuple[str, str]] = set()
+    key_marker = ""
+    upload_id_marker = ""
+    for _page in range(_MAX_MULTIPART_PAGES):
+        params: dict[str, str] = {"uploads": "", "prefix": scope_prefix}
+        if key_marker:
+            params["key-marker"] = key_marker
+        if upload_id_marker:
+            params["upload-id-marker"] = upload_id_marker
+        response = _signed_readonly_bucket_query(config, params, transport=transport)
+        if response is None or response.status != 200:
+            return None
+        parsed = _parse_list_multipart_uploads_xml(
+            response.body,
+            bucket=config.bucket,
+            run_prefix=run_prefix,
+        )
+        if parsed is None:
+            return None
+        uploads, is_truncated, next_key, next_upload_id = parsed
+        seen_uploads.update(uploads)
+        if len(seen_uploads) > _MAX_ENUMERATED_ENTRIES:
+            return None
+        if not is_truncated:
+            return len(seen_uploads)
+        if not next_key and not next_upload_id:
+            return None
+        marker_pair = (next_key, next_upload_id)
+        if marker_pair in seen_markers:
+            return None
+        seen_markers.add(marker_pair)
+        key_marker, upload_id_marker = marker_pair
+    return None
+
+
 def observe_s3_temp_residue(
     config: S3Config,
     *,
@@ -588,20 +767,23 @@ def observe_s3_temp_residue(
     container: str | None = None,
     docker_runner: Callable[..., subprocess.CompletedProcess[bytes]] | None = None,
     mc_runner: Callable[[str, str, tuple[str, ...]], subprocess.CompletedProcess[bytes] | None] | None = None,
+    multipart_transport: Any = None,
 ) -> int | None:
     """Measure temporary/staging S3 residue in the run's owned disposable MinIO fixture.
 
-    Reuses ``/usr/bin/mc`` bundled in the pinned MinIO image via read-only
-    ``stat`` and ``ls`` calls scoped strictly to ``run_prefix``.  Counts:
+    Combines read-only ``/usr/bin/mc`` object inventory inside the owned MinIO
+    container with authoritative paginated S3 ``ListMultipartUploads`` scoped
+    strictly to ``run_prefix/``.  Counts:
 
     * objects under ``run_prefix/`` outside ``allowed_keys`` (stray/temp keys
       or leaked objects from earlier cases in the same run), plus
-    * incomplete multipart uploads under ``run_prefix/``.
+    * active multipart uploads under ``run_prefix/`` (including active uploads
+      with zero uploaded parts).
 
     Returns ``None`` (preserving unobserved/unknown status) on any ownership
-    mismatch, non-loopback endpoint, command failure, non-empty stderr,
-    malformed/truncated NDJSON, out-of-scope entry, or missing positive anchor
-    key from ``expected_present_keys``.
+    mismatch, non-loopback endpoint, command/HTTP/XML error, non-empty stderr,
+    malformed/truncated output, pagination stall/overflow, out-of-scope entry,
+    or missing positive anchor key from ``expected_present_keys``.
     """
 
     if not _RUN_OWNER_RE.fullmatch(owner) or run_prefix != f"s11-hosted/{owner}":
@@ -657,23 +839,15 @@ def observe_s3_temp_residue(
         return None
     stray_objects = len(observed_keys - allowed)
 
-    # 3. Enumerate incomplete multipart uploads under the run-scoped prefix.
-    incomplete_result = run_mc(
-        target_container,
-        mc_host,
-        ("/usr/bin/mc", "ls", "--incomplete", "--recursive", "--json", target_prefix),
-    )
-    if incomplete_result is None or incomplete_result.returncode != 0 or incomplete_result.stderr.strip():
-        return None
-    parsed_incomplete = _parse_mc_ls_json(
-        incomplete_result.stdout,
-        bucket=config.bucket,
+    # 3. Authoritatively enumerate active multipart uploads under the run-scoped
+    #    prefix (including active uploads with zero uploaded parts).
+    incomplete_uploads = observe_s3_multipart_uploads(
+        config,
         run_prefix=run_prefix,
-        allow_empty=True,
+        transport=multipart_transport,
     )
-    if parsed_incomplete is None:
+    if incomplete_uploads is None:
         return None
-    _, incomplete_uploads = parsed_incomplete
 
     return stray_objects + incomplete_uploads
 
