@@ -1,0 +1,1856 @@
+{
+  "schemaVersion": "1.0.0",
+  "verifier": "tools/verify_public_login_zoom_reflow_browser.py",
+  "recordedAtUtc": "2026-12-02T06:22:30Z",
+  "provenance": {
+    "sourceRevision": "2d23f9ae44703297c24ec5e40df63dcd8a1c760e",
+    "cleanCheckout": true,
+    "dirtyPaths": [],
+    "productBlobs": {
+      "apps/web/src/features/auth/Login.tsx": "7bed8b1844a74479078cd9e1001ed410edadd633",
+      "apps/web/src/shared/ui/Button.tsx": "02136312e991d49a48c9936ea488a2f4158f7032",
+      "apps/web/src/index.css": "0d022ed97f335faea03c496c8f663b212b9de983"
+    },
+    "cleanCheckoutAfter": true,
+    "verifierSha256": "ced09c66f6136c4d8473afb2d9e390c32798f1b3d8a357add3f13674d7ee36d0",
+    "distFileCount": 14,
+    "distSha256": "359ccd437489a66281c2c71671d684718ee29f8c8bb75795b8b68203baf92df7",
+    "pythonVersion": "3.14.7",
+    "playwrightVersion": "1.62.0",
+    "platform": "Windows-11-10.0.26300-SP0"
+  },
+  "boundaries": {
+    "disposableLoopbackServer": true,
+    "strictPortalCsp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self';",
+    "authenticatedJourneyAttempted": false,
+    "manualOperatorAttestation": false
+  },
+  "requestedBrowsers": [
+    "chromium",
+    "firefox",
+    "webkit"
+  ],
+  "executedBrowsers": [
+    "firefox",
+    "chromium"
+  ],
+  "unavailableRequestedBrowsers": [
+    "webkit"
+  ],
+  "allExecutedBrowsersPassed": true,
+  "overallPassed": true,
+  "browserMatrix": {
+    "firefox": {
+      "browser": "firefox",
+      "engine": "gecko",
+      "driver": "native-w3c-webdriver-bidi",
+      "version": "Firefox/127.0",
+      "status": "executed",
+      "scenarios": {
+        "baseline_1280x800": {
+          "config": {
+            "id": "baseline_1280x800",
+            "path": "/",
+            "vw": 1280,
+            "vh": 800,
+            "dpr": 1,
+            "textPct": 100,
+            "mode": "top"
+          },
+          "initial": {
+            "hOverflow": 0,
+            "vOverflow": 0,
+            "mainLandmarkCount": 1,
+            "sectionRect": {
+              "x": 400,
+              "y": 64,
+              "right": 880,
+              "bottom": 313,
+              "width": 480,
+              "height": 249
+            },
+            "h1Rect": {
+              "x": 432,
+              "y": 96,
+              "right": 705.47,
+              "bottom": 136,
+              "width": 273.47,
+              "height": 40
+            },
+            "h1ScrollVsClientW": [
+              273,
+              273
+            ],
+            "buttonRect": {
+              "x": 432,
+              "y": 244,
+              "right": 600,
+              "bottom": 281,
+              "width": 168,
+              "height": 37
+            },
+            "alertInfo": null,
+            "elementOverlapsCount": 0
+          },
+          "afterTab1": {
+            "scrollX": 0,
+            "scrollY": 0,
+            "activeInfo": {
+              "tag": "button",
+              "focusVisible": true,
+              "rect": {
+                "x": 432,
+                "y": 244,
+                "right": 600,
+                "bottom": 281,
+                "width": 168,
+                "height": 37
+              },
+              "ringExpand": 4,
+              "outlineContrastVsCanvas": 7.64,
+              "btnInViewport": true,
+              "ringInViewport": true,
+              "ringClippedSides": {
+                "left": false,
+                "top": false,
+                "right": false,
+                "bottom": false
+              },
+              "hit9": 9
+            },
+            "focusRingOverlaps": []
+          },
+          "tab2Tag": "body",
+          "shiftTabTag": "button",
+          "cspViolationCount": 0,
+          "pageErrors": [],
+          "consoleErrors": [],
+          "checks": {
+            "zeroHorizontalOverflow": true,
+            "singleMainLandmark": true,
+            "zeroElementOverlaps": true,
+            "tabFocusesButton": true,
+            "focusVisible": true,
+            "zeroFocusRingOverlaps": true,
+            "buttonInViewportAfterTab": true,
+            "focusRingUnclippedAfterTab": true,
+            "buttonHit9": true,
+            "noKeyboardTrap": true,
+            "zeroCspViolations": true,
+            "zeroPageAndConsoleErrors": true
+          },
+          "passed": true
+        },
+        "baseline_390x844": {
+          "config": {
+            "id": "baseline_390x844",
+            "path": "/",
+            "vw": 390,
+            "vh": 844,
+            "dpr": 1,
+            "textPct": 100,
+            "mode": "top"
+          },
+          "initial": {
+            "hOverflow": 0,
+            "vOverflow": 0,
+            "mainLandmarkCount": 1,
+            "sectionRect": {
+              "x": 0,
+              "y": 67.52,
+              "right": 390,
+              "bottom": 304.77,
+              "width": 390,
+              "height": 237.25
+            },
+            "h1Rect": {
+              "x": 19.5,
+              "y": 87.02,
+              "right": 219.4,
+              "bottom": 116.27,
+              "width": 199.9,
+              "height": 29.25
+            },
+            "h1ScrollVsClientW": [
+              200,
+              200
+            ],
+            "buttonRect": {
+              "x": 19.5,
+              "y": 248.27,
+              "right": 187.5,
+              "bottom": 285.27,
+              "width": 168,
+              "height": 37
+            },
+            "alertInfo": null,
+            "elementOverlapsCount": 0
+          },
+          "afterTab1": {
+            "scrollX": 0,
+            "scrollY": 0,
+            "activeInfo": {
+              "tag": "button",
+              "focusVisible": true,
+              "rect": {
+                "x": 19.5,
+                "y": 248.27,
+                "right": 187.5,
+                "bottom": 285.27,
+                "width": 168,
+                "height": 37
+              },
+              "ringExpand": 4,
+              "outlineContrastVsCanvas": 7.64,
+              "btnInViewport": true,
+              "ringInViewport": true,
+              "ringClippedSides": {
+                "left": false,
+                "top": false,
+                "right": false,
+                "bottom": false
+              },
+              "hit9": 9
+            },
+            "focusRingOverlaps": []
+          },
+          "tab2Tag": "body",
+          "shiftTabTag": "button",
+          "cspViolationCount": 0,
+          "pageErrors": [],
+          "consoleErrors": [],
+          "checks": {
+            "zeroHorizontalOverflow": true,
+            "singleMainLandmark": true,
+            "zeroElementOverlaps": true,
+            "tabFocusesButton": true,
+            "focusVisible": true,
+            "zeroFocusRingOverlaps": true,
+            "buttonInViewportAfterTab": true,
+            "focusRingUnclippedAfterTab": true,
+            "buttonHit9": true,
+            "noKeyboardTrap": true,
+            "zeroCspViolations": true,
+            "zeroPageAndConsoleErrors": true
+          },
+          "passed": true
+        },
+        "zoom200_640x400": {
+          "config": {
+            "id": "zoom200_640x400",
+            "path": "/",
+            "vw": 640,
+            "vh": 400,
+            "dpr": 2,
+            "textPct": 100,
+            "mode": "top"
+          },
+          "initial": {
+            "hOverflow": 0,
+            "vOverflow": 0,
+            "mainLandmarkCount": 1,
+            "sectionRect": {
+              "x": 80,
+              "y": 32,
+              "right": 560,
+              "bottom": 281,
+              "width": 480,
+              "height": 249
+            },
+            "h1Rect": {
+              "x": 112,
+              "y": 64,
+              "right": 385.47,
+              "bottom": 104,
+              "width": 273.47,
+              "height": 40
+            },
+            "h1ScrollVsClientW": [
+              273,
+              273
+            ],
+            "buttonRect": {
+              "x": 112,
+              "y": 212,
+              "right": 280,
+              "bottom": 249,
+              "width": 168,
+              "height": 37
+            },
+            "alertInfo": null,
+            "elementOverlapsCount": 0
+          },
+          "afterTab1": {
+            "scrollX": 0,
+            "scrollY": 0,
+            "activeInfo": {
+              "tag": "button",
+              "focusVisible": true,
+              "rect": {
+                "x": 112,
+                "y": 212,
+                "right": 280,
+                "bottom": 249,
+                "width": 168,
+                "height": 37
+              },
+              "ringExpand": 4,
+              "outlineContrastVsCanvas": 7.64,
+              "btnInViewport": true,
+              "ringInViewport": true,
+              "ringClippedSides": {
+                "left": false,
+                "top": false,
+                "right": false,
+                "bottom": false
+              },
+              "hit9": 9
+            },
+            "focusRingOverlaps": []
+          },
+          "tab2Tag": "body",
+          "shiftTabTag": "button",
+          "cspViolationCount": 0,
+          "pageErrors": [],
+          "consoleErrors": [],
+          "checks": {
+            "zeroHorizontalOverflow": true,
+            "singleMainLandmark": true,
+            "zeroElementOverlaps": true,
+            "tabFocusesButton": true,
+            "focusVisible": true,
+            "zeroFocusRingOverlaps": true,
+            "buttonInViewportAfterTab": true,
+            "focusRingUnclippedAfterTab": true,
+            "buttonHit9": true,
+            "noKeyboardTrap": true,
+            "zeroCspViolations": true,
+            "zeroPageAndConsoleErrors": true
+          },
+          "passed": true
+        },
+        "zoom200_text_1280x800": {
+          "config": {
+            "id": "zoom200_text_1280x800",
+            "path": "/",
+            "vw": 1280,
+            "vh": 800,
+            "dpr": 1,
+            "textPct": 200,
+            "mode": "top"
+          },
+          "initial": {
+            "hOverflow": 0,
+            "vOverflow": 0,
+            "mainLandmarkCount": 1,
+            "sectionRect": {
+              "x": 400,
+              "y": 64,
+              "right": 880,
+              "bottom": 667,
+              "width": 480,
+              "height": 603
+            },
+            "h1Rect": {
+              "x": 432,
+              "y": 96,
+              "right": 848,
+              "bottom": 256,
+              "width": 416,
+              "height": 160
+            },
+            "h1ScrollVsClientW": [
+              416,
+              416
+            ],
+            "buttonRect": {
+              "x": 432,
+              "y": 580,
+              "right": 733.33,
+              "bottom": 635,
+              "width": 301.33,
+              "height": 55
+            },
+            "alertInfo": null,
+            "elementOverlapsCount": 0
+          },
+          "afterTab1": {
+            "scrollX": 0,
+            "scrollY": 0,
+            "activeInfo": {
+              "tag": "button",
+              "focusVisible": true,
+              "rect": {
+                "x": 432,
+                "y": 580,
+                "right": 733.33,
+                "bottom": 635,
+                "width": 301.33,
+                "height": 55
+              },
+              "ringExpand": 4,
+              "outlineContrastVsCanvas": 7.64,
+              "btnInViewport": true,
+              "ringInViewport": true,
+              "ringClippedSides": {
+                "left": false,
+                "top": false,
+                "right": false,
+                "bottom": false
+              },
+              "hit9": 9
+            },
+            "focusRingOverlaps": []
+          },
+          "tab2Tag": "body",
+          "shiftTabTag": "button",
+          "cspViolationCount": 0,
+          "pageErrors": [],
+          "consoleErrors": [],
+          "checks": {
+            "zeroHorizontalOverflow": true,
+            "singleMainLandmark": true,
+            "zeroElementOverlaps": true,
+            "tabFocusesButton": true,
+            "focusVisible": true,
+            "zeroFocusRingOverlaps": true,
+            "buttonInViewportAfterTab": true,
+            "focusRingUnclippedAfterTab": true,
+            "buttonHit9": true,
+            "noKeyboardTrap": true,
+            "zeroCspViolations": true,
+            "zeroPageAndConsoleErrors": true
+          },
+          "passed": true
+        },
+        "zoom400_wcag_320x256": {
+          "config": {
+            "id": "zoom400_wcag_320x256",
+            "path": "/",
+            "vw": 320,
+            "vh": 256,
+            "dpr": 4,
+            "textPct": 100,
+            "mode": "top"
+          },
+          "initial": {
+            "hOverflow": 0,
+            "vOverflow": 37,
+            "mainLandmarkCount": 1,
+            "sectionRect": {
+              "x": 0,
+              "y": 20.47,
+              "right": 320,
+              "bottom": 272.97,
+              "width": 320,
+              "height": 252.5
+            },
+            "h1Rect": {
+              "x": 16,
+              "y": 36.47,
+              "right": 203.98,
+              "bottom": 63.97,
+              "width": 187.98,
+              "height": 27.5
+            },
+            "h1ScrollVsClientW": [
+              188,
+              188
+            ],
+            "buttonRect": {
+              "x": 16,
+              "y": 219.97,
+              "right": 184,
+              "bottom": 256.97,
+              "width": 168,
+              "height": 37
+            },
+            "alertInfo": null,
+            "elementOverlapsCount": 0
+          },
+          "afterTab1": {
+            "scrollX": 0,
+            "scrollY": 37,
+            "activeInfo": {
+              "tag": "button",
+              "focusVisible": true,
+              "rect": {
+                "x": 16,
+                "y": 182.97,
+                "right": 184,
+                "bottom": 219.97,
+                "width": 168,
+                "height": 37
+              },
+              "ringExpand": 4,
+              "outlineContrastVsCanvas": 7.64,
+              "btnInViewport": true,
+              "ringInViewport": true,
+              "ringClippedSides": {
+                "left": false,
+                "top": false,
+                "right": false,
+                "bottom": false
+              },
+              "hit9": 9
+            },
+            "focusRingOverlaps": []
+          },
+          "tab2Tag": "body",
+          "shiftTabTag": "button",
+          "cspViolationCount": 0,
+          "pageErrors": [],
+          "consoleErrors": [],
+          "checks": {
+            "zeroHorizontalOverflow": true,
+            "singleMainLandmark": true,
+            "zeroElementOverlaps": true,
+            "tabFocusesButton": true,
+            "focusVisible": true,
+            "zeroFocusRingOverlaps": true,
+            "buttonInViewportAfterTab": true,
+            "focusRingUnclippedAfterTab": true,
+            "buttonHit9": true,
+            "noKeyboardTrap": true,
+            "zeroCspViolations": true,
+            "zeroPageAndConsoleErrors": true,
+            "h1VisibleOnInitialLoad": true
+          },
+          "passed": true
+        },
+        "zoom400_320x200": {
+          "config": {
+            "id": "zoom400_320x200",
+            "path": "/",
+            "vw": 320,
+            "vh": 200,
+            "dpr": 4,
+            "textPct": 100,
+            "mode": "top"
+          },
+          "initial": {
+            "hOverflow": 0,
+            "vOverflow": 85,
+            "mainLandmarkCount": 1,
+            "sectionRect": {
+              "x": 0,
+              "y": 16,
+              "right": 320,
+              "bottom": 268.5,
+              "width": 320,
+              "height": 252.5
+            },
+            "h1Rect": {
+              "x": 16,
+              "y": 32,
+              "right": 203.98,
+              "bottom": 59.5,
+              "width": 187.98,
+              "height": 27.5
+            },
+            "h1ScrollVsClientW": [
+              188,
+              188
+            ],
+            "buttonRect": {
+              "x": 16,
+              "y": 215.5,
+              "right": 184,
+              "bottom": 252.5,
+              "width": 168,
+              "height": 37
+            },
+            "alertInfo": null,
+            "elementOverlapsCount": 0
+          },
+          "afterTab1": {
+            "scrollX": 0,
+            "scrollY": 85,
+            "activeInfo": {
+              "tag": "button",
+              "focusVisible": true,
+              "rect": {
+                "x": 16,
+                "y": 130.5,
+                "right": 184,
+                "bottom": 167.5,
+                "width": 168,
+                "height": 37
+              },
+              "ringExpand": 4,
+              "outlineContrastVsCanvas": 7.64,
+              "btnInViewport": true,
+              "ringInViewport": true,
+              "ringClippedSides": {
+                "left": false,
+                "top": false,
+                "right": false,
+                "bottom": false
+              },
+              "hit9": 9
+            },
+            "focusRingOverlaps": []
+          },
+          "tab2Tag": "body",
+          "shiftTabTag": "button",
+          "cspViolationCount": 0,
+          "pageErrors": [],
+          "consoleErrors": [],
+          "checks": {
+            "zeroHorizontalOverflow": true,
+            "singleMainLandmark": true,
+            "zeroElementOverlaps": true,
+            "tabFocusesButton": true,
+            "focusVisible": true,
+            "zeroFocusRingOverlaps": true,
+            "buttonInViewportAfterTab": true,
+            "focusRingUnclippedAfterTab": true,
+            "buttonHit9": true,
+            "noKeyboardTrap": true,
+            "zeroCspViolations": true,
+            "zeroPageAndConsoleErrors": true,
+            "h1VisibleOnInitialLoad": true
+          },
+          "passed": true
+        },
+        "zoom400_text200_320x256": {
+          "config": {
+            "id": "zoom400_text200_320x256",
+            "path": "/",
+            "vw": 320,
+            "vh": 256,
+            "dpr": 1,
+            "textPct": 200,
+            "mode": "top"
+          },
+          "initial": {
+            "hOverflow": 0,
+            "vOverflow": 439,
+            "mainLandmarkCount": 1,
+            "sectionRect": {
+              "x": 0,
+              "y": 20.47,
+              "right": 320,
+              "bottom": 674.47,
+              "width": 320,
+              "height": 654
+            },
+            "h1Rect": {
+              "x": 16,
+              "y": 36.47,
+              "right": 304,
+              "bottom": 146.47,
+              "width": 288,
+              "height": 110
+            },
+            "h1ScrollVsClientW": [
+              288,
+              288
+            ],
+            "buttonRect": {
+              "x": 16,
+              "y": 566.47,
+              "right": 304,
+              "bottom": 658.47,
+              "width": 288,
+              "height": 92
+            },
+            "alertInfo": null,
+            "elementOverlapsCount": 0
+          },
+          "afterTab1": {
+            "scrollX": 0,
+            "scrollY": 439,
+            "activeInfo": {
+              "tag": "button",
+              "focusVisible": true,
+              "rect": {
+                "x": 16,
+                "y": 127.47,
+                "right": 304,
+                "bottom": 219.47,
+                "width": 288,
+                "height": 92
+              },
+              "ringExpand": 4,
+              "outlineContrastVsCanvas": 7.64,
+              "btnInViewport": true,
+              "ringInViewport": true,
+              "ringClippedSides": {
+                "left": false,
+                "top": false,
+                "right": false,
+                "bottom": false
+              },
+              "hit9": 9
+            },
+            "focusRingOverlaps": []
+          },
+          "tab2Tag": "body",
+          "shiftTabTag": "button",
+          "cspViolationCount": 0,
+          "pageErrors": [],
+          "consoleErrors": [],
+          "checks": {
+            "zeroHorizontalOverflow": true,
+            "singleMainLandmark": true,
+            "zeroElementOverlaps": true,
+            "tabFocusesButton": true,
+            "focusVisible": true,
+            "zeroFocusRingOverlaps": true,
+            "buttonInViewportAfterTab": true,
+            "focusRingUnclippedAfterTab": true,
+            "buttonHit9": true,
+            "noKeyboardTrap": true,
+            "zeroCspViolations": true,
+            "zeroPageAndConsoleErrors": true
+          },
+          "passed": true
+        },
+        "error_alert_320x256": {
+          "config": {
+            "id": "error_alert_320x256",
+            "path": "/callback?error=access_denied&state=invalid",
+            "vw": 320,
+            "vh": 256,
+            "dpr": 4,
+            "textPct": 100,
+            "mode": "top"
+          },
+          "initial": {
+            "hOverflow": 0,
+            "vOverflow": 119,
+            "mainLandmarkCount": 1,
+            "sectionRect": {
+              "x": 0,
+              "y": 20.47,
+              "right": 320,
+              "bottom": 354.97,
+              "width": 320,
+              "height": 334.5
+            },
+            "h1Rect": {
+              "x": 16,
+              "y": 36.47,
+              "right": 203.98,
+              "bottom": 63.97,
+              "width": 187.98,
+              "height": 27.5
+            },
+            "h1ScrollVsClientW": [
+              188,
+              188
+            ],
+            "buttonRect": {
+              "x": 16,
+              "y": 301.97,
+              "right": 184,
+              "bottom": 338.97,
+              "width": 168,
+              "height": 37
+            },
+            "alertInfo": {
+              "role": "alert",
+              "text": "로그인 요청이 없거나 만료됐습니다. 다시 로그인하세요.",
+              "rect": {
+                "x": 16,
+                "y": 219.97,
+                "right": 304,
+                "bottom": 289.97,
+                "width": 288,
+                "height": 70
+              },
+              "backgroundColor": "rgb(59, 18, 25)",
+              "borderTopWidth": "1px",
+              "borderTopColor": "rgb(248, 113, 113)",
+              "contrastFgBg": 11.28
+            },
+            "elementOverlapsCount": 0
+          },
+          "afterTab1": {
+            "scrollX": 0,
+            "scrollY": 119,
+            "activeInfo": {
+              "tag": "button",
+              "focusVisible": true,
+              "rect": {
+                "x": 16,
+                "y": 182.97,
+                "right": 184,
+                "bottom": 219.97,
+                "width": 168,
+                "height": 37
+              },
+              "ringExpand": 4,
+              "outlineContrastVsCanvas": 7.64,
+              "btnInViewport": true,
+              "ringInViewport": true,
+              "ringClippedSides": {
+                "left": false,
+                "top": false,
+                "right": false,
+                "bottom": false
+              },
+              "hit9": 9
+            },
+            "focusRingOverlaps": []
+          },
+          "tab2Tag": "body",
+          "shiftTabTag": "button",
+          "cspViolationCount": 0,
+          "pageErrors": [],
+          "consoleErrors": [],
+          "checks": {
+            "zeroHorizontalOverflow": true,
+            "singleMainLandmark": true,
+            "zeroElementOverlaps": true,
+            "tabFocusesButton": true,
+            "focusVisible": true,
+            "zeroFocusRingOverlaps": true,
+            "buttonInViewportAfterTab": true,
+            "focusRingUnclippedAfterTab": true,
+            "buttonHit9": true,
+            "noKeyboardTrap": true,
+            "zeroCspViolations": true,
+            "zeroPageAndConsoleErrors": true,
+            "errorAlertStyledAndAccessible": true
+          },
+          "passed": true
+        },
+        "flush_bottom_focus_320x256": {
+          "config": {
+            "id": "flush_bottom_focus_320x256",
+            "path": "/callback?error=access_denied&state=invalid",
+            "vw": 320,
+            "vh": 256,
+            "dpr": 4,
+            "textPct": 100,
+            "mode": "flush_bottom"
+          },
+          "initial": {
+            "hOverflow": 0,
+            "vOverflow": 119,
+            "mainLandmarkCount": 1,
+            "sectionRect": {
+              "x": 0,
+              "y": 20.47,
+              "right": 320,
+              "bottom": 354.97,
+              "width": 320,
+              "height": 334.5
+            },
+            "h1Rect": {
+              "x": 16,
+              "y": 36.47,
+              "right": 203.98,
+              "bottom": 63.97,
+              "width": 187.98,
+              "height": 27.5
+            },
+            "h1ScrollVsClientW": [
+              188,
+              188
+            ],
+            "buttonRect": {
+              "x": 16,
+              "y": 301.97,
+              "right": 184,
+              "bottom": 338.97,
+              "width": 168,
+              "height": 37
+            },
+            "alertInfo": {
+              "role": "alert",
+              "text": "로그인 요청이 없거나 만료됐습니다. 다시 로그인하세요.",
+              "rect": {
+                "x": 16,
+                "y": 219.97,
+                "right": 304,
+                "bottom": 289.97,
+                "width": 288,
+                "height": 70
+              },
+              "backgroundColor": "rgb(59, 18, 25)",
+              "borderTopWidth": "1px",
+              "borderTopColor": "rgb(248, 113, 113)",
+              "contrastFgBg": 11.28
+            },
+            "elementOverlapsCount": 0
+          },
+          "afterTab1": {
+            "scrollX": 0,
+            "scrollY": 91,
+            "activeInfo": {
+              "tag": "button",
+              "focusVisible": true,
+              "rect": {
+                "x": 16,
+                "y": 210.97,
+                "right": 184,
+                "bottom": 247.97,
+                "width": 168,
+                "height": 37
+              },
+              "ringExpand": 4,
+              "outlineContrastVsCanvas": 7.64,
+              "btnInViewport": true,
+              "ringInViewport": true,
+              "ringClippedSides": {
+                "left": false,
+                "top": false,
+                "right": false,
+                "bottom": false
+              },
+              "hit9": 9
+            },
+            "focusRingOverlaps": []
+          },
+          "tab2Tag": "body",
+          "shiftTabTag": "button",
+          "cspViolationCount": 0,
+          "pageErrors": [],
+          "consoleErrors": [],
+          "checks": {
+            "zeroHorizontalOverflow": true,
+            "singleMainLandmark": true,
+            "zeroElementOverlaps": true,
+            "tabFocusesButton": true,
+            "focusVisible": true,
+            "zeroFocusRingOverlaps": true,
+            "buttonInViewportAfterTab": true,
+            "focusRingUnclippedAfterTab": true,
+            "buttonHit9": true,
+            "noKeyboardTrap": true,
+            "zeroCspViolations": true,
+            "zeroPageAndConsoleErrors": true,
+            "errorAlertStyledAndAccessible": true
+          },
+          "passed": true
+        }
+      },
+      "normalLoginInitiation": {
+        "authorizeRequest": {
+          "path": "/realms/saintvision/protocol/openid-connect/auth",
+          "clientId": "sv-portal",
+          "responseType": "code",
+          "codeChallengeMethod": "S256",
+          "hasCodeChallenge": true,
+          "hasState": true,
+          "hasNonce": true,
+          "redirectUri": "http://127.0.0.1:49999/callback"
+        },
+        "passed": true
+      },
+      "passed": true
+    },
+    "chromium": {
+      "browser": "chromium",
+      "engine": "blink",
+      "driver": "playwright-chromium",
+      "version": "151.0.7922.34",
+      "status": "executed",
+      "scenarios": {
+        "baseline_1280x800": {
+          "config": {
+            "id": "baseline_1280x800",
+            "path": "/",
+            "vw": 1280,
+            "vh": 800,
+            "dpr": 1,
+            "textPct": 100,
+            "mode": "top"
+          },
+          "initial": {
+            "hOverflow": 0,
+            "vOverflow": 0,
+            "mainLandmarkCount": 1,
+            "sectionRect": {
+              "x": 400,
+              "y": 64,
+              "right": 880,
+              "bottom": 313,
+              "width": 480,
+              "height": 249
+            },
+            "h1Rect": {
+              "x": 432,
+              "y": 96,
+              "right": 705.42,
+              "bottom": 136,
+              "width": 273.42,
+              "height": 40
+            },
+            "h1ScrollVsClientW": [
+              273,
+              273
+            ],
+            "buttonRect": {
+              "x": 432,
+              "y": 244,
+              "right": 599.7,
+              "bottom": 281,
+              "width": 167.7,
+              "height": 37
+            },
+            "alertInfo": null,
+            "elementOverlapsCount": 0
+          },
+          "afterTab1": {
+            "scrollX": 0,
+            "scrollY": 0,
+            "activeInfo": {
+              "tag": "button",
+              "focusVisible": true,
+              "rect": {
+                "x": 432,
+                "y": 244,
+                "right": 599.7,
+                "bottom": 281,
+                "width": 167.7,
+                "height": 37
+              },
+              "ringExpand": 4,
+              "outlineContrastVsCanvas": 7.64,
+              "btnInViewport": true,
+              "ringInViewport": true,
+              "ringClippedSides": {
+                "left": false,
+                "top": false,
+                "right": false,
+                "bottom": false
+              },
+              "hit9": 9
+            },
+            "focusRingOverlaps": []
+          },
+          "tab2Tag": "body",
+          "shiftTabTag": "button",
+          "cspViolationCount": 0,
+          "pageErrors": [],
+          "consoleErrors": [],
+          "checks": {
+            "zeroHorizontalOverflow": true,
+            "singleMainLandmark": true,
+            "zeroElementOverlaps": true,
+            "tabFocusesButton": true,
+            "focusVisible": true,
+            "zeroFocusRingOverlaps": true,
+            "buttonInViewportAfterTab": true,
+            "focusRingUnclippedAfterTab": true,
+            "buttonHit9": true,
+            "noKeyboardTrap": true,
+            "zeroCspViolations": true,
+            "zeroPageAndConsoleErrors": true
+          },
+          "passed": true
+        },
+        "baseline_390x844": {
+          "config": {
+            "id": "baseline_390x844",
+            "path": "/",
+            "vw": 390,
+            "vh": 844,
+            "dpr": 1,
+            "textPct": 100,
+            "mode": "top"
+          },
+          "initial": {
+            "hOverflow": 0,
+            "vOverflow": 0,
+            "mainLandmarkCount": 1,
+            "sectionRect": {
+              "x": 0,
+              "y": 67.52,
+              "right": 390,
+              "bottom": 304.77,
+              "width": 390,
+              "height": 237.25
+            },
+            "h1Rect": {
+              "x": 19.5,
+              "y": 87.02,
+              "right": 219.45,
+              "bottom": 116.27,
+              "width": 199.95,
+              "height": 29.25
+            },
+            "h1ScrollVsClientW": [
+              200,
+              200
+            ],
+            "buttonRect": {
+              "x": 19.5,
+              "y": 248.27,
+              "right": 187.2,
+              "bottom": 285.27,
+              "width": 167.7,
+              "height": 37
+            },
+            "alertInfo": null,
+            "elementOverlapsCount": 0
+          },
+          "afterTab1": {
+            "scrollX": 0,
+            "scrollY": 0,
+            "activeInfo": {
+              "tag": "button",
+              "focusVisible": true,
+              "rect": {
+                "x": 19.5,
+                "y": 248.27,
+                "right": 187.2,
+                "bottom": 285.27,
+                "width": 167.7,
+                "height": 37
+              },
+              "ringExpand": 4,
+              "outlineContrastVsCanvas": 7.64,
+              "btnInViewport": true,
+              "ringInViewport": true,
+              "ringClippedSides": {
+                "left": false,
+                "top": false,
+                "right": false,
+                "bottom": false
+              },
+              "hit9": 9
+            },
+            "focusRingOverlaps": []
+          },
+          "tab2Tag": "body",
+          "shiftTabTag": "button",
+          "cspViolationCount": 0,
+          "pageErrors": [],
+          "consoleErrors": [],
+          "checks": {
+            "zeroHorizontalOverflow": true,
+            "singleMainLandmark": true,
+            "zeroElementOverlaps": true,
+            "tabFocusesButton": true,
+            "focusVisible": true,
+            "zeroFocusRingOverlaps": true,
+            "buttonInViewportAfterTab": true,
+            "focusRingUnclippedAfterTab": true,
+            "buttonHit9": true,
+            "noKeyboardTrap": true,
+            "zeroCspViolations": true,
+            "zeroPageAndConsoleErrors": true
+          },
+          "passed": true
+        },
+        "zoom200_640x400": {
+          "config": {
+            "id": "zoom200_640x400",
+            "path": "/",
+            "vw": 640,
+            "vh": 400,
+            "dpr": 2,
+            "textPct": 100,
+            "mode": "top"
+          },
+          "initial": {
+            "hOverflow": 0,
+            "vOverflow": 0,
+            "mainLandmarkCount": 1,
+            "sectionRect": {
+              "x": 80,
+              "y": 32,
+              "right": 560,
+              "bottom": 281,
+              "width": 480,
+              "height": 249
+            },
+            "h1Rect": {
+              "x": 112,
+              "y": 64,
+              "right": 385.42,
+              "bottom": 104,
+              "width": 273.42,
+              "height": 40
+            },
+            "h1ScrollVsClientW": [
+              273,
+              273
+            ],
+            "buttonRect": {
+              "x": 112,
+              "y": 212,
+              "right": 279.7,
+              "bottom": 249,
+              "width": 167.7,
+              "height": 37
+            },
+            "alertInfo": null,
+            "elementOverlapsCount": 0
+          },
+          "afterTab1": {
+            "scrollX": 0,
+            "scrollY": 0,
+            "activeInfo": {
+              "tag": "button",
+              "focusVisible": true,
+              "rect": {
+                "x": 112,
+                "y": 212,
+                "right": 279.7,
+                "bottom": 249,
+                "width": 167.7,
+                "height": 37
+              },
+              "ringExpand": 4,
+              "outlineContrastVsCanvas": 7.64,
+              "btnInViewport": true,
+              "ringInViewport": true,
+              "ringClippedSides": {
+                "left": false,
+                "top": false,
+                "right": false,
+                "bottom": false
+              },
+              "hit9": 9
+            },
+            "focusRingOverlaps": []
+          },
+          "tab2Tag": "body",
+          "shiftTabTag": "button",
+          "cspViolationCount": 0,
+          "pageErrors": [],
+          "consoleErrors": [],
+          "checks": {
+            "zeroHorizontalOverflow": true,
+            "singleMainLandmark": true,
+            "zeroElementOverlaps": true,
+            "tabFocusesButton": true,
+            "focusVisible": true,
+            "zeroFocusRingOverlaps": true,
+            "buttonInViewportAfterTab": true,
+            "focusRingUnclippedAfterTab": true,
+            "buttonHit9": true,
+            "noKeyboardTrap": true,
+            "zeroCspViolations": true,
+            "zeroPageAndConsoleErrors": true
+          },
+          "passed": true
+        },
+        "zoom200_text_1280x800": {
+          "config": {
+            "id": "zoom200_text_1280x800",
+            "path": "/",
+            "vw": 1280,
+            "vh": 800,
+            "dpr": 1,
+            "textPct": 200,
+            "mode": "top"
+          },
+          "initial": {
+            "hOverflow": 0,
+            "vOverflow": 0,
+            "mainLandmarkCount": 1,
+            "sectionRect": {
+              "x": 400,
+              "y": 64,
+              "right": 880,
+              "bottom": 667,
+              "width": 480,
+              "height": 603
+            },
+            "h1Rect": {
+              "x": 432,
+              "y": 96,
+              "right": 848,
+              "bottom": 256,
+              "width": 416,
+              "height": 160
+            },
+            "h1ScrollVsClientW": [
+              416,
+              416
+            ],
+            "buttonRect": {
+              "x": 432,
+              "y": 580,
+              "right": 733.41,
+              "bottom": 635,
+              "width": 301.41,
+              "height": 55
+            },
+            "alertInfo": null,
+            "elementOverlapsCount": 0
+          },
+          "afterTab1": {
+            "scrollX": 0,
+            "scrollY": 0,
+            "activeInfo": {
+              "tag": "button",
+              "focusVisible": true,
+              "rect": {
+                "x": 432,
+                "y": 580,
+                "right": 733.41,
+                "bottom": 635,
+                "width": 301.41,
+                "height": 55
+              },
+              "ringExpand": 4,
+              "outlineContrastVsCanvas": 7.64,
+              "btnInViewport": true,
+              "ringInViewport": true,
+              "ringClippedSides": {
+                "left": false,
+                "top": false,
+                "right": false,
+                "bottom": false
+              },
+              "hit9": 9
+            },
+            "focusRingOverlaps": []
+          },
+          "tab2Tag": "body",
+          "shiftTabTag": "button",
+          "cspViolationCount": 0,
+          "pageErrors": [],
+          "consoleErrors": [],
+          "checks": {
+            "zeroHorizontalOverflow": true,
+            "singleMainLandmark": true,
+            "zeroElementOverlaps": true,
+            "tabFocusesButton": true,
+            "focusVisible": true,
+            "zeroFocusRingOverlaps": true,
+            "buttonInViewportAfterTab": true,
+            "focusRingUnclippedAfterTab": true,
+            "buttonHit9": true,
+            "noKeyboardTrap": true,
+            "zeroCspViolations": true,
+            "zeroPageAndConsoleErrors": true
+          },
+          "passed": true
+        },
+        "zoom400_wcag_320x256": {
+          "config": {
+            "id": "zoom400_wcag_320x256",
+            "path": "/",
+            "vw": 320,
+            "vh": 256,
+            "dpr": 4,
+            "textPct": 100,
+            "mode": "top"
+          },
+          "initial": {
+            "hOverflow": 0,
+            "vOverflow": 37,
+            "mainLandmarkCount": 1,
+            "sectionRect": {
+              "x": 0,
+              "y": 20.47,
+              "right": 320,
+              "bottom": 272.97,
+              "width": 320,
+              "height": 252.5
+            },
+            "h1Rect": {
+              "x": 16,
+              "y": 36.47,
+              "right": 203.98,
+              "bottom": 63.97,
+              "width": 187.98,
+              "height": 27.5
+            },
+            "h1ScrollVsClientW": [
+              188,
+              188
+            ],
+            "buttonRect": {
+              "x": 16,
+              "y": 219.97,
+              "right": 183.7,
+              "bottom": 256.97,
+              "width": 167.7,
+              "height": 37
+            },
+            "alertInfo": null,
+            "elementOverlapsCount": 0
+          },
+          "afterTab1": {
+            "scrollX": 0,
+            "scrollY": 17,
+            "activeInfo": {
+              "tag": "button",
+              "focusVisible": true,
+              "rect": {
+                "x": 16,
+                "y": 202.97,
+                "right": 183.7,
+                "bottom": 239.97,
+                "width": 167.7,
+                "height": 37
+              },
+              "ringExpand": 4,
+              "outlineContrastVsCanvas": 7.64,
+              "btnInViewport": true,
+              "ringInViewport": true,
+              "ringClippedSides": {
+                "left": false,
+                "top": false,
+                "right": false,
+                "bottom": false
+              },
+              "hit9": 9
+            },
+            "focusRingOverlaps": []
+          },
+          "tab2Tag": "body",
+          "shiftTabTag": "button",
+          "cspViolationCount": 0,
+          "pageErrors": [],
+          "consoleErrors": [],
+          "checks": {
+            "zeroHorizontalOverflow": true,
+            "singleMainLandmark": true,
+            "zeroElementOverlaps": true,
+            "tabFocusesButton": true,
+            "focusVisible": true,
+            "zeroFocusRingOverlaps": true,
+            "buttonInViewportAfterTab": true,
+            "focusRingUnclippedAfterTab": true,
+            "buttonHit9": true,
+            "noKeyboardTrap": true,
+            "zeroCspViolations": true,
+            "zeroPageAndConsoleErrors": true,
+            "h1VisibleOnInitialLoad": true
+          },
+          "passed": true
+        },
+        "zoom400_320x200": {
+          "config": {
+            "id": "zoom400_320x200",
+            "path": "/",
+            "vw": 320,
+            "vh": 200,
+            "dpr": 4,
+            "textPct": 100,
+            "mode": "top"
+          },
+          "initial": {
+            "hOverflow": 0,
+            "vOverflow": 85,
+            "mainLandmarkCount": 1,
+            "sectionRect": {
+              "x": 0,
+              "y": 16,
+              "right": 320,
+              "bottom": 268.5,
+              "width": 320,
+              "height": 252.5
+            },
+            "h1Rect": {
+              "x": 16,
+              "y": 32,
+              "right": 203.98,
+              "bottom": 59.5,
+              "width": 187.98,
+              "height": 27.5
+            },
+            "h1ScrollVsClientW": [
+              188,
+              188
+            ],
+            "buttonRect": {
+              "x": 16,
+              "y": 215.5,
+              "right": 183.7,
+              "bottom": 252.5,
+              "width": 167.7,
+              "height": 37
+            },
+            "alertInfo": null,
+            "elementOverlapsCount": 0
+          },
+          "afterTab1": {
+            "scrollX": 0,
+            "scrollY": 85,
+            "activeInfo": {
+              "tag": "button",
+              "focusVisible": true,
+              "rect": {
+                "x": 16,
+                "y": 130.5,
+                "right": 183.7,
+                "bottom": 167.5,
+                "width": 167.7,
+                "height": 37
+              },
+              "ringExpand": 4,
+              "outlineContrastVsCanvas": 7.64,
+              "btnInViewport": true,
+              "ringInViewport": true,
+              "ringClippedSides": {
+                "left": false,
+                "top": false,
+                "right": false,
+                "bottom": false
+              },
+              "hit9": 9
+            },
+            "focusRingOverlaps": []
+          },
+          "tab2Tag": "body",
+          "shiftTabTag": "button",
+          "cspViolationCount": 0,
+          "pageErrors": [],
+          "consoleErrors": [],
+          "checks": {
+            "zeroHorizontalOverflow": true,
+            "singleMainLandmark": true,
+            "zeroElementOverlaps": true,
+            "tabFocusesButton": true,
+            "focusVisible": true,
+            "zeroFocusRingOverlaps": true,
+            "buttonInViewportAfterTab": true,
+            "focusRingUnclippedAfterTab": true,
+            "buttonHit9": true,
+            "noKeyboardTrap": true,
+            "zeroCspViolations": true,
+            "zeroPageAndConsoleErrors": true,
+            "h1VisibleOnInitialLoad": true
+          },
+          "passed": true
+        },
+        "zoom400_text200_320x256": {
+          "config": {
+            "id": "zoom400_text200_320x256",
+            "path": "/",
+            "vw": 320,
+            "vh": 256,
+            "dpr": 1,
+            "textPct": 200,
+            "mode": "top"
+          },
+          "initial": {
+            "hOverflow": 0,
+            "vOverflow": 439,
+            "mainLandmarkCount": 1,
+            "sectionRect": {
+              "x": 0,
+              "y": 20.47,
+              "right": 320,
+              "bottom": 674.47,
+              "width": 320,
+              "height": 654
+            },
+            "h1Rect": {
+              "x": 16,
+              "y": 36.47,
+              "right": 304,
+              "bottom": 146.47,
+              "width": 288,
+              "height": 110
+            },
+            "h1ScrollVsClientW": [
+              288,
+              288
+            ],
+            "buttonRect": {
+              "x": 16,
+              "y": 566.47,
+              "right": 304,
+              "bottom": 658.47,
+              "width": 288,
+              "height": 92
+            },
+            "alertInfo": null,
+            "elementOverlapsCount": 0
+          },
+          "afterTab1": {
+            "scrollX": 0,
+            "scrollY": 439,
+            "activeInfo": {
+              "tag": "button",
+              "focusVisible": true,
+              "rect": {
+                "x": 16,
+                "y": 127.47,
+                "right": 304,
+                "bottom": 219.47,
+                "width": 288,
+                "height": 92
+              },
+              "ringExpand": 4,
+              "outlineContrastVsCanvas": 7.64,
+              "btnInViewport": true,
+              "ringInViewport": true,
+              "ringClippedSides": {
+                "left": false,
+                "top": false,
+                "right": false,
+                "bottom": false
+              },
+              "hit9": 9
+            },
+            "focusRingOverlaps": []
+          },
+          "tab2Tag": "body",
+          "shiftTabTag": "button",
+          "cspViolationCount": 0,
+          "pageErrors": [],
+          "consoleErrors": [],
+          "checks": {
+            "zeroHorizontalOverflow": true,
+            "singleMainLandmark": true,
+            "zeroElementOverlaps": true,
+            "tabFocusesButton": true,
+            "focusVisible": true,
+            "zeroFocusRingOverlaps": true,
+            "buttonInViewportAfterTab": true,
+            "focusRingUnclippedAfterTab": true,
+            "buttonHit9": true,
+            "noKeyboardTrap": true,
+            "zeroCspViolations": true,
+            "zeroPageAndConsoleErrors": true
+          },
+          "passed": true
+        },
+        "error_alert_320x256": {
+          "config": {
+            "id": "error_alert_320x256",
+            "path": "/callback?error=access_denied&state=invalid",
+            "vw": 320,
+            "vh": 256,
+            "dpr": 4,
+            "textPct": 100,
+            "mode": "top"
+          },
+          "initial": {
+            "hOverflow": 0,
+            "vOverflow": 119,
+            "mainLandmarkCount": 1,
+            "sectionRect": {
+              "x": 0,
+              "y": 20.47,
+              "right": 320,
+              "bottom": 354.97,
+              "width": 320,
+              "height": 334.5
+            },
+            "h1Rect": {
+              "x": 16,
+              "y": 36.47,
+              "right": 203.98,
+              "bottom": 63.97,
+              "width": 187.98,
+              "height": 27.5
+            },
+            "h1ScrollVsClientW": [
+              188,
+              188
+            ],
+            "buttonRect": {
+              "x": 16,
+              "y": 301.97,
+              "right": 183.7,
+              "bottom": 338.97,
+              "width": 167.7,
+              "height": 37
+            },
+            "alertInfo": {
+              "role": "alert",
+              "text": "로그인 요청이 없거나 만료됐습니다. 다시 로그인하세요.",
+              "rect": {
+                "x": 16,
+                "y": 219.97,
+                "right": 304,
+                "bottom": 289.97,
+                "width": 288,
+                "height": 70
+              },
+              "backgroundColor": "rgb(59, 18, 25)",
+              "borderTopWidth": "1px",
+              "borderTopColor": "rgb(248, 113, 113)",
+              "contrastFgBg": 11.28
+            },
+            "elementOverlapsCount": 0
+          },
+          "afterTab1": {
+            "scrollX": 0,
+            "scrollY": 119,
+            "activeInfo": {
+              "tag": "button",
+              "focusVisible": true,
+              "rect": {
+                "x": 16,
+                "y": 182.97,
+                "right": 183.7,
+                "bottom": 219.97,
+                "width": 167.7,
+                "height": 37
+              },
+              "ringExpand": 4,
+              "outlineContrastVsCanvas": 7.64,
+              "btnInViewport": true,
+              "ringInViewport": true,
+              "ringClippedSides": {
+                "left": false,
+                "top": false,
+                "right": false,
+                "bottom": false
+              },
+              "hit9": 9
+            },
+            "focusRingOverlaps": []
+          },
+          "tab2Tag": "body",
+          "shiftTabTag": "button",
+          "cspViolationCount": 0,
+          "pageErrors": [],
+          "consoleErrors": [],
+          "checks": {
+            "zeroHorizontalOverflow": true,
+            "singleMainLandmark": true,
+            "zeroElementOverlaps": true,
+            "tabFocusesButton": true,
+            "focusVisible": true,
+            "zeroFocusRingOverlaps": true,
+            "buttonInViewportAfterTab": true,
+            "focusRingUnclippedAfterTab": true,
+            "buttonHit9": true,
+            "noKeyboardTrap": true,
+            "zeroCspViolations": true,
+            "zeroPageAndConsoleErrors": true,
+            "errorAlertStyledAndAccessible": true
+          },
+          "passed": true
+        },
+        "flush_bottom_focus_320x256": {
+          "config": {
+            "id": "flush_bottom_focus_320x256",
+            "path": "/callback?error=access_denied&state=invalid",
+            "vw": 320,
+            "vh": 256,
+            "dpr": 4,
+            "textPct": 100,
+            "mode": "flush_bottom"
+          },
+          "initial": {
+            "hOverflow": 0,
+            "vOverflow": 119,
+            "mainLandmarkCount": 1,
+            "sectionRect": {
+              "x": 0,
+              "y": 20.47,
+              "right": 320,
+              "bottom": 354.97,
+              "width": 320,
+              "height": 334.5
+            },
+            "h1Rect": {
+              "x": 16,
+              "y": 36.47,
+              "right": 203.98,
+              "bottom": 63.97,
+              "width": 187.98,
+              "height": 27.5
+            },
+            "h1ScrollVsClientW": [
+              188,
+              188
+            ],
+            "buttonRect": {
+              "x": 16,
+              "y": 301.97,
+              "right": 183.7,
+              "bottom": 338.97,
+              "width": 167.7,
+              "height": 37
+            },
+            "alertInfo": {
+              "role": "alert",
+              "text": "로그인 요청이 없거나 만료됐습니다. 다시 로그인하세요.",
+              "rect": {
+                "x": 16,
+                "y": 219.97,
+                "right": 304,
+                "bottom": 289.97,
+                "width": 288,
+                "height": 70
+              },
+              "backgroundColor": "rgb(59, 18, 25)",
+              "borderTopWidth": "1px",
+              "borderTopColor": "rgb(248, 113, 113)",
+              "contrastFgBg": 11.28
+            },
+            "elementOverlapsCount": 0
+          },
+          "afterTab1": {
+            "scrollX": 0,
+            "scrollY": 99,
+            "activeInfo": {
+              "tag": "button",
+              "focusVisible": true,
+              "rect": {
+                "x": 16,
+                "y": 202.97,
+                "right": 183.7,
+                "bottom": 239.97,
+                "width": 167.7,
+                "height": 37
+              },
+              "ringExpand": 4,
+              "outlineContrastVsCanvas": 7.64,
+              "btnInViewport": true,
+              "ringInViewport": true,
+              "ringClippedSides": {
+                "left": false,
+                "top": false,
+                "right": false,
+                "bottom": false
+              },
+              "hit9": 9
+            },
+            "focusRingOverlaps": []
+          },
+          "tab2Tag": "body",
+          "shiftTabTag": "button",
+          "cspViolationCount": 0,
+          "pageErrors": [],
+          "consoleErrors": [],
+          "checks": {
+            "zeroHorizontalOverflow": true,
+            "singleMainLandmark": true,
+            "zeroElementOverlaps": true,
+            "tabFocusesButton": true,
+            "focusVisible": true,
+            "zeroFocusRingOverlaps": true,
+            "buttonInViewportAfterTab": true,
+            "focusRingUnclippedAfterTab": true,
+            "buttonHit9": true,
+            "noKeyboardTrap": true,
+            "zeroCspViolations": true,
+            "zeroPageAndConsoleErrors": true,
+            "errorAlertStyledAndAccessible": true
+          },
+          "passed": true
+        }
+      },
+      "normalLoginInitiation": {
+        "authorizeRequest": {
+          "path": "/realms/saintvision/protocol/openid-connect/auth",
+          "clientId": "sv-portal",
+          "responseType": "code",
+          "codeChallengeMethod": "S256",
+          "hasCodeChallenge": true,
+          "hasState": true,
+          "hasNonce": true,
+          "redirectUri": "http://127.0.0.1:49999/callback"
+        },
+        "passed": true
+      },
+      "passed": true
+    },
+    "webkit": {
+      "browser": "webkit",
+      "status": "not_installed",
+      "engine": "webkit",
+      "driver": "playwright-webkit"
+    }
+  }
+}
