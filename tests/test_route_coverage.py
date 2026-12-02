@@ -518,3 +518,188 @@ def test_release_manifest_reader_routes_are_served_and_read_only() -> None:
     app_source = (root / "src/saintvision/api/app.py").read_text("utf-8")
     assert "release_manifests as release_manifests_router" in app_source
     assert "include_router(release_manifests_router.router)" in app_source
+
+
+# --- VF-CX-01: routes added by ``module.register(router)`` and the client-only shape ---
+
+
+def _write_registering_package(root: Path, *, call_register: bool = True) -> None:
+    """The ``saintvision.api.v1.projects`` shape: a prefixed router in one file,
+    ``add_api_route`` with module constants in a sibling that never sees the prefix."""
+    package = root / "api"
+    package.mkdir()
+    (package / "versions.py").write_text(
+        "from fastapi import APIRouter\n"
+        'BASE = "/projects/{project_id}/models/{model_id}"\n'
+        'REGISTER_PATH = BASE + "/versions"\n'
+        'VERIFY_PATH = (\n    REGISTER_PATH + "/{version}/verify"\n)\n'
+        "def register(router: APIRouter) -> None:\n"
+        "    router.add_api_route(REGISTER_PATH, lambda: {}, methods=['POST'])\n"
+        "    router.add_api_route(path=VERIFY_PATH, endpoint=lambda: {}, methods=['POST'])\n",
+        encoding="utf-8",
+    )
+    (package / "projects.py").write_text(
+        "from fastapi import APIRouter\n"
+        'router = APIRouter(prefix="/v1", tags=["projects"])\n'
+        "from . import versions\n"
+        + ("versions.register(router)\n" if call_register else "")
+        + '@router.get("/projects")\n'
+        "def list_projects():\n    return []\n",
+        encoding="utf-8",
+    )
+
+
+def _run(monkeypatch, capsys, served: Path, client: Path) -> tuple[int, dict]:
+    import json
+    import route_coverage
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["route_coverage.py", "--served", str(served), "--client", str(client), "--json"],
+    )
+    code = route_coverage.main()
+    return code, json.loads(capsys.readouterr().out)
+
+
+def test_routes_added_by_register_are_served_with_the_callers_prefix(tmp_path, monkeypatch, capsys):
+    """Before VF-CX-01 these two were reported unserved: the decorator regex never
+    sees ``add_api_route``, the constant, or the ``/v1`` prefix held by the caller."""
+    from route_coverage import scan_served
+
+    (tmp_path / "srv").mkdir()
+    _write_registering_package(tmp_path / "srv")
+    routes = scan_served(tmp_path / "srv")
+    assert {
+        "/v1/projects",
+        "/v1/projects/{}/models/{}/versions",
+        "/v1/projects/{}/models/{}/versions/{}/verify",
+    } <= routes
+    # The unprefixed constant is not itself a route.
+    assert "/projects/{}/models/{}/versions" not in routes
+
+    client = tmp_path / "web"
+    client.mkdir()
+    (client / "api.ts").write_text(
+        "fetch(`/v1/projects/${p}/models/${m}/versions`);"
+        "fetch(`/v1/projects/${p}/models/${m}/versions/${v}/verify`);",
+        encoding="utf-8",
+    )
+    code, report = _run(monkeypatch, capsys, tmp_path / "srv", client)
+    assert (code, report["unserved"], report["unresolvedRegistrations"]) == (0, [], [])
+
+
+def test_a_path_the_registering_module_does_not_declare_still_fails(tmp_path, monkeypatch, capsys):
+    (tmp_path / "srv").mkdir()
+    _write_registering_package(tmp_path / "srv")
+    client = tmp_path / "web"
+    client.mkdir()
+    (client / "api.ts").write_text(
+        "fetch(`/v1/projects/${p}/models/${m}/versions`);"
+        "fetch(`/v1/projects/${p}/models/${m}/versions/${v}/release`);",
+        encoding="utf-8",
+    )
+    code, report = _run(monkeypatch, capsys, tmp_path / "srv", client)
+    assert code == 1
+    assert report["unserved"] == ["/v1/projects/{}/models/{}/versions/{}/release"]
+    assert report["clientDynamic"] == {}
+
+
+def test_a_register_function_nobody_calls_serves_nothing(tmp_path, monkeypatch, capsys):
+    """Declaring ``register`` is not registering: without the caller's
+    ``versions.register(router)`` the real router has no such route."""
+    (tmp_path / "srv").mkdir()
+    _write_registering_package(tmp_path / "srv", call_register=False)
+    client = tmp_path / "web"
+    client.mkdir()
+    (client / "api.ts").write_text("fetch(`/v1/projects/${p}/models/${m}/versions`);", encoding="utf-8")
+    code, report = _run(monkeypatch, capsys, tmp_path / "srv", client)
+    assert code == 1
+    assert report["unserved"] == ["/v1/projects/{}/models/{}/versions"]
+
+
+def test_an_unresolvable_registration_is_reported_and_not_credited(tmp_path, monkeypatch, capsys):
+    package = tmp_path / "srv" / "api"
+    package.mkdir(parents=True)
+    (package / "dyn.py").write_text(
+        "def path():\n    return '/projects/{project_id}/dynamic'\n"
+        "def register(router):\n    router.add_api_route(path(), lambda: {})\n",
+        encoding="utf-8",
+    )
+    (package / "projects.py").write_text(
+        "from fastapi import APIRouter\n"
+        'router = APIRouter(prefix="/v1")\n'
+        "from . import dyn\n"
+        "dyn.register(router)\n",
+        encoding="utf-8",
+    )
+    client = tmp_path / "web"
+    client.mkdir()
+    (client / "api.ts").write_text("fetch(`/v1/projects/${p}/dynamic`);", encoding="utf-8")
+    code, report = _run(monkeypatch, capsys, tmp_path / "srv", client)
+    assert code == 1
+    assert report["unserved"] == ["/v1/projects/{}/dynamic"]
+    assert len(report["unresolvedRegistrations"]) == 1
+    assert report["unresolvedRegistrations"][0].endswith("dyn.py:4")
+
+
+def test_a_final_hole_selecting_served_actions_is_client_only_not_unserved(tmp_path, monkeypatch, capsys):
+    """``/v1/nodes/${id}/${targetAction}`` (AdminSecurityConsole) is a shape only
+    the client builds. It is listed with the routes it can select, apart from
+    ``unserved``."""
+    srv = tmp_path / "srv"
+    srv.mkdir()
+    (srv / "app.py").write_text(
+        '@api.post("/v1/nodes/{node_id}/drain")\n'
+        '@api.post("/v1/nodes/{node_id}/resume")\n',
+        encoding="utf-8",
+    )
+    client = tmp_path / "web"
+    client.mkdir()
+    (client / "c.ts").write_text(
+        "const endpoint = `/v1/nodes/${encodeURIComponent(nodeId)}/${targetAction}`;",
+        encoding="utf-8",
+    )
+    code, report = _run(monkeypatch, capsys, srv, client)
+    assert code == 0
+    assert report["unserved"] == []
+    assert report["clientDynamic"] == {
+        "/v1/nodes/{}/{}": ["/v1/nodes/{}/drain", "/v1/nodes/{}/resume"]
+    }
+
+
+@pytest.mark.parametrize(
+    "declared",
+    [
+        [],  # nothing to select
+        ['@api.get("/v1/runs/active")'],  # one literal: a missing /v1/runs/{id}, not a selector
+    ],
+)
+def test_a_final_hole_without_two_literal_candidates_still_fails(tmp_path, monkeypatch, capsys, declared):
+    srv = tmp_path / "srv"
+    srv.mkdir()
+    (srv / "app.py").write_text("\n".join(declared) + "\n", encoding="utf-8")
+    client = tmp_path / "web"
+    client.mkdir()
+    (client / "c.ts").write_text("fetch(`/v1/runs/${runId}`);", encoding="utf-8")
+    code, report = _run(monkeypatch, capsys, srv, client)
+    assert code == 1
+    assert report["unserved"] == ["/v1/runs/{}"]
+    assert report["clientDynamic"] == {}
+
+
+def test_static_registration_matches_the_real_projects_router() -> None:
+    """The resolution is checked against the router ``BusinessDispatch`` actually
+    reads, so a new ``register`` form cannot silently drop out of the count."""
+    from route_coverage import _ModuleRoutes, registered_by_call
+
+    from saintvision.api.v1 import projects
+
+    root = Path(__file__).resolve().parents[1] / "src" / "saintvision" / "api" / "v1"
+    real = {normalise(route.path) for route in projects.router.routes}
+    modules = {path: _ModuleRoutes(path, path.read_text("utf-8")) for path in root.glob("*.py")}
+    registered, unresolved = registered_by_call(modules)
+    decorated = served_routes((root / "projects.py").read_text("utf-8"))
+    assert unresolved == []
+    assert real == decorated | registered
+    assert registered <= real

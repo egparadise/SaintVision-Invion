@@ -25,6 +25,7 @@ that its response is what the screen expects.
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import re
 from pathlib import Path
@@ -206,13 +207,169 @@ def client_paths(text: str) -> set[str]:
     }
 
 
-def scan_served(root: Path) -> set[str]:
+#: Router methods that register a route without a decorator.
+_REGISTER_METHODS = {"add_api_route", "add_api_websocket_route"}
+
+
+def _string_value(node: ast.AST, constants: dict[str, str]) -> str | None:
+    """A module-level path expression: a literal, a name, or ``a + b`` of those."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.Name):
+        return constants.get(node.id)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left = _string_value(node.left, constants)
+        right = _string_value(node.right, constants)
+        return None if left is None or right is None else left + right
+    return None
+
+
+class _ModuleRoutes:
+    """What one module registers through ``add_api_route`` instead of a decorator.
+
+    Card VF-CX-01 found the source scan reporting twelve served business routes as
+    unserved: ``saintvision.api.v1.projects`` builds ``APIRouter(prefix="/v1")``
+    and calls ``model_versions.register(router)``, whose body is
+    ``router.add_api_route(REGISTER_PATH, ...)`` with ``REGISTER_PATH`` a module
+    constant. The decorator regex sees none of that. The real router does.
+    """
+
+    def __init__(self, path: Path, text: str) -> None:
+        self.path = path
+        self.constants: dict[str, str] = {}
+        self.prefixes: dict[str, str] = {}
+        #: Paths registered on a module-level router, prefix applied.
+        self.direct: set[str] = set()
+        #: function name -> unprefixed paths it adds to the router it is given.
+        self.deferred: dict[str, set[str]] = {}
+        #: (sibling module, function, router name) calls made at module level.
+        self.calls: list[tuple[str, str, str]] = []
+        #: ``file:line`` of registrations whose path could not be resolved.
+        self.unresolved: list[str] = []
+        try:
+            tree = ast.parse(text)
+        except SyntaxError:
+            return
+        siblings = set()
+        for node in tree.body:
+            if isinstance(node, ast.ImportFrom) and node.level == 1 and node.module is None:
+                siblings.update(alias.asname or alias.name for alias in node.names)
+            target, value = None, None
+            if isinstance(node, ast.Assign) and len(node.targets) == 1:
+                target, value = node.targets[0], node.value
+            elif isinstance(node, ast.AnnAssign) and node.value is not None:
+                target, value = node.target, node.value
+            if not isinstance(target, ast.Name):
+                continue
+            text_value = _string_value(value, self.constants)
+            if text_value is not None:
+                self.constants[target.id] = text_value
+            elif (isinstance(value, ast.Call) and getattr(value.func, "id", getattr(value.func, "attr", None)) == "APIRouter"):
+                prefix = ""
+                for keyword in value.keywords:
+                    if keyword.arg == "prefix":
+                        prefix = _string_value(keyword.value, self.constants) or ""
+                self.prefixes[target.id] = prefix
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                params = {arg.arg for arg in node.args.args}
+                for call in ast.walk(node):
+                    receiver = self._registration_receiver(call)
+                    if receiver in params:
+                        path_value = self._registered_path(call)
+                        if path_value is not None:
+                            self.deferred.setdefault(node.name, set()).add(path_value)
+            elif isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
+                call = node.value
+                receiver = self._registration_receiver(call)
+                if receiver in self.prefixes:
+                    path_value = self._registered_path(call)
+                    if path_value is not None:
+                        self.direct.add(normalise(self.prefixes[receiver] + path_value))
+                elif (isinstance(call.func, ast.Attribute)
+                      and isinstance(call.func.value, ast.Name)
+                      and call.func.value.id in siblings
+                      and len(call.args) == 1
+                      and isinstance(call.args[0], ast.Name)
+                      and call.args[0].id in self.prefixes):
+                    self.calls.append((call.func.value.id, call.func.attr, call.args[0].id))
+
+    @staticmethod
+    def _registration_receiver(node: ast.AST) -> str | None:
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr in _REGISTER_METHODS
+                and isinstance(node.func.value, ast.Name)):
+            return node.func.value.id
+        return None
+
+    def _registered_path(self, call: ast.Call) -> str | None:
+        expr = call.args[0] if call.args else next(
+            (k.value for k in call.keywords if k.arg == "path"), None)
+        value = None if expr is None else _string_value(expr, self.constants)
+        if value is None:
+            self.unresolved.append(f"{self.path}:{call.lineno}")
+        return value
+
+
+def registered_by_call(modules: dict[Path, "_ModuleRoutes"]) -> tuple[set[str], list[str]]:
+    """Routes added by ``module.register(router)``, resolved across sibling files."""
     routes: set[str] = set()
+    for info in modules.values():
+        routes |= info.direct
+        for sibling, function, router in info.calls:
+            callee = modules.get(info.path.parent / f"{sibling}.py")
+            for path_value in (callee.deferred.get(function, ()) if callee else ()):
+                routes.add(normalise(info.prefixes[router] + path_value))
+    unresolved = sorted(item for info in modules.values() for item in info.unresolved)
+    return routes, unresolved
+
+
+def scan_served(root: Path, unresolved: list[str] | None = None) -> set[str]:
+    routes: set[str] = set()
+    modules: dict[Path, _ModuleRoutes] = {}
     for path in root.rglob("*.py"):
         if any(part in {".work", "node_modules", "__pycache__"} for part in path.parts):
             continue
-        routes |= served_routes(path.read_text(encoding="utf-8", errors="replace"))
-    return routes
+        text = path.read_text(encoding="utf-8", errors="replace")
+        routes |= served_routes(text)
+        # Callers hold the prefixed router; callees hold the registrations.
+        if "APIRouter" in text or any(method in text for method in _REGISTER_METHODS):
+            modules[path] = _ModuleRoutes(path, text)
+    # Callers import their registering siblings; parse those too.
+    for info in list(modules.values()):
+        for sibling, _, _ in info.calls:
+            sibling_path = info.path.parent / f"{sibling}.py"
+            if sibling_path not in modules and sibling_path.is_file():
+                modules[sibling_path] = _ModuleRoutes(
+                    sibling_path, sibling_path.read_text(encoding="utf-8", errors="replace"))
+    registered, missed = registered_by_call(modules)
+    if unresolved is not None:
+        unresolved.extend(missed)
+    return routes | registered
+
+
+def client_dynamic_candidates(path: str, served: set[str]) -> list[str]:
+    """Served routes a client path with a *final* template hole may resolve to.
+
+    ``/v1/nodes/${id}/${targetAction}`` normalises to ``/v1/nodes/{}/{}``. That is a
+    shape only the client builds -- the action is chosen at run time -- not a route
+    anyone declares. It is reported apart from ``unserved`` only when at least two
+    served routes with *different literal* final segments fit it, i.e. the hole
+    selects among real routes. One or zero candidates stays unserved: a lone
+    ``/v1/runs/{}`` against a served ``/v1/runs/active`` is a missing route, not a
+    selector.
+    """
+    segments = path.split("/")
+    if segments[-1] != "{}":
+        return []
+    matches = []
+    for route in served:
+        other = route.split("/")
+        if len(other) != len(segments) or other[-1] == "{}":
+            continue
+        if all(a == b or a == "{}" for a, b in zip(segments[:-1], other[:-1])):
+            matches.append(route)
+    return sorted(matches) if len({m.split("/")[-1] for m in matches}) >= 2 else []
 
 
 def scan_client(root: Path) -> set[str]:
@@ -244,11 +401,19 @@ def main() -> int:
             # Configuration/database failures can contain private file names or
             # credentials. Never print them or fall back to source-tree scans.
             parser.exit(2, 'Configured factory validation failed; no source fallback performed.\n')
-    else:
-        per_tree = {str(root): scan_served(root) for root in args.served}
+    unresolved: list[str] = []
+    if not args.configured_surface:
+        per_tree = {str(root): scan_served(root, unresolved) for root in args.served}
     served = set().union(*per_tree.values()) if per_tree else set()
     wanted = scan_client(args.client)
-    missing = sorted(wanted - served)
+    client_dynamic = {}
+    missing = []
+    for path in sorted(wanted - served):
+        candidates = client_dynamic_candidates(path, served)
+        if candidates:
+            client_dynamic[path] = candidates
+        else:
+            missing.append(path)
     exit_code = 2 if not wanted else (1 if missing else 0)
 
     if args.json:
@@ -258,6 +423,8 @@ def main() -> int:
                 "clientPaths": sorted(wanted),
                 "assessment": "inconclusive-no-client-paths" if not wanted else "compared",
                 "unserved": missing,
+                "clientDynamic": client_dynamic,
+                "unresolvedRegistrations": unresolved,
                 "measurement": "configured-factory" if args.configured_surface else "source-declarations",
                 "operationalAcceptanceAssessed": False,
                 "limitations": LIMITATION,
@@ -273,6 +440,14 @@ def main() -> int:
     print(f"  {len(missing):4} unserved\n")
     for path in missing:
         print(f"    {path}")
+    if client_dynamic:
+        print(f"\n  {len(client_dynamic):4} client-only shapes (final hole selects a served route)")
+        for path, candidates in client_dynamic.items():
+            print(f"    {path}  ->  {', '.join(candidates)}")
+    if unresolved:
+        print(f"\n  {len(unresolved):4} registrations whose path could not be resolved statically")
+        for item in unresolved:
+            print(f"    {item}")
     if not wanted:
         print('INCONCLUSIVE: no client paths discovered; coverage was not assessed.')
     print('\n' + LIMITATION)
