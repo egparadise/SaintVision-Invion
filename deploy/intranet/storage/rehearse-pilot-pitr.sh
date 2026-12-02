@@ -213,10 +213,10 @@ docker run --rm \
   "$POSTGRES_IMAGE" \
   /bin/sh -ceu '. /run/secrets/source.env; export PGPASSWORD="$POSTGRES_PASSWORD"; exec pg_basebackup -h "$1" -p "$2" -U "$POSTGRES_USER" -D /work/backups/base-'"$RUN_ID"' -Fp -X stream -c fast -l card151-'"$RUN_ID"'' shell "$SOURCE_HOST" "$SOURCE_PORT"
 
-BEFORE_TIME="$(source_psql "$DB" -At -c "INSERT INTO public.card151_pitr_marker(label) VALUES ('before') RETURNING committed_at AT TIME ZONE 'UTC'")"
+BEFORE_TIME="$(source_psql "$DB" -qAt -c "INSERT INTO public.card151_pitr_marker(label) VALUES ('before') RETURNING committed_at AT TIME ZONE 'UTC'")"
 TARGET_TIME="$(source_psql "$DB" -At -c "SELECT clock_timestamp() AT TIME ZONE 'UTC'")"
 sleep 1
-AFTER_TIME="$(source_psql "$DB" -At -c "INSERT INTO public.card151_pitr_marker(label) VALUES ('after') RETURNING committed_at AT TIME ZONE 'UTC'")"
+AFTER_TIME="$(source_psql "$DB" -qAt -c "INSERT INTO public.card151_pitr_marker(label) VALUES ('after') RETURNING committed_at AT TIME ZONE 'UTC'")"
 before_segments="$(find "$ARCHIVE" -maxdepth 1 -type f -name '????????????????????????' | wc -l)"
 source_psql postgres -At -c 'SELECT pg_switch_wal()' >/dev/null
 attempt=0

@@ -168,3 +168,14 @@ def test_pitr_rebuilds_the_empty_directories_object_storage_drops():
     assert "downloaded directory tree differs from the source tree" in script
     assert "directory manifest entry is outside backups/ and wal/" in script
     assert '"directoryTreeRebuiltAndMatched": True' in script
+
+
+def test_pitr_marker_timestamps_are_read_without_the_insert_command_tag():
+    """Hosted run 46823642467: the target-time restore held only `before` and promoted,
+    then the report crashed on '...094636\nINSERT 0 1' -- `psql -At` still prints the
+    INSERT ... RETURNING command tag unless -q is given."""
+    script = (BUNDLE / "rehearse-pilot-pitr.sh").read_text(encoding="utf-8")
+    inserts = [line for line in script.splitlines() if "RETURNING committed_at" in line]
+    assert len(inserts) == 2
+    for line in inserts:
+        assert 'source_psql "$DB" -qAt -c' in line
