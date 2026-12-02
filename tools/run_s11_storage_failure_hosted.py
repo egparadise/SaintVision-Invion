@@ -367,7 +367,10 @@ class _FaultTransport:
             raise RuntimeError("fault setup could not publish the alternate object")
         if self.mode == "timeout-after-different-byte":
             raise TimeoutError("injected ambiguous PUT")
-        return HttpResponse(200, {}, b"")
+        # success-partial: the provider acknowledges the product's request for
+        # the generation it stored, so its response headers (ETag and, in a
+        # versioned bucket, x-amz-version-id) belong to that acknowledgement.
+        return HttpResponse(200, response.headers, b"")
 
 
 class _CountingTransport:

@@ -13,6 +13,9 @@ from .s3_client import S3Client
 _SEGMENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 _PROVIDER_ID = re.compile(r"[a-z0-9][a-z0-9.-]{0,63}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
+# Opaque provider version ids (AWS: up to 1024 URL-safe bytes, MinIO: UUIDs).
+_VERSION_ID = re.compile(r"[A-Za-z0-9._+/=-]{1,1024}")
+_DECIMAL = re.compile(r"(0|[1-9][0-9]{0,15})")
 _NAMESPACES = frozenset({"objects", "run-outputs", "workspace-outputs", "checkpoints"})
 _RESERVED_PROVIDER_IDS = frozenset({"local-bounded-v1"})
 
@@ -118,10 +121,13 @@ class S3Objects:
     def put(self, locator, body, expected_sha256):
         key = self._key(locator)
         self._expected(body, expected_sha256)
+        generation = None
         try:
             response = self.client.put(key, body, expected_sha256)
             published = response.status in {200, 201, 204}
             ambiguous = response.status in {409, 412} or response.status >= 500
+            if published:
+                generation = response.headers.get("x-amz-version-id")
         except Exception:
             published = False
             ambiguous = True
@@ -143,7 +149,63 @@ class S3Objects:
             return
         if not published:
             raise DomainError("STORE-0005", "Immutable object already differs", 409)
+        # The fault stays visible whether or not the own generation is removed.
+        self._remove_own_corrupt_generation(key, generation, body, expected_sha256)
         raise DomainError("VERIFY-0010", "Stored object checksum differs", 422)
+
+    def _remove_own_corrupt_generation(self, key, generation, body, expected_sha256):
+        """Remove the corrupt generation this request created, and nothing else.
+
+        Ownership: only an acknowledged create-only PUT that returned a
+        concrete S3 version id identifies a generation owned by this request.
+        A version is immutable and never reassigned, so a later writer,
+        including one with identical bytes and ETag or one that follows
+        another actor's delete, always holds a different version and cannot be
+        addressed.  Without versioning (no id, or the shared ``null`` id of an
+        unversioned or suspended bucket) there is no such identity.
+
+        Durable corruption: a differing body or missing metadata in a read is
+        not proof, because the read itself can be truncated or stripped in
+        transit while the stored generation is intact.  Removal therefore
+        needs the provider's own record of the stored size (HEAD of that
+        exact version) to differ from the expected size, and an independent
+        read of that version to return exactly that many bytes.  Corruption
+        that keeps the size, or any unavailable, inconsistent or unconfirmed
+        answer, abstains and leaves the residue as an honest finding.
+        """
+
+        if (
+            not isinstance(generation, str)
+            or not _VERSION_ID.fullmatch(generation)
+            or generation == "null"
+        ):
+            return
+        try:
+            meta = self.client.head(key, version_id=generation)
+        except Exception:
+            return
+        stored_size = meta.headers.get("content-length", "")
+        if (
+            meta.status != 200
+            or meta.headers.get("x-amz-version-id") != generation
+            or not _DECIMAL.fullmatch(stored_size)
+            or int(stored_size) == len(body)
+        ):
+            return
+        try:
+            own = self.client.get(key, version_id=generation)
+        except Exception:
+            return
+        if (
+            own.status != 200
+            or own.headers.get("x-amz-version-id") != generation
+            or len(own.body) != int(stored_size)
+        ):
+            return
+        try:
+            self.client.delete(key, version_id=generation)
+        except Exception:
+            return
 
     def get(self, locator, expected_sha256, expected_size):
         key = self._key(locator)
