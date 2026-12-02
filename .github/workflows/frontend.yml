@@ -510,7 +510,7 @@ jobs:
                   for row in doc["verifiedAttestations"]:
                       cert = row["attestation"]["bundle"]["verificationMaterial"]["certificate"]
                       assert cert["rawBytes"]["redacted"] is True
-                      assert row["attestation"]["dsseEnvelope"]["payload"]["redacted"] is True
+                      assert row["attestation"]["bundle"]["dsseEnvelope"]["payload"]["redacted"] is True
           print("manifest.json written and redaction self-check passed.")
           PYEOF
 
