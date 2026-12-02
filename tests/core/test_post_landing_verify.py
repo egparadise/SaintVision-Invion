@@ -1314,3 +1314,113 @@ def test_the_real_workflow_directory_has_no_shape_this_check_refuses():
     """The repository's own files must all be decidable, or the ratchet is not running."""
     found = push_triggered_workflows(DEFAULT_REF)
     assert found, "the ratchet found no push-triggered workflow at all, which cannot be right"
+
+
+# --- a job gated on a dispatch input the tool never passes (c89cbdce) -----------------
+
+
+ATTEST = "attest-portal-release"
+
+
+def _with_extra_job(runs, views, workflow, name, conclusion):
+    views[runs[workflow][0]["databaseId"]]["jobs"].append({"name": name, "conclusion": conclusion})
+
+
+def test_a_skipped_release_attestation_does_not_fail_the_frontend_lane():
+    """c89cbdce added release signing to frontend.yml, gated on a `release_id` input.
+
+    The landing push passes no inputs and this tool's dispatch passes only `correlation_id`,
+    so every landing run reports that job `skipped`. Before `skippableJobs`, that alone made
+    the frontend lane MEASURED_FAIL with every real job green.
+    """
+    runs, views = push_world()
+    _with_extra_job(runs, views, "frontend.yml", ATTEST, "skipped")
+    observations, _ = go(FakeRunner(runs=runs, views=views))
+    frontend = observations["frontend"]
+    assert frontend["status"] == "MEASURED_PASS", frontend
+    assert frontend["skippedByDesign"] == [ATTEST]
+    assert frontend["jobConclusions"][ATTEST] == "skipped", "the skip is recorded, not hidden"
+
+
+@pytest.mark.parametrize("conclusion", ["failure", "cancelled", "timed_out", "None"])
+def test_a_release_attestation_that_ran_and_did_not_succeed_still_fails(conclusion):
+    """Only `skipped` is allowed: a signing job that ran must have succeeded."""
+    runs, views = push_world()
+    _with_extra_job(runs, views, "frontend.yml", ATTEST, conclusion)
+    observations, _ = go(FakeRunner(runs=runs, views=views))
+    assert observations["frontend"]["status"] == "MEASURED_FAIL"
+    assert observations["frontend"]["jobsNotPassed"] == {ATTEST: conclusion}
+
+
+def test_a_skipped_required_frontend_job_still_fails_beside_a_skippable_one():
+    runs, views = push_world(skip="frontend")
+    _with_extra_job(runs, views, "frontend.yml", ATTEST, "skipped")
+    observations, _ = go(FakeRunner(runs=runs, views=views))
+    assert observations["frontend"]["status"] == "MEASURED_FAIL"
+    # The excused skip is not what failed the lane; the required job's skip is.
+    assert observations["frontend"]["skippedJobs"] == ["frontend"]
+    assert "frontend" in observations["frontend"]["jobsNotPassed"]
+
+
+@pytest.mark.parametrize("name", [ATTEST, "Portal Container Build & Hardened Runtime Smoke"])
+def test_a_skip_is_excused_only_for_the_named_job_of_its_own_lane(name):
+    """The exception is per lane and per job, not a name honoured anywhere."""
+    runs, views = push_world()
+    workflow = "core.yml" if name == ATTEST else "frontend.yml"
+    _with_extra_job(runs, views, workflow, name, "skipped")
+    observations, _ = go(FakeRunner(runs=runs, views=views))
+    key = "core" if name == ATTEST else "frontend"
+    assert observations[key]["status"] == "MEASURED_FAIL"
+    assert observations[key]["skippedJobs"] == [name]
+
+
+def test_a_required_job_can_never_be_excused_by_skippable_jobs():
+    lane = {"key": "x", "workflow": "x.yml", "jobs": {"frontend": 1},
+            "skippableJobs": ("frontend",)}
+    view = {"headSha": LANDED, "headBranch": REF, "event": "push",
+            "jobs": [{"name": "frontend", "conclusion": "skipped"}]}
+    assert judge_lane(lane, 1, view, LANDED, REF, event="push")["status"] == "MEASURED_FAIL"
+
+
+def _jobs_gated_on_inputs(lane):
+    import yaml
+
+    document = yaml.load(workflow_text(lane), Loader=yaml.BaseLoader)
+    return {
+        job_id for job_id, job in document["jobs"].items()
+        if "inputs." in str(job.get("if", ""))
+    }
+
+
+def test_skippable_jobs_are_exactly_the_input_gated_ones():
+    """The exception list is held to the workflow files, in both directions.
+
+    A job whose `if:` reads a dispatch input skips on the landing push and on this tool's
+    dispatch, so an unlisted one fails every landing (the c89cbdce drift); a listed job that
+    no longer reads an input is an exception nobody needs and must go.
+    """
+    for lane in LANES:
+        gated = _jobs_gated_on_inputs(lane)
+        listed = set(lane.get("skippableJobs", ()))
+        assert listed == gated, (lane["workflow"], sorted(listed), sorted(gated))
+        assert not listed & set(lane["jobs"]), "a required job cannot be skippable"
+
+
+def test_the_gate_input_of_a_skippable_job_is_one_the_tool_never_passes():
+    """If the tool ever dispatched with that input, the job would run and the skip lie."""
+    runs, views = push_world()
+    runner = FakeRunner(runs=runs, views=views)
+    go(runner, always_dispatch=True)
+    passed_inputs = {
+        arg.split("=", 1)[0]
+        for call in runner.commands if call[:3] == ["gh", "workflow", "run"]
+        for flag, arg in zip(call, call[1:]) if flag == "-f"
+    }
+    assert passed_inputs == {"correlation_id"}
+    text = workflow_text(next(lane for lane in LANES if lane["key"] == "frontend"))
+    assert "inputs.release_id != ''" in text and "correlation_id" not in text.split(f"\n  {ATTEST}:")[1]
+
+
+def test_the_frontend_criterion_says_which_job_may_skip():
+    assert f"except that {ATTEST} may conclude skipped (and nothing else)" in CRITERIA["frontend"]
+    assert "except that" not in CRITERIA["core"]

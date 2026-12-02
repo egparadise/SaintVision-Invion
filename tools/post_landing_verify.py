@@ -41,7 +41,11 @@ Four things it refuses to do, because each would make the record untrue:
   without a rollback. Every job of every lane is gated on `github.event_name !=
   'pull_request'` or on an explicit `workflow_dispatch`, so on a push to integration or on a
   dispatch there is no job that may legitimately skip -- and so the tool requires *every*
-  job to have concluded `success`, naming any that did not.
+  job to have concluded `success`, naming any that did not. The one exception is a job a
+  lane lists in `skippableJobs`: a job gated on a dispatch input this tool never passes
+  (release signing needs a `release_id`), so it skips on every landing run by design and
+  observes no landing axis. Such a job may conclude `skipped` and nothing else; a failure,
+  a cancellation or any other job's skip still fails the lane, and the record names it.
 * **It will not guess a workflow file from a check name.** The AC-11 lane's check is
   `security-critical-high` and its file is `ac11-security-scan.yml`; a tool that guessed
   would silently fail to bind the one lane this exercise exists for.
@@ -99,7 +103,15 @@ DEFAULT_OUT_DIR = REPO_ROOT / "docs/vault/30_Development/Evidence/landing"
 LANES: tuple[dict[str, Any], ...] = (
     {"key": "backend", "workflow": "backend.yml", "jobs": {"backend": 2, "mlflow-live": 1}},
     {"key": "core", "workflow": "core.yml", "jobs": {"core": 1, "s01-storage-roundtrip": 1}},
-    {"key": "frontend", "workflow": "frontend.yml", "jobs": {"frontend": 1}},
+    {
+        "key": "frontend",
+        "workflow": "frontend.yml",
+        "jobs": {"frontend": 1},
+        # Signs a portal release only on a dispatch that names `release_id`; the landing
+        # push and this tool's own dispatch (correlation_id only) never do, so it skips.
+        # `test_skippable_jobs_are_exactly_the_input_gated_ones` holds this to the file.
+        "skippableJobs": ("attest-portal-release",),
+    },
     {
         "key": "desktopBrowser",
         "workflow": "desktop-browser.yml",
@@ -155,6 +167,13 @@ CRITERIA = {
             + ", ".join(
                 name if count == 1 else f"{count} x {name}"
                 for name, count in lane["jobs"].items()
+            )
+            + (
+                ", except that " + ", ".join(lane["skippableJobs"]) + " may conclude "
+                "skipped (and nothing else), because it runs only on a dispatch input "
+                "this tool never passes"
+                if lane.get("skippableJobs")
+                else ""
             )
             + (
                 f". this status is the run's job conclusions only: the AC-11 axis verdict "
@@ -465,10 +484,13 @@ def judge_lane(lane: dict[str, Any], run_id: int, view: dict[str, Any],
             observedJobs=sorted(conclusions),
         )
     # No job of these workflows may legitimately skip on a push to integration or on a
-    # dispatch, so every job counts -- including ones this tool does not name.
+    # dispatch, so every job counts -- including ones this tool does not name. The lane's
+    # `skippableJobs` may be `skipped` (only that) because their gate is a dispatch input
+    # this tool never passes; a required job can never be one of them.
+    skippable = set(lane.get("skippableJobs", ())) - set(lane["jobs"])
     unpassed = {
         name: conclusion for name, conclusion in conclusions.items()
-        if conclusion != "success"
+        if conclusion != "success" and not (conclusion == "skipped" and name in skippable)
     }
     if unpassed:
         return failed(
@@ -480,6 +502,8 @@ def judge_lane(lane: dict[str, Any], run_id: int, view: dict[str, Any],
         workflow=lane["workflow"], runId=run_id, headSha=head, headBranch=branch,
         event=seen or event, runConclusion=view.get("conclusion"),
         jobCount=len(conclusions), jobConclusions=conclusions,
+        **({"skippedByDesign": sorted(n for n, c in conclusions.items() if c == "skipped")}
+           if any(c == "skipped" for c in conclusions.values()) else {}),
     )
 
 
