@@ -387,7 +387,45 @@ def build_evidence(
     return evidence
 
 
+# Criteria with no measurement source in this collector.  Every genuine row the
+# collector has ever emitted for them is exactly its ``default_unobserved()``
+# entry (``status`` and ``reason`` only; the text is unchanged since the first
+# collector revision), so anything else, such as a ``metrics`` object or an
+# edited reason claiming a result, is fabricated.
+UNSOURCED_OBSERVATIONS = ("O5", "O9", "O11", "O12")
+
+
+def _require_object(value: Any, name: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ValueError(f"{name} must be a JSON object")
+    return value
+
+
+def _require_containers(evidence: Any) -> None:
+    """Reject malformed containers with ValueError before any field is read.
+
+    The shared checks call ``.get`` on these values, so a list, string or
+    number in their place would otherwise escape as AttributeError/TypeError
+    (or KeyError while rendering) instead of a clean validation failure.
+    """
+
+    _require_object(evidence, "evidence")
+    observations = _require_object(evidence.get("observations"), "observations")
+    for key, item in observations.items():
+        _require_object(item, f"observation {key}")
+        if type(item.get("status")) is not str or type(item.get("reason")) is not str:
+            raise ValueError(f"observation {key} requires string status and reason")
+    _require_object(evidence.get("provenance"), "provenance")
+    source = _require_object(evidence.get("source"), "source")
+    _require_object(source.get("database"), "source.database")
+    boundaries = _require_object(evidence.get("excludedBoundaries"), "excludedBoundaries")
+    _require_object(boundaries.get("C1-K"), "excludedBoundaries.C1-K")
+    o3 = _require_object(observations.get("O3"), "observation O3")
+    _require_object(o3.get("metrics"), "observation O3 metrics")
+
+
 def validate_evidence(evidence: dict[str, Any]) -> None:
+    _require_containers(evidence)
     validate_common(
         evidence,
         schema_version=SCHEMA_VERSION,
@@ -398,13 +436,15 @@ def validate_evidence(evidence: dict[str, Any]) -> None:
         },
         required=REQUIRED_OBSERVATIONS,
     )
-    # These criteria have no measurement source in this collector.
     observations = evidence["observations"]
     defaults = default_unobserved()
-    for key in ("O5", "O9", "O11", "O12"):
-        expected = defaults[key]["status"]
-        if observations.get(key, {}).get("status") != expected:
-            raise ValueError(f"{key} must remain {expected} until its source is bound")
+    for key in UNSOURCED_OBSERVATIONS:
+        expected = defaults[key]
+        if observations.get(key) != expected:
+            raise ValueError(
+                f"{key} must remain exactly {expected['status']} ({expected['reason']}) "
+                "with no measurements until its source is bound"
+            )
     if (evidence.get("excludedBoundaries") or {}).get("C1-K", {}).get("status") != "NOT_OBSERVED":
         raise ValueError("C1-K must remain explicitly excluded")
     o3 = (evidence.get("observations") or {}).get("O3") or {}

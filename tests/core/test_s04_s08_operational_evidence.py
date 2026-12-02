@@ -242,3 +242,113 @@ def test_cli_does_not_echo_database_exception_details(monkeypatch, capsys):
     captured = capsys.readouterr()
     assert captured.err.strip() == "collector unavailable: RuntimeError"
     assert "secret" not in captured.err
+
+
+# Blocked rows are pinned to their exact documented shape.  Every collector
+# revision since the first emitted O5/O9/O11/O12 as exactly
+# ``{"status", "reason"}`` with unchanged text, so measurements or an edited
+# reason on those rows are fabricated, while the rows the collector does
+# measure (O1, O3) keep their full context.
+
+def _evidence(**database):
+    return collector.build_evidence(
+        database=_database(**database), provenance=_provenance(), source_env="INV_AUDIT_DSN"
+    )
+
+
+def _rejected_by_both(evidence, tmp_path, match):
+    with pytest.raises(ValueError, match=match):
+        collector.validate_evidence(evidence)
+    with pytest.raises(ValueError, match=match):
+        collector.write_evidence(evidence, tmp_path, "invalid")
+    assert not tmp_path.exists() or list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("key", collector.UNSOURCED_OBSERVATIONS)
+@pytest.mark.parametrize(
+    "fabricate",
+    [
+        lambda row: row.update(metrics={"resumedTransfers": 3, "digestMismatchCount": 0}),
+        lambda row: row.update(metrics=None),
+        lambda row: row.update(reason="resumed transfers matched; digest mismatch 0"),
+        lambda row: row.update(pitrVerified=True),
+    ],
+    ids=["fabricated-metrics", "null-metrics", "edited-reason", "extra-claim"],
+)
+def test_blocked_rows_cannot_carry_fabricated_measurements(key, fabricate, tmp_path):
+    evidence = _evidence()
+    fabricate(evidence["observations"][key])
+    _rejected_by_both(evidence, tmp_path / "out", key)
+
+
+def test_genuine_blocked_rows_match_the_documented_shape():
+    rows = collector.default_unobserved()
+    for key in collector.UNSOURCED_OBSERVATIONS:
+        assert set(rows[key]) == {"status", "reason"}
+    assert rows["O5"] == {"status": "BLOCKED_EXTERNAL", "reason": "physical Node resume evidence G-19/G-24 absent"}
+    assert rows["O9"] == {"status": "NOT_REGISTERED", "reason": "traceId denial probe has not been implemented"}
+    assert rows["O11"] == {"status": "BLOCKED_EXTERNAL", "reason": "operational backup G-21 and D6 RPO/RTO declaration absent"}
+    assert rows["O12"] == {"status": "BLOCKED_EXTERNAL", "reason": "Tier-A PITR/off-device drill G-22 remains deferred"}
+
+
+@pytest.mark.parametrize(
+    "database",
+    [
+        {},
+        {"c1": _summary(valid_count=0, violation_count=1, approval_expired=1)},
+        {"c1": _summary(attempt_count=0, valid_count=0)},
+        {"outbox": {"event_count": 10, "published_count": 8, "failed_count": 2}},
+        {"outbox": {"event_count": 120, "published_count": 120}},
+    ],
+    ids=["c1-clean", "c1-violation", "c1-empty", "outbox-failed", "outbox-clean"],
+)
+def test_legitimate_receipts_round_trip_with_their_context(database, tmp_path):
+    evidence = _evidence(**database)
+    json_path, _ = collector.write_evidence(evidence, tmp_path, "receipt")
+    receipt = json.loads(json_path.read_text(encoding="utf-8"))
+    collector.validate_evidence(receipt)
+    assert receipt["observations"]["O3"]["metrics"] == evidence["observations"]["O3"]["metrics"]
+    assert receipt["observations"]["O1"] == evidence["observations"]["O1"]
+    assert receipt["observations"]["O8"] == collector.default_unobserved()["O8"]
+
+
+def _set(path, value):
+    def mutate(evidence):
+        target = evidence
+        for part in path[:-1]:
+            target = target[part]
+        target[path[-1]] = value
+    return mutate
+
+
+@pytest.mark.parametrize(
+    "mutate, match",
+    [
+        (_set(("observations",), ["O1"]), "observations must be a JSON object"),
+        (_set(("observations",), None), "observations must be a JSON object"),
+        (_set(("observations", "O5"), "BLOCKED_EXTERNAL"), "observation O5 must be a JSON object"),
+        (_set(("observations", "O2"), None), "observation O2 must be a JSON object"),
+        (_set(("observations", "O7", "status"), ["NOT_OBSERVED"]), "observation O7 requires string status"),
+        (lambda e: e["observations"]["O2"].pop("reason"), "observation O2 requires string status and reason"),
+        (_set(("provenance",), ["clean"]), "provenance must be a JSON object"),
+        (_set(("source",), "core-postgresql"), "source must be a JSON object"),
+        (_set(("source", "database"), [1]), "source.database must be a JSON object"),
+        (_set(("excludedBoundaries",), ["C1-K"]), "excludedBoundaries must be a JSON object"),
+        (_set(("excludedBoundaries", "C1-K"), "NOT_OBSERVED"), "excludedBoundaries.C1-K must be a JSON object"),
+        (_set(("observations", "O3", "metrics"), [0]), "observation O3 metrics must be a JSON object"),
+    ],
+    ids=[
+        "observations-list", "observations-null", "row-string", "row-null", "status-unhashable",
+        "reason-missing", "provenance-list", "source-string", "database-list",
+        "boundaries-list", "c1k-string", "o3-metrics-list",
+    ],
+)
+def test_malformed_containers_fail_cleanly_through_both_entry_points(mutate, match, tmp_path):
+    evidence = _evidence()
+    mutate(evidence)
+    _rejected_by_both(evidence, tmp_path / "out", match)
+
+
+@pytest.mark.parametrize("evidence", [None, [], "evidence", 3])
+def test_non_object_evidence_fails_cleanly(evidence, tmp_path):
+    _rejected_by_both(evidence, tmp_path / "out", "evidence must be a JSON object")
