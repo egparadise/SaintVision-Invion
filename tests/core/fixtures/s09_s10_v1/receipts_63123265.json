@@ -1,0 +1,4423 @@
+{
+  "acceptedBy": "63123265405fdb2f3226222c2c637a0d2b4f4a3b:tools/collect_s09_s10_operational_evidence.py::validate_evidence",
+  "generator": "tests/core/fixtures/s09_s10_v1/generate_receipts.py",
+  "receipts": [
+    {
+      "evidence": {
+        "acceptanceClaim": false,
+        "codeSha": "63123265405fdb2f3226222c2c637a0d2b4f4a3b",
+        "criteria": {
+          "path": "docs/vault/30_Development/S09-DB_S10-DB_S10-ST_\uc6b4\uc601_\ud310\uc815_\uae30\uc900.md",
+          "sourceHead": "6db0899a45986011116e126dcd1bd2951b4a5d12",
+          "version": "1.2.0"
+        },
+        "excludedBoundaries": {
+          "O11-prime-fail-closed-reader": {
+            "reason": "the broken-constraint fixture half of O11' is a test, not a production read",
+            "status": "NOT_OBSERVED"
+          },
+          "O6-http": {
+            "reason": "an HTTP-level walk cannot share one snapshot; criteria section 3-3 keeps that out of scope",
+            "status": "NOT_OBSERVED"
+          }
+        },
+        "measuredHere": [
+          "O2",
+          "O6",
+          "O11_PRIME",
+          "O14"
+        ],
+        "observations": {
+          "O1": {
+            "criteriaSection": "5-1",
+            "reason": "sealed-cohort net change needs two observation points; one run observes neither",
+            "status": "NOT_OBSERVED"
+          },
+          "O10": {
+            "blockedBy": [
+              "G-19",
+              "G-24"
+            ],
+            "reason": "a measuring trusted worker on physical nodes is required; G-19/G-24 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O11_PRIME": {
+            "reason": "constraint shapes were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O12": {
+            "criteriaSection": "5-1",
+            "reason": "retention-pin net change needs two observation points",
+            "status": "NOT_OBSERVED"
+          },
+          "O13": {
+            "blockedBy": [
+              "G-20",
+              "G-21"
+            ],
+            "reason": "an object store and a GC cycle are required; G-20/G-21 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O14": {
+            "reason": "verified rows were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O2": {
+            "minimumSample": 20,
+            "reason": "context bundles were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O3": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a real provider eval run is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O5": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a provider outage window is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O6": {
+            "minimumSample": 30,
+            "reason": "dataset digests were not walked",
+            "status": "NOT_OBSERVED"
+          },
+          "O8": {
+            "criteriaSection": "3-2",
+            "reason": "no pre-registered plan/latency threshold exists; seq scan count is not a stable contract",
+            "status": "NOT_OBSERVED"
+          },
+          "O9": {
+            "blockedBy": [
+              "G-23"
+            ],
+            "reason": "release manifest acceptance is required; G-23 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          }
+        },
+        "provenance": {
+          "branch": "disposable-v1-receipt",
+          "collectorSha256": "f34bb0b4b8f73ecefe4a36d3a533d106e0ec82abea00d89f91a167fdd1783b0c",
+          "contentClean": true,
+          "executor": "Claude",
+          "workingTreeClean": true
+        },
+        "schemaVersion": "s09-s10-operational-evidence:1",
+        "source": {
+          "database": {
+            "databaseIdentitySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "databaseNameSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "databaseOid": "16384",
+            "migrationHead": "0054_model_version_measurements",
+            "observedAt": "2026-09-29T00:00:00Z",
+            "serverVersionNum": "160004",
+            "snapshotSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "systemIdentifierObserved": true,
+            "transactionIsolation": "repeatable read",
+            "transactionReadOnly": "on"
+          },
+          "dsnEnvironment": "INV_AUDIT_DSN",
+          "inputBindingSha256": "33f83777f05e8982f253c06a25f74ebaa943c3a78fd5c45fd0e9a8c0887f88b4",
+          "kind": "core-postgresql",
+          "sourceFinishedAt": "2026-09-29T00:00:05Z",
+          "sourceStartedAt": "2026-09-29T00:00:00Z"
+        },
+        "taskIds": [
+          "S09-DB",
+          "S10-DB",
+          "S10-ST"
+        ],
+        "verdict": "NOT_OBSERVED"
+      },
+      "inputs": {},
+      "name": "nothing-read",
+      "readerCountsComplete": true
+    },
+    {
+      "evidence": {
+        "acceptanceClaim": false,
+        "codeSha": "63123265405fdb2f3226222c2c637a0d2b4f4a3b",
+        "criteria": {
+          "path": "docs/vault/30_Development/S09-DB_S10-DB_S10-ST_\uc6b4\uc601_\ud310\uc815_\uae30\uc900.md",
+          "sourceHead": "6db0899a45986011116e126dcd1bd2951b4a5d12",
+          "version": "1.2.0"
+        },
+        "excludedBoundaries": {
+          "O11-prime-fail-closed-reader": {
+            "reason": "the broken-constraint fixture half of O11' is a test, not a production read",
+            "status": "NOT_OBSERVED"
+          },
+          "O6-http": {
+            "reason": "an HTTP-level walk cannot share one snapshot; criteria section 3-3 keeps that out of scope",
+            "status": "NOT_OBSERVED"
+          }
+        },
+        "measuredHere": [
+          "O2",
+          "O6",
+          "O11_PRIME",
+          "O14"
+        ],
+        "observations": {
+          "O1": {
+            "criteriaSection": "5-1",
+            "reason": "sealed-cohort net change needs two observation points; one run observes neither",
+            "status": "NOT_OBSERVED"
+          },
+          "O10": {
+            "blockedBy": [
+              "G-19",
+              "G-24"
+            ],
+            "reason": "a measuring trusted worker on physical nodes is required; G-19/G-24 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O11_PRIME": {
+            "reason": "constraint shapes were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O12": {
+            "criteriaSection": "5-1",
+            "reason": "retention-pin net change needs two observation points",
+            "status": "NOT_OBSERVED"
+          },
+          "O13": {
+            "blockedBy": [
+              "G-20",
+              "G-21"
+            ],
+            "reason": "an object store and a GC cycle are required; G-20/G-21 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O14": {
+            "reason": "verified rows were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O2": {
+            "errored": 0,
+            "minimumSample": 20,
+            "mismatched": 1,
+            "reason": "a rebuilt bundle hash differed from the stored hash, or could not be rebuilt",
+            "sampled": 20,
+            "status": "MEASURED_FAIL",
+            "verified": 19
+          },
+          "O3": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a real provider eval run is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O5": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a provider outage window is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O6": {
+            "minimumSample": 30,
+            "reason": "dataset digests were not walked",
+            "status": "NOT_OBSERVED"
+          },
+          "O8": {
+            "criteriaSection": "3-2",
+            "reason": "no pre-registered plan/latency threshold exists; seq scan count is not a stable contract",
+            "status": "NOT_OBSERVED"
+          },
+          "O9": {
+            "blockedBy": [
+              "G-23"
+            ],
+            "reason": "release manifest acceptance is required; G-23 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          }
+        },
+        "provenance": {
+          "branch": "disposable-v1-receipt",
+          "collectorSha256": "f34bb0b4b8f73ecefe4a36d3a533d106e0ec82abea00d89f91a167fdd1783b0c",
+          "contentClean": true,
+          "executor": "Claude",
+          "workingTreeClean": true
+        },
+        "schemaVersion": "s09-s10-operational-evidence:1",
+        "source": {
+          "database": {
+            "databaseIdentitySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "databaseNameSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "databaseOid": "16384",
+            "migrationHead": "0054_model_version_measurements",
+            "observedAt": "2026-09-29T00:00:00Z",
+            "serverVersionNum": "160004",
+            "snapshotSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "systemIdentifierObserved": true,
+            "transactionIsolation": "repeatable read",
+            "transactionReadOnly": "on"
+          },
+          "dsnEnvironment": "INV_AUDIT_DSN",
+          "inputBindingSha256": "d18b5742ee690155944e16e55f520d0b5b6aafc2537d2dbc667b70b43dc0658f",
+          "kind": "core-postgresql",
+          "sourceFinishedAt": "2026-09-29T00:00:05Z",
+          "sourceStartedAt": "2026-09-29T00:00:00Z"
+        },
+        "taskIds": [
+          "S09-DB",
+          "S10-DB",
+          "S10-ST"
+        ],
+        "verdict": "FAIL"
+      },
+      "inputs": {
+        "context": {
+          "errored": 0,
+          "mismatched": 1,
+          "sampleOrder": "md5(seed || bundle_id)",
+          "sampleSeed": "s09-o2-context-reproducibility-v1",
+          "sampled": 20,
+          "verified": 19
+        }
+      },
+      "name": "o2-hash-mismatch",
+      "readerCountsComplete": true
+    },
+    {
+      "evidence": {
+        "acceptanceClaim": false,
+        "codeSha": "63123265405fdb2f3226222c2c637a0d2b4f4a3b",
+        "criteria": {
+          "path": "docs/vault/30_Development/S09-DB_S10-DB_S10-ST_\uc6b4\uc601_\ud310\uc815_\uae30\uc900.md",
+          "sourceHead": "6db0899a45986011116e126dcd1bd2951b4a5d12",
+          "version": "1.2.0"
+        },
+        "excludedBoundaries": {
+          "O11-prime-fail-closed-reader": {
+            "reason": "the broken-constraint fixture half of O11' is a test, not a production read",
+            "status": "NOT_OBSERVED"
+          },
+          "O6-http": {
+            "reason": "an HTTP-level walk cannot share one snapshot; criteria section 3-3 keeps that out of scope",
+            "status": "NOT_OBSERVED"
+          }
+        },
+        "measuredHere": [
+          "O2",
+          "O6",
+          "O11_PRIME",
+          "O14"
+        ],
+        "observations": {
+          "O1": {
+            "criteriaSection": "5-1",
+            "reason": "sealed-cohort net change needs two observation points; one run observes neither",
+            "status": "NOT_OBSERVED"
+          },
+          "O10": {
+            "blockedBy": [
+              "G-19",
+              "G-24"
+            ],
+            "reason": "a measuring trusted worker on physical nodes is required; G-19/G-24 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O11_PRIME": {
+            "reason": "constraint shapes were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O12": {
+            "criteriaSection": "5-1",
+            "reason": "retention-pin net change needs two observation points",
+            "status": "NOT_OBSERVED"
+          },
+          "O13": {
+            "blockedBy": [
+              "G-20",
+              "G-21"
+            ],
+            "reason": "an object store and a GC cycle are required; G-20/G-21 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O14": {
+            "reason": "verified rows were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O2": {
+            "errored": 1,
+            "minimumSample": 20,
+            "mismatched": 0,
+            "reason": "a rebuilt bundle hash differed from the stored hash, or could not be rebuilt",
+            "sampled": 40,
+            "status": "MEASURED_FAIL",
+            "verified": 39
+          },
+          "O3": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a real provider eval run is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O5": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a provider outage window is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O6": {
+            "minimumSample": 30,
+            "reason": "dataset digests were not walked",
+            "status": "NOT_OBSERVED"
+          },
+          "O8": {
+            "criteriaSection": "3-2",
+            "reason": "no pre-registered plan/latency threshold exists; seq scan count is not a stable contract",
+            "status": "NOT_OBSERVED"
+          },
+          "O9": {
+            "blockedBy": [
+              "G-23"
+            ],
+            "reason": "release manifest acceptance is required; G-23 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          }
+        },
+        "provenance": {
+          "branch": "disposable-v1-receipt",
+          "collectorSha256": "f34bb0b4b8f73ecefe4a36d3a533d106e0ec82abea00d89f91a167fdd1783b0c",
+          "contentClean": true,
+          "executor": "Claude",
+          "workingTreeClean": true
+        },
+        "schemaVersion": "s09-s10-operational-evidence:1",
+        "source": {
+          "database": {
+            "databaseIdentitySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "databaseNameSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "databaseOid": "16384",
+            "migrationHead": "0054_model_version_measurements",
+            "observedAt": "2026-09-29T00:00:00Z",
+            "serverVersionNum": "160004",
+            "snapshotSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "systemIdentifierObserved": true,
+            "transactionIsolation": "repeatable read",
+            "transactionReadOnly": "on"
+          },
+          "dsnEnvironment": "INV_AUDIT_DSN",
+          "inputBindingSha256": "d18b5742ee690155944e16e55f520d0b5b6aafc2537d2dbc667b70b43dc0658f",
+          "kind": "core-postgresql",
+          "sourceFinishedAt": "2026-09-29T00:00:05Z",
+          "sourceStartedAt": "2026-09-29T00:00:00Z"
+        },
+        "taskIds": [
+          "S09-DB",
+          "S10-DB",
+          "S10-ST"
+        ],
+        "verdict": "FAIL"
+      },
+      "inputs": {
+        "context": {
+          "errored": 1,
+          "mismatched": 0,
+          "sampleOrder": "md5(seed || bundle_id)",
+          "sampleSeed": "s09-o2-context-reproducibility-v1",
+          "sampled": 40,
+          "verified": 39
+        }
+      },
+      "name": "o2-rebuild-error",
+      "readerCountsComplete": true
+    },
+    {
+      "evidence": {
+        "acceptanceClaim": false,
+        "codeSha": "63123265405fdb2f3226222c2c637a0d2b4f4a3b",
+        "criteria": {
+          "path": "docs/vault/30_Development/S09-DB_S10-DB_S10-ST_\uc6b4\uc601_\ud310\uc815_\uae30\uc900.md",
+          "sourceHead": "6db0899a45986011116e126dcd1bd2951b4a5d12",
+          "version": "1.2.0"
+        },
+        "excludedBoundaries": {
+          "O11-prime-fail-closed-reader": {
+            "reason": "the broken-constraint fixture half of O11' is a test, not a production read",
+            "status": "NOT_OBSERVED"
+          },
+          "O6-http": {
+            "reason": "an HTTP-level walk cannot share one snapshot; criteria section 3-3 keeps that out of scope",
+            "status": "NOT_OBSERVED"
+          }
+        },
+        "measuredHere": [
+          "O2",
+          "O6",
+          "O11_PRIME",
+          "O14"
+        ],
+        "observations": {
+          "O1": {
+            "criteriaSection": "5-1",
+            "reason": "sealed-cohort net change needs two observation points; one run observes neither",
+            "status": "NOT_OBSERVED"
+          },
+          "O10": {
+            "blockedBy": [
+              "G-19",
+              "G-24"
+            ],
+            "reason": "a measuring trusted worker on physical nodes is required; G-19/G-24 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O11_PRIME": {
+            "reason": "constraint shapes were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O12": {
+            "criteriaSection": "5-1",
+            "reason": "retention-pin net change needs two observation points",
+            "status": "NOT_OBSERVED"
+          },
+          "O13": {
+            "blockedBy": [
+              "G-20",
+              "G-21"
+            ],
+            "reason": "an object store and a GC cycle are required; G-20/G-21 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O14": {
+            "reason": "verified rows were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O2": {
+            "errored": 0,
+            "mismatched": 0,
+            "reason": "sample accounting does not add up",
+            "sampled": 40,
+            "status": "MEASURED_FAIL",
+            "verified": 10
+          },
+          "O3": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a real provider eval run is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O5": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a provider outage window is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O6": {
+            "minimumSample": 30,
+            "reason": "dataset digests were not walked",
+            "status": "NOT_OBSERVED"
+          },
+          "O8": {
+            "criteriaSection": "3-2",
+            "reason": "no pre-registered plan/latency threshold exists; seq scan count is not a stable contract",
+            "status": "NOT_OBSERVED"
+          },
+          "O9": {
+            "blockedBy": [
+              "G-23"
+            ],
+            "reason": "release manifest acceptance is required; G-23 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          }
+        },
+        "provenance": {
+          "branch": "disposable-v1-receipt",
+          "collectorSha256": "f34bb0b4b8f73ecefe4a36d3a533d106e0ec82abea00d89f91a167fdd1783b0c",
+          "contentClean": true,
+          "executor": "Claude",
+          "workingTreeClean": true
+        },
+        "schemaVersion": "s09-s10-operational-evidence:1",
+        "source": {
+          "database": {
+            "databaseIdentitySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "databaseNameSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "databaseOid": "16384",
+            "migrationHead": "0054_model_version_measurements",
+            "observedAt": "2026-09-29T00:00:00Z",
+            "serverVersionNum": "160004",
+            "snapshotSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "systemIdentifierObserved": true,
+            "transactionIsolation": "repeatable read",
+            "transactionReadOnly": "on"
+          },
+          "dsnEnvironment": "INV_AUDIT_DSN",
+          "inputBindingSha256": "d18b5742ee690155944e16e55f520d0b5b6aafc2537d2dbc667b70b43dc0658f",
+          "kind": "core-postgresql",
+          "sourceFinishedAt": "2026-09-29T00:00:05Z",
+          "sourceStartedAt": "2026-09-29T00:00:00Z"
+        },
+        "taskIds": [
+          "S09-DB",
+          "S10-DB",
+          "S10-ST"
+        ],
+        "verdict": "FAIL"
+      },
+      "inputs": {
+        "context": {
+          "errored": 0,
+          "mismatched": 0,
+          "sampleOrder": "md5(seed || bundle_id)",
+          "sampleSeed": "s09-o2-context-reproducibility-v1",
+          "sampled": 40,
+          "verified": 10
+        }
+      },
+      "name": "o2-accounting",
+      "readerCountsComplete": true
+    },
+    {
+      "evidence": {
+        "acceptanceClaim": false,
+        "codeSha": "63123265405fdb2f3226222c2c637a0d2b4f4a3b",
+        "criteria": {
+          "path": "docs/vault/30_Development/S09-DB_S10-DB_S10-ST_\uc6b4\uc601_\ud310\uc815_\uae30\uc900.md",
+          "sourceHead": "6db0899a45986011116e126dcd1bd2951b4a5d12",
+          "version": "1.2.0"
+        },
+        "excludedBoundaries": {
+          "O11-prime-fail-closed-reader": {
+            "reason": "the broken-constraint fixture half of O11' is a test, not a production read",
+            "status": "NOT_OBSERVED"
+          },
+          "O6-http": {
+            "reason": "an HTTP-level walk cannot share one snapshot; criteria section 3-3 keeps that out of scope",
+            "status": "NOT_OBSERVED"
+          }
+        },
+        "measuredHere": [
+          "O2",
+          "O6",
+          "O11_PRIME",
+          "O14"
+        ],
+        "observations": {
+          "O1": {
+            "criteriaSection": "5-1",
+            "reason": "sealed-cohort net change needs two observation points; one run observes neither",
+            "status": "NOT_OBSERVED"
+          },
+          "O10": {
+            "blockedBy": [
+              "G-19",
+              "G-24"
+            ],
+            "reason": "a measuring trusted worker on physical nodes is required; G-19/G-24 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O11_PRIME": {
+            "reason": "constraint shapes were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O12": {
+            "criteriaSection": "5-1",
+            "reason": "retention-pin net change needs two observation points",
+            "status": "NOT_OBSERVED"
+          },
+          "O13": {
+            "blockedBy": [
+              "G-20",
+              "G-21"
+            ],
+            "reason": "an object store and a GC cycle are required; G-20/G-21 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O14": {
+            "reason": "verified rows were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O2": {
+            "minimumSample": 20,
+            "reason": "fewer sealed bundles exist than the pre-registered minimum sample",
+            "sampled": 19,
+            "status": "NOT_OBSERVED"
+          },
+          "O3": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a real provider eval run is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O5": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a provider outage window is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O6": {
+            "minimumSample": 30,
+            "reason": "dataset digests were not walked",
+            "status": "NOT_OBSERVED"
+          },
+          "O8": {
+            "criteriaSection": "3-2",
+            "reason": "no pre-registered plan/latency threshold exists; seq scan count is not a stable contract",
+            "status": "NOT_OBSERVED"
+          },
+          "O9": {
+            "blockedBy": [
+              "G-23"
+            ],
+            "reason": "release manifest acceptance is required; G-23 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          }
+        },
+        "provenance": {
+          "branch": "disposable-v1-receipt",
+          "collectorSha256": "f34bb0b4b8f73ecefe4a36d3a533d106e0ec82abea00d89f91a167fdd1783b0c",
+          "contentClean": true,
+          "executor": "Claude",
+          "workingTreeClean": true
+        },
+        "schemaVersion": "s09-s10-operational-evidence:1",
+        "source": {
+          "database": {
+            "databaseIdentitySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "databaseNameSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "databaseOid": "16384",
+            "migrationHead": "0054_model_version_measurements",
+            "observedAt": "2026-09-29T00:00:00Z",
+            "serverVersionNum": "160004",
+            "snapshotSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "systemIdentifierObserved": true,
+            "transactionIsolation": "repeatable read",
+            "transactionReadOnly": "on"
+          },
+          "dsnEnvironment": "INV_AUDIT_DSN",
+          "inputBindingSha256": "d18b5742ee690155944e16e55f520d0b5b6aafc2537d2dbc667b70b43dc0658f",
+          "kind": "core-postgresql",
+          "sourceFinishedAt": "2026-09-29T00:00:05Z",
+          "sourceStartedAt": "2026-09-29T00:00:00Z"
+        },
+        "taskIds": [
+          "S09-DB",
+          "S10-DB",
+          "S10-ST"
+        ],
+        "verdict": "NOT_OBSERVED"
+      },
+      "inputs": {
+        "context": {
+          "errored": 0,
+          "mismatched": 0,
+          "sampleOrder": "md5(seed || bundle_id)",
+          "sampleSeed": "s09-o2-context-reproducibility-v1",
+          "sampled": 19,
+          "verified": 19
+        }
+      },
+      "name": "o2-below-minimum",
+      "readerCountsComplete": true
+    },
+    {
+      "evidence": {
+        "acceptanceClaim": false,
+        "codeSha": "63123265405fdb2f3226222c2c637a0d2b4f4a3b",
+        "criteria": {
+          "path": "docs/vault/30_Development/S09-DB_S10-DB_S10-ST_\uc6b4\uc601_\ud310\uc815_\uae30\uc900.md",
+          "sourceHead": "6db0899a45986011116e126dcd1bd2951b4a5d12",
+          "version": "1.2.0"
+        },
+        "excludedBoundaries": {
+          "O11-prime-fail-closed-reader": {
+            "reason": "the broken-constraint fixture half of O11' is a test, not a production read",
+            "status": "NOT_OBSERVED"
+          },
+          "O6-http": {
+            "reason": "an HTTP-level walk cannot share one snapshot; criteria section 3-3 keeps that out of scope",
+            "status": "NOT_OBSERVED"
+          }
+        },
+        "measuredHere": [
+          "O2",
+          "O6",
+          "O11_PRIME",
+          "O14"
+        ],
+        "observations": {
+          "O1": {
+            "criteriaSection": "5-1",
+            "reason": "sealed-cohort net change needs two observation points; one run observes neither",
+            "status": "NOT_OBSERVED"
+          },
+          "O10": {
+            "blockedBy": [
+              "G-19",
+              "G-24"
+            ],
+            "reason": "a measuring trusted worker on physical nodes is required; G-19/G-24 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O11_PRIME": {
+            "reason": "constraint shapes were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O12": {
+            "criteriaSection": "5-1",
+            "reason": "retention-pin net change needs two observation points",
+            "status": "NOT_OBSERVED"
+          },
+          "O13": {
+            "blockedBy": [
+              "G-20",
+              "G-21"
+            ],
+            "reason": "an object store and a GC cycle are required; G-20/G-21 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O14": {
+            "reason": "verified rows were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O2": {
+            "minimumSample": 20,
+            "reason": "fewer sealed bundles exist than the pre-registered minimum sample",
+            "sampled": 0,
+            "status": "NOT_OBSERVED"
+          },
+          "O3": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a real provider eval run is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O5": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a provider outage window is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O6": {
+            "minimumSample": 30,
+            "reason": "dataset digests were not walked",
+            "status": "NOT_OBSERVED"
+          },
+          "O8": {
+            "criteriaSection": "3-2",
+            "reason": "no pre-registered plan/latency threshold exists; seq scan count is not a stable contract",
+            "status": "NOT_OBSERVED"
+          },
+          "O9": {
+            "blockedBy": [
+              "G-23"
+            ],
+            "reason": "release manifest acceptance is required; G-23 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          }
+        },
+        "provenance": {
+          "branch": "disposable-v1-receipt",
+          "collectorSha256": "f34bb0b4b8f73ecefe4a36d3a533d106e0ec82abea00d89f91a167fdd1783b0c",
+          "contentClean": true,
+          "executor": "Claude",
+          "workingTreeClean": true
+        },
+        "schemaVersion": "s09-s10-operational-evidence:1",
+        "source": {
+          "database": {
+            "databaseIdentitySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "databaseNameSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "databaseOid": "16384",
+            "migrationHead": "0054_model_version_measurements",
+            "observedAt": "2026-09-29T00:00:00Z",
+            "serverVersionNum": "160004",
+            "snapshotSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "systemIdentifierObserved": true,
+            "transactionIsolation": "repeatable read",
+            "transactionReadOnly": "on"
+          },
+          "dsnEnvironment": "INV_AUDIT_DSN",
+          "inputBindingSha256": "d18b5742ee690155944e16e55f520d0b5b6aafc2537d2dbc667b70b43dc0658f",
+          "kind": "core-postgresql",
+          "sourceFinishedAt": "2026-09-29T00:00:05Z",
+          "sourceStartedAt": "2026-09-29T00:00:00Z"
+        },
+        "taskIds": [
+          "S09-DB",
+          "S10-DB",
+          "S10-ST"
+        ],
+        "verdict": "NOT_OBSERVED"
+      },
+      "inputs": {
+        "context": {
+          "errored": 0,
+          "mismatched": 0,
+          "sampleOrder": "md5(seed || bundle_id)",
+          "sampleSeed": "s09-o2-context-reproducibility-v1",
+          "sampled": 0,
+          "verified": 0
+        }
+      },
+      "name": "o2-empty-sample",
+      "readerCountsComplete": true
+    },
+    {
+      "evidence": {
+        "acceptanceClaim": false,
+        "codeSha": "63123265405fdb2f3226222c2c637a0d2b4f4a3b",
+        "criteria": {
+          "path": "docs/vault/30_Development/S09-DB_S10-DB_S10-ST_\uc6b4\uc601_\ud310\uc815_\uae30\uc900.md",
+          "sourceHead": "6db0899a45986011116e126dcd1bd2951b4a5d12",
+          "version": "1.2.0"
+        },
+        "excludedBoundaries": {
+          "O11-prime-fail-closed-reader": {
+            "reason": "the broken-constraint fixture half of O11' is a test, not a production read",
+            "status": "NOT_OBSERVED"
+          },
+          "O6-http": {
+            "reason": "an HTTP-level walk cannot share one snapshot; criteria section 3-3 keeps that out of scope",
+            "status": "NOT_OBSERVED"
+          }
+        },
+        "measuredHere": [
+          "O2",
+          "O6",
+          "O11_PRIME",
+          "O14"
+        ],
+        "observations": {
+          "O1": {
+            "criteriaSection": "5-1",
+            "reason": "sealed-cohort net change needs two observation points; one run observes neither",
+            "status": "NOT_OBSERVED"
+          },
+          "O10": {
+            "blockedBy": [
+              "G-19",
+              "G-24"
+            ],
+            "reason": "a measuring trusted worker on physical nodes is required; G-19/G-24 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O11_PRIME": {
+            "reason": "constraint shapes were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O12": {
+            "criteriaSection": "5-1",
+            "reason": "retention-pin net change needs two observation points",
+            "status": "NOT_OBSERVED"
+          },
+          "O13": {
+            "blockedBy": [
+              "G-20",
+              "G-21"
+            ],
+            "reason": "an object store and a GC cycle are required; G-20/G-21 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O14": {
+            "reason": "verified rows were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O2": {
+            "reason": "the sample seed was not recorded, so the sample cannot be reproduced",
+            "status": "MEASURED_FAIL"
+          },
+          "O3": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a real provider eval run is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O5": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a provider outage window is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O6": {
+            "minimumSample": 30,
+            "reason": "dataset digests were not walked",
+            "status": "NOT_OBSERVED"
+          },
+          "O8": {
+            "criteriaSection": "3-2",
+            "reason": "no pre-registered plan/latency threshold exists; seq scan count is not a stable contract",
+            "status": "NOT_OBSERVED"
+          },
+          "O9": {
+            "blockedBy": [
+              "G-23"
+            ],
+            "reason": "release manifest acceptance is required; G-23 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          }
+        },
+        "provenance": {
+          "branch": "disposable-v1-receipt",
+          "collectorSha256": "f34bb0b4b8f73ecefe4a36d3a533d106e0ec82abea00d89f91a167fdd1783b0c",
+          "contentClean": true,
+          "executor": "Claude",
+          "workingTreeClean": true
+        },
+        "schemaVersion": "s09-s10-operational-evidence:1",
+        "source": {
+          "database": {
+            "databaseIdentitySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "databaseNameSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "databaseOid": "16384",
+            "migrationHead": "0054_model_version_measurements",
+            "observedAt": "2026-09-29T00:00:00Z",
+            "serverVersionNum": "160004",
+            "snapshotSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "systemIdentifierObserved": true,
+            "transactionIsolation": "repeatable read",
+            "transactionReadOnly": "on"
+          },
+          "dsnEnvironment": "INV_AUDIT_DSN",
+          "inputBindingSha256": "33f83777f05e8982f253c06a25f74ebaa943c3a78fd5c45fd0e9a8c0887f88b4",
+          "kind": "core-postgresql",
+          "sourceFinishedAt": "2026-09-29T00:00:05Z",
+          "sourceStartedAt": "2026-09-29T00:00:00Z"
+        },
+        "taskIds": [
+          "S09-DB",
+          "S10-DB",
+          "S10-ST"
+        ],
+        "verdict": "FAIL"
+      },
+      "inputs": {
+        "context": {
+          "errored": 0,
+          "mismatched": 0,
+          "sampleOrder": "md5(seed || bundle_id)",
+          "sampled": 20,
+          "verified": 20
+        }
+      },
+      "name": "o2-no-seed",
+      "readerCountsComplete": true
+    },
+    {
+      "evidence": {
+        "acceptanceClaim": false,
+        "codeSha": "63123265405fdb2f3226222c2c637a0d2b4f4a3b",
+        "criteria": {
+          "path": "docs/vault/30_Development/S09-DB_S10-DB_S10-ST_\uc6b4\uc601_\ud310\uc815_\uae30\uc900.md",
+          "sourceHead": "6db0899a45986011116e126dcd1bd2951b4a5d12",
+          "version": "1.2.0"
+        },
+        "excludedBoundaries": {
+          "O11-prime-fail-closed-reader": {
+            "reason": "the broken-constraint fixture half of O11' is a test, not a production read",
+            "status": "NOT_OBSERVED"
+          },
+          "O6-http": {
+            "reason": "an HTTP-level walk cannot share one snapshot; criteria section 3-3 keeps that out of scope",
+            "status": "NOT_OBSERVED"
+          }
+        },
+        "measuredHere": [
+          "O2",
+          "O6",
+          "O11_PRIME",
+          "O14"
+        ],
+        "observations": {
+          "O1": {
+            "criteriaSection": "5-1",
+            "reason": "sealed-cohort net change needs two observation points; one run observes neither",
+            "status": "NOT_OBSERVED"
+          },
+          "O10": {
+            "blockedBy": [
+              "G-19",
+              "G-24"
+            ],
+            "reason": "a measuring trusted worker on physical nodes is required; G-19/G-24 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O11_PRIME": {
+            "reason": "constraint shapes were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O12": {
+            "criteriaSection": "5-1",
+            "reason": "retention-pin net change needs two observation points",
+            "status": "NOT_OBSERVED"
+          },
+          "O13": {
+            "blockedBy": [
+              "G-20",
+              "G-21"
+            ],
+            "reason": "an object store and a GC cycle are required; G-20/G-21 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O14": {
+            "reason": "verified rows were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O2": {
+            "reason": "the sample seed is not the pre-registered one; a chosen seed cannot carry a verdict",
+            "registeredSeed": "s09-o2-context-reproducibility-v1",
+            "sampleSeed": "chosen",
+            "status": "MEASURED_FAIL"
+          },
+          "O3": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a real provider eval run is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O5": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a provider outage window is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O6": {
+            "minimumSample": 30,
+            "reason": "dataset digests were not walked",
+            "status": "NOT_OBSERVED"
+          },
+          "O8": {
+            "criteriaSection": "3-2",
+            "reason": "no pre-registered plan/latency threshold exists; seq scan count is not a stable contract",
+            "status": "NOT_OBSERVED"
+          },
+          "O9": {
+            "blockedBy": [
+              "G-23"
+            ],
+            "reason": "release manifest acceptance is required; G-23 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          }
+        },
+        "provenance": {
+          "branch": "disposable-v1-receipt",
+          "collectorSha256": "f34bb0b4b8f73ecefe4a36d3a533d106e0ec82abea00d89f91a167fdd1783b0c",
+          "contentClean": true,
+          "executor": "Claude",
+          "workingTreeClean": true
+        },
+        "schemaVersion": "s09-s10-operational-evidence:1",
+        "source": {
+          "database": {
+            "databaseIdentitySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "databaseNameSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "databaseOid": "16384",
+            "migrationHead": "0054_model_version_measurements",
+            "observedAt": "2026-09-29T00:00:00Z",
+            "serverVersionNum": "160004",
+            "snapshotSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "systemIdentifierObserved": true,
+            "transactionIsolation": "repeatable read",
+            "transactionReadOnly": "on"
+          },
+          "dsnEnvironment": "INV_AUDIT_DSN",
+          "inputBindingSha256": "ef6cf3e836bb84fe4053c4fc51ff7742e37e55e59c2dd0a828559af1173c6395",
+          "kind": "core-postgresql",
+          "sourceFinishedAt": "2026-09-29T00:00:05Z",
+          "sourceStartedAt": "2026-09-29T00:00:00Z"
+        },
+        "taskIds": [
+          "S09-DB",
+          "S10-DB",
+          "S10-ST"
+        ],
+        "verdict": "FAIL"
+      },
+      "inputs": {
+        "context": {
+          "errored": 0,
+          "mismatched": 0,
+          "sampleOrder": "md5(seed || bundle_id)",
+          "sampleSeed": "chosen",
+          "sampled": 20,
+          "verified": 20
+        }
+      },
+      "name": "o2-chosen-seed",
+      "readerCountsComplete": true
+    },
+    {
+      "evidence": {
+        "acceptanceClaim": false,
+        "codeSha": "63123265405fdb2f3226222c2c637a0d2b4f4a3b",
+        "criteria": {
+          "path": "docs/vault/30_Development/S09-DB_S10-DB_S10-ST_\uc6b4\uc601_\ud310\uc815_\uae30\uc900.md",
+          "sourceHead": "6db0899a45986011116e126dcd1bd2951b4a5d12",
+          "version": "1.2.0"
+        },
+        "excludedBoundaries": {
+          "O11-prime-fail-closed-reader": {
+            "reason": "the broken-constraint fixture half of O11' is a test, not a production read",
+            "status": "NOT_OBSERVED"
+          },
+          "O6-http": {
+            "reason": "an HTTP-level walk cannot share one snapshot; criteria section 3-3 keeps that out of scope",
+            "status": "NOT_OBSERVED"
+          }
+        },
+        "measuredHere": [
+          "O2",
+          "O6",
+          "O11_PRIME",
+          "O14"
+        ],
+        "observations": {
+          "O1": {
+            "criteriaSection": "5-1",
+            "reason": "sealed-cohort net change needs two observation points; one run observes neither",
+            "status": "NOT_OBSERVED"
+          },
+          "O10": {
+            "blockedBy": [
+              "G-19",
+              "G-24"
+            ],
+            "reason": "a measuring trusted worker on physical nodes is required; G-19/G-24 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O11_PRIME": {
+            "reason": "constraint shapes were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O12": {
+            "criteriaSection": "5-1",
+            "reason": "retention-pin net change needs two observation points",
+            "status": "NOT_OBSERVED"
+          },
+          "O13": {
+            "blockedBy": [
+              "G-20",
+              "G-21"
+            ],
+            "reason": "an object store and a GC cycle are required; G-20/G-21 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O14": {
+            "reason": "verified rows were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O2": {
+            "errored": 0,
+            "minimumSample": 20,
+            "mismatched": 0,
+            "sampleOrder": "md5(seed || bundle_id)",
+            "sampleSeed": "s09-o2-context-reproducibility-v1",
+            "sampled": 20,
+            "status": "MEASURED_PASS",
+            "verified": 20
+          },
+          "O3": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a real provider eval run is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O5": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a provider outage window is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O6": {
+            "minimumSample": 30,
+            "reason": "dataset digests were not walked",
+            "status": "NOT_OBSERVED"
+          },
+          "O8": {
+            "criteriaSection": "3-2",
+            "reason": "no pre-registered plan/latency threshold exists; seq scan count is not a stable contract",
+            "status": "NOT_OBSERVED"
+          },
+          "O9": {
+            "blockedBy": [
+              "G-23"
+            ],
+            "reason": "release manifest acceptance is required; G-23 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          }
+        },
+        "provenance": {
+          "branch": "disposable-v1-receipt",
+          "collectorSha256": "f34bb0b4b8f73ecefe4a36d3a533d106e0ec82abea00d89f91a167fdd1783b0c",
+          "contentClean": true,
+          "executor": "Claude",
+          "workingTreeClean": true
+        },
+        "schemaVersion": "s09-s10-operational-evidence:1",
+        "source": {
+          "database": {
+            "databaseIdentitySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "databaseNameSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "databaseOid": "16384",
+            "migrationHead": "0054_model_version_measurements",
+            "observedAt": "2026-09-29T00:00:00Z",
+            "serverVersionNum": "160004",
+            "snapshotSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "systemIdentifierObserved": true,
+            "transactionIsolation": "repeatable read",
+            "transactionReadOnly": "on"
+          },
+          "dsnEnvironment": "INV_AUDIT_DSN",
+          "inputBindingSha256": "d18b5742ee690155944e16e55f520d0b5b6aafc2537d2dbc667b70b43dc0658f",
+          "kind": "core-postgresql",
+          "sourceFinishedAt": "2026-09-29T00:00:05Z",
+          "sourceStartedAt": "2026-09-29T00:00:00Z"
+        },
+        "taskIds": [
+          "S09-DB",
+          "S10-DB",
+          "S10-ST"
+        ],
+        "verdict": "NOT_OBSERVED"
+      },
+      "inputs": {
+        "context": {
+          "errored": 0,
+          "mismatched": 0,
+          "sampleOrder": "md5(seed || bundle_id)",
+          "sampleSeed": "s09-o2-context-reproducibility-v1",
+          "sampled": 20,
+          "verified": 20
+        }
+      },
+      "name": "o2-pass",
+      "readerCountsComplete": true
+    },
+    {
+      "evidence": {
+        "acceptanceClaim": false,
+        "codeSha": "63123265405fdb2f3226222c2c637a0d2b4f4a3b",
+        "criteria": {
+          "path": "docs/vault/30_Development/S09-DB_S10-DB_S10-ST_\uc6b4\uc601_\ud310\uc815_\uae30\uc900.md",
+          "sourceHead": "6db0899a45986011116e126dcd1bd2951b4a5d12",
+          "version": "1.2.0"
+        },
+        "excludedBoundaries": {
+          "O11-prime-fail-closed-reader": {
+            "reason": "the broken-constraint fixture half of O11' is a test, not a production read",
+            "status": "NOT_OBSERVED"
+          },
+          "O6-http": {
+            "reason": "an HTTP-level walk cannot share one snapshot; criteria section 3-3 keeps that out of scope",
+            "status": "NOT_OBSERVED"
+          }
+        },
+        "measuredHere": [
+          "O2",
+          "O6",
+          "O11_PRIME",
+          "O14"
+        ],
+        "observations": {
+          "O1": {
+            "criteriaSection": "5-1",
+            "reason": "sealed-cohort net change needs two observation points; one run observes neither",
+            "status": "NOT_OBSERVED"
+          },
+          "O10": {
+            "blockedBy": [
+              "G-19",
+              "G-24"
+            ],
+            "reason": "a measuring trusted worker on physical nodes is required; G-19/G-24 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O11_PRIME": {
+            "reason": "constraint shapes were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O12": {
+            "criteriaSection": "5-1",
+            "reason": "retention-pin net change needs two observation points",
+            "status": "NOT_OBSERVED"
+          },
+          "O13": {
+            "blockedBy": [
+              "G-20",
+              "G-21"
+            ],
+            "reason": "an object store and a GC cycle are required; G-20/G-21 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O14": {
+            "reason": "verified rows were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O2": {
+            "minimumSample": 20,
+            "reason": "context bundles were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O3": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a real provider eval run is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O5": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a provider outage window is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O6": {
+            "excludedTruncated": 0,
+            "minimumSample": 30,
+            "reason": "fewer untruncated dataset digests exist than the pre-registered minimum sample",
+            "sampled": 1,
+            "status": "NOT_OBSERVED"
+          },
+          "O8": {
+            "criteriaSection": "3-2",
+            "reason": "no pre-registered plan/latency threshold exists; seq scan count is not a stable contract",
+            "status": "NOT_OBSERVED"
+          },
+          "O9": {
+            "blockedBy": [
+              "G-23"
+            ],
+            "reason": "release manifest acceptance is required; G-23 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          }
+        },
+        "provenance": {
+          "branch": "disposable-v1-receipt",
+          "collectorSha256": "f34bb0b4b8f73ecefe4a36d3a533d106e0ec82abea00d89f91a167fdd1783b0c",
+          "contentClean": true,
+          "executor": "Claude",
+          "workingTreeClean": true
+        },
+        "schemaVersion": "s09-s10-operational-evidence:1",
+        "source": {
+          "database": {
+            "databaseIdentitySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "databaseNameSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "databaseOid": "16384",
+            "migrationHead": "0054_model_version_measurements",
+            "observedAt": "2026-09-29T00:00:00Z",
+            "serverVersionNum": "160004",
+            "snapshotSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "systemIdentifierObserved": true,
+            "transactionIsolation": "repeatable read",
+            "transactionReadOnly": "on"
+          },
+          "dsnEnvironment": "INV_AUDIT_DSN",
+          "inputBindingSha256": "33f83777f05e8982f253c06a25f74ebaa943c3a78fd5c45fd0e9a8c0887f88b4",
+          "kind": "core-postgresql",
+          "sourceFinishedAt": "2026-09-29T00:00:05Z",
+          "sourceStartedAt": "2026-09-29T00:00:00Z"
+        },
+        "taskIds": [
+          "S09-DB",
+          "S10-DB",
+          "S10-ST"
+        ],
+        "verdict": "NOT_OBSERVED"
+      },
+      "inputs": {
+        "reverse": {
+          "excludedTruncated": 0,
+          "matched": 1,
+          "mismatched": 0,
+          "sampled": 1
+        }
+      },
+      "name": "o6-below-minimum-one",
+      "readerCountsComplete": true
+    },
+    {
+      "evidence": {
+        "acceptanceClaim": false,
+        "codeSha": "63123265405fdb2f3226222c2c637a0d2b4f4a3b",
+        "criteria": {
+          "path": "docs/vault/30_Development/S09-DB_S10-DB_S10-ST_\uc6b4\uc601_\ud310\uc815_\uae30\uc900.md",
+          "sourceHead": "6db0899a45986011116e126dcd1bd2951b4a5d12",
+          "version": "1.2.0"
+        },
+        "excludedBoundaries": {
+          "O11-prime-fail-closed-reader": {
+            "reason": "the broken-constraint fixture half of O11' is a test, not a production read",
+            "status": "NOT_OBSERVED"
+          },
+          "O6-http": {
+            "reason": "an HTTP-level walk cannot share one snapshot; criteria section 3-3 keeps that out of scope",
+            "status": "NOT_OBSERVED"
+          }
+        },
+        "measuredHere": [
+          "O2",
+          "O6",
+          "O11_PRIME",
+          "O14"
+        ],
+        "observations": {
+          "O1": {
+            "criteriaSection": "5-1",
+            "reason": "sealed-cohort net change needs two observation points; one run observes neither",
+            "status": "NOT_OBSERVED"
+          },
+          "O10": {
+            "blockedBy": [
+              "G-19",
+              "G-24"
+            ],
+            "reason": "a measuring trusted worker on physical nodes is required; G-19/G-24 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O11_PRIME": {
+            "reason": "constraint shapes were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O12": {
+            "criteriaSection": "5-1",
+            "reason": "retention-pin net change needs two observation points",
+            "status": "NOT_OBSERVED"
+          },
+          "O13": {
+            "blockedBy": [
+              "G-20",
+              "G-21"
+            ],
+            "reason": "an object store and a GC cycle are required; G-20/G-21 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O14": {
+            "reason": "verified rows were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O2": {
+            "minimumSample": 20,
+            "reason": "context bundles were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O3": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a real provider eval run is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O5": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a provider outage window is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O6": {
+            "excludedTruncated": 0,
+            "minimumSample": 30,
+            "reason": "fewer untruncated dataset digests exist than the pre-registered minimum sample",
+            "sampled": 0,
+            "status": "NOT_OBSERVED"
+          },
+          "O8": {
+            "criteriaSection": "3-2",
+            "reason": "no pre-registered plan/latency threshold exists; seq scan count is not a stable contract",
+            "status": "NOT_OBSERVED"
+          },
+          "O9": {
+            "blockedBy": [
+              "G-23"
+            ],
+            "reason": "release manifest acceptance is required; G-23 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          }
+        },
+        "provenance": {
+          "branch": "disposable-v1-receipt",
+          "collectorSha256": "f34bb0b4b8f73ecefe4a36d3a533d106e0ec82abea00d89f91a167fdd1783b0c",
+          "contentClean": true,
+          "executor": "Claude",
+          "workingTreeClean": true
+        },
+        "schemaVersion": "s09-s10-operational-evidence:1",
+        "source": {
+          "database": {
+            "databaseIdentitySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "databaseNameSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "databaseOid": "16384",
+            "migrationHead": "0054_model_version_measurements",
+            "observedAt": "2026-09-29T00:00:00Z",
+            "serverVersionNum": "160004",
+            "snapshotSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "systemIdentifierObserved": true,
+            "transactionIsolation": "repeatable read",
+            "transactionReadOnly": "on"
+          },
+          "dsnEnvironment": "INV_AUDIT_DSN",
+          "inputBindingSha256": "33f83777f05e8982f253c06a25f74ebaa943c3a78fd5c45fd0e9a8c0887f88b4",
+          "kind": "core-postgresql",
+          "sourceFinishedAt": "2026-09-29T00:00:05Z",
+          "sourceStartedAt": "2026-09-29T00:00:00Z"
+        },
+        "taskIds": [
+          "S09-DB",
+          "S10-DB",
+          "S10-ST"
+        ],
+        "verdict": "NOT_OBSERVED"
+      },
+      "inputs": {
+        "reverse": {
+          "excludedTruncated": 0,
+          "matched": 0,
+          "mismatched": 0,
+          "sampled": 0
+        }
+      },
+      "name": "o6-empty",
+      "readerCountsComplete": true
+    },
+    {
+      "evidence": {
+        "acceptanceClaim": false,
+        "codeSha": "63123265405fdb2f3226222c2c637a0d2b4f4a3b",
+        "criteria": {
+          "path": "docs/vault/30_Development/S09-DB_S10-DB_S10-ST_\uc6b4\uc601_\ud310\uc815_\uae30\uc900.md",
+          "sourceHead": "6db0899a45986011116e126dcd1bd2951b4a5d12",
+          "version": "1.2.0"
+        },
+        "excludedBoundaries": {
+          "O11-prime-fail-closed-reader": {
+            "reason": "the broken-constraint fixture half of O11' is a test, not a production read",
+            "status": "NOT_OBSERVED"
+          },
+          "O6-http": {
+            "reason": "an HTTP-level walk cannot share one snapshot; criteria section 3-3 keeps that out of scope",
+            "status": "NOT_OBSERVED"
+          }
+        },
+        "measuredHere": [
+          "O2",
+          "O6",
+          "O11_PRIME",
+          "O14"
+        ],
+        "observations": {
+          "O1": {
+            "criteriaSection": "5-1",
+            "reason": "sealed-cohort net change needs two observation points; one run observes neither",
+            "status": "NOT_OBSERVED"
+          },
+          "O10": {
+            "blockedBy": [
+              "G-19",
+              "G-24"
+            ],
+            "reason": "a measuring trusted worker on physical nodes is required; G-19/G-24 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O11_PRIME": {
+            "reason": "constraint shapes were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O12": {
+            "criteriaSection": "5-1",
+            "reason": "retention-pin net change needs two observation points",
+            "status": "NOT_OBSERVED"
+          },
+          "O13": {
+            "blockedBy": [
+              "G-20",
+              "G-21"
+            ],
+            "reason": "an object store and a GC cycle are required; G-20/G-21 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O14": {
+            "reason": "verified rows were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O2": {
+            "minimumSample": 20,
+            "reason": "context bundles were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O3": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a real provider eval run is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O5": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a provider outage window is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O6": {
+            "excludedTruncated": 3,
+            "matched": 99,
+            "minimumSample": 30,
+            "mismatched": 1,
+            "reason": "page-summed item count plus unresolved did not equal the independent count",
+            "sampled": 100,
+            "status": "MEASURED_FAIL"
+          },
+          "O8": {
+            "criteriaSection": "3-2",
+            "reason": "no pre-registered plan/latency threshold exists; seq scan count is not a stable contract",
+            "status": "NOT_OBSERVED"
+          },
+          "O9": {
+            "blockedBy": [
+              "G-23"
+            ],
+            "reason": "release manifest acceptance is required; G-23 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          }
+        },
+        "provenance": {
+          "branch": "disposable-v1-receipt",
+          "collectorSha256": "f34bb0b4b8f73ecefe4a36d3a533d106e0ec82abea00d89f91a167fdd1783b0c",
+          "contentClean": true,
+          "executor": "Claude",
+          "workingTreeClean": true
+        },
+        "schemaVersion": "s09-s10-operational-evidence:1",
+        "source": {
+          "database": {
+            "databaseIdentitySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "databaseNameSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "databaseOid": "16384",
+            "migrationHead": "0054_model_version_measurements",
+            "observedAt": "2026-09-29T00:00:00Z",
+            "serverVersionNum": "160004",
+            "snapshotSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "systemIdentifierObserved": true,
+            "transactionIsolation": "repeatable read",
+            "transactionReadOnly": "on"
+          },
+          "dsnEnvironment": "INV_AUDIT_DSN",
+          "inputBindingSha256": "33f83777f05e8982f253c06a25f74ebaa943c3a78fd5c45fd0e9a8c0887f88b4",
+          "kind": "core-postgresql",
+          "sourceFinishedAt": "2026-09-29T00:00:05Z",
+          "sourceStartedAt": "2026-09-29T00:00:00Z"
+        },
+        "taskIds": [
+          "S09-DB",
+          "S10-DB",
+          "S10-ST"
+        ],
+        "verdict": "FAIL"
+      },
+      "inputs": {
+        "reverse": {
+          "excludedTruncated": 3,
+          "matched": 99,
+          "mismatched": 1,
+          "sampled": 100
+        }
+      },
+      "name": "o6-mismatch",
+      "readerCountsComplete": true
+    },
+    {
+      "evidence": {
+        "acceptanceClaim": false,
+        "codeSha": "63123265405fdb2f3226222c2c637a0d2b4f4a3b",
+        "criteria": {
+          "path": "docs/vault/30_Development/S09-DB_S10-DB_S10-ST_\uc6b4\uc601_\ud310\uc815_\uae30\uc900.md",
+          "sourceHead": "6db0899a45986011116e126dcd1bd2951b4a5d12",
+          "version": "1.2.0"
+        },
+        "excludedBoundaries": {
+          "O11-prime-fail-closed-reader": {
+            "reason": "the broken-constraint fixture half of O11' is a test, not a production read",
+            "status": "NOT_OBSERVED"
+          },
+          "O6-http": {
+            "reason": "an HTTP-level walk cannot share one snapshot; criteria section 3-3 keeps that out of scope",
+            "status": "NOT_OBSERVED"
+          }
+        },
+        "measuredHere": [
+          "O2",
+          "O6",
+          "O11_PRIME",
+          "O14"
+        ],
+        "observations": {
+          "O1": {
+            "criteriaSection": "5-1",
+            "reason": "sealed-cohort net change needs two observation points; one run observes neither",
+            "status": "NOT_OBSERVED"
+          },
+          "O10": {
+            "blockedBy": [
+              "G-19",
+              "G-24"
+            ],
+            "reason": "a measuring trusted worker on physical nodes is required; G-19/G-24 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O11_PRIME": {
+            "reason": "constraint shapes were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O12": {
+            "criteriaSection": "5-1",
+            "reason": "retention-pin net change needs two observation points",
+            "status": "NOT_OBSERVED"
+          },
+          "O13": {
+            "blockedBy": [
+              "G-20",
+              "G-21"
+            ],
+            "reason": "an object store and a GC cycle are required; G-20/G-21 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O14": {
+            "reason": "verified rows were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O2": {
+            "minimumSample": 20,
+            "reason": "context bundles were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O3": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a real provider eval run is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O5": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a provider outage window is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O6": {
+            "matched": 10,
+            "mismatched": 0,
+            "reason": "sample accounting does not add up",
+            "sampled": 40,
+            "status": "MEASURED_FAIL"
+          },
+          "O8": {
+            "criteriaSection": "3-2",
+            "reason": "no pre-registered plan/latency threshold exists; seq scan count is not a stable contract",
+            "status": "NOT_OBSERVED"
+          },
+          "O9": {
+            "blockedBy": [
+              "G-23"
+            ],
+            "reason": "release manifest acceptance is required; G-23 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          }
+        },
+        "provenance": {
+          "branch": "disposable-v1-receipt",
+          "collectorSha256": "f34bb0b4b8f73ecefe4a36d3a533d106e0ec82abea00d89f91a167fdd1783b0c",
+          "contentClean": true,
+          "executor": "Claude",
+          "workingTreeClean": true
+        },
+        "schemaVersion": "s09-s10-operational-evidence:1",
+        "source": {
+          "database": {
+            "databaseIdentitySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "databaseNameSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "databaseOid": "16384",
+            "migrationHead": "0054_model_version_measurements",
+            "observedAt": "2026-09-29T00:00:00Z",
+            "serverVersionNum": "160004",
+            "snapshotSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "systemIdentifierObserved": true,
+            "transactionIsolation": "repeatable read",
+            "transactionReadOnly": "on"
+          },
+          "dsnEnvironment": "INV_AUDIT_DSN",
+          "inputBindingSha256": "33f83777f05e8982f253c06a25f74ebaa943c3a78fd5c45fd0e9a8c0887f88b4",
+          "kind": "core-postgresql",
+          "sourceFinishedAt": "2026-09-29T00:00:05Z",
+          "sourceStartedAt": "2026-09-29T00:00:00Z"
+        },
+        "taskIds": [
+          "S09-DB",
+          "S10-DB",
+          "S10-ST"
+        ],
+        "verdict": "FAIL"
+      },
+      "inputs": {
+        "reverse": {
+          "excludedTruncated": 0,
+          "matched": 10,
+          "mismatched": 0,
+          "sampled": 40
+        }
+      },
+      "name": "o6-accounting",
+      "readerCountsComplete": true
+    },
+    {
+      "evidence": {
+        "acceptanceClaim": false,
+        "codeSha": "63123265405fdb2f3226222c2c637a0d2b4f4a3b",
+        "criteria": {
+          "path": "docs/vault/30_Development/S09-DB_S10-DB_S10-ST_\uc6b4\uc601_\ud310\uc815_\uae30\uc900.md",
+          "sourceHead": "6db0899a45986011116e126dcd1bd2951b4a5d12",
+          "version": "1.2.0"
+        },
+        "excludedBoundaries": {
+          "O11-prime-fail-closed-reader": {
+            "reason": "the broken-constraint fixture half of O11' is a test, not a production read",
+            "status": "NOT_OBSERVED"
+          },
+          "O6-http": {
+            "reason": "an HTTP-level walk cannot share one snapshot; criteria section 3-3 keeps that out of scope",
+            "status": "NOT_OBSERVED"
+          }
+        },
+        "measuredHere": [
+          "O2",
+          "O6",
+          "O11_PRIME",
+          "O14"
+        ],
+        "observations": {
+          "O1": {
+            "criteriaSection": "5-1",
+            "reason": "sealed-cohort net change needs two observation points; one run observes neither",
+            "status": "NOT_OBSERVED"
+          },
+          "O10": {
+            "blockedBy": [
+              "G-19",
+              "G-24"
+            ],
+            "reason": "a measuring trusted worker on physical nodes is required; G-19/G-24 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O11_PRIME": {
+            "reason": "constraint shapes were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O12": {
+            "criteriaSection": "5-1",
+            "reason": "retention-pin net change needs two observation points",
+            "status": "NOT_OBSERVED"
+          },
+          "O13": {
+            "blockedBy": [
+              "G-20",
+              "G-21"
+            ],
+            "reason": "an object store and a GC cycle are required; G-20/G-21 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O14": {
+            "reason": "verified rows were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O2": {
+            "minimumSample": 20,
+            "reason": "context bundles were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O3": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a real provider eval run is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O5": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a provider outage window is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O6": {
+            "excludedTruncated": 12,
+            "matched": 30,
+            "minimumSample": 30,
+            "mismatched": 0,
+            "sampled": 30,
+            "scope": "service-level: one repeatable-read session, not an HTTP walk",
+            "status": "MEASURED_PASS"
+          },
+          "O8": {
+            "criteriaSection": "3-2",
+            "reason": "no pre-registered plan/latency threshold exists; seq scan count is not a stable contract",
+            "status": "NOT_OBSERVED"
+          },
+          "O9": {
+            "blockedBy": [
+              "G-23"
+            ],
+            "reason": "release manifest acceptance is required; G-23 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          }
+        },
+        "provenance": {
+          "branch": "disposable-v1-receipt",
+          "collectorSha256": "f34bb0b4b8f73ecefe4a36d3a533d106e0ec82abea00d89f91a167fdd1783b0c",
+          "contentClean": true,
+          "executor": "Claude",
+          "workingTreeClean": true
+        },
+        "schemaVersion": "s09-s10-operational-evidence:1",
+        "source": {
+          "database": {
+            "databaseIdentitySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "databaseNameSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "databaseOid": "16384",
+            "migrationHead": "0054_model_version_measurements",
+            "observedAt": "2026-09-29T00:00:00Z",
+            "serverVersionNum": "160004",
+            "snapshotSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "systemIdentifierObserved": true,
+            "transactionIsolation": "repeatable read",
+            "transactionReadOnly": "on"
+          },
+          "dsnEnvironment": "INV_AUDIT_DSN",
+          "inputBindingSha256": "33f83777f05e8982f253c06a25f74ebaa943c3a78fd5c45fd0e9a8c0887f88b4",
+          "kind": "core-postgresql",
+          "sourceFinishedAt": "2026-09-29T00:00:05Z",
+          "sourceStartedAt": "2026-09-29T00:00:00Z"
+        },
+        "taskIds": [
+          "S09-DB",
+          "S10-DB",
+          "S10-ST"
+        ],
+        "verdict": "NOT_OBSERVED"
+      },
+      "inputs": {
+        "reverse": {
+          "excludedTruncated": 12,
+          "matched": 30,
+          "mismatched": 0,
+          "sampled": 30
+        }
+      },
+      "name": "o6-pass",
+      "readerCountsComplete": true
+    },
+    {
+      "evidence": {
+        "acceptanceClaim": false,
+        "codeSha": "63123265405fdb2f3226222c2c637a0d2b4f4a3b",
+        "criteria": {
+          "path": "docs/vault/30_Development/S09-DB_S10-DB_S10-ST_\uc6b4\uc601_\ud310\uc815_\uae30\uc900.md",
+          "sourceHead": "6db0899a45986011116e126dcd1bd2951b4a5d12",
+          "version": "1.2.0"
+        },
+        "excludedBoundaries": {
+          "O11-prime-fail-closed-reader": {
+            "reason": "the broken-constraint fixture half of O11' is a test, not a production read",
+            "status": "NOT_OBSERVED"
+          },
+          "O6-http": {
+            "reason": "an HTTP-level walk cannot share one snapshot; criteria section 3-3 keeps that out of scope",
+            "status": "NOT_OBSERVED"
+          }
+        },
+        "measuredHere": [
+          "O2",
+          "O6",
+          "O11_PRIME",
+          "O14"
+        ],
+        "observations": {
+          "O1": {
+            "criteriaSection": "5-1",
+            "reason": "sealed-cohort net change needs two observation points; one run observes neither",
+            "status": "NOT_OBSERVED"
+          },
+          "O10": {
+            "blockedBy": [
+              "G-19",
+              "G-24"
+            ],
+            "reason": "a measuring trusted worker on physical nodes is required; G-19/G-24 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O11_PRIME": {
+            "checkMatchesExpected": true,
+            "checkPresent": true,
+            "checkValidated": true,
+            "expectedUpdateGranteesSha256": "47fe7b428ac44854b1ccef36b13bf729f429d9939bc83abe67961f9ca3dccb4f",
+            "fkMatchesExpected": true,
+            "fkPresent": true,
+            "fkValidated": true,
+            "grantShapeSource": "information_schema.column_privileges",
+            "nonOwnerUpdateGrantCount": 1,
+            "publicUpdateGrant": false,
+            "status": "MEASURED_PASS",
+            "updateGranteesMatchExpected": true,
+            "updateGranteesSha256": "47fe7b428ac44854b1ccef36b13bf729f429d9939bc83abe67961f9ca3dccb4f"
+          },
+          "O12": {
+            "criteriaSection": "5-1",
+            "reason": "retention-pin net change needs two observation points",
+            "status": "NOT_OBSERVED"
+          },
+          "O13": {
+            "blockedBy": [
+              "G-20",
+              "G-21"
+            ],
+            "reason": "an object store and a GC cycle are required; G-20/G-21 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O14": {
+            "reason": "verified rows were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O2": {
+            "minimumSample": 20,
+            "reason": "context bundles were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O3": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a real provider eval run is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O5": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a provider outage window is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O6": {
+            "minimumSample": 30,
+            "reason": "dataset digests were not walked",
+            "status": "NOT_OBSERVED"
+          },
+          "O8": {
+            "criteriaSection": "3-2",
+            "reason": "no pre-registered plan/latency threshold exists; seq scan count is not a stable contract",
+            "status": "NOT_OBSERVED"
+          },
+          "O9": {
+            "blockedBy": [
+              "G-23"
+            ],
+            "reason": "release manifest acceptance is required; G-23 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          }
+        },
+        "provenance": {
+          "branch": "disposable-v1-receipt",
+          "collectorSha256": "f34bb0b4b8f73ecefe4a36d3a533d106e0ec82abea00d89f91a167fdd1783b0c",
+          "contentClean": true,
+          "executor": "Claude",
+          "workingTreeClean": true
+        },
+        "schemaVersion": "s09-s10-operational-evidence:1",
+        "source": {
+          "database": {
+            "databaseIdentitySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "databaseNameSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "databaseOid": "16384",
+            "migrationHead": "0054_model_version_measurements",
+            "observedAt": "2026-09-29T00:00:00Z",
+            "serverVersionNum": "160004",
+            "snapshotSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "systemIdentifierObserved": true,
+            "transactionIsolation": "repeatable read",
+            "transactionReadOnly": "on"
+          },
+          "dsnEnvironment": "INV_AUDIT_DSN",
+          "inputBindingSha256": "33f83777f05e8982f253c06a25f74ebaa943c3a78fd5c45fd0e9a8c0887f88b4",
+          "kind": "core-postgresql",
+          "sourceFinishedAt": "2026-09-29T00:00:05Z",
+          "sourceStartedAt": "2026-09-29T00:00:00Z"
+        },
+        "taskIds": [
+          "S09-DB",
+          "S10-DB",
+          "S10-ST"
+        ],
+        "verdict": "NOT_OBSERVED"
+      },
+      "inputs": {
+        "enforcement": {
+          "checkMatchesExpected": true,
+          "checkPresent": true,
+          "checkValidated": true,
+          "expectedUpdateGranteesSha256": "47fe7b428ac44854b1ccef36b13bf729f429d9939bc83abe67961f9ca3dccb4f",
+          "fkMatchesExpected": true,
+          "fkPresent": true,
+          "fkShapeElementCount": 10,
+          "fkValidated": true,
+          "nonOwnerUpdateGrantCount": 1,
+          "publicUpdateGrant": false,
+          "updateGranteesMatchExpected": true,
+          "updateGranteesSha256": "47fe7b428ac44854b1ccef36b13bf729f429d9939bc83abe67961f9ca3dccb4f"
+        }
+      },
+      "name": "o11-pass",
+      "readerCountsComplete": true
+    },
+    {
+      "evidence": {
+        "acceptanceClaim": false,
+        "codeSha": "63123265405fdb2f3226222c2c637a0d2b4f4a3b",
+        "criteria": {
+          "path": "docs/vault/30_Development/S09-DB_S10-DB_S10-ST_\uc6b4\uc601_\ud310\uc815_\uae30\uc900.md",
+          "sourceHead": "6db0899a45986011116e126dcd1bd2951b4a5d12",
+          "version": "1.2.0"
+        },
+        "excludedBoundaries": {
+          "O11-prime-fail-closed-reader": {
+            "reason": "the broken-constraint fixture half of O11' is a test, not a production read",
+            "status": "NOT_OBSERVED"
+          },
+          "O6-http": {
+            "reason": "an HTTP-level walk cannot share one snapshot; criteria section 3-3 keeps that out of scope",
+            "status": "NOT_OBSERVED"
+          }
+        },
+        "measuredHere": [
+          "O2",
+          "O6",
+          "O11_PRIME",
+          "O14"
+        ],
+        "observations": {
+          "O1": {
+            "criteriaSection": "5-1",
+            "reason": "sealed-cohort net change needs two observation points; one run observes neither",
+            "status": "NOT_OBSERVED"
+          },
+          "O10": {
+            "blockedBy": [
+              "G-19",
+              "G-24"
+            ],
+            "reason": "a measuring trusted worker on physical nodes is required; G-19/G-24 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O11_PRIME": {
+            "checkMatchesExpected": false,
+            "checkPresent": false,
+            "checkValidated": null,
+            "expectedUpdateGranteesSha256": "47fe7b428ac44854b1ccef36b13bf729f429d9939bc83abe67961f9ca3dccb4f",
+            "fkMatchesExpected": true,
+            "fkPresent": true,
+            "fkValidated": true,
+            "grantShapeSource": "information_schema.column_privileges",
+            "nonOwnerUpdateGrantCount": 1,
+            "publicUpdateGrant": false,
+            "reason": "the enforcement installed in the database no longer matches migration 0054",
+            "status": "MEASURED_FAIL",
+            "updateGranteesMatchExpected": true,
+            "updateGranteesSha256": "47fe7b428ac44854b1ccef36b13bf729f429d9939bc83abe67961f9ca3dccb4f"
+          },
+          "O12": {
+            "criteriaSection": "5-1",
+            "reason": "retention-pin net change needs two observation points",
+            "status": "NOT_OBSERVED"
+          },
+          "O13": {
+            "blockedBy": [
+              "G-20",
+              "G-21"
+            ],
+            "reason": "an object store and a GC cycle are required; G-20/G-21 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O14": {
+            "reason": "verified rows were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O2": {
+            "minimumSample": 20,
+            "reason": "context bundles were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O3": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a real provider eval run is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O5": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a provider outage window is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O6": {
+            "minimumSample": 30,
+            "reason": "dataset digests were not walked",
+            "status": "NOT_OBSERVED"
+          },
+          "O8": {
+            "criteriaSection": "3-2",
+            "reason": "no pre-registered plan/latency threshold exists; seq scan count is not a stable contract",
+            "status": "NOT_OBSERVED"
+          },
+          "O9": {
+            "blockedBy": [
+              "G-23"
+            ],
+            "reason": "release manifest acceptance is required; G-23 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          }
+        },
+        "provenance": {
+          "branch": "disposable-v1-receipt",
+          "collectorSha256": "f34bb0b4b8f73ecefe4a36d3a533d106e0ec82abea00d89f91a167fdd1783b0c",
+          "contentClean": true,
+          "executor": "Claude",
+          "workingTreeClean": true
+        },
+        "schemaVersion": "s09-s10-operational-evidence:1",
+        "source": {
+          "database": {
+            "databaseIdentitySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "databaseNameSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "databaseOid": "16384",
+            "migrationHead": "0054_model_version_measurements",
+            "observedAt": "2026-09-29T00:00:00Z",
+            "serverVersionNum": "160004",
+            "snapshotSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "systemIdentifierObserved": true,
+            "transactionIsolation": "repeatable read",
+            "transactionReadOnly": "on"
+          },
+          "dsnEnvironment": "INV_AUDIT_DSN",
+          "inputBindingSha256": "33f83777f05e8982f253c06a25f74ebaa943c3a78fd5c45fd0e9a8c0887f88b4",
+          "kind": "core-postgresql",
+          "sourceFinishedAt": "2026-09-29T00:00:05Z",
+          "sourceStartedAt": "2026-09-29T00:00:00Z"
+        },
+        "taskIds": [
+          "S09-DB",
+          "S10-DB",
+          "S10-ST"
+        ],
+        "verdict": "FAIL"
+      },
+      "inputs": {
+        "enforcement": {
+          "checkMatchesExpected": false,
+          "checkPresent": false,
+          "checkValidated": null,
+          "expectedUpdateGranteesSha256": "47fe7b428ac44854b1ccef36b13bf729f429d9939bc83abe67961f9ca3dccb4f",
+          "fkMatchesExpected": true,
+          "fkPresent": true,
+          "fkShapeElementCount": 10,
+          "fkValidated": true,
+          "nonOwnerUpdateGrantCount": 1,
+          "publicUpdateGrant": false,
+          "updateGranteesMatchExpected": true,
+          "updateGranteesSha256": "47fe7b428ac44854b1ccef36b13bf729f429d9939bc83abe67961f9ca3dccb4f"
+        }
+      },
+      "name": "o11-check-missing",
+      "readerCountsComplete": true
+    },
+    {
+      "evidence": {
+        "acceptanceClaim": false,
+        "codeSha": "63123265405fdb2f3226222c2c637a0d2b4f4a3b",
+        "criteria": {
+          "path": "docs/vault/30_Development/S09-DB_S10-DB_S10-ST_\uc6b4\uc601_\ud310\uc815_\uae30\uc900.md",
+          "sourceHead": "6db0899a45986011116e126dcd1bd2951b4a5d12",
+          "version": "1.2.0"
+        },
+        "excludedBoundaries": {
+          "O11-prime-fail-closed-reader": {
+            "reason": "the broken-constraint fixture half of O11' is a test, not a production read",
+            "status": "NOT_OBSERVED"
+          },
+          "O6-http": {
+            "reason": "an HTTP-level walk cannot share one snapshot; criteria section 3-3 keeps that out of scope",
+            "status": "NOT_OBSERVED"
+          }
+        },
+        "measuredHere": [
+          "O2",
+          "O6",
+          "O11_PRIME",
+          "O14"
+        ],
+        "observations": {
+          "O1": {
+            "criteriaSection": "5-1",
+            "reason": "sealed-cohort net change needs two observation points; one run observes neither",
+            "status": "NOT_OBSERVED"
+          },
+          "O10": {
+            "blockedBy": [
+              "G-19",
+              "G-24"
+            ],
+            "reason": "a measuring trusted worker on physical nodes is required; G-19/G-24 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O11_PRIME": {
+            "checkMatchesExpected": true,
+            "checkPresent": true,
+            "checkValidated": true,
+            "expectedUpdateGranteesSha256": "47fe7b428ac44854b1ccef36b13bf729f429d9939bc83abe67961f9ca3dccb4f",
+            "fkMatchesExpected": false,
+            "fkPresent": true,
+            "fkValidated": false,
+            "grantShapeSource": "information_schema.column_privileges",
+            "nonOwnerUpdateGrantCount": 1,
+            "publicUpdateGrant": false,
+            "reason": "the enforcement installed in the database no longer matches migration 0054",
+            "status": "MEASURED_FAIL",
+            "updateGranteesMatchExpected": true,
+            "updateGranteesSha256": "47fe7b428ac44854b1ccef36b13bf729f429d9939bc83abe67961f9ca3dccb4f"
+          },
+          "O12": {
+            "criteriaSection": "5-1",
+            "reason": "retention-pin net change needs two observation points",
+            "status": "NOT_OBSERVED"
+          },
+          "O13": {
+            "blockedBy": [
+              "G-20",
+              "G-21"
+            ],
+            "reason": "an object store and a GC cycle are required; G-20/G-21 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O14": {
+            "reason": "verified rows were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O2": {
+            "minimumSample": 20,
+            "reason": "context bundles were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O3": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a real provider eval run is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O5": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a provider outage window is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O6": {
+            "minimumSample": 30,
+            "reason": "dataset digests were not walked",
+            "status": "NOT_OBSERVED"
+          },
+          "O8": {
+            "criteriaSection": "3-2",
+            "reason": "no pre-registered plan/latency threshold exists; seq scan count is not a stable contract",
+            "status": "NOT_OBSERVED"
+          },
+          "O9": {
+            "blockedBy": [
+              "G-23"
+            ],
+            "reason": "release manifest acceptance is required; G-23 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          }
+        },
+        "provenance": {
+          "branch": "disposable-v1-receipt",
+          "collectorSha256": "f34bb0b4b8f73ecefe4a36d3a533d106e0ec82abea00d89f91a167fdd1783b0c",
+          "contentClean": true,
+          "executor": "Claude",
+          "workingTreeClean": true
+        },
+        "schemaVersion": "s09-s10-operational-evidence:1",
+        "source": {
+          "database": {
+            "databaseIdentitySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "databaseNameSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "databaseOid": "16384",
+            "migrationHead": "0054_model_version_measurements",
+            "observedAt": "2026-09-29T00:00:00Z",
+            "serverVersionNum": "160004",
+            "snapshotSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "systemIdentifierObserved": true,
+            "transactionIsolation": "repeatable read",
+            "transactionReadOnly": "on"
+          },
+          "dsnEnvironment": "INV_AUDIT_DSN",
+          "inputBindingSha256": "33f83777f05e8982f253c06a25f74ebaa943c3a78fd5c45fd0e9a8c0887f88b4",
+          "kind": "core-postgresql",
+          "sourceFinishedAt": "2026-09-29T00:00:05Z",
+          "sourceStartedAt": "2026-09-29T00:00:00Z"
+        },
+        "taskIds": [
+          "S09-DB",
+          "S10-DB",
+          "S10-ST"
+        ],
+        "verdict": "FAIL"
+      },
+      "inputs": {
+        "enforcement": {
+          "checkMatchesExpected": true,
+          "checkPresent": true,
+          "checkValidated": true,
+          "expectedUpdateGranteesSha256": "47fe7b428ac44854b1ccef36b13bf729f429d9939bc83abe67961f9ca3dccb4f",
+          "fkMatchesExpected": false,
+          "fkPresent": true,
+          "fkShapeElementCount": 10,
+          "fkValidated": false,
+          "nonOwnerUpdateGrantCount": 1,
+          "publicUpdateGrant": false,
+          "updateGranteesMatchExpected": true,
+          "updateGranteesSha256": "47fe7b428ac44854b1ccef36b13bf729f429d9939bc83abe67961f9ca3dccb4f"
+        }
+      },
+      "name": "o11-fk-not-validated",
+      "readerCountsComplete": true
+    },
+    {
+      "evidence": {
+        "acceptanceClaim": false,
+        "codeSha": "63123265405fdb2f3226222c2c637a0d2b4f4a3b",
+        "criteria": {
+          "path": "docs/vault/30_Development/S09-DB_S10-DB_S10-ST_\uc6b4\uc601_\ud310\uc815_\uae30\uc900.md",
+          "sourceHead": "6db0899a45986011116e126dcd1bd2951b4a5d12",
+          "version": "1.2.0"
+        },
+        "excludedBoundaries": {
+          "O11-prime-fail-closed-reader": {
+            "reason": "the broken-constraint fixture half of O11' is a test, not a production read",
+            "status": "NOT_OBSERVED"
+          },
+          "O6-http": {
+            "reason": "an HTTP-level walk cannot share one snapshot; criteria section 3-3 keeps that out of scope",
+            "status": "NOT_OBSERVED"
+          }
+        },
+        "measuredHere": [
+          "O2",
+          "O6",
+          "O11_PRIME",
+          "O14"
+        ],
+        "observations": {
+          "O1": {
+            "criteriaSection": "5-1",
+            "reason": "sealed-cohort net change needs two observation points; one run observes neither",
+            "status": "NOT_OBSERVED"
+          },
+          "O10": {
+            "blockedBy": [
+              "G-19",
+              "G-24"
+            ],
+            "reason": "a measuring trusted worker on physical nodes is required; G-19/G-24 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O11_PRIME": {
+            "checkMatchesExpected": true,
+            "checkPresent": true,
+            "checkValidated": true,
+            "expectedUpdateGranteesSha256": "47fe7b428ac44854b1ccef36b13bf729f429d9939bc83abe67961f9ca3dccb4f",
+            "fkMatchesExpected": true,
+            "fkPresent": true,
+            "fkValidated": true,
+            "grantShapeSource": "information_schema.column_privileges",
+            "nonOwnerUpdateGrantCount": 2,
+            "publicUpdateGrant": true,
+            "reason": "PUBLIC holds UPDATE on the enforced column",
+            "status": "MEASURED_FAIL",
+            "updateGranteesMatchExpected": false,
+            "updateGranteesSha256": "41de10d8a2e2530a30167b52b51215c2af0216f32c2201edc0c9300c7336a076"
+          },
+          "O12": {
+            "criteriaSection": "5-1",
+            "reason": "retention-pin net change needs two observation points",
+            "status": "NOT_OBSERVED"
+          },
+          "O13": {
+            "blockedBy": [
+              "G-20",
+              "G-21"
+            ],
+            "reason": "an object store and a GC cycle are required; G-20/G-21 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O14": {
+            "reason": "verified rows were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O2": {
+            "minimumSample": 20,
+            "reason": "context bundles were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O3": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a real provider eval run is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O5": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a provider outage window is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O6": {
+            "minimumSample": 30,
+            "reason": "dataset digests were not walked",
+            "status": "NOT_OBSERVED"
+          },
+          "O8": {
+            "criteriaSection": "3-2",
+            "reason": "no pre-registered plan/latency threshold exists; seq scan count is not a stable contract",
+            "status": "NOT_OBSERVED"
+          },
+          "O9": {
+            "blockedBy": [
+              "G-23"
+            ],
+            "reason": "release manifest acceptance is required; G-23 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          }
+        },
+        "provenance": {
+          "branch": "disposable-v1-receipt",
+          "collectorSha256": "f34bb0b4b8f73ecefe4a36d3a533d106e0ec82abea00d89f91a167fdd1783b0c",
+          "contentClean": true,
+          "executor": "Claude",
+          "workingTreeClean": true
+        },
+        "schemaVersion": "s09-s10-operational-evidence:1",
+        "source": {
+          "database": {
+            "databaseIdentitySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "databaseNameSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "databaseOid": "16384",
+            "migrationHead": "0054_model_version_measurements",
+            "observedAt": "2026-09-29T00:00:00Z",
+            "serverVersionNum": "160004",
+            "snapshotSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "systemIdentifierObserved": true,
+            "transactionIsolation": "repeatable read",
+            "transactionReadOnly": "on"
+          },
+          "dsnEnvironment": "INV_AUDIT_DSN",
+          "inputBindingSha256": "33f83777f05e8982f253c06a25f74ebaa943c3a78fd5c45fd0e9a8c0887f88b4",
+          "kind": "core-postgresql",
+          "sourceFinishedAt": "2026-09-29T00:00:05Z",
+          "sourceStartedAt": "2026-09-29T00:00:00Z"
+        },
+        "taskIds": [
+          "S09-DB",
+          "S10-DB",
+          "S10-ST"
+        ],
+        "verdict": "FAIL"
+      },
+      "inputs": {
+        "enforcement": {
+          "checkMatchesExpected": true,
+          "checkPresent": true,
+          "checkValidated": true,
+          "expectedUpdateGranteesSha256": "47fe7b428ac44854b1ccef36b13bf729f429d9939bc83abe67961f9ca3dccb4f",
+          "fkMatchesExpected": true,
+          "fkPresent": true,
+          "fkShapeElementCount": 10,
+          "fkValidated": true,
+          "nonOwnerUpdateGrantCount": 2,
+          "publicUpdateGrant": true,
+          "updateGranteesMatchExpected": false,
+          "updateGranteesSha256": "41de10d8a2e2530a30167b52b51215c2af0216f32c2201edc0c9300c7336a076"
+        }
+      },
+      "name": "o11-public-grant",
+      "readerCountsComplete": true
+    },
+    {
+      "evidence": {
+        "acceptanceClaim": false,
+        "codeSha": "63123265405fdb2f3226222c2c637a0d2b4f4a3b",
+        "criteria": {
+          "path": "docs/vault/30_Development/S09-DB_S10-DB_S10-ST_\uc6b4\uc601_\ud310\uc815_\uae30\uc900.md",
+          "sourceHead": "6db0899a45986011116e126dcd1bd2951b4a5d12",
+          "version": "1.2.0"
+        },
+        "excludedBoundaries": {
+          "O11-prime-fail-closed-reader": {
+            "reason": "the broken-constraint fixture half of O11' is a test, not a production read",
+            "status": "NOT_OBSERVED"
+          },
+          "O6-http": {
+            "reason": "an HTTP-level walk cannot share one snapshot; criteria section 3-3 keeps that out of scope",
+            "status": "NOT_OBSERVED"
+          }
+        },
+        "measuredHere": [
+          "O2",
+          "O6",
+          "O11_PRIME",
+          "O14"
+        ],
+        "observations": {
+          "O1": {
+            "criteriaSection": "5-1",
+            "reason": "sealed-cohort net change needs two observation points; one run observes neither",
+            "status": "NOT_OBSERVED"
+          },
+          "O10": {
+            "blockedBy": [
+              "G-19",
+              "G-24"
+            ],
+            "reason": "a measuring trusted worker on physical nodes is required; G-19/G-24 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O11_PRIME": {
+            "checkMatchesExpected": true,
+            "checkPresent": true,
+            "checkValidated": true,
+            "expectedUpdateGranteesSha256": "47fe7b428ac44854b1ccef36b13bf729f429d9939bc83abe67961f9ca3dccb4f",
+            "fkMatchesExpected": true,
+            "fkPresent": true,
+            "fkValidated": true,
+            "grantShapeSource": "information_schema.column_privileges",
+            "nonOwnerUpdateGrantCount": 1,
+            "publicUpdateGrant": false,
+            "reason": "the non-owner UPDATE grantees are not exactly the set migration 0054 declares",
+            "status": "MEASURED_FAIL",
+            "updateGranteesMatchExpected": false,
+            "updateGranteesSha256": "c31eb0d94cddbdf6d0a0734c29e34c933c1eac5769fea961dbaec4cb6d6ae306"
+          },
+          "O12": {
+            "criteriaSection": "5-1",
+            "reason": "retention-pin net change needs two observation points",
+            "status": "NOT_OBSERVED"
+          },
+          "O13": {
+            "blockedBy": [
+              "G-20",
+              "G-21"
+            ],
+            "reason": "an object store and a GC cycle are required; G-20/G-21 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O14": {
+            "reason": "verified rows were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O2": {
+            "minimumSample": 20,
+            "reason": "context bundles were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O3": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a real provider eval run is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O5": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a provider outage window is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O6": {
+            "minimumSample": 30,
+            "reason": "dataset digests were not walked",
+            "status": "NOT_OBSERVED"
+          },
+          "O8": {
+            "criteriaSection": "3-2",
+            "reason": "no pre-registered plan/latency threshold exists; seq scan count is not a stable contract",
+            "status": "NOT_OBSERVED"
+          },
+          "O9": {
+            "blockedBy": [
+              "G-23"
+            ],
+            "reason": "release manifest acceptance is required; G-23 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          }
+        },
+        "provenance": {
+          "branch": "disposable-v1-receipt",
+          "collectorSha256": "f34bb0b4b8f73ecefe4a36d3a533d106e0ec82abea00d89f91a167fdd1783b0c",
+          "contentClean": true,
+          "executor": "Claude",
+          "workingTreeClean": true
+        },
+        "schemaVersion": "s09-s10-operational-evidence:1",
+        "source": {
+          "database": {
+            "databaseIdentitySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "databaseNameSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "databaseOid": "16384",
+            "migrationHead": "0054_model_version_measurements",
+            "observedAt": "2026-09-29T00:00:00Z",
+            "serverVersionNum": "160004",
+            "snapshotSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "systemIdentifierObserved": true,
+            "transactionIsolation": "repeatable read",
+            "transactionReadOnly": "on"
+          },
+          "dsnEnvironment": "INV_AUDIT_DSN",
+          "inputBindingSha256": "33f83777f05e8982f253c06a25f74ebaa943c3a78fd5c45fd0e9a8c0887f88b4",
+          "kind": "core-postgresql",
+          "sourceFinishedAt": "2026-09-29T00:00:05Z",
+          "sourceStartedAt": "2026-09-29T00:00:00Z"
+        },
+        "taskIds": [
+          "S09-DB",
+          "S10-DB",
+          "S10-ST"
+        ],
+        "verdict": "FAIL"
+      },
+      "inputs": {
+        "enforcement": {
+          "checkMatchesExpected": true,
+          "checkPresent": true,
+          "checkValidated": true,
+          "expectedUpdateGranteesSha256": "47fe7b428ac44854b1ccef36b13bf729f429d9939bc83abe67961f9ca3dccb4f",
+          "fkMatchesExpected": true,
+          "fkPresent": true,
+          "fkShapeElementCount": 10,
+          "fkValidated": true,
+          "nonOwnerUpdateGrantCount": 1,
+          "publicUpdateGrant": false,
+          "updateGranteesMatchExpected": false,
+          "updateGranteesSha256": "c31eb0d94cddbdf6d0a0734c29e34c933c1eac5769fea961dbaec4cb6d6ae306"
+        }
+      },
+      "name": "o11-wrong-grantee",
+      "readerCountsComplete": true
+    },
+    {
+      "evidence": {
+        "acceptanceClaim": false,
+        "codeSha": "63123265405fdb2f3226222c2c637a0d2b4f4a3b",
+        "criteria": {
+          "path": "docs/vault/30_Development/S09-DB_S10-DB_S10-ST_\uc6b4\uc601_\ud310\uc815_\uae30\uc900.md",
+          "sourceHead": "6db0899a45986011116e126dcd1bd2951b4a5d12",
+          "version": "1.2.0"
+        },
+        "excludedBoundaries": {
+          "O11-prime-fail-closed-reader": {
+            "reason": "the broken-constraint fixture half of O11' is a test, not a production read",
+            "status": "NOT_OBSERVED"
+          },
+          "O6-http": {
+            "reason": "an HTTP-level walk cannot share one snapshot; criteria section 3-3 keeps that out of scope",
+            "status": "NOT_OBSERVED"
+          }
+        },
+        "measuredHere": [
+          "O2",
+          "O6",
+          "O11_PRIME",
+          "O14"
+        ],
+        "observations": {
+          "O1": {
+            "criteriaSection": "5-1",
+            "reason": "sealed-cohort net change needs two observation points; one run observes neither",
+            "status": "NOT_OBSERVED"
+          },
+          "O10": {
+            "blockedBy": [
+              "G-19",
+              "G-24"
+            ],
+            "reason": "a measuring trusted worker on physical nodes is required; G-19/G-24 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O11_PRIME": {
+            "reason": "constraint shapes were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O12": {
+            "criteriaSection": "5-1",
+            "reason": "retention-pin net change needs two observation points",
+            "status": "NOT_OBSERVED"
+          },
+          "O13": {
+            "blockedBy": [
+              "G-20",
+              "G-21"
+            ],
+            "reason": "an object store and a GC cycle are required; G-20/G-21 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O14": {
+            "maxAgeSeconds": 86400,
+            "staleRows": 0,
+            "status": "MEASURED_PASS",
+            "unmatchedRows": 0,
+            "verifiedRows": 3
+          },
+          "O2": {
+            "minimumSample": 20,
+            "reason": "context bundles were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O3": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a real provider eval run is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O5": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a provider outage window is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O6": {
+            "minimumSample": 30,
+            "reason": "dataset digests were not walked",
+            "status": "NOT_OBSERVED"
+          },
+          "O8": {
+            "criteriaSection": "3-2",
+            "reason": "no pre-registered plan/latency threshold exists; seq scan count is not a stable contract",
+            "status": "NOT_OBSERVED"
+          },
+          "O9": {
+            "blockedBy": [
+              "G-23"
+            ],
+            "reason": "release manifest acceptance is required; G-23 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          }
+        },
+        "provenance": {
+          "branch": "disposable-v1-receipt",
+          "collectorSha256": "f34bb0b4b8f73ecefe4a36d3a533d106e0ec82abea00d89f91a167fdd1783b0c",
+          "contentClean": true,
+          "executor": "Claude",
+          "workingTreeClean": true
+        },
+        "schemaVersion": "s09-s10-operational-evidence:1",
+        "source": {
+          "database": {
+            "databaseIdentitySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "databaseNameSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "databaseOid": "16384",
+            "migrationHead": "0054_model_version_measurements",
+            "observedAt": "2026-09-29T00:00:00Z",
+            "serverVersionNum": "160004",
+            "snapshotSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "systemIdentifierObserved": true,
+            "transactionIsolation": "repeatable read",
+            "transactionReadOnly": "on"
+          },
+          "dsnEnvironment": "INV_AUDIT_DSN",
+          "inputBindingSha256": "8248bc1958ad4b7feef861b7cf9a3b03a864bdf7767df9b5a3b438ac347af82a",
+          "kind": "core-postgresql",
+          "sourceFinishedAt": "2026-09-29T00:00:05Z",
+          "sourceStartedAt": "2026-09-29T00:00:00Z"
+        },
+        "taskIds": [
+          "S09-DB",
+          "S10-DB",
+          "S10-ST"
+        ],
+        "verdict": "NOT_OBSERVED"
+      },
+      "inputs": {
+        "freshness": {
+          "maxAgeSeconds": 86400,
+          "staleRows": 0,
+          "unmatchedRows": 0,
+          "verifiedRows": 3
+        }
+      },
+      "name": "o14-pass",
+      "readerCountsComplete": true
+    },
+    {
+      "evidence": {
+        "acceptanceClaim": false,
+        "codeSha": "63123265405fdb2f3226222c2c637a0d2b4f4a3b",
+        "criteria": {
+          "path": "docs/vault/30_Development/S09-DB_S10-DB_S10-ST_\uc6b4\uc601_\ud310\uc815_\uae30\uc900.md",
+          "sourceHead": "6db0899a45986011116e126dcd1bd2951b4a5d12",
+          "version": "1.2.0"
+        },
+        "excludedBoundaries": {
+          "O11-prime-fail-closed-reader": {
+            "reason": "the broken-constraint fixture half of O11' is a test, not a production read",
+            "status": "NOT_OBSERVED"
+          },
+          "O6-http": {
+            "reason": "an HTTP-level walk cannot share one snapshot; criteria section 3-3 keeps that out of scope",
+            "status": "NOT_OBSERVED"
+          }
+        },
+        "measuredHere": [
+          "O2",
+          "O6",
+          "O11_PRIME",
+          "O14"
+        ],
+        "observations": {
+          "O1": {
+            "criteriaSection": "5-1",
+            "reason": "sealed-cohort net change needs two observation points; one run observes neither",
+            "status": "NOT_OBSERVED"
+          },
+          "O10": {
+            "blockedBy": [
+              "G-19",
+              "G-24"
+            ],
+            "reason": "a measuring trusted worker on physical nodes is required; G-19/G-24 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O11_PRIME": {
+            "reason": "constraint shapes were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O12": {
+            "criteriaSection": "5-1",
+            "reason": "retention-pin net change needs two observation points",
+            "status": "NOT_OBSERVED"
+          },
+          "O13": {
+            "blockedBy": [
+              "G-20",
+              "G-21"
+            ],
+            "reason": "an object store and a GC cycle are required; G-20/G-21 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O14": {
+            "maxAgeSeconds": 86400,
+            "reason": "a stored row is verified by a measurement older than the bound, or by none",
+            "staleRows": 1,
+            "status": "MEASURED_FAIL",
+            "unmatchedRows": 0,
+            "verifiedRows": 5
+          },
+          "O2": {
+            "minimumSample": 20,
+            "reason": "context bundles were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O3": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a real provider eval run is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O5": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a provider outage window is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O6": {
+            "minimumSample": 30,
+            "reason": "dataset digests were not walked",
+            "status": "NOT_OBSERVED"
+          },
+          "O8": {
+            "criteriaSection": "3-2",
+            "reason": "no pre-registered plan/latency threshold exists; seq scan count is not a stable contract",
+            "status": "NOT_OBSERVED"
+          },
+          "O9": {
+            "blockedBy": [
+              "G-23"
+            ],
+            "reason": "release manifest acceptance is required; G-23 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          }
+        },
+        "provenance": {
+          "branch": "disposable-v1-receipt",
+          "collectorSha256": "f34bb0b4b8f73ecefe4a36d3a533d106e0ec82abea00d89f91a167fdd1783b0c",
+          "contentClean": true,
+          "executor": "Claude",
+          "workingTreeClean": true
+        },
+        "schemaVersion": "s09-s10-operational-evidence:1",
+        "source": {
+          "database": {
+            "databaseIdentitySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "databaseNameSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "databaseOid": "16384",
+            "migrationHead": "0054_model_version_measurements",
+            "observedAt": "2026-09-29T00:00:00Z",
+            "serverVersionNum": "160004",
+            "snapshotSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "systemIdentifierObserved": true,
+            "transactionIsolation": "repeatable read",
+            "transactionReadOnly": "on"
+          },
+          "dsnEnvironment": "INV_AUDIT_DSN",
+          "inputBindingSha256": "8248bc1958ad4b7feef861b7cf9a3b03a864bdf7767df9b5a3b438ac347af82a",
+          "kind": "core-postgresql",
+          "sourceFinishedAt": "2026-09-29T00:00:05Z",
+          "sourceStartedAt": "2026-09-29T00:00:00Z"
+        },
+        "taskIds": [
+          "S09-DB",
+          "S10-DB",
+          "S10-ST"
+        ],
+        "verdict": "FAIL"
+      },
+      "inputs": {
+        "freshness": {
+          "maxAgeSeconds": 86400,
+          "staleRows": 1,
+          "unmatchedRows": 0,
+          "verifiedRows": 5
+        }
+      },
+      "name": "o14-stale",
+      "readerCountsComplete": true
+    },
+    {
+      "evidence": {
+        "acceptanceClaim": false,
+        "codeSha": "63123265405fdb2f3226222c2c637a0d2b4f4a3b",
+        "criteria": {
+          "path": "docs/vault/30_Development/S09-DB_S10-DB_S10-ST_\uc6b4\uc601_\ud310\uc815_\uae30\uc900.md",
+          "sourceHead": "6db0899a45986011116e126dcd1bd2951b4a5d12",
+          "version": "1.2.0"
+        },
+        "excludedBoundaries": {
+          "O11-prime-fail-closed-reader": {
+            "reason": "the broken-constraint fixture half of O11' is a test, not a production read",
+            "status": "NOT_OBSERVED"
+          },
+          "O6-http": {
+            "reason": "an HTTP-level walk cannot share one snapshot; criteria section 3-3 keeps that out of scope",
+            "status": "NOT_OBSERVED"
+          }
+        },
+        "measuredHere": [
+          "O2",
+          "O6",
+          "O11_PRIME",
+          "O14"
+        ],
+        "observations": {
+          "O1": {
+            "criteriaSection": "5-1",
+            "reason": "sealed-cohort net change needs two observation points; one run observes neither",
+            "status": "NOT_OBSERVED"
+          },
+          "O10": {
+            "blockedBy": [
+              "G-19",
+              "G-24"
+            ],
+            "reason": "a measuring trusted worker on physical nodes is required; G-19/G-24 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O11_PRIME": {
+            "reason": "constraint shapes were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O12": {
+            "criteriaSection": "5-1",
+            "reason": "retention-pin net change needs two observation points",
+            "status": "NOT_OBSERVED"
+          },
+          "O13": {
+            "blockedBy": [
+              "G-20",
+              "G-21"
+            ],
+            "reason": "an object store and a GC cycle are required; G-20/G-21 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O14": {
+            "maxAgeSeconds": 86400,
+            "reason": "a stored row is verified by a measurement older than the bound, or by none",
+            "staleRows": 0,
+            "status": "MEASURED_FAIL",
+            "unmatchedRows": 2,
+            "verifiedRows": 5
+          },
+          "O2": {
+            "minimumSample": 20,
+            "reason": "context bundles were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O3": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a real provider eval run is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O5": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a provider outage window is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O6": {
+            "minimumSample": 30,
+            "reason": "dataset digests were not walked",
+            "status": "NOT_OBSERVED"
+          },
+          "O8": {
+            "criteriaSection": "3-2",
+            "reason": "no pre-registered plan/latency threshold exists; seq scan count is not a stable contract",
+            "status": "NOT_OBSERVED"
+          },
+          "O9": {
+            "blockedBy": [
+              "G-23"
+            ],
+            "reason": "release manifest acceptance is required; G-23 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          }
+        },
+        "provenance": {
+          "branch": "disposable-v1-receipt",
+          "collectorSha256": "f34bb0b4b8f73ecefe4a36d3a533d106e0ec82abea00d89f91a167fdd1783b0c",
+          "contentClean": true,
+          "executor": "Claude",
+          "workingTreeClean": true
+        },
+        "schemaVersion": "s09-s10-operational-evidence:1",
+        "source": {
+          "database": {
+            "databaseIdentitySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "databaseNameSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "databaseOid": "16384",
+            "migrationHead": "0054_model_version_measurements",
+            "observedAt": "2026-09-29T00:00:00Z",
+            "serverVersionNum": "160004",
+            "snapshotSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "systemIdentifierObserved": true,
+            "transactionIsolation": "repeatable read",
+            "transactionReadOnly": "on"
+          },
+          "dsnEnvironment": "INV_AUDIT_DSN",
+          "inputBindingSha256": "8248bc1958ad4b7feef861b7cf9a3b03a864bdf7767df9b5a3b438ac347af82a",
+          "kind": "core-postgresql",
+          "sourceFinishedAt": "2026-09-29T00:00:05Z",
+          "sourceStartedAt": "2026-09-29T00:00:00Z"
+        },
+        "taskIds": [
+          "S09-DB",
+          "S10-DB",
+          "S10-ST"
+        ],
+        "verdict": "FAIL"
+      },
+      "inputs": {
+        "freshness": {
+          "maxAgeSeconds": 86400,
+          "staleRows": 0,
+          "unmatchedRows": 2,
+          "verifiedRows": 5
+        }
+      },
+      "name": "o14-unmatched",
+      "readerCountsComplete": true
+    },
+    {
+      "evidence": {
+        "acceptanceClaim": false,
+        "codeSha": "63123265405fdb2f3226222c2c637a0d2b4f4a3b",
+        "criteria": {
+          "path": "docs/vault/30_Development/S09-DB_S10-DB_S10-ST_\uc6b4\uc601_\ud310\uc815_\uae30\uc900.md",
+          "sourceHead": "6db0899a45986011116e126dcd1bd2951b4a5d12",
+          "version": "1.2.0"
+        },
+        "excludedBoundaries": {
+          "O11-prime-fail-closed-reader": {
+            "reason": "the broken-constraint fixture half of O11' is a test, not a production read",
+            "status": "NOT_OBSERVED"
+          },
+          "O6-http": {
+            "reason": "an HTTP-level walk cannot share one snapshot; criteria section 3-3 keeps that out of scope",
+            "status": "NOT_OBSERVED"
+          }
+        },
+        "measuredHere": [
+          "O2",
+          "O6",
+          "O11_PRIME",
+          "O14"
+        ],
+        "observations": {
+          "O1": {
+            "criteriaSection": "5-1",
+            "reason": "sealed-cohort net change needs two observation points; one run observes neither",
+            "status": "NOT_OBSERVED"
+          },
+          "O10": {
+            "blockedBy": [
+              "G-19",
+              "G-24"
+            ],
+            "reason": "a measuring trusted worker on physical nodes is required; G-19/G-24 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O11_PRIME": {
+            "reason": "constraint shapes were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O12": {
+            "criteriaSection": "5-1",
+            "reason": "retention-pin net change needs two observation points",
+            "status": "NOT_OBSERVED"
+          },
+          "O13": {
+            "blockedBy": [
+              "G-20",
+              "G-21"
+            ],
+            "reason": "an object store and a GC cycle are required; G-20/G-21 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O14": {
+            "maxAgeSeconds": 86400,
+            "reason": "no verified model version exists yet, so freshness has nothing to judge",
+            "status": "NOT_OBSERVED",
+            "verifiedRows": 0
+          },
+          "O2": {
+            "minimumSample": 20,
+            "reason": "context bundles were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O3": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a real provider eval run is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O5": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a provider outage window is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O6": {
+            "minimumSample": 30,
+            "reason": "dataset digests were not walked",
+            "status": "NOT_OBSERVED"
+          },
+          "O8": {
+            "criteriaSection": "3-2",
+            "reason": "no pre-registered plan/latency threshold exists; seq scan count is not a stable contract",
+            "status": "NOT_OBSERVED"
+          },
+          "O9": {
+            "blockedBy": [
+              "G-23"
+            ],
+            "reason": "release manifest acceptance is required; G-23 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          }
+        },
+        "provenance": {
+          "branch": "disposable-v1-receipt",
+          "collectorSha256": "f34bb0b4b8f73ecefe4a36d3a533d106e0ec82abea00d89f91a167fdd1783b0c",
+          "contentClean": true,
+          "executor": "Claude",
+          "workingTreeClean": true
+        },
+        "schemaVersion": "s09-s10-operational-evidence:1",
+        "source": {
+          "database": {
+            "databaseIdentitySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "databaseNameSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "databaseOid": "16384",
+            "migrationHead": "0054_model_version_measurements",
+            "observedAt": "2026-09-29T00:00:00Z",
+            "serverVersionNum": "160004",
+            "snapshotSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "systemIdentifierObserved": true,
+            "transactionIsolation": "repeatable read",
+            "transactionReadOnly": "on"
+          },
+          "dsnEnvironment": "INV_AUDIT_DSN",
+          "inputBindingSha256": "8248bc1958ad4b7feef861b7cf9a3b03a864bdf7767df9b5a3b438ac347af82a",
+          "kind": "core-postgresql",
+          "sourceFinishedAt": "2026-09-29T00:00:05Z",
+          "sourceStartedAt": "2026-09-29T00:00:00Z"
+        },
+        "taskIds": [
+          "S09-DB",
+          "S10-DB",
+          "S10-ST"
+        ],
+        "verdict": "NOT_OBSERVED"
+      },
+      "inputs": {
+        "freshness": {
+          "maxAgeSeconds": 86400,
+          "staleRows": 0,
+          "unmatchedRows": 0,
+          "verifiedRows": 0
+        }
+      },
+      "name": "o14-empty",
+      "readerCountsComplete": true
+    },
+    {
+      "evidence": {
+        "acceptanceClaim": false,
+        "codeSha": "63123265405fdb2f3226222c2c637a0d2b4f4a3b",
+        "criteria": {
+          "path": "docs/vault/30_Development/S09-DB_S10-DB_S10-ST_\uc6b4\uc601_\ud310\uc815_\uae30\uc900.md",
+          "sourceHead": "6db0899a45986011116e126dcd1bd2951b4a5d12",
+          "version": "1.2.0"
+        },
+        "excludedBoundaries": {
+          "O11-prime-fail-closed-reader": {
+            "reason": "the broken-constraint fixture half of O11' is a test, not a production read",
+            "status": "NOT_OBSERVED"
+          },
+          "O6-http": {
+            "reason": "an HTTP-level walk cannot share one snapshot; criteria section 3-3 keeps that out of scope",
+            "status": "NOT_OBSERVED"
+          }
+        },
+        "measuredHere": [
+          "O2",
+          "O6",
+          "O11_PRIME",
+          "O14"
+        ],
+        "observations": {
+          "O1": {
+            "criteriaSection": "5-1",
+            "reason": "sealed-cohort net change needs two observation points; one run observes neither",
+            "status": "NOT_OBSERVED"
+          },
+          "O10": {
+            "blockedBy": [
+              "G-19",
+              "G-24"
+            ],
+            "reason": "a measuring trusted worker on physical nodes is required; G-19/G-24 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O11_PRIME": {
+            "reason": "constraint shapes were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O12": {
+            "criteriaSection": "5-1",
+            "reason": "retention-pin net change needs two observation points",
+            "status": "NOT_OBSERVED"
+          },
+          "O13": {
+            "blockedBy": [
+              "G-20",
+              "G-21"
+            ],
+            "reason": "an object store and a GC cycle are required; G-20/G-21 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O14": {
+            "reason": "the configured freshness bound was not recorded",
+            "status": "MEASURED_FAIL"
+          },
+          "O2": {
+            "minimumSample": 20,
+            "reason": "context bundles were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O3": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a real provider eval run is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O5": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a provider outage window is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O6": {
+            "minimumSample": 30,
+            "reason": "dataset digests were not walked",
+            "status": "NOT_OBSERVED"
+          },
+          "O8": {
+            "criteriaSection": "3-2",
+            "reason": "no pre-registered plan/latency threshold exists; seq scan count is not a stable contract",
+            "status": "NOT_OBSERVED"
+          },
+          "O9": {
+            "blockedBy": [
+              "G-23"
+            ],
+            "reason": "release manifest acceptance is required; G-23 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          }
+        },
+        "provenance": {
+          "branch": "disposable-v1-receipt",
+          "collectorSha256": "f34bb0b4b8f73ecefe4a36d3a533d106e0ec82abea00d89f91a167fdd1783b0c",
+          "contentClean": true,
+          "executor": "Claude",
+          "workingTreeClean": true
+        },
+        "schemaVersion": "s09-s10-operational-evidence:1",
+        "source": {
+          "database": {
+            "databaseIdentitySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "databaseNameSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "databaseOid": "16384",
+            "migrationHead": "0054_model_version_measurements",
+            "observedAt": "2026-09-29T00:00:00Z",
+            "serverVersionNum": "160004",
+            "snapshotSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "systemIdentifierObserved": true,
+            "transactionIsolation": "repeatable read",
+            "transactionReadOnly": "on"
+          },
+          "dsnEnvironment": "INV_AUDIT_DSN",
+          "inputBindingSha256": "33f83777f05e8982f253c06a25f74ebaa943c3a78fd5c45fd0e9a8c0887f88b4",
+          "kind": "core-postgresql",
+          "sourceFinishedAt": "2026-09-29T00:00:05Z",
+          "sourceStartedAt": "2026-09-29T00:00:00Z"
+        },
+        "taskIds": [
+          "S09-DB",
+          "S10-DB",
+          "S10-ST"
+        ],
+        "verdict": "FAIL"
+      },
+      "inputs": {
+        "freshness": {
+          "maxAgeSeconds": null,
+          "staleRows": 0,
+          "unmatchedRows": 0,
+          "verifiedRows": 5
+        }
+      },
+      "name": "o14-no-bound",
+      "readerCountsComplete": true
+    },
+    {
+      "evidence": {
+        "acceptanceClaim": false,
+        "codeSha": "63123265405fdb2f3226222c2c637a0d2b4f4a3b",
+        "criteria": {
+          "path": "docs/vault/30_Development/S09-DB_S10-DB_S10-ST_\uc6b4\uc601_\ud310\uc815_\uae30\uc900.md",
+          "sourceHead": "6db0899a45986011116e126dcd1bd2951b4a5d12",
+          "version": "1.2.0"
+        },
+        "excludedBoundaries": {
+          "O11-prime-fail-closed-reader": {
+            "reason": "the broken-constraint fixture half of O11' is a test, not a production read",
+            "status": "NOT_OBSERVED"
+          },
+          "O6-http": {
+            "reason": "an HTTP-level walk cannot share one snapshot; criteria section 3-3 keeps that out of scope",
+            "status": "NOT_OBSERVED"
+          }
+        },
+        "measuredHere": [
+          "O2",
+          "O6",
+          "O11_PRIME",
+          "O14"
+        ],
+        "observations": {
+          "O1": {
+            "criteriaSection": "5-1",
+            "reason": "sealed-cohort net change needs two observation points; one run observes neither",
+            "status": "NOT_OBSERVED"
+          },
+          "O10": {
+            "blockedBy": [
+              "G-19",
+              "G-24"
+            ],
+            "reason": "a measuring trusted worker on physical nodes is required; G-19/G-24 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O11_PRIME": {
+            "reason": "constraint shapes were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O12": {
+            "criteriaSection": "5-1",
+            "reason": "retention-pin net change needs two observation points",
+            "status": "NOT_OBSERVED"
+          },
+          "O13": {
+            "blockedBy": [
+              "G-20",
+              "G-21"
+            ],
+            "reason": "an object store and a GC cycle are required; G-20/G-21 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O14": {
+            "reason": "verified rows were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O2": {
+            "minimumSample": 20,
+            "reason": "fewer sealed bundles exist than the pre-registered minimum sample",
+            "sampled": 0,
+            "status": "NOT_OBSERVED"
+          },
+          "O3": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a real provider eval run is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O5": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a provider outage window is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O6": {
+            "minimumSample": 30,
+            "reason": "dataset digests were not walked",
+            "status": "NOT_OBSERVED"
+          },
+          "O8": {
+            "criteriaSection": "3-2",
+            "reason": "no pre-registered plan/latency threshold exists; seq scan count is not a stable contract",
+            "status": "NOT_OBSERVED"
+          },
+          "O9": {
+            "blockedBy": [
+              "G-23"
+            ],
+            "reason": "release manifest acceptance is required; G-23 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          }
+        },
+        "provenance": {
+          "branch": "disposable-v1-receipt",
+          "collectorSha256": "f34bb0b4b8f73ecefe4a36d3a533d106e0ec82abea00d89f91a167fdd1783b0c",
+          "contentClean": true,
+          "executor": "Claude",
+          "workingTreeClean": true
+        },
+        "schemaVersion": "s09-s10-operational-evidence:1",
+        "source": {
+          "database": {
+            "databaseIdentitySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "databaseNameSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "databaseOid": "16384",
+            "migrationHead": "0054_model_version_measurements",
+            "observedAt": "2026-09-29T00:00:00Z",
+            "serverVersionNum": "160004",
+            "snapshotSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "systemIdentifierObserved": true,
+            "transactionIsolation": "repeatable read",
+            "transactionReadOnly": "on"
+          },
+          "dsnEnvironment": "INV_AUDIT_DSN",
+          "inputBindingSha256": "d18b5742ee690155944e16e55f520d0b5b6aafc2537d2dbc667b70b43dc0658f",
+          "kind": "core-postgresql",
+          "sourceFinishedAt": "2026-09-29T00:00:05Z",
+          "sourceStartedAt": "2026-09-29T00:00:00Z"
+        },
+        "taskIds": [
+          "S09-DB",
+          "S10-DB",
+          "S10-ST"
+        ],
+        "verdict": "NOT_OBSERVED"
+      },
+      "inputs": {
+        "context": {
+          "sampleSeed": "s09-o2-context-reproducibility-v1"
+        }
+      },
+      "name": "o2-counts-omitted",
+      "readerCountsComplete": false
+    },
+    {
+      "evidence": {
+        "acceptanceClaim": false,
+        "codeSha": "63123265405fdb2f3226222c2c637a0d2b4f4a3b",
+        "criteria": {
+          "path": "docs/vault/30_Development/S09-DB_S10-DB_S10-ST_\uc6b4\uc601_\ud310\uc815_\uae30\uc900.md",
+          "sourceHead": "6db0899a45986011116e126dcd1bd2951b4a5d12",
+          "version": "1.2.0"
+        },
+        "excludedBoundaries": {
+          "O11-prime-fail-closed-reader": {
+            "reason": "the broken-constraint fixture half of O11' is a test, not a production read",
+            "status": "NOT_OBSERVED"
+          },
+          "O6-http": {
+            "reason": "an HTTP-level walk cannot share one snapshot; criteria section 3-3 keeps that out of scope",
+            "status": "NOT_OBSERVED"
+          }
+        },
+        "measuredHere": [
+          "O2",
+          "O6",
+          "O11_PRIME",
+          "O14"
+        ],
+        "observations": {
+          "O1": {
+            "criteriaSection": "5-1",
+            "reason": "sealed-cohort net change needs two observation points; one run observes neither",
+            "status": "NOT_OBSERVED"
+          },
+          "O10": {
+            "blockedBy": [
+              "G-19",
+              "G-24"
+            ],
+            "reason": "a measuring trusted worker on physical nodes is required; G-19/G-24 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O11_PRIME": {
+            "reason": "constraint shapes were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O12": {
+            "criteriaSection": "5-1",
+            "reason": "retention-pin net change needs two observation points",
+            "status": "NOT_OBSERVED"
+          },
+          "O13": {
+            "blockedBy": [
+              "G-20",
+              "G-21"
+            ],
+            "reason": "an object store and a GC cycle are required; G-20/G-21 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O14": {
+            "reason": "verified rows were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O2": {
+            "errored": 0,
+            "minimumSample": 20,
+            "mismatched": 0,
+            "sampleOrder": null,
+            "sampleSeed": "s09-o2-context-reproducibility-v1",
+            "sampled": 20,
+            "status": "MEASURED_PASS",
+            "verified": 20
+          },
+          "O3": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a real provider eval run is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O5": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a provider outage window is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O6": {
+            "minimumSample": 30,
+            "reason": "dataset digests were not walked",
+            "status": "NOT_OBSERVED"
+          },
+          "O8": {
+            "criteriaSection": "3-2",
+            "reason": "no pre-registered plan/latency threshold exists; seq scan count is not a stable contract",
+            "status": "NOT_OBSERVED"
+          },
+          "O9": {
+            "blockedBy": [
+              "G-23"
+            ],
+            "reason": "release manifest acceptance is required; G-23 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          }
+        },
+        "provenance": {
+          "branch": "disposable-v1-receipt",
+          "collectorSha256": "f34bb0b4b8f73ecefe4a36d3a533d106e0ec82abea00d89f91a167fdd1783b0c",
+          "contentClean": true,
+          "executor": "Claude",
+          "workingTreeClean": true
+        },
+        "schemaVersion": "s09-s10-operational-evidence:1",
+        "source": {
+          "database": {
+            "databaseIdentitySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "databaseNameSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "databaseOid": "16384",
+            "migrationHead": "0054_model_version_measurements",
+            "observedAt": "2026-09-29T00:00:00Z",
+            "serverVersionNum": "160004",
+            "snapshotSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "systemIdentifierObserved": true,
+            "transactionIsolation": "repeatable read",
+            "transactionReadOnly": "on"
+          },
+          "dsnEnvironment": "INV_AUDIT_DSN",
+          "inputBindingSha256": "d18b5742ee690155944e16e55f520d0b5b6aafc2537d2dbc667b70b43dc0658f",
+          "kind": "core-postgresql",
+          "sourceFinishedAt": "2026-09-29T00:00:05Z",
+          "sourceStartedAt": "2026-09-29T00:00:00Z"
+        },
+        "taskIds": [
+          "S09-DB",
+          "S10-DB",
+          "S10-ST"
+        ],
+        "verdict": "NOT_OBSERVED"
+      },
+      "inputs": {
+        "context": {
+          "sampleSeed": "s09-o2-context-reproducibility-v1",
+          "sampled": 20,
+          "verified": 20
+        }
+      },
+      "name": "o2-failures-omitted",
+      "readerCountsComplete": false
+    },
+    {
+      "evidence": {
+        "acceptanceClaim": false,
+        "codeSha": "63123265405fdb2f3226222c2c637a0d2b4f4a3b",
+        "criteria": {
+          "path": "docs/vault/30_Development/S09-DB_S10-DB_S10-ST_\uc6b4\uc601_\ud310\uc815_\uae30\uc900.md",
+          "sourceHead": "6db0899a45986011116e126dcd1bd2951b4a5d12",
+          "version": "1.2.0"
+        },
+        "excludedBoundaries": {
+          "O11-prime-fail-closed-reader": {
+            "reason": "the broken-constraint fixture half of O11' is a test, not a production read",
+            "status": "NOT_OBSERVED"
+          },
+          "O6-http": {
+            "reason": "an HTTP-level walk cannot share one snapshot; criteria section 3-3 keeps that out of scope",
+            "status": "NOT_OBSERVED"
+          }
+        },
+        "measuredHere": [
+          "O2",
+          "O6",
+          "O11_PRIME",
+          "O14"
+        ],
+        "observations": {
+          "O1": {
+            "criteriaSection": "5-1",
+            "reason": "sealed-cohort net change needs two observation points; one run observes neither",
+            "status": "NOT_OBSERVED"
+          },
+          "O10": {
+            "blockedBy": [
+              "G-19",
+              "G-24"
+            ],
+            "reason": "a measuring trusted worker on physical nodes is required; G-19/G-24 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O11_PRIME": {
+            "reason": "constraint shapes were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O12": {
+            "criteriaSection": "5-1",
+            "reason": "retention-pin net change needs two observation points",
+            "status": "NOT_OBSERVED"
+          },
+          "O13": {
+            "blockedBy": [
+              "G-20",
+              "G-21"
+            ],
+            "reason": "an object store and a GC cycle are required; G-20/G-21 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O14": {
+            "reason": "verified rows were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O2": {
+            "minimumSample": 20,
+            "reason": "context bundles were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O3": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a real provider eval run is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O5": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a provider outage window is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O6": {
+            "excludedTruncated": 0,
+            "minimumSample": 30,
+            "reason": "fewer untruncated dataset digests exist than the pre-registered minimum sample",
+            "sampled": 0,
+            "status": "NOT_OBSERVED"
+          },
+          "O8": {
+            "criteriaSection": "3-2",
+            "reason": "no pre-registered plan/latency threshold exists; seq scan count is not a stable contract",
+            "status": "NOT_OBSERVED"
+          },
+          "O9": {
+            "blockedBy": [
+              "G-23"
+            ],
+            "reason": "release manifest acceptance is required; G-23 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          }
+        },
+        "provenance": {
+          "branch": "disposable-v1-receipt",
+          "collectorSha256": "f34bb0b4b8f73ecefe4a36d3a533d106e0ec82abea00d89f91a167fdd1783b0c",
+          "contentClean": true,
+          "executor": "Claude",
+          "workingTreeClean": true
+        },
+        "schemaVersion": "s09-s10-operational-evidence:1",
+        "source": {
+          "database": {
+            "databaseIdentitySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "databaseNameSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "databaseOid": "16384",
+            "migrationHead": "0054_model_version_measurements",
+            "observedAt": "2026-09-29T00:00:00Z",
+            "serverVersionNum": "160004",
+            "snapshotSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "systemIdentifierObserved": true,
+            "transactionIsolation": "repeatable read",
+            "transactionReadOnly": "on"
+          },
+          "dsnEnvironment": "INV_AUDIT_DSN",
+          "inputBindingSha256": "33f83777f05e8982f253c06a25f74ebaa943c3a78fd5c45fd0e9a8c0887f88b4",
+          "kind": "core-postgresql",
+          "sourceFinishedAt": "2026-09-29T00:00:05Z",
+          "sourceStartedAt": "2026-09-29T00:00:00Z"
+        },
+        "taskIds": [
+          "S09-DB",
+          "S10-DB",
+          "S10-ST"
+        ],
+        "verdict": "NOT_OBSERVED"
+      },
+      "inputs": {
+        "reverse": {}
+      },
+      "name": "o6-counts-omitted",
+      "readerCountsComplete": false
+    },
+    {
+      "evidence": {
+        "acceptanceClaim": false,
+        "codeSha": "63123265405fdb2f3226222c2c637a0d2b4f4a3b",
+        "criteria": {
+          "path": "docs/vault/30_Development/S09-DB_S10-DB_S10-ST_\uc6b4\uc601_\ud310\uc815_\uae30\uc900.md",
+          "sourceHead": "6db0899a45986011116e126dcd1bd2951b4a5d12",
+          "version": "1.2.0"
+        },
+        "excludedBoundaries": {
+          "O11-prime-fail-closed-reader": {
+            "reason": "the broken-constraint fixture half of O11' is a test, not a production read",
+            "status": "NOT_OBSERVED"
+          },
+          "O6-http": {
+            "reason": "an HTTP-level walk cannot share one snapshot; criteria section 3-3 keeps that out of scope",
+            "status": "NOT_OBSERVED"
+          }
+        },
+        "measuredHere": [
+          "O2",
+          "O6",
+          "O11_PRIME",
+          "O14"
+        ],
+        "observations": {
+          "O1": {
+            "criteriaSection": "5-1",
+            "reason": "sealed-cohort net change needs two observation points; one run observes neither",
+            "status": "NOT_OBSERVED"
+          },
+          "O10": {
+            "blockedBy": [
+              "G-19",
+              "G-24"
+            ],
+            "reason": "a measuring trusted worker on physical nodes is required; G-19/G-24 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O11_PRIME": {
+            "reason": "constraint shapes were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O12": {
+            "criteriaSection": "5-1",
+            "reason": "retention-pin net change needs two observation points",
+            "status": "NOT_OBSERVED"
+          },
+          "O13": {
+            "blockedBy": [
+              "G-20",
+              "G-21"
+            ],
+            "reason": "an object store and a GC cycle are required; G-20/G-21 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O14": {
+            "reason": "verified rows were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O2": {
+            "minimumSample": 20,
+            "reason": "context bundles were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O3": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a real provider eval run is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O5": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a provider outage window is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O6": {
+            "excludedTruncated": 0,
+            "matched": 30,
+            "minimumSample": 30,
+            "mismatched": 0,
+            "sampled": 30,
+            "scope": "service-level: one repeatable-read session, not an HTTP walk",
+            "status": "MEASURED_PASS"
+          },
+          "O8": {
+            "criteriaSection": "3-2",
+            "reason": "no pre-registered plan/latency threshold exists; seq scan count is not a stable contract",
+            "status": "NOT_OBSERVED"
+          },
+          "O9": {
+            "blockedBy": [
+              "G-23"
+            ],
+            "reason": "release manifest acceptance is required; G-23 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          }
+        },
+        "provenance": {
+          "branch": "disposable-v1-receipt",
+          "collectorSha256": "f34bb0b4b8f73ecefe4a36d3a533d106e0ec82abea00d89f91a167fdd1783b0c",
+          "contentClean": true,
+          "executor": "Claude",
+          "workingTreeClean": true
+        },
+        "schemaVersion": "s09-s10-operational-evidence:1",
+        "source": {
+          "database": {
+            "databaseIdentitySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "databaseNameSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "databaseOid": "16384",
+            "migrationHead": "0054_model_version_measurements",
+            "observedAt": "2026-09-29T00:00:00Z",
+            "serverVersionNum": "160004",
+            "snapshotSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "systemIdentifierObserved": true,
+            "transactionIsolation": "repeatable read",
+            "transactionReadOnly": "on"
+          },
+          "dsnEnvironment": "INV_AUDIT_DSN",
+          "inputBindingSha256": "33f83777f05e8982f253c06a25f74ebaa943c3a78fd5c45fd0e9a8c0887f88b4",
+          "kind": "core-postgresql",
+          "sourceFinishedAt": "2026-09-29T00:00:05Z",
+          "sourceStartedAt": "2026-09-29T00:00:00Z"
+        },
+        "taskIds": [
+          "S09-DB",
+          "S10-DB",
+          "S10-ST"
+        ],
+        "verdict": "NOT_OBSERVED"
+      },
+      "inputs": {
+        "reverse": {
+          "matched": 30,
+          "mismatched": 0,
+          "sampled": 30
+        }
+      },
+      "name": "o6-excluded-omitted",
+      "readerCountsComplete": false
+    },
+    {
+      "evidence": {
+        "acceptanceClaim": false,
+        "codeSha": "63123265405fdb2f3226222c2c637a0d2b4f4a3b",
+        "criteria": {
+          "path": "docs/vault/30_Development/S09-DB_S10-DB_S10-ST_\uc6b4\uc601_\ud310\uc815_\uae30\uc900.md",
+          "sourceHead": "6db0899a45986011116e126dcd1bd2951b4a5d12",
+          "version": "1.2.0"
+        },
+        "excludedBoundaries": {
+          "O11-prime-fail-closed-reader": {
+            "reason": "the broken-constraint fixture half of O11' is a test, not a production read",
+            "status": "NOT_OBSERVED"
+          },
+          "O6-http": {
+            "reason": "an HTTP-level walk cannot share one snapshot; criteria section 3-3 keeps that out of scope",
+            "status": "NOT_OBSERVED"
+          }
+        },
+        "measuredHere": [
+          "O2",
+          "O6",
+          "O11_PRIME",
+          "O14"
+        ],
+        "observations": {
+          "O1": {
+            "criteriaSection": "5-1",
+            "reason": "sealed-cohort net change needs two observation points; one run observes neither",
+            "status": "NOT_OBSERVED"
+          },
+          "O10": {
+            "blockedBy": [
+              "G-19",
+              "G-24"
+            ],
+            "reason": "a measuring trusted worker on physical nodes is required; G-19/G-24 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O11_PRIME": {
+            "reason": "constraint shapes were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O12": {
+            "criteriaSection": "5-1",
+            "reason": "retention-pin net change needs two observation points",
+            "status": "NOT_OBSERVED"
+          },
+          "O13": {
+            "blockedBy": [
+              "G-20",
+              "G-21"
+            ],
+            "reason": "an object store and a GC cycle are required; G-20/G-21 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O14": {
+            "maxAgeSeconds": 86400,
+            "reason": "no verified model version exists yet, so freshness has nothing to judge",
+            "status": "NOT_OBSERVED",
+            "verifiedRows": 0
+          },
+          "O2": {
+            "minimumSample": 20,
+            "reason": "context bundles were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O3": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a real provider eval run is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O5": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a provider outage window is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O6": {
+            "minimumSample": 30,
+            "reason": "dataset digests were not walked",
+            "status": "NOT_OBSERVED"
+          },
+          "O8": {
+            "criteriaSection": "3-2",
+            "reason": "no pre-registered plan/latency threshold exists; seq scan count is not a stable contract",
+            "status": "NOT_OBSERVED"
+          },
+          "O9": {
+            "blockedBy": [
+              "G-23"
+            ],
+            "reason": "release manifest acceptance is required; G-23 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          }
+        },
+        "provenance": {
+          "branch": "disposable-v1-receipt",
+          "collectorSha256": "f34bb0b4b8f73ecefe4a36d3a533d106e0ec82abea00d89f91a167fdd1783b0c",
+          "contentClean": true,
+          "executor": "Claude",
+          "workingTreeClean": true
+        },
+        "schemaVersion": "s09-s10-operational-evidence:1",
+        "source": {
+          "database": {
+            "databaseIdentitySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "databaseNameSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "databaseOid": "16384",
+            "migrationHead": "0054_model_version_measurements",
+            "observedAt": "2026-09-29T00:00:00Z",
+            "serverVersionNum": "160004",
+            "snapshotSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "systemIdentifierObserved": true,
+            "transactionIsolation": "repeatable read",
+            "transactionReadOnly": "on"
+          },
+          "dsnEnvironment": "INV_AUDIT_DSN",
+          "inputBindingSha256": "8248bc1958ad4b7feef861b7cf9a3b03a864bdf7767df9b5a3b438ac347af82a",
+          "kind": "core-postgresql",
+          "sourceFinishedAt": "2026-09-29T00:00:05Z",
+          "sourceStartedAt": "2026-09-29T00:00:00Z"
+        },
+        "taskIds": [
+          "S09-DB",
+          "S10-DB",
+          "S10-ST"
+        ],
+        "verdict": "NOT_OBSERVED"
+      },
+      "inputs": {
+        "freshness": {
+          "maxAgeSeconds": 86400
+        }
+      },
+      "name": "o14-counts-omitted",
+      "readerCountsComplete": false
+    },
+    {
+      "evidence": {
+        "acceptanceClaim": false,
+        "codeSha": "63123265405fdb2f3226222c2c637a0d2b4f4a3b",
+        "criteria": {
+          "path": "docs/vault/30_Development/S09-DB_S10-DB_S10-ST_\uc6b4\uc601_\ud310\uc815_\uae30\uc900.md",
+          "sourceHead": "6db0899a45986011116e126dcd1bd2951b4a5d12",
+          "version": "1.2.0"
+        },
+        "excludedBoundaries": {
+          "O11-prime-fail-closed-reader": {
+            "reason": "the broken-constraint fixture half of O11' is a test, not a production read",
+            "status": "NOT_OBSERVED"
+          },
+          "O6-http": {
+            "reason": "an HTTP-level walk cannot share one snapshot; criteria section 3-3 keeps that out of scope",
+            "status": "NOT_OBSERVED"
+          }
+        },
+        "measuredHere": [
+          "O2",
+          "O6",
+          "O11_PRIME",
+          "O14"
+        ],
+        "observations": {
+          "O1": {
+            "criteriaSection": "5-1",
+            "reason": "sealed-cohort net change needs two observation points; one run observes neither",
+            "status": "NOT_OBSERVED"
+          },
+          "O10": {
+            "blockedBy": [
+              "G-19",
+              "G-24"
+            ],
+            "reason": "a measuring trusted worker on physical nodes is required; G-19/G-24 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O11_PRIME": {
+            "reason": "constraint shapes were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O12": {
+            "criteriaSection": "5-1",
+            "reason": "retention-pin net change needs two observation points",
+            "status": "NOT_OBSERVED"
+          },
+          "O13": {
+            "blockedBy": [
+              "G-20",
+              "G-21"
+            ],
+            "reason": "an object store and a GC cycle are required; G-20/G-21 are absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O14": {
+            "maxAgeSeconds": 86400,
+            "staleRows": 0,
+            "status": "MEASURED_PASS",
+            "unmatchedRows": 0,
+            "verifiedRows": 3
+          },
+          "O2": {
+            "minimumSample": 20,
+            "reason": "context bundles were not read",
+            "status": "NOT_OBSERVED"
+          },
+          "O3": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a real provider eval run is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O5": {
+            "blockedBy": [
+              "G-26"
+            ],
+            "reason": "a provider outage window is required; G-26 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          },
+          "O6": {
+            "minimumSample": 30,
+            "reason": "dataset digests were not walked",
+            "status": "NOT_OBSERVED"
+          },
+          "O8": {
+            "criteriaSection": "3-2",
+            "reason": "no pre-registered plan/latency threshold exists; seq scan count is not a stable contract",
+            "status": "NOT_OBSERVED"
+          },
+          "O9": {
+            "blockedBy": [
+              "G-23"
+            ],
+            "reason": "release manifest acceptance is required; G-23 is absent",
+            "status": "BLOCKED_EXTERNAL"
+          }
+        },
+        "provenance": {
+          "branch": "disposable-v1-receipt",
+          "collectorSha256": "f34bb0b4b8f73ecefe4a36d3a533d106e0ec82abea00d89f91a167fdd1783b0c",
+          "contentClean": true,
+          "executor": "Claude",
+          "workingTreeClean": true
+        },
+        "schemaVersion": "s09-s10-operational-evidence:1",
+        "source": {
+          "database": {
+            "databaseIdentitySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "databaseNameSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "databaseOid": "16384",
+            "migrationHead": "0054_model_version_measurements",
+            "observedAt": "2026-09-29T00:00:00Z",
+            "serverVersionNum": "160004",
+            "snapshotSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "systemIdentifierObserved": true,
+            "transactionIsolation": "repeatable read",
+            "transactionReadOnly": "on"
+          },
+          "dsnEnvironment": "INV_AUDIT_DSN",
+          "inputBindingSha256": "8248bc1958ad4b7feef861b7cf9a3b03a864bdf7767df9b5a3b438ac347af82a",
+          "kind": "core-postgresql",
+          "sourceFinishedAt": "2026-09-29T00:00:05Z",
+          "sourceStartedAt": "2026-09-29T00:00:00Z"
+        },
+        "taskIds": [
+          "S09-DB",
+          "S10-DB",
+          "S10-ST"
+        ],
+        "verdict": "NOT_OBSERVED"
+      },
+      "inputs": {
+        "freshness": {
+          "maxAgeSeconds": 86400,
+          "verifiedRows": 3
+        }
+      },
+      "name": "o14-stale-omitted",
+      "readerCountsComplete": false
+    }
+  ],
+  "writerPath": "tools/collect_s09_s10_operational_evidence.py",
+  "writerRevision": "63123265405fdb2f3226222c2c637a0d2b4f4a3b",
+  "writerSha256": "f34bb0b4b8f73ecefe4a36d3a533d106e0ec82abea00d89f91a167fdd1783b0c"
+}

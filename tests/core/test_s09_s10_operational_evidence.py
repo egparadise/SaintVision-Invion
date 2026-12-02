@@ -10,6 +10,8 @@ instead of recomputed.
 from __future__ import annotations
 
 from copy import deepcopy
+import json
+from pathlib import Path
 
 import pytest
 
@@ -204,17 +206,8 @@ def test_o14_records_the_bound_it_judged_with():
 
 
 def test_one_failure_makes_the_whole_verdict_fail():
-    evidence = _evidence(
-        enforcement={
-            "checkPresent": True,
-            "checkMatchesExpected": False,
-            "checkValidated": True,
-            "fkPresent": True,
-            "fkMatchesExpected": True,
-            "fkValidated": True,
-            "nonOwnerUpdateGrantCount": 0,
-        }
-    )
+    # A reader-shaped summary: the CHECK definition differs from migration 0054.
+    evidence = _evidence(enforcement={**PASSING_ENFORCEMENT, "checkMatchesExpected": False})
     assert evidence["observations"]["O11_PRIME"]["status"] == "MEASURED_FAIL"
     assert evidence["verdict"] == "FAIL"
     assert evidence["acceptanceClaim"] is False
@@ -590,3 +583,1019 @@ def test_a_missing_fk_row_is_reported_as_absent():
     assert summary["checkPresent"] is False
     assert summary["fkShapeElementCount"] == 0
     assert collector.evaluate_enforcement_shape(summary)["status"] == "MEASURED_FAIL"
+
+
+# ------------------------------- labels the collector cannot or did not derive
+#
+# Dispatch 63123265 priority 2: with the empty fixture, replacing O1, O8 or O12
+# by MEASURED_FAIL and recomputing the verdict validated as FAIL, and O2 or O6
+# accepted a bare MEASURED_PASS without a sample.  The controls after these
+# keep genuinely measured failures and valid samples accepted.
+
+
+def _recomputed(evidence):
+    evidence["verdict"] = shared.overall_verdict(
+        evidence["observations"], collector.REQUIRED_OBSERVATIONS
+    )
+    evidence["acceptanceClaim"] = evidence["verdict"] == "PASS"
+    return evidence
+
+
+UNMEASURABLE = [
+    ("O1", "5-1", "net-change"),
+    ("O12", "5-1", "net-change"),
+    ("O8", "3-2", "threshold"),
+]
+
+
+@pytest.mark.parametrize(("key", "section", "message"), UNMEASURABLE)
+def test_validation_refuses_an_unmeasurable_observation_that_claims_a_failure(
+    key, section, message
+):
+    evidence = _evidence()
+    evidence["observations"][key] = {
+        "status": "MEASURED_FAIL",
+        "criteriaSection": section,
+        "reason": "one reading",
+    }
+    _recomputed(evidence)
+    assert evidence["verdict"] == "FAIL"  # the unsupported verdict the defect produced
+    with pytest.raises(ValueError, match=message):
+        collector.validate_evidence(evidence)
+
+
+@pytest.mark.parametrize(("key", "section", "message"), UNMEASURABLE)
+@pytest.mark.parametrize(
+    "status", ["MEASURED_PASS", "BLOCKED_EXTERNAL", "RECORDED_ONLY", "NOT_REGISTERED"]
+)
+def test_validation_permits_only_not_observed_for_an_unmeasurable_observation(
+    key, section, message, status
+):
+    evidence = _evidence()
+    evidence["observations"][key] = {**evidence["observations"][key], "status": status}
+    _recomputed(evidence)
+    with pytest.raises(ValueError, match=message):
+        collector.validate_evidence(evidence)
+
+
+@pytest.mark.parametrize(("key", "section", "message"), UNMEASURABLE)
+def test_validation_binds_an_unmeasurable_observation_to_its_criteria_section(
+    key, section, message
+):
+    evidence = _evidence()
+    assert evidence["observations"][key]["criteriaSection"] == section
+    evidence["observations"][key]["criteriaSection"] = "9-9"
+    with pytest.raises(ValueError, match=message):
+        collector.validate_evidence(evidence)
+
+
+@pytest.mark.parametrize("key", ["O2", "O6", "O11_PRIME", "O14"])
+def test_validation_refuses_a_bare_measured_pass(key):
+    evidence = _evidence()
+    evidence["observations"][key] = {"status": "MEASURED_PASS"}
+    _recomputed(evidence)
+    with pytest.raises(ValueError, match="evaluator|O11_PRIME"):
+        collector.validate_evidence(evidence)
+
+
+@pytest.mark.parametrize("key", ["O2", "O6", "O11_PRIME", "O14"])
+def test_validation_refuses_a_bare_measured_failure(key):
+    evidence = _evidence()
+    evidence["observations"][key] = {"status": "MEASURED_FAIL"}
+    _recomputed(evidence)
+    with pytest.raises(ValueError, match="evaluator|O11_PRIME"):
+        collector.validate_evidence(evidence)
+
+
+def _o2(sampled, verified, mismatched=0, errored=0, seed=SEED):
+    return collector.evaluate_context_reproducibility(
+        {"sampled": sampled, "verified": verified, "mismatched": mismatched,
+         "errored": errored, "sampleSeed": seed}
+    )
+
+
+def _o6(sampled, matched, mismatched=0, excluded=0):
+    return collector.evaluate_reverse_lookup(
+        {"sampled": sampled, "matched": matched, "mismatched": mismatched,
+         "excludedTruncated": excluded}
+    )
+
+
+def _relabelled(observation, status):
+    return {**observation, "status": status}
+
+
+@pytest.mark.parametrize(
+    ("key", "observation"),
+    [
+        # a pass below the pre-registered minimum sample
+        ("O2", _relabelled(_o2(19, 19), "MEASURED_PASS")),
+        ("O6", _relabelled(_o6(29, 29), "MEASURED_PASS")),
+        # a pass whose counts contain a mismatch or an error
+        ("O2", _relabelled(_o2(40, 39, mismatched=1), "MEASURED_PASS")),
+        ("O2", _relabelled(_o2(40, 39, errored=1), "MEASURED_PASS")),
+        ("O6", _relabelled(_o6(40, 39, mismatched=1), "MEASURED_PASS")),
+        # a pass whose counts do not add up
+        ("O2", {**_o2(20, 20), "verified": 10}),
+        ("O6", {**_o6(30, 30), "matched": 10}),
+        # a pass sampled with a seed nobody registered
+        ("O2", {**_o2(20, 20), "sampleSeed": "chosen-after-the-fact"}),
+        # a minimum sample rewritten next to the counts
+        ("O2", {**_o2(5, 5), "minimumSample": 5, "status": "MEASURED_PASS"}),
+        # a failure whose counts pass
+        ("O2", _relabelled(_o2(20, 20), "MEASURED_FAIL")),
+        ("O6", _relabelled(_o6(30, 30), "MEASURED_FAIL")),
+        # NOT_OBSERVED hiding a measured mismatch
+        ("O2", _relabelled(_o2(40, 39, mismatched=1), "NOT_OBSERVED")),
+        ("O6", _relabelled(_o6(40, 39, mismatched=1), "NOT_OBSERVED")),
+        # NOT_OBSERVED with no record of what was read
+        ("O2", {"status": "NOT_OBSERVED"}),
+        ("O6", {"status": "NOT_OBSERVED"}),
+    ],
+)
+def test_validation_refuses_a_label_its_counts_do_not_produce(key, observation):
+    evidence = _evidence()
+    evidence["observations"][key] = observation
+    _recomputed(evidence)
+    with pytest.raises(ValueError, match="evaluator"):
+        collector.validate_evidence(evidence)
+
+
+@pytest.mark.parametrize(
+    ("key", "observation"),
+    [
+        ("O2", {**_o2(20, 20), "sampled": True, "verified": True}),
+        ("O2", {**_o2(20, 20), "sampled": 20.0}),
+        ("O2", {**_o2(40, 39, mismatched=1), "mismatched": -1, "verified": 41}),
+        ("O6", {**_o6(30, 30), "sampled": 30.0, "matched": 30.0}),
+        ("O6", {**_o6(30, 30), "excludedTruncated": -3}),
+        ("O14", {**collector.evaluate_measurement_freshness(
+            {"verifiedRows": 3, "staleRows": 0, "unmatchedRows": 0, "maxAgeSeconds": 600}
+        ), "maxAgeSeconds": True}),
+    ],
+)
+def test_validation_refuses_counts_that_are_not_non_negative_integers(key, observation):
+    evidence = _evidence()
+    evidence["observations"][key] = observation
+    _recomputed(evidence)
+    with pytest.raises(ValueError, match="non-negative integer"):
+        collector.validate_evidence(evidence)
+
+
+@pytest.mark.parametrize("value", ["twenty", [20], {"n": 20}])
+def test_validation_refuses_counts_that_are_not_readable(value):
+    evidence = _evidence()
+    evidence["observations"]["O2"] = {**_o2(20, 20), "sampled": value}
+    _recomputed(evidence)
+    with pytest.raises(ValueError):
+        collector.validate_evidence(evidence)
+
+
+@pytest.mark.parametrize("key", ["O2", "O6", "O11_PRIME", "O14"])
+def test_validation_refuses_a_measured_observation_that_is_not_an_object(key):
+    evidence = _evidence()
+    evidence["observations"][key] = "MEASURED_PASS"
+    with pytest.raises(ValueError, match="observation object"):
+        collector.validate_evidence(evidence)
+
+
+# Positive controls: everything an evaluator genuinely produces still builds,
+# validates and keeps its recomputed verdict.
+
+def _summary(sampled, verified, mismatched=0, errored=0, seed=SEED):
+    return {
+        "sampled": sampled,
+        "verified": verified,
+        "mismatched": mismatched,
+        "errored": errored,
+        "sampleSeed": seed,
+    }
+
+
+def _freshness(verified, stale=0, unmatched=0, max_age=600):
+    return {
+        "verifiedRows": verified,
+        "staleRows": stale,
+        "unmatchedRows": unmatched,
+        "maxAgeSeconds": max_age,
+    }
+
+
+def _grantees_sha256(*names):
+    """The reader's grantee digest: sorted names joined by NUL."""
+    return shared.sha256_text("\0".join(sorted(names)))
+
+
+#: The expected digest an actual migration 0054 reader records (GRANT ... TO
+#: inv_app).  Written out here so the test does not reuse the collector's own
+#: derivation.
+DECLARED_GRANTEES_SHA256 = "47fe7b428ac44854b1ccef36b13bf729f429d9939bc83abe67961f9ca3dccb4f"
+
+PASSING_ENFORCEMENT = {
+    "checkPresent": True,
+    "checkMatchesExpected": True,
+    "checkValidated": True,
+    "fkPresent": True,
+    "fkMatchesExpected": True,
+    "fkValidated": True,
+    "nonOwnerUpdateGrantCount": 1,
+    "updateGranteesSha256": DECLARED_GRANTEES_SHA256,
+    "expectedUpdateGranteesSha256": DECLARED_GRANTEES_SHA256,
+    "updateGranteesMatchExpected": True,
+    "publicUpdateGrant": False,
+}
+
+#: What the reader returns when PUBLIC also holds the UPDATE grant.
+PUBLIC_GRANT_ENFORCEMENT = {
+    **PASSING_ENFORCEMENT,
+    "nonOwnerUpdateGrantCount": 2,
+    "updateGranteesSha256": _grantees_sha256("PUBLIC", "inv_app"),
+    "updateGranteesMatchExpected": False,
+    "publicUpdateGrant": True,
+}
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "key", "status", "verdict"),
+    [
+        ({"context": _summary(40, 39, mismatched=1)},
+         "O2", "MEASURED_FAIL", "FAIL"),
+        ({"context": _summary(40, 39, errored=1)},
+         "O2", "MEASURED_FAIL", "FAIL"),
+        ({"context": _summary(40, 10)},
+         "O2", "MEASURED_FAIL", "FAIL"),
+        ({"context": {"sampled": 20, "verified": 20, "mismatched": 0, "errored": 0}},
+         "O2", "MEASURED_FAIL", "FAIL"),
+        ({"context": _summary(20, 20, seed="other")},
+         "O2", "MEASURED_FAIL", "FAIL"),
+        ({"context": _summary(19, 19)},
+         "O2", "NOT_OBSERVED", "NOT_OBSERVED"),
+        ({"context": _summary(20, 20)},
+         "O2", "MEASURED_PASS", "NOT_OBSERVED"),
+        ({"reverse": {"sampled": 100, "matched": 99, "mismatched": 1, "excludedTruncated": 3}},
+         "O6", "MEASURED_FAIL", "FAIL"),
+        ({"reverse": {"sampled": 40, "matched": 10, "mismatched": 0, "excludedTruncated": 0}},
+         "O6", "MEASURED_FAIL", "FAIL"),
+        ({"reverse": {"sampled": 29, "matched": 29, "mismatched": 0, "excludedTruncated": 2}},
+         "O6", "NOT_OBSERVED", "NOT_OBSERVED"),
+        ({"reverse": {"sampled": 30, "matched": 30, "mismatched": 0, "excludedTruncated": 12}},
+         "O6", "MEASURED_PASS", "NOT_OBSERVED"),
+        ({"enforcement": PASSING_ENFORCEMENT}, "O11_PRIME", "MEASURED_PASS", "NOT_OBSERVED"),
+        ({"enforcement": PUBLIC_GRANT_ENFORCEMENT}, "O11_PRIME", "MEASURED_FAIL", "FAIL"),
+        ({"freshness": _freshness(3, stale=0, unmatched=0, max_age=600)},
+         "O14", "MEASURED_PASS", "NOT_OBSERVED"),
+        ({"freshness": _freshness(5, stale=1, unmatched=0, max_age=600)},
+         "O14", "MEASURED_FAIL", "FAIL"),
+        ({"freshness": _freshness(0, stale=0, unmatched=0, max_age=600)},
+         "O14", "NOT_OBSERVED", "NOT_OBSERVED"),
+        ({"freshness": _freshness(5, stale=0, unmatched=0, max_age=None)},
+         "O14", "MEASURED_FAIL", "FAIL"),
+    ],
+)
+def test_genuinely_measured_results_still_build_and_keep_their_verdict(
+    kwargs, key, status, verdict
+):
+    evidence = _evidence(**kwargs)
+    assert evidence["observations"][key]["status"] == status
+    assert evidence["verdict"] == verdict
+    assert evidence["acceptanceClaim"] is False
+    collector.validate_evidence(deepcopy(evidence))
+    for unmeasurable, section, _ in UNMEASURABLE:
+        assert evidence["observations"][unmeasurable] == {
+            **evidence["observations"][unmeasurable],
+            "status": "NOT_OBSERVED",
+            "criteriaSection": section,
+        }
+
+
+def test_a_valid_sample_across_every_measured_observation_still_validates():
+    evidence = _evidence(
+        context={"sampled": 25, "verified": 25, "mismatched": 0, "errored": 0, "sampleSeed": SEED},
+        reverse={"sampled": 31, "matched": 31, "mismatched": 0, "excludedTruncated": 0},
+        enforcement=PASSING_ENFORCEMENT,
+        freshness={"verifiedRows": 2, "staleRows": 0, "unmatchedRows": 0, "maxAgeSeconds": 600},
+    )
+    for key in ("O2", "O6", "O11_PRIME", "O14"):
+        assert evidence["observations"][key]["status"] == "MEASURED_PASS"
+    # O1/O8/O12 and the externally blocked rows keep the overall verdict open.
+    assert evidence["verdict"] == "NOT_OBSERVED"
+    assert evidence["acceptanceClaim"] is False
+    collector.validate_evidence(deepcopy(evidence))
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        {"sampled": 40, "verified": 10, "mismatched": 0, "errored": 0, "sampleSeed": SEED},
+        {"sampled": 40, "verified": 39, "mismatched": 1, "errored": 0, "sampleSeed": SEED},
+        {"sampled": 19, "verified": 19, "mismatched": 0, "errored": 0, "sampleSeed": SEED},
+        {"sampled": 20, "verified": 20, "mismatched": 0, "errored": 0, "sampleSeed": SEED},
+        {"sampled": 20, "verified": 20, "mismatched": 0, "errored": 0, "sampleSeed": "other"},
+        {"sampled": 20, "verified": 20, "mismatched": 0, "errored": 0},
+    ],
+)
+def test_o2_records_every_input_it_judged(summary):
+    result = collector.evaluate_context_reproducibility(summary)
+    assert collector.evaluate_context_reproducibility(result) == result
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        {"sampled": 40, "matched": 10, "mismatched": 0},
+        {"sampled": 100, "matched": 99, "mismatched": 1, "excludedTruncated": 3},
+        {"sampled": 29, "matched": 29, "mismatched": 0, "excludedTruncated": 2},
+        {"sampled": 30, "matched": 30, "mismatched": 0, "excludedTruncated": 12},
+    ],
+)
+def test_o6_records_every_input_it_judged(summary):
+    result = collector.evaluate_reverse_lookup(summary)
+    assert collector.evaluate_reverse_lookup(result) == result
+
+
+# ------------------------------------------------ version-1 receipts (63123265)
+#
+# Review of 65f330a8: the original writer omitted inputs the current evaluator
+# records, under the same schema version, so genuine v1 receipts were refused.
+# These receipts were written and accepted by the 63123265 collector itself
+# (tests/core/fixtures/s09_s10_v1/generate_receipts.py).
+
+V1_RECEIPTS_PATH = (
+    Path(__file__).parent / "fixtures" / "s09_s10_v1" / "receipts_63123265.json"
+)
+V1_DOCUMENT = json.loads(V1_RECEIPTS_PATH.read_text(encoding="utf-8"))
+V1_RECEIPTS = {item["name"]: item for item in V1_DOCUMENT["receipts"]}
+
+
+def _v1(name):
+    return deepcopy(V1_RECEIPTS[name]["evidence"])
+
+
+def test_the_v1_receipts_come_from_the_original_writer():
+    assert V1_DOCUMENT["writerRevision"] == "63123265405fdb2f3226222c2c637a0d2b4f4a3b"
+    assert len(V1_RECEIPTS) == 30
+    for item in V1_RECEIPTS.values():
+        assert item["evidence"]["schemaVersion"] == collector.SCHEMA_VERSION
+        assert item["evidence"]["provenance"]["collectorSha256"] == V1_DOCUMENT["writerSha256"]
+
+
+@pytest.mark.parametrize("name", sorted(V1_RECEIPTS))
+def test_every_v1_receipt_is_still_accepted_unchanged(name):
+    evidence = _v1(name)
+    collector.validate_evidence(evidence)
+    assert evidence == V1_RECEIPTS[name]["evidence"]
+
+
+@pytest.mark.parametrize(
+    ("name", "key", "omitted"),
+    [
+        ("o2-hash-mismatch", "O2", {"sampleSeed"}),
+        ("o2-rebuild-error", "O2", {"sampleSeed"}),
+        ("o2-accounting", "O2", {"sampleSeed"}),
+        ("o2-below-minimum", "O2", {"verified", "mismatched", "errored", "sampleSeed"}),
+        ("o2-empty-sample", "O2", {"verified", "mismatched", "errored", "sampleSeed"}),
+        ("o6-below-minimum-one", "O6", {"matched", "mismatched"}),
+        ("o6-empty", "O6", {"matched", "mismatched"}),
+    ],
+)
+def test_the_v1_shapes_are_read_without_adding_the_omitted_inputs(name, key, omitted):
+    v1 = V1_RECEIPTS[name]
+    record = v1["evidence"]["observations"][key]
+    current = _evidence(**v1["inputs"])["observations"][key]
+    assert set(current) - set(record) == omitted
+    assert {name: current[name] for name in record} == record
+    # the reader checks the v1 record; it does not rewrite it
+    evidence = _v1(name)
+    collector.validate_evidence(evidence)
+    assert evidence["observations"][key] == record
+
+
+V1_COMPLETE = sorted(n for n, r in V1_RECEIPTS.items() if r["readerCountsComplete"])
+V1_OMITTING = sorted(n for n, r in V1_RECEIPTS.items() if not r["readerCountsComplete"])
+
+
+@pytest.mark.parametrize("name", V1_COMPLETE)
+def test_the_current_writer_keeps_each_v1_label_and_verdict(name):
+    v1 = V1_RECEIPTS[name]
+    current = _evidence(**v1["inputs"])
+    assert current["verdict"] == v1["evidence"]["verdict"]
+    for key in collector.REQUIRED_OBSERVATIONS:
+        assert (
+            current["observations"][key]["status"]
+            == v1["evidence"]["observations"][key]["status"]
+        )
+    collector.validate_evidence(deepcopy(current))
+
+
+@pytest.mark.parametrize(
+    ("name", "key", "change"),
+    [
+        # a v1 record relabelled as a pass, which no v1 shape can carry
+        ("o2-below-minimum", "O2", {"status": "MEASURED_PASS"}),
+        ("o2-hash-mismatch", "O2", {"status": "MEASURED_PASS"}),
+        ("o6-below-minimum-one", "O6", {"status": "MEASURED_PASS"}),
+        # a v1 below-minimum record whose sample reaches the minimum
+        ("o2-below-minimum", "O2", {"sampled": 25}),
+        ("o6-below-minimum-one", "O6", {"sampled": 30}),
+        # a v1 failure whose counts pass
+        ("o2-hash-mismatch", "O2", {"verified": 20, "mismatched": 0}),
+        ("o2-accounting", "O2", {"verified": 40}),
+        # a v1 failure with a rewritten reason or minimum
+        ("o2-hash-mismatch", "O2", {"reason": "anything"}),
+        ("o2-hash-mismatch", "O2", {"minimumSample": 5}),
+        ("o6-below-minimum-one", "O6", {"minimumSample": 1}),
+        # a v1 record that now claims NOT_OBSERVED for a measured failure
+        ("o2-hash-mismatch", "O2", {"status": "NOT_OBSERVED"}),
+        # a v1 shape mixed with part of the current one
+        ("o2-below-minimum", "O2", {"verified": 19}),
+    ],
+)
+def test_a_changed_v1_record_is_refused(name, key, change):
+    evidence = _v1(name)
+    evidence["observations"][key].update(change)
+    _recomputed(evidence)
+    with pytest.raises(ValueError, match="evaluator"):
+        collector.validate_evidence(evidence)
+
+
+@pytest.mark.parametrize("name", ["o2-below-minimum", "o2-empty-sample", "o6-below-minimum-one"])
+def test_no_v1_field_set_can_carry_a_pass(name):
+    key = "O6" if name.startswith("o6") else "O2"
+    evidence = _v1(name)
+    record = evidence["observations"][key]
+    record.update(status="MEASURED_PASS", sampled=40)
+    record.pop("reason")
+    _recomputed(evidence)
+    with pytest.raises(ValueError, match="evaluator"):
+        collector.validate_evidence(evidence)
+
+
+def test_a_v1_record_cannot_drop_the_seed_from_a_pass():
+    evidence = _v1("o2-pass")
+    del evidence["observations"]["O2"]["sampleSeed"]
+    with pytest.raises(ValueError, match="evaluator"):
+        collector.validate_evidence(evidence)
+
+
+# ---------------------------------------------- O11' must be a possible read
+
+
+def test_the_o11_invariants_are_migration_0054s_own():
+    shapes = collector.load_enforcement_expectation()
+    assert shapes["expected_check"][2] is collector.O11_EXPECTED_VALIDATED
+    assert shapes["expected_fk"][-1] is collector.O11_EXPECTED_VALIDATED
+    assert collector.o11_declared_grantees() == ("inv_app",)
+    assert collector.o11_expected_grantees_sha256() == DECLARED_GRANTEES_SHA256
+    assert _grantees_sha256("inv_app") == DECLARED_GRANTEES_SHA256
+
+
+@pytest.mark.parametrize(
+    "declared",
+    [
+        None,  # migration 0054 as written: GRANT ... TO inv_app
+        ("zeta_role", "alpha_role"),  # an unsorted multi-grantee declaration
+    ],
+)
+def test_the_expected_grantee_digest_is_what_the_reader_records(monkeypatch, declared):
+    """The validator's digest uses the reader's encoding: sorted, NUL-joined."""
+    real = collector.load_enforcement_expectation()
+    shapes = dict(real)
+    if declared is not None:
+        shapes["expected_update_grantees"] = declared
+    grantees = list(reversed(shapes["expected_update_grantees"]))
+
+    class _Rows:
+        def fetchall(self):
+            return [{"grantee": name} for name in grantees]
+
+    class _Conn:
+        def execute(self, statement, params=None):
+            return _Rows()
+
+    def _positional(conn, statement):
+        if statement == shapes["check_sql"]:
+            return [shapes["expected_check"]]
+        return [tuple(shapes["expected_fk"])]
+
+    monkeypatch.setattr(collector, "load_enforcement_expectation", lambda: shapes)
+    monkeypatch.setattr(collector, "_positional_rows", _positional)
+    collector.o11_declared_grantees.cache_clear()
+    try:
+        summary = collector.read_enforcement_shape(_Conn())
+        assert summary["expectedUpdateGranteesSha256"] == (
+            collector.o11_expected_grantees_sha256()
+        )
+        assert summary["expectedUpdateGranteesSha256"] == _grantees_sha256(
+            *shapes["expected_update_grantees"]
+        )
+        assert summary["nonOwnerUpdateGrantCount"] == len(collector.o11_declared_grantees())
+        evidence = _evidence(enforcement=summary)
+        assert evidence["observations"]["O11_PRIME"]["status"] == "MEASURED_PASS"
+        if declared is None:
+            assert summary["expectedUpdateGranteesSha256"] == DECLARED_GRANTEES_SHA256
+    finally:
+        collector.o11_declared_grantees.cache_clear()
+
+
+def test_validation_refuses_a_self_consistent_pass_for_another_role():
+    """Both digests supplied by the record agree, but about a role 0054 never names."""
+    other = _grantees_sha256("different_role")
+    evidence = _evidence()
+    evidence["observations"]["O11_PRIME"] = {
+        **_o11_pass_record(),
+        "updateGranteesSha256": other,
+        "expectedUpdateGranteesSha256": other,
+    }
+    assert evidence["observations"]["O11_PRIME"]["status"] == "MEASURED_PASS"
+    assert evidence["observations"]["O11_PRIME"]["nonOwnerUpdateGrantCount"] == 1
+    _recomputed(evidence)
+    with pytest.raises(ValueError, match="declared grantee set"):
+        collector.validate_evidence(evidence)
+    with pytest.raises(ValueError, match="declared grantee set"):
+        _evidence(
+            enforcement={
+                **PASSING_ENFORCEMENT,
+                "updateGranteesSha256": other,
+                "expectedUpdateGranteesSha256": other,
+            }
+        )
+
+
+def test_a_genuine_wrong_grantee_is_a_measured_failure():
+    summary = {
+        **PASSING_ENFORCEMENT,
+        "updateGranteesSha256": _grantees_sha256("different_role"),
+        "updateGranteesMatchExpected": False,
+    }
+    evidence = _evidence(enforcement=summary)
+    record = evidence["observations"]["O11_PRIME"]
+    assert record["status"] == "MEASURED_FAIL"
+    assert record["expectedUpdateGranteesSha256"] == DECLARED_GRANTEES_SHA256
+    assert evidence["verdict"] == "FAIL"
+    collector.validate_evidence(deepcopy(evidence))
+    # claiming that wrong grantee matches is refused
+    evidence["observations"]["O11_PRIME"]["updateGranteesMatchExpected"] = True
+    with pytest.raises(ValueError, match="O11_PRIME"):
+        collector.validate_evidence(evidence)
+
+
+def _o11_pass_record():
+    return deepcopy(_evidence(enforcement=PASSING_ENFORCEMENT)["observations"]["O11_PRIME"])
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"checkValidated": False},
+        {"checkValidated": None},
+        {"fkValidated": False},
+        {"fkPresent": False},
+        {"fkPresent": False, "fkValidated": None},
+        {"checkPresent": False, "checkValidated": None},
+        {"expectedUpdateGranteesSha256": "not-a-digest"},
+        {"updateGranteesSha256": "D" * 64, "expectedUpdateGranteesSha256": "D" * 64},
+        {"updateGranteesSha256": "e" * 64},
+        {"expectedUpdateGranteesSha256": "e" * 64},
+        {"nonOwnerUpdateGrantCount": True},
+        {"nonOwnerUpdateGrantCount": 0},
+        {"nonOwnerUpdateGrantCount": 2},
+        {"nonOwnerUpdateGrantCount": -1},
+        {"nonOwnerUpdateGrantCount": None},
+        {"checkPresent": 1},
+        {"publicUpdateGrant": None},
+    ],
+)
+def test_validation_refuses_an_impossible_o11_pass(change):
+    evidence = _evidence()
+    evidence["observations"]["O11_PRIME"] = {**_o11_pass_record(), **change}
+    _recomputed(evidence)
+    with pytest.raises(ValueError, match="O11_PRIME"):
+        collector.validate_evidence(evidence)
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        # absent yet matching, or absent with a validated state
+        {**PASSING_ENFORCEMENT, "checkPresent": False, "checkValidated": None,
+         "fkMatchesExpected": False},
+        {**PASSING_ENFORCEMENT, "checkPresent": False, "checkMatchesExpected": False},
+        # matching while unvalidated (the whole tuple includes convalidated)
+        {**PASSING_ENFORCEMENT, "fkValidated": False, "publicUpdateGrant": True},
+        # present but with no validated state read
+        {**PASSING_ENFORCEMENT, "checkMatchesExpected": False, "checkValidated": None},
+        {**PASSING_ENFORCEMENT, "fkMatchesExpected": False, "fkValidated": "true"},
+        # grantee match that contradicts the digests or the PUBLIC grant
+        {**PUBLIC_GRANT_ENFORCEMENT, "updateGranteesMatchExpected": True},
+        {**PUBLIC_GRANT_ENFORCEMENT, "updateGranteesSha256": DECLARED_GRANTEES_SHA256},
+        {**PUBLIC_GRANT_ENFORCEMENT, "nonOwnerUpdateGrantCount": 0},
+        # an observed grantee digest that no reader writes
+        {**PASSING_ENFORCEMENT, "updateGranteesSha256": "not-a-digest",
+         "updateGranteesMatchExpected": False},
+    ],
+)
+def test_validation_refuses_an_impossible_o11_failure(summary):
+    evidence = _evidence()
+    evidence["observations"]["O11_PRIME"] = collector.evaluate_enforcement_shape(summary)
+    assert evidence["observations"]["O11_PRIME"]["status"] == "MEASURED_FAIL"
+    _recomputed(evidence)
+    with pytest.raises(ValueError, match="O11_PRIME"):
+        collector.validate_evidence(evidence)
+    with pytest.raises(ValueError, match="O11_PRIME"):
+        _evidence(enforcement=summary)
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        # the constraint is gone
+        {**PASSING_ENFORCEMENT, "checkPresent": False, "checkMatchesExpected": False,
+         "checkValidated": None},
+        {**PASSING_ENFORCEMENT, "fkPresent": False, "fkMatchesExpected": False,
+         "fkValidated": None},
+        # present but not validated
+        {**PASSING_ENFORCEMENT, "checkMatchesExpected": False, "checkValidated": False},
+        {**PASSING_ENFORCEMENT, "fkMatchesExpected": False, "fkValidated": False},
+        # definition changed
+        {**PASSING_ENFORCEMENT, "fkMatchesExpected": False},
+        # PUBLIC or an undeclared grantee holds the UPDATE grant
+        PUBLIC_GRANT_ENFORCEMENT,
+        {**PASSING_ENFORCEMENT, "nonOwnerUpdateGrantCount": 2,
+         "updateGranteesSha256": _grantees_sha256("inv_app", "other_role"),
+         "updateGranteesMatchExpected": False},
+        # no grant at all
+        {**PASSING_ENFORCEMENT, "nonOwnerUpdateGrantCount": 0,
+         "updateGranteesSha256": _grantees_sha256(), "updateGranteesMatchExpected": False},
+    ],
+)
+def test_genuine_o11_failures_are_still_measured(summary):
+    evidence = _evidence(enforcement=summary)
+    assert evidence["observations"]["O11_PRIME"]["status"] == "MEASURED_FAIL"
+    assert evidence["verdict"] == "FAIL"
+    collector.validate_evidence(deepcopy(evidence))
+
+
+# ------------------------------------------------ O14 counts must be possible
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        _freshness(0, stale=2),
+        _freshness(1, stale=1, unmatched=1),
+        _freshness(3, stale=2, unmatched=2),
+    ],
+)
+def test_validation_refuses_more_stale_or_unmatched_rows_than_verified(summary):
+    evidence = _evidence()
+    evidence["observations"]["O14"] = collector.evaluate_measurement_freshness(summary)
+    assert evidence["observations"]["O14"]["status"] == "MEASURED_FAIL"
+    _recomputed(evidence)
+    with pytest.raises(ValueError, match="cannot exceed"):
+        collector.validate_evidence(evidence)
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("staleRows", "oops"),
+        ("unmatchedRows", "2"),
+        ("verifiedRows", [3]),
+        ("verifiedRows", None),
+        ("maxAgeSeconds", "600"),
+    ],
+)
+def test_validation_refuses_o14_counts_that_are_not_integers(name, value):
+    evidence = _evidence(freshness=_freshness(3))
+    assert evidence["observations"]["O14"]["status"] == "MEASURED_PASS"
+    evidence["observations"]["O14"][name] = value
+    with pytest.raises(ValueError, match=f"O14.{name} must be an integer"):
+        collector.validate_evidence(evidence)
+
+
+def test_validation_refuses_a_zero_bound_on_an_o14_failure():
+    evidence = _evidence(freshness=_freshness(5, stale=1))
+    evidence["observations"]["O14"]["maxAgeSeconds"] = 0
+    with pytest.raises(ValueError, match="positive bound"):
+        collector.validate_evidence(evidence)
+
+
+@pytest.mark.parametrize(
+    ("summary", "status"),
+    [
+        (_freshness(0), "NOT_OBSERVED"),
+        (_freshness(2, stale=2), "MEASURED_FAIL"),
+        (_freshness(2, unmatched=2), "MEASURED_FAIL"),
+        (_freshness(4, stale=1, unmatched=3), "MEASURED_FAIL"),
+        (_freshness(4, stale=1, unmatched=1), "MEASURED_FAIL"),
+    ],
+)
+def test_possible_o14_results_still_build(summary, status):
+    evidence = _evidence(freshness=summary)
+    assert evidence["observations"]["O14"]["status"] == status
+    collector.validate_evidence(deepcopy(evidence))
+
+
+# ----------------------------------------------------- malformed containers
+
+
+@pytest.mark.parametrize("observations", [["O2"], "O2", 1, True, None])
+def test_malformed_observations_are_refused_cleanly(observations):
+    evidence = _evidence()
+    evidence["observations"] = observations
+    with pytest.raises(ValueError, match="observations must be an object"):
+        collector.validate_evidence(evidence)
+
+
+@pytest.mark.parametrize("evidence", [[], "evidence", None])
+def test_malformed_evidence_is_refused_cleanly(evidence):
+    with pytest.raises(ValueError, match="evidence must be an object"):
+        collector.validate_evidence(evidence)
+
+
+# -------------------------------------------- raw counts are checked as read
+#
+# Review of d1f54bb8: the evaluators converted raw counts with int() before any
+# check, so build_evidence truncated 0.5 stale rows to a pass, read True as a
+# row and "3" as three, and raised TypeError on None.
+
+MALFORMED_COUNTS = [0.5, 2.0, True, False, "0", "3", None, -1, [1]]
+O14_COUNTS = ("verifiedRows", "staleRows", "unmatchedRows")
+
+
+@pytest.mark.parametrize("value", MALFORMED_COUNTS)
+@pytest.mark.parametrize("name", O14_COUNTS)
+def test_o14_build_refuses_a_malformed_raw_count(name, value):
+    summary = {**_freshness(3), name: value}
+    with pytest.raises(ValueError, match=f"{name} must be a non-negative integer count"):
+        collector.evaluate_measurement_freshness(summary)
+    with pytest.raises(ValueError, match=f"{name} must be a non-negative integer count"):
+        _evidence(freshness=summary)
+
+
+@pytest.mark.parametrize("value", [0.5, 0.9, False, "0"])
+def test_a_fractional_or_textual_stale_count_is_no_longer_a_pass(value):
+    """These all built a MEASURED_PASS at d1f54bb8."""
+    with pytest.raises(ValueError):
+        _evidence(freshness={**_freshness(3), "staleRows": value})
+
+
+@pytest.mark.parametrize("value", MALFORMED_COUNTS)
+@pytest.mark.parametrize("name", O14_COUNTS)
+@pytest.mark.parametrize(
+    "summary",
+    [_freshness(3), _freshness(5, stale=1, unmatched=1), _freshness(0)],
+    ids=["pass", "fail", "not-observed"],
+)
+def test_o14_validation_refuses_a_malformed_recorded_count(summary, name, value):
+    evidence = _evidence(freshness=summary)
+    evidence["observations"]["O14"][name] = value
+    _recomputed(evidence)
+    with pytest.raises(ValueError):
+        collector.validate_evidence(evidence)
+
+
+def test_o14_build_refuses_a_boolean_bound():
+    with pytest.raises(ValueError, match="boolean"):
+        _evidence(freshness=_freshness(3, max_age=True))
+
+
+@pytest.mark.parametrize("bound", [None, 600.0, "600", 0, -5])
+def test_o14_an_unusable_bound_is_still_a_measured_failure(bound):
+    """Historical semantics: a bound that is not a positive int was not recorded."""
+    evidence = _evidence(freshness=_freshness(3, max_age=bound))
+    record = evidence["observations"]["O14"]
+    assert record == {
+        "status": "MEASURED_FAIL",
+        "reason": "the configured freshness bound was not recorded",
+    }
+    collector.validate_evidence(deepcopy(evidence))
+
+
+@pytest.mark.parametrize(
+    ("row", "status"),
+    [
+        ({"verified_rows": 3, "stale_rows": 0, "unmatched_rows": 0}, "MEASURED_PASS"),
+        ({"verified_rows": 5, "stale_rows": 1, "unmatched_rows": 2}, "MEASURED_FAIL"),
+        ({"verified_rows": 0, "stale_rows": 0, "unmatched_rows": 0}, "NOT_OBSERVED"),
+    ],
+)
+def test_legitimate_o14_reader_output_still_builds(row, status):
+    class _Result:
+        def fetchone(self):
+            return row
+
+    class _Conn:
+        def execute(self, statement, params=None):
+            return _Result()
+
+    summary = collector.read_measurement_freshness(_Conn(), max_age_seconds=86_400)
+    assert all(type(value) is int for value in summary.values())
+    evidence = _evidence(freshness=summary)
+    assert evidence["observations"]["O14"]["status"] == status
+    collector.validate_evidence(deepcopy(evidence))
+
+
+@pytest.mark.parametrize("value", [20.5, True, "20", None, -1])
+@pytest.mark.parametrize("name", ["sampled", "verified", "mismatched", "errored"])
+def test_o2_build_refuses_a_malformed_raw_count(name, value):
+    with pytest.raises(ValueError, match=f"{name} must be a non-negative integer count"):
+        _evidence(context={**_summary(20, 20), name: value})
+
+
+@pytest.mark.parametrize("value", [30.5, True, "30", None, -1])
+@pytest.mark.parametrize("name", ["sampled", "matched", "mismatched", "excludedTruncated"])
+def test_o6_build_refuses_a_malformed_raw_count(name, value):
+    summary = {"sampled": 30, "matched": 30, "mismatched": 0, "excludedTruncated": 0}
+    with pytest.raises(ValueError, match=f"{name} must be a non-negative integer count"):
+        _evidence(reverse={**summary, name: value})
+
+
+def test_absent_counts_still_read_as_zero():
+    """Records of the not-observed branches omit counts; that stays readable."""
+    assert collector.evaluate_measurement_freshness({"maxAgeSeconds": 600})["status"] == (
+        "NOT_OBSERVED"
+    )
+    assert collector.evaluate_reverse_lookup({})["status"] == "NOT_OBSERVED"
+
+
+@pytest.mark.parametrize("status", [["MEASURED_PASS"], {"s": 1}, None, 1])
+@pytest.mark.parametrize("key", ["O14", "O2", "O1", "O3"])
+def test_a_status_that_is_not_a_name_is_refused_cleanly(key, status):
+    """An unhashable status used to reach the shared verdict as TypeError."""
+    evidence = _evidence()
+    evidence["observations"][key]["status"] = status
+    with pytest.raises(ValueError, match="status must be a status name"):
+        collector.validate_evidence(evidence)
+
+
+# ------------------------------------- supplied summaries carry every count
+#
+# Review of 13c9069a: an absent count still read as zero when evidence was
+# built, so a supplied summary missing staleRows (or mismatched, errored,
+# excludedTruncated ...) could build a pass.  None means "not read"; a supplied
+# summary must carry every count its reader returns, explicit zeros included.
+
+#: Written out here rather than imported from the collector under test.
+READER_COUNTS = {
+    "context": ("sampled", "verified", "mismatched", "errored"),
+    "reverse": ("sampled", "matched", "mismatched", "excludedTruncated"),
+    "freshness": ("verifiedRows", "staleRows", "unmatchedRows"),
+}
+OBSERVATION_OF = {"context": "O2", "reverse": "O6", "freshness": "O14"}
+
+
+def _explicit_zero(source):
+    summary = {name: 0 for name in READER_COUNTS[source]}
+    if source == "context":
+        summary.update(sampleSeed=SEED, sampleOrder="md5(seed || bundle_id)")
+    if source == "freshness":
+        summary["maxAgeSeconds"] = 86_400
+    return summary
+
+
+def _passing(source):
+    return {
+        "context": {**_summary(20, 20), "sampleOrder": "md5(seed || bundle_id)"},
+        "reverse": {"sampled": 30, "matched": 30, "mismatched": 0, "excludedTruncated": 0},
+        "freshness": _freshness(3),
+    }[source]
+
+
+def test_the_build_check_names_the_readers_own_fields():
+    assert collector.READER_COUNT_FIELDS == READER_COUNTS
+
+
+@pytest.mark.parametrize(
+    ("source", "name"),
+    [(source, name) for source, names in READER_COUNTS.items() for name in names],
+)
+@pytest.mark.parametrize("base", ["explicit-zero", "passing"])
+def test_build_refuses_a_summary_omitting_one_reader_count(source, name, base):
+    summary = _explicit_zero(source) if base == "explicit-zero" else _passing(source)
+    del summary[name]
+    with pytest.raises(ValueError, match=f"{source} summary omits reader count fields: {name}$"):
+        _evidence(**{source: summary})
+
+
+@pytest.mark.parametrize("source", sorted(READER_COUNTS))
+@pytest.mark.parametrize("base", ["explicit-zero", "passing", "empty"])
+def test_build_refuses_a_summary_omitting_every_reader_count(source, base):
+    if base == "empty":
+        summary = {}
+    else:
+        summary = _explicit_zero(source) if base == "explicit-zero" else _passing(source)
+        for name in READER_COUNTS[source]:
+            del summary[name]
+    expected = ", ".join(READER_COUNTS[source])
+    with pytest.raises(ValueError, match=f"omits reader count fields: {expected}$"):
+        _evidence(**{source: summary})
+
+
+def test_build_refuses_omissions_in_several_summaries_at_once():
+    with pytest.raises(ValueError, match="omits reader count fields"):
+        _evidence(
+            context={"sampleSeed": SEED},
+            reverse={},
+            freshness={"maxAgeSeconds": 600},
+        )
+
+
+@pytest.mark.parametrize("source", sorted(READER_COUNTS))
+def test_build_refuses_a_summary_that_is_not_an_object(source):
+    with pytest.raises(ValueError, match=f"{source} summary must be an object"):
+        _evidence(**{source: [0, 0, 0, 0]})
+
+
+@pytest.mark.parametrize("source", sorted(READER_COUNTS))
+def test_explicit_zeros_are_a_read_and_none_is_not(source):
+    key = OBSERVATION_OF[source]
+    unread = _evidence()["observations"][key]
+    zero = _evidence(**{source: _explicit_zero(source)})["observations"][key]
+    assert unread["status"] == zero["status"] == "NOT_OBSERVED"
+    assert unread != zero
+    assert "not read" in unread["reason"] or "not walked" in unread["reason"]
+    assert all(zero.get(name, 0) == 0 for name in READER_COUNTS[source])
+
+
+def _run_main(monkeypatch, tmp_path, database):
+    monkeypatch.setenv("INV_AUDIT_DSN", "postgresql://disposable.invalid/none")
+    monkeypatch.setattr(collector, "collect_provenance_at_root", lambda executor: _provenance())
+    monkeypatch.setattr(collector, "resolve_max_age", lambda explicit: 86_400)
+    monkeypatch.setattr(collector, "collect_database", lambda dsn, **kwargs: database)
+    out = tmp_path / "out"
+    code = collector.main(["--out-dir", str(out), "--label", "omission-probe"])
+    return code, out
+
+
+@pytest.mark.parametrize(
+    ("source", "omitted"),
+    [(source, (name,)) for source, names in READER_COUNTS.items() for name in names]
+    + [(source, names) for source, names in READER_COUNTS.items()],
+)
+def test_main_writes_nothing_for_an_omitted_count(monkeypatch, tmp_path, capsys, source, omitted):
+    summary = _explicit_zero(source)
+    for name in omitted:
+        del summary[name]
+    code, out = _run_main(monkeypatch, tmp_path, _database(**{source: summary}))
+    assert code == 2
+    assert "collector unavailable: ValueError" in capsys.readouterr().err
+    assert not out.exists() or list(out.iterdir()) == []
+
+
+@pytest.mark.parametrize("source", sorted(READER_COUNTS))
+def test_main_writes_explicit_zero_evidence_that_validates(monkeypatch, tmp_path, source):
+    code, out = _run_main(monkeypatch, tmp_path, _database(**{source: _explicit_zero(source)}))
+    assert code == shared.EXIT_BY_VERDICT["NOT_OBSERVED"]
+    written = json.loads((out / "omission-probe.json").read_text(encoding="utf-8"))
+    assert (out / "omission-probe.md").exists()
+    collector.validate_evidence(written)
+    assert written["observations"][OBSERVATION_OF[source]]["status"] == "NOT_OBSERVED"
+
+
+def test_main_writes_complete_passing_summaries(monkeypatch, tmp_path):
+    database = _database(**{source: _passing(source) for source in READER_COUNTS})
+    code, out = _run_main(monkeypatch, tmp_path, database)
+    written = json.loads((out / "omission-probe.json").read_text(encoding="utf-8"))
+    collector.validate_evidence(written)
+    for source, key in OBSERVATION_OF.items():
+        assert written["observations"][key]["status"] == "MEASURED_PASS"
+    assert code == shared.EXIT_BY_VERDICT[written["verdict"]]
+
+
+@pytest.mark.parametrize("name", V1_OMITTING)
+def test_a_v1_receipt_built_from_omitted_counts_still_validates(name):
+    """The v1 writer read omitted counts as zero; its receipts stay readable."""
+    v1 = V1_RECEIPTS[name]
+    evidence = deepcopy(v1["evidence"])
+    collector.validate_evidence(evidence)
+    assert evidence == v1["evidence"]
+
+
+@pytest.mark.parametrize("name", V1_OMITTING)
+def test_the_current_writer_refuses_what_v1_read_as_zero(name):
+    v1 = V1_RECEIPTS[name]
+    with pytest.raises(ValueError, match="omits reader count fields"):
+        _evidence(**v1["inputs"])
+    # The same reading with explicit zeros keeps the v1 label and every v1
+    # field; the current below-minimum shapes additionally record the inputs.
+    (source, summary), = v1["inputs"].items()
+    completed = {**{field: 0 for field in READER_COUNTS[source]}, **summary}
+    current = _evidence(**{source: completed})
+    key = OBSERVATION_OF[source]
+    record = current["observations"][key]
+    historical = v1["evidence"]["observations"][key]
+    assert {field: record[field] for field in historical} == historical
+    assert current["verdict"] == v1["evidence"]["verdict"]
+    collector.validate_evidence(deepcopy(current))
+
+
+def test_the_v1_fixture_marks_exactly_the_omitting_inputs():
+    assert V1_OMITTING == [
+        "o14-counts-omitted",
+        "o14-stale-omitted",
+        "o2-counts-omitted",
+        "o2-failures-omitted",
+        "o6-counts-omitted",
+        "o6-excluded-omitted",
+    ]

@@ -41,6 +41,7 @@ invalid input, 3 NOT_OBSERVED.
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 from pathlib import Path
@@ -106,6 +107,23 @@ O6_MINIMUM_SAMPLE = 30
 
 def _measured(status: str, **fields: Any) -> dict[str, Any]:
     return {"status": status, **fields}
+
+
+def _raw_count(summary: dict[str, Any], name: str) -> int:
+    """A count exactly as the reader produced it: absent means zero.
+
+    Checked before any conversion or arithmetic.  ``int()`` would truncate
+    0.5 stale rows to none, read True as one row, parse "3" and fail on None
+    with TypeError, so a malformed count could become a pass.  Every reader
+    returns plain non-negative ints; anything else is a defect, not a count.
+    """
+
+    if name not in summary:
+        return 0
+    value = summary[name]
+    if type(value) is not int or value < 0:
+        raise ValueError(f"{name} must be a non-negative integer count")
+    return value
 
 
 def default_unobserved() -> dict[str, dict[str, Any]]:
@@ -184,10 +202,10 @@ def evaluate_context_reproducibility(summary: dict[str, Any] | None) -> dict[str
             sampleSeed=seed,
             registeredSeed=O2_SAMPLE_SEED,
         )
-    sampled = int(summary.get("sampled", 0))
-    verified = int(summary.get("verified", 0))
-    mismatched = int(summary.get("mismatched", 0))
-    errored = int(summary.get("errored", 0))
+    sampled = _raw_count(summary, "sampled")
+    verified = _raw_count(summary, "verified")
+    mismatched = _raw_count(summary, "mismatched")
+    errored = _raw_count(summary, "errored")
     if sampled != verified + mismatched + errored:
         return _measured(
             "MEASURED_FAIL",
@@ -196,6 +214,7 @@ def evaluate_context_reproducibility(summary: dict[str, Any] | None) -> dict[str
             verified=verified,
             mismatched=mismatched,
             errored=errored,
+            sampleSeed=seed,
         )
     if mismatched or errored:
         return _measured(
@@ -206,13 +225,18 @@ def evaluate_context_reproducibility(summary: dict[str, Any] | None) -> dict[str
             mismatched=mismatched,
             errored=errored,
             minimumSample=O2_MINIMUM_SAMPLE,
+            sampleSeed=seed,
         )
     if sampled < O2_MINIMUM_SAMPLE:
         return _measured(
             "NOT_OBSERVED",
             reason="fewer sealed bundles exist than the pre-registered minimum sample",
             sampled=sampled,
+            verified=verified,
+            mismatched=0,
+            errored=0,
             minimumSample=O2_MINIMUM_SAMPLE,
+            sampleSeed=seed,
         )
     return _measured(
         "MEASURED_PASS",
@@ -237,10 +261,10 @@ def evaluate_reverse_lookup(summary: dict[str, Any] | None) -> dict[str, Any]:
             reason="dataset digests were not walked",
             minimumSample=O6_MINIMUM_SAMPLE,
         )
-    sampled = int(summary.get("sampled", 0))
-    matched = int(summary.get("matched", 0))
-    mismatched = int(summary.get("mismatched", 0))
-    excluded_truncated = int(summary.get("excludedTruncated", 0))
+    sampled = _raw_count(summary, "sampled")
+    matched = _raw_count(summary, "matched")
+    mismatched = _raw_count(summary, "mismatched")
+    excluded_truncated = _raw_count(summary, "excludedTruncated")
     if sampled != matched + mismatched:
         return _measured(
             "MEASURED_FAIL",
@@ -264,6 +288,8 @@ def evaluate_reverse_lookup(summary: dict[str, Any] | None) -> dict[str, Any]:
             "NOT_OBSERVED",
             reason="fewer untruncated dataset digests exist than the pre-registered minimum sample",
             sampled=sampled,
+            matched=matched,
+            mismatched=0,
             excludedTruncated=excluded_truncated,
             minimumSample=O6_MINIMUM_SAMPLE,
         )
@@ -337,10 +363,12 @@ def evaluate_measurement_freshness(summary: dict[str, Any] | None) -> dict[str, 
     """
     if summary is None:
         return _measured("NOT_OBSERVED", reason="verified rows were not read")
-    verified_rows = int(summary.get("verifiedRows", 0))
-    stale_rows = int(summary.get("staleRows", 0))
-    unmatched_rows = int(summary.get("unmatchedRows", 0))
+    verified_rows = _raw_count(summary, "verifiedRows")
+    stale_rows = _raw_count(summary, "staleRows")
+    unmatched_rows = _raw_count(summary, "unmatchedRows")
     max_age = summary.get("maxAgeSeconds")
+    if isinstance(max_age, bool):
+        raise ValueError("maxAgeSeconds must be a number of seconds, not a boolean")
     if not isinstance(max_age, int) or max_age <= 0:
         return _measured("MEASURED_FAIL", reason="the configured freshness bound was not recorded")
     if stale_rows or unmatched_rows:
@@ -722,9 +750,38 @@ def collect_database(
     }
 
 
+#: The count fields each reader returns on every read (read_context_reproducibility,
+#: read_reverse_lookup, read_measurement_freshness).  A summary of None means the
+#: observation was not read; a supplied summary that lacks one of these fields
+#: is a reader defect, not an explicit zero, and builds no evidence.  Recorded
+#: observations keep their own serialized shapes, so validation is unaffected.
+READER_COUNT_FIELDS = {
+    "context": ("sampled", "verified", "mismatched", "errored"),
+    "reverse": ("sampled", "matched", "mismatched", "excludedTruncated"),
+    "freshness": ("verifiedRows", "staleRows", "unmatchedRows"),
+}
+
+
+def require_reader_counts(database: dict[str, Any]) -> None:
+    """Refuse a supplied O2/O6/O14 summary that omits a reader count field."""
+
+    for source, fields in READER_COUNT_FIELDS.items():
+        summary = database.get(source)
+        if summary is None:
+            continue
+        if not isinstance(summary, dict):
+            raise ValueError(f"{source} summary must be an object, or None when not read")
+        missing = [name for name in fields if name not in summary]
+        if missing:
+            raise ValueError(
+                f"{source} summary omits reader count fields: {', '.join(missing)}"
+            )
+
+
 def build_evidence(
     *, database: dict[str, Any], provenance: dict[str, Any], source_env: str
 ) -> dict[str, Any]:
+    require_reader_counts(database)
     observations = default_unobserved()
     observations["O2"] = evaluate_context_reproducibility(database.get("context"))
     observations["O6"] = evaluate_reverse_lookup(database.get("reverse"))
@@ -785,7 +842,227 @@ def build_evidence(
     return evidence
 
 
+#: Observations this collector cannot measure from one reading, with the
+#: criteria section that says why.  The only supported record is NOT_OBSERVED:
+#: a measured label of either polarity -- a pass or a failure -- would claim a
+#: comparison of two observation points (O1, O12) or a threshold (O8) that does
+#: not exist, and a failure would turn the overall verdict into an unsupported
+#: FAIL.
+UNMEASURABLE_HERE = {
+    "O1": ("5-1", "O1 is a net-change observation and cannot pass or fail from one reading"),
+    "O12": ("5-1", "O12 is a net-change observation and cannot pass or fail from one reading"),
+    "O8": ("3-2", "O8 has no pre-registered threshold and cannot pass or fail"),
+}
+
+#: The four measured observations and the evaluator that owns each label.
+MEASURED_EVALUATORS = {
+    "O2": "evaluate_context_reproducibility",
+    "O6": "evaluate_reverse_lookup",
+    "O11_PRIME": "evaluate_enforcement_shape",
+    "O14": "evaluate_measurement_freshness",
+}
+
+#: Observations whose numeric fields are counts or a bound in seconds.
+COUNT_OBSERVATIONS = ("O2", "O6", "O14")
+
+#: Version-1 records written before 65f330a8, under the same schema version.
+#: The v1 writer (63123265) left out of three branches the inputs it had
+#: already established before reaching them; each entry is the exact v1 field
+#: set of such a branch and those established inputs.  A v1 record is accepted
+#: only if, together with them, it is exactly what the current evaluator
+#: produces -- so it carries the same counts and label the v1 writer could have
+#: written.  The established inputs are used for that check only and are never
+#: added to the record.  No MEASURED_PASS shape changed, so no pass is read here.
+V1_SHAPES: dict[str, tuple[tuple[frozenset[str], Any], ...]] = {
+    "O2": (
+        # accounting failure: reached only after the registered seed matched
+        (
+            frozenset({"status", "reason", "sampled", "verified", "mismatched", "errored"}),
+            lambda record: {"sampleSeed": O2_SAMPLE_SEED},
+        ),
+        # mismatch or rebuild failure: same precondition
+        (
+            frozenset(
+                {"status", "reason", "sampled", "verified", "mismatched", "errored",
+                 "minimumSample"}
+            ),
+            lambda record: {"sampleSeed": O2_SAMPLE_SEED},
+        ),
+        # below the minimum sample: reached only with the registered seed, the
+        # accounting adding up and no mismatch or error, i.e. verified == sampled
+        (
+            frozenset({"status", "reason", "sampled", "minimumSample"}),
+            lambda record: {
+                "sampleSeed": O2_SAMPLE_SEED,
+                "verified": record["sampled"],
+                "mismatched": 0,
+                "errored": 0,
+            },
+        ),
+    ),
+    "O6": (
+        # below the minimum sample: reached only when matched == sampled
+        (
+            frozenset({"status", "reason", "sampled", "excludedTruncated", "minimumSample"}),
+            lambda record: {"matched": record["sampled"], "mismatched": 0},
+        ),
+    ),
+}
+
+#: Migration 0054 expects the CHECK and the FK validated (EXPECTED_CHECK[2] and
+#: EXPECTED_FK[-1] are True).  The reader compares whole tuples, so "matches
+#: expected" implies "present" and "validated".  tests pin this to the migration.
+O11_EXPECTED_VALIDATED = True
+
+
+@functools.lru_cache(maxsize=1)
+def o11_declared_grantees() -> tuple[str, ...]:
+    """The non-owner UPDATE grantees migration 0054's GRANT declares.
+
+    Read from the migration, never from the record under validation: a record
+    that supplies both the observed and the expected grantee digest could
+    otherwise agree with itself about any role.
+    """
+
+    return tuple(sorted(load_enforcement_expectation()["expected_update_grantees"]))
+
+
+def o11_expected_grantees_sha256() -> str:
+    """The digest the reader records as ``expectedUpdateGranteesSha256``."""
+
+    return sha256_text("\0".join(o11_declared_grantees()))
+
+O11_BOOLEAN_FIELDS = (
+    "checkPresent",
+    "checkMatchesExpected",
+    "fkPresent",
+    "fkMatchesExpected",
+    "updateGranteesMatchExpected",
+    "publicUpdateGrant",
+)
+_HEX64 = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _o11_consistent(observation: dict[str, Any]) -> None:
+    """Refuse an O11' record that no read of the database could produce."""
+
+    for name in O11_BOOLEAN_FIELDS:
+        if type(observation.get(name)) is not bool:
+            raise ValueError(f"O11_PRIME.{name} must be a boolean")
+    for prefix in ("check", "fk"):
+        present = observation[f"{prefix}Present"]
+        validated = observation.get(f"{prefix}Validated")
+        matches = observation[f"{prefix}MatchesExpected"]
+        if present and type(validated) is not bool:
+            raise ValueError(f"O11_PRIME.{prefix}Validated must be read when the constraint exists")
+        if not present and (validated is not None or matches):
+            raise ValueError(f"O11_PRIME {prefix} constraint is absent yet described as read")
+        if matches and validated is not O11_EXPECTED_VALIDATED:
+            raise ValueError(
+                f"O11_PRIME {prefix} cannot match migration 0054 without being validated"
+            )
+    count = observation.get("nonOwnerUpdateGrantCount")
+    if type(count) is not int or count < 0:
+        raise ValueError("O11_PRIME.nonOwnerUpdateGrantCount must be a non-negative integer")
+    observed = observation.get("updateGranteesSha256")
+    expected = observation.get("expectedUpdateGranteesSha256")
+    for name, digest in (
+        ("updateGranteesSha256", observed),
+        ("expectedUpdateGranteesSha256", expected),
+    ):
+        if not isinstance(digest, str) or not _HEX64.fullmatch(digest):
+            raise ValueError(f"O11_PRIME.{name} must be a sha256 digest")
+    declared = o11_expected_grantees_sha256()
+    if expected != declared:
+        raise ValueError(
+            "O11_PRIME.expectedUpdateGranteesSha256 is not migration 0054's declared grantee set"
+        )
+    grantees_match = observation["updateGranteesMatchExpected"]
+    if grantees_match != (observed == declared):
+        raise ValueError("O11_PRIME grantee match contradicts the recorded grantee digests")
+    if grantees_match and (
+        count != len(o11_declared_grantees()) or observation["publicUpdateGrant"]
+    ):
+        raise ValueError("O11_PRIME grantee match contradicts the recorded grant summary")
+    if observation["publicUpdateGrant"] and count < 1:
+        raise ValueError("O11_PRIME records a PUBLIC grant without any grantee")
+
+
+def _o14_consistent(observation: dict[str, Any]) -> None:
+    """Stale and unmatched rows are disjoint subsets of the verified rows."""
+
+    for name in ("verifiedRows", "staleRows", "unmatchedRows", "maxAgeSeconds"):
+        if name in observation and type(observation[name]) is not int:
+            raise ValueError(f"O14.{name} must be an integer")
+    verified = observation.get("verifiedRows", 0)
+    subset = observation.get("staleRows", 0) + observation.get("unmatchedRows", 0)
+    if subset > verified:
+        raise ValueError("O14 stale and unmatched rows cannot exceed the verified rows")
+    if "maxAgeSeconds" in observation and observation["maxAgeSeconds"] <= 0:
+        raise ValueError("O14.maxAgeSeconds must be a positive bound")
+
+
+def _matches_v1_record(key: str, observation: dict[str, Any], evaluate: Any) -> bool:
+    # No v1 field set contains the pass-only fields (sampleOrder, scope), so a
+    # completed v1 record can never be a fixed point labelled MEASURED_PASS.
+    for fields, established in V1_SHAPES.get(key, ()):
+        if set(observation) == fields:
+            completed = {**observation, **established(observation)}
+            return evaluate(completed) == completed
+    return False
+
+
+def _bind_to_evaluator(key: str, observation: Any) -> None:
+    """A measured label must be exactly what its evaluator makes of its counts.
+
+    Each evaluator returns the inputs it judged alongside the label, so feeding
+    a recorded observation back in reproduces it unchanged.  A label that does
+    not follow from the recorded counts -- a bare MEASURED_PASS with no sample,
+    a pass below the pre-registered minimum, a failure whose counts pass, or a
+    NOT_OBSERVED hiding a measurable result -- is therefore refused.  The one
+    record without counts is the evaluator's own "not read" output; records of
+    the v1 writer are read through ``V1_SHAPES``.
+    """
+
+    if not isinstance(observation, dict):
+        raise ValueError(f"{key} must be an observation object")
+    if key in COUNT_OBSERVATIONS:
+        for name, value in observation.items():
+            if isinstance(value, (bool, int, float)) and (
+                type(value) is not int or value < 0
+            ):
+                raise ValueError(f"{key}.{name} must be a non-negative integer count")
+    evaluate = globals()[MEASURED_EVALUATORS[key]]
+    if observation == evaluate(None):
+        return
+    if key == "O11_PRIME":
+        _o11_consistent(observation)
+    if key == "O14":
+        _o14_consistent(observation)
+    try:
+        reproduced = evaluate(observation)
+        if reproduced == observation or _matches_v1_record(key, observation, evaluate):
+            return
+    except ValueError:
+        raise ValueError(f"{key} counts are not readable as counts") from None
+    raise ValueError(
+        f"{key} label is not what its evaluator produces from the recorded counts"
+    )
+
+
 def validate_evidence(evidence: dict[str, Any]) -> None:
+    # Checked before the shared validator reads the containers, so malformed
+    # evidence is refused as a defect, not a crash.
+    if not isinstance(evidence, dict):
+        raise ValueError("evidence must be an object")
+    observations = evidence.get("observations")
+    if not isinstance(observations, dict):
+        raise ValueError("observations must be an object keyed by observation")
+    for key, item in observations.items():
+        if not isinstance(item, dict):
+            raise ValueError(f"{key} must be an observation object")
+        if not isinstance(item.get("status"), str):
+            raise ValueError(f"{key}.status must be a status name")
     validate_common(
         evidence,
         schema_version=SCHEMA_VERSION,
@@ -798,16 +1075,16 @@ def validate_evidence(evidence: dict[str, Any]) -> None:
     )
     if evidence.get("taskIds") != ["S09-DB", "S10-DB", "S10-ST"]:
         raise ValueError("taskIds must name the three judged tasks")
-    observations = evidence.get("observations") or {}
     if set(observations) != set(REQUIRED_OBSERVATIONS):
         raise ValueError("every registered observation must be present")
     if evidence.get("measuredHere") != ["O2", "O6", "O11_PRIME", "O14"]:
         raise ValueError("measuredHere must name exactly the four measurable observations")
-    for key in ("O1", "O12"):
-        if observations[key]["status"] == "MEASURED_PASS":
-            raise ValueError(f"{key} is a net-change observation and cannot pass from one reading")
-    if observations["O8"]["status"] == "MEASURED_PASS":
-        raise ValueError("O8 has no pre-registered threshold and cannot pass")
+    for key, (section, refusal) in UNMEASURABLE_HERE.items():
+        item = observations[key]
+        if item.get("status") != "NOT_OBSERVED" or item.get("criteriaSection") != section:
+            raise ValueError(refusal)
+    for key in MEASURED_EVALUATORS:
+        _bind_to_evaluator(key, observations[key])
     for key in ("O3", "O5", "O9", "O10", "O13"):
         if observations[key]["status"] != "BLOCKED_EXTERNAL":
             raise ValueError(f"{key} waits on an external precondition and must say so")
