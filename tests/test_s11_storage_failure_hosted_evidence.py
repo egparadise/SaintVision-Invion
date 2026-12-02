@@ -318,7 +318,7 @@ def test_fault_transport_preserves_real_reads_and_injects_only_one_put(monkeypat
 
         def put(self, key, body, digest):
             self.calls.append((key, body, digest))
-            return producer.HttpResponse(200, {}, b"")
+            return producer.HttpResponse(200, {"x-amz-version-id": "stored-generation"}, b"")
 
     control = Control()
     transport = producer._FaultTransport(control, "safe-key", "success-partial", b"partial")
@@ -329,6 +329,8 @@ def test_fault_transport_preserves_real_reads_and_injects_only_one_put(monkeypat
     )
     result = transport.request("PUT", "ignored", {}, b"full")
     assert result.status == 200 and transport.observed is True
+    # The acknowledgement carries the stored generation's provider headers.
+    assert result.headers == {"x-amz-version-id": "stored-generation"}
     assert control.calls[0][0] == "safe-key" and control.calls[0][1] == b"partial"
     assert transport.request("GET", "safe", {}, b"").body == b"read"
 
@@ -519,3 +521,96 @@ def test_s3_corruption_case_classifies_obj04_through_both_keys():
     assert "control.get(part_locator)" in source
     assert "control.head(locator)" in source
     assert "provider_loss" in source.split("committedObjectLossCount=")[1].split("partialResidueCount=")[0]
+
+
+class _HttpBucket:
+    """HTTP-level in-memory S3 bucket for the producer's real client path."""
+
+    def __init__(self, versioned):
+        self.versioned = versioned
+        self.stacks = {}
+        self.counter = 0
+
+    def _key(self, url):
+        from urllib.parse import parse_qs, unquote, urlsplit
+
+        parts = urlsplit(url)
+        key = unquote(parts.path.split("/", 2)[2])
+        version = parse_qs(parts.query).get("versionId", [None])[0]
+        return key, version
+
+    def _current(self, key):
+        stack = self.stacks.get(key, [])
+        return stack[-1] if stack and not stack[-1].get("marker") else None
+
+    def _response(self, version, body=True):
+        headers = {"x-amz-meta-content-sha256": version["meta"]}
+        if self.versioned:
+            headers["x-amz-version-id"] = version["id"]
+        return producer.HttpResponse(200, headers, version["body"] if body else b"")
+
+    def request(self, method, url, headers, body):
+        key, version_id = self._key(url)
+        stack = self.stacks.setdefault(key, [])
+        if method == "PUT":
+            if headers.get("if-none-match") == "*" and self._current(key) is not None:
+                return producer.HttpResponse(412, {}, b"")
+            self.counter += 1
+            version = {
+                "id": f"generation-{self.counter}" if self.versioned else "null",
+                "body": body,
+                "meta": headers["x-amz-meta-content-sha256"],
+            }
+            stack[:] = [item for item in stack if item["id"] != "null"]
+            stack.append(version)
+            headers = {"x-amz-version-id": version["id"]} if self.versioned else {}
+            return producer.HttpResponse(200, headers, b"")
+        if method == "DELETE":
+            if version_id is not None:
+                stack[:] = [item for item in stack if item["id"] != version_id]
+            elif self.versioned:
+                stack.append({"id": "marker", "marker": True})
+            else:
+                stack.clear()
+            return producer.HttpResponse(204, {}, b"")
+        if version_id is None:
+            version = self._current(key)
+        else:
+            version = next((item for item in stack if item["id"] == version_id and not item.get("marker")), None)
+        if version is None:
+            return producer.HttpResponse(404, {}, b"")
+        return self._response(version, body=method == "GET")
+
+
+@pytest.mark.parametrize("versioned", [True, False], ids=["versioned-bucket", "unversioned-bucket"])
+def test_success_partial_through_the_real_client_path(monkeypatch, versioned):
+    # The producer's own fault transport, product S3Objects and SigV4 client
+    # over an in-memory bucket: the surface stays VERIFY-0010 either way; only
+    # a bucket that assigns exact generations lets the product remove its own
+    # partial, otherwise the residue stays an honest finding.
+    bucket = _HttpBucket(versioned)
+    config = producer.S3Config("http://bucket.test", "bucket", "AKID", "secret", "us-east-1")
+    control = producer.S3Client(config, transport=bucket)
+    body = _OBJ04_BODY
+    alternate = body[:7]
+    product_key = producer.S3Objects("s3-compatible-v1", "s11", control).locator(
+        "11111111-1111-4111-8111-111111111111", "proj_s11", "objects",
+        "33333333-3333-4333-8333-333333333333",
+    )
+    transport = producer._FaultTransport(control, product_key, "success-partial", alternate)
+    monkeypatch.setattr(transport, "delegate", bucket)
+    faulted = producer.S3Objects("s3-compatible-v1", "s11", producer.S3Client(config, transport=transport))
+    with pytest.raises(producer.DomainError) as error:
+        faulted.put(product_key, body, hashlib.sha256(body).hexdigest())
+    assert (error.value.code, error.value.status, error.value.retryable) == ("VERIFY-0010", 422, False)
+    part = control.get(product_key)
+    partial, loss = producer.obj04_residue(
+        _PARTIAL,
+        body=body,
+        alternate=alternate,
+        part_status=part.status,
+        part_body=part.body,
+        canonical_status=404,
+    )
+    assert (partial, loss) == ((0, 0) if versioned else (1, 0))
+    assert _obj04_receipt(_PARTIAL, partial, loss)["matched"] is versioned

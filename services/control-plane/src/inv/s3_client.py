@@ -64,14 +64,23 @@ def _sign(key: bytes, value: str) -> bytes:
     return hmac.new(key, value.encode("utf-8"), hashlib.sha256).digest()
 
 
-def _authorization(config, method, canonical_uri, headers, body):
+def _canonical_query(query):
+    """SigV4 canonical query string: sorted, RFC 3986 encoded name=value pairs."""
+
+    return "&".join(
+        f"{quote(name, safe='-_.~')}={quote(value, safe='-_.~')}"
+        for name, value in sorted((query or {}).items())
+    )
+
+
+def _authorization(config, method, canonical_uri, headers, body, canonical_query=""):
     """Return SigV4 Authorization for an already-canonical S3 request."""
 
     payload_hash = hashlib.sha256(body).hexdigest()
     signed_names = ";".join(sorted(headers))
     canonical_headers = "".join(f"{name}:{headers[name].strip()}\n" for name in sorted(headers))
     canonical_request = "\n".join(
-        [method, canonical_uri, "", canonical_headers, signed_names, payload_hash]
+        [method, canonical_uri, canonical_query, canonical_headers, signed_names, payload_hash]
     )
     date = headers["x-amz-date"][:8]
     scope = f"{date}/{config.region}/s3/aws4_request"
@@ -101,7 +110,9 @@ class S3Client:
         self.config = config
         self.transport = transport or UrlLibTransport()
 
-    def _request(self, method, key, body=b"", metadata_digest=None, if_none_match=None, now=None):
+    def _request(
+        self, method, key, body=b"", metadata_digest=None, if_none_match=None, now=None, query=None
+    ):
         now = now or datetime.now(timezone.utc)
         parsed = urlsplit(self.config.endpoint)
         host = parsed.netloc
@@ -109,7 +120,8 @@ class S3Client:
         if key is not None:
             segments.extend(key.split("/"))
         canonical_uri = "/" + "/".join(quote(segment, safe="-_.~") for segment in segments)
-        url = self.config.endpoint + canonical_uri
+        canonical_query = _canonical_query(query)
+        url = self.config.endpoint + canonical_uri + (f"?{canonical_query}" if canonical_query else "")
         payload_hash = hashlib.sha256(body).hexdigest()
         headers = {
             "host": host,
@@ -120,20 +132,32 @@ class S3Client:
             headers["x-amz-meta-content-sha256"] = metadata_digest
         if if_none_match is not None:
             headers["if-none-match"] = if_none_match
-        headers["authorization"] = _authorization(self.config, method, canonical_uri, headers, body)
+        headers["authorization"] = _authorization(
+            self.config, method, canonical_uri, headers, body, canonical_query
+        )
         return self.transport.request(method, url, headers, body)
 
     def put(self, key, body, digest):
         return self._request("PUT", key, body, digest, if_none_match="*")
 
-    def get(self, key):
-        return self._request("GET", key)
+    def get(self, key, version_id=None):
+        """Read the current object, or exactly one provider-assigned generation."""
+
+        query = None if version_id is None else {"versionId": version_id}
+        return self._request("GET", key, query=query)
 
     def head(self, key):
         return self._request("HEAD", key)
 
-    def delete(self, key):
-        return self._request("DELETE", key)
+    def delete(self, key, version_id=None):
+        """Delete by key, or permanently remove exactly one provider generation.
+
+        With ``version_id`` S3 versioning removes only that version; a later
+        writer's object is a different version and is never addressed.
+        """
+
+        query = None if version_id is None else {"versionId": version_id}
+        return self._request("DELETE", key, query=query)
 
     def create_bucket(self):
         """Hosted disposable-lane setup helper, not a product data operation."""
