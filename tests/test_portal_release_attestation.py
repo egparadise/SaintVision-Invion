@@ -67,9 +67,14 @@ def write_json(path: Path, value) -> None:
 
 
 def verification_for(path: Path, *, digest: str | None = None):
+    signer = f"https://github.com/{portal.REPOSITORY}/{portal.WORKFLOW_PATH}@{REF}"
+    invocation = f"https://github.com/{portal.REPOSITORY}/actions/runs/{RUN_ID}/attempts/1"
     return [{
         "verificationResult": {
+            "signature": {"certificate": {"subjectAlternativeName": signer,
+                                          "buildSignerURI": signer, "runInvocationURI": invocation}},
             "statement": {
+                "predicate": {"runDetails": {"metadata": {"invocationId": invocation}}},
                 "predicateType": "https://slsa.dev/provenance/v1",
                 "subject": [{
                     "name": path.name,
@@ -173,6 +178,23 @@ def test_verify_intended_signed_release_and_capture_exact_github_identity(tmp_pa
     assert kwargs["errors"] == "strict"
 
 
+def test_identity_for_another_subject_cannot_supply_the_run_binding(tmp_path):
+    evidence = tmp_path / "portal-release-evidence.json"
+    bundle = tmp_path / "bundle.json"
+    write_json(evidence, signed_evidence())
+    write_json(bundle, {})
+    unrelated = verification_for(evidence, digest="0" * 64)
+    selected = verification_for(evidence)
+    certificate = selected[0]["verificationResult"]["signature"]["certificate"]
+    certificate["runInvocationURI"] = certificate["runInvocationURI"].replace("/attempts/1", "/attempts/2")
+
+    def run(command, **kwargs):
+        return subprocess.CompletedProcess(command, 0, json.dumps(unrelated + selected), "")
+
+    with pytest.raises(portal.ReleaseEvidenceError, match="verified run/attempt"):
+        portal.verify(evidence, bundle, now=NOW, runner=run)
+
+
 @pytest.mark.parametrize(
     ("selection", "message"),
     [
@@ -258,8 +280,11 @@ def posix(path: Path) -> str:
     return resolved.replace(chr(92), "/")
 
 
-def install_fake_gh(bin_dir: Path, evidence: Path) -> None:
-    payload = json.dumps(verification_for(evidence))
+def install_fake_gh(bin_dir: Path, evidence: Path, change=None) -> None:
+    verification = verification_for(evidence)
+    if change:
+        change(verification)
+    payload = json.dumps(verification)
     script = bin_dir / "fake_gh.py"
     script.write_text(f"import sys\nsys.stdout.write({payload!r})\n", encoding="utf-8")
     if os.name == "nt":
@@ -277,6 +302,7 @@ def install_fake_docker(bin_dir: Path, image_id: str) -> None:
     script = bin_dir / "docker"
     script.write_text(
         "#!/usr/bin/env bash\n"
+        'touch "$(dirname "$0")/docker-called"\n'
         "if [[ \"$1\" == \"load\" ]]; then exit 0; fi\n"
         f"if [[ \"$1\" == \"image\" && \"$2\" == \"inspect\" ]]; then echo '{image_id}'; exit 0; fi\n"
         "exit 0\n",
@@ -286,7 +312,7 @@ def install_fake_docker(bin_dir: Path, image_id: str) -> None:
 
 
 def run_loader(tmp_path: Path, evidence_value, *, selector_args=(), with_bundle=True,
-               mutate_tar=False):
+               mutate_tar=False, change_verification=None):
     evidence = tmp_path / "portal-release-evidence.json"
     tar = tmp_path / "portal-image.tar"
     bundle = tmp_path / "bundle.json"
@@ -298,7 +324,7 @@ def run_loader(tmp_path: Path, evidence_value, *, selector_args=(), with_bundle=
     if mutate_tar:
         tar.write_bytes(tar_bytes + b"drift")
     bundle.write_text("{}", encoding="utf-8")
-    install_fake_gh(bin_dir, evidence)
+    install_fake_gh(bin_dir, evidence, change_verification)
     install_fake_docker(bin_dir, evidence_value["imageId"])
     command = [
         "bash", posix(LOADER), "--evidence", posix(evidence), "--tar", posix(tar),
@@ -328,6 +354,30 @@ def test_loader_accepts_intended_signed_package_offline(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
     assert '"status": "VERIFIED"' in result.stdout
     assert "Release verification and image load succeeded" in result.stdout
+
+
+@pytest.mark.parametrize("field", ["runInvocationURI", "invocationId", "subjectAlternativeName", "buildSignerURI"])
+@pytest.mark.parametrize("omit", [False, True], ids=["mismatch", "missing"])
+def test_loader_refuses_unbound_signing_identity_before_load(tmp_path, field, omit):
+    def change(rows):
+        result = rows[0]["verificationResult"]
+        claims = (result["statement"]["predicate"]["runDetails"]["metadata"]
+                  if field == "invocationId" else result["signature"]["certificate"])
+        if omit:
+            del claims[field]
+        else:
+            claims[field] = claims[field].replace(RUN_ID, "123").replace(REF, "refs/heads/other")
+
+    evidence = signed_evidence()
+    evidence["tarSha256"] = hashlib.sha256(b"disposable portal image fixture").hexdigest()
+    result = run_loader(tmp_path, evidence, change_verification=change, selector_args=(
+        "--release-id", "RC.1", "--expected-code-sha", HEAD,
+        "--expected-run-id", RUN_ID, "--expected-ref", REF,
+    ))
+    assert result.returncode == 1
+    assert "refused:" in result.stdout
+    assert not (tmp_path / "bin" / "docker-called").exists()
+    assert "Loading container image" not in result.stdout
 
 
 def test_loader_rejects_mismatched_rollback_candidate_offline(tmp_path):

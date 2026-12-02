@@ -240,17 +240,31 @@ def verify(evidence_path: Path, bundle_path: Path, *, expected_release_id: str |
         raise ReleaseEvidenceError("gh verification produced no output to verify")
     try:
         verification = json.loads(completed.stdout, object_pairs_hook=receipt_pattern._strict_object)
-        subjects = verification_pattern.verified_subjects(verification)
-    except (json.JSONDecodeError, receipt_pattern.ReceiptError, verification_pattern.AttestationError):
+        if not isinstance(verification, list) or not verification:
+            raise ReleaseEvidenceError("gh returned no verified attestation")
+        digest = hashlib.sha256(evidence_path.read_bytes()).hexdigest()
+        signer = f"https://github.com/{REPOSITORY}/{WORKFLOW_PATH}@{evidence['headRef']}"
+        invocation = (f"https://github.com/{REPOSITORY}/actions/runs/{evidence['buildRunId']}"
+                      f"/attempts/{evidence['runAttempt']}")
+        matched = False
+        for row in verification:
+            subjects = verification_pattern.verified_subjects([row])
+            if not any(subject.get("name") == evidence_path.name
+                       and subject.get("digest") == {"sha256": digest} for subject in subjects):
+                continue
+            # Compare within the result that authenticated these exact bytes.
+            result = row["verificationResult"]
+            certificate = result["signature"]["certificate"]
+            if (certificate["subjectAlternativeName"] != signer
+                    or certificate["buildSignerURI"] != signer):
+                raise ReleaseEvidenceError("verified signer workflow/ref differs from signed release")
+            metadata = result["statement"]["predicate"]["runDetails"]["metadata"]
+            if certificate["runInvocationURI"] != invocation or metadata["invocationId"] != invocation:
+                raise ReleaseEvidenceError("verified run/attempt differs from signed release")
+            matched = True
+    except (json.JSONDecodeError, KeyError, TypeError, receipt_pattern.ReceiptError,
+            verification_pattern.AttestationError):
         raise ReleaseEvidenceError("gh verification output is invalid") from None
-    digest = hashlib.sha256(evidence_path.read_bytes()).hexdigest()
-    matched = any(
-        subject.get("name") == evidence_path.name
-        and isinstance(subject.get("digest"), dict)
-        and subject["digest"].get("sha256") == digest
-        and set(subject["digest"]) == {"sha256"}
-        for subject in subjects
-    )
     if not matched:
         raise ReleaseEvidenceError("verified subjects do not bind the exact signed evidence bytes")
     if output_path is not None:
