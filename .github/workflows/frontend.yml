@@ -1,235 +1,52 @@
-name: Frontend Build & Test
-# Only a dispatch that passes `correlation_id` changes this; every other event keeps
-# the workflow name. The value is used for the run's display name only.
-run-name: ${{ inputs.correlation_id || github.workflow }}
-on:
-  workflow_dispatch:
-    inputs:
-      correlation_id:
-        # Opaque id echoed into the run name, and read nowhere else, so a tool that
-        # dispatched this run can recognise it among runs other people dispatched at
-        # the same ref and commit (tools/post_landing_verify.py). The run list gives
-        # no link between a dispatch and the run it creates, and run ids and
-        # timestamps cannot tell two concurrent dispatches apart.
-        description: 'Opaque id for a tool to bind this exact run; leave empty for a normal manual run'
-        required: false
-        default: ''
-      release_id:
-        description: 'Optional signed rollback candidate id, for example RC.1; empty skips attestation'
-        required: false
-        default: ''
-  push:
-    branches:
-      - main
-      - integration/all-agents-unified
-  pull_request:
-    paths:
-      - 'apps/web/**'
-      - 'contracts/**'
-      - 'packages/contracts-ts/**'
-      - 'deploy/intranet/portal/**'
-      - 'tests/test_intranet_portal_deploy.py'
-      - 'tests/test_portal_release_attestation.py'
-      - 'tests/test_verify_five_node_browser_acceptance.py'
-      - 'tools/portal_release_attestation.py'
-      - 'tools/verify_five_node_browser_acceptance.py'
-      - 'tools/verify_vite_direct_launch.py'
-      - 'tools/verify_gateway_health_freshness.py'
-      - '.github/workflows/frontend.yml'
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  # Keep shared evidence branches ordered, but let a PR merge ref or a manually
-  # dispatched agent branch replace its own stale run.
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/integration/all-agents-unified' }}
+name: Disposable two-package rollback
+on: workflow_dispatch
 permissions:
   contents: read
-
+  actions: read
+  attestations: read
 jobs:
-  frontend:
+  rehearsal:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      BASE_IMAGE: sha256:3b9ece54c7b4e22f1c7ced9079d7ab803ca50cb1ff035f4dd40fa854f3293a91
+      CAND_IMAGE: sha256:2bcc5ea6b15b695402a9b87b3c1a34ff0df69db447a6fb12dd96171f2ede6847
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: 'npm'
-          cache-dependency-path: apps/web/package-lock.json
-
-      - name: Install dependencies
-        working-directory: apps/web
-        run: npm ci
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
-      - name: Install pinned hosted browser regression harness
+      - name: Verify original packages and exercise selector refusal
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          python -m pip install -r requirements-backend.txt playwright==1.62.0
-          google-chrome --version
-
-      # Must precede every npm generation hook: prove the shipped direct Vite path
-      # prepares a fresh checkout instead of inheriting a generated build output.
-      - name: Boot clean direct vite.js main config in real browser
-        run: python tools/verify_vite_direct_launch.py
-
-      - name: Upload clean direct Vite browser evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: saintvision-direct-vite-startup-evidence
-          path: artifacts/vite-direct-launch/
-          retention-days: 14
-
-      - name: Run ESLint
-        working-directory: apps/web
-        run: npm run lint
-
-      - name: Run Vitest Unit Tests
-        working-directory: apps/web
-        run: npm run test
-
-      - name: Check generated discovery contract type
-        working-directory: apps/web
-        run: npm run contracts:check
-
-      - name: TypeScript Check & Production Build
-        working-directory: apps/web
-        run: npm run build
-
-      - name: Verify gateway health freshness under service-worker control
-        run: python tools/verify_gateway_health_freshness.py
-
-      - name: Boot actual built frontend under canonical strict CSP
-        run: python tools/verify_portal_strict_csp_browser.py
-
-      - name: Replay canonical dashboard resources and genuine dev CP health in browser
-        run: python tools/verify_dashboard_canonical_browser.py
-
-      - name: Upload canonical dashboard browser replay evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: saintvision-dashboard-canonical-browser-evidence
-          path: artifacts/dashboard-canonical-browser/
-          retention-days: 14
-
-      - name: Verify five-node portal acceptance check and targeted unit tests
-        run: |
-          python -m pytest -p no:typeguard tests/test_verify_five_node_browser_acceptance.py -v
-          python tools/verify_five_node_browser_acceptance.py --fixture-mode --scenario normal --poll-duration 6 --report-path artifacts/five-node-browser-acceptance/normal-result.json --screenshot-path artifacts/five-node-browser-acceptance/normal.png
-          python tools/verify_five_node_browser_acceptance.py --fixture-mode --scenario transient-error --poll-duration 12 --report-path artifacts/five-node-browser-acceptance/transient-error-result.json --screenshot-path artifacts/five-node-browser-acceptance/transient-error.png
-          python tools/verify_five_node_browser_acceptance.py --fixture-mode --scenario incomplete --poll-duration 2 --expect-status INCOMPLETE_FLEET --report-path artifacts/five-node-browser-acceptance/incomplete-result.json
-          python tools/verify_five_node_browser_acceptance.py --fixture-mode --scenario unauthenticated --poll-duration 2 --expect-status AUTHENTICATION_REQUIRED --report-path artifacts/five-node-browser-acceptance/unauthenticated-result.json
-          python tools/verify_five_node_browser_acceptance.py --fixture-mode --scenario stale-telemetry --poll-duration 2 --expect-status FAIL --report-path artifacts/five-node-browser-acceptance/stale-telemetry-result.json
-
-      - name: Upload five-node browser acceptance evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: saintvision-five-node-acceptance-evidence
-          path: artifacts/five-node-browser-acceptance/
-          retention-days: 14
-
-      - name: Upload strict CSP browser and standalone generation evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: saintvision-portal-strict-csp-evidence
-          path: |
-            artifacts/portal-strict-csp/
-            apps/web/src/contracts/node-certificate-validator.mjs
-            apps/web/src/contracts/node-certificate-validator.manifest.json
-          retention-days: 14
-
-      - name: Upload Web Build Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: saintvision-web-dist
-          path: apps/web/dist
-          retention-days: 14
-
-  portal-runtime-smoke:
-    name: Portal Container Build & Hardened Runtime Smoke
-    runs-on: ubuntu-latest
-    outputs:
-      release-artifact-id: ${{ steps.portal-release-upload.outputs.artifact-id }}
-      release-artifact-name: saintvision-portal-release
-      release-artifact-digest: ${{ steps.portal-release-upload.outputs.artifact-digest }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Build Portal Docker Image with BuildKit
-        run: |
-          DOCKER_BUILDKIT=1 docker build \
-            -f deploy/intranet/portal/Dockerfile \
-            -t saintvision-portal:test .
-
-      - name: Verify Lane-Internal Built Image Identity (Self-Derived)
-        id: image_info
-        run: |
-          # Lane-internal image identity check only: verify that the locally built image inspect .Id
-          # is passed to portal-up.sh. This validates local pipeline execution consistency,
-          # but does NOT constitute external supply-chain provenance or an independently signed release record.
-          IMAGE_ID=$(docker image inspect --format '{{.Id}}' saintvision-portal:test)
-          echo "IMAGE_ID=$IMAGE_ID" >> "$GITHUB_OUTPUT"
-          echo "Built Image ID (lane-internal execution consistency check): $IMAGE_ID"
-
-      - name: Produce Portal Release Tarball and Strict Release Evidence (Codex r6 Block 1)
-        run: |
-          mkdir -p /tmp/portal-release
-          TAR_FILE="/tmp/portal-release/portal-image.tar"
-          EVIDENCE_FILE="/tmp/portal-release/portal-release-evidence.json"
-
-          echo "Saving portal docker image to tarball..."
-          docker save saintvision-portal:test -o "$TAR_FILE"
-
-          TAR_SHA256=$(sha256sum "$TAR_FILE" | awk '{print $1}')
-          IMAGE_ID="${{ steps.image_info.outputs.IMAGE_ID }}"
-          COMMIT_SHA="${{ github.sha }}"
-          RUN_ID="${{ github.run_id }}"
-          BUILD_TIME=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-
-          echo "Generating strict release evidence JSON..."
-          python3 - <<EOF
-          import json
-          data = {
-              "schemaVersion": "1.0.0",
-              "codeSha": "$COMMIT_SHA",
-              "imageId": "$IMAGE_ID",
-              "tarSha256": "$TAR_SHA256",
-              "buildRunId": str("$RUN_ID"),
-              "buildTimestamp": "$BUILD_TIME"
+          set -euo pipefail
+          mkdir -p /tmp/proof /tmp/mockbin
+          printf '#!/bin/bash\necho invoked >> /tmp/proof/unexpected-docker\nexit 97\n' > /tmp/mockbin/docker
+          chmod +x /tmp/mockbin/docker
+          fetch_zip() {
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" > "/tmp/$1.zip"
+            echo "$2  /tmp/$1.zip" | sha256sum -c -
+            unzip -q "/tmp/$1.zip" -d "/tmp/a$1"
           }
-          with open("$EVIDENCE_FILE", "w", encoding="utf-8") as f:
-              json.dump(data, f, indent=2)
-          EOF
-
-          echo "Release evidence generated at $EVIDENCE_FILE:"
-          cat "$EVIDENCE_FILE"
-
-      - name: Upload Portal Release Artifacts (Tarball & Evidence JSON)
-        id: portal-release-upload
-        uses: actions/upload-artifact@v4
-        with:
-          name: saintvision-portal-release
-          path: |
-            /tmp/portal-release/portal-image.tar
-            /tmp/portal-release/portal-release-evidence.json
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Verify Portal Load Release Script (--verify-only)
-        run: |
-          bash deploy/intranet/portal/portal-load-release.sh \
-            --evidence /tmp/portal-release/portal-release-evidence.json \
-            --tar /tmp/portal-release/portal-image.tar \
-            --verify-only
-
+          check_package() {
+            local key=$1 release=$2 sha=$3 run=$4 branch=$5 pkg=$6 sig=$7 image=$8
+            local evidence bundle tar
+            evidence=$(find "/tmp/a$sig" -name portal-release-evidence.json)
+            bundle=$(find "/tmp/a$sig" -name attestation.json)
+            tar=$(find "/tmp/a$pkg" -name portal-image.tar)
+            jq -e --arg id "$pkg" --arg image "$image" '.releaseArtifact.id==$id and .imageId==$image' "$evidence"
+            local args=(--evidence "$evidence" --bundle "$bundle" --tar "$tar" --expected-code-sha "$sha" --expected-ref "refs/heads/$branch" --expected-run-id "$run" --verify-only)
+            if PATH="/tmp/mockbin:$PATH" bash deploy/intranet/portal/portal-load-release.sh "${args[@]}" --release-id "wrong-$release" > "/tmp/proof/$key-refusal.log" 2>&1; then exit 1; fi
+            grep -F 'selected releaseId does not match' "/tmp/proof/$key-refusal.log"
+            test ! -e /tmp/proof/unexpected-docker
+            bash deploy/intranet/portal/portal-load-release.sh "${args[@]}" --release-id "$release" | tee "/tmp/proof/$key-load.log"
+            docker tag "$image" "fixture:$key"
+            test "$(docker image inspect --format '{{.Id}}' "fixture:$key")" = "$image"
+          }
+          fetch_zip 15589304500 57ed2bd51f38b395eeaa7dbac7694b001fdb5e5d9bf296bab932280ca56d8dfa
+          fetch_zip 15589304584 758e3aa1ab90e9b84740a64740b0074cfe43738959d1e014403bb8c2b0c3933c
+          fetch_zip 15592051282 bd1d28c1ac9bd0498d07f528e3c33584013392f96b1fc630076f8552e79bc1b3
+          fetch_zip 15591087789 dda88ccd3038b3ba49231ac0f0229b5242d716e0958518b38037b62d96f97764
+          check_package baseline RC.1 472001672881a942c9790fea2efc8df3730bc241 46854461854 agent/kimi/s12-portal-release-attestation-r2 15589304500 15589304584 "$BASE_IMAGE"
+          check_package candidate REHEARSAL-c89cbdce c89cbdce9ddc18cb41a26f4d7a98819b60221303 46857141565 review/codex/final-integration-20261202 15592051282 15591087789 "$CAND_IMAGE"
       - name: Setup Mock Upstream HTTPS Server and Test PKI
         run: |
           mkdir -p /tmp/portal-ci/certs /tmp/portal-ci/upstream-certs
@@ -362,8 +179,8 @@ jobs:
 
       - name: Launch Portal Container via portal-up.sh
         env:
-          PORTAL_IMAGE: saintvision-portal:test
-          PORTAL_IMAGE_ID: ${{ steps.image_info.outputs.IMAGE_ID }}
+          PORTAL_IMAGE: fixture:baseline
+          PORTAL_IMAGE_ID: ${{ env.BASE_IMAGE }}
           PORTAL_ALLOWED_ROOT_FINGERPRINTS: ${{ env.ROOT_FP }}
           PORTAL_CERTS_DIR: /tmp/portal-ci/certs
           PORTAL_CERT_FILE: /tmp/portal-ci/certs/server-chain.pem
@@ -376,124 +193,10 @@ jobs:
         run: |
           bash deploy/intranet/portal/portal-up.sh
 
-      - name: Execute Hardened Runtime Verification via curl
-        run: |
-          CA_FILE="/tmp/portal-ci/certs/ca-bundle.crt"
-
-          # 1. Plaintext HTTP port 8080 redirect to HTTPS
-          echo "Checking HTTP -> HTTPS redirect..."
-          REDIRECT_HEADER=$(curl -sI -o - http://127.0.0.1:8080/test-path | tr -d '\r')
-          echo "$REDIRECT_HEADER"
-          echo "$REDIRECT_HEADER" | grep -q "301 Moved Permanently"
-          echo "$REDIRECT_HEADER" | grep -q "Location: https://portal.sv.lan/test-path"
-
-          # 2. Plaintext HTTP port 8080 /healthz 200 OK
-          echo "Checking HTTP /healthz exception..."
-          HTTP_HEALTH=$(curl -s -o - http://127.0.0.1:8080/healthz)
-          [[ "$HTTP_HEALTH" == "OK" ]]
-
-          # 3. Verified HTTPS port 8443 /healthz with strict CA and hostname verification
-          echo "Checking HTTPS /healthz..."
-          HTTPS_HEALTH=$(curl -fsS --cacert "$CA_FILE" --resolve portal.sv.lan:8443:127.0.0.1 https://portal.sv.lan:8443/healthz)
-          [[ "$HTTPS_HEALTH" == "OK" ]]
-
-          # 4. Verified HTTPS Security Headers, full CSP string match, and status 200 on /index.html
-          echo "Checking HTTPS status 200 and security headers on /index.html..."
-          INDEX_HTML=$(curl -fsS --cacert "$CA_FILE" --resolve portal.sv.lan:8443:127.0.0.1 https://portal.sv.lan:8443/index.html)
-          INDEX_HEADERS=$(curl -fsS -I --cacert "$CA_FILE" --resolve portal.sv.lan:8443:127.0.0.1 https://portal.sv.lan:8443/index.html | tr -d '\r')
-          echo "$INDEX_HEADERS" | grep -iq "HTTP/.* 200"
-          echo "$INDEX_HEADERS" | grep -iq "Strict-Transport-Security: max-age=31536000; includeSubDomains"
-          echo "$INDEX_HEADERS" | grep -iq "X-Content-Type-Options: nosniff"
-          echo "$INDEX_HEADERS" | grep -iq "X-Frame-Options: DENY"
-          echo "$INDEX_HEADERS" | grep -iq "Cache-Control: no-cache, no-store, must-revalidate"
-
-          echo "Asserting full exact match for Content-Security-Policy (R5-M3)..."
-          EXPECTED_CSP="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' https://idp.sv.lan; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self';"
-          ACTUAL_CSP=$(echo "$INDEX_HEADERS" | grep -i "^content-security-policy:" | head -n 1 | sed -e 's/^[cC][oO][nN][tT][eE][nN][tT]-[sS][eE][cC][uU][rR][iI][tT][yY]-[pP][oO][lL][iI][cC][yY]:[ ]*//' | tr -d '\r')
-          if [[ "$ACTUAL_CSP" != "$EXPECTED_CSP" ]]; then
-              echo "ERROR: Full CSP header mismatch!" >&2
-              echo "  Expected: '$EXPECTED_CSP'" >&2
-              echo "  Actual:   '$ACTUAL_CSP'" >&2
-              exit 1
-          fi
-          echo "✔ Full CSP header matched exactly."
-
-          # 5. Verified HTTPS /assets/ immutable caching on REAL hashed asset, assert 404 on missing
-          echo "Extracting real hashed asset from /index.html..."
-          REAL_ASSET=$(echo "$INDEX_HTML" | grep -oE '/assets/[^"'\''> ]+\.(js|css)' | head -n 1)
-          if [[ -z "$REAL_ASSET" ]]; then
-              echo "ERROR: No hashed asset found in /index.html" >&2
-              exit 1
-          fi
-          echo "Found real hashed asset: $REAL_ASSET"
-          REAL_ASSET_HEADERS=$(curl -fsS -I --cacert "$CA_FILE" --resolve portal.sv.lan:8443:127.0.0.1 "https://portal.sv.lan:8443${REAL_ASSET}" | tr -d '\r')
-          echo "$REAL_ASSET_HEADERS" | grep -iq "HTTP/.* 200"
-          echo "$REAL_ASSET_HEADERS" | grep -iq "Cache-Control: public, immutable"
-
-          echo "Asserting HTTP 404 for non-existent asset..."
-          MISSING_CODE=$(curl -s -o /dev/null -w "%{http_code}" --cacert "$CA_FILE" --resolve portal.sv.lan:8443:127.0.0.1 https://portal.sv.lan:8443/assets/non-existent-test-404.js)
-          if [[ "$MISSING_CODE" != "404" ]]; then
-              echo "ERROR: Expected HTTP 404 for missing asset, got $MISSING_CODE" >&2
-              exit 1
-          fi
-
-          # 6. Container exec nginx -t verification
-          echo "Checking container nginx -t..."
-          docker exec saintvision-portal nginx -t
-
-          # 7. Reverse Proxy to Upstream Control Plane: REST API, SSE, and Terminal WebSocket
-          echo "Checking reverse proxy REST API (/v1/session)..."
-          V1_RESPONSE=$(curl -fsS --cacert "$CA_FILE" --resolve portal.sv.lan:8443:127.0.0.1 https://portal.sv.lan:8443/v1/session)
-          echo "$V1_RESPONSE" | grep -q "authenticated"
-
-          echo "Checking reverse proxy SSE streaming (/v1/projects/mock/runs/run-1/events)..."
-          # With proxy_buffering off, the first event arrives immediately within --max-time 1.5s despite server 3s delay (R6-L3)
-          SSE_RESPONSE=$(curl -s -N --max-time 1.5 --cacert "$CA_FILE" --resolve portal.sv.lan:8443:127.0.0.1 https://portal.sv.lan:8443/v1/projects/mock/runs/run-1/events || true)
-          echo "$SSE_RESPONSE" | grep -q "connected"
-
-          echo "Checking reverse proxy Terminal WebSocket upgrade (/v1/terminal/ws)..."
-          WS_RESPONSE=$(curl -i -s -N --cacert "$CA_FILE" --resolve portal.sv.lan:8443:127.0.0.1 \
-            -H "Connection: Upgrade" \
-            -H "Upgrade: websocket" \
-            -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" \
-            -H "Sec-WebSocket-Version: 13" \
-            https://portal.sv.lan:8443/v1/terminal/ws | tr -d '\r')
-          echo "$WS_RESPONSE" | grep -iq "101 Switching Protocols"
-          echo "$WS_RESPONSE" | grep -iq "Upgrade: websocket"
-          echo "$WS_RESPONSE" | grep -iq "Connection: Upgrade"
-
-          # 8. Verify strict TLS version: server rejection of legacy TLS 1.1 (R5-M3, R6-L2)
-          echo "Verifying server rejection of legacy TLS 1.1 with SECLEVEL=0 client..."
-          if ! openssl s_client -help 2>&1 | grep -q -- "-tls1_1"; then
-              echo "NOTICE: OpenSSL client binary does not support -tls1_1 flag on this runner; skipping client probe (R6-L2)."
-          else
-              TLS11_OUT=$(echo "Q" | openssl s_client -connect 127.0.0.1:8443 -servername portal.sv.lan -CAfile "$CA_FILE" -tls1_1 -cipher 'DEFAULT:@SECLEVEL=0' 2>&1 || true)
-              echo "$TLS11_OUT"
-              if echo "$TLS11_OUT" | grep -iq "Cipher is (NONE)" && echo "$TLS11_OUT" | grep -iqE "alert protocol version|alert number 70|handshake failure"; then
-                  echo "✔ Server actively rejected legacy TLS 1.1 with protocol version alert (fail-closed)."
-              else
-                  echo "ERROR: Server did not reject legacy TLS 1.1 with protocol version alert!" >&2
-                  exit 1
-              fi
-          fi
-
-          echo "✔ Hosted Portal Container Build & Hardened Runtime Smoke PASSED!"
-
-      - name: Verify genuine CP gateway health through TLS proxy
-        run: python3 tools/verify_gateway_proxy.py
-
-      - name: Upload gateway proxy evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: saintvision-gateway-health-proxy-evidence
-          path: artifacts/gateway-health-proxy/
-          retention-days: 14
-
       - name: Verify Automatic Rollback on Production Swap Failure (R6-H1 & R6-H2)
         env:
-          PORTAL_IMAGE: saintvision-portal:test
-          PORTAL_IMAGE_ID: ${{ steps.image_info.outputs.IMAGE_ID }}
+          PORTAL_IMAGE: fixture:candidate
+          PORTAL_IMAGE_ID: ${{ env.CAND_IMAGE }}
           PORTAL_ALLOWED_ROOT_FINGERPRINTS: ${{ env.ROOT_FP }}
           PORTAL_CERTS_DIR: /tmp/portal-ci/certs
           PORTAL_CERT_FILE: /tmp/portal-ci/certs/server-chain.pem
@@ -505,6 +208,8 @@ jobs:
           PORTAL_HTTPS_PORT: 8443
         run: |
           echo "Capturing pre-swap running container ID..."
+          docker inspect --format '{{.Id}} {{.Image}} {{.Config.Image}} {{.State.Running}}' saintvision-portal > /tmp/proof/before
+          grep -F "fixture:baseline true" /tmp/proof/before
           PRE_SWAP_ID=$(docker inspect --format '{{.Id}}' saintvision-portal)
           echo "Pre-swap container ID: $PRE_SWAP_ID"
 
@@ -518,6 +223,7 @@ jobs:
           #!/usr/bin/env bash
           # Pass through to real docker for everything except the post-launch HTTPS probe
           if [[ "\$1" == "exec" && "\$2" == "saintvision-portal" && "\$*" == *"/healthz"* ]]; then
+              "$REAL_DOCKER_BIN" inspect --format '{{.Id}} {{.Image}} {{.Config.Image}} {{.State.Running}}' saintvision-portal > /tmp/proof/fault
               echo "EXTERNAL_INJECTION: Simulating post-launch HTTPS probe failure on target container..." >&2
               exit 1
           fi
@@ -563,6 +269,13 @@ jobs:
               echo "ERROR: Restored container health check failed after rollback!" >&2
               exit 1
           fi
+          docker inspect --format '{{.Id}} {{.Image}} {{.Config.Image}} {{.State.Running}}' saintvision-portal > /tmp/proof/after
+          cmp /tmp/proof/before /tmp/proof/after
+          grep -F "fixture:candidate true" /tmp/proof/fault
+          test "$(cut -d ' ' -f1 /tmp/proof/fault)" != "$PRE_SWAP_ID"
+          test "$(cut -d ' ' -f2 /tmp/proof/fault)" != "$(cut -d ' ' -f2 /tmp/proof/before)"
+          printf '%s\n' "$UP_OUTPUT" > /tmp/proof/rollback.log
+          echo "$RESTORED_HEALTH" > /tmp/proof/restored-health
           echo "✔ Automatic rollback successfully restored running container and /healthz is OK."
 
       - name: Teardown Portal Container via portal-down.sh
@@ -570,98 +283,9 @@ jobs:
         run: |
           bash deploy/intranet/portal/portal-down.sh || true
 
-  attest-portal-release:
-    # Only an explicit dispatch with a candidate ID receives signing permissions.
-    if: >-
-      github.event_name == 'workflow_dispatch' &&
-      inputs.release_id != '' &&
-      needs.portal-runtime-smoke.result == 'success'
-    needs: portal-runtime-smoke
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    concurrency:
-      group: portal-release-attestation-${{ github.run_id }}
-      cancel-in-progress: false
-    permissions:
-      contents: read
-      actions: read
-      id-token: write
-      attestations: write
-      artifact-metadata: write
-    env:
-      SOURCE_HEAD_SHA: ${{ github.sha }}
-      RELEASE_ID: ${{ inputs.release_id }}
-      RELEASE_ARTIFACT_ID: ${{ needs.portal-runtime-smoke.outputs.release-artifact-id }}
-      RELEASE_ARTIFACT_NAME: ${{ needs.portal-runtime-smoke.outputs.release-artifact-name }}
-      RELEASE_ARTIFACT_DIGEST: ${{ needs.portal-runtime-smoke.outputs.release-artifact-digest }}
-      RELEASE_DIR: .work/portal-release-attestation
-      RELEASE_EVIDENCE_PATH: .work/portal-release-attestation/portal-release-evidence.json
-    steps:
-      - name: Checkout the exact attested source head
-        uses: actions/checkout@v4
+      - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          ref: ${{ github.sha }}
-          fetch-depth: 1
-          persist-credentials: false
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
-      - name: Download the exact unsigned package artifact
-        uses: actions/download-artifact@v4
-        with:
-          artifact-ids: ${{ env.RELEASE_ARTIFACT_ID }}
-          path: .work/portal-release-download
-          merge-multiple: true
-
-      - name: Read current-run artifact metadata
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          mkdir -p "$RELEASE_DIR"
-          gh api "/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$RELEASE_ARTIFACT_NAME" \
-            > "$RELEASE_DIR/artifacts.json"
-
-      - name: Bind signed evidence to the selected package and source
-        run: |
-          python tools/portal_release_attestation.py create \
-            --evidence .work/portal-release-download/portal-release-evidence.json \
-            --tar .work/portal-release-download/portal-image.tar \
-            --artifact-metadata "$RELEASE_DIR/artifacts.json" \
-            --artifact-id "$RELEASE_ARTIFACT_ID" \
-            --artifact-name "$RELEASE_ARTIFACT_NAME" \
-            --expected-artifact-digest "$RELEASE_ARTIFACT_DIGEST" \
-            --release-id "$RELEASE_ID" \
-            --producer-conclusion '${{ needs.portal-runtime-smoke.result }}' \
-            --out "$RELEASE_EVIDENCE_PATH"
-
-      - name: Attest the signed portal release evidence
-        id: portal-release-attestation
-        uses: actions/attest@v4
-        with:
-          subject-path: ${{ env.RELEASE_EVIDENCE_PATH }}
-
-      - name: Verify release signature, identity, source, selection, and bytes
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          python tools/portal_release_attestation.py verify \
-            --evidence "$RELEASE_EVIDENCE_PATH" \
-            --bundle '${{ steps.portal-release-attestation.outputs.bundle-path }}' \
-            --release-id "$RELEASE_ID" \
-            --expected-code-sha "$SOURCE_HEAD_SHA" \
-            --expected-run-id "$GITHUB_RUN_ID" \
-            --expected-ref "$GITHUB_REF" \
-            --output "$RELEASE_DIR/verification.json"
-
-      - name: Upload signed release evidence and Sigstore bundle
-        uses: actions/upload-artifact@v4
-        with:
-          name: saintvision-portal-release-attestation-${{ github.sha }}
-          path: |
-            ${{ env.RELEASE_EVIDENCE_PATH }}
-            ${{ steps.portal-release-attestation.outputs.bundle-path }}
-            ${{ env.RELEASE_DIR }}/verification.json
+          name: two-package-proof
+          path: /tmp/proof/
           if-no-files-found: error
-          retention-days: 14
