@@ -332,6 +332,7 @@ def _install_routes(page: Page, fixtures: dict[str, Any]) -> None:
         _json(route, {"items": [], "nextCursor": None})
 
     page.route("**/oauth/**", handle_oauth)
+    page.route("**/gateway-healthz", lambda r: _json(r, {"status": "ok"}))
     page.route("**/v1/**", handle_v1)
     page.route("**/favicon.ico", lambda r: r.fulfill(status=204, body=""))
 
@@ -892,6 +893,55 @@ def run_verification(
                         )
 
             project_selector_390 = _verify_project_selector_long_option_at_390(page)
+            user_label_dom_390 = page.evaluate(
+                """() => {
+                  const rawHex = 'a'.repeat(64);
+                  const rawSub = 'oidc:' + rawHex;
+                  const expected = '사용자 (aaaaaaaa…)';
+                  const header = document.querySelector('header');
+                  const userSpan = header ? header.querySelector('span[title="' + expected + '"]') : null;
+                  const cs = userSpan ? getComputedStyle(userSpan) : null;
+                  let rawInAttrs = false;
+                  for (const el of Array.from(document.querySelectorAll('*'))) {
+                    for (const attr of Array.from(el.attributes)) {
+                      if (attr.value.includes(rawSub) || attr.value.includes(rawHex)) {
+                        rawInAttrs = true;
+                        break;
+                      }
+                    }
+                    if (rawInAttrs) break;
+                  }
+                  const bodyText = document.body?.innerText || '';
+                  const headerHtml = header?.outerHTML || '';
+                  return {
+                    expectedFormattedLabel: expected,
+                    spanFound: Boolean(userSpan),
+                    spanTitle: userSpan?.getAttribute('title') || null,
+                    spanText: (userSpan?.textContent || '').trim(),
+                    ellipsisStyle: cs ? {
+                      maxWidth: cs.maxWidth,
+                      overflow: cs.overflow,
+                      textOverflow: cs.textOverflow,
+                      whiteSpace: cs.whiteSpace,
+                    } : null,
+                    rawSubjectAbsentFromText: !bodyText.includes(rawSub) && !bodyText.includes(rawHex),
+                    rawSubjectAbsentFromAttributes: !rawInAttrs,
+                    rawSubjectAbsentFromHeaderHtml: !headerHtml.includes(rawSub) && !headerHtml.includes(rawHex),
+                  };
+                }"""
+            )
+            if not report_only:
+                assert (
+                    user_label_dom_390["spanFound"]
+                    and user_label_dom_390["spanTitle"] == "사용자 (aaaaaaaa…)"
+                    and "사용자 (aaaaaaaa…)" in user_label_dom_390["spanText"]
+                    and user_label_dom_390["ellipsisStyle"]["textOverflow"] == "ellipsis"
+                    and user_label_dom_390["ellipsisStyle"]["overflow"] == "hidden"
+                    and user_label_dom_390["ellipsisStyle"]["maxWidth"] == "180px"
+                    and user_label_dom_390["rawSubjectAbsentFromText"]
+                    and user_label_dom_390["rawSubjectAbsentFromAttributes"]
+                    and user_label_dom_390["rawSubjectAbsentFromHeaderHtml"]
+                ), f"User label formatting or raw subject leak at 390px: {user_label_dom_390}"
             if not report_only:
                 u = project_selector_390["unselectedLongOptionState"]
                 s = project_selector_390["selectedLongOptionState"]
@@ -960,6 +1010,7 @@ def run_verification(
         "pageErrors": page_errors,
         "results": {
             "viewportMatrix": viewport_results,
+            "userLabelFormatting390": user_label_dom_390,
             "projectSelectorLongOption390": project_selector_390,
             "keyboardReachability390": keyboard_390,
             "themeContrast": contrast,

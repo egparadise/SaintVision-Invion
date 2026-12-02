@@ -304,6 +304,9 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
 
         {currentUser ? (
+          (() => {
+            const formattedUserName = formatUserDisplayName(currentUser.name);
+            return (
           <div
             style={{
               display: 'flex',
@@ -320,7 +323,7 @@ export const Header: React.FC<HeaderProps> = ({
             }}
           >
             <span
-              title={formatUserDisplayName(currentUser.name)}
+              title={formattedUserName}
               style={{
                 fontWeight: 600,
                 color: 'var(--color-brand-primary)',
@@ -332,7 +335,7 @@ export const Header: React.FC<HeaderProps> = ({
                 verticalAlign: 'bottom',
               }}
             >
-              👤 {formatUserDisplayName(currentUser.name)}
+              👤 {formattedUserName}
             </span>
             <span
               style={{
@@ -351,6 +354,8 @@ export const Header: React.FC<HeaderProps> = ({
               </Button>
             )}
           </div>
+            );
+          })()
         ) : (
           <Button variant="primary" size="sm" onClick={() => onSelectTab('login')}>
             SSO 로그인
