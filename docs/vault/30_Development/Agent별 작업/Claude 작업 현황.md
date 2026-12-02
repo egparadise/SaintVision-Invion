@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.169"
+version: "1.2.170"
 status: "review"
 author: "Claude"
-updated: "2026-12-02T15:58:57+09:00"
+updated: "2026-12-02T16:14:11+09:00"
 
 
 
@@ -12,6 +12,21 @@ updated: "2026-12-02T15:58:57+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-02 S01·frontend 밖 operator-free software gap 조사 (Claude 직접 기록)
+
+- **작업** (task_9b4b8f7a1ad0, 읽기 전용, rerun·점수 변경 없음): v1.21 재채점, VF 로드맵, integration bdac371d의 VF registry 두 개, Codex·Gemini 작업판, open PR 목록, 마지막 AC-11 aggregation run 41812412476을 대조했다. PITR·login·release signing·integration 배정은 제외했다.
+- **순위 queue** (행을 올리는 항목은 없다):
+  1. VF-CL-04 attestation 만료의 사전 신호가 없다. `tools/check_vf_cl_registry.py`는 만료 artifact를 올바르게 거부하지만, 만료되면 첫 신호가 모든 branch의 실패다(수동 rebind 3회: f0536e95, 5ac8e315, 0cfbe3d2). 할 일(Claude, hosted dispatch는 Codex): 거부를 약화하지 않는 읽기 전용 만료 잔여일 보고와 runbook 갱신 기한 2026-12-25. 0cfbe3d2가 2026-12-04T07:29:03Z 전에 착지해야 한다.
+  2. route coverage 도구의 가짜 unserved. 이 tree에서 `tools/route_coverage.py --served .`가 13개를 unserved로 보고한다. 그중 12개는 실제로 제공된다: `src/saintvision/api/v1/projects.py`가 11개 module을 `register(router)`로 붙이고, `services/control-plane/src/inv/business_surface.py`가 그 router를 노출한다. 나머지 1개는 client artifact다. `--configured-surface`는 실제 config·DSN이 필요해서 DB 없이 route/UI 정합을 확인할 수단이 없다. 이것이 VF-CX-01 `implemented: partial`의 열린 부분이다. 할 일(Claude가 도구·시험, Codex가 검토): `register(router)` 인식과 회귀 시험.
+  3. integration 전용 test_proposed_expired_policy_recovery suite가 Windows에서 5 실패·2 오류를 낸다(`os.O_NOFOLLOW` 부재, 환경 블록 32767자 초과). hosted Ubuntu는 통과한다. 할 일(Codex): POSIX 강제를 유지하는 platform guard.
+- **보류** (점수 변경에 해당): task-registry v1.0.1의 낡은 `planned` 상태, Codex가 11-18에 배정한 완료율 감사.
+- **외부 의존 근거**:
+  - AC-11: 59f0a3c2와 bdac371d 사이에 migration·DB diff가 없다. migration·security 축은 MEASURED_PASS다. accessibility는 수동 인수 누락만으로 FAIL이다. 빠진 4축은 PITR, long soak, 물리 5노드 2축이다(G-19/G-21).
+  - VF-CX-05는 3/5 노드와 Docker API 1.41에 막혀 있다. VF-CL-01..05와 VF-CX-01..04는 운영 인수만 남았다. S08-BE는 dispatch 결정과 GPU가 필요하다.
+  - 병합 대기: PR 425, 0cfbe3d2, SEC-VF repin.
+  - Codex 작업판에 대기로 남은 Fleet5 A1 검토는 이미 끝났다(4fdc9a33, 1f458b46).
+- **다음 첫 행동/담당**: 1·2번은 Claude, 3번은 Codex. 0cfbe3d2 착지는 coordinator가 맡는다. merge·배포는 하지 않았다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-02 S01 preflight 후속 74b88060 재검토 (Claude 직접 기록)
 
