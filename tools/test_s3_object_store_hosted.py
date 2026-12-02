@@ -8,7 +8,7 @@ import pytest
 
 from inv.errors import DomainError
 from inv.object_store import LocalObjectStore, LocalObjects
-from inv.s3_client import S3Client, S3Config
+from inv.s3_client import S3Client, S3Config, UrlLibTransport
 from inv.s3_object_store import S3Objects, make_s3_locator
 
 
@@ -79,3 +79,67 @@ def test_local_compatibility_adapter_uses_the_same_conformance(tmp_path):
     assert provider.get(locator, digest, len(body)) == body
     provider.delete(locator)
     assert provider.exists(locator) is False
+
+
+class _DamageNextPut:
+    """Truncate the next PUT body after the product hashed and signed it."""
+
+    def __init__(self):
+        self.delegate = UrlLibTransport()
+        self.pending = True
+
+    def request(self, method, url, headers, body):
+        if method == "PUT" and self.pending:
+            self.pending = False
+            body = body[:7]
+        return self.delegate.request(method, url, headers, body)
+
+
+def test_provider_rejects_bytes_damaged_in_transit_and_publishes_nothing():
+    """Hosted probe of provider-validated write integrity.
+
+    The product signs x-amz-content-sha256 and sends Content-MD5 for the exact
+    body.  A conformant provider must refuse the truncated bytes (400), so the
+    put fails retryable with nothing published.  If this fails, the provider
+    accepted damaged bytes: record it as a provider limitation, not a pass.
+    """
+
+    required = (
+        "INV_OBJECT_STORE_ENDPOINT",
+        "INV_OBJECT_STORE_BUCKET",
+        "INV_OBJECT_STORE_ACCESS_KEY_ID",
+        "INV_OBJECT_STORE_SECRET_ACCESS_KEY",
+        "INV_OBJECT_STORE_REGION",
+    )
+    missing = [name for name in required if not os.environ.get(name)]
+    assert not missing, f"hosted object-store inputs missing: {missing}"
+    config = S3Config(
+        os.environ["INV_OBJECT_STORE_ENDPOINT"].rstrip("/"),
+        os.environ["INV_OBJECT_STORE_BUCKET"],
+        os.environ["INV_OBJECT_STORE_ACCESS_KEY_ID"],
+        os.environ["INV_OBJECT_STORE_SECRET_ACCESS_KEY"],
+        os.environ["INV_OBJECT_STORE_REGION"],
+    )
+    clean = S3Objects("s3-compatible-v1", "product-conformance", S3Client(config))
+    damaged = S3Objects(
+        "s3-compatible-v1", "product-conformance", S3Client(config, transport=_DamageNextPut())
+    )
+    locator = make_s3_locator(
+        "product-conformance",
+        "11111111-1111-4111-8111-111111111111",
+        "project_hosted_conformance",
+        "objects",
+        str(uuid4()),
+    )
+    body = b"saintvision write-integrity probe\n"
+    digest = hashlib.sha256(body).hexdigest()
+    try:
+        with pytest.raises(DomainError) as error:
+            damaged.put(locator, body, digest)
+        assert error.value.code == "STORE-0001" and error.value.retryable is True
+        assert clean.exists(locator) is False
+        clean.put(locator, body, digest)
+        assert clean.get(locator, digest, len(body)) == body
+    finally:
+        clean.delete(locator)
+    assert clean.exists(locator) is False

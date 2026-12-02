@@ -532,7 +532,7 @@ def test_put_condition_is_signed_so_an_intermediary_cannot_strip_it():
     client.put("object", BODY, SHA)
     headers = transport.calls[0][2]
     assert headers["if-none-match"] == "*"
-    assert "SignedHeaders=host;if-none-match;x-amz-content-sha256;" in headers["authorization"]
+    assert "SignedHeaders=content-md5;host;if-none-match;x-amz-content-sha256;" in headers["authorization"]
 
 
 def test_sigv4_matches_the_aws_s3_get_object_known_answer_vector():
@@ -564,3 +564,137 @@ def test_sigv4_matches_the_aws_s3_get_object_known_answer_vector():
         "SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, "
         "Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41"
     )
+
+
+# --- Provider-validated write integrity -------------------------------------
+
+import base64  # noqa: E402
+from urllib.parse import unquote, urlsplit  # noqa: E402
+
+
+def _content_md5(data):
+    return base64.b64encode(hashlib.md5(data, usedforsecurity=False).digest()).decode("ascii")
+
+
+class IntegrityProvider:
+    """Transport-level S3 fake that checks write integrity as S3/MinIO do.
+
+    ``check_sha256`` compares the signed x-amz-content-sha256 with the received
+    body (XAmzContentSHA256Mismatch); ``check_md5`` compares Content-MD5
+    (BadDigest).  Either mismatch is a 400 and stores nothing.  PUT honours
+    If-None-Match: *.
+    """
+
+    def __init__(self, check_sha256=True, check_md5=True):
+        self.check_sha256 = check_sha256
+        self.check_md5 = check_md5
+        self.objects = {}
+        self.methods = []
+
+    def request(self, method, url, headers, body):
+        self.methods.append(method)
+        key = unquote(urlsplit(url).path.split("/", 2)[2])
+        if method == "PUT":
+            if self.check_sha256 and headers["x-amz-content-sha256"] != hashlib.sha256(body).hexdigest():
+                return HttpResponse(400, {}, b"")
+            if self.check_md5 and "content-md5" in headers and headers["content-md5"] != _content_md5(body):
+                return HttpResponse(400, {}, b"")
+            if headers.get("if-none-match") == "*" and key in self.objects:
+                return HttpResponse(412, {}, b"")
+            self.objects[key] = (body, headers.get("x-amz-meta-content-sha256"))
+            return HttpResponse(200, {}, b"")
+        if method in {"GET", "HEAD"}:
+            if key not in self.objects:
+                return HttpResponse(404, {}, b"")
+            stored, digest = self.objects[key]
+            return HttpResponse(
+                200, {"x-amz-meta-content-sha256": digest}, stored if method == "GET" else b""
+            )
+        if method == "DELETE":
+            self.objects.pop(key, None)
+            return HttpResponse(204, {}, b"")
+        raise AssertionError(method)
+
+
+class DamagingTransport:
+    """Truncate the body of the next PUT after it was hashed and signed."""
+
+    def __init__(self, provider, damage=1):
+        self.provider = provider
+        self.damage = damage
+
+    def request(self, method, url, headers, body):
+        if method == "PUT" and self.damage:
+            self.damage -= 1
+            body = body[:7]
+        return self.provider.request(method, url, headers, body)
+
+
+def _client(transport):
+    return S3Client(
+        S3Config("https://objects.example", "bucket", "AKIDEXAMPLE", "secret", "us-east-1"),
+        transport=transport,
+    )
+
+
+def test_put_sends_a_signed_content_md5_of_the_exact_body():
+    seen = []
+
+    class Recorder:
+        def request(self, method, url, headers, body):
+            seen.append((method, dict(headers), body))
+            return HttpResponse(200, {}, b"")
+
+    client = _client(Recorder())
+    client.put("a/b", BODY, SHA)
+    client.get("a/b")
+    (_, put_headers, put_body), (_, get_headers, _) = seen
+    assert put_headers["content-md5"] == _content_md5(BODY) and put_body == BODY
+    signed = put_headers["authorization"].split("SignedHeaders=")[1].split(",")[0].split(";")
+    assert "content-md5" in signed and "x-amz-content-sha256" in signed
+    assert "content-md5" not in get_headers
+
+
+@pytest.mark.parametrize(
+    ("check_sha256", "check_md5"),
+    [(True, True), (False, True), (True, False)],
+    ids=["both", "md5-only-provider", "sha256-only-provider"],
+)
+def test_bytes_damaged_in_transit_are_rejected_and_never_published(check_sha256, check_md5):
+    provider = IntegrityProvider(check_sha256, check_md5)
+    objects = store(_client(DamagingTransport(provider)))
+    with pytest.raises(DomainError) as error:
+        objects.put(LOCATOR, BODY, SHA)
+    # The real failure stays visible and retryable; nothing reached storage,
+    # so there is no residue, no read and no delete.
+    assert (error.value.code, error.value.retryable) == ("STORE-0001", True)
+    assert provider.objects == {}
+    assert provider.methods == ["PUT"]
+    # The key is still free, so an undamaged retry publishes and verifies.
+    objects.put(LOCATOR, BODY, SHA)
+    assert objects.get(LOCATOR, SHA, len(BODY)) == BODY
+
+
+def test_a_damaged_put_never_disturbs_a_concurrent_writers_object():
+    provider = IntegrityProvider()
+    store(_client(provider)).put(LOCATOR, BODY, SHA)
+    different = b"a concurrent writer's different bytes"
+    with pytest.raises(DomainError) as error:
+        store(_client(DamagingTransport(provider))).put(
+            LOCATOR, different, hashlib.sha256(different).hexdigest()
+        )
+    assert error.value.code == "STORE-0001"
+    assert store(_client(provider)).get(LOCATOR, SHA, len(BODY)) == BODY
+    assert "DELETE" not in provider.methods
+
+
+def test_a_provider_that_checks_neither_digest_still_cannot_hide_the_failure():
+    # Provider limitation: without either check the damaged bytes are
+    # published.  The read-back still reports VERIFY-0010 and the residue is
+    # left in place rather than deleted.
+    provider = IntegrityProvider(check_sha256=False, check_md5=False)
+    with pytest.raises(DomainError) as error:
+        store(_client(DamagingTransport(provider))).put(LOCATOR, BODY, SHA)
+    assert (error.value.code, error.value.status) == ("VERIFY-0010", 422)
+    assert provider.objects[LOCATOR][0] == BODY[:7]
+    assert provider.methods == ["PUT", "GET"]
