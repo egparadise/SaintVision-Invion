@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.172"
+version: "1.2.173"
 status: "review"
 author: "Claude"
-updated: "2026-12-02T16:44:17+09:00"
+updated: "2026-12-02T16:53:37+09:00"
 
 
 
@@ -12,6 +12,17 @@ updated: "2026-12-02T16:44:17+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-02 route coverage 4d36cfc8 지적 2건 수정 b6940dd5 (Claude 직접 기록)
+
+- **작업** (task_22f888683373): Codex가 4d36cfc8에서 확인한 false green 2건을 b6940dd5(`agent/claude/vf-cx-01-route-accounting`)에서 고쳤다. 병합하지 않았고, revision은 Codex dispatch ctx_dbc317376d99에 보고했다.
+- **수정 1 — 주석 속 선언**: brace scanner가 code mask도 만든다. literal union binding은 keyword와 이름이 모두 code일 때만 센다. 따라서 줄 주석, 블록 주석, 문자열 안의 선언은 무시된다.
+- **수정 2 — return 뒤의 route**: register(router) 안에서 무조건 `return`/`raise` 뒤에 오는 `add_api_route`는 unreachable registration으로 보류한다. 조건부로 return/raise할 수 있는 문장 뒤의 등록은 conditional registration으로 보류한다. 중첩 def 안의 return은 세지 않는다.
+- **대조군**:
+  - negative 6종: 줄 주석, 블록 주석, 문자열, return 뒤, raise 뒤, 조건부 return 뒤. 마지막 3종은 실제 FastAPI router와 비교했다.
+  - positive: 주석 옆의 실제 선언은 여전히 확장된다. 중첩 def 주변과 끝 return 앞의 등록은 인정된다.
+- **검증 증거**: 실제 tree(Docs workflow 인자)에서 unserved 0, unresolved 0. projects.router parity 유지. 시험 66건 통과(deployment surface 포함 101). 변이 7종 모두 검출.
+- **다음 첫 행동/담당**: Codex가 b6940dd5를 재검토하고 hosted 실행을 맡는다. hosted 실행·merge·배포는 하지 않았다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-02 Gemini VF-CL-04 만료 countdown 2121361a 독립 검토 (Claude 직접 기록)
 
