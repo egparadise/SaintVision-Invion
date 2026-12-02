@@ -47,6 +47,12 @@ MINIO_IMAGE="$(sed -n "s/^MINIO_IMAGE='\(.*\)'$/\1/p" "$RUNNER")"
 teardown() {
   rc=$?
   set +e
+  if [ "$rc" -ne 0 ]; then
+    # Preserve service diagnostics for a failed run (synthetic data only).
+    docker logs "$SRC" > "$OUT/diag-source.log" 2>&1
+    docker logs "$MINIO" > "$OUT/diag-minio.log" 2>&1
+    docker ps -a --format '{{.Names}} {{.Status}}' > "$OUT/diag-containers.txt" 2>&1
+  fi
   docker rm -f "$SRC" "$MINIO" "$VERIFY_PG" >/dev/null 2>&1
   # Restored data and downloaded copies are owned by this user; nothing else is removed.
   rm -r "$SCRATCH" 2>/dev/null
@@ -109,8 +115,13 @@ mc_pitr() {
     -v "$CFG/pitr-service-user.env:/run/secrets/pitr.env:ro" "$MINIO_IMAGE" /bin/sh -ceu \
     '. /run/secrets/pitr.env; export MC_HOST_pitr="http://${PITR_KEY}:${PITR_SECRET}@127.0.0.1:9000"; exec /usr/bin/mc "$@"' shell "$@"
 }
-for _ in $(seq 1 60); do mc_admin ready local >/dev/null 2>&1 && break; sleep 1; done
-mc_admin ready local >/dev/null
+live=false
+for _ in $(seq 1 60); do
+  if curl --fail --silent http://127.0.0.1:9000/minio/health/live >/dev/null 2>&1; then live=true; break; fi
+  sleep 1
+done
+[ "$live" = true ] || { log "minio did not become live"; exit 1; }
+mc_admin ready local > "$OUT/mc-ready.txt" 2>&1 || { log "mc admin client cannot reach minio"; exit 1; }
 mc_admin mb --ignore-existing local/saintvision-pitr >/dev/null
 mc_admin version enable local/saintvision-pitr >/dev/null
 mc_admin admin policy create local saintvision-pitr /bundle/pitr-policy.json >/dev/null
