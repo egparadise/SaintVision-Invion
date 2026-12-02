@@ -750,9 +750,38 @@ def collect_database(
     }
 
 
+#: The count fields each reader returns on every read (read_context_reproducibility,
+#: read_reverse_lookup, read_measurement_freshness).  A summary of None means the
+#: observation was not read; a supplied summary that lacks one of these fields
+#: is a reader defect, not an explicit zero, and builds no evidence.  Recorded
+#: observations keep their own serialized shapes, so validation is unaffected.
+READER_COUNT_FIELDS = {
+    "context": ("sampled", "verified", "mismatched", "errored"),
+    "reverse": ("sampled", "matched", "mismatched", "excludedTruncated"),
+    "freshness": ("verifiedRows", "staleRows", "unmatchedRows"),
+}
+
+
+def require_reader_counts(database: dict[str, Any]) -> None:
+    """Refuse a supplied O2/O6/O14 summary that omits a reader count field."""
+
+    for source, fields in READER_COUNT_FIELDS.items():
+        summary = database.get(source)
+        if summary is None:
+            continue
+        if not isinstance(summary, dict):
+            raise ValueError(f"{source} summary must be an object, or None when not read")
+        missing = [name for name in fields if name not in summary]
+        if missing:
+            raise ValueError(
+                f"{source} summary omits reader count fields: {', '.join(missing)}"
+            )
+
+
 def build_evidence(
     *, database: dict[str, Any], provenance: dict[str, Any], source_env: str
 ) -> dict[str, Any]:
+    require_reader_counts(database)
     observations = default_unobserved()
     observations["O2"] = evaluate_context_reproducibility(database.get("context"))
     observations["O6"] = evaluate_reverse_lookup(database.get("reverse"))

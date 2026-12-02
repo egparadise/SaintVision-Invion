@@ -834,7 +834,7 @@ PUBLIC_GRANT_ENFORCEMENT = {
          "O2", "MEASURED_PASS", "NOT_OBSERVED"),
         ({"reverse": {"sampled": 100, "matched": 99, "mismatched": 1, "excludedTruncated": 3}},
          "O6", "MEASURED_FAIL", "FAIL"),
-        ({"reverse": {"sampled": 40, "matched": 10, "mismatched": 0}},
+        ({"reverse": {"sampled": 40, "matched": 10, "mismatched": 0, "excludedTruncated": 0}},
          "O6", "MEASURED_FAIL", "FAIL"),
         ({"reverse": {"sampled": 29, "matched": 29, "mismatched": 0, "excludedTruncated": 2}},
          "O6", "NOT_OBSERVED", "NOT_OBSERVED"),
@@ -933,7 +933,7 @@ def _v1(name):
 
 def test_the_v1_receipts_come_from_the_original_writer():
     assert V1_DOCUMENT["writerRevision"] == "63123265405fdb2f3226222c2c637a0d2b4f4a3b"
-    assert len(V1_RECEIPTS) == 24
+    assert len(V1_RECEIPTS) == 30
     for item in V1_RECEIPTS.values():
         assert item["evidence"]["schemaVersion"] == collector.SCHEMA_VERSION
         assert item["evidence"]["provenance"]["collectorSha256"] == V1_DOCUMENT["writerSha256"]
@@ -970,7 +970,11 @@ def test_the_v1_shapes_are_read_without_adding_the_omitted_inputs(name, key, omi
     assert evidence["observations"][key] == record
 
 
-@pytest.mark.parametrize("name", sorted(V1_RECEIPTS))
+V1_COMPLETE = sorted(n for n, r in V1_RECEIPTS.items() if r["readerCountsComplete"])
+V1_OMITTING = sorted(n for n, r in V1_RECEIPTS.items() if not r["readerCountsComplete"])
+
+
+@pytest.mark.parametrize("name", V1_COMPLETE)
 def test_the_current_writer_keeps_each_v1_label_and_verdict(name):
     v1 = V1_RECEIPTS[name]
     current = _evidence(**v1["inputs"])
@@ -1423,3 +1427,175 @@ def test_a_status_that_is_not_a_name_is_refused_cleanly(key, status):
     evidence["observations"][key]["status"] = status
     with pytest.raises(ValueError, match="status must be a status name"):
         collector.validate_evidence(evidence)
+
+
+# ------------------------------------- supplied summaries carry every count
+#
+# Review of 13c9069a: an absent count still read as zero when evidence was
+# built, so a supplied summary missing staleRows (or mismatched, errored,
+# excludedTruncated ...) could build a pass.  None means "not read"; a supplied
+# summary must carry every count its reader returns, explicit zeros included.
+
+#: Written out here rather than imported from the collector under test.
+READER_COUNTS = {
+    "context": ("sampled", "verified", "mismatched", "errored"),
+    "reverse": ("sampled", "matched", "mismatched", "excludedTruncated"),
+    "freshness": ("verifiedRows", "staleRows", "unmatchedRows"),
+}
+OBSERVATION_OF = {"context": "O2", "reverse": "O6", "freshness": "O14"}
+
+
+def _explicit_zero(source):
+    summary = {name: 0 for name in READER_COUNTS[source]}
+    if source == "context":
+        summary.update(sampleSeed=SEED, sampleOrder="md5(seed || bundle_id)")
+    if source == "freshness":
+        summary["maxAgeSeconds"] = 86_400
+    return summary
+
+
+def _passing(source):
+    return {
+        "context": {**_summary(20, 20), "sampleOrder": "md5(seed || bundle_id)"},
+        "reverse": {"sampled": 30, "matched": 30, "mismatched": 0, "excludedTruncated": 0},
+        "freshness": _freshness(3),
+    }[source]
+
+
+def test_the_build_check_names_the_readers_own_fields():
+    assert collector.READER_COUNT_FIELDS == READER_COUNTS
+
+
+@pytest.mark.parametrize(
+    ("source", "name"),
+    [(source, name) for source, names in READER_COUNTS.items() for name in names],
+)
+@pytest.mark.parametrize("base", ["explicit-zero", "passing"])
+def test_build_refuses_a_summary_omitting_one_reader_count(source, name, base):
+    summary = _explicit_zero(source) if base == "explicit-zero" else _passing(source)
+    del summary[name]
+    with pytest.raises(ValueError, match=f"{source} summary omits reader count fields: {name}$"):
+        _evidence(**{source: summary})
+
+
+@pytest.mark.parametrize("source", sorted(READER_COUNTS))
+@pytest.mark.parametrize("base", ["explicit-zero", "passing", "empty"])
+def test_build_refuses_a_summary_omitting_every_reader_count(source, base):
+    if base == "empty":
+        summary = {}
+    else:
+        summary = _explicit_zero(source) if base == "explicit-zero" else _passing(source)
+        for name in READER_COUNTS[source]:
+            del summary[name]
+    expected = ", ".join(READER_COUNTS[source])
+    with pytest.raises(ValueError, match=f"omits reader count fields: {expected}$"):
+        _evidence(**{source: summary})
+
+
+def test_build_refuses_omissions_in_several_summaries_at_once():
+    with pytest.raises(ValueError, match="omits reader count fields"):
+        _evidence(
+            context={"sampleSeed": SEED},
+            reverse={},
+            freshness={"maxAgeSeconds": 600},
+        )
+
+
+@pytest.mark.parametrize("source", sorted(READER_COUNTS))
+def test_build_refuses_a_summary_that_is_not_an_object(source):
+    with pytest.raises(ValueError, match=f"{source} summary must be an object"):
+        _evidence(**{source: [0, 0, 0, 0]})
+
+
+@pytest.mark.parametrize("source", sorted(READER_COUNTS))
+def test_explicit_zeros_are_a_read_and_none_is_not(source):
+    key = OBSERVATION_OF[source]
+    unread = _evidence()["observations"][key]
+    zero = _evidence(**{source: _explicit_zero(source)})["observations"][key]
+    assert unread["status"] == zero["status"] == "NOT_OBSERVED"
+    assert unread != zero
+    assert "not read" in unread["reason"] or "not walked" in unread["reason"]
+    assert all(zero.get(name, 0) == 0 for name in READER_COUNTS[source])
+
+
+def _run_main(monkeypatch, tmp_path, database):
+    monkeypatch.setenv("INV_AUDIT_DSN", "postgresql://disposable.invalid/none")
+    monkeypatch.setattr(collector, "collect_provenance_at_root", lambda executor: _provenance())
+    monkeypatch.setattr(collector, "resolve_max_age", lambda explicit: 86_400)
+    monkeypatch.setattr(collector, "collect_database", lambda dsn, **kwargs: database)
+    out = tmp_path / "out"
+    code = collector.main(["--out-dir", str(out), "--label", "omission-probe"])
+    return code, out
+
+
+@pytest.mark.parametrize(
+    ("source", "omitted"),
+    [(source, (name,)) for source, names in READER_COUNTS.items() for name in names]
+    + [(source, names) for source, names in READER_COUNTS.items()],
+)
+def test_main_writes_nothing_for_an_omitted_count(monkeypatch, tmp_path, capsys, source, omitted):
+    summary = _explicit_zero(source)
+    for name in omitted:
+        del summary[name]
+    code, out = _run_main(monkeypatch, tmp_path, _database(**{source: summary}))
+    assert code == 2
+    assert "collector unavailable: ValueError" in capsys.readouterr().err
+    assert not out.exists() or list(out.iterdir()) == []
+
+
+@pytest.mark.parametrize("source", sorted(READER_COUNTS))
+def test_main_writes_explicit_zero_evidence_that_validates(monkeypatch, tmp_path, source):
+    code, out = _run_main(monkeypatch, tmp_path, _database(**{source: _explicit_zero(source)}))
+    assert code == shared.EXIT_BY_VERDICT["NOT_OBSERVED"]
+    written = json.loads((out / "omission-probe.json").read_text(encoding="utf-8"))
+    assert (out / "omission-probe.md").exists()
+    collector.validate_evidence(written)
+    assert written["observations"][OBSERVATION_OF[source]]["status"] == "NOT_OBSERVED"
+
+
+def test_main_writes_complete_passing_summaries(monkeypatch, tmp_path):
+    database = _database(**{source: _passing(source) for source in READER_COUNTS})
+    code, out = _run_main(monkeypatch, tmp_path, database)
+    written = json.loads((out / "omission-probe.json").read_text(encoding="utf-8"))
+    collector.validate_evidence(written)
+    for source, key in OBSERVATION_OF.items():
+        assert written["observations"][key]["status"] == "MEASURED_PASS"
+    assert code == shared.EXIT_BY_VERDICT[written["verdict"]]
+
+
+@pytest.mark.parametrize("name", V1_OMITTING)
+def test_a_v1_receipt_built_from_omitted_counts_still_validates(name):
+    """The v1 writer read omitted counts as zero; its receipts stay readable."""
+    v1 = V1_RECEIPTS[name]
+    evidence = deepcopy(v1["evidence"])
+    collector.validate_evidence(evidence)
+    assert evidence == v1["evidence"]
+
+
+@pytest.mark.parametrize("name", V1_OMITTING)
+def test_the_current_writer_refuses_what_v1_read_as_zero(name):
+    v1 = V1_RECEIPTS[name]
+    with pytest.raises(ValueError, match="omits reader count fields"):
+        _evidence(**v1["inputs"])
+    # The same reading with explicit zeros keeps the v1 label and every v1
+    # field; the current below-minimum shapes additionally record the inputs.
+    (source, summary), = v1["inputs"].items()
+    completed = {**{field: 0 for field in READER_COUNTS[source]}, **summary}
+    current = _evidence(**{source: completed})
+    key = OBSERVATION_OF[source]
+    record = current["observations"][key]
+    historical = v1["evidence"]["observations"][key]
+    assert {field: record[field] for field in historical} == historical
+    assert current["verdict"] == v1["evidence"]["verdict"]
+    collector.validate_evidence(deepcopy(current))
+
+
+def test_the_v1_fixture_marks_exactly_the_omitting_inputs():
+    assert V1_OMITTING == [
+        "o14-counts-omitted",
+        "o14-stale-omitted",
+        "o2-counts-omitted",
+        "o2-failures-omitted",
+        "o6-counts-omitted",
+        "o6-excluded-omitted",
+    ]

@@ -135,7 +135,32 @@ CASES = {
     "o14-unmatched": {"freshness": _freshness(5, unmatched=2)},
     "o14-empty": {"freshness": _freshness(0)},
     "o14-no-bound": {"freshness": _freshness(5, max_age=None)},
+    # Summaries that omit reader count fields.  The v1 writer read an absent
+    # count as zero, so these receipts exist and serialize exactly like their
+    # explicit-zero counterparts; the current writer refuses to build them.
+    "o2-counts-omitted": {"context": {"sampleSeed": SEED}},
+    "o2-failures-omitted": {"context": {"sampled": 20, "verified": 20, "sampleSeed": SEED}},
+    "o6-counts-omitted": {"reverse": {}},
+    "o6-excluded-omitted": {"reverse": {"sampled": 30, "matched": 30, "mismatched": 0}},
+    "o14-counts-omitted": {"freshness": {"maxAgeSeconds": 86_400}},
+    "o14-stale-omitted": {"freshness": {"verifiedRows": 3, "maxAgeSeconds": 86_400}},
 }
+
+#: The count fields each reader returns on every read; written out here, not
+#: imported from the collector under test.
+READER_COUNTS = {
+    "context": ("sampled", "verified", "mismatched", "errored"),
+    "reverse": ("sampled", "matched", "mismatched", "excludedTruncated"),
+    "freshness": ("verifiedRows", "staleRows", "unmatchedRows"),
+}
+
+
+def _reader_counts_complete(changes):
+    return all(
+        changes[source] is None or all(name in changes[source] for name in fields)
+        for source, fields in READER_COUNTS.items()
+        if source in changes
+    )
 
 
 def _database(changes):
@@ -194,7 +219,14 @@ def main() -> int:
             source_env="INV_AUDIT_DSN",
         )
         base.validate_evidence(evidence)  # the writer's own acceptance
-        receipts.append({"name": name, "inputs": changes, "evidence": evidence})
+        receipts.append(
+            {
+                "name": name,
+                "inputs": changes,
+                "readerCountsComplete": _reader_counts_complete(changes),
+                "evidence": evidence,
+            }
+        )
     document = {
         "generator": "tests/core/fixtures/s09_s10_v1/generate_receipts.py",
         "writerRevision": BASE,
