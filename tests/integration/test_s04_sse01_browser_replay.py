@@ -123,10 +123,16 @@ def sse_replay_proxy(upstream_base_url: str, target_run_id: str, on_before_repla
                 with lock:
                     if not state["mutation_triggered"]:
                         state["mutation_triggered"] = True
-                        on_before_replay()
+                        try:
+                            on_before_replay()
+                        except Exception as exc:
+                            state["replay_error"] = repr(exc)
+                            raise
                 # Roll back upstream cursor to conn1_ids[0] so REAL ControlPlane + REAL PG outbox
                 # re-emits conn1_ids[1:] a second time on the wire plus the newly committed event.
+                # Strip any case-variant last-event-id header from Vite proxy before overriding.
                 forwarded_last_event_id = conn1_ids[0]
+                headers = {k: v for k, v in headers.items() if k.lower() != "last-event-id"}
                 headers["Last-Event-ID"] = forwarded_last_event_id
 
             emitted_ids: list[str] = []
