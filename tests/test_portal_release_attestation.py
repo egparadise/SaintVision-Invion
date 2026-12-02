@@ -332,7 +332,10 @@ def test_loader_accepts_intended_signed_package_offline(tmp_path):
 
 def test_loader_rejects_mismatched_rollback_candidate_offline(tmp_path):
     result = run_loader(
-        tmp_path, signed_evidence(), selector_args=("--release-id", "RC.2")
+        tmp_path, signed_evidence(), selector_args=(
+            "--release-id", "RC.2", "--expected-code-sha", HEAD,
+            "--expected-run-id", RUN_ID, "--expected-ref", REF,
+        ),
     )
     assert result.returncode == 1
     assert "selected releaseId does not match" in result.stdout
@@ -342,7 +345,12 @@ def test_loader_rejects_mismatched_rollback_candidate_offline(tmp_path):
 def test_loader_rejects_stale_signed_package_offline(tmp_path):
     evidence = signed_evidence()
     evidence["releaseArtifact"]["expiresAt"] = "2026-12-01T00:00:00Z"
-    result = run_loader(tmp_path, evidence, selector_args=("--release-id", "RC.1"))
+    result = run_loader(
+        tmp_path, evidence, selector_args=(
+            "--release-id", "RC.1", "--expected-code-sha", HEAD,
+            "--expected-run-id", RUN_ID, "--expected-ref", REF,
+        ),
+    )
     assert result.returncode == 1
     assert "stale or expired" in result.stdout
     assert "Loading container image" not in result.stdout
@@ -351,7 +359,12 @@ def test_loader_rejects_stale_signed_package_offline(tmp_path):
 def test_loader_rejects_signed_metadata_with_drifted_tarball_offline(tmp_path):
     evidence = signed_evidence()
     evidence["tarSha256"] = hashlib.sha256(b"disposable portal image fixture").hexdigest()
-    result = run_loader(tmp_path, evidence, mutate_tar=True)
+    result = run_loader(
+        tmp_path, evidence, selector_args=(
+            "--release-id", "RC.1", "--expected-code-sha", HEAD,
+            "--expected-run-id", RUN_ID, "--expected-ref", REF,
+        ), mutate_tar=True,
+    )
     assert result.returncode == 1
     assert "Release tarball SHA-256 mismatch" in result.stderr
 
@@ -361,3 +374,94 @@ def test_signed_v2_record_cannot_downgrade_to_unsigned_legacy_loading(tmp_path):
     assert result.returncode == 1
     assert "requires --bundle" in result.stderr
     assert "Loading container image" not in result.stdout
+
+
+def test_signed_loader_rejects_bundle_without_any_operator_selector(tmp_path):
+    result = run_loader(tmp_path, signed_evidence())
+    assert result.returncode == 1
+    assert "requires all four independent selectors" in result.stderr
+    assert '"status": "VERIFIED"' not in result.stdout
+    assert "Loading container image" not in result.stdout
+
+
+@pytest.mark.parametrize("omitted", [0, 1, 2, 3])
+def test_signed_loader_requires_every_independent_operator_selector(tmp_path, omitted):
+    selectors = [
+        ("--release-id", "RC.1"),
+        ("--expected-code-sha", HEAD),
+        ("--expected-run-id", RUN_ID),
+        ("--expected-ref", REF),
+    ]
+    selector_args = tuple(
+        part for index, selector in enumerate(selectors) if index != omitted for part in selector
+    )
+    result = run_loader(tmp_path, signed_evidence(), selector_args=selector_args)
+    assert result.returncode == 1
+    assert "requires all four independent selectors" in result.stderr
+    assert '"status": "VERIFIED"' not in result.stdout
+    assert "Loading container image" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("releaseId", "RC.1"),
+        ("repository", portal.REPOSITORY),
+        ("workflowPath", portal.WORKFLOW_PATH),
+        ("event", "workflow_dispatch"),
+        ("headRef", REF),
+        ("runAttempt", "1"),
+        ("releaseArtifact", {
+            "id": ARTIFACT_ID,
+            "name": portal.RELEASE_ARTIFACT_NAME,
+            "digest": "sha256:" + "b" * 64,
+            "createdAt": "2026-11-01T00:00:00Z",
+            "expiresAt": "2099-01-01T00:00:00Z",
+        }),
+    ],
+)
+def test_legacy_v1_rejects_v2_only_metadata_offline(tmp_path, field, value):
+    result = run_loader(tmp_path, legacy_evidence(**{field: value}), with_bundle=False)
+    assert result.returncode == 1
+    assert "v2-only field" in result.stderr
+    assert "Loading container image" not in result.stdout
+
+
+def test_legacy_v1_preserves_optional_schema_property_offline(tmp_path):
+    evidence = legacy_evidence(
+        tarSha256=hashlib.sha256(b"disposable portal image fixture").hexdigest(),
+        **{"$schema": "https://json-schema.org/draft/2020-12/schema"},
+    )
+    result = run_loader(tmp_path, evidence, with_bundle=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Release verification and image load succeeded" in result.stdout
+
+
+def test_release_schema_enforces_version_field_isolation():
+    import jsonschema
+
+    schema_path = REPO_ROOT / "deploy/intranet/portal/portal-release-evidence.schema.json"
+    schema = json.loads(schema_path.read_text(encoding="utf-8"))
+    jsonschema.Draft202012Validator.check_schema(schema)
+    validator = jsonschema.Draft202012Validator(schema)
+    validator.validate(legacy_evidence(
+        **{"$schema": "https://json-schema.org/draft/2020-12/schema"},
+    ))
+    validator.validate(signed_evidence())
+    with pytest.raises(jsonschema.ValidationError):
+        validator.validate(legacy_evidence(releaseId="RC.1"))
+
+
+def test_attestation_download_flattens_the_single_pinned_artifact():
+    import yaml
+
+    workflow_path = REPO_ROOT / ".github/workflows/frontend.yml"
+    workflow = yaml.load(workflow_path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    job = workflow["jobs"]["attest-portal-release"]
+    download = next(step for step in job["steps"] if step.get("uses") == "actions/download-artifact@v4")
+    assert download["with"]["artifact-ids"] == "${{ env.RELEASE_ARTIFACT_ID }}"
+    assert download["with"]["path"] == ".work/portal-release-download"
+    assert download["with"]["merge-multiple"] == "true"
+    create = next(step for step in job["steps"] if step.get("name") == "Bind signed evidence to the selected package and source")
+    assert "--evidence .work/portal-release-download/portal-release-evidence.json" in create["run"]
+    assert "--tar .work/portal-release-download/portal-image.tar" in create["run"]

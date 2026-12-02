@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "deploy/intranet/portal/portal-release-evidence.schema.json",
   "title": "PortalReleaseEvidenceSchema",
-  "description": "Portal release provenance. Version 1 preserves the legacy unsigned input; version 2 is accepted by the loader only with its verified Sigstore bundle.",
+  "description": "Portal release provenance. Version 1 preserves the legacy unsigned input and key set; version 2 requires a verified Sigstore bundle and all four independent exact-release selectors in the loader.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -46,6 +46,7 @@
       "pattern": "^refs/heads/[A-Za-z0-9._/-]+$"
     },
     "imageId": {
+      "description": "Docker-reported image ID from the producing job; not an OCI config digest claim",
       "type": "string",
       "pattern": "^sha256:[0-9a-f]{64}$"
     },
@@ -95,6 +96,26 @@
     }
   },
   "allOf": [
+    {
+      "if": {
+        "properties": {
+          "schemaVersion": {"const": "1.0.0"}
+        }
+      },
+      "then": {
+        "not": {
+          "anyOf": [
+            {"required": ["releaseId"]},
+            {"required": ["repository"]},
+            {"required": ["workflowPath"]},
+            {"required": ["event"]},
+            {"required": ["headRef"]},
+            {"required": ["runAttempt"]},
+            {"required": ["releaseArtifact"]}
+          ]
+        }
+      }
+    },
     {
       "if": {
         "properties": {

@@ -72,7 +72,7 @@ def _validate_legacy(evidence: dict[str, Any]) -> None:
     if not isinstance(evidence.get("codeSha"), str) or not receipt_pattern.SHA.fullmatch(evidence["codeSha"]):
         raise ReleaseEvidenceError("codeSha must be a full lowercase commit")
     if not isinstance(evidence.get("imageId"), str) or not receipt_pattern.ARTIFACT_DIGEST.fullmatch(evidence["imageId"]):
-        raise ReleaseEvidenceError("imageId must be a Docker config image ID")
+        raise ReleaseEvidenceError("imageId must be the Docker-reported image ID")
     if not isinstance(evidence.get("tarSha256"), str) or not RAW_SHA256.fullmatch(evidence["tarSha256"]):
         raise ReleaseEvidenceError("tarSha256 must be a lowercase SHA-256 digest")
     if not isinstance(evidence.get("buildRunId"), str) or not DECIMAL.fullmatch(evidence["buildRunId"]):
@@ -176,7 +176,7 @@ def validate_signed_evidence(evidence: dict[str, Any], *, now: dt.datetime | Non
             or int(evidence["runAttempt"]) < 1:
         raise ReleaseEvidenceError("run attempt must be a positive decimal string")
     if not isinstance(evidence.get("imageId"), str) or not receipt_pattern.ARTIFACT_DIGEST.fullmatch(evidence["imageId"]):
-        raise ReleaseEvidenceError("imageId must be a Docker config image ID")
+        raise ReleaseEvidenceError("imageId must be the Docker-reported image ID")
     if not isinstance(evidence.get("tarSha256"), str) or not RAW_SHA256.fullmatch(evidence["tarSha256"]):
         raise ReleaseEvidenceError("tarSha256 must be a lowercase SHA-256 digest")
     artifact = evidence.get("releaseArtifact")

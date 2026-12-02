@@ -5,7 +5,7 @@
 #
 # Usage:
 #   portal-load-release.sh --evidence <evidence.json> --tar <portal-image.tar> [--verify-only]
-#   Signed selection adds --bundle <bundle.json> --release-id <id> and optional exact
+#   Signed v2 loading requires --bundle <bundle.json> --release-id <id> and independent exact
 #   --expected-code-sha, --expected-run-id and --expected-ref constraints.
 #   The legacy positional <evidence.json> <portal-image.tar> form remains supported.
 #
@@ -176,6 +176,15 @@ if not additional_properties:
     if unknown_keys:
         sys.exit(f"ERROR: Unknown field(s) in Evidence JSON (fail-closed): {sorted(unknown_keys)}")
 
+if data.get("schemaVersion") == "1.0.0":
+    legacy_keys = {
+        "$schema", "schemaVersion", "codeSha", "imageId", "tarSha256",
+        "buildRunId", "buildTimestamp",
+    }
+    mixed_keys = set(data.keys()) - legacy_keys
+    if mixed_keys:
+        sys.exit(f"ERROR: v1 Evidence contains v2-only field(s) (fail-closed): {sorted(mixed_keys)}")
+
 # 2. Required fields check
 for k in required_keys:
     if k not in data or data[k] is None:
@@ -251,6 +260,10 @@ echo "  Sealed Build Time: $EXP_BUILD_TIMESTAMP"
 
 if [[ "$EXP_SCHEMA_VERSION" == "2.0.0" && -z "$BUNDLE_FILE" ]]; then
     echo "ERROR: Signed release evidence requires --bundle; an unsigned v2 record is not a release authorization." >&2
+    exit 1
+fi
+if [[ "$EXP_SCHEMA_VERSION" == "2.0.0" && ( -z "$RELEASE_ID" || -z "$EXPECTED_CODE_SHA" || -z "$EXPECTED_RUN_ID" || -z "$EXPECTED_REF" ) ]]; then
+    echo "ERROR: Signed v2 loading requires all four independent selectors: --release-id, --expected-code-sha, --expected-run-id and --expected-ref." >&2
     exit 1
 fi
 if [[ -z "$BUNDLE_FILE" && ( -n "$RELEASE_ID" || -n "$EXPECTED_CODE_SHA" || -n "$EXPECTED_RUN_ID" || -n "$EXPECTED_REF" ) ]]; then
