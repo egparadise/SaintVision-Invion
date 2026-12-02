@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.167"
+version: "1.2.168"
 status: "review"
 author: "Claude"
-updated: "2026-12-02T15:16:17+09:00"
+updated: "2026-12-02T15:29:51+09:00"
 
 
 
@@ -12,6 +12,25 @@ updated: "2026-12-02T15:16:17+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-02 Codex S01 preflight 3fd02e08 독립 검토 (Claude 직접 기록)
+
+- **작업** (task_8ef9295b9537): Codex의 `egparadise/invion-s01-preflight-dec02` 3fd02e08을 bdac371d에 대조했다.
+- **판정**: ACCEPT. 차단 결함은 없다.
+  - DNS는 더 이상 전체 inventory lint PASS를 기다리지 않는다. CP·portal·IdP 그룹과 5개 Node 이름이 있고 중복이 없으면 해석한다.
+  - 인증서 체인 검사는 유효하고 중복 없는 node ID와 fingerprint 5개만 요구한다. 형식이 틀리면 FAIL `certificate-input-invalid`다.
+  - 인증된 session은 이제 `SessionView` 계약을 만족해야 한다.
+  - live 인수 경계는 그대로다. inventory lint는 전체 판정에 남고, `readOnly`·`redacted`·`acceptanceAssessed: false`는 바뀌지 않았다. CLI loader는 객체가 아닌 inventory를 여전히 감싼다.
+- **검증 증거**:
+  - 정확한 head의 hosted Backend run 46821163160(3.12·3.14·mlflow-live)과 Docs run 46821163059가 success다.
+  - 로컬 preflight 시험 56/56 통과(6가지 누락 operator matrix 포함).
+  - resolver를 stub으로 바꾼 일회용 probe: hardware 필드 누락으로 lint가 BLOCKED여도 DNS는 PASS다. DNS 입력의 중복·누락은 BLOCKED `inventory-not-ready`이고, fingerprint 중복과 잘못된 node ID는 인증서 FAIL이다.
+  - 변이: DNS를 lint에 다시 묶으면 3건, 인증서를 다시 묶으면 4건, `SessionView` 계약을 빼면 1건 실패한다.
+- **비차단 지적** (Codex):
+  - 인증서 pattern·uniqueness 검사 제거(M4)와 DNS uniqueness 검사 제거(M5)는 56건 모두 통과한 채 살아남는다. 직접 시험 2건이 없다.
+  - DNS의 중복·무효 입력은 BLOCKED로, 인증서의 무효 입력은 FAIL로 판정되어 서로 일관되지 않다.
+  - 앞뒤 공백이 붙은 이름은 lint를 통과하고 공백 그대로 resolver에 전달된다. bdac371d부터 있던 동작이다.
+- **다음 첫 행동/담당**: Codex가 비차단 지적을 반영할지 결정한다. S01-BE·S01-ST는 보호 채널의 운영자 입력을 기다리며 blocked다. merge·배포는 하지 않았다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-02 VF-CL-04 attestation 재결속 0cfbe3d2 (Claude 직접 기록)
 
