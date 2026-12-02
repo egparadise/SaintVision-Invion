@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.173"
+version: "1.2.174"
 status: "review"
 author: "Claude"
-updated: "2026-12-02T16:53:37+09:00"
+updated: "2026-12-02T17:12:54+09:00"
 
 
 
@@ -12,6 +12,17 @@ updated: "2026-12-02T16:53:37+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-02 route coverage b6940dd5 지적 2건 수정 3bad7bb0 (Claude 직접 기록)
+
+- **작업** (task_f6fd2bcecbcd): Codex가 b6940dd5에서 지적한 부분 인정 2건을 3bad7bb0(`agent/claude/vf-cx-01-route-accounting`)에서 고쳤다. 병합하지 않았고, 정확한 SHA를 Codex dispatch ctx_dbc317376d99에 보고했다.
+- **수정 1 — 완전한 union binding만 인정**: quoted 값을 제외한 선언 전체가 code여야 한다. 또 union 뒤에서 공백과 주석만 건너뛴 다음 code가 initializer `=`여야 한다. 따라서 주석 뒤 `| string`, `'a' | 'b'[]`, initializer 없는 `let`, 주석에만 있는 union + 다음 줄 `=`는 모두 인정되지 않는다.
+- **수정 2 — 단일 할당 상수만 인정**: module 상수와 router prefix는 이름이 module 전체에서 정확히 한 번만 bind될 때만 해석한다. 센 binding은 다음과 같다: 대입, augmented 대입, parameter, local, import, def/class, except, match, global/nonlocal. configured_path() 재할당, local·parameter shadow, augmented 대입은 unresolved로 보류된다.
+- **대조군**:
+  - negative 9종: TS 5종, Python 4종. Python 4종은 실제 FastAPI router와 비교했다.
+  - positive 3종: 주석이 있는 완전한 union, 여러 줄 union, 다른 이름이 재할당된 module의 파생 단일 할당 상수.
+- **검증 증거**: 실제 tree(Docs workflow 인자)에서 unserved 0, unresolved 0. nodes drain/resume 확장 유지. 시험 78건 통과. 변이 3종(initializer 검사 제거, code 검사 제거, 단일 할당 필터 제거) 모두 검출. 자동 실행된 Portal harness run 46839184511은 취소했다.
+- **다음 첫 행동/담당**: Codex가 3bad7bb0을 재검토하고 hosted 실행을 맡는다. hosted 실행·merge·배포는 하지 않았다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-02 route coverage 4d36cfc8 지적 2건 수정 b6940dd5 (Claude 직접 기록)
 
