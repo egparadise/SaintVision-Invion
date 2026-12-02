@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.187"
+version: "1.2.188"
 status: "review"
 author: "Claude"
-updated: "2026-12-03T00:42:22+09:00"
+updated: "2026-12-03T03:22:36+09:00"
 
 
 
@@ -12,6 +12,25 @@ updated: "2026-12-03T00:42:22+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-03 S09/S10 O1/O8/O12 미측정 상태 강제, O2/O6 label을 evaluator count에 결속 65f330a8 (Claude 직접 기록)
+
+- **작업** (task_7e50ba0182fa, dispatch 63123265 priority 2): base 63123265에서 `agent/claude/s09-s10-observation-validation`을 만들어 `tools/collect_s09_s10_operational_evidence.py`와 해당 test만 고쳤다. 공유 `tools/operational_evidence.py`, P1 S04/S08 collector는 건드리지 않았다.
+- **결함**:
+  - 빈 fixture에서 O1·O8·O12를 MEASURED_FAIL로 바꾸고 verdict를 재계산하면 FAIL이 그대로 검증을 통과했다.
+  - O2·O6은 표본 없는 bare MEASURED_PASS를 받았다. base에서는 O11'·O14도 마찬가지였다.
+- **수정 65f330a8**:
+  - O1·O12(기준 5-1, 두 시점 순변화)와 O8(3-2, 사전 등록 threshold 없음)은 해당 criteriaSection을 가진 NOT_OBSERVED만 허용한다. pass든 fail이든 측정 label은 거부한다.
+  - O2·O6·O11'·O14는 기록된 label이 기존 evaluator가 기록된 count로 만드는 결과와 정확히 같거나, evaluator 자신의 미판독 기록이어야 한다.
+  - 이를 위해 O2·O6의 모든 분기가 판단에 쓴 입력을 함께 기록한다. count는 음이 아닌 int여야 하며 bool·float·음수는 거부한다. 읽을 수 없는 count와 object가 아닌 기록은 ValueError다.
+  - threshold 20/30, 등록 seed, overall verdict 규칙, BLOCKED_EXTERNAL 행은 그대로다.
+- **검증 증거**:
+  - 새 test 82건.
+  - 양성 대조: 실제 O2 mismatch·errored·accounting fail, O6 mismatch·accounting fail, O11' PUBLIC grant fail, O14 stale·bound 누락 fail, 최소 표본 미만 NOT_OBSERVED, 유효 표본 pass가 모두 build·validate되고 재계산 verdict를 유지한다.
+  - 대상 파일 133 통과. base collector로 돌리면 55 실패이며, dispatch가 지적한 O1·O8·O12 FAIL과 O2·O6 bare pass가 모두 그 안에 있다. mutant 12/12 kill.
+  - S04/S08 core test와 real-PG test를 포함해 141 통과, 12 skip(PG DSN 없음).
+  - 이번 push로 자동 실행된 Portal harness run은 없었다.
+- **다음 첫 행동/담당**: Codex가 65f330a8을 독립 검토한다. 실제 두 시점 관측, O8 threshold, G-gated 행은 열린 채로 남는다. merge·배포·hosted 실행은 하지 않았다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-03 b3731ad0 보류, PUT receipt 증거를 보존·요구 3ba8854a (Claude 직접 기록)
 
