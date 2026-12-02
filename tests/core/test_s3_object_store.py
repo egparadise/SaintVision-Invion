@@ -3,11 +3,13 @@
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import ast
+import base64
 import hashlib
 import importlib.util
 import json
 from pathlib import Path
 from uuid import UUID
+import zlib
 
 import pytest
 
@@ -729,10 +731,11 @@ class VersionedStore:
     keeps.  ``read`` damages every GET response in transit, never the store.
     """
 
-    def __init__(self, mode="enabled", damage_next=False, read=None):
+    def __init__(self, mode="enabled", damage_next=False, read=None, meta=None):
         self.mode = mode
         self.damage_next = damage_next
         self.read = read or (lambda response, version_id: response)
+        self.meta = meta or (lambda response, version_id: response)
         self.stacks = {}
         self.calls = []
         self.counter = 0
@@ -795,7 +798,7 @@ class VersionedStore:
         version = self._version(key, version_id)
         if version is None:
             return HttpResponse(404, {}, b"")
-        return HttpResponse(200, self._headers(version), b"")
+        return self.meta(HttpResponse(200, self._headers(version), b""), version_id)
 
     def delete(self, key, version_id=None):
         self.calls.append(("DELETE", key) if version_id is None else ("DELETE", key, version_id))
@@ -930,11 +933,21 @@ def test_without_a_unique_version_identity_put_abstains_and_reports(mode):
 
 
 VERSION = "3sL4kqtJlcpXroDTDmJ+rmSpXd3dIbrHY+MTRCxf3vjVBH40Nr8X8gdRQBpUMLUo"
+TRUNCATED_ETAG = f'"{_md5(TRUNCATED)}"'
 TRUNCATED_HEAD = HttpResponse(
-    200, {"x-amz-version-id": VERSION, "content-length": str(len(TRUNCATED))}, b""
+    200,
+    {"x-amz-version-id": VERSION, "content-length": str(len(TRUNCATED)), "etag": TRUNCATED_ETAG},
+    b"",
 )
 TRUNCATED_READ = HttpResponse(
-    200, {"x-amz-version-id": VERSION, "x-amz-meta-content-sha256": SHA}, TRUNCATED
+    200,
+    {
+        "x-amz-version-id": VERSION,
+        "x-amz-meta-content-sha256": SHA,
+        "content-length": str(len(TRUNCATED)),
+        "etag": TRUNCATED_ETAG,
+    },
+    TRUNCATED,
 )
 
 
@@ -1121,3 +1134,174 @@ def test_query_signing_matches_the_aws_s3_known_answer_vectors(query, signature)
         _canonical_query(query),
     )
     assert authorization.endswith("Signature=" + signature)
+
+
+# ---------------------------------------------------------------------------
+# Complete, unambiguous full-version evidence (Codex review of 8ad63602).
+
+
+def _ranged(response, version_id, size=len(TRUNCATED)):
+    """An intermediary answers 200 but describes only a leading range."""
+
+    if version_id is None:
+        return response
+    headers = {
+        **response.headers,
+        "content-length": str(size),
+        "content-range": f"bytes 0-{size - 1}/{len(BODY)}",
+    }
+    return HttpResponse(200, headers, response.body[:size])
+
+
+def _short_length(response, version_id):
+    """HEAD metadata cut to the truncated size with no partial marker."""
+
+    if version_id is None:
+        return response
+    return HttpResponse(200, {**response.headers, "content-length": str(len(TRUNCATED))}, response.body)
+
+
+def _short_read(length_header):
+    def damage(response, version_id):
+        if version_id is None:
+            return response
+        headers = {k: v for k, v in response.headers.items() if k != "content-length"}
+        if length_header is not None:
+            headers["content-length"] = length_header
+        return HttpResponse(200, headers, response.body[: len(TRUNCATED)])
+
+    return damage
+
+
+@pytest.mark.parametrize(
+    "meta, read",
+    [
+        (_ranged, _short_read(str(len(TRUNCATED)))),
+        (_short_length, _ranged),
+        (_ranged, _ranged),
+        (_short_length, _short_read(None)),
+        (_short_length, _short_read(str(len(BODY)))),
+    ],
+    ids=[
+        "content-range-on-head",
+        "content-range-on-get",
+        "content-range-on-both",
+        "absent-get-length",
+        "inconsistent-get-length",
+    ],
+)
+def test_intact_storage_survives_partial_or_length_damaged_answers(meta, read):
+    # The stored generation is whole; only the version-scoped answers are
+    # ranged or shortened on the way.  8ad63602 accepted the matching short
+    # size from HEAD and GET as proof and deleted the intact version.
+    client = VersionedStore(meta=meta, read=read)
+    provider = store(client)
+    original_get = client.get
+
+    def damaged_current_read(key, version_id=None):
+        response = original_get(key, version_id)
+        if version_id is None:
+            return HttpResponse(200, response.headers, response.body[: len(TRUNCATED)])
+        return response
+
+    client.get = damaged_current_read
+    verify_failure(provider)
+    assert client.deletes() == []
+    own = client.current(LOCATOR)
+    assert own["body"] == BODY and own["meta"] == SHA
+    client.get = original_get
+    client.meta = lambda response, version_id: response
+    client.read = lambda response, version_id: response
+    provider.put(LOCATOR, BODY, SHA)
+    assert client.current(LOCATOR) is own and client.deletes() == []
+
+
+def _evidence(head_headers=None, read_headers=None, drop_head=(), drop_read=(), body=TRUNCATED):
+    head = {k: v for k, v in {**TRUNCATED_HEAD.headers, **(head_headers or {})}.items() if k not in drop_head}
+    read = {k: v for k, v in {**TRUNCATED_READ.headers, **(read_headers or {})}.items() if k not in drop_read}
+    return _versioned_fake(
+        version_read=HttpResponse(200, read, body), version_head=HttpResponse(200, head, b"")
+    )
+
+
+def _sha256_b64(data):
+    return base64.b64encode(hashlib.sha256(data).digest()).decode()
+
+
+def _removed(client):
+    return [call for call in client.calls if call[0] == "DELETE"] == [("DELETE", LOCATOR, VERSION)]
+
+
+@pytest.mark.parametrize(
+    "client",
+    [
+        lambda: _evidence(),
+        lambda: _evidence(
+            head_headers={"etag": TRUNCATED_ETAG.upper()},
+            read_headers={"etag": TRUNCATED_ETAG.upper()},
+        ),
+        lambda: _evidence(read_headers={"x-amz-checksum-sha256": _sha256_b64(TRUNCATED)}),
+        lambda: _evidence(
+            head_headers={"x-amz-checksum-type": "FULL_OBJECT", "x-amz-checksum-sha256": _sha256_b64(TRUNCATED)}
+        ),
+        lambda: _evidence(
+            read_headers={
+                "x-amz-checksum-crc32": base64.b64encode(
+                    zlib.crc32(TRUNCATED).to_bytes(4, "big")
+                ).decode()
+            }
+        ),
+        lambda: _evidence(read_headers={"content-encoding": "identity"}),
+    ],
+    ids=["etag-only", "uppercase-etag", "matching-sha256", "full-object-sha256-on-head", "matching-crc32", "identity-encoding"],
+)
+def test_complete_consistent_full_version_evidence_removes_the_own_version(client):
+    client = client()
+    verify_failure(store(client))
+    assert _removed(client)
+
+
+@pytest.mark.parametrize(
+    "client",
+    [
+        lambda: _evidence(head_headers={"content-range": "bytes 0-6/22"}),
+        lambda: _evidence(read_headers={"content-range": "bytes 0-6/7"}),
+        lambda: _evidence(head_headers={"content-encoding": "gzip"}),
+        lambda: _evidence(read_headers={"content-encoding": "gzip"}),
+        lambda: _evidence(drop_read=("content-length",)),
+        lambda: _evidence(read_headers={"content-length": str(len(BODY))}),
+        lambda: _evidence(read_headers={"content-length": "07"}),
+        lambda: _evidence(drop_read=("etag",)),
+        lambda: _evidence(drop_head=("etag",)),
+        lambda: _evidence(head_headers={"etag": f'"{_md5(BODY)}"'}),
+        lambda: _evidence(head_headers={"etag": "W/" + TRUNCATED_ETAG}, read_headers={"etag": "W/" + TRUNCATED_ETAG}),
+        lambda: _evidence(
+            head_headers={"etag": f'"{_md5(TRUNCATED)}-1"'}, read_headers={"etag": f'"{_md5(TRUNCATED)}-1"'}
+        ),
+        lambda: _evidence(
+            head_headers={"etag": f'"{_md5(BODY)}"'}, read_headers={"etag": f'"{_md5(BODY)}"'}
+        ),
+        lambda: _evidence(read_headers={"x-amz-checksum-sha256": _sha256_b64(BODY)}),
+        lambda: _evidence(head_headers={"x-amz-checksum-sha256": _sha256_b64(BODY)}),
+        lambda: _evidence(read_headers={"x-amz-checksum-sha256": "not base64!"}),
+        lambda: _evidence(read_headers={"x-amz-checksum-crc32c": "AAAAAA=="}),
+        lambda: _evidence(read_headers={"x-amz-checksum-type": "COMPOSITE"}),
+        lambda: _evidence(
+            head_headers={"etag": f'"{_md5(TRUNCATED[:3])}"'},
+            read_headers={"etag": f'"{_md5(TRUNCATED[:3])}"'},
+            body=TRUNCATED[:3],
+        ),
+    ],
+    ids=[
+        "content-range-head", "content-range-get", "encoded-head", "encoded-get",
+        "absent-get-length", "get-length-disagrees-with-body", "noncanonical-get-length",
+        "no-etag-on-get", "no-etag-on-head", "etags-differ", "weak-etag", "multipart-etag",
+        "etag-disagrees-with-body", "sha256-disagrees-on-get", "sha256-disagrees-on-head",
+        "malformed-checksum", "unverifiable-checksum", "composite-checksum",
+        "get-body-shorter-than-its-length",
+    ],
+)
+def test_ambiguous_or_inconsistent_evidence_abstains(client):
+    client = client()
+    verify_failure(store(client))
+    assert [call[0] for call in client.calls] in (["PUT", "GET", "HEAD"], ["PUT", "GET", "HEAD", "GET"])

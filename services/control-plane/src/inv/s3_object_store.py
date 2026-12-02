@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import re
+import zlib
 from uuid import UUID
 
 from .errors import DomainError
@@ -16,6 +18,73 @@ _SHA256 = re.compile(r"[0-9a-f]{64}")
 # Opaque provider version ids (AWS: up to 1024 URL-safe bytes, MinIO: UUIDs).
 _VERSION_ID = re.compile(r"[A-Za-z0-9._+/=-]{1,1024}")
 _DECIMAL = re.compile(r"(0|[1-9][0-9]{0,15})")
+# A strong single-part ETag, which S3-compatible providers set to the MD5 of
+# the stored bytes.  Weak, multipart ("-N") or encrypted forms do not match.
+_MD5_ETAG = re.compile(r'"([0-9a-fA-F]{32})"')
+_FULL_OBJECT_CHECKSUMS = {
+    "x-amz-checksum-sha256": lambda data: hashlib.sha256(data).digest(),
+    "x-amz-checksum-sha1": lambda data: hashlib.sha1(data, usedforsecurity=False).digest(),
+    "x-amz-checksum-crc32": lambda data: zlib.crc32(data).to_bytes(4, "big"),
+}
+
+
+def _full_version_size(response, generation):
+    """Return the complete size a response asserts for exactly ``generation``.
+
+    Anything that may describe less than the whole stored version is not
+    evidence: another status, an unconfirmed version, a Content-Range (a
+    partial answer even under 200), a transformed encoding, or a missing or
+    non-canonical Content-Length.
+    """
+
+    headers = response.headers
+    size = headers.get("content-length", "")
+    if (
+        response.status != 200
+        or headers.get("x-amz-version-id") != generation
+        or "content-range" in headers
+        or headers.get("content-encoding", "identity").strip().lower() != "identity"
+        or not _DECIMAL.fullmatch(size)
+    ):
+        return None
+    return int(size)
+
+
+def _provider_integrity_matches(meta, own):
+    """Whether every provider integrity value agrees with the bytes read.
+
+    Both responses must carry the same strong MD5 ETag and it must equal the
+    MD5 of the read body.  Any full-object checksum header present on either
+    response must also match; a composite, unknown or unverifiable checksum
+    makes the evidence ambiguous.
+    """
+
+    etag = own.headers.get("etag")
+    match = _MD5_ETAG.fullmatch(etag or "")
+    if (
+        match is None
+        or meta.headers.get("etag") != etag
+        or hashlib.md5(own.body, usedforsecurity=False).hexdigest() != match.group(1).lower()
+    ):
+        return False
+    for headers in (meta.headers, own.headers):
+        for name, value in headers.items():
+            if not name.startswith("x-amz-checksum-"):
+                continue
+            if name == "x-amz-checksum-type":
+                if value.strip().upper() != "FULL_OBJECT":
+                    return False
+                continue
+            compute = _FULL_OBJECT_CHECKSUMS.get(name)
+            if compute is None:
+                return False
+            try:
+                expected = base64.b64decode(value.strip(), validate=True)
+            except ValueError:
+                return False
+            if expected != compute(own.body):
+                return False
+    return True
 _NAMESPACES = frozenset({"objects", "run-outputs", "workspace-outputs", "checkpoints"})
 _RESERVED_PROVIDER_IDS = frozenset({"local-bounded-v1"})
 
@@ -164,14 +233,17 @@ class S3Objects:
         addressed.  Without versioning (no id, or the shared ``null`` id of an
         unversioned or suspended bucket) there is no such identity.
 
-        Durable corruption: a differing body or missing metadata in a read is
-        not proof, because the read itself can be truncated or stripped in
-        transit while the stored generation is intact.  Removal therefore
-        needs the provider's own record of the stored size (HEAD of that
-        exact version) to differ from the expected size, and an independent
-        read of that version to return exactly that many bytes.  Corruption
-        that keeps the size, or any unavailable, inconsistent or unconfirmed
-        answer, abstains and leaves the residue as an honest finding.
+        Durable corruption: a differing body, missing metadata or a short
+        read is not proof, because the read itself can be truncated, ranged or
+        stripped in transit while the stored generation is intact.  Removal
+        needs complete, unambiguous full-version evidence: the provider's
+        metadata for that exact version (HEAD) and an independent read of it
+        (GET) must each be a whole-object 200 answer for that version, agree
+        on one size that differs from the expected size, return exactly that
+        many bytes, and agree with every provider integrity value present
+        (a strong MD5 ETag on both, and any full-object checksum).  If durable
+        corruption cannot be told apart from read damage, this abstains and
+        leaves the residue as an honest finding.
         """
 
         if (
@@ -184,22 +256,17 @@ class S3Objects:
             meta = self.client.head(key, version_id=generation)
         except Exception:
             return
-        stored_size = meta.headers.get("content-length", "")
-        if (
-            meta.status != 200
-            or meta.headers.get("x-amz-version-id") != generation
-            or not _DECIMAL.fullmatch(stored_size)
-            or int(stored_size) == len(body)
-        ):
+        stored_size = _full_version_size(meta, generation)
+        if stored_size is None or stored_size == len(body):
             return
         try:
             own = self.client.get(key, version_id=generation)
         except Exception:
             return
         if (
-            own.status != 200
-            or own.headers.get("x-amz-version-id") != generation
-            or len(own.body) != int(stored_size)
+            _full_version_size(own, generation) != stored_size
+            or len(own.body) != stored_size
+            or not _provider_integrity_matches(meta, own)
         ):
             return
         try:

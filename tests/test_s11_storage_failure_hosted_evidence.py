@@ -894,6 +894,7 @@ class _HttpBucket:
         headers = {
             "x-amz-meta-content-sha256": version["meta"],
             "content-length": str(len(version["body"])),
+            "etag": '"' + hashlib.md5(version["body"], usedforsecurity=False).hexdigest() + '"',
         }
         if self.versioned:
             headers["x-amz-version-id"] = version["id"]
