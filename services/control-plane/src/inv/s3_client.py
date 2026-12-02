@@ -101,7 +101,9 @@ class S3Client:
         self.config = config
         self.transport = transport or UrlLibTransport()
 
-    def _request(self, method, key, body=b"", metadata_digest=None, if_none_match=None, now=None):
+    def _request(
+        self, method, key, body=b"", metadata_digest=None, if_none_match=None, now=None, if_match=None
+    ):
         now = now or datetime.now(timezone.utc)
         parsed = urlsplit(self.config.endpoint)
         host = parsed.netloc
@@ -120,6 +122,8 @@ class S3Client:
             headers["x-amz-meta-content-sha256"] = metadata_digest
         if if_none_match is not None:
             headers["if-none-match"] = if_none_match
+        if if_match is not None:
+            headers["if-match"] = if_match
         headers["authorization"] = _authorization(self.config, method, canonical_uri, headers, body)
         return self.transport.request(method, url, headers, body)
 
@@ -132,8 +136,8 @@ class S3Client:
     def head(self, key):
         return self._request("HEAD", key)
 
-    def delete(self, key):
-        return self._request("DELETE", key)
+    def delete(self, key, if_match=None):
+        return self._request("DELETE", key, if_match=if_match)
 
     def create_bucket(self):
         """Hosted disposable-lane setup helper, not a product data operation."""

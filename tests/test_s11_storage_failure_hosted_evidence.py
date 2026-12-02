@@ -493,6 +493,9 @@ def test_preserved_ambiguous_object_matches_but_product_partial_stays_a_finding(
 
 
 def test_run_46888886589_shape_reimports_as_measured_fail_with_one_finding():
+    # Also the expected hosted shape for the product default: S3Objects.put
+    # abstains from deleting without declared conditional DELETE, so the
+    # success-partial residue stays an honest, unresolved finding.
     def executor(identity):
         if identity == _AMBIGUOUS:
             return _obj04_receipt(identity, *_obj04(identity, 200, b"different-immutable-byte"))
@@ -516,21 +519,3 @@ def test_s3_corruption_case_classifies_obj04_through_both_keys():
     assert "control.get(part_locator)" in source
     assert "control.head(locator)" in source
     assert "provider_loss" in source.split("committedObjectLossCount=")[1].split("partialResidueCount=")[0]
-
-
-def test_expected_post_fix_shape_has_no_finding_and_stays_not_observed():
-    # With the product removing its own corrupt published write, both OBJ-04
-    # rows leave nothing to count, but temp residue is still unobserved for
-    # S3 rows, so the reference cannot be promoted to MEASURED_PASS.
-    def executor(identity):
-        if identity == _AMBIGUOUS:
-            return _obj04_receipt(identity, *_obj04(identity, 200, b"different-immutable-byte"))
-        if identity == _PARTIAL:
-            return _obj04_receipt(identity, *_obj04(identity, 404, b""))
-        return matching_case(identity)
-
-    raw = report(executor)
-    evidence = importer.import_evidence(raw, producer.junit_xml(raw), FakeGit())
-    assert raw["findingCount"] == 0
-    assert evidence["verdict"] == "NOT_OBSERVED"
-    assert evidence["metrics"]["partialResidueCount"] == 0

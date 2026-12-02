@@ -161,49 +161,132 @@ def test_unpublished_put_never_deletes_the_differing_existing_object(outcome):
     assert "DELETE" not in [call[0] for call in client.calls]
 
 
-@pytest.mark.parametrize(
-    "readback",
-    [
-        HttpResponse(200, {"x-amz-meta-content-sha256": SHA}, BODY[:7]),
-        HttpResponse(200, {"x-amz-meta-content-sha256": "0" * 64}, BODY),
-    ],
-    ids=["truncated-body", "metadata-digest"],
-)
-def test_published_put_that_reads_back_differently_removes_its_own_write(readback):
-    client = FakeClient()
-    client.get_response = readback
+def _md5(data):
+    return hashlib.md5(data, usedforsecurity=False).hexdigest()
+
+
+TRUNCATED = BODY[:7]
+CORRUPT_ETAG = f'"{_md5(TRUNCATED)}"'
+INTACT_ETAG = f'"{_md5(BODY)}"'
+
+
+class EvidenceClient(FakeClient):
+    """Fake whose PUT/GET/DELETE answers carry ETags and record If-Match."""
+
+    def __init__(self, put_etag, read_etag, read_body, delete_status=204, read_meta=SHA):
+        super().__init__()
+        self.put_response = HttpResponse(200, {"ETag": put_etag} if put_etag else {}, b"")
+        headers = {"x-amz-meta-content-sha256": read_meta}
+        if read_etag:
+            headers["ETag"] = read_etag
+        self.get_response = HttpResponse(200, headers, read_body)
+        self.delete_response = HttpResponse(delete_status, {}, b"")
+
+    def delete(self, key, if_match=None):
+        self.calls.append(("DELETE", key, if_match))
+        return self.delete_response
+
+
+def conditional(client):
+    return S3Objects("s3-compatible-v1", "product", client, conditional_delete=True)
+
+
+def deletes(client):
+    return [call for call in client.calls if call[0] == "DELETE"]
+
+
+def verify_failure(provider):
     with pytest.raises(DomainError) as error:
-        store(client).put(LOCATOR, BODY, SHA)
+        provider.put(LOCATOR, BODY, SHA)
     assert (error.value.code, error.value.status, error.value.retryable) == ("VERIFY-0010", 422, False)
-    key = LOCATOR
-    assert client.calls == [("PUT", key, BODY, SHA), ("GET", key), ("DELETE", key)]
+
+
+def test_proven_corrupt_generation_is_removed_only_by_a_conditional_delete():
+    client = EvidenceClient(CORRUPT_ETAG, CORRUPT_ETAG, TRUNCATED)
+    verify_failure(conditional(client))
+    assert deletes(client) == [("DELETE", LOCATOR, CORRUPT_ETAG)]
 
 
 @pytest.mark.parametrize(
-    "failure", [HttpResponse(500, {}, b""), OSError("delete transport down")], ids=["500", "raises"]
+    ("put_etag", "read_etag", "read_body", "read_meta"),
+    [
+        # A concurrent writer's verified replacement is read: other generation.
+        pytest.param(CORRUPT_ETAG, INTACT_ETAG, BODY[:-1] + b"?", SHA, id="replacement-generation"),
+        # Intact stored bytes behind a damaged read: the read does not hash to the ETag.
+        pytest.param(INTACT_ETAG, INTACT_ETAG, TRUNCATED, SHA, id="damaged-read-of-intact-bytes"),
+        # The provider reports it stored exactly the bytes sent; only metadata differs.
+        pytest.param(INTACT_ETAG, INTACT_ETAG, BODY, "0" * 64, id="stored-bytes-equal-sent"),
+        pytest.param(None, CORRUPT_ETAG, TRUNCATED, SHA, id="put-without-etag"),
+        pytest.param(CORRUPT_ETAG, None, TRUNCATED, SHA, id="read-without-etag"),
+        pytest.param('W/' + CORRUPT_ETAG, 'W/' + CORRUPT_ETAG, TRUNCATED, SHA, id="weak-etag"),
+        pytest.param('"' + "a" * 32 + '-2"', '"' + "a" * 32 + '-2"', TRUNCATED, SHA, id="multipart-etag"),
+        pytest.param('"' + "b" * 32 + '"', '"' + "b" * 32 + '"', TRUNCATED, SHA, id="non-content-etag"),
+    ],
 )
-def test_failed_cleanup_does_not_mask_the_verification_failure(failure):
-    client = FakeClient()
-    client.get_response = HttpResponse(200, {"x-amz-meta-content-sha256": SHA}, BODY[:7])
-    if isinstance(failure, BaseException):
-        def delete(key):
-            client.calls.append(("DELETE", key))
-            raise failure
-        client.delete = delete
+def test_without_reliable_evidence_the_put_abstains_and_still_fails(put_etag, read_etag, read_body, read_meta):
+    client = EvidenceClient(put_etag, read_etag, read_body, read_meta=read_meta)
+    verify_failure(conditional(client))
+    assert deletes(client) == []
+
+
+def test_without_declared_conditional_delete_the_put_abstains():
+    client = EvidenceClient(CORRUPT_ETAG, CORRUPT_ETAG, TRUNCATED)
+    verify_failure(store(client))
+    assert deletes(client) == []
+
+
+@pytest.mark.parametrize("status", [412, 500, 403])
+def test_a_refused_conditional_delete_leaves_the_failure_unchanged(status):
+    client = EvidenceClient(CORRUPT_ETAG, CORRUPT_ETAG, TRUNCATED, delete_status=status)
+    verify_failure(conditional(client))
+    assert deletes(client) == [("DELETE", LOCATOR, CORRUPT_ETAG)]
+
+
+def test_a_cleanup_transport_error_does_not_mask_the_verification_failure():
+    client = EvidenceClient(CORRUPT_ETAG, CORRUPT_ETAG, TRUNCATED)
+
+    def delete(key, if_match=None):
+        client.calls.append(("DELETE", key, if_match))
+        raise OSError("delete transport down")
+
+    client.delete = delete
+    verify_failure(conditional(client))
+    assert len(deletes(client)) == 1
+
+
+@pytest.mark.parametrize(
+    "read", [HttpResponse(500, {}, b""), HttpResponse(404, {}, b""), OSError("read down")],
+    ids=["500", "404", "raises"],
+)
+def test_an_unavailable_read_stays_retryable_unavailable_and_never_deletes(read):
+    client = EvidenceClient(CORRUPT_ETAG, CORRUPT_ETAG, TRUNCATED)
+    if isinstance(read, BaseException):
+        def get(key):
+            client.calls.append(("GET", key))
+            raise read
+        client.get = get
     else:
-        client.delete_response = failure
+        client.get_response = read
     with pytest.raises(DomainError) as error:
-        store(client).put(LOCATOR, BODY, SHA)
-    assert error.value.code == "VERIFY-0010"
-    assert [call[0] for call in client.calls] == ["PUT", "GET", "DELETE"]
+        conditional(client).put(LOCATOR, BODY, SHA)
+    assert (error.value.code, error.value.retryable) == ("STORE-0001", True)
+    assert deletes(client) == []
+
+
+def test_conditional_delete_must_be_declared_as_a_bool():
+    with pytest.raises(ValueError):
+        S3Objects("s3-compatible-v1", "product", FakeClient(), conditional_delete="yes")
 
 
 class ConditionalStore:
-    """In-memory provider honouring If-None-Match: * that truncates one write."""
+    """In-memory provider enforcing If-None-Match on PUT and If-Match on DELETE."""
 
     def __init__(self, truncate_first):
         self.objects = {}
         self.truncate = truncate_first
+
+    def _etag(self, key):
+        return f'"{_md5(self.objects[key].body)}"'
 
     def put(self, key, body, digest):
         if key in self.objects:
@@ -211,38 +294,91 @@ class ConditionalStore:
         stored = body[:7] if self.truncate else body
         self.truncate = False
         self.objects[key] = HttpResponse(200, {"x-amz-meta-content-sha256": digest}, stored)
-        return HttpResponse(200, {}, b"")
+        return HttpResponse(200, {"ETag": self._etag(key)}, b"")
 
     def get(self, key):
-        return self.objects.get(key, HttpResponse(404, {}, b""))
+        if key not in self.objects:
+            return HttpResponse(404, {}, b"")
+        stored = self.objects[key]
+        return HttpResponse(200, {**stored.headers, "ETag": self._etag(key)}, stored.body)
 
     def head(self, key):
         return HttpResponse(200 if key in self.objects else 404, {}, b"")
 
-    def delete(self, key):
+    def delete(self, key, if_match=None):
+        if key in self.objects and if_match is not None and if_match != self._etag(key):
+            return HttpResponse(412, {}, b"")
         self.objects.pop(key, None)
         return HttpResponse(204, {}, b"")
 
 
-def test_a_retry_after_a_corrupt_published_write_succeeds():
-    provider = store(ConditionalStore(truncate_first=True))
-    with pytest.raises(DomainError) as error:
-        provider.put(LOCATOR, BODY, SHA)
-    assert error.value.code == "VERIFY-0010"
+def test_a_retry_succeeds_once_a_proven_corrupt_generation_is_removed():
+    provider = conditional(ConditionalStore(truncate_first=True))
+    verify_failure(provider)
     assert not provider.exists(LOCATOR)
     provider.put(LOCATOR, BODY, SHA)
     assert provider.get(LOCATOR, SHA, len(BODY)) == BODY
 
 
+def test_without_conditional_delete_the_corrupt_residue_stays_and_blocks_a_retry():
+    # Abstaining is the honest default: the residue is left for the caller to
+    # report and the retry is refused rather than silently papered over.
+    client = ConditionalStore(truncate_first=True)
+    provider = store(client)
+    verify_failure(provider)
+    assert client.objects[LOCATOR].body == TRUNCATED
+    with pytest.raises(DomainError) as error:
+        provider.put(LOCATOR, BODY, SHA)
+    assert error.value.code == "STORE-0005"
+
+
+def test_a_replacement_written_after_the_read_survives_the_conditional_delete():
+    client = ConditionalStore(truncate_first=True)
+    provider = conditional(client)
+    original_get = client.get
+
+    def get_then_replace(key):
+        observed = original_get(key)
+        # Another actor removes the corrupt object and publishes verified bytes
+        # between this request's read and its cleanup.
+        client.objects.pop(key)
+        client.objects[key] = HttpResponse(200, {"x-amz-meta-content-sha256": SHA}, BODY)
+        return observed
+
+    client.get = get_then_replace
+    verify_failure(provider)
+    assert client.objects[LOCATOR].body == BODY
+
+
 def test_an_existing_object_survives_a_conflicting_put_in_the_conditional_store():
     client = ConditionalStore(truncate_first=False)
-    provider = store(client)
+    provider = conditional(client)
     provider.put(LOCATOR, BODY, SHA)
     different = b"a different immutable byte string"
     with pytest.raises(DomainError) as error:
         provider.put(LOCATOR, different, hashlib.sha256(different).hexdigest())
     assert error.value.code == "STORE-0005"
     assert provider.get(LOCATOR, SHA, len(BODY)) == BODY
+
+
+def test_delete_signs_the_if_match_precondition():
+    calls = []
+
+    class Transport:
+        def request(self, method, url, headers, body):
+            calls.append((method, dict(headers)))
+            return HttpResponse(204, {}, b"")
+
+    client = S3Client(
+        S3Config("https://objects.example", "bucket", "AKIDEXAMPLE", "secret", "us-east-1"),
+        transport=Transport(),
+    )
+    client.delete("a/b", if_match=CORRUPT_ETAG)
+    client.delete("a/b")
+    (_, conditional_headers), (_, plain_headers) = calls
+    assert conditional_headers["if-match"] == CORRUPT_ETAG
+    assert "if-match;" in conditional_headers["authorization"] or "if-match," in conditional_headers["authorization"]
+    assert "if-match" not in plain_headers
 
 
 @pytest.mark.parametrize("damage", ["body", "metadata", "size"])
