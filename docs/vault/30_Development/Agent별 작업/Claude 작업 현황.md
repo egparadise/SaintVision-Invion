@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.184"
+version: "1.2.185"
 status: "review"
 author: "Claude"
-updated: "2026-12-03T00:03:54+09:00"
+updated: "2026-12-03T00:18:20+09:00"
 
 
 
@@ -12,6 +12,21 @@ updated: "2026-12-03T00:03:54+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-03 6ad7cf23 보류, provider 증명 truncation에서만 자기 version 제거 8ad63602 (Claude 직접 기록)
+
+- **작업** (task_86fa065446f4): 6ad7cf23을 보류하고, 검토된 base 2ce05079 위 `agent/claude/obj04-version-proof`에서 고쳤다. signed Content-MD5와 승인된 temp residue observer는 그대로다. producer 변경은 fixture header 한 줄뿐이다.
+- **결함**: 6ad7cf23은 exact-version GET이 다르면 자기 version을 지웠다. 그래서 GET이 전송 중 잘리거나 digest metadata가 빠지면 온전한 generation을 삭제했다. read는 durable 손상의 독립 증명이 아니다.
+- **수정 8ad63602**: 제거에는 세 조건이 모두 필요하다.
+  - create-only PUT의 2xx 응답에 null이 아닌 구체적 version id가 있다.
+  - 그 version의 provider 저장 크기(HEAD ?versionId, version 확인, canonical Content-Length)가 기대 크기와 다르다.
+  - 그 version을 따로 GET하면 정확히 그 크기의 bytes가 온다.
+  그때만 그 version 하나를 지운다. 같은 크기 손상, metadata 누락·불일치, read 손상, 불가·미확인 응답, unversioned·suspended bucket은 모두 지우지 않고 residue를 정직한 finding으로 남긴다. VERIFY-0010/422는 항상 낸다.
+- **검증 증거**:
+  - 회귀 2건: 잘린 exact-version GET, digest metadata 누락. 두 경우 모두 온전한 generation이 남고, read가 정상화되면 검증되며 idempotent replay가 된다. 6ad7cf23 규칙을 되살리면 둘 다 실패한다.
+  - mutant 15/15 kill(Content-MD5 제거 mutant 포함). 대상 2개 파일 173 통과. 관련 1189 통과, 28 skip.
+  - 자동 실행 Portal harness run 46912809407은 취소했다.
+- **다음 첫 행동/담당**: Codex가 8ad63602를 독립 검토한다. hosted bucket은 여전히 unversioned라 success-partial은 MEASURED_FAIL로 남는다. versioning 계약 결정은 Codex 몫이다. merge·배포는 하지 않았다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-03 OBJ-04 success-partial을 S3 exact version 회수로 해결 시도 6ad7cf23 (Claude 직접 기록)
 
