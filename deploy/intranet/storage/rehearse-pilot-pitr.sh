@@ -254,6 +254,9 @@ mc_container \
 cmp "$RUN_DIR/source-sha256.txt" "$RUN_DIR/download-sha256.txt" >/dev/null || fail 'downloaded backup or WAL differs from uploaded bytes'
 
 cp -a "$DOWNLOAD/backups/base-$RUN_ID" "$RESTORE"
+# Object storage does not carry POSIX modes: the downloaded base backup comes
+# back 0755, and PostgreSQL refuses a data directory that is not 0700/0750.
+chmod 700 "$RESTORE"
 cat >> "$RESTORE/postgresql.auto.conf" <<EOF
 restore_command = 'cp /wal/%f %p'
 recovery_target_time = '$TARGET_TIME UTC'

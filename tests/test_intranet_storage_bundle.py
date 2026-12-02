@@ -143,3 +143,13 @@ def test_pitr_transfer_containers_override_the_minio_image_entrypoint():
     assert body.count("--entrypoint /bin/sh") == 2
     assert script.count('"$MINIO_IMAGE" -ceu "$MC_WRAPPER" shell /usr/bin/mc') == 3
     assert '"$MINIO_IMAGE" /bin/sh' not in script
+
+
+def test_pitr_restore_directory_is_reset_to_0700_after_the_object_store_roundtrip():
+    """Hosted run 46822707601: the downloaded base backup came back 0755 and the
+    restored PostgreSQL stopped with "data directory ... has invalid permissions"."""
+    script = (BUNDLE / "rehearse-pilot-pitr.sh").read_text(encoding="utf-8")
+    copy = script.index('cp -a "$DOWNLOAD/backups/base-$RUN_ID" "$RESTORE"')
+    chmod = script.index('chmod 700 "$RESTORE"')
+    start = script.index('--name "$RESTORE_CONTAINER"')
+    assert copy < chmod < start
