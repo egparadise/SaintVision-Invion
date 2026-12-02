@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.178"
+version: "1.2.179"
 status: "review"
 author: "Claude"
-updated: "2026-12-02T20:59:27+09:00"
+updated: "2026-12-02T22:16:19+09:00"
 
 
 
@@ -12,6 +12,26 @@ updated: "2026-12-02T20:59:27+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-02 S01-ST·S05 정본 lane과 903c261f receipt 대응 (Claude 직접 기록)
+
+- **작업** (task_95dfc3a5a796): 48 task 재채점 v1.21.1의 정본 행(S01-ST 75, S05-FE 75, S05-BE 75, S05-DB 75, S05-ST 50)을 integration 903c261f의 기존 receipt에 대응시켰다. 물리 설비는 건드리지 않았고 채점은 바꾸지 않았다.
+- **결속 시험 receipt (exact SHA, Codex dispatch run 재사용)**: hosted JUnit pass 수가 903c261f 로컬 collect 수와 같고 skip은 0이다.
+  - Core 46879425552, Backend 46879414842(3.12와 3.14).
+  - S01-ST: preflight 65, roundtrip verifier 20, storage bundle 32.
+  - S05-BE: test_placement 14(Core), response contract 24.
+  - S05-DB: lock budget 15, lock_wait_real_pg 11.
+  - S05-ST: model_locality 26.
+  - S05-FE: Frontend 46879542571에서 placement-explain 8, placement-simulator 11.
+- **S01 storage**: s01-storage-roundtrip artifact가 PASS이고 codeSha는 903c261f다.
+- **PITR**: Codex의 PITR rehearsal 46889263686(903c261f)이 7 leg expectation을 모두 MET했다. pass는 24/24, RTO 2.47 s, RPO null이다. 재사용했고 반복하지 않았다.
+- **이어지지 않는 receipt**: S05 legacy staircase(36362386530 at 3a1790ff, 36363327477 at 0892f8e8) 이후 197caef5가 placement 잠금 경로(`lock_resources`, `_locked_fit`)를 바꿨고, 903c261f에는 staircase run이 없다.
+- **남은 disposable 검사**: 위 staircase 재실행 1건뿐이다. hosted dispatch(Codex 소유)나 로컬 PostgreSQL이 필요한데, 이 PC에는 PostgreSQL이 없고 Docker는 금지다.
+- **외부 gate**:
+  - S01-ST: G-20, 사용자 결정 U1/U5/U6, 운영 PITR(HBA 규칙, archive_mode, 실 장애 RPO, 별도 장애 영역 매체).
+  - S05-FE·S05-BE·S05-DB: G-19.
+  - S05-ST: G-19와 G-24. AC-11 축 `physical-five-node-ac05-placement-load`는 설계상 absent다.
+- **다음 첫 행동/담당**: Codex가 903c261f에서 `s05-legacy-staircase.yml` workflow_dispatch로 staircase를 다시 실행할지 결정한다. merge·배포는 하지 않았다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-02 AC-11 long-soak 기준·receipt 감사와 archive flag drift 수정 3f3939b9 (Claude 직접 기록)
 
