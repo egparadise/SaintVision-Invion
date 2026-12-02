@@ -16,7 +16,7 @@ from contextlib import contextmanager
 from typing import Any
 
 from fastapi import Depends, Header, Request
-from sqlalchemy import text
+from sqlalchemy import delete, text
 from sqlalchemy.orm import Session
 
 from ..config import Settings
@@ -164,6 +164,7 @@ def request_digest(payload: Any) -> str:
 def replay_or_reserve(
     session: Session,
     *,
+    key_lock_held: bool,
     principal: Principal,
     endpoint: str,
     idempotency_key: str | None,
@@ -176,7 +177,8 @@ def replay_or_reserve(
 
     The same key with a *different* body is a conflict, not a replay: silently
     returning the first response would hide that the caller sent something else
-    (ADR-007).
+    (ADR-007). An expired generation is a miss. Only a caller holding the
+    matching transaction-scoped key lock may retire it for replacement.
     """
     if idempotency_key is None:
         return None
@@ -196,6 +198,15 @@ def replay_or_reserve(
         .one_or_none()
     )
     if existing is None:
+        return None
+    if now > existing.expires_at:
+        # The exact expiry instant is still in the replay window. Under the
+        # per-key lock, retire only the expired generation before reusing it.
+        # A concurrent sweep may already have removed that same record.
+        if key_lock_held:
+            session.execute(
+                delete(IdempotencyRecord).where(IdempotencyRecord.record_id == existing.record_id)
+            )
         return None
     if existing.request_sha256 != digest:
         raise InvError(
@@ -272,6 +283,7 @@ def optional_idempotent_write(
             )
         replay = replay_or_reserve(
             session,
+            key_lock_held=idempotency_key is not None,
             principal=principal,
             endpoint=endpoint,
             idempotency_key=idempotency_key,

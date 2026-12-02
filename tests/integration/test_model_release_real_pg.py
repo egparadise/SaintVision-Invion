@@ -766,6 +766,8 @@ def test_113_F1_a_lost_response_replays_while_the_kernel_is_unavailable_and_a_co
         first = client.post(_path(mine), json=DECLARATION, headers=_headers("k-lost"))
         assert first.status_code == 200, first.text
         client.app.state.model_commitment_fetcher = broken
+        expiry = frozen_now + dt.timedelta(seconds=client.app.state.settings.idempotency_ttl_seconds)
+        client.app.state.clock = lambda: expiry
         retry = client.post(_path(mine), json=DECLARATION, headers=_headers("k-lost"))
         conflict = client.post(
             _path(mine), json={**DECLARATION, "classification": "internal"}, headers=_headers("k-lost")
@@ -777,4 +779,22 @@ def test_113_F1_a_lost_response_replays_while_the_kernel_is_unavailable_and_a_co
     assert calls["n"] == 0                                    # the kernel was never asked
     assert len(_mirror_intents(owner_engine, mine["version_id"])) == 1
     assert _release_audits(owner_engine) == [mine["version_id"]]
-    assert len(_ledger(owner_engine, tenant_a)) == 1
+    def generation():
+        with owner_engine.connect() as connection:
+            return connection.execute(
+                text("SELECT record_id, expires_at, request_sha256, response_body "
+                     "FROM idempotency_records WHERE tenant_id = :tenant AND idempotency_key = :key"),
+                {"tenant": tenant_a, "key": "k-lost"},
+            ).one()
+
+    original = generation()
+    assert original.expires_at == expiry
+    with _client(
+        app_engine, tenant_id=tenant_a, user_id=mine["user_id"],
+        now=expiry + dt.timedelta(microseconds=1), observation=None,
+    ) as client:
+        client.app.state.model_commitment_fetcher = broken
+        unavailable = client.post(_path(mine), json=DECLARATION, headers=_headers("k-lost"))
+    assert unavailable.status_code == 503
+    assert calls["n"] == 1
+    assert generation() == original
