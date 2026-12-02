@@ -242,6 +242,49 @@ def main() -> int:
 
         # Add incomplete multipart upload while stray key is present
         upload_id = _create_multipart_upload(config, incomplete_key)
+        diag_info = {}
+        for label, qp in [
+            ("no_prefix", {"uploads": ""}),
+            ("no_trailing_slash", {"uploads": "", "prefix": run_prefix}),
+            ("with_trailing_slash", {"uploads": "", "prefix": f"{run_prefix}/"}),
+            ("exact_key_prefix", {"uploads": "", "prefix": incomplete_key}),
+        ]:
+            r = observer_mod._signed_readonly_bucket_query(config, qp)
+            diag_info[f"before_part_{label}"] = {
+                "status": None if r is None else r.status,
+                "xml": "" if r is None else r.body.decode("utf-8", errors="replace"),
+            }
+        find_res = subprocess.run(
+            ["docker", "exec", "saintvision-s11-storage-minio", "find", "/data/.minio.sys/multipart", "-maxdepth", "4"],
+            capture_output=True, text=True, timeout=10,
+        )
+        diag_info["before_part_fs"] = find_res.stdout.splitlines()[:20]
+        # Now upload part 1 and re-query
+        p1_status, _ = _signed_s3_query_request(
+            config, "PUT", incomplete_key, f"partNumber=1&uploadId={quote(upload_id, safe='-_.~')}", b"part1-bytes-1234"
+        )
+        diag_info["part1_put_status"] = p1_status
+        for label, qp in [
+            ("no_prefix", {"uploads": ""}),
+            ("with_trailing_slash", {"uploads": "", "prefix": f"{run_prefix}/"}),
+        ]:
+            r = observer_mod._signed_readonly_bucket_query(config, qp)
+            diag_info[f"after_part_{label}"] = {
+                "status": None if r is None else r.status,
+                "xml": "" if r is None else r.body.decode("utf-8", errors="replace"),
+            }
+        mc_inc_bucket = observer_mod._run_mc_readonly(
+            "saintvision-s11-storage-minio",
+            observer_mod._mc_host_env(config),
+            ("/usr/bin/mc", "ls", "--incomplete", "--recursive", "--json", f"s11/{config.bucket}"),
+        )
+        diag_info["after_part_mc_bucket"] = {
+            "rc": None if mc_inc_bucket is None else mc_inc_bucket.returncode,
+            "stdout": "" if mc_inc_bucket is None else mc_inc_bucket.stdout.decode("utf-8", errors="replace"),
+            "stderr": "" if mc_inc_bucket is None else mc_inc_bucket.stderr.decode("utf-8", errors="replace"),
+        }
+        print("=== MINIO MULTIPART DIAGNOSTIC ===")
+        print(json.dumps(diag_info, indent=2))
         record_stage(
             "03_stray_and_incomplete_together",
             2,
