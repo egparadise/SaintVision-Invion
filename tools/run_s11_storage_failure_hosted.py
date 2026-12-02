@@ -21,6 +21,7 @@ import sys
 import threading
 import time
 from typing import Any, Callable
+from urllib.parse import quote, unquote, urlsplit
 from uuid import uuid4
 import xml.etree.ElementTree as ET
 
@@ -259,6 +260,13 @@ _S3_ENV = (
     "INV_OBJECT_STORE_SECRET_ACCESS_KEY",
     "INV_OBJECT_STORE_REGION",
 )
+_MINIO_CONTAINER_NAME = "saintvision-s11-storage-minio"
+_MINIO_CONTAINER_LABEL = "ai.saintvision.s11-storage-minio"
+_RUN_OWNER_RE = re.compile(r"^[0-9]+(?:-[0-9]+)?$")
+_BUCKET_SEGMENT_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_READONLY_MC_SUBCOMMANDS = frozenset({"stat", "ls"})
+_MAX_ENUMERATED_ENTRIES = 1000
 
 
 def _surface(exc: BaseException | None) -> dict[str, Any]:
@@ -421,12 +429,262 @@ def obj04_residue(
     raise ValueError(f"not an OBJ-04 S3 case: {identity}")
 
 
-def _s3_corruption_case(identity: str, env) -> dict[str, Any]:
+def _mc_host_env(config: S3Config) -> str | None:
+    """Build a loopback-only ``MC_HOST_s11`` value for the owned MinIO fixture."""
+
+    parsed = urlsplit(config.endpoint)
+    if (
+        parsed.scheme not in {"http", "https"}
+        or parsed.hostname not in _LOOPBACK_HOSTS
+        or parsed.path not in {"", "/"}
+        or parsed.query
+        or parsed.fragment
+        or not config.access_key
+        or not config.secret_key
+        or not _BUCKET_SEGMENT_RE.fullmatch(config.bucket)
+    ):
+        return None
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    user = quote(config.access_key, safe="")
+    secret = quote(config.secret_key, safe="")
+    return f"{parsed.scheme}://{user}:{secret}@127.0.0.1:{port}"
+
+
+def _verify_owned_minio_container(
+    container: str,
+    owner: str,
+    *,
+    docker_runner: Callable[..., subprocess.CompletedProcess[bytes]] | None = None,
+) -> bool:
+    """Confirm the disposable MinIO container is running and owned by this run."""
+
+    if not container or not _RUN_OWNER_RE.fullmatch(owner):
+        return False
+    run_docker = docker_runner or _docker
+    try:
+        inspected = run_docker("inspect", container, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if inspected.returncode != 0:
+        return False
+    try:
+        documents = json.loads(inspected.stdout.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return False
+    if not isinstance(documents, list) or len(documents) != 1 or not isinstance(documents[0], dict):
+        return False
+    doc = documents[0]
+    state = doc.get("State")
+    labels = doc.get("Config", {}).get("Labels") if isinstance(doc.get("Config"), dict) else None
+    return (
+        isinstance(state, dict)
+        and state.get("Running") is True
+        and isinstance(labels, dict)
+        and labels.get(_MINIO_CONTAINER_LABEL) == owner
+    )
+
+
+def _run_mc_readonly(
+    container: str,
+    mc_host: str,
+    args: tuple[str, ...],
+) -> subprocess.CompletedProcess[bytes] | None:
+    """Execute one allowlisted read-only ``/usr/bin/mc`` query inside the owned MinIO container.
+
+    Credentials are forwarded via ``docker exec -e MC_HOST_s11`` (without
+    embedding the secret in process ``argv``) and never persisted to disk.
+    """
+
+    if len(args) < 2 or args[0] != "/usr/bin/mc" or args[1] not in _READONLY_MC_SUBCOMMANDS:
+        raise ValueError("fixture observer permits only read-only mc stat/ls queries")
+    env = dict(os.environ)
+    env["MC_HOST_s11"] = mc_host
+    try:
+        return subprocess.run(
+            ["docker", "exec", "-e", "HOME=/tmp", "-e", "MC_HOST_s11", container, *args],
+            capture_output=True,
+            timeout=20,
+            env=env,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _parse_mc_ls_json(
+    stdout: bytes,
+    *,
+    bucket: str,
+    run_prefix: str,
+    allow_empty: bool,
+) -> tuple[set[str], int] | None:
+    """Parse ``mc ls --json`` NDJSON strictly; return ``None`` on any incomplete or malformed stream."""
+
+    try:
+        text = stdout.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    lines = [line for line in text.splitlines() if line.strip()]
+    if len(lines) > _MAX_ENUMERATED_ENTRIES:
+        return None
+    if not lines:
+        return (set(), 0) if allow_empty else None
+    bucket_prefix = f"/{bucket}/"
+    scope_prefix = f"{run_prefix}/"
+    keys: set[str] = set()
+    file_entries = 0
+    for line in lines:
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(entry, dict) or entry.get("status") != "success":
+            return None
+        if entry.get("isTruncated") is True or entry.get("truncated") is True:
+            return None
+        entry_type = entry.get("type")
+        if entry_type == "folder":
+            continue
+        if entry_type != "file":
+            return None
+        raw_key = entry.get("key")
+        if (
+            not isinstance(raw_key, str)
+            or not raw_key
+            or raw_key.startswith("/")
+            or raw_key.endswith("/")
+            or ".." in raw_key.split("/")
+        ):
+            return None
+        raw_url = entry.get("url")
+        if isinstance(raw_url, str) and raw_url:
+            url_path = unquote(urlsplit(raw_url).path)
+            if not url_path.startswith(bucket_prefix):
+                return None
+            base_rel = url_path[len(bucket_prefix):]
+            if base_rel == "":
+                full_key = raw_key
+            elif base_rel.endswith("/"):
+                full_key = f"{base_rel}{raw_key}"
+            elif base_rel.endswith(raw_key):
+                full_key = base_rel
+            else:
+                full_key = f"{base_rel}/{raw_key}"
+        else:
+            full_key = raw_key if raw_key.startswith(scope_prefix) else f"{scope_prefix}{raw_key}"
+        if not full_key.startswith(scope_prefix) or ".." in full_key.split("/"):
+            return None
+        keys.add(full_key)
+        file_entries += 1
+    return keys, file_entries
+
+
+def observe_s3_temp_residue(
+    config: S3Config,
+    *,
+    owner: str,
+    run_prefix: str,
+    allowed_keys: set[str] | frozenset[str],
+    expected_present_keys: set[str] | frozenset[str],
+    container: str | None = None,
+    docker_runner: Callable[..., subprocess.CompletedProcess[bytes]] | None = None,
+    mc_runner: Callable[[str, str, tuple[str, ...]], subprocess.CompletedProcess[bytes] | None] | None = None,
+) -> int | None:
+    """Measure temporary/staging S3 residue in the run's owned disposable MinIO fixture.
+
+    Reuses ``/usr/bin/mc`` bundled in the pinned MinIO image via read-only
+    ``stat`` and ``ls`` calls scoped strictly to ``run_prefix``.  Counts:
+
+    * objects under ``run_prefix/`` outside ``allowed_keys`` (stray/temp keys
+      or leaked objects from earlier cases in the same run), plus
+    * incomplete multipart uploads under ``run_prefix/``.
+
+    Returns ``None`` (preserving unobserved/unknown status) on any ownership
+    mismatch, non-loopback endpoint, command failure, non-empty stderr,
+    malformed/truncated NDJSON, out-of-scope entry, or missing positive anchor
+    key from ``expected_present_keys``.
+    """
+
+    if not _RUN_OWNER_RE.fullmatch(owner) or run_prefix != f"s11-hosted/{owner}":
+        return None
+    scope_prefix = f"{run_prefix}/"
+    allowed = frozenset(allowed_keys)
+    expected_present = frozenset(expected_present_keys)
+    if not expected_present.issubset(allowed) or any(not key.startswith(scope_prefix) for key in allowed):
+        return None
+    mc_host = _mc_host_env(config)
+    if mc_host is None:
+        return None
+    target_container = container or os.environ.get("INV_S11_MINIO_CONTAINER") or _MINIO_CONTAINER_NAME
+    if not _verify_owned_minio_container(target_container, owner, docker_runner=docker_runner):
+        return None
+    run_mc = mc_runner or _run_mc_readonly
+
+    # 1. Confirm bucket reachability and authorization through the same alias.
+    stat_result = run_mc(target_container, mc_host, ("/usr/bin/mc", "stat", "--json", f"s11/{config.bucket}"))
+    if stat_result is None or stat_result.returncode != 0 or stat_result.stderr.strip():
+        return None
+    try:
+        stat_lines = [line for line in stat_result.stdout.decode("utf-8").splitlines() if line.strip()]
+        if not stat_lines:
+            return None
+        for line in stat_lines:
+            doc = json.loads(line)
+            if not isinstance(doc, dict) or doc.get("status") != "success":
+                return None
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+
+    target_prefix = f"s11/{config.bucket}/{scope_prefix}"
+
+    # 2. Enumerate all objects under the run-scoped prefix and verify positive anchors.
+    objects_result = run_mc(
+        target_container,
+        mc_host,
+        ("/usr/bin/mc", "ls", "--recursive", "--json", target_prefix),
+    )
+    if objects_result is None or objects_result.returncode != 0 or objects_result.stderr.strip():
+        return None
+    parsed_objects = _parse_mc_ls_json(
+        objects_result.stdout,
+        bucket=config.bucket,
+        run_prefix=run_prefix,
+        allow_empty=not expected_present,
+    )
+    if parsed_objects is None:
+        return None
+    observed_keys, _ = parsed_objects
+    if not expected_present.issubset(observed_keys):
+        return None
+    stray_objects = len(observed_keys - allowed)
+
+    # 3. Enumerate incomplete multipart uploads under the run-scoped prefix.
+    incomplete_result = run_mc(
+        target_container,
+        mc_host,
+        ("/usr/bin/mc", "ls", "--incomplete", "--recursive", "--json", target_prefix),
+    )
+    if incomplete_result is None or incomplete_result.returncode != 0 or incomplete_result.stderr.strip():
+        return None
+    parsed_incomplete = _parse_mc_ls_json(
+        incomplete_result.stdout,
+        bucket=config.bucket,
+        run_prefix=run_prefix,
+        allow_empty=True,
+    )
+    if parsed_incomplete is None:
+        return None
+    _, incomplete_uploads = parsed_incomplete
+
+    return stray_objects + incomplete_uploads
+
+
+def _s3_corruption_case(identity: str, env, *, owner: str) -> dict[str, Any]:
     from inv.snapshots import SnapshotStore
 
     config = _s3_config()
     control = S3Client(config)
-    prefix = "s11-hosted/" + uuid4().hex
+    run_prefix = f"s11-hosted/{owner}"
+    prefix = f"{run_prefix}/{uuid4().hex}"
     counting = _CountingTransport()
     provider = S3Objects("s3-compatible-v1", prefix, S3Client(config, transport=counting))
     store = SnapshotStore(env.db, provider)
@@ -440,9 +698,10 @@ def _s3_corruption_case(identity: str, env) -> dict[str, Any]:
     ready_before = 0
     ready_after = 0
     partial_residue: int | None = None
+    temp_residue: int | None = None
     provider_loss: int | None = 0
-    with psycopg.connect(env.owner) as owner:
-        _set_budget(owner, env.tenant, env.project, 1024 * 1024)
+    with psycopg.connect(env.owner) as db_owner:
+        _set_budget(db_owner, env.tenant, env.project, 1024 * 1024)
     before = _count_storage_rows(env)
     try:
         store.begin(env.tenant, env.project, object_id, digest, len(body))
@@ -508,20 +767,49 @@ def _s3_corruption_case(identity: str, env) -> dict[str, Any]:
         # A finalized object's retained part is an intentional reconciliation
         # source (snapshots.py), not a failed-upload residue.  Only uploading
         # rows are classified, and OBJ-04 rows by who wrote the surviving bytes.
+        expected_present: set[str] | None = None
         if ready_after:
             partial_residue = 0
+            canonical_status = control.head(locator).status
+            part_status = control.head(part_locator).status
+            if canonical_status in {200, 404} and part_status in {200, 404}:
+                expected_present = (
+                    ({locator} if canonical_status == 200 else set())
+                    | ({part_locator} if part_status == 200 else set())
+                )
         elif "transport" in locals():
             part = control.get(part_locator)
+            canonical_status = control.head(locator).status
             partial_residue, provider_loss = obj04_residue(
                 identity,
                 body=body,
                 alternate=alternate,
                 part_status=part.status,
                 part_body=part.body,
-                canonical_status=control.head(locator).status,
+                canonical_status=canonical_status,
             )
+            if part.status in {200, 404} and canonical_status in {200, 404}:
+                expected_present = (
+                    ({part_locator} if part.status == 200 else set())
+                    | ({locator} if canonical_status == 200 else set())
+                )
         else:
-            partial_residue = int(control.head(part_locator).status == 200)
+            canonical_status = control.head(locator).status
+            part_status = control.head(part_locator).status
+            partial_residue = int(part_status == 200) if part_status in {200, 404} else None
+            if canonical_status in {200, 404} and part_status in {200, 404}:
+                expected_present = (
+                    ({locator} if canonical_status == 200 else set())
+                    | ({part_locator} if part_status == 200 else set())
+                )
+        if expected_present is not None:
+            temp_residue = observe_s3_temp_residue(
+                config,
+                owner=owner,
+                run_prefix=run_prefix,
+                allowed_keys={locator, part_locator},
+                expected_present_keys=expected_present,
+            )
     finally:
         residue = _delete_control(control, locator) + _delete_control(control, part_locator)
     after = _count_storage_rows(env)
@@ -536,7 +824,7 @@ def _s3_corruption_case(identity: str, env) -> dict[str, Any]:
             None if provider_loss is None else max(0, ready_before - ready_after) + provider_loss
         ),
         partialResidueCount=partial_residue,
-        tempResidueCount=None,
+        tempResidueCount=temp_residue,
         cleanupResidueCount=residue,
         providerPutCount=counting.put_count + int("transport" in locals()),
     )
@@ -863,7 +1151,7 @@ def _archive_case(identity: str, *, image: str, owner: str) -> dict[str, Any]:
 
 def execute_case(identity: str, env, *, archive_image: str, owner: str) -> dict[str, Any]:
     if identity.startswith(("OBJ-",)):
-        return _s3_corruption_case(identity, env)
+        return _s3_corruption_case(identity, env, owner=owner)
     if identity.startswith("CAP-01/"):
         return _quota_case(identity, env)
     if identity.startswith("CAP-02/"):

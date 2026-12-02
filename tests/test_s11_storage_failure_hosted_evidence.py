@@ -519,3 +519,252 @@ def test_s3_corruption_case_classifies_obj04_through_both_keys():
     assert "control.get(part_locator)" in source
     assert "control.head(locator)" in source
     assert "provider_loss" in source.split("committedObjectLossCount=")[1].split("partialResidueCount=")[0]
+    assert "observe_s3_temp_residue(" in source
+    assert "tempResidueCount=temp_residue" in source
+
+
+_OBSERVER_OWNER = "46897001230-1"
+_OBSERVER_BUCKET = "saintvision-s11-storage-ci"
+_OBSERVER_RUN_PREFIX = f"s11-hosted/{_OBSERVER_OWNER}"
+_OBSERVER_LOCATOR = (
+    f"{_OBSERVER_RUN_PREFIX}/case1/v1/tenants/aaaaaaaa-1111-4111-8111-111111111111/"
+    "projects/proj1/objects/22222222-2222-4222-8222-222222222222"
+)
+_OBSERVER_PART = (
+    f"{_OBSERVER_RUN_PREFIX}/case1/v1/tenants/aaaaaaaa-1111-4111-8111-111111111111/"
+    "projects/proj1/objects/33333333-3333-4333-8333-333333333333"
+)
+
+
+def _observer_config(endpoint: str = "http://127.0.0.1:9000"):
+    return producer.S3Config(
+        endpoint=endpoint,
+        bucket=_OBSERVER_BUCKET,
+        access_key="s11-storage-ci",
+        secret_key="s11-storage-ci-only",
+        region="us-east-1",
+    )
+
+
+def _completed(stdout: bytes = b"", stderr: bytes = b"", returncode: int = 0):
+    import subprocess
+
+    return subprocess.CompletedProcess(["mock"], returncode, stdout, stderr)
+
+
+def _owned_docker(owner: str = _OBSERVER_OWNER, running: bool = True, returncode: int = 0):
+    payload = json.dumps([
+        {
+            "State": {"Running": running},
+            "Config": {"Labels": {producer._MINIO_CONTAINER_LABEL: owner}},
+        }
+    ]).encode("utf-8")
+    return lambda *args, **kwargs: _completed(stdout=payload, returncode=returncode)
+
+
+def _mc_json_lines(*entries: dict) -> bytes:
+    return "".join(json.dumps(entry) + "\n" for entry in entries).encode("utf-8")
+
+
+def _mc_file_entry(full_key: str, *, base_url: str | None = None, status: str = "success", **extra) -> dict:
+    if base_url is None:
+        base_url = f"http://127.0.0.1:9000/{_OBSERVER_BUCKET}/{_OBSERVER_RUN_PREFIX}/"
+    rel = full_key.removeprefix(f"{_OBSERVER_RUN_PREFIX}/")
+    return {"status": status, "type": "file", "key": rel, "url": base_url, **extra}
+
+
+def _fake_mc(
+    *,
+    stat_res=None,
+    objects_res=None,
+    incomplete_res=None,
+    calls: list | None = None,
+):
+    stat_default = _completed(stdout=_mc_json_lines({"status": "success", "type": "folder", "name": _OBSERVER_BUCKET}))
+    obj_default = _completed(
+        stdout=_mc_json_lines(
+            _mc_file_entry(_OBSERVER_LOCATOR),
+            _mc_file_entry(_OBSERVER_PART),
+        )
+    )
+    inc_default = _completed(stdout=b"")
+
+    def runner(container, mc_host, args):
+        if calls is not None:
+            calls.append((container, mc_host, args))
+        if args[:2] == ("/usr/bin/mc", "stat"):
+            return stat_default if stat_res is None else stat_res
+        if "--incomplete" in args:
+            return inc_default if incomplete_res is None else incomplete_res
+        return obj_default if objects_res is None else objects_res
+
+    return runner
+
+
+def test_observe_s3_temp_residue_counts_zero_for_clean_run_scoped_inventory():
+    calls = []
+    observed = producer.observe_s3_temp_residue(
+        _observer_config(),
+        owner=_OBSERVER_OWNER,
+        run_prefix=_OBSERVER_RUN_PREFIX,
+        allowed_keys={_OBSERVER_LOCATOR, _OBSERVER_PART},
+        expected_present_keys={_OBSERVER_LOCATOR, _OBSERVER_PART},
+        docker_runner=_owned_docker(),
+        mc_runner=_fake_mc(calls=calls),
+    )
+    assert observed == 0
+    assert [args[:2] for _, _, args in calls] == [
+        ("/usr/bin/mc", "stat"),
+        ("/usr/bin/mc", "ls"),
+        ("/usr/bin/mc", "ls"),
+    ]
+    assert all(f"{_OBSERVER_BUCKET}/{_OBSERVER_RUN_PREFIX}/" in args[-1] for _, _, args in calls[1:])
+
+
+def test_observe_s3_temp_residue_counts_stray_objects_and_incomplete_uploads():
+    stray = f"{_OBSERVER_RUN_PREFIX}/case0/v1/tenants/t/projects/p/objects/tmp-stray"
+    incomplete_a = f"{_OBSERVER_RUN_PREFIX}/case1/v1/tenants/t/projects/p/objects/multipart-a"
+    observed = producer.observe_s3_temp_residue(
+        _observer_config(),
+        owner=_OBSERVER_OWNER,
+        run_prefix=_OBSERVER_RUN_PREFIX,
+        allowed_keys={_OBSERVER_LOCATOR, _OBSERVER_PART},
+        expected_present_keys={_OBSERVER_PART},
+        docker_runner=_owned_docker(),
+        mc_runner=_fake_mc(
+            objects_res=_completed(
+                stdout=_mc_json_lines(
+                    _mc_file_entry(_OBSERVER_PART),
+                    _mc_file_entry(stray),
+                )
+            ),
+            incomplete_res=_completed(
+                stdout=_mc_json_lines(
+                    _mc_file_entry(incomplete_a),
+                    _mc_file_entry(incomplete_a),
+                )
+            ),
+        ),
+    )
+    assert observed == 3
+
+
+def test_observe_s3_temp_residue_accepts_full_object_url_and_no_url_shapes():
+    full_url = f"http://127.0.0.1:9000/{_OBSERVER_BUCKET}/{_OBSERVER_PART}"
+    rel = _OBSERVER_PART.removeprefix(f"{_OBSERVER_RUN_PREFIX}/")
+    for entry in (
+        {"status": "success", "type": "file", "key": rel, "url": full_url},
+        {"status": "success", "type": "file", "key": rel},
+    ):
+        observed = producer.observe_s3_temp_residue(
+            _observer_config(),
+            owner=_OBSERVER_OWNER,
+            run_prefix=_OBSERVER_RUN_PREFIX,
+            allowed_keys={_OBSERVER_LOCATOR, _OBSERVER_PART},
+            expected_present_keys={_OBSERVER_PART},
+            docker_runner=_owned_docker(),
+            mc_runner=_fake_mc(objects_res=_completed(stdout=_mc_json_lines(entry))),
+        )
+        assert observed == 0
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        pytest.param({"config": _observer_config("https://objects.example.com")}, id="non-loopback-endpoint"),
+        pytest.param({"docker_runner": _owned_docker(owner="999999-1")}, id="unowned-minio-container"),
+        pytest.param({"docker_runner": _owned_docker(running=False)}, id="stopped-minio-container"),
+        pytest.param({"docker_runner": _owned_docker(returncode=1)}, id="docker-inspect-failed"),
+        pytest.param({"mc_runner": _fake_mc(stat_res=_completed(returncode=1))}, id="bucket-stat-failed"),
+        pytest.param({"mc_runner": _fake_mc(stat_res=_completed(stdout=b'{"status":"error"}\n'))}, id="bucket-stat-error-json"),
+        pytest.param({"mc_runner": _fake_mc(objects_res=_completed(returncode=1))}, id="objects-ls-failed"),
+        pytest.param({"mc_runner": _fake_mc(objects_res=_completed(stdout=_mc_json_lines(_mc_file_entry(_OBSERVER_PART)), stderr=b"warning"))}, id="objects-ls-stderr"),
+        pytest.param({"mc_runner": _fake_mc(objects_res=_completed(stdout=b"{truncated"))}, id="objects-ls-partial-json"),
+        pytest.param({"mc_runner": _fake_mc(objects_res=_completed(stdout=_mc_json_lines(_mc_file_entry(_OBSERVER_PART), {"status": "error"})))}, id="objects-ls-midstream-error"),
+        pytest.param({"mc_runner": _fake_mc(objects_res=_completed(stdout=_mc_json_lines(_mc_file_entry(_OBSERVER_PART, isTruncated=True))))}, id="objects-ls-truncated-flag"),
+        pytest.param({"mc_runner": _fake_mc(objects_res=_completed(stdout=b""))}, id="missing-positive-anchor-empty"),
+        pytest.param({"mc_runner": _fake_mc(objects_res=_completed(stdout=_mc_json_lines(_mc_file_entry(_OBSERVER_LOCATOR))))}, id="missing-positive-anchor-partial"),
+        pytest.param({"mc_runner": _fake_mc(objects_res=_completed(stdout=_mc_json_lines(_mc_file_entry(_OBSERVER_PART, base_url="http://127.0.0.1:9000/other-bucket/s11-hosted/46897001230-1/"))))}, id="wrong-bucket-url"),
+        pytest.param({"mc_runner": _fake_mc(objects_res=_completed(stdout=_mc_json_lines({"status": "success", "type": "file", "key": "x", "url": f"http://127.0.0.1:9000/{_OBSERVER_BUCKET}/s11-hosted/other-run/"})))}, id="wrong-run-prefix-scope"),
+        pytest.param({"mc_runner": _fake_mc(incomplete_res=_completed(returncode=1))}, id="incomplete-ls-failed"),
+        pytest.param({"mc_runner": _fake_mc(incomplete_res=_completed(stderr=b"err"))}, id="incomplete-ls-stderr"),
+        pytest.param({"mc_runner": _fake_mc(incomplete_res=_completed(stdout=b'{"status":"error"}\n'))}, id="incomplete-ls-error-json"),
+        pytest.param({"mc_runner": _fake_mc(incomplete_res=_completed(stdout=_mc_json_lines(_mc_file_entry(_OBSERVER_PART, truncated=True))))}, id="incomplete-ls-truncated"),
+        pytest.param({"run_prefix": "s11-hosted/other-owner"}, id="mismatched-run-prefix"),
+    ],
+)
+def test_observe_s3_temp_residue_preserves_unknown_on_incomplete_or_untrusted_enumeration(kwargs):
+    params = {
+        "config": _observer_config(),
+        "owner": _OBSERVER_OWNER,
+        "run_prefix": _OBSERVER_RUN_PREFIX,
+        "allowed_keys": {_OBSERVER_LOCATOR, _OBSERVER_PART},
+        "expected_present_keys": {_OBSERVER_LOCATOR, _OBSERVER_PART},
+        "docker_runner": _owned_docker(),
+        "mc_runner": _fake_mc(),
+    }
+    params.update(kwargs)
+    assert producer.observe_s3_temp_residue(**params) is None
+
+
+def test_observe_s3_temp_residue_preserves_unknown_above_enumeration_cap():
+    over_cap = _mc_json_lines(
+        *(
+            _mc_file_entry(f"{_OBSERVER_RUN_PREFIX}/case1/k-{idx}")
+            for idx in range(producer._MAX_ENUMERATED_ENTRIES + 1)
+        )
+    )
+    assert producer.observe_s3_temp_residue(
+        _observer_config(),
+        owner=_OBSERVER_OWNER,
+        run_prefix=_OBSERVER_RUN_PREFIX,
+        allowed_keys={_OBSERVER_LOCATOR, _OBSERVER_PART},
+        expected_present_keys={_OBSERVER_PART},
+        docker_runner=_owned_docker(),
+        mc_runner=_fake_mc(objects_res=_completed(stdout=over_cap)),
+    ) is None
+
+
+def test_run_mc_readonly_rejects_mutating_subcommands_and_keeps_secret_out_of_argv(monkeypatch):
+    with pytest.raises(ValueError, match="read-only"):
+        producer._run_mc_readonly("c", "http://u:p@127.0.0.1:9000", ("/usr/bin/mc", "rm", "s11/b/k"))
+    with pytest.raises(ValueError, match="read-only"):
+        producer._run_mc_readonly("c", "http://u:p@127.0.0.1:9000", ("/usr/bin/mc", "cp", "a", "b"))
+
+    captured = {}
+
+    def fake_run(cmd, **kwargs):
+        captured["cmd"] = cmd
+        captured["env"] = kwargs["env"]
+        return _completed(stdout=b"")
+
+    monkeypatch.setattr(producer.subprocess, "run", fake_run)
+    secret_host = "http://s11-storage-ci:super-secret-value@127.0.0.1:9000"
+    res = producer._run_mc_readonly("minio-c", secret_host, ("/usr/bin/mc", "stat", "--json", "s11/b"))
+    assert res is not None and res.returncode == 0
+    assert "super-secret-value" not in " ".join(captured["cmd"])
+    assert "-e" in captured["cmd"] and "MC_HOST_s11" in captured["cmd"]
+    assert captured["env"]["MC_HOST_s11"] == secret_host
+
+
+def test_expected_hosted_shape_with_observed_temp_residue_has_zero_unobserved_and_one_finding():
+    def executor(identity):
+        if identity == _AMBIGUOUS:
+            r = _obj04_receipt(identity, *_obj04(identity, 200, b"different-immutable-byte"))
+            r["tempResidueCount"] = 0
+            return r
+        if identity == _PARTIAL:
+            r = _obj04_receipt(identity, *_obj04(identity, 200, b"saintvi"))
+            r["tempResidueCount"] = 0
+            return r
+        return matching_case(identity)
+
+    raw = report(executor)
+    evidence = importer.import_evidence(raw, producer.junit_xml(raw), FakeGit())
+    assert raw["findingCount"] == 1
+    assert raw["unobservedInvariantCount"] == 0
+    assert evidence["verdict"] == "MEASURED_FAIL"
+    assert evidence["metrics"]["unobservedInvariantCount"] == 0
+    assert evidence["metrics"]["observedCaseCountByMetric"]["tempResidueCount"] == 8
+    assert evidence["metrics"]["partialResidueCount"] == 1
+    assert evidence["metrics"]["committedObjectLossCount"] == 0
