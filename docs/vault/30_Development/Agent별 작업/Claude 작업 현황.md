@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.189"
+version: "1.2.190"
 status: "review"
 author: "Claude"
-updated: "2026-12-03T03:55:08+09:00"
+updated: "2026-12-03T04:20:09+09:00"
 
 
 
@@ -12,6 +12,24 @@ updated: "2026-12-03T03:55:08+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-03 2c2e4aed 보류, O11' 기대 grantee를 migration 0054에서 도출·O14 count 타입 검사 d1f54bb8 (Claude 직접 기록)
+
+- **작업** (task_cf706ce213d8): Codex 검토 `.work/s09-s10-review-2c2e4aed.md`에 따라 2c2e4aed를 보류하고 같은 branch에서 d1f54bb8로 고쳤다.
+- **결함**:
+  - O11': 기록이 observed·expected grantee digest를 둘 다 sha256("different_role")로 주고 count 1, 일치 flag true이면 MEASURED_PASS가 통과했다.
+  - O14: staleRows가 "oops"이면 덧셈에서 TypeError가 났다.
+- **수정 d1f54bb8**:
+  - expected digest를 기록이 아니라 `load_enforcement_expectation()`의 migration 0054 GRANT에서 reader와 같은 sorted NUL-join 인코딩으로 도출한다(inv_app → 47fe7b42...).
+  - 기록된 expected digest는 그 값과 같아야 하고, 일치 flag는 observed == 선언값과 같아야 하며, 일치에는 선언된 grantee 수가 필요하다.
+  - O14는 verifiedRows·staleRows·unmatchedRows·maxAgeSeconds가 int인지 산술 전에 확인한다.
+- **검증 증거**:
+  - other-role 자기일치 pass는 거부된다. 실제 wrong-grantee 판독은 실제 expected digest를 가진 측정 실패로 build된다. reader 인코딩은 실제 0054와 정렬되지 않은 2-grantee 선언 양쪽에서 일치한다.
+  - v1 fixture의 O11' receipt 4건은 0054 reader가 쓰지 않는 placeholder digest였다. 63123265 writer로 reader digest를 넣어 재생성했고(그 validator도 승인), wrong-grantee receipt 1건을 추가했다. 나머지 19건은 byte 동일하며 재생성도 byte 동일하다.
+  - 대상 파일 266 통과, 2c2e4aed는 9 실패.
+  - 새 mutant(선언 digest 검사, 기록값 사용, O14 타입 전체·bound·stale, 구분자, 정렬, grantee 수 고정)를 모두 kill했다. 등가 생존은 2건이다: 선언값과 같아야 하는 기록 expected 비교, 그리고 count rule이 이미 bool을 막는 O14 isinstance.
+  - 관련 test 273 통과, 12 skip(PG DSN 없음). Portal harness run 46950412872는 queued 상태에서 취소했다.
+- **다음 첫 행동/담당**: Codex가 d1f54bb8을 독립 재검토한다. merge·배포·hosted 실행은 하지 않았다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-03 65f330a8 보류, v1 receipt 판독·O11'/O14 가능한 기록만 허용 2c2e4aed (Claude 직접 기록)
 
