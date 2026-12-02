@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.183"
+version: "1.2.184"
 status: "review"
 author: "Claude"
-updated: "2026-12-02T23:13:22+09:00"
+updated: "2026-12-03T00:03:54+09:00"
 
 
 
@@ -12,6 +12,24 @@ updated: "2026-12-02T23:13:22+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-03 OBJ-04 success-partial을 S3 exact version 회수로 해결 시도 6ad7cf23 (Claude 직접 기록)
+
+- **작업** (task_a06c488846c4): 전송 digest와 별개로 OBJ-04 success-partial 기준(새 canonical partial 0, temp residue 0, metadata commit 0)을 조사했다. cc086b4c 기반 격리 branch `agent/claude/obj04-version-exact-recovery`.
+- **분석**: Codex 반례는 제3자가 이 요청의 object를 지우고 나중 writer가 같은 key를 다시 만드는 경우다. 따라서 공유 deterministic key의 key 단위 삭제는 어떤 lock이나 ETag로도 안전해지지 않는다. 안전하려면 generation을 정확히 식별해야 하고, S3에서는 bucket versioning의 version id가 그 역할을 한다.
+- **수정 6ad7cf23**:
+  - published read-back 불일치는 계속 VERIFY-0010/422/non-retryable을 낸다.
+  - 그 전에, create-only PUT의 2xx 응답에 구체적인 x-amz-version-id가 있을 때만 그 version을 정확히 읽는다(GET ?versionId). provider가 그 version으로 답했고 실제로 다를 때만 그 version 하나를 지운다(DELETE ?versionId). 같은 bytes·ETag의 나중 writer, delete marker 뒤의 writer는 다른 version이라 건드리지 않는다. 온전한 자기 version도 지우지 않는다.
+  - version id가 없거나 null(unversioned·suspended)이거나, 미확인 PUT이거나, 응답이 불가·불일치하면 지우지 않는다. residue는 정직한 finding으로 남는다. put에서 key 단위 delete로 가는 경로는 없다.
+  - S3Client는 SigV4 canonical query를 서명한다(AWS GET Bucket Lifecycle·List Objects vector 일치). get/delete에 version_id를 추가했다. S11 fault transport는 success-partial에서 저장된 generation의 header를 돌려준다.
+- **미충족 provider 보장**: hosted bucket은 versioning 없이 생성되고, s3-compatible-v1 계약은 versioning을 요구하지 않는다. 그래서 현재 hosted success-partial은 MEASURED_FAIL로 남는다. versioning 요구는 계약 결정이다. 요구하면 collect의 key 단위 delete가 noncurrent version을 남기므로 version-aware delete나 noncurrent lifecycle이 필요하다.
+- **검증 증거**:
+  - mutant 11개 중 10개 kill, 1개는 동등 mutant(미확인 PUT은 generation 사용 전에 STORE-0005로 끝난다).
+  - test_s3_object_store·S11 hosted evidence 116 통과. versioned·unversioned bucket을 실제 client 경로로 거치면 각각 residue 0(matched)·1(finding)이다.
+  - 관련 1132 통과, 28 skip.
+  - 91d638a6과 s3_client.py·test 파일에서 텍스트 충돌이 있다. keep-both로 해소한다.
+  - 자동 실행 Portal harness run 46909866994는 취소했다.
+- **다음 첫 행동/담당**: Codex가 6ad7cf23을 독립 검토한다. Codex가 versioning을 배포 계약에 넣을지 결정한다. 넣는다면 versioned bucket hosted 실행과 collect의 noncurrent version 처리가 필요하다. merge·배포는 하지 않았다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-02 S3 provider 검증 write 무결성 Content-MD5 91d638a6 (Claude 직접 기록)
 
