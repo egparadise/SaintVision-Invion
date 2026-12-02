@@ -107,6 +107,8 @@ def _normalise_batch(raw_ids: list[str] | None) -> list[str]:
 
 def _load_offline_oidc_verifier(*, token_env: str) -> tuple[TokenVerifier, str]:
     """Load the offline OIDC trust bundle and bearer token with zero DB queries."""
+    from jwt import PyJWTError
+
     token = os.environ.get(token_env, "").strip()
     if not token:
         raise InvError(
@@ -116,10 +118,21 @@ def _load_offline_oidc_verifier(*, token_env: str) -> tuple[TokenVerifier, str]:
             retryable=False,
         )
     raw_tenant = os.environ.get("INV_OIDC_TENANT_ID", "").strip()
+    tenant_id: str | None = None
+    if raw_tenant:
+        try:
+            tenant_id = str(uuid.UUID(raw_tenant))
+        except ValueError:
+            raise InvError(
+                AUTH_INVALID_CREDENTIAL,
+                "INV_OIDC_TENANT_ID must be a valid UUID",
+                status=401,
+                retryable=False,
+            ) from None
     raw_clients = os.environ.get("INV_OIDC_CLIENT_IDS", "").strip()
     client_ids = [item.strip() for item in raw_clients.split(",") if item.strip()]
     oidc_settings = SimpleNamespace(
-        tenant_id=str(uuid.UUID(raw_tenant)) if raw_tenant else None,
+        tenant_id=tenant_id,
         oidc_issuer=os.environ.get("INV_OIDC_ISSUER", "").strip() or None,
         oidc_audience=os.environ.get("INV_OIDC_AUDIENCE", "").strip() or None,
         oidc_client_ids=client_ids or None,
@@ -131,6 +144,13 @@ def _load_offline_oidc_verifier(*, token_env: str) -> tuple[TokenVerifier, str]:
         raise InvError(
             AUTH_INVALID_CREDENTIAL,
             str(error),
+            status=401,
+            retryable=False,
+        ) from None
+    except (ValueError, TypeError, KeyError, OSError, PyJWTError):
+        raise InvError(
+            AUTH_INVALID_CREDENTIAL,
+            "offline OIDC verifier configuration or JWKS bundle is invalid",
             status=401,
             retryable=False,
         ) from None

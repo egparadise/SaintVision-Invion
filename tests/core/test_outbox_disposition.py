@@ -673,3 +673,247 @@ def test_cli_rejects_unbounded_batch_and_missing_discard_root_cause(capsys, monk
     assert rc_discard == cli.EXIT_INVALID_INPUT
     discard_payload = json.loads(capsys.readouterr().out)
     assert discard_payload["errorCode"] == VAL_SCHEMA
+
+
+def test_cli_malformed_oidc_tenant_returns_redacted_diagnostic_before_db(
+    capsys, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(
+        cli,
+        "create_engine",
+        lambda *_a, **_kw: pytest.fail("malformed OIDC config must not open a DB connection"),
+    )
+    monkeypatch.setenv("INV_OUTBOX_DISPOSITION_DSN", "postgresql://svc:DSN-SECRET-99@127.0.0.1:5432/test")
+    monkeypatch.setenv("INV_OUTBOX_DISPOSITION_TOKEN", "eyJ.BEARER-SECRET-99.sig")
+    monkeypatch.setenv("INV_OIDC_TENANT_ID", "not-a-uuid-TENANT-SECRET-99")
+    monkeypatch.setenv("INV_OIDC_ISSUER", "https://synthetic-idp.invalid/realm")
+    monkeypatch.setenv("INV_OIDC_AUDIENCE", "saintvision-api")
+    monkeypatch.setenv("INV_OIDC_CLIENT_IDS", "synthetic-web")
+    monkeypatch.setenv("INV_OIDC_JWKS_FILE", str(tmp_path / "jwks-secret-path.json"))
+
+    receipt_path = tmp_path / "malformed-tenant-receipt.json"
+    rc = cli.main(
+        [
+            "--outbox-id",
+            OUTBOX_ID,
+            "--disposition",
+            "requeue",
+            "--idempotency-key",
+            "KEY-SECRET-99",
+            "--now",
+            NOW.isoformat(),
+            "--output",
+            str(receipt_path),
+        ]
+    )
+    stdout_text = capsys.readouterr().out
+    receipt_text = receipt_path.read_text(encoding="utf-8")
+    assert stdout_text == receipt_text
+    assert rc == cli.EXIT_UNAUTHORIZED
+
+    payload = json.loads(stdout_text)
+    assert payload == {
+        "schemaVersion": 1,
+        "command": "dispose_outbox_events",
+        "executedAt": NOW.isoformat(),
+        "authMode": "oidc",
+        "ok": False,
+        "errorCode": AUTH_INVALID_CREDENTIAL,
+        "status": 401,
+        "retryable": False,
+        "detail": "INV_OIDC_TENANT_ID must be a valid UUID",
+    }
+    for secret in (
+        "not-a-uuid-TENANT-SECRET-99",
+        "TENANT-SECRET-99",
+        "BEARER-SECRET-99",
+        "DSN-SECRET-99",
+        "KEY-SECRET-99",
+        "jwks-secret-path.json",
+    ):
+        assert secret not in stdout_text
+
+
+def test_cli_oidc_config_errors_preserve_auth_precedence_and_redaction_before_db(
+    capsys, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(
+        cli,
+        "create_engine",
+        lambda *_a, **_kw: pytest.fail("invalid OIDC config must not open a DB connection"),
+    )
+    monkeypatch.setenv("INV_OUTBOX_DISPOSITION_DSN", "postgresql://svc:DSN-SECRET-88@127.0.0.1:5432/test")
+    monkeypatch.setenv("INV_OIDC_ISSUER", "https://synthetic-idp.invalid/realm")
+    monkeypatch.setenv("INV_OIDC_AUDIENCE", "saintvision-api")
+    monkeypatch.setenv("INV_OIDC_CLIENT_IDS", "synthetic-web")
+
+    # 1. Missing bearer token retains AUTH_MISSING_CREDENTIAL precedence even with malformed tenant ID.
+    monkeypatch.delenv("INV_OUTBOX_DISPOSITION_TOKEN", raising=False)
+    monkeypatch.setenv("INV_OIDC_TENANT_ID", "bad-tenant-secret")
+    rc_missing_token = cli.main(
+        ["--outbox-id", OUTBOX_ID, "--disposition", "requeue", "--idempotency-key", "dec-1", "--now", NOW.isoformat()]
+    )
+    out_missing_token = capsys.readouterr().out
+    assert rc_missing_token == cli.EXIT_UNAUTHORIZED
+    assert json.loads(out_missing_token)["errorCode"] == AUTH_MISSING_CREDENTIAL
+    assert "bad-tenant-secret" not in out_missing_token
+
+    # 2. Blank INV_OIDC_TENANT_ID still reports missing setting via AUTH_INVALID_CREDENTIAL / EXIT_UNAUTHORIZED.
+    monkeypatch.setenv("INV_OUTBOX_DISPOSITION_TOKEN", "eyJ.BEARER-SECRET-88.sig")
+    monkeypatch.setenv("INV_OIDC_TENANT_ID", "   ")
+    rc_blank_tenant = cli.main(
+        ["--outbox-id", OUTBOX_ID, "--disposition", "requeue", "--idempotency-key", "dec-2", "--now", NOW.isoformat()]
+    )
+    out_blank_tenant = capsys.readouterr().out
+    assert rc_blank_tenant == cli.EXIT_UNAUTHORIZED
+    blank_payload = json.loads(out_blank_tenant)
+    assert blank_payload["errorCode"] == AUTH_INVALID_CREDENTIAL
+    assert "tenant_id" in blank_payload["detail"]
+    assert "BEARER-SECRET-88" not in out_blank_tenant
+
+    # 3. Missing JWKS file path returns redacted diagnostic without leaking local filesystem path.
+    monkeypatch.setenv("INV_OIDC_TENANT_ID", str(TENANT))
+    monkeypatch.setenv("INV_OIDC_JWKS_FILE", str(tmp_path / "private-dir-secret" / "missing-jwks.json"))
+    rc_missing_jwks = cli.main(
+        ["--outbox-id", OUTBOX_ID, "--disposition", "requeue", "--idempotency-key", "dec-3", "--now", NOW.isoformat()]
+    )
+    out_missing_jwks = capsys.readouterr().out
+    assert rc_missing_jwks == cli.EXIT_UNAUTHORIZED
+    jwks_payload = json.loads(out_missing_jwks)
+    assert jwks_payload["errorCode"] == AUTH_INVALID_CREDENTIAL
+    assert jwks_payload["status"] == 401
+    assert "private-dir-secret" not in out_missing_jwks
+    assert "missing-jwks.json" not in out_missing_jwks
+
+    # 4. Non-HTTPS issuer returns redacted diagnostic without leaking raw issuer string.
+    jwt_a = jwt_fixture(tmp_path, str(TENANT))
+    monkeypatch.setenv("INV_OIDC_JWKS_FILE", str(jwt_a.path))
+    monkeypatch.setenv("INV_OIDC_ISSUER", "http://insecure-issuer-secret.invalid")
+    rc_bad_issuer = cli.main(
+        ["--outbox-id", OUTBOX_ID, "--disposition", "requeue", "--idempotency-key", "dec-4", "--now", NOW.isoformat()]
+    )
+    out_bad_issuer = capsys.readouterr().out
+    assert rc_bad_issuer == cli.EXIT_UNAUTHORIZED
+    issuer_payload = json.loads(out_bad_issuer)
+    assert issuer_payload["errorCode"] == AUTH_INVALID_CREDENTIAL
+    assert "insecure-issuer-secret" not in out_bad_issuer
+
+
+def test_cli_system_mode_ignores_malformed_ambient_oidc_tenant_env(capsys, monkeypatch):
+    monkeypatch.setenv("INV_OUTBOX_DISPOSITION_DSN", "postgresql://svc:pass@127.0.0.1:5432/test")
+    monkeypatch.setenv("INV_OIDC_TENANT_ID", "not-a-uuid")
+    monkeypatch.delenv("INV_OUTBOX_DISPOSITION_TOKEN", raising=False)
+
+    class _DummyEngine:
+        def dispose(self) -> None:
+            pass
+
+    class _DummyTx:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+    class _DummySession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def begin(self):
+            return _DummyTx()
+
+    monkeypatch.setattr(cli, "create_engine", lambda *_a, **_kw: _DummyEngine())
+    monkeypatch.setattr(cli, "make_session_factory", lambda _engine: _DummySession)
+    monkeypatch.setattr(
+        cli,
+        "dispose_failed_outbox_event_as_system",
+        lambda _s, **_kw: evidence_service.OutboxDispositionResult(
+            outbox_id=OUTBOX_ID,
+            event_id=EVENT_ID,
+            event_type="inv.run.completed",
+            tenant_id=str(TENANT),
+            disposition="requeue",
+            root_cause="ok",
+            disposition_cycle=1,
+            previous_status="failed",
+            status="pending",
+            publish_attempts=0,
+            current_status="pending",
+            current_publish_attempts=0,
+            audit_event_id="aud_01O6SYSOK00000000000000000",
+            audit_action="outbox.disposition.requeue",
+            actor_type="system",
+            actor_id="db-role:inv_o6_sys_test",
+            authority_source="pg_role_binding",
+            decision_digest="a" * 64,
+            replayed=False,
+        ),
+    )
+
+    rc = cli.main(
+        [
+            "--auth-mode",
+            "system",
+            "--outbox-id",
+            OUTBOX_ID,
+            "--disposition",
+            "requeue",
+            "--idempotency-key",
+            "sys-dec-ok",
+            "--now",
+            NOW.isoformat(),
+        ]
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == cli.EXIT_OK
+    assert payload["authMode"] == "system"
+    assert payload["summary"]["applied"] == 1
+
+
+def test_cli_subprocess_malformed_oidc_tenant_exits_4_without_traceback(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    env = os.environ.copy()
+    env.update(
+        {
+            "INV_OUTBOX_DISPOSITION_DSN": "postgresql://svc:DSN-SECRET-SUB@127.0.0.1:5432/test",
+            "INV_OUTBOX_DISPOSITION_TOKEN": "eyJ.BEARER-SECRET-SUB.sig",
+            "INV_OIDC_TENANT_ID": "malformed-tenant-SUB-SECRET",
+            "INV_OIDC_ISSUER": "https://synthetic-idp.invalid/realm",
+            "INV_OIDC_AUDIENCE": "saintvision-api",
+            "INV_OIDC_CLIENT_IDS": "synthetic-web",
+            "INV_OIDC_JWKS_FILE": str(tmp_path / "jwks.json"),
+        }
+    )
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(cli.REPO_ROOT / "tools" / "dispose_outbox_events.py"),
+            "--outbox-id",
+            OUTBOX_ID,
+            "--disposition",
+            "requeue",
+            "--idempotency-key",
+            "KEY-SECRET-SUB",
+            "--now",
+            NOW.isoformat(),
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert proc.returncode == cli.EXIT_UNAUTHORIZED
+    assert proc.stderr == ""
+    payload = json.loads(proc.stdout)
+    assert payload["ok"] is False
+    assert payload["errorCode"] == AUTH_INVALID_CREDENTIAL
+    assert payload["status"] == 401
+    assert payload["detail"] == "INV_OIDC_TENANT_ID must be a valid UUID"
+    for secret in ("malformed-tenant-SUB-SECRET", "BEARER-SECRET-SUB", "DSN-SECRET-SUB", "KEY-SECRET-SUB"):
+        assert secret not in proc.stdout
