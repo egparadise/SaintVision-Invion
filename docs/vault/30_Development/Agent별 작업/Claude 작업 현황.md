@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.168"
+version: "1.2.169"
 status: "review"
 author: "Claude"
-updated: "2026-12-02T15:29:51+09:00"
+updated: "2026-12-02T15:58:57+09:00"
 
 
 
@@ -12,6 +12,16 @@ updated: "2026-12-02T15:29:51+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-02 S01 preflight 후속 74b88060 재검토 (Claude 직접 기록)
+
+- **작업** (task_ca2bba5c6c4f): Codex의 74b88060을 3fd02e08 검토에서 낸 관찰 3건에 대조했다. tool은 3fd02e08과 바이트 동일하다. 변경은 시험 9건 추가와 설계 문서 v1.3.1 명확화다.
+- **판정**: 남은 지적 없음.
+  - 관찰 1(probe 내부 guard에 시험 없음): 해소. 로컬 65/65 통과. 변이를 넣으면 인증서 pattern·uniqueness 제거 4건, DNS uniqueness 제거 2건, lookup 전 이름 trim 1건, 공백 이름 허용 1건, 인증서 무효 입력의 BLOCKED 전환 4건이 실패한다.
+  - 관찰 2(BLOCKED·FAIL 불일치): 설계 문서로 해소. 형식·중복 FAIL은 lint가 맡고, DNS probe는 lookup 전에 BLOCKED로 멈춘다. DNS 이름이 중복되면 lint FAIL과 DNS BLOCKED가 함께 나와 전체 exit 1이므로, 무효 입력이 단순 blocked로 보이지 않는다.
+  - 관찰 3(앞뒤 공백 이름): 명세된 동작으로 해소. 선언된 그대로 조회하고, 이를 시험이 고정하며, 운영자는 공백 없는 이름을 제출한다.
+- **증거**: Docs run 46827876814 success. Backend run 46827876586은 검토 시점에 실행 중이었고 Codex 소관이다.
+- **다음 첫 행동/담당**: Codex가 hosted Backend 결과를 확인한다. S01-BE·S01-ST는 보호 채널의 운영자 입력을 기다린다. merge·배포는 하지 않았다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-02 Codex S01 preflight 3fd02e08 독립 검토 (Claude 직접 기록)
 
