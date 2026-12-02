@@ -387,12 +387,29 @@ def build_evidence(
     return evidence
 
 
-# Criteria with no measurement source in this collector.  Every genuine row the
-# collector has ever emitted for them is exactly its ``default_unobserved()``
-# entry (``status`` and ``reason`` only; the text is unchanged since the first
-# collector revision), so anything else, such as a ``metrics`` object or an
-# edited reason claiming a result, is fabricated.
-UNSOURCED_OBSERVATIONS = ("O5", "O9", "O11", "O12")
+# Required criteria with no measurement source in this collector.  Every
+# collector revision, 0d37a610 through 19c095c7, built them only from
+# ``default_unobserved()`` (``build_evidence`` overwrites O1 and O3 alone), so
+# every genuine row is exactly that entry: ``status`` and ``reason`` only, text
+# unchanged since the first revision.  Anything else, such as another status,
+# a ``metrics`` object or an edited reason claiming a result, is fabricated.
+#   O2  broker redelivery / E1 effect identity    O4  request fingerprint producer
+#   O5  physical Node resume (G-19/G-24)          O6  audited disposition command
+#   O8' continuous audit/change-feed source       O9  traceId denial probe
+#   O10 D1 retention / D5 deletion executor       O11 backup G-21, D6 RPO/RTO
+#   O12 PITR/off-device drill G-22                O13 product GC cycle, G-20 pins
+UNSOURCED_OBSERVATIONS = (
+    "O2",
+    "O4",
+    "O5",
+    "O6",
+    "O8_PRIME",
+    "O9",
+    "O10",
+    "O11",
+    "O12",
+    "O13",
+)
 
 # Producer shapes for the source block, unchanged since the first collector
 # revision: one source kind, the two DSN environment names the CLI accepts,
