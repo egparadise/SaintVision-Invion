@@ -25,7 +25,7 @@ from saintvision.api.app import create_app
 from saintvision.api.audit_action import long_template_action
 from saintvision.config import Settings
 from saintvision.identity.principal import Principal, StaticPrincipalVerifier
-from saintvision.ids import new_id
+from saintvision.ids import is_trace_id, new_id
 from test_model_release_real_pg import (
     DECLARATION,
     _canonical,
@@ -71,6 +71,20 @@ def _denials(owner_engine):
         ).mappings().all()
 
 
+def _match_response_traces(bodies, rows):
+    """O9/T6 uses the captured responses as its denominator, independent of SQL order."""
+    traces = [body["traceId"] for body in bodies]
+    assert all(is_trace_id(trace) for trace in traces)
+    assert len(set(traces)) == len(traces), "each probe response needs a distinct trace"
+    by_trace = {row["trace_id"]: row for row in rows}
+    assert len(by_trace) == len(rows), "multiple deny rows share a trace"
+    assert set(traces) == set(by_trace), "response and deny traces differ"
+    matched = [by_trace[trace] for trace in traces]
+    for body, row in zip(bodies, matched):
+        assert row["outcome"] == "deny" and row["reason_code"] == body["code"]
+    return matched
+
+
 def _no_denial_detail(row):
     detail = row["detail"]
     return detail in (None, {}, "{}") or dict(detail) == {}
@@ -88,15 +102,12 @@ def test_an_authenticated_member_without_the_grade_is_403_with_exactly_one_denia
     response = client.post(_path(seeded), json=DECLARATION, headers={**AUTH, "Idempotency-Key": "denial-k1"})
     body = _canonical(response, code="AUTH-0030", status=403)
 
-    rows = _denials(owner_engine)
-    assert len(rows) == 1, rows
-    row = rows[0]
+    (row,) = _match_response_traces([body], _denials(owner_engine))
     assert str(row["tenant_id"]) == str(tenant)
     assert row["actor_type"] == "user" and row["actor_id"] == seeded["user_id"]
     assert row["target_type"] == "project" and row["target_id"] == seeded["project_id"]
     assert row["reason_code"] == "AUTH-0030" and row["outcome"] == "deny"
     assert row["action"] == RELEASE_ACTION and len(row["action"]) <= 64
-    assert row["trace_id"] == body["traceId"]
     assert _no_denial_detail(row)
     for raw in (seeded["project_id"], seeded["model_id"], seeded["user_id"]):
         assert raw not in row["action"]
@@ -126,12 +137,13 @@ def test_a_revocation_caught_by_the_re_check_in_the_write_transaction_writes_not
     client.app.state.model_commitment_fetcher = revoke_then_observe
 
     response = client.post(_path(seeded), json=DECLARATION, headers={**AUTH, "Idempotency-Key": "denial-k1"})
-    _canonical(response, code="AUTH-0030", status=403)
+    body = _canonical(response, code="AUTH-0030", status=403)
 
     assert _stage(owner_engine, seeded["version_id"]) == "draft"
-    rows = _denials(owner_engine)
-    assert len(rows) == 1 and rows[0]["actor_id"] == seeded["user_id"]
-    assert rows[0]["action"] == RELEASE_ACTION and rows[0]["target_id"] == seeded["project_id"]
+    (row,) = _match_response_traces([body], _denials(owner_engine))
+    assert row["actor_type"] == "user" and row["actor_id"] == seeded["user_id"]
+    assert str(row["tenant_id"]) == str(tenant)
+    assert row["action"] == RELEASE_ACTION and row["target_id"] == seeded["project_id"]
 
 
 def test_a_failing_audit_write_is_a_generic_500_with_nothing_done_not_a_403(
@@ -155,13 +167,14 @@ def test_a_failing_audit_write_is_a_generic_500_with_nothing_done_not_a_403(
     assert _denials(owner_engine) == []
 
 
-def test_another_tenants_project_and_an_absent_project_keep_the_same_403_and_audit_the_callers_tenant(
-    owner_engine, app_engine, two_tenants, frozen_now, clean_tables
+@pytest.mark.parametrize("same_tenant", [False, True], ids=["foreign-tenant", "same-tenant-nonmember"])
+def test_nonmember_and_absent_projects_keep_the_same_403_and_audit_the_callers_tenant(
+    owner_engine, app_engine, two_tenants, frozen_now, clean_tables, same_tenant
 ):
     tenant_a, tenant_b = two_tenants
     with owner_engine.begin() as connection:
         mine = _seed(connection, tenant_id=tenant_a, now=frozen_now, project_code="deny-4a", role="approver")
-        theirs = _seed(connection, tenant_id=tenant_b, now=frozen_now, project_code="deny-4b", role="approver")
+        theirs = _seed(connection, tenant_id=tenant_a if same_tenant else tenant_b, now=frozen_now, project_code="deny-4b", role="approver")
     absent = new_id("project")
     observation = _observation(mine["project_id"], mine["model_id"], "1.0.0")
     client = _client(app_engine, tenant_id=tenant_a, user_id=mine["user_id"], now=frozen_now, observation=observation)
@@ -173,8 +186,10 @@ def test_another_tenants_project_and_an_absent_project_keep_the_same_403_and_aud
     assert {k: v for k, v in a.items() if k != "traceId"} == {k: v for k, v in b.items() if k != "traceId"}
 
     rows = _denials(owner_engine)
-    assert len(rows) == 2
-    for row, target in zip(rows, (theirs["project_id"], absent)):
+    # A different denial still has the right count, action and reason.
+    with pytest.raises(AssertionError, match="response and deny traces differ"):
+        _match_response_traces([a], [next(row for row in rows if row["trace_id"] == b["traceId"])])
+    for row, target in zip(_match_response_traces([a, b], rows), (theirs["project_id"], absent)):
         assert str(row["tenant_id"]) == str(tenant_a)                    # the caller's tenant, never the project's
         assert row["actor_id"] == mine["user_id"]
         assert row["target_type"] == "project" and row["target_id"] == target
@@ -195,8 +210,9 @@ def test_without_a_credential_the_denial_is_anonymous_with_the_bounded_action(
     response = client.post(_path(seeded), json=DECLARATION)
     assert response.status_code == 401, response.text
     assert response.headers.get("www-authenticate") == "Bearer"
-    rows = _denials(owner_engine)
-    assert len(rows) == 1
-    assert rows[0]["actor_type"] == "anonymous" and rows[0]["actor_id"] is None and rows[0]["tenant_id"] is None
-    assert rows[0]["reason_code"] == "AUTH-MISSING-CREDENTIAL" and rows[0]["action"] == RELEASE_ACTION
+    body = response.json()
+    assert body["code"] == "AUTH-MISSING-CREDENTIAL"
+    (row,) = _match_response_traces([body], _denials(owner_engine))
+    assert row["actor_type"] == "anonymous" and row["actor_id"] is None and row["tenant_id"] is None
+    assert row["action"] == RELEASE_ACTION and row["target_id"] == seeded["project_id"]
     assert _stage(owner_engine, seeded["version_id"]) == "draft"
