@@ -953,7 +953,7 @@ TRUNCATED_READ = HttpResponse(
 
 def _versioned_fake(version_read=TRUNCATED_READ, version_head=TRUNCATED_HEAD):
     client = FakeClient()
-    client.put_response = HttpResponse(200, {"x-amz-version-id": VERSION}, b"")
+    client.put_response = HttpResponse(200, {"x-amz-version-id": VERSION, "etag": TRUNCATED_ETAG}, b"")
     current = HttpResponse(200, {"x-amz-meta-content-sha256": SHA}, TRUNCATED)
 
     def answer(kind, key, version_id, response):
@@ -1216,12 +1216,27 @@ def test_intact_storage_survives_partial_or_length_damaged_answers(meta, read):
     assert client.current(LOCATOR) is own and client.deletes() == []
 
 
-def _evidence(head_headers=None, read_headers=None, drop_head=(), drop_read=(), body=TRUNCATED):
+def _evidence(
+    head_headers=None,
+    read_headers=None,
+    drop_head=(),
+    drop_read=(),
+    body=TRUNCATED,
+    receipt_headers=None,
+    drop_receipt=(),
+):
     head = {k: v for k, v in {**TRUNCATED_HEAD.headers, **(head_headers or {})}.items() if k not in drop_head}
     read = {k: v for k, v in {**TRUNCATED_READ.headers, **(read_headers or {})}.items() if k not in drop_read}
-    return _versioned_fake(
+    client = _versioned_fake(
         version_read=HttpResponse(200, read, body), version_head=HttpResponse(200, head, b"")
     )
+    receipt = {
+        k: v
+        for k, v in {**client.put_response.headers, **(receipt_headers or {})}.items()
+        if k not in drop_receipt
+    }
+    client.put_response = HttpResponse(200, receipt, b"")
+    return client
 
 
 def _sha256_b64(data):
@@ -1239,6 +1254,7 @@ def _removed(client):
         lambda: _evidence(
             head_headers={"etag": TRUNCATED_ETAG.upper()},
             read_headers={"etag": TRUNCATED_ETAG.upper()},
+            receipt_headers={"etag": TRUNCATED_ETAG.upper()},
         ),
         lambda: _evidence(read_headers={"x-amz-checksum-sha256": _sha256_b64(TRUNCATED)}),
         lambda: _evidence(
@@ -1305,3 +1321,100 @@ def test_ambiguous_or_inconsistent_evidence_abstains(client):
     client = client()
     verify_failure(store(client))
     assert [call[0] for call in client.calls] in (["PUT", "GET", "HEAD"], ["PUT", "GET", "HEAD", "GET"])
+
+
+# ---------------------------------------------------------------------------
+# The acknowledged PUT receipt is retained, required evidence (Codex review
+# of b3731ad0).
+
+
+def _probes_describe_truncation(response, version_id):
+    """A cache or proxy answers the exact-version query with a whole,
+    self-consistent description of the truncated bytes."""
+
+    if version_id is None:
+        return response
+    headers = {
+        **response.headers,
+        "content-length": str(len(TRUNCATED)),
+        "etag": TRUNCATED_ETAG,
+    }
+    return HttpResponse(200, headers, response.body[: len(TRUNCATED)] if response.body else b"")
+
+
+def test_intact_storage_survives_probes_that_contradict_the_put_validator():
+    # The provider stored the whole body and acknowledged it with ETag
+    # md5(BODY).  Both exact-version probes then agree on a complete,
+    # internally consistent truncated object; b3731ad0 deleted the intact
+    # version on that alone.  The receipt contradicts the probes, so abstain.
+    client = VersionedStore(meta=_probes_describe_truncation, read=_probes_describe_truncation)
+    provider = store(client)
+    original_get = client.get
+
+    def damaged_current_read(key, version_id=None):
+        response = original_get(key, version_id)
+        if version_id is None:
+            return HttpResponse(200, response.headers, response.body[: len(TRUNCATED)])
+        return response
+
+    client.get = damaged_current_read
+    verify_failure(provider)
+    assert client.deletes() == []
+    own = client.current(LOCATOR)
+    assert own["body"] == BODY and own["meta"] == SHA
+    client.get = original_get
+    client.meta = lambda response, version_id: response
+    client.read = lambda response, version_id: response
+    provider.put(LOCATOR, BODY, SHA)
+    assert client.current(LOCATOR) is own and client.deletes() == []
+
+
+def test_genuinely_truncated_storage_with_a_corroborating_receipt_is_removed():
+    # Positive control: the provider durably kept the truncated bytes and
+    # its own PUT receipt, HEAD and GET all describe exactly those bytes.
+    client = VersionedStore(damage_next=True)
+    receipts = []
+    original_put = client.put
+
+    def recording_put(key, body, digest):
+        response = original_put(key, body, digest)
+        receipts.append(response)
+        return response
+
+    client.put = recording_put
+    provider = store(client)
+    verify_failure(provider)
+    own = receipts[0].headers["x-amz-version-id"]
+    assert receipts[0].headers["etag"] == TRUNCATED_ETAG
+    assert client.deletes() == [("DELETE", LOCATOR, own)]
+    assert provider.exists(LOCATOR) is False
+
+
+@pytest.mark.parametrize(
+    "client",
+    [
+        lambda: _evidence(drop_receipt=("etag",)),
+        lambda: _evidence(receipt_headers={"etag": f'"{_md5(BODY)}"'}),
+        lambda: _evidence(receipt_headers={"etag": "W/" + TRUNCATED_ETAG}),
+        lambda: _evidence(receipt_headers={"etag": f'"{_md5(TRUNCATED)}-1"'}),
+        lambda: _evidence(receipt_headers={"etag": TRUNCATED_ETAG.upper()}),
+        lambda: _evidence(receipt_headers={"x-amz-checksum-sha256": _sha256_b64(BODY)}),
+        lambda: _evidence(receipt_headers={"x-amz-checksum-crc32c": "AAAAAA=="}),
+        lambda: _evidence(receipt_headers={"x-amz-checksum-type": "COMPOSITE"}),
+    ],
+    ids=[
+        "receipt-without-etag", "receipt-validator-of-intact-body", "weak-receipt-etag",
+        "multipart-receipt-etag", "receipt-etag-spelled-differently", "receipt-sha256-of-intact-body",
+        "unverifiable-receipt-checksum", "composite-receipt-checksum",
+    ],
+)
+def test_a_conflicting_or_absent_receipt_abstains(client):
+    client = client()
+    verify_failure(store(client))
+    assert [call[0] for call in client.calls] == ["PUT", "GET", "HEAD", "GET"]
+
+
+def test_a_receipt_checksum_that_corroborates_the_bytes_is_accepted():
+    client = _evidence(receipt_headers={"x-amz-checksum-sha256": _sha256_b64(TRUNCATED)})
+    verify_failure(store(client))
+    assert _removed(client)

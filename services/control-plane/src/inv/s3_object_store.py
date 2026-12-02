@@ -50,24 +50,29 @@ def _full_version_size(response, generation):
     return int(size)
 
 
-def _provider_integrity_matches(meta, own):
+def _provider_integrity_matches(receipt, meta, own):
     """Whether every provider integrity value agrees with the bytes read.
 
-    Both responses must carry the same strong MD5 ETag and it must equal the
-    MD5 of the read body.  Any full-object checksum header present on either
-    response must also match; a composite, unknown or unverifiable checksum
-    makes the evidence ambiguous.
+    The acknowledged create-only PUT's receipt, the exact-version HEAD and
+    the exact-version GET must all carry the same strong MD5 ETag, and it
+    must equal the MD5 of the read body.  The receipt is the provider's own
+    validator for the generation it stored at write time, so probes that
+    agree with each other but contradict it (for example a cache or proxy
+    answering the version query) are not evidence.  Any full-object checksum
+    header present on any of the three must also match the body; a
+    composite, unknown or unverifiable checksum makes the evidence ambiguous.
     """
 
     etag = own.headers.get("etag")
     match = _MD5_ETAG.fullmatch(etag or "")
     if (
         match is None
+        or receipt.headers.get("etag") != etag
         or meta.headers.get("etag") != etag
         or hashlib.md5(own.body, usedforsecurity=False).hexdigest() != match.group(1).lower()
     ):
         return False
-    for headers in (meta.headers, own.headers):
+    for headers in (receipt.headers, meta.headers, own.headers):
         for name, value in headers.items():
             if not name.startswith("x-amz-checksum-"):
                 continue
@@ -190,13 +195,13 @@ class S3Objects:
     def put(self, locator, body, expected_sha256):
         key = self._key(locator)
         self._expected(body, expected_sha256)
-        generation = None
+        receipt = None
         try:
             response = self.client.put(key, body, expected_sha256)
             published = response.status in {200, 201, 204}
             ambiguous = response.status in {409, 412} or response.status >= 500
             if published:
-                generation = response.headers.get("x-amz-version-id")
+                receipt = response
         except Exception:
             published = False
             ambiguous = True
@@ -219,14 +224,15 @@ class S3Objects:
         if not published:
             raise DomainError("STORE-0005", "Immutable object already differs", 409)
         # The fault stays visible whether or not the own generation is removed.
-        self._remove_own_corrupt_generation(key, generation, body, expected_sha256)
+        self._remove_own_corrupt_generation(key, receipt, body)
         raise DomainError("VERIFY-0010", "Stored object checksum differs", 422)
 
-    def _remove_own_corrupt_generation(self, key, generation, body, expected_sha256):
+    def _remove_own_corrupt_generation(self, key, receipt, body):
         """Remove the corrupt generation this request created, and nothing else.
 
-        Ownership: only an acknowledged create-only PUT that returned a
-        concrete S3 version id identifies a generation owned by this request.
+        Ownership: only an acknowledged create-only PUT (``receipt``) that
+        returned a concrete S3 version id identifies a generation owned by
+        this request.
         A version is immutable and never reassigned, so a later writer,
         including one with identical bytes and ETag or one that follows
         another actor's delete, always holds a different version and cannot be
@@ -240,12 +246,16 @@ class S3Objects:
         metadata for that exact version (HEAD) and an independent read of it
         (GET) must each be a whole-object 200 answer for that version, agree
         on one size that differs from the expected size, return exactly that
-        many bytes, and agree with every provider integrity value present
-        (a strong MD5 ETag on both, and any full-object checksum).  If durable
-        corruption cannot be told apart from read damage, this abstains and
-        leaves the residue as an honest finding.
+        many bytes, and agree with every provider integrity value present.
+        The PUT receipt's integrity evidence is retained and required: the
+        same strong MD5 ETag on the receipt, the HEAD and the GET, equal to
+        the body's MD5, and any full-object checksum on any of them.  A
+        conflict or absent corroboration means durable corruption cannot be
+        told apart from read damage, so this abstains and leaves the residue
+        as an honest finding.
         """
 
+        generation = receipt.headers.get("x-amz-version-id")
         if (
             not isinstance(generation, str)
             or not _VERSION_ID.fullmatch(generation)
@@ -266,7 +276,7 @@ class S3Objects:
         if (
             _full_version_size(own, generation) != stored_size
             or len(own.body) != stored_size
-            or not _provider_integrity_matches(meta, own)
+            or not _provider_integrity_matches(receipt, meta, own)
         ):
             return
         try:

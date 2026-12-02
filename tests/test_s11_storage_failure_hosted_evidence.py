@@ -914,7 +914,9 @@ class _HttpBucket:
             }
             stack[:] = [item for item in stack if item["id"] != "null"]
             stack.append(version)
-            headers = {"x-amz-version-id": version["id"]} if self.versioned else {}
+            headers = {"etag": '"' + hashlib.md5(body, usedforsecurity=False).hexdigest() + '"'}
+            if self.versioned:
+                headers["x-amz-version-id"] = version["id"]
             return producer.HttpResponse(200, headers, b"")
         if method == "DELETE":
             if version_id is not None:
