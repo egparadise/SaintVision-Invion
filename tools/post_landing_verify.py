@@ -42,10 +42,13 @@ Four things it refuses to do, because each would make the record untrue:
   'pull_request'` or on an explicit `workflow_dispatch`, so on a push to integration or on a
   dispatch there is no job that may legitimately skip -- and so the tool requires *every*
   job to have concluded `success`, naming any that did not. The one exception is a job a
-  lane lists in `skippableJobs`: a job gated on a dispatch input this tool never passes
-  (release signing needs a `release_id`), so it skips on every landing run by design and
-  observes no landing axis. Such a job may conclude `skipped` and nothing else; a failure,
-  a cancellation or any other job's skip still fails the lane, and the record names it.
+  lane lists in `gatedJobs`: a job that runs only when a dispatch input asks for it
+  (release signing needs a `release_id`). Its row must still be present, and it may
+  conclude `skipped` only when the run's own intent is independently known not to ask for
+  it: a `push` (which carries no inputs) or a dispatch this tool made itself with nothing
+  but `correlation_id`. A dispatch somebody else made has inputs this tool cannot read, so
+  a skip there -- like a skip when signing was requested -- fails the lane; such lanes
+  therefore never adopt a dispatch, and dispatch their own instead.
 * **It will not guess a workflow file from a check name.** The AC-11 lane's check is
   `security-critical-high` and its file is `ac11-security-scan.yml`; a tool that guessed
   would silently fail to bind the one lane this exercise exists for.
@@ -106,11 +109,13 @@ LANES: tuple[dict[str, Any], ...] = (
     {
         "key": "frontend",
         "workflow": "frontend.yml",
-        "jobs": {"frontend": 1},
-        # Signs a portal release only on a dispatch that names `release_id`; the landing
-        # push and this tool's own dispatch (correlation_id only) never do, so it skips.
-        # `test_skippable_jobs_are_exactly_the_input_gated_ones` holds this to the file.
-        "skippableJobs": ("attest-portal-release",),
+        # Keyed by job id; `jobNames` gives the name GitHub reports when the job sets one.
+        "jobs": {"frontend": 1, "portal-runtime-smoke": 1},
+        "jobNames": {"portal-runtime-smoke": "Portal Container Build & Hardened Runtime Smoke"},
+        # Signs a portal release only on a dispatch that names `release_id`. The row must be
+        # present; `skipped` passes only for a push or this tool's correlation-only dispatch.
+        # `test_gated_jobs_are_exactly_the_input_gated_ones` holds this to the file.
+        "gatedJobs": {"attest-portal-release": "release_id"},
     },
     {
         "key": "desktopBrowser",
@@ -169,10 +174,10 @@ CRITERIA = {
                 for name, count in lane["jobs"].items()
             )
             + (
-                ", except that " + ", ".join(lane["skippableJobs"]) + " may conclude "
-                "skipped (and nothing else), because it runs only on a dispatch input "
-                "this tool never passes"
-                if lane.get("skippableJobs")
+                "; " + ", ".join(lane["gatedJobs"]) + " must be present and may conclude "
+                "skipped instead only on a push or on this tool's own correlation-only "
+                "dispatch, never on a dispatch whose inputs are unknown or ask for it"
+                if lane.get("gatedJobs")
                 else ""
             )
             + (
@@ -440,8 +445,35 @@ def matrix_matches(names, job_id: str) -> list[str]:
     return [name for name in names if name == job_id or name.startswith(job_id + " (")]
 
 
+#: What a run is known to have asked for, as far as a gated job is concerned. Only the first
+#: two excuse a gated job's skip; anything else -- including no answer -- does not.
+PUSH_INTENT = "push-without-inputs"
+CORRELATION_ONLY_INTENT = "own-correlation-only-dispatch"
+UNKNOWN_INTENT = "dispatch-inputs-unknown"
+SIGNING_INTENT = "signing-requested"
+NON_SIGNING_INTENTS = frozenset({PUSH_INTENT, CORRELATION_ONLY_INTENT})
+
+
+def signing_intent(seen_event: str, claimed: str | None) -> str:
+    """The intent a gated job's skip is judged against, from the run's own event.
+
+    A claim of signing always wins: it can only make the verdict stricter. A `push` carries
+    no inputs, so it cannot have asked to sign. A dispatch is non-signing only when the
+    caller vouches that this tool made it with `correlation_id` alone; every other dispatch
+    had inputs nobody here can read.
+    """
+    if claimed == SIGNING_INTENT:
+        return SIGNING_INTENT
+    if seen_event == "push":
+        return PUSH_INTENT
+    if seen_event == DISPATCH_EVENT and claimed == CORRELATION_ONLY_INTENT:
+        return CORRELATION_ONLY_INTENT
+    return UNKNOWN_INTENT
+
+
 def judge_lane(lane: dict[str, Any], run_id: int, view: dict[str, Any],
-               landed: str, ref: str, *, event: str | None) -> dict[str, Any]:
+               landed: str, ref: str, *, event: str | None,
+               intent: str | None = None) -> dict[str, Any]:
     """A lane passes when a run of this ref at the landed SHA has every job `success`.
 
     The SHA, the branch and the event are re-read from the run itself rather than trusted
@@ -472,36 +504,57 @@ def judge_lane(lane: dict[str, Any], run_id: int, view: dict[str, Any],
             "the run reported no jobs", workflow=lane["workflow"], runId=run_id
         )
     conclusions = {str(job.get("name")): str(job.get("conclusion")) for job in jobs}
+    names = [str(job.get("name")) for job in jobs]
+    reported = {job_id: lane.get("jobNames", {}).get(job_id, job_id) for job_id in lane["jobs"]}
     short = {
-        job_id: {"expected": count, "found": len(matrix_matches(conclusions, job_id))}
+        job_id: {"expected": count, "found": len(matrix_matches(names, reported[job_id]))}
         for job_id, count in lane["jobs"].items()
-        if len(matrix_matches(conclusions, job_id)) < count
+        if len(matrix_matches(names, reported[job_id])) < count
     }
+    # A gated job is positive evidence too: exactly one row, whatever it concluded. A run
+    # that does not report it cannot say whether signing was attempted.
+    short.update({
+        job_id: {"expected": 1, "found": names.count(job_id)}
+        for job_id in lane.get("gatedJobs", {})
+        if names.count(job_id) != 1
+    })
     if short:
         return failed(
             "a required job is missing from the run",
             workflow=lane["workflow"], runId=run_id, missingJobs=short,
             observedJobs=sorted(conclusions),
         )
+    intent = signing_intent(seen, intent)
     # No job of these workflows may legitimately skip on a push to integration or on a
-    # dispatch, so every job counts -- including ones this tool does not name. The lane's
-    # `skippableJobs` may be `skipped` (only that) because their gate is a dispatch input
-    # this tool never passes; a required job can never be one of them.
-    skippable = set(lane.get("skippableJobs", ())) - set(lane["jobs"])
+    # dispatch, so every job counts -- including ones this tool does not name. A gated job
+    # may be `skipped` (only that) when the run's intent is independently known not to ask
+    # for it; a required job is never gated.
+    excused = (
+        set(lane.get("gatedJobs", {})) - set(reported.values())
+        if intent in NON_SIGNING_INTENTS else set()
+    )
     unpassed = {
         name: conclusion for name, conclusion in conclusions.items()
-        if conclusion != "success" and not (conclusion == "skipped" and name in skippable)
+        if conclusion != "success" and not (conclusion == "skipped" and name in excused)
     }
     if unpassed:
+        gated_skips = sorted(
+            name for name, conclusion in unpassed.items()
+            if conclusion == "skipped" and name in lane.get("gatedJobs", {})
+        )
         return failed(
-            "a job did not conclude success; a skipped job leaves its axis unobserved",
+            "a gated job skipped on a run whose intent is not known to exclude it"
+            if gated_skips and len(gated_skips) == len(unpassed)
+            else "a job did not conclude success; a skipped job leaves its axis unobserved",
             workflow=lane["workflow"], runId=run_id, jobsNotPassed=unpassed,
             skippedJobs=sorted(n for n, c in unpassed.items() if c == "skipped"),
+            **({"intent": intent} if lane.get("gatedJobs") else {}),
         )
     return passed(
         workflow=lane["workflow"], runId=run_id, headSha=head, headBranch=branch,
         event=seen or event, runConclusion=view.get("conclusion"),
         jobCount=len(conclusions), jobConclusions=conclusions,
+        **({"intent": intent} if lane.get("gatedJobs") else {}),
         **({"skippedByDesign": sorted(n for n, c in conclusions.items() if c == "skipped")}
            if any(c == "skipped" for c in conclusions.values()) else {}),
     )
@@ -517,7 +570,11 @@ def bind_runs(runner, ref: str, landed: str, *, always_dispatch: bool):
         if not always_dispatch:
             # Adopting the newest is right here: several runs of the same workflow on the
             # same ref at the same SHA are re-runs of one question, not rival answers.
-            found = candidates_at_sha(rows, landed, ref, events=REF_EVENTS)
+            # A lane with a gated job adopts only a push: somebody else's dispatch had inputs
+            # this tool cannot read, so its gated job could not be judged. It dispatches its
+            # own instead, whose inputs it knows.
+            events = frozenset({"push"}) if lane.get("gatedJobs") else REF_EVENTS
+            found = candidates_at_sha(rows, landed, ref, events=events)
             existing = found[0] if found else None
         if existing is not None:
             bound[lane["key"]] = {
@@ -749,6 +806,10 @@ def run(args, runner, *, sleep=time.sleep, now=time.monotonic):
         judged = judge_lane(
             by_key[key], entry["runId"], entry["view"], landed, args.ref,
             event=entry.get("event"),
+            # Only a run this tool dispatched (bound by its correlation id, with no other
+            # input) is vouched for; an adopted run's intent comes from its event alone.
+            intent=CORRELATION_ONLY_INTENT if entry.get("dispatched") and entry.get("correlationId")
+            else None,
         )
         if entry.get("correlationId"):
             judged["correlationId"] = entry["correlationId"]

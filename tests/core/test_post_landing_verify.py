@@ -54,15 +54,26 @@ OTHER = "486dab3e" + "3" * 32
 REF = "integration/all-agents-unified"
 
 
-def jobs_of(lane, conclusion="success"):
-    """The job list GitHub would report for a lane, matrix legs included."""
+def jobs_of(lane, conclusion="success", gated="skipped"):
+    """The job list GitHub would report for a lane, matrix legs included.
+
+    Required jobs appear under the name GitHub reports (a job's `name:` when it sets one).
+    A gated job appears too, as GitHub lists a skipped job: `gated` is its conclusion, and
+    a lane-wide `skipped` skips it as well.
+    """
     names = []
     for job_id, count in lane["jobs"].items():
+        name = lane.get("jobNames", {}).get(job_id, job_id)
         if count == 1:
-            names.append(job_id)
+            names.append(name)
         else:
-            names.extend(f"{job_id} ({index})" for index in range(count))
-    return [{"name": name, "conclusion": conclusion} for name in names]
+            names.extend(f"{name} ({index})" for index in range(count))
+    rows = [{"name": name, "conclusion": conclusion} for name in names]
+    rows += [
+        {"name": job_id, "conclusion": "skipped" if conclusion == "skipped" else gated}
+        for job_id in lane.get("gatedJobs", {})
+    ]
+    return rows
 
 
 class FakeRunner:
@@ -1316,111 +1327,259 @@ def test_the_real_workflow_directory_has_no_shape_this_check_refuses():
     assert found, "the ratchet found no push-triggered workflow at all, which cannot be right"
 
 
-# --- a job gated on a dispatch input the tool never passes (c89cbdce) -----------------
+# --- frontend: positive evidence per job, and release signing judged by known intent ---
+# (c89cbdce added `attest-portal-release`, gated on a `release_id` dispatch input.)
 
+from tools.post_landing_verify import (  # noqa: E402
+    CORRELATION_ONLY_INTENT,
+    PUSH_INTENT,
+    SIGNING_INTENT,
+    UNKNOWN_INTENT,
+    signing_intent,
+)
 
+FRONTEND = next(lane for lane in LANES if lane["key"] == "frontend")
 ATTEST = "attest-portal-release"
+SMOKE = "Portal Container Build & Hardened Runtime Smoke"
 
 
-def _with_extra_job(runs, views, workflow, name, conclusion):
-    views[runs[workflow][0]["databaseId"]]["jobs"].append({"name": name, "conclusion": conclusion})
+def frontend_view(event="push", **conclusions):
+    """A completed frontend run; `conclusions` overrides or (with None) drops rows."""
+    rows = {row["name"]: row["conclusion"] for row in jobs_of(FRONTEND)}
+    rows.update(conclusions)
+    return {
+        "status": "completed", "conclusion": "success", "headSha": LANDED,
+        "headBranch": REF, "event": event,
+        "jobs": [{"name": n, "conclusion": c} for n, c in rows.items() if c is not None],
+    }
 
 
-def test_a_skipped_release_attestation_does_not_fail_the_frontend_lane():
-    """c89cbdce added release signing to frontend.yml, gated on a `release_id` input.
+def judge_frontend(view, intent=None):
+    return judge_lane(FRONTEND, 4242, view, LANDED, REF, event=view["event"], intent=intent)
 
-    The landing push passes no inputs and this tool's dispatch passes only `correlation_id`,
-    so every landing run reports that job `skipped`. Before `skippableJobs`, that alone made
-    the frontend lane MEASURED_FAIL with every real job green.
-    """
+
+# ordinary controls: the landing push and this tool's own correlation-only dispatch
+
+
+def test_an_ordinary_landing_push_passes_with_signing_skipped():
     runs, views = push_world()
-    _with_extra_job(runs, views, "frontend.yml", ATTEST, "skipped")
-    observations, _ = go(FakeRunner(runs=runs, views=views))
+    observations, facts = go(FakeRunner(runs=runs, views=views))
     frontend = observations["frontend"]
     assert frontend["status"] == "MEASURED_PASS", frontend
+    assert frontend["intent"] == PUSH_INTENT
     assert frontend["skippedByDesign"] == [ATTEST]
-    assert frontend["jobConclusions"][ATTEST] == "skipped", "the skip is recorded, not hidden"
+    assert frontend["jobConclusions"][SMOKE] == "success"
+    assert "frontend.yml" in facts["adoptedWorkflows"]
+
+
+def test_the_tools_own_correlation_only_dispatch_passes_with_signing_skipped():
+    runs, views = push_world()
+    runner = FakeRunner(runs=runs, views=views)
+    observations, facts = go(runner, always_dispatch=True)
+    frontend = observations["frontend"]
+    assert frontend["status"] == "MEASURED_PASS", frontend
+    assert frontend["intent"] == CORRELATION_ONLY_INTENT
+    assert frontend["correlationId"] == runner.correlation_ids["frontend.yml"][0]
+    assert "frontend.yml" in facts["dispatchedWorkflows"]
+
+
+def test_signing_that_ran_and_succeeded_is_positive_evidence_on_any_known_run():
+    for intent in (None, CORRELATION_ONLY_INTENT):
+        assert judge_frontend(frontend_view(**{ATTEST: "success"}), intent)["status"] == "MEASURED_PASS"
+
+
+# missing records: an omitted row is never a pass
+
+
+@pytest.mark.parametrize(
+    "dropped",
+    [(SMOKE,), (ATTEST,), (SMOKE, ATTEST)],
+    ids=["smoke-missing", "signer-missing", "both-missing"],
+)
+@pytest.mark.parametrize("event,intent", [("push", None), ("workflow_dispatch", CORRELATION_ONLY_INTENT)])
+def test_a_frontend_run_missing_the_smoke_or_signer_row_fails(dropped, event, intent):
+    """Codex at 76665674: a run reporting only `frontend` passed. It must not."""
+    item = judge_frontend(frontend_view(event, **{name: None for name in dropped}), intent)
+    assert item["status"] == "MEASURED_FAIL"
+    expected = {"portal-runtime-smoke" if name == SMOKE else name for name in dropped}
+    assert set(item["missingJobs"]) == expected
+
+
+def test_two_signer_rows_are_not_one_record():
+    view = frontend_view()
+    view["jobs"].append({"name": ATTEST, "conclusion": "success"})
+    item = judge_frontend(view)
+    assert item["status"] == "MEASURED_FAIL"
+    assert item["missingJobs"] == {ATTEST: {"expected": 1, "found": 2}}
+
+
+@pytest.mark.parametrize("conclusion", ["skipped", "failure", "cancelled", "None"])
+def test_the_smoke_must_succeed_even_when_signing_is_excused(conclusion):
+    item = judge_frontend(frontend_view(**{SMOKE: conclusion}))
+    assert item["status"] == "MEASURED_FAIL"
+    assert item["jobsNotPassed"] == {SMOKE: conclusion}
 
 
 @pytest.mark.parametrize("conclusion", ["failure", "cancelled", "timed_out", "None"])
-def test_a_release_attestation_that_ran_and_did_not_succeed_still_fails(conclusion):
-    """Only `skipped` is allowed: a signing job that ran must have succeeded."""
+def test_signing_that_ran_and_did_not_succeed_fails_even_on_a_push(conclusion):
+    item = judge_frontend(frontend_view(**{ATTEST: conclusion}))
+    assert item["status"] == "MEASURED_FAIL"
+    assert item["jobsNotPassed"] == {ATTEST: conclusion}
+
+
+# explicit signing and unknown intent: a skipped signer fails closed
+
+
+@pytest.mark.parametrize("event", ["push", "workflow_dispatch"])
+def test_a_skipped_signer_fails_when_signing_was_requested(event):
+    item = judge_frontend(frontend_view(event), SIGNING_INTENT)
+    assert item["status"] == "MEASURED_FAIL"
+    assert item["intent"] == SIGNING_INTENT
+    assert item["jobsNotPassed"] == {ATTEST: "skipped"}
+    assert "intent is not known to exclude it" in item["reason"]
+
+
+@pytest.mark.parametrize("claimed", [None, UNKNOWN_INTENT, "anything-else"])
+def test_a_skipped_signer_fails_on_a_dispatch_whose_inputs_are_unknown(claimed):
+    """An adopted dispatch -- run 46857141565 passed `release_id` -- has unreadable inputs."""
+    item = judge_frontend(frontend_view("workflow_dispatch"), claimed)
+    assert item["status"] == "MEASURED_FAIL"
+    assert item["intent"] == UNKNOWN_INTENT
+
+
+def test_the_intent_rule_only_tightens():
+    assert signing_intent("push", None) == PUSH_INTENT
+    assert signing_intent("push", CORRELATION_ONLY_INTENT) == PUSH_INTENT
+    assert signing_intent("push", SIGNING_INTENT) == SIGNING_INTENT
+    assert signing_intent("workflow_dispatch", CORRELATION_ONLY_INTENT) == CORRELATION_ONLY_INTENT
+    assert signing_intent("workflow_dispatch", SIGNING_INTENT) == SIGNING_INTENT
+    assert signing_intent("workflow_dispatch", None) == UNKNOWN_INTENT
+    assert signing_intent("pull_request", CORRELATION_ONLY_INTENT) == UNKNOWN_INTENT
+
+
+def test_somebody_elses_dispatch_is_never_adopted_for_the_frontend_lane():
+    """Codex at 76665674: the explicit release run's identity was adopted and passed.
+
+    Run 46857141565 was a dispatch titled `task_9d38e45c8a94` with `release_id` set. With
+    no push run at the SHA, the frontend lane now dispatches its own run rather than adopt
+    one whose inputs it cannot read; other lanes still adopt dispatches as before.
+    """
     runs, views = push_world()
-    _with_extra_job(runs, views, "frontend.yml", ATTEST, conclusion)
-    observations, _ = go(FakeRunner(runs=runs, views=views))
-    assert observations["frontend"]["status"] == "MEASURED_FAIL"
-    assert observations["frontend"]["jobsNotPassed"] == {ATTEST: conclusion}
+    release_run = 46857141565
+    runs["frontend.yml"] = [{
+        "databaseId": release_run, "headSha": LANDED, "headBranch": REF,
+        "displayTitle": "task_9d38e45c8a94", "status": "completed", "conclusion": "success",
+        "event": "workflow_dispatch", "createdAt": "2026-10-01T01:00:00Z",
+    }]
+    views[release_run] = frontend_view("workflow_dispatch")
+    runs["core.yml"][0]["event"] = "workflow_dispatch"
+    views[runs["core.yml"][0]["databaseId"]]["event"] = "workflow_dispatch"
+    runner = FakeRunner(runs=runs, views=views)
+    observations, facts = go(runner)
+    assert "frontend.yml" in facts["dispatchedWorkflows"]
+    assert observations["frontend"]["runId"] != release_run
+    assert observations["frontend"]["intent"] == CORRELATION_ONLY_INTENT
+    assert "core.yml" in facts["adoptedWorkflows"], "a lane without a gated job changed"
 
 
-def test_a_skipped_required_frontend_job_still_fails_beside_a_skippable_one():
-    runs, views = push_world(skip="frontend")
-    _with_extra_job(runs, views, "frontend.yml", ATTEST, "skipped")
-    observations, _ = go(FakeRunner(runs=runs, views=views))
-    assert observations["frontend"]["status"] == "MEASURED_FAIL"
-    # The excused skip is not what failed the lane; the required job's skip is.
-    assert observations["frontend"]["skippedJobs"] == ["frontend"]
-    assert "frontend" in observations["frontend"]["jobsNotPassed"]
-
-
-@pytest.mark.parametrize("name", [ATTEST, "Portal Container Build & Hardened Runtime Smoke"])
-def test_a_skip_is_excused_only_for_the_named_job_of_its_own_lane(name):
-    """The exception is per lane and per job, not a name honoured anywhere."""
+def test_an_adopted_run_is_never_vouched_for_as_correlation_only():
+    """Only a run the tool dispatched gets the correlation-only claim; adoption gets none."""
     runs, views = push_world()
-    workflow = "core.yml" if name == ATTEST else "frontend.yml"
-    _with_extra_job(runs, views, workflow, name, "skipped")
-    observations, _ = go(FakeRunner(runs=runs, views=views))
-    key = "core" if name == ATTEST else "frontend"
-    assert observations[key]["status"] == "MEASURED_FAIL"
-    assert observations[key]["skippedJobs"] == [name]
+    calls = []
+    import tools.post_landing_verify as module
+
+    original = module.judge_lane
+
+    def spy(*args, **kwargs):
+        calls.append((args[0]["key"], kwargs.get("intent")))
+        return original(*args, **kwargs)
+
+    module.judge_lane = spy
+    try:
+        go(FakeRunner(runs=runs, views=views))
+        adopted = dict(calls)
+        calls.clear()
+        go(FakeRunner(runs=runs, views=views), always_dispatch=True)
+        dispatched = dict(calls)
+    finally:
+        module.judge_lane = original
+    assert adopted["frontend"] is None
+    assert dispatched["frontend"] == CORRELATION_ONLY_INTENT
 
 
-def test_a_required_job_can_never_be_excused_by_skippable_jobs():
+# scope of the exception
+
+
+def test_a_required_job_can_never_be_excused_as_gated():
     lane = {"key": "x", "workflow": "x.yml", "jobs": {"frontend": 1},
-            "skippableJobs": ("frontend",)}
+            "gatedJobs": {"frontend": "release_id"}}
     view = {"headSha": LANDED, "headBranch": REF, "event": "push",
             "jobs": [{"name": "frontend", "conclusion": "skipped"}]}
     assert judge_lane(lane, 1, view, LANDED, REF, event="push")["status"] == "MEASURED_FAIL"
 
 
-def _jobs_gated_on_inputs(lane):
+def test_a_signer_row_is_excused_only_in_its_own_lane():
+    runs, views = push_world()
+    views[runs["core.yml"][0]["databaseId"]]["jobs"].append({"name": ATTEST, "conclusion": "skipped"})
+    observations, _ = go(FakeRunner(runs=runs, views=views))
+    assert observations["core"]["status"] == "MEASURED_FAIL"
+    assert observations["core"]["skippedJobs"] == [ATTEST]
+
+
+# the configuration is held to the workflow files
+
+
+def _workflow_jobs(lane):
     import yaml
 
-    document = yaml.load(workflow_text(lane), Loader=yaml.BaseLoader)
-    return {
-        job_id for job_id, job in document["jobs"].items()
-        if "inputs." in str(job.get("if", ""))
-    }
+    return yaml.load(workflow_text(lane), Loader=yaml.BaseLoader)["jobs"]
 
 
-def test_skippable_jobs_are_exactly_the_input_gated_ones():
-    """The exception list is held to the workflow files, in both directions.
+def test_gated_jobs_are_exactly_the_input_gated_ones():
+    """Both directions: an unlisted input-gated job would fail every landing, and a listed
+    job that no longer reads its input would be an exception nobody needs."""
+    import re
 
-    A job whose `if:` reads a dispatch input skips on the landing push and on this tool's
-    dispatch, so an unlisted one fails every landing (the c89cbdce drift); a listed job that
-    no longer reads an input is an exception nobody needs and must go.
-    """
     for lane in LANES:
-        gated = _jobs_gated_on_inputs(lane)
-        listed = set(lane.get("skippableJobs", ()))
-        assert listed == gated, (lane["workflow"], sorted(listed), sorted(gated))
-        assert not listed & set(lane["jobs"]), "a required job cannot be skippable"
+        jobs = _workflow_jobs(lane)
+        gated = {job_id for job_id, job in jobs.items() if "inputs." in str(job.get("if", ""))}
+        listed = lane.get("gatedJobs", {})
+        assert set(listed) == gated, (lane["workflow"], sorted(listed), sorted(gated))
+        for job_id, gate_input in listed.items():
+            condition = str(jobs[job_id]["if"])
+            assert re.search(rf"inputs\.{gate_input}\s*!=\s*''", condition), condition
+            assert "github.event_name == 'workflow_dispatch'" in condition, condition
+            assert gate_input != "correlation_id"
+            assert job_id not in lane["jobs"], "a required job cannot be gated"
 
 
-def test_the_gate_input_of_a_skippable_job_is_one_the_tool_never_passes():
-    """If the tool ever dispatched with that input, the job would run and the skip lie."""
+def test_reported_job_names_match_the_workflow():
+    for lane in LANES:
+        jobs = _workflow_jobs(lane)
+        for job_id, name in lane.get("jobNames", {}).items():
+            assert job_id in lane["jobs"]
+            assert jobs[job_id].get("name") == name, (lane["workflow"], job_id)
+        for job_id in lane["jobs"]:
+            if job_id not in lane.get("jobNames", {}):
+                assert jobs[job_id].get("name", job_id) == job_id, (
+                    f"{job_id} sets a name GitHub will report; add it to jobNames"
+                )
+
+
+def test_the_tool_dispatches_with_correlation_id_and_nothing_else():
+    """If it ever passed a gate input, its own dispatch would no longer be non-signing."""
     runs, views = push_world()
     runner = FakeRunner(runs=runs, views=views)
     go(runner, always_dispatch=True)
     passed_inputs = {
         arg.split("=", 1)[0]
-        for call in runner.commands if call[:3] == ["gh", "workflow", "run"]
+        for call in runner.ran("gh", "workflow", "run")
         for flag, arg in zip(call, call[1:]) if flag == "-f"
     }
     assert passed_inputs == {"correlation_id"}
-    text = workflow_text(next(lane for lane in LANES if lane["key"] == "frontend"))
-    assert "inputs.release_id != ''" in text and "correlation_id" not in text.split(f"\n  {ATTEST}:")[1]
 
 
-def test_the_frontend_criterion_says_which_job_may_skip():
-    assert f"except that {ATTEST} may conclude skipped (and nothing else)" in CRITERIA["frontend"]
-    assert "except that" not in CRITERIA["core"]
+def test_the_frontend_criterion_names_the_gate():
+    assert f"{ATTEST} must be present" in CRITERIA["frontend"]
+    assert "portal-runtime-smoke" in CRITERIA["frontend"]
+    assert "must be present" not in CRITERIA["core"]
