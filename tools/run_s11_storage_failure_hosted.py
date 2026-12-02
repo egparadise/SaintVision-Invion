@@ -1095,16 +1095,73 @@ def _quota_case(identity: str, env) -> dict[str, Any]:
     )
 
 
-def _provider_507_case(identity: str, env) -> dict[str, Any]:
+_CAP02_ANCHOR_BODY = b"s11-cap02-visibility-anchor"
+
+
+def _cap02_residue(
+    control: S3Client,
+    config: S3Config,
+    *,
+    owner: str,
+    run_prefix: str,
+    case_prefix: str,
+    key: str,
+    observe: Callable[..., int | None] | None = None,
+) -> tuple[int | None, int | None, int]:
+    """Measure CAP-02 partial and temp residue after the injected 507, then clean up.
+
+    S11-ST design ``CAP-02`` requires ``partial/temp residue 0`` and says the
+    temp key and S3 canonical key are re-read after the failure, so
+    ``tempResidueCount`` is observed rather than asserted.  The 507 leaves
+    nothing to anchor a listing on, so a harness-owned visibility anchor is
+    written under the case prefix first: the observer must see it, which
+    proves the read-only inventory covers this prefix before a zero counts.
+    Any unknown provider answer, a failed anchor write, or an unobservable
+    inventory keeps the value ``None`` (unobserved).  The anchor and the part
+    key are both removed and their removal is part of the cleanup residue.
+
+    Returns ``(partialResidueCount, tempResidueCount, cleanupResidueCount)``.
+    """
+
+    run_observer = observe or observe_s3_temp_residue
+    anchor = f"{case_prefix}/s11-cap02-anchor-{uuid4().hex}"
+    part_status = control.head(key).status
+    partial = int(part_status == 200) if part_status in {200, 404} else None
+    temp: int | None = None
+    try:
+        try:
+            anchored = control.put(
+                anchor, _CAP02_ANCHOR_BODY, hashlib.sha256(_CAP02_ANCHOR_BODY).hexdigest()
+            ).status in {200, 201, 204}
+        except Exception:
+            anchored = False
+        if anchored and partial is not None:
+            temp = run_observer(
+                config,
+                owner=owner,
+                run_prefix=run_prefix,
+                allowed_keys={key, anchor},
+                expected_present_keys={anchor} | ({key} if partial else set()),
+            )
+    finally:
+        residue = _delete_control(control, key) + _delete_control(control, anchor)
+    return partial, temp, residue
+
+
+def _provider_507_case(identity: str, env, *, owner: str) -> dict[str, Any]:
     from inv.snapshots import SnapshotStore
 
     body = b"s11-provider-capacity"
     digest = hashlib.sha256(body).hexdigest()
     object_id = str(uuid4())
-    prefix = "s11-capacity/" + uuid4().hex
-    control = S3Client(_s3_config())
-    with psycopg.connect(env.owner) as owner:
-        _set_budget(owner, env.tenant, env.project, len(body) * 4)
+    # Run-scoped so the temp-residue observer can inventory it (it accepts only
+    # ``s11-hosted/<owner>``); the per-case uuid keeps cases apart.
+    run_prefix = f"s11-hosted/{owner}"
+    prefix = f"{run_prefix}/{uuid4().hex}"
+    config = _s3_config()
+    control = S3Client(config)
+    with psycopg.connect(env.owner) as db_owner:
+        _set_budget(db_owner, env.tenant, env.project, len(body) * 4)
     # SnapshotStore derives the part locator.  The fault transport rejects the
     # one product PUT and forwards the subsequent read to real MinIO.
     placeholder = S3Objects("s3-compatible-v1", prefix, control)
@@ -1143,8 +1200,14 @@ def _provider_507_case(identity: str, env) -> dict[str, Any]:
             "WHERE project_id=%s AND state<>'deleted'",
             (env.project,),
         ).fetchone()["used"]
-    partial = int(control.head(key).status == 200)
-    residue = _delete_control(control, key)
+    partial, temp, residue = _cap02_residue(
+        control,
+        config,
+        owner=owner,
+        run_prefix=run_prefix,
+        case_prefix=prefix,
+        key=key,
+    )
     return _receipt(
         identity,
         actual,
@@ -1154,7 +1217,7 @@ def _provider_507_case(identity: str, env) -> dict[str, Any]:
         quotaOvershootBytes=max(0, int(used) - int(budget)),
         committedObjectLossCount=0,
         partialResidueCount=partial,
-        tempResidueCount=0,
+        tempResidueCount=temp,
         cleanupResidueCount=residue,
         providerPutCount=int(transport.observed),
     )
@@ -1337,7 +1400,7 @@ def execute_case(identity: str, env, *, archive_image: str, owner: str) -> dict[
     if identity.startswith("CAP-01/"):
         return _quota_case(identity, env)
     if identity.startswith("CAP-02/"):
-        return _provider_507_case(identity, env)
+        return _provider_507_case(identity, env, owner=owner)
     if identity.startswith(("BAK-01/", "BAK-03/")):
         return _archive_case(identity, image=archive_image, owner=owner)
     raise ValueError("case identity is not in the hosted tier")

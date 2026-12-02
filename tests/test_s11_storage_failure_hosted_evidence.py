@@ -967,3 +967,134 @@ def test_success_partial_through_the_real_client_path(monkeypatch, versioned):
     )
     assert (partial, loss) == ((0, 0) if versioned else (1, 0))
     assert _obj04_receipt(_PARTIAL, partial, loss)["matched"] is versioned
+
+
+# CAP-02: tempResidueCount was a hard-coded 0.  S11-ST design CAP-02 requires
+# "partial/temp residue 0" and re-reading the temp key after the failure, and
+# hard-coded invariants already cost the lane its first MEASURED_PASS, so the
+# value has to come from the observer or stay unobserved.
+
+_CAP02_OWNER = "46920861025-1"
+_CAP02_RUN_PREFIX = f"s11-hosted/{_CAP02_OWNER}"
+_CAP02_CASE_PREFIX = f"{_CAP02_RUN_PREFIX}/0123456789abcdef0123456789abcdef"
+_CAP02_KEY = f"{_CAP02_CASE_PREFIX}/v1/tenants/t/projects/p/objects/part"
+
+
+class _Cap02Control:
+    """Stands in for the control S3Client: part HEAD, anchor PUT, deletes."""
+
+    def __init__(self, *, part_status=404, put_status=200, put_raises=False, delete_status=204):
+        self.part_status = part_status
+        self.put_status = put_status
+        self.put_raises = put_raises
+        self.delete_status = delete_status
+        self.objects: set[str] = set()
+        self.calls: list[tuple[str, str]] = []
+
+    def head(self, key):
+        self.calls.append(("HEAD", key))
+        if key == _CAP02_KEY and self.part_status != 404:
+            return producer.HttpResponse(self.part_status, {}, b"")
+        return producer.HttpResponse(200 if key in self.objects else 404, {}, b"")
+
+    def put(self, key, body, digest):
+        self.calls.append(("PUT", key))
+        assert hashlib.sha256(body).hexdigest() == digest
+        if self.put_raises:
+            raise TimeoutError("anchor write timed out")
+        if self.put_status in {200, 201, 204}:
+            self.objects.add(key)
+        return producer.HttpResponse(self.put_status, {}, b"")
+
+    def delete(self, key):
+        self.calls.append(("DELETE", key))
+        if self.delete_status in {200, 202, 204}:
+            self.objects.discard(key)
+            if key == _CAP02_KEY:
+                self.part_status = 404
+        return producer.HttpResponse(self.delete_status, {}, b"")
+
+
+def _cap02(control, observed):
+    seen = []
+
+    def observe(config, **kwargs):
+        seen.append(kwargs)
+        anchor = next(k for k in kwargs["allowed_keys"] if k != _CAP02_KEY)
+        assert anchor in control.objects, "the anchor must exist while the inventory is read"
+        return observed
+
+    result = producer._cap02_residue(
+        control,
+        _observer_config(),
+        owner=_CAP02_OWNER,
+        run_prefix=_CAP02_RUN_PREFIX,
+        case_prefix=_CAP02_CASE_PREFIX,
+        key=_CAP02_KEY,
+        observe=observe,
+    )
+    return result, seen
+
+
+def test_cap02_temp_residue_is_observed_with_a_visibility_anchor_and_cleaned_up():
+    control = _Cap02Control()
+    (partial, temp, residue), seen = _cap02(control, 0)
+    assert (partial, temp, residue) == (0, 0, 0)
+    [call] = seen
+    anchor = next(k for k in call["allowed_keys"] if k != _CAP02_KEY)
+    assert anchor.startswith(f"{_CAP02_CASE_PREFIX}/s11-cap02-anchor-")
+    assert call["owner"] == _CAP02_OWNER and call["run_prefix"] == _CAP02_RUN_PREFIX
+    assert call["allowed_keys"] == {_CAP02_KEY, anchor}
+    assert call["expected_present_keys"] == {anchor}
+    assert control.objects == set()
+    assert ("DELETE", anchor) in control.calls and ("DELETE", _CAP02_KEY) in control.calls
+
+
+def test_cap02_temp_residue_reports_what_the_observer_counts():
+    (_, temp, _), _ = _cap02(_Cap02Control(), 2)
+    assert temp == 2
+
+
+def test_cap02_surviving_part_is_partial_residue_and_a_required_anchor():
+    control = _Cap02Control(part_status=200)
+    (partial, temp, residue), seen = _cap02(control, 0)
+    assert (partial, temp, residue) == (1, 0, 0)
+    assert _CAP02_KEY in seen[0]["expected_present_keys"]
+
+
+@pytest.mark.parametrize(
+    "control, observed, expected_partial, observer_called",
+    [
+        (_Cap02Control(), None, 0, True),
+        (_Cap02Control(put_status=403), 0, 0, False),
+        (_Cap02Control(put_raises=True), 0, 0, False),
+        (_Cap02Control(part_status=500), 0, None, False),
+    ],
+    ids=["inventory-unobservable", "anchor-refused", "anchor-timeout", "part-status-unknown"],
+)
+def test_cap02_temp_residue_stays_unobserved_without_proof(control, observed, expected_partial, observer_called):
+    (partial, temp, residue), seen = _cap02(control, observed)
+    assert temp is None
+    assert partial == expected_partial
+    assert bool(seen) is observer_called
+    assert not any(k.startswith(f"{_CAP02_CASE_PREFIX}/s11-cap02-anchor-") for k in control.objects)
+    assert residue == 0
+
+
+def test_cap02_failed_anchor_cleanup_is_counted_as_cleanup_residue():
+    control = _Cap02Control(delete_status=500)
+    (_, temp, residue), _ = _cap02(control, 0)
+    assert temp == 0
+    assert residue == 2
+
+
+def test_cap02_case_observes_temp_residue_instead_of_asserting_zero():
+    import inspect
+
+    source = inspect.getsource(producer._provider_507_case)
+    assert "tempResidueCount=0" not in source
+    assert "tempResidueCount=temp" in source
+    assert "_cap02_residue(" in source
+    assert 'run_prefix = f"s11-hosted/{owner}"' in source
+    assert "as owner:" not in source, "the owner argument must not be shadowed by a connection"
+    assert "_provider_507_case(identity, env, owner=owner)" in inspect.getsource(producer.execute_case)
