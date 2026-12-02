@@ -1,20 +1,21 @@
 """Bounded, idempotent, audited operator command for S04-DB O6 outbox disposition.
 
-Disposes parked (``failed``) ``public.outbox_events`` rows through the canonical
-transactional service :func:`saintvision.services.evidence.dispose_failed_outbox_event`
-inside a tenant-scoped transaction with an unconditional finite ``SET LOCAL lock_timeout``.
+Disposes parked (``failed``) ``public.outbox_events`` rows through the
+authenticated transactional service entry points:
+* :func:`saintvision.services.evidence.dispose_failed_outbox_event_with_token`
+  (``--auth-mode oidc``, default): verifies a signed bearer token from
+  ``--token-env`` against the offline OIDC trust bundle, applies the finite
+  ``lock_timeout`` before the first DB identity lookup, resolves the active
+  user, enforces ``public.business_admin_allowed(..., 'resources.manage')``,
+  and commits state, audit, and idempotency ledger atomically.
+* :func:`saintvision.services.evidence.dispose_failed_outbox_event_as_system`
+  (``--auth-mode system``): applies the finite ``lock_timeout`` before the first
+  catalog lookup and derives both tenant and actor identity strictly from
+  PostgreSQL ``current_user`` and DBA-configured ``pg_catalog.pg_db_role_setting``
+  (``inv.outbox_disposition_tenant``), refusing ``inv_app`` and unpinned roles.
 
-Operator authority is never accepted from CLI tenant/actor flags:
-* ``--auth-mode oidc`` (default) verifies a signed bearer token from
-  ``--token-env`` against the offline OIDC trust bundle via
-  :class:`saintvision.identity.oidc.OidcPrincipalVerifier` and requires an
-  active ``resources.manage`` grant in ``inv.business_admin_grants`` inside
-  PostgreSQL (``public.business_admin_allowed``).
-* ``--auth-mode system`` derives both tenant and actor identity strictly from
-  PostgreSQL's authenticated ``current_user`` and DBA-configured
-  ``pg_catalog.pg_db_role_setting`` (``inv.outbox_disposition_tenant``),
-  refusing ``inv_app`` and unpinned roles.
-
+No separate pre-flight unbounded DB identity transaction is opened, and the
+engine also sets connection-level ``lock_timeout`` as defense-in-depth.
 Raw ``payload``, ``last_error``, ``idempotency_key``, bearer tokens, and
 database credentials are never emitted.
 """
@@ -42,7 +43,7 @@ for candidate in (SRC_ROOT, CONTROL_PLANE_SRC):
         sys.path.insert(0, str(candidate))
 
 from saintvision.config import SettingUnresolved
-from saintvision.db.session import make_session_factory, tenant_scope
+from saintvision.db.session import make_session_factory
 from saintvision.errors import (
     AUTH_INVALID_CREDENTIAL,
     AUTH_MISSING_CREDENTIAL,
@@ -51,16 +52,14 @@ from saintvision.errors import (
     VAL_SCHEMA,
     InvError,
 )
-from saintvision.identity.oidc import OidcPrincipalVerifier, load_access_tokens
+from saintvision.identity.oidc import TokenVerifier, load_access_tokens
 from saintvision.services.evidence import (
     DEFAULT_OUTBOX_DISPOSITION_LOCK_TIMEOUT_MS,
     MAX_OUTBOX_DISPOSITION_BATCH_SIZE,
     MAX_OUTBOX_DISPOSITION_KEY_LEN,
     OUTBOX_DISPOSITIONS,
-    OutboxDispositionAuthority,
-    authorize_user_outbox_disposition,
-    dispose_failed_outbox_event,
-    resolve_system_outbox_disposition_authority,
+    dispose_failed_outbox_event_as_system,
+    dispose_failed_outbox_event_with_token,
 )
 
 AUTH_MODES = ("oidc", "system")
@@ -106,7 +105,8 @@ def _normalise_batch(raw_ids: list[str] | None) -> list[str]:
     return unique
 
 
-def _load_oidc_authority(factory, *, token_env: str) -> OutboxDispositionAuthority:
+def _load_offline_oidc_verifier(*, token_env: str) -> tuple[TokenVerifier, str]:
+    """Load the offline OIDC trust bundle and bearer token with zero DB queries."""
     token = os.environ.get(token_env, "").strip()
     if not token:
         raise InvError(
@@ -126,7 +126,7 @@ def _load_oidc_authority(factory, *, token_env: str) -> OutboxDispositionAuthori
         oidc_jwks_file=os.environ.get("INV_OIDC_JWKS_FILE", "").strip() or None,
     )
     try:
-        tokens = load_access_tokens(oidc_settings)
+        verifier = load_access_tokens(oidc_settings)
     except SettingUnresolved as error:
         raise InvError(
             AUTH_INVALID_CREDENTIAL,
@@ -134,19 +134,7 @@ def _load_oidc_authority(factory, *, token_env: str) -> OutboxDispositionAuthori
             status=401,
             retryable=False,
         ) from None
-    verifier = OidcPrincipalVerifier(tokens, factory)
-    principal = verifier.verify(token)
-    return authorize_user_outbox_disposition(principal)
-
-
-def _resolve_authority(
-    factory, *, auth_mode: str, token_env: str
-) -> OutboxDispositionAuthority:
-    if auth_mode == "oidc":
-        return _load_oidc_authority(factory, token_env=token_env)
-    with factory() as session:
-        with session.begin():
-            return resolve_system_outbox_disposition_authority(session)
+    return verifier, token
 
 
 def execute_disposition_batch(
@@ -162,20 +150,12 @@ def execute_disposition_batch(
     lock_timeout_ms: int,
     now: dt.datetime,
 ) -> tuple[int, dict[str, Any]]:
-    """Authenticate operator authority, run bounded per-row transactions, and emit receipt."""
-    engine = create_engine(_sqlalchemy_dsn(dsn), future=True)
-    factory = make_session_factory(engine)
-    results: list[dict[str, Any]] = []
-    applied = 0
-    replayed = 0
-    failed = 0
-    saw_lock_timeout = False
-    saw_invalid = False
-    saw_auth = False
-
-    try:
+    """Run bounded per-row transactions through authenticated public service entry points."""
+    token_verifier: TokenVerifier | None = None
+    bearer_token: str | None = None
+    if auth_mode == "oidc":
         try:
-            authority = _resolve_authority(factory, auth_mode=auth_mode, token_env=token_env)
+            token_verifier, bearer_token = _load_offline_oidc_verifier(token_env=token_env)
         except InvError as error:
             return EXIT_UNAUTHORIZED, {
                 "schemaVersion": 1,
@@ -189,14 +169,36 @@ def execute_disposition_batch(
                 "detail": error.message if error.public else "authentication or authorization denied",
             }
 
+    # Connection-level lock_timeout as defense-in-depth in addition to per-tx SET LOCAL.
+    engine = create_engine(
+        _sqlalchemy_dsn(dsn),
+        future=True,
+        connect_args={"options": f"-c lock_timeout={lock_timeout_ms}ms"},
+    )
+    factory = make_session_factory(engine)
+    results: list[dict[str, Any]] = []
+    applied = 0
+    replayed = 0
+    failed = 0
+    saw_lock_timeout = False
+    saw_invalid = False
+    saw_auth = False
+    observed_tenant_id: str | None = None
+    observed_actor_type: str | None = None
+    observed_actor_id: str | None = None
+    observed_authority_source: str | None = None
+
+    try:
         for outbox_id in outbox_ids:
             try:
                 with factory() as session:
                     with session.begin():
-                        with tenant_scope(session, authority.tenant_id):
-                            outcome = dispose_failed_outbox_event(
+                        if auth_mode == "oidc":
+                            assert token_verifier is not None and bearer_token is not None
+                            outcome = dispose_failed_outbox_event_with_token(
                                 session,
-                                authority=authority,
+                                token_verifier=token_verifier,
+                                bearer_token=bearer_token,
                                 outbox_id=outbox_id,
                                 disposition=disposition,
                                 idempotency_key=idempotency_key,
@@ -205,6 +207,21 @@ def execute_disposition_batch(
                                 trace_id=trace_id,
                                 lock_timeout_ms=lock_timeout_ms,
                             )
+                        else:
+                            outcome = dispose_failed_outbox_event_as_system(
+                                session,
+                                outbox_id=outbox_id,
+                                disposition=disposition,
+                                idempotency_key=idempotency_key,
+                                root_cause=root_cause,
+                                now=now,
+                                trace_id=trace_id,
+                                lock_timeout_ms=lock_timeout_ms,
+                            )
+                observed_tenant_id = outcome.tenant_id
+                observed_actor_type = outcome.actor_type
+                observed_actor_id = outcome.actor_id
+                observed_authority_source = outcome.authority_source
                 entry = outcome.to_dict()
                 entry["ok"] = True
                 results.append(entry)
@@ -235,14 +252,14 @@ def execute_disposition_batch(
 
     if failed == 0:
         exit_code = EXIT_OK
-    elif saw_auth:
-        exit_code = EXIT_UNAUTHORIZED
-    elif saw_invalid:
-        exit_code = EXIT_INVALID_INPUT
     elif saw_lock_timeout and failed == sum(
         1 for item in results if not item.get("ok") and item.get("errorCode") == RES_LOCK_TIMEOUT
     ):
         exit_code = EXIT_LOCK_TIMEOUT
+    elif saw_auth:
+        exit_code = EXIT_UNAUTHORIZED
+    elif saw_invalid:
+        exit_code = EXIT_INVALID_INPUT
     else:
         exit_code = EXIT_FAILURE
 
@@ -251,11 +268,11 @@ def execute_disposition_batch(
         "command": "dispose_outbox_events",
         "executedAt": now.isoformat(),
         "authMode": auth_mode,
-        "authoritySource": authority.authority_source,
-        "tenantId": str(authority.tenant_id),
+        "authoritySource": observed_authority_source,
+        "tenantId": observed_tenant_id,
         "disposition": disposition,
-        "actorType": authority.actor_type,
-        "actorId": authority.actor_id,
+        "actorType": observed_actor_type,
+        "actorId": observed_actor_id,
         "traceId": trace_id,
         "lockTimeoutMs": lock_timeout_ms,
         "boundedBatchLimit": MAX_OUTBOX_DISPOSITION_BATCH_SIZE,

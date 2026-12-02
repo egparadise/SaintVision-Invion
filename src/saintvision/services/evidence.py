@@ -21,9 +21,10 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from ..db.models import EvidenceEnvelope, IdempotencyRecord, InboxEvent, OutboxEvent
-from ..db.session import TENANT_GUC, actor_scope
+from ..db.session import TENANT_GUC, actor_scope, tenant_scope
 from ..errors import (
     AUTH_INVALID_CREDENTIAL,
+    AUTH_MISSING_CREDENTIAL,
     AUTH_PROJECT_SCOPE,
     AUTH_TENANT_SCOPE,
     GRAPH_IDEMPOTENCY_CONFLICT,
@@ -33,7 +34,7 @@ from ..errors import (
     VAL_SCHEMA,
     InvError,
 )
-from ..identity.principal import Principal
+from ..identity.oidc import TokenVerifier, principal_for_subject
 from ..ids import new_id
 from . import settings as settings_service
 from .audit import record_event, redact
@@ -263,33 +264,13 @@ def mark_processed(
 
 
 @dataclass(frozen=True, slots=True)
-class OutboxDispositionAuthority:
-    """Verified operator authority for S04-DB O6 outbox disposition.
-
-    Carries the tenant and actor derived from a trusted authentication source
-    (either a verified OIDC :class:`Principal` or a DBA-bound PostgreSQL system
-    role). Every execution re-verifies this authority inside PostgreSQL before
-    touching ``outbox_events`` or ``audit_events``.
-    """
+class _VerifiedOutboxAuthority:
+    """Internal-only verified operator authority resolved inside the service boundary."""
 
     tenant_id: uuid.UUID
     actor_type: str
     actor_id: str
     authority_source: str
-
-
-def authorize_user_outbox_disposition(principal: Principal) -> OutboxDispositionAuthority:
-    """Derive human operator disposition authority from a verified Principal."""
-    if not isinstance(principal, Principal):
-        raise TypeError("principal must be a verified Principal instance")
-    if not isinstance(principal.user_id, str) or not principal.user_id.strip():
-        raise InvError(AUTH_INVALID_CREDENTIAL, "verified principal has no user_id", status=401)
-    return OutboxDispositionAuthority(
-        tenant_id=principal.tenant_id,
-        actor_type="user",
-        actor_id=principal.user_id.strip(),
-        authority_source="oidc_principal",
-    )
 
 
 _SYSTEM_ROLE_AUTH_SQL = text(
@@ -342,16 +323,28 @@ def _extract_role_bound_tenant(role_settings: list[str] | tuple[str, ...]) -> uu
         ) from None
 
 
-def resolve_system_outbox_disposition_authority(session: Session) -> OutboxDispositionAuthority:
+def _ensure_matching_tenant_scope(session: Session, *, expected_tenant_id: uuid.UUID) -> None:
+    """Bind or verify transaction-local ``inv.tenant_id`` against the verified tenant."""
+    scoped = session.execute(
+        text(f"SELECT nullif(current_setting('{TENANT_GUC}', true), '')")
+    ).scalar_one()
+    if scoped is None:
+        with tenant_scope(session, expected_tenant_id):
+            pass
+        return
+    if scoped != str(expected_tenant_id):
+        raise InvError(
+            AUTH_TENANT_SCOPE,
+            "transaction tenant scope does not match verified authority",
+            status=403,
+            retryable=False,
+        )
+
+
+def _resolve_system_authority_in_tx(session: Session) -> _VerifiedOutboxAuthority:
     """Derive system disposition authority exclusively from PostgreSQL role metadata.
 
-    Requires:
-    * The authenticated database login (``current_user``) is not ``inv_app`` and
-      holds membership in the owner role of ``public.outbox_events``.
-    * ``pg_catalog.pg_db_role_setting`` binds ``current_user`` to exactly one
-      tenant UUID via ``ALTER ROLE <role> SET inv.outbox_disposition_tenant = '<uuid>'``
-      (which cannot be spoofed by session-level ``SET`` / ``SET LOCAL``).
-    * That tenant exists in ``public.tenants``.
+    Requires an active bounded ``lock_timeout`` set before calling.
     """
     row = session.execute(_SYSTEM_ROLE_AUTH_SQL).mappings().one()
     role_name = str(row["role_name"])
@@ -375,7 +368,8 @@ def resolve_system_outbox_disposition_authority(session: Session) -> OutboxDispo
             status=403,
             retryable=False,
         )
-    return OutboxDispositionAuthority(
+    _ensure_matching_tenant_scope(session, expected_tenant_id=bound_tenant)
+    return _VerifiedOutboxAuthority(
         tenant_id=bound_tenant,
         actor_type="system",
         actor_id=f"db-role:{role_name}",
@@ -383,65 +377,93 @@ def resolve_system_outbox_disposition_authority(session: Session) -> OutboxDispo
     )
 
 
-def _verify_disposition_authority_in_tx(
-    session: Session, *, authority: OutboxDispositionAuthority
-) -> OutboxDispositionAuthority:
-    """Re-verify tenant scope and operator authority inside the active DB transaction."""
-    if not isinstance(authority, OutboxDispositionAuthority):
-        raise TypeError("authority must be an OutboxDispositionAuthority instance")
-    if authority.actor_type not in OUTBOX_DISPOSITION_ACTOR_TYPES:
-        raise ValueError(f"unsupported disposition actor_type: {authority.actor_type!r}")
+def _verify_bearer_token_offline(
+    token_verifier: TokenVerifier, bearer_token: str
+) -> tuple[uuid.UUID, str]:
+    """Verify the signed bearer token before any DB access and return ``(tenant_id, subject)``."""
+    from inv.errors import DomainError
+    from inv.identity import AccessTokens
 
-    scoped = session.execute(text(f"SELECT nullif(current_setting('{TENANT_GUC}', true), '')")).scalar_one()
-    if scoped != str(authority.tenant_id):
+    if not isinstance(token_verifier, AccessTokens):
+        raise TypeError("token_verifier must be an inv.identity.AccessTokens instance")
+    if not isinstance(bearer_token, str) or not bearer_token.strip():
         raise InvError(
-            AUTH_TENANT_SCOPE,
-            "transaction tenant scope does not match verified authority",
-            status=403,
+            AUTH_MISSING_CREDENTIAL,
+            "operator bearer token is required",
+            status=401,
             retryable=False,
         )
-
-    if authority.actor_type == "user":
-        actor_id = authority.actor_id.strip() if isinstance(authority.actor_id, str) else ""
-        if not actor_id:
-            raise InvError(AUTH_INVALID_CREDENTIAL, "verified user authority requires actor_id", status=403)
-        settings_service.require_global_administrator(
-            session,
-            tenant_id=authority.tenant_id,
-            user_id=actor_id,
-            permission=OUTBOX_DISPOSITION_ADMIN_PERMISSION,
-        )
-        with actor_scope(session, actor_id):
-            pass
-        return OutboxDispositionAuthority(
-            tenant_id=authority.tenant_id,
-            actor_type="user",
-            actor_id=actor_id,
-            authority_source=authority.authority_source,
-        )
-
-    verified_system = resolve_system_outbox_disposition_authority(session)
-    if verified_system.tenant_id != authority.tenant_id:
-        raise InvError(
-            AUTH_TENANT_SCOPE,
-            "system database role is not authorized for the requested tenant",
-            status=403,
-            retryable=False,
-        )
-    if verified_system.actor_id != authority.actor_id:
+    try:
+        identity = token_verifier.verify(bearer_token.strip())
+    except DomainError:
         raise InvError(
             AUTH_INVALID_CREDENTIAL,
-            "system actor identity does not match authenticated database role",
-            status=403,
+            "credential is not recognised",
+            public=False,
+            status=401,
+            retryable=False,
+        ) from None
+    principal_obj = getattr(identity, "principal", None)
+    raw_tenant = getattr(principal_obj, "tenant_id", None)
+    subject = getattr(principal_obj, "subject_id", None)
+    if not isinstance(subject, str) or not subject.strip() or not raw_tenant:
+        raise InvError(
+            AUTH_INVALID_CREDENTIAL,
+            "credential is not recognised",
+            public=False,
+            status=401,
             retryable=False,
         )
-    return verified_system
+    try:
+        tenant_id = uuid.UUID(str(raw_tenant))
+    except ValueError:
+        raise InvError(
+            AUTH_INVALID_CREDENTIAL,
+            "credential is not recognised",
+            public=False,
+            status=401,
+            retryable=False,
+        ) from None
+    return tenant_id, subject.strip()
+
+
+def _resolve_operator_authority_in_tx(
+    session: Session,
+    *,
+    verified_tenant_id: uuid.UUID,
+    verified_subject: str,
+) -> _VerifiedOutboxAuthority:
+    """Resolve active user + admin grant under the already-applied transaction lock timeout."""
+    _ensure_matching_tenant_scope(session, expected_tenant_id=verified_tenant_id)
+    principal = principal_for_subject(
+        session,
+        tenant_id=verified_tenant_id,
+        subject=verified_subject,
+    )
+    settings_service.require_global_administrator(
+        session,
+        tenant_id=principal.tenant_id,
+        user_id=principal.user_id,
+        permission=OUTBOX_DISPOSITION_ADMIN_PERMISSION,
+    )
+    with actor_scope(session, principal.user_id):
+        pass
+    return _VerifiedOutboxAuthority(
+        tenant_id=principal.tenant_id,
+        actor_type="user",
+        actor_id=principal.user_id,
+        authority_source="oidc_token",
+    )
 
 
 @dataclass(frozen=True, slots=True)
 class OutboxDispositionResult:
     """Structured receipt for one O6 outbox disposition operation.
 
+    ``status`` and ``publish_attempts`` always reflect the immutable state
+    recorded when this decision was applied. ``current_status`` and
+    ``current_publish_attempts`` explicitly distinguish the live row state
+    observed at return time (which may differ on a late idempotent replay).
     Excludes raw ``payload``, raw ``last_error``, and raw ``idempotency_key``
     (S04-DB §2-2 / ADR-014).
     """
@@ -456,10 +478,13 @@ class OutboxDispositionResult:
     previous_status: str
     status: str
     publish_attempts: int
+    current_status: str
+    current_publish_attempts: int
     audit_event_id: str
     audit_action: str
     actor_type: str
     actor_id: str
+    authority_source: str
     decision_digest: str
     replayed: bool
 
@@ -475,10 +500,13 @@ class OutboxDispositionResult:
             "previousStatus": self.previous_status,
             "status": self.status,
             "publishAttempts": self.publish_attempts,
+            "currentStatus": self.current_status,
+            "currentPublishAttempts": self.current_publish_attempts,
             "auditEventId": self.audit_event_id,
             "auditAction": self.audit_action,
             "actorType": self.actor_type,
             "actorId": self.actor_id,
+            "authoritySource": self.authority_source,
             "decisionDigest": self.decision_digest,
             "replayed": self.replayed,
         }
@@ -497,6 +525,60 @@ def _validate_outbox_lock_timeout(timeout_ms: object) -> int:
             f"{MIN_OUTBOX_DISPOSITION_LOCK_TIMEOUT_MS} and {MAX_OUTBOX_DISPOSITION_LOCK_TIMEOUT_MS}"
         )
     return timeout_ms
+
+
+def _validate_disposition_inputs(
+    *,
+    outbox_id: str,
+    disposition: str,
+    idempotency_key: str,
+    root_cause: str,
+    now: dt.datetime,
+    trace_id: str | None,
+    lock_timeout_ms: int,
+) -> tuple[str, str, int]:
+    if disposition not in OUTBOX_DISPOSITIONS:
+        raise InvError(
+            VAL_SCHEMA,
+            f"unsupported outbox disposition: {disposition!r}",
+            cause_ref=outbox_id,
+        )
+    if not isinstance(outbox_id, str) or not outbox_id.strip():
+        raise InvError(VAL_SCHEMA, "outbox_id must be a non-empty string")
+    if not isinstance(idempotency_key, str) or not idempotency_key.strip():
+        raise InvError(
+            VAL_SCHEMA,
+            "idempotency_key must be a non-empty string",
+            cause_ref=outbox_id,
+        )
+    normalized_key = idempotency_key.strip()
+    if len(normalized_key) > MAX_OUTBOX_DISPOSITION_KEY_LEN:
+        raise InvError(
+            VAL_SCHEMA,
+            f"idempotency_key exceeds {MAX_OUTBOX_DISPOSITION_KEY_LEN} characters",
+            cause_ref=outbox_id,
+        )
+    if now.tzinfo is None:
+        raise ValueError("now must be timezone-aware")
+    if not isinstance(root_cause, str):
+        raise InvError(VAL_SCHEMA, "root_cause must be a string", cause_ref=outbox_id)
+    normalized_root_cause = root_cause.strip()
+    if disposition == "discard" and not normalized_root_cause:
+        raise InvError(
+            VAL_SCHEMA,
+            "discard disposition requires a non-empty root_cause",
+            cause_ref=outbox_id,
+        )
+    if len(normalized_root_cause) > MAX_OUTBOX_DISPOSITION_ROOT_CAUSE_LEN:
+        raise InvError(
+            VAL_SCHEMA,
+            f"root_cause exceeds {MAX_OUTBOX_DISPOSITION_ROOT_CAUSE_LEN} characters",
+            cause_ref=outbox_id,
+        )
+    if trace_id is not None and not _TRACE_ID_RE.match(trace_id):
+        raise InvError(VAL_SCHEMA, "trace_id must be 32 lowercase hex characters")
+    validated_timeout = _validate_outbox_lock_timeout(lock_timeout_ms)
+    return normalized_key, normalized_root_cause, validated_timeout
 
 
 def _disposition_advisory_lock_key(*, tenant_id: uuid.UUID, outbox_id: str) -> int:
@@ -563,107 +645,23 @@ def _load_ledger_record(
     )
 
 
-def dispose_failed_outbox_event(
+def _dispose_failed_outbox_event_verified(
     session: Session,
     *,
-    authority: OutboxDispositionAuthority,
+    verified_authority: _VerifiedOutboxAuthority,
     outbox_id: str,
     disposition: str,
-    idempotency_key: str,
-    root_cause: str = "",
+    normalized_key: str,
+    normalized_root_cause: str,
     now: dt.datetime,
-    trace_id: str | None = None,
-    lock_timeout_ms: int = DEFAULT_OUTBOX_DISPOSITION_LOCK_TIMEOUT_MS,
+    trace_id: str | None,
 ) -> OutboxDispositionResult:
-    """Dispose one parked (``failed``) outbox row inside the caller's transaction (S04-DB O6).
-
-    Invariants enforced atomically in the caller's transaction:
-    * Unconditional finite lock bound: ``SET LOCAL lock_timeout`` is always
-      applied before acquiring any lock (authorization, advisory, or row lock),
-      and SQLSTATE ``55P03`` / ``40P01`` maps to retryable ``RES-LOCK-TIMEOUT/503``.
-    * Trusted authority verification inside PostgreSQL: human operators must
-      hold an active ``resources.manage`` grant in ``inv.business_admin_grants``
-      via ``public.business_admin_allowed``; system operators must authenticate
-      as an authorized PostgreSQL role bound to the tenant in
-      ``pg_catalog.pg_db_role_setting``.
-    * Decision idempotency vs multi-cycle failure episodes:
-      - Repeating the same ``idempotency_key`` with the same disposition and
-        ``root_cause`` replays that decision's receipt (``replayed=True``) with
-        zero additional audit rows and zero state mutations (even after a later
-        failure cycle).
-      - Reusing an ``idempotency_key`` with a different disposition or
-        ``root_cause`` raises ``GRAPH-IDEMPOTENCY-CONFLICT/409``.
-      - After a ``requeue`` followed by a genuine new exhausted retry cycle
-        (``status='failed'`` again), a new ``idempotency_key`` initiates cycle
-        ``N + 1`` (``requeue`` or ``discard``), writing one new audit row while
-        preserving ``event_id``.
-      - ``discard`` is terminal: once discarded, any new disposition decision is
-        refused with ``GRAPH-IDEMPOTENCY-CONFLICT/409``.
-    """
-    if not isinstance(authority, OutboxDispositionAuthority):
-        raise TypeError("authority must be an OutboxDispositionAuthority instance")
-    if disposition not in OUTBOX_DISPOSITIONS:
-        raise InvError(
-            VAL_SCHEMA,
-            f"unsupported outbox disposition: {disposition!r}",
-            cause_ref=outbox_id,
-        )
-    if not isinstance(outbox_id, str) or not outbox_id.strip():
-        raise InvError(VAL_SCHEMA, "outbox_id must be a non-empty string")
-    if not isinstance(idempotency_key, str) or not idempotency_key.strip():
-        raise InvError(
-            VAL_SCHEMA,
-            "idempotency_key must be a non-empty string",
-            cause_ref=outbox_id,
-        )
-    normalized_key = idempotency_key.strip()
-    if len(normalized_key) > MAX_OUTBOX_DISPOSITION_KEY_LEN:
-        raise InvError(
-            VAL_SCHEMA,
-            f"idempotency_key exceeds {MAX_OUTBOX_DISPOSITION_KEY_LEN} characters",
-            cause_ref=outbox_id,
-        )
-    if now.tzinfo is None:
-        raise ValueError("now must be timezone-aware")
-    if not isinstance(root_cause, str):
-        raise InvError(VAL_SCHEMA, "root_cause must be a string", cause_ref=outbox_id)
-    normalized_root_cause = root_cause.strip()
-    if disposition == "discard" and not normalized_root_cause:
-        raise InvError(
-            VAL_SCHEMA,
-            "discard disposition requires a non-empty root_cause",
-            cause_ref=outbox_id,
-        )
-    if len(normalized_root_cause) > MAX_OUTBOX_DISPOSITION_ROOT_CAUSE_LEN:
-        raise InvError(
-            VAL_SCHEMA,
-            f"root_cause exceeds {MAX_OUTBOX_DISPOSITION_ROOT_CAUSE_LEN} characters",
-            cause_ref=outbox_id,
-        )
-    if trace_id is not None and not _TRACE_ID_RE.match(trace_id):
-        raise InvError(VAL_SCHEMA, "trace_id must be 32 lowercase hex characters")
-    validated_timeout = _validate_outbox_lock_timeout(lock_timeout_ms)
-
-    try:
-        _apply_outbox_lock_timeout(session, lock_timeout_ms=validated_timeout)
-        verified_authority = _verify_disposition_authority_in_tx(session, authority=authority)
-        event = _lock_outbox_for_disposition(
-            session,
-            tenant_id=verified_authority.tenant_id,
-            outbox_id=outbox_id,
-        )
-    except OperationalError as error:
-        state = getattr(getattr(error, "orig", None), "sqlstate", None)
-        if state in _LOCK_WAIT_SQLSTATES:
-            raise InvError(
-                RES_LOCK_TIMEOUT,
-                _LOCK_WAIT_DETAIL,
-                status=503,
-                retryable=True,
-                cause_ref=outbox_id,
-            ) from None
-        raise
-
+    """Internal mutation seam invoked only after lock timeout and identity verification."""
+    event = _lock_outbox_for_disposition(
+        session,
+        tenant_id=verified_authority.tenant_id,
+        outbox_id=outbox_id,
+    )
     if event is None:
         raise InvError(
             RES_OUTBOX_NOT_FOUND,
@@ -698,6 +696,8 @@ def dispose_failed_outbox_event(
                 cause_ref=event.outbox_id,
             )
         stored = existing_decision.response_body or {}
+        recorded_status = str(stored["status"])
+        recorded_attempts = int(stored["publishAttempts"])
         return OutboxDispositionResult(
             outbox_id=str(stored.get("outboxId", event.outbox_id)),
             event_id=str(stored.get("eventId", event.event_id)),
@@ -707,12 +707,17 @@ def dispose_failed_outbox_event(
             root_cause=str(stored.get("rootCause", normalized_root_cause)),
             disposition_cycle=int(stored.get("dispositionCycle", 1)),
             previous_status=str(stored.get("previousStatus", "failed")),
-            status=event.status,
-            publish_attempts=int(event.publish_attempts),
+            status=recorded_status,
+            publish_attempts=recorded_attempts,
+            current_status=event.status,
+            current_publish_attempts=int(event.publish_attempts),
             audit_event_id=str(stored["auditEventId"]),
             audit_action=str(stored["auditAction"]),
             actor_type=str(stored.get("actorType", verified_authority.actor_type)),
             actor_id=str(stored.get("actorId", verified_authority.actor_id)),
+            authority_source=str(
+                stored.get("authoritySource", verified_authority.authority_source)
+            ),
             decision_digest=str(stored.get("decisionDigest", decision_digest)),
             replayed=True,
         )
@@ -783,6 +788,7 @@ def dispose_failed_outbox_event(
         },
     )
 
+    recorded_attempts = int(event.publish_attempts)
     result = OutboxDispositionResult(
         outbox_id=event.outbox_id,
         event_id=event.event_id,
@@ -793,11 +799,14 @@ def dispose_failed_outbox_event(
         disposition_cycle=cycle,
         previous_status=previous_status,
         status=new_status,
-        publish_attempts=int(event.publish_attempts),
+        publish_attempts=recorded_attempts,
+        current_status=new_status,
+        current_publish_attempts=recorded_attempts,
         audit_event_id=audit_event_id,
         audit_action=audit_action,
         actor_type=verified_authority.actor_type,
         actor_id=verified_authority.actor_id,
+        authority_source=verified_authority.authority_source,
         decision_digest=decision_digest,
         replayed=False,
     )
@@ -846,3 +855,120 @@ def dispose_failed_outbox_event(
 
     session.flush()
     return result
+
+
+def dispose_failed_outbox_event_with_token(
+    session: Session,
+    *,
+    token_verifier: TokenVerifier,
+    bearer_token: str,
+    outbox_id: str,
+    disposition: str,
+    idempotency_key: str,
+    root_cause: str = "",
+    now: dt.datetime,
+    trace_id: str | None = None,
+    lock_timeout_ms: int = DEFAULT_OUTBOX_DISPOSITION_LOCK_TIMEOUT_MS,
+) -> OutboxDispositionResult:
+    """Authenticated human-operator public entry point for S04-DB O6 outbox disposition.
+
+    Verifies ``bearer_token`` offline via ``token_verifier``, applies the finite
+    ``SET LOCAL lock_timeout`` BEFORE the first database identity lookup, binds
+    the verified tenant scope, resolves the active ``public.users`` row and
+    enforces ``public.business_admin_allowed(..., 'resources.manage')``, then
+    executes the bounded idempotent audited disposition in the same transaction.
+    """
+    normalized_key, normalized_root_cause, validated_timeout = _validate_disposition_inputs(
+        outbox_id=outbox_id,
+        disposition=disposition,
+        idempotency_key=idempotency_key,
+        root_cause=root_cause,
+        now=now,
+        trace_id=trace_id,
+        lock_timeout_ms=lock_timeout_ms,
+    )
+    verified_tenant_id, verified_subject = _verify_bearer_token_offline(
+        token_verifier, bearer_token
+    )
+    try:
+        _apply_outbox_lock_timeout(session, lock_timeout_ms=validated_timeout)
+        verified_authority = _resolve_operator_authority_in_tx(
+            session,
+            verified_tenant_id=verified_tenant_id,
+            verified_subject=verified_subject,
+        )
+        return _dispose_failed_outbox_event_verified(
+            session,
+            verified_authority=verified_authority,
+            outbox_id=outbox_id,
+            disposition=disposition,
+            normalized_key=normalized_key,
+            normalized_root_cause=normalized_root_cause,
+            now=now,
+            trace_id=trace_id,
+        )
+    except OperationalError as error:
+        state = getattr(getattr(error, "orig", None), "sqlstate", None)
+        if state in _LOCK_WAIT_SQLSTATES:
+            raise InvError(
+                RES_LOCK_TIMEOUT,
+                _LOCK_WAIT_DETAIL,
+                status=503,
+                retryable=True,
+                cause_ref=outbox_id,
+            ) from None
+        raise
+
+
+def dispose_failed_outbox_event_as_system(
+    session: Session,
+    *,
+    outbox_id: str,
+    disposition: str,
+    idempotency_key: str,
+    root_cause: str = "",
+    now: dt.datetime,
+    trace_id: str | None = None,
+    lock_timeout_ms: int = DEFAULT_OUTBOX_DISPOSITION_LOCK_TIMEOUT_MS,
+) -> OutboxDispositionResult:
+    """Authenticated PostgreSQL-role public entry point for S04-DB O6 system disposition.
+
+    Applies the finite ``SET LOCAL lock_timeout`` BEFORE the first PostgreSQL
+    catalog lookup, verifies ``current_user`` ownership and DBA-configured
+    ``pg_catalog.pg_db_role_setting`` tenant binding, binds the verified tenant
+    scope, then executes the bounded idempotent audited disposition in the same
+    transaction.
+    """
+    normalized_key, normalized_root_cause, validated_timeout = _validate_disposition_inputs(
+        outbox_id=outbox_id,
+        disposition=disposition,
+        idempotency_key=idempotency_key,
+        root_cause=root_cause,
+        now=now,
+        trace_id=trace_id,
+        lock_timeout_ms=lock_timeout_ms,
+    )
+    try:
+        _apply_outbox_lock_timeout(session, lock_timeout_ms=validated_timeout)
+        verified_authority = _resolve_system_authority_in_tx(session)
+        return _dispose_failed_outbox_event_verified(
+            session,
+            verified_authority=verified_authority,
+            outbox_id=outbox_id,
+            disposition=disposition,
+            normalized_key=normalized_key,
+            normalized_root_cause=normalized_root_cause,
+            now=now,
+            trace_id=trace_id,
+        )
+    except OperationalError as error:
+        state = getattr(getattr(error, "orig", None), "sqlstate", None)
+        if state in _LOCK_WAIT_SQLSTATES:
+            raise InvError(
+                RES_LOCK_TIMEOUT,
+                _LOCK_WAIT_DETAIL,
+                status=503,
+                retryable=True,
+                cause_ref=outbox_id,
+            ) from None
+        raise
