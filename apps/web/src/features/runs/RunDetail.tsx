@@ -10,6 +10,7 @@ import { fetchRunArtifacts, getArtifactDownloadUrl } from '@/shared/api/runArtif
 import { fetchRunAttempts } from '@/shared/api/runAttemptObservation';
 import { prepareModelRetry, formatModelRetryProblem } from '@/shared/api/modelRetry';
 import { SealRecordPanel } from './SealRecordPanel';
+import { RunTimelineStreamPanel } from './RunTimelineStreamPanel';
 
 export interface RunDetailProps {
   run: RunItem;
@@ -1125,6 +1126,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
               );
             })}
           </div>
+          <RunTimelineStreamPanel projectId={run.projectId} runId={run.id} />
         </div>
       )}
 

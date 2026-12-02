@@ -4,8 +4,12 @@
  * - 1,000-entry eventId ring buffer deduplication (at-least-once bus)
  * - Exponential backoff with jitter (1s -> 2s -> 4s ... up to 30s)
  * - Last-Event-ID resume cursor
+ * - In-memory Bearer authentication and auth-teardown abort
+ * - Clean-EOF reconnect (handles server `: reconnect` stream rotation)
  * - Client latency measurement (run_event_delivery_lag_ms)
  */
+
+import { getAuthToken, onAuthTeardown } from '@/shared/api/client';
 
 export interface SseEvent<T = unknown> {
   id: string;
@@ -15,6 +19,23 @@ export interface SseEvent<T = unknown> {
 }
 
 export type SseEventHandler<T = unknown> = (event: SseEvent<T>) => void;
+
+export type SseConnectionState = 'connecting' | 'connected' | 'reconnecting' | 'closed' | 'error';
+
+export interface SseStreamError {
+  status?: number;
+  code?: string;
+  message: string;
+  retryable: boolean;
+}
+
+export interface SseStreamOptions {
+  getAuthToken?: () => string | null;
+  onError?: (error: SseStreamError) => void;
+  onStateChange?: (state: SseConnectionState) => void;
+  baseReconnectDelayMs?: number;
+  maxJitterMs?: number;
+}
 
 export class RingBuffer<T> {
   private buffer: T[] = [];
@@ -55,11 +76,27 @@ export class SseStreamManager {
   private ringBuffer = new RingBuffer<string>(1000);
   private handlers = new Map<string, Set<SseEventHandler>>();
   private abortController: AbortController | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private unsubscribeAuthTeardown: (() => void) | null = null;
   private retryAttempt = 0;
   private isClosed = false;
+  private readonly tokenProvider: () => string | null;
+  private readonly onError?: (error: SseStreamError) => void;
+  private readonly onStateChange?: (state: SseConnectionState) => void;
+  private readonly baseReconnectDelayMs: number;
+  private readonly maxJitterMs: number;
 
-  constructor(url: string) {
+  constructor(url: string, options: SseStreamOptions = {}) {
     this.url = url;
+    this.tokenProvider = options.getAuthToken ?? getAuthToken;
+    this.onError = options.onError;
+    this.onStateChange = options.onStateChange;
+    this.baseReconnectDelayMs = options.baseReconnectDelayMs ?? 1000;
+    this.maxJitterMs = options.maxJitterMs ?? 1000;
+  }
+
+  getLastEventId(): string | null {
+    return this.lastEventId;
   }
 
   on<T>(eventType: string, handler: SseEventHandler<T>): () => void {
@@ -79,15 +116,30 @@ export class SseStreamManager {
 
   start(): void {
     this.isClosed = false;
-    this.connect();
+    if (!this.unsubscribeAuthTeardown) {
+      this.unsubscribeAuthTeardown = onAuthTeardown(() => {
+        this.stop();
+      });
+    }
+    this.onStateChange?.('connecting');
+    void this.connect();
   }
 
   stop(): void {
     this.isClosed = true;
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     if (this.abortController) {
       this.abortController.abort();
       this.abortController = null;
     }
+    if (this.unsubscribeAuthTeardown) {
+      this.unsubscribeAuthTeardown();
+      this.unsubscribeAuthTeardown = null;
+    }
+    this.onStateChange?.('closed');
   }
 
   private async connect(): Promise<void> {
@@ -98,6 +150,10 @@ export class SseStreamManager {
     const headers: Record<string, string> = {
       Accept: 'text/event-stream',
     };
+    const token = this.tokenProvider();
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
     if (this.lastEventId) {
       headers['Last-Event-ID'] = this.lastEventId;
     }
@@ -105,15 +161,30 @@ export class SseStreamManager {
     try {
       const response = await fetch(this.url, {
         headers,
+        cache: 'no-store',
         signal: this.abortController.signal,
       });
 
       if (!response.ok) {
-        throw new Error(`SSE HTTP ${response.status}: ${response.statusText}`);
+        const problem = await this.readProblem(response);
+        const nonRetryable = response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429;
+        const streamError: SseStreamError = {
+          status: response.status,
+          code: problem?.code,
+          message: problem?.detail || `SSE HTTP ${response.status}: ${response.statusText}`,
+          retryable: !nonRetryable,
+        };
+        this.onError?.(streamError);
+        if (nonRetryable) {
+          this.onStateChange?.('error');
+          return;
+        }
+        throw new Error(streamError.message);
       }
 
       // Successful connection: reset backoff
       this.retryAttempt = 0;
+      this.onStateChange?.('connected');
 
       const reader = response.body?.getReader();
       if (!reader) throw new Error('Response body has no readable stream.');
@@ -123,15 +194,22 @@ export class SseStreamManager {
 
       while (!this.isClosed) {
         const { done, value } = await reader.read();
-        if (done) break;
+        if (done) {
+          buffer += decoder.decode();
+          break;
+        }
 
         buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split('\n\n');
-        buffer = lines.pop() || '';
+        buffer = this.drainBuffer(buffer);
+      }
 
-        for (const block of lines) {
-          this.parseBlock(block);
-        }
+      if (buffer.trim()) {
+        this.parseBlock(buffer);
+      }
+
+      // Clean EOF (e.g. server 25s `: reconnect` rotation or upstream disconnect) must resume via Last-Event-ID.
+      if (!this.isClosed) {
+        this.scheduleReconnect();
       }
     } catch {
       if (this.isClosed) return;
@@ -139,21 +217,51 @@ export class SseStreamManager {
     }
   }
 
+  private drainBuffer(raw: string): string {
+    const normalized = raw.replace(/\r\n/g, '\n');
+    const blocks = normalized.split('\n\n');
+    const remainder = blocks.pop() || '';
+    for (const block of blocks) {
+      if (block.trim()) {
+        this.parseBlock(block);
+      }
+    }
+    return remainder;
+  }
+
+  private async readProblem(response: Response): Promise<{ code?: string; detail?: string } | null> {
+    try {
+      const contentType = response.headers.get('content-type') || '';
+      if (!contentType.includes('json')) return null;
+      const body = (await response.json()) as Record<string, unknown>;
+      return {
+        code: typeof body.code === 'string' ? body.code : undefined,
+        detail: typeof body.detail === 'string' ? body.detail : undefined,
+      };
+    } catch {
+      return null;
+    }
+  }
+
   private parseBlock(block: string): void {
     let id = '';
     let event = 'message';
-    let dataStr = '';
+    const dataLines: string[] = [];
 
-    for (const line of block.split('\n')) {
-      if (line.startsWith('id:')) {
-        id = line.slice(3).trim();
-      } else if (line.startsWith('event:')) {
-        event = line.slice(6).trim();
-      } else if (line.startsWith('data:')) {
-        dataStr += line.slice(5).trim();
+    for (const rawLine of block.replace(/\r\n/g, '\n').split('\n')) {
+      if (!rawLine || rawLine.startsWith(':')) {
+        continue;
+      }
+      if (rawLine.startsWith('id:')) {
+        id = rawLine.slice(3).trim();
+      } else if (rawLine.startsWith('event:')) {
+        event = rawLine.slice(6).trim();
+      } else if (rawLine.startsWith('data:')) {
+        dataLines.push(rawLine.slice(5).trim());
       }
     }
 
+    const dataStr = dataLines.join('\n');
     if (!dataStr) return;
 
     // Deduplication via 1,000-entry ring buffer
@@ -202,15 +310,18 @@ export class SseStreamManager {
   }
 
   private scheduleReconnect(): void {
+    if (this.isClosed) return;
     this.retryAttempt++;
-    // Exponential backoff with jitter: min(1000 * 2^(attempt-1), 30000) + random(0, 1000)
-    const baseDelay = Math.min(1000 * Math.pow(2, this.retryAttempt - 1), 30000);
-    const jitter = Math.random() * 1000;
+    this.onStateChange?.('reconnecting');
+    // Exponential backoff with jitter: min(base * 2^(attempt-1), 30000) + random(0, maxJitter)
+    const baseDelay = Math.min(this.baseReconnectDelayMs * Math.pow(2, this.retryAttempt - 1), 30000);
+    const jitter = this.maxJitterMs > 0 ? Math.random() * this.maxJitterMs : 0;
     const delay = baseDelay + jitter;
 
-    setTimeout(() => {
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
       if (!this.isClosed) {
-        this.connect();
+        void this.connect();
       }
     }, delay);
   }
