@@ -111,6 +111,20 @@ def test_inventory_lint_distinguishes_missing_input_from_invalid_supplied_value(
     assert invalid_result["facts"]["invalidFieldCount"] == 1
 
 
+@pytest.mark.parametrize("field,value", [("topology", []), ("profile", {}), ("storageRole", [])])
+def test_wrong_inventory_field_type_returns_a_verdict(field, value):
+    data = inventory()
+    target = data if field == "topology" else data["nodes"][0]
+    target[field] = value
+    assert lint_inventory(data)["status"] == "FAIL"
+
+
+def test_inventory_requires_measurable_ntp_skew():
+    data = inventory()
+    data["nodes"][0]["ntp"]["maxSkewSeconds"] = float("nan")
+    assert lint_inventory(data)["status"] == "FAIL"
+
+
 def test_inventory_lint_treats_present_null_values_as_missing_not_pass():
     value = inventory()
     value["schemaVersion"] = None
@@ -131,11 +145,20 @@ def test_inventory_lint_treats_present_null_values_as_missing_not_pass():
     assert result["facts"]["missingFieldCount"] >= 1
 
 
-def test_control_plane_requires_both_real_session_and_anonymous_boundary():
+def session_view():
+    return {
+        "subjectId": "oidc:" + "a" * 64,
+        "tenantId": "00000000-0000-4000-8000-000000000001",
+        "expiresAt": 1900000000,
+    }
+
+
+@pytest.mark.parametrize("session_body, expected", [(session_view(), "PASS"), ({}, "FAIL")])
+def test_control_plane_requires_both_real_session_and_anonymous_boundary(session_body, expected):
     responses = {
         ("/readyz", False): (200, {"status": "ready"}, {}),
         ("/v1/session", False): (401, {}, {"www-authenticate": "Bearer"}),
-        ("/v1/session", True): (200, {"subjectId": "redacted"}, {}),
+        ("/v1/session", True): (200, session_body, {}),
     }
 
     def fetch(path: str, *, authenticated: bool):
@@ -153,11 +176,11 @@ def test_control_plane_requires_both_real_session_and_anonymous_boundary():
         fetch=fetch,
         settings_fetch=settings_fetch,
     )
-    assert [check["status"] for check in checks] == ["PASS", "PASS", "PASS", "PASS"]
+    assert [check["status"] for check in checks] == ["PASS", "PASS", "PASS", expected]
     rendered = json.dumps(checks, sort_keys=True)
     assert "secret-host" not in rendered
     assert "secret-token" not in rendered
-    assert "redacted" not in rendered
+    assert session_view()["subjectId"] not in rendered
 
 
 def test_missing_token_blocks_session_even_when_anonymous_401_is_correct():
@@ -527,10 +550,20 @@ def test_pilot_certificate_chain_matches_product_identity_for_all_five_nodes(tmp
     state = tmp_path / "pilot"
     _write_pilot_certificates(state, value)
 
+    del value["nodes"][0]["hardware"]
+    assert lint_inventory(value)["status"] == "BLOCKED"
     passed = probe_certificate_chain(state, value, None)
     assert passed["status"] == "PASS"
     assert passed["facts"] == {"registeredLeafCount": 5, "verifiedLeafCount": 5}
     assert value["nodes"][0]["nodeId"] not in json.dumps(passed)
+
+    state_file = state / "private-state.json"
+    original = state_file.read_text()
+    registration = json.loads(original)
+    registration["nodes"][0]["provisioned"] = "false"
+    state_file.write_text(json.dumps(registration))
+    assert probe_certificate_chain(state, value, None)["status"] == "BLOCKED"
+    state_file.write_text(original)
 
     value["nodes"][0]["certificateSHA256"] = "f" * 64
     assert probe_certificate_chain(state, value, None)["status"] == "FAIL"
@@ -569,6 +602,10 @@ def test_dns_probe_pass_fail_and_blocked_are_redacted():
     assert passed["status"] == "PASS"
     assert passed["facts"] == {"hostnameCount": hostnames, "resolvedCount": hostnames}
 
+    del value["nodes"][2]["hardware"]
+    assert lint_inventory(value)["status"] == "BLOCKED"
+    assert probe_dns(value, resolver=lambda *_args: [(None,)]) == passed
+
     secret = "dns-exception-secret"
 
     def failing_resolver(*_args):
@@ -584,15 +621,7 @@ def test_dns_probe_pass_fail_and_blocked_are_redacted():
     assert blocked["code"] == "inventory-not-ready"
 
 
-def test_pilot_capability_probe_sets_read_only_scope_and_redacts_dsn(tmp_path: Path):
-    value = inventory()
-    secret_dsn = "postgresql://secret-user:secret-password@pilot.invalid/db"
-    secret_tenant = "tenant-secret-marker"
-    state = tmp_path / "pilot"
-    state.mkdir()
-    (state / "private-state.json").write_text(
-        json.dumps({"runtimeDSN": secret_dsn, "tenantId": secret_tenant}), encoding="utf-8"
-    )
+def disposable_pilot_database(rows):
     statements: list[str] = []
 
     class Result:
@@ -619,7 +648,7 @@ def test_pilot_capability_probe_sets_read_only_scope_and_redacts_dsn(tmp_path: P
             if normalized == "SHOW transaction_read_only":
                 return Result(one=("on",))
             if normalized.startswith("SELECT n.node_id"):
-                return Result(rows=capability_rows(value))
+                return Result(rows=rows)
             return Result(one=(None,))
 
     used_dsns: list[str] = []
@@ -628,6 +657,19 @@ def test_pilot_capability_probe_sets_read_only_scope_and_redacts_dsn(tmp_path: P
         used_dsns.append(dsn)
         return Connection()
 
+    return connect, used_dsns, statements
+
+
+def test_pilot_capability_probe_sets_read_only_scope_and_redacts_dsn(tmp_path: Path):
+    value = inventory()
+    secret_dsn = "postgresql://secret-user:secret-password@pilot.invalid/db"
+    secret_tenant = "tenant-secret-marker"
+    state = tmp_path / "pilot"
+    state.mkdir()
+    (state / "private-state.json").write_text(
+        json.dumps({"runtimeDSN": secret_dsn, "tenantId": secret_tenant}), encoding="utf-8"
+    )
+    connect, used_dsns, statements = disposable_pilot_database(capability_rows(value))
     result = probe_pilot_capabilities(state, value, connect=connect)
     assert result["status"] == "PASS"
     assert used_dsns == [secret_dsn]
@@ -637,6 +679,64 @@ def test_pilot_capability_probe_sets_read_only_scope_and_redacts_dsn(tmp_path: P
     rendered = json.dumps(result)
     assert secret_dsn not in rendered
     assert secret_tenant not in rendered
+
+
+@pytest.mark.parametrize("missing", [None, "U1", "U2", "U3", "U4", "U5", "U6"])
+def test_operator_input_matrix(tmp_path, missing):
+    value = inventory()
+    state = tmp_path / "pilot"
+    _write_pilot_certificates(state, value, count=4 if missing == "U3" else 5)
+    if missing == "U1":
+        del value["topology"]
+    if missing == "U4":
+        del value["hostnames"]["portal"]
+    rows = capability_rows(value)
+    if missing == "U5":
+        del value["nodes"][2]["capacity"]["cpuMillis"]
+
+    def fetch(path, *, authenticated):
+        if path == "/readyz":
+            return 200, {"status": "ready"}, {}
+        if authenticated:
+            return 200, session_view(), {}
+        return 401, {}, {"www-authenticate": "Bearer"}
+
+    private_state = state / "private-state.json"
+    payload = json.loads(private_state.read_text())
+    payload["runtimeDSN"] = "disposable"
+    private_state.write_text(json.dumps(payload))
+    connect, _, _ = disposable_pilot_database(rows)
+    checks = probe_control_plane(
+        base_url="https://cp.invalid",
+        settings_url="https://settings.invalid",
+        session_token=None if missing == "U2" else "disposable",
+        operator_token="disposable",
+        fetch=fetch,
+        settings_fetch=lambda *args, **kwargs: (200, {"status": "ready", "unresolvedSettings": []}, {}),
+    )
+    evidence = storage_evidence()
+    checks.extend([
+        lint_inventory(value),
+        probe_certificate_chain(state, value, None),
+        probe_dns(value, resolver=lambda *_: [(None,)]),
+        probe_pilot_capabilities(state, value, connect=connect),
+        evaluate_storage_evidence(
+            evidence, None if missing == "U6" else storage_attestation(evidence),
+            now=datetime.fromisoformat(evidence["observedAt"].replace("Z", "+00:00")),
+            reachable=lambda _: True,
+        ),
+    ])
+    statuses = {key: item["status"] for key, item in aggregate_inputs(checks).items()}
+    # U1, U5 and U6 share the complete inventory requirement in the approved mapping.
+    blocked = {"U1", "U5", "U6"} if missing in ("U1", "U5") else set()
+    if missing == "U4":
+        blocked.update(("U1", "U4", "U5", "U6"))
+    if missing == "U3":
+        blocked.update(("U3", "U5"))
+    if missing:
+        blocked.add(missing)
+    assert statuses == {f"U{i}": "BLOCKED" if f"U{i}" in blocked else "PASS" for i in range(1, 7)}
+    assert report_exit_code(checks) == (2 if missing else 0)
 
 
 def test_input_aggregation_uses_fail_then_blocked_then_pass_priority():
@@ -772,7 +872,7 @@ def test_main_report_and_stdout_are_redacted_end_to_end(
                 return 200, {"status": "ready"}, {}
             if authenticated:
                 assert token_value == session_token
-                return 200, {"subjectId": "response-secret-marker"}, {}
+                return 200, session_view(), {}
             return 401, {}, {"www-authenticate": "Bearer"}
 
         return fetch

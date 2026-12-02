@@ -11,6 +11,8 @@ active_card_status: "Train79 pre/post exact lanes passed; independent PG16 tool 
 active_card_next: "Validate candidate migration and Docs at exact head, land with a normal fast-forward and verify all lanes; finish reviewed attended renewal context while preserving OS/physical blockers"
 ---
 
+2026-12-02 S01-BE/ST item 1 · Disposable input fixtures passed 55 tests on the bdac371d integration base. Operator receipts and independent review are pending. [[2026-12-02_S01_Disposable_Input_Verification]]
+
 ## 2026-11-04 AC11 client 호환 후속과 운영 차단 분리
 
 - 작업한 것: train79 전후8lane PASS 수신, PG16 client 수정38a1을 독립 수락. 새 candidate branch `agent/codex/supervision-final-integration-20261104`, basecc1de3b3, source parentFD. 실제 source38 delta와 fixture/importer/conformance207 tests exit0.
