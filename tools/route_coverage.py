@@ -122,29 +122,130 @@ _LITERAL_UNION_BINDING = re.compile(
     r"((?:['\"][\w\-]+['\"]\s*\|\s*)+['\"][\w\-]+['\"])(?!\s*\|)"
 )
 
-Unions = list[tuple[int, str, tuple[str, ...]]]
+def _code_blocks(text: str) -> list[tuple[int, int]] | None:
+    """``(open, close)`` offsets of every ``{...}`` in code, or ``None`` if unsure.
+
+    Strings, comments and template text are skipped; template holes are code. Any
+    imbalance (a regex literal with a brace, JSX text with a stray quote) returns
+    ``None`` and the caller then trusts no binding in the file: scope that cannot
+    be measured is not evidence.
+    """
+    blocks: list[tuple[int, int]] = []
+    opened: list[int] = []
+    # Mode stack: "code" or "template"; a hole pushes "code" with its brace depth.
+    modes: list[tuple[str, int]] = [("code", 0)]
+    i, n = 0, len(text)
+    while i < n:
+        mode, hole_depth = modes[-1]
+        ch = text[i]
+        if mode == "template":
+            if ch == "\\":
+                i += 2; continue
+            if ch == "`":
+                modes.pop(); i += 1; continue
+            if text.startswith("${", i):
+                modes.append(("code", len(opened))); i += 2; continue
+            i += 1; continue
+        if text.startswith("//", i):
+            end = text.find("\n", i)
+            i = n if end < 0 else end; continue
+        if text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            if end < 0:
+                return None
+            i = end + 2; continue
+        if ch in "'\"":
+            j = i + 1
+            while j < n and text[j] != ch and text[j] != "\n":
+                j += 2 if text[j] == "\\" else 1
+            i = j + 1; continue
+        if ch == "`":
+            modes.append(("template", 0)); i += 1; continue
+        if ch == "{":
+            opened.append(i)
+        elif ch == "}":
+            if len(modes) > 1 and len(opened) == hole_depth:
+                modes.pop()  # closes a template hole
+            elif not opened:
+                return None
+            else:
+                blocks.append((opened.pop(), i))
+        i += 1
+    return blocks if not opened and len(modes) == 1 else None
+
+
+class Unions:
+    """``const``/``let`` bindings to a literal union, and the block scope around them."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.blocks = _code_blocks(text)
+        self.bindings = [
+            (match.start(), match.group(1),
+             tuple(sorted(set(re.findall(r"['\"]([\w\-]+)['\"]", match.group(2))))))
+            for match in _LITERAL_UNION_BINDING.finditer(text)
+        ]
+
+    def _chain(self, offset: int) -> list[tuple[int, int]]:
+        return [b for b in self.blocks or () if b[0] < offset < b[1]]
+
+    def _innermost(self, offset: int) -> tuple[int, int] | None:
+        chain = self._chain(offset)
+        return max(chain, key=lambda b: b[0]) if chain else None
+
+    def _shadowed(self, name: str, binding: int, hole: int,
+                  binding_block: tuple[int, int] | None) -> bool:
+        chain = self._chain(hole)
+        word = re.escape(name)
+        # A block between the binding's block and the hole whose header (a
+        # function's or catch's parameter list) names it again.
+        for start, _ in chain:
+            if binding_block is not None and start <= binding_block[0]:
+                continue
+            boundary = max(self.text.rfind(c, 0, start) for c in ";{}")
+            header = self.text[boundary + 1:start]
+            if re.search(rf"[(,]\s*{word}\s*(?:[?:,)]|=(?![=>]))", header):
+                return True
+        # A redeclaration, or an arrow parameter, on the hole's scope chain.
+        on_chain = set(chain)
+        for match in re.finditer(
+            rf"\b(?:const|let|var|function|class)\s+{word}\b|\b{word}\s*=>|\([^()]*\b{word}\b[^()]*\)\s*=>",
+            self.text[binding + 1:hole],
+        ):
+            where = binding + 1 + match.start()
+            block = self._innermost(where)
+            if block is None or block in on_chain:
+                return True
+        return False
+
+    def before(self, name: str, offset: int) -> tuple[str, ...] | None:
+        """The values of the binding of ``name`` actually in scope at ``offset``.
+
+        That is the nearest earlier binding whose block encloses the hole, with no
+        parameter or redeclaration of the same name between them. A binding in an
+        unrelated function -- or any binding, when the file's braces cannot be
+        measured -- is not evidence, and the hole stays an unknown ``{}``.
+        """
+        if self.blocks is None:
+            return None
+        chain = self._chain(offset)
+        for position, bound, values in reversed(self.bindings):
+            if bound != name or position >= offset:
+                continue
+            block = self._innermost(position)
+            if block is not None and block not in chain:
+                continue
+            return None if self._shadowed(name, position, offset, block) else values
+        return None
 
 
 def literal_unions(text: str) -> Unions:
-    """``(offset, name, values)`` for each ``const``/``let`` bound to a literal union.
-
-    A hole uses the nearest such binding of its name *before* it. A type property
-    (``targetAction: 'drain' | 'resume';``), a parameter, or a binding after the
-    hole is not evidence. Without evidence the hole stays an unknown ``{}``.
-    """
-    return [
-        (match.start(), match.group(1),
-         tuple(sorted(set(re.findall(r"['\"]([\w\-]+)['\"]", match.group(2))))))
-        for match in _LITERAL_UNION_BINDING.finditer(text)
-    ]
+    """Literal-union bindings of this file with their measured block scope."""
+    return Unions(text)
 
 
 def _binding_before(unions: Unions | None, name: str, offset: int) -> tuple[str, ...] | None:
-    best = None
-    for position, bound, values in unions or ():
-        if bound == name and position < offset:
-            best = values
-    return best
+    return unions.before(name, offset) if unions is not None else None
 
 
 def _flatten_template_holes(text: str, unions: Unions | None = None,
