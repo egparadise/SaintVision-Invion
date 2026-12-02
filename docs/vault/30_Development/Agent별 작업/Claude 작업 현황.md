@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.171"
+version: "1.2.172"
 status: "review"
 author: "Claude"
-updated: "2026-12-02T16:23:47+09:00"
+updated: "2026-12-02T16:44:17+09:00"
 
 
 
@@ -12,6 +12,25 @@ updated: "2026-12-02T16:23:47+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-02 Gemini VF-CL-04 만료 countdown 2121361a 독립 검토 (Claude 직접 기록)
+
+- **작업** (task_8ec3f421f1c8): Gemini의 2121361a9d6017960b8a488051dc113002980814를 검토했다. parent는 정확히 0cfbe3d2다. checker, attestation verifier, registry, manifest, receipt, bundle은 0cfbe3d2와 byte 동일하고, 이 commit은 읽기 전용 도구·시험·runbook만 추가한다.
+- **판정**: ACCEPT, 차단 지적 없음.
+- **시계 경계 대조** (patched clock checker와 도구를 같은 시각에 실행):
+  - 2027-01-01T05:45:04Z 1초 전, 1µs 전: 0 finding, exit 0.
+  - 정각, 같은 순간의 +09:00 표기, 1초 후: 만료 finding, `expired`, exit 1. 만료 강제는 그대로다.
+  - refreshBy는 2026-12-25T05:45:04Z(14:45:04 KST)이고, 그 순간부터 refresh-due다.
+- **검증 증거**: Gemini 시험 51건 통과, checker exit 0, docs·citation gate 통과. 변이 6종(expired·refresh의 strict 비교, lead day ±1, expired exit 0, registry↔receipt 대조 생략, -00:00 허용)이 각각 시험에 걸렸다.
+- **비차단 메모**:
+  - bundle은 존재만 확인한다. 권위 검증은 checker가 맡는다.
+  - attestation 기록만 추적한다. 현재는 VF-CL-04뿐이라 누락이 없다.
+  - commit이 아직 origin에 없다. 0cfbe3d2가 2026-12-04T07:29:03Z 전에 착지해야 한다.
+- **함께 처리한 것** (route accounting, `agent/claude/vf-cx-01-route-accounting`, Codex 검토 2건 대응):
+  - 82d3c977: 마지막 hole은 literal union binding으로만 확장하고, 각 member를 따로 확인한다. 평가할 수 없는 prefix를 가진 router와 조건부 등록은 보류한다.
+  - 4d36cfc8: scope 안에 있는 선언에만 binding하고, shadowing이나 측정할 수 없는 brace가 있으면 fail-closed한다.
+  - 실제 tree: unserved 0, unresolved 0. 시험 58건 통과, 변이 7종 모두 검출.
+- **다음 첫 행동/담당**: Gemini가 2121361a를 push한다. 0cfbe3d2 착지는 coordinator가 맡는다. 4d36cfc8 재검토와 hosted 실행은 Codex가 맡는다. hosted 실행·merge·배포는 하지 않았다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-02 VF-CX-01 route accounting 수정 1b3f0c0c (Claude 직접 기록)
 
