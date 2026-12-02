@@ -173,7 +173,7 @@ bash deploy/intranet/portal/portal-load-release.sh \
 
 `--release-id`, `--expected-code-sha`, `--expected-run-id`, `--expected-ref`는 signed v2 loading에서 모두 필수인 서로 독립적인 exact-match 선택 조건이다. bundle만으로는 후보를 선택할 수 없다. 후보, source, run 또는 ref가 하나라도 일치하지 않으면, bundle이 없거나, Evidence bytes가 서명 subject와 일치하지 않으면 Docker load 전에 거부한다. v2 Evidence를 bundle 없이 v1처럼 전달하는 downgrade도 거부한다. 기존 v1 caller는 새 옵션 없이 동일하게 동작하지만, 그 경로는 서명된 rollback 후보 인수 증거로 사용하지 않는다.
 
-`--verify-only`를 빼면 검증된 image ID만 기존 `portal-up.sh`로 전달된다. preflight canary와 production swap/rollback 정책은 기존과 같으며, 실제 Node 2 실행은 별도 승인과 실측 Evidence가 필요하다.
+`--verify-only`를 빼면 `portal-load-release.sh`가 검증된 `PORTAL_IMAGE_ID`를 설정하고, `PORTAL_IMAGE`가 미설정 또는 빈 문자열(`""`)인 경우 기본값으로 검증·적재된 Docker image ID(`$LOADED_ID`)를 지정해 `portal-up.sh`로 인계한다(패키지 tarball 안의 태그가 `saintvision-portal:latest`와 달라도 추가 재태깅이나 `PORTAL_IMAGE` 지정 없이 단일 명령으로 기동된다). 호출자가 비어 있지 않은 `PORTAL_IMAGE`를 명시적으로 override하면 그 값이 그대로 `portal-up.sh`로 전달되지만 `validate_image_and_id`의 일치 검증을 반드시 거친다 — 해석된 Docker `.Id`가 `PORTAL_IMAGE_ID`와 일치하면 검증된 image ID로 기동되고, 다르면 스테이징·교체 전에 fail-closed로 거부된다. preflight canary와 production swap/자동 rollback 정책(교체 중 기존 소유 컨테이너를 `saintvision-portal-backup-*`로 보존하고 기동·HTTPS 프로브 실패 시 자동 복원)은 기존과 같으며, 이전 서명 릴리스로 수동 rollback할 때도 동일한 단일 명령(`--verify-only` 제외)에 복원 대상의 네 exact-match 선택 조건을 지정한다. CI attestation과 자동화 예행은 CI/로더 provenance만 증명하며, 운영 ref 인가·실제 Node 2 실행·최종 운영자 인수는 별도 승인과 실측 Evidence가 필요한 운영자 전용(operator-only) 절차로 남는다.
 
 
 ---
