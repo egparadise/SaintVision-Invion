@@ -150,6 +150,8 @@ def test_positive_report_imports_as_reference_only_pass():
                 "archivedCountDelta": 0,
                 "failedCountDelta": 0,
             },
+            "cleanupResidueLowerBound": 0,
+            "cleanupResidueComplete": True,
     }
 
 
@@ -1099,7 +1101,8 @@ def _cap02(control, *, also_listed=(), hidden=(), uploads=(), objects_res=None, 
         key=_CAP02_KEY,
         inventory=run_inventory if inventory else None,
     )
-    return result, listings
+    *counts, control.residue_floor = result
+    return tuple(counts), listings
 
 
 def _anchors(keys):
@@ -1244,3 +1247,169 @@ def test_cap02_case_observes_temp_residue_instead_of_asserting_zero():
     assert 'run_prefix = f"s11-hosted/{owner}"' in source
     assert "as owner:" not in source, "the owner argument must not be shadowed by a connection"
     assert "_provider_507_case(identity, env, owner=owner)" in inspect.getsource(producer.execute_case)
+
+
+# Known residue lower bound.  An incomplete cleanup keeps cleanupResidueCount
+# None (unobserved) while the residue already confirmed present is carried as
+# cleanupResidueLowerBound, in the case, the raw summary and the import, so one
+# confirmed residue beside one unknown is a MEASURED_FAIL that still reports
+# the unknown.
+
+_CAP02 = "CAP-02/s3/http-507-new-key"
+
+
+@pytest.mark.parametrize(
+    "control",
+    [
+        _Cap02Control(objects={_CAP02_KEY}, delete_raises={_CAP02_KEY}, head_raises={"ANCHOR"}),
+        _Cap02Control(head_raises={_CAP02_KEY}, delete_raises={"ANCHOR"}),
+    ],
+    ids=["part-present-anchor-unknown", "part-unknown-anchor-present"],
+)
+def test_cap02_confirmed_residue_beside_an_unknown_is_kept_as_a_lower_bound(control):
+    (_, _, residue), _ = _cap02(control)
+    assert residue is None, "one outcome is unknown, so the exact count is"
+    assert control.residue_floor == 1, "the confirmed residue is not dropped"
+
+
+def test_cap02_all_unknown_cleanup_has_a_zero_lower_bound():
+    control = _Cap02Control(delete_raises={_CAP02_KEY, "ANCHOR"}, head_raises={_CAP02_KEY, "ANCHOR"})
+    (_, _, residue), _ = _cap02(control)
+    assert residue is None and control.residue_floor == 0
+
+
+def test_cap02_confirmed_clean_cleanup_is_complete():
+    control = _Cap02Control()
+    (_, _, residue), _ = _cap02(control)
+    assert residue == 0 and control.residue_floor == 0
+
+
+def _cap02_case(count, floor):
+    values = copy.deepcopy(producer.EXPECTED_INVARIANTS[_CAP02])
+    values.update(cleanupResidueCount=count, cleanupResidueLowerBound=floor)
+    return producer._receipt(_CAP02, copy.deepcopy(producer.EXPECTED[_CAP02]), **values)
+
+
+def _report_with_cap02(count, floor):
+    return report(lambda identity: _cap02_case(count, floor) if identity == _CAP02 else matching_case(identity))
+
+
+@pytest.mark.parametrize(
+    "count, floor, verdict, findings, unobserved, residue, complete",
+    [
+        (None, 1, "MEASURED_FAIL", 1, 1, 1, False),
+        (None, 0, "NOT_OBSERVED", 0, 1, 0, False),
+        (0, 0, "MEASURED_PASS", 0, 0, 0, True),
+        (2, 2, "MEASURED_FAIL", 1, 0, 2, True),
+    ],
+    ids=["confirmed-plus-unknown", "all-unknown", "confirmed-clean", "complete-residue"],
+)
+def test_lower_bound_reaches_case_raw_summary_and_import(
+    count, floor, verdict, findings, unobserved, residue, complete
+):
+    case = _cap02_case(count, floor)
+    assert case["cleanupResidueCount"] == count and case["cleanupResidueLowerBound"] == floor
+    assert case["matched"] is (findings == 0)
+    raw = _report_with_cap02(count, floor)
+    assert raw["findingCount"] == findings
+    assert raw["unobservedInvariantCount"] == unobserved, "the unknown is retained"
+    assert raw["cleanup"] == {"performed": True, "residueCount": residue}
+    assert raw["cleanupResidueComplete"] is complete
+    evidence = importer.import_evidence(raw, producer.junit_xml(raw), FakeGit())
+    assert evidence["verdict"] == verdict
+    assert evidence["metrics"]["unobservedInvariantCount"] == unobserved
+    assert evidence["metrics"]["cleanupResidueLowerBound"] == residue
+    assert evidence["metrics"]["cleanupResidueComplete"] is complete
+    assert evidence["metrics"]["cleanupResidueCount"] == (count or 0)
+    assert evidence["metrics"]["observedCaseCountByMetric"]["cleanupResidueCount"] == (9 if count is None else 10)
+    assert evidence["cleanup"] == raw["cleanup"]
+
+
+@pytest.mark.parametrize(
+    "make_control",
+    [
+        lambda: _Cap02Control(objects={_CAP02_KEY}, delete_raises={_CAP02_KEY}, head_raises={"ANCHOR"}),
+        lambda: _Cap02Control(head_raises={_CAP02_KEY}, delete_raises={"ANCHOR"}),
+    ],
+    ids=["part-present-anchor-unknown", "part-unknown-anchor-present"],
+)
+def test_either_key_order_imports_as_measured_fail_and_keeps_the_unknown(make_control):
+    control = make_control()
+    (_, _, residue), _ = _cap02(control)
+    raw = _report_with_cap02(residue, control.residue_floor)
+    evidence = importer.import_evidence(raw, producer.junit_xml(raw), FakeGit())
+    assert evidence["verdict"] == "MEASURED_FAIL"
+    assert evidence["metrics"]["unobservedInvariantCount"] == 1
+    assert evidence["metrics"]["cleanupResidueLowerBound"] == 1
+    assert evidence["metrics"]["cleanupResidueComplete"] is False
+
+
+def test_complete_count_fixes_the_lower_bound():
+    assert _cap02_case(0, None)["cleanupResidueLowerBound"] == 0
+    with pytest.raises(ValueError):
+        _cap02_case(0, 1)
+
+
+def _older(raw):
+    older = copy.deepcopy(raw)
+    del older["cleanupResidueComplete"]
+    for case in older["cases"]:
+        del case["cleanupResidueLowerBound"]
+    return older
+
+
+def test_older_receipts_without_a_lower_bound_import_unchanged():
+    older = _older(report())
+    evidence = importer.import_evidence(older, producer.junit_xml(older), FakeGit())
+    assert evidence["verdict"] == "MEASURED_PASS"
+    assert "cleanupResidueLowerBound" not in evidence["metrics"]
+    assert "cleanupResidueComplete" not in evidence["metrics"]
+    assert evidence["cleanup"] == {"performed": True, "residueCount": 0}
+
+
+def test_older_receipt_with_an_unknown_cleanup_keeps_its_old_reading():
+    older = _older(_report_with_cap02(None, 0))
+    evidence = importer.import_evidence(older, producer.junit_xml(older), FakeGit())
+    assert evidence["verdict"] == "NOT_OBSERVED"
+    assert evidence["metrics"]["unobservedInvariantCount"] == 1
+
+
+def _drop_case_bound(raw):
+    del raw["cases"][0]["cleanupResidueLowerBound"]
+
+
+def _add_case_bound(raw):
+    raw = _older(raw)
+    raw["cases"][0]["cleanupResidueLowerBound"] = 0
+    return raw
+
+
+@pytest.mark.parametrize(
+    "mutate, message",
+    [
+        (_drop_case_bound, "exact reviewed key set"),
+        (lambda raw: raw["cases"][0].update(cleanupResidueLowerBound=1), "complete count"),
+        (lambda raw: raw["cases"][0].update(cleanupResidueLowerBound=-1), "lower bound is invalid"),
+        (lambda raw: raw.update(cleanupResidueComplete=True), "completeness"),
+        (lambda raw: raw["cleanup"].update(residueCount=0), "cleanup receipt"),
+    ],
+    ids=["new-report-case-without-bound", "bound-differs-from-count", "negative-bound", "completeness-forged", "summary-drops-bound"],
+)
+def test_lower_bound_mutations_fail_closed(mutate, message):
+    raw = _report_with_cap02(None, 1)
+    mutate(raw)
+    with pytest.raises(importer.HostedEvidenceImportError, match=message):
+        importer.import_evidence(raw, producer.junit_xml(raw), FakeGit())
+
+
+def test_older_report_with_a_stray_case_bound_fails_closed():
+    raw = _add_case_bound(report())
+    with pytest.raises(importer.HostedEvidenceImportError, match="exact reviewed key set"):
+        importer.import_evidence(raw, producer.junit_xml(raw), FakeGit())
+
+
+def test_cap02_case_records_the_lower_bound():
+    import inspect
+
+    source = inspect.getsource(producer._provider_507_case)
+    assert "cleanupResidueLowerBound=residue_floor" in source

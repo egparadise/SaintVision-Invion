@@ -29,9 +29,12 @@ from run_s11_storage_failure_hosted import (
     HOSTED_SHA256,
     PRODUCER_PATH,
     RECOVERY_PROBE_PATH,
+    RESIDUE_LOWER_BOUNDS,
     RUN_PURPOSE,
     SCHEMA_VERSION,
     UNIVERSE_SHA256,
+    invariants_match,
+    residue_lower_bound,
 )
 
 
@@ -57,6 +60,10 @@ CASE_KEYS = {
     "sourceExitClass", "verifierExitClass", "archiveByteCount",
     "pitrVerified", "settingsSha256", "redacted",
 }
+# Receipts produced before the residue lower bound existed carry neither key and
+# still import unchanged; a report carries both or neither.
+LOWER_BOUND_REPORT_KEY = "cleanupResidueComplete"
+LOWER_BOUND_CASE_KEYS = frozenset(RESIDUE_LOWER_BOUNDS.values())
 ENVIRONMENT_KEYS = {
     "topology", "runnerOs", "runnerArch", "pythonVersion", "postgresqlVersion",
     "minioImageDigest", "archiveImageDigest", "minioExposure", "archiveNetworkInternal",
@@ -194,8 +201,10 @@ def _validate_junit(xml_bytes: bytes, finding_identities: tuple[str, ...]) -> st
 
 def import_evidence(report: dict[str, Any], junit: bytes, git: Any) -> dict[str, Any]:
     _reject_secret_material(report)
-    if not isinstance(report, dict) or set(report) != REPORT_KEYS:
+    if not isinstance(report, dict) or set(report) not in (REPORT_KEYS, REPORT_KEYS | {LOWER_BOUND_REPORT_KEY}):
         raise HostedEvidenceImportError("raw report requires the exact reviewed key set")
+    bounded = LOWER_BOUND_REPORT_KEY in report
+    case_keys = CASE_KEYS | LOWER_BOUND_CASE_KEYS if bounded else CASE_KEYS
     if report["schemaVersion"] != SCHEMA_VERSION or report["runPurpose"] != RUN_PURPOSE:
         raise HostedEvidenceImportError("raw report schema or purpose is unknown")
     if report["executionLayer"] != EXECUTION_LAYER:
@@ -224,19 +233,32 @@ def import_evidence(report: dict[str, Any], junit: bytes, git: Any) -> dict[str,
     if finished <= started:
         raise HostedEvidenceImportError("finishedAt must be later than startedAt")
     _validate_environment(report["environment"])
-    cleanup = report["cleanup"]
-    if not isinstance(cleanup, dict) or cleanup != {
-        "performed": True,
-        "residueCount": sum(int(case.get("cleanupResidueCount") or 0) for case in report.get("cases", []) if isinstance(case, dict)),
-    }:
-        raise HostedEvidenceImportError("cleanup receipt differs from case receipts")
-
     cases = report["cases"]
     if type(report["caseCount"]) is not int or report["caseCount"] != len(HOSTED_CASES) or not isinstance(cases, list) or len(cases) != len(HOSTED_CASES):
         raise HostedEvidenceImportError("raw report case count is invalid")
     identities = tuple(case.get("caseIdentity") for case in cases if isinstance(case, dict))
     if identities != HOSTED_CASES or len(set(identities)) != len(identities):
         raise HostedEvidenceImportError("raw case identities are missing, duplicated or reordered")
+    for case in cases:
+        if set(case) != case_keys:
+            raise HostedEvidenceImportError("case receipt requires the exact reviewed key set")
+        for metric, bound_name in RESIDUE_LOWER_BOUNDS.items():
+            if not bounded:
+                continue
+            count, bound = case[metric], case[bound_name]
+            if bound is not None and (type(bound) is not int or bound < 0):
+                raise HostedEvidenceImportError("case residue lower bound is invalid")
+            if count is not None and bound != count:
+                raise HostedEvidenceImportError("case residue lower bound differs from its complete count")
+    confirmed_residue = sum(
+        int(residue_lower_bound(case, "cleanupResidueCount") or 0) for case in cases
+    )
+    cleanup = report["cleanup"]
+    if not isinstance(cleanup, dict) or cleanup != {"performed": True, "residueCount": confirmed_residue}:
+        raise HostedEvidenceImportError("cleanup receipt differs from case receipts")
+    residue_complete = all(case["cleanupResidueCount"] is not None for case in cases)
+    if bounded and report[LOWER_BOUND_REPORT_KEY] is not residue_complete:
+        raise HostedEvidenceImportError("cleanup completeness differs from case receipts")
 
     findings = 0
     finding_identities: list[str] = []
@@ -252,8 +274,6 @@ def import_evidence(report: dict[str, Any], junit: bytes, git: Any) -> dict[str,
     metric_totals = {name: 0 for name in metric_names}
     observed_counts = {name: 0 for name in metric_names}
     for case in cases:
-        if set(case) != CASE_KEYS:
-            raise HostedEvidenceImportError("case receipt requires the exact reviewed key set")
         identity = case["caseIdentity"]
         expected_provider = "postgresql" if "/postgresql/" in identity else "s3"
         expected_attempts = 8 if identity.endswith("concurrent-8") else 1
@@ -286,11 +306,7 @@ def import_evidence(report: dict[str, Any], junit: bytes, git: Any) -> dict[str,
         )
         if identity.startswith("BAK-") != (case["settingsSha256"] is not None) and not missing_archive_probe:
             raise HostedEvidenceImportError("archive settings receipt is missing or misplaced")
-        invariant_match = all(
-            case[name] == value
-            for name, value in EXPECTED_INVARIANTS[identity].items()
-            if value is not None and case[name] is not None
-        )
+        invariant_match = invariants_match(case, EXPECTED_INVARIANTS[identity])
         missing_required = sum(
             1 for name, value in EXPECTED_INVARIANTS[identity].items()
             if value is not None and case[name] is None
@@ -374,6 +390,14 @@ def import_evidence(report: dict[str, Any], junit: bytes, git: Any) -> dict[str,
                 for name in metric_names
             },
             "observedCaseCountByMetric": observed_counts,
+            **(
+                {
+                    "cleanupResidueLowerBound": confirmed_residue,
+                    "cleanupResidueComplete": residue_complete,
+                }
+                if bounded
+                else {}
+            ),
         },
         "environment": report["environment"],
         "cleanup": report["cleanup"],

@@ -254,6 +254,37 @@ DYNAMIC_OBSERVED_METRICS: dict[str, frozenset[str]] = {
     ),
 }
 
+# A residue count that could not be completed keeps its metric ``None``
+# (unobserved) while the residue confirmed present so far is reported beside it.
+# The bound proves ``count >= bound``, so a bound above the expected value is a
+# finding even though the exact count stays unknown.
+RESIDUE_LOWER_BOUNDS: dict[str, str] = {"cleanupResidueCount": "cleanupResidueLowerBound"}
+
+
+def residue_lower_bound(case: dict[str, Any], metric: str) -> int | None:
+    """Return the confirmed lower bound for ``metric``; an older receipt without one uses the count."""
+
+    bound_name = RESIDUE_LOWER_BOUNDS[metric]
+    return case[bound_name] if bound_name in case else case[metric]
+
+
+def invariants_match(case: dict[str, Any], invariants: dict[str, Any]) -> bool:
+    """Compare observed invariants; a lower bound above the expectation is a mismatch."""
+
+    for name, expected in invariants.items():
+        if expected is None:
+            continue
+        value = case[name]
+        if value is not None:
+            if value != expected:
+                return False
+        elif name in RESIDUE_LOWER_BOUNDS:
+            bound = residue_lower_bound(case, name)
+            if bound is not None and bound > expected:
+                return False
+    return True
+
+
 _S3_ENV = (
     "INV_OBJECT_STORE_ENDPOINT",
     "INV_OBJECT_STORE_BUCKET",
@@ -303,6 +334,7 @@ def _receipt(identity: str, actual: dict[str, Any], *, attempted_count: int = 1,
         "partialResidueCount": None,
         "tempResidueCount": None,
         "cleanupResidueCount": None,
+        "cleanupResidueLowerBound": None,
         "providerPutCount": None,
         "concurrencyBarrierCount": None,
         "archivedCountDelta": None,
@@ -316,12 +348,12 @@ def _receipt(identity: str, actual: dict[str, Any], *, attempted_count: int = 1,
         "redacted": True,
     }
     receipt.update(values)
-    invariants = EXPECTED_INVARIANTS[identity]
-    invariant_match = all(
-        receipt[name] == expected
-        for name, expected in invariants.items()
-        if expected is not None and receipt[name] is not None
-    )
+    for metric, bound_name in RESIDUE_LOWER_BOUNDS.items():
+        if receipt[metric] is not None:
+            if values.get(bound_name) not in {None, receipt[metric]}:
+                raise ValueError(f"{bound_name} must equal a complete {metric}")
+            receipt[bound_name] = receipt[metric]
+    invariant_match = invariants_match(receipt, EXPECTED_INVARIANTS[identity])
     receipt["matched"] = (
         actual == EXPECTED[identity]
         and invariant_match
@@ -1173,7 +1205,7 @@ def _cap02_residue(
     case_prefix: str,
     key: str,
     inventory: Callable[..., tuple[frozenset[str], int] | None] | None = None,
-) -> tuple[int | None, int | None, int | None]:
+) -> tuple[int | None, int | None, int | None, int]:
     """Measure CAP-02 partial and temp residue after the injected 507, then clean up.
 
     S11-ST design ``CAP-02`` requires ``partial/temp residue 0`` and says the
@@ -1195,9 +1227,12 @@ def _cap02_residue(
       afterwards cleanup residue is ``None``.
     * Every owned key (the part, and the anchor if owned) gets its own
       delete-and-re-read, so a timeout on one never skips the other.  Cleanup
-      residue is ``None`` if any outcome is unknown.
+      residue is ``None`` if any outcome is unknown, and the keys confirmed
+      still present are returned separately as its lower bound, so one
+      confirmed residue beside an unknown one is still a finding.
 
-    Returns ``(partialResidueCount, tempResidueCount, cleanupResidueCount)``.
+    Returns ``(partialResidueCount, tempResidueCount, cleanupResidueCount,
+    cleanupResidueLowerBound)``.
     """
 
     run_inventory = inventory or observe_s3_run_inventory
@@ -1236,8 +1271,9 @@ def _cap02_residue(
             # Ambiguous ownership: never delete, but an anchor that may be
             # ours and is still present cannot be called clean.
             outcomes.append({0: 0}.get(_cap02_presence(control, anchor)))
-    residue = None if None in outcomes else sum(outcomes)
-    return partial, temp, residue
+    confirmed = sum(outcome for outcome in outcomes if outcome is not None)
+    residue = None if None in outcomes else confirmed
+    return partial, temp, residue, confirmed
 
 
 def _provider_507_case(identity: str, env, *, owner: str) -> dict[str, Any]:
@@ -1292,7 +1328,7 @@ def _provider_507_case(identity: str, env, *, owner: str) -> dict[str, Any]:
             "WHERE project_id=%s AND state<>'deleted'",
             (env.project,),
         ).fetchone()["used"]
-    partial, temp, residue = _cap02_residue(
+    partial, temp, residue, residue_floor = _cap02_residue(
         control,
         config,
         owner=owner,
@@ -1311,6 +1347,7 @@ def _provider_507_case(identity: str, env, *, owner: str) -> dict[str, Any]:
         partialResidueCount=partial,
         tempResidueCount=temp,
         cleanupResidueCount=residue,
+        cleanupResidueLowerBound=residue_floor,
         providerPutCount=int(transport.observed),
     )
 
@@ -1565,8 +1602,12 @@ def build_report(
         "environment": environment,
         "cleanup": {
             "performed": True,
-            "residueCount": sum(int(case["cleanupResidueCount"] or 0) for case in cases),
+            # Confirmed residue: a lower bound whenever a case is incomplete.
+            "residueCount": sum(
+                int(residue_lower_bound(case, "cleanupResidueCount") or 0) for case in cases
+            ),
         },
+        "cleanupResidueComplete": all(case["cleanupResidueCount"] is not None for case in cases),
         "redacted": True,
     }
 
