@@ -427,7 +427,10 @@ def _require_containers(evidence: Any) -> None:
     database = _require_object(source.get("database"), "source.database")
     if source.get("kind") != SOURCE_KIND:
         raise ValueError(f"source.kind must be {SOURCE_KIND}")
-    if type(source.get("dsnEnvironment")) is not str or source["dsnEnvironment"] not in DSN_ENVIRONMENTS:
+    if (
+        type(source.get("dsnEnvironment")) is not str
+        or source["dsnEnvironment"] not in DSN_ENVIRONMENTS
+    ):
         raise ValueError(f"source.dsnEnvironment must be one of {', '.join(DSN_ENVIRONMENTS)}")
     for name in ("sourceStartedAt", "sourceFinishedAt"):
         value = source.get(name)
@@ -512,9 +515,7 @@ def write_evidence(evidence: dict[str, Any], out_dir: Path, label: str) -> tuple
 
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
-    result.add_argument(
-        "--dsn-env", choices=DSN_ENVIRONMENTS, default="INV_AUDIT_DSN"
-    )
+    result.add_argument("--dsn-env", choices=DSN_ENVIRONMENTS, default="INV_AUDIT_DSN")
     result.add_argument("--window-start", help="RFC3339 start of the O1 operational window")
     result.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
     result.add_argument("--label")
