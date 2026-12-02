@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.155"
+version: "1.2.156"
 status: "review"
 author: "Claude"
-updated: "2026-12-02T08:58:00+09:00"
+updated: "2026-12-02T09:10:00+09:00"
 
 
 
@@ -12,6 +12,20 @@ updated: "2026-12-02T08:58:00+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-02 Header 전체 subject tooltip 결정 검토 (Claude 직접 기록)
+
+- **작업** (task_fd0dfbfe851e, 읽기 전용): 416–425 rehearsal의 Header tooltip 결정을 기존 UX·접근성·신원 표시 요구와 대조했다. PR 418 ac9f086d와 PR 421 3eaa0580을 `git merge-tree`로 합치면 Header 사용자 배지 hunk 하나만 충돌한다.
+- **발견**:
+  - 418은 수용된 PORTAL-REFRESH-FLEET-20261106 신원 규칙을 담는다. 표시 이름은 preferred_username·name·email claim이고, 없으면 `사용자 (<8hex>…)`다. 시험 이름은 'without exposing raw hash'이며 textContent만 검사한다.
+  - 421은 180px 말줄임과 `title={currentUser.name}`을 더한다. 기록과 시험은 69자 `oidc:<64hex>` 원문 title을 고정한다. unified에서는 name이 원 subject이기 때문이다.
+  - 합친 tree에서 session은 표시 이름만 넘기므로 `currentUser.name` title은 원 hash를 내지 않는다. 다만 Header 단위로 원 subject가 들어오면 그대로 노출된다.
+- **요구 동작**: 418의 표시 이름에 421의 말줄임을 적용한다. tooltip을 둔다면 화면 label과 같은 서식값이어야 한다. `currentUser.id`나 원 subject는 쓰지 않는다.
+- **필요 증거**:
+  - Header 시험: 원 subject 입력에서 text와 모든 attribute에 64hex가 없을 것, 긴 claim 이름은 말줄임과 full title을 유지할 것.
+  - 421의 full-subject 기대값 갱신.
+  - 390x844 제품 진입 receipt.
+- **다음 첫 행동/담당**: Gemini가 남은 선택 하나를 정한다. 전체 subject를 어떤 방식으로든 확인할 수 있어야 하는가이며, 찾은 요구 중 이를 요구하는 것은 없다. operator 기기에서의 키보드·터치·스크린리더 평가는 열려 있다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-02 PR 426 gateway health service-worker freshness 독립 검토 (Claude 직접 기록)
 
