@@ -209,7 +209,7 @@ jobs:
         run: |
           echo "Capturing pre-swap running container ID..."
           docker inspect --format '{{.Id}} {{.Image}} {{.Config.Image}} {{.State.Running}}' saintvision-portal > /tmp/proof/before
-          grep -F "fixture:baseline true" /tmp/proof/before
+          grep -F " $BASE_IMAGE $BASE_IMAGE true" /tmp/proof/before
           PRE_SWAP_ID=$(docker inspect --format '{{.Id}}' saintvision-portal)
           echo "Pre-swap container ID: $PRE_SWAP_ID"
 
@@ -271,7 +271,7 @@ jobs:
           fi
           docker inspect --format '{{.Id}} {{.Image}} {{.Config.Image}} {{.State.Running}}' saintvision-portal > /tmp/proof/after
           cmp /tmp/proof/before /tmp/proof/after
-          grep -F "fixture:candidate true" /tmp/proof/fault
+          grep -F " $CAND_IMAGE $CAND_IMAGE true" /tmp/proof/fault
           test "$(cut -d ' ' -f1 /tmp/proof/fault)" != "$PRE_SWAP_ID"
           test "$(cut -d ' ' -f2 /tmp/proof/fault)" != "$(cut -d ' ' -f2 /tmp/proof/before)"
           printf '%s\n' "$UP_OUTPUT" > /tmp/proof/rollback.log
