@@ -76,12 +76,54 @@ export function isProblemDetails(value: unknown, expectedStatus?: number): value
 
 let inMemoryAuthToken: string | null = null;
 
+declare global {
+  var __sv_auth_teardown_listeners: Set<() => void> | undefined;
+  var __sv_auth_token_change_listeners: Set<(token: string | null) => void> | undefined;
+  var __sv_has_auth_token: (() => boolean) | undefined;
+}
+
+if (typeof globalThis !== 'undefined') {
+  globalThis.__sv_has_auth_token = () => inMemoryAuthToken !== null;
+}
+
+function notifyAuthTeardown(): void {
+  globalThis.__sv_auth_teardown_listeners?.forEach((fn) => {
+    try {
+      fn();
+    } catch {
+      // ignore listener errors during teardown
+    }
+  });
+}
+
+function notifyAuthTokenChange(token: string | null): void {
+  globalThis.__sv_auth_token_change_listeners?.forEach((fn) => {
+    try {
+      fn(token);
+    } catch {
+      // ignore listener errors during token transition
+    }
+  });
+}
+
 /**
  * Set the current in-memory access token (OIDC / OAuth Bearer).
  * Strict adherence to memory-only storage: NEVER persisted to localStorage/sessionStorage.
  */
 export function setAuthToken(token: string | null): void {
+  if (token === null) {
+    clearAuthToken();
+    return;
+  }
+  const previous = inMemoryAuthToken;
+  if (previous !== null && previous !== token) {
+    inMemoryAuthToken = null;
+    notifyAuthTeardown();
+  }
   inMemoryAuthToken = token;
+  if (previous !== token) {
+    notifyAuthTokenChange(token);
+  }
 }
 
 /**
@@ -89,15 +131,6 @@ export function setAuthToken(token: string | null): void {
  */
 export function getAuthToken(): string | null {
   return inMemoryAuthToken;
-}
-
-declare global {
-  var __sv_auth_teardown_listeners: Set<() => void> | undefined;
-  var __sv_has_auth_token: (() => boolean) | undefined;
-}
-
-if (typeof globalThis !== 'undefined') {
-  globalThis.__sv_has_auth_token = () => inMemoryAuthToken !== null;
 }
 
 export function hasAuthToken(): boolean {
@@ -114,18 +147,23 @@ export function onAuthTeardown(listener: () => void): () => void {
   };
 }
 
+export function onAuthTokenChange(listener: (token: string | null) => void): () => void {
+  if (!globalThis.__sv_auth_token_change_listeners) {
+    globalThis.__sv_auth_token_change_listeners = new Set();
+  }
+  globalThis.__sv_auth_token_change_listeners.add(listener);
+  return () => {
+    globalThis.__sv_auth_token_change_listeners?.delete(listener);
+  };
+}
+
 /**
  * Clear the in-memory access token on logout and notify teardown listeners.
  */
 export function clearAuthToken(): void {
   inMemoryAuthToken = null;
-  globalThis.__sv_auth_teardown_listeners?.forEach((fn) => {
-    try {
-      fn();
-    } catch {
-      // ignore listener errors during teardown
-    }
-  });
+  notifyAuthTeardown();
+  notifyAuthTokenChange(null);
 }
 
 export type UnauthorizedHandler = (problem: ProblemDetails) => void;

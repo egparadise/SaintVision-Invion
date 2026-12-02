@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { hasAuthToken } from '@/shared/api/client';
+import React, { useEffect, useRef, useState } from 'react';
+import { hasAuthToken, onAuthTeardown, onAuthTokenChange } from '@/shared/api/client';
 import {
   SseStreamManager,
   type SseConnectionState,
@@ -66,36 +66,94 @@ export const RunTimelineStreamPanel: React.FC<RunTimelineStreamPanelProps> = ({
   const [events, setEvents] = useState<RunTimelineEvent[]>([]);
   const [streamState, setStreamState] = useState<SseConnectionState | 'idle'>('idle');
   const [streamError, setStreamError] = useState<SseStreamError | null>(null);
+  const [authenticated, setAuthenticated] = useState<boolean>(() => hasAuthToken());
+  const [authSessionEpoch, setAuthSessionEpoch] = useState<number>(0);
+  const activeGenerationRef = useRef<number>(0);
 
   useEffect(() => {
+    const clearMountedSessionState = () => {
+      activeGenerationRef.current += 1;
+      setEvents([]);
+      setStreamError(null);
+      setStreamState('idle');
+    };
+
+    const unsubscribeTeardown = onAuthTeardown(() => {
+      clearMountedSessionState();
+      setAuthenticated(false);
+      setAuthSessionEpoch((epoch) => epoch + 1);
+    });
+
+    const unsubscribeTokenChange = onAuthTokenChange((token) => {
+      const nextAuth = token !== null;
+      if (!nextAuth) {
+        clearMountedSessionState();
+      } else {
+        activeGenerationRef.current += 1;
+        setEvents([]);
+        setStreamError(null);
+      }
+      setAuthenticated(nextAuth);
+      setAuthSessionEpoch((epoch) => epoch + 1);
+    });
+
+    return () => {
+      unsubscribeTeardown();
+      unsubscribeTokenChange();
+    };
+  }, []);
+
+  useEffect(() => {
+    const generation = ++activeGenerationRef.current;
+    let disposed = false;
+
     setEvents([]);
     setStreamError(null);
 
-    if (!projectId || !runId || !hasAuthToken()) {
+    if (!projectId || !runId || !authenticated || !hasAuthToken()) {
       setStreamState('idle');
-      return;
+      return () => {
+        disposed = true;
+      };
     }
 
+    const isActive = () => !disposed && generation === activeGenerationRef.current;
     const url = `/v1/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}/events`;
     const manager = new SseStreamManager(url, {
+      acceptEvent: (sseEvent) => {
+        if (sseEvent.event === 'inv.stream.closed') return true;
+        return parseRunTimelineEvent(sseEvent, runId) !== null;
+      },
       onStateChange: (nextState) => {
+        if (!isActive()) return;
         setStreamState(nextState);
         if (nextState === 'connected') {
           setStreamError(null);
         }
       },
       onError: (err) => {
+        if (!isActive()) return;
         setStreamError(err);
+      },
+      onAuthReset: () => {
+        activeGenerationRef.current += 1;
+        if (!disposed) {
+          setEvents([]);
+          setStreamError(null);
+          setStreamState('idle');
+        }
       },
     });
 
     const unsubscribeEvent = manager.on<unknown>('inv.event', (sseEvent) => {
+      if (!isActive()) return;
       const parsed = parseRunTimelineEvent(sseEvent, runId);
       if (!parsed) return;
       setEvents((prev) => [...prev, parsed]);
     });
 
     const unsubscribeClosed = manager.on<unknown>('inv.stream.closed', () => {
+      if (!isActive()) return;
       setStreamError({
         message: '서버가 SSE 스트림을 종료했습니다. 인증 또는 서비스 상태를 확인하세요.',
         retryable: true,
@@ -105,11 +163,13 @@ export const RunTimelineStreamPanel: React.FC<RunTimelineStreamPanelProps> = ({
     manager.start();
 
     return () => {
+      disposed = true;
+      activeGenerationRef.current += 1;
       unsubscribeEvent();
       unsubscribeClosed();
       manager.stop();
     };
-  }, [projectId, runId]);
+  }, [projectId, runId, authenticated, authSessionEpoch]);
 
   return (
     <section
