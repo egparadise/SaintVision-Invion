@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import itertools
 import json
 import re
 from pathlib import Path
@@ -113,7 +114,41 @@ def served_routes(text: str) -> set[str]:
     return {normalise(prefix + path) for _, path in _DECORATOR.findall(text)}
 
 
-def _flatten_template_holes(text: str) -> str:
+#: ``const name: 'a' | 'b' = ...`` -- a binding TypeScript checks against a finite
+#: literal union: the evidence that a later template hole ``${name}`` is one of
+#: those path segments and nothing else.
+_LITERAL_UNION_BINDING = re.compile(
+    r"\b(?:const|let)\s+([A-Za-z_$][\w$]*)\s*:\s*"
+    r"((?:['\"][\w\-]+['\"]\s*\|\s*)+['\"][\w\-]+['\"])(?!\s*\|)"
+)
+
+Unions = list[tuple[int, str, tuple[str, ...]]]
+
+
+def literal_unions(text: str) -> Unions:
+    """``(offset, name, values)`` for each ``const``/``let`` bound to a literal union.
+
+    A hole uses the nearest such binding of its name *before* it. A type property
+    (``targetAction: 'drain' | 'resume';``), a parameter, or a binding after the
+    hole is not evidence. Without evidence the hole stays an unknown ``{}``.
+    """
+    return [
+        (match.start(), match.group(1),
+         tuple(sorted(set(re.findall(r"['\"]([\w\-]+)['\"]", match.group(2))))))
+        for match in _LITERAL_UNION_BINDING.finditer(text)
+    ]
+
+
+def _binding_before(unions: Unions | None, name: str, offset: int) -> tuple[str, ...] | None:
+    best = None
+    for position, bound, values in unions or ():
+        if bound == name and position < offset:
+            best = values
+    return best
+
+
+def _flatten_template_holes(text: str, unions: Unions | None = None,
+                            expansions: dict[str, list[str]] | None = None) -> str:
     """Rewrite every ``${...}`` inside a backtick template literal to ``${x}``.
 
     Found 2026-09-22 (PR #36 review): the literal/head regexes only allow a
@@ -135,6 +170,7 @@ def _flatten_template_holes(text: str) -> str:
         # inside a template literal
         j = i + 1
         body: list[str] = []
+        bound: dict[str, tuple[str, ...]] = {}
         while j < n and text[j] != "`":
             if text[j] == "\\" and j + 1 < n:
                 body.append(text[j:j + 2]); j += 2; continue
@@ -151,17 +187,39 @@ def _flatten_template_holes(text: str) -> str:
                     elif c == "}":
                         depth -= 1
                     k += 1
-                body.append("${x}"); j = k; continue
+                hole = text[j + 2:k - 1].strip()
+                values = _binding_before(unions, hole, j)
+                if values:
+                    bound[hole] = values
+                    body.append(f"\x00{hole}\x00")
+                else:
+                    body.append("${x}")
+                j = k; continue
             body.append(text[j]); j += 1
         literal = "".join(body)
         if literal.startswith("/v1/") and "?" in literal:
             literal = literal.split("?", 1)[0]
-        out.append("`" + literal + "`")
+        if "\x00" in literal:
+            # ``${targetAction}`` after ``const targetAction: 'drain' | 'resume'`` is
+            # two requests, each of which must be served on its own.
+            parts = literal.split("\x00")
+            names = sorted(set(parts[1::2]))
+            expanded = []
+            for combination in itertools.product(*(bound[name] for name in names)):
+                chosen = dict(zip(names, combination))
+                expanded.append("".join(
+                    chosen[part] if index % 2 else part for index, part in enumerate(parts)))
+            if expansions is not None and literal.startswith("/v1/"):
+                shape = "".join("${x}" if index % 2 else part for index, part in enumerate(parts))
+                expansions[normalise(shape)] = sorted({normalise(e) for e in expanded})
+            out.append(" ".join("`" + e + "`" for e in expanded))
+        else:
+            out.append("`" + literal + "`")
         i = j + 1
     return "".join(out)
 
 
-def client_paths(text: str) -> set[str]:
+def client_paths(text: str, expansions: dict[str, list[str]] | None = None) -> set[str]:
     """``/v1`` paths a client source file mentions.
 
     A bare ``/v1`` base-URL constant is not a call and is dropped, and a
@@ -177,7 +235,7 @@ def client_paths(text: str) -> set[str]:
             or _NGINX_LOCATION_DIRECTIVE.fullmatch(prefix)
         )
 
-    text = _flatten_template_holes(text)
+    text = _flatten_template_holes(text, literal_unions(text), expansions)
 
     # Full literal/template matches retain the path after interpolation. Do not
     # treat a quoted Nginx ``location`` field as a browser request.
@@ -238,6 +296,9 @@ class _ModuleRoutes:
         self.path = path
         self.constants: dict[str, str] = {}
         self.prefixes: dict[str, str] = {}
+        #: Routers whose prefix is not a literal this scan can evaluate. FastAPI
+        #: registers ``prefix + path`` on them, so nothing on them is credited.
+        self.unknown_prefix: set[str] = set()
         #: Paths registered on a module-level router, prefix applied.
         self.direct: set[str] = set()
         #: function name -> unprefixed paths it adds to the router it is given.
@@ -265,20 +326,37 @@ class _ModuleRoutes:
             if text_value is not None:
                 self.constants[target.id] = text_value
             elif (isinstance(value, ast.Call) and getattr(value.func, "id", getattr(value.func, "attr", None)) == "APIRouter"):
-                prefix = ""
+                prefix: str | None = ""
                 for keyword in value.keywords:
                     if keyword.arg == "prefix":
-                        prefix = _string_value(keyword.value, self.constants) or ""
-                self.prefixes[target.id] = prefix
+                        prefix = _string_value(keyword.value, self.constants)
+                    elif keyword.arg is None:  # **options may carry a prefix
+                        prefix = None
+                if prefix is None:
+                    self.unknown_prefix.add(target.id)
+                    self.unresolved.append(f"{self.path}:{node.lineno} router prefix")
+                else:
+                    self.prefixes[target.id] = prefix
         for node in tree.body:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 params = {arg.arg for arg in node.args.args}
+                # Only an unconditional statement of the function body registers on
+                # every call. One under ``if``/``for``/``try``/``with`` or in a nested
+                # function may never run, so it is reported and withheld.
+                top_level = {
+                    id(statement.value) for statement in node.body
+                    if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call)
+                }
                 for call in ast.walk(node):
                     receiver = self._registration_receiver(call)
-                    if receiver in params:
-                        path_value = self._registered_path(call)
-                        if path_value is not None:
-                            self.deferred.setdefault(node.name, set()).add(path_value)
+                    if receiver not in params:
+                        continue
+                    if id(call) not in top_level:
+                        self.unresolved.append(f"{self.path}:{call.lineno} conditional registration")
+                        continue
+                    path_value = self._registered_path(call)
+                    if path_value is not None:
+                        self.deferred.setdefault(node.name, set()).add(path_value)
             elif isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
                 call = node.value
                 receiver = self._registration_receiver(call)
@@ -286,13 +364,22 @@ class _ModuleRoutes:
                     path_value = self._registered_path(call)
                     if path_value is not None:
                         self.direct.add(normalise(self.prefixes[receiver] + path_value))
+                elif receiver is not None:
+                    self.unresolved.append(f"{self.path}:{call.lineno} unknown router {receiver}")
                 elif (isinstance(call.func, ast.Attribute)
                       and isinstance(call.func.value, ast.Name)
                       and call.func.value.id in siblings
                       and len(call.args) == 1
-                      and isinstance(call.args[0], ast.Name)
-                      and call.args[0].id in self.prefixes):
-                    self.calls.append((call.func.value.id, call.func.attr, call.args[0].id))
+                      and isinstance(call.args[0], ast.Name)):
+                    if call.args[0].id in self.prefixes:
+                        self.calls.append((call.func.value.id, call.func.attr, call.args[0].id))
+                    elif call.args[0].id in self.unknown_prefix:
+                        self.unresolved.append(f"{self.path}:{call.lineno} router prefix")
+            elif not isinstance(node, ast.ClassDef):
+                # A module-level registration inside ``if``/``try``/``for`` is conditional.
+                for call in ast.walk(node):
+                    if self._registration_receiver(call) is not None:
+                        self.unresolved.append(f"{self.path}:{call.lineno} conditional registration")
 
     @staticmethod
     def _registration_receiver(node: ast.AST) -> str | None:
@@ -331,10 +418,15 @@ def scan_served(root: Path, unresolved: list[str] | None = None) -> set[str]:
         if any(part in {".work", "node_modules", "__pycache__"} for part in path.parts):
             continue
         text = path.read_text(encoding="utf-8", errors="replace")
-        routes |= served_routes(text)
+        info = None
         # Callers hold the prefixed router; callees hold the registrations.
         if "APIRouter" in text or any(method in text for method in _REGISTER_METHODS):
-            modules[path] = _ModuleRoutes(path, text)
+            info = modules[path] = _ModuleRoutes(path, text)
+        if info is not None and info.unknown_prefix:
+            # The decorator regex would apply an empty prefix to these; FastAPI
+            # applies one this scan cannot evaluate. Withhold them (reported above).
+            continue
+        routes |= served_routes(text)
     # Callers import their registering siblings; parse those too.
     for info in list(modules.values()):
         for sibling, _, _ in info.calls:
@@ -348,37 +440,13 @@ def scan_served(root: Path, unresolved: list[str] | None = None) -> set[str]:
     return routes | registered
 
 
-def client_dynamic_candidates(path: str, served: set[str]) -> list[str]:
-    """Served routes a client path with a *final* template hole may resolve to.
-
-    ``/v1/nodes/${id}/${targetAction}`` normalises to ``/v1/nodes/{}/{}``. That is a
-    shape only the client builds -- the action is chosen at run time -- not a route
-    anyone declares. It is reported apart from ``unserved`` only when at least two
-    served routes with *different literal* final segments fit it, i.e. the hole
-    selects among real routes. One or zero candidates stays unserved: a lone
-    ``/v1/runs/{}`` against a served ``/v1/runs/active`` is a missing route, not a
-    selector.
-    """
-    segments = path.split("/")
-    if segments[-1] != "{}":
-        return []
-    matches = []
-    for route in served:
-        other = route.split("/")
-        if len(other) != len(segments) or other[-1] == "{}":
-            continue
-        if all(a == b or a == "{}" for a, b in zip(segments[:-1], other[:-1])):
-            matches.append(route)
-    return sorted(matches) if len({m.split("/")[-1] for m in matches}) >= 2 else []
-
-
-def scan_client(root: Path) -> set[str]:
+def scan_client(root: Path, expansions: dict[str, list[str]] | None = None) -> set[str]:
     paths: set[str] = set()
     for pattern in ("*.ts", "*.tsx", "*.js", "*.jsx"):
         for path in root.rglob(pattern):
             if "node_modules" in path.parts:
                 continue
-            paths |= client_paths(path.read_text(encoding="utf-8", errors="replace"))
+            paths |= client_paths(path.read_text(encoding="utf-8", errors="replace"), expansions)
     return paths
 
 
@@ -405,15 +473,9 @@ def main() -> int:
     if not args.configured_surface:
         per_tree = {str(root): scan_served(root, unresolved) for root in args.served}
     served = set().union(*per_tree.values()) if per_tree else set()
-    wanted = scan_client(args.client)
-    client_dynamic = {}
-    missing = []
-    for path in sorted(wanted - served):
-        candidates = client_dynamic_candidates(path, served)
-        if candidates:
-            client_dynamic[path] = candidates
-        else:
-            missing.append(path)
+    client_dynamic: dict[str, list[str]] = {}
+    wanted = scan_client(args.client, client_dynamic)
+    missing = sorted(wanted - served)
     exit_code = 2 if not wanted else (1 if missing else 0)
 
     if args.json:
@@ -441,9 +503,9 @@ def main() -> int:
     for path in missing:
         print(f"    {path}")
     if client_dynamic:
-        print(f"\n  {len(client_dynamic):4} client-only shapes (final hole selects a served route)")
-        for path, candidates in client_dynamic.items():
-            print(f"    {path}  ->  {', '.join(candidates)}")
+        print(f"\n  {len(client_dynamic):4} client-only shapes expanded from a literal union")
+        for path, variants in sorted(client_dynamic.items()):
+            print(f"    {path}  ->  {', '.join(variants)}")
     if unresolved:
         print(f"\n  {len(unresolved):4} registrations whose path could not be resolved statically")
         for item in unresolved:

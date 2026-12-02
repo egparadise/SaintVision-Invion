@@ -643,49 +643,147 @@ def test_an_unresolvable_registration_is_reported_and_not_credited(tmp_path, mon
     assert report["unresolvedRegistrations"][0].endswith("dyn.py:4")
 
 
-def test_a_final_hole_selecting_served_actions_is_client_only_not_unserved(tmp_path, monkeypatch, capsys):
-    """``/v1/nodes/${id}/${targetAction}`` (AdminSecurityConsole) is a shape only
-    the client builds. It is listed with the routes it can select, apart from
-    ``unserved``."""
-    srv = tmp_path / "srv"
-    srv.mkdir()
-    (srv / "app.py").write_text(
-        '@api.post("/v1/nodes/{node_id}/drain")\n'
-        '@api.post("/v1/nodes/{node_id}/resume")\n',
-        encoding="utf-8",
-    )
+NODES_SERVER = (
+    '@api.post("/v1/nodes/{node_id}/offers")\n'
+    '@api.post("/v1/nodes/{node_id}/resume")\n'
+)
+
+
+def _client(tmp_path: Path, source: str) -> Path:
     client = tmp_path / "web"
     client.mkdir()
-    (client / "c.ts").write_text(
-        "const endpoint = `/v1/nodes/${encodeURIComponent(nodeId)}/${targetAction}`;",
-        encoding="utf-8",
-    )
-    code, report = _run(monkeypatch, capsys, srv, client)
-    assert code == 0
-    assert report["unserved"] == []
+    (client / "c.tsx").write_text(source, encoding="utf-8")
+    return client
+
+
+def _server(tmp_path: Path, source: str) -> Path:
+    srv = tmp_path / "srv"
+    srv.mkdir()
+    (srv / "app.py").write_text(source, encoding="utf-8")
+    return srv
+
+
+ADMIN_SELECTOR = (
+    "type Op = { targetAction: 'drain' | 'resume' };\n"
+    "const targetAction: 'drain' | 'resume' = drained ? 'resume' : 'drain';\n"
+    "const endpoint = `/v1/nodes/${encodeURIComponent(nodeId)}/${targetAction}`;\n"
+    "function kill() {\n"
+    "  const targetAction: 'kill' | 'clear' = active ? 'clear' : 'kill';\n"
+    "}\n"
+)
+
+
+def test_a_literal_union_binding_expands_to_each_route_it_selects(tmp_path, monkeypatch, capsys):
+    """``AdminSecurityConsole``: the hole after ``const targetAction: 'drain' | 'resume'``
+    is two requests. Both must be served; the later ``'kill' | 'clear'`` binding of the
+    same name does not apply to a hole before it."""
+    srv = _server(tmp_path, NODES_SERVER + '@api.post("/v1/nodes/{node_id}/drain")\n')
+    code, report = _run(monkeypatch, capsys, srv, _client(tmp_path, ADMIN_SELECTOR))
+    assert (code, report["unserved"]) == (0, [])
     assert report["clientDynamic"] == {
         "/v1/nodes/{}/{}": ["/v1/nodes/{}/drain", "/v1/nodes/{}/resume"]
     }
 
 
+def test_a_missing_member_of_the_selected_set_still_fails(tmp_path, monkeypatch, capsys):
+    """Codex review of 1b3f0c0c: with ``drain`` missing and only ``offers`` and
+    ``resume`` served, the selector used to pass. Each member is now its own path."""
+    code, report = _run(monkeypatch, capsys, _server(tmp_path, NODES_SERVER),
+                        _client(tmp_path, ADMIN_SELECTOR))
+    assert code == 1
+    assert report["unserved"] == ["/v1/nodes/{}/drain"]
+
+
 @pytest.mark.parametrize(
-    "declared",
+    "source",
     [
-        [],  # nothing to select
-        ['@api.get("/v1/runs/active")'],  # one literal: a missing /v1/runs/{id}, not a selector
+        # No binding at all: an id, not a finite set.
+        "fetch(`/v1/runs/${runId}`);",
+        # A type property or a binding after the hole is not evidence.
+        "type R = { runId: 'active' | 'queued' };\nfetch(`/v1/runs/${runId}`);\n"
+        "const runId: 'active' | 'queued' = 'active';",
     ],
 )
-def test_a_final_hole_without_two_literal_candidates_still_fails(tmp_path, monkeypatch, capsys, declared):
-    srv = tmp_path / "srv"
-    srv.mkdir()
-    (srv / "app.py").write_text("\n".join(declared) + "\n", encoding="utf-8")
-    client = tmp_path / "web"
-    client.mkdir()
-    (client / "c.ts").write_text("fetch(`/v1/runs/${runId}`);", encoding="utf-8")
-    code, report = _run(monkeypatch, capsys, srv, client)
+def test_a_final_hole_without_a_binding_before_it_still_fails(tmp_path, monkeypatch, capsys, source):
+    """Codex review of 1b3f0c0c: an arbitrary ``GET /v1/runs/{id}`` passed when only
+    ``/active`` and ``/queued`` were served."""
+    srv = _server(tmp_path, '@api.get("/v1/runs/active")\n@api.get("/v1/runs/queued")\n')
+    code, report = _run(monkeypatch, capsys, srv, _client(tmp_path, source))
     assert code == 1
     assert report["unserved"] == ["/v1/runs/{}"]
     assert report["clientDynamic"] == {}
+
+
+def _import_file(path: Path, name: str):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_an_unknown_router_prefix_is_withheld_and_reported(tmp_path, monkeypatch, capsys):
+    """Codex review of 1b3f0c0c: ``APIRouter(prefix=get_prefix())`` was treated as no
+    prefix, crediting ``/v1/visible`` while FastAPI registers ``/actual/v1/visible``."""
+    srv = tmp_path / "srv"
+    srv.mkdir()
+    module_path = srv / "dynamic_prefix.py"
+    module_path.write_text(
+        "from fastapi import APIRouter\n"
+        "def get_prefix():\n    return '/actual'\n"
+        "router = APIRouter(prefix=get_prefix())\n"
+        "router.add_api_route('/v1/visible', lambda: {}, methods=['GET'])\n"
+        "@router.get('/v1/decorated')\n"
+        "def decorated():\n    return {}\n",
+        encoding="utf-8",
+    )
+    real = {route.path for route in _import_file(module_path, "rc_dynamic_prefix").router.routes}
+    assert real == {"/actual/v1/visible", "/actual/v1/decorated"}
+
+    client = _client(tmp_path, "fetch('/v1/visible'); fetch('/v1/decorated');")
+    code, report = _run(monkeypatch, capsys, srv, client)
+    assert code == 1
+    assert report["unserved"] == ["/v1/decorated", "/v1/visible"]
+    assert any(item.endswith("dynamic_prefix.py:4 router prefix")
+               for item in report["unresolvedRegistrations"])
+
+
+def test_a_conditional_registration_is_withheld_and_reported(tmp_path, monkeypatch, capsys):
+    """Codex review of 1b3f0c0c: ``if False:`` around ``add_api_route`` in a called
+    ``register(router)`` credited a path the real router never gets."""
+    (tmp_path / "srv").mkdir()
+    package = tmp_path / "srv" / "api"
+    package.mkdir()
+    callee = package / "guarded.py"
+    callee.write_text(
+        'LIVE = "/projects/{project_id}/live"\n'
+        'DEAD = "/projects/{project_id}/dead"\n'
+        "def register(router):\n"
+        "    router.add_api_route(LIVE, lambda: {}, methods=['GET'])\n"
+        "    if False:\n"
+        "        router.add_api_route(DEAD, lambda: {}, methods=['GET'])\n",
+        encoding="utf-8",
+    )
+    (package / "projects.py").write_text(
+        "from fastapi import APIRouter\n"
+        'router = APIRouter(prefix="/v1")\n'
+        "from . import guarded\n"
+        "guarded.register(router)\n",
+        encoding="utf-8",
+    )
+    from fastapi import APIRouter
+
+    real_router = APIRouter(prefix="/v1")
+    _import_file(callee, "rc_guarded").register(real_router)
+    assert {route.path for route in real_router.routes} == {"/v1/projects/{project_id}/live"}
+
+    client = _client(tmp_path, "fetch(`/v1/projects/${p}/live`); fetch(`/v1/projects/${p}/dead`);")
+    code, report = _run(monkeypatch, capsys, tmp_path / "srv", client)
+    assert code == 1
+    assert report["unserved"] == ["/v1/projects/{}/dead"]
+    assert any(item.endswith("guarded.py:6 conditional registration")
+               for item in report["unresolvedRegistrations"])
 
 
 def test_static_registration_matches_the_real_projects_router() -> None:
