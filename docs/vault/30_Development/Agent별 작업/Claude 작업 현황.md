@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.161"
+version: "1.2.162"
 status: "review"
 author: "Claude"
-updated: "2026-12-02T11:28:09+09:00"
+updated: "2026-12-02T12:03:45+09:00"
 
 
 
@@ -12,6 +12,20 @@ updated: "2026-12-02T11:28:09+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-02 S08 build acceptance receipt 15563892316 독립 검토 (Claude 직접 기록)
+
+- **작업** (task_97b53ca74033): Core run 46791825595(workflow_dispatch, success)의 artifact 15563892316(`saintvision-core-evidence`, 2027-01-01까지 보존)을 검토했다. source는 2d114fc892dbdd14343496bd8a2c2b2e616fff37, tree는 981cc04b이고, Card 251의 정본 13 case와 대조했다. CI 재실행은 하지 않았다.
+- **판정**: 주장된 hosted software 범위에 대해 ACCEPT한다. 실행할 만한 software 결함은 없다.
+- **증거**:
+  - 내려받은 원본 JUnit 둘과 worker spec으로 2d114fc8 evaluator를 로컬에서 다시 돌렸다. 결과는 업로드된 evaluation과 정확히 같다: MEASURED_PASS, 13/13, 실패 0, worker config sha256 53bfeeba….
+  - tree SHA는 `git rev-parse 2d114fc8^{tree}`와 같다. JUnit sha256(core fdb11d5a…, real-PG 7159ccab…)은 evidence와 같다.
+  - real-PG는 13 passed, skip 0이다. Core는 8,980 passed, 선언 skip 46, 실패·오류 0이고 skip map gate가 통과했다.
+  - 정본 13 test 함수는 모두 source에 있다.
+  - 직전 검토 lane 88890edc 이후 collector, worker spec, runtime 시험은 바뀌지 않았다. 바뀐 정본 시험은 dispatch chain 하나뿐이며 budget·base image assert가 더해졌다(약화 없음).
+  - default-off 주장은 flag 미설정(`environment={}`/`delenv`)으로 도는 두 flag-off case가 뒷받침한다.
+- **범위 밖(정직하게 선언됨)**: 물리 rootless builder 인수는 `NOT_OBSERVED`다(builderAuthority는 measured-fixture, 외부 builder 없음). 운영자 enable 결정과 활성화 선행 점검도 이 receipt 밖이다. 점수 변경 주장은 없다.
+- **다음 첫 행동/담당**: Codex가 통합 rehearsal에서 이 receipt를 쓴다. 물리 builder 인수와 enable 결정은 운영자 몫이다. merge, 배포, 점수 변경은 하지 않았다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-02 VF-GM-06 차단 결함 5e535782 재검증 (Claude 직접 기록)
 
