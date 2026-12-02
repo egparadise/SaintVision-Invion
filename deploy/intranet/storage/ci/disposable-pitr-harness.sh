@@ -26,6 +26,10 @@
 #                      report; "explicit null RTO" must fail (absent != null).
 #   teardown-leak      teardown skips the source container; the workflow's outer
 #                      teardown verification must find it and its volume.
+#   baseline-inventory-failure / final-inventory-failure
+#                      make `docker volume ls` fail (invalid filter) for the
+#                      baseline here, or for the final inventory in the outer
+#                      step; the outer step must withhold CLEAN.
 #
 # Usage: CASE=pass SV_CODE_SHA=<40-hex> OUT=<dir> [CONTROL=...] sh disposable-pitr-harness.sh
 # Exit 0 once verdict.json is written (its "status" carries PASS/FAIL); any
@@ -38,7 +42,7 @@ OUT="${OUT:?OUT is required}"
 CODE_SHA="${SV_CODE_SHA:?SV_CODE_SHA is required}"
 CONTROL="${CONTROL:-none}"
 case "$CASE" in pass|hba-negative) ;; *) echo "unknown CASE" >&2; exit 2 ;; esac
-case "$CONTROL" in none|inventory-failure|metric-key-absent|teardown-leak) ;; *) echo "unknown CONTROL" >&2; exit 2 ;; esac
+case "$CONTROL" in none|inventory-failure|metric-key-absent|teardown-leak|baseline-inventory-failure|final-inventory-failure) ;; *) echo "unknown CONTROL" >&2; exit 2 ;; esac
 HERE="$(cd "$(dirname "$0")" && pwd)"
 BUNDLE="$(cd "$HERE/.." && pwd)"
 ROOT="$(cd "$BUNDLE/../../.." && pwd)"
@@ -61,7 +65,17 @@ log() { printf '[harness %s/%s %s] %s\n' "$CASE" "$CONTROL" "$(date -u +%H:%M:%S
 
 # Resources the outer teardown verification must find gone afterwards. The
 # volume baseline is taken before this job creates any container.
-docker volume ls -q | LC_ALL=C sort > "$OUT/volumes-before.txt"
+# The exit status of `docker volume ls` itself is recorded (a pipeline into sort
+# would report sort's status); a failed baseline is kept as evidence, never as
+# an empty baseline.
+VOLUME_LS_FAULT=""
+[ "$CONTROL" = baseline-inventory-failure ] && VOLUME_LS_FAULT="--filter sv-control-invalid=1"
+set +e
+# shellcheck disable=SC2086
+docker volume ls -q $VOLUME_LS_FAULT > "$OUT/volumes-before.raw" 2> "$OUT/volumes-before.stderr"
+echo "$?" > "$OUT/volumes-before.exit"
+set -e
+LC_ALL=C sort "$OUT/volumes-before.raw" > "$OUT/volumes-before.txt"
 python3 - "$OUT/harness-resources.json" "$TAG" "$RUN_ID" "$SCRATCH" "$CASE" "$CONTROL" <<'PY'
 import json, sys
 path, tag, run_id, scratch, case, control = sys.argv[1:]

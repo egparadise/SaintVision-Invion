@@ -17,19 +17,43 @@ CHECKS="$OUT/outer-checks.tsv"
 check() { if eval "$2"; then printf '%s\ttrue\n' "$1" >> "$CHECKS"; else printf '%s\tfalse\n' "$1" >> "$CHECKS"; fi; }
 field() { python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$RES" "$1"; }
 
-if [ -f "$RES" ] && [ -f "$OUT/volumes-before.txt" ]; then
+if [ -f "$RES" ]; then
   TAG="$(field harnessTag)"
   RUN_ID="$(field runnerRunId)"
   SCRATCH="$(field scratch)"
-  inv_ok=true
-  docker ps -a --filter "label=ai.saintvision.run=$TAG" --format '{{.Names}}' > "$OUT/outer-harness-containers.txt" || inv_ok=false
-  docker ps -a --filter "label=ai.saintvision.run=$RUN_ID" --format '{{.Names}}' > "$OUT/outer-runner-containers.txt" || inv_ok=false
-  docker volume ls -q | LC_ALL=C sort > "$OUT/volumes-after.txt" || inv_ok=false
-  LC_ALL=C comm -13 "$OUT/volumes-before.txt" "$OUT/volumes-after.txt" > "$OUT/outer-new-volumes.txt" || inv_ok=false
-  check docker-inventory-succeeded '[ "$inv_ok" = true ]'
-  check no-harness-containers '[ "$inv_ok" = true ] && [ ! -s "$OUT/outer-harness-containers.txt" ]'
-  check no-runner-containers '[ "$inv_ok" = true ] && [ ! -s "$OUT/outer-runner-containers.txt" ]'
-  check no-new-volumes '[ "$inv_ok" = true ] && [ ! -s "$OUT/outer-new-volumes.txt" ]'
+  CONTROL="$(field control)"
+  # Container inventory: each `docker ps` exit status is taken directly.
+  containers_ok=true
+  docker ps -a --filter "label=ai.saintvision.run=$TAG" --format '{{.Names}}' > "$OUT/outer-harness-containers.txt" || containers_ok=false
+  docker ps -a --filter "label=ai.saintvision.run=$RUN_ID" --format '{{.Names}}' > "$OUT/outer-runner-containers.txt" || containers_ok=false
+  # Volume inventories: the exit status of `docker volume ls` itself, never of a
+  # pipeline into sort. The baseline status was recorded by the harness. An
+  # empty listing with exit 0 is a valid inventory; a failed one is not.
+  baseline_ok=false
+  if [ -f "$OUT/volumes-before.exit" ] && [ "$(cat "$OUT/volumes-before.exit")" = 0 ] && [ -f "$OUT/volumes-before.txt" ]; then
+    baseline_ok=true
+  fi
+  VOLUME_LS_FAULT=""
+  [ "$CONTROL" = final-inventory-failure ] && VOLUME_LS_FAULT="--filter sv-control-invalid=1"
+  set +e
+  # shellcheck disable=SC2086
+  docker volume ls -q $VOLUME_LS_FAULT > "$OUT/volumes-after.raw" 2> "$OUT/volumes-after.stderr"
+  final_rc=$?
+  set -e
+  echo "$final_rc" > "$OUT/volumes-after.exit"
+  final_ok=false
+  [ "$final_rc" -eq 0 ] && final_ok=true
+  LC_ALL=C sort "$OUT/volumes-after.raw" > "$OUT/volumes-after.txt"
+  : > "$OUT/outer-new-volumes.txt"
+  if [ "$baseline_ok" = true ] && [ "$final_ok" = true ]; then
+    LC_ALL=C comm -13 "$OUT/volumes-before.txt" "$OUT/volumes-after.txt" > "$OUT/outer-new-volumes.txt"
+  fi
+  check container-inventory-succeeded '[ "$containers_ok" = true ]'
+  check baseline-volume-inventory-succeeded '[ "$baseline_ok" = true ]'
+  check final-volume-inventory-succeeded '[ "$final_ok" = true ]'
+  check no-harness-containers '[ "$containers_ok" = true ] && [ ! -s "$OUT/outer-harness-containers.txt" ]'
+  check no-runner-containers '[ "$containers_ok" = true ] && [ ! -s "$OUT/outer-runner-containers.txt" ]'
+  check no-new-volumes '[ "$baseline_ok" = true ] && [ "$final_ok" = true ] && [ ! -s "$OUT/outer-new-volumes.txt" ]'
   check scratch-removed '[ ! -e "$SCRATCH" ]'
   # The harness's own record: every removal it attempted exited 0.
   check harness-teardown-recorded-clean '[ -s "$OUT/teardown.tsv" ] && ! grep -v -E "	(rm-exit-0|not-present|skipped-by-control)$" "$OUT/teardown.tsv" | grep -q .'

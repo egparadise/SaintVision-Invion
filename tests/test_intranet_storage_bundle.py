@@ -268,10 +268,11 @@ def test_outer_teardown_covers_labelled_containers_new_volumes_and_scratch():
     harness = (CI / "disposable-pitr-harness.sh").read_text(encoding="utf-8")
     assert 'docker rm -f -v "$name"' in harness
     assert "rm-exit-%s" in harness
-    assert 'docker volume ls -q | LC_ALL=C sort > "$OUT/volumes-before.txt"' in harness
+    assert 'echo "$?" > "$OUT/volumes-before.exit"' in harness
     outer = (CI / "verify-outer-teardown.sh").read_text(encoding="utf-8")
     for name in ("no-harness-containers", "no-runner-containers", "no-new-volumes", "scratch-removed",
-                 "docker-inventory-succeeded", "harness-teardown-recorded-clean"):
+                 "container-inventory-succeeded", "baseline-volume-inventory-succeeded",
+                 "final-volume-inventory-succeeded", "harness-teardown-recorded-clean"):
         assert f"check {name} " in outer
     workflow = (ROOT / ".github/workflows/s01-st-pitr-hosted-rehearsal.yml").read_text(encoding="utf-8")
     assert workflow.index("verify-outer-teardown.sh") < workflow.index("assert_expectation.py")
@@ -279,6 +280,8 @@ def test_outer_teardown_covers_labelled_containers_new_volumes_and_scratch():
         ("inventory-failure", "bucket-inventory-succeeded,nothing-uploaded"),
         ("metric-key-absent", "rto-explicit-null"),
         ("teardown-leak", "outer:no-harness-containers,outer:no-new-volumes"),
+        ("baseline-inventory-failure", "outer:baseline-volume-inventory-succeeded,outer:no-new-volumes"),
+        ("final-inventory-failure", "outer:final-volume-inventory-succeeded,outer:no-new-volumes"),
     ):
         assert f"control: {control}\n            expect: '{expect}'" in workflow
 
@@ -330,3 +333,81 @@ def test_pitr_runner_removes_owned_containers_with_their_anonymous_volumes():
     body = script[script.index("remove_owned() {"):script.index("mc_container() {")]
     assert 'docker rm -f -v "$name"' in body
     assert 'docker rm -f "$name"' not in script
+
+
+def test_volume_inventory_status_is_never_taken_from_a_pipeline():
+    """Codex review: `docker volume ls -q | sort` reports sort's status, so a failed
+    inventory looked like a valid empty one in both phases."""
+    for name in ("disposable-pitr-harness.sh", "verify-outer-teardown.sh"):
+        text = (CI / name).read_text(encoding="utf-8")
+        assert not re.search(r"docker volume ls[^\n]*\|", text), name
+
+
+def _lines(values):
+    return "".join(value + "\n" for value in values)
+
+
+def _run_outer(tmp_path, *, baseline, baseline_exit, final, final_rc, control="none", ps=""):
+    sh = shutil.which("sh")
+    if sh is None:
+        pytest.skip("POSIX sh is not available")
+    out = tmp_path / "out"
+    out.mkdir()
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (out / "harness-resources.json").write_text(json.dumps({
+        "harnessTag": "tag", "runnerRunId": "run", "scratch": (tmp_path / "gone").as_posix(),
+        "control": control,
+    }))
+    if baseline is not None:
+        (out / "volumes-before.txt").write_text(_lines(sorted(baseline)), newline="\n")
+    if baseline_exit is not None:
+        (out / "volumes-before.exit").write_text(f"{baseline_exit}\n", newline="\n")
+    (out / "teardown.tsv").write_text("tag-source\trm-exit-0\nscratch\trm-exit-0\n", newline="\n")
+    final_file = tmp_path / "final.txt"
+    final_file.write_text(_lines(final), newline="\n")
+    ps_file = tmp_path / "ps.txt"
+    ps_file.write_text(ps, newline="\n")
+    docker = fake / "docker"
+    docker.write_text(
+        "#!/bin/sh\n"
+        f'case "$1" in ps) cat "{ps_file.as_posix()}"; exit 0 ;; esac\n'
+        'case "$*" in *sv-control-invalid*) echo "invalid filter" >&2; exit 1 ;; esac\n'
+        f'cat "{final_file.as_posix()}"\n'
+        f"exit {final_rc}\n",
+        newline="\n",
+    )
+    shim = fake / "python3"
+    shim.write_text(f'#!/bin/sh\nexec "{Path(sys.executable).as_posix()}" "$@"\n', newline="\n")
+    for path in (docker, shim):
+        path.chmod(0o755)
+    env = dict(os.environ, OUT=str(out), PATH=str(fake) + os.pathsep + os.environ.get("PATH", ""))
+    subprocess.run([sh, str(CI / "verify-outer-teardown.sh")], env=env, check=True, capture_output=True, timeout=60)
+    doc = json.loads((out / "outer-teardown.json").read_text())
+    return doc["status"], {name for name, ok in doc["checks"].items() if not ok}
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "status", "failed"),
+    [
+        # A valid empty inventory in both phases stays CLEAN.
+        (dict(baseline=[], baseline_exit=0, final=[], final_rc=0), "CLEAN", set()),
+        (dict(baseline=["v1"], baseline_exit=0, final=["v1"], final_rc=0), "CLEAN", set()),
+        (dict(baseline=["v1"], baseline_exit=0, final=["v1", "v2"], final_rc=0), "NOT_CLEAN", {"no-new-volumes"}),
+        # Failed baseline: recorded exit 1, or no recorded exit at all.
+        (dict(baseline=[], baseline_exit=1, final=[], final_rc=0), "NOT_CLEAN",
+         {"baseline-volume-inventory-succeeded", "no-new-volumes"}),
+        (dict(baseline=[], baseline_exit=None, final=[], final_rc=0), "NOT_CLEAN",
+         {"baseline-volume-inventory-succeeded", "no-new-volumes"}),
+        # Failed final inventory with empty output: the case a `| sort` pipeline hid.
+        (dict(baseline=[], baseline_exit=0, final=[], final_rc=1), "NOT_CLEAN",
+         {"final-volume-inventory-succeeded", "no-new-volumes"}),
+        (dict(baseline=[], baseline_exit=0, final=[], final_rc=0, control="final-inventory-failure"), "NOT_CLEAN",
+         {"final-volume-inventory-succeeded", "no-new-volumes"}),
+        (dict(baseline=[], baseline_exit=0, final=[], final_rc=0, ps="leftover\n"), "NOT_CLEAN",
+         {"no-harness-containers", "no-runner-containers"}),
+    ],
+)
+def test_outer_teardown_withholds_clean_on_any_failed_inventory(tmp_path, kwargs, status, failed):
+    assert _run_outer(tmp_path, **kwargs) == (status, failed)
+

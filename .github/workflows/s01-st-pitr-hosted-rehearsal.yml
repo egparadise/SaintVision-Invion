@@ -45,6 +45,12 @@ jobs:
           - case: hba-negative
             control: teardown-leak
             expect: 'outer:no-harness-containers,outer:no-new-volumes'
+          - case: hba-negative
+            control: baseline-inventory-failure
+            expect: 'outer:baseline-volume-inventory-succeeded,outer:no-new-volumes'
+          - case: hba-negative
+            control: final-inventory-failure
+            expect: 'outer:final-volume-inventory-succeeded,outer:no-new-volumes'
     concurrency:
       group: s01-st-pitr-${{ matrix.case }}-${{ matrix.control }}-${{ github.event.pull_request.head.sha || github.sha }}
       cancel-in-progress: false
