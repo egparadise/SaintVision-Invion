@@ -39,7 +39,7 @@ from tools.post_landing_verify import (  # noqa: E402
     commit_sha,
     judge_lane,
     main,
-    matrix_matches,
+    expected_rows,
     new_correlation_id,
     parser,
     remote_tip,
@@ -61,13 +61,7 @@ def jobs_of(lane, conclusion="success", gated="skipped"):
     A gated job appears too, as GitHub lists a skipped job: `gated` is its conclusion, and
     a lane-wide `skipped` skips it as well.
     """
-    names = []
-    for job_id, count in lane["jobs"].items():
-        name = lane.get("jobNames", {}).get(job_id, job_id)
-        if count == 1:
-            names.append(name)
-        else:
-            names.extend(f"{name} ({index})" for index in range(count))
+    names = [name for job_id in lane["jobs"] for name in expected_rows(lane, job_id)]
     rows = [{"name": name, "conclusion": conclusion} for name in names]
     rows += [
         {"name": job_id, "conclusion": "skipped" if conclusion == "skipped" else gated}
@@ -356,7 +350,7 @@ def test_a_matrix_lane_needs_both_of_its_legs():
     observations, _ = go(runner)
     assert observations["backend"]["status"] == "MEASURED_FAIL"
     assert observations["backend"]["missingJobs"] == {
-        "backend": {"expected": 2, "found": 1}
+        "backend": {"expected": 2, "found": 1, "missing": ["backend (3.14)"]}
     }
 
 
@@ -631,14 +625,15 @@ def test_every_lane_is_dispatchable():
         assert "workflow_dispatch:" in text, lane["workflow"]
 
 
-@pytest.mark.parametrize("names,job_id,expected", [
-    (["backend (3.12)", "backend (3.14)"], "backend", 2),
-    (["backend"], "backend", 1),
-    (["backend-extra"], "backend", 0),
-    (["core", "s01-storage-roundtrip"], "core", 1),
+@pytest.mark.parametrize("key,job_id,expected", [
+    ("backend", "backend", ["backend (3.12)", "backend (3.14)"]),
+    ("backend", "mlflow-live", ["mlflow-live"]),
+    ("core", "core", ["core"]),
+    ("frontend", "portal-runtime-smoke", ["Portal Container Build & Hardened Runtime Smoke"]),
 ])
-def test_a_job_id_matches_itself_and_its_matrix_legs_only(names, job_id, expected):
-    assert len(matrix_matches(names, job_id)) == expected
+def test_each_required_job_is_expected_under_its_exact_row_names(key, job_id, expected):
+    lane = next(lane for lane in LANES if lane["key"] == key)
+    assert expected_rows(lane, job_id) == expected
 
 
 # --- the command line -------------------------------------------------------------
@@ -1410,7 +1405,7 @@ def test_two_signer_rows_are_not_one_record():
     view["jobs"].append({"name": ATTEST, "conclusion": "success"})
     item = judge_frontend(view)
     assert item["status"] == "MEASURED_FAIL"
-    assert item["missingJobs"] == {ATTEST: {"expected": 1, "found": 2}}
+    assert item["duplicateJobs"] == [ATTEST]
 
 
 @pytest.mark.parametrize("conclusion", ["skipped", "failure", "cancelled", "None"])
@@ -1583,3 +1578,110 @@ def test_the_frontend_criterion_names_the_gate():
     assert f"{ATTEST} must be present" in CRITERIA["frontend"]
     assert "portal-runtime-smoke" in CRITERIA["frontend"]
     assert "must be present" not in CRITERIA["core"]
+
+
+# --- raw rows before collapsing, and matrix legs by identity (Codex at cda62008) ------
+
+BACKEND = next(lane for lane in LANES if lane["key"] == "backend")
+
+
+def lane_view(rows, event="push"):
+    return {"status": "completed", "conclusion": "success", "headSha": LANDED,
+            "headBranch": REF, "event": event,
+            "jobs": [{"name": n, "conclusion": c} for n, c in rows]}
+
+
+def judge_rows(lane, rows, event="push", intent=None):
+    return judge_lane(lane, 777, lane_view(rows, event), LANDED, REF, event=event, intent=intent)
+
+
+@pytest.mark.parametrize("first", ["failure", "skipped", "cancelled", "success"])
+def test_two_rows_of_one_backend_leg_without_the_other_fail(first):
+    """Codex: two `backend (3.12)` rows plus mlflow-live, 3.14 absent, passed even when the
+    first 3.12 row failed -- the raw count met two and the dict kept the later success."""
+    item = judge_rows(BACKEND, [("backend (3.12)", first), ("backend (3.12)", "success"),
+                                ("mlflow-live", "success")])
+    assert item["status"] == "MEASURED_FAIL"
+    assert item["duplicateJobs"] == ["backend (3.12)"]
+    assert ["backend (3.12)", first] in item["jobRows"], "the masked row is recorded"
+
+
+def test_a_wrong_leg_does_not_stand_in_for_a_missing_one():
+    item = judge_rows(BACKEND, [("backend (3.12)", "success"), ("backend (3.13)", "success"),
+                                ("mlflow-live", "success")])
+    assert item["status"] == "MEASURED_FAIL"
+    assert item["missingJobs"] == {
+        "backend": {"expected": 2, "found": 1, "missing": ["backend (3.14)"]}
+    }
+
+
+@pytest.mark.parametrize("order", ["failed-first", "failed-last"])
+@pytest.mark.parametrize("name", ["frontend", SMOKE])
+def test_a_duplicated_frontend_or_smoke_row_fails_in_either_order(name, order):
+    pair = [(name, "failure"), (name, "success")]
+    rows = [(n, c) for n, c in (row for row in jobs_of_rows(FRONTEND)) if n != name]
+    rows += pair if order == "failed-first" else pair[::-1]
+    item = judge_rows(FRONTEND, rows)
+    assert item["status"] == "MEASURED_FAIL"
+    assert item["duplicateJobs"] == [name]
+
+
+@pytest.mark.parametrize("order", ["success-first", "success-last"])
+def test_two_successful_rows_of_one_name_are_still_refused(order):
+    """Even agreeing duplicates: the tool cannot know which run they describe."""
+    rows = jobs_of_rows(FRONTEND) + [(SMOKE, "success")]
+    item = judge_rows(FRONTEND, rows if order == "success-last" else rows[::-1])
+    assert item["status"] == "MEASURED_FAIL"
+    assert item["duplicateJobs"] == [SMOKE]
+
+
+def jobs_of_rows(lane, **kwargs):
+    return [(row["name"], row["conclusion"]) for row in jobs_of(lane, **kwargs)]
+
+
+# valid complete controls, under the names hosted runs actually report
+
+
+def test_the_hosted_backend_names_pass():
+    """Run 46839561074 reported `backend (3.12)`, `backend (3.14)` (and mlflow-live)."""
+    item = judge_rows(BACKEND, [("backend (3.12)", "success"), ("backend (3.14)", "success"),
+                                ("mlflow-live", "success")])
+    assert item["status"] == "MEASURED_PASS", item
+
+
+@pytest.mark.parametrize("event,intent", [("push", None),
+                                          ("workflow_dispatch", CORRELATION_ONLY_INTENT)])
+def test_the_hosted_frontend_names_pass_with_signing_skipped(event, intent):
+    """Run 46857141565 reported `frontend`, the smoke under its `name:`, and the signer."""
+    item = judge_rows(FRONTEND, [("frontend", "success"), (SMOKE, "success"),
+                                 (ATTEST, "skipped")], event, intent)
+    assert item["status"] == "MEASURED_PASS", item
+
+
+def test_the_hosted_frontend_names_pass_when_signing_ran():
+    item = judge_rows(FRONTEND, [("frontend", "success"), (SMOKE, "success"),
+                                 (ATTEST, "success")], "workflow_dispatch")
+    assert item["status"] == "MEASURED_PASS", item
+
+
+def test_every_hosted_single_job_lane_passes_under_its_reported_name():
+    for lane in LANES:
+        if lane["key"] in {"backend", "frontend"}:
+            continue
+        rows = [(name, "success") for job_id in lane["jobs"] for name in expected_rows(lane, job_id)]
+        assert judge_rows(lane, rows)["status"] == "MEASURED_PASS", lane["key"]
+
+
+def test_matrix_legs_are_the_workflow_matrix():
+    """Legs are held to the file, and a counted job without legs is a single row."""
+    for lane in LANES:
+        jobs = _workflow_jobs(lane)
+        for job_id, count in lane["jobs"].items():
+            matrix = (jobs[job_id].get("strategy") or {}).get("matrix") or {}
+            legs = lane.get("matrixLegs", {}).get(job_id)
+            if count == 1:
+                assert legs is None and not matrix, (lane["workflow"], job_id)
+                continue
+            assert len(matrix) == 1, "only a one-axis matrix is named by its values"
+            (values,) = matrix.values()
+            assert list(legs) == list(values) and len(legs) == count, (lane["workflow"], job_id)

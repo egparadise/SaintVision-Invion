@@ -104,7 +104,14 @@ DEFAULT_OUT_DIR = REPO_ROOT / "docs/vault/30_Development/Evidence/landing"
 #: not all read. `test_every_push_triggered_workflow_has_a_lane` holds that set equal to
 #: this one; a new workflow fails that test instead of disappearing from the proof.
 LANES: tuple[dict[str, Any], ...] = (
-    {"key": "backend", "workflow": "backend.yml", "jobs": {"backend": 2, "mlflow-live": 1}},
+    {
+        "key": "backend",
+        "workflow": "backend.yml",
+        "jobs": {"backend": 2, "mlflow-live": 1},
+        # Each leg by identity, as GitHub names it (`backend (3.12)`): two rows of one leg
+        # are not both legs. `test_matrix_legs_are_the_workflow_matrix` holds this to the file.
+        "matrixLegs": {"backend": ("3.12", "3.14")},
+    },
     {"key": "core", "workflow": "core.yml", "jobs": {"core": 1, "s01-storage-roundtrip": 1}},
     {
         "key": "frontend",
@@ -440,9 +447,17 @@ def view_run(runner, run_id: int) -> dict[str, Any]:
     return document if isinstance(document, dict) else {}
 
 
-def matrix_matches(names, job_id: str) -> list[str]:
-    """A job id matches a name exactly, or as the prefix of a matrix leg `id (value)`."""
-    return [name for name in names if name == job_id or name.startswith(job_id + " (")]
+def expected_rows(lane: dict[str, Any], job_id: str) -> list[str]:
+    """The exact row names GitHub reports for one required job, one per matrix leg.
+
+    A job's `name:` replaces its id; a matrix job is reported once per leg as
+    `name (leg)`. Identities, not counts: `backend (3.12)` twice is not both legs.
+    """
+    name = lane.get("jobNames", {}).get(job_id, job_id)
+    legs = lane.get("matrixLegs", {}).get(job_id)
+    if legs is None:
+        return [name]
+    return [f"{name} ({leg})" for leg in legs]
 
 
 #: What a run is known to have asked for, as far as a gated job is concerned. Only the first
@@ -505,18 +520,31 @@ def judge_lane(lane: dict[str, Any], run_id: int, view: dict[str, Any],
         )
     conclusions = {str(job.get("name")): str(job.get("conclusion")) for job in jobs}
     names = [str(job.get("name")) for job in jobs]
-    reported = {job_id: lane.get("jobNames", {}).get(job_id, job_id) for job_id in lane["jobs"]}
-    short = {
-        job_id: {"expected": count, "found": len(matrix_matches(names, reported[job_id]))}
-        for job_id, count in lane["jobs"].items()
-        if len(matrix_matches(names, reported[job_id])) < count
-    }
+    # Rows are checked raw, before `conclusions` collapses them by name: two rows with one
+    # name would let the later conclusion hide the earlier one, and would let one leg be
+    # counted twice. GitHub gives every job of a run a distinct name, so a repeat is not a
+    # run this tool can read.
+    duplicated = sorted({name for name in names if names.count(name) > 1})
+    if duplicated:
+        return failed(
+            "the run reports more than one job row under the same name",
+            workflow=lane["workflow"], runId=run_id, duplicateJobs=duplicated,
+            jobRows=[[str(job.get("name")), str(job.get("conclusion"))] for job in jobs],
+        )
+    present = set(names)
+    short = {}
+    for job_id, count in lane["jobs"].items():
+        identities = expected_rows(lane, job_id)
+        missing = [identity for identity in identities if identity not in present]
+        if missing:
+            short[job_id] = {"expected": count, "found": count - len(missing),
+                             "missing": missing}
     # A gated job is positive evidence too: exactly one row, whatever it concluded. A run
     # that does not report it cannot say whether signing was attempted.
     short.update({
-        job_id: {"expected": 1, "found": names.count(job_id)}
+        job_id: {"expected": 1, "found": 0, "missing": [job_id]}
         for job_id in lane.get("gatedJobs", {})
-        if names.count(job_id) != 1
+        if job_id not in present
     })
     if short:
         return failed(
@@ -530,7 +558,8 @@ def judge_lane(lane: dict[str, Any], run_id: int, view: dict[str, Any],
     # may be `skipped` (only that) when the run's intent is independently known not to ask
     # for it; a required job is never gated.
     excused = (
-        set(lane.get("gatedJobs", {})) - set(reported.values())
+        set(lane.get("gatedJobs", {}))
+        - {row for job_id in lane["jobs"] for row in expected_rows(lane, job_id)}
         if intent in NON_SIGNING_INTENTS else set()
     )
     unpassed = {
