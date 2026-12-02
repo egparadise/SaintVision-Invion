@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.185"
+version: "1.2.186"
 status: "review"
 author: "Claude"
-updated: "2026-12-03T00:18:20+09:00"
+updated: "2026-12-03T00:27:46+09:00"
 
 
 
@@ -12,6 +12,22 @@ updated: "2026-12-03T00:18:20+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-03 8ad63602 보류, 완전한 full-version 증거에서만 자기 version 삭제 b3731ad0 (Claude 직접 기록)
+
+- **작업** (task_1602a52745db): 8ad63602를 보류하고 `agent/claude/obj04-full-version-evidence`에서 고쳤다. version plumbing, signed Content-MD5, 승인된 observer, 배포 설정은 그대로다.
+- **결함**: version 조회 응답이 Content-Range를 가진 200이거나 GET 길이가 없거나 불일치해도, 8ad63602는 짧은 크기를 증명으로 받아 온전한 generation을 지웠다.
+- **수정 b3731ad0**:
+  - HEAD와 GET이 각각 그 version의 200이어야 한다. Content-Range가 없고, identity encoding이고, Content-Length가 canonical이어야 한다.
+  - 두 크기가 같고 기대 크기와 달라야 하며, GET body는 정확히 그 길이여야 한다.
+  - 있는 provider 무결성 값이 모두 맞아야 한다. 양쪽에 같은 강한 단일 part MD5 ETag가 있고 body MD5와 같아야 하며, sha256·sha1·crc32 checksum이 있으면 그것도 맞아야 한다.
+  - weak·multipart·누락 ETag, composite·미지·잘못된 checksum, read 손상과 구분이 안 되는 경우는 모두 지우지 않는다. VERIFY-0010/422는 항상 낸다.
+- **검증 증거**:
+  - 온전한 storage 회귀 5건: HEAD·GET·양쪽의 Content-Range, GET 길이 누락·불일치. 8ad63602 규칙을 되살리면 5건 모두 실패한다.
+  - 증거 조건을 하나씩 격리한 시험을 추가했다. mutant 19/19 kill(Content-MD5 제거 포함).
+  - 대상 2개 파일 203 통과. 관련 1219 통과, 28 skip.
+  - 자동 실행 Portal harness run 46914760602는 취소했다.
+- **다음 첫 행동/담당**: Codex 등 독립 검토자가 b3731ad0을 검토한다. hosted bucket은 unversioned라 success-partial은 MEASURED_FAIL로 남는다. merge·배포는 하지 않았다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-03 6ad7cf23 보류, provider 증명 truncation에서만 자기 version 제거 8ad63602 (Claude 직접 기록)
 
