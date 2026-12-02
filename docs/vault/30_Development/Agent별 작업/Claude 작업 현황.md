@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.163"
+version: "1.2.164"
 status: "review"
 author: "Claude"
-updated: "2026-12-02T12:15:06+09:00"
+updated: "2026-12-02T13:01:40+09:00"
 
 
 
@@ -12,6 +12,18 @@ updated: "2026-12-02T12:15:06+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-02 VF-GM-06 WebKit TLS gate 회귀 시험 08c8835e 독립 검토 (Claude 직접 기록)
+
+- **작업** (task_3b63ddfc3d28): Gemini `agent/gemini/vf-gm-06-review-5e535782-followups`의 08c8835e에 추가된 시험 1건을 e61257a8 잔여 지적에 대조했다. 변경은 단위 시험 파일과 Gemini History 문서뿐이다. verifier는 sha256 7c6db807…로 바뀌지 않았으며, hosted run 46800822900(head aa34316a, success)이 실행한 것과 같다.
+- **판정**: e61257a8 잔여 해소. 차단 결함은 없다.
+  - 새 시험은 실제 `main()` CLI, 실제 loopback HTTPS/WSS server와 transport 검사, 실제 `_run_playwright_browser(..., engine="webkit")` 경로를 거친다. browser만 stub이다.
+  - 같은 통과 관찰로 두 번 실행한다. 기본 TLS probe가 일회용 인증서를 거부하면 exit 0이고 strict가 통과한다. 예상 밖으로 수락하면 exit 1이며, `rejected` false, strict `passed` false, `strictPortalCspBlockingBrowsers` ["webkit"]이다.
+  - 두 실행의 차이는 probe 결과뿐이다. 따라서 전체 판정을 검사하고, 예상 밖 인증서 수락을 구별한다.
+- **검증 증거** (08c8835e 일회용 worktree, 제거됨):
+  - 단위 시험 12건: Playwright 환경과 Playwright를 막은 backend-only 모사 환경 모두 12 통과·0 skip. 새 시험 단독 3회 반복 통과.
+  - 변이 대조: WebKit strict `passed`에서 probe 조건을 지우면 새 시험이 `assert rc_fail == 1`(rc 0)에서 실패한다. 조건을 반전하면 기준선에서 실패한다. 두 변이 모두 12건 중 1건만 실패했다. 되돌린 뒤 verifier sha256 7c6db807…를 재확인했다.
+- **다음 첫 행동/담당**: hosted run 46800822900은 aa34316a를 실행했고 08c8835e는 아니다. 새 시험의 hosted 실행은 Codex가 맡는다. merge·배포는 하지 않았다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-02 VF-GM-06 5e535782 지적 4건 1731cf36 재검토 (Claude 직접 기록)
 
