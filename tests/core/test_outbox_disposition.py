@@ -917,3 +917,100 @@ def test_cli_subprocess_malformed_oidc_tenant_exits_4_without_traceback(tmp_path
     assert payload["detail"] == "INV_OIDC_TENANT_ID must be a valid UUID"
     for secret in ("malformed-tenant-SUB-SECRET", "BEARER-SECRET-SUB", "DSN-SECRET-SUB", "KEY-SECRET-SUB"):
         assert secret not in proc.stdout
+
+
+def test_cli_deeply_nested_jwks_json_recursion_error_returns_redacted_diagnostic_before_db(
+    capsys, monkeypatch, tmp_path
+):
+    import os
+    import subprocess
+    import sys
+
+    from inv.identity import strict_object
+
+    depth = 30_000
+    nested_json = ("[" * depth) + ("]" * depth)
+    assert len(nested_json.encode("utf-8")) <= 65536
+    with pytest.raises(RecursionError):
+        strict_object(nested_json)
+
+    nested_dir = tmp_path / "nested-secret-dir"
+    nested_dir.mkdir()
+    nested_jwks = nested_dir / "deeply-nested-jwks.json"
+    nested_jwks.write_text(nested_json, encoding="utf-8")
+
+    monkeypatch.setattr(
+        cli,
+        "create_engine",
+        lambda *_a, **_kw: pytest.fail("deeply nested JWKS must not open a DB connection"),
+    )
+    monkeypatch.setenv("INV_OUTBOX_DISPOSITION_DSN", "postgresql://svc:DSN-SECRET-REC@127.0.0.1:5432/test")
+    monkeypatch.setenv("INV_OUTBOX_DISPOSITION_TOKEN", "eyJ.BEARER-SECRET-REC.sig")
+    monkeypatch.setenv("INV_OIDC_TENANT_ID", str(TENANT))
+    monkeypatch.setenv("INV_OIDC_ISSUER", "https://synthetic-idp.invalid/realm")
+    monkeypatch.setenv("INV_OIDC_AUDIENCE", "saintvision-api")
+    monkeypatch.setenv("INV_OIDC_CLIENT_IDS", "synthetic-web")
+    monkeypatch.setenv("INV_OIDC_JWKS_FILE", str(nested_jwks))
+
+    receipt_path = tmp_path / "nested-jwks-receipt.json"
+    rc = cli.main(
+        [
+            "--outbox-id",
+            OUTBOX_ID,
+            "--disposition",
+            "requeue",
+            "--idempotency-key",
+            "KEY-SECRET-REC",
+            "--now",
+            NOW.isoformat(),
+            "--output",
+            str(receipt_path),
+        ]
+    )
+    stdout_text = capsys.readouterr().out
+    assert stdout_text == receipt_path.read_text(encoding="utf-8")
+    assert rc == cli.EXIT_UNAUTHORIZED
+    payload = json.loads(stdout_text)
+    assert payload == {
+        "schemaVersion": 1,
+        "command": "dispose_outbox_events",
+        "executedAt": NOW.isoformat(),
+        "authMode": "oidc",
+        "ok": False,
+        "errorCode": AUTH_INVALID_CREDENTIAL,
+        "status": 401,
+        "retryable": False,
+        "detail": "offline OIDC verifier configuration or JWKS bundle is invalid",
+    }
+    for secret in ("nested-secret-dir", "deeply-nested-jwks.json", "BEARER-SECRET-REC", "DSN-SECRET-REC", "KEY-SECRET-REC"):
+        assert secret not in stdout_text
+
+    # Also verify real subprocess execution exits 4 with empty stderr (zero traceback).
+    env = os.environ.copy()
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(cli.REPO_ROOT / "tools" / "dispose_outbox_events.py"),
+            "--outbox-id",
+            OUTBOX_ID,
+            "--disposition",
+            "requeue",
+            "--idempotency-key",
+            "KEY-SECRET-REC",
+            "--now",
+            NOW.isoformat(),
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert proc.returncode == cli.EXIT_UNAUTHORIZED
+    assert proc.stderr == ""
+    sub_payload = json.loads(proc.stdout)
+    assert sub_payload["ok"] is False
+    assert sub_payload["errorCode"] == AUTH_INVALID_CREDENTIAL
+    assert sub_payload["status"] == 401
+    assert sub_payload["detail"] == "offline OIDC verifier configuration or JWKS bundle is invalid"
+    for secret in ("nested-secret-dir", "deeply-nested-jwks.json", "BEARER-SECRET-REC", "DSN-SECRET-REC", "KEY-SECRET-REC"):
+        assert secret not in proc.stdout

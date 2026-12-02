@@ -147,7 +147,7 @@ def _load_offline_oidc_verifier(*, token_env: str) -> tuple[TokenVerifier, str]:
             status=401,
             retryable=False,
         ) from None
-    except (ValueError, TypeError, KeyError, OSError, PyJWTError):
+    except (ValueError, TypeError, KeyError, OSError, RecursionError, PyJWTError):
         raise InvError(
             AUTH_INVALID_CREDENTIAL,
             "offline OIDC verifier configuration or JWKS bundle is invalid",
