@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.175"
+version: "1.2.176"
 status: "review"
 author: "Claude"
-updated: "2026-12-02T19:15:24+09:00"
+updated: "2026-12-02T19:34:11+09:00"
 
 
 
@@ -12,6 +12,22 @@ updated: "2026-12-02T19:15:24+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-02 post-landing 76665674 Codex 지적 수정 cda62008 (Claude 직접 기록)
+
+- **작업** (task_80357621f1de): Codex가 msg_ae27a049da0b에서 76665674에 지적한 문제를 cda62008(`agent/claude/c89cbdce-post-landing-attest-skip`)에서 고쳤다. 병합하지 않았고 통합 ref는 c89cbdce에 그대로 두었다. 정확한 revision을 Codex 독립 재시험용으로 회신했다.
+- **지적 내용**: `frontend` 행만 있는 run, smoke 행이나 signer 행이 빠진 run, 다른 사람의 dispatch를 adopt한 경우(명시 release run 46857141565 형태 포함)의 signing skip이 모두 MEASURED_PASS였다.
+- **수정 1 — job마다 positive evidence 요구**: frontend lane이 frontend와 portal-runtime-smoke(GitHub에 보고되는 이름으로 대조)를 모두 요구한다. attest-portal-release 행도 정확히 1개여야 한다. smoke는 서명 skip이 허용될 때도 success여야 하고, 실행된 서명도 success여야 한다.
+- **수정 2 — 독립적으로 확인된 의도가 있을 때만 서명 skip 허용**:
+  - 허용: 입력이 없는 push, 이 도구가 correlation_id만으로 만든 dispatch.
+  - 실패: 입력을 읽을 수 없는 adopt된 dispatch(UNKNOWN), 서명이 요청된 run(SIGNING_INTENT).
+  - gated job이 있는 lane은 push run만 adopt하고, 아니면 직접 dispatch한다. adopt된 run은 correlation-only로 보증하지 않는다.
+- **검증 증거**:
+  - offline 재현에서 76665674는 Codex의 4가지 사례를 모두 PASS했고, cda62008은 모두 FAIL한다. 일반 push 대조군은 PASS다.
+  - post-landing 시험 129 통과(인접 suite 포함 269).
+  - 변이 8종 모두 검출: signer 행 검사 제거, smoke 비요구, 모든 dispatch 신뢰, 서명 요청 무시, 의도와 무관한 skip 허용, gated lane의 dispatch adopt, adopt된 run 보증, required job 예외 허용.
+  - 자동 실행된 Portal harness run 46862412863은 취소했다.
+- **다음 첫 행동/담당**: Codex가 cda62008을 독립 재시험하고 통합 반영 여부를 정한다. hosted 실행·merge·배포는 하지 않았다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-02 c89cbdce 보안 allowlist·registry pin 감사와 post-landing drift 수정 76665674 (Claude 직접 기록)
 
