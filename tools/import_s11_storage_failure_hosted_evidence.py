@@ -35,6 +35,7 @@ from run_s11_storage_failure_hosted import (
     UNIVERSE_SHA256,
     invariants_match,
     residue_lower_bound,
+    valid_cleanup_receipt,
 )
 
 
@@ -254,7 +255,9 @@ def import_evidence(report: dict[str, Any], junit: bytes, git: Any) -> dict[str,
         int(residue_lower_bound(case, "cleanupResidueCount") or 0) for case in cases
     )
     cleanup = report["cleanup"]
-    if not isinstance(cleanup, dict) or cleanup != {"performed": True, "residueCount": confirmed_residue}:
+    if not valid_cleanup_receipt(cleanup):
+        raise HostedEvidenceImportError("cleanup receipt requires performed true and an integer residue count")
+    if cleanup["residueCount"] != confirmed_residue:
         raise HostedEvidenceImportError("cleanup receipt differs from case receipts")
     residue_complete = all(case["cleanupResidueCount"] is not None for case in cases)
     if bounded and report[LOWER_BOUND_REPORT_KEY] is not residue_complete:

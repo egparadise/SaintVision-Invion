@@ -1660,6 +1660,25 @@ def git_value(*args: str) -> str:
     return completed.stdout.strip()
 
 
+def valid_cleanup_receipt(cleanup: Any) -> bool:
+    """Check the ``cleanup`` object's exact shape and types before any value is compared.
+
+    Python equality treats ``1 == True``, ``False == 0`` and ``0.0 == 0`` as
+    equal, so a dict comparison alone would accept ``performed: 1`` or
+    ``residueCount: false`` / ``0.0`` as a clean receipt.  ``performed`` must
+    be the boolean ``True`` and ``residueCount`` a nonnegative ``int`` (not a
+    ``bool``).
+    """
+
+    return (
+        isinstance(cleanup, dict)
+        and set(cleanup) == {"performed", "residueCount"}
+        and cleanup["performed"] is True
+        and type(cleanup["residueCount"]) is int
+        and cleanup["residueCount"] >= 0
+    )
+
+
 class CleanupGateError(AssertionError):
     """The hosted run did not prove a complete, zero-residue cleanup."""
 
@@ -1682,7 +1701,9 @@ def require_complete_zero_cleanup(report: dict[str, Any]) -> None:
             f"cleanup residue is not proven complete (cleanupResidueComplete={complete!r})"
         )
     cleanup = report.get("cleanup")
-    if cleanup != {"performed": True, "residueCount": 0}:
+    if not valid_cleanup_receipt(cleanup):
+        raise CleanupGateError(f"cleanup receipt is malformed (cleanup={cleanup!r})")
+    if cleanup["residueCount"] != 0:
         raise CleanupGateError(f"cleanup residue is not zero (cleanup={cleanup!r})")
 
 

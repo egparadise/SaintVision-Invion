@@ -1497,3 +1497,154 @@ def test_both_hosted_gates_use_the_complete_zero_check_after_writing_diagnostics
     upload = workflow.split("- name: Upload S11 storage reference evidence", 1)[1]
     assert upload.lstrip().startswith("if: always()")
     assert "path: evidence/" in upload
+
+
+# Strict cleanup receipt types.  Python equality makes 1 == True, False == 0
+# and 0.0 == 0, so the gate and the importer validate the cleanup object's
+# shape and types before comparing any value.  Each forgery is pushed through
+# both hosted entry points (the gate the integration test calls and the
+# workflow's own script) and through offline import, raw and artifact.
+
+_FORGED_CLEANUP = {
+    "performed-1": {"performed": 1, "residueCount": 0},
+    "residue-false": {"performed": True, "residueCount": False},
+    "residue-0.0": {"performed": True, "residueCount": 0.0},
+    "residue-negative": {"performed": True, "residueCount": -1},
+    "residue-string": {"performed": True, "residueCount": "0"},
+    "extra-key": {"performed": True, "residueCount": 0, "note": "x"},
+}
+_OFFLINE_NOW = datetime(2026, 9, 28, 9, tzinfo=timezone.utc)
+
+
+def _forged(name):
+    valid = report()
+    forged = copy.deepcopy(valid)
+    forged["cleanup"] = copy.deepcopy(_FORGED_CLEANUP[name])
+    return valid, forged
+
+
+def _bundle(raw, reference):
+    """Like ``artifact_bundle`` but with the stored reference supplied, so a forged raw can be packed."""
+
+    junit = producer.junit_xml(raw)
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("evidence/" + importer.RAW_REPORT_NAME, json.dumps(raw))
+        archive.writestr("evidence/" + importer.RAW_JUNIT_NAME, junit)
+        archive.writestr("evidence/" + importer.REFERENCE_NAME, json.dumps(reference))
+    payload = stream.getvalue()
+    _, run, artifact = artifact_bundle(report())
+    artifact["digest"] = "sha256:" + hashlib.sha256(payload).hexdigest()
+    return payload, run, artifact
+
+
+def _run_workflow_gate(raw, evidence, tmp_path):
+    import os
+    import subprocess
+
+    paths = {
+        "INV_S11_STORAGE_REPORT": tmp_path / "raw.json",
+        "INV_S11_STORAGE_JUNIT": tmp_path / "raw.xml",
+        "INV_S11_STORAGE_EVIDENCE": tmp_path / "reference.json",
+    }
+    paths["INV_S11_STORAGE_REPORT"].write_text(json.dumps(raw), encoding="utf-8")
+    paths["INV_S11_STORAGE_JUNIT"].write_bytes(producer.junit_xml(raw))
+    paths["INV_S11_STORAGE_EVIDENCE"].write_text(json.dumps(evidence), encoding="utf-8")
+    env = {**os.environ, **{key: str(path) for key, path in paths.items()}, "SOURCE_HEAD_SHA": SOURCE}
+    result = subprocess.run(
+        [sys.executable, "-"], input=_workflow_gate_script(), capture_output=True,
+        text=True, cwd=ROOT, env=env, timeout=60,
+    )
+    diagnostics_intact = (
+        json.loads(paths["INV_S11_STORAGE_REPORT"].read_text(encoding="utf-8")) == raw
+        and paths["INV_S11_STORAGE_JUNIT"].read_bytes() == producer.junit_xml(raw)
+    )
+    return result, diagnostics_intact
+
+
+@pytest.mark.parametrize("name", sorted(_FORGED_CLEANUP))
+def test_forged_cleanup_types_fail_the_integration_gate(name):
+    _, forged = _forged(name)
+    with pytest.raises(producer.CleanupGateError, match="malformed"):
+        producer.require_complete_zero_cleanup(forged)
+
+
+@pytest.mark.parametrize("name", sorted(_FORGED_CLEANUP))
+def test_forged_cleanup_types_fail_the_workflow_gate_and_keep_diagnostics(name, tmp_path):
+    valid, forged = _forged(name)
+    # The forged raw cannot be imported, so the step reads a reference made
+    # from the valid report; only the raw cleanup object differs.
+    evidence = importer.import_evidence(valid, producer.junit_xml(valid), FakeGit())
+    result, diagnostics_intact = _run_workflow_gate(forged, evidence, tmp_path)
+    assert result.returncode != 0
+    assert "CleanupGateError" in result.stderr and "malformed" in result.stderr, result.stderr
+    assert diagnostics_intact
+
+
+@pytest.mark.parametrize("name", sorted(_FORGED_CLEANUP))
+def test_forged_cleanup_types_fail_offline_import(name):
+    valid, forged = _forged(name)
+    with pytest.raises(importer.HostedEvidenceImportError, match="performed true and an integer residue count"):
+        importer.import_evidence(forged, producer.junit_xml(forged), FakeGit())
+    reference = importer.import_evidence(valid, producer.junit_xml(valid), FakeGit())
+    payload, run, artifact = _bundle(forged, reference)
+    with pytest.raises(importer.HostedEvidenceImportError, match="performed true and an integer residue count"):
+        importer.import_artifact(payload, run_metadata=run, artifact_metadata=artifact, git=FakeGit(), now=_OFFLINE_NOW)
+
+
+def test_valid_complete_zero_passes_both_gates_and_offline_import(tmp_path):
+    raw = report()
+    producer.require_complete_zero_cleanup(raw)
+    evidence = importer.import_evidence(raw, producer.junit_xml(raw), FakeGit())
+    result, diagnostics_intact = _run_workflow_gate(raw, evidence, tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert diagnostics_intact
+    payload, run, artifact = _bundle(raw, evidence)
+    assert importer.import_artifact(
+        payload, run_metadata=run, artifact_metadata=artifact, git=FakeGit(), now=_OFFLINE_NOW
+    )["verdict"] == "MEASURED_PASS"
+
+
+def test_valid_positive_residue_is_an_offline_finding_but_fails_the_hosted_gate(tmp_path):
+    raw = _report_with_cap02(2, 2)
+    assert type(raw["cleanup"]["residueCount"]) is int and raw["cleanup"]["residueCount"] == 2
+    evidence = importer.import_evidence(raw, producer.junit_xml(raw), FakeGit())
+    assert evidence["verdict"] == "MEASURED_FAIL"
+    assert evidence["cleanup"] == {"performed": True, "residueCount": 2}
+    payload, run, artifact = _bundle(raw, evidence)
+    assert importer.import_artifact(
+        payload, run_metadata=run, artifact_metadata=artifact, git=FakeGit(), now=_OFFLINE_NOW
+    )["verdict"] == "MEASURED_FAIL"
+    with pytest.raises(producer.CleanupGateError, match="not zero"):
+        producer.require_complete_zero_cleanup(raw)
+    result, diagnostics_intact = _run_workflow_gate(raw, evidence, tmp_path)
+    assert result.returncode != 0 and "not zero" in result.stderr
+    assert diagnostics_intact
+
+
+@pytest.mark.parametrize("residue", [0, 1])
+def test_valid_legacy_receipts_still_import_offline(residue):
+    legacy = _older(_report_with_cap02(residue, residue))
+    assert "cleanupResidueComplete" not in legacy
+    evidence = importer.import_evidence(legacy, producer.junit_xml(legacy), FakeGit())
+    assert evidence["verdict"] == ("MEASURED_PASS" if residue == 0 else "MEASURED_FAIL")
+    assert evidence["cleanup"] == {"performed": True, "residueCount": residue}
+    payload, run, artifact = _bundle(legacy, evidence)
+    imported = importer.import_artifact(
+        payload, run_metadata=run, artifact_metadata=artifact, git=FakeGit(), now=_OFFLINE_NOW
+    )
+    assert {key: imported[key] for key in evidence} == evidence
+
+
+@pytest.mark.parametrize(
+    "cleanup, valid",
+    [
+        ({"performed": True, "residueCount": 0}, True),
+        ({"performed": True, "residueCount": 3}, True),
+        *[(value, False) for value in _FORGED_CLEANUP.values()],
+        ({"performed": True}, False),
+        (None, False),
+    ],
+)
+def test_valid_cleanup_receipt_checks_shape_and_types(cleanup, valid):
+    assert producer.valid_cleanup_receipt(cleanup) is valid
