@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.124"
+version: "1.2.125"
 status: "review"
 author: "Claude"
-updated: "2026-11-04T15:45:25+09:00"
+updated: "2026-12-02T15:26:25+09:00"
 
 
 
@@ -18,6 +18,15 @@ source_of_truth: "Git"
 실제 Claude review 보고 `552ce2aa`까지 UI `af3a94ed`, scheduler `b5b8ca68`, S04/S07 `d44d7a08`, provenance `87cdf206`, SEC-VF repin `402cd283` 수락을 수신했다. UI 전체1218와 실제 PG harness 재현/부정 mutant는 각 unique History에 귀속한다. Root가 뒤에 commit한 S04 `c79c297c`, happy-dom `b015019f`의 exact blob 결속과 새 r5 private plan `52e23649` 독립 검토를 요청했다. 다음 owner Claude: source/plan verdict와 실제 검증을 History로 인계. root: 최종 CI/착지/동기화. 원래 registry 상태와 운영 인수는 승격하지 않는다.
 
 # Claude 작업 현황
+
+2026-12-02 **S01-ST Card 151 PITR runner: first end-to-end completion (disposable hosted runner)** = **Claude**:
+`deploy/intranet/storage/rehearse-pilot-pitr.sh` had never completed. The 09-30 live run was HBA BLOCKED_EXTERNAL, and no CI job runs it. Draft PR #429 runs it on a GitHub-hosted runner against a synthetic source PostgreSQL and MinIO (the coordinator kept local Docker Desktop stopped). Hosted failures of the exact runner revision confirmed four runner defects, each fixed with a regression test:
+D1, the MinIO image entrypoint broke every transfer container;
+D2, the downloaded data directory came back 0755;
+D3, S3 drops the empty base-backup directories;
+D4, the `INSERT 0 1` tag broke the report.
+Final run 46824234924 at `90ff5ff1`: no-HBA case 11/11; pass case 20/20. The pass case covers runner PASS, RTO 18.363 s, and an independent admin re-download matching 1571 digests. It also covers an independent target-time restore holding only `before`, and PITR-identity delete/outside-prefix denials. Not operational acceptance; S01-ST stays blocked (U1/U5/U6, pilot HBA, continuous archive, RPO). Next: Codex reviews D1–D4 at #429, then reruns against the operational pilot after the operator applies the HBA rule.
+[[2026-12-02_15-26-25_KST_S01-ST_Card151_PITR_hosted_rehearsal_Claude]]
 
 2026-10-28 **REGISTRY-DEPENDENCY-STATE exact-head independent review accepted** = **Claude**:
 At head `ad0132b35d7216552bbe929730562819af15e3bd`, the active dependency rule correctly rejects
