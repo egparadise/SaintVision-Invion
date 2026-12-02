@@ -1,22 +1,50 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { apiClient, clearAuthToken } from '@/shared/api/client';
-import { cancelKernelRun, decideApproval, _resetKernelMutationCache } from '@/shared/api/kernelMutations';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { apiClient, clearAuthToken, setAuthToken } from '@/shared/api/client';
+import {
+  cancelKernelRun,
+  decideApproval,
+  StaleAuthSessionError,
+  _resetKernelMutationCache,
+} from '@/shared/api/kernelMutations';
 import { approvalReviewFixture } from './fixtures/approval-review';
 import { approvalChallengeFixture } from './fixtures/approval-challenge';
 
+interface Deferred<T> {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (reason?: unknown) => void;
+}
+
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
 let traceCount = 0;
-vi.mock('@/shared/api/client', () => ({
-  apiClient: vi.fn(),
-  generateTraceId: () => `test-intent-key-${++traceCount}`,
-  clearAuthToken: () => {
-    globalThis.__sv_auth_teardown_listeners?.forEach((fn) => fn());
-  },
-}));
+vi.mock('@/shared/api/client', async () => {
+  const actual = await vi.importActual<typeof import('@/shared/api/client')>('@/shared/api/client');
+  return {
+    ...actual,
+    apiClient: vi.fn(),
+    generateTraceId: () => `test-intent-key-${++traceCount}`,
+  };
+});
 const api = vi.mocked(apiClient);
 beforeEach(() => {
   api.mockReset();
+  clearAuthToken();
+  setAuthToken('synthetic-session-default');
   _resetKernelMutationCache();
   traceCount = 0;
+});
+afterEach(() => {
+  clearAuthToken();
+  _resetKernelMutationCache();
 });
 
 describe('kernel mutation contracts', () => {
@@ -261,5 +289,216 @@ describe('kernel mutation contracts', () => {
     expect(api).toHaveBeenCalledTimes(4);
     // Call 4 must use fresh key test-intent-key-2
     expect(api.mock.calls[3][1]?.idempotencyKey).toBe('test-intent-key-2');
+  });
+
+  describe('Session-epoch binding for async mutation continuations & caches', () => {
+    it.each(['logout', 'replacement'] as const)(
+      'cancelKernelRun stops before caching or issuing POST /cancel after %s while GET run is in flight',
+      async (transition) => {
+        setAuthToken('synthetic-cancel-session-alpha');
+        const getRunDeferred = deferred<{ runId: string; version: number }>();
+        api.mockImplementationOnce(() => getRunDeferred.promise);
+
+        const stalePending = cancelKernelRun('prj-1', 'run-epoch-1');
+        expect(api).toHaveBeenCalledTimes(1);
+        expect(api.mock.calls[0][0]).toBe('/v1/projects/prj-1/runs/run-epoch-1');
+
+        if (transition === 'logout') {
+          clearAuthToken();
+        } else {
+          setAuthToken('synthetic-cancel-session-beta');
+        }
+
+        getRunDeferred.resolve({ runId: 'run-epoch-1', version: 7 });
+        await expect(stalePending).rejects.toBeInstanceOf(StaleAuthSessionError);
+
+        // Stale continuation must NOT issue POST /cancel.
+        expect(api).toHaveBeenCalledTimes(1);
+
+        // A new session call must NOT observe any stale cached entry and must refetch Run version + issue fresh key.
+        setAuthToken('synthetic-cancel-session-gamma');
+        api
+          .mockResolvedValueOnce({ runId: 'run-epoch-1', version: 8 })
+          .mockResolvedValueOnce({ state: 'cancelled' });
+
+        await expect(cancelKernelRun('prj-1', 'run-epoch-1')).resolves.toEqual({ state: 'cancelled' });
+        expect(api).toHaveBeenCalledTimes(3);
+        expect(api.mock.calls[1][0]).toBe('/v1/projects/prj-1/runs/run-epoch-1');
+        expect(api.mock.calls[2][0]).toBe('/v1/projects/prj-1/runs/run-epoch-1/cancel');
+        expect(api.mock.calls[2][1]?.body).toBe('{"expectedVersion":8}');
+        expect(api.mock.calls[2][1]?.idempotencyKey).toBe('test-intent-key-1');
+      },
+    );
+
+    it.each(['resolve', 'non-retryable-reject'] as const)(
+      'cancelKernelRun stale POST /cancel settlement (%s) after replacement does not clear current-session cache',
+      async (settlement) => {
+        setAuthToken('synthetic-cancel-session-alpha');
+        const staleCancelDeferred = deferred<{ state: string }>();
+        api
+          .mockResolvedValueOnce({ runId: 'run-overlap', version: 5 })
+          .mockImplementationOnce(() => staleCancelDeferred.promise);
+
+        // Session A finishes GET run and dispatches POST /cancel (in-flight).
+        const stalePending = cancelKernelRun('prj-1', 'run-overlap');
+        await vi.waitFor(() => expect(api).toHaveBeenCalledTimes(2));
+        expect(api.mock.calls[1][1]?.idempotencyKey).toBe('test-intent-key-1');
+
+        // Token replacement switches to Session B.
+        setAuthToken('synthetic-cancel-session-beta');
+
+        // Session B calls cancelKernelRun on the SAME resource and hits a transient 503 -> caches test-intent-key-2.
+        api
+          .mockResolvedValueOnce({ runId: 'run-overlap', version: 6 })
+          .mockRejectedValueOnce(new Error('503 Service Unavailable'));
+
+        await expect(cancelKernelRun('prj-1', 'run-overlap')).rejects.toThrow('503 Service Unavailable');
+        expect(api).toHaveBeenCalledTimes(4);
+        expect(api.mock.calls[3][1]?.idempotencyKey).toBe('test-intent-key-2');
+        expect(api.mock.calls[3][1]?.body).toBe('{"expectedVersion":6}');
+
+        // Now Session A's stale POST /cancel settles AFTER Session B cached its own entry.
+        if (settlement === 'resolve') {
+          staleCancelDeferred.resolve({ state: 'cancelled' });
+        } else {
+          staleCancelDeferred.reject({
+            problem: {
+              status: 409,
+              code: 'GRAPH-0003',
+              title: 'Version Conflict',
+              detail: 'Stale conflict from previous session',
+              retryable: false,
+            },
+          });
+        }
+        await expect(stalePending).rejects.toBeInstanceOf(StaleAuthSessionError);
+
+        // Session B retries: its cache MUST remain intact (no GET refetch, exact key test-intent-key-2 reused).
+        api.mockResolvedValueOnce({ state: 'cancelled' });
+        await expect(cancelKernelRun('prj-1', 'run-overlap')).resolves.toEqual({ state: 'cancelled' });
+        expect(api).toHaveBeenCalledTimes(5);
+        expect(api.mock.calls[4][0]).toBe('/v1/projects/prj-1/runs/run-overlap/cancel');
+        expect(api.mock.calls[4][1]?.idempotencyKey).toBe('test-intent-key-2');
+        expect(api.mock.calls[4][1]?.body).toBe('{"expectedVersion":6}');
+      },
+    );
+
+    it.each(['logout', 'replacement'] as const)(
+      'decideApproval stops before caching or issuing POST /decision after %s while POST /challenge is in flight',
+      async (transition) => {
+        setAuthToken('synthetic-approval-session-alpha');
+        const challengeDeferred = deferred<typeof approvalChallengeFixture>();
+        api.mockImplementationOnce(() => challengeDeferred.promise);
+
+        const intent = {
+          id: approvalChallengeFixture.approvalId,
+          projectId: approvalReviewFixture.approval.projectId,
+          actionDigest: approvalReviewFixture.approval.actionDigest,
+        };
+
+        const stalePending = decideApproval(intent, 'approve');
+        expect(api).toHaveBeenCalledTimes(1);
+        expect(api.mock.calls[0][0]).toContain('/challenge');
+
+        if (transition === 'logout') {
+          setAuthToken(null);
+        } else {
+          setAuthToken('synthetic-approval-session-beta');
+        }
+
+        challengeDeferred.resolve(approvalChallengeFixture);
+        await expect(stalePending).rejects.toBeInstanceOf(StaleAuthSessionError);
+
+        // Stale continuation must NOT issue POST /decision.
+        expect(api).toHaveBeenCalledTimes(1);
+
+        // New session must request a fresh challenge and issue a fresh idempotency key.
+        setAuthToken('synthetic-approval-session-gamma');
+        api
+          .mockResolvedValueOnce({ ...approvalChallengeFixture, nonce: 'nonce-session-gamma' })
+          .mockResolvedValueOnce(approvalReviewFixture.approval);
+
+        await expect(decideApproval(intent, 'approve')).resolves.toEqual(approvalReviewFixture.approval);
+        expect(api).toHaveBeenCalledTimes(3);
+        expect(api.mock.calls[1][0]).toContain('/challenge');
+        expect(api.mock.calls[2][0]).toContain('/decision');
+        expect(JSON.parse(api.mock.calls[2][1]!.body as string).nonce).toBe('nonce-session-gamma');
+        expect(api.mock.calls[2][1]?.idempotencyKey).toBe('test-intent-key-1');
+      },
+    );
+
+    it.each(['resolve', 'non-retryable-reject'] as const)(
+      'decideApproval stale POST /decision settlement (%s) after replacement does not clear current-session cache',
+      async (settlement) => {
+        setAuthToken('synthetic-approval-session-alpha');
+        const staleDecisionDeferred = deferred<typeof approvalReviewFixture.approval>();
+        api
+          .mockResolvedValueOnce({ ...approvalChallengeFixture, nonce: 'nonce-session-alpha' })
+          .mockImplementationOnce(() => staleDecisionDeferred.promise);
+
+        const intent = {
+          id: approvalChallengeFixture.approvalId,
+          projectId: approvalReviewFixture.approval.projectId,
+          actionDigest: approvalReviewFixture.approval.actionDigest,
+        };
+
+        // Session A obtains challenge and dispatches POST /decision (in-flight).
+        const stalePending = decideApproval(intent, 'reject');
+        await vi.waitFor(() => expect(api).toHaveBeenCalledTimes(2));
+        expect(api.mock.calls[1][1]?.idempotencyKey).toBe('test-intent-key-1');
+
+        // Token replacement switches to Session B.
+        setAuthToken('synthetic-approval-session-beta');
+
+        // Session B calls decideApproval on the SAME intent and hits transient 500 -> caches nonce-session-beta + test-intent-key-2.
+        api
+          .mockResolvedValueOnce({ ...approvalChallengeFixture, nonce: 'nonce-session-beta' })
+          .mockRejectedValueOnce(new Error('500 Internal Error'));
+
+        await expect(decideApproval(intent, 'reject')).rejects.toThrow('500 Internal Error');
+        expect(api).toHaveBeenCalledTimes(4);
+        expect(api.mock.calls[3][1]?.idempotencyKey).toBe('test-intent-key-2');
+        expect(JSON.parse(api.mock.calls[3][1]!.body as string).nonce).toBe('nonce-session-beta');
+
+        // Now Session A's stale POST /decision settles AFTER Session B cached its own entry.
+        if (settlement === 'resolve') {
+          staleDecisionDeferred.resolve(approvalReviewFixture.approval);
+        } else {
+          staleDecisionDeferred.reject({
+            problem: {
+              status: 403,
+              code: 'AUTH-0034',
+              title: 'Challenge Expired',
+              detail: 'Stale challenge failure from previous session',
+              retryable: false,
+            },
+          });
+        }
+        await expect(stalePending).rejects.toBeInstanceOf(StaleAuthSessionError);
+
+        // Session B retries: its cache MUST remain intact (no new /challenge, exact key test-intent-key-2 + nonce-session-beta reused).
+        api.mockResolvedValueOnce(approvalReviewFixture.approval);
+        await expect(decideApproval(intent, 'reject')).resolves.toEqual(approvalReviewFixture.approval);
+        expect(api).toHaveBeenCalledTimes(5);
+        expect(api.mock.calls[4][0]).toContain('/decision');
+        expect(api.mock.calls[4][1]?.idempotencyKey).toBe('test-intent-key-2');
+        expect(JSON.parse(api.mock.calls[4][1]!.body as string).nonce).toBe('nonce-session-beta');
+      },
+    );
+
+    it('preserves normal same-session behavior across idempotent same-token setAuthToken calls', async () => {
+      setAuthToken('synthetic-same-session-token');
+      api
+        .mockResolvedValueOnce({ runId: 'run-same', version: 4 })
+        .mockRejectedValueOnce(new Error('503 Service Unavailable'))
+        .mockResolvedValueOnce({ state: 'cancelled' });
+
+      await expect(cancelKernelRun('prj-1', 'run-same')).rejects.toThrow('503 Service Unavailable');
+      // Setting the identical token is a no-op and must keep the same session epoch and retry cache.
+      setAuthToken('synthetic-same-session-token');
+      await expect(cancelKernelRun('prj-1', 'run-same')).resolves.toEqual({ state: 'cancelled' });
+      expect(api).toHaveBeenCalledTimes(3);
+      expect(api.mock.calls[2][1]?.idempotencyKey).toBe('test-intent-key-1');
+    });
   });
 });

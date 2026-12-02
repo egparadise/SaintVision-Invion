@@ -2,14 +2,14 @@
  * SaintVision SSE Client
  * Implements:
  * - 1,000-entry eventId ring buffer deduplication (at-least-once bus)
- * - Exponential backoff with jitter (1s -> 2s -> 4s ... up to 30s)
- * - Last-Event-ID resume cursor
- * - In-memory Bearer authentication and auth-teardown abort
+ * - Bounded exponential backoff with jitter across transport errors and premature EOFs
+ * - Last-Event-ID resume cursor committed only after complete, parseable event acceptance
+ * - In-memory Bearer authentication and full session-state reset on auth teardown
  * - Clean-EOF reconnect (handles server `: reconnect` stream rotation)
  * - Client latency measurement (run_event_delivery_lag_ms)
  */
 
-import { getAuthToken, onAuthTeardown } from '@/shared/api/client';
+import { getAuthSessionState, getAuthToken, onAuthTeardown } from '@/shared/api/client';
 
 export interface SseEvent<T = unknown> {
   id: string;
@@ -31,10 +31,14 @@ export interface SseStreamError {
 
 export interface SseStreamOptions {
   getAuthToken?: () => string | null;
+  acceptEvent?: (event: SseEvent) => boolean;
   onError?: (error: SseStreamError) => void;
   onStateChange?: (state: SseConnectionState) => void;
+  onAuthReset?: () => void;
   baseReconnectDelayMs?: number;
+  maxReconnectDelayMs?: number;
   maxJitterMs?: number;
+  healthyStreamDurationMs?: number;
 }
 
 export class RingBuffer<T> {
@@ -80,19 +84,29 @@ export class SseStreamManager {
   private unsubscribeAuthTeardown: (() => void) | null = null;
   private retryAttempt = 0;
   private isClosed = false;
+  private sessionGeneration = 0;
+  private sessionEpoch: number | null = null;
   private readonly tokenProvider: () => string | null;
+  private readonly acceptEvent?: (event: SseEvent) => boolean;
   private readonly onError?: (error: SseStreamError) => void;
   private readonly onStateChange?: (state: SseConnectionState) => void;
+  private readonly onAuthReset?: () => void;
   private readonly baseReconnectDelayMs: number;
+  private readonly maxReconnectDelayMs: number;
   private readonly maxJitterMs: number;
+  private readonly healthyStreamDurationMs: number;
 
   constructor(url: string, options: SseStreamOptions = {}) {
     this.url = url;
     this.tokenProvider = options.getAuthToken ?? getAuthToken;
+    this.acceptEvent = options.acceptEvent;
     this.onError = options.onError;
     this.onStateChange = options.onStateChange;
+    this.onAuthReset = options.onAuthReset;
     this.baseReconnectDelayMs = options.baseReconnectDelayMs ?? 1000;
+    this.maxReconnectDelayMs = options.maxReconnectDelayMs ?? 30000;
     this.maxJitterMs = options.maxJitterMs ?? 1000;
+    this.healthyStreamDurationMs = options.healthyStreamDurationMs ?? 10000;
   }
 
   getLastEventId(): string | null {
@@ -115,18 +129,37 @@ export class SseStreamManager {
   }
 
   start(): void {
+    this.clearPendingConnection();
+    const currentEpoch = getAuthSessionState().epoch;
+    if (this.sessionEpoch !== null && currentEpoch !== this.sessionEpoch) {
+      this.lastEventId = null;
+      this.ringBuffer.clear();
+      this.retryAttempt = 0;
+    }
+    this.sessionEpoch = currentEpoch;
     this.isClosed = false;
+    const generation = ++this.sessionGeneration;
     if (!this.unsubscribeAuthTeardown) {
       this.unsubscribeAuthTeardown = onAuthTeardown(() => {
-        this.stop();
+        this.handleAuthTeardown();
       });
     }
     this.onStateChange?.('connecting');
-    void this.connect();
+    void this.connect(generation);
   }
 
   stop(): void {
     this.isClosed = true;
+    this.sessionGeneration++;
+    this.clearPendingConnection();
+    if (this.unsubscribeAuthTeardown) {
+      this.unsubscribeAuthTeardown();
+      this.unsubscribeAuthTeardown = null;
+    }
+    this.onStateChange?.('closed');
+  }
+
+  private clearPendingConnection(): void {
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -135,17 +168,34 @@ export class SseStreamManager {
       this.abortController.abort();
       this.abortController = null;
     }
+  }
+
+  private handleAuthTeardown(): void {
+    this.isClosed = true;
+    this.sessionGeneration++;
+    this.clearPendingConnection();
     if (this.unsubscribeAuthTeardown) {
       this.unsubscribeAuthTeardown();
       this.unsubscribeAuthTeardown = null;
     }
+    // Clear all session-owned replay cursor, dedup, and backoff state.
+    this.sessionEpoch = null;
+    this.lastEventId = null;
+    this.ringBuffer.clear();
+    this.retryAttempt = 0;
+    this.onAuthReset?.();
     this.onStateChange?.('closed');
   }
 
-  private async connect(): Promise<void> {
-    if (this.isClosed) return;
+  private isStale(generation: number): boolean {
+    return this.isClosed || generation !== this.sessionGeneration;
+  }
 
-    this.abortController = new AbortController();
+  private async connect(generation: number): Promise<void> {
+    if (this.isStale(generation)) return;
+
+    const controller = new AbortController();
+    this.abortController = controller;
 
     const headers: Record<string, string> = {
       Accept: 'text/event-stream',
@@ -158,15 +208,20 @@ export class SseStreamManager {
       headers['Last-Event-ID'] = this.lastEventId;
     }
 
+    let acceptedEventsInStream = 0;
+
     try {
       const response = await fetch(this.url, {
         headers,
         cache: 'no-store',
-        signal: this.abortController.signal,
+        signal: controller.signal,
       });
+
+      if (this.isStale(generation)) return;
 
       if (!response.ok) {
         const problem = await this.readProblem(response);
+        if (this.isStale(generation)) return;
         const nonRetryable = response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429;
         const streamError: SseStreamError = {
           status: response.status,
@@ -182,8 +237,7 @@ export class SseStreamManager {
         throw new Error(streamError.message);
       }
 
-      // Successful connection: reset backoff
-      this.retryAttempt = 0;
+      const connectedAt = Date.now();
       this.onStateChange?.('connected');
 
       const reader = response.body?.getReader();
@@ -192,41 +246,57 @@ export class SseStreamManager {
       const decoder = new TextDecoder();
       let buffer = '';
 
-      while (!this.isClosed) {
+      while (!this.isStale(generation)) {
         const { done, value } = await reader.read();
+        if (this.isStale(generation)) {
+          try {
+            await reader.cancel();
+          } catch {
+            // ignore cancel error after teardown
+          }
+          return;
+        }
         if (done) {
           buffer += decoder.decode();
+          const drained = this.drainBuffer(buffer, generation);
+          acceptedEventsInStream += drained.accepted;
+          // Discard any unterminated trailing frame (missing blank-line delimiter before EOF).
           break;
         }
 
         buffer += decoder.decode(value, { stream: true });
-        buffer = this.drainBuffer(buffer);
+        const drained = this.drainBuffer(buffer, generation);
+        buffer = drained.remainder;
+        acceptedEventsInStream += drained.accepted;
       }
 
-      if (buffer.trim()) {
-        this.parseBlock(buffer);
-      }
+      if (this.isStale(generation)) return;
 
-      // Clean EOF (e.g. server 25s `: reconnect` rotation or upstream disconnect) must resume via Last-Event-ID.
-      if (!this.isClosed) {
-        this.scheduleReconnect();
+      // Reset backoff only after meaningful stream progress or a healthy stream duration;
+      // repeated immediate/premature HTTP 200 EOFs keep increasing backoff.
+      const streamDurationMs = Date.now() - connectedAt;
+      if (acceptedEventsInStream > 0 || streamDurationMs >= this.healthyStreamDurationMs) {
+        this.retryAttempt = 0;
       }
+      this.scheduleReconnect(generation);
     } catch {
-      if (this.isClosed) return;
-      this.scheduleReconnect();
+      if (this.isStale(generation)) return;
+      this.scheduleReconnect(generation);
     }
   }
 
-  private drainBuffer(raw: string): string {
+  private drainBuffer(raw: string, generation: number): { remainder: string; accepted: number } {
     const normalized = raw.replace(/\r\n/g, '\n');
     const blocks = normalized.split('\n\n');
     const remainder = blocks.pop() || '';
+    let accepted = 0;
     for (const block of blocks) {
-      if (block.trim()) {
-        this.parseBlock(block);
+      if (this.isStale(generation)) break;
+      if (block.trim() && this.parseBlock(block, generation)) {
+        accepted++;
       }
     }
-    return remainder;
+    return { remainder, accepted };
   }
 
   private async readProblem(response: Response): Promise<{ code?: string; detail?: string } | null> {
@@ -243,7 +313,11 @@ export class SseStreamManager {
     }
   }
 
-  private parseBlock(block: string): void {
+  private parseBlock(block: string, generation?: number): boolean {
+    if (generation !== undefined && this.isStale(generation)) {
+      return false;
+    }
+
     let id = '';
     let event = 'message';
     const dataLines: string[] = [];
@@ -262,66 +336,106 @@ export class SseStreamManager {
     }
 
     const dataStr = dataLines.join('\n');
-    if (!dataStr) return;
+    if (!dataStr) return false;
 
     // Deduplication via 1,000-entry ring buffer
     if (id) {
       if (this.ringBuffer.has(id)) {
-        return; // drop duplicate
+        return false; // drop duplicate
       }
+    }
+
+    let parsedData: unknown;
+    try {
+      parsedData = JSON.parse(dataStr);
+    } catch {
+      // Malformed or truncated JSON: never commit replay cursor or dedup state.
+      return false;
+    }
+
+    const occurredAt =
+      parsedData &&
+      typeof parsedData === 'object' &&
+      'occurredAt' in parsedData &&
+      typeof (parsedData as { occurredAt?: unknown }).occurredAt === 'string'
+        ? (parsedData as { occurredAt: string }).occurredAt
+        : undefined;
+
+    const sseEvent: SseEvent = {
+      id,
+      event,
+      data: parsedData,
+      ...(occurredAt !== undefined ? { occurredAt } : {}),
+    };
+
+    if (this.acceptEvent && !this.acceptEvent(sseEvent)) {
+      // Unaccepted payload: never commit replay cursor or dedup state.
+      return false;
+    }
+
+    // Commit dedup and replay cursor only after complete, parseable, accepted event.
+    if (id) {
       this.ringBuffer.add(id);
       this.lastEventId = id;
     }
 
-    try {
-      const parsedData = JSON.parse(dataStr);
+    // Meaningful progress achieved: reset backoff streak.
+    this.retryAttempt = 0;
 
-      // Latency Measurement (SLO P95 <= 5s)
-      if (parsedData?.occurredAt) {
-        const sentTime = new Date(parsedData.occurredAt).getTime();
-        const now = Date.now();
-        const lagMs = Math.max(0, now - sentTime);
-        // Telemetry hook
-        if (typeof window !== 'undefined' && (window as unknown as { __saintvision_sse_lag_ms?: number }).__saintvision_sse_lag_ms !== undefined) {
-          (window as unknown as { __saintvision_sse_lag_ms: number }).__saintvision_sse_lag_ms = lagMs;
-        }
+    // Latency Measurement (SLO P95 <= 5s)
+    if (occurredAt) {
+      const sentTime = new Date(occurredAt).getTime();
+      const now = Date.now();
+      const lagMs = Math.max(0, now - sentTime);
+      // Telemetry hook
+      if (
+        typeof window !== 'undefined' &&
+        (window as unknown as { __saintvision_sse_lag_ms?: number }).__saintvision_sse_lag_ms !== undefined
+      ) {
+        (window as unknown as { __saintvision_sse_lag_ms: number }).__saintvision_sse_lag_ms = lagMs;
       }
-
-      const sseEvent: SseEvent = {
-        id,
-        event,
-        data: parsedData,
-        occurredAt: parsedData?.occurredAt,
-      };
-
-      const listeners = this.handlers.get(event);
-      if (listeners) {
-        listeners.forEach((handler) => handler(sseEvent));
-      }
-
-      // Also notify wildcards if any
-      const wildcards = this.handlers.get('*');
-      if (wildcards) {
-        wildcards.forEach((handler) => handler(sseEvent));
-      }
-    } catch {
-      // Ignored malformed event data
     }
+
+    const listeners = this.handlers.get(event);
+    if (listeners) {
+      for (const handler of Array.from(listeners)) {
+        if (generation !== undefined && this.isStale(generation)) return true;
+        handler(sseEvent);
+      }
+    }
+
+    // Also notify wildcards if any
+    const wildcards = this.handlers.get('*');
+    if (wildcards) {
+      for (const handler of Array.from(wildcards)) {
+        if (generation !== undefined && this.isStale(generation)) return true;
+        handler(sseEvent);
+      }
+    }
+
+    return true;
   }
 
-  private scheduleReconnect(): void {
-    if (this.isClosed) return;
+  private scheduleReconnect(generation: number): void {
+    if (this.isStale(generation)) return;
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     this.retryAttempt++;
     this.onStateChange?.('reconnecting');
-    // Exponential backoff with jitter: min(base * 2^(attempt-1), 30000) + random(0, maxJitter)
-    const baseDelay = Math.min(this.baseReconnectDelayMs * Math.pow(2, this.retryAttempt - 1), 30000);
+    // Bounded exponential backoff with jitter: min(base * 2^(attempt-1), max) + random(0, maxJitter)
+    const baseDelay = Math.min(
+      this.baseReconnectDelayMs * Math.pow(2, this.retryAttempt - 1),
+      this.maxReconnectDelayMs,
+    );
     const jitter = this.maxJitterMs > 0 ? Math.random() * this.maxJitterMs : 0;
     const delay = baseDelay + jitter;
 
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
-      if (!this.isClosed) {
-        void this.connect();
+      if (!this.isStale(generation)) {
+        void this.connect(generation);
       }
     }, delay);
   }

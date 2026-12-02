@@ -25,24 +25,30 @@ jobs:
           cache: npm
           cache-dependency-path: apps/web/package-lock.json
 
-      - name: Verify exact deliverable blobs from 4f38e2fd
+      - name: Verify exact deliverable blobs from ff1f9ec8
         run: |
           python - <<'PY'
-          import hashlib
+          import subprocess
           from pathlib import Path
 
           expected = {
-              "apps/web/src/shared/realtime/sse-client.ts": "473a3c4dafc393ba94c49e21fcb527218fbca893",
-              "apps/web/src/features/runs/RunTimelineStreamPanel.tsx": "02e3264299ac8cb58ca590bbac243bcae7a76a24",
               "apps/web/src/features/runs/RunDetail.tsx": "61fb2917c1cf2db38b8b4039f6a24b6724ad5163",
-              "apps/web/tests/sse-stream.test.ts": "6ad883efb6fa3a6c83d9056240d9343c1b8e1e74",
+              "apps/web/src/features/runs/RunTimelineStreamPanel.tsx": "2b3d4f43d942f9a665d27a8a5fa8d552ef060a9d",
+              "apps/web/src/shared/api/client.ts": "a4ec01425c86e4e87d9b01f01d923f2fcb693f3f",
+              "apps/web/src/shared/api/kernelMutations.ts": "d1b526e9d497014877e2b1be29d0fb3539afddd6",
+              "apps/web/src/shared/realtime/sse-client.ts": "9749f4bd9e3eee5354fc0cfc71e87e85b0af6cf6",
+              "apps/web/tests/approval-review.test.tsx": "a5c226ac8fa6f5da97f0ff1ead0d129296612311",
+              "apps/web/tests/kernel-mutations.test.ts": "31902f608f66c7151f8b2cc922762356d8932d66",
+              "apps/web/tests/run-approval-observation.test.tsx": "6c1bd185a74d819cc3435182c87909a84e0f638d",
+              "apps/web/tests/run-timeline-stream-panel.test.tsx": "160cfd084fd5a48f8b9e933239030311d5049482",
+              "apps/web/tests/sse-stream.test.ts": "b274b4676802100230670b7482665730b6fa64f1",
               "tests/integration/test_s04_sse01_browser_replay.py": "5fef687a9892b540a409a8d63477a233742a3a04",
           }
           for rel, exp in expected.items():
-              data = Path(rel).read_bytes()
-              actual = hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest()
+              assert Path(rel).is_file(), f"Missing deliverable file: {rel}"
+              actual = subprocess.check_output(["git", "hash-object", rel], text=True).strip()
               assert actual == exp, f"{rel}: expected {exp}, got {actual}"
-          print("All 5 deliverable blobs verified byte-identical to 4f38e2fd.")
+          print("All 11 deliverable blobs verified byte-identical to ff1f9ec82e8e4971dfc0cbcf9494edc3ac2f1f31.")
           PY
 
       - name: Install Python, Playwright Chromium, and web dependencies
@@ -84,18 +90,146 @@ jobs:
           SSE01_EVIDENCE_OUT: .work/s04-sse01-control.json
         run: |
           python - <<'PY'
+          import difflib
+          import hashlib
+          import subprocess
           from pathlib import Path
-          p = Path("apps/web/src/shared/realtime/sse-client.ts")
-          src = p.read_text(encoding="utf-8")
-          target = "      if (this.ringBuffer.has(id)) {\n        return; // drop duplicate\n      }"
-          assert src.count(target) == 1, "dedup guard not found uniquely"
-          mutated = src.replace(target, "      // NEGATIVE CONTROL: dedup disabled")
-          p.write_text(mutated, encoding="utf-8")
+
+          rel = "apps/web/src/shared/realtime/sse-client.ts"
+          p = Path(rel)
+          raw = p.read_bytes()
+          orig_sha256 = hashlib.sha256(raw).hexdigest()
+          orig_blob = subprocess.check_output(["git", "hash-object", rel], text=True).strip()
+          expected_blob = "9749f4bd9e3eee5354fc0cfc71e87e85b0af6cf6"
+          if orig_blob != expected_blob:
+              raise SystemExit(
+                  f"NEGATIVE CONTROL ABORTED: {rel} blob {orig_blob} != reviewed ff1f9ec8 blob {expected_blob}"
+              )
+
+          newline = "\r\n" if b"\r\n" in raw else "\n"
+          src = raw.decode("utf-8").replace("\r\n", "\n")
+
+          parse_start_marker = "  private parseBlock(block: string, generation?: number): boolean {"
+          parse_end_marker = "  private scheduleReconnect(generation: number): void {"
+          if src.count(parse_start_marker) != 1 or src.count(parse_end_marker) != 1:
+              raise SystemExit(
+                  f"NEGATIVE CONTROL ABORTED: could not uniquely bound parseBlock() in {rel}"
+              )
+          start_idx = src.index(parse_start_marker)
+          end_idx = src.index(parse_end_marker)
+          if end_idx <= start_idx:
+              raise SystemExit(
+                  f"NEGATIVE CONTROL ABORTED: parseBlock() markers out of order in {rel}"
+              )
+          parse_block_body = src[start_idx:end_idx]
+
+          expected_block = (
+              "    // Deduplication via 1,000-entry ring buffer\n"
+              "    if (id) {\n"
+              "      if (this.ringBuffer.has(id)) {\n"
+              "        return false; // drop duplicate\n"
+              "      }\n"
+              "    }"
+          )
+          replacement_block = (
+              "    // Deduplication via 1,000-entry ring buffer\n"
+              "    if (id) {\n"
+              "      // NEGATIVE CONTROL: dedup disabled\n"
+              "    }"
+          )
+
+          file_hits = src.count(expected_block)
+          method_hits = parse_block_body.count(expected_block)
+          if file_hits != 1 or method_hits != 1:
+              raise SystemExit(
+                  f"NEGATIVE CONTROL ABORTED: expected exactly 1 dedup branch in parseBlock() of {rel} "
+                  f"(file_hits={file_hits}, method_hits={method_hits})"
+              )
+
+          if src.count("this.ringBuffer.has(") != 1:
+              raise SystemExit(
+                  f"NEGATIVE CONTROL ABORTED: expected exactly 1 this.ringBuffer.has(...) call in {rel}"
+              )
+
+          mutated = src.replace(expected_block, replacement_block, 1)
+          if mutated == src or mutated.count("this.ringBuffer.has(") != 0:
+              raise SystemExit(
+                  f"NEGATIVE CONTROL ABORTED: dedup guard was not cleanly disabled in {rel}"
+              )
+          if mutated.count("this.ringBuffer.add(id)") != 1 or mutated.count("this.lastEventId = id") != 1:
+              raise SystemExit(
+                  f"NEGATIVE CONTROL ABORTED: cursor/ring-buffer commit statements unexpectedly changed in {rel}"
+              )
+
+          orig_lines = src.splitlines()
+          mutated_lines = mutated.splitlines()
+          opcodes = [
+              op for op in difflib.SequenceMatcher(None, orig_lines, mutated_lines).get_opcodes()
+              if op[0] != "equal"
+          ]
+          expected_removed = [
+              "      if (this.ringBuffer.has(id)) {",
+              "        return false; // drop duplicate",
+              "      }",
+          ]
+          expected_added = [
+              "      // NEGATIVE CONTROL: dedup disabled",
+          ]
+          if len(opcodes) != 1:
+              raise SystemExit(
+                  f"NEGATIVE CONTROL ABORTED: expected exactly 1 changed hunk, got {len(opcodes)}: {opcodes}"
+              )
+          tag, i1, i2, j1, j2 = opcodes[0]
+          if tag != "replace" or orig_lines[i1:i2] != expected_removed or mutated_lines[j1:j2] != expected_added:
+              raise SystemExit(
+                  f"NEGATIVE CONTROL ABORTED: unexpected mutation diff tag={tag} "
+                  f"removed={orig_lines[i1:i2]!r} added={mutated_lines[j1:j2]!r}"
+              )
+
+          Path(".work").mkdir(parents=True, exist_ok=True)
+          Path(".work/sse-client.orig.sha256").write_text(orig_sha256, encoding="utf-8")
+          p.write_bytes(mutated.replace("\n", newline).encode("utf-8"))
+          print(
+              f"NEGATIVE CONTROL MUTATION VERIFIED: exactly 1 hunk replaced at lines {i1 + 1}-{i2} "
+              f"of {rel} (pre_blob={orig_blob}, pre_sha256={orig_sha256})"
+          )
           PY
           set +e
           python tools/run_vf_security_tests.py tests/integration/test_s04_sse01_browser_replay.py
           rc=$?
           git checkout -- apps/web/src/shared/realtime/sse-client.ts
+          restore_rc=$?
+          python - <<'PY'
+          import hashlib
+          import subprocess
+          from pathlib import Path
+
+          rel = "apps/web/src/shared/realtime/sse-client.ts"
+          expected_sha256 = Path(".work/sse-client.orig.sha256").read_text(encoding="utf-8").strip()
+          actual_sha256 = hashlib.sha256(Path(rel).read_bytes()).hexdigest()
+          actual_blob = subprocess.check_output(["git", "hash-object", rel], text=True).strip()
+          expected_blob = "9749f4bd9e3eee5354fc0cfc71e87e85b0af6cf6"
+          assert actual_sha256 == expected_sha256, f"restore sha256 mismatch: {actual_sha256} != {expected_sha256}"
+          assert actual_blob == expected_blob, f"restore blob mismatch: {actual_blob} != {expected_blob}"
+          diff_rc = subprocess.run(["git", "diff", "--quiet", "--", rel]).returncode
+          assert diff_rc == 0, f"git diff not clean after restore for {rel}"
+          print(f"RESTORATION VERIFIED: {rel} byte-identical (blob={actual_blob}, sha256={actual_sha256})")
+          PY
+          verify_restore_rc=$?
+          if [ "$restore_rc" -ne 0 ] || [ "$verify_restore_rc" -ne 0 ]; then
+            exit 1
+          fi
+          if [ "$rc" -ne 0 ]; then
+            python - <<'PY'
+          import json, re
+          from pathlib import Path
+          proof = json.loads(Path(".work/vf-sse01-control.json").read_text())
+          log = Path(proof["xmlPath"]).with_name("private.log").read_text(encoding="utf-8", errors="replace")
+          redacted = re.sub(r"://[^@\s]+@", "://[REDACTED]@", log)
+          redacted = re.sub(r"Bearer\s+[A-Za-z0-9._-]+", "Bearer [REDACTED]", redacted)
+          print(redacted[-4000:])
+          PY
+          fi
           exit "$rc"
 
       - name: Verify both receipts and isolated PG16 teardowns
