@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.197"
+version: "1.2.198"
 status: "review"
 author: "Claude"
-updated: "2026-12-03T10:37:33+09:00"
+updated: "2026-12-03T12:09:58+09:00"
 
 
 
@@ -12,6 +12,41 @@ updated: "2026-12-03T10:37:33+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-03 outbox claim lease·handle 수정과 0069 재번호 62cc43cc·2113f64a (Claude 직접 기록)
+
+- **작업** (task_fc2665881934): a622a064를 그대로 두고 그 위에 두 commit을 올렸다. base는 bdac371d다.
+- **62cc43cc**:
+  - claim마다 lease 끝을 `publish_claim_expires_at`에 저장한다.
+    - 현재 claimant의 lease가 끝난 뒤에만 다른 publisher가 행을 가져간다.
+    - contender의 `lease_seconds`는 자기가 발급하는 claim의 만료만 정한다.
+  - `claim_pending_events`는 시도마다 frozen·detached `PublishClaim`을 돌려준다. session을 재사용해도 보관한 handle은 바뀌지 않는다.
+  - check는 세 컬럼 동시 설정과 `expires_at >= claimed_at`이다.
+- **2113f64a**:
+  - migration을 `0069_outbox_publish_claims`로 옮겼다.
+    - 부모는 `0068_first_workspace_intent`다. 승인된 96afd799에서 그대로 복사했다(wrapper ad9801f4, SQL bc6de991).
+    - 414f7144 SQL은 대체되었다. 0070은 O6 authority lane 몫이다.
+  - downgrade guard는 SQL DO block이라 offline `--sql` script에도 들어간다.
+    - table lock을 잡고 row_security를 끈 뒤, claim이 있으면 55006으로 거부한다.
+    - RLS 아래 role은 42501로 막힌다.
+  - 0068 아래로의 chain downgrade는 거부된다. 시험 두 건은 승인 lane 방식대로 0054 guard와 0058 DDL을 operation context에서 직접 돌린다.
+- **검증 증거**: 2113f64a에서 일회용 loopback PostgreSQL 16.9(Docker 미사용)로 확인했다.
+  - 관련 suite 232 통과. release acceptance 시간대 실패 1건은 base에서도 똑같이 난다.
+  - recovery pin 12 통과.
+  - mutant 27/27 kill.
+  - a622a064에서는 zero-lease 탈취, 긴 lease contender 거부, 보관 handle 변형이 재현되었다.
+  - harness run 47014794955와 47020706060은 취소했다.
+- **남은 것**:
+  - 정확한 chain에서 definer audit은 22건 중 20건 실패한다. definer-policy에 workspace SECURITY DEFINER 함수 2개가 없어서다.
+    - 이 항목은 allowlist·reviewed source·target registry 변경과 함께 workspace lane이 들여온다.
+    - scratch에서 이 항목을 덮어씌우면 22건 모두 통과한다.
+  - recovery preflight pin과 policyRevision 변경은 기계적이고 아직 검토받지 않았다.
+  - 운영 DB stamp와 recovery target은 정하지 않았다.
+  - base에서부터 실패하던 tenants 시험은 손대지 않았다.
+- **다음 첫 행동/담당**:
+  - Codex가 2113f64a를 독립 재검토한다.
+  - O6 owner는 0070을 down_revision `0069_outbox_publish_claims`에 묶는다.
+  - merge·배포·hosted 실행은 하지 않았다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-03 core outbox claim identity fencing a622a064 (Claude 직접 기록)
 
