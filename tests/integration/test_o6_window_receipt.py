@@ -2,7 +2,6 @@
 
 from copy import deepcopy
 import datetime as dt
-import ipaddress
 import json
 import os
 from pathlib import Path
@@ -13,50 +12,18 @@ import pytest
 from sqlalchemy import text
 
 from test_o6_failure_journal import access, _ten_episode_fixture, clock
+from o6_loopback_pg import (  # noqa: F401 -- module-scoped loopback-local database
+    app_engine,
+    database_url,
+    loopback_dsn,
+    migrated,
+    o6_admin_dsn,
+    owner_engine,
+    require_loopback_session,
+)
 from tools import collect_o6_window as producer
 
 pytestmark = pytest.mark.postgres
-
-
-def loopback_dsn(engine):
-    """Producer DSN for a disposable test login, pinned to a numeric loopback host.
-
-    The producer accepts only an explicit numeric loopback host; that rule is not
-    relaxed.  The test server may be configured by name (hosted CI uses
-    ``localhost``), so the fixture resolves the name itself.  A name that resolves
-    to any nonlocal address is left as it is, and the producer refuses it.
-    """
-    url = engine.url.set(drivername="postgresql")
-    try:
-        ipaddress.ip_address(url.host)
-    except ValueError:
-        found = {
-            ipaddress.ip_address(info[4][0])
-            for info in socket.getaddrinfo(url.host, url.port, type=socket.SOCK_STREAM)
-        }
-        if found and all(address.is_loopback for address in found):
-            url = url.set(host=str(min(found, key=lambda address: (address.version, address))))
-    return url.render_as_string(hide_password=False)
-
-
-def require_loopback_session(dsn):
-    """Fail, never skip, when the server cannot observe a local reader session."""
-    import psycopg
-
-    opts = producer.connection_options(dsn, psycopg.conninfo.conninfo_to_dict(dsn)["dbname"])
-    with psycopg.connect(**opts) as conn:
-        server, client = conn.execute(
-            "SELECT host(inet_server_addr()), host(inet_client_addr())"
-        ).fetchone()
-    local = [ipaddress.ip_address(a) if a else None for a in (server, client)]
-    if not (
-        local[0] == ipaddress.ip_address(opts["hostaddr"]) and local[1] and local[1].is_loopback
-    ):
-        pytest.fail(
-            f"the O6 reader at {opts['hostaddr']} reached a server that observes server address "
-            f"{server} and client address {client}; the producer requires a loopback-local "
-            "PostgreSQL, which a port-mapped container does not provide"
-        )
 
 
 @pytest.fixture
