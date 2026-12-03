@@ -131,6 +131,9 @@ def test_ten_episode_denominator(access, two_tenants, app_sessionmaker, owner_en
         measured["unresolved"],
         measured["raw_exits"],
     ) == (10, 5, 3, 2)
+    assert measured["raw_exits_by_exit_time"] == dict(
+        updates=1, deletions=1, carryover=0, after_discard=0
+    )
     assert measured["opening_backlog"] == measured["carryover_closed"] == 1
     with pytest.raises(DBAPIError):
         summary(reader, other, lo, hi)
@@ -143,6 +146,65 @@ def test_ten_episode_denominator(access, two_tenants, app_sessionmaker, owner_en
         r=rows["B"],
     )
     assert summary(reader, t, lo, clock(owner_engine))["post_discard_exits"] == 1
+
+
+def test_raw_exits_by_exit_time(access, two_tenants, app_sessionmaker, owner_engine):
+    command, reader = access
+    tenant, other = two_tenants
+    parked, deleted, updated, discarded, requeued = [
+        _enqueue(app_sessionmaker, tenant) for _ in range(5)
+    ]
+    for row in (parked, deleted, updated, discarded, requeued):
+        episode = park(owner_engine, tenant, row)
+        if row == discarded:
+            scalar(command, DISPOSE, **request(tenant, row, episode, "discard"))
+    foreign = _enqueue(app_sessionmaker, other)
+    park(owner_engine, other, foreign)
+    lo = clock(owner_engine)
+    zero = dict(updates=0, deletions=0, carryover=0, after_discard=0)
+    delete = "DELETE FROM public.outbox_events WHERE outbox_id=:r RETURNING outbox_id"
+    with owner_engine.connect() as c:
+        c.execute(text(delete), {"r": deleted})
+        c.rollback()
+
+    def counts(start, end, inclusive=True):
+        return summary(reader, tenant, start, end, inclusive)["raw_exits_by_exit_time"]
+
+    assert counts(lo, clock(owner_engine)) == zero
+    scalar(owner_engine, delete, r=foreign)
+    assert counts(lo, clock(owner_engine)) == zero
+    scalar(owner_engine, delete, r=deleted)
+    stamp = scalar(
+        owner_engine,
+        "SELECT observed_at FROM o6.journal WHERE outbox_id=:r AND kind='delete'",
+        r=deleted,
+    )
+    one = dict(updates=0, deletions=1, carryover=1, after_discard=0)
+    assert counts(lo, stamp - MICRO) == zero
+    assert counts(lo, stamp) == counts(stamp, stamp) == one
+    assert counts(stamp, stamp + MICRO, False) == counts(stamp + MICRO, stamp + MICRO) == zero
+    assert counts(stamp - MICRO, stamp + MICRO, False) == one
+    scalar(
+        owner_engine,
+        "UPDATE public.outbox_events SET status='pending' WHERE outbox_id=:r RETURNING outbox_id",
+        r=updated,
+    )
+    scalar(owner_engine, delete, r=discarded)
+    args = request(tenant, requeued, episode, "requeue")
+    audit = scalar(command, DISPOSE, **args)
+    assert scalar(command, DISPOSE, **args) == audit
+    end = clock(owner_engine)
+    result = summary(reader, tenant, lo, end)
+    assert result["raw_exits_by_exit_time"] == dict(
+        updates=1, deletions=2, carryover=3, after_discard=1
+    )
+    assert result["episodes"] == result["credited"] == result["raw_exits"] == 0
+    assert result["carryover_closed"] == 1
+    # Only the untouched failed row remains in the next window's opening backlog.
+    assert summary(reader, tenant, end, clock(owner_engine))["opening_backlog"] == 1
+    with pytest.raises(DBAPIError) as denied:
+        summary(reader, other, lo, end)
+    assert denied.value.orig.sqlstate == "42501"
 
 
 def test_rollback_locks_edges_and_privileges(

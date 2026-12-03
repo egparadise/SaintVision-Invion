@@ -236,6 +236,9 @@ BEGIN
         SELECT e.kind='baseline' AS baseline,e.observed_at AS entered,
                e.kind='failed' AND (e.observed_at>lo OR (include_start AND e.observed_at=lo)) AS in_window,
                c.kind AS decision,c.observed_at AS decided,x.observed_at AS exited,
+               x.kind AS exit_kind,
+               x.observed_at<=hi AND (x.observed_at>lo OR (include_start AND x.observed_at=lo))
+                   AND c.kind IS DISTINCT FROM 'requeue' AS raw_exit_in_window,
                c.audit_id IS NOT NULL AND a.event_id IS NULL AS audit_missing
         FROM o6.journal e
         LEFT JOIN o6.journal c ON c.episode=e.episode AND c.kind IN ('requeue','discard')
@@ -256,7 +259,13 @@ BEGIN
                (include_start OR decided>lo) AND NOT audit_missing) AS carryover_closed,
           count(*) FILTER (WHERE NOT in_window AND baseline) AS unknown_age_entries,
           count(*) FILTER (WHERE NOT in_window AND (exited IS NULL OR exited>lo OR (include_start AND exited=lo))
-                       AND (decided IS NULL OR decided>lo OR (include_start AND decided=lo))) AS opening_backlog
+                       AND (decided IS NULL OR decided>lo OR (include_start AND decided=lo))) AS opening_backlog,
+          jsonb_build_object(
+              'updates',count(*) FILTER (WHERE raw_exit_in_window AND exit_kind='exit'),
+              'deletions',count(*) FILTER (WHERE raw_exit_in_window AND exit_kind='delete'),
+              'carryover',count(*) FILTER (WHERE raw_exit_in_window AND NOT in_window),
+              'after_discard',count(*) FILTER (WHERE raw_exit_in_window AND decision='discard')
+          ) AS raw_exits_by_exit_time
         FROM episodes
     )
     SELECT to_jsonb(counts) || jsonb_build_object('coverage_start',s.started_at,
