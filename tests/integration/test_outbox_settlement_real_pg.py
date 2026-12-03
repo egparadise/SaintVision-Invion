@@ -1,7 +1,9 @@
 """Claim-fenced publisher settlements of core outbox rows on a real PostgreSQL.
 
-``claim_pending_events`` gives every claimed row a fresh random token (0068).
-A settlement (``mark_published`` / ``mark_publish_failed``) must present the
+``claim_pending_events`` gives every claimed row a fresh random token and stores
+the lease it grants (0068), and returns an immutable ``PublishClaim`` handle per
+attempt.  Takeover follows the lease stored with the current claim, never the
+contender's own lease setting.  A settlement (``mark_published`` / ``mark_publish_failed``) must present the
 row's current token and consumes it in the same UPDATE.  These tests show, on a
 real database, that:
 
@@ -13,6 +15,11 @@ real database, that:
 * genuine retries (each its own claim) still park after the budget with
   redacted error text;
 * a rolled-back claim or settlement leaves the row exactly as it was;
+* takeover eligibility follows the claimant's stored lease in both directions
+  (a zero-lease contender cannot steal a long claim; a long-lease contender takes
+  an expired short claim);
+* a handle retained across a reused session keeps its own token, so its delayed
+  report stays stale while a fresh claim settles;
 * the 0068 checks and the downgrade guard hold.
 """
 
@@ -68,7 +75,7 @@ def _stored(owner_engine, outbox_id: str) -> dict:
             conn.execute(
                 text(
                     "SELECT status, publish_attempts, last_error, published_at, "
-                    "publish_claim_id, publish_claimed_at "
+                    "publish_claim_id, publish_claimed_at, publish_claim_expires_at "
                     "FROM outbox_events WHERE outbox_id = :o"
                 ),
                 {"o": outbox_id},
@@ -83,8 +90,8 @@ def _claim(app_sessionmaker, tenant, *, lease_seconds: int | None = None) -> dic
     options = {} if lease_seconds is None else {"lease_seconds": lease_seconds}
     with app_sessionmaker() as session, session.begin(), tenant_scope(session, tenant):
         return {
-            row.outbox_id: row.publish_claim_id
-            for row in evidence_service.claim_pending_events(session, limit=50, **options)
+            claim.outbox_id: claim.claim_id
+            for claim in evidence_service.claim_pending_events(session, limit=50, **options)
         }
 
 
@@ -135,6 +142,7 @@ def test_genuine_retries_across_transactions_park_after_the_budget_with_redacted
         expected = "pending" if attempt < 3 else "failed"
         assert (stored["status"], stored["publish_attempts"]) == (expected, attempt)
         assert (stored["publish_claim_id"], stored["publish_claimed_at"]) == (None, None)
+        assert stored["publish_claim_expires_at"] is None
         assert stored["last_error"].startswith(f"attempt {attempt}: broker refused: [redacted]")
         assert not any(fragment in stored["last_error"] for fragment in SECRET_FRAGMENTS)
     assert outbox_id not in _claim(app_sessionmaker, tenant, lease_seconds=0)
@@ -180,12 +188,15 @@ def test_stale_reports_after_a_fresh_claim_change_nothing_and_the_fresh_claim_se
 ):
     tenant, _ = two_tenants
     outbox_id = _enqueue(app_sessionmaker, tenant)
-    first = _claim(app_sessionmaker, tenant)[outbox_id]
-    # Within the lease nobody else may take the row.
+    first = _claim(app_sessionmaker, tenant, lease_seconds=1)[outbox_id]
+    # Within the lease issued to the first claimant nobody else may take the row,
+    # whatever lease the contender asks for.
     assert outbox_id not in _claim(app_sessionmaker, tenant)
-    # Once the lease has passed (here: a zero lease) another publisher takes it
-    # over, and the new token makes the first one stale.
-    second = _claim(app_sessionmaker, tenant, lease_seconds=0)[outbox_id]
+    assert outbox_id not in _claim(app_sessionmaker, tenant, lease_seconds=0)
+    # Once that lease has expired another publisher takes the row over, and the
+    # new token makes the first one stale.
+    time.sleep(1.2)
+    second = _claim(app_sessionmaker, tenant)[outbox_id]
     assert second != first
     taken_over = _stored(owner_engine, outbox_id)
     assert taken_over["publish_claim_id"] == second
@@ -276,6 +287,123 @@ def test_a_parked_row_refuses_stale_reports_and_requeue_invalidates_every_prior_
     assert audit_after == audit
 
 
+# --- mixed leases -------------------------------------------------------------
+
+
+def test_a_zero_lease_contender_cannot_take_over_a_long_claim(
+    app_sessionmaker, owner_engine, two_tenants
+):
+    tenant, _ = two_tenants
+    outbox_id = _enqueue(app_sessionmaker, tenant)
+    long_claim = _claim(app_sessionmaker, tenant, lease_seconds=300)[outbox_id]
+    held = _stored(owner_engine, outbox_id)
+    assert held["publish_claim_expires_at"] - held["publish_claimed_at"] == dt.timedelta(
+        seconds=300
+    )
+    # The contender's own (zero) lease does not shorten the claimant's.
+    assert outbox_id not in _claim(app_sessionmaker, tenant, lease_seconds=0)
+    assert outbox_id not in _claim(app_sessionmaker, tenant, lease_seconds=1)
+    assert _stored(owner_engine, outbox_id) == held
+    assert _published(app_sessionmaker, tenant, outbox_id, long_claim)
+    assert _settled_fields(_stored(owner_engine, outbox_id)) == ("published", 1, None, NOW)
+
+
+def test_a_long_lease_contender_takes_over_an_expired_short_claim(
+    app_sessionmaker, owner_engine, two_tenants
+):
+    tenant, _ = two_tenants
+    outbox_id = _enqueue(app_sessionmaker, tenant)
+    short_claim = _claim(app_sessionmaker, tenant, lease_seconds=1)[outbox_id]
+    # Before the short lease expires, a long-lease contender is refused too.
+    assert outbox_id not in _claim(app_sessionmaker, tenant, lease_seconds=300)
+    time.sleep(1.2)
+    # After it, the contender takes the row although its own lease is 300 s: the
+    # decision follows the claimant's stored expiry, not the contender's lease.
+    long_claim = _claim(app_sessionmaker, tenant, lease_seconds=300)[outbox_id]
+    assert long_claim != short_claim
+    taken = _stored(owner_engine, outbox_id)
+    assert taken["publish_claim_id"] == long_claim
+    assert taken["publish_claim_expires_at"] - taken["publish_claimed_at"] == dt.timedelta(
+        seconds=300
+    )
+    # The displaced claimant's delayed reports settle nothing.
+    assert not _published(app_sessionmaker, tenant, outbox_id, short_claim)
+    assert not _failed(app_sessionmaker, tenant, outbox_id, short_claim, max_attempts=1)
+    assert _stored(owner_engine, outbox_id) == taken
+    # And the new claim now holds the row against short-lease contenders.
+    assert outbox_id not in _claim(app_sessionmaker, tenant, lease_seconds=0)
+    assert _published(app_sessionmaker, tenant, outbox_id, long_claim)
+    assert _settled_fields(_stored(owner_engine, outbox_id)) == ("published", 1, None, NOW)
+
+
+# --- retained handles ---------------------------------------------------------
+
+
+def test_a_handle_retained_across_a_reused_session_settles_only_its_own_attempt(
+    app_sessionmaker, owner_engine, two_tenants
+):
+    from saintvision.db.models import OutboxEvent
+
+    tenant, _ = two_tenants
+    outbox_id = _enqueue(app_sessionmaker, tenant)
+    with app_sessionmaker() as session:
+        with session.begin(), tenant_scope(session, tenant):
+            (first,) = evidence_service.claim_pending_events(session, lease_seconds=0)
+        issued = (first.claim_id, first.claimed_at, first.claim_expires_at, first.delivery_no)
+        assert first.delivery_no == 1 and first.event_type == "inv.run.succeeded"
+
+        # The same session claims the row again once the first lease has expired.
+        with session.begin(), tenant_scope(session, tenant):
+            (second,) = evidence_service.claim_pending_events(session)
+            # The session's own row object now carries the new token; the handle
+            # retained from the first claim does not follow it.
+            row = session.get(OutboxEvent, outbox_id)
+            assert row.publish_claim_id == second.claim_id != first.claim_id
+        assert (first.claim_id, first.claimed_at, first.claim_expires_at, first.delivery_no) == (
+            issued
+        )
+        assert second.delivery_no == 1
+
+        # A delayed report made with the retained first handle settles nothing.
+        with session.begin(), tenant_scope(session, tenant):
+            assert not evidence_service.mark_published(
+                session, first.outbox_id, claim_id=first.claim_id, now=NOW
+            )
+            assert not evidence_service.mark_publish_failed(
+                session, first.outbox_id, claim_id=first.claim_id, error="late", max_attempts=1
+            )
+        assert _settled_fields(_stored(owner_engine, outbox_id)) == ("pending", 0, None, None)
+
+        # The fresh claim's failure settles, and a later claim gets attempt 2.
+        with session.begin(), tenant_scope(session, tenant):
+            assert evidence_service.mark_publish_failed(
+                session, second.outbox_id, claim_id=second.claim_id, error="broker busy"
+            )
+        with session.begin(), tenant_scope(session, tenant):
+            (third,) = evidence_service.claim_pending_events(session)
+        assert third.delivery_no == 2 and second.delivery_no == 1
+        assert first.claim_id == issued[0]
+
+        # Delayed reports with either retained handle stay stale; the fresh one
+        # publishes.
+        with session.begin(), tenant_scope(session, tenant):
+            assert not evidence_service.mark_published(
+                session, second.outbox_id, claim_id=second.claim_id, now=NOW
+            )
+            assert not evidence_service.mark_published(
+                session, first.outbox_id, claim_id=first.claim_id, now=NOW
+            )
+            assert evidence_service.mark_published(
+                session, third.outbox_id, claim_id=third.claim_id, now=NOW
+            )
+    assert _settled_fields(_stored(owner_engine, outbox_id)) == (
+        "published",
+        2,
+        "broker busy",
+        NOW,
+    )
+
+
 # --- concurrency --------------------------------------------------------------
 
 
@@ -351,8 +479,8 @@ def test_concurrent_claims_take_disjoint_rows_with_distinct_tokens(
     ours = {_enqueue(app_sessionmaker, tenant) for _ in range(6)}
     with app_sessionmaker() as first, first.begin(), tenant_scope(first, tenant):
         a = {
-            r.outbox_id: r.publish_claim_id
-            for r in evidence_service.claim_pending_events(first, limit=3)
+            r.outbox_id: r.claim_id
+            for r in evidence_service.claim_pending_events(first, limit=3, lease_seconds=2)
         }
         # The first transaction still holds its rows: a second publisher skips
         # them instead of waiting or claiming them too.
@@ -360,8 +488,8 @@ def test_concurrent_claims_take_disjoint_rows_with_distinct_tokens(
             # Waiting here would wait on this very thread: fail instead of hanging.
             second.execute(text("SET LOCAL lock_timeout = '5s'"))
             b = {
-                r.outbox_id: r.publish_claim_id
-                for r in evidence_service.claim_pending_events(second, limit=50)
+                r.outbox_id: r.claim_id
+                for r in evidence_service.claim_pending_events(second, limit=50, lease_seconds=2)
             }
     assert len(a) == 3 and len(b) == 3
     assert set(a) | set(b) == ours and not set(a) & set(b)
@@ -369,9 +497,10 @@ def test_concurrent_claims_take_disjoint_rows_with_distinct_tokens(
     for outbox_id, token in {**a, **b}.items():
         assert _stored(owner_engine, outbox_id)["publish_claim_id"] == token
     # Both committed: within the lease nobody else claims them.
-    assert _claim(app_sessionmaker, tenant).keys().isdisjoint(ours)
+    assert _claim(app_sessionmaker, tenant, lease_seconds=0).keys().isdisjoint(ours)
 
-    # Threads racing for the same lapsed rows still split them.
+    # Threads racing for the same expired rows still split them.
+    time.sleep(2.2)
     barrier = threading.Barrier(2)
 
     def racing_claim() -> dict[str, str]:
@@ -379,7 +508,7 @@ def test_concurrent_claims_take_disjoint_rows_with_distinct_tokens(
             session.execute(text("SET LOCAL lock_timeout = '20s'"))
             barrier.wait(10)
             claimed = {
-                r.outbox_id: r.publish_claim_id
+                r.outbox_id: r.claim_id
                 for r in evidence_service.claim_pending_events(session, limit=50, lease_seconds=0)
             }
             # Hold the locks so the racing claim runs while they are held.
@@ -408,14 +537,16 @@ def test_a_rolled_back_claim_or_settlement_leaves_the_row_as_it_was(
     with pytest.raises(_Rollback):
         with app_sessionmaker() as session, session.begin(), tenant_scope(session, tenant):
             (event,) = evidence_service.claim_pending_events(session)
-            seen.append(event.publish_claim_id)
+            seen.append(event.claim_id)
             raise _Rollback
     (ghost,) = seen
     assert _stored(owner_engine, outbox_id) == before
     assert not _published(app_sessionmaker, tenant, outbox_id, ghost)
     assert _stored(owner_engine, outbox_id) == before
 
-    token = _claim(app_sessionmaker, tenant)[outbox_id]
+    # An expired claim (zero lease) may be taken over, yet its token still settles
+    # until someone actually does.
+    token = _claim(app_sessionmaker, tenant, lease_seconds=0)[outbox_id]
     claimed = _stored(owner_engine, outbox_id)
 
     # A settlement whose transaction rolls back neither records the outcome nor
@@ -435,8 +566,8 @@ def test_a_rolled_back_claim_or_settlement_leaves_the_row_as_it_was(
     # A takeover claim that rolls back leaves the current claim valid.
     with pytest.raises(_Rollback):
         with app_sessionmaker() as session, session.begin(), tenant_scope(session, tenant):
-            (event,) = evidence_service.claim_pending_events(session, lease_seconds=0)
-            assert event.publish_claim_id != token
+            (event,) = evidence_service.claim_pending_events(session)
+            assert event.claim_id != token
             raise _Rollback
     assert _stored(owner_engine, outbox_id) == claimed
 
@@ -451,8 +582,14 @@ def test_a_rolled_back_claim_or_settlement_leaves_the_row_as_it_was(
 @pytest.mark.parametrize(
     "assignment",
     [
-        "status = 'failed', publish_claim_id = 'tok', publish_claimed_at = now()",
-        "status = 'published', publish_claim_id = 'tok', publish_claimed_at = now()",
+        "status = 'failed', publish_claim_id = 'tok', publish_claimed_at = now(), "
+        "publish_claim_expires_at = now()",
+        "status = 'published', publish_claim_id = 'tok', publish_claimed_at = now(), "
+        "publish_claim_expires_at = now()",
+        "publish_claim_id = 'tok', publish_claimed_at = now()",
+        "publish_claim_id = 'tok', publish_claim_expires_at = now()",
+        "publish_claim_id = 'tok', publish_claimed_at = now(), "
+        "publish_claim_expires_at = now() - interval '1 second'",
         "publish_claim_id = 'tok'",
         "publish_claimed_at = now()",
     ],
@@ -503,7 +640,7 @@ def test_the_0068_downgrade_refuses_while_a_claim_exists_and_otherwise_round_tri
         with pytest.raises(RuntimeError) as refused:
             command.downgrade(config, "0067_audit_reader_revoke")
         assert held in str(refused.value) and done not in str(refused.value)
-        assert columns() == {"publish_claim_id", "publish_claimed_at"}
+        assert columns() == {"publish_claim_id", "publish_claimed_at", "publish_claim_expires_at"}
         assert _stored(owner_engine, held)["publish_claim_id"] == tokens[held]
 
         assert _failed(app_sessionmaker, tenant, held, tokens[held], error="released")
@@ -518,7 +655,7 @@ def test_the_0068_downgrade_refuses_while_a_claim_exists_and_otherwise_round_tri
         assert columns() == set()
     finally:
         command.upgrade(config, "head")
-    assert columns() == {"publish_claim_id", "publish_claimed_at"}
+    assert columns() == {"publish_claim_id", "publish_claimed_at", "publish_claim_expires_at"}
     with owner_engine.connect() as conn:
         after = conn.execute(
             text(

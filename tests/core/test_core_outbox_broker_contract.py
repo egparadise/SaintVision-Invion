@@ -18,6 +18,7 @@ checks pin the statements; the PostgreSQL suites prove their effect.
 from __future__ import annotations
 
 import ast
+import dataclasses
 import datetime as dt
 from pathlib import Path
 import re
@@ -69,12 +70,22 @@ class _RecordingSession:
 
 def _row(status="pending", attempts=0):
     return SimpleNamespace(
+        outbox_id="o0",
+        event_id="evt_0",
+        tenant_id=TENANT,
+        event_type="inv.run.succeeded",
+        aggregate_type="run",
+        aggregate_id="run_0",
+        payload={"runId": "r"},
+        trace_id=None,
+        created_at=NOW,
         status=status,
         publish_attempts=attempts,
         published_at=None,
         last_error=None,
         publish_claim_id=None,
         publish_claimed_at=None,
+        publish_claim_expires_at=None,
     )
 
 
@@ -191,19 +202,21 @@ def _settlements(session):
     return [c[1] for c in session.calls if c[0] == "execute"]
 
 
-def test_claim_is_pending_unclaimed_or_lapsed_oldest_first_skip_locked_and_rls_scoped():
+def test_claim_is_pending_unclaimed_or_expired_oldest_first_skip_locked_and_rls_scoped():
     session = _RecordingSession()
     assert evidence_service.claim_pending_events(session, limit=7, lease_seconds=45) == []
     (call,) = session.calls
     statement = call[1]
     sql = str(statement.compile(dialect=PG, compile_kwargs={"literal_binds": True}))
     assert "WHERE outbox_events.status = 'pending'" in sql
-    assert re.search(
-        r"AND \(outbox_events\.publish_claim_id IS NULL OR "
-        r"outbox_events\.publish_claimed_at <= clock_timestamp\(\) - ",
-        sql,
-    )
-    assert _params(statement)["publish_claim_lease"] == dt.timedelta(seconds=45)
+    assert (
+        "AND (outbox_events.publish_claim_id IS NULL OR "
+        "outbox_events.publish_claim_expires_at <= clock_timestamp())"
+    ) in sql
+    # Eligibility follows the lease stored with the current claim: the
+    # contender's own lease is not part of the query at all.
+    assert _params(statement) == {"status_1": "pending", "param_1": 7}
+    assert "45" not in sql and "interval" not in sql.lower()
     assert re.search(r"ORDER BY outbox_events\.created_at\s+LIMIT 7\b", sql)
     assert sql.rstrip().endswith("FOR UPDATE SKIP LOCKED")
     # A row another transaction changed must not come back with stale attributes.
@@ -214,25 +227,49 @@ def test_claim_is_pending_unclaimed_or_lapsed_oldest_first_skip_locked_and_rls_s
     assert [c[0] for c in session.calls] == ["scalars"]
 
 
-def test_claim_gives_every_row_its_own_fresh_token_at_database_time():
-    stale = _row()
+def test_claim_issues_fresh_tokens_and_stores_the_lease_it_grants():
+    stale = _row(attempts=2)
     stale.publish_claim_id = "old-token"
     rows = [_row(), stale]
     claimed_at = NOW + dt.timedelta(seconds=1)
     session = _RecordingSession(scalars=[claimed_at], claim_rows=rows)
-    assert evidence_service.claim_pending_events(session) == rows
+    claims = evidence_service.claim_pending_events(session, lease_seconds=45)
     tokens = [row.publish_claim_id for row in rows]
     assert len(set(tokens)) == 2 and "old-token" not in tokens
     assert all(re.fullmatch(r"[0-9a-f]{32}", token) for token in tokens)
+    expires = claimed_at + dt.timedelta(seconds=45)
     assert [row.publish_claimed_at for row in rows] == [claimed_at, claimed_at]
+    assert [row.publish_claim_expires_at for row in rows] == [expires, expires]
+    assert [c.claim_id for c in claims] == tokens
+    assert [(c.outbox_id, c.delivery_no) for c in claims] == [("o0", 1), ("o0", 3)]
+    assert all((c.claimed_at, c.claim_expires_at) == (claimed_at, expires) for c in claims)
     assert [c[0] for c in session.calls] == ["scalars", "scalar", "flush"]
     assert "clock_timestamp()" in _sql(session.calls[1][1])
 
 
 def test_claim_default_lease_is_five_minutes():
-    session = _RecordingSession()
-    evidence_service.claim_pending_events(session)
-    assert _params(session.calls[0][1])["publish_claim_lease"] == dt.timedelta(seconds=300)
+    claimed_at = NOW
+    session = _RecordingSession(scalars=[claimed_at], claim_rows=[_row()])
+    (claim,) = evidence_service.claim_pending_events(session)
+    assert claim.claim_expires_at - claim.claimed_at == dt.timedelta(seconds=300)
+
+
+def test_a_claim_handle_is_immutable_and_detached_from_the_session_row():
+    row = _row()
+    session = _RecordingSession(scalars=[NOW], claim_rows=[row])
+    (claim,) = evidence_service.claim_pending_events(session)
+    token = claim.claim_id
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        claim.claim_id = "other"
+    # Reusing the session (a later claim or settlement rewriting the row) and
+    # editing the stored payload leave the retained handle exactly as issued.
+    row.publish_claim_id = "a-later-token"
+    row.publish_attempts = 5
+    row.payload["runId"] = "changed"
+    assert claim.claim_id == token
+    assert claim.delivery_no == 1
+    assert claim.payload == {"runId": "r"}
+    assert not hasattr(claim, "__dict__")
 
 
 @pytest.mark.parametrize("lease", [-1, 86_401, True, 1.5, "60", None])
@@ -292,7 +329,9 @@ def test_a_settlement_is_one_update_that_requires_and_consumes_the_current_claim
     # The same statement clears the claim, so the token settles at most once.
     assert "publish_claim_id=%(publish_claim_id)s" in sql
     assert "publish_claimed_at=%(publish_claimed_at)s" in sql
+    assert "publish_claim_expires_at=%(publish_claim_expires_at)s" in sql
     assert params["publish_claim_id"] is None and params["publish_claimed_at"] is None
+    assert params["publish_claim_expires_at"] is None
     assert statement.get_execution_options().get("synchronize_session") == "fetch"
     assert [c[0] for c in session.calls] == ["execute"]
 
@@ -393,6 +432,7 @@ def test_the_model_declares_the_claim_columns_and_checks_of_0068():
 
     table = OutboxEvent.__table__
     assert table.c.publish_claim_id.nullable and table.c.publish_claimed_at.nullable
+    assert table.c.publish_claim_expires_at.nullable
     assert table.c.publish_claim_id.type.length == 64
     checks = {
         c.name: str(c.sqltext)
@@ -400,7 +440,11 @@ def test_the_model_declares_the_claim_columns_and_checks_of_0068():
         if c.__class__.__name__ == "CheckConstraint"
     }
     assert checks["ck_outbox_events_publish_claim_complete"] == (
-        "(publish_claim_id IS NULL) = (publish_claimed_at IS NULL)"
+        "(publish_claim_id IS NULL) = (publish_claimed_at IS NULL) "
+        "AND (publish_claim_id IS NULL) = (publish_claim_expires_at IS NULL)"
+    )
+    assert checks["ck_outbox_events_publish_claim_lease_ordered"] == (
+        "publish_claim_expires_at IS NULL OR publish_claim_expires_at >= publish_claimed_at"
     )
     assert checks["ck_outbox_events_publish_claim_pending_only"] == (
         "publish_claim_id IS NULL OR status = 'pending'"
@@ -412,6 +456,7 @@ def test_requeue_starts_the_new_episode_without_a_claim():
     requeue = source.split('if disposition == "requeue":', 1)[1].split("else:", 1)[0]
     assert "event.publish_claim_id = None" in requeue
     assert "event.publish_claimed_at = None" in requeue
+    assert "event.publish_claim_expires_at = None" in requeue
 
 
 # --- consumers ------------------------------------------------------------

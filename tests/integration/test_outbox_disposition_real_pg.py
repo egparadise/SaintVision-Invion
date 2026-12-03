@@ -117,7 +117,7 @@ def _exhaust_publish_retries(
                     assert evidence_service.mark_publish_failed(
                         session,
                         outbox_id,
-                        claim_id=claimed[outbox_id].publish_claim_id,
+                        claim_id=claimed[outbox_id].claim_id,
                         error=f"attempt {attempt + 1}: {error_secret}",
                         max_attempts=10,
                     )
@@ -803,7 +803,7 @@ def test_real_pg_multi_cycle_requeue_then_requeue_and_requeue_then_discard(
                 assert evidence_service.mark_published(
                     session,
                     outbox_r,
-                    claim_id=claimed[0].publish_claim_id,
+                    claim_id=claimed[0].claim_id,
                     now=NOW + dt.timedelta(minutes=8),
                 )
 

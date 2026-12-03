@@ -796,6 +796,12 @@ def test_event_type_must_be_namespaced(app_sessionmaker, project):
                     )
 
 
+def _outbox_status(session, outbox_id):
+    return session.execute(
+        text("SELECT status FROM outbox_events WHERE outbox_id = :o"), {"o": outbox_id}
+    ).scalar_one()
+
+
 def test_publish_failures_retry_before_parking(app_sessionmaker, project):
     with app_sessionmaker() as session:
         with session.begin():
@@ -819,21 +825,21 @@ def test_publish_failures_retry_before_parking(app_sessionmaker, project):
                 assert evidence_service.mark_publish_failed(
                     session,
                     outbox_id,
-                    claim_id=event.publish_claim_id,
+                    claim_id=event.claim_id,
                     error="broker refused",
                     max_attempts=3,
                 )
-                assert event.status == "pending"
+                assert _outbox_status(session, outbox_id) == "pending"
                 for _ in range(2):
                     (event,) = evidence_service.claim_pending_events(session)
                     assert evidence_service.mark_publish_failed(
                         session,
                         outbox_id,
-                        claim_id=event.publish_claim_id,
+                        claim_id=event.claim_id,
                         error="broker refused",
                         max_attempts=3,
                     )
-                assert event.status == "failed"
+                assert _outbox_status(session, outbox_id) == "failed"
                 assert evidence_service.claim_pending_events(session) == []
 
 

@@ -322,7 +322,7 @@ def _pending_event(session):
 def _publish(session, event):
     """Settle ``event`` as a publisher would: claim it, then present the token."""
     claimed = {row.outbox_id: row for row in claim_pending_events(session, limit=1000, lease_seconds=0)}
-    assert mark_published(session, event.outbox_id, claim_id=claimed[event.outbox_id].publish_claim_id, now=NOW)
+    assert mark_published(session, event.outbox_id, claim_id=claimed[event.outbox_id].claim_id, now=NOW)
 
 
 def _identity(tmp_path):

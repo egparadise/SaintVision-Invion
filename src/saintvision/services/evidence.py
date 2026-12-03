@@ -8,6 +8,7 @@ would quietly break the invariant it exists to serve.
 
 from __future__ import annotations
 
+import copy
 import datetime as dt
 import hashlib
 import json
@@ -16,7 +17,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Final
 
-from sqlalchemy import Interval, bindparam, case, func, insert, or_, select, text, update
+from sqlalchemy import case, func, insert, or_, select, text, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
@@ -181,8 +182,10 @@ def enqueue_event(
     return event_id
 
 
-#: How long a publish claim keeps other publishers off a row.  After it, the row
-#: may be claimed again with a new token, which makes the old one stale.
+#: How long a publish claim keeps other publishers off a row.  The lease is fixed
+#: when the claim is issued and stored with it (``publish_claim_expires_at``);
+#: only then may the row be claimed again with a new token, which makes the old
+#: one stale.
 DEFAULT_PUBLISH_CLAIM_LEASE_SECONDS: Final = 300
 MAX_PUBLISH_CLAIM_LEASE_SECONDS: Final = 86_400
 
@@ -200,24 +203,56 @@ def _publish_claim_lease(lease_seconds: object) -> dt.timedelta:
     return dt.timedelta(seconds=lease_seconds)
 
 
+@dataclass(frozen=True, slots=True)
+class PublishClaim:
+    """One delivery attempt handed to a publisher: an immutable, detached value.
+
+    It is built from the claimed row at claim time and keeps no link to the
+    session, so neither a later claim nor a settlement through the same session
+    can change it.  A delayed report made with a retained handle therefore
+    presents the token that attempt was issued -- stale once the row has been
+    settled, claimed again or requeued -- never whatever the row carries now.
+
+    ``delivery_no`` is the attempt number this claim would record (attempts so
+    far + 1).  ``payload`` is a deep copy of the stored (already redacted)
+    payload, not the session's object.
+    """
+
+    outbox_id: str
+    event_id: str
+    tenant_id: uuid.UUID
+    event_type: str
+    aggregate_type: str
+    aggregate_id: str
+    payload: Any
+    trace_id: str | None
+    created_at: dt.datetime
+    claim_id: str
+    claimed_at: dt.datetime
+    claim_expires_at: dt.datetime
+    delivery_no: int
+
+
 def claim_pending_events(
     session: Session,
     *,
     limit: int = 100,
     lease_seconds: int = DEFAULT_PUBLISH_CLAIM_LEASE_SECONDS,
-) -> list[OutboxEvent]:
-    """Claim pending events for a publisher and give each a fresh claim token.
+) -> list[PublishClaim]:
+    """Claim pending events for a publisher; return one ``PublishClaim`` per row.
 
     ``FOR UPDATE SKIP LOCKED`` lets several publishers run without either
-    blocking on each other or handing the same row to both.  A row whose
-    current claim is younger than ``lease_seconds`` is left to its holder.
+    blocking on each other or handing the same row to both.  A row is eligible
+    when it has no claim or when the lease **issued to its current claimant**
+    has expired (``publish_claim_expires_at``, database time).  The contender's
+    own ``lease_seconds`` plays no part in that decision: it only sets the
+    expiry of the claim this call issues.
 
-    Every returned event carries a new random ``publish_claim_id`` (and the
-    database time of the claim).  The publisher must present that token to
-    ``mark_published`` / ``mark_publish_failed``.  Claiming again -- once the
-    lease has passed -- replaces the token, so a report from the earlier claim
-    no longer settles anything.  If the claiming transaction rolls back, the
-    token is never stored and the row keeps its previous claim state.
+    Every returned claim carries a new random token.  The publisher must present
+    it to ``mark_published`` / ``mark_publish_failed``.  Claiming again -- once
+    the stored lease has expired -- replaces the token, so a report from the
+    earlier claim no longer settles anything.  If the claiming transaction rolls
+    back, the token is never stored and the row keeps its previous claim state.
     """
     lease = _publish_claim_lease(lease_seconds)
     events = list(
@@ -227,9 +262,7 @@ def claim_pending_events(
             .where(
                 or_(
                     OutboxEvent.publish_claim_id.is_(None),
-                    OutboxEvent.publish_claimed_at
-                    <= func.clock_timestamp()
-                    - bindparam("publish_claim_lease", lease, type_=Interval()),
+                    OutboxEvent.publish_claim_expires_at <= func.clock_timestamp(),
                 )
             )
             .order_by(OutboxEvent.created_at)
@@ -241,11 +274,32 @@ def claim_pending_events(
     if not events:
         return []
     claimed_at = session.scalar(select(func.clock_timestamp()))
+    expires_at = claimed_at + lease
+    claims = []
     for event in events:
-        event.publish_claim_id = uuid.uuid4().hex
+        token = uuid.uuid4().hex
+        event.publish_claim_id = token
         event.publish_claimed_at = claimed_at
+        event.publish_claim_expires_at = expires_at
+        claims.append(
+            PublishClaim(
+                outbox_id=event.outbox_id,
+                event_id=event.event_id,
+                tenant_id=event.tenant_id,
+                event_type=event.event_type,
+                aggregate_type=event.aggregate_type,
+                aggregate_id=event.aggregate_id,
+                payload=copy.deepcopy(event.payload),
+                trace_id=event.trace_id,
+                created_at=event.created_at,
+                claim_id=token,
+                claimed_at=claimed_at,
+                claim_expires_at=expires_at,
+                delivery_no=int(event.publish_attempts) + 1,
+            )
+        )
     session.flush()
-    return events
+    return claims
 
 
 #: Stored broker error text is cut to this many characters after redaction.
@@ -279,7 +333,12 @@ def _settle_claimed(
             OutboxEvent.status == "pending",
             OutboxEvent.publish_claim_id == claim_id,
         )
-        .values(**values, publish_claim_id=None, publish_claimed_at=None)
+        .values(
+            **values,
+            publish_claim_id=None,
+            publish_claimed_at=None,
+            publish_claim_expires_at=None,
+        )
         .returning(OutboxEvent.outbox_id)
         .execution_options(synchronize_session="fetch")
     ).first()
@@ -894,6 +953,7 @@ def _dispose_failed_outbox_event_verified(
         # the row; only a claim taken after it can.
         event.publish_claim_id = None
         event.publish_claimed_at = None
+        event.publish_claim_expires_at = None
         new_status = "pending"
         terminal = False
     else:

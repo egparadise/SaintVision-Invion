@@ -111,11 +111,17 @@ class OutboxEvent(Base):
         # inv.* namespace, fixed by ADR-004.
         CheckConstraint("event_type LIKE 'inv.%'", name="event_type_namespaced"),
         CheckConstraint("publish_attempts >= 0", name="publish_attempts_non_negative"),
-        # A publish claim is a token plus its time, and exists only on a pending
+        # A publish claim is a token, its time and its lease end, and exists only on a pending
         # row (0068): parking, publishing and requeueing all leave no claim.
         CheckConstraint(
-            "(publish_claim_id IS NULL) = (publish_claimed_at IS NULL)",
+            "(publish_claim_id IS NULL) = (publish_claimed_at IS NULL) "
+            "AND (publish_claim_id IS NULL) = (publish_claim_expires_at IS NULL)",
             name="publish_claim_complete",
+        ),
+        # The lease issued to the claimant ends no earlier than the claim began.
+        CheckConstraint(
+            "publish_claim_expires_at IS NULL OR publish_claim_expires_at >= publish_claimed_at",
+            name="publish_claim_lease_ordered",
         ),
         CheckConstraint(
             "publish_claim_id IS NULL OR status = 'pending'", name="publish_claim_pending_only"
@@ -143,9 +149,11 @@ class OutboxEvent(Base):
     #: The current publish claim's token (0068). A settlement must present it and
     #: consumes it; a newer claim or an audited requeue makes an older one stale.
     publish_claim_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    #: Database time of that claim; another publisher may take the row over
-    #: (with a new token) once the claim lease has passed.
+    #: Database time of that claim.
     publish_claimed_at: Mapped[Utc | None] = mapped_column(nullable=True)
+    #: End of the lease issued with that claim. Another publisher may take the row
+    #: over (with a new token) only after it, whatever lease it asks for itself.
+    publish_claim_expires_at: Mapped[Utc | None] = mapped_column(nullable=True)
 
 
 class InboxEvent(Base):
