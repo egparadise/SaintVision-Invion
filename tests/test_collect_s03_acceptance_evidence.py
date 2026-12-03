@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import json
+import subprocess
 import os
 import re
 from pathlib import Path
@@ -56,7 +57,9 @@ def test_every_mapped_module_is_covered_by_a_pg_only_suite_and_containment_is_do
     covered = {path for spec in tool.SUITES for path in spec["paths"]}
     assert modules <= covered, modules - covered
     assert "tests/integration/test_containment.py" not in covered
-    assert tool.DOCKER_LANE_SUITE["paths"] == ["tests/integration/test_containment.py"]
+    assert tool.DOCKER_LANE_SUITE["paths"] == [
+        "tests/integration/test_containment.py::test_running_kill_preempts_network_call_and_releases_only_after_real_stop"
+    ]
     assert tool.DOCKER_LANE_SUITE["docker"] is True
     assert not any("test_containment" in case for spec in tool.AC03_CLAUSES.values() for case in spec["cases"])
 
@@ -66,7 +69,9 @@ def test_docker_lane_defaults_to_not_run_and_keeps_partial_verdict():
                                    lanes=_lanes(verdict="PASS", db=True, container=True))
     assert evidence["dockerLane"]["status"] == "not_run" and evidence["dockerLane"]["value"] is None
     assert evidence["verdict"] == "PASS_MEASURED_PARTIAL"
-    measured = {**tool.DOCKER_LANE_NOT_RUN, "status": "complete", "suite_result": _suite()}
+    result = {**_suite(), "outcomes": {tool.DOCKER_LANE_NOT_RUN["case"]: "passed"},
+              "counts": {"passed": 1, "failed": 0, "error": 0, "skipped": 0}}
+    measured = {**tool.DOCKER_LANE_NOT_RUN, "status": "complete", "suite_result": result}
     evidence = tool.build_evidence(provenance=_prov(), suites=[_suite()],
                                    lanes=_lanes(verdict="PASS", db=True, container=True), docker_lane=measured)
     assert evidence["verdict"] == "PASS"
@@ -309,6 +314,40 @@ def test_main_bundles_stubbed_suites_and_lanes(tmp_path, monkeypatch):
     assert [s["id"] for s in payload["suites"]] == [s["id"] for s in tool.SUITES]
     text = (tmp_path / "b.json").read_text(encoding="utf-8") + (tmp_path / "b.md").read_text(encoding="utf-8")
     assert "stub-pw" not in text
+
+
+@pytest.mark.parametrize(("target", "extra", "expected"), [
+    ("passed", False, "PASS"),
+    ("parameter-only", False, "UNAVAILABLE"),
+    (None, True, "UNAVAILABLE"),
+    ("skipped", True, "UNAVAILABLE"),
+    ("passed", True, "UNAVAILABLE"),
+    ("failed", True, "FAIL"),
+])
+def test_cli_binds_docker_lane_to_requested_case(tmp_path, monkeypatch, target, extra, expected):
+    monkeypatch.setenv("INV_TEST_ADMIN_DSN", "postgresql://localhost/stub")
+    monkeypatch.setattr(tool, "collect_provenance", lambda executor=None: _prov())
+    monkeypatch.setattr(tool, "run_lanes", lambda *args, **kwargs: _lanes(verdict="PASS", db=True, container=True))
+    original = tool.run_suite
+
+    def pytest_process(command, **kwargs):
+        junit = next(arg.split("=", 1)[1] for arg in command if arg.startswith("--junitxml="))
+        cases = {tool.DOCKER_LANE_NOT_RUN["case"]: target} if target else {}
+        if target == "parameter-only":
+            cases = {tool.DOCKER_LANE_NOT_RUN["case"] + "[variant]": "passed"}
+        if extra:
+            cases[tool.DOCKER_LANE_NOT_RUN["case"] + "_other"] = "passed"
+        Path(junit).write_bytes(_junit(cases))
+        return subprocess.CompletedProcess(command, int(target == "failed"))
+
+    monkeypatch.setattr(tool.subprocess, "run", pytest_process)
+    monkeypatch.setattr(tool, "run_suite", lambda spec, path: original(spec, path) if spec.get("docker") else _suite())
+    code = tool.main(["--docker-lane", "--out-dir", str(tmp_path), "--label", "review",
+                      "--junit-dir", str(tmp_path / "junit")])
+    report = json.loads((tmp_path / "review.json").read_text(encoding="utf-8"))
+    assert report["verdict"] == expected
+    assert code == tool.EXIT_BY_VERDICT[expected]
+    assert (report["dockerLane"]["status"] == "complete") == (expected == "PASS")
 
 
 # --------------------------------------------------------------------------

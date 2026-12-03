@@ -93,10 +93,10 @@ SUITES: list[dict[str, Any]] = [
 ]
 
 # Explicit opt-in only: starts a real synthetic container (Docker/Go/mTLS), never PG-only.
+DOCKER_LANE_TEST = "test_running_kill_preempts_network_call_and_releases_only_after_real_stop"
 DOCKER_LANE_SUITE: dict[str, Any] = {
     "id": "docker-lane-containment-stop", "postgres": True, "docker": True,
-    "paths": ["tests/integration/test_containment.py"],
-    "select": "running_kill_preempts_network_call_and_releases_only_after_real_stop",
+    "paths": [f"tests/integration/test_containment.py::{DOCKER_LANE_TEST}"],
 }
 
 # Review package (card 5, §B-1) mapping, case ids are "<module>::<test>".
@@ -173,15 +173,17 @@ def evidence_ref(path: Path) -> str:
         return f"<outside-repo>/{path.name}"
 
 
-def safe_case_id(case: ET.Element) -> str | None:
+def safe_case_id(case: ET.Element, *, group_parameters: bool = True) -> str | None:
     classname = case.get("classname") or ""
-    name = (case.get("name") or "").split("[", 1)[0]
+    name = case.get("name") or ""
+    if group_parameters:
+        name = name.split("[", 1)[0]
     if not _SAFE_CLASS.fullmatch(classname) or not _SAFE_NAME.fullmatch(name):
         return None
     return f"{classname}::{name}"
 
 
-def parse_junit(raw: bytes) -> dict[str, Any]:
+def parse_junit(raw: bytes, *, group_parameters: bool = True) -> dict[str, Any]:
     """Counts plus per-case outcome (worst outcome wins for parametrized cases)."""
     root = ET.fromstring(raw)
     if root.tag not in ("testsuites", "testsuite"):
@@ -199,7 +201,7 @@ def parse_junit(raw: bytes) -> dict[str, Any]:
         else:
             outcome = "passed"
         counts[outcome] += 1
-        case_id = safe_case_id(case)
+        case_id = safe_case_id(case, group_parameters=group_parameters)
         if case_id is not None and rank[outcome] >= rank.get(outcomes.get(case_id, "passed"), 0):
             outcomes[case_id] = outcome
     return {"counts": counts, "outcomes": outcomes}
@@ -296,7 +298,7 @@ def run_suite(spec: dict[str, Any], junit_dir: Path, *, python: str = sys.execut
     raw = junit_path.read_bytes()
     result["junitSha256"] = hashlib.sha256(raw).hexdigest()
     try:
-        parsed = parse_junit(raw)
+        parsed = parse_junit(raw, group_parameters=not spec.get("docker"))
     except (ET.ParseError, ValueError):
         result["status"] = "invalid-junit"
         return result
@@ -389,7 +391,7 @@ EXIT_BY_VERDICT = {"PASS": 0, "PASS_MEASURED_PARTIAL": 0, "FAIL": 1, "UNAVAILABL
 DOCKER_LANE_NOT_RUN: dict[str, Any] = {
     "status": "not_run",
     "suite": DOCKER_LANE_SUITE["id"],
-    "case": "tests.integration.test_containment::test_running_kill_preempts_network_call_and_releases_only_after_real_stop",
+    "case": f"tests.integration.test_containment::{DOCKER_LANE_TEST}",
     "reason": "starts a real synthetic container (Docker/Go/mTLS); runs only with --docker-lane on an isolated Linux Docker host",
     "value": None,
 }
@@ -403,6 +405,13 @@ def build_evidence(*, provenance: dict[str, Any], suites: list[dict[str, Any]], 
     clauses = evaluate_clauses(outcomes, lanes.get("violationsByRule"),
                                db_measured=bool((lanes.get("db") or {}).get("measured")))
     docker_lane = docker_lane or DOCKER_LANE_NOT_RUN
+    if docker_lane["status"] == "complete":
+        suite = docker_lane["suite_result"]
+        if (suite["counts"] != {"passed": 1, "failed": 0, "error": 0, "skipped": 0}
+                or suite["outcomes"] != {DOCKER_LANE_NOT_RUN["case"]: "passed"}):
+            docker_lane = {**docker_lane, "status": "invalid-junit",
+                           "reason": "expected one passing containment-stop case",
+                           "suite_result": {**suite, "status": "invalid-junit"}}
     judged_suites = suites + ([docker_lane["suite_result"]] if docker_lane.get("suite_result") else [])
     verdict = overall_verdict(clauses, judged_suites, lanes)
     if verdict == "PASS" and docker_lane.get("status") != "complete":
