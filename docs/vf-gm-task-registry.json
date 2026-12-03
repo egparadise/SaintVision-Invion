@@ -1,5 +1,5 @@
 {
-  "version": "1.0.0",
+  "version": "1.1.0",
   "source": "ROADMAP-VIRTUAL-COMPUTER-001@1.0.0",
   "track": "VF-GM",
   "owner": "Gemini",
@@ -44,12 +44,12 @@
       "reviewer": "Codex",
       "roadmapDependency": "resource API",
       "roadmapPassEvidence": "logical total + physical topology verification",
-      "state": "planned",
+      "state": "review",
       "dependsOn": [
         "VF-GM-01"
       ],
       "implemented": true,
-      "locallyVerified": false,
+      "locallyVerified": true,
       "ciVerified": false,
       "independentlyReviewed": false,
       "operationallyAccepted": false,
@@ -75,13 +75,13 @@
       "reviewer": "Codex",
       "roadmapDependency": "VF-CL-01",
       "roadmapPassEvidence": "upload/version/error/partial failure E2E",
-      "state": "planned",
+      "state": "review",
       "dependsOn": [
         "VF-GM-01",
         "VF-CL-01"
       ],
       "implemented": true,
-      "locallyVerified": false,
+      "locallyVerified": true,
       "ciVerified": false,
       "independentlyReviewed": false,
       "operationallyAccepted": false,
@@ -107,13 +107,13 @@
       "reviewer": "Codex",
       "roadmapDependency": "VF-CL-03",
       "roadmapPassEvidence": "import/repair/run journey E2E",
-      "state": "planned",
+      "state": "review",
       "dependsOn": [
         "VF-GM-01",
         "VF-CL-03"
       ],
       "implemented": true,
-      "locallyVerified": false,
+      "locallyVerified": true,
       "ciVerified": false,
       "independentlyReviewed": false,
       "operationallyAccepted": false,
@@ -139,12 +139,12 @@
       "reviewer": "Codex",
       "roadmapDependency": "PTY API",
       "roadmapPassEvidence": "reconnect/expiry/permission E2E",
-      "state": "planned",
+      "state": "review",
       "dependsOn": [
         "VF-GM-01"
       ],
       "implemented": true,
-      "locallyVerified": false,
+      "locallyVerified": true,
       "ciVerified": false,
       "independentlyReviewed": false,
       "operationallyAccepted": false,
@@ -170,7 +170,7 @@
       "reviewer": "Codex",
       "roadmapDependency": "W0~W4",
       "roadmapPassEvidence": "real-browser acceptance report",
-      "state": "planned",
+      "state": "review",
       "dependsOn": [
         "VF-GM-01",
         "VF-GM-02",
@@ -179,7 +179,7 @@
         "VF-GM-05"
       ],
       "implemented": true,
-      "locallyVerified": false,
+      "locallyVerified": true,
       "ciVerified": false,
       "independentlyReviewed": false,
       "operationallyAccepted": false,
@@ -200,14 +200,124 @@
     }
   ],
   "verifiedAgainst": {
-    "tree": "46b0a30bfbde6210d08b66c9df65f8eebb39555e",
+    "tree": "72304968c29fa3f563646a35e87fcd38c8f6fd8d",
     "baseTree": "bdac371d22a32fa208052e2ce7f17a02dee5577f",
-    "ref": "agent/gemini/vf-gm-01-desktop-shell-registry",
+    "ref": "review/codex/final-integration-20261202",
     "candidate": true,
     "reverifyAt": "integration/all-agents-unified",
     "routingReport": "db50377549443d5749dec5ad14247966fcb9dbfb",
-    "evidenceReceipt": "docs/vault/30_Development/Evidence/vf-gm-01/vf-gm-01-responsive-a11y-evidence.json",
-    "scope": "Mock-contract responsive layout and accessibility verification for VF-GM-01 (including product entry-point 390x844 Tab traversal, 9-point elementFromPoint unoccluded shortcut visibility, and bidirectional portal focus checks) plus six-card VF-GM machine registry baseline. No card is operationallyAccepted and acceptedCards stays 0."
+    "evidenceReceipt": "docs/vault/30_Development/Evidence/vf-gm-01/vf-gm-01-responsive-a11y-72304968-evidence.json",
+    "verifierFollowUpTree": "4308cc5072381f324b58e46af5989e109636df28",
+    "reconciliationReceipts": {
+      "VF-GM-01": {
+        "path": "docs/vault/30_Development/Evidence/vf-gm-01/vf-gm-01-responsive-a11y-72304968-evidence.json",
+        "trackedBlobSha256": "99199d563e161b194bb2d4eae457da79d88c98ae9a54d1a8e93ae0e0c1de007b",
+        "sourceArtifactSha256": "c1ce33078028bc4cfa9f5c27c4678240899c3ab36afe142da48e4dd61e236f70",
+        "sourceRevision": "72304968c29fa3f563646a35e87fcd38c8f6fd8d",
+        "cleanCheckout": true,
+        "mockContractOnly": true,
+        "realUserOrHardwareAcceptance": false,
+        "mechanicallyCheckedByRegistryTool": true,
+        "scope": "Unmodified Chromium loopback verifier (5/5 viewports, 9/9 keyboard, 10/10 contrast, 2/2 persistence, 10/10 portal mobile/focus, 0 errors); apps/web and verify_vf_gm_01 are unchanged between 72304968 and 4308cc50. Tracked copy is LF-normalized per .gitattributes (*.json text eol=lf)."
+      },
+      "VF-GM-02": {
+        "path": "docs/vault/30_Development/Evidence/vf-gm-02/vf-gm-02-resource-explorer-4308cc50-evidence.json",
+        "trackedBlobSha256": "e1e343f36cddd0336902c4771604bcb9e3385b7684c030f193b2cfa8ff24f842",
+        "sourceArtifactSha256": "645589e40af6ea124c84c4aee3d6f92f97fb5ed93298b45e86b2a867c52f9362",
+        "sourceRevision": "4308cc5072381f324b58e46af5989e109636df28",
+        "cleanCheckout": true,
+        "mockContractOnly": true,
+        "realUserOrHardwareAcceptance": false,
+        "mechanicallyCheckedByRegistryTool": false,
+        "offlineVerifierReview": "ACCEPT for isolated integration at 4308cc50 (offline browser verifier behavior only; live resource API E2E and full card Codex review remain open)",
+        "scope": "Unmodified Chromium loopback verifier with --require-mobile-desktop-window-fit and scoped read-only /gateway-healthz fixture (0 pageErrors, 0 unexpectedGatewayHealthzRequests). Tracked copy is LF-normalized per .gitattributes (*.json text eol=lf)."
+      },
+      "VF-GM-03": {
+        "path": "docs/vault/30_Development/Evidence/vf-gm-03/vf-gm-03-file-explorer-4308cc50-evidence.json",
+        "trackedBlobSha256": "28fc20e66e900db260b61c546a5ee46b942aba830f3c5b1d43898005101877b7",
+        "sourceArtifactSha256": "8062ec9de34e3cd36ff4c08c604af188e1b95639bd4fc68f410040d11ef1490a",
+        "sourceRevision": "4308cc5072381f324b58e46af5989e109636df28",
+        "cleanCheckout": true,
+        "mockContractOnly": true,
+        "realUserOrHardwareAcceptance": false,
+        "mechanicallyCheckedByRegistryTool": false,
+        "offlineVerifierReview": "ACCEPT for isolated integration at 4308cc50 (offline browser verifier behavior only; live storage API E2E and full card Codex review remain open)",
+        "scope": "Unmodified Chromium loopback verifier with --require-mobile-desktop-window-fit and scoped read-only /gateway-healthz fixture (0 pageErrors, 0 unexpectedGatewayHealthzRequests). Tracked copy is LF-normalized per .gitattributes (*.json text eol=lf)."
+      },
+      "VF-GM-04": {
+        "path": "docs/vault/30_Development/Evidence/vf-gm-04/vf-gm-04-model-studio-4308cc50-evidence.json",
+        "trackedBlobSha256": "693a81c42e8266452aa517de5a9f028d0b69ac80c54104b04ee019eb2543dfac",
+        "sourceArtifactSha256": "a628232b18297c6c0c2908f4db84e7bc90077907b9e4173d05cb32772d35b2e4",
+        "sourceRevision": "4308cc5072381f324b58e46af5989e109636df28",
+        "cleanCheckout": true,
+        "mockContractOnly": true,
+        "realUserOrHardwareAcceptance": false,
+        "mechanicallyCheckedByRegistryTool": false,
+        "offlineVerifierReview": "ACCEPT for isolated integration at 4308cc50 (offline browser verifier behavior only; live model registry E2E and full card Codex review remain open)",
+        "scope": "Unmodified Chromium loopback verifier with --require-mobile-desktop-window-fit and scoped read-only /gateway-healthz fixture (0 pageErrors, 0 unexpectedGatewayHealthzRequests). Tracked copy is LF-normalized per .gitattributes (*.json text eol=lf)."
+      },
+      "VF-GM-05": {
+        "path": "docs/vault/30_Development/Evidence/vf-gm-05/vf-gm-05-terminal-session-72304968-evidence.json",
+        "trackedBlobSha256": "8d727a856c2687b7de4cd79925eec080bb30a6d691a75247b6b8b2c58d5a6628",
+        "sourceArtifactSha256": "48f99e6c30a0cb3fff8d4ffcc919206e0a9820893f624bf3dee55c0435bc7a55",
+        "sourceRevision": "72304968c29fa3f563646a35e87fcd38c8f6fd8d",
+        "cleanCheckout": true,
+        "mockContractOnly": true,
+        "realUserOrHardwareAcceptance": false,
+        "mechanicallyCheckedByRegistryTool": false,
+        "scope": "Unmodified Chromium loopback verifier with --require-mobile-desktop-window-fit (8 ticket POSTs, 4 redeemed, 0px overflow at 1280/1440/390, 0 errors); apps/web and verify_vf_gm_05 are unchanged between 72304968 and 4308cc50. Tracked copy is LF-normalized per .gitattributes (*.json text eol=lf)."
+      },
+      "VF-GM-06": {
+        "loopbackFourBrowser": {
+          "path": "docs/vault/30_Development/Evidence/vf-gm-06/vf-gm-06-strict-csp-4browser-72304968-evidence.json",
+          "trackedBlobSha256": "867c1b5770fbaf699ddb54cc1a89a6cba2735daf2d970b61141e37ebbe5f72ef",
+          "sourceArtifactSha256": "219a084d8cf8cec662bbb30ce6bf589eaa680d25cb965e1c435ad0b31bb0179e",
+          "sourceRevision": "72304968c29fa3f563646a35e87fcd38c8f6fd8d",
+          "cleanCheckout": true,
+          "mockContractOnly": true,
+          "disposableLoopbackTls": true,
+          "realUserOrHardwareAcceptance": false,
+          "vfGm06Accepted": false,
+          "browsers": [
+            "chrome:158.0.8127.89",
+            "edge:158.0.4370.45",
+            "chromium:151.0.7922.34",
+            "firefox:Firefox/127.0"
+          ],
+          "engineFamilies": [
+            "blink",
+            "gecko"
+          ]
+        },
+        "webkitRehearsal": {
+          "path": "docs/vault/30_Development/Evidence/vf-gm-06/vf-gm-06-strict-csp-webkit-72304968-evidence.json",
+          "trackedBlobSha256": "7ce247fd4454f3416b3d205b66acd208b5885b4d1db1f16bb6a2190af9387a23",
+          "sourceArtifactSha256": "7ce247fd4454f3416b3d205b66acd208b5885b4d1db1f16bb6a2190af9387a23",
+          "sourceRevision": "72304968c29fa3f563646a35e87fcd38c8f6fd8d",
+          "rehearsalBranch": "rehearsal/codex/webkit-only-72304968",
+          "rehearsalCommit": "cf97bca9cdce7858b361674651dfe27b9f1b2f27",
+          "cleanCheckout": true,
+          "mockContractOnly": true,
+          "disposableLoopbackTls": true,
+          "realUserOrHardwareAcceptance": false,
+          "vfGm06Accepted": false,
+          "browsers": [
+            "webkit:26.5"
+          ],
+          "engineFamilies": [
+            "webkit"
+          ],
+          "coverageBoundary": "Playwright WebKit engine on Linux runner only (not macOS/iOS Safari app, OS CA trust store, ITP, or Safari Service Worker lifecycle); default-TLS rejection verified before context ignore_https_errors=true."
+        },
+        "mechanicallyCheckedByRegistryTool": false,
+        "scope": "Combined Blink, Gecko, and Playwright WebKit loopback strict-CSP matrix on exact 72304968 (apps/web and verify_vf_gm_06 unchanged in 4308cc50). Live corporate PKI/CA HTTPS, macOS/iOS Safari, target portal cutover/rollback, and operator acceptance remain open."
+      }
+    },
+    "schemaLimitations": [
+      "tools/check_vf_gm_registry.py mechanically validates only a single VF-GM-01 evidenceReceipt (schemaVersion vf-gm-01-responsive-a11y:1) whose provenance.sourceRevision must equal verifiedAgainst.tree; VF-GM-02..VF-GM-06 receipts in reconciliationReceipts are tracked and digest-pinned here for auditability but are not mechanically checked by check_vf_gm_registry.py.",
+      "Verified receipts span two commits on review/codex/final-integration-20261202: 72304968c29fa3f563646a35e87fcd38c8f6fd8d (VF-GM-01, VF-GM-05, VF-GM-06 4-browser Blink/Gecko and Linux Playwright WebKit 26.5) and 4308cc5072381f324b58e46af5989e109636df28 (VF-GM-02/03/04 after the four-file healthz verifier fix, with apps/web and verify_vf_gm_01/05/06 unchanged). verifiedAgainst.tree remains anchored to 72304968 so check_vf_gm_registry.py continues enforcing the VF-GM-01 evidenceReceipt revision binding without weakening validation."
+    ],
+    "scope": "Mock-contract loopback browser verification references reconciled for VF-GM-01..VF-GM-06 against exact 72304968 (VF-GM-01, VF-GM-05, VF-GM-06 Blink/Gecko and Playwright WebKit 26.5) and follow-up 4308cc50 (independently reviewed VF-GM-02/03/04 offline verifiers). Live backend/OIDC/Storage/Model/PTY API E2E, corporate PKI HTTPS, macOS/iOS Safari, physical 5-node LAN hardware, manual accessibility, hosted per-card CI attestation, full independent card review, and operator rollback acceptance remain open. No card is operationallyAccepted and acceptedCards stays 0."
   },
   "verifiedBy": "tools/check_vf_gm_registry.py"
 }
