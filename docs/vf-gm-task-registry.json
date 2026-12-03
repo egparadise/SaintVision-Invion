@@ -228,7 +228,7 @@
         "cleanCheckout": true,
         "mockContractOnly": true,
         "realUserOrHardwareAcceptance": false,
-        "mechanicallyCheckedByRegistryTool": false,
+        "mechanicallyCheckedByRegistryTool": true,
         "offlineVerifierReview": "ACCEPT for isolated integration at 4308cc50 (offline browser verifier behavior only; live resource API E2E and full card Codex review remain open)",
         "scope": "Unmodified Chromium loopback verifier with --require-mobile-desktop-window-fit and scoped read-only /gateway-healthz fixture (0 pageErrors, 0 unexpectedGatewayHealthzRequests). Tracked copy is LF-normalized per .gitattributes (*.json text eol=lf)."
       },
@@ -240,7 +240,7 @@
         "cleanCheckout": true,
         "mockContractOnly": true,
         "realUserOrHardwareAcceptance": false,
-        "mechanicallyCheckedByRegistryTool": false,
+        "mechanicallyCheckedByRegistryTool": true,
         "offlineVerifierReview": "ACCEPT for isolated integration at 4308cc50 (offline browser verifier behavior only; live storage API E2E and full card Codex review remain open)",
         "scope": "Unmodified Chromium loopback verifier with --require-mobile-desktop-window-fit and scoped read-only /gateway-healthz fixture (0 pageErrors, 0 unexpectedGatewayHealthzRequests). Tracked copy is LF-normalized per .gitattributes (*.json text eol=lf)."
       },
@@ -252,7 +252,7 @@
         "cleanCheckout": true,
         "mockContractOnly": true,
         "realUserOrHardwareAcceptance": false,
-        "mechanicallyCheckedByRegistryTool": false,
+        "mechanicallyCheckedByRegistryTool": true,
         "offlineVerifierReview": "ACCEPT for isolated integration at 4308cc50 (offline browser verifier behavior only; live model registry E2E and full card Codex review remain open)",
         "scope": "Unmodified Chromium loopback verifier with --require-mobile-desktop-window-fit and scoped read-only /gateway-healthz fixture (0 pageErrors, 0 unexpectedGatewayHealthzRequests). Tracked copy is LF-normalized per .gitattributes (*.json text eol=lf)."
       },
@@ -264,7 +264,7 @@
         "cleanCheckout": true,
         "mockContractOnly": true,
         "realUserOrHardwareAcceptance": false,
-        "mechanicallyCheckedByRegistryTool": false,
+        "mechanicallyCheckedByRegistryTool": true,
         "scope": "Unmodified Chromium loopback verifier with --require-mobile-desktop-window-fit (8 ticket POSTs, 4 redeemed, 0px overflow at 1280/1440/390, 0 errors); apps/web and verify_vf_gm_05 are unchanged between 72304968 and 4308cc50. Tracked copy is LF-normalized per .gitattributes (*.json text eol=lf)."
       },
       "VF-GM-06": {
@@ -309,13 +309,12 @@
           ],
           "coverageBoundary": "Playwright WebKit engine on Linux runner only (not macOS/iOS Safari app, OS CA trust store, ITP, or Safari Service Worker lifecycle); default-TLS rejection verified before context ignore_https_errors=true."
         },
-        "mechanicallyCheckedByRegistryTool": false,
+        "mechanicallyCheckedByRegistryTool": true,
         "scope": "Combined Blink, Gecko, and Playwright WebKit loopback strict-CSP matrix on exact 72304968 (apps/web and verify_vf_gm_06 unchanged in 4308cc50). Live corporate PKI/CA HTTPS, macOS/iOS Safari, target portal cutover/rollback, and operator acceptance remain open."
       }
     },
     "schemaLimitations": [
-      "tools/check_vf_gm_registry.py mechanically validates only a single VF-GM-01 evidenceReceipt (schemaVersion vf-gm-01-responsive-a11y:1) whose provenance.sourceRevision must equal verifiedAgainst.tree; VF-GM-02..VF-GM-06 receipts in reconciliationReceipts are tracked and digest-pinned here for auditability but are not mechanically checked by check_vf_gm_registry.py.",
-      "Verified receipts span two commits on review/codex/final-integration-20261202: 72304968c29fa3f563646a35e87fcd38c8f6fd8d (VF-GM-01, VF-GM-05, VF-GM-06 4-browser Blink/Gecko and Linux Playwright WebKit 26.5) and 4308cc5072381f324b58e46af5989e109636df28 (VF-GM-02/03/04 after the four-file healthz verifier fix, with apps/web and verify_vf_gm_01/05/06 unchanged). verifiedAgainst.tree remains anchored to 72304968 so check_vf_gm_registry.py continues enforcing the VF-GM-01 evidenceReceipt revision binding without weakening validation."
+      "Verified receipts span two commits on review/codex/final-integration-20261202: 72304968c29fa3f563646a35e87fcd38c8f6fd8d (VF-GM-01, VF-GM-05, VF-GM-06 4-browser Blink/Gecko and Linux Playwright WebKit 26.5) and 4308cc5072381f324b58e46af5989e109636df28 (VF-GM-02/03/04 after the four-file healthz verifier fix, with apps/web and verify_vf_gm_01/05/06 unchanged). tools/check_vf_gm_registry.py validates every tracked receipt in reconciliationReceipts against its recorded SHA-256 digest, card schema, honesty boundary, and applicable source revision within {verifiedAgainst.tree, verifiedAgainst.verifierFollowUpTree}, while keeping verifiedAgainst.tree anchored to 72304968 for the VF-GM-01 evidenceReceipt binding."
     ],
     "scope": "Mock-contract loopback browser verification references reconciled for VF-GM-01..VF-GM-06 against exact 72304968 (VF-GM-01, VF-GM-05, VF-GM-06 Blink/Gecko and Playwright WebKit 26.5) and follow-up 4308cc50 (independently reviewed VF-GM-02/03/04 offline verifiers). Live backend/OIDC/Storage/Model/PTY API E2E, corporate PKI HTTPS, macOS/iOS Safari, physical 5-node LAN hardware, manual accessibility, hosted per-card CI attestation, full independent card review, and operator rollback acceptance remain open. No card is operationallyAccepted and acceptedCards stays 0."
   },

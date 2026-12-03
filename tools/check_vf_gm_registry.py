@@ -12,10 +12,14 @@ Follows the fail-closed discipline established by tools/check_vf_cl_registry.py:
   acceptance whenever blockers remain open, state != "accepted", or any required
   verification stage is false.
 - Refuses open blockers that reference already-merged pull requests.
-- Enforces candidate-tree provenance (`verifiedAgainst.tree` must be a valid 40-hex
-  commit in git history; if `candidate: true`, `reverifyAt` must be set and fails once
-  the candidate reaches `origin/<reverifyAt>`; if `evidenceReceipt` is declared, it must
-  exist, pass, stay mock-scoped, and match `verifiedAgainst.tree` with a clean checkout).
+- Enforces candidate-tree provenance (`verifiedAgainst.tree` and optional
+  `verifiedAgainst.verifierFollowUpTree` must be valid 40-hex commits in git history;
+  if `candidate: true`, `reverifyAt` must be set and fails once a candidate tree
+  reaches `origin/<reverifyAt>`; if `evidenceReceipt` is declared, it must exist,
+  pass, stay mock-scoped, and match `verifiedAgainst.tree` with a clean checkout; if
+  `reconciliationReceipts` is declared, every registered tracked browser receipt is
+  validated against its recorded SHA-256 digest, card identity, pass/honesty-boundary
+  invariants, and applicable source revision within the legitimate source trees).
 
 Exit codes:
   0: registry matches tree and invariants
@@ -26,6 +30,7 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import subprocess
@@ -38,6 +43,8 @@ DEFAULT_REGISTRY = REPO_ROOT / "docs/vf-gm-task-registry.json"
 DEFAULT_MANIFEST = REPO_ROOT / "docs/vf-gm-registry-manifest.json"
 MANIFEST_SCHEMA = "vf-gm-registry-manifest:1"
 EVIDENCE_SCHEMA = "vf-gm-01-responsive-a11y:1"
+VF_GM_06_EVIDENCE_SCHEMA = "vf-gm-06-strict-csp-browser-matrix-v2"
+MOCK_BROWSER_PASS_STATUS = "PASS_MOCK_CONTRACT_BROWSER_VERIFICATION"
 EXPECTED_CARDS = (
     "VF-GM-01",
     "VF-GM-02",
@@ -45,6 +52,11 @@ EXPECTED_CARDS = (
     "VF-GM-04",
     "VF-GM-05",
     "VF-GM-06",
+)
+CARDS_WITH_HEALTHZ_GUARD = frozenset({"VF-GM-02", "VF-GM-03", "VF-GM-04"})
+RECEIPT_ENTRY_KEYS = frozenset({"path", "trackedBlobSha256", "sourceRevision"})
+CARD_CONTAINER_METADATA_KEYS = frozenset(
+    {"mechanicallyCheckedByRegistryTool", "scope", "offlineVerifierReview"}
 )
 VALID_STATES = frozenset({"planned", "in_progress", "review", "blocked", "accepted"})
 BOOLEAN_FIELDS = (
@@ -54,6 +66,7 @@ BOOLEAN_FIELDS = (
     "operationallyAccepted",
 )
 COMMIT_PATTERN = re.compile(r"^[0-9a-f]{40}$")
+SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 PULL_REQUEST = re.compile(r"(?:\bpr-|#)(\d{1,5})\b")
 CHECK_KINDS = ("references", "absent", "path-exists", "path-absent")
 
@@ -205,7 +218,12 @@ def load_manifest(path: Path, identifiers: list[str]) -> dict[str, Any]:
         if not isinstance(entry, dict):
             raise RegistryUnusable(f"manifest entry for {name} is not an object")
         implied = entry.get("impliesImplemented")
-        if implied is not True and implied is not False and implied is not None and implied != "partial":
+        if (
+            implied is not True
+            and implied is not False
+            and implied is not None
+            and implied != "partial"
+        ):
             raise RegistryUnusable(f"{name}.impliesImplemented is {implied!r}")
         checks = entry.get("checks")
         if not isinstance(checks, list):
@@ -218,14 +236,325 @@ def load_manifest(path: Path, identifiers: list[str]) -> dict[str, Any]:
         if ci_implied is not True and ci_implied is not False and ci_implied is not None:
             raise RegistryUnusable(f"{name}.impliesCiVerified is {ci_implied!r}")
         if ci_implied is None and not str(entry.get("whyCiVerified") or "").strip():
-            raise RegistryUnusable(f"{name} asserts nothing about ciVerified and lacks whyCiVerified")
+            raise RegistryUnusable(
+                f"{name} asserts nothing about ciVerified and lacks whyCiVerified"
+            )
         closed = entry.get("closedBlockers", {})
         if not isinstance(closed, dict):
             raise RegistryUnusable(f"{name}.closedBlockers must be an object")
         forbidden = entry.get("forbiddenBlockers", [])
-        if not isinstance(forbidden, list) or not all(isinstance(v, str) and v.strip() for v in forbidden):
+        if not isinstance(forbidden, list) or not all(
+            isinstance(v, str) and v.strip() for v in forbidden
+        ):
             raise RegistryUnusable(f"{name}.forbiddenBlockers must be a list of strings")
     return manifest
+
+
+def _resolve_repo_path(
+    rel: object,
+    root: Path,
+    label: str,
+    findings: list[str],
+) -> Path | None:
+    if not isinstance(rel, str) or not rel.strip():
+        findings.append(f"{label} must be a non-empty relative path")
+        return None
+    if Path(rel).is_absolute():
+        findings.append(f"{label} escapes repo root: {rel!r}")
+        return None
+    resolved = (root / rel).resolve()
+    try:
+        resolved.relative_to(root.resolve())
+    except ValueError:
+        findings.append(f"{label} escapes repo root: {rel!r}")
+        return None
+    if not resolved.is_file():
+        findings.append(f"{label} file missing: {rel}")
+        return None
+    return resolved
+
+
+def _validate_honesty_boundary(
+    receipt: dict[str, Any],
+    label: str,
+    findings: list[str],
+) -> None:
+    mock_values: list[object] = []
+    real_values: list[object] = []
+
+    if "mockContractOnly" in receipt:
+        mock_values.append(receipt["mockContractOnly"])
+    if "realUserOrHardwareAcceptance" in receipt:
+        real_values.append(receipt["realUserOrHardwareAcceptance"])
+
+    hb = receipt.get("honestyBoundary")
+    if hb is not None:
+        if not isinstance(hb, dict):
+            findings.append(f"{label}: honestyBoundary must be an object")
+        else:
+            if "mockContractOnly" in hb:
+                mock_values.append(hb["mockContractOnly"])
+            if "realUserOrHardwareAcceptance" in hb:
+                real_values.append(hb["realUserOrHardwareAcceptance"])
+
+    if not mock_values or any(v is not True for v in mock_values):
+        findings.append(f"{label}: mockContractOnly must be true")
+    if not real_values or any(v is not False for v in real_values):
+        findings.append(f"{label}: realUserOrHardwareAcceptance must be false")
+
+
+def _extract_reconciliation_entries(
+    cid: str,
+    card_entry: object,
+    findings: list[str],
+) -> list[tuple[str, dict[str, Any]]]:
+    if not isinstance(card_entry, dict):
+        findings.append(f"{cid}: reconciliationReceipts entry must be an object")
+        return []
+    has_direct = any(key in card_entry for key in RECEIPT_ENTRY_KEYS)
+    nested = [(k, v) for k, v in card_entry.items() if isinstance(v, dict)]
+    if has_direct and nested:
+        findings.append(
+            f"{cid}: reconciliationReceipts entry mixes direct receipt fields and nested receipt objects"
+        )
+        return [(cid, card_entry), *((f"{cid}.{k}", v) for k, v in nested)]
+    if has_direct:
+        return [(cid, card_entry)]
+    for key, val in card_entry.items():
+        if not isinstance(val, dict) and key not in CARD_CONTAINER_METADATA_KEYS:
+            findings.append(f"{cid}.{key}: reconciliationReceipts entry must be an object")
+    if nested:
+        return [(f"{cid}.{k}", v) for k, v in nested]
+    findings.append(f"{cid}: reconciliationReceipts entry contains no receipt records")
+    return []
+
+
+def _validate_reconciliation_receipt_entry(
+    *,
+    label: str,
+    cid: str,
+    entry: dict[str, Any],
+    root: Path,
+    primary_tree: str | None,
+    allowed_trees: set[str],
+    evidence_receipt_rel: str | None,
+    seen_paths: dict[Path, str],
+    findings: list[str],
+) -> None:
+    expected_sha = entry.get("trackedBlobSha256")
+    sha_valid = isinstance(expected_sha, str) and bool(SHA256_PATTERN.fullmatch(expected_sha))
+    if not sha_valid:
+        findings.append(
+            f"{label}: trackedBlobSha256 must be a 64-hex lowercase sha256, not {expected_sha!r}"
+        )
+
+    source_artifact_sha = entry.get("sourceArtifactSha256")
+    if source_artifact_sha is not None and (
+        not isinstance(source_artifact_sha, str)
+        or not SHA256_PATTERN.fullmatch(source_artifact_sha)
+    ):
+        findings.append(
+            f"{label}: sourceArtifactSha256 must be a 64-hex lowercase sha256, not {source_artifact_sha!r}"
+        )
+
+    entry_rev = entry.get("sourceRevision")
+    rev_valid = isinstance(entry_rev, str) and bool(COMMIT_PATTERN.fullmatch(entry_rev))
+    if not rev_valid:
+        findings.append(f"{label}: sourceRevision must be a 40-hex commit sha, not {entry_rev!r}")
+    else:
+        if allowed_trees and entry_rev not in allowed_trees:
+            findings.append(
+                f"{label}: recorded sourceRevision ({entry_rev}) is not in allowed verifiedAgainst trees "
+                f"({sorted(allowed_trees)})"
+            )
+        if (
+            cid == "VF-GM-01"
+            and evidence_receipt_rel is not None
+            and primary_tree
+            and entry_rev != primary_tree
+        ):
+            findings.append(
+                f"{label}: recorded sourceRevision ({entry_rev}) must match verifiedAgainst.tree ({primary_tree})"
+            )
+
+    for bool_key, expected_bool in (
+        ("cleanCheckout", True),
+        ("mockContractOnly", True),
+        ("realUserOrHardwareAcceptance", False),
+        ("vfGm06Accepted", False),
+    ):
+        if bool_key in entry and entry[bool_key] is not expected_bool:
+            findings.append(f"{label}: recorded {bool_key} must be {str(expected_bool).lower()}")
+
+    rel_path = entry.get("path")
+    if (
+        cid == "VF-GM-01"
+        and evidence_receipt_rel is not None
+        and isinstance(rel_path, str)
+        and rel_path != evidence_receipt_rel
+    ):
+        findings.append(
+            f"{label}: path ({rel_path!r}) does not match verifiedAgainst.evidenceReceipt ({evidence_receipt_rel!r})"
+        )
+
+    receipt_path = _resolve_repo_path(rel_path, root, f"{label}.path", findings)
+    if receipt_path is None:
+        return
+
+    prior_label = seen_paths.get(receipt_path)
+    if prior_label is not None:
+        findings.append(f"{label}: receipt path {rel_path!r} duplicates slot {prior_label}")
+    else:
+        seen_paths[receipt_path] = label
+
+    actual_sha = hashlib.sha256(receipt_path.read_bytes()).hexdigest()
+    if sha_valid and actual_sha != expected_sha:
+        findings.append(
+            f"{label}: trackedBlobSha256 mismatch for {rel_path!r} "
+            f"(recorded {expected_sha}, actual {actual_sha})"
+        )
+
+    receipt = load_json_strictly(receipt_path, f"reconciliationReceipt {label}")
+
+    prov = receipt.get("provenance")
+    if not isinstance(prov, dict):
+        findings.append(f"{label}: receipt provenance must be an object")
+    else:
+        if prov.get("cleanCheckout") is not True:
+            findings.append(f"{label}: receipt must be captured from a cleanCheckout")
+        receipt_rev = prov.get("sourceRevision")
+        if not isinstance(receipt_rev, str) or not COMMIT_PATTERN.fullmatch(receipt_rev):
+            findings.append(
+                f"{label}: receipt provenance.sourceRevision must be a 40-hex commit sha, not {receipt_rev!r}"
+            )
+        else:
+            if rev_valid and receipt_rev != entry_rev:
+                findings.append(
+                    f"{label}: receipt provenance.sourceRevision ({receipt_rev}) "
+                    f"does not match recorded sourceRevision ({entry_rev})"
+                )
+            if allowed_trees and receipt_rev not in allowed_trees:
+                findings.append(
+                    f"{label}: receipt provenance.sourceRevision ({receipt_rev}) is not in allowed "
+                    f"verifiedAgainst trees ({sorted(allowed_trees)})"
+                )
+            if "sourceRevisionAfter" in prov and prov.get("sourceRevisionAfter") != receipt_rev:
+                findings.append(
+                    f"{label}: receipt provenance.sourceRevisionAfter ({prov.get('sourceRevisionAfter')!r}) "
+                    f"does not match sourceRevision ({receipt_rev!r})"
+                )
+        if "cleanCheckoutBefore" in prov and prov.get("cleanCheckoutBefore") is not True:
+            findings.append(f"{label}: receipt provenance.cleanCheckoutBefore must be true")
+        if "cleanCheckoutAfter" in prov and prov.get("cleanCheckoutAfter") is not True:
+            findings.append(f"{label}: receipt provenance.cleanCheckoutAfter must be true")
+
+    _validate_honesty_boundary(receipt, label, findings)
+
+    if cid == "VF-GM-01":
+        if receipt.get("schemaVersion") != EVIDENCE_SCHEMA:
+            findings.append(f"{label}: receipt schemaVersion must be {EVIDENCE_SCHEMA!r}")
+        if receipt.get("cardId") != "VF-GM-01":
+            findings.append(
+                f"{label}: receipt cardId ({receipt.get('cardId')!r}) must be 'VF-GM-01'"
+            )
+        if receipt.get("status") != "PASS":
+            findings.append(
+                f"{label}: receipt status must be 'PASS', not {receipt.get('status')!r}"
+            )
+        if "pageErrors" in receipt and receipt.get("pageErrors") != []:
+            findings.append(f"{label}: receipt pageErrors must be empty")
+    elif cid in ("VF-GM-02", "VF-GM-03", "VF-GM-04", "VF-GM-05"):
+        schema_ver = receipt.get("schemaVersion")
+        if not isinstance(schema_ver, str) or not schema_ver.strip():
+            findings.append(f"{label}: receipt schemaVersion must be a non-empty string")
+        if receipt.get("cardId") != cid:
+            findings.append(
+                f"{label}: receipt cardId ({receipt.get('cardId')!r}) does not match expected {cid!r}"
+            )
+        if receipt.get("status") != MOCK_BROWSER_PASS_STATUS:
+            findings.append(
+                f"{label}: receipt status must be {MOCK_BROWSER_PASS_STATUS!r}, not {receipt.get('status')!r}"
+            )
+        if receipt.get("pageErrors") != []:
+            findings.append(f"{label}: receipt pageErrors must be an empty list")
+        if cid in CARDS_WITH_HEALTHZ_GUARD:
+            if receipt.get("unexpectedGatewayHealthzRequests") != []:
+                findings.append(
+                    f"{label}: receipt unexpectedGatewayHealthzRequests must be an empty list"
+                )
+        elif (
+            "unexpectedGatewayHealthzRequests" in receipt
+            and receipt.get("unexpectedGatewayHealthzRequests") != []
+        ):
+            findings.append(f"{label}: receipt unexpectedGatewayHealthzRequests must be empty")
+    elif cid == "VF-GM-06":
+        if receipt.get("schemaVersion") != VF_GM_06_EVIDENCE_SCHEMA:
+            findings.append(
+                f"{label}: receipt schemaVersion ({receipt.get('schemaVersion')!r}) must be "
+                f"{VF_GM_06_EVIDENCE_SCHEMA!r}"
+            )
+        hb = receipt.get("honestyBoundary")
+        if not isinstance(hb, dict) or hb.get("vfGm06Accepted") is not False:
+            findings.append(f"{label}: receipt honestyBoundary.vfGm06Accepted must be false")
+        summary = receipt.get("summary")
+        if not isinstance(summary, dict):
+            findings.append(f"{label}: receipt summary must be an object")
+        else:
+            for flag in (
+                "provenanceComplete",
+                "transportLayerPassed",
+                "strictPortalCspAllExecutedBrowsersPassed",
+                "requestedCoverageComplete",
+            ):
+                if summary.get(flag) is not True:
+                    findings.append(f"{label}: receipt summary.{flag} must be true")
+            if summary.get("strictPortalCspBlockingBrowsers") != []:
+                findings.append(
+                    f"{label}: receipt summary.strictPortalCspBlockingBrowsers must be empty"
+                )
+            if "browsers" in entry:
+                if (
+                    not isinstance(entry["browsers"], list)
+                    or summary.get("executedBrowsers") != entry["browsers"]
+                ):
+                    findings.append(
+                        f"{label}: receipt summary.executedBrowsers ({summary.get('executedBrowsers')!r}) "
+                        f"does not match recorded browsers ({entry.get('browsers')!r})"
+                    )
+            if "engineFamilies" in entry:
+                if (
+                    not isinstance(entry["engineFamilies"], list)
+                    or summary.get("executedEngineFamilies") != entry["engineFamilies"]
+                ):
+                    findings.append(
+                        f"{label}: receipt summary.executedEngineFamilies "
+                        f"({summary.get('executedEngineFamilies')!r}) does not match recorded "
+                        f"engineFamilies ({entry.get('engineFamilies')!r})"
+                    )
+            exec_families = summary.get("executedEngineFamilies")
+            if "webkit" in label.lower() and (
+                not isinstance(exec_families, list) or "webkit" not in exec_families
+            ):
+                findings.append(
+                    f"{label}: webkit slot receipt must include 'webkit' in summary.executedEngineFamilies"
+                )
+            if isinstance(exec_families, list) and "webkit" in exec_families:
+                matrix = receipt.get("browserMatrix")
+                wk = matrix.get("webkit") if isinstance(matrix, dict) else None
+                wk_full = wk.get("strictPortalCspFullMatrix") if isinstance(wk, dict) else None
+                wk_tls = (
+                    wk.get("tlsNegativeControlWithoutIgnoreHttpsErrors")
+                    if isinstance(wk, dict)
+                    else None
+                )
+                if not isinstance(wk_full, dict) or wk_full.get("passed") is not True:
+                    findings.append(
+                        f"{label}: webkit strictPortalCspFullMatrix.passed must be true"
+                    )
+                if not isinstance(wk_tls, dict) or wk_tls.get("rejected") is not True:
+                    findings.append(
+                        f"{label}: webkit tlsNegativeControlWithoutIgnoreHttpsErrors.rejected must be true"
+                    )
 
 
 def audit(
@@ -245,7 +574,9 @@ def audit(
     denom = registry.get("acceptanceDenominator")
     accepted_stated = registry.get("acceptedCards")
     if type(denom) is not int or denom != len(EXPECTED_CARDS):
-        findings.append(f"acceptanceDenominator must be integer {len(EXPECTED_CARDS)}, not {denom!r}")
+        findings.append(
+            f"acceptanceDenominator must be integer {len(EXPECTED_CARDS)}, not {denom!r}"
+        )
     if type(accepted_stated) is not int or accepted_stated < 0:
         findings.append(f"acceptedCards must be a non-negative integer, not {accepted_stated!r}")
 
@@ -294,7 +625,9 @@ def audit(
                 findings.append(f"{cid}: {field} must be a boolean, not {card.get(field)!r}")
 
         blockers = card.get("blockers")
-        if not isinstance(blockers, list) or not all(isinstance(b, str) and b.strip() for b in blockers):
+        if not isinstance(blockers, list) or not all(
+            isinstance(b, str) and b.strip() for b in blockers
+        ):
             findings.append(f"{cid}: blockers must be a list of non-empty strings")
             blockers = []
 
@@ -303,7 +636,9 @@ def audit(
             for match in PULL_REQUEST.finditer(blocker):
                 pr_num = int(match.group(1))
                 if pr_num in merged_prs:
-                    findings.append(f"{cid}: open blocker {blocker!r} references already-merged PR #{pr_num}")
+                    findings.append(
+                        f"{cid}: open blocker {blocker!r} references already-merged PR #{pr_num}"
+                    )
 
         # Rule 3: Forbidden blockers cannot reopen; closed blockers must have holding tree checks
         forbidden = set(m_entry.get("forbiddenBlockers", []))
@@ -317,7 +652,9 @@ def audit(
             closed_list = []
         manifest_closed = m_entry.get("closedBlockers", {})
         for closed_entry in closed_list:
-            if not isinstance(closed_entry, dict) or not isinstance(closed_entry.get("blocker"), str):
+            if not isinstance(closed_entry, dict) or not isinstance(
+                closed_entry.get("blocker"), str
+            ):
                 findings.append(f"{cid}: malformed closedBlockers entry")
                 continue
             b_name = closed_entry["blocker"]
@@ -338,7 +675,9 @@ def audit(
                     f"but registry states implemented={impl!r}"
                 )
             elif not all_hold and impl is True:
-                findings.append(f"{cid}: registry states implemented=true but manifest tree checks failed")
+                findings.append(
+                    f"{cid}: registry states implemented=true but manifest tree checks failed"
+                )
 
         # Rule 5: Operational acceptance guard
         if card.get("operationallyAccepted") is True:
@@ -364,73 +703,153 @@ def audit(
         findings.append("verifiedAgainst must be an object")
     else:
         tree = va.get("tree")
-        if not isinstance(tree, str) or not COMMIT_PATTERN.fullmatch(tree):
+        tree_valid = isinstance(tree, str) and bool(COMMIT_PATTERN.fullmatch(tree))
+        allowed_trees: set[str] = set()
+        reverify_at = va.get("reverifyAt")
+        base_tree = va.get("baseTree")
+        tip: str | None = None
+
+        if not tree_valid:
             findings.append(f"verifiedAgainst.tree must be a 40-hex commit sha, not {tree!r}")
-        elif check_git:
-            if not commit_exists(tree, root):
-                findings.append(f"verifiedAgainst.tree {tree} does not exist in this git repository")
-            if va.get("candidate") is True:
-                reverify_at = va.get("reverifyAt")
-                if not isinstance(reverify_at, str) or not reverify_at.strip():
-                    findings.append("verifiedAgainst.candidate=true requires non-empty reverifyAt")
-                else:
-                    tip = remote_tip(reverify_at, root)
-                    base_tree = va.get("baseTree")
-                    if tip and tree != base_tree and ancestry(tree, tip, root) is True:
+        else:
+            allowed_trees.add(tree)
+            if check_git:
+                if not commit_exists(tree, root):
+                    findings.append(
+                        f"verifiedAgainst.tree {tree} does not exist in this git repository"
+                    )
+                if va.get("candidate") is True:
+                    if not isinstance(reverify_at, str) or not reverify_at.strip():
                         findings.append(
-                            f"candidate tree {tree} already reached origin/{reverify_at} ({tip}); "
+                            "verifiedAgainst.candidate=true requires non-empty reverifyAt"
+                        )
+                    else:
+                        tip = remote_tip(reverify_at, root)
+                        if tip and tree != base_tree and ancestry(tree, tip, root) is True:
+                            findings.append(
+                                f"candidate tree {tree} already reached origin/{reverify_at} ({tip}); "
+                                "re-verify and re-record at the landed tree"
+                            )
+
+        follow_up_tree = va.get("verifierFollowUpTree")
+        if follow_up_tree is not None:
+            if not isinstance(follow_up_tree, str) or not COMMIT_PATTERN.fullmatch(follow_up_tree):
+                findings.append(
+                    f"verifiedAgainst.verifierFollowUpTree must be a 40-hex commit sha, not {follow_up_tree!r}"
+                )
+            else:
+                allowed_trees.add(follow_up_tree)
+                if check_git:
+                    if not commit_exists(follow_up_tree, root):
+                        findings.append(
+                            f"verifiedAgainst.verifierFollowUpTree {follow_up_tree} does not exist in this git repository"
+                        )
+                    elif (
+                        tree_valid
+                        and commit_exists(tree, root)
+                        and ancestry(tree, follow_up_tree, root) is not True
+                    ):
+                        findings.append(
+                            f"verifiedAgainst.verifierFollowUpTree {follow_up_tree} is not a descendant of "
+                            f"verifiedAgainst.tree {tree}"
+                        )
+                    if (
+                        va.get("candidate") is True
+                        and isinstance(reverify_at, str)
+                        and reverify_at.strip()
+                        and tip
+                        and follow_up_tree != base_tree
+                        and ancestry(follow_up_tree, tip, root) is True
+                    ):
+                        findings.append(
+                            f"candidate follow-up tree {follow_up_tree} already reached origin/{reverify_at} ({tip}); "
                             "re-verify and re-record at the landed tree"
                         )
 
         receipt_rel = va.get("evidenceReceipt")
         if receipt_rel is not None:
-            if not isinstance(receipt_rel, str) or not receipt_rel.strip():
-                findings.append("verifiedAgainst.evidenceReceipt must be a non-empty relative path")
+            receipt_path = _resolve_repo_path(receipt_rel, root, "evidenceReceipt", findings)
+            if receipt_path is not None:
+                receipt = load_json_strictly(receipt_path, "evidenceReceipt")
+                if receipt.get("schemaVersion") != EVIDENCE_SCHEMA:
+                    findings.append(f"evidenceReceipt.schemaVersion must be {EVIDENCE_SCHEMA!r}")
+                if receipt.get("cardId") != "VF-GM-01":
+                    findings.append("evidenceReceipt.cardId must be 'VF-GM-01'")
+                if receipt.get("status") != "PASS":
+                    findings.append(
+                        f"evidenceReceipt.status must be 'PASS', not {receipt.get('status')!r}"
+                    )
+                if receipt.get("mockContractOnly") is not True:
+                    findings.append("evidenceReceipt.mockContractOnly must be true")
+                if receipt.get("realUserOrHardwareAcceptance") is not False:
+                    findings.append("evidenceReceipt.realUserOrHardwareAcceptance must be false")
+                prov = receipt.get("provenance")
+                if not isinstance(prov, dict):
+                    findings.append("evidenceReceipt.provenance must be an object")
+                else:
+                    if prov.get("sourceRevision") != tree:
+                        findings.append(
+                            f"evidenceReceipt sourceRevision ({prov.get('sourceRevision')!r}) "
+                            f"does not match verifiedAgainst.tree ({tree!r})"
+                        )
+                    if prov.get("cleanCheckout") is not True:
+                        findings.append("evidenceReceipt must be captured from a cleanCheckout")
+
+        reconciliation = va.get("reconciliationReceipts")
+        if reconciliation is not None:
+            if not isinstance(reconciliation, dict) or not reconciliation:
+                findings.append("verifiedAgainst.reconciliationReceipts must be a non-empty object")
             else:
-                receipt_path = (root / receipt_rel).resolve()
-                try:
-                    receipt_path.relative_to(root.resolve())
-                except ValueError:
-                    findings.append(f"evidenceReceipt escapes repo root: {receipt_rel!r}")
-                    receipt_path = None
-                if receipt_path is not None:
-                    if not receipt_path.is_file():
-                        findings.append(f"evidenceReceipt file missing: {receipt_rel}")
-                    else:
-                        receipt = load_json_strictly(receipt_path, "evidenceReceipt")
-                        if receipt.get("schemaVersion") != EVIDENCE_SCHEMA:
-                            findings.append(
-                                f"evidenceReceipt.schemaVersion must be {EVIDENCE_SCHEMA!r}"
-                            )
-                        if receipt.get("cardId") != "VF-GM-01":
-                            findings.append("evidenceReceipt.cardId must be 'VF-GM-01'")
-                        if receipt.get("status") != "PASS":
-                            findings.append(f"evidenceReceipt.status must be 'PASS', not {receipt.get('status')!r}")
-                        if receipt.get("mockContractOnly") is not True:
-                            findings.append("evidenceReceipt.mockContractOnly must be true")
-                        if receipt.get("realUserOrHardwareAcceptance") is not False:
-                            findings.append("evidenceReceipt.realUserOrHardwareAcceptance must be false")
-                        prov = receipt.get("provenance")
-                        if not isinstance(prov, dict):
-                            findings.append("evidenceReceipt.provenance must be an object")
-                        else:
-                            if prov.get("sourceRevision") != tree:
-                                findings.append(
-                                    f"evidenceReceipt sourceRevision ({prov.get('sourceRevision')!r}) "
-                                    f"does not match verifiedAgainst.tree ({tree!r})"
-                                )
-                            if prov.get("cleanCheckout") is not True:
-                                findings.append("evidenceReceipt must be captured from a cleanCheckout")
+                unknown_cards = sorted(set(reconciliation.keys()) - set(EXPECTED_CARDS))
+                if unknown_cards:
+                    findings.append(
+                        f"verifiedAgainst.reconciliationReceipts contains unknown cards: {', '.join(unknown_cards)}"
+                    )
+                for card in cards:
+                    if (
+                        isinstance(card, dict)
+                        and card.get("id") in EXPECTED_CARDS
+                        and card.get("locallyVerified") is True
+                        and card["id"] not in reconciliation
+                    ):
+                        findings.append(
+                            f"{card['id']}: locallyVerified=true but missing from "
+                            "verifiedAgainst.reconciliationReceipts"
+                        )
+                seen_paths: dict[Path, str] = {}
+                for cid in EXPECTED_CARDS:
+                    if cid not in reconciliation:
+                        continue
+                    for label, entry in _extract_reconciliation_entries(
+                        cid, reconciliation[cid], findings
+                    ):
+                        _validate_reconciliation_receipt_entry(
+                            label=label,
+                            cid=cid,
+                            entry=entry,
+                            root=root,
+                            primary_tree=tree if tree_valid else None,
+                            allowed_trees=allowed_trees,
+                            evidence_receipt_rel=(
+                                receipt_rel if isinstance(receipt_rel, str) else None
+                            ),
+                            seen_paths=seen_paths,
+                            findings=findings,
+                        )
 
     return findings
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Validate docs/vf-gm-task-registry.json against the tree")
+    parser = argparse.ArgumentParser(
+        description="Validate docs/vf-gm-task-registry.json against the tree"
+    )
     parser.add_argument("--registry", type=Path, default=DEFAULT_REGISTRY)
     parser.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
     parser.add_argument("--root", type=Path, default=REPO_ROOT)
-    parser.add_argument("--no-git", action="store_true", help="Skip git ancestry/PR checks (unit testing only)")
+    parser.add_argument(
+        "--no-git", action="store_true", help="Skip git ancestry/PR checks (unit testing only)"
+    )
     args = parser.parse_args()
 
     try:
@@ -450,7 +869,9 @@ def main() -> int:
             print(f"DRIFT: {item}", file=sys.stderr)
         return 1
 
-    print(f"PASS: VF-GM registry verified ({len(EXPECTED_CARDS)} cards, acceptedCards={registry['acceptedCards']})")
+    print(
+        f"PASS: VF-GM registry verified ({len(EXPECTED_CARDS)} cards, acceptedCards={registry['acceptedCards']})"
+    )
     return 0
 
 
