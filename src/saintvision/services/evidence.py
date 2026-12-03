@@ -358,10 +358,10 @@ def _resolve_system_authority_in_tx(session: Session) -> _VerifiedOutboxAuthorit
         )
     bound_tenant = _extract_role_bound_tenant(row["role_settings"] or ())
     exists = session.execute(
-        text("SELECT 1 FROM public.tenants WHERE tenant_id = :tenant_id"),
+        text("SELECT public.outbox_operator_tenant_exists(:tenant_id)"),
         {"tenant_id": bound_tenant},
-    ).scalar_one_or_none()
-    if exists is None:
+    ).scalar_one()
+    if not exists:
         raise InvError(
             AUTH_TENANT_SCOPE,
             "system database role tenant binding does not match an existing tenant",
