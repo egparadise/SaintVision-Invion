@@ -665,7 +665,7 @@ def test_the_0069_downgrade_refuses_while_a_claim_exists_and_otherwise_round_tri
             )
         ).all()
         assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == (
-            "0070_outbox_operator_tenant"
+            "0071_outbox_failure_journal"
         )
     assert after == before
 
