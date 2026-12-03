@@ -81,7 +81,7 @@ def audit(dsn: str) -> list[dict]:
                 problems.append("runtime_role_bypasses_rls")
             schemas = conn.execute(
                 "SELECT nspname FROM pg_catalog.pg_namespace WHERE "
-                "nspname IN ('public','inv','pg_catalog') AND "
+                "nspname IN ('public','inv','o6','pg_catalog') AND "
                 "pg_catalog.has_schema_privilege(%s,oid,'CREATE')",
                 (role["oid"],),
             ).fetchall()
@@ -103,6 +103,8 @@ def audit(dsn: str) -> list[dict]:
             else:
                 if digest != spec["definitionSHA256"]:
                     problems.append("definition_differs_from_policy")
+                if "owner" in spec and row["owner"] != spec["owner"]:
+                    problems.append("owner_differs_from_policy")
                 grants = row["execute_grants"]
                 if sorted(g["role"] for g in grants) != sorted(spec["executeRoles"]) or any(
                     g["grantable"] for g in grants

@@ -141,6 +141,13 @@ def test_audit_events_rls_is_enabled_forced_and_policed(app_engine, migrated):
                 "ORDER BY policyname"
             )
         ).mappings().all()
+        guard_columns = connection.execute(
+            text(
+                "SELECT attname FROM pg_catalog.pg_attribute "
+                "WHERE attrelid='public.audit_events'::regclass AND attnum>0 AND NOT attisdropped "
+                "AND has_column_privilege('inv_o6_guard',attrelid,attnum,'SELECT') ORDER BY attname"
+            )
+        ).scalars().all()
         retired_reader = connection.execute(
             text(
                 "SELECT has_table_privilege(:role, 'public.audit_events', 'SELECT') AS table_select, "
@@ -154,8 +161,11 @@ def test_audit_events_rls_is_enabled_forced_and_policed(app_engine, migrated):
         ("audit_events_tenant_isolation", "ALL"),
         ("cancel_bridge_audit_append", "INSERT"),
         ("cancel_bridge_audit_read", "SELECT"),
+        ("o6_audit_scope", "ALL"),
     ]
+    assert guard_columns == ["event_id", "occurred_at", "tenant_id"]
     by_name = {p["policyname"]: p["roles"] for p in policies}
+    assert by_name["o6_audit_scope"] == "{inv_o6_guard}"
     assert WRITER_ROLE in by_name["audit_events_denial_append"]
     assert APP_ROLE in by_name["audit_events_tenant_isolation"]
     assert BRIDGE_ROLE in by_name["cancel_bridge_audit_append"]

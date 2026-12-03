@@ -140,6 +140,16 @@ def test_setting_text_or_unused_lookup_does_not_prove_binding(postgres, body):
             "execute_grants_differ_from_policy",
         ),
         (
+            "ALTER FUNCTION o6.capture() OWNER TO CURRENT_USER",
+            "ALTER FUNCTION o6.capture() OWNER TO inv_o6_guard",
+            "owner_differs_from_policy",
+        ),
+        (
+            "GRANT CREATE ON SCHEMA o6 TO inv_app",
+            "REVOKE CREATE ON SCHEMA o6 FROM inv_app",
+            "runtime_can_create_in_trusted_schema",
+        ),
+        (
             "GRANT CREATE ON SCHEMA public TO inv_app",
             "REVOKE CREATE ON SCHEMA public FROM inv_app",
             "runtime_can_create_in_trusted_schema",

@@ -4,6 +4,10 @@
   "definerPolicySignatures": [
     "inv.append_first_workspace_intent(text, text, jsonb, text, text, text, bigint)",
     "inv.append_first_workspace_run(text, text, text, text, bigint, bigint, text, text)",
+    "o6.capture()",
+    "o6.current_episode(uuid, text)",
+    "o6.dispose(uuid, text, uuid, uuid, text, text)",
+    "o6.window_summary(uuid, timestamp with time zone, timestamp with time zone, boolean)",
     "public.apply_capability_offer(uuid, character, character, bigint)",
     "public.apply_resource_offer(uuid, character, text, bigint)",
     "public.business_admin_allowed(uuid, text, text)",

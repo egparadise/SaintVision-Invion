@@ -259,7 +259,7 @@ def test_the_definer_policy_pins_exactly_this_revisions_reader():
     assert entry["definitionSHA256"] == M.reader_definition_sha256() == hashlib.sha256(M.reader_definition().encode()).hexdigest()
     assert entry["executeRoles"] == ["inv_app"] and entry["kind"] == "tenant-bound"
     # The policy revision follows the graph head; 0058 preserves the older reader.
-    assert policy["revision"] == "0070_outbox_operator_tenant"
+    assert policy["revision"] == "0071_outbox_failure_journal"
 
 
 def test_the_rendered_definition_follows_the_shape_postgresql_uses_for_0044():

@@ -788,6 +788,7 @@ def test_p95_success_only_population_is_invalid(allowlist):
     [
         ("runtime_role_bypasses_rls", tool.Verdict.MEASURED_FAIL),
         ("definition_differs_from_policy", tool.Verdict.MEASURED_FAIL),
+        ("owner_differs_from_policy", tool.Verdict.MEASURED_FAIL),
         ("migration_revision_mismatch", tool.Verdict.INVALID_RUN),
         ("runtime_role_missing", tool.Verdict.NOT_OBSERVED),
         ("unknown_problem", tool.Verdict.INVALID_RUN),

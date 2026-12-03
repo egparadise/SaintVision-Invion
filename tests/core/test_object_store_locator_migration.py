@@ -187,4 +187,4 @@ def test_definer_policy_tracks_object_store_locator_head_without_catalog_drift()
     policy = json.loads(
         (ROOT / "tools/definer-policy.json").read_text(encoding="utf-8")
     )
-    assert policy["revision"] == chain()[-1].revision == "0070_outbox_operator_tenant"
+    assert policy["revision"] == chain()[-1].revision == "0071_outbox_failure_journal"

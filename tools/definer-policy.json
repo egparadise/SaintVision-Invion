@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "revision": "0070_outbox_operator_tenant",
+  "revision": "0071_outbox_failure_journal",
   "referenceSource": "1e8baf045c5a554209aaef601ae4883b64da50a7",
   "scope": "Exact catalogue definitions and execute grants; runtime authorization tests remain required",
   "functions": {
@@ -125,6 +125,40 @@
       ],
       "kind": "tenant-bound",
       "sourceMigrationSHA256": "8b79f55289661d7590dbe24e60d60d319360e7fcaf35454fe21c722fe11905d3"
+    },
+    "o6.capture()": {
+      "definitionSHA256": "502f9a20f7c7166e4d19ac5b543fe8ac4c71dd73f678019a2b86ce5c3ec47537",
+      "executeRoles": [],
+      "owner": "inv_o6_guard",
+      "kind": "outbox-trigger",
+      "sourceMigrationSHA256": "45c826fe7530526aa41be11d0a8c7f5a3cf4a3e529ae9d47cafcbba7c96c366d"
+    },
+    "o6.current_episode(uuid, text)": {
+      "definitionSHA256": "363be4ffb708492b7fec6f223ce8804d3bb1dd49321979ee188aa5b2acdbbdd0",
+      "executeRoles": [
+        "inv_o6_command"
+      ],
+      "owner": "inv_o6_guard",
+      "kind": "tenant-bound-episode",
+      "sourceMigrationSHA256": "45c826fe7530526aa41be11d0a8c7f5a3cf4a3e529ae9d47cafcbba7c96c366d"
+    },
+    "o6.dispose(uuid, text, uuid, uuid, text, text)": {
+      "definitionSHA256": "56d290d6b769a0168362cdba82fa475235043dd363783ba8e1049fe13ea74618",
+      "executeRoles": [
+        "inv_o6_command"
+      ],
+      "owner": "inv_o6_guard",
+      "kind": "tenant-bound-disposition",
+      "sourceMigrationSHA256": "45c826fe7530526aa41be11d0a8c7f5a3cf4a3e529ae9d47cafcbba7c96c366d"
+    },
+    "o6.window_summary(uuid, timestamp with time zone, timestamp with time zone, boolean)": {
+      "definitionSHA256": "715618bbe93ead28ae25c8eddae5c4eef48cb65c61b0a50ed52d5b9d1cb42dcf",
+      "executeRoles": [
+        "inv_o6_reader"
+      ],
+      "owner": "inv_o6_guard",
+      "kind": "tenant-bound-aggregate",
+      "sourceMigrationSHA256": "45c826fe7530526aa41be11d0a8c7f5a3cf4a3e529ae9d47cafcbba7c96c366d"
     }
   }
 }

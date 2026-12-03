@@ -2,11 +2,15 @@
   "schemaVersion": "1.0.0",
   "verifiedAt": "2026-11-07T19:48:57+09:00",
   "definerReview": {
-    "policyRevision": "0070_outbox_operator_tenant",
-    "reviewDocument": "docs/vault/30_Development/Evidence/fleet5-20261105-root/first-workspace-ac11-catalogue-delta-r1/root-architecture-decision.md",
+    "policyRevision": "0071_outbox_failure_journal",
+    "reviewDocument": "docs/vault/30_Development/Evidence/0071-o6-definer-policy-review.md",
     "signatures": [
       "inv.append_first_workspace_intent(text, text, jsonb, text, text, text, bigint)",
       "inv.append_first_workspace_run(text, text, text, text, bigint, bigint, text, text)",
+      "o6.capture()",
+      "o6.current_episode(uuid, text)",
+      "o6.dispose(uuid, text, uuid, uuid, text, text)",
+      "o6.window_summary(uuid, timestamp with time zone, timestamp with time zone, boolean)",
       "public.apply_capability_offer(uuid, character, character, bigint)",
       "public.apply_resource_offer(uuid, character, text, bigint)",
       "public.business_admin_allowed(uuid, text, text)",

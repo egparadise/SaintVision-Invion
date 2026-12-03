@@ -39,8 +39,8 @@ DEFAULT_ALLOWLIST = (
 )
 TARGET_REGISTRY_PATH = "docs/vault/30_Development/Evidence/s11-ac11-target-registry-v0.json"
 TARGET_REGISTRY_BLOB = "99560b7a7621fc2b30cd3c02a12361afeb176637"
-ALLOWLIST_BLOB = "d1b27c580cc2ab2b878027b55ba70ed9c9b20175"
-ALLOWLIST_CANONICAL_SHA256 = "40166c5bcf386cba04790f871584478857058dadc8e0be90901c2ac7461a9702"
+ALLOWLIST_BLOB = "af50fd1930ac13e2b5506d33493043a6246be795"
+ALLOWLIST_CANONICAL_SHA256 = "ad3463a52b7a5d8eb202b126356eaca5928834de816647d978fc1136c31cf766"
 SCAN_ALLOWLIST_REPO_PATH = (
     "docs/vault/30_Development/Evidence/s11-security-dependency-sast-allowlist-v1.json"
 )
@@ -88,8 +88,8 @@ SCAN_FRESHNESS = timedelta(days=30)
 PIN_RE = re.compile(r"^([A-Za-z0-9_.-]+)(?:\[[^\]]+\])?==([^\s;]+)$")
 
 DEFINER_FILES = [
-    {"path": "tools/check_definer_functions.py", "blob": "5831f8d8806900146add2e5e7b51b934dced3952"},
-    {"path": "tools/definer-policy.json", "blob": "ec112e0543ed1b01662b141db47ed9fb2e462c92"},
+    {"path": "tools/check_definer_functions.py", "blob": "bee83d8224e5270bcc3d78e454df2223a5f25539"},
+    {"path": "tools/definer-policy.json", "blob": "26e9e8a0e70e585e10a3aed2ec788658995fe56c"},
 ]
 RLS_FILES = [
     {"path": "tools/collect_rls_evidence.py", "blob": "bd14e3d77d57d6d506dc785d376ccb6da4600545"},
@@ -116,6 +116,7 @@ DEFINER_CRITICAL = {
 }
 DEFINER_HIGH = {
     "definition_differs_from_policy",
+    "owner_differs_from_policy",
     "execute_grants_differ_from_policy",
     "expected_privileged_function_missing",
 }
@@ -533,7 +534,7 @@ def evaluate_definer(report: dict[str, Any], allowlist: dict[str, Any]) -> Verdi
     if exit_code not in (0, 1) or not isinstance(findings, list):
         return Verdict.INVALID_RUN
     expected = set(allowlist.get("definerPolicySignatures", []))
-    if len(expected) != 17:
+    if len(expected) != 21:
         return Verdict.INVALID_RUN
     seen: set[str] = set()
     problems: list[str] = []
@@ -607,11 +608,11 @@ def validate_allowlist(allowlist: Any) -> None:
     signatures = allowlist["definerPolicySignatures"]
     if (
         not isinstance(signatures, list)
-        or len(signatures) != 17
+        or len(signatures) != 21
         or len(set(signatures)) != len(signatures)
         or any(not isinstance(item, str) or not item for item in signatures)
     ):
-        raise ValueError("definerPolicySignatures must contain 17 unique signatures")
+        raise ValueError("definerPolicySignatures must contain 21 unique signatures")
     vf = allowlist["secVf001"]
     vf_keys = {
         "runner", "workflow", "nodeDependencyResolver", "testFiles", "requiredNodeIds",
