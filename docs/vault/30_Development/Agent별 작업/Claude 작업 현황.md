@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.196"
+version: "1.2.197"
 status: "review"
 author: "Claude"
-updated: "2026-12-03T09:10:38+09:00"
+updated: "2026-12-03T10:37:33+09:00"
 
 
 
@@ -12,6 +12,35 @@ updated: "2026-12-03T09:10:38+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-03 core outbox claim identity fencing a622a064 (Claude 직접 기록)
+
+- **작업** (task_8a804255a78c): 0209d7c8을 그대로 두고, 그 위 a622a064에서 claim과 settlement를 함께 고쳤다.
+- **수정**:
+  - 가역 migration `0068_outbox_publish_claims`가 `outbox_events`에 nullable `publish_claim_id`·`publish_claimed_at`을 더한다.
+    - check 두 개를 둔다: 두 컬럼은 함께 설정되고, claim은 pending 행에만 있다.
+    - 기존 행은 NULL로 유효하다.
+    - downgrade는 claim된 행이 있으면 행 id를 밝히고 거부한다.
+  - `claim_pending_events`는 행마다 새 token을 준다. lease는 300초이고 SKIP LOCKED를 쓴다.
+  - `mark_published`·`mark_publish_failed`는 그 token을 요구한다. 단일 UPDATE가 token을 확인하고 같은 문장에서 지운다.
+    - stale·중복·대체된 보고는 아무것도 바꾸지 않는다.
+    - 주차 행 publish는 계속 409다.
+  - O6 requeue도 claim을 지워 이전 token을 모두 무효로 만든다. audit detail은 그대로다.
+- **head 이동**:
+  - e7cb5beb 선례에 따라 definer-policy revision, reviewed source policyRevision, aggregator blob pin, fixture manifest(PRESERVED), head pin을 함께 옮겼다.
+  - recovery preflight SCHEMA도 0068로 옮겼다. 이 SCHEMA 이동과 policyRevision 변경은 아직 검토받지 않았다.
+- **검증 증거**:
+  - 일회용 loopback PostgreSQL 16.9(Docker 미사용)에서 새 시험 14건을 돌렸다. 범위는 fresh claim 전후의 stale 성공·실패, 중복·동시 보고, 동시 claim 분리, 실제 재시도, rollback, requeue, check, downgrade round trip이다.
+  - 정확한 revision에서:
+    - 관련 suite 294 통과, skip 0. release acceptance 시간대 실패 1건은 base에서도 똑같이 난다.
+    - recovery pin 11 통과, offline 415 통과.
+  - mutant 18/18 kill.
+  - harness run 47011789994는 취소했다.
+- **남은 것**:
+  - broker 선택과 운영은 열어 둔다.
+  - 병렬 `0068_first_workspace_intent`와는 번호 조정이 필요하다.
+  - base에서부터 실패하던 tenants 시험은 손대지 않았다.
+- **다음 첫 행동/담당**: Codex가 a622a064를 독립 재검토한다. merge·배포·hosted 실행은 하지 않았다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-03 core outbox settlement 결함 3건 수정 0209d7c8 (Claude 직접 기록)
 
