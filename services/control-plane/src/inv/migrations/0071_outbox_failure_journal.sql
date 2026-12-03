@@ -4,14 +4,14 @@ DO $roles$
 DECLARE r text;
 BEGIN
     FOREACH r IN ARRAY ARRAY['inv_o6_guard','inv_o6_command','inv_o6_reader'] LOOP
-        IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname=r) THEN
+        IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname=r) THEN
             EXECUTE format('CREATE ROLE %I NOLOGIN NOINHERIT', r);
         END IF;
-        IF EXISTS (SELECT FROM pg_roles WHERE rolname=r AND
+        IF EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname=r AND
                    (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls OR rolcanlogin))
-           OR pg_has_role('inv_app',r,'MEMBER') OR pg_has_role('inv_kernel',r,'MEMBER')
-           OR EXISTS (SELECT FROM pg_auth_members WHERE member=r::regrole)
-           OR (r='inv_o6_guard' AND EXISTS (SELECT FROM pg_auth_members WHERE roleid=r::regrole))
+           OR pg_catalog.pg_has_role('inv_app',r,'MEMBER') OR pg_catalog.pg_has_role('inv_kernel',r,'MEMBER')
+           OR EXISTS (SELECT FROM pg_catalog.pg_auth_members WHERE member=r::pg_catalog.regrole)
+           OR (r='inv_o6_guard' AND EXISTS (SELECT FROM pg_catalog.pg_auth_members WHERE roleid=r::pg_catalog.regrole))
         THEN RAISE EXCEPTION 'unsafe existing O6 role'; END IF;
     END LOOP;
 END $roles$;
@@ -52,7 +52,7 @@ GRANT SELECT ON o6.login_binding,o6.coverage,o6.journal TO inv_o6_guard;
 GRANT INSERT ON o6.journal TO inv_o6_guard;
 GRANT UPDATE ON o6.coverage TO inv_o6_guard;
 CREATE FUNCTION o6.assign_episode() RETURNS trigger
-LANGUAGE plpgsql SET search_path=pg_catalog AS $f$
+LANGUAGE plpgsql SET search_path=pg_catalog, pg_temp AS $f$
 BEGIN
     IF TG_OP='UPDATE' AND (OLD.tenant_id,OLD.outbox_id,OLD.event_id) IS DISTINCT FROM
                            (NEW.tenant_id,NEW.outbox_id,NEW.event_id) THEN
@@ -66,19 +66,19 @@ BEGIN
     RETURN NEW;
 END $f$;
 CREATE FUNCTION o6.capture() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $f$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog, pg_temp AS $f$
 
 BEGIN
-    IF TG_RELID <> 'public.outbox_events'::regclass THEN RAISE EXCEPTION 'invalid source'; END IF;
+    IF TG_RELID <> 'public.outbox_events'::pg_catalog.regclass THEN RAISE EXCEPTION 'invalid source'; END IF;
     IF TG_OP='TRUNCATE' THEN
         -- A truncate is a coverage discontinuity. All earlier starts are incomplete.
-        PERFORM pg_advisory_xact_lock(hashtextextended('o6:coverage',0));
+        PERFORM pg_catalog.pg_advisory_xact_lock(hashtextextended('o6:coverage',0));
         UPDATE o6.coverage SET started_at=clock_timestamp();
         RETURN NULL;
     END IF;
     IF TG_OP='DELETE' OR (TG_OP='UPDATE' AND OLD.status='failed' AND NEW.status<>'failed') THEN
         IF OLD.status='failed' THEN
-            PERFORM pg_advisory_xact_lock_shared(hashtextextended('o6:'||OLD.tenant_id,0));
+            PERFORM pg_catalog.pg_advisory_xact_lock_shared(hashtextextended('o6:'||OLD.tenant_id,0));
             INSERT INTO o6.journal(episode,tenant_id,outbox_id,event_id,kind)
             VALUES (OLD.failure_episode,OLD.tenant_id,OLD.outbox_id,OLD.event_id,
                     CASE WHEN TG_OP='DELETE' THEN 'delete' ELSE 'exit' END);
@@ -86,7 +86,7 @@ BEGIN
         IF TG_OP='DELETE' THEN RETURN OLD; END IF;
     END IF;
     IF NEW.status='failed' AND (TG_OP='INSERT' OR OLD.status<>'failed') THEN
-        PERFORM pg_advisory_xact_lock_shared(hashtextextended('o6:'||NEW.tenant_id,0));
+        PERFORM pg_catalog.pg_advisory_xact_lock_shared(hashtextextended('o6:'||NEW.tenant_id,0));
         INSERT INTO o6.journal(episode,tenant_id,outbox_id,event_id,kind)
         VALUES (NEW.failure_episode,NEW.tenant_id,NEW.outbox_id,NEW.event_id,'failed');
     END IF;
@@ -110,31 +110,31 @@ GRANT INSERT, SELECT (event_id,occurred_at,tenant_id) ON public.audit_events TO 
 GRANT SELECT, INSERT, UPDATE (request_sha256,response_body,expires_at)
     ON public.idempotency_records TO inv_o6_guard;
 CREATE POLICY o6_outbox_scope ON public.outbox_events TO inv_o6_guard
-    USING (tenant_id=(SELECT tenant_id FROM o6.login_binding WHERE login_oid=session_user::regrole AND login_name=session_user AND purpose='command'));
+    USING (tenant_id=(SELECT tenant_id FROM o6.login_binding WHERE login_oid=session_user::pg_catalog.regrole AND login_name=session_user AND purpose='command'));
 CREATE POLICY o6_idempotency_scope ON public.idempotency_records TO inv_o6_guard
-    USING (tenant_id=(SELECT tenant_id FROM o6.login_binding WHERE login_oid=session_user::regrole AND login_name=session_user AND purpose='command'));
+    USING (tenant_id=(SELECT tenant_id FROM o6.login_binding WHERE login_oid=session_user::pg_catalog.regrole AND login_name=session_user AND purpose='command'));
 CREATE POLICY o6_audit_scope ON public.audit_events TO inv_o6_guard
-    USING (tenant_id=(SELECT tenant_id FROM o6.login_binding WHERE login_oid=session_user::regrole AND login_name=session_user));
+    USING (tenant_id=(SELECT tenant_id FROM o6.login_binding WHERE login_oid=session_user::pg_catalog.regrole AND login_name=session_user));
 
 CREATE FUNCTION o6.require_binding(t uuid, use_for text) RETURNS void
-LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $f$
+LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog, pg_temp AS $f$
 BEGIN
-    IF NOT EXISTS (SELECT FROM o6.login_binding WHERE login_oid=session_user::regrole
+    IF NOT EXISTS (SELECT FROM o6.login_binding WHERE login_oid=session_user::pg_catalog.regrole
                    AND login_name=session_user AND tenant_id=t AND purpose=use_for)
     THEN RAISE insufficient_privilege USING MESSAGE='O6 tenant authorization required'; END IF;
     IF EXISTS (
-        SELECT FROM pg_roles r WHERE pg_has_role(session_user,r.oid,'MEMBER') AND (
+        SELECT FROM pg_catalog.pg_roles r WHERE pg_catalog.pg_has_role(session_user,r.oid,'MEMBER') AND (
             r.rolsuper OR r.rolcreaterole OR r.rolbypassrls OR
-            has_schema_privilege(r.oid,'o6','CREATE') OR
-            has_any_column_privilege(r.oid,'o6.login_binding','INSERT, UPDATE') OR
-            has_table_privilege(r.oid,'o6.login_binding','DELETE, TRUNCATE') OR
-            has_any_column_privilege(r.oid,'o6.coverage','INSERT, UPDATE') OR
-            has_table_privilege(r.oid,'o6.coverage','DELETE, TRUNCATE') OR
-            has_any_column_privilege(r.oid,'public.outbox_events','INSERT, UPDATE') OR
-            has_table_privilege(r.oid,'public.outbox_events','DELETE, TRUNCATE, TRIGGER') OR
-            has_any_column_privilege(r.oid,'o6.journal','INSERT, UPDATE') OR
-            has_table_privilege(r.oid,'o6.journal','DELETE, TRUNCATE') OR
-            has_any_column_privilege(r.oid,'public.audit_events','SELECT, INSERT')
+            pg_catalog.has_schema_privilege(r.oid,'o6','CREATE') OR
+            pg_catalog.has_any_column_privilege(r.oid,'o6.login_binding','INSERT, UPDATE') OR
+            pg_catalog.has_table_privilege(r.oid,'o6.login_binding','DELETE, TRUNCATE') OR
+            pg_catalog.has_any_column_privilege(r.oid,'o6.coverage','INSERT, UPDATE') OR
+            pg_catalog.has_table_privilege(r.oid,'o6.coverage','DELETE, TRUNCATE') OR
+            pg_catalog.has_any_column_privilege(r.oid,'public.outbox_events','INSERT, UPDATE') OR
+            pg_catalog.has_table_privilege(r.oid,'public.outbox_events','DELETE, TRUNCATE, TRIGGER') OR
+            pg_catalog.has_any_column_privilege(r.oid,'o6.journal','INSERT, UPDATE') OR
+            pg_catalog.has_table_privilege(r.oid,'o6.journal','DELETE, TRUNCATE') OR
+            pg_catalog.has_any_column_privilege(r.oid,'public.audit_events','SELECT, INSERT')
         )
     ) THEN RAISE insufficient_privilege USING MESSAGE='O6 login has incompatible direct privileges'; END IF;
 END $f$;
@@ -142,7 +142,7 @@ END $f$;
 -- Match saintvision.ids: a 48-bit millisecond clock and 80 random bits
 -- encoded as 26 uppercase Crockford base32 characters.
 CREATE FUNCTION o6.new_ulid() RETURNS text
-LANGUAGE plpgsql VOLATILE SET search_path=pg_catalog AS $f$
+LANGUAGE plpgsql VOLATILE SET search_path=pg_catalog, pg_temp AS $f$
 DECLARE
     random_hex text := replace(gen_random_uuid()::text,'-','');
     bits bit(130);
@@ -161,7 +161,7 @@ END $f$;
 -- actor, tenant, outbox, exact episode, disposition and reason on every replay.
 CREATE FUNCTION o6.dispose(t uuid, row_id text, expected_episode uuid, request uuid,
                            decision text, cause text) RETURNS text
-LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog SET lock_timeout='5s' AS $f$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog, pg_temp SET lock_timeout='5s' AS $f$
 DECLARE
     prior o6.journal%ROWTYPE; event text; live_episode uuid; audit text;
     at_time timestamptz; digest bytea; state_key text; cycle int; terminal boolean;
@@ -171,11 +171,11 @@ BEGIN
        decision NOT IN ('requeue','discard') OR cause IS NULL OR length(cause)>500 OR
        (decision='discard' AND btrim(cause)='') THEN RAISE EXCEPTION 'invalid O6 request'; END IF;
     digest := sha256(convert_to(jsonb_build_array(row_id,expected_episode,decision,cause)::text,'UTF8'));
-    PERFORM pg_advisory_xact_lock_shared(hashtextextended('o6:'||t,0));
-    PERFORM pg_advisory_xact_lock(hashtextextended('o6-request:'||t||request,0));
+    PERFORM pg_catalog.pg_advisory_xact_lock_shared(hashtextextended('o6:'||t,0));
+    PERFORM pg_catalog.pg_advisory_xact_lock(hashtextextended('o6-request:'||t||request,0));
     SELECT * INTO prior FROM o6.journal WHERE tenant_id=t AND request_id=request;
     IF FOUND THEN
-        IF prior.request_hash<>digest OR prior.login_oid<>session_user::regrole THEN
+        IF prior.request_hash<>digest OR prior.login_oid<>session_user::pg_catalog.regrole THEN
             RAISE EXCEPTION 'O6 request conflict'; END IF;
         RETURN prior.audit_id;
     END IF;
@@ -197,7 +197,7 @@ BEGIN
     VALUES (audit,at_time,t,'system','db-role:'||session_user,'outbox.disposition.'||decision,'allow','outbox_event',row_id,
             jsonb_build_object('episodeId',expected_episode,'eventId',event,'dispositionCycle',cycle,'rootCause',cause));
     INSERT INTO o6.journal(episode,tenant_id,outbox_id,event_id,kind,observed_at,audit_id,request_id,request_hash,login_oid)
-    VALUES (expected_episode,t,row_id,event,decision,at_time,audit,request,digest,session_user::regrole);
+    VALUES (expected_episode,t,row_id,event,decision,at_time,audit,request,digest,session_user::pg_catalog.regrole);
     INSERT INTO public.idempotency_records(record_id,tenant_id,project_id,endpoint,idempotency_key,request_sha256,response_status,response_body,created_at,expires_at)
     VALUES ('idm_'||o6.new_ulid(),t,NULL,'CMD outbox.dispose',state_key,encode(digest,'hex'),200,
       jsonb_build_object('cycle',cycle,'lastDisposition',decision,'lastAuditEventId',audit,'lastDecisionDigest',encode(digest,'hex'),'terminal',decision='discard'),
@@ -213,14 +213,14 @@ BEGIN
 END $f$;
 
 CREATE FUNCTION o6.current_episode(t uuid,row_id text) RETURNS uuid
-LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog SET lock_timeout='5s' AS $f$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog, pg_temp SET lock_timeout='5s' AS $f$
 BEGIN
     PERFORM o6.require_binding(t,'command');
     RETURN (SELECT failure_episode FROM public.outbox_events WHERE tenant_id=t AND outbox_id=row_id);
 END $f$;
 
 CREATE FUNCTION o6.window_summary(t uuid, lo timestamptz, hi timestamptz, include_start boolean DEFAULT true)
-RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog SET lock_timeout='5s' SET timezone='UTC' AS $f$
+RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog, pg_temp SET lock_timeout='5s' SET timezone='UTC' AS $f$
 DECLARE result jsonb;
 BEGIN
     PERFORM o6.require_binding(t,'reader');
@@ -230,8 +230,8 @@ BEGIN
     END IF;
     -- Wait for all writers that have assigned a time in this window to commit
     -- or abort. VOLATILE takes a fresh statement snapshot after this barrier.
-    PERFORM pg_advisory_xact_lock_shared(hashtextextended('o6:coverage',0));
-    PERFORM pg_advisory_xact_lock(hashtextextended('o6:'||t,0));
+    PERFORM pg_catalog.pg_advisory_xact_lock_shared(hashtextextended('o6:coverage',0));
+    PERFORM pg_catalog.pg_advisory_xact_lock(hashtextextended('o6:'||t,0));
     WITH episodes AS (
         SELECT e.kind='baseline' AS baseline,e.observed_at AS entered,
                e.kind='failed' AND (e.observed_at>lo OR (include_start AND e.observed_at=lo)) AS in_window,
@@ -274,12 +274,12 @@ BEGIN
             SELECT FROM generate_series(date_trunc('month',greatest(lo,s.started_at)),
                                         date_trunc('month',hi),interval '1 month') m
             WHERE NOT EXISTS (
-              SELECT FROM pg_inherits i JOIN pg_class p ON p.oid=i.inhrelid
-              WHERE i.inhparent='public.audit_events'::regclass AND NOT i.inhdetachpending
-                AND pg_get_expr(p.relpartbound,p.oid)=format('FOR VALUES FROM (%L) TO (%L)',m,m+interval '1 month')
+              SELECT FROM pg_catalog.pg_inherits i JOIN pg_catalog.pg_class p ON p.oid=i.inhrelid
+              WHERE i.inhparent='public.audit_events'::pg_catalog.regclass AND NOT i.inhdetachpending
+                AND pg_catalog.pg_get_expr(p.relpartbound,p.oid)=format('FOR VALUES FROM (%L) TO (%L)',m,m+interval '1 month')
             )
           ) AND
-          (SELECT count(*)=3 FROM pg_trigger WHERE tgrelid='public.outbox_events'::regclass
+          (SELECT count(*)=3 FROM pg_catalog.pg_trigger WHERE tgrelid='public.outbox_events'::pg_catalog.regclass
            AND tgname IN ('o6_assign','o6_capture','o6_reset') AND tgenabled='A'))
     INTO result FROM counts CROSS JOIN o6.coverage s;
     RETURN result;

@@ -1,6 +1,9 @@
 """Disposable PostgreSQL controls for the prospective failure-episode denominator."""
 
 import datetime as dt
+import hashlib
+import json
+import re
 import uuid
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -80,6 +83,61 @@ def summary(reader, tenant, lo, hi, inclusive=True):
         hi=hi,
         inclusive=inclusive,
     )
+
+
+def test_installed_o6_function_contract(migrated, owner_engine, record_testsuite_property):
+    # Include invoker helpers called within a definer context.
+    execute_roles = {
+        "assign_episode": [],
+        "capture": [],
+        "current_episode": ["inv_o6_command"],
+        "dispose": ["inv_o6_command"],
+        "new_ulid": ["inv_o6_guard"],
+        "require_binding": ["inv_o6_guard"],
+        "window_summary": ["inv_o6_reader"],
+    }
+    definers = {"capture", "current_episode", "dispose", "window_summary"}
+    with owner_engine.connect() as conn:
+        rows = conn.exec_driver_sql("""
+            SELECT p.proname, p.proconfig, p.prosecdef,
+                   pg_catalog.pg_get_userbyid(p.proowner) AS owner,
+                   pg_catalog.pg_get_functiondef(p.oid) AS definition,
+                   ARRAY(SELECT CASE WHEN a.grantee=0 THEN 'PUBLIC'
+                                     ELSE pg_catalog.pg_get_userbyid(a.grantee) END
+                         FROM pg_catalog.aclexplode(p.proacl) a
+                         WHERE a.grantee<>p.proowner AND a.privilege_type='EXECUTE'
+                         ORDER BY 1) AS grants
+            FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+            WHERE n.nspname='o6'
+        """).mappings().all()
+    assert {r["proname"] for r in rows} == set(execute_roles)
+    for row in rows:
+        name = row["proname"]
+        config = {"search_path=pg_catalog, pg_temp"}
+        if name in {"dispose", "current_episode", "window_summary"}:
+            config.add("lock_timeout=5s")
+        if name == "window_summary":
+            config.add("TimeZone=UTC")
+        assert set(row["proconfig"]) == config
+        assert row["prosecdef"] == (name in definers)
+        if name in definers:
+            assert row["owner"] == "inv_o6_guard"
+        assert row["grants"] == execute_roles[name]
+        assert not re.search(
+            r"(?<!pg_catalog\.)\b(pg_roles|pg_trigger|pg_inherits|pg_class)\b", row["definition"]
+        )
+        record_testsuite_property(
+            "o6." + name,
+            json.dumps(
+                {
+                    "sha256": hashlib.sha256(row["definition"].encode("utf-8")).hexdigest(),
+                    "configuration": sorted(config),
+                    "owner": row["owner"],
+                    "execute": row["grants"],
+                },
+                sort_keys=True,
+            ),
+        )
 
 
 def test_ten_episode_denominator(access, two_tenants, app_sessionmaker, owner_engine):
