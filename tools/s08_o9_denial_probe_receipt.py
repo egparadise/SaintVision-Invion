@@ -1353,8 +1353,10 @@ def validate_receipt(receipt: Mapping[str, Any]) -> None:
         raise ValueError("standalone disposable O9 receipt cannot claim operational PASS")
 
     prov = _require_keys(receipt["provenance"], _PROVENANCE_KEYS, "provenance")
-    if prov["branch"] is not None and (
-        not isinstance(prov["branch"], str) or not BRANCH_PATTERN.fullmatch(prov["branch"])
+    branch = prov["branch"]
+    detached_label = f"(detached@{str(receipt['codeSha'])[:12]})"
+    if branch is not None and branch != detached_label and (
+        not isinstance(branch, str) or not BRANCH_PATTERN.fullmatch(branch)
     ):
         raise ValueError("provenance.branch is invalid")
     if not isinstance(prov["executor"], str) or not LABEL_PATTERN.fullmatch(prov["executor"]):

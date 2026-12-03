@@ -807,6 +807,30 @@ def test_probe_response_integrity_violations_redact_bad_action_and_empty_probes(
     assert m["actionViolationCount"] == 1
 
 
+def test_receipt_branch_accepts_only_exact_detached_label_or_existing_branch_forms():
+    ctx = _pair_user_and_anon()
+    receipt = o9.build_receipt(
+        captures=ctx["captures"],
+        snapshot=_snapshot(o9.redact_audit_rows(ctx["raw_rows"], redactor=ctx["redactor"])),
+        provenance=_provenance(),
+        dsn_environment="INV_TEST_DATABASE_URL",
+        probe_window=ctx["probe_window"],
+    )
+    prefix = CODE_SHA[:12]
+    for branch in (None, _provenance()["branch"], f"(detached@{prefix})"):
+        receipt["provenance"]["branch"] = branch
+        o9.validate_receipt(receipt)
+
+    for branch in (
+        "(detached@000000000000)", f"(detached@{prefix.upper()})",
+        f"(detached@{prefix[:-1]})", f"(detached@{CODE_SHA})",
+        f"(detached@{prefix}) ", f"detached@{prefix}", 12,
+    ):
+        receipt["provenance"]["branch"] = branch
+        with pytest.raises(ValueError, match=r"provenance\.branch"):
+            o9.validate_receipt(receipt)
+
+
 def test_validate_receipt_rejects_pass_claims_extra_keys_and_tampered_verify(tmp_path):
     ctx = _pair_user_and_anon()
     redactor = ctx["redactor"]
