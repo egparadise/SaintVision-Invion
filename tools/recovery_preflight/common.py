@@ -7,9 +7,11 @@ from pathlib import PurePosixPath
 
 API_SOURCE = "96afd799d49717fd40e4ddabd538d82accbe1958"
 # Exact candidate head. MECHANICAL, UNREVIEWED PIN for operational use.
-# The read-only queries do not invoke the workspace or O6 functions or access
-# outbox claim columns. A deployed recovery target requires independent approval.
-SCHEMA = "0070_outbox_operator_tenant"
+# The read-only queries read only inv tables, alembic_version and system catalogs.
+# They do not invoke the workspace or O6 functions, read the o6 schema, or access
+# outbox claim or failure_episode columns. A deployed recovery target requires
+# independent approval.
+SCHEMA = "0071_outbox_failure_journal"
 
 
 class Hold(ValueError):
