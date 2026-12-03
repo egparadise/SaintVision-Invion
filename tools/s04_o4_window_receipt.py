@@ -170,6 +170,11 @@ class ContributionWindow:
                 digest = None
             response = json.loads(reply)
             code = response.get("code") if isinstance(response, dict) else None
+            # The request-validation handler returns field locations. A JSON
+            # body sent as text/plain can also be rejected before the handler.
+            rejected = status == 422 and code == "VAL-SCHEMA" and isinstance(response.get("fields"), list)
+            if rejected:
+                digest = None
             first_observation = False
             if not self.ledger.get(fingerprint):
                 try:
@@ -180,7 +185,7 @@ class ContributionWindow:
             self.requests.append(dict(at=at, key=fingerprint, request=digest, status=status,
                                       response=request_digest(response), firstLedger=first_observation,
                                       conflict=status == 409 and code == "GRAPH-IDEMPOTENCY-CONFLICT",
-                                      validationRejected=status == 422 and code == "VAL-SCHEMA",
+                                      validationRejected=rejected,
                                       businessConflict=status == 409 and code == "GRAPH-INVALID-TRANSITION"))
         except BaseException:
             self.incomplete = True
@@ -223,7 +228,7 @@ def evaluate(evidence):
         require(row["request"] is None or isinstance(row["request"], str) and HEX.fullmatch(row["request"]))
         for name in ("firstLedger", "validationRejected", "businessConflict"):
             require(type(row[name]) is bool)
-        require(not row["validationRejected"] or row["status"] == 422)
+        require(not row["validationRejected"] or row["status"] == 422 and row["request"] is None)
         require(not row["businessConflict"] or row["status"] == 409 and not row["conflict"])
         groups.setdefault(row["key"], []).append(row)
     require(groups.keys() == evidence["ledger"].keys())
@@ -244,6 +249,9 @@ def evaluate(evidence):
         first = None
         deadline = None
         for row in attempts:
+            # This count can overlap with the post-expiry count.
+            if row["validationRejected"]:
+                counts["preLedgerRejections"] += 1
             if row["firstLedger"]:
                 require(first is None and rows)
                 first = row
@@ -254,8 +262,8 @@ def evaluate(evidence):
                 counts["matchedOriginals" if matched else "unmatchedOriginals"] += 1
             elif first is not None and instant(row["at"]) > deadline:
                 counts["postTtlRetries"] += 1
-            elif row["validationRejected"] and row["request"] is None:
-                counts["preLedgerRejections"] += 1
+            elif row["validationRejected"]:
+                continue
             elif first is None:
                 name = "unbackedBusinessConflicts" if row["businessConflict"] else "unbackedFailures"
                 counts[name] += 1

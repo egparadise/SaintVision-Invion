@@ -140,14 +140,16 @@ def test_denial_and_rejected_first_then_replay(client, seeded, app_engine, tmp_p
         assert replay.status_code == 201 and replay.json() == original.json()
         client.app.state.clock = lambda: NOW + dt.timedelta(days=1, seconds=2, microseconds=1)
         assert observed.post(PATH, headers=headers, json=body).status_code == 409
+        assert observed.post(PATH, headers={**headers, "Content-Type": "text/plain"},
+                             content=json.dumps(body)).status_code == 422
     client.app.state.clock = lambda: end
     result = window.receipt()
     assert result["status"] == "NOT_OBSERVED"
-    assert result["counts"] == dict(requests=6, keys=1, ledgerRows=1, matchedOriginals=1, sameDigestRetries=1,
+    assert result["counts"] == dict(requests=7, keys=1, ledgerRows=1, matchedOriginals=1, sameDigestRetries=1,
                                     storedResponseReplays=1, differentDigestRetries=1, idempotencyConflicts=1,
-                                    postTtlRetries=1, preLedgerRejections=2, unbackedBusinessConflicts=0,
+                                    postTtlRetries=2, preLedgerRejections=3, unbackedBusinessConflicts=0,
                                     unbackedFailures=0, unmatchedOriginals=0, unclassifiableRetries=0)
-    assert [row["firstLedger"] for row in result["requests"]] == [False, True, False, False, False, False]
+    assert [row["firstLedger"] for row in result["requests"]] == [False, True, False, False, False, False, False]
     path, md = publish(result, tmp_path, "withheld")
     rendered = md.read_text(encoding="utf8")
     assert "NOT_OBSERVED \u00b7 POST" in rendered
