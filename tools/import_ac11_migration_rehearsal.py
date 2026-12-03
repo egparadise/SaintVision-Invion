@@ -42,7 +42,7 @@ EMITTED_AXES: tuple[str, ...] = (
     "irreversible-restore-forward",
 )
 REGISTRY_PATH = "docs/vault/30_Development/Evidence/s11-ac11-target-registry-v0.json"
-REGISTRY_BLOB = "99560b7a7621fc2b30cd3c02a12361afeb176637"
+REGISTRY_BLOB = "64203133200a3fcd214eed97bdb3909a3b9e4e50"
 TARGET_ID = "s11-irreversible-restore-forward-v0"
 REVERSIBLE_TARGET_ID = "s11-migration-reversible-roundtrip-v1"
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
