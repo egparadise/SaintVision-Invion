@@ -853,6 +853,28 @@ def validate_evidence(evidence: dict[str, Any]) -> None:
     _validate_o8(observations["O8"], endpoints)
 
 
+def _check_metrics_against_digests(
+    metrics: dict[str, int], start: dict[str, Any], end: dict[str, Any]
+) -> None:
+    """What the endpoint digests prove about the metrics without the captures.
+
+    The evidence keeps one aggregate digest per endpoint, not the row pairs, so
+    arbitrary per-row metrics cannot be recomputed here.  Two contradictions are
+    still determinate: identical row sets (nothing changed, removed or added)
+    have identical aggregate digests and counts, and identical aggregate digests
+    mean identical row sets.  A different digest alone is compatible with
+    legitimate additions, so it is not refused.
+    """
+    unchanged = metrics["changed"] == metrics["removed"] == metrics["added"] == 0
+    same_digest = start["rowsSha256"] == end["rowsSha256"]
+    if unchanged and (not same_digest or start["rowCount"] != end["rowCount"]):
+        raise ValueError("O8 metrics claim identical row sets but the endpoint row digests differ")
+    if same_digest and (not unchanged or start["rowCount"] != end["rowCount"]):
+        raise ValueError(
+            "O8 endpoint row digests are identical but the metrics or counts claim a difference"
+        )
+
+
 def _validate_o8(o8: Any, endpoints: dict[str, Any]) -> None:
     """The O8 row must equal the one its endpoints and metrics determine."""
     if not isinstance(o8, dict):
@@ -873,6 +895,7 @@ def _validate_o8(o8: Any, endpoints: dict[str, Any]) -> None:
         end_total = metrics["preserved"] + metrics["changed"] + metrics["added"]
         if end_total != endpoints["end"]["rowCount"]:
             raise ValueError("O8 end rows are not fully accounted for")
+        _check_metrics_against_digests(metrics, endpoints["start"], endpoints["end"])
     elif "metrics" in o8:
         raise ValueError("incomparable endpoints carry no row metrics")
     if o8 != o8_outcome(endpoints, metrics):

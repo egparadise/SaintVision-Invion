@@ -986,3 +986,77 @@ def test_a_columns_change_cannot_hide_metrics_or_a_violation(tmp_path):
         reason="row comparison unavailable: " + o8.COLUMNS_CHANGED,
     )
     _refused(_verdict(evidence), tmp_path, "O8 metrics")
+
+
+def _forge_metrics(evidence, metrics):
+    """Replace O8 with the row its endpoints and these metrics would derive.
+
+    The endpoint summaries and their input binding are left as produced, so
+    only the metrics-to-digest consistency check can refuse the result.
+    """
+    endpoints = evidence["source"]["endpoints"]
+    evidence["observations"]["O8"] = o8.o8_outcome(endpoints, metrics)
+    return _verdict(evidence)
+
+
+def test_a_changed_row_cannot_be_reported_as_fully_preserved(tmp_path):
+    """The reviewer's control: one row changed, counts 3 and 3, digests differ.
+
+    The producer reports MEASURED_FAIL; metrics rewritten to "3 preserved" with
+    the matching derived status, reason and verdict must not be written.
+    """
+    evidence = _evidence({**BASE, "b": "bravo-edited"})
+    assert evidence["observations"]["O8"]["status"] == "MEASURED_FAIL"
+    start, end = evidence["source"]["endpoints"]["start"], evidence["source"]["endpoints"]["end"]
+    assert start["rowCount"] == end["rowCount"] == 3
+    assert start["rowsSha256"] != end["rowsSha256"]
+    binding = evidence["source"]["inputBindingSha256"]
+    forged = _forge_metrics(
+        evidence, {"preserved": 3, "changed": 0, "removed": 0, "added": 0, "netChange": 0}
+    )
+    assert forged["observations"]["O8"]["status"] == "RECORDED_ONLY"
+    assert forged["verdict"] == "NOT_OBSERVED"
+    assert forged["source"]["inputBindingSha256"] == binding
+    _refused(forged, tmp_path, "claim identical row sets but the endpoint row digests differ")
+
+
+@pytest.mark.parametrize(
+    "metrics",
+    [
+        {"preserved": 2, "changed": 1, "removed": 0, "added": 0, "netChange": 1},
+        {"preserved": 2, "changed": 0, "removed": 1, "added": 1, "netChange": 1},
+    ],
+    ids=["claimed-change", "claimed-replacement"],
+)
+def test_identical_digests_cannot_carry_a_claimed_difference(metrics, tmp_path):
+    evidence = _evidence()
+    start, end = evidence["source"]["endpoints"]["start"], evidence["source"]["endpoints"]["end"]
+    assert start["rowsSha256"] == end["rowsSha256"]
+    forged = _forge_metrics(evidence, metrics)
+    assert forged["observations"]["O8"]["status"] == "MEASURED_FAIL"
+    _refused(forged, tmp_path, "row digests are identical but the metrics or counts claim")
+
+
+@pytest.mark.parametrize(
+    ("end_rows", "status"),
+    [
+        ({**BASE, "d": "delta"}, "RECORDED_ONLY"),
+        ({**BASE, "b": "bravo-edited"}, "MEASURED_FAIL"),
+        ({"a": "alpha", "c": "charlie", "z": "zulu"}, "MEASURED_FAIL"),
+        (dict(BASE), "RECORDED_ONLY"),
+    ],
+    ids=["genuine-addition", "producer-change", "producer-replacement", "identical"],
+)
+def test_producer_results_pass_the_digest_consistency_check(end_rows, status, tmp_path):
+    evidence = _evidence(end_rows)
+    assert evidence["observations"]["O8"]["status"] == status
+    json_path, md_path = o8.write_evidence(deepcopy(evidence), tmp_path, "producer")
+    o8.validate_evidence(json.loads(json_path.read_text(encoding="utf-8")))
+    assert md_path.exists()
+
+
+def test_empty_endpoints_have_identical_digests_and_pass():
+    evidence = _evidence({}, start_rows={})
+    endpoints = evidence["source"]["endpoints"]
+    assert endpoints["start"]["rowsSha256"] == endpoints["end"]["rowsSha256"]
+    o8.validate_evidence(evidence)

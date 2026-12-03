@@ -477,3 +477,31 @@ def test_real_pg_an_app_role_member_cannot_be_the_complete_reader(
                 text(f'REVOKE EXECUTE ON FUNCTION pg_control_system() FROM "{reader}"')
             )
         _drop_role(owner_engine, reader)
+
+
+def test_real_pg_a_changed_row_cannot_be_rewritten_as_preserved(
+    database_url, owner_engine, audit_rows, tmp_path
+):
+    """The independent review's control on real captures: one row UPDATEd,
+    counts unchanged, metrics rewritten to all-preserved with the derived
+    status, reason and verdict.  Nothing may be written."""
+    start = _capture(database_url, "start", "o8-forge-start")
+    event, occurred = audit_rows[0]
+    with owner_engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE audit_events SET detail='{\"n\": 7}' WHERE event_id=:e AND occurred_at=:t"
+            ),
+            {"e": event, "t": occurred},
+        )
+    end = _capture(database_url, "end", "o8-forge-end")
+    item, evidence = _compare(start, end)
+    assert item["status"] == "MEASURED_FAIL" and item["metrics"]["changed"] == 1
+    count = len(audit_rows)
+    forged_metrics = {"preserved": count, "changed": 0, "removed": 0, "added": 0, "netChange": 0}
+    evidence["observations"]["O8"] = o8.o8_outcome(evidence["source"]["endpoints"], forged_metrics)
+    evidence["verdict"] = "NOT_OBSERVED"
+    assert evidence["observations"]["O8"]["status"] == "RECORDED_ONLY"
+    with pytest.raises(ValueError, match="endpoint row digests differ"):
+        o8.write_evidence(evidence, tmp_path / "out", "forged")
+    assert not (tmp_path / "out").exists()
