@@ -2,9 +2,11 @@
 
 from copy import deepcopy
 import datetime as dt
+import ipaddress
 import json
 import os
 from pathlib import Path
+import socket
 import uuid
 
 import pytest
@@ -16,16 +18,58 @@ from tools import collect_o6_window as producer
 pytestmark = pytest.mark.postgres
 
 
+def loopback_dsn(engine):
+    """Producer DSN for a disposable test login, pinned to a numeric loopback host.
+
+    The producer accepts only an explicit numeric loopback host; that rule is not
+    relaxed.  The test server may be configured by name (hosted CI uses
+    ``localhost``), so the fixture resolves the name itself.  A name that resolves
+    to any nonlocal address is left as it is, and the producer refuses it.
+    """
+    url = engine.url.set(drivername="postgresql")
+    try:
+        ipaddress.ip_address(url.host)
+    except ValueError:
+        found = {
+            ipaddress.ip_address(info[4][0])
+            for info in socket.getaddrinfo(url.host, url.port, type=socket.SOCK_STREAM)
+        }
+        if found and all(address.is_loopback for address in found):
+            url = url.set(host=str(min(found, key=lambda address: (address.version, address))))
+    return url.render_as_string(hide_password=False)
+
+
+def require_loopback_session(dsn):
+    """Fail, never skip, when the server cannot observe a local reader session."""
+    import psycopg
+
+    opts = producer.connection_options(dsn, psycopg.conninfo.conninfo_to_dict(dsn)["dbname"])
+    with psycopg.connect(**opts) as conn:
+        server, client = conn.execute(
+            "SELECT host(inet_server_addr()), host(inet_client_addr())"
+        ).fetchone()
+    local = [ipaddress.ip_address(a) if a else None for a in (server, client)]
+    if not (
+        local[0] == ipaddress.ip_address(opts["hostaddr"]) and local[1] and local[1].is_loopback
+    ):
+        pytest.fail(
+            f"the O6 reader at {opts['hostaddr']} reached a server that observes server address "
+            f"{server} and client address {client}; the producer requires a loopback-local "
+            "PostgreSQL, which a port-mapped container does not provide"
+        )
+
+
 @pytest.fixture
 def bound_reader(access, owner_engine, monkeypatch):
     command, reader = access
     login = reader.url.username
-    dsn = reader.url.set(drivername="postgresql").render_as_string(hide_password=False)
+    dsn = loopback_dsn(reader)
     monkeypatch.setenv("INV_O6_READER_DSN", dsn)
     with owner_engine.begin() as c:
         c.exec_driver_sql(f"GRANT SELECT ON public.alembic_version TO {login}")
         c.exec_driver_sql(f"GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO {login}")
     try:
+        require_loopback_session(dsn)
         yield command, reader
     finally:
         with owner_engine.begin() as c:
@@ -196,9 +240,7 @@ def test_refuses_summary_drift_and_unauthorized_login(
     finally:
         with owner_engine.begin() as c:
             c.exec_driver_sql(f"ALTER FUNCTION {signature} RESET statement_timeout")
-    monkeypatch.setenv(
-        "INV_O6_READER_DSN",
-        command.url.set(drivername="postgresql").render_as_string(hide_password=False),
-    )
+    # Same numeric loopback as the reader, so the refusal is the login check.
+    monkeypatch.setenv("INV_O6_READER_DSN", loopback_dsn(command))
     assert producer.main(argv) == 2
     assert not list(tmp_path.iterdir())
