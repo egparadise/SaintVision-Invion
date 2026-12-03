@@ -25,6 +25,19 @@ collector connection, in its own autocommit statement, before the repeatable
 read transaction that acquires the snapshot begins.  Operational O6 remains
 NOT_REGISTERED.
 
+Optional O9 import reads one original ``tools/s08_o9_denial_probe_receipt.py``
+receipt of a disposable loopback fixture.  The receipt, its exact audit-snapshot
+window and its probe window (or the absence of one) are required again, and the
+receipt is revalidated by the reviewed producer, whose committed hash is pinned,
+on build, validate and write.  Its target class, source kind, audit query scope,
+database identity, database name, OID and migration head must equal the
+collector's, and its audit snapshot must precede ``source.snapshotLowerBoundAt``.
+The O9 row combines the receipt with the C1 result of this collector's own
+snapshot: a failure of either half is MEASURED_FAIL, a receipt without probes or
+a snapshot without core run attempts is NOT_OBSERVED, and only a matched receipt
+with C1-clean attempts is RECORDED_ONLY.  It is never MEASURED_PASS and
+operational O9 remains NOT_REGISTERED.
+
 Everything else remains explicitly NOT_OBSERVED, NOT_REGISTERED or
 BLOCKED_EXTERNAL until its independent input exists.  In particular this tool
 does not claim the kernel C1-K recovery-epoch boundary, O8' continuous audit,
@@ -84,6 +97,16 @@ O6_IMPORT_VERSION = "s04-s08-operational-evidence:1.4"
 REVIEWED_O6_PRODUCER_SHA256 = "a087a2e23f2e71f56cefe31a4a31a4af1b72788ac78a8110f0aa4c63f2efba45"
 O6_TARGET_CLASS = "disposable_fixture"
 O6_OPERATIONAL_STATUS = "NOT_REGISTERED"
+# Any O9 import (alone or with O6 and/or O8) uses 1.5; 1.1-1.4 never carry one.
+O9_IMPORT_VERSION = "s04-s08-operational-evidence:1.5"
+# sha256 of tools/s08_o9_denial_probe_receipt.py as reviewed at 7dcd3c66.
+REVIEWED_O9_PRODUCER_SHA256 = "ac3a70e596fb714c39f1dd3e90637a3d81734e502e55c2a98a73c8ca0e8730ad"
+O9_PRODUCER_MODULE = "tools.s08_o9_denial_probe_receipt"
+O9_TARGET_CLASS = "disposable_fixture"
+O9_SOURCE_KIND = "postgresql-o9-denial-probe-disposable-loopback"
+O9_AUDIT_QUERY_SCOPE = "all_retained_audit_events"
+O9_OPERATIONAL_STATUS = "NOT_REGISTERED"
+O9_DATABASE_KEYS = ("databaseIdentitySha256", "databaseNameSha256", "databaseOid", "migrationHead")
 CRITERIA_VERSION = "1.3.1"
 CRITERIA_HEAD = "1efda4ed328599b8ca4165c6f5aaf7fbe21ca303"
 CRITERIA_PATH = "docs/vault/30_Development/S04-DB_S08-DB_운영_판정_기준.md"
@@ -540,6 +563,173 @@ class O6Import:
         return o6_outcome(receipt["summary"]), binding
 
 
+def _o9_producer():
+    """Load the reviewed O9 producer only when an O9 receipt is supplied.
+
+    Importing it pulls in the application package, which collector runs
+    without an O9 import never need.  A local producer whose bytes differ from
+    the reviewed one is refused, so revalidation always uses the reviewed rules.
+    """
+    import importlib
+
+    module = importlib.import_module(O9_PRODUCER_MODULE)
+    if collector_sha256(module.__file__) != REVIEWED_O9_PRODUCER_SHA256:
+        raise ValueError("local O9 producer differs from the reviewed producer")
+    return module
+
+
+def o9_outcome(receipt_row: dict[str, Any], c1_row: dict[str, Any]) -> dict[str, Any]:
+    """The O9 row: a revalidated disposable probe receipt plus this snapshot's C1.
+
+    The O9 threshold has two halves: every denial trace matches exactly one
+    deny audit row, and C1 has zero violations.  The probe half comes only from
+    the receipt; the C1 half only from the O3 row of the collector's own
+    snapshot.  A failure of either half is kept as MEASURED_FAIL.  A half that
+    was not exercised (no captured probes, or no core run attempts) makes the
+    row NOT_OBSERVED.  A matched probe with C1-clean attempts is RECORDED_ONLY,
+    because neither half is bound to a deployed producer.  MEASURED_PASS is
+    never produced.  The text is generated here so a stored reason is checked
+    verbatim.
+    """
+    receipt_status = receipt_row["status"]
+    if receipt_status not in ("MEASURED_FAIL", "NOT_OBSERVED", "RECORDED_ONLY"):
+        raise ValueError("O9 receipt status is outside the producer vocabulary")
+    c1_status = c1_row["status"]
+    if c1_status not in ("MEASURED_FAIL", "NOT_OBSERVED", "RECORDED_ONLY"):
+        raise ValueError("O3 status is outside the C1 vocabulary")
+    metrics = dict(receipt_row["metrics"])
+    attempts = c1_row["metrics"]["attemptCount"]
+    violations = c1_row["metrics"]["violationCount"]
+    result: dict[str, Any] = {
+        "recordOnly": True,
+        "targetClass": O9_TARGET_CLASS,
+        "operationalStatus": O9_OPERATIONAL_STATUS,
+        "probeMatchPassed": receipt_row["probeMatchPassed"],
+        "receiptStatus": receipt_status,
+        "metrics": metrics,
+        "c1": {"status": c1_status, "attemptCount": attempts, "violationCount": violations},
+    }
+    limit = f"operational O9 remains {O9_OPERATIONAL_STATUS}"
+    problems = []
+    if receipt_status == "MEASURED_FAIL":
+        problems.append(f"disposable denial probe failed: {receipt_row['reason']}")
+    if c1_status == "MEASURED_FAIL":
+        problems.append(
+            f"{violations} of {attempts} core run attempts violated C1 in the collector snapshot"
+        )
+    if problems:
+        return {"status": "MEASURED_FAIL", "reason": "; ".join(problems + [limit]), **result}
+    unexercised = []
+    if receipt_status == "NOT_OBSERVED":
+        unexercised.append("the disposable denial probe captured no responses")
+    if c1_status == "NOT_OBSERVED":
+        unexercised.append(
+            "no core run_attempts rows were present in the collector snapshot, so C1 was "
+            "not exercised"
+        )
+    if unexercised:
+        return {"status": "NOT_OBSERVED", "reason": "; ".join(unexercised + [limit]), **result}
+    reason = (
+        f"disposable fixture: {metrics['matchedProbeCount']} denial traces each matched one "
+        f"deny audit row and {attempts} core run attempts were C1-clean in the collector "
+        f"snapshot; no deployed producer is bound; {limit}"
+    )
+    return {"status": "RECORDED_ONLY", "reason": reason, **result}
+
+
+def _window(start: Any, end: Any, name: str) -> dict[str, str]:
+    for value in (start, end):
+        if type(value) is not str or not o6.TIME.fullmatch(value):
+            raise ValueError(
+                f"O9 {name} endpoints must be UTC timestamps with six fractional digits"
+            )
+    return {"startedAt": start, "finishedAt": end}
+
+
+@dataclass(frozen=True)
+class O9Import:
+    """One original O9 producer receipt and the windows it must be bound to."""
+
+    receipt: dict[str, Any]
+    audit_window_start: str
+    audit_window_end: str
+    probe_window_start: str | None = None
+    probe_window_end: str | None = None
+
+    def check_receipt(self) -> dict[str, Any]:
+        """Revalidate the receipt, its scope and its windows without any database."""
+        producer = _o9_producer()
+        try:
+            producer.validate_receipt(self.receipt)
+        except Exception as exc:
+            raise ValueError("O9 receipt failed producer revalidation") from exc
+        receipt = self.receipt
+        if receipt["provenance"]["collectorSha256"] != REVIEWED_O9_PRODUCER_SHA256:
+            raise ValueError("O9 receipt was not produced by the reviewed producer")
+        if receipt["criteria"] != {
+            "version": CRITERIA_VERSION,
+            "sourceHead": CRITERIA_HEAD,
+            "path": CRITERIA_PATH,
+        }:
+            raise ValueError("O9 receipt criteria differ from the collector criteria")
+        source = receipt["source"]
+        if (
+            source["kind"] != O9_SOURCE_KIND
+            or source["targetClass"] != O9_TARGET_CLASS
+            or source["auditQueryScope"] != O9_AUDIT_QUERY_SCOPE
+        ):
+            raise ValueError("O9 receipt scope is not the disposable all-retained-audit probe")
+        audit = _window(self.audit_window_start, self.audit_window_end, "audit snapshot window")
+        if audit != source["auditSnapshotWindow"]:
+            raise ValueError("O9 audit snapshot window must match the explicit endpoints")
+        if self.probe_window_start is None and self.probe_window_end is None:
+            probe = None
+        else:
+            probe = _window(self.probe_window_start, self.probe_window_end, "probe window")
+        if probe != source["probeWindow"]:
+            raise ValueError(
+                "O9 probe window must match the explicit endpoints, or be absent exactly "
+                "when the receipt has none"
+            )
+        return {"probeWindow": probe, "auditSnapshotWindow": audit}
+
+    def compare(
+        self, database: dict[str, Any], lower_bound: Any, c1_row: dict[str, Any]
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        windows = self.check_receipt()
+        receipt = self.receipt
+        probed = receipt["source"]["database"]
+        for key in O9_DATABASE_KEYS:
+            if probed[key] != database.get(key):
+                raise ValueError("O9 receipt database differs from collector database")
+        try:
+            bound = o6.timestamp(lower_bound)
+        except ValueError as exc:
+            raise ValueError(
+                "source.snapshotLowerBoundAt must be a UTC microsecond timestamp"
+            ) from exc
+        # The audit window is the producer host's clock; observedAt is the bound
+        # database's clock_timestamp() inside the audit read, truncated down to a
+        # second.  Both must precede the collector snapshot's lower bound.
+        audit_finished = o6.timestamp(windows["auditSnapshotWindow"]["finishedAt"])
+        observed = parse_timestamp(probed["observedAt"])
+        if audit_finished > bound or observed is None or observed > bound:
+            raise ValueError("O9 audit snapshot finished after the collector snapshot lower bound")
+        binding = {
+            "targetClass": O9_TARGET_CLASS,
+            "sourceKind": O9_SOURCE_KIND,
+            "auditQueryScope": O9_AUDIT_QUERY_SCOPE,
+            "receiptSha256": input_binding_sha256(receipt),
+            "receiptBindingSha256": receipt["source"]["inputBindingSha256"],
+            "producerCommit": receipt["codeSha"],
+            "producerSha256": receipt["provenance"]["collectorSha256"],
+            "probeWindow": windows["probeWindow"],
+            "auditSnapshotWindow": windows["auditSnapshotWindow"],
+            "auditObservedAt": probed["observedAt"],
+        }
+        return o9_outcome(receipt["observations"]["O9"], c1_row), binding
+
+
 def build_evidence(
     *,
     database: dict[str, Any],
@@ -547,21 +737,28 @@ def build_evidence(
     source_env: str,
     o8_import: O8Import | None = None,
     o6_import: O6Import | None = None,
+    o9_import: O9Import | None = None,
 ) -> dict[str, Any]:
     observations = default_unobserved()
     observations["O1"] = evaluate_outbox_summary(database.get("outbox"))
     observations["O3"] = evaluate_c1_summary(database["c1"])
-    o8_binding = o6_binding = None
+    o8_binding = o6_binding = o9_binding = None
     if o8_import is not None:
         observations["O8"], o8_binding = o8_import.compare(database["identity"])
     if o6_import is not None:
         observations["O6"], o6_binding = o6_import.compare(
             database["identity"], database.get("snapshotLowerBoundAt")
         )
+    if o9_import is not None:
+        observations["O9"], o9_binding = o9_import.compare(
+            database["identity"], database.get("snapshotLowerBoundAt"), observations["O3"]
+        )
     verdict = _overall_verdict(observations, REQUIRED_OBSERVATIONS)
     collector_sha = collector_sha256(__file__)
     evidence = {
-        "schemaVersion": _schema_for(o8_import is not None, o6_import is not None),
+        "schemaVersion": _schema_for(
+            o8_import is not None, o6_import is not None, o9_import is not None
+        ),
         "taskIds": ["S04-DB", "S08-DB"],
         "criteria": {
             "version": CRITERIA_VERSION,
@@ -598,14 +795,19 @@ def build_evidence(
         evidence["source"]["o8Import"] = o8_binding
     if o6_binding is not None:
         evidence["source"]["o6Import"] = o6_binding
-        # Only O6 imports carry it; schemas 1.1-1.3 keep their exact shape.
+    if o9_binding is not None:
+        evidence["source"]["o9Import"] = o9_binding
+    if o6_binding is not None or o9_binding is not None:
+        # Only O6/O9 imports carry it; schemas 1.1-1.3 keep their exact shape.
         evidence["source"]["snapshotLowerBoundAt"] = database["snapshotLowerBoundAt"]
     evidence["source"]["inputBindingSha256"] = _input_digest(evidence)
-    validate_evidence(evidence, o8_import=o8_import, o6_import=o6_import)
+    validate_evidence(evidence, o8_import=o8_import, o6_import=o6_import, o9_import=o9_import)
     return evidence
 
 
-def _schema_for(o8_imported: bool, o6_imported: bool) -> str:
+def _schema_for(o8_imported: bool, o6_imported: bool, o9_imported: bool = False) -> str:
+    if o9_imported:
+        return O9_IMPORT_VERSION
     if o6_imported:
         return O6_IMPORT_VERSION
     return O8_IMPORT_VERSION if o8_imported else SCHEMA_VERSION
@@ -629,6 +831,8 @@ def _schema_for(o8_imported: bool, o6_imported: bool) -> str:
 # and its placeholder stays pinned unless the optional capture pair is supplied.
 # O6 likewise stays pinned unless one original disposable O6 receipt is supplied;
 # its imported row is record-only and operational O6 stays NOT_REGISTERED.
+# O9 stays pinned unless one original disposable O9 probe receipt is supplied;
+# its imported row is record-only and operational O9 stays NOT_REGISTERED.
 UNSOURCED_OBSERVATIONS = (
     "O2",
     "O4",
@@ -809,6 +1013,8 @@ def _input_digest(evidence: dict[str, Any]) -> str:
         binding["o8Import"] = source["o8Import"]
     if "o6Import" in source:
         binding["o6Import"] = source["o6Import"]
+    if "o9Import" in source:
+        binding["o9Import"] = source["o9Import"]
     if "snapshotLowerBoundAt" in source:
         binding["snapshotLowerBoundAt"] = source["snapshotLowerBoundAt"]
     return input_binding_sha256(binding)
@@ -827,6 +1033,7 @@ def validate_evidence(
     *,
     o8_import: O8Import | None = None,
     o6_import: O6Import | None = None,
+    o9_import: O9Import | None = None,
 ) -> None:
     _require_containers(evidence)
     schema = evidence.get("schemaVersion")
@@ -834,18 +1041,23 @@ def validate_evidence(
     source = evidence["source"]
     imported = "o8Import" in source
     o6_imported = "o6Import" in source
+    o9_imported = "o9Import" in source
     if imported != (o8_import is not None):
         raise ValueError("O8 import requires both source captures and the bound import schema")
     if o6_imported != (o6_import is not None):
         raise ValueError("O6 import requires the original producer receipt and its binding")
-    expected_schema = _schema_for(imported, o6_imported)
-    if legacy and not (imported or o6_imported):
+    if o9_imported != (o9_import is not None):
+        raise ValueError("O9 import requires the original producer receipt and its binding")
+    expected_schema = _schema_for(imported, o6_imported, o9_imported)
+    if legacy and not (imported or o6_imported or o9_imported):
         expected_schema = LEGACY_SCHEMA_VERSION
     if schema != expected_schema:
         raise ValueError("schemaVersion does not match the bound imports")
-    if ("snapshotLowerBoundAt" in source) != o6_imported:
-        raise ValueError("source.snapshotLowerBoundAt is recorded exactly for an O6 import")
-    if o6_imported:
+    if ("snapshotLowerBoundAt" in source) != (o6_imported or o9_imported):
+        raise ValueError(
+            "source.snapshotLowerBoundAt is recorded exactly for an O6 import or an O9 import"
+        )
+    if o6_imported or o9_imported:
         bound = o6.timestamp(source["snapshotLowerBoundAt"])
         started = _producer_timestamp(source.get("sourceStartedAt"), "source.sourceStartedAt")
         # sourceStartedAt is sampled after the snapshot and truncated to seconds.
@@ -884,7 +1096,11 @@ def validate_evidence(
         if input_binding_sha256(observations.get("O6")) != input_binding_sha256(row):
             raise ValueError("O6 row differs from the revalidated producer receipt")
     for key in UNSOURCED_OBSERVATIONS:
-        if (key == "O8" and imported) or (key == "O6" and o6_imported):
+        if (
+            (key == "O8" and imported)
+            or (key == "O6" and o6_imported)
+            or (key == "O9" and o9_imported)
+        ):
             continue
         expected = defaults[key]
         if observations.get(key) != expected:
@@ -895,6 +1111,17 @@ def validate_evidence(
     if (evidence.get("excludedBoundaries") or {}).get("C1-K", {}).get("status") != "NOT_OBSERVED":
         raise ValueError("C1-K must remain explicitly excluded")
     _validate_measured_rows(observations)
+    if o9_import is not None:
+        # O3 is now proven to be the C1 row of this snapshot's counts, so the
+        # O9 row can be recomputed from it and the revalidated receipt.
+        row, binding = o9_import.compare(
+            source["database"], source["snapshotLowerBoundAt"], observations["O3"]
+        )
+        stored = _require_object(source["o9Import"], "source.o9Import")
+        if input_binding_sha256(stored) != input_binding_sha256(binding):
+            raise ValueError("O9 receipt binding mismatch")
+        if input_binding_sha256(observations.get("O9")) != input_binding_sha256(row):
+            raise ValueError("O9 row differs from the revalidated receipt and snapshot C1")
     _validate_o1_window(evidence)
     _validate_input_binding(evidence)
 
@@ -937,6 +1164,17 @@ def render_markdown(evidence: dict[str, Any]) -> str:
             f"{source['o6Import']['observedUntil']}, before the snapshot lower bound "
             f"{source['snapshotLowerBoundAt']}. Operational O6 remains {O6_OPERATIONAL_STATUS}."
         )
+    if "o9Import" in source:
+        o9 = source["o9Import"]
+        probe = o9["probeWindow"]
+        span = f"{probe['startedAt']} .. {probe['finishedAt']}" if probe else "none captured"
+        audit = o9["auditSnapshotWindow"]
+        lines.append(
+            f"- Disposable O9 probe window: {span}; audit snapshot {audit['startedAt']} .. "
+            f"{audit['finishedAt']}; producer receipt `{o9['receiptBindingSha256']}`, before "
+            f"the snapshot lower bound {source['snapshotLowerBoundAt']}. C1 is taken from "
+            f"this snapshot. Operational O9 remains {O9_OPERATIONAL_STATUS}."
+        )
     return "\n".join(lines) + "\n"
 
 
@@ -947,8 +1185,9 @@ def write_evidence(
     *,
     o8_import: O8Import | None = None,
     o6_import: O6Import | None = None,
+    o9_import: O9Import | None = None,
 ) -> tuple[Path, Path]:
-    validate_evidence(evidence, o8_import=o8_import, o6_import=o6_import)
+    validate_evidence(evidence, o8_import=o8_import, o6_import=o6_import, o9_import=o9_import)
     return _write_evidence_pair(evidence, out_dir, label, render_markdown=render_markdown)
 
 
@@ -972,6 +1211,21 @@ def parser() -> argparse.ArgumentParser:
     )
     result.add_argument("--o6-window-end", help="O6 window end (UTC with six fractional digits)")
     result.add_argument("--o6-left", choices=("included", "excluded"))
+    result.add_argument(
+        "--o9-receipt", type=Path, help="original s08_o9_denial_probe_receipt.py JSON"
+    )
+    result.add_argument(
+        "--o9-audit-start", help="O9 audit snapshot start (UTC with six fractional digits)"
+    )
+    result.add_argument(
+        "--o9-audit-end", help="O9 audit snapshot end (UTC with six fractional digits)"
+    )
+    result.add_argument(
+        "--o9-probe-start", help="O9 probe window start; omit both only when none was captured"
+    )
+    result.add_argument(
+        "--o9-probe-end", help="O9 probe window end; omit both only when none was captured"
+    )
     result.add_argument("--label")
     result.add_argument("--executor", default="Codex")
     return result
@@ -1027,6 +1281,23 @@ def main(argv: list[str] | None = None) -> int:
             )
             # Refuse a receipt that cannot be bound before touching the database.
             o6_import.check_receipt()
+        o9_import = None
+        o9_required = (args.o9_receipt, args.o9_audit_start, args.o9_audit_end)
+        o9_probe = (args.o9_probe_start, args.o9_probe_end)
+        if any(value is not None for value in o9_required + o9_probe):
+            if None in o9_required:
+                raise ValueError("O9 requires the receipt and both audit snapshot endpoints")
+            if (o9_probe[0] is None) != (o9_probe[1] is None):
+                raise ValueError("O9 probe window requires both endpoints or neither")
+            o9_import = O9Import(
+                o6.read_original(args.o9_receipt),
+                args.o9_audit_start,
+                args.o9_audit_end,
+                args.o9_probe_start,
+                args.o9_probe_end,
+            )
+            # Refuse a receipt that cannot be bound before touching the database.
+            o9_import.check_receipt()
         window_start = parse_timestamp(args.window_start)
         database = collect_database(dsn, window_start=window_start)
         evidence = build_evidence(
@@ -1035,13 +1306,19 @@ def main(argv: list[str] | None = None) -> int:
             source_env=args.dsn_env,
             o8_import=o8_import,
             o6_import=o6_import,
+            o9_import=o9_import,
         )
         label = args.label or (
             f"s04-s08-operational-{evidence['codeSha'][:12]}-"
             f"{dt.datetime.now(dt.timezone.utc):%Y%m%dT%H%M%SZ}"
         )
         json_path, markdown_path = write_evidence(
-            evidence, args.out_dir, label, o8_import=o8_import, o6_import=o6_import
+            evidence,
+            args.out_dir,
+            label,
+            o8_import=o8_import,
+            o6_import=o6_import,
+            o9_import=o9_import,
         )
     except Exception as error:
         # Database errors can echo connection details. Preserve only the class
