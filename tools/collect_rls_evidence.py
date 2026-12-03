@@ -1203,7 +1203,13 @@ class _O7Budget:
 
         self._clock = time.monotonic
         self.seconds, self.statement_ms = seconds, statement_ms
-        self.deadline = self._clock() + seconds
+        self.deadline: float | None = None
+
+    def start(self) -> None:
+        self.deadline = self._clock() + self.seconds
+
+    def expired(self) -> bool:
+        return self.deadline is not None and self._clock() >= self.deadline
 
     def check(self, stage: str) -> float:
         remaining = self.deadline - self._clock()
@@ -1326,10 +1332,16 @@ def collect_o7_snapshot(dsn: str, tenant_a: str | None = None, *, authority: O7F
     random_tenant = str(uuid.uuid4())
     bounded = (psycopg.errors.QueryCanceled, psycopg.errors.LockNotAvailable,
                psycopg.errors.IdleInTransactionSessionTimeout)
+    budget = _O7Budget(capture_deadline_s, statement_ms)
     try:
         return _o7_capture(psycopg, sql, dict_row, time, oe, dsn, tenant_a, authority, notify, random_tenant,
-                           lock_timeout, statement_timeout, statement_ms, capture_deadline_s, bounded)
+                           lock_timeout, statement_timeout, budget, capture_deadline_s, bounded)
     except (*bounded, psycopg.errors.DeadlockDetected) as error:
+        if budget.expired():  # a statement cut at the deadline by the lowered statement_timeout
+            raise O7Unavailable(
+                f"the O7 read passed its {capture_deadline_s}s capture deadline at a protected statement "
+                f"({error.sqlstate}); it is refused and leaving its sessions released every lock"
+            ) from error
         raise O7Unavailable(
             f"a bounded statement of the O7 read did not finish ({error.sqlstate}); the read is refused "
             "and leaving its sessions released every lock"
@@ -1337,7 +1349,7 @@ def collect_o7_snapshot(dsn: str, tenant_a: str | None = None, *, authority: O7F
 
 
 def _o7_capture(psycopg, sql, dict_row, time, oe, dsn, tenant_a, authority, notify, random_tenant,
-                lock_timeout, statement_timeout, statement_ms, capture_deadline_s, bounded) -> dict:
+                lock_timeout, statement_timeout, budget, capture_deadline_s, bounded) -> dict:
     with psycopg.connect(oe.normalise_dsn(dsn), autocommit=True, connect_timeout=10,
                          application_name="inv-o7-observer") as raw_conn, \
             psycopg.connect(oe.normalise_dsn(dsn), autocommit=True, connect_timeout=10,
@@ -1349,7 +1361,7 @@ def _o7_capture(psycopg, sql, dict_row, time, oe, dsn, tenant_a, authority, noti
         # From here every statement of either session -- the listing, the freeze, the
         # ground truth, each probe and privilege query, the final digest -- spends the
         # same deadline (``_O7Budget``).
-        budget = _O7Budget(capture_deadline_s, statement_ms)
+        budget.start()
         conn, latest = _O7Guarded(raw_conn, budget), _O7Guarded(raw_latest, budget)
         left = budget.check
 
@@ -1447,9 +1459,10 @@ def _o7_capture(psycopg, sql, dict_row, time, oe, dsn, tenant_a, authority, noti
         try:
             latest_text = latest.execute(O7_CATALOGUE_SQL, {"schemas": list(SCHEMAS)}).fetchone()[0]
         except bounded as error:
+            passed = f", its {capture_deadline_s}s capture deadline having passed" if budget.expired() else ""
             raise O7Unavailable(
                 f"the second session's end-of-read catalogue digest did not finish within its bounds "
-                f"({error.sqlstate}); the read is refused and leaving its sessions released every lock"
+                f"({error.sqlstate}){passed}; the read is refused and leaving its sessions released every lock"
             ) from error
         upper_bound = conn.execute("SELECT clock_timestamp()").fetchone()[0]
         conn.rollback()

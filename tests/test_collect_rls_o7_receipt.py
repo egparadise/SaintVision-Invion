@@ -1181,11 +1181,12 @@ def test_real_pg_a_timed_out_second_session_refuses_and_releases_every_lock(o7_d
     try:
         started = time.monotonic()
         with pytest.raises(tool.O7Unavailable, match=rf"end-of-read catalogue digest did not finish within its "
-                                                     rf"bounds \({sqlstate}\)"):
+                                                     rf"bounds \({sqlstate}\)") as refused:
             _collect(o7_db, on_event=at_end, **bounds)
         refused_at = time.monotonic()
         if "capture_deadline_s" in bounds:
             assert refused_at - started <= bounds["capture_deadline_s"] + 2
+            assert "20s capture deadline having passed" in str(refused.value)
         deadline = refused_at + 10
         while queued.granted_at is None and queued.error is None and time.monotonic() < deadline:
             time.sleep(0.05)
@@ -1241,11 +1242,11 @@ import collect_rls_evidence as tool
 mode, delay = os.environ["O7_WATCHDOG_MODE"], float(os.environ["O7_WATCHDOG_DELAY"])
 result = {"starts": [], "outcomes": [], "deadlineAt": None}
 began = time.monotonic()
-original_count, original_privileges, budget_init = tool._count, tool._privileges, tool._O7Budget.__init__
+original_count, original_privileges, budget_start = tool._count, tool._privileges, tool._O7Budget.start
 
 
-def init(self, *args):
-    budget_init(self, *args)
+def start(self):
+    budget_start(self)
     result["deadlineAt"] = self.deadline - began
 
 
@@ -1287,7 +1288,7 @@ def pause(event):
 
 
 bounds = {"capture_deadline_s": 2, "lock_timeout": "1s", "statement_timeout": "1s"}
-tool._O7Budget.__init__ = init
+tool._O7Budget.start = start
 if mode == "privileges":
     tool._privileges = slow_privileges
 elif mode == "catalogue":
@@ -1368,11 +1369,11 @@ def test_real_pg_cumulative_short_probe_waits_cannot_outlast_the_capture_deadlin
 
 @pytest.mark.postgres
 def test_real_pg_slow_privilege_queries_are_cut_at_the_capture_deadline(o7_db):
-    """Outside a savepoint the straddling statement's cancellation refuses the read directly."""
+    """Outside a savepoint the straddling statement is cancelled at the deadline (57014) and
+    the read is refused at once, naming the deadline."""
     result, _ = _under_watchdog("privileges", 0.25, {"O7_WATCHDOG_DSN": o7_db["owner"]})
     assert result["refused"] is not None, result
-    assert ("passed its 2s capture deadline" in result["refused"]
-            or "did not finish (57014)" in result["refused"]), result["refused"]
+    assert "passed its 2s capture deadline at a protected statement" in result["refused"], result["refused"]
     _probes_stop_at_the_deadline(result)
     assert result["elapsed"] <= result["deadlineAt"] + 0.75, result
     _no_o7_session_or_lock(o7_db["owner"])
@@ -1384,7 +1385,7 @@ def test_real_pg_a_slow_catalogue_cursor_query_is_cut_at_the_capture_deadline(o7
     and the 3s statement timeout still in force, only the cursor's own check lowers the
     timeout to what is left; unguarded, the query would run over a second past the deadline."""
     result, _ = _under_watchdog("catalogue", 0, {"O7_WATCHDOG_DSN": o7_db["owner"]})
-    assert result["refused"] is not None and "did not finish (57014)" in result["refused"], result
+    assert result["refused"] is not None and "passed its 4s capture deadline" in result["refused"], result
     assert result["elapsed"] <= result["deadlineAt"] + 0.6, result
     _no_o7_session_or_lock(o7_db["owner"])
 
