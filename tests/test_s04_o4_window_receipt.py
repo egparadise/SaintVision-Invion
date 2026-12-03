@@ -46,7 +46,7 @@ def test_authenticated_request_denominator_and_ledger(client, seeded, app_engine
     assert receipt["counts"] == dict(requests=5, keys=2, ledgerRows=2, matchedOriginals=2, sameDigestRetries=1,
                                      storedResponseReplays=1, differentDigestRetries=1,
                                      idempotencyConflicts=1, postTtlRetries=1, preLedgerRejections=0,
-                                     unbackedBusinessConflicts=0, unbackedFailures=0, unmatchedOriginals=0,
+                                     unbackedClientRejections=0, unbackedBusinessConflicts=0, unbackedFailures=0, unmatchedOriginals=0,
                                      unclassifiableRetries=0)
     assert receipt["tenant"] == str(seeded["tenant_a"])
     path, md = publish(receipt, tmp_path, "o4-disposable")
@@ -147,7 +147,7 @@ def test_denial_and_rejected_first_then_replay(client, seeded, app_engine, tmp_p
     assert result["status"] == "NOT_OBSERVED"
     assert result["counts"] == dict(requests=7, keys=1, ledgerRows=1, matchedOriginals=1, sameDigestRetries=1,
                                     storedResponseReplays=1, differentDigestRetries=1, idempotencyConflicts=1,
-                                    postTtlRetries=2, preLedgerRejections=3, unbackedBusinessConflicts=0,
+                                    postTtlRetries=2, preLedgerRejections=3, unbackedClientRejections=0, unbackedBusinessConflicts=0,
                                     unbackedFailures=0, unmatchedOriginals=0, unclassifiableRetries=0)
     assert [row["firstLedger"] for row in result["requests"]] == [False, True, False, False, False, False, False]
     path, md = publish(result, tmp_path, "withheld")
@@ -189,3 +189,36 @@ def test_unbacked_write_failures_survive_later_success(client, seeded, app_engin
     assert counts["matchedOriginals"] == counts["storedResponseReplays"] == 1
     path, _ = publish(result, tmp_path, "failure")
     assert result["status"] == "FAIL" and main([str(path)]) == 1
+
+@pytest.mark.parametrize("status,code", [(404, "RES-0004"), (422, "VAL-PATH-UNSAFE")])
+def test_documented_client_rejection_before_original(client, seeded, app_engine, tmp_path, status, code):
+    node = register_node(client, app_engine, seeded)
+    end = NOW + dt.timedelta(seconds=5)
+    window = ContributionWindow(client.app, database=app_engine.url.database,
+                                tenant=seeded["tenant_a"], start=NOW, end=end)
+    headers = {"Authorization": "Bearer token-a", "Idempotency-Key": secrets.token_hex(32)}
+    body = {"nodeId": node, "declaredPath": "/private/original"}
+    invalid = (dict(body, nodeId="node_" + "0" * 25) if status == 404
+               else dict(body, declaredPath="/srv/../etc"))
+    with TestClient(window) as observed:
+        problem = observed.post(PATH, headers=headers, json=invalid)
+        assert (problem.status_code, problem.json()["code"]) == (status, code)
+        original = observed.post(PATH, headers=headers, json=body)
+        replay = observed.post(PATH, headers=headers, json=body)
+        assert original.status_code == replay.status_code == 201 and original.json() == replay.json()
+        conflict = observed.post(PATH, headers=headers, json=dict(body, declaredPath="/private/different"))
+        assert (conflict.status_code, conflict.json()["code"]) == (409, "GRAPH-IDEMPOTENCY-CONFLICT")
+    client.app.state.clock = lambda: end
+    receipt = window.receipt()
+    assert receipt["requests"][0]["clientRejection"] == code
+    assert receipt["counts"] == dict(requests=4, keys=1, ledgerRows=1, matchedOriginals=1, sameDigestRetries=1,
+                                     storedResponseReplays=1, differentDigestRetries=1, idempotencyConflicts=1,
+                                     postTtlRetries=0, preLedgerRejections=0, unbackedBusinessConflicts=0,
+                                     unbackedClientRejections=1, unbackedFailures=0, unmatchedOriginals=0,
+                                     unclassifiableRetries=0)
+    path, _ = publish(receipt, tmp_path, "client-rejection")
+    assert receipt["status"] == "NOT_OBSERVED" and main([str(path)]) == 3
+    changed = deepcopy(receipt)
+    changed["requests"][0]["status"] = 503
+    with pytest.raises(ValueError):
+        evaluate(changed)

@@ -32,7 +32,8 @@ from tools.operational_evidence import LABEL_PATTERN, input_binding_sha256, writ
 from tools.s04_o4_synthetic_probe import PATH, TTL
 
 ROUTE = "POST " + PATH
-SCHEMA = "s04-o4-disposable-window:2"
+SCHEMA = "s04-o4-disposable-window:3"
+CLIENT_REJECTION_STATUS = {"RES-0004": 404, "VAL-PATH-UNSAFE": 422}
 HEX = re.compile(r"[0-9a-f]{64}")
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -186,6 +187,8 @@ class ContributionWindow:
                                       response=request_digest(response), firstLedger=first_observation,
                                       conflict=status == 409 and code == "GRAPH-IDEMPOTENCY-CONFLICT",
                                       validationRejected=rejected,
+                                      clientRejection=(code if isinstance(code, str)
+                                                       and CLIENT_REJECTION_STATUS.get(code) == status else None),
                                       businessConflict=status == 409 and code == "GRAPH-INVALID-TRANSITION"))
         except BaseException:
             self.incomplete = True
@@ -217,7 +220,7 @@ def evaluate(evidence):
     groups = {}
     previous = start
     for row in evidence["requests"]:
-        keys(row, "at key request status response conflict firstLedger validationRejected businessConflict")
+        keys(row, "at key request status response conflict firstLedger validationRejected businessConflict clientRejection")
         at = instant(row["at"])
         require(start <= previous <= at < end)
         previous = at
@@ -230,12 +233,15 @@ def evaluate(evidence):
             require(type(row[name]) is bool)
         require(not row["validationRejected"] or row["status"] == 422 and row["request"] is None)
         require(not row["businessConflict"] or row["status"] == 409 and not row["conflict"])
+        reason = row["clientRejection"]
+        require(reason is None or isinstance(reason, str) and CLIENT_REJECTION_STATUS.get(reason) == row["status"]
+                and not row["validationRejected"])
         groups.setdefault(row["key"], []).append(row)
     require(groups.keys() == evidence["ledger"].keys())
     counts = dict(requests=len(evidence["requests"]), keys=len(groups), ledgerRows=0, matchedOriginals=0,
                   sameDigestRetries=0, storedResponseReplays=0, differentDigestRetries=0,
                   idempotencyConflicts=0, postTtlRetries=0, preLedgerRejections=0,
-                  unbackedBusinessConflicts=0, unbackedFailures=0, unmatchedOriginals=0,
+                  unbackedBusinessConflicts=0, unbackedClientRejections=0, unbackedFailures=0, unmatchedOriginals=0,
                   unclassifiableRetries=0)
     for fingerprint, attempts in groups.items():
         rows = evidence["ledger"][fingerprint]
@@ -264,6 +270,8 @@ def evaluate(evidence):
                 counts["postTtlRetries"] += 1
             elif row["validationRejected"]:
                 continue
+            elif first is None and row["clientRejection"] is not None:
+                counts["unbackedClientRejections"] += 1
             elif first is None:
                 name = "unbackedBusinessConflicts" if row["businessConflict"] else "unbackedFailures"
                 counts[name] += 1
@@ -282,7 +290,7 @@ def evaluate(evidence):
             or counts["differentDigestRetries"] != counts["idempotencyConflicts"]):
         status = "FAIL"
     elif (counts["sameDigestRetries"] and counts["differentDigestRetries"]
-          and not counts["preLedgerRejections"] and not counts["unbackedBusinessConflicts"]):
+          and not counts["unbackedClientRejections"] and not counts["preLedgerRejections"] and not counts["unbackedBusinessConflicts"]):
         status = "RECORDED_ONLY"
     else:
         status = "NOT_OBSERVED"
