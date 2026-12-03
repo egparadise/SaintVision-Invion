@@ -45,7 +45,9 @@ def test_authenticated_request_denominator_and_ledger(client, seeded, app_engine
     assert receipt["status"] == "RECORDED_ONLY"
     assert receipt["counts"] == dict(requests=5, keys=2, ledgerRows=2, matchedOriginals=2, sameDigestRetries=1,
                                      storedResponseReplays=1, differentDigestRetries=1,
-                                     idempotencyConflicts=1, postTtlRetries=1)
+                                     idempotencyConflicts=1, postTtlRetries=1, preLedgerRejections=0,
+                                     unbackedBusinessConflicts=0, unbackedFailures=0, unmatchedOriginals=0,
+                                     unclassifiableRetries=0)
     assert receipt["tenant"] == str(seeded["tenant_a"])
     path, md = publish(receipt, tmp_path, "o4-disposable")
     rendered = path.read_text() + md.read_text()
@@ -76,8 +78,8 @@ def test_authenticated_request_denominator_and_ledger(client, seeded, app_engine
         assert status == "FAIL" and counts[metric] == 0 and counts["requests"] == 5
     changed = deepcopy(receipt)
     changed["ledger"][receipt["requests"][0]["key"]] = []
-    counts, status = evaluate(changed)
-    assert status == "FAIL" and counts["sameDigestRetries"] == counts["differentDigestRetries"] == 1
+    with pytest.raises(ValueError):
+        evaluate(changed)
 
 
 def test_empty_window_and_wrong_scope(client, seeded, app_engine):
@@ -112,3 +114,76 @@ def test_ledger_error_withholds_partial_capture(client, seeded, app_engine, monk
     client.app.state.clock = lambda: end
     with pytest.raises(ValueError, match="incomplete"):
         window.receipt()
+
+@pytest.mark.parametrize("invalid", [b'{"secret_marker":', b'{"declaredPath":"secret_marker"}'])
+def test_denial_and_rejected_first_then_replay(client, seeded, app_engine, tmp_path, invalid):
+    node = register_node(client, app_engine, seeded)
+    end = NOW + dt.timedelta(days=1, seconds=5)
+    window = ContributionWindow(client.app, database=app_engine.url.database,
+                                tenant=seeded["tenant_a"], start=NOW, end=end)
+    key = secrets.token_hex(32)
+    headers = {"Authorization": "Bearer token-a", "Idempotency-Key": key,
+               "X-Tenant-Id": str(seeded["tenant_b"]), "Content-Type": "application/json"}
+    body = {"nodeId": node, "declaredPath": "/private/rejected-first"}
+    with TestClient(window) as observed:
+        for token in ("token-b", "unknown"):
+            spoofed = {**headers, "Authorization": "Bearer " + token, "X-Tenant-Id": str(seeded["tenant_a"])}
+            observed.post(PATH, headers=spoofed, content=invalid)
+        assert observed.post(PATH, headers=headers, content=invalid).status_code == 422
+        client.app.state.clock = lambda: NOW + dt.timedelta(seconds=2)
+        original = observed.post(PATH, headers=headers, json=body)
+        assert original.status_code == 201
+        assert observed.post(PATH, headers=headers, content=invalid).status_code == 422
+        assert observed.post(PATH, headers=headers, json={**body, "declaredPath": "/changed"}).status_code == 409
+        client.app.state.clock = lambda: NOW + dt.timedelta(days=1, seconds=2)
+        replay = observed.post(PATH, headers=headers, json=body)
+        assert replay.status_code == 201 and replay.json() == original.json()
+        client.app.state.clock = lambda: NOW + dt.timedelta(days=1, seconds=2, microseconds=1)
+        assert observed.post(PATH, headers=headers, json=body).status_code == 409
+    client.app.state.clock = lambda: end
+    result = window.receipt()
+    assert result["status"] == "NOT_OBSERVED"
+    assert result["counts"] == dict(requests=6, keys=1, ledgerRows=1, matchedOriginals=1, sameDigestRetries=1,
+                                    storedResponseReplays=1, differentDigestRetries=1, idempotencyConflicts=1,
+                                    postTtlRetries=1, preLedgerRejections=2, unbackedBusinessConflicts=0,
+                                    unbackedFailures=0, unmatchedOriginals=0, unclassifiableRetries=0)
+    assert [row["firstLedger"] for row in result["requests"]] == [False, True, False, False, False, False]
+    path, md = publish(result, tmp_path, "withheld")
+    rendered = md.read_text(encoding="utf8")
+    assert "NOT_OBSERVED \u00b7 POST" in rendered
+    for value in (key, "secret_marker", str(seeded["tenant_b"]), "token-a", "/private/"):
+        assert value not in path.read_text() + rendered
+    assert main([str(path)]) == 3
+
+
+def test_unbacked_write_failures_survive_later_success(client, seeded, app_engine, tmp_path, monkeypatch):
+    from saintvision.api.v1 import storage
+    from saintvision.errors import InvError, VAL_SCHEMA
+
+    def refuse(*args, **kwargs):
+        raise InvError(VAL_SCHEMA, "fixture write refused", status=503)
+
+    node = register_node(client, app_engine, seeded)
+    end = NOW + dt.timedelta(seconds=1)
+    window = ContributionWindow(client.app, database=app_engine.url.database,
+                                tenant=seeded["tenant_a"], start=NOW, end=end)
+    headers = {"Authorization": "Bearer token-a", "Idempotency-Key": secrets.token_hex(32)}
+    body = {"nodeId": node, "declaredPath": "/private/write"}
+    with TestClient(window) as observed:
+        with monkeypatch.context() as patch:
+            patch.setattr(storage, "store_idempotent_response", refuse)
+            for _ in range(2):
+                assert observed.post(PATH, headers=headers, json=body).status_code == 503
+        assert observed.post(PATH, headers=headers, json=body).status_code == 201
+        assert observed.post(PATH, headers=headers, json=body).status_code == 201
+        other_key = {**headers, "Idempotency-Key": secrets.token_hex(32)}
+        problem = observed.post(PATH, headers=other_key, json=body)
+        assert problem.status_code == 409 and problem.json()["code"] == "GRAPH-INVALID-TRANSITION"
+    client.app.state.clock = lambda: end
+    result = window.receipt()
+    counts = result["counts"]
+    assert counts["requests"] == 5 and counts["unbackedFailures"] == 2
+    assert counts["unbackedBusinessConflicts"] == 1 and counts["differentDigestRetries"] == 0
+    assert counts["matchedOriginals"] == counts["storedResponseReplays"] == 1
+    path, _ = publish(result, tmp_path, "failure")
+    assert result["status"] == "FAIL" and main([str(path)]) == 1

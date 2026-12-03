@@ -4,6 +4,9 @@ Wrap the test app with ContributionWindow before sending requests. The denominat
 comes from authenticated ASGI exchanges. A separate tenant-scoped read captures
 the original ledger generation for each key before subsequent requests can replace
 it. The receipt describes the supplied fixture clock and the half-open window.
+Only schema-valid retries against the observed original, through its exact expiry,
+enter the replay and conflict counts. Validation and unbacked business rejections
+withhold the combined rate claim. Unexpected unbacked outcomes fail the check.
 Verify a published receipt with python -m tools.s04_o4_window_receipt RECEIPT.json.
 """
 from __future__ import annotations
@@ -29,7 +32,7 @@ from tools.operational_evidence import LABEL_PATTERN, input_binding_sha256, writ
 from tools.s04_o4_synthetic_probe import PATH, TTL
 
 ROUTE = "POST " + PATH
-SCHEMA = "s04-o4-disposable-window:1"
+SCHEMA = "s04-o4-disposable-window:2"
 HEX = re.compile(r"[0-9a-f]{64}")
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -114,8 +117,27 @@ class ContributionWindow:
         from saintvision.api.schemas import ContributionRequest
 
         at = stamp(self.app.state.clock())
-        key = Headers(scope=scope).get("idempotency-key")
+        headers = Headers(scope=scope)
+        key = headers.get("idempotency-key")
         if key is None or not self.start <= at < self.end:
+            return await self.app(scope, receive, send)
+        # Use the same credential verifier even when the route never resolves
+        # dependencies (e.g. JSON decoding fails). Keep its request state private.
+        from saintvision.api.deps import get_principal
+        from saintvision.errors import AUTH_INVALID_CREDENTIAL, AUTH_MISSING_CREDENTIAL, InvError
+        from starlette.requests import Request
+
+        try:
+            principal = get_principal(Request(dict(scope, app=self.app, state={})), headers.get("authorization"))
+        except InvError as exc:
+            if exc.code in (AUTH_INVALID_CREDENTIAL, AUTH_MISSING_CREDENTIAL):
+                return await self.app(scope, receive, send)
+            self.incomplete = True
+            raise ValueError("O4 credential verification unavailable") from None
+        except Exception:
+            self.incomplete = True
+            raise ValueError("O4 credential verification unavailable") from None
+        if principal.tenant_id != self.tenant:
             return await self.app(scope, receive, send)
         if not self.lock.acquire(blocking=False):
             self.incomplete = True
@@ -139,26 +161,27 @@ class ContributionWindow:
 
         try:
             await self.app(scope, capture_request, capture_response)
-            if str(scope.get("state", {}).get("tenant_id")) != str(self.tenant):
-                return
             fingerprint = hmac.digest(self.salt, key.encode(), "sha256").hex()
             try:
                 model = ContributionRequest.model_validate_json(bytes(body))
                 digest = request_digest(model.model_dump(by_alias=True, mode="json"))
             except ValidationError:
                 # Malformed requests still belong in the denominator.
-                digest = hashlib.sha256(body).hexdigest()
+                digest = None
             response = json.loads(reply)
-            self.requests.append(dict(at=at, key=fingerprint, request=digest, status=status,
-                                      response=request_digest(response),
-                                      conflict=status == 409 and isinstance(response, dict)
-                                      and response.get("code") == "GRAPH-IDEMPOTENCY-CONFLICT"))
-            if fingerprint not in self.ledger:
-                # SQL errors can include the raw key in bound parameters.
+            code = response.get("code") if isinstance(response, dict) else None
+            first_observation = False
+            if not self.ledger.get(fingerprint):
                 try:
                     self.ledger[fingerprint] = self._snapshot(key)
                 except Exception:
                     raise ValueError("O4 ledger observation unavailable") from None
+                first_observation = bool(self.ledger[fingerprint])
+            self.requests.append(dict(at=at, key=fingerprint, request=digest, status=status,
+                                      response=request_digest(response), firstLedger=first_observation,
+                                      conflict=status == 409 and code == "GRAPH-IDEMPOTENCY-CONFLICT",
+                                      validationRejected=status == 422 and code == "VAL-SCHEMA",
+                                      businessConflict=status == 409 and code == "GRAPH-INVALID-TRANSITION"))
         except BaseException:
             self.incomplete = True
             raise
@@ -189,22 +212,27 @@ def evaluate(evidence):
     groups = {}
     previous = start
     for row in evidence["requests"]:
-        keys(row, "at key request status response conflict")
+        keys(row, "at key request status response conflict firstLedger validationRejected businessConflict")
         at = instant(row["at"])
         require(start <= previous <= at < end)
         previous = at
-        for name in ("key", "request", "response"):
+        for name in ("key", "response"):
             require(isinstance(row[name], str) and HEX.fullmatch(row[name]))
         require(type(row["status"]) is int and 100 <= row["status"] <= 599)
         require(type(row["conflict"]) is bool and (not row["conflict"] or row["status"] == 409))
+        require(row["request"] is None or isinstance(row["request"], str) and HEX.fullmatch(row["request"]))
+        for name in ("firstLedger", "validationRejected", "businessConflict"):
+            require(type(row[name]) is bool)
+        require(not row["validationRejected"] or row["status"] == 422)
+        require(not row["businessConflict"] or row["status"] == 409 and not row["conflict"])
         groups.setdefault(row["key"], []).append(row)
     require(groups.keys() == evidence["ledger"].keys())
     counts = dict(requests=len(evidence["requests"]), keys=len(groups), ledgerRows=0, matchedOriginals=0,
                   sameDigestRetries=0, storedResponseReplays=0, differentDigestRetries=0,
-                  idempotencyConflicts=0, postTtlRetries=0)
+                  idempotencyConflicts=0, postTtlRetries=0, preLedgerRejections=0,
+                  unbackedBusinessConflicts=0, unbackedFailures=0, unmatchedOriginals=0,
+                  unclassifiableRetries=0)
     for fingerprint, attempts in groups.items():
-        first = attempts[0]
-        deadline = instant(first["at"]) + TTL
         rows = evidence["ledger"][fingerprint]
         require(isinstance(rows, list))
         counts["ledgerRows"] += len(rows)
@@ -213,24 +241,40 @@ def evaluate(evidence):
             require(instant(rec["created"]) <= instant(rec["expires"]))
             require(type(rec["status"]) is int and 100 <= rec["status"] <= 599)
             require(all(isinstance(rec[k], str) and HEX.fullmatch(rec[k]) for k in ("request", "response")))
-        matched = (len(rows) == 1 and rows[0]["created"] == first["at"]
-                   and instant(rows[0]["expires"]) == deadline and first["status"] == 201
-                   and all(first[k] == rows[0][k] for k in ("request", "status", "response")))
-        counts["matchedOriginals"] += int(matched)
-        for retry in attempts[1:]:
-            if instant(retry["at"]) > deadline:
+        first = None
+        deadline = None
+        for row in attempts:
+            if row["firstLedger"]:
+                require(first is None and rows)
+                first = row
+                deadline = instant(first["at"]) + TTL
+                matched = (len(rows) == 1 and rows[0]["created"] == first["at"]
+                           and instant(rows[0]["expires"]) == deadline and first["status"] == 201
+                           and all(first[k] == rows[0][k] for k in ("request", "status", "response")))
+                counts["matchedOriginals" if matched else "unmatchedOriginals"] += 1
+            elif first is not None and instant(row["at"]) > deadline:
                 counts["postTtlRetries"] += 1
-            elif retry["request"] == first["request"]:
+            elif row["validationRejected"] and row["request"] is None:
+                counts["preLedgerRejections"] += 1
+            elif first is None:
+                name = "unbackedBusinessConflicts" if row["businessConflict"] else "unbackedFailures"
+                counts[name] += 1
+            elif row["request"] is None:
+                counts["unclassifiableRetries"] += 1
+            elif row["request"] == first["request"]:
                 counts["sameDigestRetries"] += 1
-                counts["storedResponseReplays"] += int(matched and retry["status"] == first["status"]
-                                                       and retry["response"] == first["response"])
+                counts["storedResponseReplays"] += int(matched and row["status"] == first["status"]
+                                                       and row["response"] == first["response"])
             else:
                 counts["differentDigestRetries"] += 1
-                counts["idempotencyConflicts"] += int(retry["conflict"])
-    if (counts["matchedOriginals"] != len(groups) or counts["sameDigestRetries"] != counts["storedResponseReplays"]
+                counts["idempotencyConflicts"] += int(matched and row["conflict"])
+        require(bool(rows) == (first is not None))
+    if (counts["unbackedFailures"] or counts["unmatchedOriginals"] or counts["unclassifiableRetries"]
+            or counts["sameDigestRetries"] != counts["storedResponseReplays"]
             or counts["differentDigestRetries"] != counts["idempotencyConflicts"]):
         status = "FAIL"
-    elif counts["sameDigestRetries"] and counts["differentDigestRetries"]:
+    elif (counts["sameDigestRetries"] and counts["differentDigestRetries"]
+          and not counts["preLedgerRejections"] and not counts["unbackedBusinessConflicts"]):
         status = "RECORDED_ONLY"
     else:
         status = "NOT_OBSERVED"
@@ -255,7 +299,7 @@ def publish(evidence, directory, label):
     validate(evidence)
     require(LABEL_PATTERN.fullmatch(label))
     return write_evidence(evidence, directory, label, render_markdown=lambda r: "\n".join([
-        "# O4 disposable contribution requests", "", f"{r['status']} 쨌 {ROUTE}",
+        "# O4 disposable contribution requests", "", f"{r['status']} \u00b7 {ROUTE}",
         f"UTC window [{r['start']}, {r['end']})", "", *[f"- {k}: {v}" for k, v in r["counts"].items()],
         "", f"Input SHA-256: {r['inputBindingSha256']}", "",
     ]))
