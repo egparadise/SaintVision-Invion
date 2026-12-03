@@ -66,7 +66,7 @@ jobs:
         env:
           VF_BROWSER_TEST: '1'
           VF_EVIDENCE_PREFIX: vf-desktop-browser-ci
-        run: python tools/run_vf_security_tests.py tests/integration/test_desktop_browser.py tests/integration/test_approval_browser.py tests/integration/test_studio_browser.py tests/integration/test_s04_sse01_browser_replay.py
+        run: python tools/run_vf_security_tests.py tests/integration/test_desktop_browser.py tests/integration/test_approval_browser.py tests/integration/test_studio_browser.py
       - name: Require every canonical browser journey to execute
         run: |
           python - <<'PY'
@@ -86,10 +86,36 @@ jobs:
               'test_browser_real_catalogue_owner_scope_and_revocation',
               'test_browser_real_committed_model_and_current_permission',
               'test_full_studio_login_project_approval_and_logout',
-              'test_s04_sse01_real_browser_wire_duplicate_and_reconnect',
           }
           assert journeys == expected, f'browser journey set drifted: {journeys ^ expected}'
           PY
+      - name: Run the SSE reconnect replay on disposable PostgreSQL
+        env:
+          VF_BROWSER_TEST: '1'
+          VF_EVIDENCE_PREFIX: vf-desktop-sse-replay-ci
+        run: python tools/run_vf_security_tests.py tests/integration/test_s04_sse01_browser_replay.py::test_s04_sse01_real_browser_wire_duplicate_and_reconnect
+      - name: Require the SSE reconnect replay to pass
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          proof = json.loads(Path('.work/vf-desktop-sse-replay-ci.json').read_text())
+          assert proof['browserOptIn'] and proof['isolatedContainerRemoved']
+          assert proof['exitCode'] == proof['subprocessExitCode'] == 0 and proof['evidenceStatus'] == 'complete'
+          assert proof['tests'] == {'passed': 1, 'failure': 0, 'error': 0, 'skipped': 0}
+          cases = json.loads(Path(proof['xmlPath']).with_name('case-identities-private.json').read_text())
+          assert cases == [{
+              'classname': 'tests.integration.test_s04_sse01_browser_replay',
+              'name': 'test_s04_sse01_real_browser_wire_duplicate_and_reconnect',
+          }], f'unexpected SSE replay case: {cases}'
+          PY
+      - name: Upload SSE reconnect replay proof
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-sse-replay-evidence
+          path: .work/vf-desktop-sse-replay-ci.json
+          retention-days: 14
       - name: Test built frontend proxy image and TLS boundary
         run: python -m pytest -q --strict-markers tests/integration/test_web_container.py --junitxml=.work/web-container-tests.xml
       - name: Verify Chromium and WebKit product entry under the deployment CSP
