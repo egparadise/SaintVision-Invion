@@ -27,7 +27,7 @@
     },
     "workflow": {
       "path": ".github/workflows/desktop-browser.yml",
-      "blob": "3c457430b6ecea227ae1133ded50323acf671602"
+      "blob": "4b0794b2e037d79ab67e2266773b6d35a1b422ec"
     },
     "nodeDependencyResolver": {
       "path": "tools/node_dependent_tests.py",
