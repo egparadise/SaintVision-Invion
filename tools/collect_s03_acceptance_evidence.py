@@ -93,10 +93,10 @@ SUITES: list[dict[str, Any]] = [
 ]
 
 # Explicit opt-in only: starts a real synthetic container (Docker/Go/mTLS), never PG-only.
+DOCKER_LANE_TEST = "test_running_kill_preempts_network_call_and_releases_only_after_real_stop"
 DOCKER_LANE_SUITE: dict[str, Any] = {
     "id": "docker-lane-containment-stop", "postgres": True, "docker": True,
-    "paths": ["tests/integration/test_containment.py"],
-    "select": "running_kill_preempts_network_call_and_releases_only_after_real_stop",
+    "paths": [f"tests/integration/test_containment.py::{DOCKER_LANE_TEST}"],
 }
 
 # Review package (card 5, §B-1) mapping, case ids are "<module>::<test>".
@@ -173,15 +173,17 @@ def evidence_ref(path: Path) -> str:
         return f"<outside-repo>/{path.name}"
 
 
-def safe_case_id(case: ET.Element) -> str | None:
+def safe_case_id(case: ET.Element, *, group_parameters: bool = True) -> str | None:
     classname = case.get("classname") or ""
-    name = (case.get("name") or "").split("[", 1)[0]
+    name = case.get("name") or ""
+    if group_parameters:
+        name = name.split("[", 1)[0]
     if not _SAFE_CLASS.fullmatch(classname) or not _SAFE_NAME.fullmatch(name):
         return None
     return f"{classname}::{name}"
 
 
-def parse_junit(raw: bytes) -> dict[str, Any]:
+def parse_junit(raw: bytes, *, group_parameters: bool = True) -> dict[str, Any]:
     """Counts plus per-case outcome (worst outcome wins for parametrized cases)."""
     root = ET.fromstring(raw)
     if root.tag not in ("testsuites", "testsuite"):
@@ -199,7 +201,7 @@ def parse_junit(raw: bytes) -> dict[str, Any]:
         else:
             outcome = "passed"
         counts[outcome] += 1
-        case_id = safe_case_id(case)
+        case_id = safe_case_id(case, group_parameters=group_parameters)
         if case_id is not None and rank[outcome] >= rank.get(outcomes.get(case_id, "passed"), 0):
             outcomes[case_id] = outcome
     return {"counts": counts, "outcomes": outcomes}
@@ -246,9 +248,13 @@ def evaluate_clauses(outcomes: dict[str, str], lane_violations: dict[str, int] |
                         clause["status"] = "not_run"
                         clause["notRunReason"] = "lane-rule-missing-invalid-evidence"
             else:
-                clause["dbLaneRules"] = {rule: None for rule in rules}
+                reported = {r: n for r, n in (lane_violations or {}).items()
+                            if r in rules and type(n) is int and n > 0}
+                clause["dbLaneRules"] = {rule: reported.get(rule) for rule in rules}
                 clause["dbLaneMeasured"] = False
-                if clause["status"] == "pass":
+                if reported:
+                    clause["status"] = "fail"
+                elif clause["status"] == "pass":
                     clause["status"] = "not_run"
                     clause["notRunReason"] = "db-lane-unmeasured"
         result[key] = clause
@@ -296,18 +302,20 @@ def run_suite(spec: dict[str, Any], junit_dir: Path, *, python: str = sys.execut
     raw = junit_path.read_bytes()
     result["junitSha256"] = hashlib.sha256(raw).hexdigest()
     try:
-        parsed = parse_junit(raw)
+        parsed = parse_junit(raw, group_parameters=not spec.get("docker"))
     except (ET.ParseError, ValueError):
         result["status"] = "invalid-junit"
         return result
     result["counts"], result["outcomes"] = parsed["counts"], parsed["outcomes"]
-    executed = parsed["counts"]["passed"] + parsed["counts"]["failed"] + parsed["counts"]["error"]
-    if executed == 0:
-        result["status"] = "not_run"
-    elif completed.returncode == 0 and not (parsed["counts"]["failed"] or parsed["counts"]["error"]):
-        result["status"] = "complete"
-    else:
+    counts = parsed["counts"]
+    if completed.returncode != 0 or counts["failed"] or counts["error"]:
         result["status"] = "failed"
+    elif counts["passed"]:
+        result["status"] = "complete"
+    elif counts["skipped"]:
+        result["status"] = "not_run"
+    else:
+        result["status"] = "invalid-junit"
     return result
 
 
@@ -339,18 +347,23 @@ def run_lanes(out_dir: Path, label: str, *, dsn: str | None, container_image: st
         payload = json.loads(json_path.read_text(encoding="utf-8"))
         db, lane = payload.get("db") or {}, payload.get("container") or {}
         violations = payload.get("violations") or []
+        runs = (db.get("counts") or {}).get("runs")
+        # A successful query of an empty ledger supplies no run observations for C1..C4.
+        measured = db.get("measured") is True and type(runs) is int and runs > 0
+        reported_rules = {v["rule"] for v in violations if v.get("rule")}
+        if measured:
+            reported_rules.update(LANE_RULES)
         summary.update({
             "evidenceJson": evidence_ref(json_path),
             "collectorSha256": (payload.get("provenance") or {}).get("collector_sha256"),
-            "db": {"measured": bool(db.get("measured")), "runs": (db.get("counts") or {}).get("runs"),
+            "db": {"measured": measured, "runs": runs,
                    "leases": (db.get("counts") or {}).get("leases")},
             "container": {"measured": bool(lane.get("measured")), "probes": len(lane.get("probes") or []),
                           "reason": lane.get("reason")},
             # Explicit count for EVERY judged rule (0 is a measured zero, never an absence),
             # plus any other rule the collector reported.
             "violationsByRule": {rule: sum(1 for v in violations if v.get("rule") == rule)
-                                 for rule in sorted(set(LANE_RULES) | {v.get("rule") for v in violations
-                                                                       if v.get("rule")})},
+                                 for rule in sorted(reported_rules)},
         })
     return summary
 
@@ -389,7 +402,7 @@ EXIT_BY_VERDICT = {"PASS": 0, "PASS_MEASURED_PARTIAL": 0, "FAIL": 1, "UNAVAILABL
 DOCKER_LANE_NOT_RUN: dict[str, Any] = {
     "status": "not_run",
     "suite": DOCKER_LANE_SUITE["id"],
-    "case": "tests.integration.test_containment::test_running_kill_preempts_network_call_and_releases_only_after_real_stop",
+    "case": f"tests.integration.test_containment::{DOCKER_LANE_TEST}",
     "reason": "starts a real synthetic container (Docker/Go/mTLS); runs only with --docker-lane on an isolated Linux Docker host",
     "value": None,
 }
@@ -403,6 +416,13 @@ def build_evidence(*, provenance: dict[str, Any], suites: list[dict[str, Any]], 
     clauses = evaluate_clauses(outcomes, lanes.get("violationsByRule"),
                                db_measured=bool((lanes.get("db") or {}).get("measured")))
     docker_lane = docker_lane or DOCKER_LANE_NOT_RUN
+    if docker_lane["status"] == "complete":
+        suite = docker_lane["suite_result"]
+        if (suite["counts"] != {"passed": 1, "failed": 0, "error": 0, "skipped": 0}
+                or suite["outcomes"] != {DOCKER_LANE_NOT_RUN["case"]: "passed"}):
+            docker_lane = {**docker_lane, "status": "invalid-junit",
+                           "reason": "expected one passing containment-stop case",
+                           "suite_result": {**suite, "status": "invalid-junit"}}
     judged_suites = suites + ([docker_lane["suite_result"]] if docker_lane.get("suite_result") else [])
     verdict = overall_verdict(clauses, judged_suites, lanes)
     if verdict == "PASS" and docker_lane.get("status") != "complete":
