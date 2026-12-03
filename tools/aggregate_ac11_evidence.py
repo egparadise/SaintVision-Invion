@@ -38,13 +38,13 @@ DEFAULT_ALLOWLIST = (
     ROOT / ALLOWLIST_REPO_PATH
 )
 TARGET_REGISTRY_PATH = "docs/vault/30_Development/Evidence/s11-ac11-target-registry-v0.json"
-TARGET_REGISTRY_BLOB = "966a59b893c018dc29c538d4311a428314f78cfb"
-ALLOWLIST_BLOB = "6169da8fc55094701e2ecb04857644edccb36af6"
-ALLOWLIST_CANONICAL_SHA256 = "79e8d7d0f3fd97e3ea3550b9a6d29d7e4f32491ea01da210eeade848f7d1101c"
+TARGET_REGISTRY_BLOB = "60802978177b69a519fc3e6b9e80399e4a961b05"
+ALLOWLIST_BLOB = "9083874fa6f8dd2ce8e539c910df836411a82ed7"
+ALLOWLIST_CANONICAL_SHA256 = "98065f4ca49548e5554b9d1ff99a949a8807b84dec3862b3d78e54ddd718288d"
 SCAN_ALLOWLIST_REPO_PATH = (
     "docs/vault/30_Development/Evidence/s11-security-dependency-sast-allowlist-v1.json"
 )
-SCAN_ALLOWLIST_BLOB = "1748580149175736de76ab8a605b81f7a3168daa"
+SCAN_ALLOWLIST_BLOB = "5a679689180038b8e7782b603f0a07623e8b1dc2"
 #: The importer that may write this axis's envelopes, pinned by path here and by blob in
 #: the reviewed allowlist above (#313 F-R3).
 SECURITY_IMPORTER_REPO_PATH = "tools/import_ac11_security_scan.py"
@@ -89,7 +89,7 @@ PIN_RE = re.compile(r"^([A-Za-z0-9_.-]+)(?:\[[^\]]+\])?==([^\s;]+)$")
 
 DEFINER_FILES = [
     {"path": "tools/check_definer_functions.py", "blob": "5831f8d8806900146add2e5e7b51b934dced3952"},
-    {"path": "tools/definer-policy.json", "blob": "90683af47d3e4485a700a2b052d7b9010b8fe4f5"},
+    {"path": "tools/definer-policy.json", "blob": "ec112e0543ed1b01662b141db47ed9fb2e462c92"},
 ]
 RLS_FILES = [
     {"path": "tools/collect_rls_evidence.py", "blob": "bd14e3d77d57d6d506dc785d376ccb6da4600545"},
@@ -533,7 +533,7 @@ def evaluate_definer(report: dict[str, Any], allowlist: dict[str, Any]) -> Verdi
     if exit_code not in (0, 1) or not isinstance(findings, list):
         return Verdict.INVALID_RUN
     expected = set(allowlist.get("definerPolicySignatures", []))
-    if len(expected) != 15:
+    if len(expected) != 17:
         return Verdict.INVALID_RUN
     seen: set[str] = set()
     problems: list[str] = []
@@ -607,11 +607,11 @@ def validate_allowlist(allowlist: Any) -> None:
     signatures = allowlist["definerPolicySignatures"]
     if (
         not isinstance(signatures, list)
-        or len(signatures) != 15
+        or len(signatures) != 17
         or len(set(signatures)) != len(signatures)
         or any(not isinstance(item, str) or not item for item in signatures)
     ):
-        raise ValueError("definerPolicySignatures must contain 15 unique signatures")
+        raise ValueError("definerPolicySignatures must contain 17 unique signatures")
     vf = allowlist["secVf001"]
     vf_keys = {
         "runner", "workflow", "nodeDependencyResolver", "testFiles", "requiredNodeIds",

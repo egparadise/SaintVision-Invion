@@ -108,12 +108,16 @@ def _exhaust_publish_retries(
     with app_sessionmaker() as session:
         with session.begin():
             with tenant_scope(session, tenant_id):
-                claimed = evidence_service.claim_pending_events(session, limit=20)
-                assert any(row.outbox_id == outbox_id for row in claimed)
                 for attempt in range(10):
-                    evidence_service.mark_publish_failed(
+                    # Each attempt is its own claim; a failure consumes the token.
+                    claimed = {
+                        row.outbox_id: row
+                        for row in evidence_service.claim_pending_events(session, limit=20)
+                    }
+                    assert evidence_service.mark_publish_failed(
                         session,
                         outbox_id,
+                        claim_id=claimed[outbox_id].claim_id,
                         error=f"attempt {attempt + 1}: {error_secret}",
                         max_attempts=10,
                     )
@@ -208,6 +212,68 @@ def _drop_system_roles(owner_engine, database_url: str, *role_names: str) -> Non
         conn.execute(text(f'REVOKE ALL ON DATABASE "{dbname}" FROM {quoted}'))
         for name in role_names:
             conn.execute(text(f'DROP ROLE IF EXISTS "{name}"'))
+
+
+def test_system_tenant_lookup_is_invoker_only_and_refuses_orphan_outbox(
+    app_engine, app_sessionmaker, owner_engine, database_url, two_tenants, monkeypatch, capsys
+):
+    from sqlalchemy.exc import ProgrammingError
+
+    missing = uuid.uuid4()
+    outbox, _ = _seed_failed_outbox_row(app_sessionmaker, missing)
+    lookup = text("SELECT public.outbox_operator_tenant_exists(:pin)")
+    signature = "public.outbox_operator_tenant_exists(uuid)"
+    with owner_engine.connect() as conn:
+        assert conn.execute(
+            text("""
+                SELECT NOT p.prosecdef
+                   AND p.proowner = (SELECT relowner FROM pg_class
+                                      WHERE oid = 'public.outbox_events'::regclass)
+                   AND NOT EXISTS (SELECT FROM aclexplode(p.proacl) a
+                                    WHERE a.privilege_type = 'EXECUTE' AND a.grantee = 0)
+                   AND NOT has_function_privilege('inv_app', p.oid, 'EXECUTE')
+                  FROM pg_proc p WHERE p.oid = CAST(:signature AS regprocedure)
+            """), {"signature": signature},
+        ).scalar_one()
+    with app_engine.connect() as conn:
+        assert not conn.scalar(text(
+            "SELECT has_column_privilege(current_user, 'public.tenants', 'tenant_id', 'SELECT')"
+        ))
+        with pytest.raises(ProgrammingError) as denied:
+            conn.execute(lookup, {"pin": missing})
+        assert denied.value.orig.sqlstate == "42501"
+
+    role, dsn = _create_system_role(
+        owner_engine, database_url, role_prefix="inv_o6_orphan", bound_tenant=missing
+    )
+    engine = create_engine(dsn)
+    try:
+        with engine.connect() as conn:
+            assert conn.scalar(text(
+                "SELECT has_column_privilege(current_user, 'public.tenants', 'tenant_id', 'SELECT')"
+            ))
+            assert conn.scalar(lookup, {"pin": two_tenants[0]}) is True
+            assert conn.scalar(lookup, {"pin": missing}) is False
+        factory = sessionmaker(engine)
+        with pytest.raises(InvError) as refused, factory.begin() as session:
+            evidence_service.dispose_failed_outbox_event_as_system(
+                session, outbox_id=outbox, disposition="requeue",
+                idempotency_key="orphan-direct", now=NOW,
+            )
+        assert refused.value.code == AUTH_TENANT_SCOPE
+        monkeypatch.setenv("INV_OUTBOX_DISPOSITION_DSN", dsn)
+        assert cli.main([
+            "--auth-mode", "system", "--outbox-id", outbox, "--disposition", "requeue",
+            "--idempotency-key", "orphan-cli", "--now", NOW.isoformat(),
+        ]) == cli.EXIT_UNAUTHORIZED
+        assert json.loads(capsys.readouterr().out)["results"][0]["errorCode"] == AUTH_TENANT_SCOPE
+        assert _audit_rows_for_outbox(owner_engine, missing, outbox) == []
+        with owner_engine.connect() as conn:
+            assert conn.scalar(text("SELECT status FROM public.outbox_events WHERE outbox_id = :id"),
+                               {"id": outbox}) == "failed"
+    finally:
+        engine.dispose()
+        _drop_system_roles(owner_engine, database_url, role)
 
 
 def test_real_pg_oidc_operator_authorization_independent_of_rls_and_cli_inputs(
@@ -796,7 +862,12 @@ def test_real_pg_multi_cycle_requeue_then_requeue_and_requeue_then_discard(
                 claimed = evidence_service.claim_pending_events(session, limit=10)
                 assert [r.outbox_id for r in claimed] == [outbox_r]
                 assert claimed[0].event_id == event_r
-                evidence_service.mark_published(session, outbox_r, now=NOW + dt.timedelta(minutes=8))
+                assert evidence_service.mark_published(
+                    session,
+                    outbox_r,
+                    claim_id=claimed[0].claim_id,
+                    now=NOW + dt.timedelta(minutes=8),
+                )
 
     # Late replay of Cycle 2 after publication returns Cycle 2's recorded 'pending'/0 AND live 'published'!
     with app_sessionmaker() as session:

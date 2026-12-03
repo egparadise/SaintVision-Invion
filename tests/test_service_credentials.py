@@ -27,7 +27,7 @@ from saintvision.db.models import (
 from saintvision.db.session import tenant_scope
 from saintvision.ids import new_id
 from saintvision.services import tracking as tracking_service
-from saintvision.services.evidence import mark_published
+from saintvision.services.evidence import claim_pending_events, mark_published
 from saintvision.tracking import config as tracking_config
 from saintvision.tracking.canonical import tracking_uri_sha256
 from saintvision.tracking.service_credentials import (
@@ -319,6 +319,12 @@ def _pending_event(session):
     )
 
 
+def _publish(session, event):
+    """Settle ``event`` as a publisher would: claim it, then present the token."""
+    claimed = {row.outbox_id: row for row in claim_pending_events(session, limit=1000, lease_seconds=0)}
+    assert mark_published(session, event.outbox_id, claim_id=claimed[event.outbox_id].claim_id, now=NOW)
+
+
 def _identity(tmp_path):
     return tracking_service.WorkerIdentity(worker_principal=PRINCIPAL, recovery_epoch=0, credentials_root=str(tmp_path))
 
@@ -344,7 +350,7 @@ def test_a_refused_credential_records_a_terminal_refused_attempt_without_any_sin
                 )
                 assert (attempt.status, attempt.error_code) == ("refused", "TRACK-0002")
                 assert attempt.outbox_event_id == event.event_id and attempt.delivery_no == 1
-                mark_published(session, event.outbox_id, now=NOW)
+                _publish(session, event)
     assert sink.calls == {"find": 0, "mirror": 0, "attest": 0}
     assert spied == []                                                # the run-bound 0035 registry is never asked
     with app_sessionmaker() as session, session.begin(), tenant_scope(session, tenant):
@@ -454,7 +460,7 @@ def test_release_and_deploy_succeed_whatever_the_mirror_does(app_sessionmaker, c
                         now=NOW, configuration=configured, sink_factory=lambda s: ReferenceSink(),
                     )
                     assert attempt.status == "refused"
-                    mark_published(session, event.outbox_id, now=NOW)
+                    _publish(session, event)
     with app_sessionmaker() as session, session.begin(), tenant_scope(session, tenant):
         assert session.get(type(deployment), deployment.deployment_id).status == "active"
         intents = session.scalars(select(MlflowMirrorIntent)).all()
