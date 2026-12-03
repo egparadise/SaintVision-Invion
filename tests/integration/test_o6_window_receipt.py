@@ -164,3 +164,41 @@ def test_only_authorized_loopback_before_connect(monkeypatch, tmp_path, capsys):
         and not list(tmp_path.iterdir())
         and "private-marker" not in capsys.readouterr().err
     )
+
+
+def test_refuses_summary_drift_and_unauthorized_login(
+    bound_reader, two_tenants, owner_engine, tmp_path, monkeypatch
+):
+    command, reader = bound_reader
+    instant = producer.utc(clock(owner_engine))
+    argv = [
+        "capture",
+        "--authorize-disposable-db",
+        reader.url.database,
+        "--tenant",
+        str(two_tenants[0]),
+        "--start",
+        instant,
+        "--end",
+        instant,
+        "--left",
+        "included",
+        "--out-dir",
+        str(tmp_path),
+        "--label",
+        "hold",
+    ]
+    signature = "o6.window_summary(uuid,timestamptz,timestamptz,boolean)"
+    with owner_engine.begin() as c:
+        c.exec_driver_sql(f"ALTER FUNCTION {signature} SET statement_timeout='21s'")
+    try:
+        assert producer.main(argv) == 2
+    finally:
+        with owner_engine.begin() as c:
+            c.exec_driver_sql(f"ALTER FUNCTION {signature} RESET statement_timeout")
+    monkeypatch.setenv(
+        "INV_O6_READER_DSN",
+        command.url.set(drivername="postgresql").render_as_string(hide_password=False),
+    )
+    assert producer.main(argv) == 2
+    assert not list(tmp_path.iterdir())

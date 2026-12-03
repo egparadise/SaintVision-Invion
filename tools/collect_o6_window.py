@@ -90,7 +90,9 @@ def check_source(commit):
     require(isinstance(commit, str) and re.fullmatch("[0-9a-f]{40}", commit))
     git("merge-base", "--is-ancestor", SOURCE, commit)
     require(hashlib.sha256(git("show", commit + ":" + SQL_PATH)).hexdigest() == SQL_SHA)
-    return hashlib.sha256(git("show", commit + ":" + PRODUCER_PATH)).hexdigest()
+    recorded = git("show", commit + ":" + PRODUCER_PATH)
+    require(recorded == Path(__file__).read_text(encoding="utf-8").encode("utf-8"))
+    return hashlib.sha256(recorded).hexdigest()
 
 
 def connection_options(dsn, database):
@@ -174,7 +176,7 @@ def validate(receipt):
     for v in [*(s[k] for k in COUNTS), *x.values()]:
         require(type(v) is int and 0 <= v < 2**63)
     watermark = timestamp(s["coverage_start"])
-    require(type(s["coverage_complete"]) is bool)
+    require(watermark <= timestamp(receipt["finishedAt"]) and type(s["coverage_complete"]) is bool)
     if s["coverage_complete"]:
         require(watermark <= lo and not s["missing_audits"] and (lo < hi or w["includeStart"]))
     classified = s["credited"] + s["unresolved"] + s["raw_exits"]
@@ -238,6 +240,10 @@ def capture(*, database, tenant, start, end, include_start):
             conn.execute("SELECT version_num FROM public.alembic_version").fetchall()
             == [(REVISION,)]
         )
+        require(conn.execute("""
+            SELECT proowner='inv_o6_guard'::regrole AND prosecdef
+            FROM pg_proc WHERE oid='o6.window_summary(uuid,timestamptz,timestamptz,boolean)'::regprocedure
+        """).fetchone() == (True,))
         for signature, expected in (
             ("o6.window_summary(uuid,timestamptz,timestamptz,boolean)", SUMMARY_SHA),
             ("o6.require_binding(uuid,text)", HELPER_SHA),
@@ -285,19 +291,47 @@ def publish(receipt, directory, label):
 
     def markdown(r):
         s = r["summary"]
-        return (
-            f"# Disposable O6 window\n\n{r['window']['start']} to {r['window']['end']}. "
-            f"Left endpoint included: {r['window']['includeStart']}.\n\n"
-            f"Coverage complete: {s['coverage_complete']}. Episodes: {s['episodes']}. "
-            f"Credited: {s['credited']}. Unresolved: {s['unresolved']}. Raw cohort exits: {s['raw_exits']}.\n\n"
-            f"Aggregate binding: {r['bindingSha256']}. Operational O6 remains unregistered.\n"
+        rows = [f"| {key} | {s[key]} |" for key in sorted(COUNTS)]
+        rows.extend(
+            f"| Exit time / {key} | {s['raw_exits_by_exit_time'][key]} |"
+            for key in sorted(EXIT_COUNTS)
+        )
+        return "\n".join(
+            [
+                "# Disposable O6 window",
+                "",
+                f"{r['window']['start']} through {r['window']['end']}. Left endpoint included: {r['window']['includeStart']}.",
+                f"Coverage complete: {s['coverage_complete']}. Coverage began at {s['coverage_start']}.",
+                "",
+                "| Measure | Count |",
+                "| --- | ---: |",
+                *rows,
+                "",
+                "Exit-time carryover and after-discard counts are subsets of updates and deletions.",
+                f"Receipt binding: {r['bindingSha256']}. Operational O6 remains unregistered.",
+                "",
+            ]
         )
 
     return write_evidence(receipt, directory, label, render_markdown=markdown)
 
 
+def read_original(path):
+    def unique_object(pairs):
+        result = dict(pairs)
+        require(len(result) == len(pairs))
+        return result
+
+    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
+
+
+class ReceiptParser(argparse.ArgumentParser):
+    def error(self, message):
+        self.exit(2, "Invalid O6 evidence arguments; see --help.\n")
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = ReceiptParser(description=__doc__)
     sub = parser.add_subparsers(dest="cmd", required=True)
     cap = sub.add_parser("capture")
     cap.add_argument("--authorize-disposable-db", required=True)
@@ -311,7 +345,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.cmd == "verify":
-            validate(json.loads(args.receipt.read_text(encoding="utf-8")))
+            validate(read_original(args.receipt))
         else:
             receipt = capture(
                 database=args.authorize_disposable_db,
