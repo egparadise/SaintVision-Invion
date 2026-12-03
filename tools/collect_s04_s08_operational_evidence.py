@@ -53,7 +53,8 @@ from tools.operational_evidence import (  # noqa: E402
 from tools.operational_evidence import overall_verdict as _overall_verdict  # noqa: E402
 
 
-SCHEMA_VERSION = "s04-s08-operational-evidence:1.1"
+LEGACY_SCHEMA_VERSION = "s04-s08-operational-evidence:1.1"
+SCHEMA_VERSION = "s04-s08-operational-evidence:1.2"
 CRITERIA_VERSION = "1.3.1"
 CRITERIA_HEAD = "1efda4ed328599b8ca4165c6f5aaf7fbe21ca303"
 CRITERIA_PATH = "docs/vault/30_Development/S04-DB_S08-DB_운영_판정_기준.md"
@@ -271,7 +272,7 @@ def default_unobserved() -> dict[str, dict[str, Any]]:
         },
         "O6": {
             "status": "NOT_REGISTERED",
-            "reason": "audited bounded outbox disposition command does not exist",
+            "reason": "no window-bound evidence reconciles failed outbox rows with audited command dispositions",
         },
         "O7": {
             "status": "NOT_OBSERVED",
@@ -287,7 +288,7 @@ def default_unobserved() -> dict[str, dict[str, Any]]:
         },
         "O9": {
             "status": "NOT_REGISTERED",
-            "reason": "traceId denial probe has not been implemented",
+            "reason": "no operational probe evidence matches each denial response trace ID to exactly one denial audit row",
         },
         "O10": {
             "status": "NOT_REGISTERED",
@@ -597,9 +598,10 @@ def _validate_input_binding(evidence: dict[str, Any]) -> None:
 
 def validate_evidence(evidence: dict[str, Any]) -> None:
     _require_containers(evidence)
+    legacy = evidence.get("schemaVersion") == LEGACY_SCHEMA_VERSION
     validate_common(
         evidence,
-        schema_version=SCHEMA_VERSION,
+        schema_version=LEGACY_SCHEMA_VERSION if legacy else SCHEMA_VERSION,
         criteria={
             "version": CRITERIA_VERSION,
             "sourceHead": CRITERIA_HEAD,
@@ -609,6 +611,9 @@ def validate_evidence(evidence: dict[str, Any]) -> None:
     )
     observations = evidence["observations"]
     defaults = default_unobserved()
+    if legacy:
+        defaults["O6"]["reason"] = "audited bounded outbox disposition command does not exist"
+        defaults["O9"]["reason"] = "traceId denial probe has not been implemented"
     for key in UNSOURCED_OBSERVATIONS:
         expected = defaults[key]
         if observations.get(key) != expected:

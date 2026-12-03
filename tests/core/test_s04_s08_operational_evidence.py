@@ -254,8 +254,8 @@ def test_cli_does_not_echo_database_exception_details(monkeypatch, capsys):
 
 
 # Blocked rows are pinned to their exact documented shape.  Every collector
-# revision since the first emitted O5/O9/O11/O12 as exactly
-# ``{"status", "reason"}`` with unchanged text, so measurements or an edited
+# supported revision emitted O5/O9/O11/O12 as exactly
+# ``{"status", "reason"}`` with version-specific text, so measurements or an edited
 # reason on those rows are fabricated, while the rows the collector does
 # measure (O1, O3) keep their full context.
 
@@ -295,7 +295,7 @@ def test_genuine_blocked_rows_match_the_documented_shape():
     for key in collector.UNSOURCED_OBSERVATIONS:
         assert set(rows[key]) == {"status", "reason"}
     assert rows["O5"] == {"status": "BLOCKED_EXTERNAL", "reason": "physical Node resume evidence G-19/G-24 absent"}
-    assert rows["O9"] == {"status": "NOT_REGISTERED", "reason": "traceId denial probe has not been implemented"}
+    assert rows["O9"] == {"status": "NOT_REGISTERED", "reason": "no operational probe evidence matches each denial response trace ID to exactly one denial audit row"}
     assert rows["O11"] == {"status": "BLOCKED_EXTERNAL", "reason": "operational backup G-21 and D6 RPO/RTO declaration absent"}
     assert rows["O12"] == {"status": "BLOCKED_EXTERNAL", "reason": "Tier-A PITR/off-device drill G-22 remains deferred"}
     for key, row in RESIDUAL_DEFAULTS.items():
@@ -507,7 +507,7 @@ RESIDUAL_DEFAULTS = {
     },
     "O6": {
         "status": "NOT_REGISTERED",
-        "reason": "audited bounded outbox disposition command does not exist",
+        "reason": "no window-bound evidence reconciles failed outbox rows with audited command dispositions",
     },
     "O8_PRIME": {
         "status": "NOT_REGISTERED",
@@ -623,7 +623,7 @@ def test_residual_rows_in_the_supported_shape_are_written(key, tmp_path):
     assert RESIDUAL_DEFAULTS[key]["reason"] in md_path.read_text(encoding="utf-8")
 
 
-def test_historical_fixture_covers_every_current_schema_writer():
+def test_historical_fixture_covers_the_recorded_v1_1_writers():
     assert tuple(w["revision"] for w in HISTORICAL["writers"]) == WRITERS
     assert len(HISTORICAL["receipts"]) == 35
     assert len(READER_SHAPED) == 30 and len(WINDOWLESS_OUTBOX) == 5
@@ -659,8 +659,13 @@ def test_windowless_outbox_receipts_are_refused(tmp_path):
 )
 def test_historical_receipts_still_validate_and_round_trip(receipt, tmp_path):
     evidence = receipt["evidence"]
-    for key, row in RESIDUAL_DEFAULTS.items():
+    historical = {
+        **RESIDUAL_DEFAULTS,
+        "O6": {"status": "NOT_REGISTERED", "reason": "audited bounded outbox disposition command does not exist"},
+    }
+    for key, row in historical.items():
         assert evidence["observations"][key] == row
+    assert evidence["observations"]["O9"] == {"status": "NOT_REGISTERED", "reason": "traceId denial probe has not been implemented"}
     before = deepcopy(evidence)
     collector.validate_evidence(evidence)
     assert evidence == before
@@ -1097,3 +1102,34 @@ def test_short_window_without_stale_rows_still_round_trips(tmp_path):
     evidence = _build(_windowed(outbox, "2026-09-29T00:09:59Z"))
     json_path, _ = collector.write_evidence(evidence, tmp_path, "receipt")
     collector.validate_evidence(json.loads(json_path.read_text(encoding="utf-8")))
+
+
+@pytest.mark.parametrize("key", ["O6", "O9"])
+@pytest.mark.parametrize("legacy_target", [True, False], ids=["historical", "current"])
+def test_version_specific_reasons_cannot_be_interchanged(key, legacy_target, tmp_path):
+    old = deepcopy(READER_SHAPED[0]["evidence"])
+    new = _evidence()
+    assert new["schemaVersion"] == "s04-s08-operational-evidence:1.2"
+    target, other = (old, new) if legacy_target else (new, old)
+    target["observations"][key]["reason"] = other["observations"][key]["reason"]
+    _rejected_by_both(target, tmp_path / "out", key)
+
+
+def test_current_o6_o9_reasons_are_published_in_both_formats(tmp_path):
+    evidence = _evidence()
+    json_path, markdown_path = collector.write_evidence(evidence, tmp_path, "receipt")
+    published = json.loads(json_path.read_text(encoding="utf-8"))
+    collector.validate_evidence(published)
+    markdown = markdown_path.read_text(encoding="utf-8")
+    for key in ("O6", "O9"):
+        row = published["observations"][key]
+        assert row["status"] == "NOT_REGISTERED"
+        assert row["reason"] in markdown
+
+
+@pytest.mark.parametrize("key", ["O6", "O9"])
+@pytest.mark.parametrize("change", [{"status": "RECORDED_ONLY"}, {"metrics": {"observed": 1}}])
+def test_legacy_reasons_do_not_authorize_measurements(key, change, tmp_path):
+    receipt = deepcopy(READER_SHAPED[0]["evidence"])
+    receipt["observations"][key].update(change)
+    _rejected_by_both(_recompute(receipt), tmp_path / "out", key)
