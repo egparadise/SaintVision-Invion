@@ -68,6 +68,13 @@ jobs:
       # pytest collection execute the cases once instead of adding another
       # focused test step.
       INV_TEST_ROLE_GUARD_IMAGE: postgres:16
+      # These three cases, also routed separately by Backend, require PostgreSQL
+      # itself to observe loopback peers. CX01 must stay on the Docker bridge
+      # for the container-to-container tests.
+      O9_LOOPBACK_NODEIDS: >-
+        tests/integration/test_s08_o9_denial_probe_receipt_real_pg.py::test_real_pg_cli_requires_matching_fixture_db_authorization_and_roundtrips
+        tests/integration/test_s08_o9_denial_probe_receipt_real_pg.py::test_real_pg_ordinary_cli_subprocess_without_pythonpath_matches_and_verifies
+        tests/integration/test_s04_s08_o9_import_real_pg.py::test_o9_import_with_o8_and_o6_imports
     steps:
       # Full history: this job's whole-suite pytest collects
       # tests/core/test_check_vf_cl_registry.py, which re-derives two rules from history --
@@ -321,7 +328,43 @@ jobs:
           assert not root.findall('.//skipped'), 'LAN database real-PG case must execute'
           assert not any(root.findall('.//' + tag) for tag in ('failure', 'error'))
           PY
-      - run: python -m pytest --junitxml=dist/core-tests.xml -o faulthandler_timeout=45 --ignore=tests/integration/test_build_product_runtime_real_pg.py --ignore=tests/integration/test_lan_pilot_database_real_pg.py --ignore=tests/integration/test_desktop_browser.py --ignore=tests/integration/test_approval_browser.py --ignore=tests/integration/test_studio_browser.py --ignore=tests/integration/test_web_container.py --ignore=tests/integration/test_workspace_upgrade.py --ignore=tests/integration/test_lan_storage_install.py --ignore=tests/integration/test_s3_object_store_postgres.py --ignore=tests/integration/test_recovery_drill.py
+      - name: Run loopback-only O6 and O9 cases on owned PostgreSQL 16
+        run: |
+          set -euo pipefail
+          port=$(python -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+          image=$(docker inspect --format '{{.Image}}' "$CX01_CONTAINER")
+          docker run -d --network host --cidfile .work/core-loopback.cid \
+            --tmpfs /var/lib/postgresql/data:rw,noexec,nosuid \
+            -e POSTGRES_PASSWORD=inv_test_only "$image" \
+            postgres -p "$port" -c listen_addresses=127.0.0.1
+          cid=$(cat .work/core-loopback.cid)
+          for attempt in $(seq 1 45); do
+            if docker exec "$cid" pg_isready -q -h 127.0.0.1 -p "$port"; then break; fi
+            test "$(docker inspect --format '{{.State.Running}}' "$cid")" = true
+            sleep 1
+          done
+          export INV_TEST_ADMIN_DSN="postgresql://postgres:inv_test_only@127.0.0.1:$port/postgres"
+          unset INV_TEST_DATABASE_URL
+          python - <<'PY'
+          import os
+          import psycopg
+          with psycopg.connect(os.environ['INV_TEST_ADMIN_DSN']) as conn:
+              assert conn.execute("SELECT host(inet_server_addr()), host(inet_client_addr())").fetchone() == ('127.0.0.1', '127.0.0.1')
+          PY
+          python -m pytest -q --strict-markers --junitxml=dist/core-loopback.xml $O9_LOOPBACK_NODEIDS
+      - name: Remove owned loopback database
+        if: always()
+        run: |
+          if [ -s .work/core-loopback.cid ]; then
+            cid=$(cat .work/core-loopback.cid)
+            docker rm -fv "$cid"
+            if docker inspect "$cid" >/dev/null 2>&1; then exit 1; fi
+          fi
+      - name: Run remaining Core cases on the shared fixtures
+        run: |
+          deselect=()
+          for node in $O9_LOOPBACK_NODEIDS; do deselect+=(--deselect "$node"); done
+          python -m pytest --junitxml=dist/core-tests.xml "${deselect[@]}" -o faulthandler_timeout=45 --ignore=tests/integration/test_build_product_runtime_real_pg.py --ignore=tests/integration/test_lan_pilot_database_real_pg.py --ignore=tests/integration/test_desktop_browser.py --ignore=tests/integration/test_approval_browser.py --ignore=tests/integration/test_studio_browser.py --ignore=tests/integration/test_web_container.py --ignore=tests/integration/test_workspace_upgrade.py --ignore=tests/integration/test_lan_storage_install.py --ignore=tests/integration/test_s3_object_store_postgres.py --ignore=tests/integration/test_recovery_drill.py
       - name: Stop disposable product ObjectStore service
         if: always()
         run: docker rm --force saintvision-product-object-store 2>/dev/null || true
@@ -337,10 +380,25 @@ jobs:
           root = ET.parse('dist/core-tests.xml').getroot()
           assert root.findall('.//testcase'), 'No test evidence'
           assert not any(root.findall('.//' + tag) for tag in ('failure', 'error')), 'Every executed test must pass'
+          import os
+          routed = Counter(os.environ['O9_LOOPBACK_NODEIDS'].split())
+          def node_id(case):
+              return case.get('classname').replace('.', '/') + '.py::' + case.get('name')
+          lane = ET.parse('dist/core-loopback.xml')
+          assert Counter(node_id(c) for c in lane.findall('.//testcase')) == routed
+          assert not any(lane.findall('.//' + tag) for tag in ('failure', 'error', 'skipped'))
+          assert not any(node_id(c) in routed for c in root.findall('.//testcase'))
+          # Desktop Browser owns the opted-in SSE replay. Pin its Core skip by identity.
+          browser_skip = 'Explicit browser test opt-in required'
+          assert [node_id(c) for c in root.findall('.//testcase') if c.find('skipped') is not None
+                  and c.find('skipped').get('message') == browser_skip] == [
+              'tests/integration/test_s04_sse01_browser_replay.py::test_s04_sse01_real_browser_wire_duplicate_and_reconnect'
+          ]
           # These cases require a different platform, an explicit destructive-test
           # opt-in, or third-party agent CLIs.  Keep the exact reason/count map as
           # a ratchet: a new or silently broader skip makes this job fail.
           expected_skips = Counter({
+              browser_skip: 1,
               # The portal harness runs all three loopback Chromium cases.
               'Gateway health fixture requires Playwright Chromium': 3,
               # S10-BE stage 2: the live MLflow conformance file runs only in the run-mlflow
