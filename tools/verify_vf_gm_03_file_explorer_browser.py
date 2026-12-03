@@ -46,11 +46,13 @@ import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from jsonschema import Draft202012Validator
-from playwright.sync_api import Browser, Page, Route, sync_playwright
 from referencing import Registry, Resource
+
+if TYPE_CHECKING:
+    from playwright.sync_api import Browser, Page, Route
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC_DIR = ROOT / "src"
@@ -527,6 +529,8 @@ def run_verification(
     require_mobile_desktop_window_fit: bool = False,
     run_context: str = "",
 ) -> dict[str, Any]:
+    from playwright.sync_api import sync_playwright
+
     provenance = _git_provenance(run_context)
     now_utc = datetime.datetime.now(datetime.timezone.utc)
     registry = _build_schema_registry()

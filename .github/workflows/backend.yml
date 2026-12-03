@@ -249,6 +249,8 @@ jobs:
           # agent CLIs.  Pin the exact reason/count map so skip remains visible
           # evidence rather than being counted as success or allowed to grow.
           expected_skips = Counter({
+              # The portal harness runs all three loopback Chromium cases.
+              'Gateway health fixture requires Playwright Chromium': 3,
               # Card 289 reviewer r2: the Docker-start case plus the behavioural launcher
               # cases (external-mode, non-loopback and unidentified listener, invalid
               # declared mode x4, invalid tunnel target, whitespace in the key path and in

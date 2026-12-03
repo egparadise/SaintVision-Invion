@@ -44,7 +44,7 @@ jobs:
           python -m pip install -r requirements-backend.txt playwright==1.62.0
           python -m playwright install --with-deps chromium
       - name: Run Portal Login Journey Harness test suite
-        run: python -m pytest -v --strict-markers --junitxml=.work/harness-tests.xml tests/test_portal_login_journey_harness.py
+        run: python -m pytest -v --strict-markers --junitxml=.work/harness-tests.xml tests/test_portal_login_journey_harness.py tests/test_vf_gm_healthz_fixture_scope.py
       - name: Assert 0 skipped tests and 100% pass rate
         run: |
           python - <<'PY'

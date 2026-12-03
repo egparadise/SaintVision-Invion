@@ -12,6 +12,8 @@ import datetime as dt
 import os
 import uuid
 import secrets
+import sys
+import types
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -25,6 +27,17 @@ from frozen_clock import FROZEN_NOW, frozen_clock_span_months
 TEST_DB_ENV = "INV_TEST_DATABASE_URL"
 #: Migration-owned permission group; tests never change its login or password.
 APP_ROLE = "inv_app"
+
+
+@pytest.fixture
+def mock_playwright_api(monkeypatch):
+    """Expose the patch target only for tests that supply a fake browser."""
+    package = types.ModuleType("playwright")
+    api = types.ModuleType("playwright.sync_api")
+    api.sync_playwright = None
+    package.sync_api = api
+    monkeypatch.setitem(sys.modules, "playwright", package)
+    monkeypatch.setitem(sys.modules, "playwright.sync_api", api)
 
 
 def pytest_configure(config):

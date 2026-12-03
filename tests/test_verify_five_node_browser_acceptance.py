@@ -432,6 +432,7 @@ def _make_healthy_locator(
     return locator_mock
 
 
+@pytest.mark.usefixtures("mock_playwright_api")
 def test_runner_detects_unreachable_portal():
     page_mock = MagicMock()
     page_mock.goto.side_effect = Exception("Connection refused (ECONNREFUSED)")
@@ -450,6 +451,7 @@ def test_runner_detects_unreachable_portal():
     assert report["realUserOrHardwareAcceptance"] is False
 
 
+@pytest.mark.usefixtures("mock_playwright_api")
 def test_runner_distinguishes_real_oidc_login_on_studio_url():
     """Real SaintVision OIDC Login.tsx renders on /studio without password input or /login URL."""
     page_mock = MagicMock()
@@ -472,6 +474,7 @@ def test_runner_distinguishes_real_oidc_login_on_studio_url():
     assert report["realUserOrHardwareAcceptance"] is False
 
 
+@pytest.mark.usefixtures("mock_playwright_api")
 def test_runner_distinguishes_typed_missing_pc1_and_pc5_enrollment_outcome():
     page_mock = MagicMock()
     page_mock.url = "http://127.0.0.1:3100/studio"
@@ -495,6 +498,7 @@ def test_runner_distinguishes_typed_missing_pc1_and_pc5_enrollment_outcome():
     assert report["realUserOrHardwareAcceptance"] is False
 
 
+@pytest.mark.usefixtures("mock_playwright_api")
 def test_runner_verifies_all_five_nodes_and_stable_dom():
     page_mock = MagicMock()
     page_mock.url = "http://127.0.0.1:3100/studio"
@@ -527,6 +531,7 @@ def test_runner_verifies_all_five_nodes_and_stable_dom():
     assert report["realUserOrHardwareAcceptance"] is True
 
 
+@pytest.mark.usefixtures("mock_playwright_api")
 def test_runner_captures_card_loss_during_polling():
     page_mock = MagicMock()
     page_mock.url = "http://127.0.0.1:3100/studio"
@@ -557,6 +562,7 @@ def test_runner_captures_card_loss_during_polling():
     assert report["realUserOrHardwareAcceptance"] is False
 
 
+@pytest.mark.usefixtures("mock_playwright_api")
 def test_runner_fails_when_heartbeat_or_resource_is_stale():
     page_mock = MagicMock()
     page_mock.url = "http://127.0.0.1:3100/studio"
@@ -586,6 +592,7 @@ def test_runner_fails_when_heartbeat_or_resource_is_stale():
     assert FIXTURE_FIVE_NODE_IDS[4] in report["details"]["staleNodes"]
 
 
+@pytest.mark.usefixtures("mock_playwright_api")
 def test_runner_fails_when_gateway_is_degraded_or_offline():
     for bad_text in ("Gateway: 비정상 응답", "Gateway: Offline", "Gateway: 확인 중..."):
         page_mock = MagicMock()
@@ -615,6 +622,7 @@ def test_runner_fails_when_gateway_is_degraded_or_offline():
         assert "Gateway health is not healthy" in report["diagnostic"]
 
 
+@pytest.mark.usefixtures("mock_playwright_api")
 def test_runner_fails_when_cluster_stale_warning_is_active():
     page_mock = MagicMock()
     page_mock.url = "http://127.0.0.1:3100/studio"
@@ -645,6 +653,7 @@ def test_runner_fails_when_cluster_stale_warning_is_active():
     assert "Cluster stale warning" in report["diagnostic"]
 
 
+@pytest.mark.usefixtures("mock_playwright_api")
 def test_runner_fails_when_node_shows_resource_fetch_error():
     page_mock = MagicMock()
     page_mock.url = "http://127.0.0.1:3100/studio"
@@ -673,6 +682,7 @@ def test_runner_fails_when_node_shows_resource_fetch_error():
     assert FIXTURE_FIVE_NODE_IDS[0] in report["details"]["resourceErrorNodes"]
 
 
+@pytest.mark.usefixtures("mock_playwright_api")
 def test_runner_fails_on_project_scope_mismatch():
     page_mock = MagicMock()
     page_mock.url = "http://127.0.0.1:3100/studio"
@@ -728,6 +738,7 @@ def test_runner_rejects_duplicate_node_ids_before_browser_execution():
     assert report["realUserOrHardwareAcceptance"] is False
 
 
+@pytest.mark.usefixtures("mock_playwright_api")
 def test_runner_fixture_pass_uses_fixture_specific_wording():
     page_mock = MagicMock()
     page_mock.url = "http://127.0.0.1:5173/tests/browser/five-node-acceptance.html"
@@ -761,6 +772,7 @@ def test_runner_fixture_pass_uses_fixture_specific_wording():
     assert "not live physical-node acceptance" in report["diagnostic"]
 
 
+@pytest.mark.usefixtures("mock_playwright_api")
 def test_runner_requires_advancing_observations_when_min_polls_gte_2():
     now_dt = datetime.now(timezone.utc)
     t1 = (now_dt - timedelta(seconds=5)).isoformat()
@@ -832,6 +844,7 @@ def test_runner_requires_advancing_observations_when_min_polls_gte_2():
     assert advancing_report["realUserOrHardwareAcceptance"] is True
 
 
+@pytest.mark.usefixtures("mock_playwright_api")
 def test_runner_single_poll_live_mode_narrows_diagnostic_claim():
     page_mock = MagicMock()
     page_mock.url = "http://127.0.0.1:3100/studio"

@@ -8,7 +8,6 @@ import threading
 from types import SimpleNamespace
 
 import pytest
-from playwright.sync_api import sync_playwright
 
 from tools import (
     verify_vf_gm_02_resource_explorer_browser as vf02,
@@ -170,6 +169,13 @@ def test_gateway_healthz_fixture_rejects_and_redacts_mismatches_without_leaking_
 )
 def test_real_chromium_blocks_unexpected_healthz_against_successful_loopback_responders(module):
     """Prove POST, query, alternate-origin, and subpath healthz requests cannot escape to 200 responders."""
+    try:
+        from playwright.sync_api import sync_playwright
+    except ModuleNotFoundError as exc:
+        if exc.name != "playwright":
+            raise
+        pytest.skip("Gateway health fixture requires Playwright Chromium")
+
     primary_srv, primary_url, primary_hits = _start_successful_loopback_responder("primary-origin")
     alt_srv, alt_url, alt_hits = _start_successful_loopback_responder("alternate-origin")
     try:

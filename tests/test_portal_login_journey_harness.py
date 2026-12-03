@@ -32,19 +32,6 @@ import time
 from http.server import HTTPServer, SimpleHTTPRequestHandler
 from pathlib import Path
 from typing import Any, Dict
-import types
-
-try:
-    import playwright
-    import playwright.sync_api
-except ImportError:
-    mock_playwright = types.ModuleType("playwright")
-    mock_sync_api = types.ModuleType("playwright.sync_api")
-    mock_sync_api.sync_playwright = None
-    mock_playwright.sync_api = mock_sync_api
-    sys.modules["playwright"] = mock_playwright
-    sys.modules["playwright.sync_api"] = mock_sync_api
-
 import jsonschema
 import pytest
 from cryptography import x509
@@ -669,6 +656,7 @@ def test_cli_execution_with_output_file(tmp_path: Path):
 # 8. Live Browser 5-Step Progression & Failure Propagation (F1)
 # =========================================================================
 
+@pytest.mark.usefixtures("mock_playwright_api")
 def test_live_browser_step2_failure_marks_downstream_not_observed(monkeypatch):
     """F1: If Step 2 (login_initiation) fails, steps 3~5 must be marked NOT_OBSERVED."""
     from unittest.mock import MagicMock
@@ -728,6 +716,7 @@ def test_live_browser_step2_failure_marks_downstream_not_observed(monkeypatch):
     validate_evidence(evidence)
 
 
+@pytest.mark.usefixtures("mock_playwright_api")
 def test_live_browser_all_5_steps_success_sets_acceptance_claim(monkeypatch, tmp_path):
     """F1 & F2: If all 5 steps succeed in live browser with verified CA and network observations, acceptanceClaim MUST be True."""
     from unittest.mock import MagicMock
@@ -842,6 +831,7 @@ def test_live_browser_all_5_steps_success_sets_acceptance_claim(monkeypatch, tmp
     validate_evidence(evidence)
 
 
+@pytest.mark.usefixtures("mock_playwright_api")
 def test_live_browser_without_ca_bundle_sets_acceptance_claim_false(monkeypatch):
     """F2: Live browser without verified CA bundle MUST NOT claim acceptance."""
     from unittest.mock import MagicMock
@@ -929,6 +919,7 @@ def test_live_browser_without_ca_bundle_sets_acceptance_claim_false(monkeypatch)
     validate_evidence(evidence)
 
 
+@pytest.mark.usefixtures("mock_playwright_api")
 def test_live_browser_fails_when_network_token_or_session_not_observed(monkeypatch, tmp_path):
     """F1: Fake page that does not observe token exchange fails step 3."""
     from unittest.mock import MagicMock
@@ -1009,6 +1000,7 @@ def test_live_browser_fails_when_network_token_or_session_not_observed(monkeypat
 
 # --- N1: Lookalike Origin and Canonical SessionView Schema Tests ---
 
+@pytest.mark.usefixtures("mock_playwright_api")
 def test_live_browser_rejects_lookalike_token_origin(monkeypatch, tmp_path):
     """N1: Token endpoint on lookalike domain (e.g. idp.sv.lan.attacker.invalid) MUST NOT be accepted."""
     from unittest.mock import MagicMock
@@ -1094,6 +1086,7 @@ def test_live_browser_rejects_lookalike_token_origin(monkeypatch, tmp_path):
     assert evidence["acceptanceClaim"] is False
 
 
+@pytest.mark.usefixtures("mock_playwright_api")
 def test_live_browser_rejects_lookalike_portal_origin(monkeypatch, tmp_path):
     """N1: Session endpoint on lookalike domain (e.g. portal.sv.lan.attacker.invalid) MUST NOT be accepted."""
     from unittest.mock import MagicMock
@@ -1179,6 +1172,7 @@ def test_live_browser_rejects_lookalike_portal_origin(monkeypatch, tmp_path):
     assert evidence["acceptanceClaim"] is False
 
 
+@pytest.mark.usefixtures("mock_playwright_api")
 def test_live_browser_rejects_invalid_session_subject(monkeypatch, tmp_path):
     """N1: Response with invalid subjectId (e.g. oidc:x) fails canonical SessionView validation."""
     from unittest.mock import MagicMock
@@ -1264,6 +1258,7 @@ def test_live_browser_rejects_invalid_session_subject(monkeypatch, tmp_path):
     assert evidence["acceptanceClaim"] is False
 
 
+@pytest.mark.usefixtures("mock_playwright_api")
 def test_live_browser_rejects_invalid_session_uuid(monkeypatch, tmp_path):
     """N1: Response with non-UUID tenantId (e.g. 'not-a-uuid') fails canonical SessionView validation."""
     from unittest.mock import MagicMock
@@ -1349,6 +1344,7 @@ def test_live_browser_rejects_invalid_session_uuid(monkeypatch, tmp_path):
     assert evidence["acceptanceClaim"] is False
 
 
+@pytest.mark.usefixtures("mock_playwright_api")
 def test_live_browser_rejects_expired_session(monkeypatch, tmp_path):
     """N1: Response with expiresAt <= now (e.g. -1 or past) fails canonical SessionView validation."""
     from unittest.mock import MagicMock
@@ -1479,6 +1475,7 @@ def test_execute_journey_defaults_provenance_for_live_mode(monkeypatch):
 
 # --- N4: In-Memory Token Purge and Logout Tests ---
 
+@pytest.mark.usefixtures("mock_playwright_api")
 def test_live_browser_fails_when_in_memory_token_not_purged(monkeypatch, tmp_path):
     """N4: If in-memory access token is not purged after logout, Step 5 fails."""
     from unittest.mock import MagicMock
@@ -1602,6 +1599,7 @@ def test_validate_evidence_requires_in_memory_token_purged():
     assert "inMemoryTokenPurged=true in logout" in str(exc.value)
 
 
+@pytest.mark.usefixtures("mock_playwright_api")
 def test_live_browser_fails_when_in_memory_seam_missing(monkeypatch, tmp_path):
     """N4: If __sv_has_auth_token inspection seam is missing in browser context, logout fails fail-closed."""
     from unittest.mock import MagicMock
@@ -1725,6 +1723,7 @@ def test_validate_evidence_requires_in_memory_seam_present():
     assert "inMemorySeamPresent=true" in str(exc.value)
 
 
+@pytest.mark.usefixtures("mock_playwright_api")
 def test_live_provenance_bypass_revokes_acceptance_claim(monkeypatch, tmp_path):
     """N3: Bypassing clean worktree or remote containment revokes acceptanceClaim."""
     from unittest.mock import MagicMock
@@ -2210,6 +2209,7 @@ def test_configure_isolated_browser_profile_fails_when_ca_bundle_missing(tmp_pat
     assert info["nssConfigured"] is False
 
 
+@pytest.mark.usefixtures("mock_playwright_api")
 def test_live_browser_fails_and_revokes_acceptance_when_nssdb_setup_fails(monkeypatch, tmp_path):
     """Codex r6 F1: When CA bundle provided but NSS DB setup fails, journey must FAIL and revoke acceptance even if fake browser succeeds."""
     from unittest.mock import MagicMock
