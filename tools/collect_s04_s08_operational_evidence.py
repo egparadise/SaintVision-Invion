@@ -11,6 +11,11 @@ that are actually available in the target core PostgreSQL database:
 Optional O8 import compares two disposable captures over their explicit window.
 The capture files are required again to validate or publish the aggregate receipt.
 
+Optional O4 import reconciles the original disposable contribution receipt with an
+explicit database name, tenant and half-open fixture-clock interval. It checks
+name equality only: the producer supplies neither cluster identity nor database
+clock ordering. Operational O4 remains NOT_OBSERVED.
+
 Optional O6 import reads one original ``tools/collect_o6_window.py`` receipt of
 a disposable fixture database.  The receipt, its tenant and its exact UTC window
 (including whether the left endpoint is included) are required again, and the
@@ -94,6 +99,8 @@ from tools.operational_evidence import (  # noqa: E402
 from tools.operational_evidence import overall_verdict as _overall_verdict  # noqa: E402
 
 
+REVIEWED_O4_PRODUCER_SHA256 = "dcdc663494dae05bb556a6dc5f1473e32fc1b000869782e49052049540dbf4ef"
+O4_IMPORT_VERSION = "s04-s08-operational-evidence:1.6"
 LEGACY_SCHEMA_VERSION = "s04-s08-operational-evidence:1.1"
 SCHEMA_VERSION = "s04-s08-operational-evidence:1.2"
 O8_IMPORT_VERSION = "s04-s08-operational-evidence:1.3"
@@ -407,6 +414,63 @@ def collect_database(dsn: str, *, window_start: dt.datetime | None = None) -> di
         "c1": c1_summary,
         "outbox": outbox_summary,
     }
+
+
+@dataclass(frozen=True)
+class O4Import:
+    receipt: dict[str, Any]
+    database_name: str
+    tenant: str
+    window_start: str
+    window_end: str
+
+    def check_receipt(self) -> None:
+        from tools import s04_o4_window_receipt as producer
+
+        receipt = self.receipt
+        # The producer hashes repository bytes after newline normalization.
+        local_hash = sha256_text(Path(producer.__file__).read_text(encoding="utf-8"))
+        if local_hash != REVIEWED_O4_PRODUCER_SHA256 or receipt.get("producerSha256") != local_hash:
+            raise ValueError("O4 producer differs from the reviewed source")
+        producer.validate(receipt)
+        if not re.fullmatch(r"inv_backend_test_[0-9a-f]{32}", self.database_name):
+            raise ValueError("O4 requires an explicit disposable database name")
+        if sha256_text(json.dumps(self.database_name)) != receipt["databaseSha256"]:
+            raise ValueError("O4 database name differs from the receipt")
+        if (self.tenant, self.window_start, self.window_end) != (receipt["tenant"], receipt["start"], receipt["end"]):
+            raise ValueError("O4 tenant or fixture window differs from the receipt")
+
+    def compare(self, database: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+        self.check_receipt()
+        if sha256_text(self.database_name) != database["databaseNameSha256"]:
+            raise ValueError("O4 database name differs from the collector snapshot")
+        receipt = self.receipt
+        metrics = dict(receipt["counts"])
+        # The producer keeps the exact documented problem code per request.
+        # Disclose the breakdown without importing keys, bodies or responses.
+        backed = set()
+        reasons = {"RES-0004": 0, "VAL-PATH-UNSAFE": 0}
+        for request in receipt["requests"]:
+            if request["firstLedger"]:
+                backed.add(request["key"])
+            if request["key"] not in backed and request["clientRejection"]:
+                reasons[request["clientRejection"]] += 1
+        row = {
+            "status": "MEASURED_FAIL" if receipt["status"] == "FAIL" else receipt["status"],
+            "reason": "disposable contribution request window; operational O4 remains NOT_OBSERVED",
+            "recordOnly": True, "operationalStatus": "NOT_OBSERVED",
+            "metrics": metrics, "unbackedClientRejectionsByCode": reasons,
+        }
+        binding = {
+            "receiptSha256": input_binding_sha256(receipt),
+            "receiptBindingSha256": receipt["inputBindingSha256"],
+            "producerCommit": receipt["codeSha"], "producerSha256": receipt["producerSha256"],
+            "targetClass": receipt["target"], "route": receipt["route"],
+            "tenantSha256": sha256_text(self.tenant), "databaseNameSha256": sha256_text(self.database_name),
+            "databaseScope": "name_only", "clock": "fixture",
+            "window": {"start": self.window_start, "end": self.window_end, "includeStart": True, "includeEnd": False},
+        }
+        return row, binding
 
 
 @dataclass(frozen=True)
@@ -759,6 +823,7 @@ def build_evidence(
     database: dict[str, Any],
     provenance: dict[str, Any],
     source_env: str,
+    o4_import: O4Import | None = None,
     o8_import: O8Import | None = None,
     o6_import: O6Import | None = None,
     o9_import: O9Import | None = None,
@@ -766,7 +831,9 @@ def build_evidence(
     observations = default_unobserved()
     observations["O1"] = evaluate_outbox_summary(database.get("outbox"))
     observations["O3"] = evaluate_c1_summary(database["c1"])
-    o8_binding = o6_binding = o9_binding = None
+    o4_binding = o8_binding = o6_binding = o9_binding = None
+    if o4_import is not None:
+        observations["O4"], o4_binding = o4_import.compare(database["identity"])
     if o8_import is not None:
         observations["O8"], o8_binding = o8_import.compare(database["identity"])
     if o6_import is not None:
@@ -781,7 +848,7 @@ def build_evidence(
     collector_sha = collector_sha256(__file__)
     evidence = {
         "schemaVersion": _schema_for(
-            o8_import is not None, o6_import is not None, o9_import is not None
+            o8_import is not None, o6_import is not None, o9_import is not None, o4_import is not None
         ),
         "taskIds": ["S04-DB", "S08-DB"],
         "criteria": {
@@ -815,6 +882,8 @@ def build_evidence(
             }
         },
     }
+    if o4_binding is not None:
+        evidence["source"]["o4Import"] = o4_binding
     if o8_binding is not None:
         evidence["source"]["o8Import"] = o8_binding
     if o6_binding is not None:
@@ -825,11 +894,13 @@ def build_evidence(
         # Only O6/O9 imports carry it; schemas 1.1-1.3 keep their exact shape.
         evidence["source"]["snapshotLowerBoundAt"] = database["snapshotLowerBoundAt"]
     evidence["source"]["inputBindingSha256"] = _input_digest(evidence)
-    validate_evidence(evidence, o8_import=o8_import, o6_import=o6_import, o9_import=o9_import)
+    validate_evidence(evidence, o4_import=o4_import, o8_import=o8_import, o6_import=o6_import, o9_import=o9_import)
     return evidence
 
 
-def _schema_for(o8_imported: bool, o6_imported: bool, o9_imported: bool = False) -> str:
+def _schema_for(o8_imported: bool, o6_imported: bool, o9_imported: bool = False, o4_imported: bool = False) -> str:
+    if o4_imported:
+        return O4_IMPORT_VERSION
     if o9_imported:
         return O9_IMPORT_VERSION
     if o6_imported:
@@ -1033,6 +1104,8 @@ def _input_digest(evidence: dict[str, Any]) -> str:
         "sourceFinishedAt": source["sourceFinishedAt"],
         "windowStartedAt": source["windowStartedAt"],
     }
+    if "o4Import" in source:
+        binding["o4Import"] = source["o4Import"]
     if "o8Import" in source:
         binding["o8Import"] = source["o8Import"]
     if "o6Import" in source:
@@ -1055,6 +1128,7 @@ def _validate_input_binding(evidence: dict[str, Any]) -> None:
 def validate_evidence(
     evidence: dict[str, Any],
     *,
+    o4_import: O4Import | None = None,
     o8_import: O8Import | None = None,
     o6_import: O6Import | None = None,
     o9_import: O9Import | None = None,
@@ -1063,6 +1137,9 @@ def validate_evidence(
     schema = evidence.get("schemaVersion")
     legacy = schema == LEGACY_SCHEMA_VERSION
     source = evidence["source"]
+    o4_imported = "o4Import" in source
+    if o4_imported != (o4_import is not None):
+        raise ValueError("O4 import requires the original receipt and its binding")
     imported = "o8Import" in source
     o6_imported = "o6Import" in source
     o9_imported = "o9Import" in source
@@ -1072,8 +1149,8 @@ def validate_evidence(
         raise ValueError("O6 import requires the original producer receipt and its binding")
     if o9_imported != (o9_import is not None):
         raise ValueError("O9 import requires the original producer receipt and its binding")
-    expected_schema = _schema_for(imported, o6_imported, o9_imported)
-    if legacy and not (imported or o6_imported or o9_imported):
+    expected_schema = _schema_for(imported, o6_imported, o9_imported, o4_imported)
+    if legacy and not (o4_imported or imported or o6_imported or o9_imported):
         expected_schema = LEGACY_SCHEMA_VERSION
     if schema != expected_schema:
         raise ValueError("schemaVersion does not match the bound imports")
@@ -1102,6 +1179,11 @@ def validate_evidence(
     if legacy:
         defaults["O6"]["reason"] = "audited bounded outbox disposition command does not exist"
         defaults["O9"]["reason"] = "traceId denial probe has not been implemented"
+    if o4_import is not None:
+        row, binding = o4_import.compare(source["database"])
+        if (input_binding_sha256(source["o4Import"]) != input_binding_sha256(binding)
+                or input_binding_sha256(observations.get("O4")) != input_binding_sha256(row)):
+            raise ValueError("O4 binding or observation differs from the original receipt")
     if o8_import is not None:
         row, binding = o8_import.compare(evidence["source"]["database"])
         if evidence["source"]["o8Import"] != binding:
@@ -1121,7 +1203,8 @@ def validate_evidence(
             raise ValueError("O6 row differs from the revalidated producer receipt")
     for key in UNSOURCED_OBSERVATIONS:
         if (
-            (key == "O8" and imported)
+            (key == "O4" and o4_imported)
+            or (key == "O8" and imported)
             or (key == "O6" and o6_imported)
             or (key == "O9" and o9_imported)
         ):
@@ -1172,6 +1255,10 @@ def render_markdown(evidence: dict[str, Any]) -> str:
         "- C1-K kernel recovery-epoch/bound-run-version boundary: **NOT_OBSERVED** (separate collector).",
         "- No DSN, hostname, database name, tenant/run/attempt id, approval id, payload or raw error is stored.",
     ]
+    if "o4Import" in source:
+        row = evidence["observations"]["O4"]
+        lines.append("- O4 fixture counts: " + json.dumps(row["metrics"], sort_keys=True))
+        lines.append("- O4 unbacked client rejections: " + json.dumps(row["unbackedClientRejectionsByCode"], sort_keys=True))
     if "o8Import" in source:
         pair = source["o8Import"]
         lines.append(
@@ -1209,11 +1296,12 @@ def write_evidence(
     out_dir: Path,
     label: str,
     *,
+    o4_import: O4Import | None = None,
     o8_import: O8Import | None = None,
     o6_import: O6Import | None = None,
     o9_import: O9Import | None = None,
 ) -> tuple[Path, Path]:
-    validate_evidence(evidence, o8_import=o8_import, o6_import=o6_import, o9_import=o9_import)
+    validate_evidence(evidence, o4_import=o4_import, o8_import=o8_import, o6_import=o6_import, o9_import=o9_import)
     return _write_evidence_pair(evidence, out_dir, label, render_markdown=render_markdown)
 
 
@@ -1222,6 +1310,11 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--dsn-env", choices=DSN_ENVIRONMENTS, default="INV_AUDIT_DSN")
     result.add_argument("--window-start", help="RFC3339 start of the O1 operational window")
     result.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
+    result.add_argument("--o4-receipt", type=Path, help="original v3 disposable contribution receipt")
+    result.add_argument("--o4-database-name", help="expected disposable database name (hashed in output)")
+    result.add_argument("--o4-tenant", help="expected canonical tenant UUID")
+    result.add_argument("--o4-window-start", help="inclusive UTC microsecond fixture instant")
+    result.add_argument("--o4-window-end", help="exclusive UTC microsecond fixture instant")
     result.add_argument("--o8-start-capture", type=Path)
     result.add_argument("--o8-end-capture", type=Path)
     result.add_argument(
@@ -1271,6 +1364,13 @@ def main(argv: list[str] | None = None) -> int:
         print("a clean committed working tree is required", file=sys.stderr)
         return 2
     try:
+        o4_import = None
+        o4_inputs = (args.o4_receipt, args.o4_database_name, args.o4_tenant, args.o4_window_start, args.o4_window_end)
+        if any(value is not None for value in o4_inputs):
+            if None in o4_inputs:
+                raise ValueError("O4 requires the receipt, disposable database name, tenant and window")
+            o4_import = O4Import(o6.read_original(args.o4_receipt), *o4_inputs[1:])
+            o4_import.check_receipt()
         o8_import = None
         inputs = (
             args.o8_start_capture,
@@ -1330,6 +1430,7 @@ def main(argv: list[str] | None = None) -> int:
             database=database,
             provenance=provenance,
             source_env=args.dsn_env,
+            o4_import=o4_import,
             o8_import=o8_import,
             o6_import=o6_import,
             o9_import=o9_import,
@@ -1342,6 +1443,7 @@ def main(argv: list[str] | None = None) -> int:
             evidence,
             args.out_dir,
             label,
+            o4_import=o4_import,
             o8_import=o8_import,
             o6_import=o6_import,
             o9_import=o9_import,
