@@ -30,6 +30,11 @@ collector connection, in its own autocommit statement, before the repeatable
 read transaction that acquires the snapshot begins.  Operational O6 remains
 NOT_REGISTERED.
 
+Optional O7 import requires a reviewed v2 fixture receipt, its tenant and its
+database-clock endpoints. Both reader observations belong to the producer's
+single frozen snapshot. A later collector snapshot binds the same database.
+Historical v1 receipts remain independently verifiable by the producer.
+
 Optional O9 import reads one original ``tools/s08_o9_denial_probe_receipt.py``
 receipt of a disposable loopback fixture.  The receipt, its exact audit-snapshot
 window and its probe window (or the absence of one) are required again, and the
@@ -99,6 +104,13 @@ from tools.operational_evidence import (  # noqa: E402
 from tools.operational_evidence import overall_verdict as _overall_verdict  # noqa: E402
 
 
+O7_IMPORT_VERSION = "s04-s08-operational-evidence:1.7"
+# The producer hashes checkout bytes. Both representations are reviewed blob 7db94ff0.
+O7_PRODUCER_HASHES = frozenset({
+    "a218ee40f535315872168e8f2283c3c1301cc943b2333d79c0ba930f15ed3687",  # LF
+    "85c53cf469c9924ddc3c54eeb3a3e3cd691c6c62afb3ccca0a1c40d8b2b86cbf",  # CRLF
+})
+O7_BASELINE_SHA256 = "d008abb77b1212c784f53067bbea867f6798ffec3d8b1b7851393611294c4e47"
 REVIEWED_O4_PRODUCER_SHA256 = "dcdc663494dae05bb556a6dc5f1473e32fc1b000869782e49052049540dbf4ef"
 O4_IMPORT_VERSION = "s04-s08-operational-evidence:1.6"
 LEGACY_SCHEMA_VERSION = "s04-s08-operational-evidence:1.1"
@@ -414,6 +426,61 @@ def collect_database(dsn: str, *, window_start: dt.datetime | None = None) -> di
         "c1": c1_summary,
         "outbox": outbox_summary,
     }
+
+
+@dataclass(frozen=True)
+class O7Import:
+    receipt: dict[str, Any]
+    tenant: str
+    window_start: str
+    window_end: str
+
+    def check_receipt(self) -> dict[str, Any]:
+        from tools import collect_rls_evidence as producer
+
+        receipt = self.receipt
+        if receipt.get("schemaVersion") != producer.O7_SCHEMA_VERSION:
+            raise ValueError("O7 import requires a v2 frozen-snapshot receipt")
+        if (collector_sha256(producer.__file__) not in O7_PRODUCER_HASHES
+                or receipt["provenance"]["collectorSha256"] not in O7_PRODUCER_HASHES):
+            raise ValueError("O7 producer differs from the reviewed source")
+        producer.validate_o7_receipt(receipt)
+        source = receipt["source"]
+        if receipt["provenance"]["baselineSha256"] != O7_BASELINE_SHA256:
+            raise ValueError("O7 baseline differs from the reviewed policy")
+        if str(UUID(self.tenant)) != self.tenant or sha256_text(self.tenant) != source["tenants"]["tenantASha256"]:
+            raise ValueError("O7 tenant scope differs from the receipt")
+        if (self.window_start, self.window_end) != (source["snapshotLowerBoundAt"], source["databaseUpperBoundAt"]):
+            raise ValueError("O7 snapshot window differs from the receipt")
+        row = producer.o7_outcome(receipt["observation"], target_class=source["targetClass"],
+                                  tenant_guc_defaults=source["tenantGucDefaults"], baseline=source["baseline"])
+        if input_binding_sha256(row) != input_binding_sha256(receipt["observations"]["O7"]):
+            raise ValueError("O7 producer row differs from the original observations")
+        return row
+
+    def compare(self, database: dict[str, Any], lower_bound: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+        original = self.check_receipt()
+        source = self.receipt["source"]
+        observed = source["database"]
+        if any(observed[key] != database.get(key) for key in O9_DATABASE_KEYS):
+            raise ValueError("O7 receipt database differs from collector database")
+        if o6.timestamp(self.window_end) >= o6.timestamp(lower_bound):
+            raise ValueError("O7 protected read must finish before the collector snapshot")
+        # Keep table names, per-role probe details and raw findings in the original.
+        row = {key: original[key] for key in ("status", "metrics", "readers", "targetClass",
+                                              "recordOnly", "operationalStatus")}
+        row["reason"] = "disposable O7 reader observations; operational O7 remains NOT_OBSERVED"
+        binding = {
+            "receiptSha256": input_binding_sha256(self.receipt),
+            "receiptBindingSha256": source["inputBindingSha256"],
+            "producerCommit": self.receipt["codeSha"],
+            "producerSha256": self.receipt["provenance"]["collectorSha256"],
+            "tenantSha256": source["tenants"]["tenantASha256"],
+            "snapshotLowerBoundAt": self.window_start, "databaseUpperBoundAt": self.window_end,
+            "snapshotSha256": observed["snapshotSha256"], "transactionSha256": source["transactionSha256"],
+            "catalogueSha256": source["catalogueSha256"],
+        }
+        return row, binding
 
 
 @dataclass(frozen=True)
@@ -823,6 +890,7 @@ def build_evidence(
     database: dict[str, Any],
     provenance: dict[str, Any],
     source_env: str,
+    o7_import: O7Import | None = None,
     o4_import: O4Import | None = None,
     o8_import: O8Import | None = None,
     o6_import: O6Import | None = None,
@@ -831,7 +899,9 @@ def build_evidence(
     observations = default_unobserved()
     observations["O1"] = evaluate_outbox_summary(database.get("outbox"))
     observations["O3"] = evaluate_c1_summary(database["c1"])
-    o4_binding = o8_binding = o6_binding = o9_binding = None
+    o7_binding = o4_binding = o8_binding = o6_binding = o9_binding = None
+    if o7_import is not None:
+        observations["O7"], o7_binding = o7_import.compare(database["identity"], database.get("snapshotLowerBoundAt"))
     if o4_import is not None:
         observations["O4"], o4_binding = o4_import.compare(database["identity"])
     if o8_import is not None:
@@ -848,7 +918,7 @@ def build_evidence(
     collector_sha = collector_sha256(__file__)
     evidence = {
         "schemaVersion": _schema_for(
-            o8_import is not None, o6_import is not None, o9_import is not None, o4_import is not None
+            o8_import is not None, o6_import is not None, o9_import is not None, o4_import is not None, o7_import is not None
         ),
         "taskIds": ["S04-DB", "S08-DB"],
         "criteria": {
@@ -882,6 +952,8 @@ def build_evidence(
             }
         },
     }
+    if o7_binding is not None:
+        evidence["source"]["o7Import"] = o7_binding
     if o4_binding is not None:
         evidence["source"]["o4Import"] = o4_binding
     if o8_binding is not None:
@@ -890,15 +962,18 @@ def build_evidence(
         evidence["source"]["o6Import"] = o6_binding
     if o9_binding is not None:
         evidence["source"]["o9Import"] = o9_binding
-    if o6_binding is not None or o9_binding is not None:
-        # Only O6/O9 imports carry it; schemas 1.1-1.3 keep their exact shape.
+    if o6_binding is not None or o9_binding is not None or o7_binding is not None:
+        # Chronology-bound imports carry it; schemas 1.1-1.3 keep their exact shape.
         evidence["source"]["snapshotLowerBoundAt"] = database["snapshotLowerBoundAt"]
     evidence["source"]["inputBindingSha256"] = _input_digest(evidence)
-    validate_evidence(evidence, o4_import=o4_import, o8_import=o8_import, o6_import=o6_import, o9_import=o9_import)
+    validate_evidence(evidence, o7_import=o7_import, o4_import=o4_import, o8_import=o8_import, o6_import=o6_import, o9_import=o9_import)
     return evidence
 
 
-def _schema_for(o8_imported: bool, o6_imported: bool, o9_imported: bool = False, o4_imported: bool = False) -> str:
+def _schema_for(o8_imported: bool, o6_imported: bool, o9_imported: bool = False, o4_imported: bool = False,
+                o7_imported: bool = False) -> str:
+    if o7_imported:
+        return O7_IMPORT_VERSION
     if o4_imported:
         return O4_IMPORT_VERSION
     if o9_imported:
@@ -1104,6 +1179,8 @@ def _input_digest(evidence: dict[str, Any]) -> str:
         "sourceFinishedAt": source["sourceFinishedAt"],
         "windowStartedAt": source["windowStartedAt"],
     }
+    if "o7Import" in source:
+        binding["o7Import"] = source["o7Import"]
     if "o4Import" in source:
         binding["o4Import"] = source["o4Import"]
     if "o8Import" in source:
@@ -1128,6 +1205,7 @@ def _validate_input_binding(evidence: dict[str, Any]) -> None:
 def validate_evidence(
     evidence: dict[str, Any],
     *,
+    o7_import: O7Import | None = None,
     o4_import: O4Import | None = None,
     o8_import: O8Import | None = None,
     o6_import: O6Import | None = None,
@@ -1137,6 +1215,9 @@ def validate_evidence(
     schema = evidence.get("schemaVersion")
     legacy = schema == LEGACY_SCHEMA_VERSION
     source = evidence["source"]
+    o7_imported = "o7Import" in source
+    if o7_imported != (o7_import is not None):
+        raise ValueError("O7 import requires the original receipt and its binding")
     o4_imported = "o4Import" in source
     if o4_imported != (o4_import is not None):
         raise ValueError("O4 import requires the original receipt and its binding")
@@ -1149,16 +1230,16 @@ def validate_evidence(
         raise ValueError("O6 import requires the original producer receipt and its binding")
     if o9_imported != (o9_import is not None):
         raise ValueError("O9 import requires the original producer receipt and its binding")
-    expected_schema = _schema_for(imported, o6_imported, o9_imported, o4_imported)
-    if legacy and not (o4_imported or imported or o6_imported or o9_imported):
+    expected_schema = _schema_for(imported, o6_imported, o9_imported, o4_imported, o7_imported)
+    if legacy and not (o7_imported or o4_imported or imported or o6_imported or o9_imported):
         expected_schema = LEGACY_SCHEMA_VERSION
     if schema != expected_schema:
         raise ValueError("schemaVersion does not match the bound imports")
-    if ("snapshotLowerBoundAt" in source) != (o6_imported or o9_imported):
+    if ("snapshotLowerBoundAt" in source) != (o6_imported or o9_imported or o7_imported):
         raise ValueError(
-            "source.snapshotLowerBoundAt is recorded exactly for an O6 import or an O9 import"
+            "source.snapshotLowerBoundAt is recorded exactly for an O6 import, an O7 import or an O9 import"
         )
-    if o6_imported or o9_imported:
+    if o6_imported or o9_imported or o7_imported:
         bound = o6.timestamp(source["snapshotLowerBoundAt"])
         started = _producer_timestamp(source.get("sourceStartedAt"), "source.sourceStartedAt")
         # sourceStartedAt is sampled after the snapshot and truncated to seconds.
@@ -1179,6 +1260,11 @@ def validate_evidence(
     if legacy:
         defaults["O6"]["reason"] = "audited bounded outbox disposition command does not exist"
         defaults["O9"]["reason"] = "traceId denial probe has not been implemented"
+    if o7_import is not None:
+        row, binding = o7_import.compare(source["database"], source["snapshotLowerBoundAt"])
+        if (input_binding_sha256(source["o7Import"]) != input_binding_sha256(binding)
+                or input_binding_sha256(observations.get("O7")) != input_binding_sha256(row)):
+            raise ValueError("O7 binding or observation differs from the original receipt")
     if o4_import is not None:
         row, binding = o4_import.compare(source["database"])
         if (input_binding_sha256(source["o4Import"]) != input_binding_sha256(binding)
@@ -1203,7 +1289,8 @@ def validate_evidence(
             raise ValueError("O6 row differs from the revalidated producer receipt")
     for key in UNSOURCED_OBSERVATIONS:
         if (
-            (key == "O4" and o4_imported)
+            (key == "O7" and o7_imported)
+            or (key == "O4" and o4_imported)
             or (key == "O8" and imported)
             or (key == "O6" and o6_imported)
             or (key == "O9" and o9_imported)
@@ -1296,12 +1383,13 @@ def write_evidence(
     out_dir: Path,
     label: str,
     *,
+    o7_import: O7Import | None = None,
     o4_import: O4Import | None = None,
     o8_import: O8Import | None = None,
     o6_import: O6Import | None = None,
     o9_import: O9Import | None = None,
 ) -> tuple[Path, Path]:
-    validate_evidence(evidence, o4_import=o4_import, o8_import=o8_import, o6_import=o6_import, o9_import=o9_import)
+    validate_evidence(evidence, o7_import=o7_import, o4_import=o4_import, o8_import=o8_import, o6_import=o6_import, o9_import=o9_import)
     return _write_evidence_pair(evidence, out_dir, label, render_markdown=render_markdown)
 
 
@@ -1310,6 +1398,10 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--dsn-env", choices=DSN_ENVIRONMENTS, default="INV_AUDIT_DSN")
     result.add_argument("--window-start", help="RFC3339 start of the O1 operational window")
     result.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
+    result.add_argument("--o7-receipt", type=Path, help="original v2 frozen-snapshot O7 fixture receipt")
+    result.add_argument("--o7-tenant", help="expected canonical probe tenant UUID")
+    result.add_argument("--o7-window-start", help="original snapshot lower bound in UTC microseconds")
+    result.add_argument("--o7-window-end", help="original database upper bound in UTC microseconds")
     result.add_argument("--o4-receipt", type=Path, help="original v3 disposable contribution receipt")
     result.add_argument("--o4-database-name", help="expected disposable database name (hashed in output)")
     result.add_argument("--o4-tenant", help="expected canonical tenant UUID")
@@ -1364,6 +1456,13 @@ def main(argv: list[str] | None = None) -> int:
         print("a clean committed working tree is required", file=sys.stderr)
         return 2
     try:
+        o7_import = None
+        o7_inputs = (args.o7_receipt, args.o7_tenant, args.o7_window_start, args.o7_window_end)
+        if any(value is not None for value in o7_inputs):
+            if None in o7_inputs:
+                raise ValueError("O7 requires the receipt, tenant and both snapshot bounds")
+            o7_import = O7Import(o6.read_original(args.o7_receipt), *o7_inputs[1:])
+            o7_import.check_receipt()
         o4_import = None
         o4_inputs = (args.o4_receipt, args.o4_database_name, args.o4_tenant, args.o4_window_start, args.o4_window_end)
         if any(value is not None for value in o4_inputs):
@@ -1430,6 +1529,7 @@ def main(argv: list[str] | None = None) -> int:
             database=database,
             provenance=provenance,
             source_env=args.dsn_env,
+            o7_import=o7_import,
             o4_import=o4_import,
             o8_import=o8_import,
             o6_import=o6_import,
@@ -1443,6 +1543,7 @@ def main(argv: list[str] | None = None) -> int:
             evidence,
             args.out_dir,
             label,
+            o7_import=o7_import,
             o4_import=o4_import,
             o8_import=o8_import,
             o6_import=o6_import,

@@ -1711,3 +1711,85 @@ def test_o6_cli_writes_the_bound_import(tmp_path, monkeypatch):
     evidence = json.loads((tmp_path / "out/o6.json").read_text(encoding="utf-8"))
     collector.validate_evidence(evidence, o6_import=_o6_import(receipt))
     assert evidence["observations"]["O6"]["status"] == "RECORDED_ONLY"
+
+def _o7_input(*, status="RECORDED_ONLY", mixed=False):
+    from test_collect_rls_o7_receipt import _build, _snapshot
+
+    imports = {}
+    if mixed:
+        imports["o8_import"], database = _o8_import_and_database()
+    else:
+        database = _database()
+    snapshot = _snapshot()
+    original = snapshot["database"]
+    for key in collector.O9_DATABASE_KEYS:
+        original[key] = database["identity"][key]
+    snapshot["tenants"]["tenantASha256"] = collector.sha256_text(O6_TENANT)
+    if status == "MEASURED_FAIL":
+        snapshot["observation"]["roles"]["inv_kernel"]["scopeUnset"]["inv.tenants"] = {"rows": 2}
+    elif status == "NOT_OBSERVED":
+        snapshot["observation"]["roles"]["inv_kernel"] = {"present": False}
+    receipt = _build(snapshot)
+    assert receipt["observations"]["O7"]["status"] == status
+    database["snapshotLowerBoundAt"] = "2026-12-03T10:00:02.000000Z"
+    database["sourceStartedAt"] = database["sourceFinishedAt"] = "2026-12-03T10:00:02Z"
+    database["identity"]["observedAt"] = database["sourceStartedAt"]
+    imports["o7_import"] = collector.O7Import(
+        receipt, O6_TENANT, snapshot["snapshotLowerBoundAt"], snapshot["databaseUpperBoundAt"]
+    )
+    return database, imports
+
+
+@pytest.mark.parametrize("status", ["RECORDED_ONLY", "MEASURED_FAIL", "NOT_OBSERVED"])
+def test_o7_original_and_o8_pair_survive_build_validate_write(tmp_path, status):
+    database, imports = _o7_input(status=status, mixed=True)
+    ev = collector.build_evidence(database=database, provenance=_provenance(), source_env="INV_TEST_DATABASE_URL", **imports)
+    assert ev["schemaVersion"] == collector.O7_IMPORT_VERSION
+    row = ev["observations"]["O7"]
+    assert row["status"] == status and row["operationalStatus"] == "NOT_OBSERVED"
+    assert ev["verdict"] == ("FAIL" if status == "MEASURED_FAIL" else "NOT_OBSERVED")
+    assert ev["observations"]["O8"]["status"] == "RECORDED_ONLY"
+    path, _ = collector.write_evidence(ev, tmp_path, "both", **imports)
+    assert json.loads(path.read_text(encoding="utf-8")) == ev
+    assert O6_TENANT not in path.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("change", ["role", "transaction", "tenant", "bounds", "database", "later",
+                                     "producer", "baseline", "v1", "discard-original", "hide-failure", "binding"])
+def test_o7_mismatch_is_refused_before_publication(tmp_path, change):
+    from dataclasses import replace
+    from test_collect_rls_o7_receipt import V1_RECEIPT
+
+    database, imports = _o7_input(status="MEASURED_FAIL")
+    ev = collector.build_evidence(database=database, provenance=_provenance(), source_env="INV_TEST_DATABASE_URL", **imports)
+    original = imports["o7_import"]
+    receipt = original.receipt
+    if change == "role":
+        receipt["source"]["readers"].pop()
+    elif change == "transaction":
+        receipt["observation"]["roles"]["inv_kernel"]["transactionSha256"]["end"] = "f" * 64
+    elif change == "tenant":
+        imports["o7_import"] = replace(original, tenant="00000000-0000-4000-8000-000000000000")
+    elif change == "bounds":
+        imports["o7_import"] = replace(original, window_end=original.window_start)
+    elif change == "database":
+        ev["source"]["database"]["databaseOid"] = "999"
+    elif change == "later":
+        ev["source"]["snapshotLowerBoundAt"] = original.window_start
+    elif change == "producer":
+        receipt["provenance"]["collectorSha256"] = "b" * 64
+    elif change == "baseline":
+        receipt["source"]["baseline"]["accepted"] = [{"rule": "unknown"}]
+    elif change == "v1":
+        imports["o7_import"] = replace(original, receipt=json.loads(V1_RECEIPT.read_text(encoding="utf-8")))
+    elif change == "discard-original":
+        imports.clear()
+    elif change == "hide-failure":
+        ev["observations"]["O7"]["status"] = "RECORDED_ONLY"
+        ev["verdict"] = "NOT_OBSERVED"
+    else:
+        ev["source"]["o7Import"]["receiptSha256"] = "0" * 64
+    ev["source"]["inputBindingSha256"] = collector._input_digest(ev)
+    with pytest.raises(ValueError):
+        collector.write_evidence(ev, tmp_path / "refused", "bad", **imports)
+    assert not (tmp_path / "refused").exists()
