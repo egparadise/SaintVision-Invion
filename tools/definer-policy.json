@@ -131,7 +131,7 @@
       "executeRoles": [],
       "owner": "inv_o6_guard",
       "kind": "outbox-trigger",
-      "sourceMigrationSHA256": "45c826fe7530526aa41be11d0a8c7f5a3cf4a3e529ae9d47cafcbba7c96c366d"
+      "sourceMigrationSHA256": "ee17c9d40e2606913d6a409098d11f848ac6b0c865d3b0db74217d48d9c659e5"
     },
     "o6.current_episode(uuid, text)": {
       "definitionSHA256": "363be4ffb708492b7fec6f223ce8804d3bb1dd49321979ee188aa5b2acdbbdd0",
@@ -140,7 +140,7 @@
       ],
       "owner": "inv_o6_guard",
       "kind": "tenant-bound-episode",
-      "sourceMigrationSHA256": "45c826fe7530526aa41be11d0a8c7f5a3cf4a3e529ae9d47cafcbba7c96c366d"
+      "sourceMigrationSHA256": "ee17c9d40e2606913d6a409098d11f848ac6b0c865d3b0db74217d48d9c659e5"
     },
     "o6.dispose(uuid, text, uuid, uuid, text, text)": {
       "definitionSHA256": "56d290d6b769a0168362cdba82fa475235043dd363783ba8e1049fe13ea74618",
@@ -149,16 +149,16 @@
       ],
       "owner": "inv_o6_guard",
       "kind": "tenant-bound-disposition",
-      "sourceMigrationSHA256": "45c826fe7530526aa41be11d0a8c7f5a3cf4a3e529ae9d47cafcbba7c96c366d"
+      "sourceMigrationSHA256": "ee17c9d40e2606913d6a409098d11f848ac6b0c865d3b0db74217d48d9c659e5"
     },
     "o6.window_summary(uuid, timestamp with time zone, timestamp with time zone, boolean)": {
-      "definitionSHA256": "715618bbe93ead28ae25c8eddae5c4eef48cb65c61b0a50ed52d5b9d1cb42dcf",
+      "definitionSHA256": "12cef1440adc743fc17739dac6ad04afe112b8875206bf770c2bf188db2f495f",
       "executeRoles": [
         "inv_o6_reader"
       ],
       "owner": "inv_o6_guard",
       "kind": "tenant-bound-aggregate",
-      "sourceMigrationSHA256": "45c826fe7530526aa41be11d0a8c7f5a3cf4a3e529ae9d47cafcbba7c96c366d"
+      "sourceMigrationSHA256": "ee17c9d40e2606913d6a409098d11f848ac6b0c865d3b0db74217d48d9c659e5"
     }
   }
 }
