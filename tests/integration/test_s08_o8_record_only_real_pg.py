@@ -97,6 +97,11 @@ def test_real_pg_unchanged_and_appended_windows_are_recorded(
     # The migrated grants of inv_app on audit_events: INSERT only (0047).
     assert start["grants"]["tablePrivileges"] == ["INSERT"]
     assert start["grants"]["columnPrivileges"] == ["INSERT"]
+    assert start["grants"]["effectiveTablePrivileges"] == ["INSERT"]
+    assert start["grants"]["effectiveColumnPrivileges"] == ["INSERT"]
+    assert start["targetClass"] == "disposable"
+    # The disposable fixture is read by the cluster superuser; that is recorded.
+    assert start["reader"]["superuser"] or start["reader"]["bypassRls"]
     assert start["database"]["databaseIdentitySha256"] == end["database"]["databaseIdentitySha256"]
     o8.write_evidence(evidence, tmp_path, "unchanged")
 
@@ -224,6 +229,8 @@ def test_real_pg_changed_grants_fail(database_url, owner_engine, audit_rows, gra
     ]
     restored = _capture(database_url, "end", "o8-grant-restored")
     assert restored["grants"]["tablePrivileges"] == ["INSERT"]
+    assert restored["grants"]["effectiveTablePrivileges"] == ["INSERT"]
+    assert restored["grants"]["effectiveColumnPrivileges"] == ["INSERT"]
 
 
 def test_real_pg_wrong_database_and_reversed_endpoints_are_refused(
@@ -299,3 +306,174 @@ def test_real_pg_capture_is_read_only_and_binds_one_snapshot(database_url, audit
     text_form = __import__("json").dumps(capture)
     for secret in (url.password, url.database, url.host):
         assert secret and secret not in text_form
+
+
+def _role_name(prefix):
+    return f"inv_o8_{prefix}_{uuid.uuid4().hex[:12]}"
+
+
+def _drop_role(owner_engine, role):
+    with owner_engine.begin() as connection:
+        connection.execute(text(f'DROP OWNED BY "{role}"'))
+        connection.execute(text(f'DROP ROLE "{role}"'))
+
+
+def _assert_restored(database_url):
+    restored = _capture(database_url, "end", "o8-restored-" + uuid.uuid4().hex[:8])
+    grants = restored["grants"]
+    assert grants["tablePrivileges"] == grants["effectiveTablePrivileges"] == ["INSERT"]
+    assert grants["columnPrivileges"] == grants["effectiveColumnPrivileges"] == ["INSERT"]
+
+
+def test_real_pg_an_inherited_table_update_is_an_effective_violation(
+    database_url, owner_engine, audit_rows
+):
+    """The reviewer's control: inv_app is a member of a role holding UPDATE.
+
+    information_schema still lists only INSERT for inv_app; has_table_privilege
+    follows the membership.
+    """
+    extended = _role_name("extended")
+    start = _capture(database_url, "start", "o8-inherited-start")
+    with owner_engine.begin() as connection:
+        connection.execute(text(f'CREATE ROLE "{extended}" NOLOGIN'))
+        connection.execute(text(f'GRANT UPDATE ON public.audit_events TO "{extended}"'))
+        connection.execute(text(f'GRANT "{extended}" TO inv_app'))
+    try:
+        end = _capture(database_url, "end", "o8-inherited-end")
+    finally:
+        with owner_engine.begin() as connection:
+            connection.execute(text(f'REVOKE "{extended}" FROM inv_app'))
+        _drop_role(owner_engine, extended)
+    assert end["grants"]["tablePrivileges"] == ["INSERT"]
+    assert end["grants"]["columnPrivileges"] == ["INSERT"]
+    assert end["grants"]["effectiveTablePrivileges"] == ["INSERT", "UPDATE"]
+    assert "UPDATE" in end["grants"]["effectiveColumnPrivileges"]
+    item, evidence = _compare(start, end)
+    assert item["status"] == "MEASURED_FAIL" and evidence["verdict"] == "FAIL"
+    assert item["metrics"]["netChange"] == 0
+    assert item["endpoints"]["end"]["extraPrivileges"] == ["UPDATE"]
+    assert "UPDATE beyond INSERT" in item["reason"]
+    _assert_restored(database_url)
+
+
+@pytest.mark.parametrize(
+    ("grant", "revoke", "extra"),
+    [
+        (
+            "GRANT SELECT (detail) ON public.audit_events TO PUBLIC",
+            "REVOKE SELECT (detail) ON public.audit_events FROM PUBLIC",
+            ["SELECT"],
+        ),
+        (
+            "GRANT UPDATE ON public.audit_events TO PUBLIC",
+            "REVOKE UPDATE ON public.audit_events FROM PUBLIC",
+            ["UPDATE"],
+        ),
+        (
+            "GRANT pg_write_all_data TO inv_app",
+            "REVOKE pg_write_all_data FROM inv_app",
+            ["DELETE", "UPDATE"],
+        ),
+    ],
+    ids=["public-column-select", "public-table-update", "predefined-write-all"],
+)
+def test_real_pg_public_and_predefined_role_grants_are_effective_violations(
+    database_url, owner_engine, audit_rows, grant, revoke, extra
+):
+    start = _capture(database_url, "start", "o8-public-start")
+    with owner_engine.begin() as connection:
+        connection.execute(text(grant))
+    try:
+        end = _capture(database_url, "end", "o8-public-end")
+    finally:
+        with owner_engine.begin() as connection:
+            connection.execute(text(revoke))
+    # The direct rows for inv_app are unchanged; the effective checks are not.
+    assert end["grants"]["tablePrivileges"] == ["INSERT"]
+    assert end["grants"]["columnPrivileges"] == ["INSERT"]
+    item, _ = _compare(start, end)
+    assert item["status"] == "MEASURED_FAIL"
+    found = item["endpoints"]["end"]["extraPrivileges"]
+    assert set(extra) <= set(found), found
+    _assert_restored(database_url)
+
+
+def test_real_pg_missing_insert_has_its_own_diagnostic(database_url, owner_engine, audit_rows):
+    start = _capture(database_url, "start", "o8-no-insert-start")
+    with owner_engine.begin() as connection:
+        connection.execute(text("REVOKE INSERT ON public.audit_events FROM inv_app"))
+    try:
+        end = _capture(database_url, "end", "o8-no-insert-end")
+    finally:
+        with owner_engine.begin() as connection:
+            connection.execute(text("GRANT INSERT ON public.audit_events TO inv_app"))
+    assert end["grants"]["effectiveTablePrivileges"] == []
+    item, _ = _compare(start, end)
+    assert item["status"] == "MEASURED_FAIL"
+    assert item["reason"] == "the app role lacked INSERT on audit_events at the end endpoint"
+    _assert_restored(database_url)
+
+
+def test_real_pg_a_grant_violation_survives_a_column_change(
+    database_url, owner_engine, audit_rows, tmp_path
+):
+    start = _capture(database_url, "start", "o8-drift-start")
+    with owner_engine.begin() as connection:
+        connection.execute(text("ALTER TABLE public.audit_events ADD COLUMN o8_drift text"))
+    try:
+        drifted = _capture(database_url, "end", "o8-drift-end")
+        with owner_engine.begin() as connection:
+            connection.execute(text("GRANT UPDATE (detail) ON public.audit_events TO inv_app"))
+        try:
+            violated = _capture(database_url, "end", "o8-drift-violated")
+        finally:
+            with owner_engine.begin() as connection:
+                connection.execute(
+                    text("REVOKE UPDATE (detail) ON public.audit_events FROM inv_app")
+                )
+    finally:
+        with owner_engine.begin() as connection:
+            connection.execute(text("ALTER TABLE public.audit_events DROP COLUMN o8_drift"))
+    assert drifted["audit"]["columnsSha256"] != start["audit"]["columnsSha256"]
+
+    item, evidence = _compare(start, drifted)
+    assert item["status"] == "NOT_OBSERVED" and "metrics" not in item
+    assert item["rowComparison"] == o8.ROW_UNAVAILABLE
+
+    item, evidence = _compare(start, violated)
+    assert item["status"] == "MEASURED_FAIL" and evidence["verdict"] == "FAIL"
+    assert item["rowComparison"] == o8.ROW_UNAVAILABLE and "metrics" not in item
+    assert "UPDATE beyond INSERT" in item["reason"]
+    assert item["reason"].endswith(o8.COLUMNS_CHANGED)
+    o8.write_evidence(evidence, tmp_path, "drift-violation")
+    _assert_restored(database_url)
+
+
+def test_real_pg_an_app_role_member_cannot_be_the_complete_reader(
+    database_url, owner_engine, audit_rows
+):
+    """Not provisioned through app-role membership, even with BYPASSRLS."""
+    reader = _role_name("reader")
+    password = uuid.uuid4().hex
+    statements = (
+        f"CREATE ROLE \"{reader}\" LOGIN BYPASSRLS PASSWORD '{password}'",
+        f'GRANT inv_app TO "{reader}"',
+        f'GRANT SELECT ON public.audit_events TO "{reader}"',
+        f'GRANT SELECT ON public.alembic_version TO "{reader}"',
+        f'GRANT EXECUTE ON FUNCTION pg_control_system() TO "{reader}"',
+    )
+    with owner_engine.begin() as connection:
+        for statement in statements:
+            connection.execute(text(statement))
+    try:
+        url = make_url(database_url).set(username=reader, password=password)
+        dsn = normalise_dsn(url.render_as_string(hide_password=False))
+        with pytest.raises(ValueError, match="member of, the app role"):
+            o8.collect_capture(dsn)
+    finally:
+        with owner_engine.begin() as connection:
+            connection.execute(
+                text(f'REVOKE EXECUTE ON FUNCTION pg_control_system() FROM "{reader}"')
+            )
+        _drop_role(owner_engine, reader)
