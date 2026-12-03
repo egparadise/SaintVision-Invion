@@ -92,7 +92,7 @@ DEFINER_FILES = [
     {"path": "tools/definer-policy.json", "blob": "f3bd1eae1f38feb35395bb7c36ec9da363cf5f38"},
 ]
 RLS_FILES = [
-    {"path": "tools/collect_rls_evidence.py", "blob": "bd14e3d77d57d6d506dc785d376ccb6da4600545"},
+    {"path": "tools/collect_rls_evidence.py", "blob": "9e0464948810d5dfa36a11e4488db301c71d12c3"},
     {"path": "tools/rls-boundary-baseline.json", "blob": "a6b86004a90c5f2f919e7a75862c3d019eaf4c5d"},
 ]
 
