@@ -92,3 +92,23 @@ def test_empty_window_and_wrong_scope(client, seeded, app_engine):
     result = window.receipt()
     validate(result)
     assert result["status"] == "NOT_OBSERVED" and result["counts"]["requests"] == 0
+
+
+def test_ledger_error_withholds_partial_capture(client, seeded, app_engine, monkeypatch):
+    node = register_node(client, app_engine, seeded)
+    end = NOW + dt.timedelta(seconds=1)
+    window = ContributionWindow(client.app, database=app_engine.url.database,
+                                tenant=seeded["tenant_a"], start=NOW, end=end)
+    key = secrets.token_hex(32)
+
+    def fail_snapshot(raw_key):
+        raise RuntimeError(f"query parameters include {raw_key}")
+
+    monkeypatch.setattr(window, "_snapshot", fail_snapshot)
+    with TestClient(window) as observed, pytest.raises(ValueError, match="ledger observation unavailable") as failure:
+        observed.post(PATH, headers={"Authorization": "Bearer token-a", "Idempotency-Key": key},
+                      json={"nodeId": node, "declaredPath": "/private/error"})
+    assert key not in str(failure.value) and failure.value.__suppress_context__
+    client.app.state.clock = lambda: end
+    with pytest.raises(ValueError, match="incomplete"):
+        window.receipt()

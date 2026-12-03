@@ -154,7 +154,11 @@ class ContributionWindow:
                                       conflict=status == 409 and isinstance(response, dict)
                                       and response.get("code") == "GRAPH-IDEMPOTENCY-CONFLICT"))
             if fingerprint not in self.ledger:
-                self.ledger[fingerprint] = self._snapshot(key)
+                # SQL errors can include the raw key in bound parameters.
+                try:
+                    self.ledger[fingerprint] = self._snapshot(key)
+                except Exception:
+                    raise ValueError("O4 ledger observation unavailable") from None
         except BaseException:
             self.incomplete = True
             raise
