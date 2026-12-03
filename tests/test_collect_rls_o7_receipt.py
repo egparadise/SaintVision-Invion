@@ -5,8 +5,9 @@ the classification of older collector outputs.  Real-PostgreSQL tests
 (``INV_TEST_ADMIN_DSN``) observe a disposable migrated database: inv_app and inv_kernel
 in one snapshot, a concurrent commit that a multi-transaction report absorbs and the
 snapshot does not, a catalogue changed during the read, observed violations on real
-rows, a catalogue/row mismatch, bounded sessions and their release on timeout, the
-freeze authority, and the normal CLI.  A genuine v1 receipt (a2a2a466) is verified
+rows, a catalogue/row mismatch, bounded sessions and their release on timeout, one
+capture deadline that cumulative short probe waits cannot outlast (under an external
+watchdog, with no receipt on timeout), the freeze authority, and the normal CLI.  A genuine v1 receipt (a2a2a466) is verified
 under v1 rules.
 """
 
@@ -1218,7 +1219,7 @@ def test_real_pg_the_capture_deadline_refuses_and_releases_waiting_writers(o7_db
             time.sleep(2.5)
 
     try:
-        with pytest.raises(tool.O7Unavailable, match="passed its 2s capture deadline at reader inv_app"):
+        with pytest.raises(tool.O7Unavailable, match="passed its 2s capture deadline at a protected statement"):
             _collect(o7_db, on_event=slow, capture_deadline_s=2)
     finally:
         attempt.undo_gate.set()
@@ -1227,6 +1228,176 @@ def test_real_pg_the_capture_deadline_refuses_and_releases_waiting_writers(o7_db
     assert observed["blocked"] is True and attempt.error is None, repr(attempt.error)
     assert len(attempt.committed) == 2
     assert _receipt(_collect(o7_db))["observations"]["O7"]["status"] == "RECORDED_ONLY"
+
+
+# A child process runs the capture with slowed probes; the test only waits for it under an
+# external watchdog, so a capture that ignores its deadline fails the test instead of hanging it.
+_WATCHDOG_CHILD = r'''
+import json, os, sys, time
+sys.path.insert(0, os.path.join(os.getcwd(), "tools"))
+import psycopg
+import collect_rls_evidence as tool
+
+mode, delay = os.environ["O7_WATCHDOG_MODE"], float(os.environ["O7_WATCHDOG_DELAY"])
+result = {"starts": [], "outcomes": [], "deadlineAt": None}
+began = time.monotonic()
+original_count, original_privileges, budget_init = tool._count, tool._privileges, tool._O7Budget.__init__
+
+
+def init(self, *args):
+    budget_init(self, *args)
+    result["deadlineAt"] = self.deadline - began
+
+
+def slow_count(conn, schema, name, where="", params=()):
+    # each probe waits well under every per-statement bound; only their sum is long
+    result["starts"].append(time.monotonic() - began)
+    try:
+        with conn.transaction():
+            conn.execute("SELECT pg_sleep(%s)", (delay,))
+    except psycopg.Error as error:
+        result["outcomes"].append(error.sqlstate)
+        return {"denied": error.sqlstate}
+    except tool.O7Unavailable:
+        result["outcomes"].append("refused")  # the guard refused before the probe ran a statement
+        raise
+    result["outcomes"].append("ok")
+    return original_count(conn, schema, name, where, params)
+
+
+def slow_privileges(conn, role, table):
+    result["starts"].append(time.monotonic() - began)
+    try:
+        conn.execute("SELECT pg_sleep(%s)", (delay,))
+    except tool.O7Unavailable:
+        result["outcomes"].append("refused")
+        raise
+    except psycopg.Error as error:
+        result["outcomes"].append(error.sqlstate)
+        raise
+    result["outcomes"].append("ok")
+    return original_privileges(conn, role, table)
+
+
+def pause(event):
+    # client-side time inside the transaction, spent after the last statement that would
+    # have lowered statement_timeout -- only a check on the catalogue cursor itself sees it
+    if event == "reader-started:inv_app":
+        time.sleep(2.0)
+
+
+bounds = {"capture_deadline_s": 2, "lock_timeout": "1s", "statement_timeout": "1s"}
+tool._O7Budget.__init__ = init
+if mode == "privileges":
+    tool._privileges = slow_privileges
+elif mode == "catalogue":
+    # the reader's role query on the guarded catalogue cursor waits 3.5s
+    tool.ROLE_QUERY = "SELECT q.* FROM (" + tool.ROLE_QUERY + ") q, pg_sleep(3.5) s"
+    bounds = {"capture_deadline_s": 4, "lock_timeout": "3s", "statement_timeout": "3s", "on_event": pause}
+else:
+    tool._count = slow_count
+if mode == "cli":
+    result["rc"] = tool.main(["--o7", "--disposable", "--authorize-catalogue-freeze",
+                              "--out-dir", os.environ["O7_WATCHDOG_OUT"], "--label", "o7-timeout",
+                              "--o7-capture-deadline", "2"])
+else:
+    dsn = os.environ["O7_WATCHDOG_DSN"]
+    authority = tool.authorize_o7_catalogue_freeze(dsn, dedicated_cluster=True)
+    try:
+        tool.collect_o7_snapshot(dsn, authority=authority, **bounds)
+        result["refused"] = None
+    except tool.O7Unavailable as error:
+        result["refused"] = str(error)
+result["elapsed"] = time.monotonic() - began
+print("O7WATCHDOG " + json.dumps(result), flush=True)
+'''
+
+
+def _under_watchdog(mode: str, delay: float, extra_env: dict, seconds: float = 120) -> tuple[dict, str]:
+    env = {k: v for k, v in os.environ.items() if k != "INV_AUDIT_DSN"}
+    env.update(PYTHONUTF8="1", O7_WATCHDOG_MODE=mode, O7_WATCHDOG_DELAY=str(delay), **extra_env)
+    try:
+        child = subprocess.run([sys.executable, "-c", _WATCHDOG_CHILD], cwd=ROOT, env=env,
+                               capture_output=True, text=True, timeout=seconds)
+    except subprocess.TimeoutExpired:
+        pytest.fail(f"the O7 capture was still running after the {seconds}s watchdog: its deadline did not hold")
+    lines = [line for line in child.stdout.splitlines() if line.startswith("O7WATCHDOG ")]
+    assert child.returncode == 0 and lines, child.stderr[-1500:]
+    return json.loads(lines[-1][len("O7WATCHDOG "):]), child.stderr
+
+
+def _probes_stop_at_the_deadline(result: dict) -> list[str]:
+    """Every probe that ran a statement began before the deadline; once one is cut (57014)
+    or refused, no probe runs again."""
+    outcomes, starts = result["outcomes"], result["starts"]
+    assert len(starts) == len(outcomes), result
+    ran = [s for s, o in zip(starts, outcomes) if o != "refused"]
+    assert ran and all(start < result["deadlineAt"] for start in ran), result
+    stop = next((i for i, o in enumerate(outcomes) if o != "ok"), len(outcomes))
+    assert outcomes[stop + 1:] == [] or outcomes[stop + 1:] == ["refused"] and outcomes[stop] == "57014", outcomes
+    return outcomes
+
+
+def _no_o7_session_or_lock(dsn: str) -> None:
+    import psycopg
+
+    with psycopg.connect(dsn, autocommit=True) as audit:
+        assert audit.execute("SELECT count(*) FROM pg_stat_activity WHERE application_name LIKE 'inv-o7-%%'"
+                             ).fetchone()[0] == 0
+        assert audit.execute("SELECT count(*) FROM pg_catalog.pg_locks l JOIN pg_stat_activity a USING (pid) "
+                             "WHERE a.application_name LIKE 'inv-o7-%%'").fetchone()[0] == 0
+
+
+@pytest.mark.postgres
+def test_real_pg_cumulative_short_probe_waits_cannot_outlast_the_capture_deadline(o7_db):
+    """The reviewer's control at 3b77fff0: ground-truth probes that each wait 0.25s -- far
+    under the 1s statement and lock bounds -- ran ~3.7s past a 1s deadline, because the
+    deadline was only checked between readers.  Now every statement spends the one
+    deadline: the probe that straddles it is cut at the deadline (57014, recorded by its
+    savepoint), no further probe starts, the read is refused and its locks are gone."""
+    result, _ = _under_watchdog("probes", 0.25, {"O7_WATCHDOG_DSN": o7_db["owner"]})
+    deadline_at = result["deadlineAt"]
+    assert result["refused"] is not None and "passed its 2s capture deadline" in result["refused"], result
+    outcomes = _probes_stop_at_the_deadline(result)
+    # the straddling probe was cut by the lowered statement_timeout, not left to finish
+    assert outcomes.count("57014") == 1 and outcomes.count("ok") >= 3, outcomes
+    assert result["elapsed"] <= deadline_at + 0.75, result
+    _no_o7_session_or_lock(o7_db["owner"])
+    assert _receipt(_collect(o7_db))["observations"]["O7"]["status"] == "RECORDED_ONLY"
+
+
+@pytest.mark.postgres
+def test_real_pg_slow_privilege_queries_are_cut_at_the_capture_deadline(o7_db):
+    """Outside a savepoint the straddling statement's cancellation refuses the read directly."""
+    result, _ = _under_watchdog("privileges", 0.25, {"O7_WATCHDOG_DSN": o7_db["owner"]})
+    assert result["refused"] is not None, result
+    assert ("passed its 2s capture deadline" in result["refused"]
+            or "did not finish (57014)" in result["refused"]), result["refused"]
+    _probes_stop_at_the_deadline(result)
+    assert result["elapsed"] <= result["deadlineAt"] + 0.75, result
+    _no_o7_session_or_lock(o7_db["owner"])
+
+
+@pytest.mark.postgres
+def test_real_pg_a_slow_catalogue_cursor_query_is_cut_at_the_capture_deadline(o7_db):
+    """The catalogue cursor is guarded too.  With under 2s left when the role query starts
+    and the 3s statement timeout still in force, only the cursor's own check lowers the
+    timeout to what is left; unguarded, the query would run over a second past the deadline."""
+    result, _ = _under_watchdog("catalogue", 0, {"O7_WATCHDOG_DSN": o7_db["owner"]})
+    assert result["refused"] is not None and "did not finish (57014)" in result["refused"], result
+    assert result["elapsed"] <= result["deadlineAt"] + 0.6, result
+    _no_o7_session_or_lock(o7_db["owner"])
+
+
+@pytest.mark.postgres
+def test_real_pg_a_timed_out_cli_capture_publishes_no_receipt(o7_db, tmp_path):
+    out = tmp_path / "out"
+    result, stderr = _under_watchdog("cli", 0.25, {"O7_WATCHDOG_OUT": str(out)})
+    assert result["rc"] == 2, stderr[-800:]
+    assert "O7 observation refused: the O7 read passed its 2s capture deadline" in stderr
+    assert not out.exists() or not any(out.iterdir())
+    _probes_stop_at_the_deadline(result)
+    _no_o7_session_or_lock(o7_db["owner"])
 
 
 @pytest.mark.postgres

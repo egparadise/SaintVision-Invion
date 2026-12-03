@@ -905,9 +905,12 @@ def disposable_database(admin_dsn: str):
 #   ``statement_timeout`` and ``idle_in_transaction_session_timeout`` before their
 #   first statement that could wait, read back into ``source.sessionBounds``.
 #   A timed-out statement on either session refuses the read, and leaving the
-#   connections releases every lock.  A total capture deadline is checked between
-#   statements and caps the final digest, so writers wait at most the deadline
-#   plus one statement timeout (a stalled client: the idle timeout).
+#   connections releases every lock.  One monotonic capture deadline governs both
+#   sessions: before EVERY statement (listing, freeze, ground truth, each probe,
+#   privilege queries, final digest) the remaining time is checked, and once it is
+#   shorter than the statement timeout it becomes the statement timeout.  So
+#   writers wait no longer than the deadline (plus client-side latency); a stalled
+#   client is ended by the idle timeout.
 # * The capture needs an ``O7FreezeAuthority``: an explicit declaration that the
 #   server is a dedicated disposable cluster, for a database this tool created
 #   (``inv_rls_<32 hex>``).  The CLI grants it only for ``--disposable`` with
@@ -1184,6 +1187,75 @@ def _o7_bound_session(conn, lock_timeout: str, statement_timeout: str) -> dict:
     return bounds
 
 
+class _O7Budget:
+    """One monotonic capture deadline for both sessions and every statement they run.
+
+    ``before`` runs ahead of each statement: it refuses once the deadline has passed,
+    and once less time is left than the per-statement timeout it lowers the session's
+    ``statement_timeout`` to what is left, so no statement -- nor the lock wait inside
+    it -- can outlive the deadline.  A probe cancelled that way is recorded by its
+    savepoint as a failure, and the next statement is refused, so a timed-out capture
+    never reaches a receipt.
+    """
+
+    def __init__(self, seconds: int, statement_ms: int):
+        import time
+
+        self._clock = time.monotonic
+        self.seconds, self.statement_ms = seconds, statement_ms
+        self.deadline = self._clock() + seconds
+
+    def check(self, stage: str) -> float:
+        remaining = self.deadline - self._clock()
+        if remaining <= 0:
+            raise O7Unavailable(f"the O7 read passed its {self.seconds}s capture deadline at {stage}; "
+                                "it is refused and leaving its sessions released every lock")
+        return remaining
+
+    def before(self, raw, stage: str = "a protected statement") -> None:
+        from psycopg import sql
+
+        remaining_ms = int(self.check(stage) * 1000)
+        if remaining_ms < self.statement_ms:
+            raw.execute(sql.SQL("SET statement_timeout = {}").format(sql.Literal(f"{max(remaining_ms, 1)}ms")))
+
+
+class _O7GuardedCursor:
+    def __init__(self, cursor, raw, budget: _O7Budget):
+        self._cursor, self._raw, self._budget = cursor, raw, budget
+
+    def execute(self, query, params=None, **kwargs):
+        self._budget.before(self._raw)
+        return self._cursor.execute(query, params, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self._cursor, name)
+
+
+class _O7Guarded:
+    """A connection whose every statement first passes ``_O7Budget.before`` -- the probe
+    helpers, nested or not, take it in place of the connection."""
+
+    __slots__ = ("_raw", "_budget")
+
+    def __init__(self, raw, budget: _O7Budget):
+        object.__setattr__(self, "_raw", raw)
+        object.__setattr__(self, "_budget", budget)
+
+    def execute(self, query, params=None, **kwargs):
+        self._budget.before(self._raw)
+        return self._raw.execute(query, params, **kwargs)
+
+    def cursor(self, *args, **kwargs):
+        return _O7GuardedCursor(self._raw.cursor(*args, **kwargs), self._raw, self._budget)
+
+    def __getattr__(self, name):
+        return getattr(self._raw, name)
+
+    def __setattr__(self, name, value):
+        setattr(self._raw, name, value)
+
+
 def _o7_freeze_catalogue(conn, tables: list[tuple[str, str]]) -> None:
     """Take the table and catalogue locks before any query, so before the snapshot exists.
 
@@ -1231,7 +1303,8 @@ def collect_o7_snapshot(dsn: str, tenant_a: str | None = None, *, authority: O7F
 
     ``authority`` (from ``authorize_o7_catalogue_freeze``) must name the connected
     database.  ``lock_timeout`` and ``statement_timeout`` bound every statement of both
-    sessions; ``capture_deadline_s`` bounds the whole capture.  ``on_event(name)`` is
+    sessions; ``capture_deadline_s`` is one monotonic deadline that every statement of
+    both sessions spends, so the whole protected read ends by it (``_O7Budget``).  ``on_event(name)`` is
     called at ``snapshot-acquired``, and as ``reader-started:<role>`` and
     ``reader-measured:<role>`` around each reader; tests use it to attempt concurrent
     commits.
@@ -1266,21 +1339,19 @@ def collect_o7_snapshot(dsn: str, tenant_a: str | None = None, *, authority: O7F
 def _o7_capture(psycopg, sql, dict_row, time, oe, dsn, tenant_a, authority, notify, random_tenant,
                 lock_timeout, statement_timeout, statement_ms, capture_deadline_s, bounded) -> dict:
     with psycopg.connect(oe.normalise_dsn(dsn), autocommit=True, connect_timeout=10,
-                         application_name="inv-o7-observer") as conn, \
+                         application_name="inv-o7-observer") as raw_conn, \
             psycopg.connect(oe.normalise_dsn(dsn), autocommit=True, connect_timeout=10,
-                            application_name="inv-o7-latest") as latest:
+                            application_name="inv-o7-latest") as raw_latest:
         # Both sessions are bounded before either runs a statement that could wait.
-        session_bounds = {"observer": _o7_bound_session(conn, lock_timeout, statement_timeout),
-                          "latest": _o7_bound_session(latest, lock_timeout, statement_timeout),
+        session_bounds = {"observer": _o7_bound_session(raw_conn, lock_timeout, statement_timeout),
+                          "latest": _o7_bound_session(raw_latest, lock_timeout, statement_timeout),
                           "captureDeadlineSeconds": capture_deadline_s}
-        deadline = time.monotonic() + capture_deadline_s
-
-        def left(stage: str) -> float:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise O7Unavailable(f"the O7 read passed its {capture_deadline_s}s capture deadline at {stage}; "
-                                    "it is refused and leaving its sessions released every lock")
-            return remaining
+        # From here every statement of either session -- the listing, the freeze, the
+        # ground truth, each probe and privilege query, the final digest -- spends the
+        # same deadline (``_O7Budget``).
+        budget = _O7Budget(capture_deadline_s, statement_ms)
+        conn, latest = _O7Guarded(raw_conn, budget), _O7Guarded(raw_latest, budget)
+        left = budget.check
 
         catalogue = conn.cursor(row_factory=dict_row)
         if conn.execute("SELECT current_database()").fetchone()[0] != authority.database_name:
@@ -1372,8 +1443,7 @@ def _o7_capture(psycopg, sql, dict_row, time, oe, dsn, tenant_a, authority, noti
         # still held: with nothing able to commit, it must be the snapshot's catalogue.
         # A DDL statement queued behind the locks also queues this read (lock queues are
         # fair), so only its bounds -- capped by what is left of the deadline -- end it.
-        final_ms = max(1, min(statement_ms, int(left("the end-of-read digest") * 1000)))
-        latest.execute(sql.SQL("SET statement_timeout = {}").format(sql.Literal(f"{final_ms}ms")))
+        left("the end-of-read digest")
         try:
             latest_text = latest.execute(O7_CATALOGUE_SQL, {"schemas": list(SCHEMAS)}).fetchone()[0]
         except bounded as error:
@@ -1909,7 +1979,8 @@ def run_o7(args, dsn_environment: str) -> int:
     try:
         with disposable_database(secret_dsn) as (dsn, tenant_a):
             authority = authorize_o7_catalogue_freeze(dsn, dedicated_cluster=True)
-            snapshot = collect_o7_snapshot(dsn, args.tenant or tenant_a, authority=authority)
+            snapshot = collect_o7_snapshot(dsn, args.tenant or tenant_a, authority=authority,
+                                           capture_deadline_s=args.o7_capture_deadline)
         target_class = "disposable_fixture"
     except O7Unavailable as error:
         print(f"O7 observation refused: {error}", file=sys.stderr)
@@ -1973,6 +2044,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="revalidate an O7 receipt, or classify an older collector output, and exit")
     parser.add_argument("--executor", default="collect-rls-evidence-o7",
                         help="executor label recorded in an O7 receipt")
+    parser.add_argument("--o7-capture-deadline", type=int, default=120, metavar="SECONDS",
+                        help="with --o7: the whole protected read must end within this many seconds"
+                             f" (1-{O7_MAX_CAPTURE_DEADLINE_S}); otherwise it is refused and nothing is written")
     parser.add_argument("--authorize-catalogue-freeze", action="store_true",
                         help="with --o7 --disposable: declare that $INV_TEST_ADMIN_DSN is a dedicated disposable"
                              " PostgreSQL cluster whose catalogue writers the O7 capture may pause")
