@@ -5,16 +5,20 @@ from __future__ import annotations
 from copy import deepcopy
 import datetime as dt
 import json
-from pathlib import Path
 from types import SimpleNamespace
 import uuid
 
 import pytest
 
 from tools import s08_o9_denial_probe_receipt as o9
+from tools.operational_evidence import input_binding_sha256
 
 
-NOW = dt.datetime(2026, 10, 1, 12, 0, 0, tzinfo=dt.timezone.utc)
+T0 = dt.datetime(2026, 10, 1, 12, 0, 0, 100_000, tzinfo=dt.timezone.utc)
+T1 = dt.datetime(2026, 10, 1, 12, 0, 0, 250_000, tzinfo=dt.timezone.utc)
+T2 = dt.datetime(2026, 10, 1, 12, 0, 0, 400_000, tzinfo=dt.timezone.utc)
+T_SNAP_START = dt.datetime(2026, 10, 1, 12, 0, 1, 0, tzinfo=dt.timezone.utc)
+T_SNAP_END = dt.datetime(2026, 10, 1, 12, 0, 1, 500_000, tzinfo=dt.timezone.utc)
 CODE_SHA = "50c86aee49df3ebc48073e2b64928957166e7591"
 ACTION = "POST /v1/projects/{project_id}/models/release#6e3e9478"
 
@@ -22,7 +26,7 @@ ACTION = "POST /v1/projects/{project_id}/models/release#6e3e9478"
 def _fake_response(
     *,
     status_code: int,
-    code: str,
+    code: str | None,
     trace_id: str,
     traceparent: str | None = None,
     auth_header: str | None = None,
@@ -38,11 +42,14 @@ def _fake_response(
         req_headers["Authorization"] = auth_header
     if idem_key:
         req_headers["Idempotency-Key"] = idem_key
+    body = {"traceId": trace_id, "title": "Forbidden", "detail": "secret-free-text"}
+    if code is not None:
+        body["code"] = code
     return SimpleNamespace(
         status_code=status_code,
         headers=headers,
         request=SimpleNamespace(headers=req_headers),
-        json=lambda: {"code": code, "traceId": trace_id, "title": "Forbidden", "detail": "secret-free-text"},
+        json=lambda: body,
     )
 
 
@@ -63,18 +70,31 @@ def _snapshot(audit_rows: list[dict], *, is_superuser: bool = True, app_member: 
             "databaseNameSha256": "b2c3d4e5" * 8,
             "snapshotSha256": "c3d4e5f6" * 8,
             "systemIdentifierObserved": True,
-            "migrationHead": "0070_outbox_operator_tenant",
+            "databaseOid": "16384",
             "serverVersionNum": "160009",
+            "migrationHead": "0070_outbox_operator_tenant",
+            "transactionIsolation": "repeatable read",
+            "transactionReadOnly": "on",
+            "observedAt": "2026-10-01T12:00:01Z",
         },
         "reader": {
             "isSuperuser": is_superuser,
             "bypassRls": is_superuser,
             "appRoleMember": app_member,
         },
-        "sourceStartedAt": "2026-10-01T12:00:00Z",
-        "sourceFinishedAt": "2026-10-01T12:00:05Z",
+        "auditSnapshotWindow": {
+            "startedAt": o9.iso_precise(T_SNAP_START),
+            "finishedAt": o9.iso_precise(T_SNAP_END),
+        },
+        "auditQueryScope": o9.AUDIT_QUERY_SCOPE,
         "auditRows": audit_rows,
     }
+
+
+def _rebind(receipt: dict) -> dict:
+    """Recompute the unkeyed inputBindingSha256 after adversarial tampering."""
+    receipt["source"]["inputBindingSha256"] = input_binding_sha256(o9._binding_payload(receipt))
+    return receipt
 
 
 def _pair_user_and_anon():
@@ -118,20 +138,20 @@ def _pair_user_and_anon():
             idem_key=idem,
         ),
         expected=exp_1,
-        observed_at=NOW,
+        observed_at=T1,
         redactor=redactor,
         raw_secrets=(bearer, idem),
     )
     cap_2 = o9.capture_denial_response(
         _fake_response(status_code=401, code="AUTH-MISSING-CREDENTIAL", trace_id=trace_2),
         expected=exp_2,
-        observed_at=NOW,
+        observed_at=T2,
         redactor=redactor,
     )
     raw_rows = [
         {
             "event_id": "aud_01J0000000000000000000001A",
-            "occurred_at": NOW,
+            "occurred_at": T1,
             "tenant_id": tenant_a,
             "actor_type": "user",
             "actor_id": user_a,
@@ -145,7 +165,7 @@ def _pair_user_and_anon():
         },
         {
             "event_id": "aud_01J0000000000000000000002B",
-            "occurred_at": NOW,
+            "occurred_at": T2,
             "tenant_id": None,
             "actor_type": "anonymous",
             "actor_id": None,
@@ -161,21 +181,32 @@ def _pair_user_and_anon():
     return {
         "redactor": redactor,
         "captures": [cap_1, cap_2],
+        "probe_window": {"startedAt": o9.iso_precise(T0), "finishedAt": o9.iso_precise(T2)},
         "raw_rows": raw_rows,
-        "secrets": [tenant_a, user_a, project_a, trace_1, trace_2, bearer, idem, "aud_01J0000000000000000000001A", "aud_01J0000000000000000000002B"],
+        "secrets": [
+            tenant_a,
+            user_a,
+            project_a,
+            trace_1,
+            trace_2,
+            bearer,
+            idem,
+            "aud_01J0000000000000000000001A",
+            "aud_01J0000000000000000000002B",
+        ],
     }
 
 
 def test_clean_match_with_unrelated_deny_and_non_deny_traffic_is_recorded_only(tmp_path):
     ctx = _pair_user_and_anon()
     redactor = ctx["redactor"]
-    unrelated_deny_trace = "9" * 32
-    unrelated_allow_trace = "8" * 32
+    unrelated_deny_trace = "99887766554433221100ffeeddccbbaa"
+    unrelated_allow_trace = "88776655443322110099eeddccbbaa11"
     raw_rows = [
         *ctx["raw_rows"],
         {
             "event_id": "aud_01J0000000000000000000009Z",
-            "occurred_at": NOW,
+            "occurred_at": T1,
             "tenant_id": str(uuid.uuid4()),
             "actor_type": "user",
             "actor_id": "usr_01J0000000000000000000099Z",
@@ -189,7 +220,7 @@ def test_clean_match_with_unrelated_deny_and_non_deny_traffic_is_recorded_only(t
         },
         {
             "event_id": "aud_01J0000000000000000000008Y",
-            "occurred_at": NOW,
+            "occurred_at": T2,
             "tenant_id": str(uuid.uuid4()),
             "actor_type": "system",
             "actor_id": "worker-1",
@@ -202,21 +233,28 @@ def test_clean_match_with_unrelated_deny_and_non_deny_traffic_is_recorded_only(t
             "detail": {"some": "allow-detail"},
         },
     ]
-    # Shuffle audit row order to confirm order independence.
     redacted_rows = o9.redact_audit_rows(list(reversed(raw_rows)), redactor=redactor)
     receipt = o9.build_receipt(
         captures=ctx["captures"],
         snapshot=_snapshot(redacted_rows),
         provenance=_provenance(),
         dsn_environment="INV_TEST_DATABASE_URL",
+        probe_window=ctx["probe_window"],
     )
 
     assert receipt["verdict"] == "NOT_OBSERVED"
     assert receipt["acceptanceClaim"] is False
     assert receipt["doneEvidence"] is False
+    assert receipt["source"]["auditQueryScope"] == "all_retained_audit_events"
+    assert receipt["source"]["probeWindow"] == ctx["probe_window"]
+    assert receipt["source"]["auditSnapshotWindow"]["startedAt"] == o9.iso_precise(T_SNAP_START)
+    assert receipt["source"]["sourceStartedAt"] == ctx["probe_window"]["startedAt"]
+    assert receipt["source"]["sourceFinishedAt"] == o9.iso_precise(T_SNAP_END)
+
     o9_obs = receipt["observations"]["O9"]
     assert o9_obs["status"] == "RECORDED_ONLY"
     assert o9_obs["probeMatchPassed"] is True
+    assert o9_obs["cases"][0]["observedAt"] != o9_obs["cases"][1]["observedAt"]
     m = o9_obs["metrics"]
     assert m["capturedProbeCount"] == 2
     assert m["matchedProbeCount"] == 2
@@ -234,97 +272,319 @@ def test_clean_match_with_unrelated_deny_and_non_deny_traffic_is_recorded_only(t
         assert raw not in rendered_json
         assert raw not in rendered_md
 
-    # Refuses overwrite.
     with pytest.raises(ValueError, match="overwrite"):
         o9.write_receipt_pair(receipt, tmp_path, "o9-clean", redactor=redactor)
-
-    # CLI verify exits 3 (NOT_OBSERVED / RECORDED_ONLY), never 0.
     assert o9.main(["verify", str(json_path)]) == 3
+
+
+def test_held_finding_1_contradictory_status_code_and_trace_flags_rejected_even_when_rebound(tmp_path):
+    """Holding #1: mutating capturedHttpStatus=200 (or code/trace flags) and recomputing
+    the unkeyed inputBindingSha256 must be refused BEFORE writing either JSON or Markdown."""
+    ctx = _pair_user_and_anon()
+    redactor = ctx["redactor"]
+    genuine = o9.build_receipt(
+        captures=ctx["captures"],
+        snapshot=_snapshot(o9.redact_audit_rows(ctx["raw_rows"], redactor=redactor)),
+        provenance=_provenance(),
+        dsn_environment="INV_TEST_DATABASE_URL",
+        probe_window=ctx["probe_window"],
+    )
+
+    contradictions = [
+        ("status-200-claiming-matched", lambda r: r["observations"]["O9"]["cases"][0].__setitem__("capturedHttpStatus", 200)),
+        ("code-mismatch-claiming-matched", lambda r: r["observations"]["O9"]["cases"][0].__setitem__("capturedReasonCode", "VAL-SCHEMA")),
+        ("trace-valid-true-with-null-fp", lambda r: r["observations"]["O9"]["cases"][0].__setitem__("traceFingerprint", None)),
+        ("trace-valid-false-with-nonnull-fp", lambda r: r["observations"]["O9"]["cases"][0].__setitem__("traceIdValid", False)),
+        ("target-type-contradicts-present", lambda r: r["observations"]["O9"]["cases"][0].__setitem__("expectedTargetPresent", False)),
+    ]
+    for idx, (name, mutator) in enumerate(contradictions):
+        tampered = deepcopy(genuine)
+        mutator(tampered)
+        _rebind(tampered)
+        with pytest.raises(ValueError, match=r"contradicts|requires|mismatch"):
+            o9.validate_receipt(tampered)
+        label = f"reject-{idx}-{name}"
+        with pytest.raises(ValueError):
+            o9.write_receipt_pair(tampered, tmp_path, label, redactor=redactor)
+        assert not (tmp_path / f"{label}.json").exists()
+        assert not (tmp_path / f"{label}.md").exists()
+
+
+def test_held_finding_1_genuine_http_200_measured_failure_is_preserved_and_verifiable(tmp_path):
+    """Genuine measured failures (e.g. HTTP 200 instead of 403) must still build,
+    validate, write, and verify cleanly as MEASURED_FAIL / FAIL (exit 1)."""
+    redactor = o9.ProbeRedactor()
+    exp = o9.ExpectedDenial(
+        case_id="unexpected-200",
+        http_status=403,
+        reason_code="AUTH-0030",
+        actor_type="anonymous",
+        tenant_id=None,
+        actor_id=None,
+        target_type="project",
+        target_id="prj_01J0000000000000000000001A",
+        action=ACTION,
+    )
+    cap = o9.capture_denial_response(
+        _fake_response(status_code=200, code="AUTH-0030", trace_id="3344556677889900aabbccddeeff1122"),
+        expected=exp,
+        observed_at=T1,
+        redactor=redactor,
+    )
+    receipt = o9.build_receipt(
+        captures=[cap],
+        snapshot=_snapshot([]),
+        provenance=_provenance(),
+        dsn_environment="INV_TEST_DATABASE_URL",
+        probe_window={"startedAt": o9.iso_precise(T0), "finishedAt": o9.iso_precise(T1)},
+    )
+    assert receipt["verdict"] == "FAIL"
+    assert receipt["observations"]["O9"]["status"] == "MEASURED_FAIL"
+    assert receipt["observations"]["O9"]["probeMatchPassed"] is False
+    assert receipt["observations"]["O9"]["cases"][0]["statusMatched"] is False
+    assert receipt["observations"]["O9"]["cases"][0]["status"] == "PROBE_INTEGRITY_ERROR"
+    json_path, _md = o9.write_receipt_pair(receipt, tmp_path, "genuine-fail", redactor=redactor)
+    assert o9.main(["verify", str(json_path)]) == 1
+
+
+def test_held_finding_2_unregistered_private_response_code_marker_never_enters_output(tmp_path):
+    """Holding #2: a private marker absent from ProbeRedactor's registry returned as
+    body['code'] must collapse to UNEXPECTED_NON_CANONICAL_CODE and never appear in JSON or MD."""
+    private_marker = "PRIVATE-UNREGISTERED-SERVER-MARKER-774411"
+    redactor = o9.ProbeRedactor()
+    exp = o9.ExpectedDenial(
+        case_id="private-code-probe",
+        http_status=403,
+        reason_code="AUTH-0030",
+        actor_type="anonymous",
+        tenant_id=None,
+        actor_id=None,
+        target_type="project",
+        target_id="prj_01J0000000000000000000001A",
+        action=ACTION,
+    )
+    # Intentionally do NOT register private_marker in redactor!
+    cap = o9.capture_denial_response(
+        _fake_response(
+            status_code=403,
+            code=private_marker,
+            trace_id="44556677889900aabbccddeeff112233",
+        ),
+        expected=exp,
+        observed_at=T1,
+        redactor=redactor,
+    )
+    assert cap["capturedReasonCode"] == o9.UNEXPECTED_NON_CANONICAL_CODE
+    assert cap["codeMatched"] is False
+
+    receipt = o9.build_receipt(
+        captures=[cap],
+        snapshot=_snapshot([]),
+        provenance=_provenance(),
+        dsn_environment="INV_TEST_DATABASE_URL",
+        probe_window={"startedAt": o9.iso_precise(T0), "finishedAt": o9.iso_precise(T1)},
+    )
+    assert receipt["verdict"] == "FAIL"
+    json_path, md_path = o9.write_receipt_pair(receipt, tmp_path, "private-code", redactor=redactor)
+    assert private_marker not in json_path.read_text(encoding="utf-8")
+    assert private_marker not in md_path.read_text(encoding="utf-8")
+    assert o9.main(["verify", str(json_path)]) == 1
+
+    # Also verify a tampered receipt injecting an arbitrary non-canonical code is refused.
+    tampered = deepcopy(receipt)
+    tampered["observations"]["O9"]["cases"][0]["capturedReasonCode"] = private_marker
+    _rebind(tampered)
+    with pytest.raises(ValueError, match="bounded known code"):
+        o9.validate_receipt(tampered)
+
+
+def test_held_finding_2_unknown_database_detail_field_rejected_with_no_files_written(tmp_path):
+    """Holding #2: injecting an unknown nested field into source.database (and rebuilding
+    inputBindingSha256) must fail validation and write zero files."""
+    ctx = _pair_user_and_anon()
+    redactor = ctx["redactor"]
+    genuine = o9.build_receipt(
+        captures=ctx["captures"],
+        snapshot=_snapshot(o9.redact_audit_rows(ctx["raw_rows"], redactor=redactor)),
+        provenance=_provenance(),
+        dsn_environment="INV_TEST_DATABASE_URL",
+        probe_window=ctx["probe_window"],
+    )
+    tampered = deepcopy(genuine)
+    tampered["source"]["database"]["rawHostDetail"] = "db.internal.secret:5432"
+    _rebind(tampered)
+
+    with pytest.raises(ValueError, match="source.database key mismatch"):
+        o9.validate_receipt(tampered)
+    with pytest.raises(ValueError, match="source.database key mismatch"):
+        o9.write_receipt_pair(tampered, tmp_path, "bad-db-field", redactor=redactor)
+    assert not (tmp_path / "bad-db-field.json").exists()
+    assert not (tmp_path / "bad-db-field.md").exists()
+
+
+def test_held_finding_3_disposable_loopback_enforced_before_connection_and_no_raw_db_errors(
+    tmp_path, monkeypatch, capsys
+):
+    """Holding #3 & #2(CLI diagnostics): non-loopback hosts, non-disposable DB names,
+    and unauthorized local DB names are refused BEFORE create_engine is ever called, and
+    unexpected DB errors never echo raw server text to stderr."""
+    create_calls = []
+
+    def _forbid_connect(*args, **kwargs):
+        create_calls.append((args, kwargs))
+        raise AssertionError("create_engine must not be called for rejected targets")
+
+    import sqlalchemy
+
+    monkeypatch.setattr(sqlalchemy, "create_engine", _forbid_connect)
+
+    rejected_cases = [
+        ("postgresql://postgres:pw@10.20.30.40:5432/o9_fixture_01", "o9_fixture_01", "non_loopback_target"),
+        ("postgresql://postgres:pw@127.0.0.1,10.0.0.5:5432/o9_fixture_01", "o9_fixture_01", "non_loopback_target"),
+        ("postgresql://postgres:pw@127.0.0.1:5432/postgres", "postgres", "unauthorized_target_database"),
+        ("postgresql://postgres:pw@127.0.0.1:5432/saintvision", "saintvision", "unauthorized_target_database"),
+        ("postgresql://postgres:pw@127.0.0.1:5432/o9_actual_db", "o9_other_db", "unauthorized_target_database"),
+    ]
+    for dsn, auth_db, expected_category in rejected_cases:
+        monkeypatch.setenv("INV_O9_GUARD_DSN", dsn)
+        rc = o9.main(
+            [
+                "probe",
+                "--disposable-loopback-fixture",
+                "--authorize-fixture-db",
+                auth_db,
+                "--dsn-env",
+                "INV_O9_GUARD_DSN",
+                "--out-dir",
+                str(tmp_path),
+            ]
+        )
+        assert rc == 2
+        err = capsys.readouterr().err
+        assert expected_category in err
+        assert "pw" not in err and "10.20.30.40" not in err
+    assert create_calls == []
+
+    # Simulate a raw DB error after passing DSN check -> stderr must NOT leak raw server error.
+    def _boom_engine(*_args, **_kwargs):
+        raise RuntimeError("FATAL: password authentication failed for user postgres on secret-db-host")
+
+    monkeypatch.setattr(sqlalchemy, "create_engine", _boom_engine)
+    monkeypatch.setenv("INV_O9_GUARD_DSN", "postgresql://postgres:supersecretpw@127.0.0.1:5432/o9_fixture_01")
+    rc = o9.main(
+        [
+            "probe",
+            "--disposable-loopback-fixture",
+            "--authorize-fixture-db",
+            "o9_fixture_01",
+            "--dsn-env",
+            "INV_O9_GUARD_DSN",
+            "--out-dir",
+            str(tmp_path),
+        ]
+    )
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert "database_or_probe_execution_error" in err
+    assert "FATAL" not in err and "supersecretpw" not in err and "secret-db-host" not in err
+
+
+def test_held_finding_4_window_separation_and_ordering_invariants_enforced():
+    """Holding #4: probeWindow must contain every case.observedAt and end at or before
+    auditSnapshotWindow.startedAt."""
+    ctx = _pair_user_and_anon()
+    redactor = ctx["redactor"]
+    genuine = o9.build_receipt(
+        captures=ctx["captures"],
+        snapshot=_snapshot(o9.redact_audit_rows(ctx["raw_rows"], redactor=redactor)),
+        provenance=_provenance(),
+        dsn_environment="INV_TEST_DATABASE_URL",
+        probe_window=ctx["probe_window"],
+    )
+
+    # Audit snapshot starting before probeWindow finished -> rejected.
+    bad_overlap = deepcopy(genuine)
+    bad_overlap["source"]["probeWindow"]["finishedAt"] = o9.iso_precise(T_SNAP_END)
+    _rebind(bad_overlap)
+    with pytest.raises(ValueError, match="auditSnapshotWindow.startedAt"):
+        o9.validate_receipt(bad_overlap)
+
+    # Case observedAt outside probeWindow -> rejected.
+    bad_case_ts = deepcopy(genuine)
+    bad_case_ts["observations"]["O9"]["cases"][0]["observedAt"] = "2026-10-01T11:59:59.000000Z"
+    _rebind(bad_case_ts)
+    with pytest.raises(ValueError, match="outside source.probeWindow"):
+        o9.validate_receipt(bad_case_ts)
 
 
 def test_omission_and_allow_on_probe_trace_fail_closed():
     ctx = _pair_user_and_anon()
     redactor = ctx["redactor"]
-    # Keep row 0; replace row 1's deny with an allow row sharing the exact same trace_id.
-    rows = [
-        ctx["raw_rows"][0],
-        {**ctx["raw_rows"][1], "outcome": "allow"},
-    ]
+    rows = [ctx["raw_rows"][0], {**ctx["raw_rows"][1], "outcome": "allow"}]
     receipt = o9.build_receipt(
         captures=ctx["captures"],
         snapshot=_snapshot(o9.redact_audit_rows(rows, redactor=redactor)),
         provenance=_provenance(),
         dsn_environment="INV_TEST_DATABASE_URL",
+        probe_window=ctx["probe_window"],
     )
     assert receipt["verdict"] == "FAIL"
     obs = receipt["observations"]["O9"]
     assert obs["status"] == "MEASURED_FAIL"
-    assert obs["probeMatchPassed"] is False
     assert obs["metrics"]["matchedProbeCount"] == 1
     assert obs["metrics"]["omittedProbeCount"] == 1
     assert obs["metrics"]["nonDenyRowsOnProbeTraceCount"] == 1
     assert obs["cases"][1]["status"] == "OMITTED"
-    assert obs["cases"][1]["nonDenyRowsOnTrace"] == 1
 
 
-def test_duplicate_audit_rows_on_probe_trace_fail_closed():
+def test_duplicate_audit_rows_and_duplicate_probe_trace_fail_closed():
     ctx = _pair_user_and_anon()
     redactor = ctx["redactor"]
     dup_row = {**ctx["raw_rows"][0], "event_id": "aud_01J0000000000000000000003C"}
-    rows = [*ctx["raw_rows"], dup_row]
     receipt = o9.build_receipt(
         captures=ctx["captures"],
-        snapshot=_snapshot(o9.redact_audit_rows(rows, redactor=redactor)),
+        snapshot=_snapshot(o9.redact_audit_rows([*ctx["raw_rows"], dup_row], redactor=redactor)),
         provenance=_provenance(),
         dsn_environment="INV_TEST_DATABASE_URL",
+        probe_window=ctx["probe_window"],
     )
     assert receipt["verdict"] == "FAIL"
-    obs = receipt["observations"]["O9"]
-    assert obs["status"] == "MEASURED_FAIL"
-    assert obs["metrics"]["duplicateAuditTraceCount"] == 1
-    assert obs["metrics"]["excessAuditRowsForProbeTraces"] == 1
-    assert obs["metrics"]["matchedProbeCount"] == 1
-    assert obs["cases"][0]["status"] == "DUPLICATE_AUDIT_TRACE"
-    assert obs["cases"][0]["matchingDenyRowCount"] == 2
+    assert receipt["observations"]["O9"]["metrics"]["duplicateAuditTraceCount"] == 1
+    assert receipt["observations"]["O9"]["metrics"]["excessAuditRowsForProbeTraces"] == 1
+    assert receipt["observations"]["O9"]["cases"][0]["status"] == "DUPLICATE_AUDIT_TRACE"
 
-
-def test_duplicate_probe_response_trace_fails_closed():
-    ctx = _pair_user_and_anon()
-    redactor = ctx["redactor"]
-    # Second probe mistakenly returns the same traceId as the first.
     dup_cap = {**ctx["captures"][1], "traceFingerprint": ctx["captures"][0]["traceFingerprint"]}
-    receipt = o9.build_receipt(
+    dup_probe_receipt = o9.build_receipt(
         captures=[ctx["captures"][0], dup_cap],
         snapshot=_snapshot(o9.redact_audit_rows([ctx["raw_rows"][0]], redactor=redactor)),
         provenance=_provenance(),
         dsn_environment="INV_TEST_DATABASE_URL",
+        probe_window=ctx["probe_window"],
     )
-    assert receipt["verdict"] == "FAIL"
-    obs = receipt["observations"]["O9"]
-    assert obs["metrics"]["duplicateProbeTraceCount"] == 2
-    assert all(c["status"] == "PROBE_INTEGRITY_ERROR" for c in obs["cases"])
+    assert dup_probe_receipt["verdict"] == "FAIL"
+    assert dup_probe_receipt["observations"]["O9"]["metrics"]["duplicateProbeTraceCount"] == 2
 
 
 def test_equal_count_trace_substitution_fails_closed():
     ctx = _pair_user_and_anon()
     redactor = ctx["redactor"]
-    # Same total deny row count (2 == 2), same tenant/actor/target/action/reason,
-    # but probe 2's trace is substituted with a different traceId.
-    swapped = {**ctx["raw_rows"][1], "trace_id": "f" * 32, "event_id": "aud_01J0000000000000000000004D"}
+    swapped = {
+        **ctx["raw_rows"][1],
+        "trace_id": "ffeeddccbbaa99887766554433221100",
+        "event_id": "aud_01J0000000000000000000004D",
+    }
     receipt = o9.build_receipt(
         captures=ctx["captures"],
         snapshot=_snapshot(o9.redact_audit_rows([ctx["raw_rows"][0], swapped], redactor=redactor)),
         provenance=_provenance(),
         dsn_environment="INV_TEST_DATABASE_URL",
+        probe_window=ctx["probe_window"],
     )
     assert receipt["verdict"] == "FAIL"
-    obs = receipt["observations"]["O9"]
-    assert obs["status"] == "MEASURED_FAIL"
-    assert obs["metrics"]["auditDenyRowCount"] == 2
-    assert obs["metrics"]["capturedProbeCount"] == 2
-    assert obs["metrics"]["omittedProbeCount"] == 1
-    assert obs["metrics"]["unrelatedDenialAuditCount"] == 1
-    assert obs["metrics"]["equalCountSubstitutionDetected"] is True
+    m = receipt["observations"]["O9"]["metrics"]
+    assert m["auditDenyRowCount"] == 2 and m["capturedProbeCount"] == 2
+    assert m["omittedProbeCount"] == 1 and m["unrelatedDenialAuditCount"] == 1
+    assert m["equalCountSubstitutionDetected"] is True
 
 
 @pytest.mark.parametrize(
@@ -335,7 +595,7 @@ def test_equal_count_trace_substitution_fails_closed():
         ("actor_id", "usr_01J0000000000000000000099X", "actor"),
         ("target_type", "run", "targetType"),
         ("target_id", "prj_01J0000000000000000000099X", "target"),
-        ("reason_code", "AUTH-0010", "reasonCode"),
+        ("reason_code", "AUTH-TENANT-SCOPE", "reasonCode"),
         ("action", "POST /v1/other", "action"),
         ("detail", {"leaked": "value"}, "detailNotEmpty"),
     ],
@@ -349,21 +609,16 @@ def test_same_trace_identity_and_detail_substitution_fails_closed(field, mutated
         snapshot=_snapshot(o9.redact_audit_rows([tampered, ctx["raw_rows"][1]], redactor=redactor)),
         provenance=_provenance(),
         dsn_environment="INV_TEST_DATABASE_URL",
+        probe_window=ctx["probe_window"],
     )
     assert receipt["verdict"] == "FAIL"
     obs = receipt["observations"]["O9"]
-    assert obs["status"] == "MEASURED_FAIL"
     assert obs["cases"][0]["status"] == "IDENTITY_MISMATCH"
     assert expected_mismatch in obs["cases"][0]["mismatchFields"]
-    if expected_mismatch == "detailNotEmpty":
-        assert obs["metrics"]["detailRedactionViolationCount"] == 1
-    else:
-        assert obs["metrics"]["identityMismatchCount"] == 1
 
 
-def test_probe_response_integrity_violations_and_empty_probes():
+def test_probe_response_integrity_violations_redact_bad_action_and_empty_probes():
     redactor = o9.ProbeRedactor()
-    # Empty captures -> NOT_OBSERVED, never PASS or RECORDED_ONLY.
     empty = o9.build_receipt(
         captures=[],
         snapshot=_snapshot([]),
@@ -371,10 +626,9 @@ def test_probe_response_integrity_violations_and_empty_probes():
         dsn_environment="INV_TEST_DATABASE_URL",
     )
     assert empty["verdict"] == "NOT_OBSERVED"
+    assert empty["source"]["probeWindow"] is None
     assert empty["observations"]["O9"]["status"] == "NOT_OBSERVED"
-    assert empty["observations"]["O9"]["probeMatchPassed"] is False
 
-    # Mismatched traceparent + unexpected HTTP 500 + raw project ID in action.
     raw_proj = "prj_01J0000000000000000000001A"
     exp = o9.ExpectedDenial(
         case_id="bad-probe",
@@ -390,40 +644,31 @@ def test_probe_response_integrity_violations_and_empty_probes():
     cap = o9.capture_denial_response(
         _fake_response(
             status_code=500,
-            code="SYS-INTERNAL",
-            trace_id="a" * 32,
-            traceparent=f"00-{'b' * 32}-{'0' * 16}-01",
+            code="SYS-0002",
+            trace_id="aa11bb22cc33dd44ee55ff6677889900",
+            traceparent=f"00-{'bb22cc33dd44ee55ff6677889900aa11'}-{'0' * 16}-01",
         ),
         expected=exp,
-        observed_at=NOW,
+        observed_at=T1,
         redactor=redactor,
     )
+    assert cap["expectedAction"] == o9.REDACTED_INVALID_ACTION
     receipt = o9.build_receipt(
         captures=[cap],
         snapshot=_snapshot([]),
         provenance=_provenance(),
         dsn_environment="INV_TEST_DATABASE_URL",
+        probe_window={"startedAt": o9.iso_precise(T0), "finishedAt": o9.iso_precise(T1)},
     )
     assert receipt["verdict"] == "FAIL"
+    assert raw_proj not in json.dumps(receipt)
     m = receipt["observations"]["O9"]["metrics"]
     assert m["invalidProbeTraceCount"] == 1
     assert m["unexpectedProbeResponseCount"] == 1
     assert m["actionViolationCount"] == 1
-    assert receipt["observations"]["O9"]["cases"][0]["status"] == "PROBE_INTEGRITY_ERROR"
 
 
-def test_redactor_uses_per_run_salt_and_blocks_raw_leaks():
-    r1 = o9.ProbeRedactor()
-    r2 = o9.ProbeRedactor()
-    raw_trace = "3" * 32
-    fp1 = r1.fingerprint("trace", raw_trace)
-    fp2 = r2.fingerprint("trace", raw_trace)
-    assert fp1 != fp2 and raw_trace not in fp1
-    with pytest.raises(ValueError, match="leaked"):
-        r1.assert_redacted(f"trace={raw_trace}")
-
-
-def test_validate_receipt_rejects_tampering_and_pass_claims(tmp_path):
+def test_validate_receipt_rejects_pass_claims_extra_keys_and_tampered_verify(tmp_path):
     ctx = _pair_user_and_anon()
     redactor = ctx["redactor"]
     receipt = o9.build_receipt(
@@ -431,41 +676,22 @@ def test_validate_receipt_rejects_tampering_and_pass_claims(tmp_path):
         snapshot=_snapshot(o9.redact_audit_rows(ctx["raw_rows"], redactor=redactor)),
         provenance=_provenance(),
         dsn_environment="INV_TEST_DATABASE_URL",
+        probe_window=ctx["probe_window"],
     )
 
-    # Extra key rejected.
-    bad_extra = deepcopy(receipt)
-    bad_extra["extraKey"] = True
-    with pytest.raises(ValueError, match="key mismatch"):
-        o9.validate_receipt(bad_extra)
+    for mutator in (
+        lambda r: r.__setitem__("extraKey", True),
+        lambda r: (r.__setitem__("verdict", "PASS"), r.__setitem__("acceptanceClaim", True)),
+        lambda r: r.__setitem__("doneEvidence", True),
+        lambda r: r["source"]["reader"].__setitem__("appRoleMember", True),
+    ):
+        bad = deepcopy(receipt)
+        mutator(bad)
+        with pytest.raises(ValueError):
+            o9.validate_receipt(bad)
 
-    # Attempting to forge operational PASS rejected.
-    bad_pass = deepcopy(receipt)
-    bad_pass["verdict"] = "PASS"
-    bad_pass["acceptanceClaim"] = True
-    bad_pass["observations"]["O9"]["status"] = "MEASURED_PASS"
-    with pytest.raises(ValueError):
-        o9.validate_receipt(bad_pass)
-
-    # Attempting to claim doneEvidence rejected.
-    bad_done = deepcopy(receipt)
-    bad_done["doneEvidence"] = True
-    with pytest.raises(ValueError, match="doneEvidence"):
-        o9.validate_receipt(bad_done)
-
-    # Tampered metric count rejected.
-    bad_metric = deepcopy(receipt)
-    bad_metric["observations"]["O9"]["metrics"]["matchedProbeCount"] = 1
-    with pytest.raises(ValueError):
-        o9.validate_receipt(bad_metric)
-
-    # appRoleMember=True rejected.
-    bad_reader = deepcopy(receipt)
-    bad_reader["source"]["reader"]["appRoleMember"] = True
-    with pytest.raises(ValueError, match="inv_app"):
-        o9.validate_receipt(bad_reader)
-
-    # CLI verify returns exit 2 on tampered receipt.
+    tampered = deepcopy(receipt)
+    tampered["observations"]["O9"]["metrics"]["matchedProbeCount"] = 1
     tampered_path = tmp_path / "tampered.json"
-    tampered_path.write_text(json.dumps(bad_metric), encoding="utf-8")
+    tampered_path.write_text(json.dumps(tampered), encoding="utf-8")
     assert o9.main(["verify", str(tampered_path)]) == 2

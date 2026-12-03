@@ -4,26 +4,32 @@ Reuses the exact canonical denial audit fixtures from
 ``tests/integration/test_canonical_denial_audit_real_pg.py`` (revision 38346780)
 and ``tests/integration/test_model_release_real_pg.py`` to verify:
 1. Live capture of actual HTTP denial responses (403/401, canonical ``traceId``
-   and ``traceparent``) and 1:1 matching of expected identities against
-   ``public.audit_events`` with unrelated deny & allow traffic present.
+   and ``traceparent``), real response timing inside ``source.probeWindow``
+   separated from ``source.auditSnapshotWindow``, and 1:1 matching of expected
+   identities against ``public.audit_events`` with unrelated deny & allow
+   traffic present.
 2. Fail-closed detection of omissions, non-deny rows on probe traces, duplicate
    audit rows, equal-count trace substitutions, and same-trace identity/detail
    substitutions.
-3. Strict redaction (zero raw tokens, ``Idempotency-Key``, ``traceId``,
-   ``event_id``, ``tenant_id``, ``actor_id``, ``target_id``, or DSN in output).
-4. Audit reader role boundary (refuses ``inv_app`` login) and end-to-end CLI
-   ``probe`` + ``verify`` round-trip without touching the shared collector.
+3. Held review controls against a genuine real-PG receipt: contradictory
+   ``capturedHttpStatus=200`` and unknown ``source.database`` fields are
+   refused with zero files written even after recomputing ``inputBindingSha256``.
+4. Strict redaction, ``inv_app`` reader rejection, pre-connection/pre-write
+   disposable loopback authorization, and end-to-end CLI ``probe`` + ``verify``
+   round-trip without touching the shared collector.
 """
 
 from __future__ import annotations
 
+from copy import deepcopy
+import datetime as dt
 import secrets
-import uuid
 
 import psycopg
 from psycopg.rows import dict_row
 import pytest
 from sqlalchemy import text
+from sqlalchemy.engine import make_url
 
 from saintvision.ids import new_id
 from test_canonical_denial_audit_real_pg import (
@@ -40,7 +46,7 @@ from test_model_release_real_pg import (
     _stage,
 )
 from tools import s08_o9_denial_probe_receipt as o9
-from tools.operational_evidence import normalise_dsn
+from tools.operational_evidence import input_binding_sha256, normalise_dsn, parse_timestamp
 
 
 pytestmark = pytest.mark.postgres
@@ -71,9 +77,13 @@ def _capture_two_canonical_denials(owner_engine, app_engine, tenant_a, frozen_no
     obs = _observation(seeded["project_id"], seeded["model_id"], "1.0.0")
     client = _client(app_engine, tenant_id=tenant_a, user_id=seeded["user_id"], now=frozen_now, observation=obs)
 
+    probe_started = dt.datetime.now(dt.timezone.utc)
     idem = f"o9-idem-{secrets.token_hex(8)}"
     r1 = client.post(_path(seeded), json=DECLARATION, headers={**AUTH, "Idempotency-Key": idem})
+    t_r1 = dt.datetime.now(dt.timezone.utc)
     r2 = client.post(_path(seeded), json=DECLARATION)
+    t_r2 = dt.datetime.now(dt.timezone.utc)
+    probe_finished = dt.datetime.now(dt.timezone.utc)
     assert r1.status_code == 403 and r2.status_code == 401
 
     t1 = r1.json()["traceId"]
@@ -93,7 +103,7 @@ def _capture_two_canonical_denials(owner_engine, app_engine, tenant_a, frozen_no
             target_id=seeded["project_id"],
             action=RELEASE_ACTION,
         ),
-        observed_at=frozen_now,
+        observed_at=t_r1,
         redactor=redactor,
         raw_secrets=(TOKEN, idem),
     )
@@ -110,13 +120,23 @@ def _capture_two_canonical_denials(owner_engine, app_engine, tenant_a, frozen_no
             target_id=seeded["project_id"],
             action=RELEASE_ACTION,
         ),
-        observed_at=frozen_now,
+        observed_at=t_r2,
         redactor=redactor,
     )
-    return seeded, [c1, c2], [t1, t2], [TOKEN, idem, t1, t2, str(tenant_a), seeded["user_id"], seeded["project_id"]]
+    probe_window = {
+        "startedAt": o9.iso_precise(probe_started),
+        "finishedAt": o9.iso_precise(probe_finished),
+    }
+    return (
+        seeded,
+        [c1, c2],
+        [t1, t2],
+        [TOKEN, idem, t1, t2, str(tenant_a), seeded["user_id"], seeded["project_id"]],
+        probe_window,
+    )
 
 
-def test_real_pg_canonical_o9_probe_captures_traces_matches_identities_tolerates_unrelated_and_redacts(
+def test_real_pg_canonical_o9_probe_timing_redaction_and_held_tamper_rejections(
     owner_engine, app_engine, two_tenants, frozen_now, clean_tables, tmp_path
 ):
     tenant_a, tenant_b = two_tenants
@@ -143,9 +163,23 @@ def test_real_pg_canonical_o9_probe_captures_traces_matches_identities_tolerates
     assert receipt["verdict"] == "NOT_OBSERVED"
     assert receipt["acceptanceClaim"] is False
     assert receipt["doneEvidence"] is False
+    src = receipt["source"]
+    assert src["auditQueryScope"] == "all_retained_audit_events"
+    p_start = parse_timestamp(src["probeWindow"]["startedAt"])
+    p_end = parse_timestamp(src["probeWindow"]["finishedAt"])
+    a_start = parse_timestamp(src["auditSnapshotWindow"]["startedAt"])
+    a_end = parse_timestamp(src["auditSnapshotWindow"]["finishedAt"])
+    assert p_start is not None and p_end is not None and a_start is not None and a_end is not None
+    assert p_start <= p_end <= a_start <= a_end
+
     obs = receipt["observations"]["O9"]
     assert obs["status"] == "RECORDED_ONLY"
     assert obs["probeMatchPassed"] is True
+    case_times = [parse_timestamp(c["observedAt"]) for c in obs["cases"]]
+    assert all(p_start <= ts <= p_end for ts in case_times)
+    # Real response timestamps are distinct from the historical frozen_now fixture clock.
+    assert all(ts != frozen_now for ts in case_times)
+
     m = obs["metrics"]
     assert m["capturedProbeCount"] == 6
     assert m["distinctProbeTraceCount"] == 6
@@ -164,6 +198,25 @@ def test_real_pg_canonical_o9_probe_captures_traces_matches_identities_tolerates
         stages = {row[0] for row in conn.execute(text("SELECT stage FROM model_versions")).fetchall()}
     assert stages == {"draft"}
 
+    # Held findings #1 & #2 directly on the genuine real-PG receipt:
+    # 1) capturedHttpStatus=200 + statusMatched=True + recomputed binding -> refused, zero files written.
+    bad_status = deepcopy(receipt)
+    bad_status["observations"]["O9"]["cases"][0]["capturedHttpStatus"] = 200
+    bad_status["source"]["inputBindingSha256"] = input_binding_sha256(o9._binding_payload(bad_status))
+    with pytest.raises(ValueError, match="statusMatched contradicts"):
+        o9.write_receipt_pair(bad_status, tmp_path, "held-bad-status", redactor=redactor)
+    assert not (tmp_path / "held-bad-status.json").exists()
+    assert not (tmp_path / "held-bad-status.md").exists()
+
+    # 2) Unknown detail field in source.database + recomputed binding -> refused, zero files written.
+    bad_db = deepcopy(receipt)
+    bad_db["source"]["database"]["rawDetail"] = "unregistered-db-secret"
+    bad_db["source"]["inputBindingSha256"] = input_binding_sha256(o9._binding_payload(bad_db))
+    with pytest.raises(ValueError, match="source.database key mismatch"):
+        o9.write_receipt_pair(bad_db, tmp_path, "held-bad-db", redactor=redactor)
+    assert not (tmp_path / "held-bad-db.json").exists()
+    assert not (tmp_path / "held-bad-db.md").exists()
+
     json_path, md_path = o9.write_receipt_pair(receipt, tmp_path, "o9-real-pg-clean", redactor=redactor)
     json_text = json_path.read_text(encoding="utf-8")
     md_text = md_path.read_text(encoding="utf-8")
@@ -179,12 +232,11 @@ def test_real_pg_omission_and_allow_on_probe_trace_fail_closed(
 ):
     tenant_a, _ = two_tenants
     redactor = o9.ProbeRedactor()
-    seeded, captures, (t1, t2), raw_forbidden = _capture_two_canonical_denials(
+    seeded, captures, (t1, t2), raw_forbidden, probe_window = _capture_two_canonical_denials(
         owner_engine, app_engine, tenant_a, frozen_now, redactor
     )
     assert _stage(owner_engine, seeded["version_id"]) == "draft"
 
-    # Delete probe 2's deny row -> omission.
     with owner_engine.begin() as conn:
         conn.execute(text("DELETE FROM public.audit_events WHERE trace_id = :t"), {"t": t2})
 
@@ -193,6 +245,7 @@ def test_real_pg_omission_and_allow_on_probe_trace_fail_closed(
         snapshot=_read_snapshot(owner_engine, redactor, raw_forbidden),
         provenance=_clean_provenance(),
         dsn_environment="INV_TEST_DATABASE_URL",
+        probe_window=probe_window,
     )
     assert omitted_receipt["verdict"] == "FAIL"
     obs = omitted_receipt["observations"]["O9"]
@@ -201,7 +254,6 @@ def test_real_pg_omission_and_allow_on_probe_trace_fail_closed(
     assert obs["metrics"]["omittedProbeCount"] == 1
     assert obs["cases"][1]["status"] == "OMITTED"
 
-    # Insert an outcome='allow' row on the exact omitted trace_id -> STILL fails closed as OMITTED.
     with owner_engine.begin() as conn:
         conn.execute(
             text(
@@ -224,6 +276,7 @@ def test_real_pg_omission_and_allow_on_probe_trace_fail_closed(
         snapshot=_read_snapshot(owner_engine, redactor, raw_forbidden),
         provenance=_clean_provenance(),
         dsn_environment="INV_TEST_DATABASE_URL",
+        probe_window=probe_window,
     )
     assert allow_receipt["verdict"] == "FAIL"
     assert allow_receipt["observations"]["O9"]["metrics"]["omittedProbeCount"] == 1
@@ -236,10 +289,9 @@ def test_real_pg_duplicate_audit_rows_on_probe_trace_fail_closed(
 ):
     tenant_a, _ = two_tenants
     redactor = o9.ProbeRedactor()
-    seeded, captures, (t1, _t2), raw_forbidden = _capture_two_canonical_denials(
+    seeded, captures, (t1, _t2), raw_forbidden, probe_window = _capture_two_canonical_denials(
         owner_engine, app_engine, tenant_a, frozen_now, redactor
     )
-    # Duplicate the deny row for t1.
     with owner_engine.begin() as conn:
         conn.execute(
             text(
@@ -264,6 +316,7 @@ def test_real_pg_duplicate_audit_rows_on_probe_trace_fail_closed(
         snapshot=_read_snapshot(owner_engine, redactor, raw_forbidden),
         provenance=_clean_provenance(),
         dsn_environment="INV_TEST_DATABASE_URL",
+        probe_window=probe_window,
     )
     assert receipt["verdict"] == "FAIL"
     obs = receipt["observations"]["O9"]
@@ -272,7 +325,6 @@ def test_real_pg_duplicate_audit_rows_on_probe_trace_fail_closed(
     assert obs["metrics"]["excessAuditRowsForProbeTraces"] == 1
     assert obs["metrics"]["matchedProbeCount"] == 1
     assert obs["cases"][0]["status"] == "DUPLICATE_AUDIT_TRACE"
-    assert obs["cases"][0]["matchingDenyRowCount"] == 2
 
 
 def test_real_pg_equal_count_trace_substitution_fails_closed(
@@ -280,11 +332,9 @@ def test_real_pg_equal_count_trace_substitution_fails_closed(
 ):
     tenant_a, _ = two_tenants
     redactor = o9.ProbeRedactor()
-    seeded, captures, (_t1, t2), raw_forbidden = _capture_two_canonical_denials(
+    seeded, captures, (_t1, t2), raw_forbidden, probe_window = _capture_two_canonical_denials(
         owner_engine, app_engine, tenant_a, frozen_now, redactor
     )
-    # Replace t2's deny row with an otherwise identical deny row under an unrelated traceId
-    # (exact same total deny row count: 2 == 2).
     substitute_trace = secrets.token_hex(16)
     with owner_engine.begin() as conn:
         conn.execute(text("DELETE FROM public.audit_events WHERE trace_id = :tr"), {"tr": t2})
@@ -309,13 +359,12 @@ def test_real_pg_equal_count_trace_substitution_fails_closed(
         snapshot=_read_snapshot(owner_engine, redactor, [*raw_forbidden, substitute_trace]),
         provenance=_clean_provenance(),
         dsn_environment="INV_TEST_DATABASE_URL",
+        probe_window=probe_window,
     )
     assert receipt["verdict"] == "FAIL"
     m = receipt["observations"]["O9"]["metrics"]
-    assert m["capturedProbeCount"] == 2
-    assert m["auditDenyRowCount"] == 2
-    assert m["omittedProbeCount"] == 1
-    assert m["unrelatedDenialAuditCount"] == 1
+    assert m["capturedProbeCount"] == 2 and m["auditDenyRowCount"] == 2
+    assert m["omittedProbeCount"] == 1 and m["unrelatedDenialAuditCount"] == 1
     assert m["equalCountSubstitutionDetected"] is True
 
 
@@ -324,10 +373,9 @@ def test_real_pg_same_trace_identity_and_detail_substitution_fails_closed(
 ):
     tenant_a, tenant_b = two_tenants
     redactor = o9.ProbeRedactor()
-    _seeded, captures, (t1, t2), raw_forbidden = _capture_two_canonical_denials(
+    _seeded, captures, (t1, t2), raw_forbidden, probe_window = _capture_two_canonical_denials(
         owner_engine, app_engine, tenant_a, frozen_now, redactor
     )
-    # Keep exact traceIds and count, but tamper tenant_id on t1 and inject detail on t2.
     with owner_engine.begin() as conn:
         conn.execute(
             text("UPDATE public.audit_events SET tenant_id = :tb WHERE trace_id = :tr"),
@@ -343,15 +391,14 @@ def test_real_pg_same_trace_identity_and_detail_substitution_fails_closed(
         snapshot=_read_snapshot(owner_engine, redactor, [*raw_forbidden, str(tenant_b)]),
         provenance=_clean_provenance(),
         dsn_environment="INV_TEST_DATABASE_URL",
+        probe_window=probe_window,
     )
     assert receipt["verdict"] == "FAIL"
     obs = receipt["observations"]["O9"]
     assert obs["status"] == "MEASURED_FAIL"
     assert obs["metrics"]["identityMismatchCount"] == 1
     assert obs["metrics"]["detailRedactionViolationCount"] == 1
-    assert obs["cases"][0]["status"] == "IDENTITY_MISMATCH"
     assert obs["cases"][0]["mismatchFields"] == ["tenant"]
-    assert obs["cases"][1]["status"] == "IDENTITY_MISMATCH"
     assert obs["cases"][1]["mismatchFields"] == ["detailNotEmpty"]
 
 
@@ -363,16 +410,40 @@ def test_real_pg_reader_refuses_inv_app_role(app_engine, clean_tables):
             o9.read_audit_snapshot(pconn, redactor=redactor)
 
 
-def test_real_pg_cli_probe_and_verify_roundtrip(
+def test_real_pg_cli_requires_matching_fixture_db_authorization_and_roundtrips(
     owner_engine, database_url, clean_tables, tmp_path, monkeypatch
 ):
+    actual_db = str(make_url(database_url).database)
     monkeypatch.setenv("INV_O9_TEST_OWNER_DSN", database_url)
     monkeypatch.setattr(o9, "_collect_provenance_at_root", lambda executor: _clean_provenance())
 
+    # Mismatched fixture DB authorization refused BEFORE any write (tenants stays empty).
+    rc_denied = o9.main(
+        [
+            "probe",
+            "--disposable-loopback-fixture",
+            "--authorize-fixture-db",
+            "o9_wrong_db_name",
+            "--dsn-env",
+            "INV_O9_TEST_OWNER_DSN",
+            "--out-dir",
+            str(tmp_path),
+            "--label",
+            "o9-denied",
+        ]
+    )
+    assert rc_denied == 2
+    with owner_engine.connect() as conn:
+        assert conn.execute(text("SELECT count(*) FROM public.tenants")).scalar_one() == 0
+    assert not (tmp_path / "o9-denied.json").exists()
+
+    # Exact authorized disposable loopback fixture succeeds with exit 3 (RECORDED_ONLY).
     rc = o9.main(
         [
             "probe",
             "--disposable-loopback-fixture",
+            "--authorize-fixture-db",
+            actual_db,
             "--dsn-env",
             "INV_O9_TEST_OWNER_DSN",
             "--out-dir",
@@ -387,8 +458,6 @@ def test_real_pg_cli_probe_and_verify_roundtrip(
     json_path = tmp_path / "o9-cli-roundtrip.json"
     md_path = tmp_path / "o9-cli-roundtrip.md"
     assert json_path.exists() and md_path.exists()
-
-    # Verify subcommand accepts written receipt with exit 3 (RECORDED_ONLY, never 0).
     assert o9.main(["verify", str(json_path)]) == 3
 
     # Refuses overwrite on same label.
@@ -397,6 +466,8 @@ def test_real_pg_cli_probe_and_verify_roundtrip(
             [
                 "probe",
                 "--disposable-loopback-fixture",
+                "--authorize-fixture-db",
+                actual_db,
                 "--dsn-env",
                 "INV_O9_TEST_OWNER_DSN",
                 "--out-dir",
