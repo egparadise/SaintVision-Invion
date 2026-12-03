@@ -411,11 +411,46 @@ def test_real_pg_reader_refuses_inv_app_role(app_engine, clean_tables):
 
 
 def test_real_pg_cli_requires_matching_fixture_db_authorization_and_roundtrips(
-    owner_engine, database_url, clean_tables, tmp_path, monkeypatch
+    owner_engine, database_url, clean_tables, tmp_path, monkeypatch, capsys
 ):
     actual_db = str(make_url(database_url).database)
     monkeypatch.setenv("INV_O9_TEST_OWNER_DSN", database_url)
     monkeypatch.setattr(o9, "_collect_provenance_at_root", lambda executor: _clean_provenance())
+
+    # Ambient PGHOSTADDR redirection must be rejected BEFORE engine creation on the real loopback DSN.
+    import sqlalchemy
+
+    engine_calls = []
+    real_create_engine = sqlalchemy.create_engine
+
+    def _observe_create_engine(*args, **kwargs):
+        engine_calls.append((args, kwargs))
+        return real_create_engine(*args, **kwargs)
+
+    monkeypatch.setattr(sqlalchemy, "create_engine", _observe_create_engine)
+    monkeypatch.setenv("PGHOSTADDR", "198.51.100.10")
+    rc_hostaddr = o9.main(
+        [
+            "probe",
+            "--disposable-loopback-fixture",
+            "--authorize-fixture-db",
+            actual_db,
+            "--dsn-env",
+            "INV_O9_TEST_OWNER_DSN",
+            "--out-dir",
+            str(tmp_path),
+            "--label",
+            "o9-hostaddr-denied",
+        ]
+    )
+    assert rc_hostaddr == 2
+    assert engine_calls == []
+    err_hostaddr = capsys.readouterr().err
+    assert "non_loopback_target" in err_hostaddr
+    assert "198.51.100.10" not in err_hostaddr
+    assert not (tmp_path / "o9-hostaddr-denied.json").exists()
+    monkeypatch.delenv("PGHOSTADDR", raising=False)
+    monkeypatch.setattr(sqlalchemy, "create_engine", real_create_engine)
 
     # Mismatched fixture DB authorization refused BEFORE any write (tenants stays empty).
     rc_denied = o9.main(

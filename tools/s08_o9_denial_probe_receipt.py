@@ -337,6 +337,21 @@ def iso_precise(value: dt.datetime) -> str:
     return value.astimezone(dt.timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 
+def _parse_loopback_ip(host: str | None) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    if not host or not isinstance(host, str):
+        return None
+    stripped = host.strip()
+    if not stripped:
+        return None
+    if stripped.startswith("[") and stripped.endswith("]"):
+        stripped = stripped[1:-1]
+    try:
+        addr = ipaddress.ip_address(stripped)
+    except ValueError:
+        return None
+    return addr if addr.is_loopback else None
+
+
 def _is_loopback_host(host: str | None) -> bool:
     if not host or not isinstance(host, str):
         return False
@@ -345,12 +360,7 @@ def _is_loopback_host(host: str | None) -> bool:
         return False
     if stripped == "localhost":
         return True
-    if stripped.startswith("[") and stripped.endswith("]"):
-        stripped = stripped[1:-1]
-    try:
-        return ipaddress.ip_address(stripped).is_loopback
-    except ValueError:
-        return False
+    return _parse_loopback_ip(stripped) is not None
 
 
 def validate_disposable_loopback_dsn(dsn: str, *, authorized_fixture_db: str) -> tuple[str, str]:
@@ -408,25 +418,56 @@ def validate_disposable_loopback_dsn(dsn: str, *, authorized_fixture_db: str) ->
 
     # Collect every host / hostaddr representation across URL, query params, and libpq resolution.
     hosts: list[str] = []
+    explicit_hostaddrs: list[str] = []
     if url.host:
         hosts.extend(part.strip() for part in str(url.host).split(","))
     for qk, qv in query_pairs:
-        if qk.lower() in ("host", "hostaddr"):
+        key_l = qk.lower()
+        if key_l in ("host", "hostaddr"):
             if not qv.strip():
                 raise DisposableTargetError(
                     "non_loopback_target",
                     "empty host or hostaddr query parameter is not permitted",
                 )
-            hosts.extend(part.strip() for part in qv.split(","))
+            parts = [part.strip() for part in qv.split(",")]
+            hosts.extend(parts)
+            if key_l == "hostaddr":
+                explicit_hostaddrs.extend(parts)
     for key in ("host", "hostaddr"):
         raw = info.get(key)
         if raw is not None:
-            hosts.extend(part.strip() for part in str(raw).split(","))
+            parts = [part.strip() for part in str(raw).split(",")]
+            hosts.extend(parts)
+            if key == "hostaddr":
+                explicit_hostaddrs.extend(parts)
     if not hosts or any(not _is_loopback_host(h) for h in hosts):
         raise DisposableTargetError(
             "non_loopback_target",
             "disposable O9 probe refuses any non-loopback or unspecified host",
         )
+    if any(_parse_loopback_ip(addr) is None for addr in explicit_hostaddrs):
+        raise DisposableTargetError(
+            "non_loopback_target",
+            "hostaddr parameter must be an explicit loopback IP address",
+        )
+
+    # Ensure ambient PGHOSTADDR cannot redirect the fixture connection (libpq honors
+    # PGHOSTADDR over a DSN host= whenever hostaddr= is absent from the DSN).
+    ambient_hostaddr = os.environ.get("PGHOSTADDR")
+    if ambient_hostaddr is not None and ambient_hostaddr != "":
+        ambient_parts = [part.strip() for part in ambient_hostaddr.split(",")]
+        ambient_ips = [_parse_loopback_ip(part) for part in ambient_parts]
+        if not ambient_ips or any(ip is None for ip in ambient_ips):
+            raise DisposableTargetError(
+                "non_loopback_target",
+                "ambient PGHOSTADDR must not redirect to a non-loopback or invalid address",
+            )
+        explicit_ips = {ip for ip in (_parse_loopback_ip(h) for h in hosts) if ip is not None}
+        if explicit_ips and any(ip not in explicit_ips for ip in ambient_ips):
+            raise DisposableTargetError(
+                "non_loopback_target",
+                "ambient PGHOSTADDR conflicts with explicit DSN loopback IP",
+            )
 
     # Collect every database-name representation across URL path, query params, and libpq resolution.
     # Reject any conflicting representation (e.g. /o9_path_db?dbname=o9_query_db) before connecting.

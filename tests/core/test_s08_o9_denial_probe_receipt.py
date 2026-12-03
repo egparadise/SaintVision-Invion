@@ -556,6 +556,51 @@ def test_held_finding_3_disposable_loopback_enforced_before_connection_and_no_ra
     assert create_calls == []
     monkeypatch.delenv("PGSERVICE", raising=False)
 
+    # Ambient PGHOSTADDR redirection (non-loopback, multi-addr, invalid IP, or conflicting
+    # loopback IP) must be refused BEFORE create_engine is ever called.
+    pghostaddr_cases = [
+        ("postgresql://postgres:pw@127.0.0.1:5432/o9_fixture_01", "198.51.100.10"),
+        ("postgresql://postgres:pw@localhost:5432/o9_fixture_01", "198.51.100.10"),
+        ("postgresql://postgres:pw@127.0.0.1:5432/o9_fixture_01", "127.0.0.1,198.51.100.10"),
+        ("postgresql://postgres:pw@127.0.0.1:5432/o9_fixture_01", "127.0.0.2"),
+        ("postgresql://postgres:pw@127.0.0.1:5432/o9_fixture_01", "::1"),
+        ("postgresql://postgres:pw@localhost:5432/o9_fixture_01", "localhost"),
+        ("postgresql://postgres:pw@127.0.0.1:5432/o9_fixture_01", "   "),
+    ]
+    for dsn, bad_hostaddr in pghostaddr_cases:
+        monkeypatch.setenv("PGHOSTADDR", bad_hostaddr)
+        monkeypatch.setenv("INV_O9_GUARD_DSN", dsn)
+        rc = o9.main(
+            [
+                "probe",
+                "--disposable-loopback-fixture",
+                "--authorize-fixture-db",
+                "o9_fixture_01",
+                "--dsn-env",
+                "INV_O9_GUARD_DSN",
+                "--out-dir",
+                str(tmp_path),
+            ]
+        )
+        assert rc == 2
+        err = capsys.readouterr().err
+        assert "non_loopback_target" in err
+        assert "198.51.100.10" not in err and "pw" not in err
+    assert create_calls == []
+    assert list(tmp_path.iterdir()) == []
+
+    # Valid loopback DSNs with matching loopback PGHOSTADDR or unset PGHOSTADDR remain accepted.
+    monkeypatch.setenv("PGHOSTADDR", "127.0.0.1")
+    o9.validate_disposable_loopback_dsn(
+        "postgresql://postgres:pw@127.0.0.1:5432/o9_fixture_01",
+        authorized_fixture_db="o9_fixture_01",
+    )
+    o9.validate_disposable_loopback_dsn(
+        "postgresql://postgres:pw@localhost:5432/o9_fixture_01",
+        authorized_fixture_db="o9_fixture_01",
+    )
+    monkeypatch.delenv("PGHOSTADDR", raising=False)
+
     # Simulate a raw DB error after passing DSN check -> stderr must NOT leak raw server error.
     def _boom_engine(*_args, **_kwargs):
         raise RuntimeError("FATAL: password authentication failed for user postgres on secret-db-host")
