@@ -1224,3 +1224,322 @@ def test_o8_cli_partial_import_rejected_before_database_access(monkeypatch, tmp_
         == 2
     )
     assert not (tmp_path / "out").exists()
+
+
+# Optional O6 import.  The receipt is a structurally real producer receipt bound
+# to the commit that last touched tools/collect_o6_window.py, so the producer's
+# own source revalidation (committed blob, migration pin, ancestry) really runs.
+O6_TENANT = "5d0f5d2e-6b1c-4f51-9c43-0e6f3b2a1c7d"
+O6_START = "2026-12-03T01:00:00.000000Z"
+O6_END = "2026-12-03T01:00:05.250000Z"
+O6_TEN = dict(
+    episodes=10, credited=5, unresolved=3, raw_exits=2, missing_audits=0,
+    later_decisions=0, post_discard_exits=0, carryover_closed=1,
+    unknown_age_entries=0, opening_backlog=1, coverage_complete=True,
+    coverage_start="2026-12-03T00:59:00.000000Z",
+    raw_exits_by_exit_time=dict(updates=1, deletions=1, after_discard=0, carryover=0),
+)
+O6_CASES = {
+    "recorded-failures": ({}, "MEASURED_FAIL", "FAIL"),
+    "clean-complete": (
+        dict(episodes=5, credited=5, unresolved=0, raw_exits=0,
+             raw_exits_by_exit_time=dict(updates=0, deletions=0, after_discard=0, carryover=0)),
+        "RECORDED_ONLY", "NOT_OBSERVED",
+    ),
+    "incomplete": (
+        dict(episodes=4, credited=2, unresolved=1, raw_exits=0, missing_audits=1,
+             coverage_complete=False,
+             raw_exits_by_exit_time=dict(updates=0, deletions=0, after_discard=0, carryover=0)),
+        "NOT_OBSERVED", "NOT_OBSERVED",
+    ),
+    "incomplete-raw-exit": (
+        dict(episodes=4, credited=2, unresolved=1, raw_exits=1, coverage_complete=False,
+             raw_exits_by_exit_time=dict(updates=1, deletions=0, after_discard=0, carryover=0)),
+        "MEASURED_FAIL", "FAIL",
+    ),
+}
+
+
+def _o6_receipt(identity, **summary):
+    import hashlib
+    import subprocess
+    from tools import collect_o6_window as producer
+
+    root = str(Path(producer.__file__).resolve().parents[1])
+    commit = subprocess.check_output(
+        ["git", "-C", root, "log", "-1", "--format=%H", "--", producer.PRODUCER_PATH], text=True
+    ).strip()
+    blob = subprocess.check_output(["git", "-C", root, "show", f"{commit}:{producer.PRODUCER_PATH}"])
+    receipt = {
+        "schema": producer.SCHEMA,
+        "targetClass": "disposable_fixture",
+        "status": "RECORDED_ONLY",
+        "acceptanceClaim": False,
+        "pins": dict(producer.PINS),
+        "producerCommit": commit,
+        "producerSha256": hashlib.sha256(blob).hexdigest(),
+        "database": {
+            "databaseIdentitySha256": identity["databaseIdentitySha256"],
+            "databaseNameSha256": identity["databaseNameSha256"],
+            "databaseOid": identity["databaseOid"],
+            "isolation": "read committed",
+            "readOnly": True,
+        },
+        "readerSha256": "d" * 64,
+        "tenantSha256": producer.sha256_text(O6_TENANT),
+        "window": {"start": O6_START, "end": O6_END, "includeStart": True},
+        "startedAt": "2026-12-03T01:00:06.000000Z",
+        "finishedAt": "2026-12-03T01:00:06.100000Z",
+        "summary": deepcopy({**O6_TEN, **summary}),
+    }
+    receipt["bindingSha256"] = producer.input_binding_sha256(receipt)
+    producer.validate(receipt)
+    return receipt
+
+
+def _o6_import(receipt, **changes):
+    values = dict(tenant=O6_TENANT, window_start=O6_START, window_end=O6_END, include_start=True)
+    values.update(changes)
+    return collector.O6Import(receipt, **values)
+
+
+def _build_o6(database, o6_import, o8_import=None):
+    return collector.build_evidence(
+        database=database,
+        provenance=_provenance(),
+        source_env="INV_TEST_DATABASE_URL",
+        o8_import=o8_import,
+        o6_import=o6_import,
+    )
+
+
+def test_reviewed_o6_producer_pin_matches_the_composed_producer():
+    import hashlib
+    from tools import collect_o6_window as producer
+
+    text = Path(producer.__file__).read_text(encoding="utf-8").encode("utf-8")
+    assert hashlib.sha256(text).hexdigest() == collector.REVIEWED_O6_PRODUCER_SHA256
+
+
+@pytest.mark.parametrize("case", O6_CASES)
+def test_o6_import_alone_follows_coverage_and_recorded_failures(case, tmp_path):
+    summary, status, verdict = O6_CASES[case]
+    database = _database()
+    pair = _o6_import(_o6_receipt(database["identity"], **summary))
+    ev = _build_o6(database, pair)
+    row = ev["observations"]["O6"]
+    assert ev["schemaVersion"] == collector.O6_IMPORT_VERSION
+    assert (row["status"], ev["verdict"], ev["acceptanceClaim"]) == (status, verdict, False)
+    assert row["recordOnly"] is True and row["targetClass"] == "disposable_fixture"
+    assert row["operationalStatus"] == "NOT_REGISTERED"
+    assert row["reason"].endswith("operational O6 remains NOT_REGISTERED")
+    assert row["metrics"]["raw_exits"] == pair.receipt["summary"]["raw_exits"]
+    assert ev["observations"]["O8"] == collector.default_unobserved()["O8"]
+    assert "o8Import" not in ev["source"]
+    binding = ev["source"]["o6Import"]
+    assert binding["window"] == {"start": O6_START, "end": O6_END, "includeStart": True}
+    assert binding["tenantSha256"] == pair.receipt["tenantSha256"]
+    assert binding["producerSha256"] == collector.REVIEWED_O6_PRODUCER_SHA256
+    assert O6_TENANT not in json.dumps(ev)
+    json_path, md_path = collector.write_evidence(ev, tmp_path, "o6", o6_import=pair)
+    reloaded = json.loads(json_path.read_text(encoding="utf-8"))
+    collector.validate_evidence(reloaded, o6_import=pair)
+    markdown = md_path.read_text(encoding="utf-8")
+    assert "left endpoint included" in markdown and "Operational O6 remains NOT_REGISTERED" in markdown
+    if case == "recorded-failures":
+        assert row["reason"].startswith("2 failed episodes left failed without an audited")
+        assert "3 failed episodes were undisposed" in row["reason"]
+    if case == "incomplete-raw-exit":
+        assert "undisposed" not in row["reason"] and "coverage incomplete" in row["reason"]
+
+
+def test_o6_and_o8_imports_together_bind_both(tmp_path):
+    o8_pair, database = _o8_import_and_database()
+    o6_pair = _o6_import(_o6_receipt(database["identity"], **O6_CASES["clean-complete"][0]))
+    ev = _build_o6(database, o6_pair, o8_pair)
+    assert ev["schemaVersion"] == collector.O6_IMPORT_VERSION
+    assert ev["observations"]["O8"]["status"] == "RECORDED_ONLY"
+    assert ev["observations"]["O6"]["status"] == "RECORDED_ONLY"
+    assert {"o6Import", "o8Import"} <= set(ev["source"])
+    collector.validate_evidence(ev, o8_import=o8_pair, o6_import=o6_pair)
+    for kwargs in ({"o8_import": o8_pair}, {"o6_import": o6_pair}, {}):
+        with pytest.raises(ValueError):
+            collector.validate_evidence(ev, **kwargs)
+        with pytest.raises(ValueError):
+            collector.write_evidence(ev, tmp_path / "out", "bad", **kwargs)
+    assert not (tmp_path / "out").exists()
+    json_path, _ = collector.write_evidence(
+        ev, tmp_path / "ok", "both", o8_import=o8_pair, o6_import=o6_pair
+    )
+    assert json.loads(json_path.read_text(encoding="utf-8")) == ev
+
+
+def test_o8_alone_keeps_its_schema_and_refuses_an_o6_receipt(tmp_path):
+    o8_pair, database = _o8_import_and_database()
+    ev = _build_import(o8_pair, database)
+    assert ev["schemaVersion"] == collector.O8_IMPORT_VERSION and "o6Import" not in ev["source"]
+    assert ev["observations"]["O6"] == collector.default_unobserved()["O6"]
+    o6_pair = _o6_import(_o6_receipt(database["identity"]))
+    with pytest.raises(ValueError):
+        collector.validate_evidence(ev, o8_import=o8_pair, o6_import=o6_pair)
+    with pytest.raises(ValueError):
+        collector.write_evidence(ev, tmp_path / "out", "bad", o8_import=o8_pair, o6_import=o6_pair)
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [collector.LEGACY_SCHEMA_VERSION, collector.SCHEMA_VERSION, collector.O8_IMPORT_VERSION],
+)
+def test_legacy_schemas_cannot_carry_an_o6_import(schema, tmp_path):
+    database = _database()
+    pair = _o6_import(_o6_receipt(database["identity"], **O6_CASES["clean-complete"][0]))
+    ev = _build_o6(database, pair)
+    ev["schemaVersion"] = schema
+    with pytest.raises(ValueError):
+        collector.validate_evidence(ev, o6_import=pair)
+    with pytest.raises(ValueError):
+        collector.write_evidence(ev, tmp_path / "out", "bad", o6_import=pair)
+    plain = _evidence()
+    plain["schemaVersion"] = collector.O6_IMPORT_VERSION
+    with pytest.raises(ValueError):
+        collector.validate_evidence(plain)
+    assert not (tmp_path / "out").exists()
+
+
+def test_historical_and_plain_receipts_still_validate_without_imports():
+    collector.validate_evidence(_evidence())
+    for receipt in READER_SHAPED[:3]:
+        collector.validate_evidence(deepcopy(receipt["evidence"]))
+
+
+def _rebind_receipt(receipt, **summary):
+    from tools import collect_o6_window as producer
+
+    receipt = deepcopy(receipt)
+    receipt["summary"].update(summary)
+    receipt.pop("bindingSha256")
+    receipt["bindingSha256"] = producer.input_binding_sha256(receipt)
+    return receipt
+
+
+@pytest.mark.parametrize(
+    "tamper",
+    [
+        "tenant", "window-start", "window-end", "left", "database", "missing-import",
+        "self-consistent-receipt", "unbound-receipt-edit", "producer-sha", "producer-commit",
+        "forged-row", "forged-binding", "schema",
+    ],
+)
+def test_o6_import_rejected_before_output(tamper, tmp_path):
+    database = _database()
+    receipt = _o6_receipt(database["identity"])
+    pair = _o6_import(receipt)
+    ev = _build_o6(database, pair)
+    if tamper == "tenant":
+        pair = _o6_import(receipt, tenant="5d0f5d2e-6b1c-4f51-9c43-0e6f3b2a1c7e")
+    elif tamper == "window-start":
+        pair = _o6_import(receipt, window_start="2026-12-03T01:00:00.000001Z")
+    elif tamper == "window-end":
+        pair = _o6_import(receipt, window_end="2026-12-03T01:00:05.25Z")
+    elif tamper == "left":
+        pair = _o6_import(receipt, include_start=False)
+    elif tamper == "database":
+        ev["source"]["database"]["databaseOid"] = "16385"
+    elif tamper == "missing-import":
+        pair = None
+    elif tamper == "self-consistent-receipt":
+        # Passes the producer's own checks, but no longer the bound original.
+        pair = _o6_import(_rebind_receipt(receipt, credited=4, unresolved=4))
+    elif tamper == "unbound-receipt-edit":
+        pair = _o6_import({**deepcopy(receipt), "summary": {**receipt["summary"], "credited": 4}})
+    elif tamper == "producer-sha":
+        forged = deepcopy(receipt)
+        forged["producerSha256"] = "e" * 64
+        pair = _o6_import(forged)
+    elif tamper == "producer-commit":
+        forged = deepcopy(receipt)
+        forged["producerCommit"] = collector.o6.SOURCE
+        pair = _o6_import(forged)
+    elif tamper == "forged-row":
+        ev["observations"]["O6"] = collector.o6_outcome(
+            {**receipt["summary"], **O6_CASES["clean-complete"][0]}
+        )
+        _recompute(ev)
+    elif tamper == "forged-binding":
+        ev["source"]["o6Import"]["window"]["includeStart"] = False
+        ev["source"]["inputBindingSha256"] = collector._input_digest(ev)
+    else:
+        ev["schemaVersion"] = collector.O8_IMPORT_VERSION
+    with pytest.raises(ValueError):
+        collector.validate_evidence(ev, o6_import=pair)
+    with pytest.raises(ValueError):
+        collector.write_evidence(ev, tmp_path / "out", "bad", o6_import=pair)
+    assert not (tmp_path / "out").exists()
+
+
+def _o6_cli(tmp_path, monkeypatch, receipt_path, **overrides):
+    monkeypatch.setenv("INV_TEST_DATABASE_URL", "fixture")
+    monkeypatch.setattr(collector, "_collect_provenance_at_root", lambda _: _provenance())
+
+    def unexpected_read(*args, **kwargs):
+        pytest.fail("an unbindable O6 import attempted to read the database")
+
+    monkeypatch.setattr(collector, "collect_database", unexpected_read)
+    options = {
+        "--o6-receipt": str(receipt_path),
+        "--o6-tenant": O6_TENANT,
+        "--o6-window-start": O6_START,
+        "--o6-window-end": O6_END,
+        "--o6-left": "included",
+    }
+    options.update(overrides)
+    argv = ["--dsn-env", "INV_TEST_DATABASE_URL", "--out-dir", str(tmp_path / "out")]
+    for key, value in options.items():
+        if value is not None:
+            argv += [key, value]
+    return collector.main(argv)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"--o6-tenant": None},
+        {"--o6-left": None},
+        {"--o6-tenant": "5d0f5d2e-6b1c-4f51-9c43-0e6f3b2a1c7e"},
+        {"--o6-left": "excluded"},
+        {"--o6-window-end": "2026-12-03T01:00:05.250001Z"},
+        {"duplicate-key": True},
+    ],
+)
+def test_o6_cli_rejects_unbindable_imports_before_database_access(
+    overrides, tmp_path, monkeypatch
+):
+    receipt = _o6_receipt(_database()["identity"])
+    text = json.dumps(receipt)
+    if overrides.pop("duplicate-key", None):
+        text = text.replace('"acceptanceClaim": false', '"acceptanceClaim": true, "acceptanceClaim": false', 1)
+    path = tmp_path / "receipt.json"
+    path.write_text(text, encoding="utf-8")
+    assert _o6_cli(tmp_path, monkeypatch, path, **overrides) == 2
+    assert not (tmp_path / "out").exists()
+
+
+def test_o6_cli_writes_the_bound_import(tmp_path, monkeypatch):
+    database = _database()
+    receipt = _o6_receipt(database["identity"], **O6_CASES["clean-complete"][0])
+    path = tmp_path / "receipt.json"
+    path.write_text(json.dumps(receipt), encoding="utf-8")
+    # The secret scan refuses any env value found in the output ("fixture" is).
+    monkeypatch.setenv("INV_TEST_DATABASE_URL", "postgresql://unused-o6-import-dsn")
+    monkeypatch.setattr(collector, "_collect_provenance_at_root", lambda _: _provenance())
+    monkeypatch.setattr(collector, "collect_database", lambda dsn, window_start=None: database)
+    argv = [
+        "--dsn-env", "INV_TEST_DATABASE_URL", "--out-dir", str(tmp_path / "out"),
+        "--label", "o6", "--o6-receipt", str(path), "--o6-tenant", O6_TENANT.upper(),
+        "--o6-window-start", O6_START, "--o6-window-end", O6_END, "--o6-left", "included",
+    ]
+    assert collector.main(argv) == 3
+    evidence = json.loads((tmp_path / "out/o6.json").read_text(encoding="utf-8"))
+    collector.validate_evidence(evidence, o6_import=_o6_import(receipt))
+    assert evidence["observations"]["O6"]["status"] == "RECORDED_ONLY"

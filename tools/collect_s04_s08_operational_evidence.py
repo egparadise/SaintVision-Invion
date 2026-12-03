@@ -11,6 +11,15 @@ that are actually available in the target core PostgreSQL database:
 Optional O8 import compares two disposable captures over their explicit window.
 The capture files are required again to validate or publish the aggregate receipt.
 
+Optional O6 import reads one original ``tools/collect_o6_window.py`` receipt of
+a disposable fixture database.  The receipt, its tenant and its exact UTC window
+(including whether the left endpoint is included) are required again, and the
+receipt is revalidated against its committed producer, on build, validate and
+write.  The O6 row it yields is record-only: a clean complete window is
+RECORDED_ONLY, an incomplete one NOT_OBSERVED, and a recorded raw exit or an
+undisposed episode in a complete window MEASURED_FAIL.  Operational O6 remains
+NOT_REGISTERED either way.
+
 Everything else remains explicitly NOT_OBSERVED, NOT_REGISTERED or
 BLOCKED_EXTERNAL until its independent input exists.  In particular this tool
 does not claim the kernel C1-K recovery-epoch boundary, O8' continuous audit,
@@ -36,12 +45,14 @@ from pathlib import Path
 import re
 import sys
 from typing import Any
+from uuid import UUID
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from tools import collect_o6_window as o6  # noqa: E402
 from tools import compare_s08_o8_record_only as o8  # noqa: E402
 from tools.operational_evidence import (  # noqa: E402
     EXIT_BY_VERDICT,
@@ -52,6 +63,7 @@ from tools.operational_evidence import (  # noqa: E402
     iso as _iso,
     normalise_dsn,
     parse_timestamp,
+    sha256_text,
     validate_common,
     write_evidence as _write_evidence_pair,
 )
@@ -61,6 +73,12 @@ from tools.operational_evidence import overall_verdict as _overall_verdict  # no
 LEGACY_SCHEMA_VERSION = "s04-s08-operational-evidence:1.1"
 SCHEMA_VERSION = "s04-s08-operational-evidence:1.2"
 O8_IMPORT_VERSION = "s04-s08-operational-evidence:1.3"
+# An O6 import (with or without an O8 pair) uses 1.4; 1.1-1.3 never carry one.
+O6_IMPORT_VERSION = "s04-s08-operational-evidence:1.4"
+# sha256 of tools/collect_o6_window.py as accepted at fb822590 (blob e61a1ce5).
+REVIEWED_O6_PRODUCER_SHA256 = "a087a2e23f2e71f56cefe31a4a31a4af1b72788ac78a8110f0aa4c63f2efba45"
+O6_TARGET_CLASS = "disposable_fixture"
+O6_OPERATIONAL_STATUS = "NOT_REGISTERED"
 CRITERIA_VERSION = "1.3.1"
 CRITERIA_HEAD = "1efda4ed328599b8ca4165c6f5aaf7fbe21ca303"
 CRITERIA_PATH = "docs/vault/30_Development/S04-DB_S08-DB_운영_판정_기준.md"
@@ -379,23 +397,131 @@ class O8Import:
         return row, binding
 
 
+def o6_outcome(summary: dict[str, Any]) -> dict[str, Any]:
+    """The O6 row, determined entirely by a revalidated producer summary.
+
+    A raw exit is a journal-captured exit with no audited disposition by the
+    window end; coverage gaps can only hide episodes, never create one, so it
+    is a failure even when coverage is incomplete.  An undisposed episode is a
+    failure only in a complete window, because a disabled capture trigger can
+    hide its exit.  Missing audits always make coverage incomplete.  The text
+    is generated here so a stored reason is checked verbatim.
+    """
+    complete = summary["coverage_complete"]
+    metrics = {key: summary[key] for key in sorted(o6.COUNTS)}
+    metrics["rawExitsByExitTime"] = dict(summary["raw_exits_by_exit_time"])
+    metrics["coverageStart"] = summary["coverage_start"]
+    result: dict[str, Any] = {
+        "recordOnly": True,
+        "targetClass": O6_TARGET_CLASS,
+        "operationalStatus": O6_OPERATIONAL_STATUS,
+        "coverageComplete": complete,
+        "metrics": metrics,
+    }
+    problems = []
+    if summary["raw_exits"]:
+        problems.append(
+            f"{summary['raw_exits']} failed episodes left failed without an audited disposition"
+        )
+    if complete and summary["unresolved"]:
+        problems.append(
+            f"{summary['unresolved']} failed episodes were undisposed at the window end"
+        )
+    incomplete = (
+        f"disposable window coverage incomplete ({summary['missing_audits']} missing audits, "
+        f"coverage from {summary['coverage_start']})"
+    )
+    limit = f"operational O6 remains {O6_OPERATIONAL_STATUS}"
+    if problems:
+        parts = problems + ([] if complete else [incomplete])
+        return {"status": "MEASURED_FAIL", "reason": "; ".join(parts + [limit]), **result}
+    if not complete:
+        return {"status": "NOT_OBSERVED", "reason": f"{incomplete}; {limit}", **result}
+    reason = (
+        f"disposable fixture window: {summary['credited']} of {summary['episodes']} failed "
+        f"episodes closed by audited commands for one bound tenant; {limit}"
+    )
+    return {"status": "RECORDED_ONLY", "reason": reason, **result}
+
+
+@dataclass(frozen=True)
+class O6Import:
+    """One original O6 producer receipt and the inputs it must be bound to."""
+
+    receipt: dict[str, Any]
+    tenant: str
+    window_start: str
+    window_end: str
+    include_start: bool
+
+    def check_receipt(self) -> dict[str, Any]:
+        """Revalidate the receipt and its tenant/window without any database."""
+        try:
+            o6.validate(self.receipt)
+        except Exception as exc:
+            raise ValueError("O6 receipt failed producer revalidation") from exc
+        receipt = self.receipt
+        if receipt["producerSha256"] != REVIEWED_O6_PRODUCER_SHA256:
+            raise ValueError("O6 receipt was not produced by the reviewed producer")
+        if type(self.tenant) is not str:
+            raise ValueError("O6 import requires the receipt tenant")
+        try:
+            tenant = str(UUID(self.tenant))
+        except ValueError as exc:
+            raise ValueError("O6 tenant must be a UUID") from exc
+        if sha256_text(tenant) != receipt["tenantSha256"]:
+            raise ValueError("O6 receipt tenant differs from the supplied tenant")
+        window = {
+            "start": self.window_start,
+            "end": self.window_end,
+            "includeStart": self.include_start,
+        }
+        if type(self.include_start) is not bool or window != receipt["window"]:
+            raise ValueError(
+                "O6 window must match the explicit UTC microsecond endpoints and left inclusion"
+            )
+        return window
+
+    def compare(self, database: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+        window = self.check_receipt()
+        receipt = self.receipt
+        for key in ("databaseIdentitySha256", "databaseNameSha256", "databaseOid"):
+            if receipt["database"][key] != database.get(key):
+                raise ValueError("O6 receipt database differs from collector database")
+        binding = {
+            "targetClass": O6_TARGET_CLASS,
+            "receiptSha256": input_binding_sha256(receipt),
+            "receiptBindingSha256": receipt["bindingSha256"],
+            "producerCommit": receipt["producerCommit"],
+            "producerSha256": receipt["producerSha256"],
+            "tenantSha256": receipt["tenantSha256"],
+            "window": window,
+            "observedFrom": receipt["startedAt"],
+            "observedUntil": receipt["finishedAt"],
+        }
+        return o6_outcome(receipt["summary"]), binding
+
+
 def build_evidence(
     *,
     database: dict[str, Any],
     provenance: dict[str, Any],
     source_env: str,
     o8_import: O8Import | None = None,
+    o6_import: O6Import | None = None,
 ) -> dict[str, Any]:
     observations = default_unobserved()
     observations["O1"] = evaluate_outbox_summary(database.get("outbox"))
     observations["O3"] = evaluate_c1_summary(database["c1"])
-    o8_binding = None
+    o8_binding = o6_binding = None
     if o8_import is not None:
         observations["O8"], o8_binding = o8_import.compare(database["identity"])
+    if o6_import is not None:
+        observations["O6"], o6_binding = o6_import.compare(database["identity"])
     verdict = _overall_verdict(observations, REQUIRED_OBSERVATIONS)
     collector_sha = collector_sha256(__file__)
     evidence = {
-        "schemaVersion": O8_IMPORT_VERSION if o8_import is not None else SCHEMA_VERSION,
+        "schemaVersion": _schema_for(o8_import is not None, o6_import is not None),
         "taskIds": ["S04-DB", "S08-DB"],
         "criteria": {
             "version": CRITERIA_VERSION,
@@ -430,9 +556,17 @@ def build_evidence(
     }
     if o8_binding is not None:
         evidence["source"]["o8Import"] = o8_binding
+    if o6_binding is not None:
+        evidence["source"]["o6Import"] = o6_binding
     evidence["source"]["inputBindingSha256"] = _input_digest(evidence)
-    validate_evidence(evidence, o8_import=o8_import)
+    validate_evidence(evidence, o8_import=o8_import, o6_import=o6_import)
     return evidence
+
+
+def _schema_for(o8_imported: bool, o6_imported: bool) -> str:
+    if o6_imported:
+        return O6_IMPORT_VERSION
+    return O8_IMPORT_VERSION if o8_imported else SCHEMA_VERSION
 
 
 # Criteria with no measurement source in this collector.  Every collector
@@ -451,6 +585,8 @@ def build_evidence(
 # here runs or binds that output to this snapshot.  O8 is record-only under the
 # criteria (never done evidence, so never MEASURED_PASS) and is not required,
 # and its placeholder stays pinned unless the optional capture pair is supplied.
+# O6 likewise stays pinned unless one original disposable O6 receipt is supplied;
+# its imported row is record-only and operational O6 stays NOT_REGISTERED.
 UNSOURCED_OBSERVATIONS = (
     "O2",
     "O4",
@@ -629,6 +765,8 @@ def _input_digest(evidence: dict[str, Any]) -> str:
     }
     if "o8Import" in source:
         binding["o8Import"] = source["o8Import"]
+    if "o6Import" in source:
+        binding["o6Import"] = source["o6Import"]
     return input_binding_sha256(binding)
 
 
@@ -640,17 +778,30 @@ def _validate_input_binding(evidence: dict[str, Any]) -> None:
         )
 
 
-def validate_evidence(evidence: dict[str, Any], *, o8_import: O8Import | None = None) -> None:
+def validate_evidence(
+    evidence: dict[str, Any],
+    *,
+    o8_import: O8Import | None = None,
+    o6_import: O6Import | None = None,
+) -> None:
     _require_containers(evidence)
-    legacy = evidence.get("schemaVersion") == LEGACY_SCHEMA_VERSION
-    imported = evidence.get("schemaVersion") == O8_IMPORT_VERSION
-    if imported != (o8_import is not None) or imported != ("o8Import" in evidence["source"]):
+    schema = evidence.get("schemaVersion")
+    legacy = schema == LEGACY_SCHEMA_VERSION
+    source = evidence["source"]
+    imported = "o8Import" in source
+    o6_imported = "o6Import" in source
+    if imported != (o8_import is not None):
         raise ValueError("O8 import requires both source captures and the bound import schema")
+    if o6_imported != (o6_import is not None):
+        raise ValueError("O6 import requires the original producer receipt and its binding")
+    expected_schema = _schema_for(imported, o6_imported)
+    if legacy and not (imported or o6_imported):
+        expected_schema = LEGACY_SCHEMA_VERSION
+    if schema != expected_schema:
+        raise ValueError("schemaVersion does not match the bound imports")
     validate_common(
         evidence,
-        schema_version=(
-            O8_IMPORT_VERSION if imported else (LEGACY_SCHEMA_VERSION if legacy else SCHEMA_VERSION)
-        ),
+        schema_version=expected_schema,
         criteria={
             "version": CRITERIA_VERSION,
             "sourceHead": CRITERIA_HEAD,
@@ -669,8 +820,14 @@ def validate_evidence(evidence: dict[str, Any], *, o8_import: O8Import | None = 
             raise ValueError("O8 capture binding mismatch")
         if input_binding_sha256(observations.get("O8")) != input_binding_sha256(row):
             raise ValueError("O8 row differs from the recomputed capture comparison")
+    if o6_import is not None:
+        row, binding = o6_import.compare(source["database"])
+        if source["o6Import"] != binding:
+            raise ValueError("O6 receipt binding mismatch")
+        if input_binding_sha256(observations.get("O6")) != input_binding_sha256(row):
+            raise ValueError("O6 row differs from the revalidated producer receipt")
     for key in UNSOURCED_OBSERVATIONS:
-        if key == "O8" and imported:
+        if (key == "O8" and imported) or (key == "O6" and o6_imported):
             continue
         expected = defaults[key]
         if observations.get(key) != expected:
@@ -713,13 +870,27 @@ def render_markdown(evidence: dict[str, Any]) -> str:
             f"- Disposable O8 window: {pair['start']['snapshotTakenAt']} .. "
             f"{pair['end']['snapshotTakenAt']}. Operational acceptance remains open."
         )
+    if "o6Import" in source:
+        window = source["o6Import"]["window"]
+        left = "included" if window["includeStart"] else "excluded"
+        lines.append(
+            f"- Disposable O6 window (one bound tenant): {window['start']} .. {window['end']}, "
+            f"left endpoint {left}; producer receipt "
+            f"`{source['o6Import']['receiptBindingSha256']}`. Operational O6 remains "
+            f"{O6_OPERATIONAL_STATUS}."
+        )
     return "\n".join(lines) + "\n"
 
 
 def write_evidence(
-    evidence: dict[str, Any], out_dir: Path, label: str, *, o8_import: O8Import | None = None
+    evidence: dict[str, Any],
+    out_dir: Path,
+    label: str,
+    *,
+    o8_import: O8Import | None = None,
+    o6_import: O6Import | None = None,
 ) -> tuple[Path, Path]:
-    validate_evidence(evidence, o8_import=o8_import)
+    validate_evidence(evidence, o8_import=o8_import, o6_import=o6_import)
     return _write_evidence_pair(evidence, out_dir, label, render_markdown=render_markdown)
 
 
@@ -736,6 +907,13 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument(
         "--o8-window-end", help="O8 end capture instant (UTC with six fractional digits)"
     )
+    result.add_argument("--o6-receipt", type=Path, help="original collect_o6_window.py JSON")
+    result.add_argument("--o6-tenant", help="tenant UUID the O6 receipt was captured for")
+    result.add_argument(
+        "--o6-window-start", help="O6 window start (UTC with six fractional digits)"
+    )
+    result.add_argument("--o6-window-end", help="O6 window end (UTC with six fractional digits)")
+    result.add_argument("--o6-left", choices=("included", "excluded"))
     result.add_argument("--label")
     result.add_argument("--executor", default="Codex")
     return result
@@ -771,17 +949,41 @@ def main(argv: list[str] | None = None) -> int:
                 args.o8_window_start,
                 args.o8_window_end,
             )
+        o6_import = None
+        o6_inputs = (
+            args.o6_receipt,
+            args.o6_tenant,
+            args.o6_window_start,
+            args.o6_window_end,
+            args.o6_left,
+        )
+        if any(value is not None for value in o6_inputs):
+            if None in o6_inputs:
+                raise ValueError("O6 requires the receipt, tenant, both endpoints and left mode")
+            o6_import = O6Import(
+                o6.read_original(args.o6_receipt),
+                args.o6_tenant,
+                args.o6_window_start,
+                args.o6_window_end,
+                args.o6_left == "included",
+            )
+            # Refuse a receipt that cannot be bound before touching the database.
+            o6_import.check_receipt()
         window_start = parse_timestamp(args.window_start)
         database = collect_database(dsn, window_start=window_start)
         evidence = build_evidence(
-            database=database, provenance=provenance, source_env=args.dsn_env, o8_import=o8_import
+            database=database,
+            provenance=provenance,
+            source_env=args.dsn_env,
+            o8_import=o8_import,
+            o6_import=o6_import,
         )
         label = args.label or (
             f"s04-s08-operational-{evidence['codeSha'][:12]}-"
             f"{dt.datetime.now(dt.timezone.utc):%Y%m%dT%H%M%SZ}"
         )
         json_path, markdown_path = write_evidence(
-            evidence, args.out_dir, label, o8_import=o8_import
+            evidence, args.out_dir, label, o8_import=o8_import, o6_import=o6_import
         )
     except Exception as error:
         # Database errors can echo connection details. Preserve only the class
