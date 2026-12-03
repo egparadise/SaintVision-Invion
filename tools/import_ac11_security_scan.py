@@ -45,7 +45,7 @@ EMITTED_AXES: tuple[str, ...] = (
 #: it: the aggregator refuses a targetRef whose blob is not the reviewed one.
 REGISTRY_COMMIT = "449c22459baeec86860177f84e08684880904b53"
 REGISTRY_PATH = "docs/vault/30_Development/Evidence/s11-ac11-target-registry-v0.json"
-REGISTRY_BLOB = "60802978177b69a519fc3e6b9e80399e4a961b05"
+REGISTRY_BLOB = "99560b7a7621fc2b30cd3c02a12361afeb176637"
 TARGET_ID = "s11-security-critical-high-zero-v0"
 #: The four threat reports the aggregator requires for this axis.  Only SEC-SCAN-001 has a
 #: producer in this repository, so an envelope built from the security-scan artifact alone
