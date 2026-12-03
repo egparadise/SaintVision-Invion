@@ -196,3 +196,55 @@ def test_real_pg_c1_uses_attempt_time_latest_approval_digest_and_cancel_history(
     assert measured["identity"]["systemIdentifierObserved"] is True
     assert measured["identity"]["databaseIdentitySha256"]
     assert measured["sourceStartedAt"] <= measured["sourceFinishedAt"]
+
+
+@pytest.mark.parametrize(
+    "mutation,expected,rc", [("append", "RECORDED_ONLY", 3), ("update", "MEASURED_FAIL", 1)]
+)
+def test_o8_import_cli_with_disposable_captures(
+    mutation, expected, rc, database_url, owner_engine, clean_tables, tmp_path, monkeypatch
+):
+    import json
+    from test_s08_o8_record_only_real_pg import _capture, _insert, _provenance
+    from tools import compare_s08_o8_record_only as o8
+
+    event, occurred = _insert(owner_engine, 1)[0]
+    start = _capture(database_url, "start", "import-start")
+    if mutation == "append":
+        _insert(owner_engine, 1)
+    else:
+        with owner_engine.begin() as conn:
+            conn.execute(
+                text(
+                    "UPDATE audit_events SET detail='{}' WHERE event_id=:event AND occurred_at=:at"
+                ),
+                {"event": event, "at": occurred},
+            )
+    end = _capture(database_url, "end", "import-end")
+    for capture in (start, end):
+        o8.write_capture(capture, tmp_path / capture["endpoint"])
+    monkeypatch.setenv("INV_TEST_DATABASE_URL", database_url)
+    monkeypatch.setattr(collector, "_collect_provenance_at_root", lambda _: _provenance())
+    args = [
+        "--dsn-env",
+        "INV_TEST_DATABASE_URL",
+        "--out-dir",
+        str(tmp_path / "out"),
+        "--label",
+        "comparison",
+        "--o8-start-capture",
+        str(tmp_path / "start"),
+        "--o8-end-capture",
+        str(tmp_path / "end"),
+        "--o8-window-start",
+        start["snapshotTakenAt"],
+        "--o8-window-end",
+        end["snapshotTakenAt"],
+    ]
+    assert collector.main(args) == rc
+    evidence = json.loads((tmp_path / "out/comparison.json").read_text(encoding="utf-8"))
+    pair = collector.O8Import(start, end, start["snapshotTakenAt"], end["snapshotTakenAt"])
+    collector.validate_evidence(evidence, o8_import=pair)
+    assert evidence["observations"]["O8"]["status"] == expected
+    assert evidence["source"]["o8Import"]["targetClass"] == "disposable"
+    assert evidence["acceptanceClaim"] is False

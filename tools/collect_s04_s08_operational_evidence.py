@@ -8,6 +8,9 @@ that are actually available in the target core PostgreSQL database:
 * O3/C1, the *core* approval boundary over ``public.approvals``,
   ``run_attempts``, ``workloads`` and ``runs``.
 
+Optional O8 import compares two disposable captures over their explicit window.
+The capture files are required again to validate or publish the aggregate receipt.
+
 Everything else remains explicitly NOT_OBSERVED, NOT_REGISTERED or
 BLOCKED_EXTERNAL until its independent input exists.  In particular this tool
 does not claim the kernel C1-K recovery-epoch boundary, O8' continuous audit,
@@ -25,6 +28,7 @@ without future input adapters), 1 FAIL, 2 UNAVAILABLE/invalid input, and
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
 import datetime as dt
 import json
 import os
@@ -38,6 +42,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from tools import compare_s08_o8_record_only as o8  # noqa: E402
 from tools.operational_evidence import (  # noqa: E402
     EXIT_BY_VERDICT,
     collect_provenance_at_root as _collect_provenance_at_root,
@@ -55,6 +60,7 @@ from tools.operational_evidence import overall_verdict as _overall_verdict  # no
 
 LEGACY_SCHEMA_VERSION = "s04-s08-operational-evidence:1.1"
 SCHEMA_VERSION = "s04-s08-operational-evidence:1.2"
+O8_IMPORT_VERSION = "s04-s08-operational-evidence:1.3"
 CRITERIA_VERSION = "1.3.1"
 CRITERIA_HEAD = "1efda4ed328599b8ca4165c6f5aaf7fbe21ca303"
 CRITERIA_PATH = "docs/vault/30_Development/S04-DB_S08-DB_운영_판정_기준.md"
@@ -341,25 +347,55 @@ def collect_database(dsn: str, *, window_start: dt.datetime | None = None) -> di
     }
 
 
+@dataclass(frozen=True)
+class O8Import:
+    start: dict[str, Any]
+    end: dict[str, Any]
+    window_start: str
+    window_end: str
+
+    def compare(self, database: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+        # Validate the complete capture shapes before interpreting their metadata.
+        if self.start is None or self.end is None:
+            raise ValueError("O8 import requires both captures")
+        row = o8.evaluate(self.start, self.end)
+        digest = collector_sha256(o8.__file__)
+        binding = {"targetClass": "disposable"}
+        for side, capture, expected in (
+            ("start", self.start, self.window_start),
+            ("end", self.end, self.window_end),
+        ):
+            if capture["collectorSha256"] != digest:
+                raise ValueError("unexpected O8 capture producer")
+            for key in ("databaseIdentitySha256", "databaseNameSha256", "databaseOid"):
+                if capture["database"][key] != database.get(key):
+                    raise ValueError("O8 capture database differs from collector database")
+            if not isinstance(expected, str) or expected != capture["snapshotTakenAt"]:
+                raise ValueError("O8 window must match the explicit UTC microsecond endpoints")
+            binding[side] = {
+                "captureSha256": input_binding_sha256(capture),
+                "snapshotTakenAt": expected,
+            }
+        return row, binding
+
+
 def build_evidence(
-    *, database: dict[str, Any], provenance: dict[str, Any], source_env: str
+    *,
+    database: dict[str, Any],
+    provenance: dict[str, Any],
+    source_env: str,
+    o8_import: O8Import | None = None,
 ) -> dict[str, Any]:
     observations = default_unobserved()
     observations["O1"] = evaluate_outbox_summary(database.get("outbox"))
     observations["O3"] = evaluate_c1_summary(database["c1"])
+    o8_binding = None
+    if o8_import is not None:
+        observations["O8"], o8_binding = o8_import.compare(database["identity"])
     verdict = _overall_verdict(observations, REQUIRED_OBSERVATIONS)
     collector_sha = collector_sha256(__file__)
-    binding = {
-        "codeSha": provenance.get("commit_sha"),
-        "collectorSha256": collector_sha,
-        "databaseIdentitySha256": database["identity"]["databaseIdentitySha256"],
-        "snapshotSha256": database["identity"]["snapshotSha256"],
-        "sourceStartedAt": database["sourceStartedAt"],
-        "sourceFinishedAt": database["sourceFinishedAt"],
-        "windowStartedAt": database.get("windowStartedAt"),
-    }
     evidence = {
-        "schemaVersion": SCHEMA_VERSION,
+        "schemaVersion": O8_IMPORT_VERSION if o8_import is not None else SCHEMA_VERSION,
         "taskIds": ["S04-DB", "S08-DB"],
         "criteria": {
             "version": CRITERIA_VERSION,
@@ -383,7 +419,6 @@ def build_evidence(
             "sourceFinishedAt": database["sourceFinishedAt"],
             "windowStartedAt": database.get("windowStartedAt"),
             "database": database["identity"],
-            "inputBindingSha256": input_binding_sha256(binding),
         },
         "observations": observations,
         "excludedBoundaries": {
@@ -393,7 +428,10 @@ def build_evidence(
             }
         },
     }
-    validate_evidence(evidence)
+    if o8_binding is not None:
+        evidence["source"]["o8Import"] = o8_binding
+    evidence["source"]["inputBindingSha256"] = _input_digest(evidence)
+    validate_evidence(evidence, o8_import=o8_import)
     return evidence
 
 
@@ -412,7 +450,7 @@ def build_evidence(
 # O7 is measured by tools/collect_rls_evidence.py in its own receipt; nothing
 # here runs or binds that output to this snapshot.  O8 is record-only under the
 # criteria (never done evidence, so never MEASURED_PASS) and is not required,
-# but this collector never reads the two snapshots, so its row is pinned too.
+# and its placeholder stays pinned unless the optional capture pair is supplied.
 UNSOURCED_OBSERVATIONS = (
     "O2",
     "O4",
@@ -569,7 +607,7 @@ def _validate_o1_window(evidence: dict[str, Any]) -> None:
         )
 
 
-def _validate_input_binding(evidence: dict[str, Any]) -> None:
+def _input_digest(evidence: dict[str, Any]) -> str:
     """Recompute ``source.inputBindingSha256`` from the emitted fields.
 
     ``build_evidence`` (the same binding in every writer since 3434ba25)
@@ -589,19 +627,30 @@ def _validate_input_binding(evidence: dict[str, Any]) -> None:
         "sourceFinishedAt": source["sourceFinishedAt"],
         "windowStartedAt": source["windowStartedAt"],
     }
-    if source.get("inputBindingSha256") != input_binding_sha256(binding):
+    if "o8Import" in source:
+        binding["o8Import"] = source["o8Import"]
+    return input_binding_sha256(binding)
+
+
+def _validate_input_binding(evidence: dict[str, Any]) -> None:
+    if evidence["source"].get("inputBindingSha256") != _input_digest(evidence):
         raise ValueError(
             "source.inputBindingSha256 does not match the emitted code, collector, "
             "database, snapshot and window fields"
         )
 
 
-def validate_evidence(evidence: dict[str, Any]) -> None:
+def validate_evidence(evidence: dict[str, Any], *, o8_import: O8Import | None = None) -> None:
     _require_containers(evidence)
     legacy = evidence.get("schemaVersion") == LEGACY_SCHEMA_VERSION
+    imported = evidence.get("schemaVersion") == O8_IMPORT_VERSION
+    if imported != (o8_import is not None) or imported != ("o8Import" in evidence["source"]):
+        raise ValueError("O8 import requires both source captures and the bound import schema")
     validate_common(
         evidence,
-        schema_version=LEGACY_SCHEMA_VERSION if legacy else SCHEMA_VERSION,
+        schema_version=(
+            O8_IMPORT_VERSION if imported else (LEGACY_SCHEMA_VERSION if legacy else SCHEMA_VERSION)
+        ),
         criteria={
             "version": CRITERIA_VERSION,
             "sourceHead": CRITERIA_HEAD,
@@ -614,7 +663,15 @@ def validate_evidence(evidence: dict[str, Any]) -> None:
     if legacy:
         defaults["O6"]["reason"] = "audited bounded outbox disposition command does not exist"
         defaults["O9"]["reason"] = "traceId denial probe has not been implemented"
+    if o8_import is not None:
+        row, binding = o8_import.compare(evidence["source"]["database"])
+        if evidence["source"]["o8Import"] != binding:
+            raise ValueError("O8 capture binding mismatch")
+        if input_binding_sha256(observations.get("O8")) != input_binding_sha256(row):
+            raise ValueError("O8 row differs from the recomputed capture comparison")
     for key in UNSOURCED_OBSERVATIONS:
+        if key == "O8" and imported:
+            continue
         expected = defaults[key]
         if observations.get(key) != expected:
             raise ValueError(
@@ -650,11 +707,19 @@ def render_markdown(evidence: dict[str, Any]) -> str:
         "- C1-K kernel recovery-epoch/bound-run-version boundary: **NOT_OBSERVED** (separate collector).",
         "- No DSN, hostname, database name, tenant/run/attempt id, approval id, payload or raw error is stored.",
     ]
+    if "o8Import" in source:
+        pair = source["o8Import"]
+        lines.append(
+            f"- Disposable O8 window: {pair['start']['snapshotTakenAt']} .. "
+            f"{pair['end']['snapshotTakenAt']}. Operational acceptance remains open."
+        )
     return "\n".join(lines) + "\n"
 
 
-def write_evidence(evidence: dict[str, Any], out_dir: Path, label: str) -> tuple[Path, Path]:
-    validate_evidence(evidence)
+def write_evidence(
+    evidence: dict[str, Any], out_dir: Path, label: str, *, o8_import: O8Import | None = None
+) -> tuple[Path, Path]:
+    validate_evidence(evidence, o8_import=o8_import)
     return _write_evidence_pair(evidence, out_dir, label, render_markdown=render_markdown)
 
 
@@ -663,6 +728,14 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--dsn-env", choices=DSN_ENVIRONMENTS, default="INV_AUDIT_DSN")
     result.add_argument("--window-start", help="RFC3339 start of the O1 operational window")
     result.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
+    result.add_argument("--o8-start-capture", type=Path)
+    result.add_argument("--o8-end-capture", type=Path)
+    result.add_argument(
+        "--o8-window-start", help="O8 start capture instant (UTC with six fractional digits)"
+    )
+    result.add_argument(
+        "--o8-window-end", help="O8 end capture instant (UTC with six fractional digits)"
+    )
     result.add_argument("--label")
     result.add_argument("--executor", default="Codex")
     return result
@@ -682,14 +755,34 @@ def main(argv: list[str] | None = None) -> int:
         print("a clean committed working tree is required", file=sys.stderr)
         return 2
     try:
+        o8_import = None
+        inputs = (
+            args.o8_start_capture,
+            args.o8_end_capture,
+            args.o8_window_start,
+            args.o8_window_end,
+        )
+        if any(value is not None for value in inputs):
+            if None in inputs:
+                raise ValueError("O8 requires both captures and both window endpoints")
+            o8_import = O8Import(
+                json.loads(args.o8_start_capture.read_text(encoding="utf-8")),
+                json.loads(args.o8_end_capture.read_text(encoding="utf-8")),
+                args.o8_window_start,
+                args.o8_window_end,
+            )
         window_start = parse_timestamp(args.window_start)
         database = collect_database(dsn, window_start=window_start)
-        evidence = build_evidence(database=database, provenance=provenance, source_env=args.dsn_env)
+        evidence = build_evidence(
+            database=database, provenance=provenance, source_env=args.dsn_env, o8_import=o8_import
+        )
         label = args.label or (
             f"s04-s08-operational-{evidence['codeSha'][:12]}-"
             f"{dt.datetime.now(dt.timezone.utc):%Y%m%dT%H%M%SZ}"
         )
-        json_path, markdown_path = write_evidence(evidence, args.out_dir, label)
+        json_path, markdown_path = write_evidence(
+            evidence, args.out_dir, label, o8_import=o8_import
+        )
     except Exception as error:
         # Database errors can echo connection details. Preserve only the class
         # in terminal output; raw failures are never evidence.

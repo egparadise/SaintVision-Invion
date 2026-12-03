@@ -1133,3 +1133,94 @@ def test_legacy_reasons_do_not_authorize_measurements(key, change, tmp_path):
     receipt = deepcopy(READER_SHAPED[0]["evidence"])
     receipt["observations"][key].update(change)
     _rejected_by_both(_recompute(receipt), tmp_path / "out", key)
+
+
+def _o8_import_and_database(**options):
+    from test_s08_o8_record_only import _pair
+
+    start, end = _pair(**options)
+    pair = collector.O8Import(start, end, start["snapshotTakenAt"], end["snapshotTakenAt"])
+    database = _database()
+    database["identity"] = deepcopy(end["database"])
+    return pair, database
+
+
+def _build_import(pair, database):
+    return collector.build_evidence(
+        database=database,
+        provenance=_provenance(),
+        source_env="INV_TEST_DATABASE_URL",
+        o8_import=pair,
+    )
+
+
+@pytest.mark.parametrize(
+    "tamper", ["metrics", "binding", "capture", "window", "target", "schema", "missing"]
+)
+def test_import_writer_requires_matching_originals(tamper, tmp_path):
+    from dataclasses import replace
+
+    pair, db = _o8_import_and_database(
+        end_rows={"a": "changed", "b": "bravo", "c": "charlie", "d": "new"}
+    )
+    ev = _build_import(pair, db)
+    if tamper == "metrics":
+        # A changed row plus an addition can be disguised as just an addition in an aggregate.
+        row = ev["observations"]["O8"]
+        metrics = dict(preserved=3, changed=0, removed=0, added=1, netChange=0)
+        ev["observations"]["O8"] = collector.o8.o8_outcome(row["endpoints"], metrics)
+        ev["verdict"] = overall_verdict(ev["observations"], collector.REQUIRED_OBSERVATIONS)
+    elif tamper == "binding":
+        ev["source"]["o8Import"]["start"]["captureSha256"] = "b" * 64
+        ev["source"]["inputBindingSha256"] = collector._input_digest(ev)
+    elif tamper == "capture":
+        pair.start["database"]["observedAt"] = "2026-12-03T03:00:00Z"
+    elif tamper == "window":
+        pair = replace(pair, window_start=pair.window_end)
+    elif tamper == "target":
+        ev["source"]["database"]["databaseIdentitySha256"] = "c" * 64
+    elif tamper == "schema":
+        ev["schemaVersion"] = collector.SCHEMA_VERSION
+    else:
+        pair = None
+    with pytest.raises(ValueError):
+        collector.validate_evidence(ev, o8_import=pair)
+    with pytest.raises(ValueError):
+        collector.write_evidence(ev, tmp_path / "out", "bad", o8_import=pair)
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("extra_grant,expected", [(False, "NOT_OBSERVED"), (True, "MEASURED_FAIL")])
+def test_o8_import_preserves_independent_grants_under_schema_drift(extra_grant, expected):
+    pair, db = _o8_import_and_database()
+    pair.end["audit"]["columnsSha256"] = "a" * 64
+    if extra_grant:
+        pair.start["grants"]["effectiveTablePrivileges"] = ["INSERT", "UPDATE"]
+    ev = _build_import(pair, db)
+    assert ev["observations"]["O8"]["status"] == expected
+    assert ev["observations"]["O8_PRIME"] == collector.default_unobserved()["O8_PRIME"]
+    assert not ev["acceptanceClaim"]
+
+
+def test_o8_cli_partial_import_rejected_before_database_access(monkeypatch, tmp_path):
+    monkeypatch.setenv("INV_TEST_DATABASE_URL", "fixture")
+    monkeypatch.setattr(collector, "_collect_provenance_at_root", lambda _: _provenance())
+
+    def unexpected_read(*args, **kwargs):
+        pytest.fail("partial import attempted to read the database")
+
+    monkeypatch.setattr(collector, "collect_database", unexpected_read)
+    assert (
+        collector.main(
+            [
+                "--dsn-env",
+                "INV_TEST_DATABASE_URL",
+                "--o8-start-capture",
+                str(tmp_path / "start"),
+                "--out-dir",
+                str(tmp_path / "out"),
+            ]
+        )
+        == 2
+    )
+    assert not (tmp_path / "out").exists()
