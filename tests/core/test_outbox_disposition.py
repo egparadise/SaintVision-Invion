@@ -919,59 +919,30 @@ def test_cli_subprocess_malformed_oidc_tenant_exits_4_without_traceback(tmp_path
         assert secret not in proc.stdout
 
 
-def test_cli_deeply_nested_jwks_json_recursion_error_returns_redacted_diagnostic_before_db(
-    capsys, monkeypatch, tmp_path
-):
-    import os
-    import subprocess
-    import sys
-
-    from inv.identity import strict_object
-
-    depth = 30_000
-    nested_json = ("[" * depth) + ("]" * depth)
-    assert len(nested_json.encode("utf-8")) <= 65536
-    with pytest.raises(RecursionError):
-        strict_object(nested_json)
-
-    nested_dir = tmp_path / "nested-secret-dir"
-    nested_dir.mkdir()
-    nested_jwks = nested_dir / "deeply-nested-jwks.json"
-    nested_jwks.write_text(nested_json, encoding="utf-8")
-
-    monkeypatch.setattr(
-        cli,
-        "create_engine",
-        lambda *_a, **_kw: pytest.fail("deeply nested JWKS must not open a DB connection"),
-    )
+@pytest.fixture
+def invalid_jwks_command(monkeypatch, tmp_path):
+    jwks_path = tmp_path / "secret-jwks-path.json"
+    # A JWKS must be an object. This input reaches the real decoder on every runtime.
+    jwks_path.write_bytes(b'["JWKS-SECRET-REC"]')
     monkeypatch.setenv("INV_OUTBOX_DISPOSITION_DSN", "postgresql://svc:DSN-SECRET-REC@127.0.0.1:5432/test")
     monkeypatch.setenv("INV_OUTBOX_DISPOSITION_TOKEN", "eyJ.BEARER-SECRET-REC.sig")
     monkeypatch.setenv("INV_OIDC_TENANT_ID", str(TENANT))
     monkeypatch.setenv("INV_OIDC_ISSUER", "https://synthetic-idp.invalid/realm")
     monkeypatch.setenv("INV_OIDC_AUDIENCE", "saintvision-api")
     monkeypatch.setenv("INV_OIDC_CLIENT_IDS", "synthetic-web")
-    monkeypatch.setenv("INV_OIDC_JWKS_FILE", str(nested_jwks))
+    monkeypatch.setenv("INV_OIDC_JWKS_FILE", str(jwks_path))
+    return [
+        "--outbox-id", OUTBOX_ID,
+        "--disposition", "requeue",
+        "--idempotency-key", "KEY-SECRET-REC",
+        "--now", NOW.isoformat(),
+    ]
 
-    receipt_path = tmp_path / "nested-jwks-receipt.json"
-    rc = cli.main(
-        [
-            "--outbox-id",
-            OUTBOX_ID,
-            "--disposition",
-            "requeue",
-            "--idempotency-key",
-            "KEY-SECRET-REC",
-            "--now",
-            NOW.isoformat(),
-            "--output",
-            str(receipt_path),
-        ]
-    )
-    stdout_text = capsys.readouterr().out
-    assert stdout_text == receipt_path.read_text(encoding="utf-8")
-    assert rc == cli.EXIT_UNAUTHORIZED
-    payload = json.loads(stdout_text)
-    assert payload == {
+
+def _assert_invalid_jwks_response(stdout, stderr, exit_code):
+    assert exit_code == cli.EXIT_UNAUTHORIZED == 4
+    assert stderr == ""
+    assert json.loads(stdout) == {
         "schemaVersion": 1,
         "command": "dispose_outbox_events",
         "executedAt": NOW.isoformat(),
@@ -982,35 +953,39 @@ def test_cli_deeply_nested_jwks_json_recursion_error_returns_redacted_diagnostic
         "retryable": False,
         "detail": "offline OIDC verifier configuration or JWKS bundle is invalid",
     }
-    for secret in ("nested-secret-dir", "deeply-nested-jwks.json", "BEARER-SECRET-REC", "DSN-SECRET-REC", "KEY-SECRET-REC"):
-        assert secret not in stdout_text
+    for secret in ("secret-jwks-path", "JWKS-SECRET-REC", "BEARER-SECRET-REC", "DSN-SECRET-REC", "KEY-SECRET-REC"):
+        assert secret not in stdout
 
-    # Also verify real subprocess execution exits 4 with empty stderr (zero traceback).
-    env = os.environ.copy()
+
+@pytest.mark.parametrize("simulate_recursion", [False, True], ids=["non-object", "decoder-recursion"])
+def test_cli_invalid_jwks_returns_redacted_diagnostic_before_db(
+    capsys, monkeypatch, tmp_path, invalid_jwks_command, simulate_recursion
+):
+    from unittest.mock import Mock
+
+    from inv import identity
+
+    if simulate_recursion:
+        decoder = Mock(side_effect=RecursionError("JWKS-SECRET-REC"))
+        monkeypatch.setattr(identity, "strict_object", decoder)
+    monkeypatch.setattr(cli, "create_engine", lambda *a, **kw: pytest.fail("unexpected DB access"))
+    receipt = tmp_path / "receipt.json"
+    rc = cli.main([*invalid_jwks_command, "--output", str(receipt)])
+    captured = capsys.readouterr()
+    if simulate_recursion:
+        decoder.assert_called_once_with(b'["JWKS-SECRET-REC"]')
+    _assert_invalid_jwks_response(captured.out, captured.err, rc)
+    assert receipt.read_text(encoding="utf-8") == captured.out
+
+
+def test_cli_subprocess_rejects_non_object_jwks(invalid_jwks_command):
+    import subprocess
+    import sys
+
     proc = subprocess.run(
-        [
-            sys.executable,
-            str(cli.REPO_ROOT / "tools" / "dispose_outbox_events.py"),
-            "--outbox-id",
-            OUTBOX_ID,
-            "--disposition",
-            "requeue",
-            "--idempotency-key",
-            "KEY-SECRET-REC",
-            "--now",
-            NOW.isoformat(),
-        ],
+        [sys.executable, str(cli.REPO_ROOT / "tools" / "dispose_outbox_events.py"), *invalid_jwks_command],
         capture_output=True,
         text=True,
-        env=env,
         check=False,
     )
-    assert proc.returncode == cli.EXIT_UNAUTHORIZED
-    assert proc.stderr == ""
-    sub_payload = json.loads(proc.stdout)
-    assert sub_payload["ok"] is False
-    assert sub_payload["errorCode"] == AUTH_INVALID_CREDENTIAL
-    assert sub_payload["status"] == 401
-    assert sub_payload["detail"] == "offline OIDC verifier configuration or JWKS bundle is invalid"
-    for secret in ("nested-secret-dir", "deeply-nested-jwks.json", "BEARER-SECRET-REC", "DSN-SECRET-REC", "KEY-SECRET-REC"):
-        assert secret not in proc.stdout
+    _assert_invalid_jwks_response(proc.stdout, proc.stderr, proc.returncode)
