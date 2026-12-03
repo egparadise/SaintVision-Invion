@@ -27,6 +27,7 @@ no path by which an unmeasured observation reaches a pass.
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 import datetime as dt
 import hashlib
 import json
@@ -237,8 +238,17 @@ def write_evidence(
     markdown_text = render_markdown(evidence)
     assert_no_secrets(json_text)
     assert_no_secrets(markdown_text)
-    json_path.write_text(json_text, encoding="utf-8")
-    markdown_path.write_text(markdown_text, encoding="utf-8")
+    # JSON reserves this label for cooperating writers. Release it last on failure.
+    with ExitStack() as rollback:
+        for path, text in ((json_path, json_text), (markdown_path, markdown_text)):
+            try:
+                output = path.open("x", encoding="utf-8")
+            except FileExistsError as error:
+                raise ValueError("refusing to overwrite existing evidence") from error
+            rollback.callback(path.unlink)
+            with output as stream:
+                stream.write(text)
+        rollback.pop_all()
     return json_path, markdown_path
 
 
