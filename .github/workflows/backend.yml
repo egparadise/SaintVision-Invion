@@ -251,7 +251,9 @@ jobs:
           python tools/node_dependent_tests.py | sed 's/^/  /'
           DESELECTS=""
           for node in $O9_LOOPBACK_NODEIDS; do DESELECTS="$DESELECTS --deselect $node"; done
-          python -m pytest -q --strict-markers --junitxml=backend-tests.xml $IGNORES $DESELECTS --ignore=tests/integration/test_lan_pilot_database_real_pg.py --ignore=tests/integration/test_desktop_browser.py --ignore=tests/integration/test_approval_browser.py --ignore=tests/integration/test_studio_browser.py --ignore=tests/integration/test_s04_sse01_browser_replay.py --ignore=tests/integration/test_web_container.py --ignore=tests/integration/test_workspace_upgrade.py --ignore=tests/integration/test_lan_storage_install.py --ignore=tests/integration/test_s3_object_store_postgres.py
+          # The JUnit goes under the ignored dist/: an untracked file at the repository root
+          # leaves the checkout dirty, and the loopback lane below must run on a clean one.
+          python -m pytest -q --strict-markers --junitxml=dist/backend-tests.xml $IGNORES $DESELECTS --ignore=tests/integration/test_lan_pilot_database_real_pg.py --ignore=tests/integration/test_desktop_browser.py --ignore=tests/integration/test_approval_browser.py --ignore=tests/integration/test_studio_browser.py --ignore=tests/integration/test_s04_sse01_browser_replay.py --ignore=tests/integration/test_web_container.py --ignore=tests/integration/test_workspace_upgrade.py --ignore=tests/integration/test_lan_storage_install.py --ignore=tests/integration/test_s3_object_store_postgres.py
 
       # The O9 CLI cases deselected above. The server is the runner's own PostgreSQL 16,
       # initialised per job in RUNNER_TEMP, bound to 127.0.0.1 only, with a random
@@ -315,6 +317,13 @@ jobs:
           with open('dist/o9-loopback-pg/routing.json', 'w', encoding='utf-8') as f:
               json.dump(routing, f, indent=2)
           PY
+          # Routed cases refuse a dirty checkout (the O9 ordinary-CLI case under CI, the O6
+          # capture with its generic contract violation); name the offending paths first.
+          dirty=$(git status --porcelain)
+          if [ -n "$dirty" ]; then
+            printf '::error::checkout is not clean before the O9 loopback lane:\n%s\n' "$dirty"
+            exit 1
+          fi
           python -m pytest -q --strict-markers --junitxml=dist/o9-loopback-pg/o9-loopback-tests.xml $O9_LOOPBACK_NODEIDS
           python - <<'PY'
           import json, os, re
@@ -444,7 +453,7 @@ jobs:
           from collections import Counter
           import os, subprocess, sys
           import xml.etree.ElementTree as ET
-          root = ET.parse('backend-tests.xml').getroot()
+          root = ET.parse('dist/backend-tests.xml').getroot()
           assert root.findall('.//testcase'), 'No backend test evidence'
           assert not any(root.findall('.//' + tag) for tag in ('failure', 'error')), 'Every executed backend test must pass'
           # PostgreSQL is mandatory in this job.  The remaining skips require a
@@ -554,7 +563,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: backend-test-distribution-${{ matrix.python-version }}-${{ github.sha }}
-          path: backend-tests.xml
+          # A single file is stored at the artifact root, so the artifact still holds
+          # backend-tests.xml exactly as before the move under dist/.
+          path: dist/backend-tests.xml
           if-no-files-found: error
           retention-days: 30
 
