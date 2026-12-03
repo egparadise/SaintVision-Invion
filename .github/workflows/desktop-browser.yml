@@ -66,7 +66,7 @@ jobs:
         env:
           VF_BROWSER_TEST: '1'
           VF_EVIDENCE_PREFIX: vf-desktop-browser-ci
-        run: python tools/run_vf_security_tests.py tests/integration/test_desktop_browser.py tests/integration/test_approval_browser.py tests/integration/test_studio_browser.py
+        run: python tools/run_vf_security_tests.py tests/integration/test_desktop_browser.py tests/integration/test_approval_browser.py tests/integration/test_studio_browser.py tests/integration/test_s04_sse01_browser_replay.py
       - name: Require every canonical browser journey to execute
         run: |
           python - <<'PY'
@@ -86,6 +86,7 @@ jobs:
               'test_browser_real_catalogue_owner_scope_and_revocation',
               'test_browser_real_committed_model_and_current_permission',
               'test_full_studio_login_project_approval_and_logout',
+              'test_s04_sse01_real_browser_wire_duplicate_and_reconnect',
           }
           assert journeys == expected, f'browser journey set drifted: {journeys ^ expected}'
           PY
