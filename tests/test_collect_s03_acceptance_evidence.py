@@ -367,6 +367,12 @@ def test_real_pg_runner_bundle(tmp_path):
     assert code == tool.EXIT_BY_VERDICT[payload["verdict"]]
     assert payload["acceptanceClaim"] is False
     assert payload["lanes"]["status"] == "complete"
+    assert payload["lanes"]["db"] == {"measured": False, "runs": 0, "leases": 0}
+    assert payload["lanes"]["violationsByRule"] == {}
+    for name, clause in tool.AC03_CLAUSES.items():
+        if clause.get("lane_rules"):
+            assert payload["clauses"][name]["status"] == "not_run"
+            assert all(n is None for n in payload["clauses"][name]["dbLaneRules"].values())
     assert admin not in (tmp_path / "real.json").read_text(encoding="utf-8")
 
 
@@ -428,6 +434,13 @@ def test_reported_violation_dominates_a_missing_sibling_rule():
     clauses = tool.evaluate_clauses(outcomes, {"C2": 1}, db_measured=True)
     assert clauses["evidence-id-and-output-hash-enforced"]["status"] == "fail"
     assert clauses["resources-reclaimed-after-exit"]["status"] == "not_run"
+
+
+def test_reported_violation_survives_unmeasured_run_population():
+    clauses = tool.evaluate_clauses({}, {"C4": 1}, db_measured=False)
+    reclaim = clauses["resources-reclaimed-after-exit"]
+    assert reclaim["status"] == "fail"
+    assert reclaim["dbLaneRules"] == {"C1": None, "C4": 1}
 
 
 def test_run_lanes_serializes_every_judged_rule_explicitly(tmp_path, monkeypatch):

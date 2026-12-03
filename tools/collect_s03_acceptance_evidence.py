@@ -248,9 +248,13 @@ def evaluate_clauses(outcomes: dict[str, str], lane_violations: dict[str, int] |
                         clause["status"] = "not_run"
                         clause["notRunReason"] = "lane-rule-missing-invalid-evidence"
             else:
-                clause["dbLaneRules"] = {rule: None for rule in rules}
+                reported = {r: n for r, n in (lane_violations or {}).items()
+                            if r in rules and type(n) is int and n > 0}
+                clause["dbLaneRules"] = {rule: reported.get(rule) for rule in rules}
                 clause["dbLaneMeasured"] = False
-                if clause["status"] == "pass":
+                if reported:
+                    clause["status"] = "fail"
+                elif clause["status"] == "pass":
                     clause["status"] = "not_run"
                     clause["notRunReason"] = "db-lane-unmeasured"
         result[key] = clause
@@ -341,18 +345,23 @@ def run_lanes(out_dir: Path, label: str, *, dsn: str | None, container_image: st
         payload = json.loads(json_path.read_text(encoding="utf-8"))
         db, lane = payload.get("db") or {}, payload.get("container") or {}
         violations = payload.get("violations") or []
+        runs = (db.get("counts") or {}).get("runs")
+        # A successful query of an empty ledger supplies no run observations for C1..C4.
+        measured = db.get("measured") is True and type(runs) is int and runs > 0
+        reported_rules = {v["rule"] for v in violations if v.get("rule")}
+        if measured:
+            reported_rules.update(LANE_RULES)
         summary.update({
             "evidenceJson": evidence_ref(json_path),
             "collectorSha256": (payload.get("provenance") or {}).get("collector_sha256"),
-            "db": {"measured": bool(db.get("measured")), "runs": (db.get("counts") or {}).get("runs"),
+            "db": {"measured": measured, "runs": runs,
                    "leases": (db.get("counts") or {}).get("leases")},
             "container": {"measured": bool(lane.get("measured")), "probes": len(lane.get("probes") or []),
                           "reason": lane.get("reason")},
             # Explicit count for EVERY judged rule (0 is a measured zero, never an absence),
             # plus any other rule the collector reported.
             "violationsByRule": {rule: sum(1 for v in violations if v.get("rule") == rule)
-                                 for rule in sorted(set(LANE_RULES) | {v.get("rule") for v in violations
-                                                                       if v.get("rule")})},
+                                 for rule in sorted(reported_rules)},
         })
     return summary
 
