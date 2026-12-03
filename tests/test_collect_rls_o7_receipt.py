@@ -14,7 +14,10 @@ import json
 import os
 import subprocess
 import sys
+import threading
+import time
 from copy import deepcopy
+from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
@@ -101,6 +104,8 @@ def _snapshot() -> dict:
         "observer": {"isSuperuser": True, "bypassRls": False},
         "catalogueSha256": CATALOGUE_SHA,
         "catalogueLatestSha256": CATALOGUE_SHA,
+        "catalogueLocks": {"mode": "ShareLock", "start": sorted(tool.O7_CATALOGUE_LOCKS),
+                           "end": sorted(tool.O7_CATALOGUE_LOCKS)},
         "transactionSha256": TRANSACTION_SHA,
         "tenantGucDefaults": 0,
         "tenants": {"known": 2, "tenantASha256": "3" * 64},
@@ -237,6 +242,16 @@ UNEXERCISED = {
         lambda s: _app(s)["tables"]["public.projects"]["visible"].__setitem__(
             "identity", {"method": "unverifiable", "reason": "ctid denied 42501"}),
         "1 row identities unverifiable"),
+    "a lock timeout recorded as a denial": (
+        lambda s: _kernel(s)["scopeUnset"].__setitem__("inv.tenants", {"denied": "55P03"}),
+        "inv_kernel probes failed instead of being denied: inv.tenants 55P03"),
+    "a statement timeout in a visible probe": (
+        lambda s: _app(s)["tables"]["public.projects"]["visible"].__setitem__("guc_unset", {"denied": "57014"}),
+        "inv_app probes failed instead of being denied: public.projects 57014"),
+    "an invalid-tenant error outside the not-uuid probe": (
+        lambda s: _app(s)["tables"]["public.projects"]["visible"].__setitem__("guc_unknown_tenant",
+                                                                           {"denied": "22P02"}),
+        "inv_app probes failed instead of being denied: public.projects 22P02"),
     "ground truth denied": (
         lambda s: s["observation"]["ground_truth"]["public.settings"].__setitem__("total", {"denied": "42501"}),
         "the owner's ground truth was denied for public.settings"),
@@ -280,6 +295,14 @@ BINDING_REFUSALS = {
     "catalogue changed during the read": (
         lambda r: r["source"].__setitem__("catalogueLatestSha256", "d" * 64),
         "the catalogue changed between the snapshot and the end of the read"),
+    "a catalogue lock released before the end": (
+        lambda r: r["source"]["catalogueLocks"]["end"].remove("pg_auth_members"),
+        "the catalogue was not frozen from the snapshot to the end of the read"),
+    "the catalogue never locked": (
+        lambda r: r["source"]["catalogueLocks"].update({"start": [], "end": []}),
+        "the catalogue was not frozen from the snapshot to the end of the read"),
+    "a weaker lock mode": (lambda r: r["source"]["catalogueLocks"].__setitem__("mode", "AccessShareLock"),
+                           "the catalogue was not frozen from the snapshot to the end of the read"),
     "read committed": (lambda r: r["source"]["database"].__setitem__("transactionIsolation", "read committed"),
                        "REPEATABLE READ, READ ONLY"),
     "read write": (lambda r: r["source"]["database"].__setitem__("transactionReadOnly", "off"),
@@ -485,7 +508,8 @@ def _receipt(snapshot: dict) -> dict:
 def test_real_pg_inv_app_and_inv_kernel_are_measured_in_one_snapshot(o7_db, tmp_path):
     events: list[str] = []
     snapshot = tool.collect_o7_snapshot(o7_db["owner"], o7_db["tenant_a"], on_event=events.append)
-    assert events == ["snapshot-acquired", "reader-measured:inv_app", "reader-measured:inv_kernel"]
+    assert events == ["snapshot-acquired", "reader-started:inv_app", "reader-measured:inv_app",
+                      "reader-started:inv_kernel", "reader-measured:inv_kernel"]
     receipt = _receipt(snapshot)
     row = receipt["observations"]["O7"]
     assert row["status"] == "RECORDED_ONLY", row["reason"]
@@ -563,38 +587,225 @@ def test_real_pg_a_concurrent_commit_splits_the_legacy_report_but_not_the_snapsh
         assert receipt["observation"]["roles"][role]["snapshotSha256"] == {"start": snap, "end": snap}
 
 
+class _Attempt(threading.Thread):
+    """Catalogue statements run from another session, change first and its undo after
+    ``undo_gate``; each statement records the database clock once it has committed."""
+
+    def __init__(self, dsn: str, change: str, undo: str):
+        super().__init__(daemon=True)
+        self.dsn, self.change, self.undo = dsn, change, undo
+        self.pid: int | None = None
+        self.ready = threading.Event()
+        self.undo_gate = threading.Event()
+        self.committed: list = []
+        self.error: BaseException | None = None
+
+    def run(self):
+        import psycopg
+
+        try:
+            with psycopg.connect(self.dsn, autocommit=True) as conn:
+                conn.execute("SET lock_timeout = '120s'")
+                self.pid = conn.info.backend_pid
+                self.ready.set()
+                conn.execute(self.change)
+                self.committed.append(conn.execute("SELECT clock_timestamp()").fetchone()[0])
+                self.undo_gate.wait(60)
+                conn.execute(self.undo)
+                self.committed.append(conn.execute("SELECT clock_timestamp()").fetchone()[0])
+        except BaseException as error:  # noqa: BLE001 - reported by the test
+            self.error = error
+            self.ready.set()
+
+
+def _waits_on_a_lock(dsn: str, pid: int, seconds: float = 10.0) -> bool:
+    import psycopg
+
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            row = conn.execute("SELECT wait_event_type FROM pg_stat_activity WHERE pid = %s", (pid,)).fetchone()
+            if row is not None and row[0] == "Lock":
+                return True
+            time.sleep(0.05)
+    return False
+
+
+def _db_time(value: str) -> datetime:
+    return datetime.strptime(value, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc)
+
+
+TRANSIENT_CHANGES = {
+    # The HOLD at a2a2a466: a privilege granted to inv_kernel while it is probed and
+    # revoked before the read ends left the before/after digests equal.
+    # Tables inv_kernel holds no privilege on, so the REVOKE restores exactly.
+    "inv_kernel-table-grant": ("GRANT SELECT ON public.approvals TO inv_kernel",
+                               "REVOKE SELECT ON public.approvals FROM inv_kernel"),
+    "inv_kernel-column-grant": ("GRANT SELECT (tenant_id) ON public.artifacts TO inv_kernel",
+                                "REVOKE SELECT (tenant_id) ON public.artifacts FROM inv_kernel"),
+    "inv_kernel-bypassrls": ("ALTER ROLE inv_kernel BYPASSRLS", "ALTER ROLE inv_kernel NOBYPASSRLS"),
+    # A membership row inserted and deleted again leaves no tuple behind to compare.
+    "inv_kernel-membership": ("GRANT inv_app TO inv_kernel", "REVOKE inv_app FROM inv_kernel"),
+    "restrictive-policy": ("CREATE POLICY o7_hide ON public.projects AS RESTRICTIVE FOR SELECT TO inv_app "
+                           "USING (false)", "DROP POLICY o7_hide ON public.projects"),
+    "tenant-default": ("ALTER DATABASE {db} SET inv.tenant_id = '00000000-0000-0000-0000-000000000001'",
+                       "ALTER DATABASE {db} RESET inv.tenant_id"),
+}
+
+
 @pytest.mark.postgres
-@pytest.mark.parametrize("change, undo", [
-    ("ALTER ROLE inv_kernel BYPASSRLS", "ALTER ROLE inv_kernel NOBYPASSRLS"),
-    ("ALTER DATABASE {db} SET inv.tenant_id = '00000000-0000-0000-0000-000000000001'",
-     "ALTER DATABASE {db} RESET inv.tenant_id"),
-    ("GRANT SELECT (tenant_id) ON public.tenants TO inv_kernel",
-     "REVOKE SELECT (tenant_id) ON public.tenants FROM inv_kernel"),
-], ids=["role-attribute", "tenant-default", "column-grant"])
-def test_real_pg_a_catalogue_changed_during_the_read_is_refused(o7_db, change, undo):
+@pytest.mark.parametrize("name", sorted(TRANSIENT_CHANGES))
+@pytest.mark.parametrize("at", ["snapshot-acquired", "reader-started:inv_kernel"])
+def test_real_pg_a_transient_catalogue_change_waits_for_the_read(o7_db, name, at):
+    """A change committed and restored while inv_kernel is probed must not reach the
+    evidence: it waits behind the frozen catalogue and commits only after the read.
+    Attempted right after the snapshot too, before the read has locked any table."""
+    import psycopg
     from psycopg import sql
 
-    side = _side(o7_db["owner"])
-    db = side.execute("SELECT current_database()").fetchone()[0]
-    statements = [s.format(db=sql.Identifier(db).as_string(side)) for s in (change, undo)]
-    applied = []
+    with psycopg.connect(o7_db["owner"], autocommit=True) as conn:
+        db = sql.Identifier(conn.execute("SELECT current_database()").fetchone()[0]).as_string(conn)
+    change, undo = (s.format(db=db) for s in TRANSIENT_CHANGES[name])
+    baseline = _receipt(tool.collect_o7_snapshot(o7_db["owner"], o7_db["tenant_a"]))
+    attempt = _Attempt(o7_db["owner"], change, undo)
+    observed = {}
 
-    def change_after_inv_app(name):
-        if name == "reader-measured:inv_app":
-            side.execute(statements[0])
-            applied.append(True)
+    def during(event):
+        if event == at:
+            attempt.start()
+            attempt.ready.wait(10)
+            observed["blocked"] = attempt.pid is not None and _waits_on_a_lock(o7_db["owner"], attempt.pid)
+        elif event == "reader-measured:inv_kernel":
+            attempt.undo_gate.set()
+            deadline = time.monotonic() + 10
+            while len(attempt.committed) < 2 and not _waits_on_a_lock(o7_db["owner"], attempt.pid, 0.2) \
+                    and time.monotonic() < deadline:
+                pass
 
     try:
-        with pytest.raises(tool.O7Unavailable, match="the catalogue changed"):
-            tool.collect_o7_snapshot(o7_db["owner"], o7_db["tenant_a"], on_event=change_after_inv_app)
+        snapshot = tool.collect_o7_snapshot(o7_db["owner"], o7_db["tenant_a"], on_event=during)
     finally:
-        if applied:
-            side.execute(statements[1])
-        side.close()
-    assert applied == [True]
-    # undone, the same database is observable again
+        attempt.undo_gate.set()
+        attempt.join(90)
+    assert attempt.error is None, repr(attempt.error)
+    assert observed["blocked"] is True, "the catalogue change was not held back by the read"
+    receipt = _receipt(snapshot)
+    upper = _db_time(receipt["source"]["databaseUpperBoundAt"])
+    assert len(attempt.committed) == 2 and all(at > upper for at in attempt.committed), (
+        attempt.committed, upper)
+    row = receipt["observations"]["O7"]
+    assert row["status"] == "RECORDED_ONLY", row["reason"]
+    assert receipt["source"]["catalogueLocks"]["end"] == sorted(tool.O7_CATALOGUE_LOCKS)
+    # The evidence is the catalogue of the snapshot, exactly as before the attempt.
+    assert receipt["source"]["catalogueSha256"] == baseline["source"]["catalogueSha256"]
+    for role in ("inv_app", "inv_kernel"):
+        now, before = (dict(r["observation"]["roles"][role]) for r in (receipt, baseline))
+        for report in (now, before):
+            report.pop("snapshotSha256"), report.pop("transactionSha256")
+        assert now == before, role
+    kernel = receipt["observation"]["roles"]["inv_kernel"]
+    assert kernel["bypassrls"] is False and "inv_app" not in kernel["member_of"]
+    assert kernel["tables"]["public.approvals"]["privileges"] == NO_PRIVILEGE
+    assert receipt["source"]["tenantGucDefaults"] == 0
+    tool.validate_o7_receipt(receipt)
+    # and the change really happened, after the read, and was undone exactly
+    after = tool.collect_o7_snapshot(o7_db["owner"], o7_db["tenant_a"])
+    assert after["catalogueSha256"] == baseline["source"]["catalogueSha256"]
+
+
+@pytest.mark.postgres
+def test_real_pg_a_change_written_before_the_read_and_committed_during_it_is_refused(o7_db):
+    """Catalogue writers release the catalogue lock once the row is written, so a GRANT
+    written before the read can commit while inv_kernel is probed.  Its restore is a new
+    write and waits for the read, so the end-of-read digest sees the grant and refuses."""
+    import psycopg
+
+    writer = psycopg.connect(o7_db["owner"])
+    writer.execute("GRANT SELECT ON public.approvals TO inv_kernel")  # written, not committed
+    attempt = _Attempt(o7_db["owner"], "REVOKE SELECT ON public.approvals FROM inv_kernel", "SELECT 1")
+    observed = {}
+
+    def during(event):
+        if event == "reader-started:inv_kernel":
+            writer.commit()
+            attempt.start()
+            attempt.ready.wait(10)
+            observed["restore blocked"] = _waits_on_a_lock(o7_db["owner"], attempt.pid)
+            attempt.undo_gate.set()
+
+    try:
+        with pytest.raises(tool.O7Unavailable, match="the latest committed catalogue differs"):
+            tool.collect_o7_snapshot(o7_db["owner"], o7_db["tenant_a"], on_event=during)
+    finally:
+        writer.rollback()
+        writer.close()
+        attempt.undo_gate.set()
+        if attempt.is_alive() or attempt.ident:
+            attempt.join(90)
+    assert attempt.error is None and observed["restore blocked"] is True
     assert _receipt(tool.collect_o7_snapshot(o7_db["owner"], o7_db["tenant_a"]))["observations"]["O7"][
         "status"] == "RECORDED_ONLY"
+
+
+@pytest.mark.postgres
+def test_real_pg_a_catalogue_writer_holding_its_lock_refuses_the_read(o7_db):
+    import psycopg
+
+    with psycopg.connect(o7_db["owner"]) as writer:
+        writer.execute("ALTER ROLE inv_kernel BYPASSRLS")  # holds pg_authid ROW EXCLUSIVE until commit
+        try:
+            with pytest.raises(tool.O7Unavailable, match=r"the catalogue could not be frozen \(55P03\)"):
+                tool.collect_o7_snapshot(o7_db["owner"], o7_db["tenant_a"], lock_timeout="1s")
+        finally:
+            writer.rollback()
+    assert _receipt(tool.collect_o7_snapshot(o7_db["owner"], o7_db["tenant_a"]))["observations"]["O7"][
+        "status"] == "RECORDED_ONLY"
+
+
+@pytest.mark.postgres
+def test_real_pg_a_table_created_before_the_locks_but_after_the_listing_is_refused(o7_db, monkeypatch):
+    """The tables are listed before the snapshot so they can be locked before it; a table
+    committed in between is in the snapshot but unlocked, so the read is refused."""
+    import psycopg
+
+    freeze = tool._o7_freeze_catalogue
+
+    def late_table(conn, lock_timeout, tables):
+        with psycopg.connect(o7_db["owner"], autocommit=True) as other:
+            other.execute("CREATE TABLE public.o7_late (tenant_id uuid)")
+        return freeze(conn, lock_timeout, tables)
+
+    monkeypatch.setattr(tool, "_o7_freeze_catalogue", late_table)
+    try:
+        with pytest.raises(tool.O7Unavailable, match="the tables changed while the read was locking them"):
+            tool.collect_o7_snapshot(o7_db["owner"], o7_db["tenant_a"])
+    finally:
+        with psycopg.connect(o7_db["owner"], autocommit=True) as other:
+            other.execute("DROP TABLE IF EXISTS public.o7_late")
+
+
+@pytest.mark.postgres
+def test_real_pg_a_bypassrls_observer_that_cannot_lock_the_catalogue_is_refused(o7_db):
+    """BYPASSRLS gives a complete ground truth but not the right to lock the system
+    catalogues, and an unfrozen catalogue is not O7 evidence."""
+    import psycopg
+    from psycopg import sql
+    from psycopg.conninfo import make_conninfo
+
+    observer = "o7_observer_" + uuid4().hex[:12]
+    with psycopg.connect(o7_db["owner"], autocommit=True) as conn:
+        conn.execute(sql.SQL("CREATE ROLE {} NOLOGIN BYPASSRLS").format(sql.Identifier(observer)))
+        conn.execute(sql.SQL("GRANT {} TO current_user").format(sql.Identifier(observer)))
+    try:
+        dsn = make_conninfo(o7_db["owner"], options=f"-c role={observer}")
+        with psycopg.connect(dsn) as conn:
+            assert conn.execute("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user"
+                                ).fetchone() == (False, True)
+        with pytest.raises(tool.O7Unavailable, match=r"the catalogue could not be frozen \(42501\)"):
+            tool.collect_o7_snapshot(dsn, o7_db["tenant_a"])
+    finally:
+        with psycopg.connect(o7_db["owner"], autocommit=True) as conn:
+            conn.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(observer)))
 
 
 @pytest.mark.postgres

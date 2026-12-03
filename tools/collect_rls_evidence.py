@@ -57,10 +57,12 @@ O7 receipt (S08-DB criteria v1.3.1 §3-1, record-only; see the O7 section below)
   python tools/collect_rls_evidence.py --o7 --disposable --out-dir <dir>   # needs INV_TEST_ADMIN_DSN
   python tools/collect_rls_evidence.py --o7-verify <receipt.json>
 measures inv_app and inv_kernel, their role attributes, the catalogue and the owner's ground
-truth inside ONE REPEATABLE READ, READ ONLY snapshot and binds them to the database identity,
+truth inside ONE REPEATABLE READ, READ ONLY snapshot, with the in-scope tables locked in ACCESS
+SHARE and the system catalogues in SHARE mode from before the snapshot to the end of the read, and binds them to the database identity,
 that snapshot and database-clock bounds.  Exit 1: O7 MEASURED_FAIL; 2: unavailable or refused
-(including a catalogue that changed during the read); 3: NOT_OBSERVED or RECORDED_ONLY -- an
-O7 receipt is never MEASURED_PASS and operational O7 remains NOT_OBSERVED.
+(including a catalogue that could not be frozen, which needs a SUPERUSER observer); 3:
+NOT_OBSERVED or RECORDED_ONLY -- an O7 receipt is never MEASURED_PASS and operational O7
+remains NOT_OBSERVED.
 """
 
 from __future__ import annotations
@@ -868,12 +870,29 @@ def disposable_database(admin_dsn: str):
 # second transaction opened while nothing committed; the transaction value does not.
 #
 # Row visibility comes from that MVCC snapshot, but privilege checks
-# (``has_table_privilege``) and the policies the planner applies come from the
-# system caches, which follow the latest committed catalogue.  So the catalogue is
-# digested twice: in the snapshot, and again from a fresh statement after the
-# transaction ends.  If the two differ, a GRANT, policy, RLS flag, role attribute,
-# membership or tenant default committed while the probes ran, and nothing is
-# produced (exit 2).
+# (``has_table_privilege``), role membership and the policies the planner applies
+# come from the system caches, which follow the latest committed catalogue.
+# Comparing a digest before and after the read cannot see a change that is
+# committed and restored while the probes run (a transient GRANT to inv_kernel,
+# then its REVOKE).  So the catalogue is FROZEN instead: before the snapshot
+# exists, the transaction takes ``SHARE`` locks on every system catalogue those
+# checks read (``O7_CATALOGUE_LOCKS``).  Every catalogue writer -- GRANT/REVOKE,
+# ALTER ROLE, role membership, policies, RLS flags, ownership, function bodies,
+# tenant defaults -- opens its catalogue in ``ROW EXCLUSIVE`` mode and therefore
+# waits until the read has ended, and writers already in progress are waited for
+# before the snapshot is taken.  Inside the read the caches can only describe the
+# catalogue the snapshot sees.  Every in-scope table is locked in ACCESS SHARE
+# mode first, so table DDL waits at the table rather than in a lock cycle with the
+# read.  One exception the locks cannot cover: a
+# writer that wrote its catalogue row before the locks (writers release the
+# catalogue lock when the row is written, not at commit) and commits during the
+# read.  Its change cannot then be undone during the read (the undo is a new
+# write, and waits), so it is still present at the end, where a second session
+# digests the latest committed catalogue while the locks are held: any difference
+# from the snapshot's digest refuses the observation.  The held locks are read
+# back from ``pg_locks`` after the snapshot and again before the end.  A lock that cannot be had within
+# ``lock_timeout`` refuses the observation (exit 2); so does an observer that may
+# not take these locks, which in practice means the observer must be SUPERUSER.
 #
 # The O7 row is record-only: MEASURED_FAIL on any observed violation, NOT_OBSERVED
 # when a required reader or real rows of two tenants are missing, RECORDED_ONLY
@@ -913,8 +932,8 @@ _O7_PROVENANCE_KEYS = frozenset({
 _O7_SOURCE_KEYS = frozenset({
     "kind", "targetClass", "dsnEnvironment", "snapshotLowerBoundAt", "databaseUpperBoundAt",
     "sourceStartedAt", "sourceFinishedAt", "database", "observer", "readers", "catalogueSha256",
-    "catalogueLatestSha256", "tenantGucDefaults", "tenants", "baseline", "transactionSha256",
-    "inputBindingSha256",
+    "catalogueLatestSha256", "catalogueLocks", "tenantGucDefaults", "tenants", "baseline",
+    "transactionSha256", "inputBindingSha256",
 })
 _O7_DATABASE_KEYS = frozenset({
     "databaseIdentitySha256", "databaseNameSha256", "systemIdentifierObserved", "databaseOid",
@@ -932,8 +951,10 @@ _O7_ROW_KEYS = frozenset({
 })
 
 #: Everything that decides what a reader may see, read as one JSON text.  Read once in the
-#: snapshot and once after it; any difference means the probes ran against a catalogue the
-#: snapshot does not describe.  ``pg_db_role_setting`` is included because a default
+#: snapshot and once by a second session at the end of the read; any difference means the
+#: probes ran against a catalogue the snapshot does not describe.  Policy expressions are
+#: digested as their stored node trees, not through ``pg_get_expr``, which locks the table
+#: and could queue the end-of-read digest behind a waiting DDL statement.  ``pg_db_role_setting`` is included because a default
 #: ``inv.tenant_id`` would scope a session that never chose a tenant.
 O7_CATALOGUE_SQL = """
 SELECT json_build_object(
@@ -963,8 +984,7 @@ SELECT json_build_object(
                  WHERE n.nspname = ANY(%(schemas)s) AND c.relkind IN ('r', 'p', 'v', 'm', 'f')),
   'policies', (SELECT coalesce(json_agg(json_build_array(
                         p.polrelid::regclass::text, p.polname, p.polcmd::text, p.polpermissive,
-                        p.polroles::text, pg_catalog.pg_get_expr(p.polqual, p.polrelid),
-                        pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid))
+                        p.polroles::text, p.polqual::text, p.polwithcheck::text)
                       ORDER BY p.polrelid::regclass::text, p.polname), '[]'::json)
                  FROM pg_catalog.pg_policy p JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
                  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
@@ -976,6 +996,26 @@ SELECT json_build_object(
                  WHERE n.nspname = ANY(%(schemas)s) AND p.prosecdef)
 )::text
 """
+
+#: The system catalogues privilege checks, role membership and RLS read.  ``SHARE`` mode
+#: conflicts with the ``ROW EXCLUSIVE`` lock every catalogue writer takes, and with nothing
+#: a reader takes, so the catalogue cannot change while the O7 read runs.
+O7_CATALOGUE_LOCKS = (
+    "pg_attribute", "pg_auth_members", "pg_authid", "pg_class", "pg_db_role_setting",
+    "pg_inherits", "pg_namespace", "pg_policy", "pg_proc",
+)
+O7_LOCK_MODE = "ShareLock"
+O7_HELD_LOCKS_SQL = """
+SELECT coalesce(array_agg(c.relname::text ORDER BY c.relname), '{}')
+  FROM pg_catalog.pg_locks l JOIN pg_catalog.pg_class c ON c.oid = l.relation
+ WHERE l.pid = pg_backend_pid() AND l.locktype = 'relation' AND l.granted
+   AND l.mode = %s AND c.relnamespace = 'pg_catalog'::regnamespace
+"""
+#: Denials an O7 probe can meet on a healthy database: no privilege, and the
+#: deliberately invalid tenant of the ``guc_not_uuid`` probe.  Any other error
+#: (a lock or statement timeout, say) is a probe that did not run, never 0 rows.
+O7_PRIVILEGE_DENIAL = "42501"
+O7_NOT_UUID_DENIAL = "22P02"
 
 O7_TENANT_DEFAULTS_SQL = """
 SELECT count(*) FROM pg_catalog.pg_db_role_setting s, unnest(s.setconfig) AS c(item)
@@ -1049,11 +1089,51 @@ def _o7_scope_unset(conn, role: str, tables: list[dict]) -> tuple[dict, bool]:
     return cells, value not in (None, "")
 
 
-def collect_o7_snapshot(dsn: str, tenant_a: str | None = None, *, on_event=None) -> dict:
+def _o7_freeze_catalogue(conn, lock_timeout: str, tables: list[tuple[str, str]]) -> None:
+    """Take the table and catalogue locks before any query, so before the snapshot exists.
+
+    ``LOCK`` and ``SET`` take no snapshot, so the first query after this acquires one
+    that already contains every catalogue change committed before the locks.  The
+    tables are locked first, in ``ACCESS SHARE`` mode: DDL on a table (``CREATE POLICY``,
+    ``ALTER TABLE``) locks the table before it writes the catalogue, so it now waits at
+    the table holding no catalogue lock, instead of holding the table while waiting for
+    a catalogue the read has frozen -- a cycle the read would close by reading the
+    table.  ``SHARE`` is stronger than a read-only transaction allows, so the
+    transaction is declared READ ONLY only after the locks are held (lowering to
+    read-only is always allowed).
+    """
+    import psycopg
+    from psycopg import sql
+
+    conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+    conn.execute(sql.SQL("SET LOCAL lock_timeout = {}").format(sql.Literal(lock_timeout)))
+    try:
+        if tables:
+            conn.execute(sql.SQL("LOCK TABLE {} IN ACCESS SHARE MODE").format(
+                sql.SQL(", ").join(sql.Identifier(schema, name) for schema, name in tables)))
+        conn.execute(sql.SQL("LOCK TABLE {} IN SHARE MODE").format(
+            sql.SQL(", ").join(sql.Identifier("pg_catalog", name) for name in O7_CATALOGUE_LOCKS)))
+    except (psycopg.errors.LockNotAvailable, psycopg.errors.InsufficientPrivilege,
+            psycopg.errors.DeadlockDetected, psycopg.errors.UndefinedTable) as error:
+        raise O7Unavailable(
+            f"the catalogue could not be frozen ({error.sqlstate}): a writer held a table or catalogue "
+            "past lock_timeout or in a cycle, a table was dropped, or the observer may not lock "
+            "the system catalogues"
+        ) from error
+    conn.execute("SET TRANSACTION READ ONLY")
+
+
+def _o7_held_locks(conn) -> list[str]:
+    return list(conn.execute(O7_HELD_LOCKS_SQL, (O7_LOCK_MODE,)).fetchone()[0])
+
+
+def collect_o7_snapshot(dsn: str, tenant_a: str | None = None, *, on_event=None,
+                        lock_timeout: str = "10s") -> dict:
     """Make the O7 observation inside one REPEATABLE READ snapshot.  Raises on failure.
 
-    ``on_event(name)`` is called at ``snapshot-acquired`` and after each reader as
-    ``reader-measured:<role>``; tests use it to commit concurrent changes.
+    ``on_event(name)`` is called at ``snapshot-acquired``, and as ``reader-started:<role>``
+    and ``reader-measured:<role>`` around each reader; tests use it to attempt concurrent
+    commits.
     """
     import psycopg
     from psycopg.rows import dict_row
@@ -1061,16 +1141,21 @@ def collect_o7_snapshot(dsn: str, tenant_a: str | None = None, *, on_event=None)
     oe = _o7_oe()
     notify = on_event or (lambda _name: None)
     random_tenant = str(uuid.uuid4())
-    with psycopg.connect(oe.normalise_dsn(dsn), autocommit=True) as conn:
+    with psycopg.connect(oe.normalise_dsn(dsn), autocommit=True) as conn, \
+            psycopg.connect(oe.normalise_dsn(dsn), autocommit=True) as latest:
         catalogue = conn.cursor(row_factory=dict_row)
         # Database clock before the snapshot exists: this autocommit statement has
         # returned before the transaction below begins.
         lower_bound = conn.execute("SELECT clock_timestamp()").fetchone()[0]
+        # The tables to lock, listed before the snapshot by the second session; the
+        # snapshot's own list must agree, or a table appeared or went in between.
+        locked_tables = [(r[0], r[1]) for r in latest.execute(TABLE_QUERY, (list(SCHEMAS),)).fetchall()]
         conn.autocommit = False
-        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        _o7_freeze_catalogue(conn, lock_timeout, locked_tables)
         conn.execute("SET LOCAL statement_timeout = '30s'")
         identity = oe.database_identity(catalogue)  # first query: acquires the snapshot
         transaction_sha = _o7_sha(conn.execute(O7_TRANSACTION_SQL).fetchone()[1])
+        locks_at_start = _o7_held_locks(conn)
         notify("snapshot-acquired")
         observer = catalogue.execute(
             "SELECT rolsuper, rolbypassrls FROM pg_catalog.pg_roles WHERE rolname = current_user"
@@ -1088,12 +1173,15 @@ def collect_o7_snapshot(dsn: str, tenant_a: str | None = None, *, on_event=None)
         if tenant_a is None and tenants:
             tenant_a = tenants[0]
         tables = catalogue.execute(TABLE_QUERY, (list(SCHEMAS),)).fetchall()
+        if [(t["schema"], t["name"]) for t in tables] != locked_tables:
+            raise O7Unavailable("the tables changed while the read was locking them")
         policies = catalogue.execute(POLICY_QUERY, (list(SCHEMAS),)).fetchall()
         functions = catalogue.execute(FUNCTION_QUERY, (list(SCHEMAS),)).fetchall()
         truth = {f"{t['schema']}.{t['name']}": _ground_truth(conn, t, tenant_a) for t in tables}
 
         readers: dict = {}
         for role in O7_REQUIRED_READERS:
+            notify(f"reader-started:{role}")
             attrs = catalogue.execute(ROLE_QUERY, (role,)).fetchone()
             if attrs is None:
                 readers[role] = {"present": False}
@@ -1132,17 +1220,22 @@ def collect_o7_snapshot(dsn: str, tenant_a: str | None = None, *, on_event=None)
             report["transactionSha256"] = {"start": start[1], "end": end[1]}
             readers[role] = report
             notify(f"reader-measured:{role}")
+        locks_at_end = _o7_held_locks(conn)
+        # The latest committed catalogue, read by a second session while the locks are
+        # still held: with nothing able to commit, it must be the snapshot's catalogue.
+        latest_text = latest.execute(O7_CATALOGUE_SQL, {"schemas": list(SCHEMAS)}).fetchone()[0]
         upper_bound = conn.execute("SELECT clock_timestamp()").fetchone()[0]
         conn.rollback()
-        conn.autocommit = True
-        latest_text = conn.execute(O7_CATALOGUE_SQL, {"schemas": list(SCHEMAS)}).fetchone()[0]
 
     catalogue_sha, latest_sha = _o7_sha(catalogue_text), _o7_sha(latest_text)
     if catalogue_sha != latest_sha:
         raise O7Unavailable(
-            "the catalogue changed between the snapshot and the end of the read: privilege checks and "
-            "policies follow the latest catalogue, so these probes do not describe the snapshot"
+            "the latest committed catalogue differs from the snapshot's while the read held it: privilege "
+            "checks and policies follow the latest catalogue, so these probes do not describe the snapshot"
         )
+    expected_locks = sorted(O7_CATALOGUE_LOCKS)
+    if locks_at_start != expected_locks or locks_at_end != expected_locks:
+        raise O7Unavailable("the catalogue locks were not held from the snapshot to the end of the read")
     return {
         "snapshotLowerBoundAt": _o7_utc(lower_bound),
         "databaseUpperBoundAt": _o7_utc(upper_bound),
@@ -1150,6 +1243,7 @@ def collect_o7_snapshot(dsn: str, tenant_a: str | None = None, *, on_event=None)
         "observer": {"isSuperuser": bool(observer["rolsuper"]), "bypassRls": bool(observer["rolbypassrls"])},
         "catalogueSha256": catalogue_sha,
         "catalogueLatestSha256": latest_sha,
+        "catalogueLocks": {"mode": O7_LOCK_MODE, "start": locks_at_start, "end": locks_at_end},
         "transactionSha256": transaction_sha,
         "tenantGucDefaults": tenant_defaults,
         "tenants": {"known": len(tenants),
@@ -1220,6 +1314,17 @@ def o7_outcome(observation: dict, *, target_class: str, tenant_guc_defaults: int
                 f"{role} sees {sum(leaked.values())} rows with {TENANT_GUC} unset in "
                 f"{len(leaked)} tenant-scoped tables: {', '.join(sorted(leaked))}"
             )
+        failed_probes = sorted(
+            {f"{table} {cell['denied']}" for table, cell in report["scopeUnset"].items()
+             if isinstance(cell, dict) and cell.get("denied") not in (None, O7_PRIVILEGE_DENIAL)}
+            | {f"{table} {cell['denied']}" for table, entry in report["tables"].items()
+               for key, cell in entry.get("visible", {}).items()
+               if key.startswith("guc_") and isinstance(cell, dict) and "denied" in cell
+               and cell["denied"] not in (O7_PRIVILEGE_DENIAL,
+                                          O7_NOT_UUID_DENIAL if key == "guc_not_uuid" else None)}
+        )
+        if failed_probes:
+            unexercised.append(f"{role} probes failed instead of being denied: {', '.join(failed_probes)}")
         count = 0
         for table, entry in report["tables"].items():
             scope_cell = report["scopeUnset"].get(table)
@@ -1343,6 +1448,7 @@ def build_o7_receipt(snapshot: dict, *, provenance: dict, target_class: str, dsn
             "readers": list(O7_REQUIRED_READERS),
             "catalogueSha256": snapshot["catalogueSha256"],
             "catalogueLatestSha256": snapshot["catalogueLatestSha256"],
+            "catalogueLocks": json.loads(json.dumps(snapshot["catalogueLocks"])),
             "transactionSha256": snapshot["transactionSha256"],
             "tenantGucDefaults": snapshot["tenantGucDefaults"],
             "tenants": dict(snapshot["tenants"]),
@@ -1414,6 +1520,9 @@ def validate_o7_receipt(receipt: dict) -> None:
             raise ValueError(f"source.{key} must be a 64-hex SHA-256")
     if source["catalogueSha256"] != source["catalogueLatestSha256"]:
         raise ValueError("the catalogue changed between the snapshot and the end of the read")
+    expected_locks = sorted(O7_CATALOGUE_LOCKS)
+    if source["catalogueLocks"] != {"mode": O7_LOCK_MODE, "start": expected_locks, "end": expected_locks}:
+        raise ValueError("the catalogue was not frozen from the snapshot to the end of the read")
     if type(source["tenantGucDefaults"]) is not int or source["tenantGucDefaults"] < 0:
         raise ValueError("source.tenantGucDefaults must be a non-negative integer")
     tenants = _o7_keys(source["tenants"], frozenset({"known", "tenantASha256"}), "source.tenants")
