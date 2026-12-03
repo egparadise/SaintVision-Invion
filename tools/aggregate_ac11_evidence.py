@@ -44,7 +44,7 @@ ALLOWLIST_CANONICAL_SHA256 = "ad3463a52b7a5d8eb202b126356eaca5928834de816647d978
 SCAN_ALLOWLIST_REPO_PATH = (
     "docs/vault/30_Development/Evidence/s11-security-dependency-sast-allowlist-v1.json"
 )
-SCAN_ALLOWLIST_BLOB = "e00212bf3c1f5c772a2e023a49fbafb2839eb5b7"
+SCAN_ALLOWLIST_BLOB = "7a926a8ef1c2ebc51f983f5db41af54b5e0fb0d0"
 #: The importer that may write this axis's envelopes, pinned by path here and by blob in
 #: the reviewed allowlist above (#313 F-R3).
 SECURITY_IMPORTER_REPO_PATH = "tools/import_ac11_security_scan.py"
