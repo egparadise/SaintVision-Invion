@@ -51,6 +51,16 @@ Rerun (values not recorded here):
   python tools/collect_rls_evidence.py --disposable --out-dir <dir>   # needs INV_TEST_ADMIN_DSN
 Exit 0: PASS; 1: violations; 2: observation unavailable; 3: UNMEASURED (no violation but
 at least one row identity could not be verified).
+
+O7 receipt (S08-DB criteria v1.3.1 §3-1, record-only; see the O7 section below):
+  INV_AUDIT_DSN=<owner dsn> python tools/collect_rls_evidence.py --o7 --out-dir <dir>
+  python tools/collect_rls_evidence.py --o7 --disposable --out-dir <dir>   # needs INV_TEST_ADMIN_DSN
+  python tools/collect_rls_evidence.py --o7-verify <receipt.json>
+measures inv_app and inv_kernel, their role attributes, the catalogue and the owner's ground
+truth inside ONE REPEATABLE READ, READ ONLY snapshot and binds them to the database identity,
+that snapshot and database-clock bounds.  Exit 1: O7 MEASURED_FAIL; 2: unavailable or refused
+(including a catalogue that changed during the read); 3: NOT_OBSERVED or RECORDED_ONLY -- an
+O7 receipt is never MEASURED_PASS and operational O7 remains NOT_OBSERVED.
 """
 
 from __future__ import annotations
@@ -60,6 +70,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import uuid
@@ -67,6 +78,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 BASELINE_PATH = Path(__file__).with_name("rls-boundary-baseline.json")
+DEFAULT_OUT_DIR = REPO_ROOT / "docs/vault/30_Development/Evidence/rls-boundary"
 #: The audit roles remain measured even though neither is an application login.
 #: 0067 revokes the dormant reader boundary, and keeping the role in the measured
 #: population makes any later privilege, membership or login drift observable.
@@ -835,6 +847,786 @@ def disposable_database(admin_dsn: str):
     return _cm()
 
 
+# ---------------------------------------------------------------------------
+# O7 producer (S04-DB/S08-DB criteria v1.3.1 §3-1): one snapshot for everything
+# ---------------------------------------------------------------------------
+#
+# ``collect`` above reads the catalogue and the ground truth in one transaction and
+# then every (role, table) probe in a transaction of its own, so a row committed in
+# between can appear in a probe but not in the truth it is compared with, and the
+# report names no database snapshot at all.  That is why the S04/S08 collector pins
+# O7 as "collect_rls_evidence output is not bound to this snapshot".
+#
+# ``collect_o7_snapshot`` makes the whole O7 observation inside ONE
+# ``REPEATABLE READ, READ ONLY`` transaction on one connection: database identity
+# (which acquires the snapshot), role attributes, the catalogue digest, the
+# owner's ground truth and, under ``SET LOCAL ROLE``, every probe of every required
+# reader.  Each reader records, as itself, ``txid_current_snapshot()`` and the
+# transaction (its start timestamp ``now()`` and backend) before and after its
+# probes, and the receipt is refused unless all of them equal the snapshot and the
+# transaction of the identity read.  Equal snapshot text alone would also match a
+# second transaction opened while nothing committed; the transaction value does not.
+#
+# Row visibility comes from that MVCC snapshot, but privilege checks
+# (``has_table_privilege``) and the policies the planner applies come from the
+# system caches, which follow the latest committed catalogue.  So the catalogue is
+# digested twice: in the snapshot, and again from a fresh statement after the
+# transaction ends.  If the two differ, a GRANT, policy, RLS flag, role attribute,
+# membership or tenant default committed while the probes ran, and nothing is
+# produced (exit 2).
+#
+# The O7 row is record-only: MEASURED_FAIL on any observed violation, NOT_OBSERVED
+# when a required reader or real rows of two tenants are missing, RECORDED_ONLY
+# when both readers are closed over real rows of this snapshot.  It is never
+# MEASURED_PASS, because no operational target is registered; operational O7
+# remains NOT_OBSERVED.  Older collector outputs carry no database identity or
+# snapshot and are classified, never re-scored (``check_o7_input``).
+
+O7_SCHEMA_VERSION = "s08-o7-rls-receipt:1"
+O7_TASK_IDS = ["S08-DB"]
+O7_CRITERIA = {
+    "version": "1.3.1",
+    "sourceHead": "1efda4ed328599b8ca4165c6f5aaf7fbe21ca303",
+    "path": "docs/vault/30_Development/S04-DB_S08-DB_운영_판정_기준.md",
+}
+#: The readers the O7 threshold names: inv_app and inv_kernel VIOLATIONS 0.
+O7_REQUIRED_READERS = ("inv_app", "inv_kernel")
+O7_REQUIRED_OBSERVATIONS = ("O7",)
+O7_SOURCE_KIND = "postgresql-o7-rls-single-snapshot"
+#: ``disposable_fixture``: a database this tool created and drops.  Anything else is an
+#: ``unregistered_target`` -- no operational database is registered for O7 yet.
+O7_TARGET_CLASSES = ("disposable_fixture", "unregistered_target")
+O7_OPERATIONAL_STATUS = "NOT_OBSERVED"
+O7_ROW_STATUSES = ("MEASURED_FAIL", "NOT_OBSERVED", "RECORDED_ONLY")
+O7_MICROSECOND_UTC = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z$")
+O7_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+O7_LABEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+O7_BRANCH = re.compile(r"^[A-Za-z0-9._/@()-]{1,200}$")
+
+_O7_TOP_KEYS = frozenset({
+    "schemaVersion", "taskIds", "criteria", "acceptanceClaim", "verdict", "doneEvidence",
+    "codeSha", "provenance", "source", "observation", "observations",
+})
+_O7_PROVENANCE_KEYS = frozenset({
+    "branch", "workingTreeClean", "contentClean", "executor", "collectorSha256", "baselineSha256",
+})
+_O7_SOURCE_KEYS = frozenset({
+    "kind", "targetClass", "dsnEnvironment", "snapshotLowerBoundAt", "databaseUpperBoundAt",
+    "sourceStartedAt", "sourceFinishedAt", "database", "observer", "readers", "catalogueSha256",
+    "catalogueLatestSha256", "tenantGucDefaults", "tenants", "baseline", "transactionSha256",
+    "inputBindingSha256",
+})
+_O7_DATABASE_KEYS = frozenset({
+    "databaseIdentitySha256", "databaseNameSha256", "systemIdentifierObserved", "databaseOid",
+    "serverVersionNum", "migrationHead", "transactionIsolation", "transactionReadOnly",
+    "snapshotSha256", "observedAt",
+})
+_O7_OBSERVATION_KEYS = frozenset({"schemas", "table_census", "ground_truth", "roles", "definer_functions"})
+_O7_READER_KEYS = frozenset({
+    "present", "superuser", "bypassrls", "login", "inherit", "member_of", "granted_to",
+    "tables", "functions", "snapshotSha256", "transactionSha256", "scopeUnset", "scopeUnsetValueSet",
+})
+_O7_ROW_KEYS = frozenset({
+    "status", "reason", "recordOnly", "targetClass", "operationalStatus", "readers", "metrics",
+    "violations", "accepted", "unmeasured", "mismatches",
+})
+
+#: Everything that decides what a reader may see, read as one JSON text.  Read once in the
+#: snapshot and once after it; any difference means the probes ran against a catalogue the
+#: snapshot does not describe.  ``pg_db_role_setting`` is included because a default
+#: ``inv.tenant_id`` would scope a session that never chose a tenant.
+O7_CATALOGUE_SQL = """
+SELECT json_build_object(
+  'roles', (SELECT coalesce(json_agg(json_build_array(r.rolname, r.rolsuper, r.rolbypassrls,
+                                     r.rolinherit, r.rolcanlogin) ORDER BY r.rolname), '[]'::json)
+              FROM pg_catalog.pg_roles r),
+  'memberships', (SELECT coalesce(json_agg(to_jsonb(m) - 'oid'
+                                           ORDER BY m.roleid, m.member, m.grantor), '[]'::json)
+                    FROM pg_catalog.pg_auth_members m),
+  'settings', (SELECT coalesce(json_agg(json_build_array(s.setdatabase, s.setrole, s.setconfig)
+                                        ORDER BY s.setdatabase, s.setrole), '[]'::json)
+                 FROM pg_catalog.pg_db_role_setting s),
+  'namespaces', (SELECT coalesce(json_agg(json_build_array(n.nspname, n.nspowner, n.nspacl::text)
+                                          ORDER BY n.nspname), '[]'::json)
+                   FROM pg_catalog.pg_namespace n WHERE n.nspname = ANY(%(schemas)s)),
+  'relations', (SELECT coalesce(json_agg(json_build_array(
+                         n.nspname, c.relname, c.relkind::text, c.relowner, c.relrowsecurity,
+                         c.relforcerowsecurity, c.relacl::text,
+                         EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a WHERE a.attrelid = c.oid
+                                 AND a.attname = 'tenant_id' AND NOT a.attisdropped),
+                         (SELECT coalesce(json_agg(json_build_array(a.attname, a.attacl::text)
+                                                   ORDER BY a.attnum), '[]'::json)
+                            FROM pg_catalog.pg_attribute a
+                           WHERE a.attrelid = c.oid AND a.attacl IS NOT NULL))
+                       ORDER BY n.nspname, c.relname), '[]'::json)
+                  FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                 WHERE n.nspname = ANY(%(schemas)s) AND c.relkind IN ('r', 'p', 'v', 'm', 'f')),
+  'policies', (SELECT coalesce(json_agg(json_build_array(
+                        p.polrelid::regclass::text, p.polname, p.polcmd::text, p.polpermissive,
+                        p.polroles::text, pg_catalog.pg_get_expr(p.polqual, p.polrelid),
+                        pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid))
+                      ORDER BY p.polrelid::regclass::text, p.polname), '[]'::json)
+                 FROM pg_catalog.pg_policy p JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
+                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = ANY(%(schemas)s)),
+  'functions', (SELECT coalesce(json_agg(json_build_array(
+                         p.oid::regprocedure::text, p.proowner, p.proacl::text, p.proconfig)
+                       ORDER BY p.oid::regprocedure::text), '[]'::json)
+                  FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+                 WHERE n.nspname = ANY(%(schemas)s) AND p.prosecdef)
+)::text
+"""
+
+O7_TENANT_DEFAULTS_SQL = """
+SELECT count(*) FROM pg_catalog.pg_db_role_setting s, unnest(s.setconfig) AS c(item)
+ WHERE split_part(c.item, '=', 1) = %s
+"""
+
+
+class O7Unavailable(RuntimeError):
+    """The single-snapshot O7 observation could not be made truthfully (exit 2)."""
+
+
+def _o7_oe():
+    """``tools/operational_evidence.py``: the shared skeleton, used read-only."""
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    from tools import operational_evidence
+
+    return operational_evidence
+
+
+def _o7_utc(value: dt.datetime) -> str:
+    if value.tzinfo is None:
+        raise ValueError("timestamp must be timezone-aware")
+    return value.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _o7_parse(value: object, label: str) -> dt.datetime:
+    if type(value) is not str or not O7_MICROSECOND_UTC.fullmatch(value):
+        raise ValueError(f"{label} must be a UTC microsecond timestamp")
+    return dt.datetime.strptime(value, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=dt.timezone.utc)
+
+
+def _o7_sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _o7_canonical_sha(value: object) -> str:
+    return _o7_sha(json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False))
+
+
+O7_TRANSACTION_SQL = "SELECT txid_current_snapshot()::text, now()::text || '|' || pg_backend_pid()::text"
+
+
+def _o7_reader_snapshot(conn, role: str) -> tuple[str, str]:
+    """(snapshot, transaction) read *as the reader*, each hashed."""
+    from psycopg import sql
+
+    conn.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(role)))
+    snapshot, transaction = conn.execute(O7_TRANSACTION_SQL).fetchone()
+    conn.execute("RESET ROLE")
+    return _o7_sha(snapshot), _o7_sha(transaction)
+
+
+def _o7_scope_unset(conn, role: str, tables: list[dict]) -> tuple[dict, bool]:
+    """Rows the reader sees in EVERY tenant-scoped table with no tenant chosen.
+
+    E3 only judges tables the role may read; the O7 threshold names every
+    ``has_tenant_id`` table, so each one is probed and a denial is recorded as such.
+    Returns (cells, whether ``inv.tenant_id`` still held a value after ``RESET``).
+    """
+    from psycopg import sql
+
+    conn.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(role)))
+    conn.execute(f"RESET {TENANT_GUC}")
+    value = conn.execute("SELECT current_setting(%s, true)", (TENANT_GUC,)).fetchone()[0]
+    cells = {
+        f"{t['schema']}.{t['name']}": _count(conn, t["schema"], t["name"])
+        for t in tables if t["has_tenant_id"]
+    }
+    conn.execute("RESET ROLE")
+    return cells, value not in (None, "")
+
+
+def collect_o7_snapshot(dsn: str, tenant_a: str | None = None, *, on_event=None) -> dict:
+    """Make the O7 observation inside one REPEATABLE READ snapshot.  Raises on failure.
+
+    ``on_event(name)`` is called at ``snapshot-acquired`` and after each reader as
+    ``reader-measured:<role>``; tests use it to commit concurrent changes.
+    """
+    import psycopg
+    from psycopg.rows import dict_row
+
+    oe = _o7_oe()
+    notify = on_event or (lambda _name: None)
+    random_tenant = str(uuid.uuid4())
+    with psycopg.connect(oe.normalise_dsn(dsn), autocommit=True) as conn:
+        catalogue = conn.cursor(row_factory=dict_row)
+        # Database clock before the snapshot exists: this autocommit statement has
+        # returned before the transaction below begins.
+        lower_bound = conn.execute("SELECT clock_timestamp()").fetchone()[0]
+        conn.autocommit = False
+        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        conn.execute("SET LOCAL statement_timeout = '30s'")
+        identity = oe.database_identity(catalogue)  # first query: acquires the snapshot
+        transaction_sha = _o7_sha(conn.execute(O7_TRANSACTION_SQL).fetchone()[1])
+        notify("snapshot-acquired")
+        observer = catalogue.execute(
+            "SELECT rolsuper, rolbypassrls FROM pg_catalog.pg_roles WHERE rolname = current_user"
+        ).fetchone()
+        if not (observer["rolsuper"] or observer["rolbypassrls"]):
+            raise O7Unavailable("the observer must be SUPERUSER or BYPASSRLS: ground truth would be RLS-filtered")
+        catalogue_text = conn.execute(O7_CATALOGUE_SQL, {"schemas": list(SCHEMAS)}).fetchone()[0]
+        tenant_defaults = int(conn.execute(O7_TENANT_DEFAULTS_SQL, (TENANT_GUC,)).fetchone()[0])
+        try:
+            with conn.transaction():
+                tenants = [r[0] for r in conn.execute(
+                    "SELECT tenant_id::text FROM inv.tenants ORDER BY tenant_id").fetchall()]
+        except psycopg.Error as error:
+            raise O7Unavailable("inv.tenants is unreadable") from error
+        if tenant_a is None and tenants:
+            tenant_a = tenants[0]
+        tables = catalogue.execute(TABLE_QUERY, (list(SCHEMAS),)).fetchall()
+        policies = catalogue.execute(POLICY_QUERY, (list(SCHEMAS),)).fetchall()
+        functions = catalogue.execute(FUNCTION_QUERY, (list(SCHEMAS),)).fetchall()
+        truth = {f"{t['schema']}.{t['name']}": _ground_truth(conn, t, tenant_a) for t in tables}
+
+        readers: dict = {}
+        for role in O7_REQUIRED_READERS:
+            attrs = catalogue.execute(ROLE_QUERY, (role,)).fetchone()
+            if attrs is None:
+                readers[role] = {"present": False}
+                notify(f"reader-measured:{role}")
+                continue
+            start = _o7_reader_snapshot(conn, role)
+            report = {
+                "present": True,
+                "superuser": attrs["rolsuper"], "bypassrls": attrs["rolbypassrls"],
+                "login": attrs["rolcanlogin"], "inherit": attrs["rolinherit"],
+                "member_of": list(attrs["member_of"]), "granted_to": list(attrs["granted_to"]),
+                "tables": {}, "functions": {},
+            }
+            for table in tables:
+                key = f"{table['schema']}.{table['name']}"
+                entry = {
+                    "tenant_scoped": table["has_tenant_id"],
+                    "rls_enabled": table["relrowsecurity"], "rls_forced": table["relforcerowsecurity"],
+                    "privileges": _privileges(conn, role, table),
+                    "policies": _policies_for(policies, role, table),
+                }
+                if entry["privileges"]["select"] is not None:
+                    with conn.transaction():  # a savepoint: same snapshot, nothing kept
+                        entry["visible"] = _visibility(conn, role, table, tenant_a, random_tenant)
+                        raise psycopg.Rollback
+                report["tables"][key] = entry
+            with conn.transaction():
+                report["scopeUnset"], report["scopeUnsetValueSet"] = _o7_scope_unset(conn, role, tables)
+                raise psycopg.Rollback
+            for fn in functions:
+                sig = f"{fn['schema']}.{fn['name']}({fn['argtypes']})"
+                execute = conn.execute("SELECT has_function_privilege(%s, %s, 'EXECUTE')", (role, sig)).fetchone()[0]
+                report["functions"][sig] = {"execute": bool(execute)}
+            end = _o7_reader_snapshot(conn, role)
+            report["snapshotSha256"] = {"start": start[0], "end": end[0]}
+            report["transactionSha256"] = {"start": start[1], "end": end[1]}
+            readers[role] = report
+            notify(f"reader-measured:{role}")
+        upper_bound = conn.execute("SELECT clock_timestamp()").fetchone()[0]
+        conn.rollback()
+        conn.autocommit = True
+        latest_text = conn.execute(O7_CATALOGUE_SQL, {"schemas": list(SCHEMAS)}).fetchone()[0]
+
+    catalogue_sha, latest_sha = _o7_sha(catalogue_text), _o7_sha(latest_text)
+    if catalogue_sha != latest_sha:
+        raise O7Unavailable(
+            "the catalogue changed between the snapshot and the end of the read: privilege checks and "
+            "policies follow the latest catalogue, so these probes do not describe the snapshot"
+        )
+    return {
+        "snapshotLowerBoundAt": _o7_utc(lower_bound),
+        "databaseUpperBoundAt": _o7_utc(upper_bound),
+        "database": identity,
+        "observer": {"isSuperuser": bool(observer["rolsuper"]), "bypassRls": bool(observer["rolbypassrls"])},
+        "catalogueSha256": catalogue_sha,
+        "catalogueLatestSha256": latest_sha,
+        "transactionSha256": transaction_sha,
+        "tenantGucDefaults": tenant_defaults,
+        "tenants": {"known": len(tenants),
+                    "tenantASha256": _o7_sha(tenant_a) if tenant_a is not None else None},
+        "observation": {
+            "schemas": list(SCHEMAS),
+            "table_census": {
+                "schemas": list(SCHEMAS), "count": len(truth),
+                "sha256": hashlib.sha256("\n".join(sorted(truth)).encode("utf-8")).hexdigest(),
+                "tables": sorted(truth),
+            },
+            "ground_truth": truth,
+            "roles": readers,
+            "definer_functions": {
+                f"{fn['schema']}.{fn['name']}({fn['argtypes']})": {
+                    "owner": fn["owner"], "config": list(fn["proconfig"] or []),
+                    "execute_grants": list(fn["execute_grants"]),
+                }
+                for fn in functions
+            },
+        },
+    }
+
+
+def _o7_rows(cell: object) -> int:
+    return int(cell.get("rows", 0)) if isinstance(cell, dict) else 0
+
+
+def _o7_leaks(entry: dict, scope_unset: object) -> list[str]:
+    """Observed row leaks of one (reader, table), from the rows themselves."""
+    vis = entry.get("visible", {})
+    leaks = []
+    if _o7_rows(scope_unset) > 0:
+        leaks.append(f"{_o7_rows(scope_unset)} rows with {TENANT_GUC} unset")
+    if _o7_rows(vis.get("guc_tenant_a_foreign_rows")) > 0:
+        leaks.append(f"{_o7_rows(vis['guc_tenant_a_foreign_rows'])} rows of other tenants under tenant A")
+    if _o7_rows(vis.get("guc_unknown_tenant")) > 0:
+        leaks.append(f"{_o7_rows(vis['guc_unknown_tenant'])} rows under an unknown tenant")
+    if (vis.get("identity") or {}).get("match") is False:
+        leaks.append("a row set under tenant A that differs from the owner's tenant-A rows")
+    return leaks
+
+
+def o7_outcome(observation: dict, *, target_class: str, tenant_guc_defaults: int, baseline: dict) -> dict:
+    """The O7 row, recomputed from the recorded single-snapshot observation only."""
+    violations, accepted = apply_baseline(evaluate(observation), baseline)
+    unmeasured, accepted_unmeasured = apply_baseline(unverified_identities(observation), baseline)
+    accepted = accepted + accepted_unmeasured
+    truth = observation["ground_truth"]
+    failures: list[str] = []
+    unexercised: list[str] = []
+    mismatches: list[dict] = []
+    scope_unset_rows = 0
+    exercised: dict[str, int] = {}
+    for role in O7_REQUIRED_READERS:
+        report = observation["roles"].get(role) or {}
+        if not report.get("present"):
+            unexercised.append(f"{role} is absent from pg_roles")
+            continue
+        if report["superuser"] or report["bypassrls"]:
+            failures.append(f"{role} has superuser={report['superuser']} bypassrls={report['bypassrls']}")
+        if report["scopeUnsetValueSet"]:
+            failures.append(f"{role} still holds a {TENANT_GUC} value after RESET (a default tenant scope)")
+        leaked = {t: _o7_rows(c) for t, c in report["scopeUnset"].items() if _o7_rows(c) > 0}
+        scope_unset_rows += sum(leaked.values())
+        if leaked:
+            failures.append(
+                f"{role} sees {sum(leaked.values())} rows with {TENANT_GUC} unset in "
+                f"{len(leaked)} tenant-scoped tables: {', '.join(sorted(leaked))}"
+            )
+        count = 0
+        for table, entry in report["tables"].items():
+            scope_cell = report["scopeUnset"].get(table)
+            leaks = _o7_leaks(entry, scope_cell)
+            protected = (entry["tenant_scoped"] and entry["rls_enabled"] and entry["rls_forced"]
+                         and bool(entry["policies"]))
+            if protected and leaks:
+                mismatches.append({"role": role, "table": table, "detail":
+                                   "catalogue reports enabled+forced RLS with policies, yet the rows show "
+                                   + "; ".join(leaks)})
+            if entry["privileges"]["select"] is None and _o7_rows(scope_cell) > 0:
+                mismatches.append({"role": role, "table": table, "detail":
+                                   "catalogue grants no SELECT, yet rows are visible with no tenant scope"})
+            gt = truth.get(table, {})
+            if (entry["tenant_scoped"] and "visible" in entry
+                    and _o7_rows(gt.get("tenant_a")) > 0 and _o7_rows(gt.get("other_tenants")) > 0):
+                count += 1
+        exercised[role] = count
+        if count == 0:
+            unexercised.append(
+                f"{role} read no tenant-scoped table holding rows of tenant A and of another tenant"
+            )
+    denied_truth = sorted(
+        t for t, cells in truth.items()
+        if any(isinstance(c, dict) and "denied" in c for c in cells.values())
+    )
+    if denied_truth:
+        unexercised.append(f"the owner's ground truth was denied for {', '.join(denied_truth)}")
+    if tenant_guc_defaults:
+        failures.append(f"{tenant_guc_defaults} pg_db_role_setting entries set {TENANT_GUC} by default")
+    if violations:
+        failures.append(
+            f"{len(violations)} violations: "
+            + ", ".join(f"{v['rule']} {v.get('role', '-')} {v.get('table', v.get('function', '-'))}"
+                        for v in violations)
+        )
+    if mismatches:
+        failures.append(f"{len(mismatches)} catalogue/row mismatches")
+    if unmeasured:
+        unexercised.append(f"{len(unmeasured)} row identities unverifiable")
+    if failures:
+        status, parts = "MEASURED_FAIL", failures
+    elif unexercised:
+        status, parts = "NOT_OBSERVED", unexercised
+    else:
+        status = "RECORDED_ONLY"
+        parts = [f"inv_app and inv_kernel are closed over real rows of one snapshot of a {target_class}, "
+                 "which is not a registered operational database"]
+    tenant_scoped = sorted(t for t in truth if any(
+        (observation["roles"].get(r) or {}).get("tables", {}).get(t, {}).get("tenant_scoped")
+        for r in O7_REQUIRED_READERS))
+    return {
+        "status": status,
+        "reason": "; ".join(parts) + f"; operational O7 remains {O7_OPERATIONAL_STATUS}",
+        "recordOnly": True,
+        "targetClass": target_class,
+        "operationalStatus": O7_OPERATIONAL_STATUS,
+        "readers": list(O7_REQUIRED_READERS),
+        "metrics": {
+            "readersPresent": sum(1 for r in O7_REQUIRED_READERS
+                                  if (observation["roles"].get(r) or {}).get("present")),
+            "tenantScopedTables": len(tenant_scoped),
+            "scopeUnsetVisibleRows": scope_unset_rows,
+            "violationCount": len(violations),
+            "acceptedCount": len(accepted),
+            "unmeasuredCount": len(unmeasured),
+            "mismatchCount": len(mismatches),
+            "exercisedTables": exercised,
+            "groundTruthTenantARows": sum(_o7_rows(truth[t].get("tenant_a")) for t in tenant_scoped),
+            "groundTruthOtherTenantRows": sum(_o7_rows(truth[t].get("other_tenants")) for t in tenant_scoped),
+            "tenantGucDefaults": tenant_guc_defaults,
+        },
+        "violations": violations,
+        "accepted": accepted,
+        "unmeasured": unmeasured,
+        "mismatches": mismatches,
+    }
+
+
+def _o7_binding(receipt: dict) -> str:
+    payload = json.loads(json.dumps(receipt))
+    payload["source"]["inputBindingSha256"] = ""
+    return _o7_canonical_sha(payload)
+
+
+def build_o7_receipt(snapshot: dict, *, provenance: dict, target_class: str, dsn_environment: str,
+                     baseline: dict | None = None) -> dict:
+    """Assemble and validate the O7 receipt from one ``collect_o7_snapshot`` result."""
+    oe = _o7_oe()
+    baseline = load_baseline() if baseline is None else baseline
+    row = o7_outcome(snapshot["observation"], target_class=target_class,
+                     tenant_guc_defaults=snapshot["tenantGucDefaults"], baseline=baseline)
+    observations = {"O7": row}
+    verdict_value = oe.overall_verdict(observations, O7_REQUIRED_OBSERVATIONS)
+    receipt = {
+        "schemaVersion": O7_SCHEMA_VERSION,
+        "taskIds": list(O7_TASK_IDS),
+        "criteria": dict(O7_CRITERIA),
+        "acceptanceClaim": verdict_value == "PASS",
+        "verdict": verdict_value,
+        "doneEvidence": False,
+        "codeSha": provenance.get("commit_sha"),
+        "provenance": {
+            "branch": provenance.get("branch"),
+            "workingTreeClean": provenance.get("working_tree_clean_status"),
+            "contentClean": provenance.get("content_clean_diff"),
+            "executor": provenance.get("executor"),
+            "collectorSha256": _sha256_of(Path(__file__).resolve()),
+            "baselineSha256": _o7_canonical_sha(baseline),
+        },
+        "source": {
+            "kind": O7_SOURCE_KIND,
+            "targetClass": target_class,
+            "dsnEnvironment": dsn_environment,
+            "snapshotLowerBoundAt": snapshot["snapshotLowerBoundAt"],
+            "databaseUpperBoundAt": snapshot["databaseUpperBoundAt"],
+            "sourceStartedAt": snapshot["snapshotLowerBoundAt"],
+            "sourceFinishedAt": snapshot["databaseUpperBoundAt"],
+            "database": json.loads(json.dumps(snapshot["database"])),
+            "observer": dict(snapshot["observer"]),
+            "readers": list(O7_REQUIRED_READERS),
+            "catalogueSha256": snapshot["catalogueSha256"],
+            "catalogueLatestSha256": snapshot["catalogueLatestSha256"],
+            "transactionSha256": snapshot["transactionSha256"],
+            "tenantGucDefaults": snapshot["tenantGucDefaults"],
+            "tenants": dict(snapshot["tenants"]),
+            "baseline": json.loads(json.dumps(baseline)),
+            "inputBindingSha256": "",
+        },
+        "observation": json.loads(json.dumps(snapshot["observation"])),
+        "observations": observations,
+    }
+    receipt["source"]["inputBindingSha256"] = _o7_binding(receipt)
+    validate_o7_receipt(receipt)
+    return receipt
+
+
+def _o7_keys(value: object, expected: frozenset, label: str) -> dict:
+    if not isinstance(value, dict) or set(value) != expected:
+        raise ValueError(f"{label} keys differ from the O7 receipt schema")
+    return value
+
+
+def validate_o7_receipt(receipt: dict) -> None:
+    """Closed-schema check that recomputes the O7 row, the verdict and the binding."""
+    oe = _o7_oe()
+    _o7_keys(receipt, _O7_TOP_KEYS, "receipt")
+    if receipt["schemaVersion"] != O7_SCHEMA_VERSION:
+        raise ValueError(f"schemaVersion must be {O7_SCHEMA_VERSION}")
+    if receipt["taskIds"] != O7_TASK_IDS or receipt["doneEvidence"] is not False:
+        raise ValueError("an O7 receipt is S08-DB record-only evidence, never done evidence")
+    oe.validate_common(receipt, schema_version=O7_SCHEMA_VERSION, criteria=O7_CRITERIA,
+                       required=O7_REQUIRED_OBSERVATIONS)
+    if receipt["acceptanceClaim"] is not False or receipt["verdict"] == "PASS":
+        raise ValueError("an O7 receipt cannot claim PASS")
+    prov = _o7_keys(receipt["provenance"], _O7_PROVENANCE_KEYS, "provenance")
+    if prov["branch"] is not None and (type(prov["branch"]) is not str or not O7_BRANCH.fullmatch(prov["branch"])):
+        raise ValueError("provenance.branch is invalid")
+    if type(prov["executor"]) is not str or not O7_LABEL.fullmatch(prov["executor"]):
+        raise ValueError("provenance.executor is invalid")
+    for key in ("collectorSha256", "baselineSha256"):
+        if not O7_SHA256.fullmatch(str(prov[key] or "")):
+            raise ValueError(f"provenance.{key} must be a 64-hex SHA-256")
+
+    source = _o7_keys(receipt["source"], _O7_SOURCE_KEYS, "source")
+    if source["kind"] != O7_SOURCE_KIND:
+        raise ValueError("unexpected source.kind")
+    if source["targetClass"] not in O7_TARGET_CLASSES:
+        raise ValueError("unexpected source.targetClass")
+    if type(source["dsnEnvironment"]) is not str or not O7_LABEL.fullmatch(source["dsnEnvironment"]):
+        raise ValueError("invalid source.dsnEnvironment")
+    if source["readers"] != list(O7_REQUIRED_READERS):
+        raise ValueError("source.readers must be exactly the required O7 readers")
+    lower = _o7_parse(source["snapshotLowerBoundAt"], "source.snapshotLowerBoundAt")
+    upper = _o7_parse(source["databaseUpperBoundAt"], "source.databaseUpperBoundAt")
+    if not lower < upper:
+        raise ValueError("the snapshot lower bound must precede the database upper bound")
+    if source["sourceStartedAt"] != source["snapshotLowerBoundAt"] or (
+            source["sourceFinishedAt"] != source["databaseUpperBoundAt"]):
+        raise ValueError("source window must be the database-clock bounds of the snapshot")
+    database = _o7_keys(source["database"], _O7_DATABASE_KEYS, "source.database")
+    if database["transactionIsolation"] != "repeatable read" or database["transactionReadOnly"] != "on":
+        raise ValueError("the O7 snapshot must be a REPEATABLE READ, READ ONLY transaction")
+    observed = oe.parse_timestamp(database["observedAt"])
+    if observed is None or not (lower.replace(microsecond=0) <= observed <= upper):
+        raise ValueError("database.observedAt lies outside the snapshot bounds")
+    observer = _o7_keys(source["observer"], frozenset({"isSuperuser", "bypassRls"}), "source.observer")
+    if not (observer["isSuperuser"] is True or observer["bypassRls"] is True):
+        raise ValueError("the observer must bypass RLS for the ground truth to be complete")
+    for key in ("catalogueSha256", "catalogueLatestSha256", "transactionSha256"):
+        if not O7_SHA256.fullmatch(str(source[key] or "")):
+            raise ValueError(f"source.{key} must be a 64-hex SHA-256")
+    if source["catalogueSha256"] != source["catalogueLatestSha256"]:
+        raise ValueError("the catalogue changed between the snapshot and the end of the read")
+    if type(source["tenantGucDefaults"]) is not int or source["tenantGucDefaults"] < 0:
+        raise ValueError("source.tenantGucDefaults must be a non-negative integer")
+    tenants = _o7_keys(source["tenants"], frozenset({"known", "tenantASha256"}), "source.tenants")
+    if type(tenants["known"]) is not int or tenants["known"] < 0 or (
+            tenants["tenantASha256"] is not None and not O7_SHA256.fullmatch(str(tenants["tenantASha256"]))):
+        raise ValueError("source.tenants is invalid")
+    baseline = source["baseline"]
+    if not isinstance(baseline, dict) or not isinstance(baseline.get("accepted", []), list):
+        raise ValueError("source.baseline is invalid")
+    if _o7_canonical_sha(baseline) != prov["baselineSha256"]:
+        raise ValueError("source.baseline differs from provenance.baselineSha256")
+
+    observation = _o7_keys(receipt["observation"], _O7_OBSERVATION_KEYS, "observation")
+    census = observation["table_census"]
+    truth = observation["ground_truth"]
+    if not isinstance(truth, dict) or not isinstance(census, dict):
+        raise ValueError("observation census or ground truth is invalid")
+    tables = sorted(truth)
+    if census != {"schemas": list(SCHEMAS), "count": len(tables), "tables": tables,
+                  "sha256": hashlib.sha256("\n".join(tables).encode("utf-8")).hexdigest()}:
+        raise ValueError("observation.table_census does not describe the ground truth")
+    if observation["schemas"] != list(SCHEMAS):
+        raise ValueError("observation.schemas is invalid")
+    roles = observation["roles"]
+    if not isinstance(roles, dict) or sorted(roles) != sorted(O7_REQUIRED_READERS):
+        raise ValueError("observation.roles must hold exactly the required readers")
+    for role in O7_REQUIRED_READERS:
+        report = roles[role]
+        if report == {"present": False}:
+            continue
+        _o7_keys(report, _O7_READER_KEYS, f"observation.roles.{role}")
+        if report["present"] is not True:
+            raise ValueError(f"observation.roles.{role}.present is invalid")
+        if report["snapshotSha256"] != {"start": database["snapshotSha256"], "end": database["snapshotSha256"]}:
+            raise ValueError(f"{role} was not measured in the snapshot of the identity read")
+        if report["transactionSha256"] != {"start": source["transactionSha256"], "end": source["transactionSha256"]}:
+            raise ValueError(f"{role} was not measured in the transaction of the identity read")
+        if not isinstance(report["tables"], dict) or sorted(report["tables"]) != tables:
+            raise ValueError(f"{role} was not measured over every catalogued table")
+        scoped = sorted(t for t, e in report["tables"].items() if e.get("tenant_scoped") is True)
+        if not isinstance(report["scopeUnset"], dict) or sorted(report["scopeUnset"]) != scoped:
+            raise ValueError(f"{role} lacks a scope-unset probe of every tenant-scoped table")
+        if type(report["scopeUnsetValueSet"]) is not bool:
+            raise ValueError(f"observation.roles.{role}.scopeUnsetValueSet must be a boolean")
+        for flag in ("superuser", "bypassrls"):
+            if type(report[flag]) is not bool:
+                raise ValueError(f"observation.roles.{role}.{flag} must be a boolean")
+
+    if not isinstance(receipt["observations"], dict) or set(receipt["observations"]) != {"O7"}:
+        raise ValueError("an O7 receipt carries the O7 observation only")
+    row = _o7_keys(receipt["observations"]["O7"], _O7_ROW_KEYS, "observations.O7")
+    if row["status"] not in O7_ROW_STATUSES:
+        raise ValueError("observations.O7.status is outside the record-only vocabulary")
+    expected = o7_outcome(observation, target_class=source["targetClass"],
+                          tenant_guc_defaults=source["tenantGucDefaults"], baseline=baseline)
+    if row != expected:
+        raise ValueError("observations.O7 differs from the row recomputed from the observation")
+    if source["inputBindingSha256"] != _o7_binding(receipt):
+        raise ValueError("O7 receipt binding mismatch")
+
+
+def _o7_is_historical(payload: object) -> bool:
+    return (isinstance(payload, dict) and "schemaVersion" not in payload
+            and payload.get("collector") == "tools/collect_rls_evidence.py"
+            and isinstance(payload.get("roles"), dict))
+
+
+def check_o7_input(payload: object) -> dict:
+    """The O7 row an input supports.
+
+    An O7 receipt is revalidated and its row returned.  An older collector output (the
+    S02 JSON, without ``schemaVersion``) read its catalogue, ground truth and probes in
+    separate transactions and names no database identity or snapshot, so it supports
+    NOT_OBSERVED only -- whatever verdict it recorded for itself is quoted, never
+    re-scored.  Anything else is refused.
+    """
+    if isinstance(payload, dict) and payload.get("schemaVersion") == O7_SCHEMA_VERSION:
+        validate_o7_receipt(payload)
+        return json.loads(json.dumps(payload["observations"]["O7"]))
+    if _o7_is_historical(payload):
+        own = payload.get("verdict")
+        own = own if own in ("PASS", "VIOLATIONS", "UNMEASURED") else "none recorded"
+        return {
+            "status": "NOT_OBSERVED",
+            "reason": (
+                "pre-O7 collect_rls_evidence output: its catalogue, ground truth and probes were read in "
+                "separate transactions and it names no database identity or snapshot, so it cannot "
+                f"stand for O7 (its own verdict: {own}, not re-scored); "
+                f"operational O7 remains {O7_OPERATIONAL_STATUS}"
+            ),
+            "operationalStatus": O7_OPERATIONAL_STATUS,
+        }
+    raise ValueError("not an O7 receipt or a recognised collect_rls_evidence output")
+
+
+def read_o7_input(path: Path) -> object:
+    """JSON with duplicate keys refused, so a second value cannot hide behind the first."""
+
+    def unique(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("duplicate JSON key")
+        return result
+
+    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique)
+
+
+def render_o7_markdown(receipt: dict) -> str:
+    source, row = receipt["source"], receipt["observations"]["O7"]
+    metrics = row["metrics"]
+    lines = [
+        "# O7 RLS receipt (S08-DB, record-only)",
+        "",
+        f"- schema `{receipt['schemaVersion']}` · criteria {receipt['criteria']['version']} @ "
+        f"`{receipt['criteria']['sourceHead'][:8]}` · code `{receipt['codeSha']}`",
+        f"- collector sha256 `{receipt['provenance']['collectorSha256']}` · baseline sha256 "
+        f"`{receipt['provenance']['baselineSha256']}`",
+        f"- target class `{source['targetClass']}` · database identity "
+        f"`{source['database']['databaseIdentitySha256']}` · migration `{source['database']['migrationHead']}`",
+        f"- one snapshot `{source['database']['snapshotSha256']}` between {source['snapshotLowerBoundAt']} "
+        f"and {source['databaseUpperBoundAt']} (database clock); catalogue `{source['catalogueSha256']}` "
+        "unchanged through the end of the read",
+        f"- **O7 {row['status']}** · verdict {receipt['verdict']} · operational O7 {row['operationalStatus']}",
+        f"- reason: {row['reason']}",
+        "",
+        "| reader | present | superuser | bypassrls | scope-unset rows | exercised tables |",
+        "|---|---|---|---|---|---|",
+    ]
+    for role in O7_REQUIRED_READERS:
+        report = receipt["observation"]["roles"][role]
+        if not report.get("present"):
+            lines.append(f"| `{role}` | no | - | - | - | - |")
+            continue
+        unset = sum(_o7_rows(c) for c in report["scopeUnset"].values())
+        lines.append(f"| `{role}` | yes | {report['superuser']} | {report['bypassrls']} | {unset} | "
+                     f"{metrics['exercisedTables'].get(role, 0)} |")
+    lines += ["", f"tenant-scoped tables {metrics['tenantScopedTables']} · ground truth tenant A "
+              f"{metrics['groundTruthTenantARows']} / other tenants {metrics['groundTruthOtherTenantRows']} "
+              f"rows · violations {metrics['violationCount']} · mismatches {metrics['mismatchCount']} · "
+              f"unverifiable identities {metrics['unmeasuredCount']}", ""]
+    for heading, items in (("Violations", row["violations"]), ("Catalogue/row mismatches", row["mismatches"]),
+                           ("Unverifiable row identities", row["unmeasured"])):
+        if items:
+            lines += [f"## {heading}", "", "| rule | role | object | detail |", "|---|---|---|---|"]
+            for item in items:
+                lines.append(f"| {item.get('rule', '-')} | {item.get('role', '-')} | "
+                             f"{item.get('table', item.get('function', '-'))} | {item['detail']} |")
+            lines.append("")
+    return "\n".join(lines)
+
+
+def _o7_exit(row: dict) -> int:
+    return 1 if row.get("status") == "MEASURED_FAIL" else 3
+
+
+def run_o7(args, dsn_environment: str) -> int:
+    """``--o7``: observe, build, validate and write the receipt; nothing is written on refusal."""
+    oe = _o7_oe()
+    secret_dsn = None
+    try:
+        if args.disposable:
+            secret_dsn = os.environ.get("INV_TEST_ADMIN_DSN")
+            if not secret_dsn:
+                print("INV_TEST_ADMIN_DSN is required for --disposable", file=sys.stderr)
+                return 2
+            with disposable_database(secret_dsn) as (dsn, tenant_a):
+                snapshot = collect_o7_snapshot(dsn, args.tenant or tenant_a)
+            target_class = "disposable_fixture"
+        else:
+            if not args.dsn:
+                print("--dsn or INV_AUDIT_DSN is required", file=sys.stderr)
+                return 2
+            secret_dsn = args.dsn
+            snapshot = collect_o7_snapshot(secret_dsn, args.tenant)
+            target_class = "unregistered_target"
+    except O7Unavailable as error:
+        print(f"O7 observation refused: {error}", file=sys.stderr)
+        return 2
+    except Exception as error:  # connection / catalogue failure: credentials may be in the message
+        print(f"observation unavailable: {type(error).__name__}", file=sys.stderr)
+        return 2
+    try:
+        receipt = build_o7_receipt(snapshot, provenance=oe.collect_provenance_at_root(args.executor),
+                                   target_class=target_class, dsn_environment=dsn_environment,
+                                   baseline=load_baseline(Path(args.baseline)))
+        label = args.label or oe.default_label("s08-o7-rls", receipt["codeSha"])
+        if not O7_LABEL.fullmatch(label):
+            raise ValueError("invalid --label")
+        for text in (json.dumps(receipt, ensure_ascii=False, indent=2, sort_keys=True),
+                     render_o7_markdown(receipt)):
+            assert_no_secrets(text, secret_dsn)
+        json_path, _ = oe.write_evidence(receipt, Path(args.out_dir), label, render_markdown=render_o7_markdown)
+    except ValueError as error:
+        print(f"O7 receipt refused: {error}", file=sys.stderr)
+        return 2
+    row = receipt["observations"]["O7"]
+    print(f"O7 {row['status']}: verdict={receipt['verdict']} readers={row['metrics']['readersPresent']}"
+          f" violations={row['metrics']['violationCount']} mismatches={row['metrics']['mismatchCount']}"
+          f" scope_unset_rows={row['metrics']['scopeUnsetVisibleRows']} -> {json_path.name}")
+    return _o7_exit(row)
+
+
+def verify_o7(path: Path) -> int:
+    """``--o7-verify``: revalidate a receipt or classify an older output."""
+    try:
+        row = check_o7_input(read_o7_input(path))
+    except (OSError, ValueError) as error:
+        print(f"O7 input refused: {error}", file=sys.stderr)
+        return 2
+    print(f"O7 {row['status']}: {row['reason']}")
+    return _o7_exit(row)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--dsn", default=os.environ.get("INV_AUDIT_DSN"),
@@ -843,12 +1635,34 @@ def main(argv: list[str] | None = None) -> int:
                         help="create a disposable migrated database from $INV_TEST_ADMIN_DSN, measure it, drop it")
     parser.add_argument("--roles", default=",".join(DEFAULT_ROLES), help="comma-separated roles to measure")
     parser.add_argument("--tenant", default=None, help="tenant A uuid (default: first row of inv.tenants)")
-    parser.add_argument("--out-dir", default=str(REPO_ROOT / "docs/vault/30_Development/Evidence/rls-boundary"))
+    parser.add_argument("--out-dir", default=None,
+                        help="output directory (S02 default: docs/vault/30_Development/Evidence/rls-boundary;"
+                             " required with --o7)")
     parser.add_argument("--label", default=None, help="file stem (default: rls-<db>-<git>-<utc date>)")
     parser.add_argument("--json", action="store_true", help="also print the JSON payload to stdout")
     parser.add_argument("--note", default=None, help="free-text run condition recorded in the evidence")
     parser.add_argument("--baseline", default=str(BASELINE_PATH), help="reviewed exceptions file (default: tools/rls-boundary-baseline.json)")
+    parser.add_argument("--o7", action="store_true",
+                        help="write the S08-DB O7 receipt instead: inv_app and inv_kernel, role attributes,"
+                             " catalogue and ground truth in one REPEATABLE READ snapshot (record-only)")
+    parser.add_argument("--o7-verify", default=None, metavar="RECEIPT",
+                        help="revalidate an O7 receipt, or classify an older collector output, and exit")
+    parser.add_argument("--executor", default="collect-rls-evidence-o7",
+                        help="executor label recorded in an O7 receipt")
     args = parser.parse_args(argv)
+    if args.o7_verify:
+        return verify_o7(Path(args.o7_verify))
+    if args.o7:
+        if not args.out_dir:
+            print("--out-dir is required with --o7", file=sys.stderr)
+            return 2
+        if args.disposable:
+            environment = "INV_TEST_ADMIN_DSN"
+        elif args.dsn and args.dsn == os.environ.get("INV_AUDIT_DSN"):
+            environment = "INV_AUDIT_DSN"
+        else:
+            environment = "argument"
+        return run_o7(args, environment)
     roles = tuple(r.strip() for r in args.roles.split(",") if r.strip())
     try:
         if args.disposable:
@@ -876,7 +1690,8 @@ def main(argv: list[str] | None = None) -> int:
     label = args.label or "rls-{}-{}-{}".format(
         observation["database"]["name"], observation["git_sha"] or "nogit",
         dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d"))
-    json_path, md_path = write_evidence(observation, violations, Path(args.out_dir), label, dsn, accepted, unmeasured)
+    json_path, md_path = write_evidence(observation, violations, Path(args.out_dir or DEFAULT_OUT_DIR), label, dsn,
+                                        accepted, unmeasured)
     if args.json:
         print(json.dumps({**observation, "violations": violations}, indent=2, ensure_ascii=False, sort_keys=True))
     print(f"{result if not violations else 'VIOLATIONS ' + str(len(violations))}: roles={len(observation['roles'])}"

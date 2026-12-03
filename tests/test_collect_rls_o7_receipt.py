@@ -1,0 +1,722 @@
+"""O7 producer in tools/collect_rls_evidence.py (S08-DB criteria v1.3.1 §3-1).
+
+Pure tests pin the O7 row, the closed receipt schema, the single-snapshot binding and
+the classification of older collector outputs.  Real-PostgreSQL tests
+(``INV_TEST_ADMIN_DSN``) observe a disposable migrated database: inv_app and inv_kernel
+in one snapshot, a concurrent commit that a multi-transaction report absorbs and the
+snapshot does not, a catalogue changed during the read, observed violations on real
+rows, a catalogue/row mismatch, and the normal CLI.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from copy import deepcopy
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+
+import collect_rls_evidence as tool  # noqa: E402
+
+SNAPSHOT_SHA = "5" * 64
+TRANSACTION_SHA = "7" * 64
+CATALOGUE_SHA = "c" * 64
+PROVENANCE = {
+    "commit_sha": "a" * 40, "branch": "agent/claude/o7", "working_tree_clean_status": True,
+    "content_clean_diff": True, "executor": "claude-o7-tests",
+}
+BASELINE = tool.load_baseline()
+HISTORICAL = sorted(
+    [*(ROOT / "docs/vault/30_Development/Evidence/rls-boundary").glob("*.json"),
+     *(ROOT / "docs/vault/30_Development/Evidence/s02-db-acceptance").glob("*-rls.json")]
+)
+
+POLICY = [{"name": "tenant_isolation", "cmd": "ALL", "permissive": "PERMISSIVE", "roles": ["public"],
+           "using": True, "with_check": True}]
+NO_PRIVILEGE = {"select": None, "insert": None, "update": None, "delete": None}
+READ = {"select": "table", "insert": None, "update": None, "delete": None}
+TWO_TENANTS = {"total": {"rows": 2}, "tenant_a": {"rows": 1}, "other_tenants": {"rows": 1}}
+
+
+def _clean_visible() -> dict:
+    return {
+        "guc_unset": {"rows": 0}, "guc_tenant_a": {"rows": 1}, "guc_tenant_a_foreign_rows": {"rows": 0},
+        "guc_unknown_tenant": {"rows": 0}, "guc_not_uuid": {"denied": "22P02"},
+        "identity": {"method": "ctid", "owner_a": {"rows": 1, "fp": "aa"}, "role_a": {"rows": 1, "fp": "aa"},
+                     "match": True},
+    }
+
+
+def _entry(scoped: bool, privileges: dict, visible: dict | None = None, policies=POLICY) -> dict:
+    entry = {"tenant_scoped": scoped, "rls_enabled": scoped, "rls_forced": scoped,
+             "privileges": dict(privileges), "policies": deepcopy(policies) if scoped else []}
+    if visible is not None:
+        entry["visible"] = visible
+    return entry
+
+
+def _reader(tables: dict, scope_unset: dict) -> dict:
+    return {
+        "present": True, "superuser": False, "bypassrls": False, "login": False, "inherit": True,
+        "member_of": [], "granted_to": [], "tables": tables, "functions": {},
+        "snapshotSha256": {"start": SNAPSHOT_SHA, "end": SNAPSHOT_SHA},
+        "transactionSha256": {"start": TRANSACTION_SHA, "end": TRANSACTION_SHA},
+        "scopeUnset": scope_unset, "scopeUnsetValueSet": False,
+    }
+
+
+def _snapshot() -> dict:
+    tables = ["inv.tenants", "public.projects", "public.settings"]
+    truth = {"inv.tenants": deepcopy(TWO_TENANTS), "public.projects": deepcopy(TWO_TENANTS),
+             "public.settings": {"total": {"rows": 3}}}
+    app = _reader(
+        {"inv.tenants": _entry(True, NO_PRIVILEGE),
+         "public.projects": _entry(True, READ, _clean_visible()),
+         "public.settings": _entry(False, READ, {"guc_unset": {"rows": 3}})},
+        {"inv.tenants": {"denied": "42501"}, "public.projects": {"rows": 0}},
+    )
+    kernel = _reader(
+        {"inv.tenants": _entry(True, READ, _clean_visible()),
+         "public.projects": _entry(True, NO_PRIVILEGE),
+         "public.settings": _entry(False, NO_PRIVILEGE)},
+        {"inv.tenants": {"rows": 0}, "public.projects": {"denied": "42501"}},
+    )
+    import hashlib
+    return {
+        "snapshotLowerBoundAt": "2026-12-03T10:00:00.100000Z",
+        "databaseUpperBoundAt": "2026-12-03T10:00:01.900000Z",
+        "database": {
+            "databaseIdentitySha256": "1" * 64, "databaseNameSha256": "2" * 64,
+            "systemIdentifierObserved": True, "databaseOid": "16384", "serverVersionNum": "160009",
+            "migrationHead": "0071_outbox_failure_journal", "transactionIsolation": "repeatable read",
+            "transactionReadOnly": "on", "snapshotSha256": SNAPSHOT_SHA, "observedAt": "2026-12-03T10:00:00Z",
+        },
+        "observer": {"isSuperuser": True, "bypassRls": False},
+        "catalogueSha256": CATALOGUE_SHA,
+        "catalogueLatestSha256": CATALOGUE_SHA,
+        "transactionSha256": TRANSACTION_SHA,
+        "tenantGucDefaults": 0,
+        "tenants": {"known": 2, "tenantASha256": "3" * 64},
+        "observation": {
+            "schemas": ["public", "inv"],
+            "table_census": {"schemas": ["public", "inv"], "count": 3, "tables": tables,
+                             "sha256": hashlib.sha256("\n".join(tables).encode("utf-8")).hexdigest()},
+            "ground_truth": truth,
+            "roles": {"inv_app": app, "inv_kernel": kernel},
+            "definer_functions": {"public.f(uuid)": {"owner": "inv_owner", "config": ["search_path=pg_catalog"],
+                                                     "execute_grants": ["inv_kernel"]}},
+        },
+    }
+
+
+def _build(snapshot: dict | None = None, **kwargs) -> dict:
+    return tool.build_o7_receipt(snapshot or _snapshot(), provenance=kwargs.pop("provenance", PROVENANCE),
+                                 target_class=kwargs.pop("target_class", "disposable_fixture"),
+                                 dsn_environment="INV_TEST_ADMIN_DSN", baseline=BASELINE, **kwargs)
+
+
+def _rebind(receipt: dict) -> dict:
+    """Recompute the row and binding the way a forger would, so only deeper checks remain."""
+    source = receipt["source"]
+    receipt["observations"]["O7"] = tool.o7_outcome(
+        receipt["observation"], target_class=source["targetClass"],
+        tenant_guc_defaults=source["tenantGucDefaults"], baseline=source["baseline"])
+    receipt["source"]["inputBindingSha256"] = tool._o7_binding(receipt)
+    return receipt
+
+
+# ---------------------------------------------------------------------------
+# the O7 row
+# ---------------------------------------------------------------------------
+
+def test_a_clean_single_snapshot_is_recorded_only_never_pass():
+    receipt = _build()
+    row = receipt["observations"]["O7"]
+    assert row["status"] == "RECORDED_ONLY"
+    assert receipt["verdict"] == "NOT_OBSERVED" and receipt["acceptanceClaim"] is False
+    assert receipt["doneEvidence"] is False and row["operationalStatus"] == "NOT_OBSERVED"
+    assert row["reason"].endswith("operational O7 remains NOT_OBSERVED")
+    assert row["metrics"]["exercisedTables"] == {"inv_app": 1, "inv_kernel": 1}
+    assert row["metrics"]["tenantScopedTables"] == 2 and row["metrics"]["scopeUnsetVisibleRows"] == 0
+    assert tool.check_o7_input(receipt) == row
+    assert tool._o7_exit(row) == 3
+
+
+def test_an_unregistered_target_is_recorded_only_too():
+    receipt = _build(target_class="unregistered_target")
+    assert receipt["observations"]["O7"]["status"] == "RECORDED_ONLY"
+    assert "unregistered_target" in receipt["observations"]["O7"]["reason"]
+
+
+def _app(s):
+    return s["observation"]["roles"]["inv_app"]
+
+
+def _kernel(s):
+    return s["observation"]["roles"]["inv_kernel"]
+
+
+FAILURES = {
+    "inv_kernel bypassrls": (lambda s: _kernel(s).__setitem__("bypassrls", True), "inv_kernel has superuser=False bypassrls=True"),
+    "inv_app superuser": (lambda s: _app(s).__setitem__("superuser", True), "inv_app has superuser=True"),
+    "scope-unset rows in an unreadable table": (
+        lambda s: _kernel(s)["scopeUnset"].__setitem__("public.projects", {"rows": 2}),
+        "catalogue/row mismatches"),
+    "scope-unset rows in a readable table": (
+        lambda s: _app(s)["scopeUnset"].__setitem__("public.projects", {"rows": 1}),
+        "inv_app sees 1 rows with inv.tenant_id unset in 1 tenant-scoped tables: public.projects"),
+    "foreign rows under tenant A": (
+        lambda s: _app(s)["tables"]["public.projects"]["visible"].__setitem__("guc_tenant_a_foreign_rows", {"rows": 1}),
+        "E4 inv_app public.projects"),
+    "same-count row swap": (
+        lambda s: _kernel(s)["tables"]["inv.tenants"]["visible"]["identity"].update(
+            {"match": False, "role_a": {"rows": 1, "fp": "bb"}}),
+        "E4 inv_kernel inv.tenants"),
+    "RLS not forced": (
+        lambda s: _kernel(s)["tables"]["inv.tenants"].__setitem__("rls_forced", False), "E2 inv_kernel inv.tenants"),
+    "default tenant scope": (lambda s: s.__setitem__("tenantGucDefaults", 1),
+                             "1 pg_db_role_setting entries set inv.tenant_id by default"),
+    "value after RESET": (lambda s: _app(s).__setitem__("scopeUnsetValueSet", True),
+                          "inv_app still holds a inv.tenant_id value after RESET"),
+    "definer EXECUTE to PUBLIC": (
+        lambda s: s["observation"]["definer_functions"]["public.f(uuid)"].__setitem__("execute_grants", ["PUBLIC"]),
+        "E6 - public.f(uuid)"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(FAILURES))
+def test_each_observed_violation_is_measured_fail(name):
+    mutate, text = FAILURES[name]
+    snapshot = _snapshot()
+    mutate(snapshot)
+    receipt = _build(snapshot)
+    row = receipt["observations"]["O7"]
+    assert row["status"] == "MEASURED_FAIL", row["reason"]
+    assert text in row["reason"]
+    assert receipt["verdict"] == "FAIL" and receipt["acceptanceClaim"] is False
+    assert tool._o7_exit(row) == 1
+
+
+def test_a_protected_table_that_leaks_is_a_catalogue_row_mismatch():
+    snapshot = _snapshot()
+    _app(snapshot)["scopeUnset"]["public.projects"] = {"rows": 2}
+    row = _build(snapshot)["observations"]["O7"]
+    assert row["mismatches"] == [{
+        "role": "inv_app", "table": "public.projects",
+        "detail": "catalogue reports enabled+forced RLS with policies, yet the rows show 2 rows with inv.tenant_id unset",
+    }]
+    assert row["metrics"]["mismatchCount"] == 1 and row["metrics"]["scopeUnsetVisibleRows"] == 2
+
+
+def test_rows_visible_without_any_select_grant_are_a_mismatch():
+    snapshot = _snapshot()
+    _kernel(snapshot)["scopeUnset"]["public.projects"] = {"rows": 2}
+    row = _build(snapshot)["observations"]["O7"]
+    assert {"role": "inv_kernel", "table": "public.projects",
+            "detail": "catalogue grants no SELECT, yet rows are visible with no tenant scope"} in row["mismatches"]
+
+
+UNEXERCISED = {
+    "inv_kernel absent": (lambda s: s["observation"]["roles"].__setitem__("inv_kernel", {"present": False}),
+                          "inv_kernel is absent from pg_roles"),
+    "no other tenant's rows": (
+        lambda s: [s["observation"]["ground_truth"][t].__setitem__("other_tenants", {"rows": 0})
+                   for t in ("inv.tenants", "public.projects")],
+        "inv_app read no tenant-scoped table holding rows of tenant A and of another tenant"),
+    "no tenant-A rows for one reader": (
+        lambda s: s["observation"]["ground_truth"]["inv.tenants"].__setitem__("tenant_a", {"rows": 0}),
+        "inv_kernel read no tenant-scoped table"),
+    "unverifiable identity": (
+        lambda s: _app(s)["tables"]["public.projects"]["visible"].__setitem__(
+            "identity", {"method": "unverifiable", "reason": "ctid denied 42501"}),
+        "1 row identities unverifiable"),
+    "ground truth denied": (
+        lambda s: s["observation"]["ground_truth"]["public.settings"].__setitem__("total", {"denied": "42501"}),
+        "the owner's ground truth was denied for public.settings"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(UNEXERCISED))
+def test_a_missing_reader_or_vacuous_rows_stay_not_observed(name):
+    mutate, text = UNEXERCISED[name]
+    snapshot = _snapshot()
+    mutate(snapshot)
+    row = _build(snapshot)["observations"]["O7"]
+    assert row["status"] == "NOT_OBSERVED", row["reason"]
+    assert text in row["reason"]
+
+
+def test_a_failure_outranks_an_unexercised_reader():
+    snapshot = _snapshot()
+    snapshot["observation"]["roles"]["inv_kernel"] = {"present": False}
+    _app(snapshot)["bypassrls"] = True
+    assert _build(snapshot)["observations"]["O7"]["status"] == "MEASURED_FAIL"
+
+
+# ---------------------------------------------------------------------------
+# the single-snapshot binding and the closed schema
+# ---------------------------------------------------------------------------
+
+BINDING_REFUSALS = {
+    "inv_kernel probed in another snapshot": (
+        lambda r: _kernel(r)["snapshotSha256"].__setitem__("end", "6" * 64),
+        "inv_kernel was not measured in the snapshot of the identity read"),
+    "inv_kernel probed in another transaction with the same snapshot": (
+        lambda r: _kernel(r)["transactionSha256"].__setitem__("end", "8" * 64),
+        "inv_kernel was not measured in the transaction of the identity read"),
+    "inv_app started in another transaction": (
+        lambda r: _app(r)["transactionSha256"].__setitem__("start", "8" * 64),
+        "inv_app was not measured in the transaction of the identity read"),
+    "inv_app started in another snapshot": (
+        lambda r: _app(r)["snapshotSha256"].__setitem__("start", "6" * 64),
+        "inv_app was not measured in the snapshot of the identity read"),
+    "catalogue changed during the read": (
+        lambda r: r["source"].__setitem__("catalogueLatestSha256", "d" * 64),
+        "the catalogue changed between the snapshot and the end of the read"),
+    "read committed": (lambda r: r["source"]["database"].__setitem__("transactionIsolation", "read committed"),
+                       "REPEATABLE READ, READ ONLY"),
+    "read write": (lambda r: r["source"]["database"].__setitem__("transactionReadOnly", "off"),
+                   "REPEATABLE READ, READ ONLY"),
+    "identity read after the upper bound": (
+        lambda r: r["source"]["database"].__setitem__("observedAt", "2026-12-03T10:00:02Z"),
+        "database.observedAt lies outside the snapshot bounds"),
+    "identity read before the lower bound": (
+        lambda r: r["source"]["database"].__setitem__("observedAt", "2026-12-03T09:59:59Z"),
+        "database.observedAt lies outside the snapshot bounds"),
+    "reversed bounds": (lambda r: r["source"].update({"snapshotLowerBoundAt": "2026-12-03T10:00:02.000000Z",
+                                                       "sourceStartedAt": "2026-12-03T10:00:02.000000Z"}),
+                        "source timestamps are reversed"),
+    "whole-second bound": (lambda r: r["source"].update({"databaseUpperBoundAt": "2026-12-03T10:00:01Z",
+                                                          "sourceFinishedAt": "2026-12-03T10:00:01Z"}),
+                           "UTC microsecond timestamp"),
+    "a third reader": (lambda r: r["source"].__setitem__("readers", ["inv_app", "inv_kernel", "inv_runtime_dev"]),
+                       "exactly the required O7 readers"),
+    "a reader dropped": (lambda r: r["observation"]["roles"].pop("inv_kernel"),
+                         "observation.roles must hold exactly the required readers"),
+    "a table not probed": (lambda r: _kernel(r)["tables"].pop("public.settings"),
+                           "inv_kernel was not measured over every catalogued table"),
+    "a scope-unset probe missing": (lambda r: _app(r)["scopeUnset"].pop("inv.tenants"),
+                                    "inv_app lacks a scope-unset probe of every tenant-scoped table"),
+    "a smaller census": (lambda r: r["observation"]["ground_truth"].pop("public.settings"),
+                         "observation.table_census does not describe the ground truth"),
+    "an RLS-filtered observer": (lambda r: r["source"].__setitem__("observer", {"isSuperuser": False, "bypassRls": False}),
+                                 "the observer must bypass RLS"),
+    "baseline swapped": (lambda r: r["source"].__setitem__("baseline", {"accepted": []}),
+                         "source.baseline differs from provenance.baselineSha256"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(BINDING_REFUSALS))
+def test_validation_refuses_a_receipt_not_bound_to_one_snapshot(name):
+    mutate, text = BINDING_REFUSALS[name]
+    receipt = _build()
+    mutate(receipt)
+    if name not in ("a reader dropped",):
+        try:
+            _rebind(receipt)  # even a consistently re-bound forgery must fail
+        except (KeyError, TypeError):
+            pass
+    with pytest.raises(ValueError, match=__import__("re").escape(text)):
+        tool.validate_o7_receipt(receipt)
+
+
+def test_building_from_a_drifted_catalogue_is_refused():
+    snapshot = _snapshot()
+    snapshot["catalogueLatestSha256"] = "d" * 64
+    with pytest.raises(ValueError, match="catalogue changed"):
+        _build(snapshot)
+
+
+def test_an_edited_row_or_observation_is_refused():
+    snapshot = _snapshot()
+    _kernel(snapshot)["bypassrls"] = True
+    receipt = _build(snapshot)
+    upgraded = deepcopy(receipt)
+    upgraded["observations"]["O7"].update({"status": "RECORDED_ONLY"})
+    upgraded["verdict"] = "NOT_OBSERVED"
+    with pytest.raises(ValueError, match="differs from the row recomputed"):
+        tool.validate_o7_receipt(upgraded)
+    hidden = deepcopy(receipt)
+    _kernel(hidden)["bypassrls"] = False
+    hidden["observations"]["O7"] = tool.o7_outcome(hidden["observation"], target_class="disposable_fixture",
+                                                   tenant_guc_defaults=0, baseline=BASELINE)
+    hidden["verdict"] = "NOT_OBSERVED"
+    with pytest.raises(ValueError, match="binding mismatch"):
+        tool.validate_o7_receipt(hidden)
+
+
+@pytest.mark.parametrize("mutate, text", [
+    (lambda r: r.update({"verdict": "PASS", "acceptanceClaim": True}), "verdict was not recomputed"),
+    (lambda r: r["observations"]["O7"].__setitem__("status", "MEASURED_PASS"), "verdict was not recomputed"),
+    (lambda r: (r["observations"]["O7"].__setitem__("status", "MEASURED_PASS"),
+                r.update({"verdict": "PASS", "acceptanceClaim": True})), "cannot claim PASS"),
+    (lambda r: r["observations"]["O7"].__setitem__("status", "BLOCKED_EXTERNAL"), "record-only vocabulary"),
+    (lambda r: r.__setitem__("doneEvidence", True), "never done evidence"),
+    (lambda r: r["provenance"].__setitem__("workingTreeClean", False), "source tree must be clean"),
+    (lambda r: r.__setitem__("schemaVersion", "s08-o7-rls-receipt:0"), "schemaVersion"),
+    (lambda r: r["source"].__setitem__("targetClass", "operational"), "targetClass"),
+    (lambda r: r["source"].__setitem__("dsn", "postgresql://x"), "source keys differ"),
+    (lambda r: r["observations"].__setitem__("O3", {"status": "NOT_OBSERVED"}), "O7 observation only"),
+])
+def test_closed_schema_refusals(mutate, text):
+    receipt = _build()
+    mutate(receipt)
+    with pytest.raises(ValueError, match=text):
+        tool.validate_o7_receipt(receipt)
+
+
+def test_the_receipt_names_no_tenant_or_database():
+    snapshot = _snapshot()
+    text = json.dumps(_build(snapshot)) + tool.render_o7_markdown(_build(snapshot))
+    assert "tenant_a\": \"" not in text and "random_tenant" not in text
+    assert "inv_rls_" not in text and "postgresql://" not in text
+
+
+# ---------------------------------------------------------------------------
+# historical inputs
+# ---------------------------------------------------------------------------
+
+def test_the_committed_historical_outputs_exist():
+    assert len(HISTORICAL) == 4
+
+
+@pytest.mark.parametrize("path", HISTORICAL, ids=lambda p: p.name)
+def test_historical_collector_outputs_support_not_observed_only(path):
+    payload = tool.read_o7_input(path)
+    row = tool.check_o7_input(payload)
+    assert row["status"] == "NOT_OBSERVED"
+    assert f"its own verdict: {payload['verdict']}, not re-scored" in row["reason"]
+    assert "names no database identity or snapshot" in row["reason"]
+    assert row["operationalStatus"] == "NOT_OBSERVED"
+
+
+def test_a_historical_pass_is_not_promoted_and_a_violation_is_not_rescored():
+    verdicts = {tool.read_o7_input(p)["verdict"] for p in HISTORICAL}
+    assert verdicts == {"PASS", "VIOLATIONS"}
+    for path in HISTORICAL:
+        assert tool.check_o7_input(tool.read_o7_input(path))["status"] == "NOT_OBSERVED"
+
+
+@pytest.mark.parametrize("payload", [
+    {"schemaVersion": "s08-o9-denial-probe-receipt:2"}, {"collector": "tools/other.py", "roles": {}}, [], "x",
+])
+def test_unknown_inputs_are_refused(payload):
+    with pytest.raises(ValueError):
+        tool.check_o7_input(payload)
+
+
+def test_duplicate_keys_are_refused(tmp_path):
+    path = tmp_path / "dup.json"
+    path.write_text('{"collector": "tools/collect_rls_evidence.py", "roles": {}, "verdict": "PASS", '
+                    '"verdict": "VIOLATIONS"}', encoding="utf-8")
+    with pytest.raises(ValueError, match="duplicate"):
+        tool.read_o7_input(path)
+
+
+def test_verify_cli_classifies_historical_and_refuses_garbage(tmp_path):
+    env = {**os.environ, "PYTHONUTF8": "1"}
+    ok = subprocess.run([sys.executable, str(ROOT / "tools/collect_rls_evidence.py"), "--o7-verify",
+                         str(HISTORICAL[0])], cwd=ROOT, env=env, capture_output=True, text=True)
+    assert ok.returncode == 3 and ok.stdout.startswith("O7 NOT_OBSERVED: pre-O7"), ok.stderr
+    garbage = tmp_path / "g.json"
+    garbage.write_text("{}", encoding="utf-8")
+    bad = subprocess.run([sys.executable, str(ROOT / "tools/collect_rls_evidence.py"), "--o7-verify",
+                          str(garbage)], cwd=ROOT, env=env, capture_output=True, text=True)
+    assert bad.returncode == 2 and "O7 input refused" in bad.stderr
+    missing = subprocess.run([sys.executable, str(ROOT / "tools/collect_rls_evidence.py"), "--o7",
+                              "--dsn", "postgresql://nobody@127.0.0.1:1/none"], cwd=ROOT, env=env,
+                             capture_output=True, text=True)
+    assert missing.returncode == 2 and "--out-dir is required" in missing.stderr
+
+
+# ---------------------------------------------------------------------------
+# real PostgreSQL
+# ---------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def o7_db():
+    admin = os.getenv("INV_TEST_ADMIN_DSN")
+    if not admin:
+        if os.getenv("CI"):
+            pytest.fail("CI requires INV_TEST_ADMIN_DSN; DB tests must not be skipped")
+        pytest.skip("Set INV_TEST_ADMIN_DSN to a disposable PostgreSQL 16+ test server")
+
+    class Redacted(dict):  # pytest prints fixture values on failure: never show the DSN
+        def __repr__(self):
+            return "<o7_db dsn=redacted>"
+
+    with tool.disposable_database(admin) as (owner, tenant_a):
+        import psycopg
+
+        with psycopg.connect(owner) as conn:
+            other = conn.execute("SELECT tenant_id::text FROM inv.tenants WHERE tenant_id <> %s",
+                                 (tenant_a,)).fetchone()[0]
+        yield Redacted(owner=owner, tenant_a=tenant_a, other=other)
+
+
+def _side(dsn: str):
+    import psycopg
+
+    conn = psycopg.connect(dsn, autocommit=True)
+    conn.execute("SET lock_timeout = '5s'")
+    return conn
+
+
+def _project(conn, tenant: str) -> str:
+    project_id = "prj_" + uuid4().hex[:26].upper()
+    conn.execute("INSERT INTO public.projects(project_id, tenant_id, code, display_name) VALUES (%s, %s, %s, 'O7')",
+                 (project_id, tenant, "o7-" + uuid4().hex[:12]))
+    return project_id
+
+
+def _receipt(snapshot: dict) -> dict:
+    return tool.build_o7_receipt(snapshot, provenance=PROVENANCE, target_class="disposable_fixture",
+                                 dsn_environment="INV_TEST_ADMIN_DSN", baseline=BASELINE)
+
+
+@pytest.mark.postgres
+def test_real_pg_inv_app_and_inv_kernel_are_measured_in_one_snapshot(o7_db, tmp_path):
+    events: list[str] = []
+    snapshot = tool.collect_o7_snapshot(o7_db["owner"], o7_db["tenant_a"], on_event=events.append)
+    assert events == ["snapshot-acquired", "reader-measured:inv_app", "reader-measured:inv_kernel"]
+    receipt = _receipt(snapshot)
+    row = receipt["observations"]["O7"]
+    assert row["status"] == "RECORDED_ONLY", row["reason"]
+    assert receipt["verdict"] == "NOT_OBSERVED" and receipt["acceptanceClaim"] is False
+    database = receipt["source"]["database"]
+    assert database["transactionIsolation"] == "repeatable read" and database["transactionReadOnly"] == "on"
+    assert receipt["source"]["catalogueSha256"] == receipt["source"]["catalogueLatestSha256"]
+    assert receipt["source"]["observer"]["isSuperuser"] is True
+    for role in ("inv_app", "inv_kernel"):
+        report = receipt["observation"]["roles"][role]
+        assert report["present"] and report["superuser"] is False and report["bypassrls"] is False
+        assert report["snapshotSha256"] == {"start": database["snapshotSha256"], "end": database["snapshotSha256"]}
+        transaction = receipt["source"]["transactionSha256"]
+        assert report["transactionSha256"] == {"start": transaction, "end": transaction}
+        assert sorted(report["tables"]) == receipt["observation"]["table_census"]["tables"]
+        assert all(tool._o7_rows(cell) == 0 for cell in report["scopeUnset"].values())
+        assert row["metrics"]["exercisedTables"][role] >= 1
+    assert row["metrics"]["readersPresent"] == 2 and row["metrics"]["violationCount"] == 0
+    assert row["metrics"]["tenantScopedTables"] == len(receipt["observation"]["roles"]["inv_app"]["scopeUnset"])
+    projects = receipt["observation"]["roles"]["inv_app"]["tables"]["public.projects"]
+    assert projects["visible"]["guc_tenant_a"] == {"rows": 1} and projects["visible"]["identity"]["match"] is True
+    kernel_tenants = receipt["observation"]["roles"]["inv_kernel"]["tables"]["inv.tenants"]
+    assert "visible" in kernel_tenants and kernel_tenants["visible"]["guc_unset"] == {"rows": 0}
+    assert tool.check_o7_input(receipt) == row
+    oe = tool._o7_oe()
+    json_path, md_path = oe.write_evidence(receipt, tmp_path, "o7", render_markdown=tool.render_o7_markdown)
+    text = json_path.read_text(encoding="utf-8") + md_path.read_text(encoding="utf-8")
+    assert o7_db["owner"] not in text and o7_db["tenant_a"] not in text and o7_db["other"] not in text
+    tool.validate_o7_receipt(json.loads(json_path.read_text(encoding="utf-8")))
+
+
+@pytest.mark.postgres
+def test_real_pg_a_concurrent_commit_splits_the_legacy_report_but_not_the_snapshot(o7_db, monkeypatch):
+    """The same commit, landing after the ground truth and before inv_app's probe, makes the
+    multi-transaction report describe two database states; the O7 snapshot describes one."""
+    side = _side(o7_db["owner"])
+    inserted: list[str] = []
+    original = tool._visibility
+
+    def racing(conn, role, table, tenant_a, random_tenant):
+        if role == "inv_app" and table["name"] == "projects" and not inserted:
+            inserted.append(_project(side, o7_db["tenant_a"]))
+        return original(conn, role, table, tenant_a, random_tenant)
+
+    try:
+        monkeypatch.setattr(tool, "_visibility", racing)
+        legacy = tool.collect(o7_db["owner"], ("inv_app",), o7_db["tenant_a"])
+        legacy_projects = legacy["roles"]["inv_app"]["tables"]["public.projects"]["visible"]
+        assert legacy["ground_truth"]["public.projects"]["tenant_a"] == {"rows": 1}
+        assert legacy_projects["guc_tenant_a"] == {"rows": 2}  # a state the truth never saw
+        side.execute("DELETE FROM public.projects WHERE project_id = ANY(%s)", (inserted,))
+        inserted.clear()
+        monkeypatch.setattr(tool, "_visibility", original)
+
+        def commit_between(name):
+            if name in ("snapshot-acquired", "reader-measured:inv_app"):
+                inserted.append(_project(side, o7_db["tenant_a"]))
+                inserted.append(_project(side, o7_db["other"]))
+
+        snapshot = tool.collect_o7_snapshot(o7_db["owner"], o7_db["tenant_a"], on_event=commit_between)
+    finally:
+        monkeypatch.setattr(tool, "_visibility", original)
+        if inserted:
+            side.execute("DELETE FROM public.projects WHERE project_id = ANY(%s)", (inserted,))
+        side.close()
+    assert len(inserted) >= 4
+    receipt = _receipt(snapshot)
+    assert receipt["observations"]["O7"]["status"] == "RECORDED_ONLY"
+    projects = receipt["observation"]["roles"]["inv_app"]["tables"]["public.projects"]["visible"]
+    assert receipt["observation"]["ground_truth"]["public.projects"] == {
+        "total": {"rows": 2}, "tenant_a": {"rows": 1}, "other_tenants": {"rows": 1}}
+    assert projects["guc_tenant_a"] == {"rows": 1} and projects["identity"]["match"] is True
+    snap = receipt["source"]["database"]["snapshotSha256"]
+    for role in ("inv_app", "inv_kernel"):
+        assert receipt["observation"]["roles"][role]["snapshotSha256"] == {"start": snap, "end": snap}
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("change, undo", [
+    ("ALTER ROLE inv_kernel BYPASSRLS", "ALTER ROLE inv_kernel NOBYPASSRLS"),
+    ("ALTER DATABASE {db} SET inv.tenant_id = '00000000-0000-0000-0000-000000000001'",
+     "ALTER DATABASE {db} RESET inv.tenant_id"),
+    ("GRANT SELECT (tenant_id) ON public.tenants TO inv_kernel",
+     "REVOKE SELECT (tenant_id) ON public.tenants FROM inv_kernel"),
+], ids=["role-attribute", "tenant-default", "column-grant"])
+def test_real_pg_a_catalogue_changed_during_the_read_is_refused(o7_db, change, undo):
+    from psycopg import sql
+
+    side = _side(o7_db["owner"])
+    db = side.execute("SELECT current_database()").fetchone()[0]
+    statements = [s.format(db=sql.Identifier(db).as_string(side)) for s in (change, undo)]
+    applied = []
+
+    def change_after_inv_app(name):
+        if name == "reader-measured:inv_app":
+            side.execute(statements[0])
+            applied.append(True)
+
+    try:
+        with pytest.raises(tool.O7Unavailable, match="the catalogue changed"):
+            tool.collect_o7_snapshot(o7_db["owner"], o7_db["tenant_a"], on_event=change_after_inv_app)
+    finally:
+        if applied:
+            side.execute(statements[1])
+        side.close()
+    assert applied == [True]
+    # undone, the same database is observable again
+    assert _receipt(tool.collect_o7_snapshot(o7_db["owner"], o7_db["tenant_a"]))["observations"]["O7"][
+        "status"] == "RECORDED_ONLY"
+
+
+@pytest.mark.postgres
+def test_real_pg_an_unprotected_tenant_table_with_real_rows_is_measured_fail(o7_db):
+    import psycopg
+
+    with psycopg.connect(o7_db["owner"], autocommit=True) as conn:
+        conn.execute("CREATE TABLE public.o7_leak (id int PRIMARY KEY, tenant_id uuid NOT NULL)")
+        try:
+            conn.execute("INSERT INTO public.o7_leak VALUES (1, %s), (2, %s), (3, %s)",
+                         (o7_db["tenant_a"], o7_db["other"], o7_db["other"]))
+            conn.execute("GRANT SELECT ON public.o7_leak TO inv_app")
+            receipt = _receipt(tool.collect_o7_snapshot(o7_db["owner"], o7_db["tenant_a"]))
+        finally:
+            conn.execute("DROP TABLE public.o7_leak")
+    row = receipt["observations"]["O7"]
+    assert row["status"] == "MEASURED_FAIL" and receipt["verdict"] == "FAIL"
+    rules = {(v["rule"], v["role"], v["table"]) for v in row["violations"]}
+    assert {("E2", "inv_app", "public.o7_leak"), ("E3", "inv_app", "public.o7_leak"),
+            ("E4", "inv_app", "public.o7_leak"), ("E5", "inv_app", "public.o7_leak")} <= rules
+    assert receipt["observation"]["roles"]["inv_app"]["scopeUnset"]["public.o7_leak"] == {"rows": 3}
+    assert receipt["observation"]["roles"]["inv_kernel"]["scopeUnset"]["public.o7_leak"] == {"denied": "42501"}
+    assert row["metrics"]["scopeUnsetVisibleRows"] == 3
+    assert "inv_app sees 3 rows with inv.tenant_id unset in 1 tenant-scoped tables: public.o7_leak" in row["reason"]
+    assert row["mismatches"] == []  # the catalogue does not claim this table is protected
+    tool.validate_o7_receipt(receipt)
+
+
+@pytest.mark.postgres
+def test_real_pg_a_forced_rls_table_whose_policy_opens_rows_is_a_mismatch(o7_db):
+    import psycopg
+
+    with psycopg.connect(o7_db["owner"], autocommit=True) as conn:
+        conn.execute("CREATE POLICY o7_open ON public.projects FOR SELECT TO inv_app USING (true)")
+        try:
+            receipt = _receipt(tool.collect_o7_snapshot(o7_db["owner"], o7_db["tenant_a"]))
+        finally:
+            conn.execute("DROP POLICY o7_open ON public.projects")
+    row = receipt["observations"]["O7"]
+    entry = receipt["observation"]["roles"]["inv_app"]["tables"]["public.projects"]
+    assert entry["rls_enabled"] and entry["rls_forced"] and "o7_open" in [p["name"] for p in entry["policies"]]
+    assert row["status"] == "MEASURED_FAIL"
+    assert ({"role": "inv_app", "table": "public.projects",
+             "detail": "catalogue reports enabled+forced RLS with policies, yet the rows show 2 rows with "
+                      "inv.tenant_id unset; 1 rows of other tenants under tenant A; 2 rows under an unknown "
+                      "tenant; a row set under tenant A that differs from the owner's tenant-A rows"}
+            in row["mismatches"])
+    assert {("E3", "inv_app", "public.projects"), ("E4", "inv_app", "public.projects")} <= {
+        (v["rule"], v["role"], v["table"]) for v in row["violations"]}
+
+
+@pytest.mark.postgres
+def test_real_pg_inv_kernel_bypassrls_is_measured_fail(o7_db):
+    import psycopg
+
+    with psycopg.connect(o7_db["owner"], autocommit=True) as conn:
+        conn.execute("ALTER ROLE inv_kernel BYPASSRLS")
+        try:
+            receipt = _receipt(tool.collect_o7_snapshot(o7_db["owner"], o7_db["tenant_a"]))
+        finally:
+            conn.execute("ALTER ROLE inv_kernel NOBYPASSRLS")
+    row = receipt["observations"]["O7"]
+    assert row["status"] == "MEASURED_FAIL"
+    assert "inv_kernel has superuser=False bypassrls=True" in row["reason"]
+    assert ("E1", "inv_kernel") in {(v["rule"], v["role"]) for v in row["violations"]}
+
+
+@pytest.mark.postgres
+def test_real_pg_a_database_default_tenant_is_measured_fail(o7_db):
+    import psycopg
+    from psycopg import sql
+
+    with psycopg.connect(o7_db["owner"], autocommit=True) as conn:
+        db = sql.Identifier(conn.execute("SELECT current_database()").fetchone()[0])
+        conn.execute(sql.SQL("ALTER DATABASE {} SET inv.tenant_id = {}").format(db, sql.Literal(o7_db["tenant_a"])))
+        try:
+            receipt = _receipt(tool.collect_o7_snapshot(o7_db["owner"], o7_db["tenant_a"]))
+        finally:
+            conn.execute(sql.SQL("ALTER DATABASE {} RESET inv.tenant_id").format(db))
+    row = receipt["observations"]["O7"]
+    assert row["status"] == "MEASURED_FAIL"
+    assert receipt["source"]["tenantGucDefaults"] == 1
+    assert receipt["observation"]["roles"]["inv_app"]["scopeUnsetValueSet"] is True
+    assert "1 pg_db_role_setting entries set inv.tenant_id by default" in row["reason"]
+    assert o7_db["tenant_a"] not in json.dumps(receipt)
+
+
+@pytest.mark.postgres
+def test_real_pg_a_legacy_report_of_this_database_is_not_o7_evidence(o7_db, tmp_path):
+    observation = tool.collect(o7_db["owner"], ("inv_app", "inv_kernel"), o7_db["tenant_a"])
+    violations, accepted = tool.apply_baseline(tool.evaluate(observation), BASELINE)
+    unmeasured, _ = tool.apply_baseline(tool.unverified_identities(observation), BASELINE)
+    json_path, _ = tool.write_evidence(observation, violations, tmp_path, "legacy", o7_db["owner"], accepted,
+                                       unmeasured)
+    payload = tool.read_o7_input(json_path)
+    assert payload["verdict"] == "PASS"
+    row = tool.check_o7_input(payload)
+    assert row["status"] == "NOT_OBSERVED" and "its own verdict: PASS, not re-scored" in row["reason"]
+
+
+@pytest.mark.postgres
+def test_real_pg_o7_cli_writes_a_valid_receipt_and_refuses_a_bad_target(o7_db, tmp_path):
+    env = {**os.environ, "INV_AUDIT_DSN": o7_db["owner"], "PYTHONUTF8": "1"}
+    script = str(ROOT / "tools/collect_rls_evidence.py")
+    result = subprocess.run([sys.executable, script, "--o7", "--out-dir", str(tmp_path), "--label", "o7-cli",
+                             "--tenant", o7_db["tenant_a"], "--executor", "claude-o7-cli"], cwd=ROOT, env=env,
+                            capture_output=True, text=True)
+    assert result.returncode == 3, result.stderr[-800:]
+    assert result.stdout.startswith("O7 RECORDED_ONLY: verdict=NOT_OBSERVED readers=2 violations=0")
+    text = (tmp_path / "o7-cli.json").read_text(encoding="utf-8") + (tmp_path / "o7-cli.md").read_text(encoding="utf-8")
+    assert o7_db["owner"] not in text and o7_db["tenant_a"] not in text
+    receipt = json.loads((tmp_path / "o7-cli.json").read_text(encoding="utf-8"))
+    assert receipt["source"]["targetClass"] == "unregistered_target"
+    assert receipt["source"]["dsnEnvironment"] == "INV_AUDIT_DSN"
+    assert receipt["provenance"]["executor"] == "claude-o7-cli"
+    verify = subprocess.run([sys.executable, script, "--o7-verify", str(tmp_path / "o7-cli.json")], cwd=ROOT,
+                            env=env, capture_output=True, text=True)
+    assert verify.returncode == 3 and verify.stdout.startswith("O7 RECORDED_ONLY"), verify.stderr
+    again = subprocess.run([sys.executable, script, "--o7", "--out-dir", str(tmp_path), "--label", "o7-cli"],
+                           cwd=ROOT, env=env, capture_output=True, text=True)
+    assert again.returncode == 2 and "refusing to overwrite" in again.stderr
+    bad = subprocess.run([sys.executable, script, "--o7", "--out-dir", str(tmp_path / "bad"), "--dsn",
+                          "postgresql://nobody:nothing@127.0.0.1:1/none?connect_timeout=2"], cwd=ROOT,
+                         env={**os.environ, "PYTHONUTF8": "1"}, capture_output=True, text=True)
+    assert bad.returncode == 2 and "nothing" not in bad.stderr and not (tmp_path / "bad").exists()
