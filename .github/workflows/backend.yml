@@ -402,6 +402,7 @@ jobs:
       # so credentials are redacted here and any file that still carries the lane password is
       # deleted before upload and fails the job.
       - name: Redact the O9 loopback evidence before upload
+        id: o9redact
         if: ${{ always() && steps.o9pg.outcome != 'skipped' }}
         run: |
           python - <<'PY'
@@ -536,8 +537,11 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      # Publish only what the redaction step actually finished: always() keeps sanitized
+      # diagnostics after an earlier test failure, and the outcome gate withholds every file
+      # when redaction failed, was skipped or was cancelled, since any of them may be unredacted.
       - name: Publish O9 runner-local loopback routing and cleanup
-        if: ${{ always() && steps.o9pg.outcome != 'skipped' }}
+        if: ${{ always() && steps.o9redact.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: o9-loopback-pg-${{ matrix.python-version }}-${{ github.sha }}
