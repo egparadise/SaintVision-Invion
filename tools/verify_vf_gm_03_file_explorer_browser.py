@@ -356,7 +356,9 @@ def _install_local_gateway_healthz_route(
     expected = urllib.parse.urlsplit(expected_url)
 
     def handle_gateway_healthz(route: Route) -> None:
-        parsed = urllib.parse.urlsplit(route.request.url)
+        raw_url = route.request.url
+        parsed = urllib.parse.urlsplit(raw_url)
+        has_query = bool(parsed.query) or ("?" in raw_url.split("#", 1)[0])
         reasons: list[str] = []
         if route.request.method != "GET":
             reasons.append("method")
@@ -370,7 +372,7 @@ def _install_local_gateway_healthz_route(
             reasons.append("origin")
         if parsed.path != expected.path:
             reasons.append("path")
-        if parsed.query:
+        if has_query:
             reasons.append("query")
         if not reasons:
             route.fulfill(
@@ -389,8 +391,8 @@ def _install_local_gateway_healthz_route(
             {
                 "method": route.request.method,
                 "origin": redacted_origin,
-                "path": parsed.path,
-                "hasQuery": bool(parsed.query),
+                "pathCategory": "exact" if parsed.path == expected.path else "subpath",
+                "hasQuery": has_query,
                 "hasCredentials": parsed.username is not None or parsed.password is not None,
                 "reasons": reasons,
             }

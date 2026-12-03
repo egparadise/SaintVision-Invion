@@ -120,17 +120,19 @@ def test_gateway_healthz_fixture_rejects_and_redacts_mismatches_without_leaking_
     assert violations == []
     module._assert_no_unexpected_gateway_healthz_requests(violations)
 
-    # 2. Method, origin, query, path, and embedded-credential mismatches are aborted and recorded redacted.
-    secret_url = "http://admin_user:TOP_SECRET_PW_999@127.0.0.1:41234/gateway-healthz?api_key=TOP_SECRET_QUERY_999"
+    # 2. Method, empty-query delimiter, nonempty query, origin, subpath, and credential mismatches
+    #    are aborted and recorded with fixed pathCategory (no raw path suffix, query, or credentials).
+    secret_url = "http://admin_user:TOP_SECRET_PW_999@127.0.0.1:41234/gateway-healthz/SENSITIVE_PATH_777?api_key=TOP_SECRET_QUERY_999"
     bad_cases = [
-        ("POST", "http://127.0.0.1:41234/gateway-healthz", {"method"}),
-        ("GET", "http://127.0.0.1:41234/gateway-healthz?probe=QUERY_SECRET_111", {"query"}),
-        ("GET", "http://127.0.0.1:41235/gateway-healthz", {"origin"}),
-        ("GET", "https://portal.example.invalid/gateway-healthz", {"origin"}),
-        ("GET", "http://127.0.0.1:41234/gateway-healthz/extra", {"path"}),
-        ("PUT", secret_url, {"method", "origin", "query"}),
+        ("POST", "http://127.0.0.1:41234/gateway-healthz", {"method"}, "exact", False),
+        ("GET", "http://127.0.0.1:41234/gateway-healthz?", {"query"}, "exact", True),
+        ("GET", "http://127.0.0.1:41234/gateway-healthz?probe=QUERY_SECRET_111", {"query"}, "exact", True),
+        ("GET", "http://127.0.0.1:41235/gateway-healthz", {"origin"}, "exact", False),
+        ("GET", "https://portal.example.invalid/gateway-healthz", {"origin"}, "exact", False),
+        ("GET", "http://127.0.0.1:41234/gateway-healthz/SENSITIVE_SUFFIX_111", {"path"}, "subpath", False),
+        ("PUT", secret_url, {"method", "origin", "path", "query"}, "subpath", True),
     ]
-    for method, url, expected_reasons in bad_cases:
+    for method, url, expected_reasons, expected_cat, expected_has_query in bad_cases:
         before = len(violations)
         bad_route = _FakeRoute(url=url, method=method)
         handler(bad_route)
@@ -138,13 +140,26 @@ def test_gateway_healthz_fixture_rejects_and_redacts_mismatches_without_leaking_
         assert bad_route.continued is False
         assert bad_route.aborted_reason == "blockedbyclient"
         assert len(violations) == before + 1
-        assert set(violations[-1]["reasons"]) == expected_reasons
+        rec = violations[-1]
+        assert set(rec["reasons"]) == expected_reasons
+        assert rec["pathCategory"] == expected_cat
+        assert rec["hasQuery"] is expected_has_query
+        assert "path" not in rec
 
-    # 3. Assertion fails independently and never leaks credentials or query values.
+    # 3. Assertion fails independently and never leaks credentials, query values, or raw path suffixes.
     with pytest.raises(AssertionError) as exc:
         module._assert_no_unexpected_gateway_healthz_requests(violations)
     serialized = json.dumps(violations) + str(exc.value)
-    for forbidden in ("admin_user", "TOP_SECRET_PW_999", "TOP_SECRET_QUERY_999", "QUERY_SECRET_111", "api_key", "probe"):
+    for forbidden in (
+        "admin_user",
+        "TOP_SECRET_PW_999",
+        "TOP_SECRET_QUERY_999",
+        "QUERY_SECRET_111",
+        "SENSITIVE_PATH_777",
+        "SENSITIVE_SUFFIX_111",
+        "api_key",
+        "probe",
+    ):
         assert forbidden not in serialized
 
 
@@ -190,8 +205,9 @@ def test_real_chromium_blocks_unexpected_healthz_against_successful_loopback_res
                 assert unrelated["body"]["path"] == "/unrelated-ok"
                 assert violations == []
 
-                # 3. Mismatches (POST, query, alternate-origin, subpath) are all caught silently by the page
-                #    (zero page_errors) yet MUST be blocked (0 responder hits) and fail the independent assertion.
+                # 3. Mismatches (POST, empty '?' query delimiter, nonempty query, alternate-origin,
+                #    and sensitive subpath+query) are caught silently by the page (zero page_errors) yet
+                #    MUST be blocked (0 responder hits) and fail the independent assertion without leaking markers.
                 mismatch_results = page.evaluate(
                     """async (altUrl) => {
                         const probe = async (url, init) => {
@@ -204,9 +220,10 @@ def test_real_chromium_blocks_unexpected_healthz_against_successful_loopback_res
                         };
                         return {
                             postMethod: await probe('/gateway-healthz', { method: 'POST' }),
-                            queryParam: await probe('/gateway-healthz?secret=DO_NOT_LOG_ME'),
+                            emptyQueryDelimiter: await probe('/gateway-healthz?'),
+                            queryParam: await probe('/gateway-healthz?secret=QUERY_MARKER_CHROME_888'),
                             altOrigin: await probe(`${altUrl}/gateway-healthz`),
-                            subPath: await probe('/gateway-healthz/sub'),
+                            subPathWithQuery: await probe('/gateway-healthz/PATH_MARKER_CHROME_888?k=COMBINED_QUERY_888'),
                         };
                     }""",
                     alt_url,
@@ -219,13 +236,30 @@ def test_real_chromium_blocks_unexpected_healthz_against_successful_loopback_res
                 assert alt_hits == [], alt_hits
                 assert page_errors == []
 
-                # Every mismatch was recorded (redacted) and fails the verifier independently of console/page errors!
-                assert len(violations) == 4, violations
-                assert [v["reasons"] for v in violations] == [["method"], ["query"], ["origin"], ["path"]]
-                assert "DO_NOT_LOG_ME" not in json.dumps(violations)
+                # Every mismatch was recorded with fixed pathCategory (no raw suffix/query markers)
+                # and fails the verifier independently of console/page errors!
+                assert len(violations) == 5, violations
+                assert [v["reasons"] for v in violations] == [
+                    ["method"],
+                    ["query"],
+                    ["query"],
+                    ["origin"],
+                    ["path", "query"],
+                ]
+                assert [v["pathCategory"] for v in violations] == [
+                    "exact",
+                    "exact",
+                    "exact",
+                    "exact",
+                    "subpath",
+                ]
+                assert all("path" not in v for v in violations)
+                assert violations[1]["hasQuery"] is True
                 with pytest.raises(AssertionError) as exc:
                     module._assert_no_unexpected_gateway_healthz_requests(violations)
-                assert "DO_NOT_LOG_ME" not in str(exc.value)
+                diag = json.dumps(violations) + str(exc.value)
+                for marker in ("PATH_MARKER_CHROME_888", "QUERY_MARKER_CHROME_888", "COMBINED_QUERY_888"):
+                    assert marker not in diag
                 context.close()
             finally:
                 browser.close()
