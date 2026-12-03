@@ -1054,35 +1054,83 @@ def _bind_to_evaluator(key: str, observation: Any) -> None:
     )
 
 
-#: sha256 of the first writer, c92f1471, whose binding has no ``o2SampleSeed``.
-#: Every later writer (c517a4c7 onward) adds the seed; the seedless form is
-#: accepted only from the collector that wrote it.
-SEEDLESS_BINDING_COLLECTOR_SHA256 = (
-    "b6a7da783a4841cd34ce481044a888c199be552a158320ce548f496c7b40e1a3"
-)
+#: The input binding is verified: the recorded digest is the hash of the emitted
+#: fields (and, for a historical receipt, of a seed proven for its writer and
+#: record shape, or of the original seed the caller supplied).
+BINDING_VERIFIED = "VERIFIED"
+#: Accepted for compatibility only: a c517a4c7 receipt whose O2 record omits an
+#: operator-chosen ``--o2-seed`` that the digest hashed.  Nothing in the receipt
+#: can recover that seed, so no bound field of such a receipt is verified until
+#: the original seed is supplied (``original_o2_seed``).  It is never published.
+BINDING_UNVERIFIED_HISTORICAL_SEED = "COMPATIBLE_UNVERIFIED_HISTORICAL_SEED"
+
+#: How each historical schema-1 writer bound the O2 seed, keyed by the sha256 of
+#: its collector source (``provenance.collectorSha256``, LF per .gitattributes).
+#: Any other collector -- the current writer included -- binds exactly the seed
+#: its O2 record emits, or null when the record emits none.
+#:   seedless         c92f1471: the binding has no o2SampleSeed field.
+#:   operator-seed    c517a4c7: --o2-seed (any string, default the registered
+#:                    seed) was hashed; only the pass record repeats it.
+#:   registered-seed  14b133f8, 5f1a2cd1 (= 63123265): the registered seed was
+#:                    hashed; failure and minimum records do not repeat it.
+#: 65f330a8 through 4308cc50 repeat the seed in every record that has one, so
+#: they follow the emitted rule.
+HISTORICAL_SEED_BINDING = {
+    "b6a7da783a4841cd34ce481044a888c199be552a158320ce548f496c7b40e1a3": "seedless",
+    "519916f90db5792713d349372e516552d971fd63548a7a57c712032936377f02": "operator-seed",
+    "ef946406f8f34cbe2b10cc09838b66c6a4f64b3d5b582a943857c8b7b9f51c6a": "registered-seed",
+    "f34bb0b4b8f73ecefe4a36d3a533d106e0ec82abea00d89f91a167fdd1783b0c": "registered-seed",
+}
 
 
-def _binding_seed_candidates(o2: dict[str, Any]) -> list[Any]:
-    """The O2 seed values the writer can have hashed for this record."""
-
+def _o2_seed_shape(o2: dict[str, Any]) -> str:
     if "sampleSeed" in o2:
-        return [o2["sampleSeed"]]
+        return "emitted"
     if o2 == evaluate_context_reproducibility(None):
-        return [None]
-    # Not echoed.  This writer binds null.  Earlier writers bound the raw value:
-    # absent or empty for the "seed was not recorded" failure, or the registered
-    # seed that a v1 failure/minimum record sampled with but did not repeat.
-    return [None, "", O2_SAMPLE_SEED]
+        return "not-read"
+    if o2 == evaluate_context_reproducibility({}):
+        return "seed-not-recorded"
+    return "omitted"  # a v1 failure or minimum record that dropped its seed
 
 
-def _validate_input_binding(evidence: dict[str, Any]) -> None:
+def _seed_bindings(
+    form: str | None, o2: dict[str, Any], original_o2_seed: str | None
+) -> tuple[list[Any], bool]:
+    """Seed values the writer of ``form`` can have hashed for this O2 record.
+
+    Returns the candidates and whether an operator-chosen seed that only the
+    caller can supply is also possible.  Every candidate is tied to the writer
+    and the record shape it was proven for; the current writer has exactly one.
+    """
+
+    shape = _o2_seed_shape(o2)
+    if shape == "emitted":
+        return [o2["sampleSeed"]], False
+    if shape == "not-read" or form is None:
+        return [None], False
+    if shape == "seed-not-recorded":
+        # Reader-shaped builds supplied no seed; c517a4c7's CLI also accepted "".
+        return ([None, ""] if form == "operator-seed" else [None]), False
+    # "omitted": only the writers whose v1 records dropped a hashed seed.
+    if form == "registered-seed":
+        return [O2_SAMPLE_SEED], False
+    if form == "operator-seed":
+        seeds = [O2_SAMPLE_SEED]
+        if original_o2_seed is not None:
+            seeds = [original_o2_seed]
+        return seeds, original_o2_seed is None
+    return [], False
+
+
+def input_binding_status(evidence: dict[str, Any], *, original_o2_seed: str | None = None) -> str:
     """Recompute ``source.inputBindingSha256`` from the emitted fields.
 
-    Every bound value is written elsewhere in the receipt.  The one exception is
-    an O2 seed that a historical record did not repeat, recovered by
-    ``_binding_seed_candidates``; an O14 bound that a record does not repeat was
-    null in every reader-produced summary.  The digest is unkeyed: it detects an
-    inconsistent edit, not a coordinated one that recomputes it.
+    Returns ``BINDING_VERIFIED`` or, only for a c517a4c7 record whose hashed
+    operator seed is not in the receipt, ``BINDING_UNVERIFIED_HISTORICAL_SEED``;
+    raises ValueError for any other mismatch.  ``original_o2_seed`` is the
+    independently recorded seed of such a run: with it the digest must match.
+    The digest is unkeyed: it detects an inconsistent edit, not a coordinated
+    one that recomputes it.
     """
 
     source = evidence.get("source")
@@ -1092,6 +1140,8 @@ def _validate_input_binding(evidence: dict[str, Any]) -> None:
     database = source.get("database")
     if not isinstance(database, dict):
         raise ValueError("source.database must be an object")
+    if original_o2_seed is not None and not isinstance(original_o2_seed, str):
+        raise ValueError("original_o2_seed must be the string passed to --o2-seed")
     observations = evidence["observations"]
     common = {
         "codeSha": evidence.get("codeSha"),
@@ -1103,26 +1153,43 @@ def _validate_input_binding(evidence: dict[str, Any]) -> None:
         "maxAgeSeconds": observations["O14"].get("maxAgeSeconds"),
     }
     recorded = source.get("inputBindingSha256")
-    candidates = [
-        {**common, "o2SampleSeed": seed} for seed in _binding_seed_candidates(observations["O2"])
-    ]
-    if common["collectorSha256"] == SEEDLESS_BINDING_COLLECTOR_SHA256:
-        candidates.append(common)
-    if not any(recorded == input_binding_sha256(binding) for binding in candidates):
+    form = HISTORICAL_SEED_BINDING.get(common["collectorSha256"])
+    if form == "seedless":
+        candidates = [common]
+        unverifiable = False
+    else:
+        seeds, unverifiable = _seed_bindings(form, observations["O2"], original_o2_seed)
+        candidates = [{**common, "o2SampleSeed": seed} for seed in seeds]
+    if any(recorded == input_binding_sha256(binding) for binding in candidates):
+        return BINDING_VERIFIED
+    if unverifiable:
+        return BINDING_UNVERIFIED_HISTORICAL_SEED
+    raise ValueError(
+        "source.inputBindingSha256 does not match the emitted code, collector, "
+        "database, snapshot, time, O14 bound and O2 seed fields"
+    )
+
+
+def write_evidence(
+    evidence: dict[str, Any], out_dir: Path, label: str, *, original_o2_seed: str | None = None
+) -> tuple[Path, Path]:
+    """Publish only a receipt whose input binding is verified, before any file exists."""
+
+    status = validate_evidence(evidence, original_o2_seed=original_o2_seed)
+    if status != BINDING_VERIFIED:
         raise ValueError(
-            "source.inputBindingSha256 does not match the emitted code, collector, "
-            "database, snapshot, time, O14 bound and O2 seed fields"
+            "the input binding is not verified (the original c517a4c7 --o2-seed is "
+            "not in the receipt); publishing requires original_o2_seed"
         )
-
-
-def write_evidence(evidence: dict[str, Any], out_dir: Path, label: str) -> tuple[Path, Path]:
-    """Validate (including the input binding) before any file is created."""
-
-    validate_evidence(evidence)
     return write_evidence_pair(evidence, out_dir, label, render_markdown=render_markdown)
 
 
-def validate_evidence(evidence: dict[str, Any]) -> None:
+def validate_evidence(evidence: dict[str, Any], *, original_o2_seed: str | None = None) -> str:
+    """Refuse malformed or inconsistent evidence; return the input-binding status.
+
+    ``BINDING_VERIFIED``, or ``BINDING_UNVERIFIED_HISTORICAL_SEED`` for the one
+    compatibility case described there (see ``input_binding_status``).
+    """
     # Checked before the shared validator reads the containers, so malformed
     # evidence is refused as a defect, not a crash.
     if not isinstance(evidence, dict):
@@ -1167,7 +1234,7 @@ def validate_evidence(evidence: dict[str, Any]) -> None:
         boundary = excluded.get(key)
         if not isinstance(boundary, dict) or boundary.get("status") != "NOT_OBSERVED":
             raise ValueError(f"{key} must remain explicitly excluded")
-    _validate_input_binding(evidence)
+    return input_binding_status(evidence, original_o2_seed=original_o2_seed)
 
 
 def render_markdown(evidence: dict[str, Any]) -> str:

@@ -135,6 +135,8 @@
    },
    "inputs": {},
    "name": "nothing-read",
+   "originalO2Seed": null,
+   "via": "build_evidence",
    "writerRevision": "c92f1471602db0b4a54051f228fe592583a7ece2"
   },
   {
@@ -283,6 +285,8 @@
     }
    },
    "name": "o2-hash-mismatch",
+   "originalO2Seed": "s09-o2-context-reproducibility-v1",
+   "via": "build_evidence",
    "writerRevision": "c92f1471602db0b4a54051f228fe592583a7ece2"
   },
   {
@@ -428,6 +432,8 @@
     }
    },
    "name": "o2-below-minimum",
+   "originalO2Seed": "s09-o2-context-reproducibility-v1",
+   "via": "build_evidence",
    "writerRevision": "c92f1471602db0b4a54051f228fe592583a7ece2"
   },
   {
@@ -570,6 +576,8 @@
     }
    },
    "name": "o14-no-bound",
+   "originalO2Seed": null,
+   "via": "build_evidence",
    "writerRevision": "c92f1471602db0b4a54051f228fe592583a7ece2"
   },
   {
@@ -716,6 +724,8 @@
     }
    },
    "name": "o14-stale",
+   "originalO2Seed": null,
+   "via": "build_evidence",
    "writerRevision": "c92f1471602db0b4a54051f228fe592583a7ece2"
   },
   {
@@ -851,6 +861,8 @@
    },
    "inputs": {},
    "name": "nothing-read",
+   "originalO2Seed": null,
+   "via": "build_evidence",
    "writerRevision": "c517a4c7249b61624b37a37bd36b8eef8460c599"
   },
   {
@@ -993,6 +1005,8 @@
     }
    },
    "name": "o2-no-seed",
+   "originalO2Seed": null,
+   "via": "build_evidence",
    "writerRevision": "c517a4c7249b61624b37a37bd36b8eef8460c599"
   },
   {
@@ -1141,6 +1155,8 @@
     }
    },
    "name": "o2-hash-mismatch",
+   "originalO2Seed": "s09-o2-context-reproducibility-v1",
+   "via": "build_evidence",
    "writerRevision": "c517a4c7249b61624b37a37bd36b8eef8460c599"
   },
   {
@@ -1286,6 +1302,8 @@
     }
    },
    "name": "o2-below-minimum",
+   "originalO2Seed": "s09-o2-context-reproducibility-v1",
+   "via": "build_evidence",
    "writerRevision": "c517a4c7249b61624b37a37bd36b8eef8460c599"
   },
   {
@@ -1428,6 +1446,8 @@
     }
    },
    "name": "o14-no-bound",
+   "originalO2Seed": null,
+   "via": "build_evidence",
    "writerRevision": "c517a4c7249b61624b37a37bd36b8eef8460c599"
   },
   {
@@ -1574,6 +1594,452 @@
     }
    },
    "name": "o14-stale",
+   "originalO2Seed": null,
+   "via": "build_evidence",
+   "writerRevision": "c517a4c7249b61624b37a37bd36b8eef8460c599"
+  },
+  {
+   "evidence": {
+    "acceptanceClaim": false,
+    "codeSha": "c517a4c7249b61624b37a37bd36b8eef8460c599",
+    "criteria": {
+     "path": "docs/vault/30_Development/S09-DB_S10-DB_S10-ST_\uc6b4\uc601_\ud310\uc815_\uae30\uc900.md",
+     "sourceHead": "6db0899a45986011116e126dcd1bd2951b4a5d12",
+     "version": "1.2.0"
+    },
+    "excludedBoundaries": {
+     "O11-prime-fail-closed-reader": {
+      "reason": "the broken-constraint fixture half of O11' is a test, not a production read",
+      "status": "NOT_OBSERVED"
+     },
+     "O6-http": {
+      "reason": "an HTTP-level walk cannot share one snapshot; criteria section 3-3 keeps that out of scope",
+      "status": "NOT_OBSERVED"
+     }
+    },
+    "measuredHere": [
+     "O2",
+     "O6",
+     "O11_PRIME",
+     "O14"
+    ],
+    "observations": {
+     "O1": {
+      "criteriaSection": "5-1",
+      "reason": "sealed-cohort net change needs two observation points; one run observes neither",
+      "status": "NOT_OBSERVED"
+     },
+     "O10": {
+      "blockedBy": [
+       "G-19",
+       "G-24"
+      ],
+      "reason": "a measuring trusted worker on physical nodes is required; G-19/G-24 are absent",
+      "status": "BLOCKED_EXTERNAL"
+     },
+     "O11_PRIME": {
+      "reason": "constraint shapes were not read",
+      "status": "NOT_OBSERVED"
+     },
+     "O12": {
+      "criteriaSection": "5-1",
+      "reason": "retention-pin net change needs two observation points",
+      "status": "NOT_OBSERVED"
+     },
+     "O13": {
+      "blockedBy": [
+       "G-20",
+       "G-21"
+      ],
+      "reason": "an object store and a GC cycle are required; G-20/G-21 are absent",
+      "status": "BLOCKED_EXTERNAL"
+     },
+     "O14": {
+      "reason": "verified rows were not read",
+      "status": "NOT_OBSERVED"
+     },
+     "O2": {
+      "minimumSample": 20,
+      "reason": "fewer sealed bundles exist than the pre-registered minimum sample",
+      "sampled": 0,
+      "status": "NOT_OBSERVED"
+     },
+     "O3": {
+      "blockedBy": [
+       "G-26"
+      ],
+      "reason": "a real provider eval run is required; G-26 is absent",
+      "status": "BLOCKED_EXTERNAL"
+     },
+     "O5": {
+      "blockedBy": [
+       "G-26"
+      ],
+      "reason": "a provider outage window is required; G-26 is absent",
+      "status": "BLOCKED_EXTERNAL"
+     },
+     "O6": {
+      "minimumSample": 30,
+      "reason": "dataset digests were not walked",
+      "status": "NOT_OBSERVED"
+     },
+     "O8": {
+      "criteriaSection": "3-2",
+      "reason": "no pre-registered plan/latency threshold exists; seq scan count is not a stable contract",
+      "status": "NOT_OBSERVED"
+     },
+     "O9": {
+      "blockedBy": [
+       "G-23"
+      ],
+      "reason": "release manifest acceptance is required; G-23 is absent",
+      "status": "BLOCKED_EXTERNAL"
+     }
+    },
+    "provenance": {
+     "branch": "disposable-v1-writer-receipt",
+     "collectorSha256": "519916f90db5792713d349372e516552d971fd63548a7a57c712032936377f02",
+     "contentClean": true,
+     "executor": "Claude",
+     "workingTreeClean": true
+    },
+    "schemaVersion": "s09-s10-operational-evidence:1",
+    "source": {
+     "database": {
+      "databaseIdentitySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "databaseNameSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "databaseOid": "16384",
+      "migrationHead": "0054_model_version_measurements",
+      "observedAt": "2026-09-29T00:00:00Z",
+      "serverVersionNum": "160004",
+      "snapshotSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "systemIdentifierObserved": true,
+      "transactionIsolation": "repeatable read",
+      "transactionReadOnly": "on"
+     },
+     "dsnEnvironment": "INV_AUDIT_DSN",
+     "inputBindingSha256": "64175efd4e2b6bf01f684df241d1bcfe9e2c36a3c4f606b9b4baf43643772c9c",
+     "kind": "core-postgresql",
+     "sourceFinishedAt": "2026-09-29T00:00:05Z",
+     "sourceStartedAt": "2026-09-29T00:00:00Z"
+    },
+    "taskIds": [
+     "S09-DB",
+     "S10-DB",
+     "S10-ST"
+    ],
+    "verdict": "NOT_OBSERVED"
+   },
+   "inputs": {
+    "context": {
+     "errored": 0,
+     "mismatched": 0,
+     "sampleOrder": "md5(seed || bundle_id)",
+     "sampleSeed": "legitimate-sample-123",
+     "sampled": 0,
+     "verified": 0
+    }
+   },
+   "name": "o2-custom-seed-empty",
+   "originalO2Seed": "legitimate-sample-123",
+   "via": "build_evidence",
+   "writerRevision": "c517a4c7249b61624b37a37bd36b8eef8460c599"
+  },
+  {
+   "evidence": {
+    "acceptanceClaim": false,
+    "codeSha": "c517a4c7249b61624b37a37bd36b8eef8460c599",
+    "criteria": {
+     "path": "docs/vault/30_Development/S09-DB_S10-DB_S10-ST_\uc6b4\uc601_\ud310\uc815_\uae30\uc900.md",
+     "sourceHead": "6db0899a45986011116e126dcd1bd2951b4a5d12",
+     "version": "1.2.0"
+    },
+    "excludedBoundaries": {
+     "O11-prime-fail-closed-reader": {
+      "reason": "the broken-constraint fixture half of O11' is a test, not a production read",
+      "status": "NOT_OBSERVED"
+     },
+     "O6-http": {
+      "reason": "an HTTP-level walk cannot share one snapshot; criteria section 3-3 keeps that out of scope",
+      "status": "NOT_OBSERVED"
+     }
+    },
+    "measuredHere": [
+     "O2",
+     "O6",
+     "O11_PRIME",
+     "O14"
+    ],
+    "observations": {
+     "O1": {
+      "criteriaSection": "5-1",
+      "reason": "sealed-cohort net change needs two observation points; one run observes neither",
+      "status": "NOT_OBSERVED"
+     },
+     "O10": {
+      "blockedBy": [
+       "G-19",
+       "G-24"
+      ],
+      "reason": "a measuring trusted worker on physical nodes is required; G-19/G-24 are absent",
+      "status": "BLOCKED_EXTERNAL"
+     },
+     "O11_PRIME": {
+      "reason": "constraint shapes were not read",
+      "status": "NOT_OBSERVED"
+     },
+     "O12": {
+      "criteriaSection": "5-1",
+      "reason": "retention-pin net change needs two observation points",
+      "status": "NOT_OBSERVED"
+     },
+     "O13": {
+      "blockedBy": [
+       "G-20",
+       "G-21"
+      ],
+      "reason": "an object store and a GC cycle are required; G-20/G-21 are absent",
+      "status": "BLOCKED_EXTERNAL"
+     },
+     "O14": {
+      "reason": "verified rows were not read",
+      "status": "NOT_OBSERVED"
+     },
+     "O2": {
+      "minimumSample": 20,
+      "reason": "fewer sealed bundles exist than the pre-registered minimum sample",
+      "sampled": 5,
+      "status": "NOT_OBSERVED"
+     },
+     "O3": {
+      "blockedBy": [
+       "G-26"
+      ],
+      "reason": "a real provider eval run is required; G-26 is absent",
+      "status": "BLOCKED_EXTERNAL"
+     },
+     "O5": {
+      "blockedBy": [
+       "G-26"
+      ],
+      "reason": "a provider outage window is required; G-26 is absent",
+      "status": "BLOCKED_EXTERNAL"
+     },
+     "O6": {
+      "minimumSample": 30,
+      "reason": "dataset digests were not walked",
+      "status": "NOT_OBSERVED"
+     },
+     "O8": {
+      "criteriaSection": "3-2",
+      "reason": "no pre-registered plan/latency threshold exists; seq scan count is not a stable contract",
+      "status": "NOT_OBSERVED"
+     },
+     "O9": {
+      "blockedBy": [
+       "G-23"
+      ],
+      "reason": "release manifest acceptance is required; G-23 is absent",
+      "status": "BLOCKED_EXTERNAL"
+     }
+    },
+    "provenance": {
+     "branch": "disposable-v1-writer-receipt",
+     "collectorSha256": "519916f90db5792713d349372e516552d971fd63548a7a57c712032936377f02",
+     "contentClean": true,
+     "executor": "Claude",
+     "workingTreeClean": true
+    },
+    "schemaVersion": "s09-s10-operational-evidence:1",
+    "source": {
+     "database": {
+      "databaseIdentitySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "databaseNameSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "databaseOid": "16384",
+      "migrationHead": "0054_model_version_measurements",
+      "observedAt": "2026-09-29T00:00:00Z",
+      "serverVersionNum": "160004",
+      "snapshotSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "systemIdentifierObserved": true,
+      "transactionIsolation": "repeatable read",
+      "transactionReadOnly": "on"
+     },
+     "dsnEnvironment": "INV_AUDIT_DSN",
+     "inputBindingSha256": "64175efd4e2b6bf01f684df241d1bcfe9e2c36a3c4f606b9b4baf43643772c9c",
+     "kind": "core-postgresql",
+     "sourceFinishedAt": "2026-09-29T00:00:05Z",
+     "sourceStartedAt": "2026-09-29T00:00:00Z"
+    },
+    "taskIds": [
+     "S09-DB",
+     "S10-DB",
+     "S10-ST"
+    ],
+    "verdict": "NOT_OBSERVED"
+   },
+   "inputs": {
+    "context": {
+     "errored": 0,
+     "mismatched": 0,
+     "sampleOrder": "md5(seed || bundle_id)",
+     "sampleSeed": "legitimate-sample-123",
+     "sampled": 5,
+     "verified": 5
+    }
+   },
+   "name": "o2-custom-seed-below-minimum",
+   "originalO2Seed": "legitimate-sample-123",
+   "via": "build_evidence",
+   "writerRevision": "c517a4c7249b61624b37a37bd36b8eef8460c599"
+  },
+  {
+   "evidence": {
+    "acceptanceClaim": false,
+    "codeSha": "c517a4c7249b61624b37a37bd36b8eef8460c599",
+    "criteria": {
+     "path": "docs/vault/30_Development/S09-DB_S10-DB_S10-ST_\uc6b4\uc601_\ud310\uc815_\uae30\uc900.md",
+     "sourceHead": "6db0899a45986011116e126dcd1bd2951b4a5d12",
+     "version": "1.2.0"
+    },
+    "excludedBoundaries": {
+     "O11-prime-fail-closed-reader": {
+      "reason": "the broken-constraint fixture half of O11' is a test, not a production read",
+      "status": "NOT_OBSERVED"
+     },
+     "O6-http": {
+      "reason": "an HTTP-level walk cannot share one snapshot; criteria section 3-3 keeps that out of scope",
+      "status": "NOT_OBSERVED"
+     }
+    },
+    "measuredHere": [
+     "O2",
+     "O6",
+     "O11_PRIME",
+     "O14"
+    ],
+    "observations": {
+     "O1": {
+      "criteriaSection": "5-1",
+      "reason": "sealed-cohort net change needs two observation points; one run observes neither",
+      "status": "NOT_OBSERVED"
+     },
+     "O10": {
+      "blockedBy": [
+       "G-19",
+       "G-24"
+      ],
+      "reason": "a measuring trusted worker on physical nodes is required; G-19/G-24 are absent",
+      "status": "BLOCKED_EXTERNAL"
+     },
+     "O11_PRIME": {
+      "reason": "constraint shapes were not read",
+      "status": "NOT_OBSERVED"
+     },
+     "O12": {
+      "criteriaSection": "5-1",
+      "reason": "retention-pin net change needs two observation points",
+      "status": "NOT_OBSERVED"
+     },
+     "O13": {
+      "blockedBy": [
+       "G-20",
+       "G-21"
+      ],
+      "reason": "an object store and a GC cycle are required; G-20/G-21 are absent",
+      "status": "BLOCKED_EXTERNAL"
+     },
+     "O14": {
+      "reason": "verified rows were not read",
+      "status": "NOT_OBSERVED"
+     },
+     "O2": {
+      "errored": 0,
+      "minimumSample": 20,
+      "mismatched": 1,
+      "reason": "a rebuilt bundle hash differed from the stored hash, or could not be rebuilt",
+      "sampled": 20,
+      "status": "MEASURED_FAIL",
+      "verified": 19
+     },
+     "O3": {
+      "blockedBy": [
+       "G-26"
+      ],
+      "reason": "a real provider eval run is required; G-26 is absent",
+      "status": "BLOCKED_EXTERNAL"
+     },
+     "O5": {
+      "blockedBy": [
+       "G-26"
+      ],
+      "reason": "a provider outage window is required; G-26 is absent",
+      "status": "BLOCKED_EXTERNAL"
+     },
+     "O6": {
+      "minimumSample": 30,
+      "reason": "dataset digests were not walked",
+      "status": "NOT_OBSERVED"
+     },
+     "O8": {
+      "criteriaSection": "3-2",
+      "reason": "no pre-registered plan/latency threshold exists; seq scan count is not a stable contract",
+      "status": "NOT_OBSERVED"
+     },
+     "O9": {
+      "blockedBy": [
+       "G-23"
+      ],
+      "reason": "release manifest acceptance is required; G-23 is absent",
+      "status": "BLOCKED_EXTERNAL"
+     }
+    },
+    "provenance": {
+     "branch": "disposable-v1-writer-receipt",
+     "collectorSha256": "519916f90db5792713d349372e516552d971fd63548a7a57c712032936377f02",
+     "contentClean": true,
+     "executor": "Claude",
+     "workingTreeClean": true
+    },
+    "schemaVersion": "s09-s10-operational-evidence:1",
+    "source": {
+     "database": {
+      "databaseIdentitySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "databaseNameSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "databaseOid": "16384",
+      "migrationHead": "0054_model_version_measurements",
+      "observedAt": "2026-09-29T00:00:00Z",
+      "serverVersionNum": "160004",
+      "snapshotSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "systemIdentifierObserved": true,
+      "transactionIsolation": "repeatable read",
+      "transactionReadOnly": "on"
+     },
+     "dsnEnvironment": "INV_AUDIT_DSN",
+     "inputBindingSha256": "64175efd4e2b6bf01f684df241d1bcfe9e2c36a3c4f606b9b4baf43643772c9c",
+     "kind": "core-postgresql",
+     "sourceFinishedAt": "2026-09-29T00:00:05Z",
+     "sourceStartedAt": "2026-09-29T00:00:00Z"
+    },
+    "taskIds": [
+     "S09-DB",
+     "S10-DB",
+     "S10-ST"
+    ],
+    "verdict": "FAIL"
+   },
+   "inputs": {
+    "context": {
+     "errored": 0,
+     "mismatched": 1,
+     "sampleOrder": "md5(seed || bundle_id)",
+     "sampleSeed": "legitimate-sample-123",
+     "sampled": 20,
+     "verified": 19
+    }
+   },
+   "name": "o2-custom-seed-mismatch",
+   "originalO2Seed": "legitimate-sample-123",
+   "via": "build_evidence",
    "writerRevision": "c517a4c7249b61624b37a37bd36b8eef8460c599"
   },
   {
@@ -1767,6 +2233,148 @@
     }
    },
    "name": "all-read",
+   "originalO2Seed": "s09-o2-context-reproducibility-v1",
+   "via": "build_evidence",
+   "writerRevision": "c517a4c7249b61624b37a37bd36b8eef8460c599"
+  },
+  {
+   "evidence": {
+    "acceptanceClaim": false,
+    "codeSha": "c517a4c7249b61624b37a37bd36b8eef8460c599",
+    "criteria": {
+     "path": "docs/vault/30_Development/S09-DB_S10-DB_S10-ST_\uc6b4\uc601_\ud310\uc815_\uae30\uc900.md",
+     "sourceHead": "6db0899a45986011116e126dcd1bd2951b4a5d12",
+     "version": "1.2.0"
+    },
+    "excludedBoundaries": {
+     "O11-prime-fail-closed-reader": {
+      "reason": "the broken-constraint fixture half of O11' is a test, not a production read",
+      "status": "NOT_OBSERVED"
+     },
+     "O6-http": {
+      "reason": "an HTTP-level walk cannot share one snapshot; criteria section 3-3 keeps that out of scope",
+      "status": "NOT_OBSERVED"
+     }
+    },
+    "measuredHere": [
+     "O2",
+     "O6",
+     "O11_PRIME",
+     "O14"
+    ],
+    "observations": {
+     "O1": {
+      "criteriaSection": "5-1",
+      "reason": "sealed-cohort net change needs two observation points; one run observes neither",
+      "status": "NOT_OBSERVED"
+     },
+     "O10": {
+      "blockedBy": [
+       "G-19",
+       "G-24"
+      ],
+      "reason": "a measuring trusted worker on physical nodes is required; G-19/G-24 are absent",
+      "status": "BLOCKED_EXTERNAL"
+     },
+     "O11_PRIME": {
+      "reason": "constraint shapes were not read",
+      "status": "NOT_OBSERVED"
+     },
+     "O12": {
+      "criteriaSection": "5-1",
+      "reason": "retention-pin net change needs two observation points",
+      "status": "NOT_OBSERVED"
+     },
+     "O13": {
+      "blockedBy": [
+       "G-20",
+       "G-21"
+      ],
+      "reason": "an object store and a GC cycle are required; G-20/G-21 are absent",
+      "status": "BLOCKED_EXTERNAL"
+     },
+     "O14": {
+      "reason": "verified rows were not read",
+      "status": "NOT_OBSERVED"
+     },
+     "O2": {
+      "minimumSample": 20,
+      "reason": "fewer sealed bundles exist than the pre-registered minimum sample",
+      "sampled": 0,
+      "status": "NOT_OBSERVED"
+     },
+     "O3": {
+      "blockedBy": [
+       "G-26"
+      ],
+      "reason": "a real provider eval run is required; G-26 is absent",
+      "status": "BLOCKED_EXTERNAL"
+     },
+     "O5": {
+      "blockedBy": [
+       "G-26"
+      ],
+      "reason": "a provider outage window is required; G-26 is absent",
+      "status": "BLOCKED_EXTERNAL"
+     },
+     "O6": {
+      "minimumSample": 30,
+      "reason": "dataset digests were not walked",
+      "status": "NOT_OBSERVED"
+     },
+     "O8": {
+      "criteriaSection": "3-2",
+      "reason": "no pre-registered plan/latency threshold exists; seq scan count is not a stable contract",
+      "status": "NOT_OBSERVED"
+     },
+     "O9": {
+      "blockedBy": [
+       "G-23"
+      ],
+      "reason": "release manifest acceptance is required; G-23 is absent",
+      "status": "BLOCKED_EXTERNAL"
+     }
+    },
+    "provenance": {
+     "branch": "disposable-v1-writer-receipt",
+     "collectorSha256": "519916f90db5792713d349372e516552d971fd63548a7a57c712032936377f02",
+     "contentClean": true,
+     "executor": "Claude",
+     "workingTreeClean": true
+    },
+    "schemaVersion": "s09-s10-operational-evidence:1",
+    "source": {
+     "database": {
+      "databaseIdentitySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "databaseNameSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "databaseOid": "16384",
+      "migrationHead": "0054_model_version_measurements",
+      "observedAt": "2026-09-29T00:00:00Z",
+      "serverVersionNum": "160004",
+      "snapshotSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "systemIdentifierObserved": true,
+      "transactionIsolation": "repeatable read",
+      "transactionReadOnly": "on"
+     },
+     "dsnEnvironment": "INV_AUDIT_DSN",
+     "inputBindingSha256": "64175efd4e2b6bf01f684df241d1bcfe9e2c36a3c4f606b9b4baf43643772c9c",
+     "kind": "core-postgresql",
+     "sourceFinishedAt": "2026-09-29T00:00:05Z",
+     "sourceStartedAt": "2026-09-29T00:00:00Z"
+    },
+    "taskIds": [
+     "S09-DB",
+     "S10-DB",
+     "S10-ST"
+    ],
+    "verdict": "NOT_OBSERVED"
+   },
+   "inputs": {
+    "context": "read_context_reproducibility over zero rows"
+   },
+   "name": "o2-custom-seed-cli-empty",
+   "originalO2Seed": "legitimate-sample-123",
+   "via": "main --o2-seed (exit 3)",
    "writerRevision": "c517a4c7249b61624b37a37bd36b8eef8460c599"
   },
   {
@@ -1902,6 +2510,8 @@
    },
    "inputs": {},
    "name": "nothing-read",
+   "originalO2Seed": null,
+   "via": "build_evidence",
    "writerRevision": "14b133f8982479120096f65169f45b645711fd27"
   },
   {
@@ -2044,6 +2654,8 @@
     }
    },
    "name": "o2-no-seed",
+   "originalO2Seed": null,
+   "via": "build_evidence",
    "writerRevision": "14b133f8982479120096f65169f45b645711fd27"
   },
   {
@@ -2192,6 +2804,8 @@
     }
    },
    "name": "o2-hash-mismatch",
+   "originalO2Seed": "s09-o2-context-reproducibility-v1",
+   "via": "build_evidence",
    "writerRevision": "14b133f8982479120096f65169f45b645711fd27"
   },
   {
@@ -2337,6 +2951,8 @@
     }
    },
    "name": "o2-below-minimum",
+   "originalO2Seed": "s09-o2-context-reproducibility-v1",
+   "via": "build_evidence",
    "writerRevision": "14b133f8982479120096f65169f45b645711fd27"
   },
   {
@@ -2482,6 +3098,8 @@
     }
    },
    "name": "o2-chosen-seed",
+   "originalO2Seed": "chosen",
+   "via": "build_evidence",
    "writerRevision": "14b133f8982479120096f65169f45b645711fd27"
   },
   {
@@ -2624,6 +3242,8 @@
     }
    },
    "name": "o14-no-bound",
+   "originalO2Seed": null,
+   "via": "build_evidence",
    "writerRevision": "14b133f8982479120096f65169f45b645711fd27"
   },
   {
@@ -2770,6 +3390,8 @@
     }
    },
    "name": "o14-stale",
+   "originalO2Seed": null,
+   "via": "build_evidence",
    "writerRevision": "14b133f8982479120096f65169f45b645711fd27"
   },
   {
@@ -2963,6 +3585,8 @@
     }
    },
    "name": "all-read",
+   "originalO2Seed": "s09-o2-context-reproducibility-v1",
+   "via": "build_evidence",
    "writerRevision": "14b133f8982479120096f65169f45b645711fd27"
   },
   {
@@ -3098,6 +3722,8 @@
    },
    "inputs": {},
    "name": "nothing-read",
+   "originalO2Seed": null,
+   "via": "build_evidence",
    "writerRevision": "5f1a2cd147cc355a68978032f0da7543938b5235"
   },
   {
@@ -3240,6 +3866,8 @@
     }
    },
    "name": "o2-no-seed",
+   "originalO2Seed": null,
+   "via": "build_evidence",
    "writerRevision": "5f1a2cd147cc355a68978032f0da7543938b5235"
   },
   {
@@ -3388,6 +4016,8 @@
     }
    },
    "name": "o2-hash-mismatch",
+   "originalO2Seed": "s09-o2-context-reproducibility-v1",
+   "via": "build_evidence",
    "writerRevision": "5f1a2cd147cc355a68978032f0da7543938b5235"
   },
   {
@@ -3533,6 +4163,8 @@
     }
    },
    "name": "o2-below-minimum",
+   "originalO2Seed": "s09-o2-context-reproducibility-v1",
+   "via": "build_evidence",
    "writerRevision": "5f1a2cd147cc355a68978032f0da7543938b5235"
   },
   {
@@ -3678,6 +4310,8 @@
     }
    },
    "name": "o2-chosen-seed",
+   "originalO2Seed": "chosen",
+   "via": "build_evidence",
    "writerRevision": "5f1a2cd147cc355a68978032f0da7543938b5235"
   },
   {
@@ -3820,6 +4454,8 @@
     }
    },
    "name": "o14-no-bound",
+   "originalO2Seed": null,
+   "via": "build_evidence",
    "writerRevision": "5f1a2cd147cc355a68978032f0da7543938b5235"
   },
   {
@@ -3966,6 +4602,8 @@
     }
    },
    "name": "o14-stale",
+   "originalO2Seed": null,
+   "via": "build_evidence",
    "writerRevision": "5f1a2cd147cc355a68978032f0da7543938b5235"
   },
   {
@@ -4159,6 +4797,8 @@
     }
    },
    "name": "all-read",
+   "originalO2Seed": "s09-o2-context-reproducibility-v1",
+   "via": "build_evidence",
    "writerRevision": "5f1a2cd147cc355a68978032f0da7543938b5235"
   },
   {
@@ -4294,6 +4934,8 @@
    },
    "inputs": {},
    "name": "nothing-read",
+   "originalO2Seed": null,
+   "via": "build_evidence",
    "writerRevision": "65f330a896fa6bad94ef09c19c494370f8c6bf3e"
   },
   {
@@ -4436,6 +5078,8 @@
     }
    },
    "name": "o2-no-seed",
+   "originalO2Seed": null,
+   "via": "build_evidence",
    "writerRevision": "65f330a896fa6bad94ef09c19c494370f8c6bf3e"
   },
   {
@@ -4585,6 +5229,8 @@
     }
    },
    "name": "o2-hash-mismatch",
+   "originalO2Seed": "s09-o2-context-reproducibility-v1",
+   "via": "build_evidence",
    "writerRevision": "65f330a896fa6bad94ef09c19c494370f8c6bf3e"
   },
   {
@@ -4734,6 +5380,8 @@
     }
    },
    "name": "o2-below-minimum",
+   "originalO2Seed": "s09-o2-context-reproducibility-v1",
+   "via": "build_evidence",
    "writerRevision": "65f330a896fa6bad94ef09c19c494370f8c6bf3e"
   },
   {
@@ -4879,6 +5527,8 @@
     }
    },
    "name": "o2-chosen-seed",
+   "originalO2Seed": "chosen",
+   "via": "build_evidence",
    "writerRevision": "65f330a896fa6bad94ef09c19c494370f8c6bf3e"
   },
   {
@@ -5021,6 +5671,8 @@
     }
    },
    "name": "o14-no-bound",
+   "originalO2Seed": null,
+   "via": "build_evidence",
    "writerRevision": "65f330a896fa6bad94ef09c19c494370f8c6bf3e"
   },
   {
@@ -5167,6 +5819,8 @@
     }
    },
    "name": "o14-stale",
+   "originalO2Seed": null,
+   "via": "build_evidence",
    "writerRevision": "65f330a896fa6bad94ef09c19c494370f8c6bf3e"
   },
   {
@@ -5360,6 +6014,8 @@
     }
    },
    "name": "all-read",
+   "originalO2Seed": "s09-o2-context-reproducibility-v1",
+   "via": "build_evidence",
    "writerRevision": "65f330a896fa6bad94ef09c19c494370f8c6bf3e"
   },
   {
@@ -5495,6 +6151,8 @@
    },
    "inputs": {},
    "name": "nothing-read",
+   "originalO2Seed": null,
+   "via": "build_evidence",
    "writerRevision": "2c2e4aedff4b308656f647297f1d07ff040702e2"
   },
   {
@@ -5637,6 +6295,8 @@
     }
    },
    "name": "o2-no-seed",
+   "originalO2Seed": null,
+   "via": "build_evidence",
    "writerRevision": "2c2e4aedff4b308656f647297f1d07ff040702e2"
   },
   {
@@ -5786,6 +6446,8 @@
     }
    },
    "name": "o2-hash-mismatch",
+   "originalO2Seed": "s09-o2-context-reproducibility-v1",
+   "via": "build_evidence",
    "writerRevision": "2c2e4aedff4b308656f647297f1d07ff040702e2"
   },
   {
@@ -5935,6 +6597,8 @@
     }
    },
    "name": "o2-below-minimum",
+   "originalO2Seed": "s09-o2-context-reproducibility-v1",
+   "via": "build_evidence",
    "writerRevision": "2c2e4aedff4b308656f647297f1d07ff040702e2"
   },
   {
@@ -6080,6 +6744,8 @@
     }
    },
    "name": "o2-chosen-seed",
+   "originalO2Seed": "chosen",
+   "via": "build_evidence",
    "writerRevision": "2c2e4aedff4b308656f647297f1d07ff040702e2"
   },
   {
@@ -6222,6 +6888,8 @@
     }
    },
    "name": "o14-no-bound",
+   "originalO2Seed": null,
+   "via": "build_evidence",
    "writerRevision": "2c2e4aedff4b308656f647297f1d07ff040702e2"
   },
   {
@@ -6368,6 +7036,8 @@
     }
    },
    "name": "o14-stale",
+   "originalO2Seed": null,
+   "via": "build_evidence",
    "writerRevision": "2c2e4aedff4b308656f647297f1d07ff040702e2"
   },
   {
@@ -6561,6 +7231,8 @@
     }
    },
    "name": "all-read",
+   "originalO2Seed": "s09-o2-context-reproducibility-v1",
+   "via": "build_evidence",
    "writerRevision": "2c2e4aedff4b308656f647297f1d07ff040702e2"
   },
   {
@@ -6696,6 +7368,8 @@
    },
    "inputs": {},
    "name": "nothing-read",
+   "originalO2Seed": null,
+   "via": "build_evidence",
    "writerRevision": "d1f54bb8c00a76208a6a21bb82b424b75f4eed0a"
   },
   {
@@ -6838,6 +7512,8 @@
     }
    },
    "name": "o2-no-seed",
+   "originalO2Seed": null,
+   "via": "build_evidence",
    "writerRevision": "d1f54bb8c00a76208a6a21bb82b424b75f4eed0a"
   },
   {
@@ -6987,6 +7663,8 @@
     }
    },
    "name": "o2-hash-mismatch",
+   "originalO2Seed": "s09-o2-context-reproducibility-v1",
+   "via": "build_evidence",
    "writerRevision": "d1f54bb8c00a76208a6a21bb82b424b75f4eed0a"
   },
   {
@@ -7136,6 +7814,8 @@
     }
    },
    "name": "o2-below-minimum",
+   "originalO2Seed": "s09-o2-context-reproducibility-v1",
+   "via": "build_evidence",
    "writerRevision": "d1f54bb8c00a76208a6a21bb82b424b75f4eed0a"
   },
   {
@@ -7281,6 +7961,8 @@
     }
    },
    "name": "o2-chosen-seed",
+   "originalO2Seed": "chosen",
+   "via": "build_evidence",
    "writerRevision": "d1f54bb8c00a76208a6a21bb82b424b75f4eed0a"
   },
   {
@@ -7423,6 +8105,8 @@
     }
    },
    "name": "o14-no-bound",
+   "originalO2Seed": null,
+   "via": "build_evidence",
    "writerRevision": "d1f54bb8c00a76208a6a21bb82b424b75f4eed0a"
   },
   {
@@ -7569,6 +8253,8 @@
     }
    },
    "name": "o14-stale",
+   "originalO2Seed": null,
+   "via": "build_evidence",
    "writerRevision": "d1f54bb8c00a76208a6a21bb82b424b75f4eed0a"
   },
   {
@@ -7762,6 +8448,8 @@
     }
    },
    "name": "all-read",
+   "originalO2Seed": "s09-o2-context-reproducibility-v1",
+   "via": "build_evidence",
    "writerRevision": "d1f54bb8c00a76208a6a21bb82b424b75f4eed0a"
   },
   {
@@ -7897,6 +8585,8 @@
    },
    "inputs": {},
    "name": "nothing-read",
+   "originalO2Seed": null,
+   "via": "build_evidence",
    "writerRevision": "13c9069ac681571f7ec6e6aa4de578f5b937132a"
   },
   {
@@ -8039,6 +8729,8 @@
     }
    },
    "name": "o2-no-seed",
+   "originalO2Seed": null,
+   "via": "build_evidence",
    "writerRevision": "13c9069ac681571f7ec6e6aa4de578f5b937132a"
   },
   {
@@ -8188,6 +8880,8 @@
     }
    },
    "name": "o2-hash-mismatch",
+   "originalO2Seed": "s09-o2-context-reproducibility-v1",
+   "via": "build_evidence",
    "writerRevision": "13c9069ac681571f7ec6e6aa4de578f5b937132a"
   },
   {
@@ -8337,6 +9031,8 @@
     }
    },
    "name": "o2-below-minimum",
+   "originalO2Seed": "s09-o2-context-reproducibility-v1",
+   "via": "build_evidence",
    "writerRevision": "13c9069ac681571f7ec6e6aa4de578f5b937132a"
   },
   {
@@ -8482,6 +9178,8 @@
     }
    },
    "name": "o2-chosen-seed",
+   "originalO2Seed": "chosen",
+   "via": "build_evidence",
    "writerRevision": "13c9069ac681571f7ec6e6aa4de578f5b937132a"
   },
   {
@@ -8624,6 +9322,8 @@
     }
    },
    "name": "o14-no-bound",
+   "originalO2Seed": null,
+   "via": "build_evidence",
    "writerRevision": "13c9069ac681571f7ec6e6aa4de578f5b937132a"
   },
   {
@@ -8770,6 +9470,8 @@
     }
    },
    "name": "o14-stale",
+   "originalO2Seed": null,
+   "via": "build_evidence",
    "writerRevision": "13c9069ac681571f7ec6e6aa4de578f5b937132a"
   },
   {
@@ -8963,6 +9665,8 @@
     }
    },
    "name": "all-read",
+   "originalO2Seed": "s09-o2-context-reproducibility-v1",
+   "via": "build_evidence",
    "writerRevision": "13c9069ac681571f7ec6e6aa4de578f5b937132a"
   },
   {
@@ -9098,6 +9802,8 @@
    },
    "inputs": {},
    "name": "nothing-read",
+   "originalO2Seed": null,
+   "via": "build_evidence",
    "writerRevision": "896d4d814b28c5e44a96a8a325dfda0dec9681f5"
   },
   {
@@ -9240,6 +9946,8 @@
     }
    },
    "name": "o2-no-seed",
+   "originalO2Seed": null,
+   "via": "build_evidence",
    "writerRevision": "896d4d814b28c5e44a96a8a325dfda0dec9681f5"
   },
   {
@@ -9389,6 +10097,8 @@
     }
    },
    "name": "o2-hash-mismatch",
+   "originalO2Seed": "s09-o2-context-reproducibility-v1",
+   "via": "build_evidence",
    "writerRevision": "896d4d814b28c5e44a96a8a325dfda0dec9681f5"
   },
   {
@@ -9538,6 +10248,8 @@
     }
    },
    "name": "o2-below-minimum",
+   "originalO2Seed": "s09-o2-context-reproducibility-v1",
+   "via": "build_evidence",
    "writerRevision": "896d4d814b28c5e44a96a8a325dfda0dec9681f5"
   },
   {
@@ -9683,6 +10395,8 @@
     }
    },
    "name": "o2-chosen-seed",
+   "originalO2Seed": "chosen",
+   "via": "build_evidence",
    "writerRevision": "896d4d814b28c5e44a96a8a325dfda0dec9681f5"
   },
   {
@@ -9825,6 +10539,8 @@
     }
    },
    "name": "o14-no-bound",
+   "originalO2Seed": null,
+   "via": "build_evidence",
    "writerRevision": "896d4d814b28c5e44a96a8a325dfda0dec9681f5"
   },
   {
@@ -9971,6 +10687,8 @@
     }
    },
    "name": "o14-stale",
+   "originalO2Seed": null,
+   "via": "build_evidence",
    "writerRevision": "896d4d814b28c5e44a96a8a325dfda0dec9681f5"
   },
   {
@@ -10164,6 +10882,8 @@
     }
    },
    "name": "all-read",
+   "originalO2Seed": "s09-o2-context-reproducibility-v1",
+   "via": "build_evidence",
    "writerRevision": "896d4d814b28c5e44a96a8a325dfda0dec9681f5"
   },
   {
@@ -10299,6 +11019,8 @@
    },
    "inputs": {},
    "name": "nothing-read",
+   "originalO2Seed": null,
+   "via": "build_evidence",
    "writerRevision": "4308cc5072381f324b58e46af5989e109636df28"
   },
   {
@@ -10441,6 +11163,8 @@
     }
    },
    "name": "o2-no-seed",
+   "originalO2Seed": null,
+   "via": "build_evidence",
    "writerRevision": "4308cc5072381f324b58e46af5989e109636df28"
   },
   {
@@ -10590,6 +11314,8 @@
     }
    },
    "name": "o2-hash-mismatch",
+   "originalO2Seed": "s09-o2-context-reproducibility-v1",
+   "via": "build_evidence",
    "writerRevision": "4308cc5072381f324b58e46af5989e109636df28"
   },
   {
@@ -10739,6 +11465,8 @@
     }
    },
    "name": "o2-below-minimum",
+   "originalO2Seed": "s09-o2-context-reproducibility-v1",
+   "via": "build_evidence",
    "writerRevision": "4308cc5072381f324b58e46af5989e109636df28"
   },
   {
@@ -10884,6 +11612,8 @@
     }
    },
    "name": "o2-chosen-seed",
+   "originalO2Seed": "chosen",
+   "via": "build_evidence",
    "writerRevision": "4308cc5072381f324b58e46af5989e109636df28"
   },
   {
@@ -11026,6 +11756,8 @@
     }
    },
    "name": "o14-no-bound",
+   "originalO2Seed": null,
+   "via": "build_evidence",
    "writerRevision": "4308cc5072381f324b58e46af5989e109636df28"
   },
   {
@@ -11172,6 +11904,8 @@
     }
    },
    "name": "o14-stale",
+   "originalO2Seed": null,
+   "via": "build_evidence",
    "writerRevision": "4308cc5072381f324b58e46af5989e109636df28"
   },
   {
@@ -11365,6 +12099,8 @@
     }
    },
    "name": "all-read",
+   "originalO2Seed": "s09-o2-context-reproducibility-v1",
+   "via": "build_evidence",
    "writerRevision": "4308cc5072381f324b58e46af5989e109636df28"
   }
  ],

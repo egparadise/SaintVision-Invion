@@ -10,6 +10,12 @@ only if its own writer's ``validate_evidence`` accepted it (inside
 ``build_evidence``) and the 4308cc50 validator accepted it too, which is the
 compatibility baseline the input-binding check must preserve.
 
+c517a4c7 also accepted ``--o2-seed`` with any string.  Its custom-seed receipts
+are written twice: by ``build_evidence`` from reader-shaped inputs, and by that
+revision's own ``main`` with its own ``read_context_reproducibility`` reading a
+stub connection that returns no bundles (the database and provenance are the
+only stubs).  ``originalO2Seed`` records the seed that run was given.
+
 Every writer imports tools/operational_evidence.py from the working copy; the
 generator refuses to run if that module differs from the writer's revision.
 Offline only: the inputs are disposable reader-shaped summaries; no database is
@@ -20,7 +26,9 @@ read.  Run from the repository root:
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import io
 import importlib.util
 import json
 from pathlib import Path
@@ -29,6 +37,7 @@ import subprocess
 import sys
 import tempfile
 import types
+from unittest import mock
 
 WRITERS = (
     "c92f1471602db0b4a54051f228fe592583a7ece2",
@@ -66,6 +75,12 @@ def _cases():
         "o14-stale",
     )
     cases = {name: module.CASES[name] for name in names}
+    custom = "legitimate-sample-123"
+    cases["o2-custom-seed-empty"] = {"context": module._context(0, 0, seed=custom)}
+    cases["o2-custom-seed-below-minimum"] = {"context": module._context(5, 5, seed=custom)}
+    cases["o2-custom-seed-mismatch"] = {
+        "context": module._context(20, 19, mismatched=1, seed=custom)
+    }
     cases["all-read"] = {
         "context": module._context(20, 20),
         "reverse": module._reverse(30, 30, excluded=2),
@@ -73,6 +88,52 @@ def _cases():
         "freshness": module._freshness(3),
     }
     return cases, module._database
+
+
+CLI_WRITER = "c517a4c7249b61624b37a37bd36b8eef8460c599"
+CLI_SEED = "legitimate-sample-123"
+
+
+def _cli_receipt(writer, database, revision):
+    """c517a4c7's main with --o2-seed, its reader on a connection with no bundles."""
+
+    provenance = {
+        "commit_sha": revision,
+        "branch": "disposable-v1-writer-receipt",
+        "working_tree_clean_status": True,
+        "content_clean_diff": True,
+        "executor": "Claude",
+    }
+
+    def collect(dsn, **options):
+        conn = mock.MagicMock()
+        conn.execute.return_value.fetchall.return_value = []
+        context = writer.read_context_reproducibility(
+            None, conn, limit=options["o2_limit"], seed=options["o2_seed"]
+        )
+        return database({"context": context})
+
+    out = Path(tempfile.mkdtemp())
+    with (
+        mock.patch.dict("os.environ", {"INV_AUDIT_DSN": "disposable-unused-dsn"}),
+        mock.patch.object(writer, "collect_provenance_at_root", return_value=provenance),
+        mock.patch.object(writer, "collect_database", side_effect=collect),
+        contextlib.redirect_stdout(io.StringIO()),
+    ):
+        code = writer.main(
+            [
+                "--label",
+                "receipt",
+                "--out-dir",
+                str(out),
+                "--max-age-seconds",
+                "86400",
+                "--o2-seed",
+                CLI_SEED,
+            ]
+        )
+    evidence = json.loads((out / "receipt.json").read_text(encoding="utf-8"))
+    return code, evidence
 
 
 def _show(revision, path):
@@ -87,8 +148,9 @@ def _load(revision, tree):
     if _show(revision, SHARED) != (ROOT / SHARED).read_bytes():
         raise SystemExit(f"{SHARED} at {revision[:8]} differs from the working copy")
     source = _show(revision, SOURCE)
-    if str(ROOT) not in sys.path:
-        sys.path.insert(0, str(ROOT))
+    for entry in (ROOT, ROOT / "src"):  # c517a4c7's reader imports saintvision
+        if str(entry) not in sys.path:
+            sys.path.insert(0, str(entry))
     path = tree / "tools" / f"collect_s09_s10_{revision[:8]}.py"
     path.write_bytes(source)
     module = types.ModuleType(f"_s09_s10_collector_{revision[:8]}")
@@ -109,6 +171,8 @@ def main() -> int:
         writer, source_sha = _load(revision, tree)
         writers.append({"revision": revision, "writerSha256": source_sha})
         for name, changes in cases.items():
+            if name.startswith("o2-custom-seed") and revision != CLI_WRITER:
+                continue  # only c517a4c7's CLI accepted a chosen seed
             try:
                 evidence = writer.build_evidence(
                     database=database(changes),
@@ -126,7 +190,27 @@ def main() -> int:
                 skipped.append({"writerRevision": revision, "name": name, "why": str(error)})
                 continue
             receipts.append(
-                {"name": name, "writerRevision": revision, "inputs": changes, "evidence": evidence}
+                {
+                    "name": name,
+                    "writerRevision": revision,
+                    "via": "build_evidence",
+                    "inputs": changes,
+                    "originalO2Seed": (changes.get("context") or {}).get("sampleSeed"),
+                    "evidence": evidence,
+                }
+            )
+        if revision == CLI_WRITER:
+            code, evidence = _cli_receipt(writer, database, revision)
+            baseline.validate_evidence(evidence)
+            receipts.append(
+                {
+                    "name": "o2-custom-seed-cli-empty",
+                    "writerRevision": revision,
+                    "via": f"main --o2-seed (exit {code})",
+                    "inputs": {"context": "read_context_reproducibility over zero rows"},
+                    "originalO2Seed": CLI_SEED,
+                    "evidence": evidence,
+                }
             )
     document = {
         "generator": "tests/core/fixtures/s09_s10_v1/generate_writer_receipts.py",

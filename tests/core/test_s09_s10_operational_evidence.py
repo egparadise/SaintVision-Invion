@@ -1672,6 +1672,32 @@ def test_an_edited_bound_field_on_the_real_receipt_is_refused(field, tmp_path):
     _refused_by_both(evidence, tmp_path / "out", "inputBindingSha256 does not match")
 
 
+OPERATOR_SEED_WRITER = "c517a4c7249b61624b37a37bd36b8eef8460c599"
+WRITER_FORMS = {
+    "c92f1471602db0b4a54051f228fe592583a7ece2": "seedless",
+    OPERATOR_SEED_WRITER: "operator-seed",
+    "14b133f8982479120096f65169f45b645711fd27": "registered-seed",
+    "5f1a2cd147cc355a68978032f0da7543938b5235": "registered-seed",
+}
+
+
+def _unverifiable(receipt):
+    """A c517a4c7 record that omits the operator-chosen seed its digest hashed."""
+    return (
+        receipt["writerRevision"] == OPERATOR_SEED_WRITER
+        and receipt["originalO2Seed"] not in (None, "", SEED)
+        and "sampleSeed" not in receipt["evidence"]["observations"]["O2"]
+    )
+
+
+UNVERIFIABLE = [r for r in WRITER_RECEIPTS if _unverifiable(r)]
+VERIFIABLE = [r for r in WRITER_RECEIPTS if not _unverifiable(r)]
+
+
+def _ids(receipts):
+    return [f"{r['writerRevision'][:8]}-{r['name']}" for r in receipts]
+
+
 def test_the_writer_fixture_covers_every_v1_writer():
     revisions = [w["revision"] for w in WRITER_DOCUMENT["writers"]]
     assert revisions[0] == SEEDLESS_WRITER
@@ -1681,15 +1707,57 @@ def test_the_writer_fixture_covers_every_v1_writer():
     # failure record does not repeat.
     assert any(r["writerRevision"] == SEEDLESS_WRITER for r in WRITER_RECEIPTS)
     assert any(
-        r["inputs"].get("context", {}).get("sampleSeed") == SEED
-        and "sampleSeed" not in r["evidence"]["observations"]["O2"]
+        r["originalO2Seed"] == SEED and "sampleSeed" not in r["evidence"]["observations"]["O2"]
         for r in WRITER_RECEIPTS
     )
+    cli = next(r for r in WRITER_RECEIPTS if r["name"] == "o2-custom-seed-cli-empty")
+    assert cli["via"] == "main --o2-seed (exit 3)"
+    assert cli["evidence"]["observations"]["O2"]["status"] == "NOT_OBSERVED"
+    assert {r["name"] for r in UNVERIFIABLE} == {
+        "o2-custom-seed-empty",
+        "o2-custom-seed-below-minimum",
+        "o2-custom-seed-mismatch",
+        "o2-custom-seed-cli-empty",
+    }
 
 
-@pytest.mark.parametrize("receipt", WRITER_RECEIPTS, ids=WRITER_IDS)
-def test_every_writers_receipt_still_validates_and_round_trips(receipt, tmp_path):
-    _round_trips(deepcopy(receipt["evidence"]), tmp_path)
+def test_the_historical_seed_table_is_the_writers_sources():
+    by_revision = {w["revision"]: w["writerSha256"] for w in WRITER_DOCUMENT["writers"]}
+    expected = {by_revision[revision]: form for revision, form in WRITER_FORMS.items()}
+    assert collector.HISTORICAL_SEED_BINDING == expected
+    for receipt in WRITER_RECEIPTS:
+        assert receipt["evidence"]["provenance"]["collectorSha256"] == (
+            by_revision[receipt["writerRevision"]]
+        )
+
+
+@pytest.mark.parametrize("receipt", VERIFIABLE, ids=_ids(VERIFIABLE))
+def test_every_writers_verifiable_receipt_is_verified_and_round_trips(receipt, tmp_path):
+    evidence = deepcopy(receipt["evidence"])
+    assert collector.validate_evidence(deepcopy(evidence)) == collector.BINDING_VERIFIED
+    _round_trips(evidence, tmp_path)
+
+
+@pytest.mark.parametrize("receipt", UNVERIFIABLE, ids=_ids(UNVERIFIABLE))
+def test_c517_custom_seed_receipts_are_compatible_but_not_verified(receipt, tmp_path):
+    evidence = deepcopy(receipt["evidence"])
+    before = deepcopy(evidence)
+    assert collector.validate_evidence(evidence) == collector.BINDING_UNVERIFIED_HISTORICAL_SEED
+    assert evidence == before
+    with pytest.raises(ValueError, match="not verified"):
+        collector.write_evidence(evidence, tmp_path / "refused", "receipt")
+    assert not (tmp_path / "refused").exists()
+    for wrong in (SEED, "", "another-seed"):
+        with pytest.raises(ValueError, match="inputBindingSha256 does not match"):
+            collector.validate_evidence(evidence, original_o2_seed=wrong)
+    seed = receipt["originalO2Seed"]
+    assert collector.validate_evidence(evidence, original_o2_seed=seed) == (
+        collector.BINDING_VERIFIED
+    )
+    json_path, _ = collector.write_evidence(
+        evidence, tmp_path / "verified", "receipt", original_o2_seed=seed
+    )
+    assert json.loads(json_path.read_text(encoding="utf-8")) == before
 
 
 @pytest.mark.parametrize("field", list(_REPORTED_EDITS))
@@ -1697,7 +1765,114 @@ def test_every_writers_receipt_still_validates_and_round_trips(receipt, tmp_path
 def test_reported_edits_on_every_writers_receipt_are_refused(receipt, field, tmp_path):
     evidence = deepcopy(receipt["evidence"])
     _REPORTED_EDITS[field](evidence)
+    o2 = evidence["observations"]["O2"]
+    hidden_operator_seed = (
+        receipt["writerRevision"] == OPERATOR_SEED_WRITER
+        and "sampleSeed" not in o2
+        and o2 != collector.evaluate_context_reproducibility(None)
+        and o2 != collector.evaluate_context_reproducibility({})
+    )
+    if not hidden_operator_seed:
+        _refused_by_both(evidence, tmp_path / "out", "inputBindingSha256 does not match")
+        return
+    # The documented limit: without the original --o2-seed nothing is verified,
+    # so the edit is reported as unverified, never published, and refused once
+    # the original seed is supplied.
+    assert collector.validate_evidence(evidence) == collector.BINDING_UNVERIFIED_HISTORICAL_SEED
+    with pytest.raises(ValueError, match="not verified"):
+        collector.write_evidence(evidence, tmp_path / "out", "receipt")
+    assert not (tmp_path / "out").exists()
+    with pytest.raises(ValueError, match="inputBindingSha256 does not match"):
+        collector.validate_evidence(evidence, original_o2_seed=receipt["originalO2Seed"])
+
+
+def _seed_not_recorded(evidence):
+    evidence["observations"]["O2"] = collector.evaluate_context_reproducibility({})
+    return _recomputed(evidence)
+
+
+SEEDED_HISTORICAL = [
+    r
+    for r in WRITER_RECEIPTS
+    if r["writerRevision"] != SEEDLESS_WRITER
+    and r["originalO2Seed"] not in (None, "")
+    and r["evidence"]["observations"]["O2"] != collector.evaluate_context_reproducibility({})
+]
+
+
+@pytest.mark.parametrize("receipt", SEEDED_HISTORICAL, ids=_ids(SEEDED_HISTORICAL))
+def test_historical_seed_cannot_be_swapped_for_a_missing_seed(receipt, tmp_path):
+    evidence = _seed_not_recorded(deepcopy(receipt["evidence"]))
     _refused_by_both(evidence, tmp_path / "out", "inputBindingSha256 does not match")
+
+
+def _current_failure():
+    context = {"sampled": 20, "verified": 19, "mismatched": 1, "errored": 0, "sampleSeed": SEED}
+    evidence = _evidence(context=context)
+    assert evidence["observations"]["O2"]["status"] == "MEASURED_FAIL"
+    assert collector.validate_evidence(deepcopy(evidence)) == collector.BINDING_VERIFIED
+    return evidence
+
+
+@pytest.mark.parametrize(
+    "swap",
+    [
+        lambda o2: collector.evaluate_context_reproducibility({}),
+        lambda o2: collector.evaluate_context_reproducibility(
+            {"sampled": 20, "verified": 19, "mismatched": 1, "errored": 0, "sampleSeed": ""}
+        ),
+        lambda o2: {
+            **{k: v for k, v in o2.items() if k != "sampleSeed"},
+        },
+    ],
+    ids=["missing-seed-record", "empty-seed-record", "seed-dropped"],
+)
+def test_current_writer_binds_only_the_emitted_seed(swap, tmp_path, monkeypatch):
+    """Review of 546392b2: the stale registered-seed digest was accepted after
+    O2 was replaced by its missing-seed failure, then written and published."""
+    evidence = _current_failure()
+    evidence["observations"]["O2"] = swap(evidence["observations"]["O2"])
+    _recomputed(evidence)
+    with pytest.raises(ValueError):
+        collector.validate_evidence(evidence)
+    with pytest.raises(ValueError):
+        collector.write_evidence(evidence, tmp_path / "out", "receipt")
+    assert not (tmp_path / "out").exists()
+    monkeypatch.setenv("INV_AUDIT_DSN", "disposable-unused-dsn")
+    monkeypatch.setattr(collector, "collect_provenance_at_root", lambda executor: _provenance())
+    monkeypatch.setattr(collector, "collect_database", lambda dsn, **options: {})
+    monkeypatch.setattr(collector, "build_evidence", lambda **kwargs: evidence)
+    code = collector.main(["--label", "receipt", "--out-dir", str(tmp_path / "cli")])
+    assert code == 2
+    assert not (tmp_path / "cli").exists()
+
+
+def test_current_writer_missing_seed_failure_is_verified(tmp_path):
+    evidence = _evidence(
+        context={"sampled": 20, "verified": 19, "mismatched": 1, "errored": 0, "sampleSeed": ""}
+    )
+    assert "sampleSeed" not in evidence["observations"]["O2"]
+    assert collector.validate_evidence(deepcopy(evidence)) == collector.BINDING_VERIFIED
+    _round_trips(evidence, tmp_path)
+
+
+def test_current_writer_has_no_historical_seed_form():
+    assert collector.collector_sha256(collector.__file__) not in collector.HISTORICAL_SEED_BINDING
+    evidence = _current_failure()
+    evidence["source"]["inputBindingSha256"] = shared.input_binding_sha256(
+        {
+            "codeSha": evidence["codeSha"],
+            "collectorSha256": evidence["provenance"]["collectorSha256"],
+            "databaseIdentitySha256": evidence["source"]["database"]["databaseIdentitySha256"],
+            "snapshotSha256": evidence["source"]["database"]["snapshotSha256"],
+            "sourceStartedAt": evidence["source"]["sourceStartedAt"],
+            "sourceFinishedAt": evidence["source"]["sourceFinishedAt"],
+            "maxAgeSeconds": evidence["observations"]["O14"].get("maxAgeSeconds"),
+            "o2SampleSeed": "another-seed",
+        }
+    )
+    with pytest.raises(ValueError, match="inputBindingSha256 does not match"):
+        collector.validate_evidence(evidence, original_o2_seed="another-seed")
 
 
 def _seedless(evidence):
@@ -1718,9 +1893,8 @@ def _seedless(evidence):
 def test_the_seedless_binding_is_accepted_only_from_its_writer(tmp_path):
     seedless = next(r for r in WRITER_RECEIPTS if r["writerRevision"] == SEEDLESS_WRITER)
     evidence = deepcopy(seedless["evidence"])
-    assert evidence["provenance"]["collectorSha256"] == (
-        collector.SEEDLESS_BINDING_COLLECTOR_SHA256
-    )
+    form = collector.HISTORICAL_SEED_BINDING[evidence["provenance"]["collectorSha256"]]
+    assert form == "seedless"
     assert evidence["source"]["inputBindingSha256"] == _seedless(evidence)
     later = deepcopy(REAL_PG)
     later["source"]["inputBindingSha256"] = _seedless(later)
