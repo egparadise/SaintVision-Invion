@@ -169,6 +169,72 @@ def test_adr100_inventory_metadata_contradictions_fail(index, field, value):
     assert result["facts"]["invalidFieldCount"] >= 1
 
 
+def test_p1_missing_role_does_not_hide_supplied_colocation_contradictions():
+    value = inventory()
+    value["nodes"][0].update({
+        "role": None,
+        "coLocatedWithControlPlane": True,
+        "measurementEligible": {"s05": True, "s07": True},
+        "exclusionReason": "",
+    })
+
+    result = lint_inventory(value)
+
+    assert result["status"] == "FAIL"
+    assert result["facts"]["invalidFieldCount"] >= 1
+    assert aggregate_inputs([result])["U1"]["status"] == "FAIL"
+
+
+def test_p2_dedicated_cp_rejects_colocated_claim_with_missing_role():
+    value = inventory()
+    value["topology"] = "five-workers-dedicated-cp"
+    value["nodes"][0]["role"] = None
+
+    result = lint_inventory(value)
+
+    assert result["status"] == "FAIL"
+    assert result["facts"]["invalidFieldCount"] >= 1
+    assert aggregate_inputs([result])["U1"]["status"] == "FAIL"
+
+
+def test_p3_colocated_topology_rejects_two_claims_with_one_role_missing():
+    value = inventory()
+    value["nodes"][1].update({
+        "role": None,
+        "coLocatedWithControlPlane": True,
+        "measurementEligible": {"s05": False, "s07": False},
+        "exclusionReason": "cp-host-colocation",
+    })
+
+    result = lint_inventory(value)
+
+    assert result["status"] == "FAIL"
+    assert result["facts"]["invalidFieldCount"] >= 1
+    assert aggregate_inputs([result])["U1"]["status"] == "FAIL"
+
+
+def test_missing_role_without_other_contradiction_remains_blocked():
+    value = inventory()
+    value["nodes"][0]["role"] = None
+
+    result = lint_inventory(value)
+
+    assert result["status"] == "BLOCKED"
+    assert result["facts"]["invalidFieldCount"] == 0
+
+
+@pytest.mark.parametrize("field", ["hostId", "failureDomainId"])
+def test_p7_report_writer_rejects_nested_adr100_identifiers_before_publication(
+    tmp_path, field
+):
+    output = tmp_path / "report.json"
+
+    with pytest.raises(ValueError, match="forbidden report field"):
+        write_redacted_report(output, {"outer": {"inner": {field: "secret-value"}}})
+
+    assert not output.exists()
+
+
 def test_historical_preflight_report_remains_readable(tmp_path):
     report_path = (
         Path(__file__).resolve().parent.parent

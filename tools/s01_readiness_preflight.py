@@ -80,6 +80,8 @@ _FORBIDDEN_REPORT_KEYS = {
     "hostname",
     "ip",
     "nodeid",
+    "hostid",
+    "failuredomainid",
     "tenantid",
     "fingerprint",
     "path",
@@ -289,10 +291,14 @@ def lint_inventory(payload: dict[str, Any] | None) -> dict[str, Any]:
                 colocated_count += 1
             elif role != "worker" and role is not None:
                 invalid += 1
+            expected_colocated = None
             if role in ("cp-colocated", "worker"):
                 expected_colocated = role == "cp-colocated"
                 if isinstance(co_located, bool) and co_located != expected_colocated:
                     invalid += 1
+            if isinstance(co_located, bool):
+                expected_colocated = co_located
+            if expected_colocated is not None:
                 if isinstance(measurement, dict):
                     for field in measurement_keys:
                         value = measurement.get(field)
@@ -428,6 +434,19 @@ def lint_inventory(payload: dict[str, Any] | None) -> dict[str, Any]:
             invalid += 1
         if topology == "five-workers-dedicated-cp" and colocated_count != 0:
             invalid += 1
+    supplied_colocated_count = (
+        sum(
+            node.get("coLocatedWithControlPlane") is True
+            for node in nodes
+            if isinstance(node, dict)
+        )
+        if isinstance(nodes, list)
+        else 0
+    )
+    if topology == "five-workers-dedicated-cp" and supplied_colocated_count != 0:
+        invalid += 1
+    if topology == "cp-colocated-plus-four-workers" and supplied_colocated_count > 1:
+        invalid += 1
 
     if invalid:
         status, code = "FAIL", "inventory-invalid"
