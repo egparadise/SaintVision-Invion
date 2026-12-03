@@ -31,7 +31,7 @@ APP_ROLE = "inv_app"
 
 @pytest.fixture
 def mock_playwright_api(monkeypatch):
-    """Expose the patch target only for tests that supply a fake browser."""
+    """Expose a scoped patch target for mocked browser and preflight tests."""
     package = types.ModuleType("playwright")
     api = types.ModuleType("playwright.sync_api")
     api.sync_playwright = None

@@ -212,6 +212,7 @@ def test_get_git_sha_rejects_unreachable_remote(monkeypatch):
 # 2. Honest Status Classification (F3)
 # =========================================================================
 
+@pytest.mark.usefixtures("mock_playwright_api")
 def test_unresolved_domain_honestly_reports_blocked_external():
     unresolved_url = "https://portal.sv.lan"
     observer = PortalLoginJourneyObserver(target_url=unresolved_url, mock_mode=False)
@@ -245,6 +246,7 @@ def test_unresolved_domain_honestly_reports_blocked_external():
     validate_evidence(evidence)
 
 
+@pytest.mark.usefixtures("mock_playwright_api")
 def test_closed_tcp_port_honestly_reports_fail(monkeypatch):
     """F3: When DNS resolves, connection refused / service down MUST be FAIL, NOT BLOCKED_EXTERNAL."""
     # Monkeypatch DNS resolution to succeed
@@ -1452,6 +1454,7 @@ def test_browser_launch_strictly_zero_certificate_ignore_flags():
 
 # --- N3: Clean and Reachable Provenance Tests ---
 
+@pytest.mark.usefixtures("mock_playwright_api")
 def test_execute_journey_defaults_provenance_for_live_mode(monkeypatch):
     """N3: LIVE execution defaults to require_clean=True and require_remote_containment=True."""
     called_clean = None
@@ -2084,6 +2087,7 @@ def test_configure_isolated_browser_profile_pure_unit(tmp_path):
     assert policy.get("EnterpriseRootsEnabled") is True
 
 
+@pytest.mark.usefixtures("mock_playwright_api")
 def test_non_linux_platform_reports_blocked_external(monkeypatch):
     """H1: Windows/macOS operator execution returns BLOCKED_EXTERNAL."""
     monkeypatch.setattr(
