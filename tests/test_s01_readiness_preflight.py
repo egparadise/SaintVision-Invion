@@ -39,6 +39,11 @@ def inventory() -> dict:
                 "dnsName": f"node-{index}.internal.example",
                 "ip": f"192.168.45.{140 + index}",
                 "installationId": f"machine-{index}",
+                "hostId": f"host-{index}",
+                "failureDomainId": f"failure-domain-{index}",
+                "coLocatedWithControlPlane": colocated,
+                "measurementEligible": {"s05": not colocated, "s07": not colocated},
+                "exclusionReason": "cp-host-colocation" if colocated else "",
                 "os": {"family": "linux", "version": "24.04", "containerRuntime": "docker"},
                 "role": "cp-colocated" if colocated else "worker",
                 "certificateSHA256": f"{index + 1:064x}",
@@ -92,8 +97,92 @@ def test_inventory_lint_accepts_complete_five_node_input_without_echoing_values(
         "code": "inventory-valid",
         "facts": {"nodeCount": 5, "missingFieldCount": 0, "invalidFieldCount": 0},
     }
-    for secretish in (value["nodes"][0]["nodeId"], value["nodes"][0]["ip"], "/srv/inv"):
+    for secretish in (
+        value["nodes"][0]["nodeId"],
+        value["nodes"][0]["ip"],
+        value["nodes"][0]["hostId"],
+        value["nodes"][0]["failureDomainId"],
+        value["nodes"][0]["exclusionReason"],
+        "/srv/inv",
+    ):
         assert secretish not in rendered
+
+
+def test_adr100_dedicated_control_plane_inventory_remains_valid():
+    value = inventory()
+    value["topology"] = "five-workers-dedicated-cp"
+    for node in value["nodes"]:
+        node["role"] = "worker"
+        node["coLocatedWithControlPlane"] = False
+        node["measurementEligible"] = {"s05": True, "s07": True}
+        node["exclusionReason"] = ""
+
+    assert lint_inventory(value)["status"] == "PASS"
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "hostId",
+        "failureDomainId",
+        "coLocatedWithControlPlane",
+        "measurementEligible",
+        "exclusionReason",
+        "s05",
+        "s07",
+    ],
+)
+def test_adr100_inventory_metadata_missing_is_blocked(field):
+    value = inventory()
+    target = value["nodes"][0]
+    if field in ("s05", "s07"):
+        target = target["measurementEligible"]
+    del target[field]
+
+    result = lint_inventory(value)
+
+    assert result["status"] == "BLOCKED"
+    assert result["facts"]["invalidFieldCount"] == 0
+
+
+@pytest.mark.parametrize(
+    ("index", "field", "value"),
+    [
+        (0, "coLocatedWithControlPlane", False),
+        (1, "coLocatedWithControlPlane", True),
+        (0, "measurementEligible", {"s05": True, "s07": False}),
+        (0, "measurementEligible", {"s05": False, "s07": True}),
+        (1, "measurementEligible", {"s05": False, "s07": False}),
+        (0, "exclusionReason", ""),
+        (1, "exclusionReason", "cp-host-colocation"),
+        (1, "hostId", "host-0"),
+        (1, "failureDomainId", "failure-domain-0"),
+    ],
+)
+def test_adr100_inventory_metadata_contradictions_fail(index, field, value):
+    inventory_value = inventory()
+    inventory_value["nodes"][index][field] = value
+
+    result = lint_inventory(inventory_value)
+
+    assert result["status"] == "FAIL"
+    assert result["facts"]["invalidFieldCount"] >= 1
+
+
+def test_historical_preflight_report_remains_readable(tmp_path):
+    report_path = (
+        Path(__file__).resolve().parent.parent
+        / "docs/vault/30_Development/Evidence/supervision-20261104-codex/s01-preflight.json"
+    )
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+
+    assert report["schemaVersion"] == "s01-readiness-preflight:2"
+    assert len(report["checks"]) == 9
+    assert aggregate_inputs(report["checks"]) == report["inputs"]
+    assert report["acceptanceAssessed"] is False
+    roundtrip = tmp_path / "historical-preflight.json"
+    write_redacted_report(roundtrip, report)
+    assert json.loads(roundtrip.read_text(encoding="utf-8")) == report
 
 
 def test_inventory_lint_distinguishes_missing_input_from_invalid_supplied_value():

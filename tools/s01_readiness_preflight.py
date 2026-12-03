@@ -180,6 +180,11 @@ def lint_inventory(payload: dict[str, Any] | None) -> dict[str, Any]:
         "dnsName",
         "ip",
         "installationId",
+        "hostId",
+        "failureDomainId",
+        "coLocatedWithControlPlane",
+        "measurementEligible",
+        "exclusionReason",
         "os",
         "role",
         "certificateSHA256",
@@ -210,12 +215,15 @@ def lint_inventory(payload: dict[str, Any] | None) -> dict[str, Any]:
     }
     allowed_keys = {"cpuMillis", "memoryBytes", "gpuDevices", "storageBytes"}
     ntp_keys = {"configured", "source", "maxSkewSeconds"}
+    measurement_keys = {"s05", "s07"}
     unique_fields = {
         "nodeId": set(),
         "hostname": set(),
         "dnsName": set(),
         "ip": set(),
         "installationId": set(),
+        "hostId": set(),
+        "failureDomainId": set(),
         "certificateSHA256": set(),
     }
     colocated_count = 0
@@ -226,7 +234,10 @@ def lint_inventory(payload: dict[str, Any] | None) -> dict[str, Any]:
             invalid += add_invalid
             if not isinstance(node, dict):
                 continue
-            for field in ("nodeId", "hostname", "dnsName", "ip", "installationId"):
+            for field in (
+                "nodeId", "hostname", "dnsName", "ip", "installationId",
+                "hostId", "failureDomainId",
+            ):
                 value = node.get(field)
                 if value is None:
                     continue
@@ -255,6 +266,21 @@ def lint_inventory(payload: dict[str, Any] | None) -> dict[str, Any]:
                     invalid += 1
                 else:
                     unique_fields["certificateSHA256"].add(fingerprint)
+            co_located = node.get("coLocatedWithControlPlane")
+            if co_located is not None and not isinstance(co_located, bool):
+                invalid += 1
+            measurement = node.get("measurementEligible")
+            add_missing, add_invalid = _mapping_counts(measurement, measurement_keys)
+            missing += add_missing
+            invalid += add_invalid
+            if isinstance(measurement, dict):
+                for field in measurement_keys:
+                    value = measurement.get(field)
+                    if value is not None and not isinstance(value, bool):
+                        invalid += 1
+            exclusion_reason = node.get("exclusionReason")
+            if exclusion_reason is not None and not isinstance(exclusion_reason, str):
+                invalid += 1
             if node.get("profile") not in ("lan-workspace-v1", "lan-observe-v1"):
                 if node.get("profile") is not None:
                     invalid += 1
@@ -263,6 +289,18 @@ def lint_inventory(payload: dict[str, Any] | None) -> dict[str, Any]:
                 colocated_count += 1
             elif role != "worker" and role is not None:
                 invalid += 1
+            if role in ("cp-colocated", "worker"):
+                expected_colocated = role == "cp-colocated"
+                if isinstance(co_located, bool) and co_located != expected_colocated:
+                    invalid += 1
+                if isinstance(measurement, dict):
+                    for field in measurement_keys:
+                        value = measurement.get(field)
+                        if isinstance(value, bool) and value != (not expected_colocated):
+                            invalid += 1
+                expected_reason = "cp-host-colocation" if expected_colocated else ""
+                if isinstance(exclusion_reason, str) and exclusion_reason != expected_reason:
+                    invalid += 1
             if node.get("storageRole") not in ("provider", "archive", "none"):
                 if node.get("storageRole") is not None:
                     invalid += 1
