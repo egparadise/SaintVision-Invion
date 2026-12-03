@@ -1599,3 +1599,192 @@ def test_the_v1_fixture_marks_exactly_the_omitting_inputs():
         "o6-counts-omitted",
         "o6-excluded-omitted",
     ]
+
+
+# ------------------------------------------------------------ input binding
+#
+# Dispatch reconciliation at 4308cc50: validation checked only the shape of
+# source.inputBindingSha256, so changing codeSha, snapshotSha256 or the digest
+# itself on the real-PG receipt to another valid shape was accepted and written.
+# The digest is now recomputed from the emitted fields when reading and before
+# writing.  It is unkeyed: a coordinated edit that recomputes it is not detected.
+
+FIXTURES = Path(__file__).parent / "fixtures"
+REAL_PG = json.loads(
+    (FIXTURES / "s09_s10_real_pg" / "eb469add-run-121310a6.json").read_text(encoding="utf-8")
+)
+WRITER_DOCUMENT = json.loads(
+    (FIXTURES / "s09_s10_v1" / "receipts_writers.json").read_text(encoding="utf-8")
+)
+WRITER_RECEIPTS = WRITER_DOCUMENT["receipts"]
+WRITER_IDS = [f"{r['writerRevision'][:8]}-{r['name']}" for r in WRITER_RECEIPTS]
+SEEDLESS_WRITER = "c92f1471602db0b4a54051f228fe592583a7ece2"
+
+
+def _refused_by_both(evidence, out_dir, match):
+    with pytest.raises(ValueError, match=match):
+        collector.validate_evidence(evidence)
+    with pytest.raises(ValueError, match=match):
+        collector.write_evidence(evidence, out_dir, "refused")
+    assert not out_dir.exists() or list(out_dir.iterdir()) == []
+
+
+def _round_trips(evidence, out_dir):
+    before = deepcopy(evidence)
+    collector.validate_evidence(evidence)
+    json_path, _ = collector.write_evidence(evidence, out_dir, "receipt")
+    reloaded = json.loads(json_path.read_text(encoding="utf-8"))
+    collector.validate_evidence(reloaded)
+    assert reloaded == before == evidence
+
+
+def test_the_real_pg_receipt_is_the_one_reviewed():
+    assert REAL_PG["codeSha"] == "eb469add998a2119759638f158afa7437e6de1c9"
+    assert REAL_PG["source"]["inputBindingSha256"] == (
+        "d82e1d1183cb7d359cee4a03368464fa4c2328c1e6a64f2ef1062a80fb618994"
+    )
+
+
+def test_the_real_pg_receipt_round_trips(tmp_path):
+    _round_trips(deepcopy(REAL_PG), tmp_path)
+
+
+_REPORTED_EDITS = {
+    "codeSha": lambda e: e.update(codeSha="2" * 40),
+    "snapshotSha256": lambda e: e["source"]["database"].update(snapshotSha256="d" * 64),
+    "inputBindingSha256": lambda e: e["source"].update(inputBindingSha256="e" * 64),
+}
+_OTHER_BOUND_EDITS = {
+    "collectorSha256": lambda e: e["provenance"].update(collectorSha256="f" * 64),
+    "databaseIdentitySha256": lambda e: e["source"]["database"].update(
+        databaseIdentitySha256="0" * 64
+    ),
+    "sourceStartedAt": lambda e: e["source"].update(sourceStartedAt="2026-12-02T21:03:20Z"),
+    "sourceFinishedAt": lambda e: e["source"].update(sourceFinishedAt="2026-12-02T21:03:23Z"),
+    "maxAgeSeconds": lambda e: e["observations"]["O14"].update(maxAgeSeconds=600),
+}
+
+
+@pytest.mark.parametrize("field", list(_REPORTED_EDITS) + list(_OTHER_BOUND_EDITS))
+def test_an_edited_bound_field_on_the_real_receipt_is_refused(field, tmp_path):
+    evidence = deepcopy(REAL_PG)
+    {**_REPORTED_EDITS, **_OTHER_BOUND_EDITS}[field](evidence)
+    _refused_by_both(evidence, tmp_path / "out", "inputBindingSha256 does not match")
+
+
+def test_the_writer_fixture_covers_every_v1_writer():
+    revisions = [w["revision"] for w in WRITER_DOCUMENT["writers"]]
+    assert revisions[0] == SEEDLESS_WRITER
+    assert revisions[-1] == "4308cc5072381f324b58e46af5989e109636df28"
+    assert {r["writerRevision"] for r in WRITER_RECEIPTS} == set(revisions)
+    # Both historical binding forms are present: seedless, and a hashed seed the
+    # failure record does not repeat.
+    assert any(r["writerRevision"] == SEEDLESS_WRITER for r in WRITER_RECEIPTS)
+    assert any(
+        r["inputs"].get("context", {}).get("sampleSeed") == SEED
+        and "sampleSeed" not in r["evidence"]["observations"]["O2"]
+        for r in WRITER_RECEIPTS
+    )
+
+
+@pytest.mark.parametrize("receipt", WRITER_RECEIPTS, ids=WRITER_IDS)
+def test_every_writers_receipt_still_validates_and_round_trips(receipt, tmp_path):
+    _round_trips(deepcopy(receipt["evidence"]), tmp_path)
+
+
+@pytest.mark.parametrize("field", list(_REPORTED_EDITS))
+@pytest.mark.parametrize("receipt", WRITER_RECEIPTS, ids=WRITER_IDS)
+def test_reported_edits_on_every_writers_receipt_are_refused(receipt, field, tmp_path):
+    evidence = deepcopy(receipt["evidence"])
+    _REPORTED_EDITS[field](evidence)
+    _refused_by_both(evidence, tmp_path / "out", "inputBindingSha256 does not match")
+
+
+def _seedless(evidence):
+    source = evidence["source"]
+    return shared.input_binding_sha256(
+        {
+            "codeSha": evidence["codeSha"],
+            "collectorSha256": evidence["provenance"]["collectorSha256"],
+            "databaseIdentitySha256": source["database"]["databaseIdentitySha256"],
+            "snapshotSha256": source["database"]["snapshotSha256"],
+            "sourceStartedAt": source["sourceStartedAt"],
+            "sourceFinishedAt": source["sourceFinishedAt"],
+            "maxAgeSeconds": evidence["observations"]["O14"].get("maxAgeSeconds"),
+        }
+    )
+
+
+def test_the_seedless_binding_is_accepted_only_from_its_writer(tmp_path):
+    seedless = next(r for r in WRITER_RECEIPTS if r["writerRevision"] == SEEDLESS_WRITER)
+    evidence = deepcopy(seedless["evidence"])
+    assert evidence["provenance"]["collectorSha256"] == (
+        collector.SEEDLESS_BINDING_COLLECTOR_SHA256
+    )
+    assert evidence["source"]["inputBindingSha256"] == _seedless(evidence)
+    later = deepcopy(REAL_PG)
+    later["source"]["inputBindingSha256"] = _seedless(later)
+    _refused_by_both(later, tmp_path / "out", "inputBindingSha256 does not match")
+
+
+@pytest.mark.parametrize("seed", ["", 5, ["x"]])
+def test_an_unrecorded_seed_still_builds_its_failure(seed, tmp_path):
+    """The writer binds the seed as the record reports it: not recorded -> null."""
+    evidence = _evidence(
+        context={"sampled": 20, "verified": 20, "mismatched": 0, "errored": 0, "sampleSeed": seed}
+    )
+    assert evidence["observations"]["O2"]["status"] == "MEASURED_FAIL"
+    assert "sampleSeed" not in evidence["observations"]["O2"]
+    _round_trips(evidence, tmp_path)
+
+
+def test_reader_produced_bindings_are_unchanged_by_binding_the_record():
+    # Raw summary values and recorded values coincide for every reader output,
+    # so the digest of a reader-shaped build is what the raw form produced.
+    for receipt in WRITER_RECEIPTS:
+        if receipt["writerRevision"] != "4308cc5072381f324b58e46af5989e109636df28":
+            continue
+        rebuilt = collector.build_evidence(
+            database=_database(**receipt["inputs"]),
+            provenance={**_provenance(), "commit_sha": receipt["evidence"]["codeSha"]},
+            source_env="INV_AUDIT_DSN",
+        )
+        raw = deepcopy(rebuilt["source"])
+        context = receipt["inputs"].get("context")
+        freshness = receipt["inputs"].get("freshness")
+        binding = {
+            "codeSha": rebuilt["codeSha"],
+            "collectorSha256": rebuilt["provenance"]["collectorSha256"],
+            "databaseIdentitySha256": raw["database"]["databaseIdentitySha256"],
+            "snapshotSha256": raw["database"]["snapshotSha256"],
+            "sourceStartedAt": raw["sourceStartedAt"],
+            "sourceFinishedAt": raw["sourceFinishedAt"],
+            "maxAgeSeconds": (freshness or {}).get("maxAgeSeconds"),
+            "o2SampleSeed": (context or {}).get("sampleSeed"),
+        }
+        assert raw["inputBindingSha256"] == shared.input_binding_sha256(binding), receipt["name"]
+
+
+@pytest.mark.parametrize(
+    "excluded",
+    [
+        ["O6-http", "O11-prime-fail-closed-reader"],
+        "O6-http",
+        None,
+        {"O6-http": ["NOT_OBSERVED"], "O11-prime-fail-closed-reader": {"status": "NOT_OBSERVED"}},
+        {"O6-http": {"status": "NOT_OBSERVED"}, "O11-prime-fail-closed-reader": "NOT_OBSERVED"},
+    ],
+    ids=["list", "string", "null", "entry-list", "entry-string"],
+)
+def test_malformed_excluded_boundaries_are_a_validation_error(excluded, tmp_path):
+    evidence = deepcopy(REAL_PG)
+    evidence["excludedBoundaries"] = excluded
+    _refused_by_both(evidence, tmp_path / "out", "excludedBoundaries|explicitly excluded")
+
+
+def test_the_cli_publishes_through_the_validating_writer():
+    import inspect
+
+    source = inspect.getsource(collector.main)
+    assert "write_evidence(evidence, args.out_dir, label)" in source
+    assert "write_evidence_pair" not in source

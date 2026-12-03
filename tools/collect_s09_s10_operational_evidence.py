@@ -796,8 +796,12 @@ def build_evidence(
         "snapshotSha256": database["identity"]["snapshotSha256"],
         "sourceStartedAt": database["sourceStartedAt"],
         "sourceFinishedAt": database["sourceFinishedAt"],
-        "maxAgeSeconds": (database.get("freshness") or {}).get("maxAgeSeconds"),
-        "o2SampleSeed": (database.get("context") or {}).get("sampleSeed"),
+        # The seed and bound as the receipt records them, so a reader can
+        # recompute the binding.  For every reader-produced summary this equals
+        # the raw value; only a caller-supplied seed or bound that its record
+        # reports as "not recorded" is bound as null.
+        "maxAgeSeconds": observations["O14"].get("maxAgeSeconds"),
+        "o2SampleSeed": observations["O2"].get("sampleSeed"),
     }
     evidence = {
         "schemaVersion": SCHEMA_VERSION,
@@ -1050,6 +1054,74 @@ def _bind_to_evaluator(key: str, observation: Any) -> None:
     )
 
 
+#: sha256 of the first writer, c92f1471, whose binding has no ``o2SampleSeed``.
+#: Every later writer (c517a4c7 onward) adds the seed; the seedless form is
+#: accepted only from the collector that wrote it.
+SEEDLESS_BINDING_COLLECTOR_SHA256 = (
+    "b6a7da783a4841cd34ce481044a888c199be552a158320ce548f496c7b40e1a3"
+)
+
+
+def _binding_seed_candidates(o2: dict[str, Any]) -> list[Any]:
+    """The O2 seed values the writer can have hashed for this record."""
+
+    if "sampleSeed" in o2:
+        return [o2["sampleSeed"]]
+    if o2 == evaluate_context_reproducibility(None):
+        return [None]
+    # Not echoed.  This writer binds null.  Earlier writers bound the raw value:
+    # absent or empty for the "seed was not recorded" failure, or the registered
+    # seed that a v1 failure/minimum record sampled with but did not repeat.
+    return [None, "", O2_SAMPLE_SEED]
+
+
+def _validate_input_binding(evidence: dict[str, Any]) -> None:
+    """Recompute ``source.inputBindingSha256`` from the emitted fields.
+
+    Every bound value is written elsewhere in the receipt.  The one exception is
+    an O2 seed that a historical record did not repeat, recovered by
+    ``_binding_seed_candidates``; an O14 bound that a record does not repeat was
+    null in every reader-produced summary.  The digest is unkeyed: it detects an
+    inconsistent edit, not a coordinated one that recomputes it.
+    """
+
+    source = evidence.get("source")
+    provenance = evidence.get("provenance")
+    if not isinstance(source, dict) or not isinstance(provenance, dict):
+        raise ValueError("source and provenance must be objects")
+    database = source.get("database")
+    if not isinstance(database, dict):
+        raise ValueError("source.database must be an object")
+    observations = evidence["observations"]
+    common = {
+        "codeSha": evidence.get("codeSha"),
+        "collectorSha256": provenance.get("collectorSha256"),
+        "databaseIdentitySha256": database.get("databaseIdentitySha256"),
+        "snapshotSha256": database.get("snapshotSha256"),
+        "sourceStartedAt": source.get("sourceStartedAt"),
+        "sourceFinishedAt": source.get("sourceFinishedAt"),
+        "maxAgeSeconds": observations["O14"].get("maxAgeSeconds"),
+    }
+    recorded = source.get("inputBindingSha256")
+    candidates = [
+        {**common, "o2SampleSeed": seed} for seed in _binding_seed_candidates(observations["O2"])
+    ]
+    if common["collectorSha256"] == SEEDLESS_BINDING_COLLECTOR_SHA256:
+        candidates.append(common)
+    if not any(recorded == input_binding_sha256(binding) for binding in candidates):
+        raise ValueError(
+            "source.inputBindingSha256 does not match the emitted code, collector, "
+            "database, snapshot, time, O14 bound and O2 seed fields"
+        )
+
+
+def write_evidence(evidence: dict[str, Any], out_dir: Path, label: str) -> tuple[Path, Path]:
+    """Validate (including the input binding) before any file is created."""
+
+    validate_evidence(evidence)
+    return write_evidence_pair(evidence, out_dir, label, render_markdown=render_markdown)
+
+
 def validate_evidence(evidence: dict[str, Any]) -> None:
     # Checked before the shared validator reads the containers, so malformed
     # evidence is refused as a defect, not a crash.
@@ -1088,10 +1160,14 @@ def validate_evidence(evidence: dict[str, Any]) -> None:
     for key in ("O3", "O5", "O9", "O10", "O13"):
         if observations[key]["status"] != "BLOCKED_EXTERNAL":
             raise ValueError(f"{key} waits on an external precondition and must say so")
-    excluded = evidence.get("excludedBoundaries") or {}
+    excluded = evidence.get("excludedBoundaries")
+    if not isinstance(excluded, dict):
+        raise ValueError("excludedBoundaries must be an object keyed by boundary")
     for key in ("O6-http", "O11-prime-fail-closed-reader"):
-        if excluded.get(key, {}).get("status") != "NOT_OBSERVED":
+        boundary = excluded.get(key)
+        if not isinstance(boundary, dict) or boundary.get("status") != "NOT_OBSERVED":
             raise ValueError(f"{key} must remain explicitly excluded")
+    _validate_input_binding(evidence)
 
 
 def render_markdown(evidence: dict[str, Any]) -> str:
@@ -1197,9 +1273,7 @@ def main(argv: list[str] | None = None) -> int:
             database=database, provenance=provenance, source_env=args.dsn_env
         )
         label = args.label or default_label("s09-s10-operational", evidence["codeSha"])
-        json_path, markdown_path = write_evidence_pair(
-            evidence, args.out_dir, label, render_markdown=render_markdown
-        )
+        json_path, markdown_path = write_evidence(evidence, args.out_dir, label)
     except Exception as error:
         # A database error can echo connection details; only the class is shown.
         print(f"collector unavailable: {type(error).__name__}", file=sys.stderr)
