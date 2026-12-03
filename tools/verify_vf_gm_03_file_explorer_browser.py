@@ -339,6 +339,32 @@ def _build_fixtures(now_utc: datetime.datetime, registry: Registry) -> tuple[dic
     return fixtures, sorted(set(validated))
 
 
+def _install_local_gateway_healthz_route(page: Page, base_url: str) -> None:
+    """Fulfill read-only GET /gateway-healthz scoped strictly to the local harness origin."""
+    expected_url = f"{base_url.rstrip('/')}/gateway-healthz"
+    expected = urllib.parse.urlsplit(expected_url)
+
+    def handle_gateway_healthz(route: Route) -> None:
+        parsed = urllib.parse.urlsplit(route.request.url)
+        if (
+            route.request.method == "GET"
+            and parsed.scheme == expected.scheme
+            and parsed.netloc == expected.netloc
+            and parsed.path == expected.path
+            and not parsed.query
+        ):
+            route.fulfill(
+                status=200,
+                content_type="application/json",
+                headers={"Cache-Control": "no-store"},
+                body=json.dumps({"status": "ok"}),
+            )
+            return
+        route.continue_()
+
+    page.route(expected_url, handle_gateway_healthz)
+
+
 def _authenticate_and_open_file_explorer(page: Page, base_url: str) -> None:
     cfg = {
         "clientId": "saintvision-vfgm03-check",
@@ -762,6 +788,7 @@ def run_verification(
 
             page.route("**/oauth/**", handle_oauth)
             page.route("**/v1/**", handle_v1)
+            _install_local_gateway_healthz_route(page, base_url)
             page.route("**/favicon.ico", lambda r: r.fulfill(status=204, body=""))
 
             _authenticate_and_open_file_explorer(page, base_url)

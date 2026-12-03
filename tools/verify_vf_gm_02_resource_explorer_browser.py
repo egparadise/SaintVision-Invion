@@ -596,7 +596,33 @@ def _build_legacy_enriched_pages(now_utc: datetime.datetime) -> tuple[dict[str, 
     return page_1, page_2
 
 
-def _install_contract_routes(page: Page, state: dict[str, Any]) -> None:
+def _install_local_gateway_healthz_route(page: Page, base_url: str) -> None:
+    """Fulfill read-only GET /gateway-healthz scoped strictly to the local harness origin."""
+    expected_url = f"{base_url.rstrip('/')}/gateway-healthz"
+    expected = urllib.parse.urlsplit(expected_url)
+
+    def handle_gateway_healthz(route: Route) -> None:
+        parsed = urllib.parse.urlsplit(route.request.url)
+        if (
+            route.request.method == "GET"
+            and parsed.scheme == expected.scheme
+            and parsed.netloc == expected.netloc
+            and parsed.path == expected.path
+            and not parsed.query
+        ):
+            route.fulfill(
+                status=200,
+                content_type="application/json",
+                headers={"Cache-Control": "no-store"},
+                body=json.dumps({"status": "ok"}),
+            )
+            return
+        route.continue_()
+
+    page.route(expected_url, handle_gateway_healthz)
+
+
+def _install_contract_routes(page: Page, state: dict[str, Any], base_url: str) -> None:
     fixtures = state["fixtures"]
 
     def _json_response(route: Route, body: Any, status: int = 200) -> None:
@@ -713,6 +739,7 @@ def _install_contract_routes(page: Page, state: dict[str, Any]) -> None:
 
     page.route("**/oauth/**", handle_oauth)
     page.route("**/v1/**", handle_v1)
+    _install_local_gateway_healthz_route(page, base_url)
     page.route("**/favicon.ico", lambda r: r.fulfill(status=204, body=""))
 
 
@@ -924,7 +951,7 @@ def run_verification(require_mobile_desktop_window_fit: bool = False, run_contex
                 "trust_mode": "ok",
                 "api_hits": [],
             }
-            _install_contract_routes(page1, state1)
+            _install_contract_routes(page1, state1, base_url)
             _authenticate_product_entry(page1, base_url)
             _open_fabric_tab(page1)
 
@@ -1122,7 +1149,7 @@ def run_verification(require_mobile_desktop_window_fit: bool = False, run_contex
                 "trust_mode": "renewal-window",
                 "api_hits": [],
             }
-            _install_contract_routes(page2, state2)
+            _install_contract_routes(page2, state2, base_url)
             _authenticate_product_entry(page2, base_url)
             _open_fabric_tab(page2)
 
@@ -1197,7 +1224,7 @@ def run_verification(require_mobile_desktop_window_fit: bool = False, run_contex
                 "trust_mode": "ok",
                 "api_hits": [],
             }
-            _install_contract_routes(page3, state3)
+            _install_contract_routes(page3, state3, base_url)
             _authenticate_product_entry(page3, base_url)
             _open_fabric_tab(page3)
             page3.locator(f'[data-testid="node-card-{NODE_ID_05}"]').wait_for(state="visible", timeout=15000)
