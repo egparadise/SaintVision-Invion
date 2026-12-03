@@ -1104,6 +1104,17 @@ def _seed_bindings(
     """
 
     shape = _o2_seed_shape(o2)
+    if form == "operator-seed" and original_o2_seed == "":
+        # c517a4c7's evaluator turns an empty seed into the seed-not-recorded
+        # failure before it reads any count, so no other record can follow from
+        # --o2-seed="".  Claiming it for another shape is a contradiction, not
+        # a seed to try.
+        if shape != "seed-not-recorded":
+            raise ValueError(
+                "an empty original --o2-seed can only produce the seed-not-recorded "
+                "O2 failure, not this O2 record"
+            )
+        return [""], False
     if shape == "emitted":
         return [o2["sampleSeed"]], False
     if shape == "not-read" or form is None:
@@ -1129,6 +1140,8 @@ def input_binding_status(evidence: dict[str, Any], *, original_o2_seed: str | No
     operator seed is not in the receipt, ``BINDING_UNVERIFIED_HISTORICAL_SEED``;
     raises ValueError for any other mismatch.  ``original_o2_seed`` is the
     independently recorded seed of such a run: with it the digest must match.
+    An empty original seed is accepted only for the seed-not-recorded record,
+    the one record c517a4c7 writes for ``--o2-seed=``.
     The digest is unkeyed: it detects an inconsistent edit, not a coordinated
     one that recomputes it.
     """

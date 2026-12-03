@@ -14,7 +14,9 @@ c517a4c7 also accepted ``--o2-seed`` with any string.  Its custom-seed receipts
 are written twice: by ``build_evidence`` from reader-shaped inputs, and by that
 revision's own ``main`` with its own ``read_context_reproducibility`` reading a
 stub connection that returns no bundles (the database and provenance are the
-only stubs).  ``originalO2Seed`` records the seed that run was given.
+only stubs).  ``originalO2Seed`` records the seed that run was given.  The
+same ``main`` is also run with ``--o2-seed=``: its evaluator turns the empty
+seed into the seed-not-recorded failure (exit 1).
 
 Every writer imports tools/operational_evidence.py from the working copy; the
 generator refuses to run if that module differs from the writer's revision.
@@ -94,7 +96,7 @@ CLI_WRITER = "c517a4c7249b61624b37a37bd36b8eef8460c599"
 CLI_SEED = "legitimate-sample-123"
 
 
-def _cli_receipt(writer, database, revision):
+def _cli_receipt(writer, database, revision, seed):
     """c517a4c7's main with --o2-seed, its reader on a connection with no bundles."""
 
     provenance = {
@@ -128,8 +130,7 @@ def _cli_receipt(writer, database, revision):
                 str(out),
                 "--max-age-seconds",
                 "86400",
-                "--o2-seed",
-                CLI_SEED,
+                f"--o2-seed={seed}",
             ]
         )
     evidence = json.loads((out / "receipt.json").read_text(encoding="utf-8"))
@@ -200,18 +201,19 @@ def main() -> int:
                 }
             )
         if revision == CLI_WRITER:
-            code, evidence = _cli_receipt(writer, database, revision)
-            baseline.validate_evidence(evidence)
-            receipts.append(
-                {
-                    "name": "o2-custom-seed-cli-empty",
-                    "writerRevision": revision,
-                    "via": f"main --o2-seed (exit {code})",
-                    "inputs": {"context": "read_context_reproducibility over zero rows"},
-                    "originalO2Seed": CLI_SEED,
-                    "evidence": evidence,
-                }
-            )
+            for name, seed in (("o2-custom-seed-cli-empty", CLI_SEED), ("o2-empty-seed-cli", "")):
+                code, evidence = _cli_receipt(writer, database, revision, seed)
+                baseline.validate_evidence(evidence)
+                receipts.append(
+                    {
+                        "name": name,
+                        "writerRevision": revision,
+                        "via": f"main --o2-seed={seed} (exit {code})",
+                        "inputs": {"context": "read_context_reproducibility over zero rows"},
+                        "originalO2Seed": seed,
+                        "evidence": evidence,
+                    }
+                )
     document = {
         "generator": "tests/core/fixtures/s09_s10_v1/generate_writer_receipts.py",
         "writerPath": SOURCE,
