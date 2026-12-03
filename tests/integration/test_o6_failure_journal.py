@@ -140,10 +140,8 @@ def test_installed_o6_function_contract(migrated, owner_engine, record_testsuite
         )
 
 
-def test_ten_episode_denominator(access, two_tenants, app_sessionmaker, owner_engine):
+def _ten_episode_fixture(command, t, app_sessionmaker, owner_engine):
     # Reproduce the reviewed A--G2 fixture against database-assigned entry times.
-    command, reader = access
-    t, other = two_tenants
     rows = {
         name: _enqueue(app_sessionmaker, t)
         for name in ("A", "B", "C", "D", "E", "F1", "F2", "G1", "G2")
@@ -180,7 +178,13 @@ def test_ten_episode_denominator(access, two_tenants, app_sessionmaker, owner_en
         "DELETE FROM public.outbox_events WHERE outbox_id=:r RETURNING event_id",
         r=rows["F2"],
     )
-    hi = clock(owner_engine)
+    return lo, clock(owner_engine), rows, episodes
+
+
+def test_ten_episode_denominator(access, two_tenants, app_sessionmaker, owner_engine):
+    command, reader = access
+    t, other = two_tenants
+    lo, hi, rows, episodes = _ten_episode_fixture(command, t, app_sessionmaker, owner_engine)
     measured = summary(reader, t, lo, hi)
     assert measured["coverage_complete"]
     assert (
