@@ -531,20 +531,40 @@ def _build_fixtures(registry: Registry) -> dict[str, Any]:
     }
 
 
-def _install_local_gateway_healthz_route(page: Page, base_url: str) -> None:
-    """Fulfill read-only GET /gateway-healthz scoped strictly to the local harness origin."""
+def _is_gateway_healthz_url(url: str) -> bool:
+    parsed = urllib.parse.urlsplit(url)
+    return parsed.path == "/gateway-healthz" or parsed.path.startswith("/gateway-healthz/")
+
+
+def _assert_no_unexpected_gateway_healthz_requests(violations: list[dict[str, Any]]) -> None:
+    assert len(violations) == 0, f"Unexpected gateway-healthz requests: {violations}"
+
+
+def _install_local_gateway_healthz_route(
+    page: Page, base_url: str, violations: list[dict[str, Any]]
+) -> None:
+    """Fulfill only exact local-origin GET /gateway-healthz; record and reject mismatches."""
     expected_url = f"{base_url.rstrip('/')}/gateway-healthz"
     expected = urllib.parse.urlsplit(expected_url)
 
     def handle_gateway_healthz(route: Route) -> None:
         parsed = urllib.parse.urlsplit(route.request.url)
+        reasons: list[str] = []
+        if route.request.method != "GET":
+            reasons.append("method")
         if (
-            route.request.method == "GET"
-            and parsed.scheme == expected.scheme
-            and parsed.netloc == expected.netloc
-            and parsed.path == expected.path
-            and not parsed.query
+            parsed.scheme.lower() != expected.scheme.lower()
+            or (parsed.hostname or "").lower() != (expected.hostname or "").lower()
+            or parsed.port != expected.port
+            or parsed.username is not None
+            or parsed.password is not None
         ):
+            reasons.append("origin")
+        if parsed.path != expected.path:
+            reasons.append("path")
+        if parsed.query:
+            reasons.append("query")
+        if not reasons:
             route.fulfill(
                 status=200,
                 content_type="application/json",
@@ -552,9 +572,24 @@ def _install_local_gateway_healthz_route(page: Page, base_url: str) -> None:
                 body=json.dumps({"status": "ok"}),
             )
             return
-        route.continue_()
+        host = (parsed.hostname or "").lower()
+        if ":" in host:
+            host = f"[{host}]"
+        port_suffix = f":{parsed.port}" if parsed.port is not None else ""
+        redacted_origin = f"{parsed.scheme.lower()}://{host}{port_suffix}" if parsed.scheme else host
+        violations.append(
+            {
+                "method": route.request.method,
+                "origin": redacted_origin,
+                "path": parsed.path,
+                "hasQuery": bool(parsed.query),
+                "hasCredentials": parsed.username is not None or parsed.password is not None,
+                "reasons": reasons,
+            }
+        )
+        route.abort("blockedbyclient")
 
-    page.route(expected_url, handle_gateway_healthz)
+    page.route(_is_gateway_healthz_url, handle_gateway_healthz)
 
 
 def _authenticate_and_open_model_studio(page: Page, base_url: str) -> None:
@@ -710,6 +745,7 @@ def run_verification(
     page_errors: list[str] = []
     unexpected_console_errors: list[str] = []
     injected_http_error_console_count = 0
+    unexpected_healthz_requests: list[dict[str, Any]] = []
     state: dict[str, Any] = {
         "commitmentCalls": 0,
         "manifestCalls": 0,
@@ -1056,7 +1092,7 @@ def run_verification(
 
             page.route("**/oauth/**", handle_route)
             page.route("**/v1/**", handle_route)
-            _install_local_gateway_healthz_route(page, base_url)
+            _install_local_gateway_healthz_route(page, base_url, unexpected_healthz_requests)
             page.route("**/favicon.ico", handle_route)
 
             # Authenticate via product entry and open Model Studio
@@ -1294,6 +1330,7 @@ def run_verification(
                     f"Combined mobile Model Studio window exceeds 390px: {mobile_390}"
                 )
 
+            _assert_no_unexpected_gateway_healthz_requests(unexpected_healthz_requests)
             assert not page_errors, f"Uncaught page errors: {page_errors}"
             assert not unexpected_console_errors, f"Unexpected console errors: {unexpected_console_errors}"
             context.close()
@@ -1328,6 +1365,7 @@ def run_verification(
             "pageErrors": page_errors,
             "unexpectedConsoleErrors": unexpected_console_errors,
             "injectedHttpErrorConsoleCount": injected_http_error_console_count,
+            "unexpectedGatewayHealthzRequests": unexpected_healthz_requests,
         }
     finally:
         proc.terminate()
