@@ -1,14 +1,16 @@
-﻿import datetime as dt
+import datetime as dt
 from copy import deepcopy
 import json
 import secrets
+import subprocess
+import os
+import sys
 
 from fastapi.testclient import TestClient
 import pytest
-from sqlalchemy import text
 
 from test_api import NOW, client, register_node, seeded  # noqa: F401
-from tools.s04_o4_window_receipt import ContributionWindow, PATH, main, publish, validate
+from tools.s04_o4_window_receipt import ContributionWindow, PATH, evaluate, main, publish, validate
 
 pytestmark = pytest.mark.postgres
 
@@ -41,7 +43,7 @@ def test_authenticated_request_denominator_and_ledger(client, seeded, app_engine
         send(86402, "/private/different")
     receipt = window.receipt()
     assert receipt["status"] == "RECORDED_ONLY"
-    assert receipt["counts"] == dict(requests=5, keys=2, matchedOriginals=2, sameDigestRetries=1,
+    assert receipt["counts"] == dict(requests=5, keys=2, ledgerRows=2, matchedOriginals=2, sameDigestRetries=1,
                                      storedResponseReplays=1, differentDigestRetries=1,
                                      idempotencyConflicts=1, postTtlRetries=1)
     assert receipt["tenant"] == str(seeded["tenant_a"])
@@ -50,6 +52,10 @@ def test_authenticated_request_denominator_and_ledger(client, seeded, app_engine
     for secret in [key, second, window.salt.hex(), "token-a", "private/", str(seeded["tenant_b"])]:
         assert secret not in rendered
     assert main([str(path)]) == 3
+    cli = subprocess.run([sys.executable, "-m", "tools.s04_o4_window_receipt", str(path)],
+                         env={k: v for k, v in os.environ.items() if k != "PYTHONPATH"},
+                         capture_output=True, text=True)
+    assert (cli.returncode, cli.stdout.strip()) == (3, "RECORDED_ONLY")
     assert json.loads(path.read_text()) == receipt
 
     # A missing/replaced access observation or a change of scope cannot be published
@@ -62,7 +68,6 @@ def test_authenticated_request_denominator_and_ledger(client, seeded, app_engine
     assert not (tmp_path / "rejected").exists()
 
     # The denominator survives bad ledger evidence and unrelated kinds of HTTP 409.
-    from tools.s04_o4_window_receipt import evaluate
     for field, value, metric in [("response", "0" * 64, "storedResponseReplays"),
                                  ("conflict", False, "idempotencyConflicts")]:
         changed = deepcopy(receipt)

@@ -25,9 +25,6 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 from starlette.datastructures import Headers
 
-from saintvision.api.deps import request_digest
-from saintvision.api.schemas import ContributionRequest
-from saintvision.db.session import tenant_scope
 from tools.operational_evidence import LABEL_PATTERN, input_binding_sha256, write_evidence
 from tools.s04_o4_synthetic_probe import PATH, TTL
 
@@ -46,13 +43,16 @@ def source_hash(commit):
 
 
 def stamp(value):
-    if value.utcoffset() is None:
+    if not isinstance(value, dt.datetime) or value.utcoffset() is None:
         raise ValueError("an offset-aware time is required")
     return value.astimezone(dt.timezone.utc).isoformat(timespec="microseconds")
 
 
 def instant(value):
-    if not isinstance(value, str) or stamp(result := dt.datetime.fromisoformat(value)) != value:
+    if not isinstance(value, str):
+        raise ValueError("invalid UTC timestamp")
+    result = dt.datetime.fromisoformat(value)
+    if stamp(result) != value:
         raise ValueError("invalid UTC timestamp")
     return result
 
@@ -89,6 +89,9 @@ class ContributionWindow:
         self.incomplete = False
 
     def _snapshot(self, key):
+        from saintvision.api.deps import request_digest
+        from saintvision.db.session import tenant_scope
+
         with Session(self.app.state.engine) as session, session.begin():
             session.execute(text("SET TRANSACTION READ ONLY"))
             if session.scalar(text("SELECT current_database()")) != self.database:
@@ -107,6 +110,9 @@ class ContributionWindow:
     async def __call__(self, scope, receive, send):
         if (scope["type"] != "http" or scope["method"] != "POST" or scope["path"] != PATH):
             return await self.app(scope, receive, send)
+        from saintvision.api.deps import request_digest
+        from saintvision.api.schemas import ContributionRequest
+
         at = stamp(self.app.state.clock())
         key = Headers(scope=scope).get("idempotency-key")
         if key is None or not self.start <= at < self.end:
@@ -156,6 +162,8 @@ class ContributionWindow:
             self.lock.release()
 
     def receipt(self):
+        from saintvision.api.deps import request_digest
+
         with self.lock:
             if self.incomplete or stamp(self.app.state.clock()) < self.end:
                 raise ValueError("incomplete O4 fixture capture")
@@ -171,8 +179,8 @@ class ContributionWindow:
 
 
 def evaluate(evidence):
-    require(evidence["start"] < evidence["end"])
     start, end = instant(evidence["start"]), instant(evidence["end"])
+    require(start < end)
     require(isinstance(evidence["requests"], list) and isinstance(evidence["ledger"], dict))
     groups = {}
     previous = start
@@ -187,7 +195,7 @@ def evaluate(evidence):
         require(type(row["conflict"]) is bool and (not row["conflict"] or row["status"] == 409))
         groups.setdefault(row["key"], []).append(row)
     require(groups.keys() == evidence["ledger"].keys())
-    counts = dict(requests=len(evidence["requests"]), keys=len(groups), matchedOriginals=0,
+    counts = dict(requests=len(evidence["requests"]), keys=len(groups), ledgerRows=0, matchedOriginals=0,
                   sameDigestRetries=0, storedResponseReplays=0, differentDigestRetries=0,
                   idempotencyConflicts=0, postTtlRetries=0)
     for fingerprint, attempts in groups.items():
@@ -195,6 +203,7 @@ def evaluate(evidence):
         deadline = instant(first["at"]) + TTL
         rows = evidence["ledger"][fingerprint]
         require(isinstance(rows, list))
+        counts["ledgerRows"] += len(rows)
         for rec in rows:
             keys(rec, "created expires request status response")
             require(instant(rec["created"]) <= instant(rec["expires"]))
@@ -242,7 +251,7 @@ def publish(evidence, directory, label):
     validate(evidence)
     require(LABEL_PATTERN.fullmatch(label))
     return write_evidence(evidence, directory, label, render_markdown=lambda r: "\n".join([
-        "# O4 disposable contribution requests", "", f"{r['status']} · {ROUTE}",
+        "# O4 disposable contribution requests", "", f"{r['status']} 쨌 {ROUTE}",
         f"UTC window [{r['start']}, {r['end']})", "", *[f"- {k}: {v}" for k, v in r["counts"].items()],
         "", f"Input SHA-256: {r['inputBindingSha256']}", "",
     ]))
