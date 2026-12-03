@@ -5,7 +5,9 @@ the classification of older collector outputs.  Real-PostgreSQL tests
 (``INV_TEST_ADMIN_DSN``) observe a disposable migrated database: inv_app and inv_kernel
 in one snapshot, a concurrent commit that a multi-transaction report absorbs and the
 snapshot does not, a catalogue changed during the read, observed violations on real
-rows, a catalogue/row mismatch, and the normal CLI.
+rows, a catalogue/row mismatch, bounded sessions and their release on timeout, the
+freeze authority, and the normal CLI.  A genuine v1 receipt (a2a2a466) is verified
+under v1 rules.
 """
 
 from __future__ import annotations
@@ -36,6 +38,8 @@ PROVENANCE = {
     "content_clean_diff": True, "executor": "claude-o7-tests",
 }
 BASELINE = tool.load_baseline()
+V1_RECEIPT = ROOT / "tests/fixtures/o7/s08-o7-rls-receipt-v1-a2a2a466.json"
+BOUNDS = {"lockTimeout": "10s", "statementTimeout": "30s", "idleInTransactionSessionTimeout": "30s"}
 HISTORICAL = sorted(
     [*(ROOT / "docs/vault/30_Development/Evidence/rls-boundary").glob("*.json"),
      *(ROOT / "docs/vault/30_Development/Evidence/s02-db-acceptance").glob("*-rls.json")]
@@ -106,6 +110,8 @@ def _snapshot() -> dict:
         "catalogueLatestSha256": CATALOGUE_SHA,
         "catalogueLocks": {"mode": "ShareLock", "start": sorted(tool.O7_CATALOGUE_LOCKS),
                            "end": sorted(tool.O7_CATALOGUE_LOCKS)},
+        "sessionBounds": {"observer": dict(BOUNDS), "latest": dict(BOUNDS), "captureDeadlineSeconds": 120},
+        "catalogueFreezeAuthority": "dedicated-disposable-cluster",
         "transactionSha256": TRANSACTION_SHA,
         "tenantGucDefaults": 0,
         "tenants": {"known": 2, "tenantASha256": "3" * 64},
@@ -132,9 +138,23 @@ def _rebind(receipt: dict) -> dict:
     source = receipt["source"]
     receipt["observations"]["O7"] = tool.o7_outcome(
         receipt["observation"], target_class=source["targetClass"],
-        tenant_guc_defaults=source["tenantGucDefaults"], baseline=source["baseline"])
+        tenant_guc_defaults=source["tenantGucDefaults"], baseline=source["baseline"],
+        failed_probes_unexercised=receipt["schemaVersion"] != tool.O7_SCHEMA_VERSION_V1)
+    receipt["verdict"] = __import__("operational_evidence").overall_verdict(
+        receipt["observations"], tool.O7_REQUIRED_OBSERVATIONS)
     receipt["source"]["inputBindingSha256"] = tool._o7_binding(receipt)
     return receipt
+
+
+def _as_v1(receipt: dict, target_class: str | None = None) -> dict:
+    """The same observation in the v1 shape, bound the way a2a2a466 bound it."""
+    v1 = deepcopy(receipt)
+    v1["schemaVersion"] = tool.O7_SCHEMA_VERSION_V1
+    for key in ("catalogueLocks", "sessionBounds", "catalogueFreezeAuthority"):
+        v1["source"].pop(key)
+    if target_class:
+        v1["source"]["targetClass"] = target_class
+    return _rebind(v1)
 
 
 # ---------------------------------------------------------------------------
@@ -154,10 +174,13 @@ def test_a_clean_single_snapshot_is_recorded_only_never_pass():
     assert tool._o7_exit(row) == 3
 
 
-def test_an_unregistered_target_is_recorded_only_too():
-    receipt = _build(target_class="unregistered_target")
-    assert receipt["observations"]["O7"]["status"] == "RECORDED_ONLY"
-    assert "unregistered_target" in receipt["observations"]["O7"]["reason"]
+def test_a_v2_receipt_comes_only_from_the_disposable_fixture():
+    with pytest.raises(ValueError, match="unexpected source.targetClass for this receipt version"):
+        _build(target_class="unregistered_target")
+    # v1 allowed an unregistered target, and a v1 receipt of one is still read as v1
+    v1 = _as_v1(_build(), target_class="unregistered_target")
+    tool.validate_o7_receipt(v1)
+    assert "unregistered_target" in v1["observations"]["O7"]["reason"]
 
 
 def _app(s):
@@ -303,6 +326,26 @@ BINDING_REFUSALS = {
         "the catalogue was not frozen from the snapshot to the end of the read"),
     "a weaker lock mode": (lambda r: r["source"]["catalogueLocks"].__setitem__("mode", "AccessShareLock"),
                            "the catalogue was not frozen from the snapshot to the end of the read"),
+    "an unbounded second session": (
+        lambda r: r["source"]["sessionBounds"]["latest"].__setitem__("lockTimeout", "0"),
+        "the latest session's lockTimeout was not finite"),
+    "an observer without a statement timeout": (
+        lambda r: r["source"]["sessionBounds"]["observer"].__setitem__("statementTimeout", "0"),
+        "the observer session's statementTimeout was not finite"),
+    "no idle timeout on the observer": (
+        lambda r: r["source"]["sessionBounds"]["observer"].__setitem__("idleInTransactionSessionTimeout", "0"),
+        "the observer session's idleInTransactionSessionTimeout was not finite"),
+    "sessions with different bounds": (
+        lambda r: r["source"]["sessionBounds"]["latest"].__setitem__("lockTimeout", "1min"),
+        "were not given the same bounds"),
+    "the second session's bounds missing": (
+        lambda r: r["source"]["sessionBounds"].pop("latest"), "source.sessionBounds keys differ"),
+    "no capture deadline": (
+        lambda r: r["source"]["sessionBounds"].__setitem__("captureDeadlineSeconds", 0),
+        "captureDeadlineSeconds is invalid"),
+    "an unauthorised freeze": (
+        lambda r: r["source"].__setitem__("catalogueFreezeAuthority", "operator-read-only"),
+        "not authorised for a dedicated disposable cluster"),
     "read committed": (lambda r: r["source"]["database"].__setitem__("transactionIsolation", "read committed"),
                        "REPEATABLE READ, READ ONLY"),
     "read write": (lambda r: r["source"]["database"].__setitem__("transactionReadOnly", "off"),
@@ -403,6 +446,99 @@ def test_the_receipt_names_no_tenant_or_database():
 
 
 # ---------------------------------------------------------------------------
+# receipt versions: v2 attests the freeze, v1 (a2a2a466) is verified as v1
+# ---------------------------------------------------------------------------
+
+def test_the_genuine_v1_receipt_verifies_under_v1_rules():
+    payload = tool.read_o7_input(V1_RECEIPT)
+    assert payload["schemaVersion"] == "s08-o7-rls-receipt:1"
+    assert payload["codeSha"] == "a2a2a46693eff14a354e24d4197110bc3444a538"
+    assert "catalogueLocks" not in payload["source"] and "sessionBounds" not in payload["source"]
+    tool.validate_o7_receipt(payload)
+    row = tool.check_o7_input(payload)
+    assert row == payload["observations"]["O7"] and row["status"] == "RECORDED_ONLY"
+    assert tool.o7_receipt_note(payload).startswith("s08-o7-rls-receipt:1, historical: verified under v1 rules")
+
+
+@pytest.mark.parametrize("mutate, text", [
+    (lambda r: r["observations"]["O7"].__setitem__("status", "MEASURED_FAIL"), "verdict was not recomputed"),
+    (lambda r: r["source"].__setitem__("catalogueLatestSha256", "d" * 64), "catalogue changed"),
+    (lambda r: r["source"].__setitem__("catalogueLocks", {}), "source keys differ"),
+    (lambda r: r.__setitem__("schemaVersion", "s08-o7-rls-receipt:2"), "source keys differ"),
+    (lambda r: r["source"]["tenants"].__setitem__("known", 3), "binding mismatch"),
+], ids=["row", "drift", "v2 field", "relabelled v2", "edited"])
+def test_an_edited_or_relabelled_v1_receipt_is_refused(mutate, text):
+    payload = tool.read_o7_input(V1_RECEIPT)
+    mutate(payload)
+    with pytest.raises(ValueError, match=text):
+        tool.validate_o7_receipt(payload)
+
+
+def test_a_v2_receipt_relabelled_v1_is_refused():
+    receipt = _build()
+    receipt["schemaVersion"] = tool.O7_SCHEMA_VERSION_V1
+    with pytest.raises(ValueError, match="source keys differ"):
+        tool.validate_o7_receipt(receipt)
+
+
+def test_v1_and_v2_score_a_failed_probe_by_their_own_rules():
+    snapshot = _snapshot()
+    _kernel(snapshot)["scopeUnset"]["inv.tenants"] = {"denied": "55P03"}
+    v2 = _build(snapshot)
+    assert v2["schemaVersion"] == "s08-o7-rls-receipt:2"
+    assert v2["observations"]["O7"]["status"] == "NOT_OBSERVED"
+    assert "inv_kernel probes failed instead of being denied: inv.tenants 55P03" in v2["observations"]["O7"]["reason"]
+    v1 = _as_v1(v2)
+    tool.validate_o7_receipt(v1)
+    assert v1["observations"]["O7"]["status"] == "RECORDED_ONLY"
+    forged = deepcopy(v1)
+    forged["observations"]["O7"] = deepcopy(v2["observations"]["O7"])
+    forged["verdict"] = v2["verdict"]
+    forged["source"]["inputBindingSha256"] = tool._o7_binding(forged)
+    with pytest.raises(ValueError, match="differs from the row recomputed"):
+        tool.validate_o7_receipt(forged)
+
+
+def test_verify_cli_reports_the_v1_receipt_as_historical():
+    env = {**os.environ, "PYTHONUTF8": "1"}
+    result = subprocess.run([sys.executable, str(ROOT / "tools/collect_rls_evidence.py"), "--o7-verify",
+                             str(V1_RECEIPT)], cwd=ROOT, env=env, capture_output=True, text=True)
+    assert result.returncode == 3, result.stderr
+    first, second = result.stdout.splitlines()[:2]
+    assert first.startswith("O7 RECORDED_ONLY: ")
+    assert second.startswith("input: s08-o7-rls-receipt:1, historical: verified under v1 rules")
+
+
+def test_the_cli_refuses_an_operator_target_and_an_undeclared_cluster(tmp_path):
+    env = {k: v for k, v in os.environ.items() if k not in ("INV_AUDIT_DSN", "INV_TEST_ADMIN_DSN")}
+    env["PYTHONUTF8"] = "1"
+    script = str(ROOT / "tools/collect_rls_evidence.py")
+    operator = subprocess.run([sys.executable, script, "--o7", "--out-dir", str(tmp_path / "a"), "--dsn",
+                               "postgresql://nobody:nothing@127.0.0.1:1/none"], cwd=ROOT, env=env,
+                              capture_output=True, text=True)
+    assert operator.returncode == 2 and "is not authorised" in operator.stderr
+    assert "nothing" not in operator.stderr and not (tmp_path / "a").exists()
+    undeclared = subprocess.run([sys.executable, script, "--o7", "--disposable", "--out-dir", str(tmp_path / "b")],
+                                cwd=ROOT, env={**env, "INV_TEST_ADMIN_DSN": "postgresql://nobody@127.0.0.1:1/x"},
+                                capture_output=True, text=True)
+    assert undeclared.returncode == 2 and "--authorize-catalogue-freeze must declare" in undeclared.stderr
+    assert not (tmp_path / "b").exists()
+
+
+def test_collection_refuses_without_an_authority_and_unbounded_settings():
+    with pytest.raises(tool.O7Unavailable, match="needs an O7FreezeAuthority"):
+        tool.collect_o7_snapshot("postgresql://nobody@127.0.0.1:1/x", authority=None)
+    authority = tool.O7FreezeAuthority("inv_rls_" + "0" * 32)
+    assert "inv_rls_" not in repr(authority)
+    for kwargs in ({"lock_timeout": "0"}, {"statement_timeout": "0"}, {"capture_deadline_s": 0},
+                   {"capture_deadline_s": 10_000}, {"lock_timeout": "forever"}):
+        with pytest.raises(ValueError):
+            tool.collect_o7_snapshot("postgresql://nobody@127.0.0.1:1/x", authority=authority, **kwargs)
+    with pytest.raises(tool.O7Unavailable, match="explicit declaration"):
+        tool.authorize_o7_catalogue_freeze("postgresql://nobody@127.0.0.1:1/x", dedicated_cluster=False)
+
+
+# ---------------------------------------------------------------------------
 # historical inputs
 # ---------------------------------------------------------------------------
 
@@ -457,6 +593,7 @@ def test_verify_cli_classifies_historical_and_refuses_garbage(tmp_path):
                               "--dsn", "postgresql://nobody@127.0.0.1:1/none"], cwd=ROOT, env=env,
                              capture_output=True, text=True)
     assert missing.returncode == 2 and "--out-dir is required" in missing.stderr
+    assert ok.stdout.splitlines()[1] == "input: pre-O7 collector output"
 
 
 # ---------------------------------------------------------------------------
@@ -481,7 +618,12 @@ def o7_db():
         with psycopg.connect(owner) as conn:
             other = conn.execute("SELECT tenant_id::text FROM inv.tenants WHERE tenant_id <> %s",
                                  (tenant_a,)).fetchone()[0]
-        yield Redacted(owner=owner, tenant_a=tenant_a, other=other)
+        authority = tool.authorize_o7_catalogue_freeze(owner, dedicated_cluster=True)
+        yield Redacted(owner=owner, tenant_a=tenant_a, other=other, authority=authority)
+
+
+def _collect(o7_db, **kwargs) -> dict:
+    return tool.collect_o7_snapshot(o7_db["owner"], o7_db["tenant_a"], authority=o7_db["authority"], **kwargs)
 
 
 def _side(dsn: str):
@@ -507,7 +649,7 @@ def _receipt(snapshot: dict) -> dict:
 @pytest.mark.postgres
 def test_real_pg_inv_app_and_inv_kernel_are_measured_in_one_snapshot(o7_db, tmp_path):
     events: list[str] = []
-    snapshot = tool.collect_o7_snapshot(o7_db["owner"], o7_db["tenant_a"], on_event=events.append)
+    snapshot = _collect(o7_db, on_event=events.append)
     assert events == ["snapshot-acquired", "reader-started:inv_app", "reader-measured:inv_app",
                       "reader-started:inv_kernel", "reader-measured:inv_kernel"]
     receipt = _receipt(snapshot)
@@ -569,7 +711,7 @@ def test_real_pg_a_concurrent_commit_splits_the_legacy_report_but_not_the_snapsh
                 inserted.append(_project(side, o7_db["tenant_a"]))
                 inserted.append(_project(side, o7_db["other"]))
 
-        snapshot = tool.collect_o7_snapshot(o7_db["owner"], o7_db["tenant_a"], on_event=commit_between)
+        snapshot = _collect(o7_db, on_event=commit_between)
     finally:
         monkeypatch.setattr(tool, "_visibility", original)
         if inserted:
@@ -618,10 +760,15 @@ class _Attempt(threading.Thread):
             self.ready.set()
 
 
-def _waits_on_a_lock(dsn: str, pid: int, seconds: float = 10.0) -> bool:
+def _waits_on_a_lock(dsn, pid: int, seconds: float = 10.0) -> bool:
+    """``dsn`` may be an open autocommit connection: a new login can itself queue behind a
+    catalogue lock request."""
+    import contextlib
+
     import psycopg
 
-    with psycopg.connect(dsn, autocommit=True) as conn:
+    opened = psycopg.connect(dsn, autocommit=True) if isinstance(dsn, str) else contextlib.nullcontext(dsn)
+    with opened as conn:
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             row = conn.execute("SELECT wait_event_type FROM pg_stat_activity WHERE pid = %s", (pid,)).fetchone()
@@ -666,7 +813,7 @@ def test_real_pg_a_transient_catalogue_change_waits_for_the_read(o7_db, name, at
     with psycopg.connect(o7_db["owner"], autocommit=True) as conn:
         db = sql.Identifier(conn.execute("SELECT current_database()").fetchone()[0]).as_string(conn)
     change, undo = (s.format(db=db) for s in TRANSIENT_CHANGES[name])
-    baseline = _receipt(tool.collect_o7_snapshot(o7_db["owner"], o7_db["tenant_a"]))
+    baseline = _receipt(_collect(o7_db))
     attempt = _Attempt(o7_db["owner"], change, undo)
     observed = {}
 
@@ -683,10 +830,11 @@ def test_real_pg_a_transient_catalogue_change_waits_for_the_read(o7_db, name, at
                 pass
 
     try:
-        snapshot = tool.collect_o7_snapshot(o7_db["owner"], o7_db["tenant_a"], on_event=during)
+        snapshot = _collect(o7_db, on_event=during)
     finally:
         attempt.undo_gate.set()
-        attempt.join(90)
+        if attempt.ident is not None:
+            attempt.join(90)
     assert attempt.error is None, repr(attempt.error)
     assert observed["blocked"] is True, "the catalogue change was not held back by the read"
     receipt = _receipt(snapshot)
@@ -709,7 +857,7 @@ def test_real_pg_a_transient_catalogue_change_waits_for_the_read(o7_db, name, at
     assert receipt["source"]["tenantGucDefaults"] == 0
     tool.validate_o7_receipt(receipt)
     # and the change really happened, after the read, and was undone exactly
-    after = tool.collect_o7_snapshot(o7_db["owner"], o7_db["tenant_a"])
+    after = _collect(o7_db)
     assert after["catalogueSha256"] == baseline["source"]["catalogueSha256"]
 
 
@@ -735,7 +883,7 @@ def test_real_pg_a_change_written_before_the_read_and_committed_during_it_is_ref
 
     try:
         with pytest.raises(tool.O7Unavailable, match="the latest committed catalogue differs"):
-            tool.collect_o7_snapshot(o7_db["owner"], o7_db["tenant_a"], on_event=during)
+            _collect(o7_db, on_event=during)
     finally:
         writer.rollback()
         writer.close()
@@ -743,7 +891,7 @@ def test_real_pg_a_change_written_before_the_read_and_committed_during_it_is_ref
         if attempt.is_alive() or attempt.ident:
             attempt.join(90)
     assert attempt.error is None and observed["restore blocked"] is True
-    assert _receipt(tool.collect_o7_snapshot(o7_db["owner"], o7_db["tenant_a"]))["observations"]["O7"][
+    assert _receipt(_collect(o7_db))["observations"]["O7"][
         "status"] == "RECORDED_ONLY"
 
 
@@ -755,10 +903,10 @@ def test_real_pg_a_catalogue_writer_holding_its_lock_refuses_the_read(o7_db):
         writer.execute("ALTER ROLE inv_kernel BYPASSRLS")  # holds pg_authid ROW EXCLUSIVE until commit
         try:
             with pytest.raises(tool.O7Unavailable, match=r"the catalogue could not be frozen \(55P03\)"):
-                tool.collect_o7_snapshot(o7_db["owner"], o7_db["tenant_a"], lock_timeout="1s")
+                _collect(o7_db, lock_timeout="1s")
         finally:
             writer.rollback()
-    assert _receipt(tool.collect_o7_snapshot(o7_db["owner"], o7_db["tenant_a"]))["observations"]["O7"][
+    assert _receipt(_collect(o7_db))["observations"]["O7"][
         "status"] == "RECORDED_ONLY"
 
 
@@ -770,15 +918,15 @@ def test_real_pg_a_table_created_before_the_locks_but_after_the_listing_is_refus
 
     freeze = tool._o7_freeze_catalogue
 
-    def late_table(conn, lock_timeout, tables):
+    def late_table(conn, tables):
         with psycopg.connect(o7_db["owner"], autocommit=True) as other:
             other.execute("CREATE TABLE public.o7_late (tenant_id uuid)")
-        return freeze(conn, lock_timeout, tables)
+        return freeze(conn, tables)
 
     monkeypatch.setattr(tool, "_o7_freeze_catalogue", late_table)
     try:
         with pytest.raises(tool.O7Unavailable, match="the tables changed while the read was locking them"):
-            tool.collect_o7_snapshot(o7_db["owner"], o7_db["tenant_a"])
+            _collect(o7_db)
     finally:
         with psycopg.connect(o7_db["owner"], autocommit=True) as other:
             other.execute("DROP TABLE IF EXISTS public.o7_late")
@@ -802,7 +950,7 @@ def test_real_pg_a_bypassrls_observer_that_cannot_lock_the_catalogue_is_refused(
             assert conn.execute("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user"
                                 ).fetchone() == (False, True)
         with pytest.raises(tool.O7Unavailable, match=r"the catalogue could not be frozen \(42501\)"):
-            tool.collect_o7_snapshot(dsn, o7_db["tenant_a"])
+            tool.collect_o7_snapshot(dsn, o7_db["tenant_a"], authority=o7_db["authority"])
     finally:
         with psycopg.connect(o7_db["owner"], autocommit=True) as conn:
             conn.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(observer)))
@@ -818,7 +966,7 @@ def test_real_pg_an_unprotected_tenant_table_with_real_rows_is_measured_fail(o7_
             conn.execute("INSERT INTO public.o7_leak VALUES (1, %s), (2, %s), (3, %s)",
                          (o7_db["tenant_a"], o7_db["other"], o7_db["other"]))
             conn.execute("GRANT SELECT ON public.o7_leak TO inv_app")
-            receipt = _receipt(tool.collect_o7_snapshot(o7_db["owner"], o7_db["tenant_a"]))
+            receipt = _receipt(_collect(o7_db))
         finally:
             conn.execute("DROP TABLE public.o7_leak")
     row = receipt["observations"]["O7"]
@@ -841,7 +989,7 @@ def test_real_pg_a_forced_rls_table_whose_policy_opens_rows_is_a_mismatch(o7_db)
     with psycopg.connect(o7_db["owner"], autocommit=True) as conn:
         conn.execute("CREATE POLICY o7_open ON public.projects FOR SELECT TO inv_app USING (true)")
         try:
-            receipt = _receipt(tool.collect_o7_snapshot(o7_db["owner"], o7_db["tenant_a"]))
+            receipt = _receipt(_collect(o7_db))
         finally:
             conn.execute("DROP POLICY o7_open ON public.projects")
     row = receipt["observations"]["O7"]
@@ -864,7 +1012,7 @@ def test_real_pg_inv_kernel_bypassrls_is_measured_fail(o7_db):
     with psycopg.connect(o7_db["owner"], autocommit=True) as conn:
         conn.execute("ALTER ROLE inv_kernel BYPASSRLS")
         try:
-            receipt = _receipt(tool.collect_o7_snapshot(o7_db["owner"], o7_db["tenant_a"]))
+            receipt = _receipt(_collect(o7_db))
         finally:
             conn.execute("ALTER ROLE inv_kernel NOBYPASSRLS")
     row = receipt["observations"]["O7"]
@@ -882,7 +1030,7 @@ def test_real_pg_a_database_default_tenant_is_measured_fail(o7_db):
         db = sql.Identifier(conn.execute("SELECT current_database()").fetchone()[0])
         conn.execute(sql.SQL("ALTER DATABASE {} SET inv.tenant_id = {}").format(db, sql.Literal(o7_db["tenant_a"])))
         try:
-            receipt = _receipt(tool.collect_o7_snapshot(o7_db["owner"], o7_db["tenant_a"]))
+            receipt = _receipt(_collect(o7_db))
         finally:
             conn.execute(sql.SQL("ALTER DATABASE {} RESET inv.tenant_id").format(db))
     row = receipt["observations"]["O7"]
@@ -907,27 +1055,234 @@ def test_real_pg_a_legacy_report_of_this_database_is_not_o7_evidence(o7_db, tmp_
 
 
 @pytest.mark.postgres
-def test_real_pg_o7_cli_writes_a_valid_receipt_and_refuses_a_bad_target(o7_db, tmp_path):
-    env = {**os.environ, "INV_AUDIT_DSN": o7_db["owner"], "PYTHONUTF8": "1"}
+def test_real_pg_o7_cli_writes_a_valid_receipt_only_for_the_authorised_fixture(o7_db, tmp_path):
+    env = {k: v for k, v in os.environ.items() if k != "INV_AUDIT_DSN"}
+    env["PYTHONUTF8"] = "1"
     script = str(ROOT / "tools/collect_rls_evidence.py")
-    result = subprocess.run([sys.executable, script, "--o7", "--out-dir", str(tmp_path), "--label", "o7-cli",
-                             "--tenant", o7_db["tenant_a"], "--executor", "claude-o7-cli"], cwd=ROOT, env=env,
-                            capture_output=True, text=True)
+    result = subprocess.run([sys.executable, script, "--o7", "--disposable", "--authorize-catalogue-freeze",
+                             "--out-dir", str(tmp_path), "--label", "o7-cli", "--executor", "claude-o7-cli"],
+                            cwd=ROOT, env=env, capture_output=True, text=True)
     assert result.returncode == 3, result.stderr[-800:]
     assert result.stdout.startswith("O7 RECORDED_ONLY: verdict=NOT_OBSERVED readers=2 violations=0")
     text = (tmp_path / "o7-cli.json").read_text(encoding="utf-8") + (tmp_path / "o7-cli.md").read_text(encoding="utf-8")
-    assert o7_db["owner"] not in text and o7_db["tenant_a"] not in text
+    assert os.environ["INV_TEST_ADMIN_DSN"] not in text and "inv_rls_" not in text
     receipt = json.loads((tmp_path / "o7-cli.json").read_text(encoding="utf-8"))
-    assert receipt["source"]["targetClass"] == "unregistered_target"
-    assert receipt["source"]["dsnEnvironment"] == "INV_AUDIT_DSN"
+    assert receipt["schemaVersion"] == "s08-o7-rls-receipt:2"
+    assert receipt["source"]["targetClass"] == "disposable_fixture"
+    assert receipt["source"]["dsnEnvironment"] == "INV_TEST_ADMIN_DSN"
+    assert receipt["source"]["catalogueFreezeAuthority"] == "dedicated-disposable-cluster"
+    assert receipt["source"]["sessionBounds"] == {"observer": BOUNDS, "latest": BOUNDS, "captureDeadlineSeconds": 120}
     assert receipt["provenance"]["executor"] == "claude-o7-cli"
     verify = subprocess.run([sys.executable, script, "--o7-verify", str(tmp_path / "o7-cli.json")], cwd=ROOT,
                             env=env, capture_output=True, text=True)
     assert verify.returncode == 3 and verify.stdout.startswith("O7 RECORDED_ONLY"), verify.stderr
-    again = subprocess.run([sys.executable, script, "--o7", "--out-dir", str(tmp_path), "--label", "o7-cli"],
-                           cwd=ROOT, env=env, capture_output=True, text=True)
+    assert "input: s08-o7-rls-receipt:2, catalogue frozen within bounded sessions" in verify.stdout
+    again = subprocess.run([sys.executable, script, "--o7", "--disposable", "--authorize-catalogue-freeze",
+                            "--out-dir", str(tmp_path), "--label", "o7-cli"], cwd=ROOT, env=env,
+                           capture_output=True, text=True)
     assert again.returncode == 2 and "refusing to overwrite" in again.stderr
-    bad = subprocess.run([sys.executable, script, "--o7", "--out-dir", str(tmp_path / "bad"), "--dsn",
-                          "postgresql://nobody:nothing@127.0.0.1:1/none?connect_timeout=2"], cwd=ROOT,
-                         env={**os.environ, "PYTHONUTF8": "1"}, capture_output=True, text=True)
-    assert bad.returncode == 2 and "nothing" not in bad.stderr and not (tmp_path / "bad").exists()
+    # an operator target with real credentials is refused before any connection
+    operator = subprocess.run([sys.executable, script, "--o7", "--out-dir", str(tmp_path / "operator"),
+                               "--dsn", o7_db["owner"]], cwd=ROOT, env=env, capture_output=True, text=True)
+    assert operator.returncode == 2 and "is not authorised" in operator.stderr
+    assert not (tmp_path / "operator").exists()
+
+
+@pytest.mark.postgres
+def test_real_pg_both_sessions_are_bounded_before_the_protected_read(o7_db, monkeypatch):
+    """The reviewer's control at 59614919 found the second session unbounded (0, 0)."""
+    import psycopg
+
+    connect = psycopg.connect
+    sessions: list = []
+
+    def observe(*args, **kwargs):
+        conn = connect(*args, **kwargs)
+        sessions.append(conn)
+        return conn
+
+    monkeypatch.setattr(psycopg, "connect", observe)
+    pids: list[int] = []
+    seen: dict = {}
+
+    def at_snapshot(name):
+        if name != "snapshot-acquired":
+            return
+        observer, latest = sessions[-2:]
+        pids.extend(c.info.backend_pid for c in (observer, latest))
+        for label, conn in (("observer", observer), ("latest", latest)):
+            seen[label] = conn.execute(
+                "SELECT current_setting('lock_timeout'), current_setting('statement_timeout'), "
+                "current_setting('idle_in_transaction_session_timeout')").fetchone()
+        raise RuntimeError("fixture abort")
+
+    with pytest.raises(RuntimeError, match="fixture abort"):
+        _collect(o7_db, on_event=at_snapshot)
+    assert seen == {"observer": ("10s", "30s", "30s"), "latest": ("10s", "30s", "30s")}
+    assert all(c.closed for c in sessions[-2:])
+    monkeypatch.undo()
+    with psycopg.connect(o7_db["owner"]) as audit:
+        assert audit.execute("SELECT count(*) FROM pg_catalog.pg_locks WHERE pid = ANY(%s)",
+                             (pids,)).fetchone()[0] == 0
+    receipt = _receipt(_collect(o7_db, lock_timeout="7s", statement_timeout="25s", capture_deadline_s=90))
+    bounds = {"lockTimeout": "7s", "statementTimeout": "25s", "idleInTransactionSessionTimeout": "25s"}
+    assert receipt["source"]["sessionBounds"] == {"observer": bounds, "latest": bounds, "captureDeadlineSeconds": 90}
+
+
+class _QueuedCatalogueLock(threading.Thread):
+    """ACCESS EXCLUSIVE on pg_policy, queued behind the read's SHARE lock.  Lock queues are
+    fair, so the second session's end-of-read digest queues behind it in turn: a cycle
+    PostgreSQL cannot see, which only the second session's bounds can break.  (pg_policy,
+    not pg_proc: a queued request on pg_proc also stalls every new login.)"""
+
+    def __init__(self, dsn: str):
+        super().__init__(daemon=True)
+        self.dsn, self.pid, self.granted_at, self.error = dsn, None, None, None
+        self.ready, self.release = threading.Event(), threading.Event()
+
+    def run(self):
+        import psycopg
+
+        try:
+            with psycopg.connect(self.dsn) as conn:
+                conn.execute("SET lock_timeout = '60s'")
+                self.pid = conn.info.backend_pid
+                self.ready.set()
+                conn.execute("LOCK TABLE pg_catalog.pg_policy IN ACCESS EXCLUSIVE MODE")
+                self.granted_at = time.monotonic()
+                self.release.wait(30)
+                conn.rollback()
+        except BaseException as error:  # noqa: BLE001 - reported by the test
+            self.error = error
+            self.ready.set()
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("bounds, sqlstate", [
+    ({"lock_timeout": "1s", "statement_timeout": "30s"}, "55P03"),
+    ({"lock_timeout": "20s", "statement_timeout": "3s"}, "57014"),
+    # neither per-statement bound would end it in time; the capture deadline caps the digest
+    ({"lock_timeout": "25s", "statement_timeout": "30s", "capture_deadline_s": 20}, "57014"),
+], ids=["lock-timeout", "statement-timeout", "capture-deadline"])
+def test_real_pg_a_timed_out_second_session_refuses_and_releases_every_lock(o7_db, bounds, sqlstate):
+    import psycopg
+
+    queued = _QueuedCatalogueLock(o7_db["owner"])
+    observed = {}
+    poll = psycopg.connect(o7_db["owner"], autocommit=True)
+
+    def at_end(event):
+        if event == "reader-measured:inv_kernel":
+            queued.start()
+            queued.ready.wait(10)
+            observed["queued"] = _waits_on_a_lock(poll, queued.pid)
+
+    try:
+        started = time.monotonic()
+        with pytest.raises(tool.O7Unavailable, match=rf"end-of-read catalogue digest did not finish within its "
+                                                     rf"bounds \({sqlstate}\)"):
+            _collect(o7_db, on_event=at_end, **bounds)
+        refused_at = time.monotonic()
+        if "capture_deadline_s" in bounds:
+            assert refused_at - started <= bounds["capture_deadline_s"] + 2
+        deadline = refused_at + 10
+        while queued.granted_at is None and queued.error is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+    finally:
+        queued.release.set()
+        if queued.ident is not None:
+            queued.join(40)
+        poll.close()
+    assert observed["queued"] is True and queued.error is None, repr(queued.error)
+    # the queued writer got its lock only once the refused read had let go of the catalogue
+    assert queued.granted_at is not None and queued.granted_at >= started
+    assert queued.granted_at - refused_at < 5
+    with psycopg.connect(o7_db["owner"], autocommit=True) as audit:
+        assert audit.execute("SELECT count(*) FROM pg_stat_activity WHERE application_name LIKE 'inv-o7-%%'"
+                             ).fetchone()[0] == 0
+    assert _receipt(_collect(o7_db))["observations"]["O7"]["status"] == "RECORDED_ONLY"
+
+
+@pytest.mark.postgres
+def test_real_pg_the_capture_deadline_refuses_and_releases_waiting_writers(o7_db):
+    attempt = _Attempt(o7_db["owner"], "GRANT SELECT ON public.approvals TO inv_kernel",
+                       "REVOKE SELECT ON public.approvals FROM inv_kernel")
+    observed = {}
+
+    def slow(event):
+        if event == "snapshot-acquired":
+            attempt.start()
+            attempt.ready.wait(10)
+            observed["blocked"] = _waits_on_a_lock(o7_db["owner"], attempt.pid)
+            attempt.undo_gate.set()
+            time.sleep(2.5)
+
+    try:
+        with pytest.raises(tool.O7Unavailable, match="passed its 2s capture deadline at reader inv_app"):
+            _collect(o7_db, on_event=slow, capture_deadline_s=2)
+    finally:
+        attempt.undo_gate.set()
+        if attempt.ident is not None:
+            attempt.join(60)
+    assert observed["blocked"] is True and attempt.error is None, repr(attempt.error)
+    assert len(attempt.committed) == 2
+    assert _receipt(_collect(o7_db))["observations"]["O7"]["status"] == "RECORDED_ONLY"
+
+
+@pytest.mark.postgres
+def test_real_pg_a_vacuum_shaped_writer_does_not_deadlock_the_freeze(o7_db):
+    """A vacuum of pg_policy holds it (SHARE UPDATE EXCLUSIVE) and updates pg_class when it
+    ends.  With pg_class locked last the freeze waits for it holding no pg_class lock, so
+    both finish; locked earlier, the two would form a deadlock."""
+    import psycopg
+
+    vacuum = psycopg.connect(o7_db["owner"])
+    vacuum.execute("SET lock_timeout = '20s'")
+    vacuum.execute("LOCK TABLE pg_catalog.pg_policy IN SHARE UPDATE EXCLUSIVE MODE")
+    poll = psycopg.connect(o7_db["owner"], autocommit=True)
+    outcome: dict = {}
+
+    def finish_the_vacuum():
+        try:
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                if poll.execute("SELECT count(*) FROM pg_stat_activity WHERE application_name = 'inv-o7-observer' "
+                                "AND wait_event_type = 'Lock'").fetchone()[0]:
+                    break
+                time.sleep(0.05)
+            else:
+                raise AssertionError("the freeze never waited for pg_policy")
+            vacuum.execute("LOCK TABLE pg_catalog.pg_class IN ROW EXCLUSIVE MODE")
+            time.sleep(1.5)  # past deadlock_timeout, still holding both
+            vacuum.commit()
+            outcome["finished"] = True
+        except BaseException as error:  # noqa: BLE001 - reported by the test
+            outcome["error"] = error
+            vacuum.rollback()
+
+    worker = threading.Thread(target=finish_the_vacuum, daemon=True)
+    worker.start()
+    try:
+        receipt = _receipt(_collect(o7_db))
+    finally:
+        worker.join(40)
+        vacuum.close()
+        poll.close()
+    assert outcome.get("error") is None and outcome.get("finished") is True, repr(outcome.get("error"))
+    assert receipt["observations"]["O7"]["status"] == "RECORDED_ONLY"
+
+
+@pytest.mark.postgres
+def test_real_pg_the_freeze_authority_names_one_disposable_database(o7_db):
+    from psycopg.conninfo import make_conninfo
+
+    admin = os.environ["INV_TEST_ADMIN_DSN"]
+    with pytest.raises(tool.O7Unavailable, match="only on a disposable fixture database"):
+        tool.authorize_o7_catalogue_freeze(admin, dedicated_cluster=True)
+    with pytest.raises(tool.O7Unavailable, match="explicit declaration"):
+        tool.authorize_o7_catalogue_freeze(o7_db["owner"], dedicated_cluster=False)
+    other = tool.O7FreezeAuthority("inv_rls_" + "f" * 32)
+    with pytest.raises(tool.O7Unavailable, match="not the one the catalogue freeze was authorised for"):
+        tool.collect_o7_snapshot(o7_db["owner"], o7_db["tenant_a"], authority=other)
+    with pytest.raises(tool.O7Unavailable, match="not the one the catalogue freeze was authorised for"):
+        tool.collect_o7_snapshot(make_conninfo(admin), None, authority=o7_db["authority"])

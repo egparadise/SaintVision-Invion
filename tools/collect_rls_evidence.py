@@ -53,13 +53,15 @@ Exit 0: PASS; 1: violations; 2: observation unavailable; 3: UNMEASURED (no viola
 at least one row identity could not be verified).
 
 O7 receipt (S08-DB criteria v1.3.1 §3-1, record-only; see the O7 section below):
-  INV_AUDIT_DSN=<owner dsn> python tools/collect_rls_evidence.py --o7 --out-dir <dir>
-  python tools/collect_rls_evidence.py --o7 --disposable --out-dir <dir>   # needs INV_TEST_ADMIN_DSN
+  python tools/collect_rls_evidence.py --o7 --disposable --authorize-catalogue-freeze --out-dir <dir>
+      # INV_TEST_ADMIN_DSN must be a dedicated disposable cluster; other targets are refused
   python tools/collect_rls_evidence.py --o7-verify <receipt.json>
 measures inv_app and inv_kernel, their role attributes, the catalogue and the owner's ground
 truth inside ONE REPEATABLE READ, READ ONLY snapshot, with the in-scope tables locked in ACCESS
 SHARE and the system catalogues in SHARE mode from before the snapshot to the end of the read, and binds them to the database identity,
-that snapshot and database-clock bounds.  Exit 1: O7 MEASURED_FAIL; 2: unavailable or refused
+that snapshot and database-clock bounds; both sessions run under finite lock, statement and idle
+timeouts within a total capture deadline (receipt s08-o7-rls-receipt:2; v1 receipts are still
+verified under v1 rules).  Exit 1: O7 MEASURED_FAIL; 2: unavailable or refused
 (including a catalogue that could not be frozen, which needs a SUPERUSER observer); 3:
 NOT_OBSERVED or RECORDED_ONLY -- an O7 receipt is never MEASURED_PASS and operational O7
 remains NOT_OBSERVED.
@@ -894,6 +896,28 @@ def disposable_database(admin_dsn: str):
 # ``lock_timeout`` refuses the observation (exit 2); so does an observer that may
 # not take these locks, which in practice means the observer must be SUPERUSER.
 #
+# Holding those locks pauses every catalogue writer of the CLUSTER (roles,
+# memberships and database settings are shared catalogues), so the read is
+# bounded and confined:
+#
+# * Both sessions -- the observer and the second session that lists the tables
+#   and takes the end-of-read digest -- get a finite ``lock_timeout``,
+#   ``statement_timeout`` and ``idle_in_transaction_session_timeout`` before their
+#   first statement that could wait, read back into ``source.sessionBounds``.
+#   A timed-out statement on either session refuses the read, and leaving the
+#   connections releases every lock.  A total capture deadline is checked between
+#   statements and caps the final digest, so writers wait at most the deadline
+#   plus one statement timeout (a stalled client: the idle timeout).
+# * The capture needs an ``O7FreezeAuthority``: an explicit declaration that the
+#   server is a dedicated disposable cluster, for a database this tool created
+#   (``inv_rls_<32 hex>``).  The CLI grants it only for ``--disposable`` with
+#   ``--authorize-catalogue-freeze``; an operator ``--dsn`` / ``INV_AUDIT_DSN``
+#   target is refused, and operational O7 stays NOT_OBSERVED.
+#
+# Receipt versions: ``s08-o7-rls-receipt:2`` attests the freeze, the session
+# bounds and the authority.  ``s08-o7-rls-receipt:1`` (a2a2a466: before/after
+# digest, no locks) is still verified, under its own rules, and reported as such.
+#
 # The O7 row is record-only: MEASURED_FAIL on any observed violation, NOT_OBSERVED
 # when a required reader or real rows of two tenants are missing, RECORDED_ONLY
 # when both readers are closed over real rows of this snapshot.  It is never
@@ -901,7 +925,10 @@ def disposable_database(admin_dsn: str):
 # remains NOT_OBSERVED.  Older collector outputs carry no database identity or
 # snapshot and are classified, never re-scored (``check_o7_input``).
 
-O7_SCHEMA_VERSION = "s08-o7-rls-receipt:1"
+O7_SCHEMA_VERSION = "s08-o7-rls-receipt:2"
+#: a2a2a466: one snapshot, catalogue digested before and after the read, nothing locked.
+O7_SCHEMA_VERSION_V1 = "s08-o7-rls-receipt:1"
+O7_SCHEMA_VERSIONS = (O7_SCHEMA_VERSION_V1, O7_SCHEMA_VERSION)
 O7_TASK_IDS = ["S08-DB"]
 O7_CRITERIA = {
     "version": "1.3.1",
@@ -915,6 +942,14 @@ O7_SOURCE_KIND = "postgresql-o7-rls-single-snapshot"
 #: ``disposable_fixture``: a database this tool created and drops.  Anything else is an
 #: ``unregistered_target`` -- no operational database is registered for O7 yet.
 O7_TARGET_CLASSES = ("disposable_fixture", "unregistered_target")
+#: A v2 capture freezes cluster-wide catalogues, so it comes only from the fixture.
+O7_TARGET_CLASSES_V2 = ("disposable_fixture",)
+O7_FREEZE_AUTHORITY = "dedicated-disposable-cluster"
+#: The databases ``disposable_database`` creates.
+O7_DISPOSABLE_DATABASE = re.compile(r"^inv_rls_[0-9a-f]{32}$")
+#: A finite PostgreSQL duration as ``current_setting`` prints it ("0" disables).
+O7_FINITE_DURATION = re.compile(r"^([1-9][0-9]*)(ms|s|min|h|d)$")
+O7_MAX_CAPTURE_DEADLINE_S = 600
 O7_OPERATIONAL_STATUS = "NOT_OBSERVED"
 O7_ROW_STATUSES = ("MEASURED_FAIL", "NOT_OBSERVED", "RECORDED_ONLY")
 O7_MICROSECOND_UTC = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z$")
@@ -929,12 +964,14 @@ _O7_TOP_KEYS = frozenset({
 _O7_PROVENANCE_KEYS = frozenset({
     "branch", "workingTreeClean", "contentClean", "executor", "collectorSha256", "baselineSha256",
 })
-_O7_SOURCE_KEYS = frozenset({
+_O7_SOURCE_KEYS_V1 = frozenset({
     "kind", "targetClass", "dsnEnvironment", "snapshotLowerBoundAt", "databaseUpperBoundAt",
     "sourceStartedAt", "sourceFinishedAt", "database", "observer", "readers", "catalogueSha256",
-    "catalogueLatestSha256", "catalogueLocks", "tenantGucDefaults", "tenants", "baseline",
+    "catalogueLatestSha256", "tenantGucDefaults", "tenants", "baseline",
     "transactionSha256", "inputBindingSha256",
 })
+_O7_SOURCE_KEYS = _O7_SOURCE_KEYS_V1 | {"catalogueLocks", "sessionBounds", "catalogueFreezeAuthority"}
+_O7_SESSION_BOUND_KEYS = frozenset({"lockTimeout", "statementTimeout", "idleInTransactionSessionTimeout"})
 _O7_DATABASE_KEYS = frozenset({
     "databaseIdentitySha256", "databaseNameSha256", "systemIdentifierObserved", "databaseOid",
     "serverVersionNum", "migrationHead", "transactionIsolation", "transactionReadOnly",
@@ -1004,6 +1041,8 @@ O7_CATALOGUE_LOCKS = (
     "pg_attribute", "pg_auth_members", "pg_authid", "pg_class", "pg_db_role_setting",
     "pg_inherits", "pg_namespace", "pg_policy", "pg_proc",
 )
+#: The order the locks are taken in: ``pg_class`` last (see ``_o7_freeze_catalogue``).
+O7_CATALOGUE_LOCK_ORDER = tuple(n for n in O7_CATALOGUE_LOCKS if n != "pg_class") + ("pg_class",)
 O7_LOCK_MODE = "ShareLock"
 O7_HELD_LOCKS_SQL = """
 SELECT coalesce(array_agg(c.relname::text ORDER BY c.relname), '{}')
@@ -1089,7 +1128,63 @@ def _o7_scope_unset(conn, role: str, tables: list[dict]) -> tuple[dict, bool]:
     return cells, value not in (None, "")
 
 
-def _o7_freeze_catalogue(conn, lock_timeout: str, tables: list[tuple[str, str]]) -> None:
+class O7FreezeAuthority:
+    """Explicit permission to freeze the catalogue for one disposable fixture database.
+
+    The freeze pauses catalogue writers of the whole cluster, so ordinary read-only
+    access to a target is not permission for it.  Obtain one only through
+    ``authorize_o7_catalogue_freeze``.
+    """
+
+    __slots__ = ("database_name",)
+
+    def __init__(self, database_name: str):
+        self.database_name = database_name
+
+    def __repr__(self) -> str:  # never print the database name
+        return "<O7FreezeAuthority redacted>"
+
+
+def authorize_o7_catalogue_freeze(dsn: str, *, dedicated_cluster: bool) -> O7FreezeAuthority:
+    """Grant the freeze for a database ``disposable_database`` created, on a server the
+    caller has explicitly declared a dedicated disposable cluster."""
+    import psycopg
+
+    if dedicated_cluster is not True:
+        raise O7Unavailable(
+            "the O7 capture locks cluster-wide catalogues and pauses their writers: it needs an explicit "
+            "declaration that the server is a dedicated disposable cluster"
+        )
+    with psycopg.connect(_o7_oe().normalise_dsn(dsn), autocommit=True, connect_timeout=10) as conn:
+        name = conn.execute("SELECT current_database()").fetchone()[0]
+    if not O7_DISPOSABLE_DATABASE.fullmatch(name):
+        raise O7Unavailable("the O7 capture runs only on a disposable fixture database this tool created")
+    return O7FreezeAuthority(name)
+
+
+def _o7_duration_ms(value: str, label: str) -> int:
+    match = O7_FINITE_DURATION.fullmatch(str(value))
+    if not match:
+        raise ValueError(f"{label} must be a finite duration such as 10s, not {value!r}")
+    return int(match.group(1)) * {"ms": 1, "s": 1000, "min": 60_000, "h": 3_600_000, "d": 86_400_000}[match.group(2)]
+
+
+def _o7_bound_session(conn, lock_timeout: str, statement_timeout: str) -> dict:
+    """Bound a session before anything it runs can wait, and read the bounds back."""
+    from psycopg import sql
+
+    for name, value in (("lock_timeout", lock_timeout), ("statement_timeout", statement_timeout),
+                        ("idle_in_transaction_session_timeout", statement_timeout)):
+        conn.execute(sql.SQL("SET {} = {}").format(sql.Identifier(name), sql.Literal(value)))
+    row = conn.execute("SELECT current_setting('lock_timeout'), current_setting('statement_timeout'), "
+                       "current_setting('idle_in_transaction_session_timeout')").fetchone()
+    bounds = {"lockTimeout": row[0], "statementTimeout": row[1], "idleInTransactionSessionTimeout": row[2]}
+    for key, value in bounds.items():
+        _o7_duration_ms(value, key)
+    return bounds
+
+
+def _o7_freeze_catalogue(conn, tables: list[tuple[str, str]]) -> None:
     """Take the table and catalogue locks before any query, so before the snapshot exists.
 
     ``LOCK`` and ``SET`` take no snapshot, so the first query after this acquires one
@@ -1098,21 +1193,23 @@ def _o7_freeze_catalogue(conn, lock_timeout: str, tables: list[tuple[str, str]])
     ``ALTER TABLE``) locks the table before it writes the catalogue, so it now waits at
     the table holding no catalogue lock, instead of holding the table while waiting for
     a catalogue the read has frozen -- a cycle the read would close by reading the
-    table.  ``SHARE`` is stronger than a read-only transaction allows, so the
-    transaction is declared READ ONLY only after the locks are held (lowering to
+    table.  ``pg_class`` is locked last: a vacuum of a catalogue holds that catalogue
+    and updates ``pg_class`` when it ends, so the read must not hold ``pg_class`` while
+    it waits for another catalogue (waiting with it last, a blocking autovacuum is
+    cancelled instead).  ``SHARE`` is stronger than a read-only transaction allows, so
+    the transaction is declared READ ONLY only after the locks are held (lowering to
     read-only is always allowed).
     """
     import psycopg
     from psycopg import sql
 
     conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-    conn.execute(sql.SQL("SET LOCAL lock_timeout = {}").format(sql.Literal(lock_timeout)))
     try:
         if tables:
             conn.execute(sql.SQL("LOCK TABLE {} IN ACCESS SHARE MODE").format(
                 sql.SQL(", ").join(sql.Identifier(schema, name) for schema, name in tables)))
         conn.execute(sql.SQL("LOCK TABLE {} IN SHARE MODE").format(
-            sql.SQL(", ").join(sql.Identifier("pg_catalog", name) for name in O7_CATALOGUE_LOCKS)))
+            sql.SQL(", ").join(sql.Identifier("pg_catalog", name) for name in O7_CATALOGUE_LOCK_ORDER)))
     except (psycopg.errors.LockNotAvailable, psycopg.errors.InsufficientPrivilege,
             psycopg.errors.DeadlockDetected, psycopg.errors.UndefinedTable) as error:
         raise O7Unavailable(
@@ -1127,32 +1224,80 @@ def _o7_held_locks(conn) -> list[str]:
     return list(conn.execute(O7_HELD_LOCKS_SQL, (O7_LOCK_MODE,)).fetchone()[0])
 
 
-def collect_o7_snapshot(dsn: str, tenant_a: str | None = None, *, on_event=None,
-                        lock_timeout: str = "10s") -> dict:
+def collect_o7_snapshot(dsn: str, tenant_a: str | None = None, *, authority: O7FreezeAuthority,
+                        on_event=None, lock_timeout: str = "10s", statement_timeout: str = "30s",
+                        capture_deadline_s: int = 120) -> dict:
     """Make the O7 observation inside one REPEATABLE READ snapshot.  Raises on failure.
 
-    ``on_event(name)`` is called at ``snapshot-acquired``, and as ``reader-started:<role>``
-    and ``reader-measured:<role>`` around each reader; tests use it to attempt concurrent
+    ``authority`` (from ``authorize_o7_catalogue_freeze``) must name the connected
+    database.  ``lock_timeout`` and ``statement_timeout`` bound every statement of both
+    sessions; ``capture_deadline_s`` bounds the whole capture.  ``on_event(name)`` is
+    called at ``snapshot-acquired``, and as ``reader-started:<role>`` and
+    ``reader-measured:<role>`` around each reader; tests use it to attempt concurrent
     commits.
     """
+    import time
+
     import psycopg
+    from psycopg import sql
     from psycopg.rows import dict_row
 
+    if not isinstance(authority, O7FreezeAuthority):
+        raise O7Unavailable("the catalogue freeze needs an O7FreezeAuthority for a dedicated disposable fixture")
+    statement_ms = _o7_duration_ms(statement_timeout, "statement_timeout")
+    _o7_duration_ms(lock_timeout, "lock_timeout")
+    if type(capture_deadline_s) is not int or not 1 <= capture_deadline_s <= O7_MAX_CAPTURE_DEADLINE_S:
+        raise ValueError(f"capture_deadline_s must be an integer from 1 to {O7_MAX_CAPTURE_DEADLINE_S}")
     oe = _o7_oe()
     notify = on_event or (lambda _name: None)
     random_tenant = str(uuid.uuid4())
-    with psycopg.connect(oe.normalise_dsn(dsn), autocommit=True) as conn, \
-            psycopg.connect(oe.normalise_dsn(dsn), autocommit=True) as latest:
+    bounded = (psycopg.errors.QueryCanceled, psycopg.errors.LockNotAvailable,
+               psycopg.errors.IdleInTransactionSessionTimeout)
+    try:
+        return _o7_capture(psycopg, sql, dict_row, time, oe, dsn, tenant_a, authority, notify, random_tenant,
+                           lock_timeout, statement_timeout, statement_ms, capture_deadline_s, bounded)
+    except (*bounded, psycopg.errors.DeadlockDetected) as error:
+        raise O7Unavailable(
+            f"a bounded statement of the O7 read did not finish ({error.sqlstate}); the read is refused "
+            "and leaving its sessions released every lock"
+        ) from error
+
+
+def _o7_capture(psycopg, sql, dict_row, time, oe, dsn, tenant_a, authority, notify, random_tenant,
+                lock_timeout, statement_timeout, statement_ms, capture_deadline_s, bounded) -> dict:
+    with psycopg.connect(oe.normalise_dsn(dsn), autocommit=True, connect_timeout=10,
+                         application_name="inv-o7-observer") as conn, \
+            psycopg.connect(oe.normalise_dsn(dsn), autocommit=True, connect_timeout=10,
+                            application_name="inv-o7-latest") as latest:
+        # Both sessions are bounded before either runs a statement that could wait.
+        session_bounds = {"observer": _o7_bound_session(conn, lock_timeout, statement_timeout),
+                          "latest": _o7_bound_session(latest, lock_timeout, statement_timeout),
+                          "captureDeadlineSeconds": capture_deadline_s}
+        deadline = time.monotonic() + capture_deadline_s
+
+        def left(stage: str) -> float:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise O7Unavailable(f"the O7 read passed its {capture_deadline_s}s capture deadline at {stage}; "
+                                    "it is refused and leaving its sessions released every lock")
+            return remaining
+
         catalogue = conn.cursor(row_factory=dict_row)
+        if conn.execute("SELECT current_database()").fetchone()[0] != authority.database_name:
+            raise O7Unavailable("the connected database is not the one the catalogue freeze was authorised for")
         # Database clock before the snapshot exists: this autocommit statement has
         # returned before the transaction below begins.
         lower_bound = conn.execute("SELECT clock_timestamp()").fetchone()[0]
         # The tables to lock, listed before the snapshot by the second session; the
         # snapshot's own list must agree, or a table appeared or went in between.
-        locked_tables = [(r[0], r[1]) for r in latest.execute(TABLE_QUERY, (list(SCHEMAS),)).fetchall()]
+        try:
+            locked_tables = [(r[0], r[1]) for r in latest.execute(TABLE_QUERY, (list(SCHEMAS),)).fetchall()]
+        except bounded as error:
+            raise O7Unavailable(f"the second session could not list the tables within its bounds "
+                                f"({error.sqlstate})") from error
         conn.autocommit = False
-        _o7_freeze_catalogue(conn, lock_timeout, locked_tables)
-        conn.execute("SET LOCAL statement_timeout = '30s'")
+        _o7_freeze_catalogue(conn, locked_tables)
+        left("the freeze")
         identity = oe.database_identity(catalogue)  # first query: acquires the snapshot
         transaction_sha = _o7_sha(conn.execute(O7_TRANSACTION_SQL).fetchone()[1])
         locks_at_start = _o7_held_locks(conn)
@@ -1181,6 +1326,7 @@ def collect_o7_snapshot(dsn: str, tenant_a: str | None = None, *, on_event=None,
 
         readers: dict = {}
         for role in O7_REQUIRED_READERS:
+            left(f"reader {role}")
             notify(f"reader-started:{role}")
             attrs = catalogue.execute(ROLE_QUERY, (role,)).fetchone()
             if attrs is None:
@@ -1196,6 +1342,7 @@ def collect_o7_snapshot(dsn: str, tenant_a: str | None = None, *, on_event=None,
                 "tables": {}, "functions": {},
             }
             for table in tables:
+                left(f"reader {role}")
                 key = f"{table['schema']}.{table['name']}"
                 entry = {
                     "tenant_scoped": table["has_tenant_id"],
@@ -1223,7 +1370,17 @@ def collect_o7_snapshot(dsn: str, tenant_a: str | None = None, *, on_event=None,
         locks_at_end = _o7_held_locks(conn)
         # The latest committed catalogue, read by a second session while the locks are
         # still held: with nothing able to commit, it must be the snapshot's catalogue.
-        latest_text = latest.execute(O7_CATALOGUE_SQL, {"schemas": list(SCHEMAS)}).fetchone()[0]
+        # A DDL statement queued behind the locks also queues this read (lock queues are
+        # fair), so only its bounds -- capped by what is left of the deadline -- end it.
+        final_ms = max(1, min(statement_ms, int(left("the end-of-read digest") * 1000)))
+        latest.execute(sql.SQL("SET statement_timeout = {}").format(sql.Literal(f"{final_ms}ms")))
+        try:
+            latest_text = latest.execute(O7_CATALOGUE_SQL, {"schemas": list(SCHEMAS)}).fetchone()[0]
+        except bounded as error:
+            raise O7Unavailable(
+                f"the second session's end-of-read catalogue digest did not finish within its bounds "
+                f"({error.sqlstate}); the read is refused and leaving its sessions released every lock"
+            ) from error
         upper_bound = conn.execute("SELECT clock_timestamp()").fetchone()[0]
         conn.rollback()
 
@@ -1244,6 +1401,8 @@ def collect_o7_snapshot(dsn: str, tenant_a: str | None = None, *, on_event=None,
         "catalogueSha256": catalogue_sha,
         "catalogueLatestSha256": latest_sha,
         "catalogueLocks": {"mode": O7_LOCK_MODE, "start": locks_at_start, "end": locks_at_end},
+        "sessionBounds": session_bounds,
+        "catalogueFreezeAuthority": O7_FREEZE_AUTHORITY,
         "transactionSha256": transaction_sha,
         "tenantGucDefaults": tenant_defaults,
         "tenants": {"known": len(tenants),
@@ -1287,8 +1446,13 @@ def _o7_leaks(entry: dict, scope_unset: object) -> list[str]:
     return leaks
 
 
-def o7_outcome(observation: dict, *, target_class: str, tenant_guc_defaults: int, baseline: dict) -> dict:
-    """The O7 row, recomputed from the recorded single-snapshot observation only."""
+def o7_outcome(observation: dict, *, target_class: str, tenant_guc_defaults: int, baseline: dict,
+               failed_probes_unexercised: bool = True) -> dict:
+    """The O7 row, recomputed from the recorded single-snapshot observation only.
+
+    ``failed_probes_unexercised=False`` is the v1 rule: a probe that failed with a
+    SQLSTATE other than a denial was not yet told apart from a denial.
+    """
     violations, accepted = apply_baseline(evaluate(observation), baseline)
     unmeasured, accepted_unmeasured = apply_baseline(unverified_identities(observation), baseline)
     accepted = accepted + accepted_unmeasured
@@ -1323,7 +1487,7 @@ def o7_outcome(observation: dict, *, target_class: str, tenant_guc_defaults: int
                and cell["denied"] not in (O7_PRIVILEGE_DENIAL,
                                           O7_NOT_UUID_DENIAL if key == "guc_not_uuid" else None)}
         )
-        if failed_probes:
+        if failed_probes and failed_probes_unexercised:
             unexercised.append(f"{role} probes failed instead of being denied: {', '.join(failed_probes)}")
         count = 0
         for table, entry in report["tables"].items():
@@ -1449,6 +1613,8 @@ def build_o7_receipt(snapshot: dict, *, provenance: dict, target_class: str, dsn
             "catalogueSha256": snapshot["catalogueSha256"],
             "catalogueLatestSha256": snapshot["catalogueLatestSha256"],
             "catalogueLocks": json.loads(json.dumps(snapshot["catalogueLocks"])),
+            "sessionBounds": json.loads(json.dumps(snapshot["sessionBounds"])),
+            "catalogueFreezeAuthority": snapshot["catalogueFreezeAuthority"],
             "transactionSha256": snapshot["transactionSha256"],
             "tenantGucDefaults": snapshot["tenantGucDefaults"],
             "tenants": dict(snapshot["tenants"]),
@@ -1470,14 +1636,21 @@ def _o7_keys(value: object, expected: frozenset, label: str) -> dict:
 
 
 def validate_o7_receipt(receipt: dict) -> None:
-    """Closed-schema check that recomputes the O7 row, the verdict and the binding."""
+    """Closed-schema check that recomputes the O7 row, the verdict and the binding.
+
+    A receipt is checked under the rules of its own ``schemaVersion``: v2 must attest the
+    catalogue freeze, both sessions' bounds and the freeze authority; v1 (a2a2a466) is
+    checked exactly as v1 was, before/after digest and all, and attests none of them.
+    """
     oe = _o7_oe()
     _o7_keys(receipt, _O7_TOP_KEYS, "receipt")
-    if receipt["schemaVersion"] != O7_SCHEMA_VERSION:
-        raise ValueError(f"schemaVersion must be {O7_SCHEMA_VERSION}")
+    version = receipt["schemaVersion"]
+    if version not in O7_SCHEMA_VERSIONS:
+        raise ValueError(f"schemaVersion must be one of {', '.join(O7_SCHEMA_VERSIONS)}")
+    v1 = version == O7_SCHEMA_VERSION_V1
     if receipt["taskIds"] != O7_TASK_IDS or receipt["doneEvidence"] is not False:
         raise ValueError("an O7 receipt is S08-DB record-only evidence, never done evidence")
-    oe.validate_common(receipt, schema_version=O7_SCHEMA_VERSION, criteria=O7_CRITERIA,
+    oe.validate_common(receipt, schema_version=version, criteria=O7_CRITERIA,
                        required=O7_REQUIRED_OBSERVATIONS)
     if receipt["acceptanceClaim"] is not False or receipt["verdict"] == "PASS":
         raise ValueError("an O7 receipt cannot claim PASS")
@@ -1490,11 +1663,11 @@ def validate_o7_receipt(receipt: dict) -> None:
         if not O7_SHA256.fullmatch(str(prov[key] or "")):
             raise ValueError(f"provenance.{key} must be a 64-hex SHA-256")
 
-    source = _o7_keys(receipt["source"], _O7_SOURCE_KEYS, "source")
+    source = _o7_keys(receipt["source"], _O7_SOURCE_KEYS_V1 if v1 else _O7_SOURCE_KEYS, "source")
     if source["kind"] != O7_SOURCE_KIND:
         raise ValueError("unexpected source.kind")
-    if source["targetClass"] not in O7_TARGET_CLASSES:
-        raise ValueError("unexpected source.targetClass")
+    if source["targetClass"] not in (O7_TARGET_CLASSES if v1 else O7_TARGET_CLASSES_V2):
+        raise ValueError("unexpected source.targetClass for this receipt version")
     if type(source["dsnEnvironment"]) is not str or not O7_LABEL.fullmatch(source["dsnEnvironment"]):
         raise ValueError("invalid source.dsnEnvironment")
     if source["readers"] != list(O7_REQUIRED_READERS):
@@ -1520,9 +1693,13 @@ def validate_o7_receipt(receipt: dict) -> None:
             raise ValueError(f"source.{key} must be a 64-hex SHA-256")
     if source["catalogueSha256"] != source["catalogueLatestSha256"]:
         raise ValueError("the catalogue changed between the snapshot and the end of the read")
-    expected_locks = sorted(O7_CATALOGUE_LOCKS)
-    if source["catalogueLocks"] != {"mode": O7_LOCK_MODE, "start": expected_locks, "end": expected_locks}:
-        raise ValueError("the catalogue was not frozen from the snapshot to the end of the read")
+    if not v1:
+        expected_locks = sorted(O7_CATALOGUE_LOCKS)
+        if source["catalogueLocks"] != {"mode": O7_LOCK_MODE, "start": expected_locks, "end": expected_locks}:
+            raise ValueError("the catalogue was not frozen from the snapshot to the end of the read")
+        _o7_validate_session_bounds(source["sessionBounds"])
+        if source["catalogueFreezeAuthority"] != O7_FREEZE_AUTHORITY:
+            raise ValueError("the catalogue freeze was not authorised for a dedicated disposable cluster")
     if type(source["tenantGucDefaults"]) is not int or source["tenantGucDefaults"] < 0:
         raise ValueError("source.tenantGucDefaults must be a non-negative integer")
     tenants = _o7_keys(source["tenants"], frozenset({"known", "tenantASha256"}), "source.tenants")
@@ -1577,11 +1754,26 @@ def validate_o7_receipt(receipt: dict) -> None:
     if row["status"] not in O7_ROW_STATUSES:
         raise ValueError("observations.O7.status is outside the record-only vocabulary")
     expected = o7_outcome(observation, target_class=source["targetClass"],
-                          tenant_guc_defaults=source["tenantGucDefaults"], baseline=baseline)
+                          tenant_guc_defaults=source["tenantGucDefaults"], baseline=baseline,
+                          failed_probes_unexercised=not v1)
     if row != expected:
         raise ValueError("observations.O7 differs from the row recomputed from the observation")
     if source["inputBindingSha256"] != _o7_binding(receipt):
         raise ValueError("O7 receipt binding mismatch")
+
+
+def _o7_validate_session_bounds(bounds: object) -> None:
+    bounds = _o7_keys(bounds, frozenset({"observer", "latest", "captureDeadlineSeconds"}), "source.sessionBounds")
+    for session in ("observer", "latest"):
+        values = _o7_keys(bounds[session], _O7_SESSION_BOUND_KEYS, f"source.sessionBounds.{session}")
+        for key, value in values.items():
+            if type(value) is not str or not O7_FINITE_DURATION.fullmatch(value):
+                raise ValueError(f"the {session} session's {key} was not finite")
+    if bounds["observer"] != bounds["latest"]:
+        raise ValueError("the observer and the second session were not given the same bounds")
+    deadline = bounds["captureDeadlineSeconds"]
+    if type(deadline) is not int or not 1 <= deadline <= O7_MAX_CAPTURE_DEADLINE_S:
+        raise ValueError("source.sessionBounds.captureDeadlineSeconds is invalid")
 
 
 def _o7_is_historical(payload: object) -> bool:
@@ -1593,13 +1785,15 @@ def _o7_is_historical(payload: object) -> bool:
 def check_o7_input(payload: object) -> dict:
     """The O7 row an input supports.
 
-    An O7 receipt is revalidated and its row returned.  An older collector output (the
+    An O7 receipt is revalidated under the rules of its own version and its row returned
+    as recorded; a v1 receipt does not attest a frozen catalogue, so a consumer that needs
+    one must read ``schemaVersion`` (``o7_receipt_note``).  An older collector output (the
     S02 JSON, without ``schemaVersion``) read its catalogue, ground truth and probes in
     separate transactions and names no database identity or snapshot, so it supports
     NOT_OBSERVED only -- whatever verdict it recorded for itself is quoted, never
     re-scored.  Anything else is refused.
     """
-    if isinstance(payload, dict) and payload.get("schemaVersion") == O7_SCHEMA_VERSION:
+    if isinstance(payload, dict) and payload.get("schemaVersion") in O7_SCHEMA_VERSIONS:
         validate_o7_receipt(payload)
         return json.loads(json.dumps(payload["observations"]["O7"]))
     if _o7_is_historical(payload):
@@ -1616,6 +1810,18 @@ def check_o7_input(payload: object) -> dict:
             "operationalStatus": O7_OPERATIONAL_STATUS,
         }
     raise ValueError("not an O7 receipt or a recognised collect_rls_evidence output")
+
+
+def o7_receipt_note(payload: object) -> str:
+    """What a validated input attests, for the verification output."""
+    version = payload.get("schemaVersion") if isinstance(payload, dict) else None
+    if version == O7_SCHEMA_VERSION:
+        return f"{version}, catalogue frozen within bounded sessions"
+    if version == O7_SCHEMA_VERSION_V1:
+        return (f"{version}, historical: verified under v1 rules; one snapshot with the catalogue digested "
+                "before and after the read, not frozen, so a catalogue change restored during the read "
+                "is not excluded")
+    return "pre-O7 collector output"
 
 
 def read_o7_input(path: Path) -> object:
@@ -1645,6 +1851,11 @@ def render_o7_markdown(receipt: dict) -> str:
         f"- one snapshot `{source['database']['snapshotSha256']}` between {source['snapshotLowerBoundAt']} "
         f"and {source['databaseUpperBoundAt']} (database clock); catalogue `{source['catalogueSha256']}` "
         "unchanged through the end of the read",
+        f"- catalogue frozen ({source['catalogueLocks']['mode']} on {len(source['catalogueLocks']['end'])} "
+        f"catalogues, authority `{source['catalogueFreezeAuthority']}`); both sessions bounded: lock "
+        f"{source['sessionBounds']['observer']['lockTimeout']}, statement "
+        f"{source['sessionBounds']['observer']['statementTimeout']}, capture deadline "
+        f"{source['sessionBounds']['captureDeadlineSeconds']}s",
         f"- **O7 {row['status']}** · verdict {receipt['verdict']} · operational O7 {row['operationalStatus']}",
         f"- reason: {row['reason']}",
         "",
@@ -1681,23 +1892,25 @@ def _o7_exit(row: dict) -> int:
 def run_o7(args, dsn_environment: str) -> int:
     """``--o7``: observe, build, validate and write the receipt; nothing is written on refusal."""
     oe = _o7_oe()
-    secret_dsn = None
+    if not args.disposable:
+        print("O7 observation refused: the capture freezes cluster-wide catalogues and pauses their writers, "
+              "so it runs only on the dedicated disposable fixture (--disposable --authorize-catalogue-freeze); "
+              "a --dsn / INV_AUDIT_DSN target is not authorised and operational O7 remains NOT_OBSERVED",
+              file=sys.stderr)
+        return 2
+    if not args.authorize_catalogue_freeze:
+        print("O7 observation refused: --authorize-catalogue-freeze must declare that the --disposable server is "
+              "a dedicated disposable cluster whose catalogue writers the capture may pause", file=sys.stderr)
+        return 2
+    secret_dsn = os.environ.get("INV_TEST_ADMIN_DSN")
+    if not secret_dsn:
+        print("INV_TEST_ADMIN_DSN is required for --disposable", file=sys.stderr)
+        return 2
     try:
-        if args.disposable:
-            secret_dsn = os.environ.get("INV_TEST_ADMIN_DSN")
-            if not secret_dsn:
-                print("INV_TEST_ADMIN_DSN is required for --disposable", file=sys.stderr)
-                return 2
-            with disposable_database(secret_dsn) as (dsn, tenant_a):
-                snapshot = collect_o7_snapshot(dsn, args.tenant or tenant_a)
-            target_class = "disposable_fixture"
-        else:
-            if not args.dsn:
-                print("--dsn or INV_AUDIT_DSN is required", file=sys.stderr)
-                return 2
-            secret_dsn = args.dsn
-            snapshot = collect_o7_snapshot(secret_dsn, args.tenant)
-            target_class = "unregistered_target"
+        with disposable_database(secret_dsn) as (dsn, tenant_a):
+            authority = authorize_o7_catalogue_freeze(dsn, dedicated_cluster=True)
+            snapshot = collect_o7_snapshot(dsn, args.tenant or tenant_a, authority=authority)
+        target_class = "disposable_fixture"
     except O7Unavailable as error:
         print(f"O7 observation refused: {error}", file=sys.stderr)
         return 2
@@ -1728,11 +1941,13 @@ def run_o7(args, dsn_environment: str) -> int:
 def verify_o7(path: Path) -> int:
     """``--o7-verify``: revalidate a receipt or classify an older output."""
     try:
-        row = check_o7_input(read_o7_input(path))
+        payload = read_o7_input(path)
+        row = check_o7_input(payload)
     except (OSError, ValueError) as error:
         print(f"O7 input refused: {error}", file=sys.stderr)
         return 2
     print(f"O7 {row['status']}: {row['reason']}")
+    print(f"input: {o7_receipt_note(payload)}")
     return _o7_exit(row)
 
 
@@ -1758,6 +1973,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="revalidate an O7 receipt, or classify an older collector output, and exit")
     parser.add_argument("--executor", default="collect-rls-evidence-o7",
                         help="executor label recorded in an O7 receipt")
+    parser.add_argument("--authorize-catalogue-freeze", action="store_true",
+                        help="with --o7 --disposable: declare that $INV_TEST_ADMIN_DSN is a dedicated disposable"
+                             " PostgreSQL cluster whose catalogue writers the O7 capture may pause")
     args = parser.parse_args(argv)
     if args.o7_verify:
         return verify_o7(Path(args.o7_verify))
