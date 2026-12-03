@@ -16,9 +16,11 @@ a disposable fixture database.  The receipt, its tenant and its exact UTC window
 (including whether the left endpoint is included) are required again, and the
 receipt is revalidated against its committed producer, on build, validate and
 write.  The O6 row it yields is record-only: a clean complete window is
-RECORDED_ONLY, an incomplete one NOT_OBSERVED, and a recorded raw exit or an
-undisposed episode in a complete window MEASURED_FAIL.  Operational O6 remains
-NOT_REGISTERED either way.
+RECORDED_ONLY, an incomplete one NOT_OBSERVED, and any raw transition of a failed
+row by exit time (including rows carried over from before the window and rows
+moved after an audited discard) or an undisposed episode in a complete window
+MEASURED_FAIL.  The receipt must have finished before the collector snapshot
+started on the same database clock.  Operational O6 remains NOT_REGISTERED.
 
 Everything else remains explicitly NOT_OBSERVED, NOT_REGISTERED or
 BLOCKED_EXTERNAL until its independent input exists.  In particular this tool
@@ -400,16 +402,26 @@ class O8Import:
 def o6_outcome(summary: dict[str, Any]) -> dict[str, Any]:
     """The O6 row, determined entirely by a revalidated producer summary.
 
-    A raw exit is a journal-captured exit with no audited disposition by the
-    window end; coverage gaps can only hide episodes, never create one, so it
-    is a failure even when coverage is incomplete.  An undisposed episode is a
-    failure only in a complete window, because a disabled capture trigger can
-    hide its exit.  Missing audits always make coverage incomplete.  The text
-    is generated here so a stored reason is checked verbatim.
+    Raw transitions are counted by exit time: every update or deletion that
+    moved a failed row out of failed inside the window without an audited
+    requeue (T9 break-glass).  That population is independent of the entry
+    cohort, so a row that entered failed before the window (carryover) or was
+    moved after an audited discard (after_discard) is a failure too.  Those two
+    are overlapping subsets of updates + deletions and are never added to it.
+    Audited credit stays in its own metric and the later raw transition is
+    disclosed beside it.  Coverage gaps can only hide transitions, never create
+    one, so a raw transition fails even when coverage is incomplete.  An
+    undisposed episode is a failure only in a complete window, because a
+    disabled capture trigger can hide its exit.  Missing audits always make
+    coverage incomplete.  The text is generated here so a stored reason is
+    checked verbatim.
     """
     complete = summary["coverage_complete"]
+    exits = summary["raw_exits_by_exit_time"]
+    transitions = exits["updates"] + exits["deletions"]
     metrics = {key: summary[key] for key in sorted(o6.COUNTS)}
-    metrics["rawExitsByExitTime"] = dict(summary["raw_exits_by_exit_time"])
+    metrics["rawExitsByExitTime"] = dict(exits)
+    metrics["rawTransitions"] = transitions
     metrics["coverageStart"] = summary["coverage_start"]
     result: dict[str, Any] = {
         "recordOnly": True,
@@ -419,9 +431,13 @@ def o6_outcome(summary: dict[str, Any]) -> dict[str, Any]:
         "metrics": metrics,
     }
     problems = []
-    if summary["raw_exits"]:
+    if transitions:
         problems.append(
-            f"{summary['raw_exits']} failed episodes left failed without an audited disposition"
+            f"{transitions} raw transitions moved failed rows without an audited requeue "
+            f"({exits['updates']} updates, {exits['deletions']} deletions; "
+            f"{exits['carryover']} entered failed before the window, "
+            f"{exits['after_discard']} followed an audited discard; "
+            f"{summary['credited']} audited credits kept)"
         )
     if complete and summary["unresolved"]:
         problems.append(
@@ -482,12 +498,20 @@ class O6Import:
             )
         return window
 
-    def compare(self, database: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    def compare(
+        self, database: dict[str, Any], snapshot_started: str
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
         window = self.check_receipt()
         receipt = self.receipt
         for key in ("databaseIdentitySha256", "databaseNameSha256", "databaseOid"):
             if receipt["database"][key] != database.get(key):
                 raise ValueError("O6 receipt database differs from collector database")
+        # The CLI reads the receipt before it opens its snapshot, and both
+        # instants come from the same database clock.  sourceStartedAt is
+        # truncated to whole seconds, so the true start lies in [S, S + 1s).
+        started = _producer_timestamp(snapshot_started, "source.sourceStartedAt")
+        if o6.timestamp(receipt["finishedAt"]) >= started + dt.timedelta(seconds=1):
+            raise ValueError("O6 receipt finished after the collector snapshot started")
         binding = {
             "targetClass": O6_TARGET_CLASS,
             "receiptSha256": input_binding_sha256(receipt),
@@ -517,7 +541,9 @@ def build_evidence(
     if o8_import is not None:
         observations["O8"], o8_binding = o8_import.compare(database["identity"])
     if o6_import is not None:
-        observations["O6"], o6_binding = o6_import.compare(database["identity"])
+        observations["O6"], o6_binding = o6_import.compare(
+            database["identity"], database["sourceStartedAt"]
+        )
     verdict = _overall_verdict(observations, REQUIRED_OBSERVATIONS)
     collector_sha = collector_sha256(__file__)
     evidence = {
@@ -821,8 +847,13 @@ def validate_evidence(
         if input_binding_sha256(observations.get("O8")) != input_binding_sha256(row):
             raise ValueError("O8 row differs from the recomputed capture comparison")
     if o6_import is not None:
-        row, binding = o6_import.compare(source["database"])
-        if source["o6Import"] != binding:
+        row, binding = o6_import.compare(source["database"], source["sourceStartedAt"])
+        stored = _require_object(source["o6Import"], "source.o6Import")
+        window = _require_object(stored.get("window"), "source.o6Import.window")
+        if type(window.get("includeStart")) is not bool:
+            raise ValueError("source.o6Import.window.includeStart must be a JSON boolean")
+        # Compare canonical JSON, not Python equality, which equates 1 with true.
+        if input_binding_sha256(stored) != input_binding_sha256(binding):
             raise ValueError("O6 receipt binding mismatch")
         if input_binding_sha256(observations.get("O6")) != input_binding_sha256(row):
             raise ValueError("O6 row differs from the revalidated producer receipt")

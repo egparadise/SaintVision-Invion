@@ -1257,10 +1257,47 @@ O6_CASES = {
              raw_exits_by_exit_time=dict(updates=1, deletions=0, after_discard=0, carryover=0)),
         "MEASURED_FAIL", "FAIL",
     ),
+    # The three genuine receipts of the 65b63391 review (carryover, post-discard, late).
+    "carryover-transition": (
+        dict(episodes=0, credited=0, unresolved=0, raw_exits=0, carryover_closed=0,
+             raw_exits_by_exit_time=dict(updates=1, deletions=0, after_discard=0, carryover=1)),
+        "MEASURED_FAIL", "FAIL",
+    ),
+    "post-discard-transition": (
+        dict(episodes=1, credited=1, unresolved=0, raw_exits=0, post_discard_exits=1,
+             carryover_closed=0, opening_backlog=0,
+             raw_exits_by_exit_time=dict(updates=1, deletions=0, after_discard=1, carryover=0)),
+        "MEASURED_FAIL", "FAIL",
+    ),
+    "late-decision": (
+        dict(episodes=1, credited=0, unresolved=1, raw_exits=0, later_decisions=1,
+             carryover_closed=0, opening_backlog=0,
+             raw_exits_by_exit_time=dict(updates=0, deletions=0, after_discard=0, carryover=0)),
+        "MEASURED_FAIL", "FAIL",
+    ),
+    "incomplete-carryover-deletion": (
+        dict(episodes=0, credited=0, unresolved=0, raw_exits=0, coverage_complete=False,
+             carryover_closed=0,
+             raw_exits_by_exit_time=dict(updates=0, deletions=1, after_discard=0, carryover=1)),
+        "MEASURED_FAIL", "FAIL",
+    ),
 }
+# The collector snapshot of these fixtures starts after every receipt finished.
+O6_SNAPSHOT = "2026-12-03T01:00:07Z"
+O6_FINISHED = "2026-12-03T01:00:06.100000Z"
 
 
-def _o6_receipt(identity, **summary):
+def _o6_clock(database):
+    database["sourceStartedAt"] = O6_SNAPSHOT
+    database["sourceFinishedAt"] = "2026-12-03T01:00:08Z"
+    return database
+
+
+def _o6_database():
+    return _o6_clock(_database())
+
+
+def _o6_receipt(identity, *, include_start=True, finished=O6_FINISHED, **summary):
     import hashlib
     import subprocess
     from tools import collect_o6_window as producer
@@ -1287,9 +1324,9 @@ def _o6_receipt(identity, **summary):
         },
         "readerSha256": "d" * 64,
         "tenantSha256": producer.sha256_text(O6_TENANT),
-        "window": {"start": O6_START, "end": O6_END, "includeStart": True},
+        "window": {"start": O6_START, "end": O6_END, "includeStart": include_start},
         "startedAt": "2026-12-03T01:00:06.000000Z",
-        "finishedAt": "2026-12-03T01:00:06.100000Z",
+        "finishedAt": finished,
         "summary": deepcopy({**O6_TEN, **summary}),
     }
     receipt["bindingSha256"] = producer.input_binding_sha256(receipt)
@@ -1324,7 +1361,7 @@ def test_reviewed_o6_producer_pin_matches_the_composed_producer():
 @pytest.mark.parametrize("case", O6_CASES)
 def test_o6_import_alone_follows_coverage_and_recorded_failures(case, tmp_path):
     summary, status, verdict = O6_CASES[case]
-    database = _database()
+    database = _o6_database()
     pair = _o6_import(_o6_receipt(database["identity"], **summary))
     ev = _build_o6(database, pair)
     row = ev["observations"]["O6"]
@@ -1346,15 +1383,95 @@ def test_o6_import_alone_follows_coverage_and_recorded_failures(case, tmp_path):
     collector.validate_evidence(reloaded, o6_import=pair)
     markdown = md_path.read_text(encoding="utf-8")
     assert "left endpoint included" in markdown and "Operational O6 remains NOT_REGISTERED" in markdown
+    exits = pair.receipt["summary"]["raw_exits_by_exit_time"]
+    assert row["metrics"]["rawTransitions"] == exits["updates"] + exits["deletions"]
+    assert row["metrics"]["credited"] == pair.receipt["summary"]["credited"]
     if case == "recorded-failures":
-        assert row["reason"].startswith("2 failed episodes left failed without an audited")
+        assert row["reason"].startswith(
+            "2 raw transitions moved failed rows without an audited requeue (1 updates, "
+            "1 deletions; 0 entered failed before the window, 0 followed an audited discard; "
+            "5 audited credits kept)"
+        )
         assert "3 failed episodes were undisposed" in row["reason"]
+    if case == "carryover-transition":
+        assert row["reason"].startswith("1 raw transitions") and "1 entered failed before" in row["reason"]
+    if case == "post-discard-transition":
+        assert "1 followed an audited discard; 1 audited credits kept" in row["reason"]
+    if case == "late-decision":
+        assert row["reason"].startswith("1 failed episodes were undisposed at the window end")
+    if case == "incomplete-carryover-deletion":
+        assert "coverage incomplete" in row["reason"] and "1 deletions" in row["reason"]
     if case == "incomplete-raw-exit":
         assert "undisposed" not in row["reason"] and "coverage incomplete" in row["reason"]
 
 
+@pytest.mark.parametrize("include_start,forged", [(True, 1), (False, 0)])
+def test_o6_binding_flag_must_be_a_json_boolean(include_start, forged, tmp_path):
+    database = _o6_database()
+    receipt = _o6_receipt(database["identity"], include_start=include_start)
+    pair = _o6_import(receipt, include_start=include_start)
+    ev = _build_o6(database, pair)
+    collector.validate_evidence(deepcopy(ev), o6_import=pair)
+    ev["source"]["o6Import"]["window"]["includeStart"] = forged
+    ev["source"]["inputBindingSha256"] = collector._input_digest(ev)
+    assert ev["source"]["o6Import"]["window"]["includeStart"] == include_start  # Python equates them
+    for attempt in (
+        lambda: collector.validate_evidence(ev, o6_import=pair),
+        lambda: collector.write_evidence(ev, tmp_path / "out", "bad", o6_import=pair),
+    ):
+        with pytest.raises(ValueError, match="JSON boolean"):
+            attempt()
+    assert not (tmp_path / "out").exists()
+    # The same flag as text fails the canonical comparison too.
+    ev["source"]["o6Import"]["window"]["includeStart"] = include_start
+    ev["source"]["o6Import"]["window"]["start"] = O6_START.replace("Z", "+00:00")
+    ev["source"]["inputBindingSha256"] = collector._input_digest(ev)
+    with pytest.raises(ValueError, match="binding mismatch"):
+        collector.write_evidence(ev, tmp_path / "out", "bad", o6_import=pair)
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize(
+    "finished,accepted",
+    [
+        ("2026-12-03T01:00:06.100000Z", True),
+        ("2026-12-03T01:00:07.000000Z", True),  # equal to the truncated snapshot start
+        ("2026-12-03T01:00:07.999999Z", True),  # still inside the truncated second
+        ("2026-12-03T01:00:08.000000Z", False),  # cannot precede any start in [07, 08)
+        ("2026-12-03T01:00:30.000000Z", False),
+    ],
+)
+def test_o6_receipt_must_finish_before_the_collector_snapshot(finished, accepted, tmp_path):
+    database = _o6_database()
+    pair = _o6_import(_o6_receipt(database["identity"], finished=finished))
+    if not accepted:
+        with pytest.raises(ValueError, match="after the collector snapshot"):
+            _build_o6(database, pair)
+        return
+    ev = _build_o6(database, pair)
+    collector.write_evidence(ev, tmp_path / "ok", "ok", o6_import=pair)
+
+
+@pytest.mark.parametrize("snapshot", ["2026-12-03T01:00:05Z", "2026-09-29T00:00:00Z"])
+def test_o6_snapshot_relabelled_before_the_receipt_writes_nothing(snapshot, tmp_path):
+    # The review's prior-snapshot case: a real snapshot taken before the receipt existed.
+    database = _o6_database()
+    pair = _o6_import(_o6_receipt(database["identity"]))
+    ev = _build_o6(database, pair)
+    ev["source"]["sourceStartedAt"] = snapshot
+    ev["source"]["inputBindingSha256"] = collector._input_digest(ev)
+    with pytest.raises(ValueError, match="after the collector snapshot"):
+        collector.validate_evidence(ev, o6_import=pair)
+    with pytest.raises(ValueError, match="after the collector snapshot"):
+        collector.write_evidence(ev, tmp_path / "out", "bad", o6_import=pair)
+    assert not (tmp_path / "out").exists()
+    with pytest.raises(ValueError, match="after the collector snapshot"):
+        _build_o6({**database, "sourceStartedAt": snapshot}, pair)
+
+
 def test_o6_and_o8_imports_together_bind_both(tmp_path):
     o8_pair, database = _o8_import_and_database()
+    _o6_clock(database)
     o6_pair = _o6_import(_o6_receipt(database["identity"], **O6_CASES["clean-complete"][0]))
     ev = _build_o6(database, o6_pair, o8_pair)
     assert ev["schemaVersion"] == collector.O6_IMPORT_VERSION
@@ -1376,6 +1493,7 @@ def test_o6_and_o8_imports_together_bind_both(tmp_path):
 
 def test_o8_alone_keeps_its_schema_and_refuses_an_o6_receipt(tmp_path):
     o8_pair, database = _o8_import_and_database()
+    _o6_clock(database)
     ev = _build_import(o8_pair, database)
     assert ev["schemaVersion"] == collector.O8_IMPORT_VERSION and "o6Import" not in ev["source"]
     assert ev["observations"]["O6"] == collector.default_unobserved()["O6"]
@@ -1392,7 +1510,7 @@ def test_o8_alone_keeps_its_schema_and_refuses_an_o6_receipt(tmp_path):
     [collector.LEGACY_SCHEMA_VERSION, collector.SCHEMA_VERSION, collector.O8_IMPORT_VERSION],
 )
 def test_legacy_schemas_cannot_carry_an_o6_import(schema, tmp_path):
-    database = _database()
+    database = _o6_database()
     pair = _o6_import(_o6_receipt(database["identity"], **O6_CASES["clean-complete"][0]))
     ev = _build_o6(database, pair)
     ev["schemaVersion"] = schema
@@ -1432,7 +1550,7 @@ def _rebind_receipt(receipt, **summary):
     ],
 )
 def test_o6_import_rejected_before_output(tamper, tmp_path):
-    database = _database()
+    database = _o6_database()
     receipt = _o6_receipt(database["identity"])
     pair = _o6_import(receipt)
     ev = _build_o6(database, pair)
@@ -1515,7 +1633,7 @@ def _o6_cli(tmp_path, monkeypatch, receipt_path, **overrides):
 def test_o6_cli_rejects_unbindable_imports_before_database_access(
     overrides, tmp_path, monkeypatch
 ):
-    receipt = _o6_receipt(_database()["identity"])
+    receipt = _o6_receipt(_o6_database()["identity"])
     text = json.dumps(receipt)
     if overrides.pop("duplicate-key", None):
         text = text.replace('"acceptanceClaim": false', '"acceptanceClaim": true, "acceptanceClaim": false', 1)
@@ -1526,7 +1644,7 @@ def test_o6_cli_rejects_unbindable_imports_before_database_access(
 
 
 def test_o6_cli_writes_the_bound_import(tmp_path, monkeypatch):
-    database = _database()
+    database = _o6_database()
     receipt = _o6_receipt(database["identity"], **O6_CASES["clean-complete"][0])
     path = tmp_path / "receipt.json"
     path.write_text(json.dumps(receipt), encoding="utf-8")
@@ -1534,6 +1652,7 @@ def test_o6_cli_writes_the_bound_import(tmp_path, monkeypatch):
     monkeypatch.setenv("INV_TEST_DATABASE_URL", "postgresql://unused-o6-import-dsn")
     monkeypatch.setattr(collector, "_collect_provenance_at_root", lambda _: _provenance())
     monkeypatch.setattr(collector, "collect_database", lambda dsn, window_start=None: database)
+    assert database["sourceStartedAt"] == O6_SNAPSHOT
     argv = [
         "--dsn-env", "INV_TEST_DATABASE_URL", "--out-dir", str(tmp_path / "out"),
         "--label", "o6", "--o6-receipt", str(path), "--o6-tenant", O6_TENANT.upper(),

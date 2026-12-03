@@ -140,3 +140,115 @@ def test_o6_and_o8_imports_together(
     for kwargs in ({"o8_import": pair8}, {"o6_import": pair6}):
         with pytest.raises(ValueError):
             collector.validate_evidence(evidence, **kwargs)
+
+
+# Both executable entry points as subprocesses with real provenance, on the
+# three genuine scenarios of the 65b63391 review and the prior-snapshot case.
+def _subprocess(script, args, env):
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = Path(collector.__file__).resolve().parents[1]
+    done = subprocess.run(
+        [sys.executable, str(root / "tools" / script), *args],
+        cwd=root, env=env, capture_output=True, text=True,
+    )
+    return done.returncode, done.stderr
+
+
+def _raw_scenario(name, command, tenant, app_sessionmaker, owner_engine):
+    from test_o6_failure_journal import DISPOSE, _enqueue, park, request, scalar
+
+    back = "UPDATE public.outbox_events SET status='pending' WHERE outbox_id=:r RETURNING event_id"
+    if name == "carryover":
+        row = _enqueue(app_sessionmaker, tenant)
+        park(owner_engine, tenant, row)
+        lo = clock(owner_engine)
+        scalar(owner_engine, back, r=row)
+        return lo, clock(owner_engine)
+    lo = clock(owner_engine)
+    row = _enqueue(app_sessionmaker, tenant)
+    episode = park(owner_engine, tenant, row)
+    if name == "postdiscard":
+        scalar(command, DISPOSE, **request(tenant, row, episode, "discard"))
+        scalar(owner_engine, back, r=row)
+        return lo, clock(owner_engine)
+    hi = clock(owner_engine)
+    scalar(command, DISPOSE, **request(tenant, row, episode, "requeue"))
+    return lo, hi
+
+
+@pytest.mark.parametrize(
+    "name,expected",
+    [
+        ("carryover", dict(rawTransitions=1, credited=0, unresolved=0)),
+        ("postdiscard", dict(rawTransitions=1, credited=1, unresolved=0)),
+        ("late", dict(rawTransitions=0, credited=0, unresolved=1, later_decisions=1)),
+    ],
+)
+def test_cli_entry_points_record_raw_transitions_as_failures(
+    name, expected, bound_reader, app_sessionmaker, owner_engine, two_tenants, tmp_path
+):
+    import os
+
+    command, reader = bound_reader
+    tenant = two_tenants[0]
+    lo, hi = _raw_scenario(name, command, tenant, app_sessionmaker, owner_engine)
+    env = dict(
+        os.environ,
+        INV_TEST_DATABASE_URL=owner_engine.url.render_as_string(hide_password=False),
+    )
+    window = ["--start", producer.utc(lo), "--end", producer.utc(hi), "--left", "included"]
+    code, _ = _subprocess("collect_o6_window.py", [
+        "capture", "--authorize-disposable-db", reader.url.database, "--tenant", str(tenant),
+        *window, "--out-dir", str(tmp_path / "o6"), "--label", name,
+    ], env)
+    assert code == 3
+    path = tmp_path / "o6" / f"{name}.json"
+    receipt = producer.read_original(path)
+    code, err = _subprocess("collect_s04_s08_operational_evidence.py", [
+        "--dsn-env", "INV_TEST_DATABASE_URL", "--out-dir", str(tmp_path / "out"),
+        "--label", name, "--executor", "pytest", *_o6_args(receipt, path, tenant),
+    ], env)
+    assert code == 1, err
+    evidence = json.loads((tmp_path / "out" / f"{name}.json").read_text(encoding="utf-8"))
+    row = evidence["observations"]["O6"]
+    assert (row["status"], evidence["verdict"], evidence["acceptanceClaim"]) == (
+        "MEASURED_FAIL", "FAIL", False)
+    assert row["coverageComplete"] is True and row["operationalStatus"] == "NOT_REGISTERED"
+    assert {key: row["metrics"][key] for key in expected} == expected
+    assert evidence["provenance"]["workingTreeClean"] is True
+    assert producer.timestamp(receipt["finishedAt"]) < producer.timestamp(
+        evidence["source"]["sourceStartedAt"].replace("Z", ".000000Z")
+    ) + dt.timedelta(seconds=1)
+    collector.validate_evidence(evidence, o6_import=_o6_pair(receipt, tenant))
+
+
+def test_snapshot_taken_before_the_receipt_is_refused_without_output(
+    bound_reader, app_sessionmaker, owner_engine, two_tenants, database_url, tmp_path
+):
+    from test_s08_o8_record_only_real_pg import _provenance
+
+    command, reader = bound_reader
+    tenant = two_tenants[0]
+    prior = collector.collect_database(database_url)
+    # Leave the truncated second of the prior snapshot so it cannot be legitimate.
+    with owner_engine.begin() as c:
+        c.exec_driver_sql("SELECT pg_sleep(1.1)")
+    lo, hi = _raw_scenario("late", command, tenant, app_sessionmaker, owner_engine)
+    receipt, _ = _receipt(reader, tenant, lo, hi, True, tmp_path / "o6", "late")
+    pair = _o6_pair(receipt, tenant)
+    with pytest.raises(ValueError, match="after the collector snapshot"):
+        collector.build_evidence(database=prior, provenance=_provenance(),
+                                 source_env="INV_TEST_DATABASE_URL", o6_import=pair)
+    later = collector.collect_database(database_url)
+    evidence = collector.build_evidence(database=later, provenance=_provenance(),
+                                        source_env="INV_TEST_DATABASE_URL", o6_import=pair)
+    evidence["source"]["sourceStartedAt"] = prior["sourceStartedAt"]
+    evidence["source"]["inputBindingSha256"] = collector._input_digest(evidence)
+    with pytest.raises(ValueError, match="after the collector snapshot"):
+        collector.validate_evidence(evidence, o6_import=pair)
+    with pytest.raises(ValueError, match="after the collector snapshot"):
+        collector.write_evidence(evidence, tmp_path / "out", "prior", o6_import=pair)
+    assert not (tmp_path / "out").exists()
