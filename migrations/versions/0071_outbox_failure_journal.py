@@ -48,6 +48,7 @@ def downgrade():
         "dispose(uuid,text,uuid,uuid,text,text)",
         "current_episode(uuid,text)",
         "window_summary(uuid,timestamptz,timestamptz,boolean)",
+        "new_ulid()",
         "assign_episode()",
         "capture()",
         "require_binding(uuid,text)",

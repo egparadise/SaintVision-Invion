@@ -12,6 +12,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.exc import DBAPIError
 
 from saintvision.db.session import tenant_scope
+from saintvision.ids import is_id, ulid_timestamp_ms
 from test_outbox_settlement_real_pg import _enqueue
 
 pytestmark = pytest.mark.postgres
@@ -95,6 +96,8 @@ def test_ten_episode_denominator(access, two_tenants, app_sessionmaker, owner_en
     for name, decision in (("B", "discard"), ("C", "requeue"), ("D", "requeue"), ("E", "requeue")):
         args = request(t, rows[name], episodes[name], decision)
         audit = scalar(command, DISPOSE, **args)
+        assert is_id(audit, "audit_event")
+        assert ulid_timestamp_ms(audit) >= int(lo.timestamp() * 1000)
         if name in ("B", "C"):
             assert scalar(command, DISPOSE, **args) == audit
             with pytest.raises(DBAPIError):

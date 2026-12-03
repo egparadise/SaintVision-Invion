@@ -139,6 +139,24 @@ BEGIN
     ) THEN RAISE insufficient_privilege USING MESSAGE='O6 login has incompatible direct privileges'; END IF;
 END $f$;
 
+-- Match saintvision.ids: a 48-bit millisecond clock and 80 random bits
+-- encoded as 26 uppercase Crockford base32 characters.
+CREATE FUNCTION o6.new_ulid() RETURNS text
+LANGUAGE plpgsql VOLATILE SET search_path=pg_catalog AS $f$
+DECLARE
+    random_hex text := replace(gen_random_uuid()::text,'-','');
+    bits bit(130);
+    encoded text := '';
+BEGIN
+    bits := B'00' || floor(extract(epoch FROM clock_timestamp())*1000)::bigint::bit(48)
+            || ('x'||left(random_hex,12)||right(random_hex,8))::bit(80);
+    FOR i IN 0..25 LOOP
+        encoded := encoded || substr('0123456789ABCDEFGHJKMNPQRSTVWXYZ',
+                                     1+substring(bits FROM 1+5*i FOR 5)::int,1);
+    END LOOP;
+    RETURN encoded;
+END $f$;
+
 -- The database login authenticates the system request. A request UUID binds
 -- actor, tenant, outbox, exact episode, disposition and reason on every replay.
 CREATE FUNCTION o6.dispose(t uuid, row_id text, expected_episode uuid, request uuid,
@@ -173,7 +191,7 @@ BEGIN
          endpoint='CMD outbox.dispose' AND idempotency_key=state_key FOR UPDATE;
     IF terminal THEN RAISE EXCEPTION 'outbox was already discarded'; END IF;
     cycle := coalesce(cycle,0)+1;
-    audit := 'aud_'||substr(replace(gen_random_uuid()::text,'-',''),1,26);
+    audit := 'aud_'||o6.new_ulid();
     at_time := clock_timestamp();
     INSERT INTO public.audit_events(event_id,occurred_at,tenant_id,actor_type,actor_id,action,outcome,target_type,target_id,detail)
     VALUES (audit,at_time,t,'system','db-role:'||session_user,'outbox.disposition.'||decision,'allow','outbox_event',row_id,
@@ -181,7 +199,7 @@ BEGIN
     INSERT INTO o6.journal(episode,tenant_id,outbox_id,event_id,kind,observed_at,audit_id,request_id,request_hash,login_oid)
     VALUES (expected_episode,t,row_id,event,decision,at_time,audit,request,digest,session_user::regrole);
     INSERT INTO public.idempotency_records(record_id,tenant_id,project_id,endpoint,idempotency_key,request_sha256,response_status,response_body,created_at,expires_at)
-    VALUES ('ide_'||substr(replace(gen_random_uuid()::text,'-',''),1,26),t,NULL,'CMD outbox.dispose',state_key,encode(digest,'hex'),200,
+    VALUES ('idm_'||o6.new_ulid(),t,NULL,'CMD outbox.dispose',state_key,encode(digest,'hex'),200,
       jsonb_build_object('cycle',cycle,'lastDisposition',decision,'lastAuditEventId',audit,'lastDecisionDigest',encode(digest,'hex'),'terminal',decision='discard'),
       at_time,at_time+interval '3650 days')
     ON CONFLICT (tenant_id,project_id,endpoint,idempotency_key) DO UPDATE SET
@@ -195,7 +213,7 @@ BEGIN
 END $f$;
 
 CREATE FUNCTION o6.current_episode(t uuid,row_id text) RETURNS uuid
-LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $f$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog SET lock_timeout='5s' AS $f$
 BEGIN
     PERFORM o6.require_binding(t,'command');
     RETURN (SELECT failure_episode FROM public.outbox_events WHERE tenant_id=t AND outbox_id=row_id);
@@ -259,7 +277,7 @@ BEGIN
 END $f$;
 
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA o6 FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION o6.require_binding(uuid,text) TO inv_o6_guard;
+GRANT EXECUTE ON FUNCTION o6.new_ulid(),o6.require_binding(uuid,text) TO inv_o6_guard;
 GRANT EXECUTE ON FUNCTION o6.dispose(uuid,text,uuid,uuid,text,text),o6.current_episode(uuid,text) TO inv_o6_command;
 GRANT EXECUTE ON FUNCTION o6.window_summary(uuid,timestamptz,timestamptz,boolean) TO inv_o6_reader;
 GRANT CREATE ON SCHEMA o6 TO inv_o6_guard;
