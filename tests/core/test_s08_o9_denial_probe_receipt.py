@@ -23,6 +23,7 @@ T2 = dt.datetime(2026, 10, 1, 12, 0, 0, 400_000, tzinfo=dt.timezone.utc)
 T_SNAP_START = dt.datetime(2026, 10, 1, 12, 0, 1, 0, tzinfo=dt.timezone.utc)
 T_SNAP_END = dt.datetime(2026, 10, 1, 12, 0, 1, 500_000, tzinfo=dt.timezone.utc)
 CODE_SHA = "50c86aee49df3ebc48073e2b64928957166e7591"
+AUDIT_DB_UPPER_BOUND = "2026-10-01T12:00:01.600000Z"
 ACTION = "POST /v1/projects/{project_id}/models/release#6e3e9478"
 
 
@@ -90,6 +91,8 @@ def _snapshot(audit_rows: list[dict], *, is_superuser: bool = True, app_member: 
             "finishedAt": o9.iso_precise(T_SNAP_END),
         },
         "auditQueryScope": o9.AUDIT_QUERY_SCOPE,
+        # Database clock, after the read: later than the whole-second observedAt.
+        "auditDatabaseUpperBoundAt": AUDIT_DB_UPPER_BOUND,
         "auditRows": audit_rows,
     }
 
@@ -1048,3 +1051,76 @@ def test_missing_probe_dependency_returns_redacted_setup_error_before_connect_an
     assert proc.stderr.strip() == "O9 probe failed: missing_probe_dependency"
     assert "inv" not in proc.stderr and "Traceback" not in proc.stderr and "secretpw99" not in proc.stderr
     assert list(tmp_path.iterdir()) == []
+
+
+def _clean_receipt():
+    ctx = _pair_user_and_anon()
+    return o9.build_receipt(
+        captures=ctx["captures"],
+        snapshot=_snapshot(o9.redact_audit_rows(ctx["raw_rows"], redactor=ctx["redactor"])),
+        provenance=_provenance(),
+        dsn_environment="INV_TEST_DATABASE_URL",
+        probe_window=ctx["probe_window"],
+    )
+
+
+def test_schema_2_binds_a_database_clock_upper_bound_of_the_audit_read(tmp_path):
+    receipt = _clean_receipt()
+    assert receipt["schemaVersion"] == o9.SCHEMA_VERSION == "s08-o9-denial-probe-receipt:2"
+    assert receipt["source"]["auditDatabaseUpperBoundAt"] == AUDIT_DB_UPPER_BOUND
+    assert o9._binding_payload(receipt)["auditDatabaseUpperBoundAt"] == AUDIT_DB_UPPER_BOUND
+    json_path, md_path = o9.write_receipt_pair(receipt, tmp_path, "o9-upper")
+    assert AUDIT_DB_UPPER_BOUND in md_path.read_text(encoding="utf-8")
+    assert o9.main(["verify", str(json_path)]) == 3
+
+    # An edited bound is caught by the binding; a rebound edit by the shape rules.
+    edited = deepcopy(receipt)
+    edited["source"]["auditDatabaseUpperBoundAt"] = "2026-10-01T12:00:01.700000Z"
+    with pytest.raises(ValueError, match="inputBindingSha256 mismatch"):
+        o9.validate_receipt(edited)
+    for value, match in (
+        ("2026-10-01T12:00:00.999999Z", "precedes source.database.observedAt"),
+        ("2026-10-01T12:00:01Z", "six fractional digits"),
+        ("2026-10-01T12:00:01.600000+00:00", "six fractional digits"),
+        (None, "six fractional digits"),
+    ):
+        bad = deepcopy(receipt)
+        bad["source"]["auditDatabaseUpperBoundAt"] = value
+        with pytest.raises(ValueError, match=match):
+            o9.validate_receipt(_rebind(bad))
+    missing = deepcopy(receipt)
+    del missing["source"]["auditDatabaseUpperBoundAt"]
+    with pytest.raises(ValueError, match="source"):
+        o9.validate_receipt(_rebind(missing))
+
+
+def test_a_snapshot_without_the_database_upper_bound_cannot_build_a_receipt():
+    ctx = _pair_user_and_anon()
+    snapshot = _snapshot(o9.redact_audit_rows(ctx["raw_rows"], redactor=ctx["redactor"]))
+    del snapshot["auditDatabaseUpperBoundAt"]
+    with pytest.raises(ValueError, match="database-clock upper bound"):
+        o9.build_receipt(
+            captures=ctx["captures"],
+            snapshot=snapshot,
+            provenance=_provenance(),
+            dsn_environment="INV_TEST_DATABASE_URL",
+            probe_window=ctx["probe_window"],
+        )
+
+
+def test_schema_1_receipts_still_verify_without_an_upper_bound(tmp_path):
+    legacy = deepcopy(_clean_receipt())
+    legacy["schemaVersion"] = o9.LEGACY_SCHEMA_VERSION
+    del legacy["source"]["auditDatabaseUpperBoundAt"]
+    _rebind(legacy)
+    assert "auditDatabaseUpperBoundAt" not in o9._binding_payload(legacy)
+    o9.validate_receipt(legacy)
+    assert "not recorded (schema 1)" in o9.render_markdown(legacy)
+    carrying = deepcopy(legacy)
+    carrying["source"]["auditDatabaseUpperBoundAt"] = AUDIT_DB_UPPER_BOUND
+    with pytest.raises(ValueError, match="source"):
+        o9.validate_receipt(_rebind(carrying))
+    unknown = deepcopy(legacy)
+    unknown["schemaVersion"] = "s08-o9-denial-probe-receipt:3"
+    with pytest.raises(ValueError, match="schemaVersion"):
+        o9.validate_receipt(_rebind(unknown))
