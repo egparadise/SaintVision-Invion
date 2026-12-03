@@ -210,6 +210,58 @@ def test_only_authorized_loopback_before_connect(monkeypatch, tmp_path, capsys):
     )
 
 
+def test_fixture_pins_only_names_that_resolve_to_loopback(monkeypatch, tmp_path, capsys):
+    import psycopg
+    from sqlalchemy.engine import make_url
+
+    attempted = []
+    monkeypatch.setattr(psycopg, "connect", lambda **kw: attempted.append(kw))
+    database = "inv_backend_test_" + "0" * 32
+    resolved = {
+        "localhost": ["::1", "127.0.0.1"],
+        "loopback6": ["::1"],
+        "nonlocal": ["192.0.2.7"],
+        "mixed": ["127.0.0.1", "192.0.2.7"],
+    }
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, *a, **k: [(None, None, None, "", (a, 5432)) for a in resolved[host]],
+    )
+
+    class Engine:
+        def __init__(self, host):
+            self.url = make_url(f"postgresql+psycopg://reader:private-marker@{host}:5432/{database}")
+
+    def pinned(host):
+        dsn = loopback_dsn(Engine(host))
+        assert "+psycopg" not in dsn
+        return dsn
+
+    assert pinned("localhost") == f"postgresql://reader:private-marker@127.0.0.1:5432/{database}"
+    assert pinned("loopback6") == f"postgresql://reader:private-marker@[::1]:5432/{database}"
+    assert producer.connection_options(pinned("loopback6"), database)["hostaddr"] == "::1"
+    assert pinned("[::1]") == f"postgresql://reader:private-marker@[::1]:5432/{database}"
+    assert pinned("127.0.0.2").endswith(f"@127.0.0.2:5432/{database}")
+    # A nonlocal or partly nonlocal name, or a nonlocal address, is passed through
+    # untouched and the producer refuses it before any connection is attempted.
+    args = [
+        "capture", "--authorize-disposable-db", database, "--tenant", str(uuid.uuid4()),
+        "--start", "2000-01-01T00:00:00.000000Z", "--end", "2000-01-01T00:00:01.000000Z",
+        "--left", "included", "--label", "case", "--out-dir", str(tmp_path),
+    ]
+    for host in ("nonlocal", "mixed", "192.0.2.7"):
+        dsn = pinned(host)
+        assert f"@{host}:5432/" in dsn
+        monkeypatch.setenv("INV_O6_READER_DSN", dsn)
+        assert producer.main(args) == 2
+    assert (
+        not attempted
+        and not list(tmp_path.iterdir())
+        and "private-marker" not in capsys.readouterr().err
+    )
+
+
 def test_refuses_summary_drift_and_unauthorized_login(
     bound_reader, two_tenants, owner_engine, tmp_path, monkeypatch
 ):
