@@ -222,3 +222,35 @@ def test_documented_client_rejection_before_original(client, seeded, app_engine,
     changed["requests"][0]["status"] = 503
     with pytest.raises(ValueError):
         evaluate(changed)
+
+def test_unbacked_unexpected_problem_pairs_fail(client, seeded, app_engine, tmp_path):
+    from starlette.responses import JSONResponse
+
+    pairs = [(404, "VAL-PATH-UNSAFE"), (422, "RES-0004"), (503, "RES-0004"),
+             (404, "RES-OTHER"), (422, None)]
+    responses = iter(pairs)
+
+    async def responder(scope, receive, send):
+        if scope["type"] != "http":
+            return await client.app(scope, receive, send)
+        await receive()
+        status, code = next(responses)
+        await JSONResponse({"code": code} if code else {}, status)(scope, receive, send)
+
+    responder.state = client.app.state
+    end = NOW + dt.timedelta(seconds=1)
+    window = ContributionWindow(responder, database=app_engine.url.database,
+                                tenant=seeded["tenant_a"], start=NOW, end=end)
+    with TestClient(window) as observed:
+        for status, _ in pairs:
+            reply = observed.post(PATH, headers={"Authorization": "Bearer token-a",
+                                                 "Idempotency-Key": secrets.token_hex(32)},
+                                  json={"nodeId": "node_" + "0" * 25, "declaredPath": "/test"})
+            assert reply.status_code == status
+    client.app.state.clock = lambda: end
+    receipt = window.receipt()
+    assert receipt["counts"]["requests"] == receipt["counts"]["unbackedFailures"] == len(pairs)
+    assert receipt["counts"]["unbackedClientRejections"] == 0
+    assert all(row["clientRejection"] is None for row in receipt["requests"])
+    path, _ = publish(receipt, tmp_path, "unexpected")
+    assert receipt["status"] == "FAIL" and main([str(path)]) == 1
