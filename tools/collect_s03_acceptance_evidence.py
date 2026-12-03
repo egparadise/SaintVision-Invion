@@ -220,7 +220,7 @@ def clause_status(outcomes: dict[str, str], cases: list[str]) -> dict[str, Any]:
 
 
 def evaluate_clauses(outcomes: dict[str, str], lane_violations: dict[str, int] | None = None,
-                     db_measured: bool | None = False) -> dict[str, Any]:
+                     db_measured: bool | None = False, rule_observations: dict[str, int] | None = None) -> dict[str, Any]:
     """Clause status; a clause that depends on DB-lane rules is judged only on a MEASURED lane.
 
     An unmeasured DB lane has no violation count at all -- it is unknown, never 0 --
@@ -235,6 +235,11 @@ def evaluate_clauses(outcomes: dict[str, str], lane_violations: dict[str, int] |
                 # A measured lane must state every rule count explicitly; a missing key is
                 # not "0 violations" but invalid evidence -> fail closed to not_run.
                 present = {rule: (lane_violations or {}).get(rule) for rule in rules}
+                if rule_observations is not None:
+                    for rule, value in present.items():
+                        count = rule_observations.get(rule)
+                        if value == 0 and (type(count) is not int or count <= 0):
+                            present[rule] = None
                 missing = [rule for rule, value in present.items()
                            if not isinstance(value, int) or isinstance(value, bool) or value < 0]
                 clause["dbLaneRules"] = {rule: (value if rule not in missing else None)
@@ -246,7 +251,11 @@ def evaluate_clauses(outcomes: dict[str, str], lane_violations: dict[str, int] |
                     clause["laneRulesMissing"] = missing
                     if clause["status"] == "pass":
                         clause["status"] = "not_run"
-                        clause["notRunReason"] = "lane-rule-missing-invalid-evidence"
+                        observed = rule_observations or {}
+                        if all(type(observed.get(rule)) is int and observed[rule] == 0 for rule in missing):
+                            clause["notRunReason"] = "db-lane-unmeasured"
+                        else:
+                            clause["notRunReason"] = "lane-rule-missing-invalid-evidence"
             else:
                 reported = {r: n for r, n in (lane_violations or {}).items()
                             if r in rules and type(n) is int and n > 0}
@@ -351,13 +360,15 @@ def run_lanes(out_dir: Path, label: str, *, dsn: str | None, container_image: st
         # A successful query of an empty ledger supplies no run observations for C1..C4.
         measured = db.get("measured") is True and type(runs) is int and runs > 0
         reported_rules = {v["rule"] for v in violations if v.get("rule")}
+        observations = db.get("ruleObservations", {})
         if measured:
-            reported_rules.update(LANE_RULES)
+            reported_rules.update(rule for rule in LANE_RULES
+                                  if type(observations.get(rule)) is int and observations[rule] > 0)
         summary.update({
             "evidenceJson": evidence_ref(json_path),
             "collectorSha256": (payload.get("provenance") or {}).get("collector_sha256"),
             "db": {"measured": measured, "runs": runs,
-                   "leases": (db.get("counts") or {}).get("leases")},
+                   "leases": (db.get("counts") or {}).get("leases"), "ruleObservations": observations},
             "container": {"measured": bool(lane.get("measured")), "probes": len(lane.get("probes") or []),
                           "reason": lane.get("reason")},
             # Explicit count for EVERY judged rule (0 is a measured zero, never an absence),
@@ -414,7 +425,8 @@ def build_evidence(*, provenance: dict[str, Any], suites: list[dict[str, Any]], 
     for suite in suites:
         outcomes.update(suite.get("outcomes") or {})
     clauses = evaluate_clauses(outcomes, lanes.get("violationsByRule"),
-                               db_measured=bool((lanes.get("db") or {}).get("measured")))
+                               db_measured=bool((lanes.get("db") or {}).get("measured")),
+                               rule_observations=(lanes.get("db") or {}).get("ruleObservations"))
     docker_lane = docker_lane or DOCKER_LANE_NOT_RUN
     if docker_lane["status"] == "complete":
         suite = docker_lane["suite_result"]

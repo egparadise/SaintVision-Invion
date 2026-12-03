@@ -159,6 +159,21 @@ def test_zero_runs_or_unmeasured_lane_is_unmeasured_not_pass(tmp_path):
     assert "**UNMEASURED**" in md_path.read_text(encoding="utf-8")
 
 
+def test_partial_db_rule_coverage_persists_without_a_false_pass(tmp_path):
+    obs = _obs()
+    db = obs["db"]
+    assert tool.db_rule_observations(db) == {"C1": 2, "C2": 1, "C3": 1, "C4": 2}
+    db["runs"] = {"run_draft": {"state": "draft", "active_leases": 0, "leases": [], "claims": [],
+                                "deliveries": [], "evidence": [], "commitments": [], "completions": []}}
+    db["counts"] = {**dict.fromkeys(db["counts"], 0), "runs": 1}
+    assert tool.evaluate(obs) == []
+    receipt, markdown = tool.write_evidence(obs, [], tmp_path, "draft", None)
+    payload = json.loads(receipt.read_text(encoding="utf-8"))
+    assert payload["verdict"] == "UNMEASURED"
+    assert payload["db"]["ruleObservations"] == dict.fromkeys(("C1", "C2", "C3", "C4"), 0)
+    assert "no applicable DB observations for C1, C2, C3, C4" in markdown.read_text(encoding="utf-8")
+
+
 def test_unmeasured_lanes_are_never_judged_or_passed():
     obs = _obs(db={"measured": False, "reason": "no DSN"}, lane={"measured": False, "reason": "no image", "plan": tool.SANDBOX_PLAN, "probes": [], "image": None})
     assert tool.evaluate(obs) == []

@@ -397,7 +397,8 @@ def test_real_pg_runner_bundle(tmp_path):
     assert code == tool.EXIT_BY_VERDICT[payload["verdict"]]
     assert payload["acceptanceClaim"] is False
     assert payload["lanes"]["status"] == "complete"
-    assert payload["lanes"]["db"] == {"measured": False, "runs": 0, "leases": 0}
+    assert payload["lanes"]["db"] == {"measured": False, "runs": 0, "leases": 0,
+                                     "ruleObservations": dict.fromkeys(tool.LANE_RULES, 0)}
     assert payload["lanes"]["violationsByRule"] == {}
     for name, clause in tool.AC03_CLAUSES.items():
         if clause.get("lane_rules"):
@@ -475,7 +476,8 @@ def test_reported_violation_survives_unmeasured_run_population():
 
 def test_run_lanes_serializes_every_judged_rule_explicitly(tmp_path, monkeypatch):
     from tools import collect_container_evidence as cce
-    payload = {"db": {"measured": True, "counts": {"runs": 2, "leases": 3}}, "container": {"measured": False,
+    payload = {"db": {"measured": True, "counts": {"runs": 2, "leases": 3},
+                      "ruleObservations": {"C1": 1, "C2": 0, "C3": 1, "C4": 3}}, "container": {"measured": False,
                "probes": [], "reason": "no docker"}, "violations": [{"rule": "C4", "run": "run_01HZZZZZZZZZZZZZZZZZZZZZZZ"}],
                "provenance": {"collector_sha256": "x"}}
     def fake_main(argv):
@@ -486,8 +488,20 @@ def test_run_lanes_serializes_every_judged_rule_explicitly(tmp_path, monkeypatch
     monkeypatch.setattr(cce, "main", fake_main)
     monkeypatch.setenv("INV_TEST_ADMIN_DSN", "postgresql://inv:pw@127.0.0.1:1/postgres")
     summary = tool.run_lanes(tmp_path, "lanes", dsn=None, container_image=None, note=None)
-    assert summary["violationsByRule"] == {"C1": 0, "C2": 0, "C3": 0, "C4": 1}
+    assert summary["violationsByRule"] == {"C1": 0, "C3": 0, "C4": 1}
     assert summary["verdict"] == "VIOLATIONS" and summary["db"]["measured"] is True
+
+
+def test_zero_applicable_rows_leave_only_the_affected_clause_unmeasured():
+    outcomes = {case: "passed" for spec in tool.AC03_CLAUSES.values() for case in spec["cases"]}
+    observations = {"C1": 1, "C2": 1, "C3": 0, "C4": 2}
+    violations = dict.fromkeys(tool.LANE_RULES, 0)  # even an explicit zero requires applicable rows
+    clauses = tool.evaluate_clauses(outcomes, violations, db_measured=True, rule_observations=observations)
+    assert clauses["resources-reclaimed-after-exit"]["status"] == "pass"
+    evidence = clauses["evidence-id-and-output-hash-enforced"]
+    assert evidence["dbLaneRules"] == {"C2": 0, "C3": None}
+    assert evidence["notRunReason"] == "db-lane-unmeasured"
+    assert tool.pass_scope(clauses)["notRunUnmeasuredLane"] == ["evidence-id-and-output-hash-enforced"]
 
 
 def test_lane_evidence_outside_repo_is_recorded_as_placeholder_not_relative_to(tmp_path, monkeypatch):

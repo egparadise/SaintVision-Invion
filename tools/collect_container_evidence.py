@@ -36,7 +36,7 @@ Expectations (violations -> exit 1; only judged on what was measured):
   P4 the process runs as uid 65532 with an empty effective capability set.
 
 Verdict: PASS only when every lane was measured AND had something to judge.  A DB
-lane with zero runs, or an unmeasured container lane, yields UNMEASURED (exit 3),
+lane missing observations for a required rule, or an unmeasured container lane, yields UNMEASURED (exit 3),
 never PASS.
 
 Rerun (values not recorded):
@@ -175,6 +175,17 @@ def _json_safe(row: dict) -> dict:
         else:
             out[k] = v
     return out
+
+
+def db_rule_observations(db: dict) -> dict[str, int]:
+    """Count terminal, succeeded and failed runs, and individual released leases."""
+    runs = db.get("runs", {}).values()
+    return {
+        "C1": sum(run.get("state") in TERMINAL_STATES for run in runs),
+        "C2": sum(run.get("state") == "succeeded" for run in runs),
+        "C3": sum(run.get("state") == "failed" for run in runs),
+        "C4": sum(lease["released_at"] is not None for run in runs for lease in run["leases"]),
+    }
 
 
 def evaluate_db(db: dict) -> list[dict]:
@@ -424,6 +435,8 @@ def write_evidence(observation: dict, violations: list[dict], out_dir: Path, lab
     out_dir.mkdir(parents=True, exist_ok=True)
     payload = {**observation, "violations": violations, "verdict": verdict(observation, violations),
                "unmeasured": unmeasured_reasons(observation)}
+    if observation["db"].get("measured"):
+        payload["db"] = {**observation["db"], "ruleObservations": db_rule_observations(observation["db"])}
     json_text = json.dumps(payload, indent=2, ensure_ascii=False, sort_keys=True, default=str)
     md_text = render_markdown(observation, violations)
     assert_no_secrets(json_text, dsn)
@@ -492,6 +505,10 @@ def unmeasured_reasons(observation: dict) -> list[str]:
         reasons.append(f"db lane unmeasured: {db.get('reason')}")
     elif db["counts"]["runs"] == 0:
         reasons.append("db lane observed 0 runs: output/hash/lease facts unmeasured")
+    else:
+        missing = [rule for rule, count in db_rule_observations(db).items() if not count]
+        if missing:
+            reasons.append("no applicable DB observations for " + ", ".join(missing))
     if not lane.get("measured"):
         reasons.append(f"container lane unmeasured: {lane.get('reason')}")
     else:
