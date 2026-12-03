@@ -43,7 +43,7 @@ EMITTED_AXES: tuple[str, ...] = (
 )
 #: The reviewed AC-11 target registry, pinned the same way the accessibility importer pins
 #: it: the aggregator refuses a targetRef whose blob is not the reviewed one.
-REGISTRY_COMMIT = "450ed2817e2636cf85955ec38ae75f2902f11235"
+REGISTRY_COMMIT = "449c22459baeec86860177f84e08684880904b53"
 REGISTRY_PATH = "docs/vault/30_Development/Evidence/s11-ac11-target-registry-v0.json"
 REGISTRY_BLOB = "60802978177b69a519fc3e6b9e80399e4a961b05"
 TARGET_ID = "s11-security-critical-high-zero-v0"
