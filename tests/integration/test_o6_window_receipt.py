@@ -5,12 +5,22 @@ import datetime as dt
 import json
 import os
 from pathlib import Path
+import socket
 import uuid
 
 import pytest
 from sqlalchemy import text
 
 from test_o6_failure_journal import access, _ten_episode_fixture, clock
+from o6_loopback_pg import (  # noqa: F401 -- module-scoped loopback-local database
+    app_engine,
+    database_url,
+    loopback_dsn,
+    migrated,
+    o6_admin_dsn,
+    owner_engine,
+    require_loopback_session,
+)
 from tools import collect_o6_window as producer
 
 pytestmark = pytest.mark.postgres
@@ -20,12 +30,13 @@ pytestmark = pytest.mark.postgres
 def bound_reader(access, owner_engine, monkeypatch):
     command, reader = access
     login = reader.url.username
-    dsn = reader.url.set(drivername="postgresql").render_as_string(hide_password=False)
+    dsn = loopback_dsn(reader)
     monkeypatch.setenv("INV_O6_READER_DSN", dsn)
     with owner_engine.begin() as c:
         c.exec_driver_sql(f"GRANT SELECT ON public.alembic_version TO {login}")
         c.exec_driver_sql(f"GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO {login}")
     try:
+        require_loopback_session(dsn)
         yield command, reader
     finally:
         with owner_engine.begin() as c:
@@ -166,6 +177,58 @@ def test_only_authorized_loopback_before_connect(monkeypatch, tmp_path, capsys):
     )
 
 
+def test_fixture_pins_only_names_that_resolve_to_loopback(monkeypatch, tmp_path, capsys):
+    import psycopg
+    from sqlalchemy.engine import make_url
+
+    attempted = []
+    monkeypatch.setattr(psycopg, "connect", lambda **kw: attempted.append(kw))
+    database = "inv_backend_test_" + "0" * 32
+    resolved = {
+        "localhost": ["::1", "127.0.0.1"],
+        "loopback6": ["::1"],
+        "nonlocal": ["192.0.2.7"],
+        "mixed": ["127.0.0.1", "192.0.2.7"],
+    }
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, *a, **k: [(None, None, None, "", (a, 5432)) for a in resolved[host]],
+    )
+
+    class Engine:
+        def __init__(self, host):
+            self.url = make_url(f"postgresql+psycopg://reader:private-marker@{host}:5432/{database}")
+
+    def pinned(host):
+        dsn = loopback_dsn(Engine(host))
+        assert "+psycopg" not in dsn
+        return dsn
+
+    assert pinned("localhost") == f"postgresql://reader:private-marker@127.0.0.1:5432/{database}"
+    assert pinned("loopback6") == f"postgresql://reader:private-marker@[::1]:5432/{database}"
+    assert producer.connection_options(pinned("loopback6"), database)["hostaddr"] == "::1"
+    assert pinned("[::1]") == f"postgresql://reader:private-marker@[::1]:5432/{database}"
+    assert pinned("127.0.0.2").endswith(f"@127.0.0.2:5432/{database}")
+    # A nonlocal or partly nonlocal name, or a nonlocal address, is passed through
+    # untouched and the producer refuses it before any connection is attempted.
+    args = [
+        "capture", "--authorize-disposable-db", database, "--tenant", str(uuid.uuid4()),
+        "--start", "2000-01-01T00:00:00.000000Z", "--end", "2000-01-01T00:00:01.000000Z",
+        "--left", "included", "--label", "case", "--out-dir", str(tmp_path),
+    ]
+    for host in ("nonlocal", "mixed", "192.0.2.7"):
+        dsn = pinned(host)
+        assert f"@{host}:5432/" in dsn
+        monkeypatch.setenv("INV_O6_READER_DSN", dsn)
+        assert producer.main(args) == 2
+    assert (
+        not attempted
+        and not list(tmp_path.iterdir())
+        and "private-marker" not in capsys.readouterr().err
+    )
+
+
 def test_refuses_summary_drift_and_unauthorized_login(
     bound_reader, two_tenants, owner_engine, tmp_path, monkeypatch
 ):
@@ -196,9 +259,7 @@ def test_refuses_summary_drift_and_unauthorized_login(
     finally:
         with owner_engine.begin() as c:
             c.exec_driver_sql(f"ALTER FUNCTION {signature} RESET statement_timeout")
-    monkeypatch.setenv(
-        "INV_O6_READER_DSN",
-        command.url.set(drivername="postgresql").render_as_string(hide_password=False),
-    )
+    # Same numeric loopback as the reader, so the refusal is the login check.
+    monkeypatch.setenv("INV_O6_READER_DSN", loopback_dsn(command))
     assert producer.main(argv) == 2
     assert not list(tmp_path.iterdir())

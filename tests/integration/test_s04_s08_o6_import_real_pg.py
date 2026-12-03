@@ -9,6 +9,7 @@ import pytest
 
 from test_o6_failure_journal import _ten_episode_fixture, access, clock  # noqa: F401
 from test_o6_window_receipt import bound_reader  # noqa: F401
+from o6_loopback_pg import app_engine, database_url, migrated, o6_admin_dsn, owner_engine  # noqa: F401
 from tools import collect_o6_window as producer
 from tools import collect_s04_s08_operational_evidence as collector
 
