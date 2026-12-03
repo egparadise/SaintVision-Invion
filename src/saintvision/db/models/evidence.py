@@ -111,6 +111,15 @@ class OutboxEvent(Base):
         # inv.* namespace, fixed by ADR-004.
         CheckConstraint("event_type LIKE 'inv.%'", name="event_type_namespaced"),
         CheckConstraint("publish_attempts >= 0", name="publish_attempts_non_negative"),
+        # A publish claim is a token plus its time, and exists only on a pending
+        # row (0068): parking, publishing and requeueing all leave no claim.
+        CheckConstraint(
+            "(publish_claim_id IS NULL) = (publish_claimed_at IS NULL)",
+            name="publish_claim_complete",
+        ),
+        CheckConstraint(
+            "publish_claim_id IS NULL OR status = 'pending'", name="publish_claim_pending_only"
+        ),
         Index("ix_outbox_events_status_created_at", "status", "created_at"),
         Index("ix_outbox_events_tenant_id_created_at", "tenant_id", "created_at"),
         # Target of the MLflow mirror delivery-identity foreign keys (0049).
@@ -131,6 +140,12 @@ class OutboxEvent(Base):
     created_at: Mapped[Utc] = mapped_column(server_default=text("now()"))
     published_at: Mapped[Utc | None] = mapped_column(nullable=True)
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: The current publish claim's token (0068). A settlement must present it and
+    #: consumes it; a newer claim or an audited requeue makes an older one stale.
+    publish_claim_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    #: Database time of that claim; another publisher may take the row over
+    #: (with a new token) once the claim lease has passed.
+    publish_claimed_at: Mapped[Utc | None] = mapped_column(nullable=True)
 
 
 class InboxEvent(Base):

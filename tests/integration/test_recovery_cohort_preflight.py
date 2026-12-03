@@ -1,4 +1,4 @@
-"""Dedicated input rows in the hosted disposable schema0067 PostgreSQL fixture."""
+"""Dedicated input rows in the hosted disposable schema0068 PostgreSQL fixture."""
 import sys
 import json
 import os
@@ -224,7 +224,7 @@ def test_cohort_visibility_and_readonly_transaction(request):
         assert before==after
         def checksum(items):
             return hashlib.sha256(json.dumps(items,default=str).encode()).hexdigest()
-        write_receipt("observations.json",dict(fixture="disposable-postgres-schema0067",hiddenChannelCount=hidden,
+        write_receipt("observations.json",dict(fixture="disposable-postgres-schema0068",hiddenChannelCount=hidden,
             hiddenDisposition=hidden_result["code"],hiddenGuard=hidden_result["guard"],
             bindingNegatives=negative_codes,bindingNegativeGuards=negative_guards,
             controlPrivilegeWithdrawnFrom=control_withdrawn,
@@ -324,7 +324,7 @@ def test_provisioned_reader_path_in_private_mount_namespace(request):
         assert host_descriptor.exists()==host_had_descriptor
         after_etc=os.stat("/etc")
         assert (after_etc.st_dev,after_etc.st_ino,after_etc.st_mode)==(host_etc.st_dev,host_etc.st_ino,host_etc.st_mode)
-        write_receipt("provisioned-reader.json",dict(fixture="disposable-postgres-schema0067+private-mount-namespace-/etc",
+        write_receipt("provisioned-reader.json",dict(fixture="disposable-postgres-schema0068+private-mount-namespace-/etc",
             collectorEntry="cp.observe(db,descriptor,out) with binding=None -> cp.provisioned_reader()",
             hostDescriptorPresent=host_had_descriptor,cases=results,activationAllowed=False))
     finally:

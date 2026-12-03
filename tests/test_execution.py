@@ -812,19 +812,29 @@ def test_publish_failures_retry_before_parking(app_sessionmaker, project):
                 )
                 claimed = evidence_service.claim_pending_events(session)
                 assert len(claimed) == 1
-                outbox_id = claimed[0].outbox_id
+                event = claimed[0]
+                outbox_id = event.outbox_id
 
-                evidence_service.mark_publish_failed(
-                    session, outbox_id, error="broker refused", max_attempts=3
+                # Every attempt is its own claim: a failure consumes the token.
+                assert evidence_service.mark_publish_failed(
+                    session,
+                    outbox_id,
+                    claim_id=event.publish_claim_id,
+                    error="broker refused",
+                    max_attempts=3,
                 )
-                assert claimed[0].status == "pending"
-                evidence_service.mark_publish_failed(
-                    session, outbox_id, error="broker refused", max_attempts=3
-                )
-                evidence_service.mark_publish_failed(
-                    session, outbox_id, error="broker refused", max_attempts=3
-                )
-                assert claimed[0].status == "failed"
+                assert event.status == "pending"
+                for _ in range(2):
+                    (event,) = evidence_service.claim_pending_events(session)
+                    assert evidence_service.mark_publish_failed(
+                        session,
+                        outbox_id,
+                        claim_id=event.publish_claim_id,
+                        error="broker refused",
+                        max_attempts=3,
+                    )
+                assert event.status == "failed"
+                assert evidence_service.claim_pending_events(session) == []
 
 
 # --------------------------------------------------------------------------

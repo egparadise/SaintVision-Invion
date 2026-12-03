@@ -129,6 +129,10 @@
     {
       "revision": "0064_model_version_run_fk",
       "expected": "PRESERVED"
+    },
+    {
+      "revision": "0068_outbox_publish_claims",
+      "expected": "PRESERVED"
     }
   ]
 }

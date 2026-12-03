@@ -6,12 +6,14 @@ from datetime import datetime, timezone
 from pathlib import PurePosixPath
 
 API_SOURCE = "96afd799d49717fd40e4ddabd538d82accbe1958"
-# Exact Alembic head of integration/all-agents-unified. The collector refuses every
-# other revision (DATABASE_REVISION_UNKNOWN), including 0068_first_workspace_intent:
-# this unified candidate does not authorize observing a 0068 database. 0068 adds only
-# a writer role, two inv functions and public-schema grants/policies, none of which
-# the queries below read; a 0068 target needs its own reviewed retarget.
-SCHEMA = "0067_audit_reader_revoke"
+# Exact Alembic head of this tree. The collector refuses every other revision
+# (DATABASE_REVISION_UNKNOWN), including 0067_audit_reader_revoke and the separately
+# planned 0068_first_workspace_intent (a writer role, two inv functions and
+# public-schema grants/policies), which still needs its own reviewed retarget.
+# Retargeted from 0067 to 0068_outbox_publish_claims, which only adds two nullable
+# columns and two checks to public.outbox_events; no query below reads that table.
+# This retarget is part of the outbox claim change and is flagged for its review.
+SCHEMA = "0068_outbox_publish_claims"
 
 
 class Hold(ValueError):

@@ -8,10 +8,11 @@ drive the functions with in-process fakes and pin behaviour that no other test
 covers, so the S04-DB O1/O2 prerequisites (publisher, broker, consumer, E1) can
 be built against a known contract.
 
-Publisher settlements accept only a ``pending`` source row: a late or duplicate
-report never regresses a published row, a parked ``failed`` row leaves only
-through the audited O6 disposition, and stored broker errors are redacted
-before truncation.  The PostgreSQL suite repeats these on a real database.
+A publisher settlement must present the row's current publish claim token and
+consumes it in the same UPDATE (0068): a stale, duplicate or superseded report
+changes nothing, a parked ``failed`` row leaves only through the audited O6
+disposition, and stored broker errors are redacted before truncation.  These
+checks pin the statements; the PostgreSQL suites prove their effect.
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ import pytest
 from sqlalchemy.dialects import postgresql
 
 from saintvision.adapters.tracking import MirrorResult
-from saintvision.errors import GRAPH_INVALID_TRANSITION, InvError
+from saintvision.errors import GRAPH_INVALID_TRANSITION, VAL_SCHEMA, InvError
 from saintvision.services import evidence as evidence_service
 from saintvision.services import tracking as tracking_service
 from saintvision.tracking.canonical import canonical_digest
@@ -41,17 +42,15 @@ NOW = dt.datetime(2026, 12, 3, tzinfo=dt.timezone.utc)
 class _RecordingSession:
     """Just enough of a Session for the outbox helpers: no database."""
 
-    def __init__(self, rows=None, scalars=()):
-        self.rows = dict(rows or {})
+    def __init__(self, scalars=(), claim_rows=(), first=None):
         self.calls = []
         self._scalars = list(scalars)
-
-    def get(self, model, key, **options):
-        self.calls.append(("get", model.__name__, key, options))
-        return self.rows.get(key)
+        self._claim_rows = list(claim_rows)
+        self._first = first
 
     def execute(self, statement, params=None):
         self.calls.append(("execute", statement, params))
+        return SimpleNamespace(first=lambda: self._first)
 
     def scalar(self, statement):
         self.calls.append(("scalar", statement))
@@ -59,7 +58,7 @@ class _RecordingSession:
 
     def scalars(self, statement):
         self.calls.append(("scalars", statement))
-        return SimpleNamespace(all=lambda: [])
+        return SimpleNamespace(all=lambda: list(self._claim_rows))
 
     def add(self, row):
         self.calls.append(("add", row))
@@ -70,7 +69,12 @@ class _RecordingSession:
 
 def _row(status="pending", attempts=0):
     return SimpleNamespace(
-        status=status, publish_attempts=attempts, published_at=None, last_error=None
+        status=status,
+        publish_attempts=attempts,
+        published_at=None,
+        last_error=None,
+        publish_claim_id=None,
+        publish_claimed_at=None,
     )
 
 
@@ -172,123 +176,204 @@ def test_core_emits_exactly_three_event_types_none_of_them_inv_run_completed():
 
 # --- publisher helpers ----------------------------------------------------
 
+PG = postgresql.dialect()
 
-def test_claim_is_pending_oldest_first_skip_locked_and_tenant_scoped_only_by_rls():
+
+def _sql(statement):
+    return str(statement.compile(dialect=PG))
+
+
+def _params(statement):
+    return statement.compile(dialect=PG).params
+
+
+def _settlements(session):
+    return [c[1] for c in session.calls if c[0] == "execute"]
+
+
+def test_claim_is_pending_unclaimed_or_lapsed_oldest_first_skip_locked_and_rls_scoped():
     session = _RecordingSession()
-    assert evidence_service.claim_pending_events(session, limit=7) == []
+    assert evidence_service.claim_pending_events(session, limit=7, lease_seconds=45) == []
     (call,) = session.calls
-    sql = str(call[1].compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+    statement = call[1]
+    sql = str(statement.compile(dialect=PG, compile_kwargs={"literal_binds": True}))
     assert "WHERE outbox_events.status = 'pending'" in sql
+    assert re.search(
+        r"AND \(outbox_events\.publish_claim_id IS NULL OR "
+        r"outbox_events\.publish_claimed_at <= clock_timestamp\(\) - ",
+        sql,
+    )
+    assert _params(statement)["publish_claim_lease"] == dt.timedelta(seconds=45)
     assert re.search(r"ORDER BY outbox_events\.created_at\s+LIMIT 7\b", sql)
     assert sql.rstrip().endswith("FOR UPDATE SKIP LOCKED")
+    # A row another transaction changed must not come back with stale attributes.
+    assert statement.get_execution_options().get("populate_existing") is True
     # No tenant predicate: a publisher sees what its session's RLS scope allows.
     assert "tenant_id" not in sql.split("WHERE", 1)[1]
+    # Nothing claimed, so no clock read and nothing written.
+    assert [c[0] for c in session.calls] == ["scalars"]
 
 
-def test_publish_failures_stay_pending_until_the_budget_then_park_with_a_bounded_error():
-    row = _row()
-    session = _RecordingSession({"o1": row})
-    for attempt in (1, 2):
-        assert evidence_service.mark_publish_failed(session, "o1", error="x" * 900, max_attempts=3)
-        assert (row.status, row.publish_attempts) == ("pending", attempt)
-    assert len(row.last_error) == evidence_service.LAST_ERROR_MAX_CHARS == 500
-    assert evidence_service.mark_publish_failed(session, "o1", error="down", max_attempts=3)
-    assert (row.status, row.publish_attempts, row.last_error) == ("failed", 3, "down")
+def test_claim_gives_every_row_its_own_fresh_token_at_database_time():
+    stale = _row()
+    stale.publish_claim_id = "old-token"
+    rows = [_row(), stale]
+    claimed_at = NOW + dt.timedelta(seconds=1)
+    session = _RecordingSession(scalars=[claimed_at], claim_rows=rows)
+    assert evidence_service.claim_pending_events(session) == rows
+    tokens = [row.publish_claim_id for row in rows]
+    assert len(set(tokens)) == 2 and "old-token" not in tokens
+    assert all(re.fullmatch(r"[0-9a-f]{32}", token) for token in tokens)
+    assert [row.publish_claimed_at for row in rows] == [claimed_at, claimed_at]
+    assert [c[0] for c in session.calls] == ["scalars", "scalar", "flush"]
+    assert "clock_timestamp()" in _sql(session.calls[1][1])
 
 
-def test_a_successful_publish_counts_as_an_attempt():
-    row = _row(attempts=2)
-    assert evidence_service.mark_published(_RecordingSession({"o1": row}), "o1", now=NOW)
-    assert (row.status, row.publish_attempts, row.published_at) == ("published", 3, NOW)
-
-
-def test_unknown_outbox_rows_are_ignored_by_both_publish_results():
+def test_claim_default_lease_is_five_minutes():
     session = _RecordingSession()
-    assert evidence_service.mark_published(session, "missing", now=NOW) is False
-    assert evidence_service.mark_publish_failed(session, "missing", error="e") is False
-    assert [c[0] for c in session.calls] == ["get", "get"]
+    evidence_service.claim_pending_events(session)
+    assert _params(session.calls[0][1])["publish_claim_lease"] == dt.timedelta(seconds=300)
+
+
+@pytest.mark.parametrize("lease", [-1, 86_401, True, 1.5, "60", None])
+def test_claim_refuses_an_invalid_lease_before_reading(lease):
+    session = _RecordingSession()
+    with pytest.raises(InvError) as raised:
+        evidence_service.claim_pending_events(session, lease_seconds=lease)
+    assert raised.value.code == VAL_SCHEMA
+    assert session.calls == []
 
 
 @pytest.mark.parametrize(
     "settle",
     [
-        lambda s: evidence_service.mark_published(s, "o1", now=NOW),
-        lambda s: evidence_service.mark_publish_failed(s, "o1", error="e"),
+        lambda s, claim: evidence_service.mark_published(s, "o1", claim_id=claim, now=NOW),
+        lambda s, claim: evidence_service.mark_publish_failed(s, "o1", claim_id=claim, error="e"),
     ],
     ids=["published", "failed"],
 )
-def test_settlements_lock_and_reread_the_row(settle):
-    session = _RecordingSession({"o1": _row()})
-    settle(session)
-    assert session.calls == [
-        ("get", "OutboxEvent", "o1", {"with_for_update": True, "populate_existing": True})
-    ]
+@pytest.mark.parametrize("claim", [None, "", 7])
+def test_a_settlement_without_a_claim_token_is_refused_before_any_sql(settle, claim):
+    # ``publish_claim_id = NULL`` would never match, and ``IS NULL`` would match
+    # every unclaimed row: neither is a settlement of the claim the caller holds.
+    session = _RecordingSession()
+    with pytest.raises(InvError) as raised:
+        settle(session, claim)
+    assert raised.value.code == VAL_SCHEMA
+    assert session.calls == []
 
 
-@pytest.mark.parametrize("attempts", [1, 9])
-def test_a_late_failure_report_cannot_unpublish_a_published_row(attempts):
-    row = _row(status="published", attempts=attempts)
-    row.published_at = NOW
+@pytest.mark.parametrize(
+    "settle",
+    [
+        lambda s: evidence_service.mark_published(s, "o1", claim_id="tok", now=NOW),
+        lambda s: evidence_service.mark_publish_failed(s, "o1", claim_id="tok", error="e"),
+    ],
+    ids=["published", "failed"],
+)
+def test_a_settlement_is_one_update_that_requires_and_consumes_the_current_claim(settle):
+    session = _RecordingSession(first=("o1",))
+    assert settle(session) is True
+    (statement,) = _settlements(session)
+    sql = _sql(statement)
+    params = _params(statement)
+    assert sql.startswith("UPDATE outbox_events SET ")
+    where = sql.split(" WHERE ", 1)[1]
+    assert where == (
+        "outbox_events.outbox_id = %(outbox_id_1)s AND outbox_events.status = %(status_1)s "
+        "AND outbox_events.publish_claim_id = %(publish_claim_id_1)s "
+        "RETURNING outbox_events.outbox_id"
+    )
+    assert (params["outbox_id_1"], params["status_1"], params["publish_claim_id_1"]) == (
+        "o1",
+        "pending",
+        "tok",
+    )
+    # The same statement clears the claim, so the token settles at most once.
+    assert "publish_claim_id=%(publish_claim_id)s" in sql
+    assert "publish_claimed_at=%(publish_claimed_at)s" in sql
+    assert params["publish_claim_id"] is None and params["publish_claimed_at"] is None
+    assert statement.get_execution_options().get("synchronize_session") == "fetch"
+    assert [c[0] for c in session.calls] == ["execute"]
+
+
+def test_a_successful_publish_counts_as_an_attempt_in_sql():
+    session = _RecordingSession(first=("o1",))
+    assert evidence_service.mark_published(session, "o1", claim_id="tok", now=NOW)
+    (statement,) = _settlements(session)
+    sql, params = _sql(statement), _params(statement)
+    assert "status=%(status)s" in sql and params["status"] == "published"
+    assert "published_at=%(published_at)s" in sql and params["published_at"] == NOW
+    assert "publish_attempts=(outbox_events.publish_attempts + %(publish_attempts_1)s)" in sql
+    assert params["publish_attempts_1"] == 1
+
+
+def test_a_failure_counts_an_attempt_and_parks_only_when_the_budget_is_spent():
+    session = _RecordingSession(first=("o1",))
+    assert evidence_service.mark_publish_failed(
+        session, "o1", claim_id="tok", error="down", max_attempts=3
+    )
+    (statement,) = _settlements(session)
+    sql, params = _sql(statement), _params(statement)
     assert (
-        evidence_service.mark_publish_failed(
-            _RecordingSession({"o1": row}), "o1", error="timeout", max_attempts=attempts + 1
-        )
-        is False
+        "status=CASE WHEN (outbox_events.publish_attempts + %(publish_attempts_1)s >= "
+        "%(param_1)s) THEN %(param_2)s ELSE %(param_3)s END" in sql
     )
-    assert (row.status, row.publish_attempts, row.last_error, row.published_at) == (
-        "published",
-        attempts,
-        None,
-        NOW,
-    )
+    assert (params["publish_attempts_1"], params["param_1"]) == (1, 3)
+    assert (params["param_2"], params["param_3"]) == ("failed", "pending")
+    assert "publish_attempts=(outbox_events.publish_attempts + %(publish_attempts_1)s)" in sql
+    assert params["last_error"] == "down"
+    assert "published_at" not in sql
 
 
-def test_a_duplicate_success_report_neither_moves_the_time_nor_counts_an_attempt():
-    row = _row(status="published", attempts=1)
-    row.published_at = NOW
-    later = NOW + dt.timedelta(minutes=5)
-    assert evidence_service.mark_published(_RecordingSession({"o1": row}), "o1", now=later) is False
-    assert (row.status, row.publish_attempts, row.published_at) == ("published", 1, NOW)
+def test_a_long_broker_error_is_bounded():
+    session = _RecordingSession(first=("o1",))
+    evidence_service.mark_publish_failed(session, "o1", claim_id="tok", error="x" * 900)
+    assert len(_params(_settlements(session)[0])["last_error"]) == 500
+    assert evidence_service.LAST_ERROR_MAX_CHARS == 500
+
+
+@pytest.mark.parametrize("status", [None, "pending", "published"])
+def test_a_stale_success_report_changes_nothing_and_returns_false(status):
+    # None: unknown row.  pending: the token was consumed or replaced by a newer
+    # claim or an audited requeue.  published: a duplicate callback.
+    session = _RecordingSession(first=None, scalars=[status])
+    assert evidence_service.mark_published(session, "o1", claim_id="tok", now=NOW) is False
+    assert [c[0] for c in session.calls] == ["execute", "scalar"]
+    assert "SELECT outbox_events.status" in _sql(session.calls[1][1])
+
+
+def test_a_stale_failure_report_changes_nothing_and_returns_false():
+    session = _RecordingSession(first=None)
+    assert (
+        evidence_service.mark_publish_failed(session, "o1", claim_id="tok", error="late") is False
+    )
+    assert [c[0] for c in session.calls] == ["execute"]
 
 
 def test_a_parked_row_cannot_be_marked_published_without_disposition():
-    row = _row(status="failed", attempts=10)
-    row.last_error = "budget spent"
+    session = _RecordingSession(first=None, scalars=["failed"])
     with pytest.raises(InvError) as raised:
-        evidence_service.mark_published(_RecordingSession({"o1": row}), "o1", now=NOW)
+        evidence_service.mark_published(session, "o1", claim_id="tok", now=NOW)
     assert raised.value.code == GRAPH_INVALID_TRANSITION
     assert raised.value.status == 409 and raised.value.retryable is False
     assert "disposition" in str(raised.value)
-    assert (row.status, row.publish_attempts, row.published_at, row.last_error) == (
-        "failed",
-        10,
-        None,
-        "budget spent",
-    )
-
-
-def test_a_failure_report_for_a_parked_row_adds_no_attempt():
-    row = _row(status="failed", attempts=10)
-    row.last_error = "budget spent"
-    assert (
-        evidence_service.mark_publish_failed(_RecordingSession({"o1": row}), "o1", error="again")
-        is False
-    )
-    assert (row.status, row.publish_attempts, row.last_error) == ("failed", 10, "budget spent")
 
 
 def test_a_broker_error_is_redacted_before_it_is_stored():
-    row = _row()
-    assert evidence_service.mark_publish_failed(
-        _RecordingSession({"o1": row}),
+    session = _RecordingSession(first=("o1",))
+    evidence_service.mark_publish_failed(
+        session,
         "o1",
+        claim_id="tok",
         error="publish refused: Authorization: Bearer eyJhbGciOi.secret-part "
         "key=sk-ABCDEFGHIJKLMNOPQRSTUV password=hunter2-broker",
     )
-    assert "eyJhbGciOi" not in row.last_error
-    assert "sk-ABCDEFGHIJKLMNOPQRSTUV" not in row.last_error
-    assert "hunter2-broker" not in row.last_error
-    assert row.last_error.startswith("publish refused: [redacted]")
+    stored = _params(_settlements(session)[0])["last_error"]
+    assert "eyJhbGciOi" not in stored
+    assert "sk-ABCDEFGHIJKLMNOPQRSTUV" not in stored
+    assert "hunter2-broker" not in stored
+    assert stored.startswith("publish refused: [redacted]")
 
 
 def test_redaction_runs_before_truncation_so_a_secret_at_the_boundary_is_removed():
@@ -296,10 +381,37 @@ def test_redaction_runs_before_truncation_so_a_secret_at_the_boundary_is_removed
     # key pattern, so the fragment would be stored.
     secret = "sk-" + "A" * 40
     error = "x" * 489 + " " + secret
-    row = _row()
-    evidence_service.mark_publish_failed(_RecordingSession({"o1": row}), "o1", error=error)
-    assert row.last_error == "x" * 489 + " [redacted]"
-    assert len(row.last_error) == 500 and "sk-" not in row.last_error
+    session = _RecordingSession(first=("o1",))
+    evidence_service.mark_publish_failed(session, "o1", claim_id="tok", error=error)
+    stored = _params(_settlements(session)[0])["last_error"]
+    assert stored == "x" * 489 + " [redacted]"
+    assert len(stored) == 500 and "sk-" not in stored
+
+
+def test_the_model_declares_the_claim_columns_and_checks_of_0068():
+    from saintvision.db.models import OutboxEvent
+
+    table = OutboxEvent.__table__
+    assert table.c.publish_claim_id.nullable and table.c.publish_claimed_at.nullable
+    assert table.c.publish_claim_id.type.length == 64
+    checks = {
+        c.name: str(c.sqltext)
+        for c in table.constraints
+        if c.__class__.__name__ == "CheckConstraint"
+    }
+    assert checks["ck_outbox_events_publish_claim_complete"] == (
+        "(publish_claim_id IS NULL) = (publish_claimed_at IS NULL)"
+    )
+    assert checks["ck_outbox_events_publish_claim_pending_only"] == (
+        "publish_claim_id IS NULL OR status = 'pending'"
+    )
+
+
+def test_requeue_starts_the_new_episode_without_a_claim():
+    source = (ROOT / "src/saintvision/services/evidence.py").read_text(encoding="utf-8")
+    requeue = source.split('if disposition == "requeue":', 1)[1].split("else:", 1)[0]
+    assert "event.publish_claim_id = None" in requeue
+    assert "event.publish_claimed_at = None" in requeue
 
 
 # --- consumers ------------------------------------------------------------

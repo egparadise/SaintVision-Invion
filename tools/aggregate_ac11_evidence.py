@@ -89,7 +89,7 @@ PIN_RE = re.compile(r"^([A-Za-z0-9_.-]+)(?:\[[^\]]+\])?==([^\s;]+)$")
 
 DEFINER_FILES = [
     {"path": "tools/check_definer_functions.py", "blob": "5831f8d8806900146add2e5e7b51b934dced3952"},
-    {"path": "tools/definer-policy.json", "blob": "90683af47d3e4485a700a2b052d7b9010b8fe4f5"},
+    {"path": "tools/definer-policy.json", "blob": "76be649dde2f69258538f57fe1ecd6037d4834bd"},
 ]
 RLS_FILES = [
     {"path": "tools/collect_rls_evidence.py", "blob": "bd14e3d77d57d6d506dc785d376ccb6da4600545"},

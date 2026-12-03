@@ -31,11 +31,11 @@ def alembic_heads():
 
 
 def test_collector_pin_is_the_single_unified_head():
-    assert alembic_heads()==["0067_audit_reader_revoke"]
-    assert common.SCHEMA=="0067_audit_reader_revoke"
+    assert alembic_heads()==["0068_outbox_publish_claims"]
+    assert common.SCHEMA=="0068_outbox_publish_claims"
     assert cp.SCHEMA is common.SCHEMA
 
 
 def test_pin_does_not_name_the_absent_0068_revision():
     assert not (ROOT/"migrations/versions/0068_first_workspace_intent.py").exists()
-    assert "0068" not in common.SCHEMA
+    assert "first_workspace_intent" not in common.SCHEMA

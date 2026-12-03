@@ -16,7 +16,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Final
 
-from sqlalchemy import insert, select, text
+from sqlalchemy import Interval, bindparam, case, func, insert, or_, select, text, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
@@ -181,91 +181,181 @@ def enqueue_event(
     return event_id
 
 
-def claim_pending_events(session: Session, *, limit: int = 100) -> list[OutboxEvent]:
-    """Fetch pending events for a publisher, skipping rows another one holds.
+#: How long a publish claim keeps other publishers off a row.  After it, the row
+#: may be claimed again with a new token, which makes the old one stale.
+DEFAULT_PUBLISH_CLAIM_LEASE_SECONDS: Final = 300
+MAX_PUBLISH_CLAIM_LEASE_SECONDS: Final = 86_400
+
+
+def _publish_claim_lease(lease_seconds: object) -> dt.timedelta:
+    if (
+        isinstance(lease_seconds, bool)
+        or not isinstance(lease_seconds, int)
+        or not 0 <= lease_seconds <= MAX_PUBLISH_CLAIM_LEASE_SECONDS
+    ):
+        raise InvError(
+            VAL_SCHEMA,
+            f"lease_seconds must be an integer from 0 to {MAX_PUBLISH_CLAIM_LEASE_SECONDS}",
+        )
+    return dt.timedelta(seconds=lease_seconds)
+
+
+def claim_pending_events(
+    session: Session,
+    *,
+    limit: int = 100,
+    lease_seconds: int = DEFAULT_PUBLISH_CLAIM_LEASE_SECONDS,
+) -> list[OutboxEvent]:
+    """Claim pending events for a publisher and give each a fresh claim token.
 
     ``FOR UPDATE SKIP LOCKED`` lets several publishers run without either
-    blocking on each other or handing the same row to both.
+    blocking on each other or handing the same row to both.  A row whose
+    current claim is younger than ``lease_seconds`` is left to its holder.
+
+    Every returned event carries a new random ``publish_claim_id`` (and the
+    database time of the claim).  The publisher must present that token to
+    ``mark_published`` / ``mark_publish_failed``.  Claiming again -- once the
+    lease has passed -- replaces the token, so a report from the earlier claim
+    no longer settles anything.  If the claiming transaction rolls back, the
+    token is never stored and the row keeps its previous claim state.
     """
-    return list(
+    lease = _publish_claim_lease(lease_seconds)
+    events = list(
         session.scalars(
             select(OutboxEvent)
             .where(OutboxEvent.status == "pending")
+            .where(
+                or_(
+                    OutboxEvent.publish_claim_id.is_(None),
+                    OutboxEvent.publish_claimed_at
+                    <= func.clock_timestamp()
+                    - bindparam("publish_claim_lease", lease, type_=Interval()),
+                )
+            )
             .order_by(OutboxEvent.created_at)
             .limit(limit)
             .with_for_update(skip_locked=True)
+            .execution_options(populate_existing=True)
         ).all()
     )
+    if not events:
+        return []
+    claimed_at = session.scalar(select(func.clock_timestamp()))
+    for event in events:
+        event.publish_claim_id = uuid.uuid4().hex
+        event.publish_claimed_at = claimed_at
+    session.flush()
+    return events
 
 
 #: Stored broker error text is cut to this many characters after redaction.
 LAST_ERROR_MAX_CHARS: Final = 500
 
 
-def _lock_outbox_for_settlement(session: Session, outbox_id: str) -> OutboxEvent | None:
-    """Row-lock and re-read the event a publisher is settling.
+def _require_claim_id(claim_id: object) -> str:
+    # ``publish_claim_id == None`` would match every unclaimed row, so a missing
+    # token is a caller error rather than a settlement of nothing.
+    if not isinstance(claim_id, str) or not claim_id:
+        raise InvError(VAL_SCHEMA, "a settlement must present the publish claim it settles")
+    return claim_id
 
-    The publisher normally already holds this lock from ``claim_pending_events``
-    in the same transaction.  A settlement arriving in another transaction (a
-    late broker acknowledgement, a retry worker) waits for the holder and then
-    sees the committed status instead of a stale identity-map copy, so it
-    cannot race a concurrent settlement or the O6 disposition command.
+
+def _settle_claimed(
+    session: Session, outbox_id: str, claim_id: str, values: dict[str, Any]
+) -> bool:
+    """Apply ``values`` to the row only while ``claim_id`` is its current claim.
+
+    One ``UPDATE`` both checks and consumes the claim (``publish_claim_id`` is
+    cleared in the same statement), so of two reports carrying the same token
+    exactly one matches: PostgreSQL re-evaluates the predicate on the row a
+    concurrent settlement committed, and that row no longer carries the token.
+    A report that waits on a concurrent claim, settlement or disposition
+    likewise sees the committed row.
     """
-    return session.get(OutboxEvent, outbox_id, with_for_update=True, populate_existing=True)
+    settled = session.execute(
+        update(OutboxEvent)
+        .where(
+            OutboxEvent.outbox_id == outbox_id,
+            OutboxEvent.status == "pending",
+            OutboxEvent.publish_claim_id == claim_id,
+        )
+        .values(**values, publish_claim_id=None, publish_claimed_at=None)
+        .returning(OutboxEvent.outbox_id)
+        .execution_options(synchronize_session="fetch")
+    ).first()
+    return settled is not None
 
 
-def mark_published(session: Session, outbox_id: str, *, now: dt.datetime) -> bool:
-    """Settle a ``pending`` event as published; return whether this call did.
+def mark_published(session: Session, outbox_id: str, *, claim_id: str, now: dt.datetime) -> bool:
+    """Settle the claimed ``pending`` event as published; return whether this call did.
 
-    Only ``pending`` is a valid source state.  A row that is already
-    ``published`` is left alone, so a duplicate or late success report neither
-    moves ``published_at`` nor counts a second attempt.  A ``failed`` row is
-    parked: it leaves that state only through the audited disposition command
-    (O6), so publishing it here is refused.  An unknown row is ignored.
+    The report must carry the row's current claim token, which this consumes.
+    A stale report -- a duplicate callback, a claim another publisher has since
+    replaced, or a claim from before an audited requeue -- changes nothing and
+    returns ``False``, as does a report for an already ``published`` or unknown
+    row.  A parked ``failed`` row leaves that state only through the audited
+    disposition command (O6), so a success report for it is refused.
     """
-    event = _lock_outbox_for_settlement(session, outbox_id)
-    if event is None or event.status == "published":
-        return False
-    if event.status != "pending":
+    _require_claim_id(claim_id)
+    if _settle_claimed(
+        session,
+        outbox_id,
+        claim_id,
+        {
+            "status": "published",
+            "published_at": now,
+            "publish_attempts": OutboxEvent.publish_attempts + 1,
+        },
+    ):
+        return True
+    status = session.scalar(select(OutboxEvent.status).where(OutboxEvent.outbox_id == outbox_id))
+    if status == "failed":
         raise InvError(
             GRAPH_INVALID_TRANSITION,
-            f"a {event.status} outbox event leaves that state only through the audited "
+            "a failed outbox event leaves that state only through the audited "
             "disposition command",
             status=409,
             retryable=False,
             cause_ref=outbox_id,
         )
-    event.status = "published"
-    event.published_at = now
-    event.publish_attempts += 1
-    return True
+    return False
 
 
 def mark_publish_failed(
-    session: Session, outbox_id: str, *, error: str, max_attempts: int = 10
+    session: Session,
+    outbox_id: str,
+    *,
+    claim_id: str,
+    error: str,
+    max_attempts: int = 10,
 ) -> bool:
-    """Record a failed publish attempt; return whether it was recorded.
+    """Record a failed publish attempt for the claimed event; return whether it was recorded.
 
     The row stays ``pending`` until the attempt budget is spent, because a
     transient broker outage should be retried rather than parked. Only then
-    does it become ``failed`` and stop being claimed.
+    does it become ``failed`` and stop being claimed.  Either way the claim
+    token is consumed: the next attempt needs a new claim.
 
-    Only ``pending`` is a valid source state.  A late failure report for a row
-    that is already ``published`` or parked ``failed`` changes nothing: it
-    cannot unpublish a delivered event or add attempts to a parked row whose
-    count the disposition audit records.  An unknown row is ignored.
+    A stale report (see ``mark_published``) changes nothing and returns
+    ``False``.  It cannot unpublish a delivered event, add attempts to a parked
+    row whose count the disposition audit records, or count against the budget
+    of a later claim or a requeued episode.
     """
-    event = _lock_outbox_for_settlement(session, outbox_id)
-    if event is None or event.status != "pending":
-        return False
-    event.publish_attempts += 1
-    # A broker error can echo the payload or a credential back: redact the whole
-    # text first (ADR-014 first pass), then truncate, so a secret cut at the
-    # boundary cannot slip past the patterns.
-    event.last_error = redact_text(error)[0][:LAST_ERROR_MAX_CHARS]
-    if event.publish_attempts >= max_attempts:
-        event.status = "failed"
-    return True
+    _require_claim_id(claim_id)
+    attempts = OutboxEvent.publish_attempts + 1
+    return _settle_claimed(
+        session,
+        outbox_id,
+        claim_id,
+        {
+            "publish_attempts": attempts,
+            # A broker error can echo the payload or a credential back: redact the
+            # whole text first (ADR-014 first pass), then truncate, so a secret cut
+            # at the boundary cannot slip past the patterns.
+            "last_error": redact_text(error)[0][:LAST_ERROR_MAX_CHARS],
+            "status": case((attempts >= max_attempts, "failed"), else_="pending"),
+        },
+    )
 
 
 def already_processed(session: Session, *, consumer: str, event_id: str) -> bool:
@@ -799,6 +889,11 @@ def _dispose_failed_outbox_event_verified(
         event.publish_attempts = 0
         event.last_error = None
         event.published_at = None
+        # A parked row carries no claim (0068 check), and the requeued episode
+        # starts without one: no report issued before this disposition can settle
+        # the row; only a claim taken after it can.
+        event.publish_claim_id = None
+        event.publish_claimed_at = None
         new_status = "pending"
         terminal = False
     else:

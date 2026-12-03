@@ -108,12 +108,16 @@ def _exhaust_publish_retries(
     with app_sessionmaker() as session:
         with session.begin():
             with tenant_scope(session, tenant_id):
-                claimed = evidence_service.claim_pending_events(session, limit=20)
-                assert any(row.outbox_id == outbox_id for row in claimed)
                 for attempt in range(10):
-                    evidence_service.mark_publish_failed(
+                    # Each attempt is its own claim; a failure consumes the token.
+                    claimed = {
+                        row.outbox_id: row
+                        for row in evidence_service.claim_pending_events(session, limit=20)
+                    }
+                    assert evidence_service.mark_publish_failed(
                         session,
                         outbox_id,
+                        claim_id=claimed[outbox_id].publish_claim_id,
                         error=f"attempt {attempt + 1}: {error_secret}",
                         max_attempts=10,
                     )
@@ -796,7 +800,12 @@ def test_real_pg_multi_cycle_requeue_then_requeue_and_requeue_then_discard(
                 claimed = evidence_service.claim_pending_events(session, limit=10)
                 assert [r.outbox_id for r in claimed] == [outbox_r]
                 assert claimed[0].event_id == event_r
-                evidence_service.mark_published(session, outbox_r, now=NOW + dt.timedelta(minutes=8))
+                assert evidence_service.mark_published(
+                    session,
+                    outbox_r,
+                    claim_id=claimed[0].publish_claim_id,
+                    now=NOW + dt.timedelta(minutes=8),
+                )
 
     # Late replay of Cycle 2 after publication returns Cycle 2's recorded 'pending'/0 AND live 'published'!
     with app_sessionmaker() as session:

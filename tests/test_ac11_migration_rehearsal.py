@@ -76,6 +76,8 @@ def test_fixture_manifest_covers_graph_and_routes_all_ten_lossy_revisions_to_res
     # column can never discard one.
     # 0063 likewise refuses while any immutable profile version carries an activation
     # budget; an empty authority extension can be removed without discarding data.
+    # 0068 refuses while any outbox row carries a publish claim and otherwise drops two
+    # columns that are NULL everywhere.
     assert all(
         mapping[key] == "PRESERVED"
         for key in (
@@ -93,6 +95,7 @@ def test_fixture_manifest_covers_graph_and_routes_all_ten_lossy_revisions_to_res
             "0062_data_location_project_scope",
             "0063_build_policy_budgets",
             "0064_model_version_run_fk",
+            "0068_outbox_publish_claims",
         )
     )
     ordered = chain()
@@ -105,7 +108,10 @@ def test_fixture_manifest_covers_graph_and_routes_all_ten_lossy_revisions_to_res
         without_marker = source.replace("irreversible = True", "irreversible = False")
         assert runner.downgrade_body_kind(without_marker) == "reversible"
     last_irreversible = max(index for index, item in enumerate(ordered) if item.irreversible)
-    assert [item.revision for item in ordered[last_irreversible + 1 :]] == []
+    # 0068 is the reversible tail above the security-preserving boundary.
+    assert [item.revision for item in ordered[last_irreversible + 1 :]] == [
+        "0068_outbox_publish_claims"
+    ]
 
 
 @pytest.mark.parametrize(
