@@ -21,6 +21,7 @@ and ``tests/integration/test_model_release_real_pg.py`` to verify:
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from copy import deepcopy
 import datetime as dt
 import json
@@ -28,6 +29,7 @@ import os
 import secrets
 import subprocess
 import sys
+import uuid
 
 import psycopg
 from psycopg.rows import dict_row
@@ -56,6 +58,44 @@ from tools.operational_evidence import input_binding_sha256, normalise_dsn, pars
 pytestmark = pytest.mark.postgres
 
 CODE_SHA = "50c86aee49df3ebc48073e2b64928957166e7591"
+
+
+def _o9_fixture_table_names() -> list[str]:
+    from saintvision.db import models  # noqa: F401  (registers all public tables)
+    from saintvision.db.base import Base
+
+    return [t.name for t in Base.metadata.sorted_tables]
+
+
+def _truncate_o9_fixture_tables(owner_engine, app_engine=None) -> None:
+    """Truncate every ORM-registered public table so O9 tests leave zero rows behind."""
+    if app_engine is not None:
+        app_engine.dispose()
+    tables = _o9_fixture_table_names()
+    with owner_engine.begin() as connection:
+        connection.execute(text(f"TRUNCATE {', '.join(tables)} CASCADE"))
+
+
+@contextmanager
+def _o9_fixture_cleanup(owner_engine, app_engine=None):
+    """Guarantee clean fixture state before and after an O9 real-PG test (success or failure)."""
+    _truncate_o9_fixture_tables(owner_engine, app_engine)
+    try:
+        yield
+    finally:
+        _truncate_o9_fixture_tables(owner_engine, app_engine)
+
+
+@pytest.fixture(autouse=True)
+def clean_tables(app_engine, owner_engine):
+    """Module-local override: truncate all tables on setup AND teardown for every O9 real-PG test.
+
+    The session-shared database is reused by subsequent integration modules (such as
+    ``test_s09_s10_operational_evidence_real_pg.py``) that expect an empty database.
+    Cleaning in ``finally`` ensures neither passing nor failing O9 tests leave rows behind.
+    """
+    with _o9_fixture_cleanup(owner_engine, app_engine):
+        yield
 
 
 def _clean_provenance() -> dict:
@@ -777,3 +817,68 @@ def test_real_pg_actual_service_500_preserves_measured_fail_receipt(
     assert "secret-backend-error-9911" not in md_text
     assert TOKEN not in json_text and TOKEN not in md_text
     assert o9.main(["verify", str(json_path)]) == 1
+
+
+def _nonempty_o9_fixture_tables(owner_engine) -> dict[str, int]:
+    nonempty: dict[str, int] = {}
+    with owner_engine.connect() as conn:
+        for table_name in _o9_fixture_table_names():
+            count = conn.execute(text(f'SELECT count(*) FROM public."{table_name}"')).scalar_one()
+            if count:
+                nonempty[table_name] = int(count)
+    return nonempty
+
+
+def _seed_sample_o9_rows(owner_engine, frozen_now: dt.datetime, project_code: str) -> None:
+    tenant_id = uuid.uuid4()
+    with owner_engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO public.tenants (tenant_id, slug, display_name, created_at) "
+                "VALUES (:t, :s, :d, :n)"
+            ),
+            {"t": tenant_id, "s": f"o9-clean-{uuid.uuid4().hex[:8]}", "d": "O9 Cleanup", "n": frozen_now},
+        )
+        seeded = _seed(conn, tenant_id=tenant_id, now=frozen_now, project_code=project_code, role="operator")
+        conn.execute(
+            text(
+                "INSERT INTO public.audit_events "
+                "(event_id, occurred_at, tenant_id, actor_type, actor_id, action, outcome, "
+                " reason_code, trace_id, target_type, target_id, detail) "
+                "VALUES (:eid, :now, :t, 'user', :u, :act, 'deny', 'AUTH-0030', :tr, 'project', :p, '{}'::jsonb)"
+            ),
+            {
+                "eid": new_id("audit_event"),
+                "now": frozen_now,
+                "t": tenant_id,
+                "u": seeded["user_id"],
+                "act": RELEASE_ACTION,
+                "tr": secrets.token_hex(16),
+                "p": seeded["project_id"],
+            },
+        )
+
+
+def test_real_pg_o9_fixture_teardown_cleans_on_both_success_and_failure(
+    owner_engine, app_engine, frozen_now
+):
+    """O9 fixture teardown must empty every public table on both normal exit and test failure."""
+    # 1) Success path leaves zero rows across all registered public tables.
+    with _o9_fixture_cleanup(owner_engine, app_engine):
+        _seed_sample_o9_rows(owner_engine, frozen_now, project_code="o9-teardown-ok")
+        seeded_counts = _nonempty_o9_fixture_tables(owner_engine)
+        assert seeded_counts.get("tenants", 0) >= 1
+        assert seeded_counts.get("model_versions", 0) >= 1
+        assert seeded_counts.get("audit_events", 0) >= 1
+    assert _nonempty_o9_fixture_tables(owner_engine) == {}
+
+    # 2) Failure path (exception raised mid-test after seeding rows) also leaves zero rows.
+    with pytest.raises(RuntimeError, match="simulated-o9-test-failure"):
+        with _o9_fixture_cleanup(owner_engine, app_engine):
+            _seed_sample_o9_rows(owner_engine, frozen_now, project_code="o9-teardown-fail")
+            seeded_counts = _nonempty_o9_fixture_tables(owner_engine)
+            assert seeded_counts.get("tenants", 0) >= 1
+            assert seeded_counts.get("model_versions", 0) >= 1
+            assert seeded_counts.get("audit_events", 0) >= 1
+            raise RuntimeError("simulated-o9-test-failure")
+    assert _nonempty_o9_fixture_tables(owner_engine) == {}
