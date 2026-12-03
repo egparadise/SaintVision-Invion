@@ -5,6 +5,9 @@ from __future__ import annotations
 from copy import deepcopy
 import datetime as dt
 import json
+import os
+import subprocess
+import sys
 from types import SimpleNamespace
 import uuid
 
@@ -831,3 +834,193 @@ def test_validate_receipt_rejects_pass_claims_extra_keys_and_tampered_verify(tmp
     tampered_path = tmp_path / "tampered.json"
     tampered_path.write_text(json.dumps(tampered), encoding="utf-8")
     assert o9.main(["verify", str(tampered_path)]) == 2
+
+
+def test_cli_bootstraps_control_plane_inv_in_clean_subprocess_without_pythonpath(tmp_path):
+    """Ordinary CLI invocation without PYTHONPATH must resolve both saintvision and inv."""
+    ctx = _pair_user_and_anon()
+    redactor = ctx["redactor"]
+    receipt = o9.build_receipt(
+        captures=ctx["captures"],
+        snapshot=_snapshot(o9.redact_audit_rows(ctx["raw_rows"], redactor=redactor)),
+        provenance=_provenance(),
+        dsn_environment="INV_TEST_DATABASE_URL",
+        probe_window=ctx["probe_window"],
+    )
+    json_path, _md = o9.write_receipt_pair(receipt, tmp_path, "subproc-verify", redactor=redactor)
+
+    clean_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+
+    # 1) Direct script invocation of `verify` without PYTHONPATH.
+    verify_proc = subprocess.run(
+        [sys.executable, "tools/s08_o9_denial_probe_receipt.py", "verify", str(json_path)],
+        cwd=o9.REPO_ROOT,
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert verify_proc.returncode == 3, verify_proc.stderr
+    payload = json.loads(verify_proc.stdout)
+    assert payload["ok"] is True
+    assert payload["o9Status"] == "RECORDED_ONLY"
+    assert payload["probeMatchPassed"] is True
+
+    # 2) Loading the script without PYTHONPATH bootstraps services/control-plane/src so
+    #    lazy runtime dependencies (inv.contracts, inv.errors, inv.identity) succeed.
+    bootstrap_check = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import importlib.util, pathlib, sys; "
+                "p = pathlib.Path('tools/s08_o9_denial_probe_receipt.py').resolve(); "
+                "spec = importlib.util.spec_from_file_location('o9_cli_bootstrap', p); "
+                "mod = importlib.util.module_from_spec(spec); "
+                "sys.modules['o9_cli_bootstrap'] = mod; "
+                "spec.loader.exec_module(mod); "
+                "mod.verify_probe_runtime_dependencies(); "
+                "import inv.contracts, inv.errors, inv.identity; "
+                "print('OK')"
+            ),
+        ],
+        cwd=o9.REPO_ROOT,
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert bootstrap_check.returncode == 0, bootstrap_check.stderr
+    assert bootstrap_check.stdout.strip() == "OK"
+
+
+def test_missing_probe_dependency_returns_redacted_setup_error_before_connect_and_preserves_guard(
+    tmp_path, monkeypatch, capsys
+):
+    """Unavailable probe runtime dependency (e.g. missing inv) must yield a redacted setup error
+    (exit 2, zero files, zero create_engine calls) without publishing MEASURED_FAIL, while still
+    evaluating the pre-connect loopback guard first."""
+    create_calls = []
+
+    def _forbid_connect(*args, **kwargs):
+        create_calls.append((args, kwargs))
+        raise AssertionError("create_engine must not be called when guard or dependency check fails")
+
+    import sqlalchemy
+
+    monkeypatch.setattr(sqlalchemy, "create_engine", _forbid_connect)
+    monkeypatch.setitem(sys.modules, "inv", None)
+    monkeypatch.setitem(sys.modules, "inv.contracts", None)
+    monkeypatch.setenv("INV_O9_DEP_DSN", "postgresql://postgres:secretpw99@127.0.0.1:5432/o9_fixture_01")
+
+    # 1) Pre-connect guard still runs first even when inv is unavailable.
+    monkeypatch.setenv("PGHOSTADDR", "198.51.100.10")
+    rc_guard = o9.main(
+        [
+            "probe",
+            "--disposable-loopback-fixture",
+            "--authorize-fixture-db",
+            "o9_fixture_01",
+            "--dsn-env",
+            "INV_O9_DEP_DSN",
+            "--out-dir",
+            str(tmp_path),
+            "--label",
+            "guard-first",
+        ]
+    )
+    assert rc_guard == 2
+    err_guard = capsys.readouterr().err
+    assert err_guard.strip() == "O9 probe failed: non_loopback_target"
+    assert "198.51.100.10" not in err_guard and "secretpw99" not in err_guard
+    assert create_calls == []
+    assert list(tmp_path.iterdir()) == []
+    monkeypatch.delenv("PGHOSTADDR", raising=False)
+
+    # 2) Valid loopback target with missing inv -> redacted missing_probe_dependency, exit 2, no receipt.
+    rc_dep = o9.main(
+        [
+            "probe",
+            "--disposable-loopback-fixture",
+            "--authorize-fixture-db",
+            "o9_fixture_01",
+            "--dsn-env",
+            "INV_O9_DEP_DSN",
+            "--out-dir",
+            str(tmp_path),
+            "--label",
+            "missing-inv",
+        ]
+    )
+    assert rc_dep == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.strip() == "O9 probe failed: missing_probe_dependency"
+    assert "inv" not in captured.err
+    assert "secretpw99" not in captured.err
+    assert "Traceback" not in captured.err
+    assert create_calls == []
+    assert list(tmp_path.iterdir()) == []
+
+    # 3) Direct Python caller to execute_canonical_disposable_probe also fails before touching engines.
+    with pytest.raises(o9.ProbeDependencyError, match="missing_probe_dependency"):
+        o9.execute_canonical_disposable_probe(
+            owner_engine=None,
+            app_engine=None,
+            tenant_a=uuid.uuid4(),
+            tenant_b=uuid.uuid4(),
+            now=T0,
+            redactor=o9.ProbeRedactor(),
+            provenance=_provenance(),
+            dsn_environment="INV_O9_DEP_DSN",
+            seed_fn=lambda *_a, **_kw: None,
+            observation_fn=lambda *_a, **_kw: None,
+            path_fn=lambda *_a, **_kw: "",
+            declaration={},
+            client_factory=lambda *_a, **_kw: None,
+            release_action=ACTION,
+            token="unused",
+        )
+
+    # 4) Subprocess with inv blocked on sys.meta_path and PYTHONPATH stripped.
+    clean_env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("PYTHONPATH", "PGHOSTADDR", "PGSERVICE", "PGSERVICEFILE")
+    }
+    clean_env["INV_O9_DEP_DSN"] = "postgresql://postgres:secretpw99@127.0.0.1:5432/o9_fixture_01"
+    blocker_script = (
+        "import importlib.util, pathlib, sys\n"
+        "class _BlockInv:\n"
+        "    def find_spec(self, fullname, path, target=None):\n"
+        "        if fullname == 'inv' or fullname.startswith('inv.'):\n"
+        "            raise ModuleNotFoundError(\"No module named 'inv'\")\n"
+        "        return None\n"
+        "sys.meta_path.insert(0, _BlockInv())\n"
+        "p = pathlib.Path('tools/s08_o9_denial_probe_receipt.py').resolve()\n"
+        "spec = importlib.util.spec_from_file_location('o9_blocked', p)\n"
+        "mod = importlib.util.module_from_spec(spec)\n"
+        "sys.modules['o9_blocked'] = mod\n"
+        "spec.loader.exec_module(mod)\n"
+        "rc = mod.main([\n"
+        "    'probe', '--disposable-loopback-fixture',\n"
+        "    '--authorize-fixture-db', 'o9_fixture_01',\n"
+        "    '--dsn-env', 'INV_O9_DEP_DSN',\n"
+        "    '--out-dir', sys.argv[1],\n"
+        "    '--label', 'subproc-missing-inv',\n"
+        "])\n"
+        "raise SystemExit(rc)\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", blocker_script, str(tmp_path)],
+        cwd=o9.REPO_ROOT,
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 2
+    assert proc.stdout == ""
+    assert proc.stderr.strip() == "O9 probe failed: missing_probe_dependency"
+    assert "inv" not in proc.stderr and "Traceback" not in proc.stderr and "secretpw99" not in proc.stderr
+    assert list(tmp_path.iterdir()) == []

@@ -23,7 +23,11 @@ from __future__ import annotations
 
 from copy import deepcopy
 import datetime as dt
+import json
+import os
 import secrets
+import subprocess
+import sys
 
 import psycopg
 from psycopg.rows import dict_row
@@ -535,3 +539,241 @@ def test_real_pg_cli_requires_matching_fixture_db_authorization_and_roundtrips(
         )
         == 2
     )
+
+
+def test_real_pg_ordinary_cli_subprocess_without_pythonpath_matches_and_verifies(
+    database_url, clean_tables, tmp_path
+):
+    """Ordinary documented CLI invocation in a fresh subprocess with PYTHONPATH removed
+    must bootstrap services/control-plane/src, capture all 6 genuine denial matches
+    (RECORDED_ONLY, exit 3), and verify cleanly in a second subprocess without PYTHONPATH."""
+    actual_db = str(make_url(database_url).database)
+    clean_env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("PYTHONPATH", "PGHOSTADDR", "PGSERVICE", "PGSERVICEFILE")
+    }
+    clean_env["INV_O9_SUBPROC_DSN"] = database_url
+
+    prov = o9._collect_provenance_at_root("pytest-clean-check")
+    tree_clean = bool(prov.get("working_tree_clean_status") and prov.get("content_clean_diff"))
+    if os.getenv("CI") and not tree_clean:
+        pytest.fail("CI checkout must be clean for ordinary subprocess CLI verification")
+
+    label = "o9-subproc-ordinary"
+    cli_args = [
+        "probe",
+        "--disposable-loopback-fixture",
+        "--authorize-fixture-db",
+        actual_db,
+        "--dsn-env",
+        "INV_O9_SUBPROC_DSN",
+        "--out-dir",
+        str(tmp_path),
+        "--label",
+        label,
+        "--executor",
+        "pytest-subprocess",
+    ]
+    if tree_clean:
+        cmd = [sys.executable, "tools/s08_o9_denial_probe_receipt.py", *cli_args]
+    else:
+        # Local dirty dev tree fallback: still loads the script directly with zero PYTHONPATH
+        # and zero pre-injected sys.path entries, overriding only provenance cleanliness.
+        wrapper = (
+            "import importlib.util, pathlib, sys\n"
+            "p = pathlib.Path('tools/s08_o9_denial_probe_receipt.py').resolve()\n"
+            "spec = importlib.util.spec_from_file_location('o9_subproc', p)\n"
+            "mod = importlib.util.module_from_spec(spec)\n"
+            "sys.modules['o9_subproc'] = mod\n"
+            "spec.loader.exec_module(mod)\n"
+            "orig = mod._collect_provenance_at_root\n"
+            "def _clean(executor):\n"
+            "    d = orig(executor=executor)\n"
+            "    d['working_tree_clean_status'] = True\n"
+            "    d['content_clean_diff'] = True\n"
+            "    return d\n"
+            "mod._collect_provenance_at_root = _clean\n"
+            "raise SystemExit(mod.main(sys.argv[1:]))\n"
+        )
+        cmd = [sys.executable, "-c", wrapper, *cli_args]
+
+    probe_proc = subprocess.run(
+        cmd,
+        cwd=o9.REPO_ROOT,
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert probe_proc.returncode == 3, f"stdout={probe_proc.stdout!r} stderr={probe_proc.stderr!r}"
+    assert "O9 probe failed" not in probe_proc.stderr
+    assert "Traceback" not in probe_proc.stderr
+    dsn_password = str(make_url(database_url).password or "")
+    if dsn_password:
+        assert dsn_password not in probe_proc.stderr
+    summary = json.loads(probe_proc.stdout)
+    assert summary["verdict"] == "NOT_OBSERVED"
+    assert summary["o9Status"] == "RECORDED_ONLY"
+    assert summary["probeMatchPassed"] is True
+
+    json_path = tmp_path / f"{label}.json"
+    md_path = tmp_path / f"{label}.md"
+    assert json_path.exists() and md_path.exists()
+    receipt = json.loads(json_path.read_text(encoding="utf-8"))
+    metrics = receipt["observations"]["O9"]["metrics"]
+    assert metrics["capturedProbeCount"] == 6
+    assert metrics["matchedProbeCount"] == 6
+    assert metrics["omittedProbeCount"] == 0
+    assert metrics["unexpectedProbeResponseCount"] == 0
+    assert metrics["unrelatedDenialAuditCount"] == 1
+    assert metrics["unrelatedNonDenyAuditCount"] == 1
+
+    verify_proc = subprocess.run(
+        [sys.executable, "tools/s08_o9_denial_probe_receipt.py", "verify", str(json_path)],
+        cwd=o9.REPO_ROOT,
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert verify_proc.returncode == 3, verify_proc.stderr
+    verify_summary = json.loads(verify_proc.stdout)
+    assert verify_summary["ok"] is True
+    assert verify_summary["o9Status"] == "RECORDED_ONLY"
+    assert verify_summary["probeMatchPassed"] is True
+
+
+def test_real_pg_missing_inv_dependency_in_subprocess_yields_redacted_setup_error_and_no_receipt(
+    owner_engine, database_url, clean_tables, tmp_path
+):
+    """When inv is unavailable in a subprocess targeting a real loopback PG fixture, CLI probe
+    must emit a redacted missing_probe_dependency setup error (exit 2), write zero receipts,
+    and make zero DB writes; pre-connect loopback guards still trigger first."""
+    actual_db = str(make_url(database_url).database)
+    dsn_password = str(make_url(database_url).password or "")
+    clean_env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("PYTHONPATH", "PGHOSTADDR", "PGSERVICE", "PGSERVICEFILE")
+    }
+    clean_env["INV_O9_MISSING_INV_DSN"] = database_url
+
+    blocker_script = (
+        "import importlib.util, pathlib, sys\n"
+        "class _BlockInv:\n"
+        "    def find_spec(self, fullname, path, target=None):\n"
+        "        if fullname == 'inv' or fullname.startswith('inv.'):\n"
+        "            raise ModuleNotFoundError(\"No module named 'inv'\")\n"
+        "        return None\n"
+        "sys.meta_path.insert(0, _BlockInv())\n"
+        "p = pathlib.Path('tools/s08_o9_denial_probe_receipt.py').resolve()\n"
+        "spec = importlib.util.spec_from_file_location('o9_missing_inv', p)\n"
+        "mod = importlib.util.module_from_spec(spec)\n"
+        "sys.modules['o9_missing_inv'] = mod\n"
+        "spec.loader.exec_module(mod)\n"
+        "raise SystemExit(mod.main(sys.argv[1:]))\n"
+    )
+    probe_args = [
+        "probe",
+        "--disposable-loopback-fixture",
+        "--authorize-fixture-db",
+        actual_db,
+        "--dsn-env",
+        "INV_O9_MISSING_INV_DSN",
+        "--out-dir",
+        str(tmp_path),
+        "--label",
+        "o9-missing-inv",
+    ]
+
+    # 1) Authorized loopback fixture with inv unavailable -> redacted setup error, zero receipts, zero DB writes.
+    proc = subprocess.run(
+        [sys.executable, "-c", blocker_script, *probe_args],
+        cwd=o9.REPO_ROOT,
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 2
+    assert proc.stdout == ""
+    assert proc.stderr.strip() == "O9 probe failed: missing_probe_dependency"
+    assert "inv" not in proc.stderr
+    assert "Traceback" not in proc.stderr
+    assert "ModuleNotFoundError" not in proc.stderr
+    if dsn_password:
+        assert dsn_password not in proc.stderr
+    assert list(tmp_path.iterdir()) == []
+    with owner_engine.connect() as conn:
+        assert conn.execute(text("SELECT count(*) FROM public.tenants")).scalar_one() == 0
+
+    # 2) Pre-connect guard still wins over missing_probe_dependency when PGHOSTADDR is non-loopback.
+    guard_env = {**clean_env, "PGHOSTADDR": "198.51.100.10"}
+    proc_guard = subprocess.run(
+        [sys.executable, "-c", blocker_script, *probe_args],
+        cwd=o9.REPO_ROOT,
+        env=guard_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_guard.returncode == 2
+    assert proc_guard.stdout == ""
+    assert proc_guard.stderr.strip() == "O9 probe failed: non_loopback_target"
+    assert "198.51.100.10" not in proc_guard.stderr
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_real_pg_actual_service_500_preserves_measured_fail_receipt(
+    owner_engine, app_engine, two_tenants, frozen_now, clean_tables, tmp_path, monkeypatch
+):
+    """When probe runtime dependencies are available, an actual service 500 failure must still
+    be captured and published as a genuine redacted MEASURED_FAIL receipt (exit 1)."""
+    from saintvision.api import app as sv_app
+
+    def _broken_audit_writer(*_args, **_kwargs):
+        raise RuntimeError("simulated audit sink outage: secret-backend-error-9911")
+
+    monkeypatch.setattr(sv_app, "record_denial_out_of_band", _broken_audit_writer)
+
+    tenant_a, tenant_b = two_tenants
+    redactor = o9.ProbeRedactor()
+    receipt = o9.execute_canonical_disposable_probe(
+        owner_engine=owner_engine,
+        app_engine=app_engine,
+        tenant_a=tenant_a,
+        tenant_b=tenant_b,
+        now=frozen_now,
+        redactor=redactor,
+        provenance=_clean_provenance(),
+        dsn_environment="INV_TEST_DATABASE_URL",
+        seed_fn=_seed,
+        observation_fn=_observation,
+        path_fn=_path,
+        declaration=DECLARATION,
+        client_factory=_client,
+        release_action=RELEASE_ACTION,
+        token=TOKEN,
+        include_unrelated_traffic=False,
+    )
+
+    assert receipt["verdict"] == "FAIL"
+    assert receipt["acceptanceClaim"] is False
+    assert receipt["doneEvidence"] is False
+    obs = receipt["observations"]["O9"]
+    assert obs["status"] == "MEASURED_FAIL"
+    assert obs["probeMatchPassed"] is False
+    assert obs["metrics"]["capturedProbeCount"] == 6
+    assert obs["metrics"]["matchedProbeCount"] == 0
+    assert obs["metrics"]["unexpectedProbeResponseCount"] == 6
+    assert all(c["capturedHttpStatus"] == 500 and c["statusMatched"] is False for c in obs["cases"])
+    assert all(c["status"] == "PROBE_INTEGRITY_ERROR" for c in obs["cases"])
+
+    json_path, md_path = o9.write_receipt_pair(receipt, tmp_path, "o9-real-service-500", redactor=redactor)
+    json_text = json_path.read_text(encoding="utf-8")
+    md_text = md_path.read_text(encoding="utf-8")
+    assert "secret-backend-error-9911" not in json_text
+    assert "secret-backend-error-9911" not in md_text
+    assert TOKEN not in json_text and TOKEN not in md_text
+    assert o9.main(["verify", str(json_path)]) == 1

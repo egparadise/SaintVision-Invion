@@ -64,6 +64,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 import datetime as dt
 import hmac
+import importlib
 import ipaddress
 import json
 import os
@@ -75,11 +76,11 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 SRC_ROOT = REPO_ROOT / "src"
-if str(SRC_ROOT) not in sys.path:
-    sys.path.insert(0, str(SRC_ROOT))
+CONTROL_PLANE_SRC_ROOT = REPO_ROOT / "services" / "control-plane" / "src"
+for _bootstrap_path in (REPO_ROOT, CONTROL_PLANE_SRC_ROOT, SRC_ROOT):
+    if _bootstrap_path.is_dir() and str(_bootstrap_path) not in sys.path:
+        sys.path.insert(0, str(_bootstrap_path))
 
 from saintvision import errors as sv_errors  # noqa: E402
 from saintvision.api import problem as sv_problem  # noqa: E402
@@ -328,6 +329,47 @@ class DisposableTargetError(ValueError):
     def __init__(self, category: str, detail: str) -> None:
         super().__init__(detail)
         self.category = category
+
+
+class ProbeDependencyError(RuntimeError):
+    """Raised when a required runtime dependency for probe execution is unavailable."""
+
+    def __init__(self, category: str = "missing_probe_dependency") -> None:
+        super().__init__(category)
+        self.category = category
+
+
+_REQUIRED_PROBE_DEPENDENCIES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("inv", ()),
+    ("inv.contracts", ("catalog", "validate_contract")),
+    ("inv.errors", ("DomainError",)),
+    ("inv.identity", ("AccessTokens", "strict_object")),
+    ("fastapi.testclient", ("TestClient",)),
+    ("sqlalchemy", ("create_engine",)),
+    ("psycopg", ("connect",)),
+)
+
+
+def verify_probe_runtime_dependencies() -> None:
+    """Verify probe runtime dependencies before opening connections or executing probes.
+
+    Prevents missing lazy runtime dependencies (such as ``inv`` or
+    ``jsonschema[format]``) from surfacing as synthetic HTTP 500 responses and
+    publishing spurious ``MEASURED_FAIL`` receipts.
+    """
+    for module_name, attr_names in _REQUIRED_PROBE_DEPENDENCIES:
+        try:
+            module = importlib.import_module(module_name)
+        except Exception as exc:  # noqa: BLE001
+            raise ProbeDependencyError("missing_probe_dependency") from exc
+        for attr_name in attr_names:
+            if not hasattr(module, attr_name):
+                raise ProbeDependencyError("missing_probe_dependency")
+    try:
+        contracts_mod = importlib.import_module("inv.contracts")
+        contracts_mod.catalog()
+    except Exception as exc:  # noqa: BLE001
+        raise ProbeDependencyError("missing_probe_dependency") from exc
 
 
 def iso_precise(value: dt.datetime) -> str:
@@ -1705,6 +1747,8 @@ def execute_canonical_disposable_probe(
     wall clock) records real per-response timestamps in ``probeWindow`` and the
     subsequent read-only ``auditSnapshotWindow``.
     """
+    verify_probe_runtime_dependencies()
+
     from sqlalchemy import text as sa_text
     from saintvision.ids import new_id
 
@@ -2015,25 +2059,32 @@ def main(argv: Sequence[str] | None = None) -> int:
         except DisposableTargetError as err:
             print(f"O9 probe failed: {err.category}", file=sys.stderr)
             return 2
+        except ImportError:
+            print("O9 probe failed: missing_probe_dependency", file=sys.stderr)
+            return 2
 
         if args.label is not None and not LABEL_PATTERN.fullmatch(args.label):
             print("O9 probe failed: invalid_label", file=sys.stderr)
             return 2
 
         try:
-            from sqlalchemy import create_engine, text as sa_text
-            import uuid
+            verify_probe_runtime_dependencies()
 
             tests_root = REPO_ROOT / "tests"
             integration_root = tests_root / "integration"
             for p in (tests_root, integration_root):
-                if str(p) not in sys.path:
+                if p.is_dir() and str(p) not in sys.path:
                     sys.path.insert(0, str(p))
 
-            from db_login import application_test_engine
-            from saintvision.db.partitions import ensure_partitions
-            from test_canonical_denial_audit_real_pg import RELEASE_ACTION, TOKEN, _client
-            from test_model_release_real_pg import DECLARATION, _observation, _path, _seed
+            try:
+                from sqlalchemy import create_engine, text as sa_text
+                import uuid
+                from db_login import application_test_engine
+                from saintvision.db.partitions import ensure_partitions
+                from test_canonical_denial_audit_real_pg import RELEASE_ACTION, TOKEN, _client
+                from test_model_release_real_pg import DECLARATION, _observation, _path, _seed
+            except ImportError as exc:
+                raise ProbeDependencyError("missing_probe_dependency") from exc
 
             owner_engine = create_engine(sqlalchemy_dsn, future=True)
             redactor = ProbeRedactor()
@@ -2086,6 +2137,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             label = args.label or default_label("s08-o9-denial-probe", str(receipt["codeSha"]))
             json_path, md_path = write_receipt_pair(receipt, args.out_dir, label, redactor=redactor)
         except DisposableTargetError as err:
+            print(f"O9 probe failed: {err.category}", file=sys.stderr)
+            return 2
+        except ProbeDependencyError as err:
             print(f"O9 probe failed: {err.category}", file=sys.stderr)
             return 2
         except PermissionError:
