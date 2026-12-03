@@ -24,7 +24,7 @@ Expectations (violations -> exit 1; only judged on what was measured):
      and a result commitment carrying the SAME ``evidence_id`` exist (a completion
      or commitment keyed to another evidence is a violation), and the evidence
      ``outputSha256`` equals the committed storage object's ``content_hash``
-     (which equals the commitment's ``content_hash``);
+     and the commitment envelope's ``outputSha256``;
   C3 a failed run has no success evidence and no result completion;
   C4 every released lease carries a stop receipt or a reservation abort;
   P1 probe stdout/stderr are captured byte-exact (sha256 recorded, exit 0);
@@ -201,9 +201,15 @@ def evaluate_db(db: dict) -> list[dict]:
                     continue
                 c = matching[0]
                 obj = c.get("storage_object") or {}
-                if not e["outputSha256"] or e["outputSha256"] != obj.get("content_hash") or c["content_hash"] != obj.get("content_hash"):
+                # ResultStore.prepare fingerprints the command, object ID and evidence together.
+                # The digest of the output bytes lives in the commitment envelope.
+                object_hash = obj.get("content_hash")
+                if not object_hash or e["outputSha256"] != object_hash:
                     violations.append({"rule": "C2", "run": run_id,
-                                       "detail": f"evidence outputSha256 {str(e['outputSha256'])[:12]}… != committed object hash {str(obj.get('content_hash'))[:12]}…"})
+                                       "detail": f"evidence {e['evidence_id']} outputSha256 differs from the storage object hash or the hash is missing"})
+                elif c.get("envelope_outputSha256") != object_hash:
+                    violations.append({"rule": "C2", "run": run_id,
+                                       "detail": f"commitment for {e['evidence_id']} has a missing or mismatched envelope outputSha256"})
         if state == "failed" and (run["evidence"] or run["completions"]):
             violations.append({"rule": "C3", "run": run_id, "detail": "failed run carries success evidence/completion"})
         for lease in run["leases"]:
