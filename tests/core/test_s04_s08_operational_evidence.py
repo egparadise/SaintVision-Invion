@@ -1287,7 +1287,12 @@ O6_SNAPSHOT = "2026-12-03T01:00:07Z"
 O6_FINISHED = "2026-12-03T01:00:06.100000Z"
 
 
+# The microsecond lower bound is read before the snapshot, in the same second.
+O6_LOWER_BOUND = "2026-12-03T01:00:06.900000Z"
+
+
 def _o6_clock(database):
+    database["snapshotLowerBoundAt"] = O6_LOWER_BOUND
     database["sourceStartedAt"] = O6_SNAPSHOT
     database["sourceFinishedAt"] = "2026-12-03T01:00:08Z"
     return database
@@ -1434,39 +1439,83 @@ def test_o6_binding_flag_must_be_a_json_boolean(include_start, forged, tmp_path)
 @pytest.mark.parametrize(
     "finished,accepted",
     [
-        ("2026-12-03T01:00:06.100000Z", True),
-        ("2026-12-03T01:00:07.000000Z", True),  # equal to the truncated snapshot start
-        ("2026-12-03T01:00:07.999999Z", True),  # still inside the truncated second
-        ("2026-12-03T01:00:08.000000Z", False),  # cannot precede any start in [07, 08)
+        ("2026-12-03T01:00:06.100000Z", True),  # genuine earlier receipt
+        ("2026-12-03T01:00:06.899999Z", True),
+        ("2026-12-03T01:00:06.900000Z", True),  # equality boundary
+        ("2026-12-03T01:00:06.900001Z", False),  # one microsecond after the bound
+        ("2026-12-03T01:00:07.500000Z", False),  # same second as sourceStartedAt
         ("2026-12-03T01:00:30.000000Z", False),
     ],
 )
-def test_o6_receipt_must_finish_before_the_collector_snapshot(finished, accepted, tmp_path):
+def test_o6_receipt_must_finish_by_the_snapshot_lower_bound(finished, accepted, tmp_path):
     database = _o6_database()
     pair = _o6_import(_o6_receipt(database["identity"], finished=finished))
     if not accepted:
-        with pytest.raises(ValueError, match="after the collector snapshot"):
+        with pytest.raises(ValueError, match="after the collector snapshot lower bound"):
             _build_o6(database, pair)
         return
     ev = _build_o6(database, pair)
-    collector.write_evidence(ev, tmp_path / "ok", "ok", o6_import=pair)
+    assert ev["source"]["snapshotLowerBoundAt"] == O6_LOWER_BOUND
+    json_path, md_path = collector.write_evidence(ev, tmp_path / "ok", "ok", o6_import=pair)
+    collector.validate_evidence(json.loads(json_path.read_text(encoding="utf-8")), o6_import=pair)
+    assert f"before the snapshot lower bound {O6_LOWER_BOUND}" in md_path.read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("snapshot", ["2026-12-03T01:00:05Z", "2026-09-29T00:00:00Z"])
-def test_o6_snapshot_relabelled_before_the_receipt_writes_nothing(snapshot, tmp_path):
-    # The review's prior-snapshot case: a real snapshot taken before the receipt existed.
+@pytest.mark.parametrize(
+    "change,match",
+    [
+        ({"snapshotLowerBoundAt": "2026-12-03T01:00:06.000000Z"}, "after the collector snapshot"),
+        ({"snapshotLowerBoundAt": "2026-12-03T01:00:08.000000Z"}, "must precede sourceStartedAt"),
+        ({"snapshotLowerBoundAt": "2026-12-03T01:00:07Z"}, "O6 evidence contract"),
+        ({"snapshotLowerBoundAt": None}, "O6 evidence contract"),
+        ({"sourceStartedAt": "2026-12-03T01:00:05Z"}, "must precede sourceStartedAt"),
+        ("drop", "exactly for an O6 import"),
+    ],
+)
+def test_o6_lower_bound_is_bound_and_checked_without_output(change, match, tmp_path):
     database = _o6_database()
     pair = _o6_import(_o6_receipt(database["identity"]))
     ev = _build_o6(database, pair)
-    ev["source"]["sourceStartedAt"] = snapshot
+    if change == "drop":
+        del ev["source"]["snapshotLowerBoundAt"]
+    else:
+        ev["source"].update(change)
     ev["source"]["inputBindingSha256"] = collector._input_digest(ev)
-    with pytest.raises(ValueError, match="after the collector snapshot"):
+    with pytest.raises(ValueError, match=match):
         collector.validate_evidence(ev, o6_import=pair)
-    with pytest.raises(ValueError, match="after the collector snapshot"):
+    with pytest.raises(ValueError, match=match):
+        collector.write_evidence(ev, tmp_path / "out", "bad", o6_import=pair)
+    assert not (tmp_path / "out").exists()
+
+
+def test_o6_lower_bound_relabel_without_rebinding_is_refused(tmp_path):
+    database = _o6_database()
+    pair = _o6_import(_o6_receipt(database["identity"]))
+    ev = _build_o6(database, pair)
+    ev["source"]["snapshotLowerBoundAt"] = "2026-12-03T01:00:06.950000Z"
+    with pytest.raises(ValueError, match="inputBindingSha256"):
         collector.write_evidence(ev, tmp_path / "out", "bad", o6_import=pair)
     assert not (tmp_path / "out").exists()
     with pytest.raises(ValueError, match="after the collector snapshot"):
-        _build_o6({**database, "sourceStartedAt": snapshot}, pair)
+        _build_o6({**database, "snapshotLowerBoundAt": "2026-12-03T01:00:06.000000Z"}, pair)
+    with pytest.raises(ValueError, match="UTC microsecond"):
+        _build_o6({k: v for k, v in database.items() if k != "snapshotLowerBoundAt"}, pair)
+
+
+@pytest.mark.parametrize("schema", [collector.SCHEMA_VERSION, collector.O8_IMPORT_VERSION])
+def test_lower_bound_is_not_recorded_without_an_o6_import(schema, tmp_path):
+    if schema == collector.SCHEMA_VERSION:
+        ev, kwargs = _evidence(), {}
+    else:
+        pair, db = _o8_import_and_database()
+        ev, kwargs = _build_import(pair, db), {"o8_import": pair}
+    assert "snapshotLowerBoundAt" not in ev["source"] and ev["schemaVersion"] == schema
+    collector.validate_evidence(deepcopy(ev), **kwargs)
+    ev["source"]["snapshotLowerBoundAt"] = O6_LOWER_BOUND
+    ev["source"]["inputBindingSha256"] = collector._input_digest(ev)
+    with pytest.raises(ValueError, match="exactly for an O6 import"):
+        collector.write_evidence(ev, tmp_path / "out", "bad", **kwargs)
+    assert not (tmp_path / "out").exists()
 
 
 def test_o6_and_o8_imports_together_bind_both(tmp_path):

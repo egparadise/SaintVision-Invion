@@ -245,10 +245,140 @@ def test_snapshot_taken_before_the_receipt_is_refused_without_output(
     later = collector.collect_database(database_url)
     evidence = collector.build_evidence(database=later, provenance=_provenance(),
                                         source_env="INV_TEST_DATABASE_URL", o6_import=pair)
-    evidence["source"]["sourceStartedAt"] = prior["sourceStartedAt"]
+    for key in ("snapshotLowerBoundAt", "sourceStartedAt"):
+        evidence["source"][key] = prior[key]
     evidence["source"]["inputBindingSha256"] = collector._input_digest(evidence)
     with pytest.raises(ValueError, match="after the collector snapshot"):
         collector.validate_evidence(evidence, o6_import=pair)
     with pytest.raises(ValueError, match="after the collector snapshot"):
         collector.write_evidence(evidence, tmp_path / "out", "prior", o6_import=pair)
     assert not (tmp_path / "out").exists()
+
+
+# Independent same-second control of the 33030bdf review: a genuine receipt
+# completed after a genuine snapshot inside one serialized second, and the
+# genuine earlier order inside one second.
+def _second_start(owner_engine):
+    import time
+
+    while clock(owner_engine).microsecond > 100000:
+        time.sleep(0.008)
+
+
+def _later_receipt(reader, tenant, owner_engine, out, label):
+    import os
+    import subprocess
+    import sys
+    import time
+    from pathlib import Path
+
+    from sqlalchemy import text
+
+    lo = producer.utc(clock(owner_engine))
+    env = dict(os.environ)
+    root = Path(collector.__file__).resolve().parents[1]
+    with owner_engine.connect() as guard:
+        guard.execute(text("SELECT pg_advisory_xact_lock(hashtextextended('o6:' || :t, 0))"),
+                      {"t": str(tenant)})
+        proc = subprocess.Popen(
+            [sys.executable, str(root / "tools/collect_o6_window.py"), "capture",
+             "--authorize-disposable-db", reader.url.database, "--tenant", str(tenant),
+             "--start", lo, "--end", lo, "--left", "included",
+             "--out-dir", str(out), "--label", label],
+            cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        deadline = time.monotonic() + 30
+        while True:
+            with owner_engine.connect() as monitor:
+                waiting = monitor.execute(text(
+                    "SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND NOT granted"
+                )).scalar_one()
+            if waiting:
+                break
+            assert time.monotonic() < deadline and proc.poll() is None
+            time.sleep(0.01)
+        _second_start(owner_engine)
+        before = clock(owner_engine)
+        snapshot = collector.collect_database(owner_engine.url.render_as_string(hide_password=False))
+        after = clock(owner_engine)
+        guard.rollback()
+    proc.communicate(timeout=30)
+    assert proc.returncode == 3
+    receipt = producer.read_original(out / f"{label}.json")
+    return lo, before, after, snapshot, receipt
+
+
+def test_same_second_later_receipt_is_refused_without_output(
+    bound_reader, owner_engine, two_tenants, tmp_path
+):
+    from test_s08_o8_record_only_real_pg import _provenance
+
+    _, reader = bound_reader
+    tenant = two_tenants[0]
+    for attempt in range(5):
+        lo, before, after, snapshot, receipt = _later_receipt(
+            reader, tenant, owner_engine, tmp_path / "o6", f"later{attempt}")
+        finished = producer.timestamp(receipt["finishedAt"])
+        if before.replace(microsecond=0) == finished.replace(microsecond=0):
+            break
+    else:
+        pytest.fail("could not place both orders inside one second")
+    bound = producer.timestamp(snapshot["snapshotLowerBoundAt"])
+    assert before <= bound < after < finished
+    assert snapshot["sourceStartedAt"] == producer.utc(before)[:19] + "Z"
+    pair = collector.O6Import(receipt, str(tenant), lo, lo, True)
+    with pytest.raises(ValueError, match="after the collector snapshot lower bound"):
+        collector.build_evidence(database=snapshot, provenance=_provenance(),
+                                 source_env="INV_TEST_DATABASE_URL", o6_import=pair)
+    # The same evidence assembled by hand (as 33030bdf would have written it).
+    good = collector.collect_database(owner_engine.url.render_as_string(hide_password=False))
+    evidence = collector.build_evidence(database=good, provenance=_provenance(),
+                                        source_env="INV_TEST_DATABASE_URL", o6_import=pair)
+    for key in ("snapshotLowerBoundAt", "sourceStartedAt", "sourceFinishedAt"):
+        evidence["source"][key] = snapshot[key]
+    evidence["source"]["inputBindingSha256"] = collector._input_digest(evidence)
+    with pytest.raises(ValueError, match="after the collector snapshot lower bound"):
+        collector.validate_evidence(evidence, o6_import=pair)
+    with pytest.raises(ValueError, match="after the collector snapshot lower bound"):
+        collector.write_evidence(evidence, tmp_path / "out", "inverted", o6_import=pair)
+    assert not (tmp_path / "out").exists()
+
+
+def test_same_second_earlier_receipt_is_accepted(bound_reader, owner_engine, two_tenants, tmp_path):
+    from test_s08_o8_record_only_real_pg import _provenance
+
+    _, reader = bound_reader
+    tenant = two_tenants[0]
+    dsn = owner_engine.url.render_as_string(hide_password=False)
+
+    def accept(receipt, snapshot, label):
+        finished = producer.timestamp(receipt["finishedAt"])
+        assert finished <= producer.timestamp(snapshot["snapshotLowerBoundAt"])
+        path, _ = producer.publish(receipt, tmp_path / "o6", label)
+        assert producer.read_original(path) == receipt
+        w = receipt["window"]
+        pair = collector.O6Import(receipt, str(tenant), w["start"], w["end"], True)
+        evidence = collector.build_evidence(database=snapshot, provenance=_provenance(),
+                                            source_env="INV_TEST_DATABASE_URL", o6_import=pair)
+        collector.validate_evidence(evidence, o6_import=pair)
+        json_path, _ = collector.write_evidence(evidence, tmp_path / "out", label, o6_import=pair)
+        stored = json.loads(json_path.read_text(encoding="utf-8"))["source"]
+        assert stored["snapshotLowerBoundAt"] == snapshot["snapshotLowerBoundAt"]
+
+    # Every genuine earlier receipt is accepted; then one inside a single second,
+    # the interval 33030bdf treated as indistinguishable.
+    seen = []
+    for attempt in range(30):
+        lo = producer.utc(clock(owner_engine))
+        receipt = producer.capture(
+            database=reader.url.database, tenant=tenant, start=lo, end=lo, include_start=True
+        )
+        snapshot = collector.collect_database(dsn)
+        same = snapshot["sourceStartedAt"] == receipt["finishedAt"][:19] + "Z"
+        seen.append((receipt["finishedAt"], snapshot["snapshotLowerBoundAt"]))
+        if attempt == 0 or same:
+            accept(receipt, snapshot, f"earlier{attempt}")
+        if same:
+            break
+    else:
+        pytest.fail(f"no genuine earlier receipt inside one second: {seen}")

@@ -19,8 +19,11 @@ write.  The O6 row it yields is record-only: a clean complete window is
 RECORDED_ONLY, an incomplete one NOT_OBSERVED, and any raw transition of a failed
 row by exit time (including rows carried over from before the window and rows
 moved after an audited discard) or an undisposed episode in a complete window
-MEASURED_FAIL.  The receipt must have finished before the collector snapshot
-started on the same database clock.  Operational O6 remains NOT_REGISTERED.
+MEASURED_FAIL.  The receipt must have finished at or before
+``source.snapshotLowerBoundAt``: a microsecond ``clock_timestamp()`` read on the
+collector connection, in its own autocommit statement, before the repeatable
+read transaction that acquires the snapshot begins.  Operational O6 remains
+NOT_REGISTERED.
 
 Everything else remains explicitly NOT_OBSERVED, NOT_REGISTERED or
 BLOCKED_EXTERNAL until its independent input exists.  In particular this tool
@@ -341,7 +344,12 @@ def collect_database(dsn: str, *, window_start: dt.datetime | None = None) -> di
     from psycopg.rows import dict_row
 
     dsn = normalise_dsn(dsn)
-    with psycopg.connect(dsn, row_factory=dict_row) as conn:
+    with psycopg.connect(dsn, row_factory=dict_row, autocommit=True) as conn:
+        # Read on the same database clock before the snapshot exists: this
+        # autocommit statement has returned before the transaction below is
+        # begun, and its first query (the identity read) acquires the snapshot.
+        lower_bound = conn.execute("SELECT clock_timestamp() AS value").fetchone()["value"]
+        conn.autocommit = False
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         conn.execute("SET LOCAL statement_timeout = '30s'")
         identity = _database_identity(conn)
@@ -359,6 +367,7 @@ def collect_database(dsn: str, *, window_start: dt.datetime | None = None) -> di
         conn.rollback()
     return {
         "identity": identity,
+        "snapshotLowerBoundAt": o6.utc(lower_bound),
         "sourceStartedAt": _iso(started_at),
         "sourceFinishedAt": _iso(finished_at),
         "windowStartedAt": _iso(window_start) if window_start else None,
@@ -499,19 +508,24 @@ class O6Import:
         return window
 
     def compare(
-        self, database: dict[str, Any], snapshot_started: str
+        self, database: dict[str, Any], lower_bound: Any
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         window = self.check_receipt()
         receipt = self.receipt
         for key in ("databaseIdentitySha256", "databaseNameSha256", "databaseOid"):
             if receipt["database"][key] != database.get(key):
                 raise ValueError("O6 receipt database differs from collector database")
-        # The CLI reads the receipt before it opens its snapshot, and both
-        # instants come from the same database clock.  sourceStartedAt is
-        # truncated to whole seconds, so the true start lies in [S, S + 1s).
-        started = _producer_timestamp(snapshot_started, "source.sourceStartedAt")
-        if o6.timestamp(receipt["finishedAt"]) >= started + dt.timedelta(seconds=1):
-            raise ValueError("O6 receipt finished after the collector snapshot started")
+        # Both instants are microsecond clock_timestamp() values of the bound
+        # database.  The lower bound precedes snapshot acquisition, so a receipt
+        # completed after it cannot have been read before the snapshot.
+        try:
+            bound = o6.timestamp(lower_bound)
+        except ValueError as exc:
+            raise ValueError(
+                "source.snapshotLowerBoundAt must be a UTC microsecond timestamp"
+            ) from exc
+        if o6.timestamp(receipt["finishedAt"]) > bound:
+            raise ValueError("O6 receipt finished after the collector snapshot lower bound")
         binding = {
             "targetClass": O6_TARGET_CLASS,
             "receiptSha256": input_binding_sha256(receipt),
@@ -542,7 +556,7 @@ def build_evidence(
         observations["O8"], o8_binding = o8_import.compare(database["identity"])
     if o6_import is not None:
         observations["O6"], o6_binding = o6_import.compare(
-            database["identity"], database["sourceStartedAt"]
+            database["identity"], database.get("snapshotLowerBoundAt")
         )
     verdict = _overall_verdict(observations, REQUIRED_OBSERVATIONS)
     collector_sha = collector_sha256(__file__)
@@ -584,6 +598,8 @@ def build_evidence(
         evidence["source"]["o8Import"] = o8_binding
     if o6_binding is not None:
         evidence["source"]["o6Import"] = o6_binding
+        # Only O6 imports carry it; schemas 1.1-1.3 keep their exact shape.
+        evidence["source"]["snapshotLowerBoundAt"] = database["snapshotLowerBoundAt"]
     evidence["source"]["inputBindingSha256"] = _input_digest(evidence)
     validate_evidence(evidence, o8_import=o8_import, o6_import=o6_import)
     return evidence
@@ -793,6 +809,8 @@ def _input_digest(evidence: dict[str, Any]) -> str:
         binding["o8Import"] = source["o8Import"]
     if "o6Import" in source:
         binding["o6Import"] = source["o6Import"]
+    if "snapshotLowerBoundAt" in source:
+        binding["snapshotLowerBoundAt"] = source["snapshotLowerBoundAt"]
     return input_binding_sha256(binding)
 
 
@@ -825,6 +843,14 @@ def validate_evidence(
         expected_schema = LEGACY_SCHEMA_VERSION
     if schema != expected_schema:
         raise ValueError("schemaVersion does not match the bound imports")
+    if ("snapshotLowerBoundAt" in source) != o6_imported:
+        raise ValueError("source.snapshotLowerBoundAt is recorded exactly for an O6 import")
+    if o6_imported:
+        bound = o6.timestamp(source["snapshotLowerBoundAt"])
+        started = _producer_timestamp(source.get("sourceStartedAt"), "source.sourceStartedAt")
+        # sourceStartedAt is sampled after the snapshot and truncated to seconds.
+        if bound >= started + dt.timedelta(seconds=1):
+            raise ValueError("source.snapshotLowerBoundAt must precede sourceStartedAt")
     validate_common(
         evidence,
         schema_version=expected_schema,
@@ -847,7 +873,7 @@ def validate_evidence(
         if input_binding_sha256(observations.get("O8")) != input_binding_sha256(row):
             raise ValueError("O8 row differs from the recomputed capture comparison")
     if o6_import is not None:
-        row, binding = o6_import.compare(source["database"], source["sourceStartedAt"])
+        row, binding = o6_import.compare(source["database"], source["snapshotLowerBoundAt"])
         stored = _require_object(source["o6Import"], "source.o6Import")
         window = _require_object(stored.get("window"), "source.o6Import.window")
         if type(window.get("includeStart")) is not bool:
@@ -907,8 +933,9 @@ def render_markdown(evidence: dict[str, Any]) -> str:
         lines.append(
             f"- Disposable O6 window (one bound tenant): {window['start']} .. {window['end']}, "
             f"left endpoint {left}; producer receipt "
-            f"`{source['o6Import']['receiptBindingSha256']}`. Operational O6 remains "
-            f"{O6_OPERATIONAL_STATUS}."
+            f"`{source['o6Import']['receiptBindingSha256']}` finished at "
+            f"{source['o6Import']['observedUntil']}, before the snapshot lower bound "
+            f"{source['snapshotLowerBoundAt']}. Operational O6 remains {O6_OPERATIONAL_STATUS}."
         )
     return "\n".join(lines) + "\n"
 
