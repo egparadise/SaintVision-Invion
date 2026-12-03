@@ -31,7 +31,13 @@ window and its probe window (or the absence of one) are required again, and the
 receipt is revalidated by the reviewed producer, whose committed hash is pinned,
 on build, validate and write.  Its target class, source kind, audit query scope,
 database identity, database name, OID and migration head must equal the
-collector's, and its audit snapshot must precede ``source.snapshotLowerBoundAt``.
+collector's.  Its ``source.auditDatabaseUpperBoundAt`` (producer schema 2: a
+microsecond ``clock_timestamp()`` read on the audit connection after the audit
+rows were fetched) must be strictly earlier than ``source.snapshotLowerBoundAt``
+on the same database clock.  The producer host's audit window is another clock
+and orders nothing here.  A schema 1 receipt is refused: its only database
+time is a whole-second value sampled inside the read, which bounds neither the
+end of the read nor its order against this snapshot.
 The O9 row combines the receipt with the C1 result of this collector's own
 snapshot: a failure of either half is MEASURED_FAIL, a receipt without probes or
 a snapshot without core run attempts is NOT_OBSERVED, and only a matched receipt
@@ -99,8 +105,12 @@ O6_TARGET_CLASS = "disposable_fixture"
 O6_OPERATIONAL_STATUS = "NOT_REGISTERED"
 # Any O9 import (alone or with O6 and/or O8) uses 1.5; 1.1-1.4 never carry one.
 O9_IMPORT_VERSION = "s04-s08-operational-evidence:1.5"
-# sha256 of tools/s08_o9_denial_probe_receipt.py as reviewed at 7dcd3c66.
-REVIEWED_O9_PRODUCER_SHA256 = "ac3a70e596fb714c39f1dd3e90637a3d81734e502e55c2a98a73c8ca0e8730ad"
+# sha256 of tools/s08_o9_denial_probe_receipt.py: the 7dcd3c66 producer plus the
+# schema 2 database-clock upper bound of the audit read.  Receipts of the
+# 7dcd3c66 bytes (ac3a70e5...) are schema 1 and are refused before this check.
+REVIEWED_O9_PRODUCER_SHA256 = "7ea0cb0b0dd6efcd76f1e90446bc5219f345f4f1afdb10c49fd8e72251f9093e"
+O9_RECEIPT_SCHEMA = "s08-o9-denial-probe-receipt:2"
+O9_LEGACY_RECEIPT_SCHEMA = "s08-o9-denial-probe-receipt:1"
 O9_PRODUCER_MODULE = "tools.s08_o9_denial_probe_receipt"
 O9_TARGET_CLASS = "disposable_fixture"
 O9_SOURCE_KIND = "postgresql-o9-denial-probe-disposable-loopback"
@@ -664,6 +674,15 @@ class O9Import:
         except Exception as exc:
             raise ValueError("O9 receipt failed producer revalidation") from exc
         receipt = self.receipt
+        if receipt["schemaVersion"] == O9_LEGACY_RECEIPT_SCHEMA:
+            raise ValueError(
+                "O9 receipt schema 1 has no database-clock upper bound for its audit read: "
+                "its observedAt is a whole second sampled before the read finished and its "
+                "audit window is the producer host's clock, so its order against the "
+                "collector snapshot cannot be established"
+            )
+        if receipt["schemaVersion"] != O9_RECEIPT_SCHEMA:
+            raise ValueError("O9 receipt schema is not the reviewed producer schema")
         if receipt["provenance"]["collectorSha256"] != REVIEWED_O9_PRODUCER_SHA256:
             raise ValueError("O9 receipt was not produced by the reviewed producer")
         if receipt["criteria"] != {
@@ -708,13 +727,17 @@ class O9Import:
             raise ValueError(
                 "source.snapshotLowerBoundAt must be a UTC microsecond timestamp"
             ) from exc
-        # The audit window is the producer host's clock; observedAt is the bound
-        # database's clock_timestamp() inside the audit read, truncated down to a
-        # second.  Both must precede the collector snapshot's lower bound.
-        audit_finished = o6.timestamp(windows["auditSnapshotWindow"]["finishedAt"])
-        observed = parse_timestamp(probed["observedAt"])
-        if audit_finished > bound or observed is None or observed > bound:
-            raise ValueError("O9 audit snapshot finished after the collector snapshot lower bound")
+        # Both are microsecond clock_timestamp() values of the bound database:
+        # the upper bound was read after the audit rows were fetched, the lower
+        # bound before this collector's snapshot was acquired.  Only a strictly
+        # earlier upper bound orders the audit read before the snapshot; the
+        # host-clock audit window is not compared, because it is another clock.
+        upper = o6.timestamp(receipt["source"]["auditDatabaseUpperBoundAt"])
+        if upper >= bound:
+            raise ValueError(
+                "O9 audit read did not finish before the collector snapshot lower bound "
+                "on the database clock"
+            )
         binding = {
             "targetClass": O9_TARGET_CLASS,
             "sourceKind": O9_SOURCE_KIND,
@@ -726,6 +749,7 @@ class O9Import:
             "probeWindow": windows["probeWindow"],
             "auditSnapshotWindow": windows["auditSnapshotWindow"],
             "auditObservedAt": probed["observedAt"],
+            "auditDatabaseUpperBoundAt": receipt["source"]["auditDatabaseUpperBoundAt"],
         }
         return o9_outcome(receipt["observations"]["O9"], c1_row), binding
 
@@ -1171,8 +1195,10 @@ def render_markdown(evidence: dict[str, Any]) -> str:
         audit = o9["auditSnapshotWindow"]
         lines.append(
             f"- Disposable O9 probe window: {span}; audit snapshot {audit['startedAt']} .. "
-            f"{audit['finishedAt']}; producer receipt `{o9['receiptBindingSha256']}`, before "
-            f"the snapshot lower bound {source['snapshotLowerBoundAt']}. C1 is taken from "
+            f"{audit['finishedAt']} (producer host clock); audit read finished by "
+            f"{o9['auditDatabaseUpperBoundAt']} on the database clock, before the snapshot "
+            f"lower bound {source['snapshotLowerBoundAt']}; producer receipt "
+            f"`{o9['receiptBindingSha256']}`. C1 is taken from "
             f"this snapshot. Operational O9 remains {O9_OPERATIONAL_STATUS}."
         )
     return "\n".join(lines) + "\n"

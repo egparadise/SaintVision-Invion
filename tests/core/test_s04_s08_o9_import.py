@@ -34,7 +34,7 @@ C1 = {
 }
 
 
-def _receipt(kind="matched", identity=None, *, observed_at=None):
+def _receipt(kind="matched", identity=None, *, observed_at=None, upper=None, audit_window=None):
     """A producer receipt: matched (RECORDED_ONLY), failed (one omission) or empty."""
     ctx = o9t._pair_user_and_anon()
     rows, captures, window = ctx["raw_rows"], ctx["captures"], ctx["probe_window"]
@@ -48,6 +48,10 @@ def _receipt(kind="matched", identity=None, *, observed_at=None):
             snapshot["database"][key] = identity[key]
     if observed_at is not None:
         snapshot["database"]["observedAt"] = observed_at
+    if upper is not None:
+        snapshot["auditDatabaseUpperBoundAt"] = upper
+    if audit_window is not None:
+        snapshot["auditSnapshotWindow"] = {"startedAt": audit_window[0], "finishedAt": audit_window[1]}
     return o9.build_receipt(
         captures=captures,
         snapshot=snapshot,
@@ -323,9 +327,10 @@ TAMPER = {
     "lower-bound-early": (
         "clean",
         lambda ev, pair: (_redigest(ev), pair)
-        if ev["source"].update(snapshotLowerBoundAt="2026-10-01T12:00:01.400000Z") is None
+        # Same second as the receipt's database upper bound (12:00:01.600000).
+        if ev["source"].update(snapshotLowerBoundAt="2026-10-01T12:00:01.500000Z") is None
         else None,
-        "after the collector snapshot lower bound",
+        "did not finish before the collector snapshot lower bound",
     ),
 }
 
@@ -363,7 +368,7 @@ UNBINDABLE = {
         lambda database: database.update(
             snapshotLowerBoundAt="2026-10-01T12:00:01.400000Z", sourceStartedAt="2026-10-01T12:00:01Z"
         ),
-        "after the collector snapshot lower bound",
+        "did not finish before the collector snapshot lower bound",
     ),
     "lower-bound-not-microsecond": (
         lambda database: database.update(snapshotLowerBoundAt="2026-10-01T12:00:02Z"),
@@ -388,13 +393,110 @@ def test_unbindable_receipts_are_refused_at_build(case):
         _build(database, pair)
 
 
-def test_audit_read_observed_on_the_database_clock_must_precede_the_lower_bound():
+# The collector lower bound is 12:00:02.400000 on the database clock.  The
+# receipt's host-clock audit window and whole-second observedAt never decide
+# the order; only its microsecond database upper bound does.
+CHRONOLOGY = {
+    # A read finishing later in the same second as the lower bound.
+    "same-second-later": ("2026-10-01T12:00:02.450000Z", None, False),
+    "same-microsecond": (O9_LOWER_BOUND, None, False),
+    "earlier": ("2026-10-01T12:00:02.399999Z", None, True),
+    # The review control: the host clock one second behind makes the host
+    # window end before the lower bound although the database read was later.
+    "host-behind-later": (
+        "2026-10-01T12:00:02.450000Z",
+        ("2026-10-01T12:00:01.300000Z", "2026-10-01T12:00:01.450000Z"),
+        False,
+    ),
+    # The host clock an hour ahead: the host window ends after the lower bound
+    # although the database read finished before it.
+    "host-ahead-earlier": (
+        "2026-10-01T12:00:02.300000Z",
+        ("2026-10-01T13:00:02.200000Z", "2026-10-01T13:00:02.350000Z"),
+        True,
+    ),
+}
+
+
+@pytest.mark.parametrize("case", sorted(CHRONOLOGY))
+def test_database_clock_alone_orders_the_audit_read_before_the_snapshot(case, tmp_path):
+    upper, host, accepted = CHRONOLOGY[case]
     database = _database()
-    late = _receipt("matched", database["identity"], observed_at="2026-10-01T12:00:03Z")
-    with pytest.raises(ValueError, match="after the collector snapshot lower bound"):
-        _build(database, _import(late))
-    on_time = _receipt("matched", database["identity"], observed_at="2026-10-01T12:00:02Z")
-    assert _build(database, _import(on_time))["observations"]["O9"]["status"] == "RECORDED_ONLY"
+    receipt = _receipt(
+        "matched", database["identity"], observed_at="2026-10-01T12:00:02Z", upper=upper,
+        audit_window=host,
+    )
+    pair = _import(receipt)
+    if accepted:
+        ev = _build(database, pair)
+        assert ev["source"]["o9Import"]["auditDatabaseUpperBoundAt"] == upper
+        collector.validate_evidence(deepcopy(ev), o9_import=pair)
+        json_path, markdown_path = collector.write_evidence(ev, tmp_path / "out", "ok", o9_import=pair)
+        assert upper in markdown_path.read_text(encoding="utf-8")
+        assert json.loads(json_path.read_text(encoding="utf-8")) == ev
+        return
+    with pytest.raises(ValueError, match="did not finish before the collector snapshot lower bound"):
+        _build(database, pair)
+    # Independent reassembly: evidence built against a genuinely later
+    # snapshot, then relabelled with the earlier lower bound, is refused by
+    # validate and write before anything is published.
+    later = _o9_clock(base._database(c1=deepcopy(C1["clean"])))
+    later.update(
+        snapshotLowerBoundAt="2026-10-01T12:00:02.900000Z",
+        sourceStartedAt="2026-10-01T12:00:02Z",
+    )
+    ev = _build(later, pair)
+    ev["source"]["snapshotLowerBoundAt"] = O9_LOWER_BOUND
+    _redigest(ev)
+    for entry in (collector.validate_evidence, collector.write_evidence):
+        with pytest.raises(ValueError, match="did not finish before the collector snapshot"):
+            if entry is collector.validate_evidence:
+                entry(deepcopy(ev), o9_import=pair)
+            else:
+                entry(deepcopy(ev), tmp_path / "out", "bad", o9_import=pair)
+    assert not (tmp_path / "out").exists()
+
+
+def _legacy(receipt):
+    """The same receipt as the 7dcd3c66 producer wrote it: schema 1, no upper bound."""
+    legacy = deepcopy(receipt)
+    legacy["schemaVersion"] = o9.LEGACY_SCHEMA_VERSION
+    del legacy["source"]["auditDatabaseUpperBoundAt"]
+    legacy["provenance"]["collectorSha256"] = (
+        "ac3a70e596fb714c39f1dd3e90637a3d81734e502e55c2a98a73c8ca0e8730ad"
+    )
+    return o9t._rebind(legacy)
+
+
+def test_schema_1_receipts_verify_but_are_never_ordered_by_the_importer(tmp_path, monkeypatch):
+    database = _database()
+    legacy = _legacy(_receipt("matched", database["identity"]))
+    o9.validate_receipt(legacy)  # still verifiable by the producer
+    pair = _import(legacy)
+    with pytest.raises(ValueError, match="schema 1 has no database-clock upper bound"):
+        pair.check_receipt()
+    with pytest.raises(ValueError, match="schema 1 has no database-clock upper bound"):
+        _build(database, pair)
+    # Even with a lower bound a full second after observedAt and the host
+    # window, nothing about the end of the read is attributed to schema 1.
+    database["snapshotLowerBoundAt"] = "2026-10-01T12:00:02.999999Z"
+    with pytest.raises(ValueError, match="schema 1 has no database-clock upper bound"):
+        _build(database, pair)
+    # A current receipt relabelled schema 1 while keeping the bound is refused
+    # by the producer itself.
+    relabelled = deepcopy(_receipt("matched", database["identity"]))
+    relabelled["schemaVersion"] = o9.LEGACY_SCHEMA_VERSION
+    with pytest.raises(ValueError, match="failed producer revalidation"):
+        _import(o9t._rebind(relabelled)).check_receipt()
+    # The normal CLI refuses it before reading the database.
+    monkeypatch.setenv("INV_TEST_DATABASE_URL", "fixture")
+    monkeypatch.setattr(collector, "_collect_provenance_at_root", lambda _: base._provenance())
+    monkeypatch.setattr(
+        collector, "collect_database", lambda *a, **k: pytest.fail("schema 1 read the database")
+    )
+    path = _write_receipt(tmp_path, legacy)
+    assert collector.main(_cli_argv(tmp_path, path, legacy)) == 2
+    assert not (tmp_path / "out").exists()
 
 
 RECEIPT_REFUSALS = {

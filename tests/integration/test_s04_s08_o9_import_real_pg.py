@@ -1,10 +1,22 @@
 """Real PostgreSQL: the S04/S08 collector imports one original disposable O9 receipt.
 
-The receipt comes from the reviewed producer's canonical disposable probe on
-the session's own loopback test database.  The collector then reads the same
-database through its normal CLI.  C1 is taken from the collector's snapshot:
-the canonical probe seeds no ``run_attempts``, so without extra rows the C1
-half is not exercised.  Operational O9 stays NOT_REGISTERED in every case.
+The receipt comes from the reviewed producer's canonical disposable probe,
+called directly on the session's disposable test database; the standalone
+CLI's loopback peer guard is not exercised here and none of these cases claims
+loopback collection.  The collector then reads the same database through its
+normal CLI.  C1 is taken from the collector's snapshot: the canonical probe
+seeds no ``run_attempts``, so without extra rows the C1 half is not exercised.
+Operational O9 stays NOT_REGISTERED in every case.
+
+Only ``test_o9_import_with_o8_and_o6_imports`` needs a runner-local PostgreSQL
+reached by a numeric loopback address: its O6 receipt is captured through the
+O6 producer, which refuses any reader DSN that is not an explicit numeric
+loopback host and port and checks the connected peer.
+
+The chronology controls read the audit snapshot through an independently bound
+reader login (LOGIN BYPASSRLS, SELECT on ``public.audit_events`` and
+``public.alembic_version``, EXECUTE on ``pg_control_system()``), so the owner
+connection must be allowed to create such a role.
 """
 
 from __future__ import annotations
@@ -15,13 +27,17 @@ import json
 import uuid
 
 import pytest
+import psycopg
+from psycopg.rows import dict_row
 from sqlalchemy import text
+from sqlalchemy.engine import make_url
 
 from saintvision.ids import new_id
 from test_canonical_denial_audit_real_pg import RELEASE_ACTION, TOKEN, _client
 from test_model_release_real_pg import DECLARATION, _observation, _path, _seed
 from tools import collect_s04_s08_operational_evidence as collector
 from tools import s08_o9_denial_probe_receipt as o9
+from tools.operational_evidence import normalise_dsn
 
 pytestmark = pytest.mark.postgres
 
@@ -332,6 +348,122 @@ def test_o9_import_with_o8_and_o6_imports(
     ):
         with pytest.raises(ValueError):
             collector.validate_evidence(evidence, **kwargs)
+
+
+@pytest.fixture
+def independent_reader(owner_engine, database_url):
+    """A dedicated audit-reader login, bound only for this test and dropped after it."""
+    login = "o9_reader_" + uuid.uuid4().hex[:16]
+    password = uuid.uuid4().hex
+    with owner_engine.begin() as c:
+        c.exec_driver_sql(f"CREATE ROLE {login} LOGIN BYPASSRLS PASSWORD '{password}'")
+        c.exec_driver_sql(
+            f'GRANT CONNECT ON DATABASE "{make_url(database_url).database}" TO {login}'
+        )
+        c.exec_driver_sql(f"GRANT USAGE ON SCHEMA public TO {login}")
+        c.exec_driver_sql(f"GRANT SELECT ON public.audit_events, public.alembic_version TO {login}")
+        c.exec_driver_sql(f"GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO {login}")
+    url = make_url(database_url).set(username=login, password=password)
+    try:
+        yield normalise_dsn(url.render_as_string(hide_password=False))
+    finally:
+        with owner_engine.begin() as c:
+            c.exec_driver_sql(f"DROP OWNED BY {login}")
+            c.exec_driver_sql(f"DROP ROLE {login}")
+
+
+def _db_now(owner_engine):
+    with owner_engine.connect() as c:
+        return c.execute(text("SELECT clock_timestamp()")).scalar()
+
+
+def _audit_read(reader_dsn, host_offset):
+    """One audit snapshot through the independent reader, with a skewed host clock."""
+    skewed = lambda: dt.datetime.now(dt.timezone.utc) + host_offset  # noqa: E731
+    with psycopg.connect(reader_dsn, row_factory=dict_row) as conn:
+        snapshot = o9.read_audit_snapshot(conn, redactor=o9.ProbeRedactor(), wall_clock=skewed)
+    assert snapshot["reader"] == {"isSuperuser": False, "bypassRls": True, "appRoleMember": False}
+    return snapshot
+
+
+def _no_probe_receipt(snapshot):
+    receipt = o9.build_receipt(
+        captures=[], snapshot=snapshot, provenance=_provenance(),
+        dsn_environment="INV_TEST_DATABASE_URL",
+    )
+    window = receipt["source"]["auditSnapshotWindow"]
+    return receipt, collector.O9Import(receipt, window["startedAt"], window["finishedAt"])
+
+
+def _build9(database, pair):
+    from test_s08_o8_record_only_real_pg import _provenance as collector_provenance
+
+    return collector.build_evidence(
+        database=database, provenance=collector_provenance(),
+        source_env="INV_TEST_DATABASE_URL", o9_import=pair,
+    )
+
+
+def test_o9_import_refuses_a_same_second_later_audit_read_with_the_host_clock_behind(
+    owner_engine, independent_reader, database_url, tmp_path
+):
+    # Collector snapshot first, then the audit read in the same database second,
+    # with the producer host clock one second behind: the host window and the
+    # whole-second observedAt both appear to precede the collector lower bound.
+    for _ in range(20):
+        while _db_now(owner_engine).microsecond > 300_000:
+            pass
+        early = collector.collect_database(database_url)
+        snapshot = _audit_read(independent_reader, -dt.timedelta(seconds=1))
+        bound = early["snapshotLowerBoundAt"]
+        upper = snapshot["auditDatabaseUpperBoundAt"]
+        if upper[:19] == bound[:19] and snapshot["database"]["observedAt"] == bound[:19] + "Z":
+            break
+    else:
+        pytest.fail("could not place the audit read in the collector's lower-bound second")
+    assert upper > bound
+    assert snapshot["auditSnapshotWindow"]["finishedAt"] < bound
+    receipt, pair = _no_probe_receipt(snapshot)
+    with pytest.raises(ValueError, match="did not finish before the collector snapshot lower bound"):
+        _build9(early, pair)
+    # Independent reassembly: evidence built against a genuinely later snapshot,
+    # with the earlier snapshot's own fields substituted, is refused by
+    # validate and write before anything is published.
+    later = collector.collect_database(database_url)
+    evidence = _build9(later, pair)
+    for key in ("snapshotLowerBoundAt", "sourceStartedAt", "sourceFinishedAt"):
+        evidence["source"][key] = early[key]
+    evidence["source"]["database"] = early["identity"]
+    evidence["source"]["inputBindingSha256"] = collector._input_digest(evidence)
+    with pytest.raises(ValueError, match="did not finish before the collector snapshot"):
+        collector.validate_evidence(evidence, o9_import=pair)
+    with pytest.raises(ValueError, match="did not finish before the collector snapshot"):
+        collector.write_evidence(evidence, tmp_path / "out", "later", o9_import=pair)
+    assert not (tmp_path / "out").exists()
+
+
+def test_o9_import_accepts_an_earlier_audit_read_with_the_host_clock_ahead(
+    owner_engine, independent_reader, database_url, tmp_path, monkeypatch
+):
+    # Host clock an hour ahead: its audit window ends after the collector lower
+    # bound, but the database clock orders the read first.
+    snapshot = _audit_read(independent_reader, dt.timedelta(hours=1))
+    receipt, pair = _no_probe_receipt(snapshot)
+    json_path, _ = o9.write_receipt_pair(receipt, tmp_path / "o9", "ahead")
+    window = receipt["source"]["auditSnapshotWindow"]
+    args = ["--o9-receipt", str(json_path), "--o9-audit-start", window["startedAt"],
+            "--o9-audit-end", window["finishedAt"]]
+    code, evidence = _run(database_url, monkeypatch, tmp_path, "ahead", args)
+    assert code == 3
+    bound = evidence["source"]["snapshotLowerBoundAt"]
+    assert receipt["source"]["auditDatabaseUpperBoundAt"] < bound < window["finishedAt"]
+    assert evidence["source"]["o9Import"]["auditDatabaseUpperBoundAt"] == (
+        receipt["source"]["auditDatabaseUpperBoundAt"]
+    )
+    assert evidence["observations"]["O9"]["status"] == "NOT_OBSERVED"
+    assert evidence["observations"]["O9"]["operationalStatus"] == "NOT_REGISTERED"
+    collector.validate_evidence(evidence, o9_import=pair)
+    assert collector.write_evidence(evidence, tmp_path / "again", "ahead", o9_import=pair)
 
 
 # Fixtures shared with the O6 receipt suites (imported for pytest discovery).
