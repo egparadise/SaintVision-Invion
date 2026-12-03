@@ -307,13 +307,15 @@ def run_suite(spec: dict[str, Any], junit_dir: Path, *, python: str = sys.execut
         result["status"] = "invalid-junit"
         return result
     result["counts"], result["outcomes"] = parsed["counts"], parsed["outcomes"]
-    executed = parsed["counts"]["passed"] + parsed["counts"]["failed"] + parsed["counts"]["error"]
-    if executed == 0:
-        result["status"] = "not_run"
-    elif completed.returncode == 0 and not (parsed["counts"]["failed"] or parsed["counts"]["error"]):
-        result["status"] = "complete"
-    else:
+    counts = parsed["counts"]
+    if completed.returncode != 0 or counts["failed"] or counts["error"]:
         result["status"] = "failed"
+    elif counts["passed"]:
+        result["status"] = "complete"
+    elif counts["skipped"]:
+        result["status"] = "not_run"
+    else:
+        result["status"] = "invalid-junit"
     return result
 
 

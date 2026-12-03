@@ -350,6 +350,36 @@ def test_cli_binds_docker_lane_to_requested_case(tmp_path, monkeypatch, target, 
     assert (report["dockerLane"]["status"] == "complete") == (expected == "PASS")
 
 
+@pytest.mark.parametrize(("case_name", "pytest_exit", "status", "verdict"), [
+    ("test_renamed", 4, "failed", "FAIL"),
+    (tool.DOCKER_LANE_TEST, 0, "not_run", "PASS_MEASURED_PARTIAL"),
+])
+def test_cli_distinguishes_missing_docker_node_from_collected_skip(
+        tmp_path, monkeypatch, case_name, pytest_exit, status, verdict):
+    # Use real pytest selection and JUnit output with just the containment module substituted.
+    module = tmp_path / "tests/integration/test_containment.py"
+    module.parent.mkdir(parents=True)
+    module.write_text(f'import pytest\ndef {case_name}():\n    pytest.skip("Docker unavailable")\n',
+                      encoding="utf-8")
+    monkeypatch.setattr(tool, "REPO_ROOT", tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    monkeypatch.setenv("INV_TEST_ADMIN_DSN", "postgresql://localhost/stub")
+    monkeypatch.setattr(tool, "collect_provenance", lambda executor=None: _prov())
+    monkeypatch.setattr(tool, "run_lanes", lambda *args, **kwargs: _lanes(verdict="PASS", db=True, container=True))
+    run_suite = tool.run_suite
+    monkeypatch.setattr(tool, "run_suite", lambda spec, path: run_suite(spec, path) if spec.get("docker") else _suite())
+
+    code = tool.main(["--docker-lane", "--out-dir", str(tmp_path), "--label", "review",
+                      "--junit-dir", str(tmp_path / "junit")])
+    report = json.loads((tmp_path / "review.json").read_text(encoding="utf-8"))
+    lane = report["dockerLane"]
+    assert lane["suite_result"]["exitCode"] == pytest_exit
+    assert lane["suite_result"]["counts"] == {"passed": 0, "failed": 0, "error": 0, "skipped": int(pytest_exit == 0)}
+    assert lane["status"] == status
+    assert report["verdict"] == verdict
+    assert code == tool.EXIT_BY_VERDICT[verdict]
+
+
 # --------------------------------------------------------------------------
 # Real PostgreSQL: one full runner invocation
 # --------------------------------------------------------------------------
