@@ -330,28 +330,106 @@ jobs:
           assert left == [], left
           PY
 
+      # The Actions bash shell runs with -e and -o pipefail, so every command whose non-zero
+      # exit is an expected answer is captured explicitly rather than allowed to end the step:
+      # pg_ctl status 0 = running, 3 = not running; pgrep 0 = match, 1 = no match. Anything
+      # else is an inspection error. cleanup.json is written on every path, including an
+      # unexpected abort, and the step fails whenever it lists an error. The server log stays
+      # on the runner and is removed with the directory; it is never published.
       - name: Stop and remove the runner-local loopback PostgreSQL
         if: ${{ always() && steps.o9pg.outcome != 'skipped' }}
         run: |
-          set -uo pipefail
+          set -euo pipefail
           root="${O9_LOOPBACK_PG_ROOT:-$RUNNER_TEMP/o9-loopback-pg}"
           pgbin=/usr/lib/postgresql/16/bin
-          mkdir -p dist/o9-loopback-pg
-          status=4
+          out=dist/o9-loopback-pg
+          mkdir -p "$out"
+          rm -f "$out/cleanup.json"
+          errors=()
+          data_present=false; status_before=null; stop_rc=null; status_after=null; postmasters=null; root_removed=false
+          receipt() {
+            python - "$out/cleanup.json" "$data_present" "$status_before" "$stop_rc" "$status_after" "$postmasters" "$root_removed" "${errors[@]}" <<'PY'
+          import json, sys
+          path, data_present, before, stop, after, postmasters, removed, *errors = sys.argv[1:]
+          num = lambda v: None if v == 'null' else int(v)
+          receipt = {'dataDirectoryPresent': data_present == 'true', 'pgCtlStatusBeforeStop': num(before),
+                     'pgCtlStopExit': num(stop), 'pgCtlStatusAfterStop': num(after),
+                     'postmastersRemaining': num(postmasters), 'rootRemoved': removed == 'true',
+                     'errors': errors, 'ok': not errors}
+          with open(path, 'w', encoding='utf-8') as f:
+              json.dump(receipt, f, indent=2)
+          print(json.dumps(receipt))
+          PY
+          }
+          trap 'rc=$?; if [ ! -s "$out/cleanup.json" ]; then errors+=("cleanup step aborted with exit $rc"); receipt || true; fi' EXIT
+
           if [ -d "$root/data" ]; then
-            "$pgbin/pg_ctl" -D "$root/data" -m fast -w -t 60 stop
-            "$pgbin/pg_ctl" -D "$root/data" status > /dev/null 2>&1
-            status=$?
+            data_present=true
+            if "$pgbin/pg_ctl" -D "$root/data" status > /dev/null 2>&1; then status_before=0; else status_before=$?; fi
+            case "$status_before" in
+              0) if "$pgbin/pg_ctl" -D "$root/data" -m fast -w -t 60 stop; then stop_rc=0; else stop_rc=$?; errors+=("pg_ctl stop exited $stop_rc"); fi ;;
+              3) ;;  # never came up: the start step failed after initdb
+              *) errors+=("pg_ctl status before stop exited $status_before") ;;
+            esac
+            if "$pgbin/pg_ctl" -D "$root/data" status > /dev/null 2>&1; then status_after=0; else status_after=$?; fi
+            case "$status_after" in
+              3) ;;
+              0) errors+=("server still running after stop") ;;
+              *) errors+=("pg_ctl status after stop exited $status_after") ;;
+            esac
           fi
-          if [ -f "$root/postgres.log" ]; then cp "$root/postgres.log" dist/o9-loopback-pg/postgres.log; fi
-          rm -rf "$root"
-          remaining=$(pgrep -f -- "$root/data" | wc -l)
-          printf '{"pgCtlStatusAfterStop": %s, "rootRemoved": %s, "postmastersRemaining": %s}\n' \
-            "$status" "$([ -e "$root" ] && echo false || echo true)" "$remaining" | tee dist/o9-loopback-pg/cleanup.json
-          # pg_ctl status: 3 = not running, 4 = no data directory (initdb never ran).
-          [ "$status" = 3 ] || [ "$status" = 4 ]
-          [ ! -e "$root" ]
-          [ "$remaining" = 0 ]
+          if pids=$(pgrep -f -- "$root/data"); then
+            postmasters=$(printf '%s\n' "$pids" | wc -l)
+            errors+=("$postmasters process(es) still reference the data directory")
+          else
+            pgrep_rc=$?
+            if [ "$pgrep_rc" = 1 ]; then postmasters=0; else errors+=("pgrep exited $pgrep_rc"); fi
+          fi
+          # Never delete the directory under a server that is, or may be, still running.
+          if [ ${#errors[@]} -eq 0 ]; then
+            if rm -rf -- "$root"; then :; else errors+=("rm exited $?"); fi
+          fi
+          if [ -e "$root" ]; then
+            [ ${#errors[@]} -gt 0 ] || errors+=("directory still present after removal")
+          else
+            root_removed=true
+          fi
+          receipt
+          [ ${#errors[@]} -eq 0 ]
+
+      # Only the structured observations and the lane JUnit are published. A failing case can
+      # print its DSN arguments into the JUnit text, and log masking does not reach artifacts,
+      # so credentials are redacted here and any file that still carries the lane password is
+      # deleted before upload and fails the job.
+      - name: Redact the O9 loopback evidence before upload
+        if: ${{ always() && steps.o9pg.outcome != 'skipped' }}
+        run: |
+          python - <<'PY'
+          import os, re
+          from pathlib import Path
+          from urllib.parse import urlsplit
+
+          secret = urlsplit(os.environ.get('INV_O9_LOOPBACK_ADMIN_DSN', '')).password
+          credential = re.compile(r'(postgres(?:ql)?(?:\+\w+)?://[^:/@\s"\'<>]*:)([^@\s"\'<>]*)@')
+          leaked = []
+          for name in ('routing.json', 'cleanup.json', 'o9-loopback-tests.xml'):
+              path = Path('dist/o9-loopback-pg') / name
+              if not path.exists():
+                  continue
+              text = path.read_text(encoding='utf-8', errors='replace')
+              clean = credential.sub(lambda m: m.group(1) + '[redacted]@', text)
+              if secret:
+                  clean = clean.replace(secret, '[redacted]')
+              if clean != text:
+                  path.write_text(clean, encoding='utf-8')
+                  print(f'redacted credentials in {name}')
+              final = path.read_text(encoding='utf-8', errors='replace')
+              residual = [m for m in credential.finditer(final) if m.group(2) != '[redacted]']
+              if (secret and secret in final) or residual:
+                  path.unlink()
+                  leaked.append(name)
+          assert not leaked, f'withheld from upload, credentials survived redaction: {leaked}'
+          PY
 
       - name: Require executed evidence and declared platform skips
         run: |
@@ -463,7 +541,11 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: o9-loopback-pg-${{ matrix.python-version }}-${{ github.sha }}
-          path: dist/o9-loopback-pg/
+          # Explicit files only: no server log and nothing else written under dist/o9-loopback-pg.
+          path: |
+            dist/o9-loopback-pg/routing.json
+            dist/o9-loopback-pg/cleanup.json
+            dist/o9-loopback-pg/o9-loopback-tests.xml
           if-no-files-found: error
           retention-days: 30
 
