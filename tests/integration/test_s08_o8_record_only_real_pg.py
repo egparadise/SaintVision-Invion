@@ -260,20 +260,32 @@ def test_real_pg_wrong_database_and_reversed_endpoints_are_refused(
 def test_real_pg_a_reader_subject_to_rls_cannot_capture_a_partial_set(
     database_url, owner_engine, app_engine, audit_rows
 ):
-    """Completeness: with row_security=off a filtered read raises, not shrinks."""
+    """Completeness: with row_security=off a filtered read raises, not shrinks.
+
+    The reader is given everything else a capture reads, so the only thing that
+    can stop it is the audit_events policy that applies to inv_app's members.
+    """
     login = app_engine.url.username
+    grants = (
+        'GRANT SELECT ON public.audit_events TO "{0}"',
+        'GRANT SELECT ON public.alembic_version TO "{0}"',
+        'GRANT EXECUTE ON FUNCTION pg_control_system() TO "{0}"',
+    )
     with owner_engine.begin() as connection:
-        connection.execute(text(f'GRANT SELECT ON public.audit_events TO "{login}"'))
+        for statement in grants:
+            connection.execute(text(statement.format(login)))
     try:
         dsn = normalise_dsn(app_engine.url.render_as_string(hide_password=False))
-        with pytest.raises(psycopg.Error):
+        with pytest.raises(psycopg.errors.InsufficientPrivilege, match="row-level security"):
             o8.collect_capture(dsn)
         # Control: with row security on, the same reader silently sees no rows.
         with psycopg.connect(dsn) as conn:
             assert conn.execute("SELECT count(*) FROM public.audit_events").fetchone()[0] == 0
     finally:
         with owner_engine.begin() as connection:
-            connection.execute(text(f'REVOKE SELECT ON public.audit_events FROM "{login}"'))
+            for statement in grants:
+                revoke = statement.replace("GRANT", "REVOKE").replace(" TO ", " FROM ")
+                connection.execute(text(revoke.format(login)))
     full = _capture(database_url, "start", "o8-complete")
     assert full["audit"]["rowCount"] == len(audit_rows)
 
