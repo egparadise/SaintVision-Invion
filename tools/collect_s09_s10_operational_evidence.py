@@ -796,8 +796,12 @@ def build_evidence(
         "snapshotSha256": database["identity"]["snapshotSha256"],
         "sourceStartedAt": database["sourceStartedAt"],
         "sourceFinishedAt": database["sourceFinishedAt"],
-        "maxAgeSeconds": (database.get("freshness") or {}).get("maxAgeSeconds"),
-        "o2SampleSeed": (database.get("context") or {}).get("sampleSeed"),
+        # The seed and bound as the receipt records them, so a reader can
+        # recompute the binding.  For every reader-produced summary this equals
+        # the raw value; only a caller-supplied seed or bound that its record
+        # reports as "not recorded" is bound as null.
+        "maxAgeSeconds": observations["O14"].get("maxAgeSeconds"),
+        "o2SampleSeed": observations["O2"].get("sampleSeed"),
     }
     evidence = {
         "schemaVersion": SCHEMA_VERSION,
@@ -1050,7 +1054,155 @@ def _bind_to_evaluator(key: str, observation: Any) -> None:
     )
 
 
-def validate_evidence(evidence: dict[str, Any]) -> None:
+#: The input binding is verified: the recorded digest is the hash of the emitted
+#: fields (and, for a historical receipt, of a seed proven for its writer and
+#: record shape, or of the original seed the caller supplied).
+BINDING_VERIFIED = "VERIFIED"
+#: Accepted for compatibility only: a c517a4c7 receipt whose O2 record omits an
+#: operator-chosen ``--o2-seed`` that the digest hashed.  Nothing in the receipt
+#: can recover that seed, so no bound field of such a receipt is verified until
+#: the original seed is supplied (``original_o2_seed``).  It is never published.
+BINDING_UNVERIFIED_HISTORICAL_SEED = "COMPATIBLE_UNVERIFIED_HISTORICAL_SEED"
+
+#: How each historical schema-1 writer bound the O2 seed, keyed by the sha256 of
+#: its collector source (``provenance.collectorSha256``, LF per .gitattributes).
+#: Any other collector -- the current writer included -- binds exactly the seed
+#: its O2 record emits, or null when the record emits none.
+#:   seedless         c92f1471: the binding has no o2SampleSeed field.
+#:   operator-seed    c517a4c7: --o2-seed (any string, default the registered
+#:                    seed) was hashed; only the pass record repeats it.
+#:   registered-seed  14b133f8, 5f1a2cd1 (= 63123265): the registered seed was
+#:                    hashed; failure and minimum records do not repeat it.
+#: 65f330a8 through 4308cc50 repeat the seed in every record that has one, so
+#: they follow the emitted rule.
+HISTORICAL_SEED_BINDING = {
+    "b6a7da783a4841cd34ce481044a888c199be552a158320ce548f496c7b40e1a3": "seedless",
+    "519916f90db5792713d349372e516552d971fd63548a7a57c712032936377f02": "operator-seed",
+    "ef946406f8f34cbe2b10cc09838b66c6a4f64b3d5b582a943857c8b7b9f51c6a": "registered-seed",
+    "f34bb0b4b8f73ecefe4a36d3a533d106e0ec82abea00d89f91a167fdd1783b0c": "registered-seed",
+}
+
+
+def _o2_seed_shape(o2: dict[str, Any]) -> str:
+    if "sampleSeed" in o2:
+        return "emitted"
+    if o2 == evaluate_context_reproducibility(None):
+        return "not-read"
+    if o2 == evaluate_context_reproducibility({}):
+        return "seed-not-recorded"
+    return "omitted"  # a v1 failure or minimum record that dropped its seed
+
+
+def _seed_bindings(
+    form: str | None, o2: dict[str, Any], original_o2_seed: str | None
+) -> tuple[list[Any], bool]:
+    """Seed values the writer of ``form`` can have hashed for this O2 record.
+
+    Returns the candidates and whether an operator-chosen seed that only the
+    caller can supply is also possible.  Every candidate is tied to the writer
+    and the record shape it was proven for; the current writer has exactly one.
+    """
+
+    shape = _o2_seed_shape(o2)
+    if form == "operator-seed" and original_o2_seed == "":
+        # c517a4c7's evaluator turns an empty seed into the seed-not-recorded
+        # failure before it reads any count, so no other record can follow from
+        # --o2-seed="".  Claiming it for another shape is a contradiction, not
+        # a seed to try.
+        if shape != "seed-not-recorded":
+            raise ValueError(
+                "an empty original --o2-seed can only produce the seed-not-recorded "
+                "O2 failure, not this O2 record"
+            )
+        return [""], False
+    if shape == "emitted":
+        return [o2["sampleSeed"]], False
+    if shape == "not-read" or form is None:
+        return [None], False
+    if shape == "seed-not-recorded":
+        # Reader-shaped builds supplied no seed; c517a4c7's CLI also accepted "".
+        return ([None, ""] if form == "operator-seed" else [None]), False
+    # "omitted": only the writers whose v1 records dropped a hashed seed.
+    if form == "registered-seed":
+        return [O2_SAMPLE_SEED], False
+    if form == "operator-seed":
+        seeds = [O2_SAMPLE_SEED]
+        if original_o2_seed is not None:
+            seeds = [original_o2_seed]
+        return seeds, original_o2_seed is None
+    return [], False
+
+
+def input_binding_status(evidence: dict[str, Any], *, original_o2_seed: str | None = None) -> str:
+    """Recompute ``source.inputBindingSha256`` from the emitted fields.
+
+    Returns ``BINDING_VERIFIED`` or, only for a c517a4c7 record whose hashed
+    operator seed is not in the receipt, ``BINDING_UNVERIFIED_HISTORICAL_SEED``;
+    raises ValueError for any other mismatch.  ``original_o2_seed`` is the
+    independently recorded seed of such a run: with it the digest must match.
+    An empty original seed is accepted only for the seed-not-recorded record,
+    the one record c517a4c7 writes for ``--o2-seed=``.
+    The digest is unkeyed: it detects an inconsistent edit, not a coordinated
+    one that recomputes it.
+    """
+
+    source = evidence.get("source")
+    provenance = evidence.get("provenance")
+    if not isinstance(source, dict) or not isinstance(provenance, dict):
+        raise ValueError("source and provenance must be objects")
+    database = source.get("database")
+    if not isinstance(database, dict):
+        raise ValueError("source.database must be an object")
+    if original_o2_seed is not None and not isinstance(original_o2_seed, str):
+        raise ValueError("original_o2_seed must be the string passed to --o2-seed")
+    observations = evidence["observations"]
+    common = {
+        "codeSha": evidence.get("codeSha"),
+        "collectorSha256": provenance.get("collectorSha256"),
+        "databaseIdentitySha256": database.get("databaseIdentitySha256"),
+        "snapshotSha256": database.get("snapshotSha256"),
+        "sourceStartedAt": source.get("sourceStartedAt"),
+        "sourceFinishedAt": source.get("sourceFinishedAt"),
+        "maxAgeSeconds": observations["O14"].get("maxAgeSeconds"),
+    }
+    recorded = source.get("inputBindingSha256")
+    form = HISTORICAL_SEED_BINDING.get(common["collectorSha256"])
+    if form == "seedless":
+        candidates = [common]
+        unverifiable = False
+    else:
+        seeds, unverifiable = _seed_bindings(form, observations["O2"], original_o2_seed)
+        candidates = [{**common, "o2SampleSeed": seed} for seed in seeds]
+    if any(recorded == input_binding_sha256(binding) for binding in candidates):
+        return BINDING_VERIFIED
+    if unverifiable:
+        return BINDING_UNVERIFIED_HISTORICAL_SEED
+    raise ValueError(
+        "source.inputBindingSha256 does not match the emitted code, collector, "
+        "database, snapshot, time, O14 bound and O2 seed fields"
+    )
+
+
+def write_evidence(
+    evidence: dict[str, Any], out_dir: Path, label: str, *, original_o2_seed: str | None = None
+) -> tuple[Path, Path]:
+    """Publish only a receipt whose input binding is verified, before any file exists."""
+
+    status = validate_evidence(evidence, original_o2_seed=original_o2_seed)
+    if status != BINDING_VERIFIED:
+        raise ValueError(
+            "the input binding is not verified (the original c517a4c7 --o2-seed is "
+            "not in the receipt); publishing requires original_o2_seed"
+        )
+    return write_evidence_pair(evidence, out_dir, label, render_markdown=render_markdown)
+
+
+def validate_evidence(evidence: dict[str, Any], *, original_o2_seed: str | None = None) -> str:
+    """Refuse malformed or inconsistent evidence; return the input-binding status.
+
+    ``BINDING_VERIFIED``, or ``BINDING_UNVERIFIED_HISTORICAL_SEED`` for the one
+    compatibility case described there (see ``input_binding_status``).
+    """
     # Checked before the shared validator reads the containers, so malformed
     # evidence is refused as a defect, not a crash.
     if not isinstance(evidence, dict):
@@ -1088,10 +1240,14 @@ def validate_evidence(evidence: dict[str, Any]) -> None:
     for key in ("O3", "O5", "O9", "O10", "O13"):
         if observations[key]["status"] != "BLOCKED_EXTERNAL":
             raise ValueError(f"{key} waits on an external precondition and must say so")
-    excluded = evidence.get("excludedBoundaries") or {}
+    excluded = evidence.get("excludedBoundaries")
+    if not isinstance(excluded, dict):
+        raise ValueError("excludedBoundaries must be an object keyed by boundary")
     for key in ("O6-http", "O11-prime-fail-closed-reader"):
-        if excluded.get(key, {}).get("status") != "NOT_OBSERVED":
+        boundary = excluded.get(key)
+        if not isinstance(boundary, dict) or boundary.get("status") != "NOT_OBSERVED":
             raise ValueError(f"{key} must remain explicitly excluded")
+    return input_binding_status(evidence, original_o2_seed=original_o2_seed)
 
 
 def render_markdown(evidence: dict[str, Any]) -> str:
@@ -1197,9 +1353,7 @@ def main(argv: list[str] | None = None) -> int:
             database=database, provenance=provenance, source_env=args.dsn_env
         )
         label = args.label or default_label("s09-s10-operational", evidence["codeSha"])
-        json_path, markdown_path = write_evidence_pair(
-            evidence, args.out_dir, label, render_markdown=render_markdown
-        )
+        json_path, markdown_path = write_evidence(evidence, args.out_dir, label)
     except Exception as error:
         # A database error can echo connection details; only the class is shown.
         print(f"collector unavailable: {type(error).__name__}", file=sys.stderr)

@@ -1,0 +1,152 @@
+{
+  "acceptanceClaim": false,
+  "codeSha": "eb469add998a2119759638f158afa7437e6de1c9",
+  "criteria": {
+    "path": "docs/vault/30_Development/S09-DB_S10-DB_S10-ST_운영_판정_기준.md",
+    "sourceHead": "6db0899a45986011116e126dcd1bd2951b4a5d12",
+    "version": "1.2.0"
+  },
+  "excludedBoundaries": {
+    "O11-prime-fail-closed-reader": {
+      "reason": "the broken-constraint fixture half of O11' is a test, not a production read",
+      "status": "NOT_OBSERVED"
+    },
+    "O6-http": {
+      "reason": "an HTTP-level walk cannot share one snapshot; criteria section 3-3 keeps that out of scope",
+      "status": "NOT_OBSERVED"
+    }
+  },
+  "measuredHere": [
+    "O2",
+    "O6",
+    "O11_PRIME",
+    "O14"
+  ],
+  "observations": {
+    "O1": {
+      "criteriaSection": "5-1",
+      "reason": "sealed-cohort net change needs two observation points; one run observes neither",
+      "status": "NOT_OBSERVED"
+    },
+    "O10": {
+      "blockedBy": [
+        "G-19",
+        "G-24"
+      ],
+      "reason": "a measuring trusted worker on physical nodes is required; G-19/G-24 are absent",
+      "status": "BLOCKED_EXTERNAL"
+    },
+    "O11_PRIME": {
+      "checkMatchesExpected": true,
+      "checkPresent": true,
+      "checkValidated": true,
+      "expectedUpdateGranteesSha256": "47fe7b428ac44854b1ccef36b13bf729f429d9939bc83abe67961f9ca3dccb4f",
+      "fkMatchesExpected": true,
+      "fkPresent": true,
+      "fkValidated": true,
+      "grantShapeSource": "information_schema.column_privileges",
+      "nonOwnerUpdateGrantCount": 1,
+      "publicUpdateGrant": false,
+      "status": "MEASURED_PASS",
+      "updateGranteesMatchExpected": true,
+      "updateGranteesSha256": "47fe7b428ac44854b1ccef36b13bf729f429d9939bc83abe67961f9ca3dccb4f"
+    },
+    "O12": {
+      "criteriaSection": "5-1",
+      "reason": "retention-pin net change needs two observation points",
+      "status": "NOT_OBSERVED"
+    },
+    "O13": {
+      "blockedBy": [
+        "G-20",
+        "G-21"
+      ],
+      "reason": "an object store and a GC cycle are required; G-20/G-21 are absent",
+      "status": "BLOCKED_EXTERNAL"
+    },
+    "O14": {
+      "maxAgeSeconds": 86400,
+      "reason": "no verified model version exists yet, so freshness has nothing to judge",
+      "status": "NOT_OBSERVED",
+      "verifiedRows": 0
+    },
+    "O2": {
+      "errored": 0,
+      "minimumSample": 20,
+      "mismatched": 0,
+      "reason": "fewer sealed bundles exist than the pre-registered minimum sample",
+      "sampleSeed": "s09-o2-context-reproducibility-v1",
+      "sampled": 0,
+      "status": "NOT_OBSERVED",
+      "verified": 0
+    },
+    "O3": {
+      "blockedBy": [
+        "G-26"
+      ],
+      "reason": "a real provider eval run is required; G-26 is absent",
+      "status": "BLOCKED_EXTERNAL"
+    },
+    "O5": {
+      "blockedBy": [
+        "G-26"
+      ],
+      "reason": "a provider outage window is required; G-26 is absent",
+      "status": "BLOCKED_EXTERNAL"
+    },
+    "O6": {
+      "excludedTruncated": 0,
+      "matched": 0,
+      "minimumSample": 30,
+      "mismatched": 0,
+      "reason": "fewer untruncated dataset digests exist than the pre-registered minimum sample",
+      "sampled": 0,
+      "status": "NOT_OBSERVED"
+    },
+    "O8": {
+      "criteriaSection": "3-2",
+      "reason": "no pre-registered plan/latency threshold exists; seq scan count is not a stable contract",
+      "status": "NOT_OBSERVED"
+    },
+    "O9": {
+      "blockedBy": [
+        "G-23"
+      ],
+      "reason": "release manifest acceptance is required; G-23 is absent",
+      "status": "BLOCKED_EXTERNAL"
+    }
+  },
+  "provenance": {
+    "branch": "review/codex/final-integration-20261202",
+    "collectorSha256": "7826d300ef557cabd29dfef27d67f24bf490995e7456413042525f5163e36f99",
+    "contentClean": true,
+    "executor": "Claude",
+    "workingTreeClean": true
+  },
+  "schemaVersion": "s09-s10-operational-evidence:1",
+  "source": {
+    "database": {
+      "databaseIdentitySha256": "8819aadfeaebc924b4d894860b6d9d928083fbc77e1b98f931e270b8119d061a",
+      "databaseNameSha256": "742910b67327c4d2a39177beb4a04ee14f5e9adcb8d87203d5ae9a6516c7ecd2",
+      "databaseOid": "16384",
+      "migrationHead": "0067_audit_reader_revoke",
+      "observedAt": "2026-12-02T21:03:21Z",
+      "serverVersionNum": "160009",
+      "snapshotSha256": "4e654174a489c7bd6cca64b88721988ed524ab613aa8c1888a6c3859ff65cd7e",
+      "systemIdentifierObserved": true,
+      "transactionIsolation": "repeatable read",
+      "transactionReadOnly": "on"
+    },
+    "dsnEnvironment": "INV_TEST_DATABASE_URL",
+    "inputBindingSha256": "d82e1d1183cb7d359cee4a03368464fa4c2328c1e6a64f2ef1062a80fb618994",
+    "kind": "core-postgresql",
+    "sourceFinishedAt": "2026-12-02T21:03:22Z",
+    "sourceStartedAt": "2026-12-02T21:03:21Z"
+  },
+  "taskIds": [
+    "S09-DB",
+    "S10-DB",
+    "S10-ST"
+  ],
+  "verdict": "NOT_OBSERVED"
+}
