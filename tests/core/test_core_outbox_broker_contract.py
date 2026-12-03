@@ -8,9 +8,10 @@ drive the functions with in-process fakes and pin behaviour that no other test
 covers, so the S04-DB O1/O2 prerequisites (publisher, broker, consumer, E1) can
 be built against a known contract.
 
-Tests marked ``xfail(strict=True)`` encode the contract a publisher needs but
-the current code does not keep.  Each one turns into an XPASS failure once its
-defect is fixed, so it has to be updated together with the fix.
+Publisher settlements accept only a ``pending`` source row: a late or duplicate
+report never regresses a published row, a parked ``failed`` row leaves only
+through the audited O6 disposition, and stored broker errors are redacted
+before truncation.  The PostgreSQL suite repeats these on a real database.
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ import pytest
 from sqlalchemy.dialects import postgresql
 
 from saintvision.adapters.tracking import MirrorResult
-from saintvision.errors import InvError
+from saintvision.errors import GRAPH_INVALID_TRANSITION, InvError
 from saintvision.services import evidence as evidence_service
 from saintvision.services import tracking as tracking_service
 from saintvision.tracking.canonical import canonical_digest
@@ -45,8 +46,8 @@ class _RecordingSession:
         self.calls = []
         self._scalars = list(scalars)
 
-    def get(self, model, key):
-        self.calls.append(("get", model.__name__, key))
+    def get(self, model, key, **options):
+        self.calls.append(("get", model.__name__, key, options))
         return self.rows.get(key)
 
     def execute(self, statement, params=None):
@@ -188,65 +189,117 @@ def test_publish_failures_stay_pending_until_the_budget_then_park_with_a_bounded
     row = _row()
     session = _RecordingSession({"o1": row})
     for attempt in (1, 2):
-        evidence_service.mark_publish_failed(session, "o1", error="x" * 900, max_attempts=3)
+        assert evidence_service.mark_publish_failed(session, "o1", error="x" * 900, max_attempts=3)
         assert (row.status, row.publish_attempts) == ("pending", attempt)
-    assert len(row.last_error) == 500
-    evidence_service.mark_publish_failed(session, "o1", error="down", max_attempts=3)
+    assert len(row.last_error) == evidence_service.LAST_ERROR_MAX_CHARS == 500
+    assert evidence_service.mark_publish_failed(session, "o1", error="down", max_attempts=3)
     assert (row.status, row.publish_attempts, row.last_error) == ("failed", 3, "down")
 
 
 def test_a_successful_publish_counts_as_an_attempt():
     row = _row(attempts=2)
-    evidence_service.mark_published(_RecordingSession({"o1": row}), "o1", now=NOW)
+    assert evidence_service.mark_published(_RecordingSession({"o1": row}), "o1", now=NOW)
     assert (row.status, row.publish_attempts, row.published_at) == ("published", 3, NOW)
 
 
 def test_unknown_outbox_rows_are_ignored_by_both_publish_results():
     session = _RecordingSession()
-    evidence_service.mark_published(session, "missing", now=NOW)
-    evidence_service.mark_publish_failed(session, "missing", error="e")
+    assert evidence_service.mark_published(session, "missing", now=NOW) is False
+    assert evidence_service.mark_publish_failed(session, "missing", error="e") is False
     assert [c[0] for c in session.calls] == ["get", "get"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="mark_publish_failed has no status guard: a late failure report flips a "
-    "published row to failed and inflates publish_attempts (O1 failed count)",
+@pytest.mark.parametrize(
+    "settle",
+    [
+        lambda s: evidence_service.mark_published(s, "o1", now=NOW),
+        lambda s: evidence_service.mark_publish_failed(s, "o1", error="e"),
+    ],
+    ids=["published", "failed"],
 )
-def test_a_late_failure_report_cannot_unpublish_a_published_row():
-    row = _row(status="published", attempts=9)
-    evidence_service.mark_publish_failed(
-        _RecordingSession({"o1": row}), "o1", error="timeout", max_attempts=10
+def test_settlements_lock_and_reread_the_row(settle):
+    session = _RecordingSession({"o1": _row()})
+    settle(session)
+    assert session.calls == [
+        ("get", "OutboxEvent", "o1", {"with_for_update": True, "populate_existing": True})
+    ]
+
+
+@pytest.mark.parametrize("attempts", [1, 9])
+def test_a_late_failure_report_cannot_unpublish_a_published_row(attempts):
+    row = _row(status="published", attempts=attempts)
+    row.published_at = NOW
+    assert (
+        evidence_service.mark_publish_failed(
+            _RecordingSession({"o1": row}), "o1", error="timeout", max_attempts=attempts + 1
+        )
+        is False
     )
-    assert (row.status, row.publish_attempts, row.last_error) == ("published", 9, None)
+    assert (row.status, row.publish_attempts, row.last_error, row.published_at) == (
+        "published",
+        attempts,
+        None,
+        NOW,
+    )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="mark_published has no status guard: a parked failed row becomes published "
-    "without the audited O6 disposition (requeue) that is the only allowed exit",
-)
+def test_a_duplicate_success_report_neither_moves_the_time_nor_counts_an_attempt():
+    row = _row(status="published", attempts=1)
+    row.published_at = NOW
+    later = NOW + dt.timedelta(minutes=5)
+    assert evidence_service.mark_published(_RecordingSession({"o1": row}), "o1", now=later) is False
+    assert (row.status, row.publish_attempts, row.published_at) == ("published", 1, NOW)
+
+
 def test_a_parked_row_cannot_be_marked_published_without_disposition():
     row = _row(status="failed", attempts=10)
-    evidence_service.mark_published(_RecordingSession({"o1": row}), "o1", now=NOW)
-    assert row.status == "failed"
+    row.last_error = "budget spent"
+    with pytest.raises(InvError) as raised:
+        evidence_service.mark_published(_RecordingSession({"o1": row}), "o1", now=NOW)
+    assert raised.value.code == GRAPH_INVALID_TRANSITION
+    assert raised.value.status == 409 and raised.value.retryable is False
+    assert "disposition" in str(raised.value)
+    assert (row.status, row.publish_attempts, row.published_at, row.last_error) == (
+        "failed",
+        10,
+        None,
+        "budget spent",
+    )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="last_error is only truncated although the code comment says truncated and "
-    "redacted; a broker error echoing a bearer token or key is stored verbatim",
-)
+def test_a_failure_report_for_a_parked_row_adds_no_attempt():
+    row = _row(status="failed", attempts=10)
+    row.last_error = "budget spent"
+    assert (
+        evidence_service.mark_publish_failed(_RecordingSession({"o1": row}), "o1", error="again")
+        is False
+    )
+    assert (row.status, row.publish_attempts, row.last_error) == ("failed", 10, "budget spent")
+
+
 def test_a_broker_error_is_redacted_before_it_is_stored():
     row = _row()
-    evidence_service.mark_publish_failed(
+    assert evidence_service.mark_publish_failed(
         _RecordingSession({"o1": row}),
         "o1",
         error="publish refused: Authorization: Bearer eyJhbGciOi.secret-part "
-        "key=sk-ABCDEFGHIJKLMNOPQRSTUV",
+        "key=sk-ABCDEFGHIJKLMNOPQRSTUV password=hunter2-broker",
     )
     assert "eyJhbGciOi" not in row.last_error
     assert "sk-ABCDEFGHIJKLMNOPQRSTUV" not in row.last_error
+    assert "hunter2-broker" not in row.last_error
+    assert row.last_error.startswith("publish refused: [redacted]")
+
+
+def test_redaction_runs_before_truncation_so_a_secret_at_the_boundary_is_removed():
+    # Truncating first would leave "sk-" plus 7 characters, too short for the
+    # key pattern, so the fragment would be stored.
+    secret = "sk-" + "A" * 40
+    error = "x" * 489 + " " + secret
+    row = _row()
+    evidence_service.mark_publish_failed(_RecordingSession({"o1": row}), "o1", error=error)
+    assert row.last_error == "x" * 489 + " [redacted]"
+    assert len(row.last_error) == 500 and "sk-" not in row.last_error
 
 
 # --- consumers ------------------------------------------------------------

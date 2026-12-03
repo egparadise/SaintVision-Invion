@@ -20,6 +20,7 @@ from sqlalchemy import insert, select, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
+from ..adapters.reference import redact_text
 from ..db.models import EvidenceEnvelope, IdempotencyRecord, InboxEvent, OutboxEvent
 from ..db.session import TENANT_GUC, actor_scope, tenant_scope
 from ..errors import (
@@ -197,32 +198,74 @@ def claim_pending_events(session: Session, *, limit: int = 100) -> list[OutboxEv
     )
 
 
-def mark_published(session: Session, outbox_id: str, *, now: dt.datetime) -> None:
-    event = session.get(OutboxEvent, outbox_id)
-    if event is None:
-        return
+#: Stored broker error text is cut to this many characters after redaction.
+LAST_ERROR_MAX_CHARS: Final = 500
+
+
+def _lock_outbox_for_settlement(session: Session, outbox_id: str) -> OutboxEvent | None:
+    """Row-lock and re-read the event a publisher is settling.
+
+    The publisher normally already holds this lock from ``claim_pending_events``
+    in the same transaction.  A settlement arriving in another transaction (a
+    late broker acknowledgement, a retry worker) waits for the holder and then
+    sees the committed status instead of a stale identity-map copy, so it
+    cannot race a concurrent settlement or the O6 disposition command.
+    """
+    return session.get(OutboxEvent, outbox_id, with_for_update=True, populate_existing=True)
+
+
+def mark_published(session: Session, outbox_id: str, *, now: dt.datetime) -> bool:
+    """Settle a ``pending`` event as published; return whether this call did.
+
+    Only ``pending`` is a valid source state.  A row that is already
+    ``published`` is left alone, so a duplicate or late success report neither
+    moves ``published_at`` nor counts a second attempt.  A ``failed`` row is
+    parked: it leaves that state only through the audited disposition command
+    (O6), so publishing it here is refused.  An unknown row is ignored.
+    """
+    event = _lock_outbox_for_settlement(session, outbox_id)
+    if event is None or event.status == "published":
+        return False
+    if event.status != "pending":
+        raise InvError(
+            GRAPH_INVALID_TRANSITION,
+            f"a {event.status} outbox event leaves that state only through the audited "
+            "disposition command",
+            status=409,
+            retryable=False,
+            cause_ref=outbox_id,
+        )
     event.status = "published"
     event.published_at = now
     event.publish_attempts += 1
+    return True
 
 
 def mark_publish_failed(
     session: Session, outbox_id: str, *, error: str, max_attempts: int = 10
-) -> None:
-    """Record a failed publish attempt.
+) -> bool:
+    """Record a failed publish attempt; return whether it was recorded.
 
     The row stays ``pending`` until the attempt budget is spent, because a
     transient broker outage should be retried rather than parked. Only then
     does it become ``failed`` and stop being claimed.
+
+    Only ``pending`` is a valid source state.  A late failure report for a row
+    that is already ``published`` or parked ``failed`` changes nothing: it
+    cannot unpublish a delivered event or add attempts to a parked row whose
+    count the disposition audit records.  An unknown row is ignored.
     """
-    event = session.get(OutboxEvent, outbox_id)
-    if event is None:
-        return
+    event = _lock_outbox_for_settlement(session, outbox_id)
+    if event is None or event.status != "pending":
+        return False
     event.publish_attempts += 1
-    # Truncated and redacted: a broker error can echo the payload back.
-    event.last_error = error[:500]
+    # A broker error can echo the payload or a credential back: redact the whole
+    # text first (ADR-014 first pass), then truncate, so a secret cut at the
+    # boundary cannot slip past the patterns.
+    event.last_error = redact_text(error)[0][:LAST_ERROR_MAX_CHARS]
     if event.publish_attempts >= max_attempts:
         event.status = "failed"
+    return True
 
 
 def already_processed(session: Session, *, consumer: str, event_id: str) -> bool:
