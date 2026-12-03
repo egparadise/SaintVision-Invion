@@ -1,10 +1,10 @@
 ---
 doc_id: "WORKBOARD-CLAUDE-001"
 title: "Claude 작업 현황"
-version: "1.2.195"
+version: "1.2.196"
 status: "review"
 author: "Claude"
-updated: "2026-12-03T08:34:23+09:00"
+updated: "2026-12-03T09:10:38+09:00"
 
 
 
@@ -12,6 +12,23 @@ updated: "2026-12-03T08:34:23+09:00"
 
 source_of_truth: "Git"
 ---
+
+## 2026-12-03 core outbox settlement 결함 3건 수정 0209d7c8 (Claude 직접 기록)
+
+- **작업** (task_2112525cd800): 9beed043의 strict xfail 3건을 같은 검사 branch에서 0209d7c8로 고쳤다.
+- **수정**:
+  - `mark_published`·`mark_publish_failed`는 pending 행만 settle하고, row를 FOR UPDATE로 잠근 뒤 다시 읽는다.
+  - 이미 published인 행에 대한 늦은 실패나 중복 성공은 아무것도 바꾸지 않는다.
+  - failed(주차) 행의 publish는 GRAPH_INVALID_TRANSITION 409로 거부한다. 그 행은 감사되는 O6 처분으로만 나오며, O6 의미는 그대로다.
+  - 저장 오류는 `redact_text`로 먼저 가리고 500자로 자른다.
+- **검증 증거**:
+  - 격리 시험 20 통과(xfail 3건이 통과 회귀로 바뀜).
+  - 일회용 loopback PostgreSQL 16.9(Docker 미사용)에서 새 시험 4건: 트랜잭션을 넘는 실제 재시도와 redact, commit된 publish 뒤의 늦은 실패, in-flight publish를 기다린 늦은 실패, requeue 전 주차 행 거부. 4건 모두 9beed043에서 실패한다.
+  - 관련 suite 179 통과·skip 0, 정확한 revision에서 58 통과.
+  - mutant 11/11과 기존 13/13 kill. 행 잠금 제거 mutant는 PG 시험에서도 잡힌다.
+  - Portal harness run 47000673772는 취소했다.
+- **남은 것**: broker 선택, registry, 운영 기준은 열어 둔다. O6 requeue 전 settlement가 requeue 뒤에 도착하면 새 회차에 반영되므로, claim generation fencing이 필요하다.
+- **다음 첫 행동/담당**: Codex가 0209d7c8을 독립 검토한다. merge·배포·hosted 실행은 하지 않았다. [[2026-12-02_S02-DB_AC-02_audit_seed_and_focused_validation_Claude]]
 
 ## 2026-12-03 core broker·E1 mapping 점검, 격리 계약 시험 9beed043 (Claude 직접 기록)
 
