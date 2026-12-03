@@ -82,7 +82,15 @@
       },
       "forbiddenBlockers": [
         "no-machine-registry"
-      ]
+      ],
+      "reconciliationReceipts": {
+        "mode": "direct",
+        "schemaVersion": "vf-gm-01-responsive-a11y:1",
+        "verifierPath": "tools/verify_vf_gm_01_desktop_shell_browser.py",
+        "verifierPathField": "toolPath",
+        "verifierShaField": "toolSha256",
+        "sourceRevisionRef": "tree"
+      }
     },
     "VF-GM-02": {
       "impliesImplemented": true,
@@ -122,7 +130,15 @@
       },
       "forbiddenBlockers": [
         "no-machine-registry"
-      ]
+      ],
+      "reconciliationReceipts": {
+        "mode": "direct",
+        "schemaVersion": "2.0.0",
+        "verifierPath": "tools/verify_vf_gm_02_resource_explorer_browser.py",
+        "verifierPathField": "toolPath",
+        "verifierShaField": "toolSha256",
+        "sourceRevisionRef": "verifierFollowUpTree"
+      }
     },
     "VF-GM-03": {
       "impliesImplemented": true,
@@ -162,7 +178,15 @@
       },
       "forbiddenBlockers": [
         "no-machine-registry"
-      ]
+      ],
+      "reconciliationReceipts": {
+        "mode": "direct",
+        "schemaVersion": "1.1.0",
+        "verifierPath": "tools/verify_vf_gm_03_file_explorer_browser.py",
+        "verifierPathField": "toolPath",
+        "verifierShaField": "toolSha256",
+        "sourceRevisionRef": "verifierFollowUpTree"
+      }
     },
     "VF-GM-04": {
       "impliesImplemented": true,
@@ -202,7 +226,15 @@
       },
       "forbiddenBlockers": [
         "no-machine-registry"
-      ]
+      ],
+      "reconciliationReceipts": {
+        "mode": "direct",
+        "schemaVersion": "1.0.0",
+        "verifierPath": "tools/verify_vf_gm_04_model_studio_browser.py",
+        "verifierPathField": "toolPath",
+        "verifierShaField": "toolSha256",
+        "sourceRevisionRef": "verifierFollowUpTree"
+      }
     },
     "VF-GM-05": {
       "impliesImplemented": true,
@@ -242,7 +274,15 @@
       },
       "forbiddenBlockers": [
         "no-machine-registry"
-      ]
+      ],
+      "reconciliationReceipts": {
+        "mode": "direct",
+        "schemaVersion": "1.2.0",
+        "verifierPath": "tools/verify_vf_gm_05_terminal_session_browser.py",
+        "verifierPathField": "toolPath",
+        "verifierShaField": "toolSha256",
+        "sourceRevisionRef": "tree"
+      }
     },
     "VF-GM-06": {
       "impliesImplemented": true,
@@ -289,7 +329,33 @@
       },
       "forbiddenBlockers": [
         "no-machine-registry"
-      ]
+      ],
+      "reconciliationReceipts": {
+        "mode": "slots",
+        "slots": {
+          "loopbackFourBrowser": {
+            "schemaVersion": "vf-gm-06-strict-csp-browser-matrix-v2",
+            "verifierPath": "tools/verify_vf_gm_06_browser_matrix_https.py",
+            "verifierPathField": "verifierPath",
+            "verifierShaField": "verifierSha256",
+            "sourceRevisionRef": "tree",
+            "expectedEngineFamilies": [
+              "blink",
+              "gecko"
+            ]
+          },
+          "webkitRehearsal": {
+            "schemaVersion": "vf-gm-06-strict-csp-browser-matrix-v2",
+            "verifierPath": "tools/verify_vf_gm_06_browser_matrix_https.py",
+            "verifierPathField": "verifierPath",
+            "verifierShaField": "verifierSha256",
+            "sourceRevisionRef": "tree",
+            "expectedEngineFamilies": [
+              "webkit"
+            ]
+          }
+        }
+      }
     }
   }
 }

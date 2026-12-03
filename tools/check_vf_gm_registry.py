@@ -58,6 +58,9 @@ RECEIPT_ENTRY_KEYS = frozenset({"path", "trackedBlobSha256", "sourceRevision"})
 CARD_CONTAINER_METADATA_KEYS = frozenset(
     {"mechanicallyCheckedByRegistryTool", "scope", "offlineVerifierReview"}
 )
+VALID_SOURCE_REVISION_REFS = frozenset({"tree", "verifierFollowUpTree"})
+VALID_VERIFIER_PATH_FIELDS = frozenset({"toolPath", "verifierPath"})
+VALID_VERIFIER_SHA_FIELDS = frozenset({"toolSha256", "verifierSha256"})
 VALID_STATES = frozenset({"planned", "in_progress", "review", "blocked", "accepted"})
 BOOLEAN_FIELDS = (
     "locallyVerified",
@@ -144,6 +147,17 @@ def remote_tip(ref: str, root: Path) -> str | None:
     )
     tip = done.stdout.strip()
     return tip if done.returncode == 0 and tip else None
+
+
+def git_blob_sha256(rev: str, rel_path: str, root: Path) -> str | None:
+    done = subprocess.run(
+        ["git", "cat-file", "blob", f"{rev}:{rel_path}"],
+        cwd=root,
+        capture_output=True,
+    )
+    if done.returncode != 0:
+        return None
+    return hashlib.sha256(done.stdout).hexdigest()
 
 
 def merged_pull_requests(root: Path) -> set[int]:
@@ -247,7 +261,77 @@ def load_manifest(path: Path, identifiers: list[str]) -> dict[str, Any]:
             isinstance(v, str) and v.strip() for v in forbidden
         ):
             raise RegistryUnusable(f"{name}.forbiddenBlockers must be a list of strings")
+        _validate_manifest_receipt_spec(name, entry.get("reconciliationReceipts"))
     return manifest
+
+
+def _validate_manifest_slot_spec(label: str, spec: object) -> None:
+    if not isinstance(spec, dict):
+        raise RegistryUnusable(f"{label} must be an object")
+    schema_ver = spec.get("schemaVersion")
+    if not isinstance(schema_ver, str) or not schema_ver.strip():
+        raise RegistryUnusable(f"{label}.schemaVersion must be a non-empty string")
+    vpath = spec.get("verifierPath")
+    if (
+        not isinstance(vpath, str)
+        or not vpath.strip()
+        or Path(vpath).is_absolute()
+        or ".." in Path(vpath).parts
+    ):
+        raise RegistryUnusable(f"{label}.verifierPath must be a clean relative path")
+    if spec.get("verifierPathField") not in VALID_VERIFIER_PATH_FIELDS:
+        raise RegistryUnusable(
+            f"{label}.verifierPathField must be one of {sorted(VALID_VERIFIER_PATH_FIELDS)}"
+        )
+    if spec.get("verifierShaField") not in VALID_VERIFIER_SHA_FIELDS:
+        raise RegistryUnusable(
+            f"{label}.verifierShaField must be one of {sorted(VALID_VERIFIER_SHA_FIELDS)}"
+        )
+    if spec.get("sourceRevisionRef") not in VALID_SOURCE_REVISION_REFS:
+        raise RegistryUnusable(
+            f"{label}.sourceRevisionRef must be one of {sorted(VALID_SOURCE_REVISION_REFS)}"
+        )
+    if "expectedEngineFamilies" in spec:
+        ef = spec["expectedEngineFamilies"]
+        if (
+            not isinstance(ef, list)
+            or not ef
+            or not all(isinstance(v, str) and v.strip() for v in ef)
+        ):
+            raise RegistryUnusable(
+                f"{label}.expectedEngineFamilies must be a non-empty list of strings"
+            )
+
+
+def _validate_manifest_receipt_spec(card_name: str, spec: object) -> None:
+    if not isinstance(spec, dict):
+        raise RegistryUnusable(f"{card_name}.reconciliationReceipts must be an object")
+    mode = spec.get("mode")
+    if mode == "direct":
+        _validate_manifest_slot_spec(f"{card_name}.reconciliationReceipts", spec)
+    elif mode == "slots":
+        slots = spec.get("slots")
+        if not isinstance(slots, dict) or not slots:
+            raise RegistryUnusable(
+                f"{card_name}.reconciliationReceipts.slots must be a non-empty object"
+            )
+        for slot_name, slot_spec in slots.items():
+            if (
+                not isinstance(slot_name, str)
+                or not slot_name.strip()
+                or slot_name in CARD_CONTAINER_METADATA_KEYS
+                or slot_name in RECEIPT_ENTRY_KEYS
+            ):
+                raise RegistryUnusable(
+                    f"{card_name}.reconciliationReceipts.slots has invalid slot name {slot_name!r}"
+                )
+            _validate_manifest_slot_spec(
+                f"{card_name}.reconciliationReceipts.slots.{slot_name}", slot_spec
+            )
+    else:
+        raise RegistryUnusable(
+            f"{card_name}.reconciliationReceipts.mode must be 'direct' or 'slots', not {mode!r}"
+        )
 
 
 def _resolve_repo_path(
@@ -306,27 +390,53 @@ def _validate_honesty_boundary(
 def _extract_reconciliation_entries(
     cid: str,
     card_entry: object,
+    manifest_spec: dict[str, Any],
     findings: list[str],
-) -> list[tuple[str, dict[str, Any]]]:
+) -> list[tuple[str, dict[str, Any], dict[str, Any]]]:
     if not isinstance(card_entry, dict):
         findings.append(f"{cid}: reconciliationReceipts entry must be an object")
         return []
+    mode = manifest_spec["mode"]
     has_direct = any(key in card_entry for key in RECEIPT_ENTRY_KEYS)
-    nested = [(k, v) for k, v in card_entry.items() if isinstance(v, dict)]
-    if has_direct and nested:
-        findings.append(
-            f"{cid}: reconciliationReceipts entry mixes direct receipt fields and nested receipt objects"
-        )
-        return [(cid, card_entry), *((f"{cid}.{k}", v) for k, v in nested)]
+    nested_dicts = [k for k, v in card_entry.items() if isinstance(v, dict)]
+
+    if mode == "direct":
+        if nested_dicts:
+            findings.append(
+                f"{cid}: manifest requires a direct receipt entry, found unexpected nested slots: "
+                f"{', '.join(sorted(nested_dicts))}"
+            )
+        if not has_direct:
+            findings.append(f"{cid}: reconciliationReceipts entry is missing direct receipt fields")
+            return []
+        return [(cid, card_entry, manifest_spec)]
+
+    # mode == "slots"
     if has_direct:
-        return [(cid, card_entry)]
-    for key, val in card_entry.items():
-        if not isinstance(val, dict) and key not in CARD_CONTAINER_METADATA_KEYS:
-            findings.append(f"{cid}.{key}: reconciliationReceipts entry must be an object")
-    if nested:
-        return [(f"{cid}.{k}", v) for k, v in nested]
-    findings.append(f"{cid}: reconciliationReceipts entry contains no receipt records")
-    return []
+        findings.append(f"{cid}: manifest requires named receipt slots, not direct receipt fields")
+    expected_slots: dict[str, dict[str, Any]] = manifest_spec["slots"]
+    actual_slot_keys = {
+        key
+        for key in card_entry
+        if key not in CARD_CONTAINER_METADATA_KEYS and key not in RECEIPT_ENTRY_KEYS
+    }
+    missing_slots = sorted(set(expected_slots.keys()) - actual_slot_keys)
+    extra_slots = sorted(actual_slot_keys - set(expected_slots.keys()))
+    for slot_name in missing_slots:
+        findings.append(f"{cid}.{slot_name}: missing required receipt slot")
+    for slot_name in extra_slots:
+        findings.append(f"{cid}.{slot_name}: unexpected extra receipt slot")
+
+    extracted: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
+    for slot_name, slot_spec in expected_slots.items():
+        if slot_name not in card_entry:
+            continue
+        slot_val = card_entry[slot_name]
+        if not isinstance(slot_val, dict):
+            findings.append(f"{cid}.{slot_name}: reconciliationReceipts entry must be an object")
+            continue
+        extracted.append((f"{cid}.{slot_name}", slot_val, slot_spec))
+    return extracted
 
 
 def _validate_reconciliation_receipt_entry(
@@ -334,11 +444,14 @@ def _validate_reconciliation_receipt_entry(
     label: str,
     cid: str,
     entry: dict[str, Any],
+    slot_spec: dict[str, Any],
     root: Path,
-    primary_tree: str | None,
-    allowed_trees: set[str],
+    tree_map: dict[str, str | None],
     evidence_receipt_rel: str | None,
     seen_paths: dict[Path, str],
+    seen_recorded_digests: dict[str, str],
+    seen_actual_digests: dict[str, str],
+    check_git: bool,
     findings: list[str],
 ) -> None:
     expected_sha = entry.get("trackedBlobSha256")
@@ -347,6 +460,14 @@ def _validate_reconciliation_receipt_entry(
         findings.append(
             f"{label}: trackedBlobSha256 must be a 64-hex lowercase sha256, not {expected_sha!r}"
         )
+    else:
+        prior_rec = seen_recorded_digests.get(expected_sha)
+        if prior_rec is not None:
+            findings.append(
+                f"{label}: duplicate recorded receipt digest {expected_sha} already used by {prior_rec}"
+            )
+        else:
+            seen_recorded_digests[expected_sha] = label
 
     source_artifact_sha = entry.get("sourceArtifactSha256")
     if source_artifact_sha is not None and (
@@ -357,25 +478,22 @@ def _validate_reconciliation_receipt_entry(
             f"{label}: sourceArtifactSha256 must be a 64-hex lowercase sha256, not {source_artifact_sha!r}"
         )
 
+    rev_ref_name = slot_spec["sourceRevisionRef"]
+    expected_tree_rev = tree_map.get(rev_ref_name)
+    if expected_tree_rev is None:
+        findings.append(
+            f"{label}: manifest requires verifiedAgainst.{rev_ref_name} to be a valid 40-hex commit sha"
+        )
+
     entry_rev = entry.get("sourceRevision")
     rev_valid = isinstance(entry_rev, str) and bool(COMMIT_PATTERN.fullmatch(entry_rev))
     if not rev_valid:
         findings.append(f"{label}: sourceRevision must be a 40-hex commit sha, not {entry_rev!r}")
-    else:
-        if allowed_trees and entry_rev not in allowed_trees:
-            findings.append(
-                f"{label}: recorded sourceRevision ({entry_rev}) is not in allowed verifiedAgainst trees "
-                f"({sorted(allowed_trees)})"
-            )
-        if (
-            cid == "VF-GM-01"
-            and evidence_receipt_rel is not None
-            and primary_tree
-            and entry_rev != primary_tree
-        ):
-            findings.append(
-                f"{label}: recorded sourceRevision ({entry_rev}) must match verifiedAgainst.tree ({primary_tree})"
-            )
+    elif expected_tree_rev is not None and entry_rev != expected_tree_rev:
+        findings.append(
+            f"{label}: recorded sourceRevision ({entry_rev}) must match "
+            f"verifiedAgainst.{rev_ref_name} ({expected_tree_rev})"
+        )
 
     for bool_key, expected_bool in (
         ("cleanCheckout", True),
@@ -408,6 +526,14 @@ def _validate_reconciliation_receipt_entry(
         seen_paths[receipt_path] = label
 
     actual_sha = hashlib.sha256(receipt_path.read_bytes()).hexdigest()
+    prior_digest_label = seen_actual_digests.get(actual_sha)
+    if prior_digest_label is not None:
+        findings.append(
+            f"{label}: duplicate receipt digest {actual_sha} already used by {prior_digest_label}"
+        )
+    else:
+        seen_actual_digests[actual_sha] = label
+
     if sha_valid and actual_sha != expected_sha:
         findings.append(
             f"{label}: trackedBlobSha256 mismatch for {rel_path!r} "
@@ -416,6 +542,12 @@ def _validate_reconciliation_receipt_entry(
 
     receipt = load_json_strictly(receipt_path, f"reconciliationReceipt {label}")
 
+    expected_schema = slot_spec["schemaVersion"]
+    if receipt.get("schemaVersion") != expected_schema:
+        findings.append(
+            f"{label}: receipt schemaVersion ({receipt.get('schemaVersion')!r}) must be {expected_schema!r}"
+        )
+
     prov = receipt.get("provenance")
     if not isinstance(prov, dict):
         findings.append(f"{label}: receipt provenance must be an object")
@@ -423,7 +555,10 @@ def _validate_reconciliation_receipt_entry(
         if prov.get("cleanCheckout") is not True:
             findings.append(f"{label}: receipt must be captured from a cleanCheckout")
         receipt_rev = prov.get("sourceRevision")
-        if not isinstance(receipt_rev, str) or not COMMIT_PATTERN.fullmatch(receipt_rev):
+        receipt_rev_valid = isinstance(receipt_rev, str) and bool(
+            COMMIT_PATTERN.fullmatch(receipt_rev)
+        )
+        if not receipt_rev_valid:
             findings.append(
                 f"{label}: receipt provenance.sourceRevision must be a 40-hex commit sha, not {receipt_rev!r}"
             )
@@ -433,10 +568,10 @@ def _validate_reconciliation_receipt_entry(
                     f"{label}: receipt provenance.sourceRevision ({receipt_rev}) "
                     f"does not match recorded sourceRevision ({entry_rev})"
                 )
-            if allowed_trees and receipt_rev not in allowed_trees:
+            if expected_tree_rev is not None and receipt_rev != expected_tree_rev:
                 findings.append(
-                    f"{label}: receipt provenance.sourceRevision ({receipt_rev}) is not in allowed "
-                    f"verifiedAgainst trees ({sorted(allowed_trees)})"
+                    f"{label}: receipt provenance.sourceRevision ({receipt_rev}) must match "
+                    f"verifiedAgainst.{rev_ref_name} ({expected_tree_rev})"
                 )
             if "sourceRevisionAfter" in prov and prov.get("sourceRevisionAfter") != receipt_rev:
                 findings.append(
@@ -448,11 +583,46 @@ def _validate_reconciliation_receipt_entry(
         if "cleanCheckoutAfter" in prov and prov.get("cleanCheckoutAfter") is not True:
             findings.append(f"{label}: receipt provenance.cleanCheckoutAfter must be true")
 
+        vpath_field = slot_spec["verifierPathField"]
+        vsha_field = slot_spec["verifierShaField"]
+        expected_vpath = slot_spec["verifierPath"]
+        recorded_vpath = prov.get(vpath_field)
+        if recorded_vpath != expected_vpath:
+            findings.append(
+                f"{label}: receipt provenance.{vpath_field} ({recorded_vpath!r}) "
+                f"must be {expected_vpath!r}"
+            )
+        recorded_vsha = prov.get(vsha_field)
+        if not isinstance(recorded_vsha, str) or not SHA256_PATTERN.fullmatch(recorded_vsha):
+            findings.append(
+                f"{label}: receipt provenance.{vsha_field} must be a 64-hex lowercase sha256, "
+                f"not {recorded_vsha!r}"
+            )
+        elif check_git:
+            if receipt_rev_valid:
+                expected_blob_sha = git_blob_sha256(receipt_rev, expected_vpath, root)
+                if expected_blob_sha is None:
+                    findings.append(
+                        f"{label}: verifier blob {expected_vpath!r} not found at {receipt_rev}"
+                    )
+                elif recorded_vsha != expected_blob_sha:
+                    findings.append(
+                        f"{label}: receipt provenance.{vsha_field} mismatch against git blob "
+                        f"{receipt_rev}:{expected_vpath} (recorded {recorded_vsha}, expected {expected_blob_sha})"
+                    )
+        else:
+            vfile = _resolve_repo_path(expected_vpath, root, f"{label}.verifierPath", findings)
+            if vfile is not None:
+                expected_local_sha = hashlib.sha256(vfile.read_bytes()).hexdigest()
+                if recorded_vsha != expected_local_sha:
+                    findings.append(
+                        f"{label}: receipt provenance.{vsha_field} mismatch against "
+                        f"{expected_vpath} (recorded {recorded_vsha}, expected {expected_local_sha})"
+                    )
+
     _validate_honesty_boundary(receipt, label, findings)
 
     if cid == "VF-GM-01":
-        if receipt.get("schemaVersion") != EVIDENCE_SCHEMA:
-            findings.append(f"{label}: receipt schemaVersion must be {EVIDENCE_SCHEMA!r}")
         if receipt.get("cardId") != "VF-GM-01":
             findings.append(
                 f"{label}: receipt cardId ({receipt.get('cardId')!r}) must be 'VF-GM-01'"
@@ -464,9 +634,6 @@ def _validate_reconciliation_receipt_entry(
         if "pageErrors" in receipt and receipt.get("pageErrors") != []:
             findings.append(f"{label}: receipt pageErrors must be empty")
     elif cid in ("VF-GM-02", "VF-GM-03", "VF-GM-04", "VF-GM-05"):
-        schema_ver = receipt.get("schemaVersion")
-        if not isinstance(schema_ver, str) or not schema_ver.strip():
-            findings.append(f"{label}: receipt schemaVersion must be a non-empty string")
         if receipt.get("cardId") != cid:
             findings.append(
                 f"{label}: receipt cardId ({receipt.get('cardId')!r}) does not match expected {cid!r}"
@@ -488,11 +655,6 @@ def _validate_reconciliation_receipt_entry(
         ):
             findings.append(f"{label}: receipt unexpectedGatewayHealthzRequests must be empty")
     elif cid == "VF-GM-06":
-        if receipt.get("schemaVersion") != VF_GM_06_EVIDENCE_SCHEMA:
-            findings.append(
-                f"{label}: receipt schemaVersion ({receipt.get('schemaVersion')!r}) must be "
-                f"{VF_GM_06_EVIDENCE_SCHEMA!r}"
-            )
         hb = receipt.get("honestyBoundary")
         if not isinstance(hb, dict) or hb.get("vfGm06Accepted") is not False:
             findings.append(f"{label}: receipt honestyBoundary.vfGm06Accepted must be false")
@@ -511,6 +673,16 @@ def _validate_reconciliation_receipt_entry(
             if summary.get("strictPortalCspBlockingBrowsers") != []:
                 findings.append(
                     f"{label}: receipt summary.strictPortalCspBlockingBrowsers must be empty"
+                )
+            expected_families = slot_spec.get("expectedEngineFamilies")
+            if (
+                expected_families is not None
+                and summary.get("executedEngineFamilies") != expected_families
+            ):
+                findings.append(
+                    f"{label}: receipt summary.executedEngineFamilies "
+                    f"({summary.get('executedEngineFamilies')!r}) must match manifest "
+                    f"expectedEngineFamilies ({expected_families!r})"
                 )
             if "browsers" in entry:
                 if (
@@ -532,12 +704,6 @@ def _validate_reconciliation_receipt_entry(
                         f"engineFamilies ({entry.get('engineFamilies')!r})"
                     )
             exec_families = summary.get("executedEngineFamilies")
-            if "webkit" in label.lower() and (
-                not isinstance(exec_families, list) or "webkit" not in exec_families
-            ):
-                findings.append(
-                    f"{label}: webkit slot receipt must include 'webkit' in summary.executedEngineFamilies"
-                )
             if isinstance(exec_families, list) and "webkit" in exec_families:
                 matrix = receipt.get("browserMatrix")
                 wk = matrix.get("webkit") if isinstance(matrix, dict) else None
@@ -704,7 +870,6 @@ def audit(
     else:
         tree = va.get("tree")
         tree_valid = isinstance(tree, str) and bool(COMMIT_PATTERN.fullmatch(tree))
-        allowed_trees: set[str] = set()
         reverify_at = va.get("reverifyAt")
         base_tree = va.get("baseTree")
         tip: str | None = None
@@ -712,7 +877,6 @@ def audit(
         if not tree_valid:
             findings.append(f"verifiedAgainst.tree must be a 40-hex commit sha, not {tree!r}")
         else:
-            allowed_trees.add(tree)
             if check_git:
                 if not commit_exists(tree, root):
                     findings.append(
@@ -732,13 +896,14 @@ def audit(
                             )
 
         follow_up_tree = va.get("verifierFollowUpTree")
+        follow_up_valid = False
         if follow_up_tree is not None:
             if not isinstance(follow_up_tree, str) or not COMMIT_PATTERN.fullmatch(follow_up_tree):
                 findings.append(
                     f"verifiedAgainst.verifierFollowUpTree must be a 40-hex commit sha, not {follow_up_tree!r}"
                 )
             else:
-                allowed_trees.add(follow_up_tree)
+                follow_up_valid = True
                 if check_git:
                     if not commit_exists(follow_up_tree, root):
                         findings.append(
@@ -817,23 +982,33 @@ def audit(
                             "verifiedAgainst.reconciliationReceipts"
                         )
                 seen_paths: dict[Path, str] = {}
+                seen_recorded_digests: dict[str, str] = {}
+                seen_actual_digests: dict[str, str] = {}
+                tree_map: dict[str, str | None] = {
+                    "tree": tree if tree_valid else None,
+                    "verifierFollowUpTree": follow_up_tree if follow_up_valid else None,
+                }
                 for cid in EXPECTED_CARDS:
                     if cid not in reconciliation:
                         continue
-                    for label, entry in _extract_reconciliation_entries(
-                        cid, reconciliation[cid], findings
+                    card_manifest_spec = manifest_cards[cid]["reconciliationReceipts"]
+                    for label, entry, slot_spec in _extract_reconciliation_entries(
+                        cid, reconciliation[cid], card_manifest_spec, findings
                     ):
                         _validate_reconciliation_receipt_entry(
                             label=label,
                             cid=cid,
                             entry=entry,
+                            slot_spec=slot_spec,
                             root=root,
-                            primary_tree=tree if tree_valid else None,
-                            allowed_trees=allowed_trees,
+                            tree_map=tree_map,
                             evidence_receipt_rel=(
                                 receipt_rel if isinstance(receipt_rel, str) else None
                             ),
                             seen_paths=seen_paths,
+                            seen_recorded_digests=seen_recorded_digests,
+                            seen_actual_digests=seen_actual_digests,
+                            check_git=check_git,
                             findings=findings,
                         )
 

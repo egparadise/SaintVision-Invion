@@ -36,7 +36,12 @@ def _build_synthetic_tree(tmp_path: Path) -> tuple[dict, dict]:
         "apps/web/tests/model-studio-dom.test.tsx": "test",
         "apps/web/tests/terminal-session-dom.test.tsx": "test",
         "apps/web/tests/browser-matrix-acceptance.test.tsx": "test",
-        "tools/verify_vf_gm_01_desktop_shell_browser.py": "test",
+        "tools/verify_vf_gm_01_desktop_shell_browser.py": "# vf-gm-01 verifier\n",
+        "tools/verify_vf_gm_02_resource_explorer_browser.py": "# vf-gm-02 verifier\n",
+        "tools/verify_vf_gm_03_file_explorer_browser.py": "# vf-gm-03 verifier\n",
+        "tools/verify_vf_gm_04_model_studio_browser.py": "# vf-gm-04 verifier\n",
+        "tools/verify_vf_gm_05_terminal_session_browser.py": "# vf-gm-05 verifier\n",
+        "tools/verify_vf_gm_06_browser_matrix_https.py": "# vf-gm-06 verifier\n",
         "deploy/intranet/portal/Dockerfile": "FROM nginx",
         "deploy/intranet/portal/nginx.conf": "server {}",
         "deploy/intranet/portal/portal-up.sh": "#!/bin/sh",
@@ -67,8 +72,19 @@ def _write_json_receipt(tmp_path: Path, rel: str, payload: dict) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
+def _file_sha256(tmp_path: Path, rel: str) -> str:
+    return hashlib.sha256((tmp_path / rel).read_bytes()).hexdigest()
+
+
 def _build_synthetic_tree_with_reconciliation_receipts(tmp_path: Path) -> tuple[dict, dict]:
     registry, manifest = _build_synthetic_tree(tmp_path)
+
+    v1 = "tools/verify_vf_gm_01_desktop_shell_browser.py"
+    v2 = "tools/verify_vf_gm_02_resource_explorer_browser.py"
+    v3 = "tools/verify_vf_gm_03_file_explorer_browser.py"
+    v4 = "tools/verify_vf_gm_04_model_studio_browser.py"
+    v5 = "tools/verify_vf_gm_05_terminal_session_browser.py"
+    v6 = "tools/verify_vf_gm_06_browser_matrix_https.py"
 
     r1_rel = "docs/vault/30_Development/Evidence/vf-gm-01/r1.json"
     r1_sha = _write_json_receipt(
@@ -81,7 +97,12 @@ def _build_synthetic_tree_with_reconciliation_receipts(tmp_path: Path) -> tuple[
             "mockContractOnly": True,
             "realUserOrHardwareAcceptance": False,
             "pageErrors": [],
-            "provenance": {"sourceRevision": VALID_SHA, "cleanCheckout": True},
+            "provenance": {
+                "sourceRevision": VALID_SHA,
+                "cleanCheckout": True,
+                "toolPath": v1,
+                "toolSha256": _file_sha256(tmp_path, v1),
+            },
         },
     )
 
@@ -97,7 +118,12 @@ def _build_synthetic_tree_with_reconciliation_receipts(tmp_path: Path) -> tuple[
             "realUserOrHardwareAcceptance": False,
             "pageErrors": [],
             "unexpectedGatewayHealthzRequests": [],
-            "provenance": {"sourceRevision": FOLLOW_UP_SHA, "cleanCheckout": True},
+            "provenance": {
+                "sourceRevision": FOLLOW_UP_SHA,
+                "cleanCheckout": True,
+                "toolPath": v2,
+                "toolSha256": _file_sha256(tmp_path, v2),
+            },
         },
     )
 
@@ -113,7 +139,12 @@ def _build_synthetic_tree_with_reconciliation_receipts(tmp_path: Path) -> tuple[
             "realUserOrHardwareAcceptance": False,
             "pageErrors": [],
             "unexpectedGatewayHealthzRequests": [],
-            "provenance": {"sourceRevision": FOLLOW_UP_SHA, "cleanCheckout": True},
+            "provenance": {
+                "sourceRevision": FOLLOW_UP_SHA,
+                "cleanCheckout": True,
+                "toolPath": v3,
+                "toolSha256": _file_sha256(tmp_path, v3),
+            },
         },
     )
 
@@ -131,7 +162,12 @@ def _build_synthetic_tree_with_reconciliation_receipts(tmp_path: Path) -> tuple[
             },
             "pageErrors": [],
             "unexpectedGatewayHealthzRequests": [],
-            "provenance": {"sourceRevision": FOLLOW_UP_SHA, "cleanCheckout": True},
+            "provenance": {
+                "sourceRevision": FOLLOW_UP_SHA,
+                "cleanCheckout": True,
+                "toolPath": v4,
+                "toolSha256": _file_sha256(tmp_path, v4),
+            },
         },
     )
 
@@ -148,7 +184,12 @@ def _build_synthetic_tree_with_reconciliation_receipts(tmp_path: Path) -> tuple[
                 "realUserOrHardwareAcceptance": False,
             },
             "pageErrors": [],
-            "provenance": {"sourceRevision": VALID_SHA, "cleanCheckout": True},
+            "provenance": {
+                "sourceRevision": VALID_SHA,
+                "cleanCheckout": True,
+                "toolPath": v5,
+                "toolSha256": _file_sha256(tmp_path, v5),
+            },
         },
     )
 
@@ -170,6 +211,8 @@ def _build_synthetic_tree_with_reconciliation_receipts(tmp_path: Path) -> tuple[
                 "cleanCheckoutBefore": True,
                 "cleanCheckoutAfter": True,
                 "cleanCheckout": True,
+                "verifierPath": v6,
+                "verifierSha256": _file_sha256(tmp_path, v6),
             },
             "summary": {
                 "executedBrowsers": ["chrome:158", "firefox:127"],
@@ -201,6 +244,8 @@ def _build_synthetic_tree_with_reconciliation_receipts(tmp_path: Path) -> tuple[
                 "cleanCheckoutBefore": True,
                 "cleanCheckoutAfter": True,
                 "cleanCheckout": True,
+                "verifierPath": v6,
+                "verifierSha256": _file_sha256(tmp_path, v6),
             },
             "browserMatrix": {
                 "webkit": {
@@ -485,10 +530,12 @@ def test_cross_card_and_vf_gm_06_slot_swaps_fail(tmp_path: Path) -> None:
     wk_slot["trackedBlobSha256"] = four_slot["trackedBlobSha256"]
     wk_findings = checker.audit(swapped_webkit, manifest, tmp_path, check_git=False)
     assert any("VF-GM-06.webkitRehearsal" in f and "duplicates slot" in f for f in wk_findings)
+    assert any(
+        "VF-GM-06.webkitRehearsal" in f and "duplicate receipt digest" in f for f in wk_findings
+    )
     assert any("VF-GM-06.webkitRehearsal" in f and "executedBrowsers" in f for f in wk_findings)
     assert any(
-        "VF-GM-06.webkitRehearsal" in f and "webkit slot receipt must include 'webkit'" in f
-        for f in wk_findings
+        "VF-GM-06.webkitRehearsal" in f and "expectedEngineFamilies" in f for f in wk_findings
     )
 
 
@@ -509,7 +556,8 @@ def test_disallowed_or_mismatched_source_revision_fails(tmp_path: Path) -> None:
     ] = OTHER_SHA
     findings_third = checker.audit(unapproved, manifest, tmp_path, check_git=False)
     assert any(
-        "VF-GM-02" in f and "not in allowed verifiedAgainst trees" in f for f in findings_third
+        "VF-GM-02" in f and "must match verifiedAgainst.verifierFollowUpTree" in f
+        for f in findings_third
     )
 
     # 2. Entry revision disagrees with receipt provenance revision
@@ -525,7 +573,7 @@ def test_disallowed_or_mismatched_source_revision_fails(tmp_path: Path) -> None:
     registry3["verifiedAgainst"].pop("verifierFollowUpTree")
     findings_no_followup = checker.audit(registry3, manifest3, tmp_path, check_git=False)
     assert any(
-        "VF-GM-02" in f and "not in allowed verifiedAgainst trees" in f
+        "VF-GM-02" in f and "manifest requires verifiedAgainst.verifierFollowUpTree" in f
         for f in findings_no_followup
     )
 
@@ -629,3 +677,224 @@ def test_reconciliation_receipt_duplicate_json_key_is_unusable(tmp_path: Path) -
     r2_entry["trackedBlobSha256"] = hashlib.sha256(bad_bytes).hexdigest()
     with pytest.raises(checker.RegistryUnusable, match="duplicate JSON key"):
         checker.audit(registry, manifest, tmp_path, check_git=False)
+
+
+def test_manifest_missing_reconciliation_spec_is_unusable(tmp_path: Path) -> None:
+    registry, manifest = _build_synthetic_tree(tmp_path)
+    bad_manifest = copy.deepcopy(manifest)
+    del bad_manifest["cards"]["VF-GM-02"]["reconciliationReceipts"]
+    manifest_path = tmp_path / "bad-manifest.json"
+    manifest_path.write_text(json.dumps(bad_manifest), encoding="utf-8")
+    with pytest.raises(checker.RegistryUnusable, match="VF-GM-02.reconciliationReceipts"):
+        checker.load_manifest(manifest_path, [c["id"] for c in registry["cards"]])
+
+
+def test_reviewer_substitution_wrong_tree_between_the_two_legitimate_trees_fails(
+    tmp_path: Path,
+) -> None:
+    # Substituting a primary-tree (VALID_SHA) receipt into VF-GM-02 (pinned to verifierFollowUpTree) fails
+    registry, manifest = _build_synthetic_tree_with_reconciliation_receipts(tmp_path)
+    r2_entry = registry["verifiedAgainst"]["reconciliationReceipts"]["VF-GM-02"]
+    r2_doc = json.loads((tmp_path / r2_entry["path"]).read_text(encoding="utf-8"))
+    r2_doc["provenance"]["sourceRevision"] = VALID_SHA
+    r2_entry["trackedBlobSha256"] = _write_json_receipt(tmp_path, r2_entry["path"], r2_doc)
+    r2_entry["sourceRevision"] = VALID_SHA
+    findings = checker.audit(registry, manifest, tmp_path, check_git=False)
+    assert any(
+        "VF-GM-02" in f and "must match verifiedAgainst.verifierFollowUpTree" in f for f in findings
+    )
+
+    # Substituting a follow-up-tree (FOLLOW_UP_SHA) receipt into VF-GM-05 (pinned to tree) fails
+    registry2, manifest2 = _build_synthetic_tree_with_reconciliation_receipts(tmp_path)
+    r5_entry = registry2["verifiedAgainst"]["reconciliationReceipts"]["VF-GM-05"]
+    r5_doc = json.loads((tmp_path / r5_entry["path"]).read_text(encoding="utf-8"))
+    r5_doc["provenance"]["sourceRevision"] = FOLLOW_UP_SHA
+    r5_entry["trackedBlobSha256"] = _write_json_receipt(tmp_path, r5_entry["path"], r5_doc)
+    r5_entry["sourceRevision"] = FOLLOW_UP_SHA
+    findings2 = checker.audit(registry2, manifest2, tmp_path, check_git=False)
+    assert any("VF-GM-05" in f and "must match verifiedAgainst.tree" in f for f in findings2)
+
+
+def test_missing_or_extra_vf_gm_06_slots_and_wrong_mode_fail(tmp_path: Path) -> None:
+    # 1. Missing webkitRehearsal slot (only loopbackFourBrowser present)
+    reg_no_wk, manifest = _build_synthetic_tree_with_reconciliation_receipts(tmp_path)
+    del reg_no_wk["verifiedAgainst"]["reconciliationReceipts"]["VF-GM-06"]["webkitRehearsal"]
+    findings_no_wk = checker.audit(reg_no_wk, manifest, tmp_path, check_git=False)
+    assert any(
+        "VF-GM-06.webkitRehearsal" in f and "missing required receipt slot" in f
+        for f in findings_no_wk
+    )
+
+    # 2. Missing loopbackFourBrowser slot (only webkitRehearsal present)
+    reg_no_4b, manifest2 = _build_synthetic_tree_with_reconciliation_receipts(tmp_path)
+    del reg_no_4b["verifiedAgainst"]["reconciliationReceipts"]["VF-GM-06"]["loopbackFourBrowser"]
+    findings_no_4b = checker.audit(reg_no_4b, manifest2, tmp_path, check_git=False)
+    assert any(
+        "VF-GM-06.loopbackFourBrowser" in f and "missing required receipt slot" in f
+        for f in findings_no_4b
+    )
+
+    # 3. Extra unpinned slot on VF-GM-06
+    reg_extra, manifest3 = _build_synthetic_tree_with_reconciliation_receipts(tmp_path)
+    reg_extra["verifiedAgainst"]["reconciliationReceipts"]["VF-GM-06"]["extraBrowser"] = (
+        copy.deepcopy(
+            reg_extra["verifiedAgainst"]["reconciliationReceipts"]["VF-GM-06"]["webkitRehearsal"]
+        )
+    )
+    findings_extra = checker.audit(reg_extra, manifest3, tmp_path, check_git=False)
+    assert any(
+        "VF-GM-06.extraBrowser" in f and "unexpected extra receipt slot" in f
+        for f in findings_extra
+    )
+
+    # 4. Unexpected nested slot on direct card VF-GM-02
+    reg_nested_direct, manifest4 = _build_synthetic_tree_with_reconciliation_receipts(tmp_path)
+    reg_nested_direct["verifiedAgainst"]["reconciliationReceipts"]["VF-GM-02"]["extraSlot"] = {}
+    findings_nested = checker.audit(reg_nested_direct, manifest4, tmp_path, check_git=False)
+    assert any(
+        "VF-GM-02" in f and "manifest requires a direct receipt entry" in f for f in findings_nested
+    )
+
+
+def test_duplicate_receipt_digest_across_distinct_filenames_fails(tmp_path: Path) -> None:
+    registry, manifest = _build_synthetic_tree_with_reconciliation_receipts(tmp_path)
+    rr = registry["verifiedAgainst"]["reconciliationReceipts"]
+    four_entry = rr["VF-GM-06"]["loopbackFourBrowser"]
+    dup_rel = "docs/vault/30_Development/Evidence/vf-gm-06/distinct-copy-of-4browser.json"
+    dup_bytes = (tmp_path / four_entry["path"]).read_bytes()
+    (tmp_path / dup_rel).write_bytes(dup_bytes)
+
+    wk_entry = rr["VF-GM-06"]["webkitRehearsal"]
+    wk_entry["path"] = dup_rel
+    wk_entry["trackedBlobSha256"] = hashlib.sha256(dup_bytes).hexdigest()
+    # Even if registry omits browsers/engineFamilies, duplicate digest and manifest expectedEngineFamilies catch it
+    wk_entry.pop("browsers", None)
+    wk_entry.pop("engineFamilies", None)
+
+    findings = checker.audit(registry, manifest, tmp_path, check_git=False)
+    assert any(
+        "VF-GM-06.webkitRehearsal" in f and "duplicate receipt digest" in f for f in findings
+    )
+    assert any(
+        "VF-GM-06.webkitRehearsal" in f and "duplicate recorded receipt digest" in f
+        for f in findings
+    )
+    assert any("VF-GM-06.webkitRehearsal" in f and "expectedEngineFamilies" in f for f in findings)
+
+
+@pytest.mark.parametrize(
+    ("slot_name", "wrong_families"),
+    [
+        ("loopbackFourBrowser", ["webkit"]),
+        ("webkitRehearsal", ["blink", "gecko"]),
+    ],
+)
+def test_both_vf_gm_06_slots_independently_enforce_schema_verifier_revision_and_engines(
+    tmp_path: Path,
+    slot_name: str,
+    wrong_families: list[str],
+) -> None:
+    registry, manifest = _build_synthetic_tree_with_reconciliation_receipts(tmp_path)
+    slot = registry["verifiedAgainst"]["reconciliationReceipts"]["VF-GM-06"][slot_name]
+    doc = json.loads((tmp_path / slot["path"]).read_text(encoding="utf-8"))
+    doc["schemaVersion"] = "vf-gm-06-legacy-v1"
+    doc["provenance"]["sourceRevision"] = FOLLOW_UP_SHA
+    doc["provenance"]["sourceRevisionAfter"] = FOLLOW_UP_SHA
+    doc["provenance"]["verifierPath"] = "tools/wrong_verifier.py"
+    doc["provenance"]["verifierSha256"] = "0" * 64
+    doc["summary"]["executedEngineFamilies"] = wrong_families
+    doc["summary"]["transportLayerPassed"] = False
+    slot["trackedBlobSha256"] = _write_json_receipt(tmp_path, slot["path"], doc)
+    slot["sourceRevision"] = FOLLOW_UP_SHA
+    slot.pop("engineFamilies", None)
+
+    findings = checker.audit(registry, manifest, tmp_path, check_git=False)
+    label = f"VF-GM-06.{slot_name}"
+    assert any(label in f and "schemaVersion" in f for f in findings)
+    assert any(label in f and "must match verifiedAgainst.tree" in f for f in findings)
+    assert any(label in f and "provenance.verifierPath" in f for f in findings)
+    assert any(label in f and "provenance.verifierSha256 mismatch" in f for f in findings)
+    assert any(label in f and "expectedEngineFamilies" in f for f in findings)
+    assert any(label in f and "transportLayerPassed" in f for f in findings)
+
+
+def test_schema_version_and_verifier_path_or_sha_tampering_fail(tmp_path: Path) -> None:
+    registry, manifest = _build_synthetic_tree_with_reconciliation_receipts(tmp_path)
+    r2_entry = registry["verifiedAgainst"]["reconciliationReceipts"]["VF-GM-02"]
+    r2_doc = json.loads((tmp_path / r2_entry["path"]).read_text(encoding="utf-8"))
+    r2_doc["schemaVersion"] = "1.0.0"
+    r2_doc["provenance"]["toolPath"] = "tools/verify_vf_gm_03_file_explorer_browser.py"
+    r2_doc["provenance"]["toolSha256"] = "9" * 64
+    r2_entry["trackedBlobSha256"] = _write_json_receipt(tmp_path, r2_entry["path"], r2_doc)
+
+    findings = checker.audit(registry, manifest, tmp_path, check_git=False)
+    assert any("VF-GM-02" in f and "schemaVersion" in f and "'2.0.0'" in f for f in findings)
+    assert any("VF-GM-02" in f and "provenance.toolPath" in f for f in findings)
+    assert any("VF-GM-02" in f and "provenance.toolSha256 mismatch" in f for f in findings)
+
+
+def test_git_tool_sha256_checked_against_verifier_blob_at_source_revision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    live_reg = checker.load_json_strictly(LIVE_REGISTRY, "live registry")
+    live_ids = [c["id"] for c in live_reg["cards"]]
+    live_manifest = checker.load_manifest(LIVE_MANIFEST, live_ids)
+
+    # Real git check passes when toolSha256 matches the exact blob at sourceRevision (4308cc50 / 72304968)
+    assert checker.audit(live_reg, live_manifest, REPO_ROOT, check_git=True) == []
+
+    # Simulate stale 72304968 verifier blob returned for VF-GM-02 at 4308cc50
+    stale_v2_sha = checker.git_blob_sha256(
+        "72304968c29fa3f563646a35e87fcd38c8f6fd8d",
+        "tools/verify_vf_gm_02_resource_explorer_browser.py",
+        REPO_ROOT,
+    )
+    assert stale_v2_sha is not None
+    real_v2_sha = checker.git_blob_sha256(
+        "4308cc5072381f324b58e46af5989e109636df28",
+        "tools/verify_vf_gm_02_resource_explorer_browser.py",
+        REPO_ROOT,
+    )
+    assert stale_v2_sha != real_v2_sha
+
+    orig_git_blob_sha256 = checker.git_blob_sha256
+
+    def _stale_v2_lookup(rev: str, rel_path: str, root: Path) -> str | None:
+        if rel_path == "tools/verify_vf_gm_02_resource_explorer_browser.py":
+            return stale_v2_sha
+        return orig_git_blob_sha256(rev, rel_path, root)
+
+    monkeypatch.setattr(checker, "git_blob_sha256", _stale_v2_lookup)
+    findings = checker.audit(live_reg, live_manifest, REPO_ROOT, check_git=True)
+    assert any(
+        "VF-GM-02" in f and "provenance.toolSha256 mismatch against git blob" in f for f in findings
+    )
+
+
+def test_historical_v1_0_0_registry_without_reconciliation_receipts_still_passes(
+    tmp_path: Path,
+) -> None:
+    registry, manifest = _build_synthetic_tree(tmp_path)
+    receipt_rel = "docs/vault/30_Development/Evidence/vf-gm-01/legacy-v1.json"
+    _write_json_receipt(
+        tmp_path,
+        receipt_rel,
+        {
+            "schemaVersion": checker.EVIDENCE_SCHEMA,
+            "cardId": "VF-GM-01",
+            "status": "PASS",
+            "mockContractOnly": True,
+            "realUserOrHardwareAcceptance": False,
+            "provenance": {
+                "sourceRevision": VALID_SHA,
+                "cleanCheckout": True,
+            },
+        },
+    )
+    registry["version"] = "1.0.0"
+    for card in registry["cards"]:
+        if card["id"] != "VF-GM-01":
+            card["state"] = "planned"
+            card["locallyVerified"] = False
+    registry["verifiedAgainst"]["evidenceReceipt"] = receipt_rel
+    assert checker.audit(registry, manifest, tmp_path, check_git=False) == []
