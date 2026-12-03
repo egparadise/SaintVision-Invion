@@ -1,4 +1,11 @@
-"""Fence outbox settlements with a publish claim identity (0068).
+"""Fence outbox settlements with a publish claim identity (0069).
+
+Numbered after the workspace migration 0068_first_workspace_intent so that the
+chain stays linear (0067 -> 0068 workspace -> 0069 claims -> 0070 O6 authority);
+it was first drafted as 0068_outbox_publish_claims, which no shared database
+carries.  Its parent is the accepted workspace migration at
+96afd799d49717fd40e4ddabd538d82accbe1958, which refuses every downgrade, so this
+migration's reversibility ends at 0068_first_workspace_intent.
 
 Until now a publisher's settlement (``mark_published`` / ``mark_publish_failed``)
 was keyed on the row's status alone.  A report issued for one delivery attempt
@@ -37,6 +44,13 @@ and otherwise drops the checks and three columns that are then NULL everywhere, 
 nothing is discarded.  To downgrade, stop the publishers and settle or release
 their claims first (a reviewed data fix may clear an abandoned claim; its row is
 then simply claimed again, and consumers deduplicate republishes, ADR-007).
+
+The guard is SQL, not Python, so it is enforced the same way online and in an
+offline ``alembic downgrade --sql`` script: the generated script carries the
+check ahead of the drops, inside the migration transaction.  It takes an ACCESS
+EXCLUSIVE lock first, so no claim can be issued between the check and the drop,
+and turns ``row_security`` off for the check, so a role subject to the table's
+forced row-level security fails instead of seeing no rows and passing.
 """
 
 from __future__ import annotations
@@ -44,8 +58,8 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0068_outbox_publish_claims"
-down_revision = "0067_audit_reader_revoke"
+revision = "0069_outbox_publish_claims"
+down_revision = "0068_first_workspace_intent"
 branch_labels = None
 depends_on = None
 
@@ -55,13 +69,34 @@ CLAIM_COMPLETE = "publish_claim_complete"
 CLAIM_PENDING_ONLY = "publish_claim_pending_only"
 CLAIM_LEASE_ORDERED = "publish_claim_lease_ordered"
 
-#: Rows whose claim the downgrade would discard; ten identities are enough to act on.
-CLAIMED = f"""
-SELECT outbox_id
-  FROM {TABLE}
- WHERE publish_claim_id IS NOT NULL
- ORDER BY outbox_id
- LIMIT 10
+#: Refuse the downgrade while any row carries a claim, naming up to ten of them.
+#: Runs as SQL in both online and offline (``--sql``) mode.
+DOWNGRADE_GUARD = f"""
+DO $guard$
+DECLARE
+    claimed text;
+BEGIN
+    LOCK TABLE public.{TABLE} IN ACCESS EXCLUSIVE MODE;
+    PERFORM set_config('row_security', 'off', true);
+    SELECT string_agg(held.outbox_id::text, ', ' ORDER BY held.outbox_id)
+      INTO claimed
+      FROM (SELECT outbox_id
+              FROM public.{TABLE}
+             WHERE publish_claim_id IS NOT NULL
+             ORDER BY outbox_id
+             LIMIT 10) AS held;
+    IF claimed IS NOT NULL THEN
+        RAISE EXCEPTION USING
+            ERRCODE = 'object_in_use',
+            MESSAGE = format(
+                'outbox event(s) still carry a publish claim (%s); dropping '
+                'publish_claim_id would discard it silently and a late report would '
+                'settle the row without a claim check', claimed),
+            HINT = 'Stop the publishers and let them settle, or clear abandoned claims '
+                   'with a reviewed data fix, then run this again.';
+    END IF;
+END
+$guard$
 """
 
 
@@ -90,18 +125,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    context = op.get_context()
-    if not context.as_sql:
-        claimed = op.get_bind().exec_driver_sql(CLAIMED).fetchall()
-        if claimed:
-            listed = ", ".join(row[0] for row in claimed)
-            raise RuntimeError(
-                f"outbox event(s) still carry a publish claim ({listed}); dropping "
-                f"{TABLE}.publish_claim_id would discard it silently and a late report "
-                "would settle the row without a claim check. Stop the publishers and let "
-                "them settle, or clear abandoned claims with a reviewed data fix, then run "
-                "this again."
-            )
+    op.execute(DOWNGRADE_GUARD)
     op.drop_constraint(CLAIM_PENDING_ONLY, TABLE, type_="check")
     op.drop_constraint(CLAIM_LEASE_ORDERED, TABLE, type_="check")
     op.drop_constraint(CLAIM_COMPLETE, TABLE, type_="check")

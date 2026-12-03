@@ -38,7 +38,7 @@ from test_model_version_digest_scope_real_pg import _insert, _project_with_model
 
 pytestmark = pytest.mark.postgres
 
-CURRENT_HEAD = "0068_outbox_publish_claims"
+CURRENT_HEAD = "0069_outbox_publish_claims"
 
 MIGRATION = Path(__file__).resolve().parents[2] / "migrations/versions/0054_model_version_measurements.py"
 MEASUREMENTS = "inv.model_version_measurements"
@@ -519,9 +519,6 @@ def test_a_reader_of_that_name_with_another_definition_is_refused_on_resume(owne
 
 
 def test_a_downgrade_refuses_while_a_measurement_exists(owner_engine, database_url, migrated, draft, monkeypatch):
-    from alembic import command
-    from alembic.config import Config
-
     record_measurement(owner_engine, tenant_id=draft["tenant_a"], model_version_id=draft["version_id"], sha256=DIGEST)
     # Preconditions stated, so a database left behind by another test cannot
     # turn this into a no-op downgrade that "did not raise".
@@ -529,20 +526,21 @@ def test_a_downgrade_refuses_while_a_measurement_exists(owner_engine, database_u
     with owner_engine.begin() as connection:
         assert connection.exec_driver_sql(M.MEASUREMENT_ROWS).scalar() >= 1
         assert connection.exec_driver_sql(M.COLUMN_SHAPE).fetchall()
-    config = Config("alembic.ini")
-    config.set_main_option("script_location", "migrations")
-    try:
-        with monkeypatch.context() as patch:
-            patch.setenv("INV_DATABASE_URL", database_url)
-            patch.setenv("INV_MIGRATION_DSN", database_url)
-            with pytest.raises(RuntimeError, match="discard"):
-                command.downgrade(config, "0053_eval_suite_project_scope")
-        # PostgreSQL transactional DDL keeps the complete current head when
-        # 0054 refuses; it must not leave the shared test database half-downgraded.
-        assert _recorded(owner_engine) == CURRENT_HEAD
-    finally:
-        with monkeypatch.context() as patch:
-            patch.setenv("INV_DATABASE_URL", database_url)
-            patch.setenv("INV_MIGRATION_DSN", database_url)
-            command.upgrade(config, CURRENT_HEAD)
+    # 0068_first_workspace_intent is independently irreversible, so a chain
+    # downgrade to 0053 is refused there before 0054 runs.  Exercise 0054's own
+    # guard in an Alembic operation context instead (as the workspace lane does
+    # at 96afd799), without stamping the shared database back to an older
+    # revision or bypassing the head's refusal.
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from saintvision.db.base import Base
+
+    with pytest.raises(RuntimeError, match="discard"):
+        with owner_engine.begin() as connection:
+            context = MigrationContext.configure(
+                connection, opts={"target_metadata": Base.metadata}
+            )
+            with Operations.context(context):
+                M.downgrade()
+    assert _recorded(owner_engine) == CURRENT_HEAD
     _assert_catalogue_is_whole(owner_engine)

@@ -31,11 +31,15 @@ def alembic_heads():
 
 
 def test_collector_pin_is_the_single_unified_head():
-    assert alembic_heads()==["0068_outbox_publish_claims"]
-    assert common.SCHEMA=="0068_outbox_publish_claims"
+    assert alembic_heads()==["0069_outbox_publish_claims"]
+    assert common.SCHEMA=="0069_outbox_publish_claims"
     assert cp.SCHEMA is common.SCHEMA
 
 
-def test_pin_does_not_name_the_absent_0068_revision():
-    assert not (ROOT/"migrations/versions/0068_first_workspace_intent.py").exists()
+def test_pin_is_never_the_workspace_revision_and_says_it_is_unreviewed():
+    # 0068_first_workspace_intent is in the chain below 0069, but the collector
+    # must refuse a database stamped exactly there, and the pin's retarget past it
+    # stays an open, reviewed recovery-target decision.
     assert "first_workspace_intent" not in common.SCHEMA
+    source=(ROOT/"tools/recovery_preflight/common.py").read_text(encoding="utf-8")
+    assert "MECHANICAL, UNREVIEWED PIN" in source

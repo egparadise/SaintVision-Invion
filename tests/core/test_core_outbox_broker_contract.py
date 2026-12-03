@@ -9,7 +9,7 @@ covers, so the S04-DB O1/O2 prerequisites (publisher, broker, consumer, E1) can
 be built against a known contract.
 
 A publisher settlement must present the row's current publish claim token and
-consumes it in the same UPDATE (0068): a stale, duplicate or superseded report
+consumes it in the same UPDATE (0069): a stale, duplicate or superseded report
 changes nothing, a parked ``failed`` row leaves only through the audited O6
 disposition, and stored broker errors are redacted before truncation.  These
 checks pin the statements; the PostgreSQL suites prove their effect.
@@ -427,7 +427,7 @@ def test_redaction_runs_before_truncation_so_a_secret_at_the_boundary_is_removed
     assert len(stored) == 500 and "sk-" not in stored
 
 
-def test_the_model_declares_the_claim_columns_and_checks_of_0068():
+def test_the_model_declares_the_claim_columns_and_checks_of_0069():
     from saintvision.db.models import OutboxEvent
 
     table = OutboxEvent.__table__

@@ -1,7 +1,7 @@
 """Claim-fenced publisher settlements of core outbox rows on a real PostgreSQL.
 
 ``claim_pending_events`` gives every claimed row a fresh random token and stores
-the lease it grants (0068), and returns an immutable ``PublishClaim`` handle per
+the lease it grants (0069), and returns an immutable ``PublishClaim`` handle per
 attempt.  Takeover follows the lease stored with the current claim, never the
 contender's own lease setting.  A settlement (``mark_published`` / ``mark_publish_failed``) must present the
 row's current token and consumes it in the same UPDATE.  These tests show, on a
@@ -20,7 +20,7 @@ real database, that:
   an expired short claim);
 * a handle retained across a reused session keeps its own token, so its delayed
   report stays stale while a fresh claim settles;
-* the 0068 checks and the downgrade guard hold.
+* the 0069 checks and the downgrade guard hold.
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ import uuid
 
 import pytest
 from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from jwt_support import jwt_fixture
 from saintvision.db.session import tenant_scope
@@ -594,7 +594,7 @@ def test_a_rolled_back_claim_or_settlement_leaves_the_row_as_it_was(
         "publish_claimed_at = now()",
     ],
 )
-def test_the_0068_checks_refuse_an_incoherent_claim(
+def test_the_0069_checks_refuse_an_incoherent_claim(
     app_sessionmaker, owner_engine, two_tenants, assignment
 ):
     tenant, _ = two_tenants
@@ -608,7 +608,7 @@ def test_the_0068_checks_refuse_an_incoherent_claim(
     assert _stored(owner_engine, outbox_id)["publish_claim_id"] is None
 
 
-def test_the_0068_downgrade_refuses_while_a_claim_exists_and_otherwise_round_trips(
+def test_the_0069_downgrade_refuses_while_a_claim_exists_and_otherwise_round_trips(
     app_sessionmaker, owner_engine, two_tenants, database_url, monkeypatch
 ):
     from alembic import command
@@ -637,8 +637,9 @@ def test_the_0068_downgrade_refuses_while_a_claim_exists_and_otherwise_round_tri
             )
 
     try:
-        with pytest.raises(RuntimeError) as refused:
-            command.downgrade(config, "0067_audit_reader_revoke")
+        with pytest.raises(DBAPIError) as refused:
+            command.downgrade(config, "0068_first_workspace_intent")
+        assert refused.value.orig.sqlstate == "55006"  # object_in_use
         assert held in str(refused.value) and done not in str(refused.value)
         assert columns() == {"publish_claim_id", "publish_claimed_at", "publish_claim_expires_at"}
         assert _stored(owner_engine, held)["publish_claim_id"] == tokens[held]
@@ -651,7 +652,7 @@ def test_the_0068_downgrade_refuses_while_a_claim_exists_and_otherwise_round_tri
                     "FROM outbox_events ORDER BY outbox_id"
                 )
             ).all()
-        command.downgrade(config, "0067_audit_reader_revoke")
+        command.downgrade(config, "0068_first_workspace_intent")
         assert columns() == set()
     finally:
         command.upgrade(config, "head")
@@ -664,6 +665,48 @@ def test_the_0068_downgrade_refuses_while_a_claim_exists_and_otherwise_round_tri
             )
         ).all()
         assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == (
-            "0068_outbox_publish_claims"
+            "0069_outbox_publish_claims"
         )
     assert after == before
+
+
+def _downgrade_guard() -> str:
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).parents[2] / "migrations/versions/0069_outbox_publish_claims.py"
+    spec = importlib.util.spec_from_file_location("outbox_claims_0069", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.DOWNGRADE_GUARD
+
+
+def test_the_0069_downgrade_guard_fails_closed_for_a_role_under_row_security(
+    app_sessionmaker, owner_engine, two_tenants
+):
+    """A role the table's forced RLS filters must not see "no claims" and pass."""
+    tenant, _ = two_tenants
+    held = _enqueue(app_sessionmaker, tenant)
+    _claim(app_sessionmaker, tenant)
+    guard = _downgrade_guard()
+
+    # Without a tenant scope the application role sees no outbox row at all, so a
+    # plain count would report zero claims.  The guard turns row_security off,
+    # which makes PostgreSQL refuse the query instead.
+    with app_sessionmaker() as session:
+        with pytest.raises(DBAPIError) as refused:
+            with session.begin():
+                assert session.execute(
+                    text("SELECT count(*) FROM outbox_events WHERE publish_claim_id IS NOT NULL")
+                ).scalar_one() == 0
+                session.execute(text(guard))
+        assert refused.value.orig.sqlstate == "42501"
+        assert "row-level security" in str(refused.value)
+
+    # The owner sees the claim and is refused with its identity.
+    with pytest.raises(DBAPIError) as owner_refused:
+        with owner_engine.begin() as conn:
+            conn.execute(text(guard))
+    assert owner_refused.value.orig.sqlstate == "55006"
+    assert held in str(owner_refused.value)
+    assert _stored(owner_engine, held)["publish_claim_id"] is not None

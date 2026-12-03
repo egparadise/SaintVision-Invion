@@ -948,7 +948,7 @@ def _dispose_failed_outbox_event_verified(
         event.publish_attempts = 0
         event.last_error = None
         event.published_at = None
-        # A parked row carries no claim (0068 check), and the requeued episode
+        # A parked row carries no claim (0069 check), and the requeued episode
         # starts without one: no report issued before this disposition can settle
         # the row; only a claim taken after it can.
         event.publish_claim_id = None

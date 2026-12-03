@@ -7,13 +7,16 @@ from pathlib import PurePosixPath
 
 API_SOURCE = "96afd799d49717fd40e4ddabd538d82accbe1958"
 # Exact Alembic head of this tree. The collector refuses every other revision
-# (DATABASE_REVISION_UNKNOWN), including 0067_audit_reader_revoke and the separately
-# planned 0068_first_workspace_intent (a writer role, two inv functions and
-# public-schema grants/policies), which still needs its own reviewed retarget.
-# Retargeted from 0067 to 0068_outbox_publish_claims, which only adds two nullable
-# columns and two checks to public.outbox_events; no query below reads that table.
-# This retarget is part of the outbox claim change and is flagged for its review.
-SCHEMA = "0068_outbox_publish_claims"
+# (DATABASE_REVISION_UNKNOWN), including 0067_audit_reader_revoke and
+# 0068_first_workspace_intent.
+# MECHANICAL, UNREVIEWED PIN: it follows the head only so the head-equality test
+# holds on this branch. A 0069 database also carries 0068_first_workspace_intent
+# (a writer role, two inv functions and public-schema grants/policies) and 0069's
+# three nullable claim columns and checks on public.outbox_events; no query below
+# reads either. Whether this collector may observe such a database is still the
+# open, separately reviewed recovery-target decision; do not run it against an
+# operational 0068/0069 database on the strength of this pin.
+SCHEMA = "0069_outbox_publish_claims"
 
 
 class Hold(ValueError):

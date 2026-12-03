@@ -131,7 +131,7 @@
       "expected": "PRESERVED"
     },
     {
-      "revision": "0068_outbox_publish_claims",
+      "revision": "0069_outbox_publish_claims",
       "expected": "PRESERVED"
     }
   ]

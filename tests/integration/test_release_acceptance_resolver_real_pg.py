@@ -27,7 +27,20 @@ UTC = dt.timezone.utc
 NOW = dt.datetime(2026, 10, 1, 12, 34, 56, 123456, tzinfo=UTC)
 
 
-def test_0058_downgrade_forward_and_partition_column_propagation(
+WORKSPACE_FUNCTIONS = (
+    "SELECT p.oid, pg_get_functiondef(p.oid) FROM pg_proc p "
+    "JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='inv' "
+    "AND p.proname IN ('append_first_workspace_intent','append_first_workspace_run') "
+    "ORDER BY p.proname"
+)
+CLAIM_COLUMNS = (
+    "SELECT column_name FROM information_schema.columns "
+    "WHERE table_schema='public' AND table_name='outbox_events' "
+    "AND column_name LIKE 'publish_claim%' ORDER BY column_name"
+)
+
+
+def test_a_chain_downgrade_through_the_workspace_migration_is_refused_whole(
     owner_engine, database_url, clean_tables, monkeypatch
 ):
     from alembic import command
@@ -37,12 +50,65 @@ def test_0058_downgrade_forward_and_partition_column_propagation(
     config.set_main_option("script_location", "migrations")
     monkeypatch.setenv("INV_DATABASE_URL", database_url)
     monkeypatch.setenv("INV_MIGRATION_DSN", database_url)
-    command.downgrade(config, "0057_release_acceptance_quorum")
-    command.upgrade(config, "head")
+    with owner_engine.begin() as connection:
+        functions = connection.execute(text(WORKSPACE_FUNCTIONS)).all()
+        claim_columns = connection.execute(text(CLAIM_COLUMNS)).scalars().all()
+    assert len(functions) == 2
+    assert claim_columns == [
+        "publish_claim_expires_at",
+        "publish_claim_id",
+        "publish_claimed_at",
+    ]
+    # 0069's downgrade runs first and succeeds (no claims are held); 0068 then
+    # refuses.  The whole downgrade is one transaction, so 0069's drops roll back
+    # with it and the database stays at the complete 0069 head.
+    with pytest.raises(RuntimeError, match="append-only; apply a forward fix"):
+        command.downgrade(config, "0067_audit_reader_revoke")
+    with owner_engine.begin() as connection:
+        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == (
+            "0069_outbox_publish_claims"
+        )
+        assert connection.execute(text(WORKSPACE_FUNCTIONS)).all() == functions
+        assert connection.execute(text(CLAIM_COLUMNS)).scalars().all() == claim_columns
+
+
+def test_0058_scoped_downgrade_forward_and_partition_column_propagation(
+    owner_engine, database_url, clean_tables, monkeypatch
+):
+    from alembic.config import Config
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from alembic.script import ScriptDirectory
+
+    from saintvision.db.base import Base
+
+    config = Config("alembic.ini")
+    config.set_main_option("script_location", "migrations")
+    revision = (
+        ScriptDirectory.from_config(config).get_revision("0058_release_acceptance_resolver").module
+    )
+    # The irreversible 0068 refuses every chain downgrade below it.  Keep the
+    # real 0058 down/up DDL check (as the workspace lane does at 96afd799)
+    # without stamping or traversing that migration; one transaction restores
+    # every dropped object if either half fails.
+    with owner_engine.begin() as connection:
+        context = MigrationContext.configure(connection, opts={"target_metadata": Base.metadata})
+        with Operations.context(context):
+            revision.downgrade()
+            assert (
+                connection.execute(
+                    text(
+                        "SELECT count(*) FROM information_schema.columns WHERE "
+                        "table_name='evidence_envelopes' AND column_name='envelope_sha256'"
+                    )
+                ).scalar_one()
+                == 0
+            )
+            revision.upgrade()
 
     with owner_engine.begin() as connection:
         assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == (
-            "0068_outbox_publish_claims"
+            "0069_outbox_publish_claims"
         )
         columns = connection.execute(
             text(

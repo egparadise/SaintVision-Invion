@@ -21,7 +21,7 @@ pytestmark = pytest.mark.postgres
 
 FK = "fk_eval_suites_tenant_id_project_id"
 INDEX = "ix_eval_suites_tenant_id_project_id"
-CURRENT_HEAD = "0068_outbox_publish_claims"
+CURRENT_HEAD = "0069_outbox_publish_claims"
 
 
 def _project(connection, *, tenant_id, now, label):

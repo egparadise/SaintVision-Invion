@@ -112,7 +112,7 @@ class OutboxEvent(Base):
         CheckConstraint("event_type LIKE 'inv.%'", name="event_type_namespaced"),
         CheckConstraint("publish_attempts >= 0", name="publish_attempts_non_negative"),
         # A publish claim is a token, its time and its lease end, and exists only on a pending
-        # row (0068): parking, publishing and requeueing all leave no claim.
+        # row (0069): parking, publishing and requeueing all leave no claim.
         CheckConstraint(
             "(publish_claim_id IS NULL) = (publish_claimed_at IS NULL) "
             "AND (publish_claim_id IS NULL) = (publish_claim_expires_at IS NULL)",
@@ -146,7 +146,7 @@ class OutboxEvent(Base):
     created_at: Mapped[Utc] = mapped_column(server_default=text("now()"))
     published_at: Mapped[Utc | None] = mapped_column(nullable=True)
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
-    #: The current publish claim's token (0068). A settlement must present it and
+    #: The current publish claim's token (0069). A settlement must present it and
     #: consumes it; a newer claim or an audited requeue makes an older one stale.
     publish_claim_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     #: Database time of that claim.
