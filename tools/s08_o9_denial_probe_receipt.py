@@ -54,6 +54,15 @@ Design invariants (O9 / T6):
   False``, exit code 3) for a clean disposable loopback match, and
   ``MEASURED_FAIL`` (``verdict = "FAIL"``, exit code 1) for any violation.
   Exit code 0 (operational ``PASS``) is unreachable by design.
+* **Database-clock upper bound of the audit read (schema 2).** The audit
+  snapshot window is the producer host's wall clock and ``source.database.
+  observedAt`` is a whole-second ``clock_timestamp()`` sampled *inside* the read,
+  so neither bounds when the read finished on the database clock.  Schema 2
+  records ``source.auditDatabaseUpperBoundAt``: a microsecond
+  ``clock_timestamp()`` read on the same connection and transaction after the
+  audit rows were fetched.  A consumer can compare it with a later database
+  snapshot of the same database.  Schema 1 receipts stay verifiable but carry
+  no such bound; nothing here supplies one for them.
 """
 
 from __future__ import annotations
@@ -104,7 +113,15 @@ from tools.operational_evidence import (  # noqa: E402
 )
 
 
-SCHEMA_VERSION = "s08-o9-denial-probe-receipt:1"
+SCHEMA_VERSION = "s08-o9-denial-probe-receipt:2"
+# Receipts written before the database-clock upper bound existed; verifiable,
+# but without ``source.auditDatabaseUpperBoundAt``.
+LEGACY_SCHEMA_VERSION = "s08-o9-denial-probe-receipt:1"
+SCHEMA_VERSIONS = (LEGACY_SCHEMA_VERSION, SCHEMA_VERSION)
+DATABASE_UPPER_BOUND_KEY = "auditDatabaseUpperBoundAt"
+MICROSECOND_UTC_PATTERN = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z"
+)
 CRITERIA_VERSION = "1.3.1"
 CRITERIA_HEAD = "1efda4ed328599b8ca4165c6f5aaf7fbe21ca303"
 CRITERIA_PATH = "docs/vault/30_Development/S04-DB_S08-DB_운영_판정_기준.md"
@@ -229,6 +246,7 @@ _SOURCE_KEYS = frozenset(
         "inputBindingSha256",
     }
 )
+_SOURCE_KEYS_V2 = _SOURCE_KEYS | {DATABASE_UPPER_BOUND_KEY}
 _WINDOW_KEYS = frozenset({"startedAt", "finishedAt"})
 _DATABASE_KEYS = frozenset(
     {
@@ -872,6 +890,10 @@ def read_audit_snapshot(
     conn.execute("SET LOCAL row_security = off")
     identity = _database_identity(conn)
     raw_rows = list(conn.execute(AUDIT_READ_SQL).fetchall())
+    # Database clock, same connection and transaction, after every audit row
+    # was fetched: an upper bound for the read that a later snapshot of this
+    # database can be ordered against.  The host clock above cannot do that.
+    upper_bound = conn.execute("SELECT clock_timestamp() AS value").fetchone()["value"]
     redacted_rows = redact_audit_rows(raw_rows, redactor=redactor, raw_forbidden=raw_forbidden)
     finished_at = now_fn()
     if finished_at < started_at:
@@ -890,6 +912,7 @@ def read_audit_snapshot(
             "finishedAt": iso_precise(finished_at),
         },
         "auditQueryScope": AUDIT_QUERY_SCOPE,
+        DATABASE_UPPER_BOUND_KEY: iso_precise(upper_bound),
         "auditRows": redacted_rows,
     }
 
@@ -1178,7 +1201,7 @@ def reconcile_denial_probes(
 def _binding_payload(receipt: Mapping[str, Any]) -> dict[str, Any]:
     source = receipt["source"]
     o9 = receipt["observations"]["O9"]
-    return {
+    payload = {
         "codeSha": receipt["codeSha"],
         "collectorSha256": receipt["provenance"]["collectorSha256"],
         "databaseIdentitySha256": source["database"]["databaseIdentitySha256"],
@@ -1196,6 +1219,10 @@ def _binding_payload(receipt: Mapping[str, Any]) -> dict[str, Any]:
         "unrelatedDenialAuditCount": o9["metrics"]["unrelatedDenialAuditCount"],
         "unrelatedNonDenyAuditCount": o9["metrics"]["unrelatedNonDenyAuditCount"],
     }
+    # Schema 1 receipts never had the key; their binding stays byte-identical.
+    if DATABASE_UPPER_BOUND_KEY in source:
+        payload[DATABASE_UPPER_BOUND_KEY] = source[DATABASE_UPPER_BOUND_KEY]
+    return payload
 
 
 def _derive_probe_window(
@@ -1241,6 +1268,12 @@ def build_receipt(
         else audit_window["startedAt"]
     )
     source_finished_at = audit_window["finishedAt"]
+    upper_bound = snapshot.get(DATABASE_UPPER_BOUND_KEY)
+    if upper_bound is None:
+        raise ValueError(
+            "snapshot lacks the database-clock upper bound of its audit read; "
+            "use read_audit_snapshot"
+        )
 
     receipt: dict[str, Any] = {
         "schemaVersion": SCHEMA_VERSION,
@@ -1266,6 +1299,7 @@ def build_receipt(
             "sourceFinishedAt": source_finished_at,
             "probeWindow": resolved_probe_window,
             "auditSnapshotWindow": audit_window,
+            DATABASE_UPPER_BOUND_KEY: upper_bound,
             "database": deepcopy(snapshot["database"]),
             "reader": deepcopy(snapshot["reader"]),
             "inputBindingSha256": "",
@@ -1342,10 +1376,13 @@ def validate_receipt(receipt: Mapping[str, Any]) -> None:
     if receipt["doneEvidence"] is not False:
         raise ValueError("standalone disposable O9 receipt cannot claim doneEvidence=True")
     _require_keys(receipt["criteria"], _CRITERIA_KEYS, "criteria")
+    version = receipt["schemaVersion"]
+    if version not in SCHEMA_VERSIONS:
+        raise ValueError(f"schemaVersion must be one of {', '.join(SCHEMA_VERSIONS)}")
 
     validate_common(
         dict(receipt),
-        schema_version=SCHEMA_VERSION,
+        schema_version=version,
         criteria=CRITERIA,
         required=REQUIRED_OBSERVATIONS,
     )
@@ -1364,7 +1401,11 @@ def validate_receipt(receipt: Mapping[str, Any]) -> None:
     if not SHA256_PATTERN.fullmatch(str(prov["collectorSha256"] or "")):
         raise ValueError("collectorSha256 must be a 64-hex SHA-256")
 
-    source = _require_keys(receipt["source"], _SOURCE_KEYS, "source")
+    source = _require_keys(
+        receipt["source"],
+        _SOURCE_KEYS if version == LEGACY_SCHEMA_VERSION else _SOURCE_KEYS_V2,
+        "source",
+    )
     if source["kind"] != SOURCE_KIND:
         raise ValueError("unexpected source.kind")
     if source["targetClass"] != TARGET_CLASS:
@@ -1374,6 +1415,20 @@ def validate_receipt(receipt: Mapping[str, Any]) -> None:
     if not LABEL_PATTERN.fullmatch(str(source["dsnEnvironment"] or "")):
         raise ValueError("invalid source.dsnEnvironment")
     _validate_database_metadata(source["database"])
+    if version == SCHEMA_VERSION:
+        upper_raw = source[DATABASE_UPPER_BOUND_KEY]
+        if type(upper_raw) is not str or not MICROSECOND_UTC_PATTERN.fullmatch(upper_raw):
+            raise ValueError(
+                f"source.{DATABASE_UPPER_BOUND_KEY} must be a UTC timestamp with six "
+                "fractional digits"
+            )
+        upper = dt.datetime.fromisoformat(upper_raw[:-1] + "+00:00")
+        # observedAt is the same clock, sampled inside the read and truncated
+        # down to a second, so it can never be later than the upper bound.
+        if parse_timestamp(source["database"]["observedAt"]) > upper:
+            raise ValueError(
+                f"source.{DATABASE_UPPER_BOUND_KEY} precedes source.database.observedAt"
+            )
 
     audit_started, audit_finished = _require_window(
         source["auditSnapshotWindow"], "source.auditSnapshotWindow"
@@ -1668,6 +1723,11 @@ def render_markdown(receipt: Mapping[str, Any]) -> str:
         f"- **Input Binding SHA-256**: `{src['inputBindingSha256']}`",
         f"- **Probe Request/Response Window (UTC)**: {probe_win_text}",
         f"- **Audit Snapshot Window (UTC)**: `{audit_win['startedAt']}` .. `{audit_win['finishedAt']}`",
+        (
+            f"- **Audit Read Upper Bound (database clock, UTC)**: `{src[DATABASE_UPPER_BOUND_KEY]}`"
+            if DATABASE_UPPER_BOUND_KEY in src
+            else "- **Audit Read Upper Bound (database clock)**: not recorded (schema 1)"
+        ),
         "",
         "## Reconciliation Metrics",
         "",
