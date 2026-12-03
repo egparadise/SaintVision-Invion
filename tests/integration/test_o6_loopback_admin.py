@@ -17,6 +17,7 @@ import socket
 import psycopg
 from psycopg.conninfo import conninfo_to_dict
 import pytest
+from sqlalchemy import create_engine
 
 import db_integrity
 import o6_loopback_pg as fx
@@ -91,6 +92,33 @@ def observer(monkeypatch):
     return calls
 
 
+def _driver_targets(url, monkeypatch):
+    """Actual driver parameters of every engine the fixtures derive from the database URL.
+
+    Each is resolved the way psycopg resolves it, with a conflicting PGHOSTADDR
+    set after verification: an explicit hostaddr must make it irrelevant.
+    """
+    from psycopg._conninfo_utils import get_param
+    from sqlalchemy import engine_from_config
+    from sqlalchemy.engine import make_url
+
+    owner = create_engine(url)
+    derived = {
+        "owner_engine and partition DDL": owner,
+        "alembic migration": engine_from_config({"sqlalchemy.url": url}, prefix="sqlalchemy."),
+        "application login": create_engine(make_url(url).set(username="inv_backend_login_x", password="p")),
+        "O6 reader and command logins": create_engine(owner.url.set(username="o6_reader_x", password="p")),
+    }
+    targets = {}
+    with monkeypatch.context() as patch:
+        patch.setenv("PGHOSTADDR", "192.0.2.7")
+        for label, engine in derived.items():
+            _, params = engine.dialect.create_connect_args(engine.url)
+            targets[label] = (params["host"], params.get("hostaddr"), get_param(params, "hostaddr"), str(params["port"]))
+            engine.dispose()
+    return targets
+
+
 def _workdir(calls):
     return lambda: calls["workdir"].append(1) or Path("unused")
 
@@ -109,6 +137,11 @@ CONFLICTS = [
     ("host=127.0.0.1 port=5432", {"PGSERVICE": "other"}),
     ("host=127.0.0.1 port=5432", {"PGSERVICEFILE": "elsewhere.conf"}),
     ("host=127.0.0.1 port=5432", {"PGHOSTADDR": "192.0.2.7"}),
+    # A canonical DSN with an explicit hostaddr: the SQLAlchemy URL carries no
+    # hostaddr and would follow PGHOSTADDR.
+    ("host=127.0.0.1 hostaddr=127.0.0.1 port=5432", {"PGHOSTADDR": "192.0.2.7"}),
+    ("host=localhost hostaddr=::1 port=5432", {"PGHOSTADDR": "127.0.0.1"}),
+    ("host=127.0.0.1 hostaddr=127.0.0.1 port=5432", {"PGHOSTADDR": "127.0.0.1,192.0.2.7"}),
     ("dbname=postgres port=5432", {"PGHOST": "127.0.0.1"}),
     ("hostaddr=127.0.0.1 port=5432", {}),
     ("host=/var/run/postgresql hostaddr=127.0.0.1 port=5432", {}),
@@ -137,6 +170,8 @@ def test_conflicting_selectors_are_refused_before_any_connection(dsn, env, obser
         ("host=localhost hostaddr=127.0.0.1 port=5432 user=owner", {}, "127.0.0.1", "5432"),
         ("host=127.0.0.1 user=owner", {"PGPORT": "55491"}, "127.0.0.1", "55491"),
         ("host=localhost port=5432 user=owner", {"PGHOSTADDR": "::1"}, "::1", "5432"),
+        ("host=127.0.0.1 hostaddr=127.0.0.1 port=5432 user=owner", {"PGHOSTADDR": "127.0.0.1"},
+         "127.0.0.1", "5432"),
     ],
 )
 def test_every_privileged_operation_uses_the_verified_endpoint(dsn, env, address, port, observer, monkeypatch):
@@ -146,7 +181,16 @@ def test_every_privileged_operation_uses_the_verified_endpoint(dsn, env, address
         info = conninfo_to_dict(admin)
         assert (info["host"], info["hostaddr"], info["port"]) == (address, address, port)
         with fx.disposable_database(admin) as url:
-            assert f"@{address if ':' not in address else '[' + address + ']'}:{port}/" in url
+            targets = _driver_targets(url, monkeypatch)
+            assert targets and set(targets.values()) == {(address, address, address, port)}, targets
+            # The producer DSN derived from a login drops only the fixture's own pin.
+            from psycopg.conninfo import conninfo_to_dict as parse
+            from tools import collect_o6_window as producer
+
+            reader = create_engine(create_engine(url).url.set(username="o6_reader_x", password="p"))
+            dsn = fx.loopback_dsn(reader)
+            opts = producer.connection_options(dsn, parse(dsn)["dbname"])
+            assert (opts["host"], opts["hostaddr"], str(opts["port"])) == (address, address, port)
     endpoint = (address, address, port)
     assert observer["probe"] == [endpoint]
     assert observer["connect"] == [endpoint, endpoint]  # CREATE DATABASE, DROP DATABASE
@@ -166,6 +210,18 @@ def test_hosted_port_mapping_routes_every_operation_to_the_disposable_cluster(ob
     assert observer["probe"] == [("127.0.0.1", "127.0.0.1", "5432"), cluster]
     assert len(observer["cluster"]) == 1 and "172.18.0.1" in observer["cluster"][0]
     assert observer["connect"] == [cluster, cluster] and observer["audit"] == [cluster]
+
+
+def test_pghostaddr_must_name_the_disposable_cluster(observer, monkeypatch):
+    monkeypatch.setenv("PGHOSTADDR", "192.0.2.7")
+    observer["peers"]["5432"] = ("172.18.0.2", "172.18.0.1")
+    with pytest.raises(pytest.fail.Exception, match="ambiguous"):
+        with fx.loopback_admin("host=db.example port=5432", _workdir(observer)):
+            pass
+    # db.example is never used; the cluster's 127.0.0.1 is refused because the
+    # SQLAlchemy URL would follow PGHOSTADDR to 192.0.2.7.  Nothing was dialled.
+    assert len(observer["cluster"]) == 1
+    assert observer["probe"] == observer["connect"] == observer["audit"] == []
 
 
 @pytest.mark.parametrize("dsn", ["host=db.example port=5432", "host=mixed port=5432", "host=/tmp port=5432",
@@ -200,19 +256,49 @@ def test_disposable_loopback_cluster_lifecycle(tmp_path, monkeypatch):
         endpoint = (info["host"], info["hostaddr"], info["port"])
         assert endpoint[:2] == ("127.0.0.1", "127.0.0.1")
         with fx.disposable_database(admin) as url:
-            name = url.rsplit("/", 1)[1]
+            from sqlalchemy.engine import make_url
+
+            name = make_url(url).database
             with real_connect(admin) as conn:
                 assert conn.execute(
                     "SELECT count(*) FROM pg_database WHERE datname = %s", (name,)
                 ).fetchone() == (1,)
+            # Migration, partition DDL and the logins, through the owner URL, while
+            # a conflicting PGHOSTADDR is set after verification and a short
+            # connect timeout bounds any attempt that followed it.
+            from db_login import application_test_engine
+
+            monkeypatch.setenv("PGHOSTADDR", "192.0.2.7")
+            monkeypatch.setenv("PGCONNECT_TIMEOUT", "5")
+            owner = create_engine(url)
+            try:
+                fx.migrate(owner, url)
+                with application_test_engine(url, owner) as app:
+                    reader = create_engine(owner.url.set(username=app.url.username, password=app.url.password))
+                    observed = {}
+                    for label, engine in (("owner", owner), ("application", app), ("derived login", reader)):
+                        with engine.connect() as conn:
+                            observed[label] = tuple(conn.exec_driver_sql(
+                                "SELECT host(inet_server_addr()), host(inet_client_addr()), current_database()"
+                            ).one())
+                    reader.dispose()
+                with owner.connect() as conn:
+                    migrated = conn.exec_driver_sql("SELECT version_num FROM public.alembic_version").scalar()
+            finally:
+                owner.dispose()
+                monkeypatch.delenv("PGHOSTADDR")
+                monkeypatch.delenv("PGCONNECT_TIMEOUT")
+            assert set(observed.values()) == {("127.0.0.1", "127.0.0.1", name)}, observed
+            assert migrated
         with real_connect(admin) as conn:
             assert conn.execute(
                 "SELECT count(*) FROM pg_database WHERE datname = %s", (name,)
             ).fetchone() == (0,)
             peers = conn.execute("SELECT host(inet_server_addr()), host(inet_client_addr())").fetchone()
         assert peers == ("127.0.0.1", "127.0.0.1")
-    # Probe, CREATE, audit (three reads) and DROP all used the one verified endpoint.
-    assert dialled and set(dialled) == {endpoint}
+    # Probe, CREATE, migration, partition DDL, the logins, the audit and DROP
+    # all handed the driver the one verified endpoint.
+    assert len(dialled) > 6 and set(dialled) == {endpoint}, set(dialled)
     assert not (workdir / "data").exists() and not (workdir / "pw").exists()
     with pytest.raises(psycopg.OperationalError):
         real_connect(admin, connect_timeout=3)

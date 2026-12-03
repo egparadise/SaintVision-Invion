@@ -21,8 +21,12 @@ DATABASE, the integrity audit and DROP DATABASE) uses one canonical
 conninfo whose ``host`` and ``hostaddr`` are the same verified numeric
 loopback address with an explicit port.  Selectors that could make libpq
 reach a different endpoint are rejected before any connection: a
-``hostaddr`` (or ``PGHOSTADDR``) that is not an address of the host, several
-hosts, addresses or ports, a missing host, and service files.
+``hostaddr`` (or ``PGHOSTADDR``) that is not an address of the host, a
+``PGHOSTADDR`` that differs from the DSN's ``hostaddr``, several hosts,
+addresses or ports, a missing host, and service files.  The database URL
+used by SQLAlchemy (owner engine, migration, partition DDL, application and
+reader logins) names the verified address as its host and carries it as an
+explicit ``hostaddr``, so every derived connection reaches the same endpoint.
 """
 
 from __future__ import annotations
@@ -70,6 +74,10 @@ def loopback_dsn(engine):
     producer refuses it.
     """
     url = engine.url.set(drivername="postgresql")
+    if dict(url.query) == {"hostaddr": url.host}:
+        # The fixture's own pin; the producer sets hostaddr to the host itself
+        # and refuses any DSN query.
+        url = url.set(query={})
     try:
         ipaddress.ip_address(url.host)
     except ValueError:
@@ -157,7 +165,18 @@ def admin_endpoint(admin_dsn):
     port = info.get("port") or os.environ.get("PGPORT") or "5432"
     if any("," in value for value in (host, info.get("hostaddr", ""), port)):
         raise EndpointConflict("the administrator DSN selects several hosts, addresses or ports")
-    selector = info.get("hostaddr") or os.environ.get("PGHOSTADDR")
+    environment = os.environ.get("PGHOSTADDR")
+    if environment and info.get("hostaddr") and environment.strip() != info["hostaddr"].strip():
+        # Two selectors disagree: any connection made without an explicit
+        # hostaddr (the session conftest fixtures, a driver that drops the
+        # parameter) would follow PGHOSTADDR while the DSN names another address.
+        try:
+            same = ipaddress.ip_address(environment) == ipaddress.ip_address(info["hostaddr"])
+        except ValueError:
+            same = False
+        if not same:
+            raise EndpointConflict("PGHOSTADDR differs from the administrator hostaddr")
+    selector = info.get("hostaddr") or environment
     if host.startswith("/") or host.startswith("@"):
         if selector:
             raise EndpointConflict("the administrator DSN selects a socket and an address")
@@ -318,6 +337,10 @@ def disposable_database(admin):
         host=info["hostaddr"],
         port=int(info["port"]),
         database=name,
+        # Every SQLAlchemy engine derived from this URL (owner_engine, the
+        # migration, partition DDL, the application and O6 logins) hands the
+        # driver this explicit hostaddr, so no PGHOSTADDR can redirect it.
+        query={"hostaddr": info["hostaddr"]},
     )
     findings = None
     try:
@@ -346,8 +369,8 @@ def owner_engine(database_url):
     engine.dispose()
 
 
-@pytest.fixture(scope="module")
-def migrated(owner_engine, database_url):
+def migrate(owner_engine, database_url):
+    """The conftest migration and partition span, through the given owner URL."""
     from alembic import command
     from alembic.config import Config
 
@@ -361,6 +384,11 @@ def migrated(owner_engine, database_url):
         command.upgrade(config, "head")
     with owner_engine.begin() as connection:
         ensure_partitions(connection, now=FROZEN_NOW, lead_months=frozen_clock_span_months())
+
+
+@pytest.fixture(scope="module")
+def migrated(owner_engine, database_url):
+    migrate(owner_engine, database_url)
     return True
 
 
