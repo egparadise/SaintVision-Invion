@@ -374,6 +374,7 @@ def validate_disposable_loopback_dsn(dsn: str, *, authorized_fixture_db: str) ->
     if not isinstance(dsn, str) or not dsn.strip():
         raise DisposableTargetError("invalid_target_dsn", "target DSN is empty")
 
+    from urllib.parse import parse_qsl, urlsplit
     from psycopg.conninfo import conninfo_to_dict
     from sqlalchemy.engine import make_url
 
@@ -389,15 +390,37 @@ def validate_disposable_loopback_dsn(dsn: str, *, authorized_fixture_db: str) ->
     try:
         url = make_url(sqlalchemy_dsn)
         info = conninfo_to_dict(libpq_dsn)
+        query_pairs = parse_qsl(urlsplit(libpq_dsn).query, keep_blank_values=True)
     except Exception as exc:  # noqa: BLE001
         raise DisposableTargetError("invalid_target_dsn", "target DSN could not be parsed") from exc
 
+    # Refuse indirect service-file redirection (in DSN or ambient env) before opening any connection.
+    query_keys_lower = {k.lower() for k, _ in query_pairs}
+    if (
+        query_keys_lower & {"service", "servicefile"}
+        or any(info.get(k) for k in ("service", "servicefile"))
+        or any(os.environ.get(k) for k in ("PGSERVICE", "PGSERVICEFILE"))
+    ):
+        raise DisposableTargetError(
+            "invalid_target_dsn",
+            "service/servicefile redirection is not permitted for disposable loopback targets",
+        )
+
+    # Collect every host / hostaddr representation across URL, query params, and libpq resolution.
     hosts: list[str] = []
     if url.host:
         hosts.extend(part.strip() for part in str(url.host).split(","))
+    for qk, qv in query_pairs:
+        if qk.lower() in ("host", "hostaddr"):
+            if not qv.strip():
+                raise DisposableTargetError(
+                    "non_loopback_target",
+                    "empty host or hostaddr query parameter is not permitted",
+                )
+            hosts.extend(part.strip() for part in qv.split(","))
     for key in ("host", "hostaddr"):
         raw = info.get(key)
-        if raw:
+        if raw is not None:
             hosts.extend(part.strip() for part in str(raw).split(","))
     if not hosts or any(not _is_loopback_host(h) for h in hosts):
         raise DisposableTargetError(
@@ -405,16 +428,38 @@ def validate_disposable_loopback_dsn(dsn: str, *, authorized_fixture_db: str) ->
             "disposable O9 probe refuses any non-loopback or unspecified host",
         )
 
-    db_name = url.database or info.get("dbname")
-    if not db_name or str(db_name) != authorized_fixture_db:
+    # Collect every database-name representation across URL path, query params, and libpq resolution.
+    # Reject any conflicting representation (e.g. /o9_path_db?dbname=o9_query_db) before connecting.
+    db_candidates: list[str] = []
+    if url.database is not None and str(url.database) != "":
+        db_candidates.append(str(url.database))
+    for qk, qv in query_pairs:
+        if qk.lower() == "dbname":
+            if not qv.strip():
+                raise DisposableTargetError(
+                    "unauthorized_target_database",
+                    "empty dbname query parameter is not permitted",
+                )
+            db_candidates.append(qv.strip())
+    effective_dbname = info.get("dbname")
+    if effective_dbname is not None and str(effective_dbname) != "":
+        db_candidates.append(str(effective_dbname))
+
+    if not db_candidates or len(set(db_candidates)) != 1:
         raise DisposableTargetError(
             "unauthorized_target_database",
-            "DSN database name does not match the explicitly authorized disposable fixture database",
+            "conflicting or missing database names across URL path and connection parameters",
         )
-    if not DISPOSABLE_DB_NAME_PATTERN.fullmatch(str(db_name)):
+    resolved_db = db_candidates[0]
+    if resolved_db != authorized_fixture_db:
         raise DisposableTargetError(
             "unauthorized_target_database",
-            "DSN database name is not a disposable fixture database",
+            "effective DSN database name does not match the explicitly authorized disposable fixture database",
+        )
+    if not DISPOSABLE_DB_NAME_PATTERN.fullmatch(resolved_db):
+        raise DisposableTargetError(
+            "unauthorized_target_database",
+            "effective DSN database name is not a disposable fixture database",
         )
     return sqlalchemy_dsn, libpq_dsn
 
@@ -607,10 +652,11 @@ def capture_denial_response(
         redactor.register_secret(header_trace)
 
     # Collapse any unknown/private response code into a bounded category BEFORE
-    # it can enter the captured record, even if absent from the redactor registry.
+    # it can enter the captured record. Because raw_code is discarded here and
+    # never persisted, do not register arbitrary response text in redactor
+    # (otherwise common words like "denial" would false-match fixed schema text
+    # and block publishing genuine MEASURED_FAIL receipts).
     captured_code = _classify_captured_code(raw_code)
-    if isinstance(raw_code, str) and raw_code not in KNOWN_CANONICAL_ERROR_CODES:
-        redactor.register_secret(raw_code)
 
     trace_valid = isinstance(raw_trace, str) and is_trace_id(raw_trace) and raw_trace != "0" * 32
     traceparent_matched = bool(trace_valid and header_trace == raw_trace)

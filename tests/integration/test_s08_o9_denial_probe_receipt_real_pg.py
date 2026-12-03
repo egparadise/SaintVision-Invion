@@ -437,6 +437,28 @@ def test_real_pg_cli_requires_matching_fixture_db_authorization_and_roundtrips(
         assert conn.execute(text("SELECT count(*) FROM public.tenants")).scalar_one() == 0
     assert not (tmp_path / "o9-denied.json").exists()
 
+    # Conflicting path vs query ?dbname= override on the real loopback DSN is also refused before connect/write.
+    sep = "&" if "?" in database_url else "?"
+    monkeypatch.setenv("INV_O9_CONFLICT_DSN", f"{database_url}{sep}dbname=o9_conflicting_other")
+    rc_conflict = o9.main(
+        [
+            "probe",
+            "--disposable-loopback-fixture",
+            "--authorize-fixture-db",
+            actual_db,
+            "--dsn-env",
+            "INV_O9_CONFLICT_DSN",
+            "--out-dir",
+            str(tmp_path),
+            "--label",
+            "o9-conflict-denied",
+        ]
+    )
+    assert rc_conflict == 2
+    with owner_engine.connect() as conn:
+        assert conn.execute(text("SELECT count(*) FROM public.tenants")).scalar_one() == 0
+    assert not (tmp_path / "o9-conflict-denied.json").exists()
+
     # Exact authorized disposable loopback fixture succeeds with exit 3 (RECORDED_ONLY).
     rc = o9.main(
         [

@@ -398,6 +398,70 @@ def test_held_finding_2_unregistered_private_response_code_marker_never_enters_o
         o9.validate_receipt(tampered)
 
 
+@pytest.mark.parametrize("overlapping_word", ["denial", "status", "window", "record"])
+def test_held_finding_2_discarded_code_overlapping_fixed_vocabulary_still_publishes_fail(
+    tmp_path, overlapping_word
+):
+    """Hold #2 (c2f4d585 review): an unexpected HTTP code equal to a common schema word
+    such as 'denial' must collapse to UNEXPECTED_NON_CANONICAL_CODE and still publish
+    and verify both redacted JSON and Markdown files as MEASURED_FAIL (exit 1), while
+    keeping genuine credentials and identifiers strictly redacted."""
+    redactor = o9.ProbeRedactor()
+    tenant_a = str(uuid.uuid4())
+    user_a = "usr_01J0000000000000000000077A"
+    project_a = "prj_01J0000000000000000000077A"
+    trace_id = "556677889900aabbccddeeff11223344"
+    bearer = "real-bearer-token-must-stay-redacted"
+    idem = "real-idempotency-key-must-stay-redacted"
+
+    exp = o9.ExpectedDenial(
+        case_id="overlap-word-code",
+        http_status=403,
+        reason_code="AUTH-0030",
+        actor_type="user",
+        tenant_id=tenant_a,
+        actor_id=user_a,
+        target_type="project",
+        target_id=project_a,
+        action=ACTION,
+    )
+    cap = o9.capture_denial_response(
+        _fake_response(
+            status_code=403,
+            code=overlapping_word,
+            trace_id=trace_id,
+            auth_header=f"Bearer {bearer}",
+            idem_key=idem,
+        ),
+        expected=exp,
+        observed_at=T1,
+        redactor=redactor,
+        raw_secrets=(bearer, idem),
+    )
+    assert cap["capturedReasonCode"] == o9.UNEXPECTED_NON_CANONICAL_CODE
+    assert cap["codeMatched"] is False
+
+    receipt = o9.build_receipt(
+        captures=[cap],
+        snapshot=_snapshot([]),
+        provenance=_provenance(),
+        dsn_environment="INV_TEST_DATABASE_URL",
+        probe_window={"startedAt": o9.iso_precise(T0), "finishedAt": o9.iso_precise(T1)},
+    )
+    assert receipt["verdict"] == "FAIL"
+    assert receipt["observations"]["O9"]["status"] == "MEASURED_FAIL"
+
+    label = f"overlap-{overlapping_word}"
+    json_path, md_path = o9.write_receipt_pair(receipt, tmp_path, label, redactor=redactor)
+    assert json_path.exists() and md_path.exists()
+    json_text = json_path.read_text(encoding="utf-8")
+    md_text = md_path.read_text(encoding="utf-8")
+    for raw in (tenant_a, user_a, project_a, trace_id, bearer, idem):
+        assert raw not in json_text
+        assert raw not in md_text
+    assert o9.main(["verify", str(json_path)]) == 1
+
+
 def test_held_finding_2_unknown_database_detail_field_rejected_with_no_files_written(tmp_path):
     """Holding #2: injecting an unknown nested field into source.database (and rebuilding
     inputBindingSha256) must fail validation and write zero files."""
@@ -441,6 +505,12 @@ def test_held_finding_3_disposable_loopback_enforced_before_connection_and_no_ra
     rejected_cases = [
         ("postgresql://postgres:pw@10.20.30.40:5432/o9_fixture_01", "o9_fixture_01", "non_loopback_target"),
         ("postgresql://postgres:pw@127.0.0.1,10.0.0.5:5432/o9_fixture_01", "o9_fixture_01", "non_loopback_target"),
+        ("postgresql://postgres:pw@localhost:5432/o9_fixture_01?hostaddr=10.20.30.40", "o9_fixture_01", "non_loopback_target"),
+        ("postgresql://postgres:pw@localhost:5432/o9_fixture_01?host=10.20.30.40", "o9_fixture_01", "non_loopback_target"),
+        ("postgresql://postgres:pw@localhost:5432/o9_path_db?dbname=o9_query_db", "o9_path_db", "unauthorized_target_database"),
+        ("postgresql://postgres:pw@localhost:5432/o9_path_db?dbname=o9_query_db", "o9_query_db", "unauthorized_target_database"),
+        ("postgresql://postgres:pw@localhost:5432/?dbname=o9_a_db&dbname=o9_b_db", "o9_a_db", "unauthorized_target_database"),
+        ("postgresql://postgres:pw@localhost:5432/o9_fixture_01?service=prod", "o9_fixture_01", "invalid_target_dsn"),
         ("postgresql://postgres:pw@127.0.0.1:5432/postgres", "postgres", "unauthorized_target_database"),
         ("postgresql://postgres:pw@127.0.0.1:5432/saintvision", "saintvision", "unauthorized_target_database"),
         ("postgresql://postgres:pw@127.0.0.1:5432/o9_actual_db", "o9_other_db", "unauthorized_target_database"),
@@ -464,6 +534,27 @@ def test_held_finding_3_disposable_loopback_enforced_before_connection_and_no_ra
         assert expected_category in err
         assert "pw" not in err and "10.20.30.40" not in err
     assert create_calls == []
+    assert list(tmp_path.iterdir()) == []
+
+    # Ambient PGSERVICE redirection must also be refused before create_engine.
+    monkeypatch.setenv("PGSERVICE", "prod_service")
+    monkeypatch.setenv("INV_O9_GUARD_DSN", "postgresql://postgres:pw@127.0.0.1:5432/o9_fixture_01")
+    rc = o9.main(
+        [
+            "probe",
+            "--disposable-loopback-fixture",
+            "--authorize-fixture-db",
+            "o9_fixture_01",
+            "--dsn-env",
+            "INV_O9_GUARD_DSN",
+            "--out-dir",
+            str(tmp_path),
+        ]
+    )
+    assert rc == 2
+    assert "invalid_target_dsn" in capsys.readouterr().err
+    assert create_calls == []
+    monkeypatch.delenv("PGSERVICE", raising=False)
 
     # Simulate a raw DB error after passing DSN check -> stderr must NOT leak raw server error.
     def _boom_engine(*_args, **_kwargs):
