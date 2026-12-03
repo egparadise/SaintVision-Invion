@@ -182,7 +182,7 @@ def test_the_graph_has_one_head_and_it_is_this_revision():
     )
     assert head.returncode == 0, head.stderr
     # Later release-acceptance revisions sit above it without forking the graph.
-    assert head.stdout.strip() == "0070_outbox_operator_tenant"
+    assert head.stdout.strip() == "0071_outbox_failure_journal"
 
 
 # ---------------------------------------------------------------- the kernel's SQL and the reader

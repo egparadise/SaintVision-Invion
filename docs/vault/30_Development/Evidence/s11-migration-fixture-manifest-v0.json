@@ -137,6 +137,10 @@
     {
       "revision": "0070_outbox_operator_tenant",
       "expected": "PRESERVED"
+    },
+    {
+      "revision": "0071_outbox_failure_journal",
+      "expected": "PRESERVED"
     }
   ]
 }

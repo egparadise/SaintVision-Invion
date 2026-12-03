@@ -97,6 +97,7 @@ def test_fixture_manifest_covers_graph_and_routes_all_ten_lossy_revisions_to_res
             "0064_model_version_run_fk",
             "0069_outbox_publish_claims",
             "0070_outbox_operator_tenant",
+            "0071_outbox_failure_journal",
         )
     )
     ordered = chain()
@@ -109,10 +110,10 @@ def test_fixture_manifest_covers_graph_and_routes_all_ten_lossy_revisions_to_res
         without_marker = source.replace("irreversible = True", "irreversible = False")
         assert runner.downgrade_body_kind(without_marker) == "reversible"
     last_irreversible = max(index for index, item in enumerate(ordered) if item.irreversible)
-    # 0069 and 0070 form the reversible tail above the last irreversible revision
+    # 0069, 0070 and 0071 form the reversible tail above the last irreversible revision
     # (0068_first_workspace_intent, append-only).
     assert [item.revision for item in ordered[last_irreversible + 1 :]] == [
-        "0069_outbox_publish_claims", "0070_outbox_operator_tenant"
+        "0069_outbox_publish_claims", "0070_outbox_operator_tenant", "0071_outbox_failure_journal"
     ]
 
 

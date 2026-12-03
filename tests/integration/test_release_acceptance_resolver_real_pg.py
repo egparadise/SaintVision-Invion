@@ -66,7 +66,7 @@ def test_a_chain_downgrade_through_the_workspace_migration_is_refused_whole(
         command.downgrade(config, "0067_audit_reader_revoke")
     with owner_engine.begin() as connection:
         assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == (
-            "0070_outbox_operator_tenant"
+            "0071_outbox_failure_journal"
         )
         assert connection.execute(text(WORKSPACE_FUNCTIONS)).all() == functions
         assert connection.execute(text(CLAIM_COLUMNS)).scalars().all() == claim_columns
@@ -108,7 +108,7 @@ def test_0058_scoped_downgrade_forward_and_partition_column_propagation(
 
     with owner_engine.begin() as connection:
         assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == (
-            "0070_outbox_operator_tenant"
+            "0071_outbox_failure_journal"
         )
         columns = connection.execute(
             text(

@@ -44,12 +44,13 @@ def test_0069_follows_the_workspace_migration_in_one_linear_chain():
     for down in pairs.values():
         parents.extend(down if isinstance(down, (tuple, list)) else [down] if down else [])
     heads = sorted(set(pairs) - set(parents))
-    assert heads == ["0070_outbox_operator_tenant"]
+    assert heads == ["0071_outbox_failure_journal"]
     # From 0067 on the chain is linear: each revision has exactly one child.
     for parent, child in (
         ("0067_audit_reader_revoke", "0068_first_workspace_intent"),
         ("0068_first_workspace_intent", "0069_outbox_publish_claims"),
         ("0069_outbox_publish_claims", "0070_outbox_operator_tenant"),
+        ("0070_outbox_operator_tenant", "0071_outbox_failure_journal"),
     ):
         assert [rev for rev, down in pairs.items() if down == parent] == [child]
     # The draft id is gone everywhere in the graph.
