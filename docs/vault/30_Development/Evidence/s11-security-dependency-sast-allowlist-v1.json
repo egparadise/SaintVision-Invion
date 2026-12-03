@@ -11,7 +11,7 @@
   },
   "importer": {
     "path": "tools/import_ac11_security_scan.py",
-    "blob": "902c5f1099dc07edcbd6bf398aa2bcf22aa6e798"
+    "blob": "b9c57c59c79ffe843c26e3eaaba5729801ee224d"
   },
   "scanners": [
     {
