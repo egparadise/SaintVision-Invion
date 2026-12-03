@@ -220,7 +220,7 @@ BEGIN
 END $f$;
 
 CREATE FUNCTION o6.window_summary(t uuid, lo timestamptz, hi timestamptz, include_start boolean DEFAULT true)
-RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog, pg_temp SET lock_timeout='5s' SET timezone='UTC' AS $f$
+RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog, pg_temp SET lock_timeout='5s' SET timezone='UTC' SET datestyle='ISO, YMD' AS $f$
 DECLARE result jsonb;
 BEGIN
     PERFORM o6.require_binding(t,'reader');
@@ -267,21 +267,34 @@ BEGIN
               'after_discard',count(*) FILTER (WHERE raw_exit_in_window AND decision='discard')
           ) AS raw_exits_by_exit_time
         FROM episodes
+    ), leaf_bounds AS (
+        -- Decode only ordinary attached leaves of the single-column time range.
+        -- pg_get_expr has no typed-bound equivalent; never execute its text.
+        SELECT regexp_match(pg_catalog.pg_get_expr(leaf.relpartbound, leaf.oid),
+            $bound$^FOR VALUES FROM \('([0-9]{4,6}-[0-9]{2}-[0-9]{2} [0-9:.]+[+]00)'\) TO \('([0-9]{4,6}-[0-9]{2}-[0-9]{2} [0-9:.]+[+]00)'\)$$bound$) AS bounds
+        FROM pg_catalog.pg_partitioned_table parent
+        JOIN pg_catalog.pg_attribute key ON key.attrelid=parent.partrelid
+            AND key.attnum=parent.partattrs[0] AND key.attname='occurred_at'
+            AND key.atttypid='pg_catalog.timestamptz'::pg_catalog.regtype
+        JOIN pg_catalog.pg_inherits i ON i.inhparent=parent.partrelid AND NOT i.inhdetachpending
+        JOIN pg_catalog.pg_class leaf ON leaf.oid=i.inhrelid AND leaf.relkind='r' AND leaf.relispartition
+        WHERE parent.partrelid='public.audit_events'::pg_catalog.regclass
+          AND parent.partstrat='r' AND parent.partnatts=1
+    ), partition_coverage AS (
+        SELECT range_agg(tstzrange(bounds[1]::timestamptz, bounds[2]::timestamptz, '[)'))
+               FILTER (WHERE bounds IS NOT NULL) AS covered
+        FROM leaf_bounds
     )
     SELECT to_jsonb(counts) || jsonb_build_object('coverage_start',s.started_at,
         'coverage_complete',lo>=s.started_at AND missing_audits=0 AND
-          NOT EXISTS (
-            SELECT FROM generate_series(date_trunc('month',greatest(lo,s.started_at)),
-                                        date_trunc('month',hi),interval '1 month') m
-            WHERE NOT EXISTS (
-              SELECT FROM pg_catalog.pg_inherits i JOIN pg_catalog.pg_class p ON p.oid=i.inhrelid
-              WHERE i.inhparent='public.audit_events'::pg_catalog.regclass AND NOT i.inhdetachpending
-                AND pg_catalog.pg_get_expr(p.relpartbound,p.oid)=format('FOR VALUES FROM (%L) TO (%L)',m,m+interval '1 month')
-            )
-          ) AND
+          CASE WHEN NOT include_start AND lo=hi THEN false
+               ELSE coalesce(covered @> tstzrange(
+                   CASE WHEN include_start THEN lo ELSE lo + interval '1 microsecond' END,
+                   hi, '[]'), false)
+          END AND
           (SELECT count(*)=3 FROM pg_catalog.pg_trigger WHERE tgrelid='public.outbox_events'::pg_catalog.regclass
            AND tgname IN ('o6_assign','o6_capture','o6_reset') AND tgenabled='A'))
-    INTO result FROM counts CROSS JOIN o6.coverage s;
+    INTO result FROM counts CROSS JOIN o6.coverage s CROSS JOIN partition_coverage;
     RETURN result;
 END $f$;
 

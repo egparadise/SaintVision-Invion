@@ -117,7 +117,7 @@ def test_installed_o6_function_contract(migrated, owner_engine, record_testsuite
         if name in {"dispose", "current_episode", "window_summary"}:
             config.add("lock_timeout=5s")
         if name == "window_summary":
-            config.add("TimeZone=UTC")
+            config.update({"TimeZone=UTC", "DateStyle=ISO, YMD"})
         assert set(row["proconfig"]) == config
         assert row["prosecdef"] == (name in definers)
         if name in definers:
@@ -527,3 +527,78 @@ def test_cutover_baselines_preexisting_failed_without_backdating(
         finally:
             old_db.dispose()
             admin.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(name)))
+
+
+@pytest.mark.parametrize("creation_zone,offset", [("UTC", 0), ("Asia/Seoul", 9)])
+def test_summary_uses_attached_audit_partition_instants(
+    access, owner_engine, two_tenants, creation_zone, offset
+):
+    from saintvision.db.partitions import ensure_partitions
+
+    _, reader = access
+    tenant = two_tenants[0]
+    local = dt.timezone(dt.timedelta(hours=offset))
+    lower = dt.datetime(2011, 11, 1, tzinfo=local)
+    upper = dt.datetime(2011, 12, 1, tzinfo=local)
+    with owner_engine.connect() as conn:
+        # Keep all historical partitions, synthetic watermark and session changes
+        # inside one rolled-back transaction. Use the fixture's bound reader.
+        conn.execute(text("SELECT set_config('TimeZone', :zone, true)"), {"zone": creation_zone})
+        created = ensure_partitions(
+            conn,
+            now=dt.datetime(2011, 10, 1, tzinfo=local),
+            lead_months=2,
+            tables={"audit_events": "occurred_at"},
+        )
+        assert len(created) == 3
+        conn.execute(
+            text("UPDATE o6.coverage SET started_at=:watermark"),
+            {"watermark": lower - dt.timedelta(days=30)},
+        )
+
+        def verify(windows):
+            conn.exec_driver_sql(f"SET LOCAL SESSION AUTHORIZATION {reader.url.username}")
+            for reader_zone in ("UTC", "Asia/Seoul"):
+                conn.execute(
+                    text("SELECT set_config('TimeZone', :zone, true)"), {"zone": reader_zone}
+                )
+                conn.exec_driver_sql("SET LOCAL DateStyle='German, DMY'")
+                for lo, hi, include, expected in windows:
+                    observed = conn.execute(
+                        text(
+                            "SELECT (o6.window_summary(:tenant,:lo,:hi,:include)->>'coverage_complete')::boolean"
+                        ),
+                        {"tenant": tenant, "lo": lo, "hi": hi, "include": include},
+                    ).scalar_one()
+                    assert observed is expected, (creation_zone, reader_zone, lo, hi, include)
+            conn.exec_driver_sql("SET LOCAL SESSION AUTHORIZATION DEFAULT")
+
+        verify(
+            [
+                (lower - MICRO, lower, True, True),
+                (upper - MICRO, upper, True, True),
+                (lower, lower, True, True),
+                (lower, lower, False, False),
+            ]
+        )
+        conn.exec_driver_sql(
+            "ALTER TABLE public.audit_events DETACH PARTITION public.audit_events_p201111"
+        )
+        gap_windows = [
+            (lower - MICRO, lower - MICRO, True, True),
+            (lower - MICRO, lower, True, False),
+            (lower, upper - MICRO, True, False),
+            (lower - MICRO, upper, True, False),
+            (upper, upper, True, True),
+            (upper, upper, False, False),
+            (upper - MICRO, upper, True, False),
+            (upper - MICRO, upper, False, True),
+        ]
+        verify(gap_windows)
+        # A DEFAULT leaf has no supported finite interval. It must not fill
+        # the gap, and must not invalidate coverage supplied by known leaves.
+        conn.exec_driver_sql(
+            "CREATE TABLE public.o6_test_default PARTITION OF public.audit_events DEFAULT"
+        )
+        verify(gap_windows)
+        conn.rollback()
