@@ -255,20 +255,66 @@ jobs:
           # leaves the checkout dirty, and the loopback lane below must run on a clean one.
           python -m pytest -q --strict-markers --junitxml=dist/backend-tests.xml $IGNORES $DESELECTS --ignore=tests/integration/test_lan_pilot_database_real_pg.py --ignore=tests/integration/test_desktop_browser.py --ignore=tests/integration/test_approval_browser.py --ignore=tests/integration/test_studio_browser.py --ignore=tests/integration/test_s04_sse01_browser_replay.py --ignore=tests/integration/test_web_container.py --ignore=tests/integration/test_workspace_upgrade.py --ignore=tests/integration/test_lan_storage_install.py --ignore=tests/integration/test_s3_object_store_postgres.py
 
+      # The O9 CLI cases deselected above need runner-local PostgreSQL 16 server binaries.
+      # ubuntu-latest (26.04) ships PostgreSQL 18 by default, so provision postgresql-16 from
+      # the official signed PGDG APT repository (via postgresql-common) without creating a
+      # system main cluster, then verify exact binary location and major version 16 before startup.
+      - name: Provision runner-local PostgreSQL 16 server binaries
+        id: o9pg_provision
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          pgbin=/usr/lib/postgresql/16/bin
+          if [ ! -x "$pgbin/initdb" ] || [ ! -x "$pgbin/pg_ctl" ] || [ ! -x "$pgbin/postgres" ]; then
+            export DEBIAN_FRONTEND=noninteractive
+            sudo apt-get update -qq
+            if [ ! -x /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh ]; then
+              sudo apt-get install -y --no-install-recommends ca-certificates postgresql-common
+            fi
+            sudo install -d -m 0755 /etc/postgresql-common
+            if [ -f /etc/postgresql-common/createcluster.conf ]; then
+              sudo sed -ri 's/^[#[:space:]]*create_main_cluster[[:space:]]*=.*$/create_main_cluster = false/' /etc/postgresql-common/createcluster.conf
+            fi
+            if ! grep -Eq '^[[:space:]]*create_main_cluster[[:space:]]*=[[:space:]]*false$' /etc/postgresql-common/createcluster.conf 2>/dev/null; then
+              printf 'create_main_cluster = false\n' | sudo tee -a /etc/postgresql-common/createcluster.conf > /dev/null
+            fi
+            if ! apt-cache show postgresql-16 > /dev/null 2>&1; then
+              sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+              sudo apt-get update -qq
+            fi
+            sudo apt-get install -y --no-install-recommends postgresql-16
+          fi
+          for bin in initdb pg_ctl postgres; do
+            if [ ! -x "$pgbin/$bin" ]; then
+              echo "::error::runner-local PostgreSQL 16 binary missing at $pgbin/$bin after provisioning"
+              exit 1
+            fi
+            ver=$("$pgbin/$bin" --version)
+            echo "$pgbin/$bin -> $ver"
+            printf '%s\n' "$ver" | grep -Eq "^${bin} \(PostgreSQL\) 16\."
+          done
+          dpkg-query -W -f='${Package}=${Version}\n' postgresql-16 || true
+
       # The O9 CLI cases deselected above. The server is the runner's own PostgreSQL 16,
       # initialised per job in RUNNER_TEMP, bound to 127.0.0.1 only, with a random
       # scram-sha-256 password, and removed by the step after the lane.
       - name: Start a runner-local loopback PostgreSQL for the O9 CLI checks
         id: o9pg
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.o9pg_provision.outcome == 'success' }}
         run: |
           set -euo pipefail
           umask 077
           pgbin=/usr/lib/postgresql/16/bin
-          if [ ! -x "$pgbin/initdb" ] || [ ! -x "$pgbin/pg_ctl" ]; then
-            echo "::error::runner-local PostgreSQL 16 server binaries are missing at $pgbin; the O9 CLI checks cannot run and are not skipped"
-            exit 1
-          fi
+          for bin in initdb pg_ctl postgres; do
+            if [ ! -x "$pgbin/$bin" ]; then
+              echo "::error::runner-local PostgreSQL 16 server binary is missing at $pgbin/$bin; the O9 CLI checks cannot run and are not skipped"
+              exit 1
+            fi
+            if ! "$pgbin/$bin" --version | grep -Eq "^${bin} \(PostgreSQL\) 16\."; then
+              echo "::error::runner-local PostgreSQL binary at $pgbin/$bin is not major version 16"
+              exit 1
+            fi
+          done
           root="$RUNNER_TEMP/o9-loopback-pg"
           rm -rf "$root"
           mkdir -p "$root/sock"
