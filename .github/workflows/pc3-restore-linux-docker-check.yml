@@ -1,0 +1,151 @@
+name: PC3 Restore Linux Docker Rehearsal (Isolated 22a1e952)
+run-name: ${{ github.event_name == 'push' && format('PC3-linux-docker-{0}', github.sha) || inputs.correlation_id || github.workflow }}
+
+on:
+  push:
+    branches:
+      - agent/gemini/pc3-linux-docker-check-22a1e952
+    paths:
+      - .github/workflows/pc3-restore-linux-docker-check.yml
+      - tests/core/test_pc3_restore_linux_docker_rehearsal.py
+      - deploy/intranet/reissue-oidc-trust-bundle.sh
+      - operations/pc3-restore-rehearsal-20261204/**
+  workflow_dispatch:
+    inputs:
+      correlation_id:
+        description: 'Exact rehearsal correlation id; synthetic inputs only'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  pc3-linux-docker-rehearsal:
+    if: >-
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      github.ref == 'refs/heads/agent/gemini/pc3-linux-docker-check-22a1e952'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      SV_PC3_LINUX_CHECK_IMAGE: alpine:3.20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: |
+            requirements-test.txt
+
+      - name: Install test dependencies
+        run: python -m pip install -r requirements-test.txt
+
+      - name: Pull disposable Linux container image and record engine metadata
+        id: docker_meta
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          docker version --format 'client={{.Client.Version}} server={{.Server.Version}} os={{.Server.Os}}'
+          docker pull "$SV_PC3_LINUX_CHECK_IMAGE"
+          img_digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$SV_PC3_LINUX_CHECK_IMAGE")
+          srv_ver=$(docker version --format '{{.Server.Version}}')
+          echo "image_digest=$img_digest" >> "$GITHUB_OUTPUT"
+          echo "docker_server=$srv_ver" >> "$GITHUB_OUTPUT"
+
+      - name: Run Linux-only skipped cases and real-Docker PC3 checks (0 skips required)
+        run: |
+          set -euo pipefail
+          python -m pytest -v -rs -o addopts="" --strict-markers \
+            --junitxml=dist/pc3-linux-docker.xml \
+            tests/core/test_pc3_restore_review_findings.py::test_a_symlinked_host_path_is_not_success_unless_the_reader_follows \
+            tests/core/test_make_oidc_trust_bundle.py \
+            tests/core/test_pc3_restore_rehearsal.py::test_reissue_through_a_single_file_bind \
+            tests/core/test_pc3_restore_linux_docker_rehearsal.py
+
+      - name: Verify zero residual containers/volumes and write provenance receipt
+        if: always()
+        run: |
+          set -euo pipefail
+          res_c=$(docker ps -a --filter label=saintvision.pc3_linux_check=1 --format '{{.ID}}')
+          res_a=$(docker ps -a --filter label=saintvision.attempt --format '{{.ID}}')
+          res_v=$(docker volume ls --filter label=saintvision.pc3_linux_check=1 --format '{{.Name}}')
+          python - <<'PY'
+          import hashlib, json, os, platform, subprocess, xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          junit = Path("dist/pc3-linux-docker.xml")
+          assert junit.exists(), "JUnit XML missing"
+          raw = junit.read_bytes()
+          root = ET.fromstring(raw)
+          suites = [root] if root.tag == "testsuite" else list(root.findall(".//testsuite"))
+          cases = list(root.findall(".//testcase"))
+          failures = sum(int(s.attrib.get("failures", 0)) for s in suites)
+          errors = sum(int(s.attrib.get("errors", 0)) for s in suites)
+          skipped = sum(int(s.attrib.get("skipped", 0)) for s in suites)
+
+          res_c = [x for x in subprocess.run(
+              ["docker", "ps", "-a", "--filter", "label=saintvision.pc3_linux_check=1", "--format", "{{.ID}}"],
+              capture_output=True, text=True, check=True
+          ).stdout.splitlines() if x.strip()]
+          res_a = [x for x in subprocess.run(
+              ["docker", "ps", "-a", "--filter", "label=saintvision.attempt", "--format", "{{.ID}}"],
+              capture_output=True, text=True, check=True
+          ).stdout.splitlines() if x.strip()]
+          res_v = [x for x in subprocess.run(
+              ["docker", "volume", "ls", "--filter", "label=saintvision.pc3_linux_check=1", "--format", "{{.Name}}"],
+              capture_output=True, text=True, check=True
+          ).stdout.splitlines() if x.strip()]
+
+          head_sha = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+          parent_sha = subprocess.run(["git", "rev-parse", "HEAD^"], capture_output=True, text=True, check=True).stdout.strip()
+          tree_sha = subprocess.run(["git", "rev-parse", "HEAD^{tree}"], capture_output=True, text=True, check=True).stdout.strip()
+          parent_tree = subprocess.run(["git", "rev-parse", "HEAD^^{tree}"], capture_output=True, text=True, check=True).stdout.strip()
+
+          receipt = {
+              "headSha": head_sha,
+              "parentSuccessorSha": parent_sha,
+              "headTreeSha": tree_sha,
+              "parentTreeSha": parent_tree,
+              "runnerOS": platform.platform(),
+              "dockerServerVersion": os.environ.get("DOCKER_SERVER"),
+              "imageRef": os.environ.get("SV_PC3_LINUX_CHECK_IMAGE"),
+              "imageDigest": os.environ.get("IMAGE_DIGEST"),
+              "junitSha256": hashlib.sha256(raw).hexdigest(),
+              "testsTotal": len(cases),
+              "failures": failures,
+              "errors": errors,
+              "skipped": skipped,
+              "caseNames": [f"{c.attrib.get('classname')}::{c.attrib.get('name')}" for c in cases],
+              "residualContainersCheckLabel": res_c,
+              "residualContainersAttemptLabel": res_a,
+              "residualVolumes": res_v,
+              "cleanupVerified": (len(res_c) == 0 and len(res_a) == 0 and len(res_v) == 0),
+          }
+          Path("dist/pc3-linux-docker-provenance.json").write_text(
+              json.dumps(receipt, indent=2) + "\n", encoding="utf-8"
+          )
+          print(json.dumps(receipt, indent=2))
+          assert len(cases) >= 9, f"Expected at least 9 executed Linux cases, got {len(cases)}"
+          assert failures == 0 and errors == 0 and skipped == 0, f"Unexpected test outcome: {failures}/{errors}/{skipped}"
+          assert receipt["cleanupVerified"], f"Residual Docker objects found: {res_c} {res_a} {res_v}"
+          PY
+        env:
+          DOCKER_SERVER: ${{ steps.docker_meta.outputs.docker_server }}
+          IMAGE_DIGEST: ${{ steps.docker_meta.outputs.image_digest }}
+
+      - name: Upload PC3 Linux Docker rehearsal evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pc3-linux-docker-evidence-${{ github.sha }}
+          path: |
+            dist/pc3-linux-docker.xml
+            dist/pc3-linux-docker-provenance.json
+          if-no-files-found: error
+          retention-days: 30
