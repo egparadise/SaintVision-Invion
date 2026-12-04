@@ -105,10 +105,16 @@ from tools.operational_evidence import overall_verdict as _overall_verdict  # no
 
 
 O7_IMPORT_VERSION = "s04-s08-operational-evidence:1.7"
-# The producer hashes checkout bytes. Both representations are blob 5bc6514b.
+# The producer hashes checkout bytes. Both representations are blob 8db65fc9.
 O7_PRODUCER_HASHES = frozenset({
-    "9e3f7d9f6e64662377865d7ecec7812cd64ce955cab62756a75d442355a3f1ae",  # LF
-    "32e3381a403696b7217ce291f0809cce382b5e4f61ae851fecd9c497f09af9ce",  # CRLF
+    "879183a9521df3d02df292b317c9f2fdb4b44b6f0e59abb69a738d991d1d4b4d",  # LF
+    "e9c65a75a305138d227656d82b916492bb5f5fec0aa99e166e702978bc76260d",  # CRLF
+})
+# Approved v2 originals from producer blob 7db94ff0 remain verifiable by the current
+# producer. These hashes never authorize the code that performs verification.
+O7_HISTORICAL_RECEIPT_HASHES = frozenset({
+    "a218ee40f535315872168e8f2283c3c1301cc943b2333d79c0ba930f15ed3687",  # LF
+    "85c53cf469c9924ddc3c54eeb3a3e3cd691c6c62afb3ccca0a1c40d8b2b86cbf",  # CRLF
 })
 O7_BASELINE_SHA256 = "d008abb77b1212c784f53067bbea867f6798ffec3d8b1b7851393611294c4e47"
 REVIEWED_O4_PRODUCER_SHA256 = "dcdc663494dae05bb556a6dc5f1473e32fc1b000869782e49052049540dbf4ef"
@@ -441,8 +447,9 @@ class O7Import:
         receipt = self.receipt
         if receipt.get("schemaVersion") != producer.O7_SCHEMA_VERSION:
             raise ValueError("O7 import requires a v2 frozen-snapshot receipt")
-        if (collector_sha256(producer.__file__) not in O7_PRODUCER_HASHES
-                or receipt["provenance"]["collectorSha256"] not in O7_PRODUCER_HASHES):
+        if collector_sha256(producer.__file__) not in O7_PRODUCER_HASHES:
+            raise ValueError("O7 verifier differs from the reviewed source")
+        if receipt["provenance"]["collectorSha256"] not in O7_PRODUCER_HASHES | O7_HISTORICAL_RECEIPT_HASHES:
             raise ValueError("O7 producer differs from the reviewed source")
         producer.validate_o7_receipt(receipt)
         source = receipt["source"]

@@ -1712,7 +1712,7 @@ def test_o6_cli_writes_the_bound_import(tmp_path, monkeypatch):
     collector.validate_evidence(evidence, o6_import=_o6_import(receipt))
     assert evidence["observations"]["O6"]["status"] == "RECORDED_ONLY"
 
-def _o7_input(*, status="RECORDED_ONLY", mixed=False):
+def _o7_input(*, status="RECORDED_ONLY", mixed=False, historical_hash=None):
     from test_collect_rls_o7_receipt import _build, _snapshot
 
     imports = {}
@@ -1730,6 +1730,11 @@ def _o7_input(*, status="RECORDED_ONLY", mixed=False):
     elif status == "NOT_OBSERVED":
         snapshot["observation"]["roles"]["inv_kernel"] = {"present": False}
     receipt = _build(snapshot)
+    if historical_hash is not None:
+        from tools import collect_rls_evidence as producer
+
+        receipt["provenance"]["collectorSha256"] = historical_hash
+        receipt["source"]["inputBindingSha256"] = producer._o7_binding(receipt)
     assert receipt["observations"]["O7"]["status"] == status
     database["snapshotLowerBoundAt"] = "2026-12-03T10:00:02.000000Z"
     database["sourceStartedAt"] = database["sourceFinishedAt"] = "2026-12-03T10:00:02Z"
@@ -1756,11 +1761,12 @@ def test_o7_original_and_o8_pair_survive_build_validate_write(tmp_path, status):
 
 @pytest.mark.parametrize("change", ["role", "transaction", "tenant", "bounds", "database", "later",
                                      "producer", "baseline", "v1", "discard-original", "hide-failure", "binding"])
-def test_o7_mismatch_is_refused_before_publication(tmp_path, change):
+@pytest.mark.parametrize("historical_hash", [None, "a218ee40f535315872168e8f2283c3c1301cc943b2333d79c0ba930f15ed3687"])
+def test_o7_mismatch_is_refused_before_publication(tmp_path, change, historical_hash):
     from dataclasses import replace
     from test_collect_rls_o7_receipt import V1_RECEIPT
 
-    database, imports = _o7_input(status="MEASURED_FAIL")
+    database, imports = _o7_input(status="MEASURED_FAIL", historical_hash=historical_hash)
     ev = collector.build_evidence(database=database, provenance=_provenance(), source_env="INV_TEST_DATABASE_URL", **imports)
     original = imports["o7_import"]
     receipt = original.receipt
@@ -1793,3 +1799,27 @@ def test_o7_mismatch_is_refused_before_publication(tmp_path, change):
     with pytest.raises(ValueError):
         collector.write_evidence(ev, tmp_path / "refused", "bad", **imports)
     assert not (tmp_path / "refused").exists()
+
+
+@pytest.mark.parametrize("producer_hash", [
+    "a218ee40f535315872168e8f2283c3c1301cc943b2333d79c0ba930f15ed3687",
+    "85c53cf469c9924ddc3c54eeb3a3e3cd691c6c62afb3ccca0a1c40d8b2b86cbf",
+])
+@pytest.mark.parametrize("status", ["RECORDED_ONLY", "MEASURED_FAIL"])
+def test_approved_v2_receipt_preserves_provenance_and_verdict(tmp_path, producer_hash, status):
+    database, imports = _o7_input(status=status, historical_hash=producer_hash)
+    evidence = collector.build_evidence(database=database, provenance=_provenance(),
+                                        source_env="INV_TEST_DATABASE_URL", **imports)
+    path, _ = collector.write_evidence(evidence, tmp_path, "historical", **imports)
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    assert stored["source"]["o7Import"]["producerSha256"] == producer_hash
+    assert stored["observations"]["O7"]["status"] == status
+    assert stored["observations"]["O7"]["operationalStatus"] == "NOT_OBSERVED"
+
+
+def test_historical_producer_is_not_an_authorized_runtime_verifier(monkeypatch):
+    _, imports = _o7_input()
+    historical = "a218ee40f535315872168e8f2283c3c1301cc943b2333d79c0ba930f15ed3687"
+    monkeypatch.setattr(collector, "collector_sha256", lambda _: historical)
+    with pytest.raises(ValueError, match="verifier differs"):
+        imports["o7_import"].check_receipt()
