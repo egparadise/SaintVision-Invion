@@ -11,11 +11,18 @@ counts as covered only when it is at most ``maxGapSeconds``; a longer interval i
 per alias, separately from coverage.
 
 Inputs with host names, addresses and ports live only in the private targets file. Every written
-artefact names targets by alias only. ``summarize`` recomputes the public summary from the samples
-file, so a reviewer can verify a summary without trusting the run that wrote it.
+artefact names targets by alias only. ``summarize`` revalidates the persisted header and every
+typed sample against the preregistration and ADR-100 and recomputes the public summary, so a
+reviewer can verify a summary without trusting the run that wrote it.
 
-Exit codes: 0 complete and coverage >= 990000 ppm; 1 complete with lower coverage; 2 refused input;
-3 incomplete window (no end record).
+Publication: a receipt is emitted only for a *publishable* window, i.e. a complete window whose
+header carries exactly the preregistered values (24 h, 10 s cadence, 60 s max gap, 3 s timeout)
+and whose monotonic and UTC lengths both reach 24 h. Everything else is a diagnostic without a
+receipt.
+
+Exit codes: 0 publishable and coverage >= 990000 ppm; 1 publishable with lower coverage; 2 refused
+input (invalid plan or samples file; nothing is written); 3 incomplete or early-ended window;
+4 complete but not publishable (a short or non-preregistered dry run).
 """
 
 from __future__ import annotations
@@ -33,20 +40,54 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
-SCHEMA_VERSION = "external-monotonic-observer:1"
+SCHEMA_VERSION = "external-monotonic-observer:2"
 KIND = "external-monotonic-v1"
 COVERAGE_THRESHOLD_PPM = 990_000  # registry criterion externalObserverCoveragePpm >= 990000
 MAX_CADENCE_SECONDS = 60  # design §2.1: cadence at most 60 s
-DEFAULT_CADENCE_SECONDS = 10
-DEFAULT_MAX_GAP_SECONDS = 60
-DEFAULT_CONNECT_TIMEOUT_SECONDS = 3.0
-DEFAULT_DURATION_SECONDS = 86_400
+QUALIFYING_WINDOW_SECONDS = 86_400  # importer: finishedAt - startedAt >= 24 h
+# Values fixed by docs/vault/40_Operations/AC-11_external_observer_사전등록.md §2.
+PREREGISTERED = {
+    "durationSeconds": 86_400,
+    "cadenceSeconds": 10,
+    "maxGapSeconds": 60,
+    "connectTimeoutSeconds": 3.0,
+}
+DEFAULT_CADENCE_SECONDS = PREREGISTERED["cadenceSeconds"]
+DEFAULT_MAX_GAP_SECONDS = PREREGISTERED["maxGapSeconds"]
+DEFAULT_CONNECT_TIMEOUT_SECONDS = PREREGISTERED["connectTimeoutSeconds"]
+DEFAULT_DURATION_SECONDS = PREREGISTERED["durationSeconds"]
+# A backward wall-clock step can leave UTC elapsed short of 24 h when monotonic elapsed reaches it.
+# A qualifying window keeps sampling until UTC elapsed also reaches 24 h, at most this much longer.
+UTC_EXTENSION_LIMIT_SECONDS = 3_600
 REGISTERED_NODE_COUNT = 5  # ADR-100: registered 5, CP-independent 4, CP-colocated 1
 _ALIAS = re.compile(r"^[A-Za-z][A-Za-z0-9._-]{0,31}$")
 _REVISION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+_HOSTNAME = re.compile(
+    r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\.?$"
+)
+_ERROR = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
 _NS = 1_000_000_000
+_HEADER_KEYS = frozenset(
+    {
+        "schemaVersion",
+        "kind",
+        "inventoryRevision",
+        "observerHostAlias",
+        "cadenceSeconds",
+        "maxGapSeconds",
+        "durationSeconds",
+        "connectTimeoutSeconds",
+        "targets",
+        "startedAt",
+        "nonDisruptive",
+        "faultInjection",
+    }
+)
+_HEADER_TARGET_KEYS = frozenset({"alias", "measurementEligible", "coLocatedWithControlPlane"})
+_SAMPLE_KEYS = frozenset({"seq", "monoOffsetNs", "utc", "wallMinusMonoNs", "probes"})
+_END_KEYS = frozenset({"monoOffsetNs", "utc"})
 
 
 class ObserverInputError(ValueError):
@@ -73,6 +114,10 @@ class Plan:
     duration_seconds: int = DEFAULT_DURATION_SECONDS
 
 
+def _is_int(value: Any) -> bool:
+    return type(value) is int
+
+
 def _alias(value: Any, what: str) -> str:
     if not isinstance(value, str) or not _ALIAS.fullmatch(value):
         raise ObserverInputError(f"{what} must be a short alias, not an address")
@@ -80,15 +125,73 @@ def _alias(value: Any, what: str) -> str:
         ipaddress.ip_address(value)
     except ValueError:
         return value
-    raise ObserverInputError(
-        f"{what} must be a short alias, not an address"
-    )  # parsed as an address
+    raise ObserverInputError(f"{what} must be a short alias, not an address")
+
+
+def normalize_host(host: str) -> str:
+    """Case-fold and drop one trailing DNS dot; used for every comparison."""
+    host = host.lower()
+    return host[:-1] if host.endswith(".") else host
+
+
+def _local_or_unroutable(address: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(address.split("%", 1)[0])
+    except ValueError:
+        return False
+    mapped = getattr(ip, "ipv4_mapped", None)
+    candidates = [ip] + ([mapped] if mapped is not None else [])
+    return any(
+        c.is_loopback or c.is_unspecified or c.is_multicast or c.is_link_local for c in candidates
+    )
+
+
+def _check_host(alias: str, host: Any) -> str:
+    """Refuse ambiguous or local endpoints; return the normalized host. Never echoes the host."""
+    if (
+        not isinstance(host, str)
+        or not host
+        or host != host.strip()
+        or any(ch.isspace() for ch in host)
+    ):
+        raise ObserverInputError(f"target {alias} has an empty or whitespace-padded host")
+    normalized = normalize_host(host)
+    if "%" in host:  # an IPv6 zone id ties the target to one local interface; refuse the ambiguity
+        raise ObserverInputError(f"target {alias} host is not a plain hostname or address")
+    try:
+        ipaddress.ip_address(normalized)
+        literal = True
+    except ValueError:
+        literal = False
+        if not _HOSTNAME.fullmatch(host):  # zone ids, brackets, URLs, user@host are ambiguous
+            raise ObserverInputError(f"target {alias} host is not a plain hostname or address")
+    if _local_or_unroutable(normalized) or (
+        not literal
+        and (
+            normalized == "localhost"
+            or normalized.endswith(".localhost")
+            or normalized == "localhost.localdomain"
+        )
+    ):
+        raise ObserverInputError(
+            f"target {alias} is a loopback or unspecified endpoint; the observer must be external"
+        )
+    return normalized
 
 
 def load_plan(
-    payload: dict[str, Any], *, local_addresses: frozenset[str] = frozenset(), **knobs: Any
+    payload: dict[str, Any],
+    *,
+    local_addresses: Iterable[str] = (),
+    resolver: Callable[[str], Iterable[str]] | None = None,
+    **knobs: Any,
 ) -> Plan:
-    """Validate the private targets file. Error text never echoes a host or port."""
+    """Validate the private targets file before any socket is opened. Error text never echoes a host.
+
+    ``local_addresses`` are this observer host's names and addresses. ``resolver`` (DNS only, it
+    opens no connection to a target) maps a target host to its addresses so that two names for one
+    host, or a name for this host, are refused too.
+    """
 
     if not isinstance(payload, dict) or set(payload) != {
         "inventoryRevision",
@@ -107,7 +210,8 @@ def load_plan(
         raise ObserverInputError(
             f"exactly {REGISTERED_NODE_COUNT} registered targets are required (ADR-100)"
         )
-    targets = []
+    local = {normalize_host(str(value)) for value in local_addresses}
+    targets, seen_hosts, seen_addresses = [], set(), set()
     for row in rows:
         if not isinstance(row, dict) or set(row) != {
             "alias",
@@ -120,30 +224,45 @@ def load_plan(
                 "each target needs alias, host, port, measurementEligible, coLocatedWithControlPlane"
             )
         alias = _alias(row["alias"], "target alias")
-        host, port = row["host"], row["port"]
-        if (
-            not isinstance(host, str)
-            or not host.strip()
-            or type(port) is not int
-            or not 0 < port < 65536
-        ):
+        normalized = _check_host(alias, row["host"])
+        port = row["port"]
+        if not _is_int(port) or not 0 < port < 65536:
             raise ObserverInputError(f"target {alias} has an invalid endpoint")
         eligible, colocated = row["measurementEligible"], row["coLocatedWithControlPlane"]
         if type(eligible) is not bool or type(colocated) is not bool or (eligible and colocated):
             raise ObserverInputError(f"target {alias} eligibility contradicts ADR-100")
-        try:
-            loopback = ipaddress.ip_address(host).is_loopback
-        except ValueError:
-            loopback = host.lower() in {"localhost", "localhost.localdomain"}
-        if loopback:
+        if normalized in local:
             raise ObserverInputError(
-                f"target {alias} is a loopback endpoint; the observer must be external"
+                f"target {alias} is this observer host; the observer must be external"
             )
-        if host in local_addresses:
+        if normalized in seen_hosts:
             raise ObserverInputError(
-                f"target {alias} resolves to this observer host; the observer must be external"
+                f"target {alias} repeats another target's host; ADR-100 needs 5 distinct hosts"
             )
-        targets.append(Target(alias, host, port, eligible, colocated))
+        seen_hosts.add(normalized)
+        if resolver is not None:
+            try:
+                addresses = {normalize_host(str(a)) for a in resolver(row["host"])}
+            except OSError as error:
+                raise ObserverInputError(
+                    f"target {alias} does not resolve ({type(error).__name__})"
+                ) from None
+            if not addresses:
+                raise ObserverInputError(f"target {alias} does not resolve")
+            if any(_local_or_unroutable(a) for a in addresses):
+                raise ObserverInputError(
+                    f"target {alias} resolves to a loopback or unspecified address"
+                )
+            if addresses & local:
+                raise ObserverInputError(
+                    f"target {alias} resolves to this observer host; the observer must be external"
+                )
+            if addresses & seen_addresses:
+                raise ObserverInputError(
+                    f"target {alias} resolves to another target's address; ADR-100 needs 5 distinct hosts"
+                )
+            seen_addresses |= addresses
+        targets.append(Target(alias, row["host"], port, eligible, colocated))
     aliases = [t.alias for t in targets]
     if len(set(aliases)) != len(aliases) or observer in aliases:
         raise ObserverInputError("aliases must be unique and the observer cannot be a target")
@@ -155,23 +274,23 @@ def load_plan(
             "ADR-100 requires 4 measurement-eligible targets and 1 CP-colocated excluded target"
         )
     plan = Plan(revision, observer, tuple(targets), **knobs)
-    if (
-        type(plan.cadence_seconds) is not int
-        or not 1 <= plan.cadence_seconds <= MAX_CADENCE_SECONDS
-    ):
+    _check_timing(
+        plan.cadence_seconds, plan.max_gap_seconds, plan.connect_timeout, plan.duration_seconds
+    )
+    return plan
+
+
+def _check_timing(cadence: Any, max_gap: Any, timeout: Any, duration: Any) -> None:
+    if not _is_int(cadence) or not 1 <= cadence <= MAX_CADENCE_SECONDS:
         raise ObserverInputError(f"cadence must be 1..{MAX_CADENCE_SECONDS} seconds")
-    if (
-        type(plan.max_gap_seconds) is not int
-        or not plan.cadence_seconds <= plan.max_gap_seconds <= MAX_CADENCE_SECONDS
-    ):
+    if not _is_int(max_gap) or not cadence <= max_gap <= MAX_CADENCE_SECONDS:
         raise ObserverInputError(
             f"maxGapSeconds must be between the cadence and {MAX_CADENCE_SECONDS}"
         )
-    if not 0 < plan.connect_timeout < plan.cadence_seconds:
+    if type(timeout) not in (int, float) or not 0 < timeout < cadence:
         raise ObserverInputError("connect timeout must be positive and shorter than the cadence")
-    if type(plan.duration_seconds) is not int or plan.duration_seconds <= 0:
+    if not _is_int(duration) or duration <= 0:
         raise ObserverInputError("duration must be a positive number of seconds")
-    return plan
 
 
 def local_host_addresses() -> frozenset[str]:
@@ -183,7 +302,12 @@ def local_host_addresses() -> frozenset[str]:
                 found.add(str(info[4][0]))
         except OSError:
             continue
-    return frozenset(found)
+    return frozenset(normalize_host(value) for value in found)
+
+
+def dns_resolver(host: str) -> set[str]:
+    """Name resolution only; no connection to the target is opened."""
+    return {str(info[4][0]) for info in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)}
 
 
 def _utc(value: float) -> str:
@@ -192,6 +316,15 @@ def _utc(value: float) -> str:
         .isoformat(timespec="microseconds")
         .replace("+00:00", "Z")
     )
+
+
+def _parse_utc(value: Any, what: str) -> datetime:
+    if not isinstance(value, str) or not value.endswith("Z"):
+        raise ObserverInputError(f"{what} must be a UTC timestamp")
+    try:
+        return datetime.fromisoformat(value[:-1] + "+00:00")
+    except ValueError:
+        raise ObserverInputError(f"{what} must be a UTC timestamp") from None
 
 
 def tcp_probe(host: str, port: int, timeout: float) -> tuple[bool, str | None]:
@@ -230,6 +363,7 @@ class Observer:
             "cadenceSeconds": plan.cadence_seconds,
             "maxGapSeconds": plan.max_gap_seconds,
             "durationSeconds": plan.duration_seconds,
+            "connectTimeoutSeconds": plan.connect_timeout,
             "targets": [
                 {
                     "alias": t.alias,
@@ -243,6 +377,13 @@ class Observer:
             "faultInjection": False,
         }
         end_ns = start_ns + plan.duration_seconds * _NS
+        cadence_ns = plan.cadence_seconds * _NS
+        qualifying = plan.duration_seconds >= QUALIFYING_WINDOW_SECONDS
+        extension_ns = UTC_EXTENSION_LIMIT_SECONDS * _NS if qualifying else 0
+
+        def utc_reached() -> bool:
+            return not qualifying or clock.wall() - start_wall >= plan.duration_seconds
+
         with (
             samples_path.open("x", encoding="utf-8", newline="\n") as handle,
             ThreadPoolExecutor(max_workers=len(plan.targets)) as pool,
@@ -256,14 +397,14 @@ class Observer:
             write({"header": header})
             seq, tick = 0, 1
             while True:
-                due = start_ns + tick * plan.cadence_seconds * _NS
-                if due > end_ns:
+                due = start_ns + tick * cadence_ns
+                if due > end_ns and (utc_reached() or due > end_ns + extension_ns):
                     break
                 now = clock.monotonic_ns()
                 if now < due:
                     clock.sleep((due - now) / _NS)
                     now = clock.monotonic_ns()
-                # A tick due at or before the end is taken even if the sleep overshot; the end record then
+                # A tick due within the window is taken even if the sleep overshot; the end record then
                 # carries the actual length, so an overshoot can lengthen the window but never hide a gap.
                 wall = clock.wall()
                 # Probes run in parallel so one slow target cannot stretch the tick beyond its timeout.
@@ -271,7 +412,7 @@ class Observer:
                     lambda t: self.probe(t.host, t.port, plan.connect_timeout), plan.targets
                 )
                 probes = {
-                    t.alias: {"ok": ok, "error": error}
+                    t.alias: {"ok": bool(ok), "error": None if ok else str(error or "unreachable")}
                     for t, (ok, error) in zip(plan.targets, results)
                 }
                 seq += 1
@@ -287,7 +428,7 @@ class Observer:
                     }
                 )
                 # Overslept ticks are not replayed: the next due tick is after "now", so a stall shows as a gap.
-                tick = max(tick + 1, (now - start_ns) // (plan.cadence_seconds * _NS) + 1)
+                tick = max(tick + 1, (now - start_ns) // cadence_ns + 1)
             now = clock.monotonic_ns()
             if now < end_ns:  # close the window at its planned length, not at the last sample
                 clock.sleep((end_ns - now) / _NS)
@@ -295,44 +436,139 @@ class Observer:
             write({"end": {"monoOffsetNs": now - start_ns, "utc": _utc(clock.wall())}})
 
 
+def _validate_header(header: Any) -> dict[str, Any]:
+    if not isinstance(header, dict) or set(header) != _HEADER_KEYS:
+        raise ObserverInputError("header does not have the exact observer key set")
+    if header["schemaVersion"] != SCHEMA_VERSION or header["kind"] != KIND:
+        raise ObserverInputError("header schema or kind is not external-monotonic-v1")
+    if not isinstance(header["inventoryRevision"], str) or not _REVISION.fullmatch(
+        header["inventoryRevision"]
+    ):
+        raise ObserverInputError("header inventoryRevision is malformed")
+    observer = _alias(header["observerHostAlias"], "header observerHostAlias")
+    _check_timing(
+        header["cadenceSeconds"],
+        header["maxGapSeconds"],
+        header["connectTimeoutSeconds"],
+        header["durationSeconds"],
+    )
+    if header["nonDisruptive"] is not True or header["faultInjection"] is not False:
+        raise ObserverInputError("header must declare a non-disruptive run without fault injection")
+    _parse_utc(header["startedAt"], "header startedAt")
+    targets = header["targets"]
+    if not isinstance(targets, list) or len(targets) != REGISTERED_NODE_COUNT:
+        raise ObserverInputError(
+            f"header must list exactly {REGISTERED_NODE_COUNT} registered targets (ADR-100)"
+        )
+    aliases = []
+    for target in targets:
+        if not isinstance(target, dict) or set(target) != _HEADER_TARGET_KEYS:
+            raise ObserverInputError("header target does not have the exact key set")
+        aliases.append(_alias(target["alias"], "header target alias"))
+        eligible, colocated = target["measurementEligible"], target["coLocatedWithControlPlane"]
+        if type(eligible) is not bool or type(colocated) is not bool or (eligible and colocated):
+            raise ObserverInputError("header target eligibility contradicts ADR-100")
+    if len(set(aliases)) != len(aliases) or observer in aliases:
+        raise ObserverInputError("header aliases must be unique and exclude the observer")
+    if (
+        sum(t["coLocatedWithControlPlane"] for t in targets) != 1
+        or sum(t["measurementEligible"] for t in targets) != REGISTERED_NODE_COUNT - 1
+    ):
+        raise ObserverInputError(
+            "header must hold 4 measurement-eligible targets and 1 CP-colocated target"
+        )
+    return header
+
+
+def _validate_sample(sample: Any, aliases: set[str]) -> dict[str, Any]:
+    if not isinstance(sample, dict) or set(sample) != _SAMPLE_KEYS:
+        raise ObserverInputError("sample does not have the exact key set")
+    if not all(_is_int(sample[key]) for key in ("seq", "monoOffsetNs", "wallMinusMonoNs")):
+        raise ObserverInputError("sample seq, monoOffsetNs and wallMinusMonoNs must be integers")
+    _parse_utc(sample["utc"], "sample utc")
+    probes = sample["probes"]
+    if not isinstance(probes, dict) or set(probes) != aliases:
+        raise ObserverInputError("sample probes must name exactly the header targets")
+    for row in probes.values():
+        if not isinstance(row, dict) or set(row) != {"ok", "error"} or type(row["ok"]) is not bool:
+            raise ObserverInputError("probe result must be {ok: bool, error}")
+        if row["ok"] and row["error"] is not None:
+            raise ObserverInputError("a reachable probe cannot carry an error")
+        if not row["ok"] and (
+            not isinstance(row["error"], str) or not _ERROR.fullmatch(row["error"])
+        ):
+            raise ObserverInputError("an unreachable probe needs an error class")
+    return sample
+
+
 def _read_samples(
     path: Path,
-) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any] | None, str]:
+) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any] | None, str, bool]:
     raw = path.read_bytes()
-    lines = raw.decode("utf-8").splitlines()
+    text = raw.decode("utf-8")
+    lines = text.split("\n")
+    truncated = False
+    if lines and lines[-1] == "":
+        lines.pop()
+    elif lines:
+        # A crash mid-write leaves an unterminated last line; drop it and treat the window as incomplete.
+        lines.pop()
+        truncated = True
     if not lines:
         raise ObserverInputError("samples file is empty")
-    records = [json.loads(line) for line in lines]
-    if set(records[0]) != {"header"} or records[0]["header"].get("schemaVersion") != SCHEMA_VERSION:
+    try:
+        records = [json.loads(line) for line in lines]
+    except json.JSONDecodeError:
+        raise ObserverInputError("samples file has a malformed record") from None
+    if not isinstance(records[0], dict) or set(records[0]) != {"header"}:
         raise ObserverInputError("samples file does not start with an observer header")
-    header, samples, end = records[0]["header"], [], None
+    header = _validate_header(records[0]["header"])
+    aliases = {t["alias"] for t in header["targets"]}
+    samples, end = [], None
     for record in records[1:]:
         if end is not None:
             raise ObserverInputError("records follow the end record")
-        if set(record) == {"sample"}:
-            samples.append(record["sample"])
-        elif set(record) == {"end"}:
+        if isinstance(record, dict) and set(record) == {"sample"}:
+            samples.append(_validate_sample(record["sample"], aliases))
+        elif isinstance(record, dict) and set(record) == {"end"}:
             end = record["end"]
+            if (
+                not isinstance(end, dict)
+                or set(end) != _END_KEYS
+                or not _is_int(end["monoOffsetNs"])
+            ):
+                raise ObserverInputError("end record must be {monoOffsetNs: int, utc}")
+            _parse_utc(end["utc"], "end utc")
         else:
             raise ObserverInputError("unknown record in samples file")
-    return header, samples, end, hashlib.sha256(raw).hexdigest()
+    if truncated and end is not None:
+        raise ObserverInputError("bytes follow the end record")
+    return header, samples, end, hashlib.sha256(raw).hexdigest(), truncated
 
 
 def summarize(path: Path) -> dict[str, Any]:
-    """Recompute the public summary and receipt from a samples file."""
+    """Revalidate a samples file and recompute the public summary; a receipt only when publishable."""
 
-    header, samples, end, digest = _read_samples(path)
+    header, samples, end, digest, truncated = _read_samples(path)
     aliases = [t["alias"] for t in header["targets"]]
     max_gap_ns = header["maxGapSeconds"] * _NS
+    planned_ns = header["durationSeconds"] * _NS
     offsets = [s["monoOffsetNs"] for s in samples]
     if any(b <= a for a, b in zip(offsets, offsets[1:])) or (offsets and offsets[0] <= 0):
         raise ObserverInputError("monotonic offsets must strictly increase from the header")
     if [s["seq"] for s in samples] != list(range(1, len(samples) + 1)):
         raise ObserverInputError("sample sequence is not contiguous")
-    complete = end is not None
-    window_end = end["monoOffsetNs"] if complete else (offsets[-1] if offsets else 0)
-    if offsets and window_end < offsets[-1]:
-        raise ObserverInputError("end record precedes the last sample")
+    if end is not None and (
+        end["monoOffsetNs"] <= 0 or (offsets and end["monoOffsetNs"] < offsets[-1])
+    ):
+        raise ObserverInputError("end record must lie after the header and the last sample")
+    window_end = end["monoOffsetNs"] if end is not None else (offsets[-1] if offsets else 0)
+    ended = end is not None
+    ended_early = ended and window_end < planned_ns
+    complete = ended and not ended_early
+    started_at = _parse_utc(header["startedAt"], "header startedAt")
+    utc_window = (_parse_utc(end["utc"], "end utc") - started_at).total_seconds() if ended else None
+
     edges = [0, *offsets, window_end]
     covered, gaps = 0, []
     for left, right in zip(edges, edges[1:]):
@@ -346,27 +582,51 @@ def summarize(path: Path) -> dict[str, Any]:
                     "seconds": round((right - left) / _NS, 3),
                 }
             )
-    coverage_ppm = covered * 1_000_000 // window_end if window_end > 0 else 0
+    coverage_ppm = min(1_000_000, covered * 1_000_000 // window_end) if window_end > 0 else 0
+
     per_target = {}
     for alias in aliases:
-        rows = [s["probes"][alias] for s in samples]
         failures, longest, run_start = 0, 0, None
-        for sample, row in zip(samples, rows):
-            if not row["ok"]:
+        for sample in samples:
+            if not sample["probes"][alias]["ok"]:
                 failures += 1
-                run_start = sample["monoOffsetNs"] if run_start is None else run_start
+                if run_start is None:
+                    run_start = sample["monoOffsetNs"]
+            elif run_start is not None:
+                # Observed unreachable span: first failed sample to the next reachable sample.
                 longest = max(longest, sample["monoOffsetNs"] - run_start)
-            else:
                 run_start = None
+        if run_start is not None:  # still unreachable at the end: span to the window end
+            longest = max(longest, window_end - run_start)
         meta = next(t for t in header["targets"] if t["alias"] == alias)
         per_target[alias] = {
-            "probes": len(rows),
-            "reachable": len(rows) - failures,
+            "probes": len(samples),
+            "reachable": len(samples) - failures,
             "unreachable": failures,
             "longestUnreachableSeconds": round(longest / _NS, 3),
             "measurementEligible": meta["measurementEligible"],
             "coLocatedWithControlPlane": meta["coLocatedWithControlPlane"],
         }
+
+    preregistered = all(header[key] == value for key, value in PREREGISTERED.items())
+    publishable = (
+        complete
+        and preregistered
+        and window_end >= QUALIFYING_WINDOW_SECONDS * _NS
+        and utc_window is not None
+        and utc_window >= QUALIFYING_WINDOW_SECONDS
+    )
+    reasons = []
+    if not ended:
+        reasons.append("truncated-tail" if truncated else "no-end-record")
+    elif ended_early:
+        reasons.append("ended-before-planned-duration")
+    if not preregistered:
+        reasons.append("header-differs-from-preregistration")
+    if ended and window_end < QUALIFYING_WINDOW_SECONDS * _NS:
+        reasons.append("monotonic-window-under-24h")
+    if utc_window is not None and utc_window < QUALIFYING_WINDOW_SECONDS:
+        reasons.append("utc-window-under-24h")
     divergence = max((abs(s["wallMinusMonoNs"]) for s in samples), default=0)
     summary = {
         "schemaVersion": SCHEMA_VERSION,
@@ -374,11 +634,19 @@ def summarize(path: Path) -> dict[str, Any]:
         "inventoryRevision": header["inventoryRevision"],
         "observerHostAlias": header["observerHostAlias"],
         "startedAt": header["startedAt"],
-        "finishedAt": end["utc"] if complete else None,
+        "finishedAt": end["utc"] if ended else None,
         "complete": complete,
+        "endedEarly": ended_early,
+        "truncatedTail": truncated,
+        "plannedDurationSeconds": header["durationSeconds"],
         "windowSeconds": round(window_end / _NS, 3),
+        "utcWindowSeconds": round(utc_window, 6) if utc_window is not None else None,
         "cadenceSeconds": header["cadenceSeconds"],
         "maxGapSeconds": header["maxGapSeconds"],
+        "connectTimeoutSeconds": header["connectTimeoutSeconds"],
+        "preregistered": preregistered,
+        "publishable": publishable,
+        "notPublishableReasons": [] if publishable else reasons,
         "sampleCount": len(samples),
         "coveredSeconds": round(covered / _NS, 3),
         "coveragePpm": coverage_ppm,
@@ -394,7 +662,7 @@ def summarize(path: Path) -> dict[str, Any]:
         "acceptanceClaim": False,
         "redacted": True,
     }
-    if complete:
+    if publishable:
         summary["receipt"] = {
             "kind": KIND,
             "inventoryRevision": header["inventoryRevision"],
@@ -407,12 +675,21 @@ def summarize(path: Path) -> dict[str, Any]:
 def exit_code(summary: dict[str, Any]) -> int:
     if not summary["complete"]:
         return 3
+    if not summary["publishable"]:
+        return 4
     return 0 if summary["coveragePpm"] >= COVERAGE_THRESHOLD_PPM else 1
 
 
 def _write_new(path: Path, payload: dict[str, Any]) -> None:
     with path.open("x", encoding="utf-8", newline="\n") as handle:
         handle.write(json.dumps(payload, indent=1, sort_keys=True) + "\n")
+
+
+def _publish(summary: dict[str, Any], summary_path: Path, diagnostic_path: Path) -> Path:
+    """Only a publishable window gets a summary file with a receipt; anything else is a diagnostic."""
+    target = summary_path if summary["publishable"] else diagnostic_path
+    _write_new(target, summary)
+    return target
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -428,34 +705,44 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--cadence-seconds", type=int, default=DEFAULT_CADENCE_SECONDS)
     run.add_argument("--max-gap-seconds", type=int, default=DEFAULT_MAX_GAP_SECONDS)
     run.add_argument("--connect-timeout", type=float, default=DEFAULT_CONNECT_TIMEOUT_SECONDS)
-    check = sub.add_parser("summarize", help="recompute the summary from a samples file")
+    check = sub.add_parser("summarize", help="revalidate a samples file and recompute the summary")
     check.add_argument("--samples", type=Path, required=True)
-    check.add_argument("--out", type=Path)
+    check.add_argument(
+        "--out",
+        type=Path,
+        help="summary path; a non-publishable window is written as "
+        "<out stem>.diagnostic.json instead",
+    )
     args = parser.parse_args(argv)
     try:
         if args.command == "summarize":
             summary = summarize(args.samples)
             if args.out:
-                _write_new(args.out, summary)
+                diagnostic = args.out.with_name(args.out.stem + ".diagnostic.json")
+                if args.out.exists() or diagnostic.exists():
+                    raise ObserverInputError("output paths must not already exist")
+                _publish(summary, args.out, diagnostic)
         else:
             if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", args.label):
                 raise ObserverInputError("label must be a safe file name")
             plan = load_plan(
                 json.loads(args.targets.read_text(encoding="utf-8")),
                 local_addresses=local_host_addresses(),
+                resolver=dns_resolver,
                 cadence_seconds=args.cadence_seconds,
                 max_gap_seconds=args.max_gap_seconds,
                 connect_timeout=args.connect_timeout,
                 duration_seconds=args.duration_seconds,
             )
-            args.out_dir.mkdir(parents=True, exist_ok=True)
             samples = args.out_dir / f"{args.label}.samples.jsonl"
             summary_path = args.out_dir / f"{args.label}.summary.json"
-            if samples.exists() or summary_path.exists():
+            diagnostic_path = args.out_dir / f"{args.label}.diagnostic.json"
+            if any(p.exists() for p in (samples, summary_path, diagnostic_path)):
                 raise ObserverInputError("output paths must not already exist")
+            args.out_dir.mkdir(parents=True, exist_ok=True)
             Observer(plan).run(samples)
             summary = summarize(samples)
-            _write_new(summary_path, summary)
+            _publish(summary, summary_path, diagnostic_path)
     except (ObserverInputError, OSError, json.JSONDecodeError, KeyError, TypeError) as error:
         message = str(error) if isinstance(error, ObserverInputError) else type(error).__name__
         print(f"observer refused: {message}", file=sys.stderr)
@@ -464,7 +751,13 @@ def main(argv: list[str] | None = None) -> int:
         json.dumps(
             {
                 key: summary[key]
-                for key in ("complete", "windowSeconds", "coveragePpm", "sampleCount")
+                for key in (
+                    "complete",
+                    "publishable",
+                    "windowSeconds",
+                    "coveragePpm",
+                    "sampleCount",
+                )
             }
         )
     )
