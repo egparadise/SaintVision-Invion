@@ -40,14 +40,37 @@ PREV="${DEST}.prev"
 sha() { sha256sum "$1" | cut -c1-64; }
 flush() { sync 2>/dev/null || true; }
 
-reader_digest() {
-  sh -c "$READER_CMD" 2>/dev/null | grep -oE '[0-9a-f]{64}' | head -1
+read_reader() {
+  # Runs the reader command once and sets READER_RC, READER_DIGEST and READER_STATE. The exit
+  # status is kept and checked BEFORE stdout is parsed: a reader that prints a digest and then
+  # fails has not verified anything. Its output must name exactly one distinct digest.
+  READER_RC=0
+  READER_OUT="$(sh -c "$READER_CMD" 2>/dev/null)" || READER_RC=$?
+  READER_DIGEST=""
+  if [ "$READER_RC" != 0 ]; then
+    READER_STATE="a failed reader command (exit $READER_RC)"
+    return 1
+  fi
+  digests="$(printf '%s\n' "$READER_OUT" | grep -oE '[0-9a-f]{64}' | sort -u || true)"
+  if [ -z "$digests" ] || [ "$(printf '%s\n' "$digests" | wc -l | tr -d ' ')" != 1 ]; then
+    READER_STATE="no single digest from the reader command"
+    return 1
+  fi
+  READER_DIGEST="$digests"
+  READER_STATE="sha256 $READER_DIGEST"
+  return 0
 }
 
 reader_sees() {
   # Both the file as re-read from the host path and the actual reader must show the digest.
   [ -f "$DEST" ] && [ "$(sha "$DEST")" = "$1" ] || return 1
-  [ "$(reader_digest)" = "$1" ]
+  read_reader || return 1
+  [ "$READER_DIGEST" = "$1" ]
+}
+
+reader_state() {
+  read_reader || true
+  printf '%s' "$READER_STATE"
 }
 
 remount_required() {
@@ -104,7 +127,7 @@ case "${1:-}" in
       echo "verified: the reader serves $DEST (sha256 $(sha "$DEST"))"
       exit 0
     fi
-    remount_required "the reader does not serve the host file" "$(reader_digest)"
+    remount_required "the reader does not serve the host file" "$(reader_state)"
     ;;
 esac
 
@@ -145,7 +168,7 @@ if [ ! -f "$DEST" ] || [ -L "$DEST" ]; then
     echo "issued $DEST from $JWKS_URL (sha256 $NEW, reader verified)"
     exit 0
   fi
-  remount_required "$WHY" "$(reader_digest)"
+  remount_required "$WHY" "$(reader_state)"
 fi
 
 # Replace IN PLACE. A container that bind-mounts the single file pins its inode: "mv"

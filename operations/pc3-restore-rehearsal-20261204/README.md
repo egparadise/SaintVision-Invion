@@ -99,3 +99,16 @@ The retest of 018d4c80 (`.work/pc3-independent-task_ef7a7c2757b6/report.md`) kep
 | **Designation read twice.** r3 hashed the file by path and reopened it to parse. | `r4/c2-c4-serve.sh` reads the designation **once**, in one Python process that hashes and parses the same bytes. Every expected value, including the C4 expectations, comes from that snapshot, and the path is never opened again. A replacement before the read fails the pin. A replacement after the read cannot change what the attempt serves or expects. |
 
 Journal recovery and attempt-owned cleanup are unchanged, and their regressions run against r4. `tests/core/test_pc3_restore_review_findings.py` reproduces both retest findings on the reviewed code (018d4c80's reissue script and r3) and covers the fixes. The symlink case is skipped where the host cannot create symlinks, which includes this Windows host without the privilege.
+
+## Retest follow-up: reader exit status (2026-12-04)
+
+At dcf60c07 a reader command that printed the matching digest and then exited 23 made both publish and `--verify` report success. That happened because the digest was parsed from a pipeline whose exit status was dropped.
+
+The script now runs the reader once, keeps its exit status, and checks it **before** parsing stdout. A non-zero exit, or output that does not name exactly one distinct digest, counts as not verified in publish, `--recover` and `--verify`. The `REMOUNT_REQUIRED` message names the failure, for example "a failed reader command (exit 23)".
+
+When a failing reader cannot confirm the restore of the previous bundle, the journal is kept, and a later `--recover` with a working reader settles it.
+
+Coverage:
+- The same matching output with exit 23 is reproduced on dcf60c07 and refused now, in publish, verify, recovery and the vanished-path case.
+- Exit 0 controls succeed in publish and verify.
+- The r4 designation snapshot is unchanged.

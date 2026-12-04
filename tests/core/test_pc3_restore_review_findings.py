@@ -535,3 +535,90 @@ def test_b_a_replacement_after_the_read_changes_nothing(ops):
     assert target.read_bytes() == swap.read_bytes()  # the file really was replaced
     assert ops.state["containers"][SERVING]["mounts"] == [fresh]
     assert f"designation={env['SV_DESIGNATION_SHA256']}" in done.stdout
+
+
+# --- Retest of dcf60c07: the reader's exit status ------------------------------------------------
+# A reader that printed the matching digest and then exited 23 made publish and --verify succeed.
+
+
+def _reader(view: Path, exit_code: int = 0, extra: str = "") -> dict[str, str]:
+    command = f"sha256sum '{view.as_posix()}'{extra}; exit {exit_code}"
+    return {"SV_OIDC_READER_SHA256_CMD": command}
+
+
+@pytest.mark.parametrize("mode", ["publish", "verify"])
+def test_c_reviewed_script_trusts_a_failing_reader_that_prints_the_digest(published, mode):
+    issuer, anchor, dest, view, old = published
+    script = _script_at("dcf60c07")
+    try:
+        args = ("--verify",) if mode == "verify" else ()
+        done = _reissue(script, issuer, anchor, dest, *args, **_reader(view, 23))
+    finally:
+        script.unlink()
+    assert done.returncode == 0  # the defect: exit 23 ignored, matching stdout accepted
+
+
+def test_c_publish_refuses_a_failing_reader_even_when_it_prints_the_new_digest(published):
+    issuer, anchor, dest, view, old = published
+    done = _reissue(FIXED, issuer, anchor, dest, **_reader(view, 23))
+    assert done.returncode != 0 and "reader verified" not in done.stdout
+    assert "not verified" in done.stderr
+    assert view.read_bytes() == old  # the previous bytes were written back
+    # The failing reader cannot confirm the restore either, so the journal is kept for a
+    # recovery with a working reader.
+    assert _journal(dest).exists()
+    settled = _reissue(FIXED, issuer, anchor, dest, "--recover", **_reader(view))
+    assert settled.returncode == 0 and not _journal(dest).exists() and view.read_bytes() == old
+
+
+def test_c_verify_refuses_a_failing_reader_even_when_it_prints_the_digest(published):
+    issuer, anchor, dest, view, old = published
+    done = _reissue(FIXED, issuer, anchor, dest, "--verify", **_reader(view, 23))
+    assert done.returncode == 4 and "REMOUNT_REQUIRED" in done.stderr
+    assert "failed reader command (exit 23)" in done.stderr
+    assert "verified:" not in done.stdout
+
+
+def test_c_recovery_refuses_a_failing_reader(tmp_path, published):
+    issuer, anchor, dest, view, old = published
+    _reissue(
+        FIXED, issuer, anchor, dest, prepend=_cat_fault(tmp_path, 'kill -KILL "$PPID"'), reader=view
+    )
+    refused = _reissue(FIXED, issuer, anchor, dest, "--recover", **_reader(view, 23))
+    assert refused.returncode == 3 and _journal(dest).exists()
+
+
+def test_c_vanished_path_with_a_failing_reader_names_the_failure(published):
+    issuer, anchor, dest, view, old = published
+    dest.unlink()
+    done = _reissue(FIXED, issuer, anchor, dest, **_reader(view, 23))
+    assert done.returncode == 4 and "failed reader command (exit 23)" in done.stderr
+    assert view.read_bytes() == old
+
+
+def test_c_ambiguous_reader_output_is_refused(tmp_path, published):
+    issuer, anchor, dest, view, old = published
+    other = tmp_path / "other.json"
+    other.write_bytes(b"{}")
+    done = _reissue(
+        FIXED,
+        issuer,
+        anchor,
+        dest,
+        "--verify",
+        **_reader(view, 0, f"; sha256sum '{other.as_posix()}'"),
+    )
+    assert done.returncode == 4 and "no single digest" in done.stderr
+
+
+@pytest.mark.parametrize("mode", ["publish", "verify"])
+def test_c_successful_control_with_the_same_output_and_exit_0(published, mode):
+    issuer, anchor, dest, view, old = published
+    args = ("--verify",) if mode == "verify" else ()
+    done = _reissue(FIXED, issuer, anchor, dest, *args, **_reader(view, 0))
+    assert done.returncode == 0, done.stderr
+    if mode == "publish":
+        assert "reader verified" in done.stdout and view.read_bytes() != old
+        assert _verifier_accepts(view, issuer)
+    else:
+        assert f"verified: the reader serves" in done.stdout and view.read_bytes() == old
