@@ -11,4 +11,7 @@ User=saintvision
 Environment=SV_REPO=/opt/saintvision
 Environment=SV_OIDC_ISSUER=https://idp.sv.lan/realms/saintvision
 Environment=SV_OIDC_BUNDLE=/etc/saintvision/oidc-trust-bundle.json
+# The control plane reads this host file directly, so the host file is the reader. A container
+# that bind-mounts it must instead use "docker exec <container> sha256sum <in-container path>".
+Environment="SV_OIDC_READER_SHA256_CMD=sha256sum /etc/saintvision/oidc-trust-bundle.json"
 ExecStart=/opt/saintvision/deploy/intranet/reissue-oidc-trust-bundle.sh

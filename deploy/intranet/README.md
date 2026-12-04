@@ -7,7 +7,7 @@
 |---|---|---|
 | `idp-up.sh` | IdP 노드 | Keycloak + 전용 PostgreSQL을 digest 고정으로 기동한다. 비밀은 노드의 `0600` 파일에서 만들고 이미 있으면 다시 만들지 않으며, **argv에도 `Config.Env`에도 값이 들어가지 않는다**. `SV_IDP_CERT_DIR`를 주면 https로, 없으면 평문 loopback으로 뜬다 |
 | `idp-realm.sh` | IdP 노드 | realm·client·mapper·client scope·사용자를 설정한다. **빈 Keycloak에서 realm 전체를 만들 수 있고**, 다시 돌려도 아무것도 새로 만들지 않는다. 매 실행 정본 값을 다시 적용한 뒤 **live 설정을 되읽어 판정**하며, 어긋나면 실패한다 |
-| `reissue-oidc-trust-bundle.sh` | control plane 호스트 | IdP의 JWKS로 신뢰 bundle을 다시 만든다. 임시 파일에 쓰고 검증한 뒤에만 자리를 바꾸므로 실패해도 기존 bundle이 남는다 |
+| `reissue-oidc-trust-bundle.sh` | control plane 호스트 | 새 bundle을 검증해 기존 inode에 기록하고 실제 reader의 SHA-256을 확인한다. 중단된 쓰기는 journal로 복구한다 |
 | `sv-oidc-trust-bundle.service` / `.timer` | control plane 호스트 | 위 스크립트를 **매일** 돌린다. bundle은 7일이면 만료되므로 주 1회로는 한 번의 실패가 곧 장애다 |
 | `inventory.example.json` | — | `tools/s01_readiness_preflight.py`가 읽는 인벤토리의 **형태**. 실제 값이 담긴 파일은 저장소에 두지 않는다 |
 
