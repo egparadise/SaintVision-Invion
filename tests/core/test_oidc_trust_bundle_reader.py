@@ -1,11 +1,15 @@
 """Verify the consumer-visible bytes of a published OIDC bundle on disposable files."""
 import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 
 import pytest
+
+from tests.core.test_intranet_e2e_smoke import world as loopback_world
 
 
 SCRIPT = Path(__file__).resolve().parents[2] / "deploy/intranet/reissue-oidc-trust-bundle.sh"
@@ -14,15 +18,22 @@ BASH = (Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Git/usr/bin/
 pytestmark = pytest.mark.skipif(not BASH or not Path(BASH).exists(), reason="requires POSIX bash")
 
 
-def run_reader(path, mode, command):
+def run_reader(path, mode=None, command=None, **settings):
     env = {
-        **os.environ,
+        **{k: v for k, v in os.environ.items() if not k.startswith("SV_")},
+        "NO_PROXY": "localhost,127.0.0.1",
+        "SV_PYTHON": Path(sys.executable).as_posix(),
         "SV_OIDC_ISSUER": "https://issuer.invalid",
         "SV_OIDC_BUNDLE": path.as_posix(),
-        "SV_OIDC_READER_SHA256_CMD": command,
+        **settings,
         "PATH": str(Path(BASH).parent) + os.pathsep + os.environ["PATH"],
     }
-    return subprocess.run([BASH, SCRIPT.as_posix(), mode], env=env, text=True,
+    if command is not None:
+        env["SV_OIDC_READER_SHA256_CMD"] = command
+    args = [BASH, SCRIPT.as_posix()]
+    if mode is not None:
+        args.append(mode)
+    return subprocess.run(args, env=env, text=True,
                           capture_output=True, timeout=30)
 
 
@@ -59,3 +70,78 @@ def test_recovery_requires_reader_confirmation_before_removing_journal(tmp_path)
     assert recovered.returncode == 0, recovered.stderr
     assert not journal.exists()
     assert bundle.read_bytes() == previous
+
+
+@pytest.fixture
+def publication(loopback_world):
+    world = loopback_world(kid="new-signing-key")
+    bundle = world["bundle"]
+    reader = bundle.with_name("consumer-view")
+    os.link(bundle, reader)
+    settings = {
+        "SV_OIDC_ISSUER": world["issuer"],
+        "SSL_CERT_FILE": world["ca_bundle"].as_posix(),
+        "READER_VIEW": reader.as_posix(),
+    }
+    return bundle, reader, settings
+
+
+READ_PINNED = 'sha256sum "$READER_VIEW"'
+
+
+def test_publish_requires_reader_before_creating_files(tmp_path):
+    bundle = tmp_path / "bundle"
+    refused = run_reader(bundle)
+    assert refused.returncode != 0
+    assert "SV_OIDC_READER_SHA256_CMD" in refused.stderr
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_publish_preserves_inode_and_updates_pinned_reader(publication):
+    bundle, reader, settings = publication
+    old = bundle.read_bytes()
+    inode = bundle.stat().st_ino
+    done = run_reader(bundle, command=READ_PINNED, **settings)
+    assert done.returncode == 0, done.stderr
+    assert bundle.stat().st_ino == inode and bundle.samefile(reader)
+    assert reader.read_bytes() == bundle.read_bytes() != old
+    assert json.loads(reader.read_bytes())["keys"][0]["kid"] == "new-signing-key"
+    assert Path(f"{bundle}.prev").read_bytes() == old
+    assert not Path(f"{bundle}.publish").exists()
+
+
+def test_publish_with_missing_host_path_requires_remount(publication):
+    bundle, reader, settings = publication
+    old = reader.read_bytes()
+    bundle.unlink()
+    refused = run_reader(bundle, command=READ_PINNED, **settings)
+    assert refused.returncode == 4 and "REMOUNT_REQUIRED" in refused.stderr
+    assert reader.read_bytes() == old
+    assert json.loads(bundle.read_bytes())["keys"][0]["kid"] == "new-signing-key"
+    assert not bundle.samefile(reader)
+    assert run_reader(bundle, "--verify", READ_PINNED, **settings).returncode == 4
+    reader.unlink()
+    os.link(bundle, reader)
+    assert run_reader(bundle, "--verify", READ_PINNED, **settings).returncode == 0
+
+
+def test_publish_rolls_back_when_matching_reader_exits_23(publication):
+    bundle, reader, settings = publication
+    old = reader.read_bytes()
+    journal = Path(f"{bundle}.publish")
+    log = bundle.with_name("reader-digests")
+    refused = run_reader(
+        bundle,
+        command=READ_PINNED + ' | tee -a "$DIGEST_LOG"; exit 23',
+        DIGEST_LOG=log.as_posix(),
+        **settings,
+    )
+    assert refused.returncode == 1 and "not verified" in refused.stderr
+    assert bundle.samefile(reader) and bundle.read_bytes() == reader.read_bytes() == old
+    assert Path(f"{bundle}.prev").read_bytes() == old
+    recorded = dict(line.split() for line in journal.read_text().splitlines())
+    observed = [line.split()[0] for line in log.read_text().splitlines()]
+    assert recorded["next"] != recorded["prev"]
+    assert observed == [recorded["next"], hashlib.sha256(old).hexdigest()]
+    assert run_reader(bundle, "--recover", READ_PINNED, **settings).returncode == 0
+    assert not journal.exists()
