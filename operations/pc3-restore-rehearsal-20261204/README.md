@@ -88,3 +88,14 @@ The review of 6ac79a4b (`.work/pc3-independent-task_8bfa044b8a03/report.md`) put
 | **Cleanup can remove a foreign container** | Each run carries `saintvision.attempt=<id>`. Inspection and cleanup use only the immutable container ID from `docker run -d`, after its attempt label is confirmed. After a failed run, cleanup uses only the single container carrying that attempt label. A failed create with no proven ID leaves any container under the serving name untouched, and its ID is reported. |
 
 The review's harness note (Git Bash utilities missing from the inherited Windows PATH) is fixed in `_reissue`. Live cutover remains on hold. Root and the custodians still own the designation contents and the cutover authorization.
+
+## Retest follow-up: r4 (2026-12-04)
+
+The retest of 018d4c80 (`.work/pc3-independent-task_ef7a7c2757b6/report.md`) kept the HOLD for two reasons.
+
+| Finding | Fix |
+|---|---|
+| **Vanished host path.** The new-file/symlink branch published a new host file and returned 0 while the pinned reader still served the old inode. | `SV_OIDC_READER_SHA256_CMD` is now **required**. Publish, recovery and verification all report success only when both the host file and the actual reader show the expected digest. When the host path was missing or was a symlink, the new file is written but the run exits 4 with `REMOUNT_REQUIRED`, naming the host digest and the reader's digest. The reader keeps its last usable bundle. Once the reader is recreated or remounted on the host file, `--verify` confirms it (exit 0) or reports `REMOUNT_REQUIRED` again (exit 4). The intranet systemd unit declares its reader: the control plane reads the host file directly. |
+| **Designation read twice.** r3 hashed the file by path and reopened it to parse. | `r4/c2-c4-serve.sh` reads the designation **once**, in one Python process that hashes and parses the same bytes. Every expected value, including the C4 expectations, comes from that snapshot, and the path is never opened again. A replacement before the read fails the pin. A replacement after the read cannot change what the attempt serves or expects. |
+
+Journal recovery and attempt-owned cleanup are unchanged, and their regressions run against r4. `tests/core/test_pc3_restore_review_findings.py` reproduces both retest findings on the reviewed code (018d4c80's reissue script and r3) and covers the fixes. The symlink case is skipped where the host cannot create symlinks, which includes this Windows host without the privilege.

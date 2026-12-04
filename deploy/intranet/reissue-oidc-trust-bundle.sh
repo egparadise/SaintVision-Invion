@@ -22,10 +22,13 @@ PYTHON="${SV_PYTHON:-python3}"
 ISSUER="${SV_OIDC_ISSUER:?set SV_OIDC_ISSUER to exactly the configured identity.issuer}"
 JWKS_URL="${SV_OIDC_JWKS_URL:-$ISSUER/protocol/openid-connect/certs}"
 DEST="${SV_OIDC_BUNDLE:?set SV_OIDC_BUNDLE to the configured identity.jwks_file}"
-# Optional: a command that prints the SHA-256 of the bundle AS THE READER SEES IT, for
-# example "docker exec api96 sha256sum /run/sv-api/public-jwks.json". When set, a publish
-# or a recovery is complete only when the reader reports the expected digest.
-READER_CMD="${SV_OIDC_READER_SHA256_CMD:-}"
+# REQUIRED: a command that prints the SHA-256 of the bundle AS THE ACTUAL READER SEES IT,
+# for example "docker exec api96 sha256sum /run/sv-api/public-jwks.json", or for a process
+# that reads the host file directly "sha256sum /etc/saintvision/oidc-trust-bundle.json".
+# No publish, recovery or verification reports success until the reader shows the digest:
+# a host file the reader does not see (a recreated path, a single-file bind on an older
+# inode) is not a published bundle.
+READER_CMD="${SV_OIDC_READER_SHA256_CMD:?set SV_OIDC_READER_SHA256_CMD to print the reader-side SHA-256 of the bundle}"
 
 # In-place publication journal. While "$JOURNAL" exists a publish is in flight (or was
 # interrupted): it records the digest of the previous bundle, kept verbatim in "$PREV",
@@ -37,11 +40,23 @@ PREV="${DEST}.prev"
 sha() { sha256sum "$1" | cut -c1-64; }
 flush() { sync 2>/dev/null || true; }
 
+reader_digest() {
+  sh -c "$READER_CMD" 2>/dev/null | grep -oE '[0-9a-f]{64}' | head -1
+}
+
 reader_sees() {
-  # The file as re-read from disk must have the digest; so must the reader, when declared.
-  [ "$(sha "$DEST")" = "$1" ] || return 1
-  [ -z "$READER_CMD" ] && return 0
-  sh -c "$READER_CMD" 2>/dev/null | grep -qF "$1"
+  # Both the file as re-read from the host path and the actual reader must show the digest.
+  [ -f "$DEST" ] && [ "$(sha "$DEST")" = "$1" ] || return 1
+  [ "$(reader_digest)" = "$1" ]
+}
+
+remount_required() {
+  # $1: what happened to the host path. The reader's own bytes were not touched.
+  echo "REMOUNT_REQUIRED: $1. The host file $DEST now has sha256 $(sha "$DEST"), but the reader" \
+       "reports ${2:-no digest}, so it still holds an older inode (its last usable bundle is" \
+       "untouched). Recreate or remount the reader so it binds $DEST, then run this script with" \
+       "--verify." >&2
+  exit 4
 }
 
 restore_previous() {
@@ -78,9 +93,20 @@ if command -v flock >/dev/null 2>&1; then
   flock -n 9 || { echo "refused: another publisher holds ${DEST}.lock" >&2; exit 3; }
 fi
 recover
-if [ "${1:-}" = "--recover" ]; then
-  exit 0
-fi
+case "${1:-}" in
+  --recover)
+    exit 0
+    ;;
+  --verify)
+    # After a remount: success only when the reader serves exactly the host file's bytes.
+    [ -f "$DEST" ] || { echo "refused: $DEST does not exist" >&2; exit 4; }
+    if reader_sees "$(sha "$DEST")"; then
+      echo "verified: the reader serves $DEST (sha256 $(sha "$DEST"))"
+      exit 0
+    fi
+    remount_required "the reader does not serve the host file" "$(reader_digest)"
+    ;;
+esac
 
 umask 022
 TMP="$(mktemp "${DEST}.new.XXXXXX")"
@@ -105,11 +131,21 @@ PY
 validate "$TMP"
 
 if [ ! -f "$DEST" ] || [ -L "$DEST" ]; then
+  # No existing regular file to rewrite in place (first issue, a vanished host path, or a
+  # symlink). The new file is written, but it counts only if the actual reader serves it.
+  if [ -L "$DEST" ]; then WHY="the host path was a symlink and was replaced by a new file"
+  elif [ -e "$DEST" ]; then echo "refused: $DEST is not a regular file" >&2; exit 2
+  else WHY="the host path was missing and was issued as a new file"; fi
+  NEW="$(sha "$TMP")"
   chmod 644 "$TMP"
   mv -f "$TMP" "$DEST"
   trap - EXIT
-  echo "issued $DEST from $JWKS_URL"
-  exit 0
+  flush
+  if reader_sees "$NEW" && validate "$DEST"; then
+    echo "issued $DEST from $JWKS_URL (sha256 $NEW, reader verified)"
+    exit 0
+  fi
+  remount_required "$WHY" "$(reader_digest)"
 fi
 
 # Replace IN PLACE. A container that bind-mounts the single file pins its inode: "mv"

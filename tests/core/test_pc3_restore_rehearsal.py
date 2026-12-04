@@ -300,7 +300,7 @@ def write_designation(ops: Ops, designation: dict) -> dict[str, str]:
 
 
 def _serve(ops: Ops, variant: str, volume: str | None = None, designation: dict | None = None):
-    if variant == "r3":
+    if variant in ("r3", "r4"):
         env = (
             write_designation(ops, designation or designation_for(ops, volume))
             if (volume or designation)
@@ -416,7 +416,7 @@ def test_c1_refuses_unsafe_starting_states(ops, mutate, reason):
 def test_valid_bundle_then_fresh_copy_reaches_ready_and_a_read_only_receipt(ops):
     assert _c1(ops).returncode == 0
     volume = _new_volume(ops)
-    done = _serve(ops, "r3", volume)
+    done = _serve(ops, "r4", volume)
     assert done.returncode == 0, done.stdout + done.stderr
     assert (
         "readyz=200" in done.stdout and "C2_C4_DONE" in done.stdout and "c4-exit=0" in done.stdout
@@ -427,16 +427,16 @@ def test_valid_bundle_then_fresh_copy_reaches_ready_and_a_read_only_receipt(ops)
     assert "C4_BOUND" in done.stdout and f"epoch={EPOCH}" in done.stdout
 
 
-@pytest.mark.parametrize("variant", ["original", "r3"])
+@pytest.mark.parametrize("variant", ["original", "r4"])
 def test_an_expired_bundle_reproduces_the_november_abort_and_rolls_back(
     tmp_path, realm_key, variant
 ):
     ops = Ops(tmp_path / "pc3", _bundle(realm_key, expires_in=-60))
-    done = _serve(ops, variant, RETAINED if variant == "r3" else None)
+    done = _serve(ops, variant, RETAINED if variant == "r4" else None)
     _assert_rolled_back(ops, done, "READYZ_NOT_200 503")
     assert "readyz-before" in done.stdout and RETAINED in ops.state["volumes"]
     assert ops.state["volumes"][RETAINED]["state"] == "shut down"
-    if variant == "r3":
+    if variant == "r4":
         assert "pglog " in done.stdout and "ROLLBACK_PROD_UNCHANGED" in done.stdout
 
 
@@ -493,14 +493,14 @@ def test_defect_original_leaves_a_created_container_when_run_fails(ops):
     assert "ABORT SERVING_NAME_EXISTS" in _serve(ops, "original").stdout
     ops.state["containers"].pop(SERVING)
     ops.state["bindFails"] = True
-    fixed = _serve(ops, "r3", RETAINED)
+    fixed = _serve(ops, "r4", RETAINED)
     assert fixed.returncode == 9 and "ABORT RUN_FAILED" in fixed.stdout
     assert "ROLLBACK_CONTAINER_REMOVED" in fixed.stdout and SERVING not in ops.state["containers"]
 
 
 def test_postgres_not_ready_in_60s_rolls_back(ops):
     ops.state["pgReadyAfterPolls"] = 1_000
-    done = _serve(ops, "r3", RETAINED)
+    done = _serve(ops, "r4", RETAINED)
     _assert_rolled_back(ops, done, "PG_NOT_READY_60S")
 
 
@@ -522,7 +522,7 @@ def test_defect_original_c4_failure_still_ends_done_r2_rolls_back(ops, fault, re
     assert (
         SERVING not in ops.state["containers"] and "127.0.0.1:15461" not in ops.state["listeners"]
     )
-    fixed = _serve(ops, "r3", RETAINED)
+    fixed = _serve(ops, "r4", RETAINED)
     _assert_rolled_back(ops, fixed, reason)
 
 
@@ -537,16 +537,16 @@ def test_defect_original_serves_the_retained_divergent_volume_after_a_fresh_c1(o
 
 
 def test_r3_requires_a_pinned_designation(ops):
-    missing = _serve(ops, "r3")
+    missing = _serve(ops, "r4")
     assert missing.returncode != 0 and "SV_DESIGNATION" in missing.stderr
     assert not [c for c in ops.calls() if c[:2] == ["docker", "run"]]
-    attached = _serve(ops, "r3", BASE)  # the baseline clone is refused before its label is read
+    attached = _serve(ops, "r4", BASE)  # the baseline clone is refused before its label is read
     assert attached.returncode == 9 and f"ABORT VOLUME_ATTACHED {BASE}" in attached.stdout
     ops.state["volumes"]["sv-scratch-copy"] = {
         **ops.state["volumes"][BASE],
         "labels": {"saintvision.purpose": "isolated-restore"},
     }
-    wrong = _serve(ops, "r3", "sv-scratch-copy")
+    wrong = _serve(ops, "r4", "sv-scratch-copy")
     assert wrong.returncode == 9 and "VOLUME_NOT_SERVING_PURPOSE isolated-restore" in wrong.stdout
     assert SERVING not in ops.state["containers"]
     assert not [c for c in ops.calls() if c[:2] == ["docker", "run"] and "-d" in c]
@@ -630,6 +630,8 @@ def _reissue(
     env["PATH"] = os.pathsep.join(
         [*extra.pop("prepend", "").split(os.pathsep), _posix_tools_dir(), env.get("PATH", "")]
     ).lstrip(os.pathsep)
+    reader = extra.pop("reader", dest)  # the actual pinned reader; defaults to the host file
+    extra.setdefault("SV_OIDC_READER_SHA256_CMD", f"sha256sum '{Path(reader).as_posix()}'")
     env.update(extra)
     env.update(
         SV_REPO=str(ROOT),
@@ -698,7 +700,7 @@ def test_reissue_through_a_single_file_bind(tmp_path, realm_key, idp, variant):
         else ROOT / "deploy/intranet/reissue-oidc-trust-bundle.sh"
     )
     try:
-        done = _reissue(script, issuer, anchor, dest)
+        done = _reissue(script, issuer, anchor, dest, reader=view)
     finally:
         if variant == "original":
             script.unlink()
@@ -761,13 +763,17 @@ def test_full_sequence_reissue_then_c1_then_c2_c4(tmp_path, realm_key, idp):
     view = tmp_path / "pc3" / "container-view.json"
     os.link(ops.bundle_path, view)
     ops.state["bundlePath"] = str(view)  # the API reads the pinned inode, as on PC3
-    assert _serve(ops, "r3", RETAINED).returncode == 9  # before the reissue: November state
+    assert _serve(ops, "r4", RETAINED).returncode == 9  # before the reissue: November state
     done = _reissue(
-        ROOT / "deploy/intranet/reissue-oidc-trust-bundle.sh", issuer, anchor, ops.bundle_path
+        ROOT / "deploy/intranet/reissue-oidc-trust-bundle.sh",
+        issuer,
+        anchor,
+        ops.bundle_path,
+        reader=view,
     )
     assert done.returncode == 0, done.stderr
     assert _c1(ops).returncode == 0
-    served = _serve(ops, "r3", _new_volume(ops))
+    served = _serve(ops, "r4", _new_volume(ops))
     assert (
         served.returncode == 0 and "readyz=200" in served.stdout and "C2_C4_DONE" in served.stdout
     )
