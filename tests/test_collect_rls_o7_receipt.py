@@ -8,8 +8,8 @@ snapshot does not, a catalogue changed during the read, observed violations on r
 rows, a catalogue/row mismatch, bounded sessions and their release on timeout, one
 capture deadline that cumulative short probe waits cannot outlast (under an external
 watchdog, with no receipt on timeout), a cancelled statement classified by its cause
-(the deadline cap or its own bound) under synthetic timing, the freeze authority, and
-the normal CLI.  A genuine v1 receipt (a2a2a466) is verified
+(the deadline cap or its own bound) under synthetic timing, explicit cancellation on
+both sessions in and out of a probe savepoint, the freeze authority, and the normal CLI.  A genuine v1 receipt (a2a2a466) is verified
 under v1 rules.
 """
 
@@ -602,6 +602,42 @@ def test_only_a_statement_cancelled_under_the_deadline_cap_is_the_deadline():
     independent.before(raw)
     now[0] = 10_000.0  # the clock passed the deadline while the statement's own 3s bound ran out
     assert not independent.cut(_Cancelled("57014"))
+
+
+def test_an_early_cancellation_is_never_reported_as_the_deadline():
+    """87a68b1a review: a pg_cancel_backend under the deadline cap was reported as the
+    deadline.  57014 alone cannot tell them apart; how long the statement ran can."""
+    now = [0.0]
+    capped, raw = _synthetic_budget(20, 30_000, now), _RecordingSession()
+    capped.before(raw)  # capped at 20s
+    now[0] = 0.5  # cancelled 0.5s in
+    assert capped.cause(_Cancelled("57014")) == "cancelled" and not capped.cut(_Cancelled("57014"))
+    message = capped.describe_cancel(_Cancelled("57014"))
+    assert message == "was cancelled (57014) after 0.500s, before its 20.000s bound expired"
+    assert "deadline" not in message
+    now[0] = 19.96  # within the timer slack of the cap: the cap expired
+    assert capped.cause(_Cancelled("57014")) == "deadline"
+    uncapped, raw = _synthetic_budget(600, 30_000, now), _RecordingSession()
+    uncapped.before(raw)  # the session's own 30s bound
+    now[0] += 1.0
+    assert uncapped.cause(_Cancelled("57014")) == "cancelled"
+    now[0] += 29.0
+    assert uncapped.cause(_Cancelled("57014")) == "statement-timeout"
+    assert uncapped.cause(_Cancelled("55P03")) is None
+
+
+@pytest.mark.parametrize("sqlstate, raised", [
+    ("42501", False), ("22P02", False), ("42P01", False),  # refusals for the role: denials
+    ("57014", True), ("57P01", True), ("55P03", True), ("25P03", True), ("40P01", True),
+    ("40001", True), ("08006", True), ("53200", True), ("58030", True), ("XX000", True), (None, True),
+])
+def test_a_probe_records_only_refusals_as_denials(sqlstate, raised):
+    error = _Cancelled(sqlstate)
+    if raised:
+        with pytest.raises(_Cancelled):
+            tool._probe_denial(error)
+    else:
+        assert tool._probe_denial(error) == {"denied": sqlstate}
 
 
 def test_the_committed_historical_outputs_exist():
@@ -1267,16 +1303,28 @@ def test_real_pg_a_timed_out_second_session_refuses_and_releases_every_lock(o7_d
 
 
 class _SyntheticClock:
-    """The capture budget's clock under test control: real monotonic time until frozen;
-    the test can then hold it before the deadline or move it past it while a statement
-    runs, so each path is exercised with fixed timing instead of a race."""
+    """The capture budget's clock under test control: real monotonic time until ``set``;
+    from then on it reads ``value`` plus the real time since.  A test can move it past the
+    deadline while a statement runs, or, with ``short_by``, make it read just short of the
+    end of the cancelled statement's bound when the budget classifies the cancellation --
+    the d2f200b1 race (the server's cancellation reaching the client before the client's
+    clock reached the deadline), made certain.  ``at_cause`` is its reading then."""
 
     def __init__(self):
-        self.frozen: float | None = None
+        self.anchor: tuple[float, float, float] | None = None
         self.budgets: list = []
+        self.at_cause: float | None = None
+        self.short_by: float | None = None
+
+    def set(self, value: float, rate: float = 1.0) -> None:
+        self.anchor = (time.monotonic(), value, rate)
 
     def __call__(self) -> float:
-        return time.monotonic() if self.frozen is None else self.frozen
+        now = time.monotonic()
+        if self.anchor is None:
+            return now
+        real, value, rate = self.anchor
+        return value + (now - real) * rate
 
 
 def _budget_on(monkeypatch, clock: _SyntheticClock) -> None:
@@ -1285,6 +1333,12 @@ def _budget_on(monkeypatch, clock: _SyntheticClock) -> None:
             super().__init__(*args)
             self._clock = clock
             clock.budgets.append(self)
+
+        def cause(self, error):
+            if clock.short_by is not None and self.sent_at is not None:
+                clock.set(self.sent_at + self.bound_ms / 1000 - clock.short_by)
+            clock.at_cause = self._clock()
+            return super().cause(error)
 
     monkeypatch.setattr(tool, "_O7Budget", Budget)
 
@@ -1299,7 +1353,7 @@ def _move_clock_while_waiting(clock: _SyntheticClock, poll, pid_of, value_of, se
                     "SELECT wait_event_type IN ('Lock', 'Timeout') FROM pg_stat_activity WHERE pid = %s",
                     (pid,)).fetchone() == (True,):
                 time.sleep(0.2)
-                clock.frozen = value_of()
+                clock.set(value_of())
                 return
             time.sleep(0.02)
 
@@ -1320,8 +1374,9 @@ def test_real_pg_the_end_of_read_digest_is_classified_by_what_cancelled_it(o7_db
     statement_timeout, was reported without the deadline because the client clock had not
     quite reached it when the cancellation arrived.
 
-    aggregate-deadline: 1.5s left (deadline 600s, statement 30s, lock 25s) and the clock
-    then held before the deadline -- the race at its worst -- must still name the deadline.
+    aggregate-deadline: 1.5s left (deadline 600s, statement 30s, lock 25s), and the clock
+    reading 5ms short of the deadline when the cancellation arrives -- the race, made
+    certain -- must still name the deadline.
     independent-statement-timeout: 600s left and a 3s statement timeout; the clock is moved
     past the deadline while the digest waits, yet its own bound ended it, so the deadline is
     not named."""
@@ -1342,9 +1397,10 @@ def test_real_pg_the_end_of_read_digest_is_classified_by_what_cancelled_it(o7_db
             return
         deadline = clock.budgets[-1].deadline
         if path == "aggregate-deadline":
-            clock.frozen = deadline - 1.5
+            clock.set(deadline - 1.5)
+            clock.short_by = 0.005
         else:
-            clock.frozen = deadline - 500
+            clock.set(deadline - 500)
             mover = _move_clock_while_waiting(clock, poll, lambda: _o7_pid(poll, "inv-o7-latest"),
                                               lambda: deadline + 5)
         queued.start()
@@ -1371,11 +1427,11 @@ def test_real_pg_the_end_of_read_digest_is_classified_by_what_cancelled_it(o7_db
     waited = refused_at - observed["armed_at"]
     if path == "aggregate-deadline":
         assert "600s capture deadline having passed" in message, message
-        assert clock.frozen < clock.budgets[-1].deadline  # the client clock never reached it
+        assert clock.at_cause < clock.budgets[-1].deadline  # the client clock had not reached it
         assert waited <= 1.5 + 1.0, waited  # cut at the 1.5s cap, not at the 25s/30s bounds
     else:
         assert "capture deadline" not in message, message
-        assert clock.frozen > clock.budgets[-1].deadline  # the clock said the deadline had passed
+        assert clock.at_cause > clock.budgets[-1].deadline  # the clock said the deadline had passed
         assert 2.0 <= waited <= 3.0 + 1.0, waited  # its own 3s statement bound ended it
     assert observed["queued"] is True and queued.error is None, repr(queued.error)
     assert queued.granted_at is not None and queued.granted_at - refused_at < 5
@@ -1386,9 +1442,9 @@ def test_real_pg_the_end_of_read_digest_is_classified_by_what_cancelled_it(o7_db
 @pytest.mark.parametrize("path", ["aggregate-deadline", "independent-statement-timeout"])
 def test_real_pg_an_observer_statement_is_classified_by_what_cancelled_it(o7_db, monkeypatch, path):
     """The same distinction on the observer, outside any savepoint: a privilege query that
-    sleeps 5s is cut either by the deadline cap (1s left, statement 30s) with the clock held
-    before the deadline, or by its own 2s statement timeout with the clock moved past a
-    600s deadline while it sleeps."""
+    sleeps 5s is cut either by the deadline cap (1s left, statement 30s) with the clock
+    reading 5ms short of the deadline at the cancellation, or by its own 2s statement
+    timeout with the clock moved past a 600s deadline while it sleeps."""
     import psycopg
 
     clock = _SyntheticClock()
@@ -1415,9 +1471,10 @@ def test_real_pg_an_observer_statement_is_classified_by_what_cancelled_it(o7_db,
             return
         deadline = clock.budgets[-1].deadline
         if path == "aggregate-deadline":
-            clock.frozen = deadline - 1.0
+            clock.set(deadline - 1.0)
+            clock.short_by = 0.005
         else:
-            clock.frozen = deadline - 500
+            clock.set(deadline - 500)
             mover = _move_clock_while_waiting(clock, poll, lambda: _o7_pid(poll, "inv-o7-observer"),
                                               lambda: deadline + 5)
 
@@ -1432,12 +1489,92 @@ def test_real_pg_an_observer_statement_is_classified_by_what_cancelled_it(o7_db,
     message, waited = str(refused.value), refused_at - slept[0]
     if path == "aggregate-deadline":
         assert message.startswith("the O7 read passed its 600s capture deadline at a protected statement (57014)"), message
-        assert clock.frozen < clock.budgets[-1].deadline
+        assert clock.at_cause < clock.budgets[-1].deadline
         assert waited <= 1.0 + 1.0, waited
     else:
         assert message.startswith("a bounded statement of the O7 read did not finish (57014)"), message
-        assert clock.frozen > clock.budgets[-1].deadline
+        assert clock.at_cause > clock.budgets[-1].deadline
         assert 1.5 <= waited <= 2.0 + 1.0, waited
+    _no_o7_session_or_lock(o7_db["owner"])
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("deadline", [20, 120], ids=["deadline-capped", "own-bound"])
+@pytest.mark.parametrize("where", ["observer", "second-session", "count-savepoint", "fingerprint-savepoint"])
+def test_real_pg_an_explicit_cancellation_refuses_without_publication_or_deadline_claim(
+        o7_db, monkeypatch, tmp_path, capsys, where, deadline):
+    """87a68b1a review: a statement paused and cancelled by another session
+    (pg_cancel_backend, 57014 "due to user request") inside a probe's savepoint was recorded
+    as a denial and the CLI published a receipt; outside a savepoint it was refused but
+    reported as an expired 20s deadline.  Now, on either session, in or out of a savepoint,
+    under the deadline cap (20s) or the session's own 30s bound (120s deadline), the normal
+    CLI refuses with exit 2, writes nothing, names the cancellation and its bound -- never
+    the deadline -- and leaves no O7 session or lock."""
+    import inspect
+
+    import psycopg
+
+    original = tool._O7Guarded.execute
+    paused, seen = threading.Event(), {}
+
+    def target(guarded, query) -> bool:
+        if where == "observer":
+            return query is tool.O7_CATALOGUE_SQL and not guarded._raw.autocommit
+        if where == "second-session":
+            return query is tool.O7_CATALOGUE_SQL and guarded._raw.autocommit
+        caller = inspect.currentframe().f_back.f_back.f_code.co_name
+        return caller == ("_count" if where == "count-savepoint" else "_fingerprint")
+
+    def execute(self, query, params=None, **kwargs):
+        if not paused.is_set() and target(self, query):
+            seen["pid"] = self._raw.info.backend_pid
+            paused.set()
+            try:
+                return original(self, "SELECT pg_sleep(8)")
+            except psycopg.Error as error:
+                seen["error"] = error.sqlstate
+                raise
+        return original(self, query, params, **kwargs)
+
+    monkeypatch.setattr(tool._O7Guarded, "execute", execute)
+    with psycopg.connect(o7_db["owner"], autocommit=True) as inspector:
+        def cancel():
+            if not paused.wait(60):
+                return
+            end = time.monotonic() + 10
+            while time.monotonic() < end:
+                if inspector.execute("SELECT wait_event FROM pg_stat_activity WHERE pid = %s",
+                                     (seen["pid"],)).fetchone() == ("PgSleep",):
+                    seen["cancelled"] = inspector.execute("SELECT pg_cancel_backend(%s)",
+                                                          (seen["pid"],)).fetchone()[0]
+                    return
+                time.sleep(0.01)
+
+        canceller = threading.Thread(target=cancel, daemon=True)
+        canceller.start()
+        try:
+            rc = tool.main(["--o7", "--disposable", "--authorize-catalogue-freeze", "--o7-capture-deadline",
+                            str(deadline), "--out-dir", str(tmp_path / "out"), "--label", "o7-cancel"])
+        finally:
+            paused.set()
+            canceller.join(20)
+        console = capsys.readouterr()
+        locks = inspector.execute("SELECT count(*) FROM pg_catalog.pg_locks WHERE pid = %s",
+                                  (seen.get("pid"),)).fetchone()[0]
+    assert seen.get("cancelled") is True and seen.get("error") == "57014", seen
+    assert rc == 2, console.err[-800:]
+    assert not (tmp_path / "out").exists() or not any((tmp_path / "out").iterdir())
+    assert console.out == ""
+    assert "cancelled (57014) after " in console.err and "bound expired" in console.err, console.err
+    import re
+
+    bound = float(re.search(r"before its (\d+\.\d+)s bound expired", console.err).group(1))
+    # the bound in force for the cancelled statement: what was left of a 20s deadline, or 30s
+    assert (0 < bound < 20) if deadline == 20 else bound == 30.0, console.err
+    if where == "second-session":
+        assert "end-of-read catalogue digest was cancelled" in console.err, console.err
+    assert "deadline" not in console.err, console.err
+    assert locks == 0
     _no_o7_session_or_lock(o7_db["owner"])
 
 
@@ -1494,7 +1631,7 @@ def slow_count(conn, schema, name, where="", params=()):
             conn.execute("SELECT pg_sleep(%s)", (delay,))
     except psycopg.Error as error:
         result["outcomes"].append(error.sqlstate)
-        return {"denied": error.sqlstate}
+        return tool._probe_denial(error)  # as _count does: a cancellation is raised, not a denial
     except tool.O7Unavailable:
         result["outcomes"].append("refused")  # the guard refused before the probe ran a statement
         raise
@@ -1590,14 +1727,14 @@ def test_real_pg_cumulative_short_probe_waits_cannot_outlast_the_capture_deadlin
     """The reviewer's control at 3b77fff0: ground-truth probes that each wait 0.25s -- far
     under the 1s statement and lock bounds -- ran ~3.7s past a 1s deadline, because the
     deadline was only checked between readers.  Now every statement spends the one
-    deadline: the probe that straddles it is cut at the deadline (57014, recorded by its
+    deadline: the probe that straddles it is cut at the deadline (57014, raised through its
     savepoint), no further probe starts, the read is refused and its locks are gone."""
     result, _ = _under_watchdog("probes", 0.25, {"O7_WATCHDOG_DSN": o7_db["owner"]})
     deadline_at = result["deadlineAt"]
     assert result["refused"] is not None and "passed its 2s capture deadline" in result["refused"], result
     outcomes = _probes_stop_at_the_deadline(result)
     # the straddling probe was cut by the lowered statement_timeout, not left to finish
-    assert outcomes.count("57014") == 1 and outcomes.count("ok") >= 3, outcomes
+    assert outcomes[-1] == "57014" and outcomes.count("57014") == 1 and outcomes.count("ok") >= 3, outcomes
     assert result["elapsed"] <= deadline_at + 0.75, result
     _no_o7_session_or_lock(o7_db["owner"])
     assert _receipt(_collect(o7_db))["observations"]["O7"]["status"] == "RECORDED_ONLY"

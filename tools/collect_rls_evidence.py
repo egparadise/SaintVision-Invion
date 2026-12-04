@@ -146,6 +146,27 @@ def _ident(schema: str, name: str) -> str:
     return sql.SQL("{}.{}").format(sql.Identifier(schema), sql.Identifier(name))
 
 
+# A probe's error is a denial only when the database refused the statement for the role.
+# Cancellation (57014), lock and idle timeouts, deadlocks and serialisation failures,
+# lost or shut-down connections, exhausted resources and internal errors say nothing
+# about the role: they are raised, so the read stops instead of recording a denial.
+_INFRASTRUCTURE_SQLSTATE_CLASSES = ("08", "40", "53", "57", "58", "XX")
+_INFRASTRUCTURE_SQLSTATES = ("55P03", "25P03")
+
+
+def _infrastructure_failure(error: BaseException) -> bool:
+    state = getattr(error, "sqlstate", None)
+    return (state is None or state[:2] in _INFRASTRUCTURE_SQLSTATE_CLASSES
+            or state in _INFRASTRUCTURE_SQLSTATES)
+
+
+def _probe_denial(error: BaseException) -> dict:
+    """``{"denied": sqlstate}`` for a refusal; re-raises anything else (see above)."""
+    if _infrastructure_failure(error):
+        raise error
+    return {"denied": error.sqlstate}
+
+
 def _count(conn, schema: str, name: str, where: str = "", params=()) -> dict:
     """Return {"rows": n} or {"denied": sqlstate} -- inside a savepoint so denial
     does not poison the surrounding transaction."""
@@ -158,7 +179,7 @@ def _count(conn, schema: str, name: str, where: str = "", params=()) -> dict:
                     _ident(schema, name)), params).fetchone()
             return {"rows": int(row[0])}
     except psycopg.Error as error:
-        return {"denied": error.sqlstate or "unknown"}
+        return _probe_denial(error)
 
 
 def _key_expr(columns: list[str]):
@@ -197,7 +218,7 @@ def _fingerprint(conn, schema: str, name: str, columns: list[str] | None, where:
                     expr, sql.Identifier(schema), sql.Identifier(name)), params).fetchone()
             return {"rows": int(row[0]), "fp": row[1]}
     except psycopg.Error as error:
-        return {"denied": error.sqlstate or "unknown"}
+        return _probe_denial(error)
 
 
 def _distinct_fingerprint(conn, schema: str, name: str, columns: list[str],
@@ -236,7 +257,7 @@ def _distinct_fingerprint(conn, schema: str, name: str, columns: list[str],
                     "unique": rows > 0 and rows == distinct and null_rows == 0,
                     "fp": row[3]}
     except psycopg.Error as error:
-        return {"denied": error.sqlstate or "unknown"}
+        return _probe_denial(error)
 
 
 def _readable_columns(conn, role: str, table: dict) -> list[str]:
@@ -953,6 +974,7 @@ O7_DISPOSABLE_DATABASE = re.compile(r"^inv_rls_[0-9a-f]{32}$")
 #: A finite PostgreSQL duration as ``current_setting`` prints it ("0" disables).
 O7_FINITE_DURATION = re.compile(r"^([1-9][0-9]*)(ms|s|min|h|d)$")
 O7_MAX_CAPTURE_DEADLINE_S = 600
+O7_TIMER_SLACK_MS = 50  # a server statement timer may fire up to a tick early
 O7_OPERATIONAL_STATUS = "NOT_OBSERVED"
 O7_ROW_STATUSES = ("MEASURED_FAIL", "NOT_OBSERVED", "RECORDED_ONLY")
 O7_MICROSECOND_UTC = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z$")
@@ -1193,18 +1215,26 @@ class _O7Budget:
     ``before`` runs ahead of each statement: it refuses once the deadline has passed,
     and once less time is left than the per-statement timeout it lowers the session's
     ``statement_timeout`` to what is left, so no statement -- nor the lock wait inside
-    it -- can outlive the deadline.  A probe cancelled that way is recorded by its
-    savepoint as a failure, and the next statement is refused, so a timed-out capture
-    never reaches a receipt.
+    it -- can outlive the deadline.  A cancelled statement, inside a probe's savepoint
+    or not, is raised (``_probe_denial``), so a cancelled capture never reaches a receipt.
 
-    Which bound ended a cancelled statement is decided by its cause, not by the client
-    clock: ``cut`` is true only for a statement cancellation (57014) of a statement whose
-    ``statement_timeout`` the deadline had lowered.  Reading the clock after the error
-    was a race: the server's timer starts when the statement arrives, so its cancellation
-    can reach the client a fraction of a millisecond before the client's own clock
-    reaches the deadline (seen on the d2f200b1 Python 3.14 leg), and an independent
-    statement timeout can land after it.  The cap is rounded up, so the server never
-    cancels before the deadline.
+    ``cause`` says what cancelled the last statement (57014), from the bound that was in
+    force for it and how long it actually ran:
+
+    * ``"deadline"`` -- the deadline had lowered its ``statement_timeout`` and it ran for
+      that whole cap: the deadline really expired;
+    * ``"statement-timeout"`` -- it ran for the session's whole ``statement_timeout``;
+    * ``"cancelled"`` -- it was cancelled before its bound expired (an operator's
+      ``pg_cancel_backend``, or any other early cancellation).  57014 alone cannot tell
+      these apart, and the server's message is localised, so early cancellation is never
+      reported as an expired deadline.
+
+    The run time is measured from just before the statement was sent, and the server's
+    timer starts only when it arrives, so a statement its bound really cut has always run
+    at least that bound by this clock -- unlike reading the deadline off the clock after
+    the error, which raced the server (the d2f200b1 Python 3.14 leg).  ``O7_TIMER_SLACK_MS``
+    absorbs a server timer that fires a tick early.  The cap is rounded up, so the server
+    never cancels before the deadline.
     """
 
     def __init__(self, seconds: int, statement_ms: int):
@@ -1214,13 +1244,30 @@ class _O7Budget:
         self.seconds, self.statement_ms = seconds, statement_ms
         self.deadline: float | None = None
         self.capped = False  # whether the deadline set the last statement's statement_timeout
+        self.bound_ms: int | None = None  # the statement_timeout in force for the last statement
+        self.sent_at: float | None = None  # clock reading just before the last statement was sent
 
     def start(self) -> None:
         self.deadline = self._clock() + self.seconds
 
+    def ran_ms(self) -> float:
+        return (self._clock() - self.sent_at) * 1000
+
+    def cause(self, error: BaseException) -> str | None:
+        """What cancelled the last statement, for a 57014; ``None`` for anything else."""
+        if getattr(error, "sqlstate", None) != "57014" or self.sent_at is None:
+            return None
+        if self.ran_ms() + O7_TIMER_SLACK_MS < self.bound_ms:
+            return "cancelled"
+        return "deadline" if self.capped else "statement-timeout"
+
     def cut(self, error: BaseException) -> bool:
-        """Whether ``error`` is the capture deadline cancelling the last statement."""
-        return self.capped and getattr(error, "sqlstate", None) == "57014"
+        """Whether ``error`` is the capture deadline expiring on the last statement."""
+        return self.cause(error) == "deadline"
+
+    def describe_cancel(self, error: BaseException) -> str:
+        return (f"was cancelled ({error.sqlstate}) after {self.ran_ms() / 1000:.3f}s, before its "
+                f"{self.bound_ms / 1000:.3f}s bound expired")
 
     def check(self, stage: str) -> float:
         remaining = self.deadline - self._clock()
@@ -1234,11 +1281,12 @@ class _O7Budget:
 
         import math
 
-        self.capped = False
+        self.capped, self.bound_ms, self.sent_at = False, self.statement_ms, None
         remaining_ms = max(1, math.ceil(self.check(stage) * 1000))
+        self.sent_at = self._clock()
         if remaining_ms < self.statement_ms:
             raw.execute(sql.SQL("SET statement_timeout = {}").format(sql.Literal(f"{remaining_ms}ms")))
-            self.capped = True
+            self.capped, self.bound_ms = True, remaining_ms
 
 
 class _O7GuardedCursor:
@@ -1352,10 +1400,16 @@ def collect_o7_snapshot(dsn: str, tenant_a: str | None = None, *, authority: O7F
         return _o7_capture(psycopg, sql, dict_row, time, oe, dsn, tenant_a, authority, notify, random_tenant,
                            lock_timeout, statement_timeout, budget, capture_deadline_s, bounded)
     except (*bounded, psycopg.errors.DeadlockDetected) as error:
-        if budget.cut(error):  # cancelled under the statement_timeout the deadline had lowered
+        cause = budget.cause(error)
+        if cause == "deadline":  # ran for the whole cap the deadline had set
             raise O7Unavailable(
                 f"the O7 read passed its {capture_deadline_s}s capture deadline at a protected statement "
                 f"({error.sqlstate}); it is refused and leaving its sessions released every lock"
+            ) from error
+        if cause == "cancelled":
+            raise O7Unavailable(
+                f"a statement of the O7 read {budget.describe_cancel(error)}; the read is refused and "
+                "leaving its sessions released every lock"
             ) from error
         raise O7Unavailable(
             f"a bounded statement of the O7 read did not finish ({error.sqlstate}); the read is refused "
@@ -1412,6 +1466,8 @@ def _o7_capture(psycopg, sql, dict_row, time, oe, dsn, tenant_a, authority, noti
                 tenants = [r[0] for r in conn.execute(
                     "SELECT tenant_id::text FROM inv.tenants ORDER BY tenant_id").fetchall()]
         except psycopg.Error as error:
+            if _infrastructure_failure(error):
+                raise
             raise O7Unavailable("inv.tenants is unreadable") from error
         if tenant_a is None and tenants:
             tenant_a = tenants[0]
@@ -1474,6 +1530,11 @@ def _o7_capture(psycopg, sql, dict_row, time, oe, dsn, tenant_a, authority, noti
         try:
             latest_text = latest.execute(O7_CATALOGUE_SQL, {"schemas": list(SCHEMAS)}).fetchone()[0]
         except bounded as error:
+            if budget.cause(error) == "cancelled":
+                raise O7Unavailable(
+                    f"the second session's end-of-read catalogue digest {budget.describe_cancel(error)}; "
+                    "the read is refused and leaving its sessions released every lock"
+                ) from error
             passed = f", its {capture_deadline_s}s capture deadline having passed" if budget.cut(error) else ""
             raise O7Unavailable(
                 f"the second session's end-of-read catalogue digest did not finish within its bounds "
