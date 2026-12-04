@@ -6,10 +6,14 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import time
 
 import pytest
 
-from tests.core.test_intranet_e2e_smoke import world as loopback_world
+from cryptography.hazmat.primitives.asymmetric import ec
+
+from tests.core.test_intranet_e2e_smoke import SIGNING_KEY, serve_tls
+from tools import lan_pki
 
 
 SCRIPT = Path(__file__).resolve().parents[2] / "deploy/intranet/reissue-oidc-trust-bundle.sh"
@@ -73,17 +77,32 @@ def test_recovery_requires_reader_confirmation_before_removing_journal(tmp_path)
 
 
 @pytest.fixture
-def publication(loopback_world):
-    world = loopback_world(kid="new-signing-key")
-    bundle = world["bundle"]
-    reader = bundle.with_name("consumer-view")
-    os.link(bundle, reader)
-    settings = {
-        "SV_OIDC_ISSUER": world["issuer"],
-        "SSL_CERT_FILE": world["ca_bundle"].as_posix(),
-        "READER_VIEW": reader.as_posix(),
-    }
-    return bundle, reader, settings
+def publication(tmp_path):
+    ca_key, ca = lan_pki.ca_pair()
+    key = ec.generate_private_key(ec.SECP256R1())
+    cert = lan_pki.issue(ca_key, ca, key.public_key(), "urn:test:jwks", address="127.0.0.1")
+    ca_path, cert_path, key_path = (tmp_path / name for name in ("ca.pem", "cert.pem", "key.pem"))
+    ca_path.write_bytes(lan_pki.pem(ca))
+    cert_path.write_bytes(lan_pki.pem(cert))
+    key_path.write_bytes(lan_pki.private_pem(key))
+    jwks = {"keys": [{**SIGNING_KEY, "kid": "new-signing-key"}]}
+    routes = {"/realms/test/protocol/openid-connect/certs": (200, "application/json", jwks)}
+    server = serve_tls(routes, cert_path, key_path)
+    try:
+        issuer = f"https://127.0.0.1:{server.server_port}/realms/test"
+        bundle = tmp_path / "bundle"
+        previous = {"issuer": issuer, "expiresAt": int(time.time()) + 3600, "keys": [SIGNING_KEY]}
+        bundle.write_text(json.dumps(previous), encoding="utf-8")
+        reader = tmp_path / "consumer-view"
+        os.link(bundle, reader)
+        yield bundle, reader, {
+            "SV_OIDC_ISSUER": issuer,
+            "SSL_CERT_FILE": ca_path.as_posix(),
+            "READER_VIEW": reader.as_posix(),
+        }
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 READ_PINNED = 'sha256sum "$READER_VIEW"'
