@@ -75,3 +75,16 @@
 - Mapping the 5 s abort loop to tables.
 - Node CA and leaf replacement.
 - Five-node binding samples.
+
+## Independent review follow-up: r3 (2026-12-04)
+
+The review of 6ac79a4b (`.work/pc3-independent-task_8bfa044b8a03/report.md`) put the procedure on **HOLD**. It found four defects. `tests/core/test_pc3_restore_review_findings.py` reproduces each one on the reviewed code (6ac79a4b's reissue script and r2) and then shows it fixed.
+
+| Finding | Fix |
+|---|---|
+| **Interrupted in-place publish leaves the pinned reader torn** | `reissue-oidc-trust-bundle.sh` now keeps a publish journal (`<bundle>.publish`) that records the previous and new digests next to the verified `<bundle>.prev`. TERM, INT or HUP during the write restores the previous bundle and verifies it. SIGKILL or power loss leaves the journal, and **every start settles it first**, rolling forward if the write had completed and back otherwise. `--recover` runs only that step, for boot. If the previous bytes cannot be proven, the run exits 3 and writes nothing. A publish completes only when the file re-read from disk has the new digest and passes the verifier's validation. When `SV_OIDC_READER_SHA256_CMD` is set, the reader must report the new digest too. A reader that re-reads during the write sees a partial file, which the verifier refuses (fail closed). `flock` serialises publishers where it exists. |
+| **C4 accepts a foreign epoch** | `r3/c2-c4-serve.sh` requires exactly one row each for ctx (sysid and database), alembic (schema), epoch and inv_tenant, plus at most one public_tenant row, each equal to the designation. Missing, duplicate or conflicting rows abort and roll back. |
+| **Serving copy not bound to its source** | All identity comes from **one designation file** pinned by `SV_DESIGNATION_SHA256`: serving volume, source, epoch, tenant, database, sysid, checkpoint, manifest and schema. Before the container starts, r3 checks the volume's purpose, source and epoch labels, its file manifest, and its pg_control sysid, checkpoint and clean shutdown. The retained copy shares the label and sysid with a fresh copy, but its manifest and checkpoint differ, so it is refused unless Root designates it with its own receipt. |
+| **Cleanup can remove a foreign container** | Each run carries `saintvision.attempt=<id>`. Inspection and cleanup use only the immutable container ID from `docker run -d`, after its attempt label is confirmed. After a failed run, cleanup uses only the single container carrying that attempt label. A failed create with no proven ID leaves any container under the serving name untouched, and its ID is reported. |
+
+The review's harness note (Git Bash utilities missing from the inherited Windows PATH) is fixed in `_reissue`. Live cutover remains on hold. Root and the custodians still own the designation contents and the cutover authorization.

@@ -89,6 +89,21 @@ def readyz(state: dict) -> tuple[int, str]:
     return 200, json.dumps({"status": "ready"})
 
 
+def find(containers: dict, ref: str) -> tuple[str | None, dict | None]:
+    """A container by name or by (a prefix of at least 12 characters of) its ID."""
+    if ref in containers:
+        return ref, containers[ref]
+    for name, box in containers.items():
+        if len(ref) >= 12 and str(box.get("id", "")).startswith(ref):
+            return name, box
+    return None, None
+
+
+def label_of(fmt: str) -> str | None:
+    match = re.search(r'index \.(?:Config\.)?Labels "([^"]+)"', fmt)
+    return match.group(1) if match else None
+
+
 def docker(argv: list[str]) -> int:
     state = load()
     try:
@@ -145,8 +160,8 @@ def _docker(state: dict, argv: list[str]) -> int:
                     continue
                 if fmt.startswith("kept"):
                     print(f"kept {name}")
-                elif "saintvision.purpose" in fmt:
-                    print(volumes[name]["labels"].get("saintvision.purpose", ""))
+                elif label_of(fmt):
+                    print(volumes[name]["labels"].get(label_of(fmt), ""))
                 else:
                     print(
                         f"{name} labels={json.dumps(volumes[name]['labels'])} created=2026-11-19T00:00:00Z"
@@ -158,12 +173,16 @@ def _docker(state: dict, argv: list[str]) -> int:
     if cmd == "inspect":
         fmt = option(rest, "--format") or ""
         names = [a for a in rest if a not in ("--format", fmt)]
-        for name in names:
-            box = containers.get(name)
+        for ref in names:
+            name, box = find(containers, ref)
             if box is None:
-                print(f"Error: No such object: {name}", file=sys.stderr)
+                print(f"Error: No such object: {ref}", file=sys.stderr)
                 return 1
-            if fmt == "{{.State.Status}}":
+            if label_of(fmt):
+                print(box.get("labels", {}).get(label_of(fmt), ""))
+            elif fmt == "{{.Id}}":
+                print(box["id"])
+            elif fmt == "{{.State.Status}}":
                 print(box["status"])
             elif fmt == "{{.Image}}":
                 print(box["image"])
@@ -185,7 +204,16 @@ def _docker(state: dict, argv: list[str]) -> int:
         for name, box in listing:
             if flt and flt.startswith("volume=") and flt[7:] not in box["mounts"]:
                 continue
+            if flt and flt.startswith("name=") and not re.search(flt[5:], "/" + name):
+                continue
+            if flt and flt.startswith("label="):
+                key, _, value = flt[6:].partition("=")
+                if box.get("labels", {}).get(key) != value:
+                    continue
             fmt = option(rest, "--format") or "{{.Names}}"
+            if fmt == "{{.ID}}":
+                print(box["id"])
+                continue
             ports = "127.0.0.1:15461->5432/tcp" if box.get("ports") else ""
             print(
                 name
@@ -198,7 +226,7 @@ def _docker(state: dict, argv: list[str]) -> int:
     if cmd == "exec":
         args = [a for a in rest if a != "-i"]
         name, tool = args[0], args[1]
-        box = containers.get(name)
+        _, box = find(containers, name)
         if box is None or box["status"] != "running":
             return 1
         if tool == "pg_isready":
@@ -216,12 +244,18 @@ def _docker(state: dict, argv: list[str]) -> int:
             print(
                 f"ctx|on|off|160015|f|{state.get('psqlSysid', volume['sysid'])}|{state['db']}|0/25747D00"
             )
-            print("alembic|0042")
-            print(f"epoch|t|{state['epoch']}")
+            for version in state.get("alembicRows", ["0042"]):
+                print(f"alembic|{version}")
+            for epoch in state.get("epochRows", [state["epoch"]]):
+                print(f"epoch|t|{epoch}")
+            for tenant in state.get("tenantRows", [state["identity"]["tenant"]]):
+                print(f"inv_tenant|{tenant}")
             print("ctx_end|on")
             return 0
     if cmd == "stop":
-        box = containers[rest[-1]]
+        _, box = find(containers, rest[-1])
+        if box is None:
+            return 1
         box["status"] = "exited"
         if box.get("ports"):
             state["listeners"] = [l for l in state["listeners"] if l != SERVING_PORT]
@@ -229,10 +263,10 @@ def _docker(state: dict, argv: list[str]) -> int:
         volume["state"], volume["checkpoint"] = "shut down", "0/25747C20"
         return 0
     if cmd == "rm":
-        name = rest[-1]
-        if containers.get(name, {}).get("status") == "running":
+        name, box = find(containers, rest[-1])
+        if box is None or box.get("status") == "running":
             return 1
-        containers.pop(name, None)
+        containers.pop(name)
         return 0
     if cmd == "logs":
         print("LOG:  database system is ready to accept connections")
@@ -253,8 +287,10 @@ def _run(state: dict, rest: list[str]) -> int:
         if name in containers:
             return 125
         volume = vols["/var/lib/postgresql/data"]
+        labels = dict(v.split("=", 1) for f, v in zip(rest, rest[1:]) if f == "--label")
         containers[name] = {
-            "id": hashlib.sha256(name.encode()).hexdigest(),
+            "id": hashlib.sha256((name + json.dumps(labels, sort_keys=True)).encode()).hexdigest(),
+            "labels": labels,
             "status": "running",
             "image": state["images"][rest[-1]],
             "mounts": [volume],
@@ -267,7 +303,10 @@ def _run(state: dict, rest: list[str]) -> int:
             return 125
         state["listeners"].append(SERVING_PORT)
         v = volumes[volume]
-        v["state"], v["manifest"] = "in production", "diverged-" + v["manifest"][:8]
+        v["state"], v["manifest"] = (
+            "in production",
+            hashlib.sha256(("diverged" + str(v["manifest"])).encode()).hexdigest(),
+        )
         print(containers[name]["id"])
         return 0
     if entry == "du":

@@ -55,6 +55,9 @@ PROD = (
 )
 ISSUER = "https://127.0.0.1:8443/realms/saintvision"
 TENANT = "97968b42-68aa-40ce-af5e-3a33e2fc2205"
+EPOCH = "bcd581be-31b4-4aca-86e6-3ca31b69ed09"
+RETAINED_MANIFEST = "5f" * 32  # the retained copy diverged from the baseline (lock/xid WAL only)
+SCHEMA = "0042"
 
 
 def _bash() -> str | None:
@@ -118,6 +121,7 @@ class Ops:
         py, fake = Path(sys.executable).as_posix(), (REHEARSAL / "fakeops.py").as_posix()
         for tool in ("docker", "ss", "curl", "pgrep", "timeout", "free", "df", "sleep"):
             self._shim(tool, f'exec "{py}" "{fake}" {tool} "$@"\n')
+        self._shim("python3", f'exec "{py}" "$@"\n')
         self._shim(
             "date",
             f'if [ "$1" = "+%s" ]; then exec "{py}" "{fake}" clock; fi\n'
@@ -146,7 +150,7 @@ class Ops:
             "pgReadyAfterPolls": 0,
             "psqlExit": 0,
             "db": "inv_test_0500e83b685548bd8bb8d5f153671796",
-            "epoch": "bcd581be-31b4-4aca-86e6-3ca31b69ed09",
+            "epoch": EPOCH,
             "listeners": [
                 "0.0.0.0:22",
                 "127.0.0.1:8080",
@@ -160,11 +164,16 @@ class Ops:
                     "manifest": "dc9cc979b768099107828b3ce5477a4bc5cafde57aeda316226849aa7355f4eb",
                     "labels": {"saintvision.source": BASE},
                 },
-                RETAINED: {
+                RETAINED: {  # made by the 11-19 C1, so it carries the same labels as a fresh copy
                     **volume,
-                    "manifest": "diverged-3296b135",
+                    "manifest": RETAINED_MANIFEST,
                     "checkpoint": "0/25747C20",
-                    "labels": {"saintvision.purpose": "cp-db-serving"},
+                    "labels": {
+                        "saintvision.purpose": "cp-db-serving",
+                        "saintvision.source": BASE,
+                        "saintvision.epoch": EPOCH,
+                        "saintvision.c1": "task_5127facc92b6",
+                    },
                 },
             },
             "containers": {
@@ -220,6 +229,8 @@ class Ops:
             "SYSTEMROOT": os.environ.get("SYSTEMROOT", ""),
             "TEMP": str(self.root),
             "TMP": str(self.root),
+            # Git Bash would rewrite "name=^/<container>$" into a Windows path; PC3 bash does not.
+            "MSYS2_ARG_CONV_EXCL": "name=",
             **env,
         }
         done = subprocess.run(
@@ -261,8 +272,42 @@ def _new_volume(ops: Ops) -> str:
     return names[0]
 
 
-def _serve(ops: Ops, variant: str, volume: str | None = None):
-    env = {"SV_SERVING_VOLUME": volume} if volume else {}
+def designation_for(ops: Ops, volume: str, **changes: str) -> dict:
+    """What Root would write from the approved receipt of ``volume`` (as it is now)."""
+    state = ops.state["volumes"][volume]
+    designation = {
+        "servingVolume": volume,
+        "source": state["labels"].get("saintvision.source", BASE),
+        "epoch": EPOCH,
+        "tenant": TENANT,
+        "database": ops.state["db"],
+        "sysid": state["sysid"],
+        "checkpoint": state["checkpoint"],
+        "manifest": f"{state['manifest']} {state['files']}",
+        "schema": SCHEMA,
+    }
+    designation.update(changes)
+    return designation
+
+
+def write_designation(ops: Ops, designation: dict) -> dict[str, str]:
+    path = ops.root / "designation.json"
+    path.write_text(json.dumps(designation, sort_keys=True), encoding="utf-8", newline="\n")
+    return {
+        "SV_DESIGNATION": path.as_posix(),
+        "SV_DESIGNATION_SHA256": hashlib.sha256(path.read_bytes()).hexdigest(),
+    }
+
+
+def _serve(ops: Ops, variant: str, volume: str | None = None, designation: dict | None = None):
+    if variant == "r3":
+        env = (
+            write_designation(ops, designation or designation_for(ops, volume))
+            if (volume or designation)
+            else {}
+        )
+    else:
+        env = {"SV_SERVING_VOLUME": volume} if volume else {}
     return ops.run(REHEARSAL / variant / "c2-c4-serve.sh", **env)
 
 
@@ -371,26 +416,27 @@ def test_c1_refuses_unsafe_starting_states(ops, mutate, reason):
 def test_valid_bundle_then_fresh_copy_reaches_ready_and_a_read_only_receipt(ops):
     assert _c1(ops).returncode == 0
     volume = _new_volume(ops)
-    done = _serve(ops, "r2", volume)
+    done = _serve(ops, "r3", volume)
     assert done.returncode == 0, done.stdout + done.stderr
     assert (
         "readyz=200" in done.stdout and "C2_C4_DONE" in done.stdout and "c4-exit=0" in done.stdout
     )
     assert ops.state["containers"][SERVING]["mounts"] == [volume]
     assert "127.0.0.1:15461" in ops.state["listeners"]
-    assert ops.state["volumes"][RETAINED]["manifest"] == "diverged-3296b135"  # never attached
+    assert ops.state["volumes"][RETAINED]["manifest"] == RETAINED_MANIFEST  # never attached
+    assert "C4_BOUND" in done.stdout and f"epoch={EPOCH}" in done.stdout
 
 
-@pytest.mark.parametrize("variant", ["original", "r2"])
+@pytest.mark.parametrize("variant", ["original", "r3"])
 def test_an_expired_bundle_reproduces_the_november_abort_and_rolls_back(
     tmp_path, realm_key, variant
 ):
     ops = Ops(tmp_path / "pc3", _bundle(realm_key, expires_in=-60))
-    done = _serve(ops, variant, RETAINED if variant == "r2" else None)
+    done = _serve(ops, variant, RETAINED if variant == "r3" else None)
     _assert_rolled_back(ops, done, "READYZ_NOT_200 503")
     assert "readyz-before" in done.stdout and RETAINED in ops.state["volumes"]
     assert ops.state["volumes"][RETAINED]["state"] == "shut down"
-    if variant == "r2":
+    if variant == "r3":
         assert "pglog " in done.stdout and "ROLLBACK_PROD_UNCHANGED" in done.stdout
 
 
@@ -447,14 +493,14 @@ def test_defect_original_leaves_a_created_container_when_run_fails(ops):
     assert "ABORT SERVING_NAME_EXISTS" in _serve(ops, "original").stdout
     ops.state["containers"].pop(SERVING)
     ops.state["bindFails"] = True
-    fixed = _serve(ops, "r2", RETAINED)
+    fixed = _serve(ops, "r3", RETAINED)
     assert fixed.returncode == 9 and "ABORT RUN_FAILED" in fixed.stdout
     assert "ROLLBACK_CONTAINER_REMOVED" in fixed.stdout and SERVING not in ops.state["containers"]
 
 
 def test_postgres_not_ready_in_60s_rolls_back(ops):
     ops.state["pgReadyAfterPolls"] = 1_000
-    done = _serve(ops, "r2", RETAINED)
+    done = _serve(ops, "r3", RETAINED)
     _assert_rolled_back(ops, done, "PG_NOT_READY_60S")
 
 
@@ -476,7 +522,7 @@ def test_defect_original_c4_failure_still_ends_done_r2_rolls_back(ops, fault, re
     assert (
         SERVING not in ops.state["containers"] and "127.0.0.1:15461" not in ops.state["listeners"]
     )
-    fixed = _serve(ops, "r2", RETAINED)
+    fixed = _serve(ops, "r3", RETAINED)
     _assert_rolled_back(ops, fixed, reason)
 
 
@@ -490,17 +536,17 @@ def test_defect_original_serves_the_retained_divergent_volume_after_a_fresh_c1(o
     assert ops.state["containers"][SERVING]["mounts"] == [RETAINED] != [fresh]
 
 
-def test_r2_requires_an_explicit_serving_purpose_volume(ops):
-    missing = _serve(ops, "r2")
-    assert missing.returncode != 0 and "SV_SERVING_VOLUME" in missing.stderr
+def test_r3_requires_a_pinned_designation(ops):
+    missing = _serve(ops, "r3")
+    assert missing.returncode != 0 and "SV_DESIGNATION" in missing.stderr
     assert not [c for c in ops.calls() if c[:2] == ["docker", "run"]]
-    attached = _serve(ops, "r2", BASE)  # the baseline clone is refused before its label is read
+    attached = _serve(ops, "r3", BASE)  # the baseline clone is refused before its label is read
     assert attached.returncode == 9 and f"ABORT VOLUME_ATTACHED {BASE}" in attached.stdout
     ops.state["volumes"]["sv-scratch-copy"] = {
         **ops.state["volumes"][BASE],
         "labels": {"saintvision.purpose": "isolated-restore"},
     }
-    wrong = _serve(ops, "r2", "sv-scratch-copy")
+    wrong = _serve(ops, "r3", "sv-scratch-copy")
     assert wrong.returncode == 9 and "VOLUME_NOT_SERVING_PURPOSE isolated-restore" in wrong.stdout
     assert SERVING not in ops.state["containers"]
     assert not [c for c in ops.calls() if c[:2] == ["docker", "run"] and "-d" in c]
@@ -577,8 +623,14 @@ def idp(tmp_path, realm_key):
     server.shutdown()
 
 
-def _reissue(script: Path, issuer: str, anchor: Path, dest: Path) -> subprocess.CompletedProcess:
+def _reissue(
+    script: Path, issuer: str, anchor: Path, dest: Path, *args: str, **extra: str
+) -> subprocess.CompletedProcess:
     env = {k: v for k, v in os.environ.items() if "proxy" not in k.lower()}
+    env["PATH"] = os.pathsep.join(
+        [*extra.pop("prepend", "").split(os.pathsep), _posix_tools_dir(), env.get("PATH", "")]
+    ).lstrip(os.pathsep)
+    env.update(extra)
     env.update(
         SV_REPO=str(ROOT),
         SV_PYTHON=Path(sys.executable).as_posix(),
@@ -588,7 +640,9 @@ def _reissue(script: Path, issuer: str, anchor: Path, dest: Path) -> subprocess.
         NO_PROXY="127.0.0.1",
         PYTHONUTF8="1",
     )
-    return subprocess.run([BASH, str(script)], env=env, capture_output=True, text=True, timeout=300)
+    return subprocess.run(
+        [BASH, str(script), *args], env=env, capture_output=True, text=True, timeout=300
+    )
 
 
 def _verifier_accepts(path: Path, issuer: str) -> bool:
@@ -707,13 +761,13 @@ def test_full_sequence_reissue_then_c1_then_c2_c4(tmp_path, realm_key, idp):
     view = tmp_path / "pc3" / "container-view.json"
     os.link(ops.bundle_path, view)
     ops.state["bundlePath"] = str(view)  # the API reads the pinned inode, as on PC3
-    assert _serve(ops, "r2", RETAINED).returncode == 9  # before the reissue: November state
+    assert _serve(ops, "r3", RETAINED).returncode == 9  # before the reissue: November state
     done = _reissue(
         ROOT / "deploy/intranet/reissue-oidc-trust-bundle.sh", issuer, anchor, ops.bundle_path
     )
     assert done.returncode == 0, done.stderr
     assert _c1(ops).returncode == 0
-    served = _serve(ops, "r2", _new_volume(ops))
+    served = _serve(ops, "r3", _new_volume(ops))
     assert (
         served.returncode == 0 and "readyz=200" in served.stdout and "C2_C4_DONE" in served.stdout
     )
