@@ -7,7 +7,9 @@ in one snapshot, a concurrent commit that a multi-transaction report absorbs and
 snapshot does not, a catalogue changed during the read, observed violations on real
 rows, a catalogue/row mismatch, bounded sessions and their release on timeout, one
 capture deadline that cumulative short probe waits cannot outlast (under an external
-watchdog, with no receipt on timeout), the freeze authority, and the normal CLI.  A genuine v1 receipt (a2a2a466) is verified
+watchdog, with no receipt on timeout), a cancelled statement classified by its cause
+(the deadline cap or its own bound) under synthetic timing, the freeze authority, and
+the normal CLI.  A genuine v1 receipt (a2a2a466) is verified
 under v1 rules.
 """
 
@@ -542,6 +544,65 @@ def test_collection_refuses_without_an_authority_and_unbounded_settings():
 # ---------------------------------------------------------------------------
 # historical inputs
 # ---------------------------------------------------------------------------
+
+class _Cancelled(Exception):
+    def __init__(self, sqlstate: str):
+        super().__init__(sqlstate)
+        self.sqlstate = sqlstate
+
+
+class _RecordingSession:
+    def __init__(self):
+        self.statements: list[str] = []
+
+    def execute(self, query, params=None):
+        from psycopg import sql
+
+        self.statements.append(query.as_string(None) if isinstance(query, sql.Composable) else query)
+
+
+def _synthetic_budget(seconds: int, statement_ms: int, now: list[float]):
+    budget = tool._O7Budget(seconds, statement_ms)
+    budget._clock = lambda: now[0]
+    budget.start()
+    return budget
+
+
+def test_the_deadline_cap_is_rounded_up_and_marks_only_capped_statements():
+    now = [100.0]
+    budget, raw = _synthetic_budget(20, 30_000, now), _RecordingSession()
+    budget.before(raw)  # 20s left, under the 30s statement bound: capped
+    assert raw.statements == ["SET statement_timeout = '20000ms'"] and budget.capped
+    now[0] = 119.0004  # 0.9996s left: never cancelled before the deadline (ceil, not floor)
+    budget.before(raw)
+    assert raw.statements[-1] == "SET statement_timeout = '1000ms'" and budget.capped
+    now[0] = 119.99999  # a sliver left still gives at least 1ms
+    budget.before(raw)
+    assert raw.statements[-1] == "SET statement_timeout = '1ms'"
+    roomy, raw = _synthetic_budget(600, 30_000, now), _RecordingSession()
+    roomy.before(raw)  # 600s left: the statement's own bound is the tighter one
+    assert raw.statements == [] and not roomy.capped
+    now[0] = 1_000.0
+    with pytest.raises(tool.O7Unavailable, match="passed its 20s capture deadline at a protected statement"):
+        budget.before(raw)
+    assert not budget.capped
+
+
+def test_only_a_statement_cancelled_under_the_deadline_cap_is_the_deadline():
+    """Classification by cause, never by reading the clock after the error."""
+    now = [0.0]
+    capped, raw = _synthetic_budget(5, 30_000, now), _RecordingSession()
+    capped.before(raw)
+    now[0] = 4.9999  # the cancellation arrived just before the client's clock reached the deadline
+    assert capped.cut(_Cancelled("57014"))
+    for other in ("55P03", "25P03", "40P01"):  # lock, idle and deadlock bounds are independent of it
+        assert not capped.cut(_Cancelled(other))
+    assert not capped.cut(RuntimeError("no sqlstate"))
+    independent, raw = _synthetic_budget(600, 3_000, now), _RecordingSession()
+    independent.before(raw)
+    now[0] = 10_000.0  # the clock passed the deadline while the statement's own 3s bound ran out
+    assert not independent.cut(_Cancelled("57014"))
+
 
 def test_the_committed_historical_outputs_exist():
     assert len(HISTORICAL) == 4
@@ -1203,6 +1264,181 @@ def test_real_pg_a_timed_out_second_session_refuses_and_releases_every_lock(o7_d
         assert audit.execute("SELECT count(*) FROM pg_stat_activity WHERE application_name LIKE 'inv-o7-%%'"
                              ).fetchone()[0] == 0
     assert _receipt(_collect(o7_db))["observations"]["O7"]["status"] == "RECORDED_ONLY"
+
+
+class _SyntheticClock:
+    """The capture budget's clock under test control: real monotonic time until frozen;
+    the test can then hold it before the deadline or move it past it while a statement
+    runs, so each path is exercised with fixed timing instead of a race."""
+
+    def __init__(self):
+        self.frozen: float | None = None
+        self.budgets: list = []
+
+    def __call__(self) -> float:
+        return time.monotonic() if self.frozen is None else self.frozen
+
+
+def _budget_on(monkeypatch, clock: _SyntheticClock) -> None:
+    class Budget(tool._O7Budget):
+        def __init__(self, *args):
+            super().__init__(*args)
+            self._clock = clock
+            clock.budgets.append(self)
+
+    monkeypatch.setattr(tool, "_O7Budget", Budget)
+
+
+def _move_clock_while_waiting(clock: _SyntheticClock, poll, pid_of, value_of, seconds: float = 10.0):
+    """Once the named session waits (on a lock or in pg_sleep), set the synthetic clock."""
+    def run():
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            pid = pid_of()
+            if pid is not None and poll.execute(
+                    "SELECT wait_event_type IN ('Lock', 'Timeout') FROM pg_stat_activity WHERE pid = %s",
+                    (pid,)).fetchone() == (True,):
+                time.sleep(0.2)
+                clock.frozen = value_of()
+                return
+            time.sleep(0.02)
+
+    mover = threading.Thread(target=run, daemon=True)
+    mover.start()
+    return mover
+
+
+def _o7_pid(poll, name: str):
+    row = poll.execute("SELECT pid FROM pg_stat_activity WHERE application_name = %s", (name,)).fetchone()
+    return row[0] if row else None
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("path", ["aggregate-deadline", "independent-statement-timeout"])
+def test_real_pg_the_end_of_read_digest_is_classified_by_what_cancelled_it(o7_db, monkeypatch, path):
+    """The d2f200b1 Python 3.14 failure: the digest, cut by the deadline-capped
+    statement_timeout, was reported without the deadline because the client clock had not
+    quite reached it when the cancellation arrived.
+
+    aggregate-deadline: 1.5s left (deadline 600s, statement 30s, lock 25s) and the clock
+    then held before the deadline -- the race at its worst -- must still name the deadline.
+    independent-statement-timeout: 600s left and a 3s statement timeout; the clock is moved
+    past the deadline while the digest waits, yet its own bound ended it, so the deadline is
+    not named."""
+    import psycopg
+
+    clock = _SyntheticClock()
+    _budget_on(monkeypatch, clock)
+    queued = _QueuedCatalogueLock(o7_db["owner"])
+    poll = psycopg.connect(o7_db["owner"], autocommit=True)
+    observed, mover = {}, None
+    bounds = ({"lock_timeout": "25s", "statement_timeout": "30s", "capture_deadline_s": 600}
+              if path == "aggregate-deadline" else
+              {"lock_timeout": "20s", "statement_timeout": "3s", "capture_deadline_s": 600})
+
+    def at_end(event):
+        nonlocal mover
+        if event != "reader-measured:inv_kernel":
+            return
+        deadline = clock.budgets[-1].deadline
+        if path == "aggregate-deadline":
+            clock.frozen = deadline - 1.5
+        else:
+            clock.frozen = deadline - 500
+            mover = _move_clock_while_waiting(clock, poll, lambda: _o7_pid(poll, "inv-o7-latest"),
+                                              lambda: deadline + 5)
+        queued.start()
+        queued.ready.wait(10)
+        observed["queued"] = _waits_on_a_lock(poll, queued.pid)
+        observed["armed_at"] = time.monotonic()
+
+    try:
+        with pytest.raises(tool.O7Unavailable, match=r"end-of-read catalogue digest did not finish within its "
+                                                     r"bounds \(57014\)") as refused:
+            _collect(o7_db, on_event=at_end, **bounds)
+        refused_at = time.monotonic()
+        if mover is not None:
+            mover.join(10)
+        deadline = refused_at + 10
+        while queued.granted_at is None and queued.error is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+    finally:
+        queued.release.set()
+        if queued.ident is not None:
+            queued.join(40)
+        poll.close()
+    message = str(refused.value)
+    waited = refused_at - observed["armed_at"]
+    if path == "aggregate-deadline":
+        assert "600s capture deadline having passed" in message, message
+        assert clock.frozen < clock.budgets[-1].deadline  # the client clock never reached it
+        assert waited <= 1.5 + 1.0, waited  # cut at the 1.5s cap, not at the 25s/30s bounds
+    else:
+        assert "capture deadline" not in message, message
+        assert clock.frozen > clock.budgets[-1].deadline  # the clock said the deadline had passed
+        assert 2.0 <= waited <= 3.0 + 1.0, waited  # its own 3s statement bound ended it
+    assert observed["queued"] is True and queued.error is None, repr(queued.error)
+    assert queued.granted_at is not None and queued.granted_at - refused_at < 5
+    _no_o7_session_or_lock(o7_db["owner"])
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("path", ["aggregate-deadline", "independent-statement-timeout"])
+def test_real_pg_an_observer_statement_is_classified_by_what_cancelled_it(o7_db, monkeypatch, path):
+    """The same distinction on the observer, outside any savepoint: a privilege query that
+    sleeps 5s is cut either by the deadline cap (1s left, statement 30s) with the clock held
+    before the deadline, or by its own 2s statement timeout with the clock moved past a
+    600s deadline while it sleeps."""
+    import psycopg
+
+    clock = _SyntheticClock()
+    _budget_on(monkeypatch, clock)
+    original = tool._privileges
+    slept: list = []
+
+    def slow_once(conn, role, table):
+        if not slept:
+            slept.append(time.monotonic())
+            conn.execute("SELECT pg_sleep(5)")
+        return original(conn, role, table)
+
+    monkeypatch.setattr(tool, "_privileges", slow_once)
+    poll = psycopg.connect(o7_db["owner"], autocommit=True)
+    mover = None
+    bounds = ({"lock_timeout": "25s", "statement_timeout": "30s", "capture_deadline_s": 600}
+              if path == "aggregate-deadline" else
+              {"lock_timeout": "2s", "statement_timeout": "2s", "capture_deadline_s": 600})
+
+    def at_reader(event):
+        nonlocal mover
+        if event != "reader-started:inv_app":
+            return
+        deadline = clock.budgets[-1].deadline
+        if path == "aggregate-deadline":
+            clock.frozen = deadline - 1.0
+        else:
+            clock.frozen = deadline - 500
+            mover = _move_clock_while_waiting(clock, poll, lambda: _o7_pid(poll, "inv-o7-observer"),
+                                              lambda: deadline + 5)
+
+    try:
+        with pytest.raises(tool.O7Unavailable) as refused:
+            _collect(o7_db, on_event=at_reader, **bounds)
+        refused_at = time.monotonic()
+        if mover is not None:
+            mover.join(10)
+    finally:
+        poll.close()
+    message, waited = str(refused.value), refused_at - slept[0]
+    if path == "aggregate-deadline":
+        assert message.startswith("the O7 read passed its 600s capture deadline at a protected statement (57014)"), message
+        assert clock.frozen < clock.budgets[-1].deadline
+        assert waited <= 1.0 + 1.0, waited
+    else:
+        assert message.startswith("a bounded statement of the O7 read did not finish (57014)"), message
+        assert clock.frozen > clock.budgets[-1].deadline
+        assert 1.5 <= waited <= 2.0 + 1.0, waited
+    _no_o7_session_or_lock(o7_db["owner"])
 
 
 @pytest.mark.postgres

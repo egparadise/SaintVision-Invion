@@ -1196,6 +1196,15 @@ class _O7Budget:
     it -- can outlive the deadline.  A probe cancelled that way is recorded by its
     savepoint as a failure, and the next statement is refused, so a timed-out capture
     never reaches a receipt.
+
+    Which bound ended a cancelled statement is decided by its cause, not by the client
+    clock: ``cut`` is true only for a statement cancellation (57014) of a statement whose
+    ``statement_timeout`` the deadline had lowered.  Reading the clock after the error
+    was a race: the server's timer starts when the statement arrives, so its cancellation
+    can reach the client a fraction of a millisecond before the client's own clock
+    reaches the deadline (seen on the d2f200b1 Python 3.14 leg), and an independent
+    statement timeout can land after it.  The cap is rounded up, so the server never
+    cancels before the deadline.
     """
 
     def __init__(self, seconds: int, statement_ms: int):
@@ -1204,12 +1213,14 @@ class _O7Budget:
         self._clock = time.monotonic
         self.seconds, self.statement_ms = seconds, statement_ms
         self.deadline: float | None = None
+        self.capped = False  # whether the deadline set the last statement's statement_timeout
 
     def start(self) -> None:
         self.deadline = self._clock() + self.seconds
 
-    def expired(self) -> bool:
-        return self.deadline is not None and self._clock() >= self.deadline
+    def cut(self, error: BaseException) -> bool:
+        """Whether ``error`` is the capture deadline cancelling the last statement."""
+        return self.capped and getattr(error, "sqlstate", None) == "57014"
 
     def check(self, stage: str) -> float:
         remaining = self.deadline - self._clock()
@@ -1221,9 +1232,13 @@ class _O7Budget:
     def before(self, raw, stage: str = "a protected statement") -> None:
         from psycopg import sql
 
-        remaining_ms = int(self.check(stage) * 1000)
+        import math
+
+        self.capped = False
+        remaining_ms = max(1, math.ceil(self.check(stage) * 1000))
         if remaining_ms < self.statement_ms:
-            raw.execute(sql.SQL("SET statement_timeout = {}").format(sql.Literal(f"{max(remaining_ms, 1)}ms")))
+            raw.execute(sql.SQL("SET statement_timeout = {}").format(sql.Literal(f"{remaining_ms}ms")))
+            self.capped = True
 
 
 class _O7GuardedCursor:
@@ -1337,7 +1352,7 @@ def collect_o7_snapshot(dsn: str, tenant_a: str | None = None, *, authority: O7F
         return _o7_capture(psycopg, sql, dict_row, time, oe, dsn, tenant_a, authority, notify, random_tenant,
                            lock_timeout, statement_timeout, budget, capture_deadline_s, bounded)
     except (*bounded, psycopg.errors.DeadlockDetected) as error:
-        if budget.expired():  # a statement cut at the deadline by the lowered statement_timeout
+        if budget.cut(error):  # cancelled under the statement_timeout the deadline had lowered
             raise O7Unavailable(
                 f"the O7 read passed its {capture_deadline_s}s capture deadline at a protected statement "
                 f"({error.sqlstate}); it is refused and leaving its sessions released every lock"
@@ -1459,7 +1474,7 @@ def _o7_capture(psycopg, sql, dict_row, time, oe, dsn, tenant_a, authority, noti
         try:
             latest_text = latest.execute(O7_CATALOGUE_SQL, {"schemas": list(SCHEMAS)}).fetchone()[0]
         except bounded as error:
-            passed = f", its {capture_deadline_s}s capture deadline having passed" if budget.expired() else ""
+            passed = f", its {capture_deadline_s}s capture deadline having passed" if budget.cut(error) else ""
             raise O7Unavailable(
                 f"the second session's end-of-read catalogue digest did not finish within its bounds "
                 f"({error.sqlstate}){passed}; the read is refused and leaving its sessions released every lock"
