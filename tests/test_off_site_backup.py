@@ -1,12 +1,12 @@
 """G-21: an off-site backup is recorded only from the copy's own bytes.
 
 Real PostgreSQL through the application role (RLS and grants apply), real files
-through a pinned ReadRoot. Every refusal is checked after commit/rollback: the
-catalogue must hold no off-site row and no audit event for it.
+read through a pinned ReadRoot. Every refusal is checked after commit/rollback:
+the catalogue must hold no new off-site row and no audit event for it.
 
 The isolated "off-site" directory sits on the same disk as the "local" one, so
 the device seam is modelled per root (``separate_devices``); one test switches
-it back to the real ``st_dev`` to show that a copy on the source's device is
+it back to the real ``st_dev`` to show that an object on the source's device is
 refused even under a map that calls it another domain.
 """
 
@@ -27,6 +27,7 @@ from sqlalchemy import select, text
 from saintvision.db.models import BackupRecord
 from saintvision.db.session import tenant_scope
 from saintvision.errors import InvError
+from saintvision.ids import parse_id
 from saintvision.services import off_site_backup, pilot as service, verification
 from saintvision.storage.readroot import ReadRoot
 from test_pilot import pilot  # noqa: F401  (fixture)
@@ -56,15 +57,18 @@ def roots(tmp_path):
     return local, remote
 
 
-def _domain_document(local, remote, *, dr_root=None):
+def _domain_document(local, remote, *, dr_root="same"):
     return {
         "schemaVersion": off_site_backup.DOMAINS_SCHEMA,
         "domains": [
-            {"id": "cp-site", "locationPrefixes": ["host://cp-01/"], "readRoots": [str(local)]},
+            {"id": "cp-site", "mounts": [{"locationPrefix": "host://cp-01/", "readRoot": str(local)}]},
             {
                 "id": "dr-site",
-                "locationPrefixes": ["nas://dr-site/"],
-                "readRoots": [str(dr_root or remote)],
+                "mounts": [
+                    {"locationPrefix": "nas://dr-site/", "readRoot": str(remote if dr_root == "same" else dr_root)}
+                    if dr_root is not None
+                    else {"locationPrefix": "nas://dr-site/"}
+                ],
             },
         ],
     }
@@ -90,7 +94,16 @@ def separate_devices(monkeypatch, tmp_path):
     monkeypatch.setattr(off_site_backup, "_device_of", device_of)
 
 
-def _verified_source(factory, tenant, local, payload=PAYLOAD, *, name="base.dump"):
+def _object(remote, location=TARGET_REF, payload=PAYLOAD):
+    """Put bytes at the object path a nas://dr-site/ location names."""
+    path = remote.joinpath(*location[len("nas://dr-site/") :].split("/"))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if payload is not None:
+        path.write_bytes(payload)
+    return path
+
+
+def _verified_source(factory, tenant, local, payload=PAYLOAD, *, name="base.dump", now=None):
     path = local / name
     path.write_bytes(payload)
     with factory() as s, s.begin(), tenant_scope(s, tenant):
@@ -99,7 +112,7 @@ def _verified_source(factory, tenant, local, payload=PAYLOAD, *, name="base.dump
             tenant_id=tenant,
             kind="logical",
             location_ref=f"host://cp-01/backups/{name}",
-            now=_now(),
+            now=now or _now(),
             byte_size=len(payload),
         )
         key = row.backup_id
@@ -127,14 +140,24 @@ def _unverified_source(factory, tenant, size=len(PAYLOAD)):
         ).backup_id
 
 
-def _record(factory, tenant, source, copy, root, domains, *, location=TARGET_REF, **extra):
+def _legacy_row(factory, tenant, *, location=TARGET_REF, payload=PAYLOAD):
+    """A copy row as revision 19eef1e1 wrote it: random ID, started_at = copy time."""
+    with factory() as s, s.begin(), tenant_scope(s, tenant):
+        row = service.record_backup(
+            s, tenant_id=tenant, kind="logical", location_ref=location, now=_now(),
+            off_site=True, byte_size=len(payload),
+        )
+        service.verify_backup(s, tenant_id=tenant, backup_id=row.backup_id,
+                              checksum_sha256=hashlib.sha256(payload).hexdigest(), now=_now())
+        return row.backup_id
+
+
+def _record(factory, tenant, source, domains, *, location=TARGET_REF, **extra):
     with factory() as s, s.begin(), tenant_scope(s, tenant):
         return off_site_backup.record_off_site_copy(
             s,
             tenant_id=tenant,
             source_backup_id=source,
-            copy_path=copy,
-            allowed_root=ReadRoot(root),
             location_ref=location,
             domains=domains,
             actor_id="usr_operator",
@@ -144,16 +167,14 @@ def _record(factory, tenant, source, copy, root, domains, *, location=TARGET_REF
         )
 
 
-def _reverify(factory, tenant, backup_id, copy, root, domains=None):
+def _reverify(factory, tenant, backup_id, domains):
     with factory() as s, s.begin(), tenant_scope(s, tenant):
         return off_site_backup.reverify_off_site_copy(
             s,
             tenant_id=tenant,
             backup_id=backup_id,
-            copy_path=copy,
-            allowed_root=ReadRoot(root),
-            actor_id="usr_operator",
             domains=domains,
+            actor_id="usr_operator",
             now=_now(),
             os_type=OS_TYPE,
         )
@@ -166,7 +187,7 @@ def _off_site_rows(factory, tenant):
             for r in s.scalars(
                 select(BackupRecord)
                 .where(BackupRecord.tenant_id == tenant, BackupRecord.off_site.is_(True))
-                .order_by(BackupRecord.location_ref)
+                .order_by(BackupRecord.location_ref, BackupRecord.backup_id)
             )
         ]
 
@@ -196,28 +217,29 @@ def _blockers(factory, tenant):
         return service.pilot_readiness(s, tenant_id=tenant, now=_now())["blockers"]
 
 
-def _refused(factory, tenant, source, copy, root, domains, match, **extra):
+def _refused(factory, tenant, source, domains, match, **extra):
     with pytest.raises(InvError, match=match):
-        _record(factory, tenant, source, copy, root, domains, **extra)
+        _record(factory, tenant, source, domains, **extra)
 
 
 # --------------------------------------------------------------------------- success
 
 
-def test_matching_bytes_record_one_verified_off_site_row_and_clear_the_ac12_blocker(
+def test_matching_bytes_record_one_verified_bound_row_and_clear_the_ac12_blocker(
     app_sessionmaker, owner_engine, pilot, roots, domains
 ):
     tenant = pilot["tenant_a"]
     local, remote = roots
     source = _verified_source(app_sessionmaker, tenant, local)
     assert OFF_SITE_BLOCKER in _blockers(app_sessionmaker, tenant)
-    copy = remote / "base.dump"
-    copy.write_bytes(PAYLOAD)
+    _object(remote)
 
-    result = _record(app_sessionmaker, tenant, source, copy, remote, domains)
+    result = _record(app_sessionmaker, tenant, source, domains)
 
     digest = hashlib.sha256(PAYLOAD).hexdigest()
     assert result.replayed is False
+    assert result.backup_id == off_site_backup.copy_backup_id(tenant, source, TARGET_REF)
+    assert parse_id(result.backup_id)[1][:10] == parse_id(source)[1][:10]
     assert (result.source_domain_id, result.target_domain_id) == ("cp-site", "dr-site")
     assert _off_site_rows(app_sessionmaker, tenant) == [
         (result.backup_id, TARGET_REF, True, digest, len(PAYLOAD))
@@ -231,8 +253,8 @@ def test_matching_bytes_record_one_verified_off_site_row_and_clear_the_ac12_bloc
     [(target, outcome, detail)] = _audit(owner_engine, tenant)
     assert (target, outcome) == (result.backup_id, "allow")
     assert detail["sourceBackupId"] == source
-    assert detail["observedSha256"] == digest
-    assert detail["observedBytes"] == len(PAYLOAD)
+    assert detail["objectPath"] == str(remote / "inv" / "base.dump")
+    assert (detail["observedSha256"], detail["observedBytes"]) == (digest, len(PAYLOAD))
     assert (detail["sourceDomainId"], detail["targetDomainId"]) == ("cp-site", "dr-site")
     assert detail["failureDomainsSha256"] == domains.sha256
     assert detail["sourceRootsDeviceCompared"] == [str(local)]
@@ -250,15 +272,14 @@ def test_matching_bytes_record_one_verified_off_site_row_and_clear_the_ac12_bloc
         (b"", "different size"),  # empty placeholder file
     ],
 )
-def test_copy_bytes_that_differ_are_refused_and_write_nothing(
+def test_object_bytes_that_differ_are_refused_and_write_nothing(
     app_sessionmaker, owner_engine, pilot, roots, domains, copy_bytes, match
 ):
     tenant = pilot["tenant_a"]
     local, remote = roots
     source = _verified_source(app_sessionmaker, tenant, local)
-    copy = remote / "base.dump"
-    copy.write_bytes(copy_bytes)
-    _refused(app_sessionmaker, tenant, source, copy, remote, domains, match)
+    _object(remote, payload=copy_bytes)
+    _refused(app_sessionmaker, tenant, source, domains, match)
     assert _off_site_rows(app_sessionmaker, tenant) == []
     assert _audit_count(owner_engine, tenant) == 0
     assert OFF_SITE_BLOCKER in _blockers(app_sessionmaker, tenant)
@@ -267,38 +288,24 @@ def test_copy_bytes_that_differ_are_refused_and_write_nothing(
 # ------------------------------------------------- evidence absent: declaration alone
 
 
-def test_unverified_source_is_refused_even_when_the_copy_is_byte_identical(
+def test_unverified_source_is_refused_even_when_the_object_is_byte_identical(
     app_sessionmaker, owner_engine, pilot, roots, domains
 ):
     tenant = pilot["tenant_a"]
     _, remote = roots
     source = _unverified_source(app_sessionmaker, tenant)
-    copy = remote / "base.dump"
-    copy.write_bytes(PAYLOAD)
-    _refused(app_sessionmaker, tenant, source, copy, remote, domains, "no verified digest")
+    _object(remote)
+    _refused(app_sessionmaker, tenant, source, domains, "no verified digest")
     assert _off_site_rows(app_sessionmaker, tenant) == []
     assert _audit_count(owner_engine, tenant) == 0
 
 
-def test_missing_copy_file_is_refused(app_sessionmaker, pilot, roots, domains):
+def test_a_location_with_no_object_is_refused(app_sessionmaker, pilot, roots, domains):
     tenant = pilot["tenant_a"]
     local, remote = roots
     source = _verified_source(app_sessionmaker, tenant, local)
-    _refused(app_sessionmaker, tenant, source, remote / "never.dump", remote, domains, "does not exist")
-    assert _off_site_rows(app_sessionmaker, tenant) == []
-
-
-def test_copy_outside_the_authorised_root_is_refused(
-    app_sessionmaker, pilot, roots, domains, tmp_path, monkeypatch
-):
-    tenant = pilot["tenant_a"]
-    local, remote = roots
-    source = _verified_source(app_sessionmaker, tenant, local)
-    stray = tmp_path / "stray.dump"
-    stray.write_bytes(PAYLOAD)
-    # Another device, so that the ReadRoot boundary -- not the device rule -- refuses it.
-    monkeypatch.setattr(off_site_backup, "_device_of", lambda p: 1 if Path(p) == local else 3)
-    _refused(app_sessionmaker, tenant, source, stray, remote, domains, "could not be read")
+    _object(remote, payload=None)
+    _refused(app_sessionmaker, tenant, source, domains, "does not exist")
     assert _off_site_rows(app_sessionmaker, tenant) == []
 
 
@@ -306,10 +313,9 @@ def test_unknown_and_foreign_tenant_sources_are_refused(app_sessionmaker, pilot,
     tenant_a, tenant_b = pilot["tenant_a"], pilot["tenant_b"]
     local, remote = roots
     source = _verified_source(app_sessionmaker, tenant_a, local)
-    copy = remote / "base.dump"
-    copy.write_bytes(PAYLOAD)
-    _refused(app_sessionmaker, tenant_a, "bkp_doesnotexist", copy, remote, domains, "unavailable")
-    _refused(app_sessionmaker, tenant_b, source, copy, remote, domains, "unavailable")
+    _object(remote)
+    _refused(app_sessionmaker, tenant_a, "bkp_01JABCDEFGHJKMNPQRSTVWXYZ0", domains, "unavailable")
+    _refused(app_sessionmaker, tenant_b, source, domains, "unavailable")
     assert _off_site_rows(app_sessionmaker, tenant_a) == []
     assert _off_site_rows(app_sessionmaker, tenant_b) == []
 
@@ -324,9 +330,8 @@ def test_source_outside_retention_is_refused(app_sessionmaker, owner_engine, pil
                  "WHERE backup_id = :b"),
             {"b": source},
         )
-    copy = remote / "base.dump"
-    copy.write_bytes(PAYLOAD)
-    _refused(app_sessionmaker, tenant, source, copy, remote, domains, "retention")
+    _object(remote)
+    _refused(app_sessionmaker, tenant, source, domains, "retention")
     assert _off_site_rows(app_sessionmaker, tenant) == []
 
 
@@ -337,6 +342,10 @@ def test_source_outside_retention_is_refused(app_sessionmaker, owner_engine, pil
         ({"location": "nas://dr-site/base.dump?X-Amz-Signature=abc"}, "query or fragment"),
         ({"location": "sftp://user:secret@dr-site/base.dump"}, "credentials"),
         ({"location": ""}, "location_ref is required"),
+        ({"location": "nas://dr-site/inv/../../local/base.dump"}, "does not name an object"),
+        ({"location": "nas://dr-site/"}, "does not name an object"),
+        ({"location": "nas://dr-site/inv//base.dump"}, "does not name an object"),
+        ({"location": "nas://dr-site/C:\\local\\base.dump"}, "does not name an object"),
         ({"retention_days": 0}, "retention_days"),
     ],
 )
@@ -346,43 +355,29 @@ def test_location_and_retention_inputs_are_validated(
     tenant = pilot["tenant_a"]
     local, remote = roots
     source = _verified_source(app_sessionmaker, tenant, local)
-    copy = remote / "base.dump"
-    copy.write_bytes(PAYLOAD)
-    _refused(app_sessionmaker, tenant, source, copy, remote, domains, match, **extra)
+    _object(remote)
+    _refused(app_sessionmaker, tenant, source, domains, match, **extra)
     assert _off_site_rows(app_sessionmaker, tenant) == []
     assert _audit_count(owner_engine, tenant) == 0
 
 
-# --------------------------------------- review P1-2: same or unconfirmed failure domain
+# ------------------------------------------------- same or unconfirmed failure domain
 
 
 def test_reading_the_source_file_under_a_same_domain_alias_is_refused(
     app_sessionmaker, owner_engine, pilot, roots, domains
 ):
-    """The reviewer's probe: no copy at all, the source file read under another name."""
     tenant = pilot["tenant_a"]
     local, _ = roots
     source = _verified_source(app_sessionmaker, tenant, local)
-    _refused(app_sessionmaker, tenant, source, local / "base.dump", local, domains,
-             "same failure domain", location="host://cp-01/backups/alias.dump")
+    _refused(app_sessionmaker, tenant, source, domains, "same failure domain",
+             location="host://cp-01/base.dump")
     assert _off_site_rows(app_sessionmaker, tenant) == []
     assert _audit_count(owner_engine, tenant) == 0
     assert OFF_SITE_BLOCKER in _blockers(app_sessionmaker, tenant)
 
 
-def test_an_off_site_location_read_from_the_source_root_is_refused(
-    app_sessionmaker, pilot, roots, domains
-):
-    """The location string and the bytes read are independent inputs: bind them."""
-    tenant = pilot["tenant_a"]
-    local, _ = roots
-    source = _verified_source(app_sessionmaker, tenant, local)
-    _refused(app_sessionmaker, tenant, source, local / "base.dump", local, domains,
-             "not one of the target domain's roots")
-    assert _off_site_rows(app_sessionmaker, tenant) == []
-
-
-def test_a_target_root_inside_the_source_domain_is_refused(app_sessionmaker, pilot, roots):
+def test_a_target_mount_inside_the_source_domain_is_refused(app_sessionmaker, pilot, roots):
     tenant = pilot["tenant_a"]
     local, _ = roots
     nested = local / "pretend-offsite"
@@ -391,22 +386,30 @@ def test_a_target_root_inside_the_source_domain_is_refused(app_sessionmaker, pil
         _domain_document(local, None, dr_root=nested)
     )
     source = _verified_source(app_sessionmaker, tenant, local)
-    copy = nested / "base.dump"
-    copy.write_bytes(PAYLOAD)
-    _refused(app_sessionmaker, tenant, source, copy, nested, domains, "source's failure domain")
+    _object(nested)
+    _refused(app_sessionmaker, tenant, source, domains, "source's failure domain")
     assert _off_site_rows(app_sessionmaker, tenant) == []
 
 
-def test_a_copy_on_the_sources_device_is_refused_under_a_map_that_calls_it_off_site(
+def test_a_target_mount_not_readable_here_is_refused(app_sessionmaker, pilot, roots):
+    tenant = pilot["tenant_a"]
+    local, remote = roots
+    domains = off_site_backup.FailureDomains.from_document(
+        _domain_document(local, remote, dr_root=None)
+    )
+    source = _verified_source(app_sessionmaker, tenant, local)
+    _refused(app_sessionmaker, tenant, source, domains, "not readable on this worker")
+
+
+def test_an_object_on_the_sources_device_is_refused_under_a_map_that_calls_it_off_site(
     app_sessionmaker, pilot, roots, domains, monkeypatch
 ):
     tenant = pilot["tenant_a"]
     local, remote = roots
     monkeypatch.setattr(off_site_backup, "_device_of", REAL_DEVICE_OF)  # one real disk
     source = _verified_source(app_sessionmaker, tenant, local)
-    copy = remote / "base.dump"
-    copy.write_bytes(PAYLOAD)
-    _refused(app_sessionmaker, tenant, source, copy, remote, domains, "same device")
+    _object(remote)
+    _refused(app_sessionmaker, tenant, source, domains, "same device")
     assert _off_site_rows(app_sessionmaker, tenant) == []
 
 
@@ -415,9 +418,8 @@ def test_unapproved_source_or_target_domains_are_refused(app_sessionmaker, owner
     tenant = pilot["tenant_a"]
     local, remote = roots
     source = _verified_source(app_sessionmaker, tenant, local)
-    copy = remote / "base.dump"
-    copy.write_bytes(PAYLOAD)
-    _refused(app_sessionmaker, tenant, source, copy, remote, domains, "copy's failure domain",
+    _object(remote)
+    _refused(app_sessionmaker, tenant, source, domains, "copy's failure domain",
              location="s3://unlisted-bucket/base.dump")
     with app_sessionmaker() as s, s.begin(), tenant_scope(s, tenant):
         stray = service.record_backup(s, tenant_id=tenant, kind="logical",
@@ -425,7 +427,7 @@ def test_unapproved_source_or_target_domains_are_refused(app_sessionmaker, owner
                                       byte_size=len(PAYLOAD)).backup_id
         service.verify_backup(s, tenant_id=tenant, backup_id=stray,
                               checksum_sha256=hashlib.sha256(PAYLOAD).hexdigest(), now=_now())
-    _refused(app_sessionmaker, tenant, stray, copy, remote, domains, "source's failure domain is not")
+    _refused(app_sessionmaker, tenant, stray, domains, "source's failure domain is not")
     assert _off_site_rows(app_sessionmaker, tenant) == []
     assert _audit_count(owner_engine, tenant) == 0
 
@@ -433,12 +435,16 @@ def test_unapproved_source_or_target_domains_are_refused(app_sessionmaker, owner
 @pytest.mark.parametrize(
     ("mutate", "match"),
     [
-        (lambda d: d.update(schemaVersion="other"), "schemaVersion"),
+        (lambda d: d.update(schemaVersion="inv-off-site-failure-domains:1"), "schemaVersion"),
+        (lambda d: d.update(note="x"), "unknown fields"),
         (lambda d: d["domains"].pop(), "at least two"),
         (lambda d: d["domains"][1].update(id="cp-site"), "listed twice"),
-        (lambda d: d["domains"][1].update(locationPrefixes=["host://cp-01/dr/"]), "overlap"),
-        (lambda d: d["domains"][1].update(readRoots=["relative/path"]), "not absolute"),
-        (lambda d: d["domains"][1].update(note="free text"), "unknown or missing"),
+        (lambda d: d["domains"][1]["mounts"][0].update(locationPrefix="host://cp-01/dr/"), "overlap"),
+        (lambda d: d["domains"][1]["mounts"][0].update(locationPrefix="nas://dr-site"), "end with"),
+        (lambda d: d["domains"][1]["mounts"][0].update(readRoot="relative/path"), "not absolute"),
+        (lambda d: d["domains"][1]["mounts"][0].update(note="x"), "unknown or missing"),
+        (lambda d: d["domains"][1].update(mounts=[]), "no mounts"),
+        (lambda d: d["domains"][1].update(readRoots=["/x"]), "unknown or missing"),
     ],
 )
 def test_the_failure_domain_map_is_parsed_strictly(roots, mutate, match):
@@ -449,27 +455,64 @@ def test_the_failure_domain_map_is_parsed_strictly(roots, mutate, match):
         off_site_backup.FailureDomains.from_document(document)
 
 
-# -------------------------------------- review P1-3: replay must match the stored source
+# ----------------------------------------- the copy is bound to its exact source ID
 
 
 def test_a_different_source_with_the_same_bytes_cannot_replay_anothers_record(
     app_sessionmaker, owner_engine, pilot, roots, domains
 ):
-    """The reviewer's probe: A recorded, B (same bytes) asks for the same location."""
     tenant = pilot["tenant_a"]
     local, remote = roots
     source_a = _verified_source(app_sessionmaker, tenant, local, name="a.dump")
     source_b = _verified_source(app_sessionmaker, tenant, local, name="b.dump")
-    copy = remote / "base.dump"
-    copy.write_bytes(PAYLOAD)
-    recorded = _record(app_sessionmaker, tenant, source_a, copy, remote, domains)
+    _object(remote)
+    recorded = _record(app_sessionmaker, tenant, source_a, domains)
 
-    _refused(app_sessionmaker, tenant, source_b, copy, remote, domains, "copy of another backup")
-    replay = _record(app_sessionmaker, tenant, source_a, copy, remote, domains)
+    _refused(app_sessionmaker, tenant, source_b, domains, "copy of another backup")
+    replay = _record(app_sessionmaker, tenant, source_a, domains)
 
     [(target, _, detail)] = _audit(owner_engine, tenant)
     assert replay.replayed and replay.backup_id == recorded.backup_id == target
     assert replay.source_backup_id == detail["sourceBackupId"] == source_a
+    assert len(_off_site_rows(app_sessionmaker, tenant)) == 1
+
+
+def test_twin_sources_racing_for_one_location_never_split_response_and_audit(
+    app_sessionmaker, owner_engine, pilot, roots, domains
+):
+    """The r2 probe: equal tenant, kind, started_at, size, digest and location, distinct IDs."""
+    tenant = pilot["tenant_a"]
+    local, remote = roots
+    moment = _now()
+    twins = [_verified_source(app_sessionmaker, tenant, local, now=moment) for _ in range(2)]
+    first, second = (_row(app_sessionmaker, tenant, t) for t in twins)
+    assert twins[0] != twins[1]
+    assert (first.started_at, first.location_ref, first.checksum_sha256) == (
+        second.started_at, second.location_ref, second.checksum_sha256
+    )
+    _object(remote)
+    barrier = threading.Barrier(2)
+
+    def attempt(source):
+        barrier.wait(timeout=10)
+        try:
+            return _record(app_sessionmaker, tenant, source, domains)
+        except InvError as refusal:
+            return refusal
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(attempt, twins))
+
+    recorded = [o for o in outcomes if not isinstance(o, InvError)]
+    refused = [o for o in outcomes if isinstance(o, InvError)]
+    assert len(recorded) == 1 and len(refused) == 1
+    assert "copy of another backup" in refused[0].message
+    [(target, _, detail)] = _audit(owner_engine, tenant)
+    assert target == recorded[0].backup_id
+    assert detail["sourceBackupId"] == recorded[0].source_backup_id
+    assert recorded[0].backup_id == off_site_backup.copy_backup_id(
+        tenant, recorded[0].source_backup_id, TARGET_REF
+    )
     assert len(_off_site_rows(app_sessionmaker, tenant)) == 1
 
 
@@ -482,15 +525,13 @@ def test_retry_after_a_failed_transfer_records_once_then_replays(
     tenant = pilot["tenant_a"]
     local, remote = roots
     source = _verified_source(app_sessionmaker, tenant, local)
-    copy = remote / "base.dump"
-
-    copy.write_bytes(PAYLOAD[:100])  # interrupted transfer
-    _refused(app_sessionmaker, tenant, source, copy, remote, domains, "different size")
+    _object(remote, payload=PAYLOAD[:100])  # interrupted transfer
+    _refused(app_sessionmaker, tenant, source, domains, "different size")
     assert _off_site_rows(app_sessionmaker, tenant) == []
 
-    copy.write_bytes(PAYLOAD)  # operator re-copies
-    first = _record(app_sessionmaker, tenant, source, copy, remote, domains)
-    second = _record(app_sessionmaker, tenant, source, copy, remote, domains)  # lost response
+    _object(remote)  # operator re-copies
+    first = _record(app_sessionmaker, tenant, source, domains)
+    second = _record(app_sessionmaker, tenant, source, domains)  # lost response
 
     assert first.replayed is False and second.replayed is True
     assert second.backup_id == first.backup_id
@@ -498,22 +539,42 @@ def test_retry_after_a_failed_transfer_records_once_then_replays(
     assert _audit_count(owner_engine, tenant) == 1
 
 
-def test_a_replay_still_reads_the_bytes_and_refuses_a_copy_that_changed(
+def test_a_replay_still_reads_the_bytes_and_refuses_an_object_that_changed(
     app_sessionmaker, owner_engine, pilot, roots, domains
 ):
     tenant = pilot["tenant_a"]
     local, remote = roots
     source = _verified_source(app_sessionmaker, tenant, local)
-    copy = remote / "base.dump"
-    copy.write_bytes(PAYLOAD)
-    first = _record(app_sessionmaker, tenant, source, copy, remote, domains)
+    _object(remote)
+    first = _record(app_sessionmaker, tenant, source, domains)
     before = _off_site_rows(app_sessionmaker, tenant)
 
-    copy.write_bytes(PAYLOAD[:-1] + b"Z")
-    _refused(app_sessionmaker, tenant, source, copy, remote, domains, "does not hash")
+    _object(remote, payload=PAYLOAD[:-1] + b"Z")
+    _refused(app_sessionmaker, tenant, source, domains, "does not hash")
     assert _off_site_rows(app_sessionmaker, tenant) == before
     assert before[0][0] == first.backup_id
     assert _audit_count(owner_engine, tenant) == 1
+
+
+def test_an_expired_record_of_the_same_copy_is_renewed_in_place(
+    app_sessionmaker, owner_engine, pilot, roots, domains
+):
+    tenant = pilot["tenant_a"]
+    local, remote = roots
+    source = _verified_source(app_sessionmaker, tenant, local)
+    _object(remote)
+    first = _record(app_sessionmaker, tenant, source, domains)
+    with owner_engine.begin() as c:
+        c.execute(text("UPDATE backup_records SET retention_until = now() - interval '1 second' "
+                       "WHERE backup_id = :b"), {"b": first.backup_id})
+    assert OFF_SITE_BLOCKER in _blockers(app_sessionmaker, tenant)
+
+    renewed = _record(app_sessionmaker, tenant, source, domains)
+
+    assert (renewed.backup_id, renewed.renewed, renewed.replayed) == (first.backup_id, True, False)
+    assert OFF_SITE_BLOCKER not in _blockers(app_sessionmaker, tenant)
+    assert len(_off_site_rows(app_sessionmaker, tenant)) == 1
+    assert [d["renewed"] for _, _, d in _audit(owner_engine, tenant)[1:]] == [True]
 
 
 def test_a_location_that_already_holds_other_bytes_is_not_overwritten(
@@ -522,15 +583,13 @@ def test_a_location_that_already_holds_other_bytes_is_not_overwritten(
     tenant = pilot["tenant_a"]
     local, remote = roots
     first_source = _verified_source(app_sessionmaker, tenant, local)
-    copy = remote / "base.dump"
-    copy.write_bytes(PAYLOAD)
-    recorded = _record(app_sessionmaker, tenant, first_source, copy, remote, domains)
+    _object(remote)
+    recorded = _record(app_sessionmaker, tenant, first_source, domains)
 
     other_payload = b"a different backup" * 10
     second_source = _verified_source(app_sessionmaker, tenant, local, other_payload, name="o.dump")
-    copy.write_bytes(other_payload)
-    _refused(app_sessionmaker, tenant, second_source, copy, remote, domains,
-             "already records different bytes")
+    _object(remote, payload=other_payload)
+    _refused(app_sessionmaker, tenant, second_source, domains, "already records different bytes")
     rows = _off_site_rows(app_sessionmaker, tenant)
     assert [r[0] for r in rows] == [recorded.backup_id]
     assert rows[0][3] == hashlib.sha256(PAYLOAD).hexdigest()
@@ -541,19 +600,19 @@ def test_concurrent_recorders_of_one_copy_write_one_row(app_sessionmaker, owner_
     tenant = pilot["tenant_a"]
     local, remote = roots
     source = _verified_source(app_sessionmaker, tenant, local)
-    copy = remote / "base.dump"
-    copy.write_bytes(PAYLOAD)
+    _object(remote)
     barrier = threading.Barrier(2)
 
     def attempt():
         barrier.wait(timeout=10)
-        return _record(app_sessionmaker, tenant, source, copy, remote, domains)
+        return _record(app_sessionmaker, tenant, source, domains)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         results = [f.result(timeout=60) for f in [pool.submit(attempt), pool.submit(attempt)]]
 
     assert sorted(r.replayed for r in results) == [False, True]
     assert len({r.backup_id for r in results}) == 1
+    assert {r.source_backup_id for r in results} == {source}
     assert len(_off_site_rows(app_sessionmaker, tenant)) == 1
     assert _audit_count(owner_engine, tenant) == 1
 
@@ -564,8 +623,7 @@ def test_a_failure_after_the_row_is_flushed_rolls_back_both_row_and_audit(
     tenant = pilot["tenant_a"]
     local, remote = roots
     source = _verified_source(app_sessionmaker, tenant, local)
-    copy = remote / "base.dump"
-    copy.write_bytes(PAYLOAD)
+    _object(remote)
 
     def fail(*args, **kwargs):
         raise RuntimeError("audit write failed")
@@ -573,15 +631,113 @@ def test_a_failure_after_the_row_is_flushed_rolls_back_both_row_and_audit(
     with monkeypatch.context() as m:
         m.setattr(off_site_backup.audit_service, "record_event", fail)
         with pytest.raises(RuntimeError, match="audit write failed"):
-            _record(app_sessionmaker, tenant, source, copy, remote, domains)
+            _record(app_sessionmaker, tenant, source, domains)
     assert _off_site_rows(app_sessionmaker, tenant) == []
     assert _audit_count(owner_engine, tenant) == 0
-    retried = _record(app_sessionmaker, tenant, source, copy, remote, domains)
+    retried = _record(app_sessionmaker, tenant, source, domains)
     assert retried.replayed is False
     assert len(_off_site_rows(app_sessionmaker, tenant)) == _audit_count(owner_engine, tenant) == 1
 
 
-# ---------------------------------- review P1-1: a failed re-verification reaches readiness
+# ------------------------------------------- rows written before the identity binding
+
+
+def test_a_pre_binding_row_is_linked_on_trusted_evidence_and_then_replays(
+    app_sessionmaker, owner_engine, pilot, roots, domains
+):
+    tenant = pilot["tenant_a"]
+    local, remote = roots
+    source = _verified_source(app_sessionmaker, tenant, local)
+    _object(remote)
+    legacy = _legacy_row(app_sessionmaker, tenant)
+    assert _reverify(app_sessionmaker, tenant, legacy, domains).passed  # still re-verifiable
+    assert OFF_SITE_BLOCKER not in _blockers(app_sessionmaker, tenant)
+
+    linked = _record(app_sessionmaker, tenant, source, domains)
+
+    assert linked.linked_legacy_backup_id == legacy and linked.replayed is False
+    assert linked.backup_id == off_site_backup.copy_backup_id(tenant, source, TARGET_REF)
+    rows = {r[0]: r[2] for r in _off_site_rows(app_sessionmaker, tenant)}
+    assert rows == {legacy: False, linked.backup_id: True}  # superseded, history kept
+    [(target, _, detail)] = _audit(owner_engine, tenant)
+    assert target == linked.backup_id
+    assert (detail["sourceBackupId"], detail["linkedLegacyBackupId"]) == (source, legacy)
+    assert "only verified" in detail["linkEvidence"]
+    assert OFF_SITE_BLOCKER not in _blockers(app_sessionmaker, tenant)
+
+    again = _record(app_sessionmaker, tenant, source, domains)
+    assert again.replayed and again.backup_id == linked.backup_id
+    assert again.linked_legacy_backup_id is None
+    assert _audit_count(owner_engine, tenant) == 1
+
+
+def test_a_pre_binding_row_is_not_linked_when_its_source_is_ambiguous(
+    app_sessionmaker, owner_engine, pilot, roots, domains
+):
+    tenant = pilot["tenant_a"]
+    local, remote = roots
+    source_a = _verified_source(app_sessionmaker, tenant, local, name="a.dump")
+    source_b = _verified_source(app_sessionmaker, tenant, local, name="b.dump")
+    _object(remote)
+    legacy = _legacy_row(app_sessionmaker, tenant)
+
+    for source in (source_a, source_b):
+        _refused(app_sessionmaker, tenant, source, domains, "cannot be told apart")
+
+    assert _off_site_rows(app_sessionmaker, tenant) == [
+        (legacy, TARGET_REF, True, hashlib.sha256(PAYLOAD).hexdigest(), len(PAYLOAD))
+    ]
+    assert _audit_count(owner_engine, tenant) == 0
+    # A fresh copy at a new location is the explicit re-registration path.
+    fresh_ref = "nas://dr-site/inv/a-fresh.dump"
+    _object(remote, fresh_ref)
+    fresh = _record(app_sessionmaker, tenant, source_a, domains, location=fresh_ref)
+    assert fresh.source_backup_id == source_a and fresh.linked_legacy_backup_id is None
+
+
+def test_a_derived_row_whose_source_was_deleted_is_never_linked_to_a_twin(
+    app_sessionmaker, owner_engine, pilot, roots, domains
+):
+    """With its source gone, the twin is the only candidate; the row's identity still names C."""
+    tenant = pilot["tenant_a"]
+    local, remote = roots
+    gone = _verified_source(app_sessionmaker, tenant, local, name="c.dump")
+    twin = _verified_source(app_sessionmaker, tenant, local, name="s.dump")
+    _object(remote)
+    derived = _record(app_sessionmaker, tenant, gone, domains)
+    with owner_engine.begin() as c:
+        c.execute(text("DELETE FROM backup_records WHERE backup_id = :b"), {"b": gone})
+
+    _refused(app_sessionmaker, tenant, twin, domains, "copy of another backup")
+    assert _off_site_rows(app_sessionmaker, tenant)[0][:3] == (derived.backup_id, TARGET_REF, True)
+    assert _audit_count(owner_engine, tenant) == 1
+
+
+def test_derived_copy_ids_are_recognisable_and_random_ids_are_not(pilot):
+    tenant = pilot["tenant_a"]
+    source = "bkp_01JABCDEFGHJKMNPQRSTVWXYZ0"
+    derived = off_site_backup.copy_backup_id(tenant, source, TARGET_REF)
+    assert off_site_backup.is_copy_backup_id(tenant, TARGET_REF, derived)
+    assert not off_site_backup.is_copy_backup_id(tenant, "nas://dr-site/other.dump", derived)
+    assert not off_site_backup.is_copy_backup_id(pilot["tenant_b"], TARGET_REF, derived)
+    from saintvision.ids import new_id
+    assert not any(
+        off_site_backup.is_copy_backup_id(tenant, TARGET_REF, new_id("backup")) for _ in range(200)
+    )
+    assert derived != off_site_backup.copy_backup_id(tenant, "bkp_01JABCDEFGHJKMNPQRSTVWXYZ1", TARGET_REF)
+
+
+def test_a_pre_binding_row_with_other_bytes_is_still_a_conflict(app_sessionmaker, pilot, roots,
+                                                                 domains):
+    tenant = pilot["tenant_a"]
+    local, remote = roots
+    source = _verified_source(app_sessionmaker, tenant, local)
+    _object(remote)
+    _legacy_row(app_sessionmaker, tenant, payload=b"other bytes" * 9)
+    _refused(app_sessionmaker, tenant, source, domains, "already records different bytes")
+
+
+# ---------------------------------- a failed re-verification reaches readiness
 
 
 def test_a_failed_reverify_is_committed_and_the_copy_stops_counting_until_it_matches_again(
@@ -590,14 +746,13 @@ def test_a_failed_reverify_is_committed_and_the_copy_stops_counting_until_it_mat
     tenant = pilot["tenant_a"]
     local, remote = roots
     source = _verified_source(app_sessionmaker, tenant, local)
-    copy = remote / "base.dump"
-    copy.write_bytes(PAYLOAD)
-    recorded = _record(app_sessionmaker, tenant, source, copy, remote, domains)
+    obj = _object(remote)
+    recorded = _record(app_sessionmaker, tenant, source, domains)
     first_verified_at = _row(app_sessionmaker, tenant, recorded.backup_id).verified_at
     assert OFF_SITE_BLOCKER not in _blockers(app_sessionmaker, tenant)
 
-    copy.write_bytes(PAYLOAD[:-1] + b"Q")
-    failed = _reverify(app_sessionmaker, tenant, recorded.backup_id, copy, remote, domains)
+    obj.write_bytes(PAYLOAD[:-1] + b"Q")
+    failed = _reverify(app_sessionmaker, tenant, recorded.backup_id, domains)
 
     assert failed.passed is False and "no longer hashes" in failed.reason
     demoted = _row(app_sessionmaker, tenant, recorded.backup_id)
@@ -608,11 +763,12 @@ def test_a_failed_reverify_is_committed_and_the_copy_stops_counting_until_it_mat
     [(target, outcome, detail)] = _audit(owner_engine, tenant, off_site_backup.AUDIT_REVERIFY_FAILED)
     assert (target, outcome) == (recorded.backup_id, "error")
     assert detail["observedSha256"] == hashlib.sha256(PAYLOAD[:-1] + b"Q").hexdigest()
+    assert detail["objectPath"] == str(obj)
 
     # A record request cannot paper over the demotion; the existing record is re-verified.
-    copy.write_bytes(PAYLOAD)
-    _refused(app_sessionmaker, tenant, source, copy, remote, domains, "re-verify the existing record")
-    healed = _reverify(app_sessionmaker, tenant, recorded.backup_id, copy, remote, domains)
+    obj.write_bytes(PAYLOAD)
+    _refused(app_sessionmaker, tenant, source, domains, "re-verify the existing record")
+    healed = _reverify(app_sessionmaker, tenant, recorded.backup_id, domains)
     assert healed.passed is True
     restored = _row(app_sessionmaker, tenant, recorded.backup_id)
     assert restored.verified is True and restored.verified_at > first_verified_at
@@ -621,49 +777,64 @@ def test_a_failed_reverify_is_committed_and_the_copy_stops_counting_until_it_mat
     assert len(_off_site_rows(app_sessionmaker, tenant)) == 1
 
 
-def test_an_absent_copy_is_a_trusted_failure_and_another_valid_copy_keeps_readiness(
+def test_good_bytes_in_a_sibling_file_cannot_heal_the_recorded_object(
+    app_sessionmaker, pilot, roots, domains
+):
+    """The r2 probe: re-verification is bound to the object the record names."""
+    tenant = pilot["tenant_a"]
+    local, remote = roots
+    source = _verified_source(app_sessionmaker, tenant, local)
+    obj = _object(remote)
+    recorded = _record(app_sessionmaker, tenant, source, domains)
+    obj.write_bytes(b"corrupt")
+    assert not _reverify(app_sessionmaker, tenant, recorded.backup_id, domains).passed
+    _object(remote, "nas://dr-site/inv/unrelated.dump")  # the old bytes, elsewhere in the root
+
+    again = _reverify(app_sessionmaker, tenant, recorded.backup_id, domains)
+
+    assert again.passed is False and obj.read_bytes() == b"corrupt"
+    assert _row(app_sessionmaker, tenant, recorded.backup_id).verified is False
+    assert OFF_SITE_BLOCKER in _blockers(app_sessionmaker, tenant)
+
+
+def test_an_absent_object_is_a_trusted_failure_and_another_valid_copy_keeps_readiness(
     app_sessionmaker, pilot, roots, domains
 ):
     tenant = pilot["tenant_a"]
     local, remote = roots
     source = _verified_source(app_sessionmaker, tenant, local)
-    first_copy, second_copy = remote / "one.dump", remote / "two.dump"
-    first_copy.write_bytes(PAYLOAD)
-    second_copy.write_bytes(PAYLOAD)
-    one = _record(app_sessionmaker, tenant, source, first_copy, remote, domains,
-                  location="nas://dr-site/inv/one.dump")
-    two = _record(app_sessionmaker, tenant, source, second_copy, remote, domains,
-                  location="nas://dr-site/inv/two.dump")
+    one_ref, two_ref = "nas://dr-site/inv/one.dump", "nas://dr-site/inv/two.dump"
+    one_obj, two_obj = _object(remote, one_ref), _object(remote, two_ref)
+    one = _record(app_sessionmaker, tenant, source, domains, location=one_ref)
+    two = _record(app_sessionmaker, tenant, source, domains, location=two_ref)
+    assert one.backup_id != two.backup_id
 
-    first_copy.unlink()
-    assert _reverify(app_sessionmaker, tenant, one.backup_id, first_copy, remote).reason == (
+    one_obj.unlink()
+    assert _reverify(app_sessionmaker, tenant, one.backup_id, domains).reason == (
         "the off-site copy is absent"
     )
     assert OFF_SITE_BLOCKER not in _blockers(app_sessionmaker, tenant)  # two still verified
 
-    second_copy.write_bytes(PAYLOAD[:10])
-    assert not _reverify(app_sessionmaker, tenant, two.backup_id, second_copy, remote).passed
+    two_obj.write_bytes(PAYLOAD[:10])
+    assert not _reverify(app_sessionmaker, tenant, two.backup_id, domains).passed
     assert OFF_SITE_BLOCKER in _blockers(app_sessionmaker, tenant)
     assert [r[2] for r in _off_site_rows(app_sessionmaker, tenant)] == [False, False]
 
 
-def test_an_observation_that_says_nothing_about_the_copy_writes_nothing(
-    app_sessionmaker, owner_engine, pilot, roots, domains, tmp_path
+def test_an_observation_that_says_nothing_about_the_object_writes_nothing(
+    app_sessionmaker, owner_engine, pilot, roots, domains
 ):
     tenant = pilot["tenant_a"]
     local, remote = roots
     source = _verified_source(app_sessionmaker, tenant, local)
-    copy = remote / "base.dump"
-    copy.write_bytes(PAYLOAD)
-    recorded = _record(app_sessionmaker, tenant, source, copy, remote, domains)
-    stray = tmp_path / "stray.dump"
-    stray.write_bytes(b"x")
-    with pytest.raises(InvError, match="could not be read"):
-        _reverify(app_sessionmaker, tenant, recorded.backup_id, stray, remote, domains)
+    obj = _object(remote)
+    recorded = _record(app_sessionmaker, tenant, source, domains)
+    obj.unlink()
+    obj.mkdir()  # a directory where the object was: not an observation of the copy
+    with pytest.raises(InvError, match="directory"):
+        _reverify(app_sessionmaker, tenant, recorded.backup_id, domains)
     with pytest.raises(InvError, match="not an off-site record"):
-        _reverify(app_sessionmaker, tenant, source, local / "base.dump", local)
-    with pytest.raises(InvError, match="copy's domain roots"):
-        _reverify(app_sessionmaker, tenant, recorded.backup_id, local / "base.dump", local, domains)
+        _reverify(app_sessionmaker, tenant, source, domains)
     assert _row(app_sessionmaker, tenant, recorded.backup_id).verified is True
     assert _audit_count(owner_engine, tenant, off_site_backup.AUDIT_REVERIFY_FAILED) == 0
 
@@ -671,9 +842,9 @@ def test_an_observation_that_says_nothing_about_the_copy_writes_nothing(
 # --------------------------------------------------------------------------- CLI
 
 
-def _args(tenant, root, copy, domains_file, **kw):
-    base = dict(dsn_env="INV_OFFSITE_TEST_DSN_UNSET", tenant=str(tenant), read_root=root,
-                copy_path=copy, failure_domains=domains_file, actor="usr_operator", json=True)
+def _args(tenant, domains_file, **kw):
+    base = dict(dsn_env="INV_OFFSITE_TEST_DSN_UNSET", tenant=str(tenant),
+                failure_domains=domains_file, actor="usr_operator", json=True)
     base.update(kw)
     return argparse.Namespace(**base)
 
@@ -685,18 +856,17 @@ def test_cli_exit_codes_and_a_failed_verify_is_committed(app_engine, app_session
     domains_file = tmp_path / "domains.json"
     domains_file.write_text(json.dumps(_domain_document(local, remote)), encoding="utf-8")
     source = _verified_source(app_sessionmaker, tenant, local)
-    copy = remote / "base.dump"
-    copy.write_bytes(PAYLOAD[:-3])
+    obj = _object(remote, payload=PAYLOAD[:-3])
     record = dict(command="record", source_backup_id=source, location_ref=TARGET_REF,
                   retention_days=35)
 
     def run(**kw):
-        return cli.run(_args(tenant, remote, copy, domains_file, **kw), engine=app_engine)
+        return cli.run(_args(tenant, domains_file, **kw), engine=app_engine)
 
     code, body = run(**record)
     assert (code, body["status"]) == (cli.EXIT_REFUSED, "refused")
 
-    copy.write_bytes(PAYLOAD)
+    obj.write_bytes(PAYLOAD)
     code, body = run(**record)
     assert (code, body["status"], body["targetDomainId"]) == (cli.EXIT_OK, "recorded", "dr-site")
     code, again = run(**record)
@@ -704,18 +874,18 @@ def test_cli_exit_codes_and_a_failed_verify_is_committed(app_engine, app_session
     code, verified = run(command="verify", backup_id=body["backupId"])
     assert (code, verified["status"]) == (cli.EXIT_OK, "verified")
 
-    copy.write_bytes(PAYLOAD[:-1] + b"Z")  # the reviewer's probe
+    obj.write_bytes(PAYLOAD[:-1] + b"Z")
     code, failed = run(command="verify", backup_id=body["backupId"])
     assert (code, failed["status"]) == (cli.EXIT_REFUSED, "failed")
     assert _off_site_rows(app_sessionmaker, tenant)[0][2] is False
     assert OFF_SITE_BLOCKER in _blockers(app_sessionmaker, tenant)
 
-    code, missing = cli.run(_args(tenant, remote, copy, domains_file, **record))  # no DSN
+    code, missing = cli.run(_args(tenant, domains_file, **record))  # no DSN
     assert (code, missing["status"]) == (cli.EXIT_UNAVAILABLE, "unavailable")
-    code, _ = cli.run(_args("not-a-uuid", remote, copy, domains_file, **record), engine=app_engine)
+    code, _ = cli.run(_args("not-a-uuid", domains_file, **record), engine=app_engine)
     assert code == cli.EXIT_UNAVAILABLE
     bad_map = tmp_path / "bad.json"
     bad_map.write_text("{}", encoding="utf-8")
-    code, bad = cli.run(_args(tenant, remote, copy, bad_map, **record), engine=app_engine)
+    code, bad = cli.run(_args(tenant, bad_map, **record), engine=app_engine)
     assert (code, bad["status"]) == (cli.EXIT_UNAVAILABLE, "unavailable")
     assert len(_off_site_rows(app_sessionmaker, tenant)) == 1

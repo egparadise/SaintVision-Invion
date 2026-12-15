@@ -132,6 +132,24 @@ def new_id(kind: str) -> str:
     return f"{prefix}_{new_ulid()}"
 
 
+def derived_id(kind: str, *, time_of: str, entropy: bytes) -> str:
+    """Return a deterministic ``prefix_ULID`` for a known kind.
+
+    The timestamp part is copied from ``time_of`` (an existing ID), and the 80
+    random bits are the first ten bytes of ``entropy``. For identities that must
+    be recomputable from what they are derived from -- the same inputs always
+    give the same ID, and a different input never matches it by accident.
+    """
+    try:
+        prefix = PREFIXES[kind]
+    except KeyError:
+        raise ValueError(f"unknown entity kind: {kind}") from None
+    _source_prefix, ulid = parse_id(time_of)
+    if len(entropy) < 10:
+        raise ValueError("derived IDs need at least 80 bits of entropy")
+    return f"{prefix}_{ulid[:10]}{_encode_crockford(int.from_bytes(entropy[:10], 'big'), 16)}"
+
+
 def parse_id(value: str) -> tuple[str, str]:
     """Split ``prefix_ULID`` into its parts, validating both."""
     if not isinstance(value, str) or value.count("_") != 1:
@@ -166,6 +184,17 @@ def ulid_timestamp_ms(value: str) -> int:
     for char in ulid[:10]:
         ts = (ts << 5) | _CROCKFORD_INDEX[char]
     return ts
+
+
+def ulid_entropy(value: str) -> bytes:
+    """Return the 80 random bits of a ULID or prefixed ID as ten bytes."""
+    ulid = value.split("_", 1)[1] if "_" in value else value
+    if not _ULID_RE.match(ulid):
+        raise ValueError("not a ULID")
+    bits = 0
+    for char in ulid[10:]:
+        bits = (bits << 5) | _CROCKFORD_INDEX[char]
+    return bits.to_bytes(10, "big")
 
 
 def new_tenant_id() -> uuid.UUID:

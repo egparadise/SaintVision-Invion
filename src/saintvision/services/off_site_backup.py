@@ -7,44 +7,56 @@
 by hand would turn an operator's declaration into the evidence. This module
 never does that.
 
+**Where the bytes are read is not an input.** An operator-approved
+:class:`FailureDomains` map lists, per failure domain, *mounts*: a
+``locationPrefix`` and the directory (``readRoot``) where objects under that
+prefix are readable on this worker. A copy's ``location_ref`` resolves through
+that map to exactly one object path, both when it is recorded and every time it
+is re-verified, so a re-read is always of the object the record names -- never
+of some other file in the same root.
+
 A copy is recorded only after all of these hold:
 
 * the **source** is an existing backup in this tenant that is already
-  ``verified``, with a stored SHA-256 and a non-zero recorded size, still inside
-  its retention window. Its identity and integrity evidence is the anchor; an
-  unverified or unsized source is "evidence absent" and is refused.
-* the source and the copy belong to two **different, approved failure domains**
-  (:class:`FailureDomains`, an operator-approved map). The source domain is
-  resolved from the source's ``location_ref``; the target domain from the
-  requested ``location_ref``. Either one unresolved, or both the same, is a
-  refusal. The read root must be one of the target domain's roots, and the copy
-  must not lie inside a source-domain root or on the same device as one that
-  this worker can see. A location string alone is not a failure domain: the
-  bytes this process reads have to come from the target domain's storage.
-  (Physical separation of the approved domains is operational evidence outside
-  this module; the map's digest is recorded so a reviewer can see which map
-  was trusted.)
-* a trusted worker read the **copy's actual bytes** through that pinned
-  :class:`~saintvision.storage.readroot.ReadRoot`, using
-  :func:`saintvision.services.verification.hash_file` (two agreeing chunked
-  reads). The size and digest it observed equal the source's.
+  ``verified``, with a stored SHA-256 and a non-zero recorded size, inside its
+  retention window, and not itself an off-site copy;
+* the source's and the copy's locations resolve to two **different approved
+  domains**; the copy's object is not inside a source-domain root, and not on
+  the same device as a source-domain root this worker can see (physical
+  separation of approved domains is operational evidence outside this module;
+  the map's digest is recorded);
+* this process read the **copy object's bytes** (two agreeing chunked reads
+  through a pinned :class:`~saintvision.storage.readroot.ReadRoot`) and they
+  equal the source's recorded size and digest.
 
-**The copy row carries its source's binding.** It takes the source's ``kind``
-and ``started_at`` (when the backup it holds was taken), so the binding is
-readable from the row itself -- the application role can write audit events
-but not read them back (0047). A retry is a replay only when the existing row
-at that location has exactly that binding; a different source with the same
-bytes is a conflict, so a replay can never answer with a source the stored
-audit event does not name.
+**The copy is bound to its exact source by its identity.** Its ``backup_id`` is
+derived from ``(tenant, source backup_id, location_ref)`` -- the source ULID's
+timestamp, 48 bits of a SHA-256 over those three, and a 32-bit tag over
+(tenant, location, those 48 bits) -- so the binding is persistent, enforced by
+the primary key, checkable by anyone holding a candidate source ID, and a
+derived identity is recognisable as one without knowing its source. A retry is a replay only when the record at that location
+*is* the ID derived from the request's source. Another source with identical
+bytes, started_at and location derives another ID and is refused, so a
+response can never name a source that the stored record and its audit event do
+not. (The application role cannot read audit events back -- 0047 -- which is
+why the binding lives in the row's identity.)
+
+**Rows written before this binding existed** carry a random ``backup_id``. A
+retry links one only on trusted evidence: the row does not carry a derived
+identity (which would already name a source), the requested source is the
+*only* verified, non-off-site backup in the tenant with that digest, size and
+kind, and the object's bytes are re-read and match. The
+link writes a derived row and demotes the old one (``verified=false``, history
+kept), with an audit event naming both. Anything ambiguous is refused rather
+than guessed; the remedy is to record a fresh copy at a new location.
 
 **Re-verification failures are committed.** :func:`reverify_off_site_copy`
-returns a result instead of raising for a trusted failed observation (the
-bytes differ, or the file is absent inside its authorised root). That outcome
-demotes the copy to ``verified=false`` -- keeping its recorded digest and the
-time it was last verified -- and appends an audit event, so readiness stops
-counting it. A later matching re-read promotes it again. An observation that
-says nothing about the copy (unsafe path, outside the root, unreadable, changed
-during the read) raises and writes nothing.
+returns a result for a trusted failed observation (the object's bytes or size
+differ, or it is absent inside its root): the copy is demoted -- digest and the
+last ``verified_at`` kept -- with an audit event, so readiness stops counting it.
+A later matching read promotes it again. An observation that says nothing about
+the object (unsafe path, unreadable, changed during the read) raises and writes
+nothing.
 """
 
 from __future__ import annotations
@@ -62,7 +74,7 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from ..db.models import BackupRecord
-from ..ids import new_id
+from ..ids import derived_id, ulid_entropy
 from ..storage.readroot import ReadRoot
 from . import audit as audit_service
 from . import verification
@@ -74,32 +86,83 @@ AUDIT_REVERIFIED: Final[str] = "backup.off_site_copy_reverified"
 AUDIT_REVERIFY_FAILED: Final[str] = "backup.off_site_copy_reverify_failed"
 #: Kept for callers of the first revision.
 AUDIT_ACTION: Final[str] = AUDIT_RECORDED
-DOMAINS_SCHEMA: Final[str] = "inv-off-site-failure-domains:1"
+DOMAINS_SCHEMA: Final[str] = "inv-off-site-failure-domains:2"
 LOCK_NAMESPACE: Final[str] = "saintvision.backup.off_site_location.v1"
+COPY_ID_NAMESPACE: Final[str] = "saintvision.backup.off_site_copy_id.v1"
+COPY_ID_TAG_NAMESPACE: Final[str] = "saintvision.backup.off_site_copy_id_tag.v1"
 MAX_LOCATION_REF: Final[int] = 1024
 MAX_TEXT: Final[int] = 512
 MIN_RETENTION_DAYS: Final[int] = 1
 MAX_RETENTION_DAYS: Final[int] = 3650
-#: ``hash_file`` refusals that are a trusted observation *about the copy*: the
-#: authorised root was opened and the file is not there. Everything else it can
-#: refuse with (unsafe path, outside the root, unreadable, changed during the
-#: read) says nothing reliable about the copy and must not demote it.
+#: The one ``hash_file`` refusal that is a trusted observation *about the
+#: object*: its root was opened and the object is not there.
 _ABSENT_COPY: Final[str] = "the file does not exist"
+_FORBIDDEN_SEGMENT_CHARS: Final[str] = "\\:\x00"
+
+
+# ------------------------------------------------------------------- identity
+
+
+def copy_backup_id(tenant_id: uuid.UUID, source_backup_id: str, location_ref: str) -> str:
+    """The backup_id an off-site copy of ``source_backup_id`` at ``location_ref`` has."""
+    material = "\x1f".join([COPY_ID_NAMESPACE, str(tenant_id), source_backup_id, location_ref])
+    binding = hashlib.sha256(material.encode("utf-8")).digest()[:6]
+    return derived_id(
+        "backup",
+        time_of=source_backup_id,
+        entropy=binding + _copy_id_tag(tenant_id, location_ref, binding),
+    )
+
+
+def _copy_id_tag(tenant_id: uuid.UUID, location_ref: str, binding: bytes) -> bytes:
+    material = "\x1f".join([COPY_ID_TAG_NAMESPACE, str(tenant_id), location_ref]).encode("utf-8")
+    return hashlib.sha256(material + b"\x1f" + binding).digest()[:4]
+
+
+def is_copy_backup_id(tenant_id: uuid.UUID, location_ref: str, backup_id: str) -> bool:
+    """Whether ``backup_id`` is *some* source's derived copy identity at this location.
+
+    Checkable without knowing which source: the last 32 bits of the ID's entropy
+    are a tag over (tenant, location, the first 48 bits). A random ID matches
+    by accident with probability 2^-32. This is what keeps a derived row whose
+    source has since disappeared from ever being taken for a pre-binding row.
+    """
+    try:
+        entropy = ulid_entropy(backup_id)
+    except ValueError:
+        return False
+    return entropy[6:] == _copy_id_tag(tenant_id, location_ref, entropy[:6])
 
 
 # ----------------------------------------------------------------- failure domains
 
 
 @dataclass(frozen=True, slots=True)
+class Mount:
+    location_prefix: str
+    read_root: Path | None
+
+
+@dataclass(frozen=True, slots=True)
 class FailureDomain:
     domain_id: str
-    location_prefixes: tuple[str, ...]
-    read_roots: tuple[Path, ...]
+    mounts: tuple[Mount, ...]
+
+    @property
+    def read_roots(self) -> tuple[Path, ...]:
+        return tuple(m.read_root for m in self.mounts if m.read_root is not None)
+
+
+@dataclass(frozen=True, slots=True)
+class ResolvedObject:
+    domain: FailureDomain
+    read_root: Path
+    path: Path
 
 
 @dataclass(frozen=True, slots=True)
 class FailureDomains:
-    """An operator-approved map of failure domains. Parsed strictly; refuses ambiguity."""
+    """An operator-approved map of failure domains and their mounts. Parsed strictly."""
 
     domains: tuple[FailureDomain, ...]
     sha256: str
@@ -108,53 +171,72 @@ class FailureDomains:
     def from_document(cls, document: Mapping[str, Any]) -> "FailureDomains":
         if not isinstance(document, Mapping) or document.get("schemaVersion") != DOMAINS_SCHEMA:
             raise VerificationFailed(f"failure domains must declare schemaVersion {DOMAINS_SCHEMA}")
+        if set(document) - {"schemaVersion", "domains"}:
+            raise VerificationFailed("failure domains carry unknown fields")
         raw = document.get("domains")
         if not isinstance(raw, list) or len(raw) < 2:
             raise VerificationFailed("failure domains must list at least two domains")
         domains: list[FailureDomain] = []
-        seen_ids: set[str] = set()
-        all_prefixes: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        prefixes: list[tuple[str, str]] = []
         for entry in raw:
-            if not isinstance(entry, Mapping) or set(entry) - {"id", "locationPrefixes", "readRoots"}:
+            if not isinstance(entry, Mapping) or set(entry) != {"id", "mounts"}:
                 raise VerificationFailed("a failure domain has unknown or missing fields")
-            domain_id = _clean_text(entry.get("id"), name="failure domain id", limit=128)
-            if domain_id in seen_ids:
+            domain_id = _clean_text(entry["id"], name="failure domain id", limit=128)
+            if domain_id in seen:
                 raise VerificationFailed(f"failure domain {domain_id!r} is listed twice")
-            seen_ids.add(domain_id)
-            prefixes = entry.get("locationPrefixes")
-            roots = entry.get("readRoots", [])
-            if not isinstance(prefixes, list) or not prefixes:
-                raise VerificationFailed(f"failure domain {domain_id!r} has no location prefixes")
-            if not isinstance(roots, list):
-                raise VerificationFailed(f"failure domain {domain_id!r} readRoots must be a list")
-            clean_prefixes = tuple(
-                _clean_text(p, name="location prefix", limit=MAX_LOCATION_REF) for p in prefixes
-            )
-            clean_roots: list[Path] = []
-            for root in roots:
-                path = Path(_clean_text(root, name="read root", limit=MAX_LOCATION_REF))
-                if not path.is_absolute():
-                    raise VerificationFailed(f"failure domain {domain_id!r} read root is not absolute")
-                clean_roots.append(path)
-            all_prefixes.extend((p, domain_id) for p in clean_prefixes)
-            domains.append(FailureDomain(domain_id, clean_prefixes, tuple(clean_roots)))
-        for prefix, owner in all_prefixes:
-            for other, other_owner in all_prefixes:
-                if owner != other_owner and (prefix.startswith(other) or other.startswith(prefix)):
-                    raise VerificationFailed(
-                        f"location prefixes of {owner!r} and {other_owner!r} overlap"
-                    )
+            seen.add(domain_id)
+            raw_mounts = entry["mounts"]
+            if not isinstance(raw_mounts, list) or not raw_mounts:
+                raise VerificationFailed(f"failure domain {domain_id!r} has no mounts")
+            mounts: list[Mount] = []
+            for mount in raw_mounts:
+                if not isinstance(mount, Mapping) or not {"locationPrefix"} <= set(mount) <= {
+                    "locationPrefix",
+                    "readRoot",
+                }:
+                    raise VerificationFailed(f"a mount of {domain_id!r} has unknown or missing fields")
+                prefix = _clean_text(mount["locationPrefix"], name="location prefix", limit=MAX_LOCATION_REF)
+                if not prefix.endswith("/"):
+                    raise VerificationFailed(f"location prefix {prefix!r} must end with '/'")
+                root = None
+                if mount.get("readRoot") is not None:
+                    root = Path(_clean_text(mount["readRoot"], name="read root", limit=MAX_LOCATION_REF))
+                    if not root.is_absolute():
+                        raise VerificationFailed(f"read root of {domain_id!r} is not absolute")
+                prefixes.append((prefix, domain_id))
+                mounts.append(Mount(prefix, root))
+            domains.append(FailureDomain(domain_id, tuple(mounts)))
+        for index, (prefix, owner) in enumerate(prefixes):
+            for other, _other_owner in prefixes[index + 1 :]:
+                if prefix.startswith(other) or other.startswith(prefix):
+                    raise VerificationFailed(f"location prefixes {prefix!r} and {other!r} overlap")
         canonical = json.dumps(document, sort_keys=True, separators=(",", ":"))
         return cls(tuple(domains), hashlib.sha256(canonical.encode("utf-8")).hexdigest())
 
-    def for_location(self, location_ref: str) -> FailureDomain | None:
+    def domain_of(self, location_ref: str) -> FailureDomain | None:
         matches = [
-            d for d in self.domains if any(location_ref.startswith(p) for p in d.location_prefixes)
+            d for d in self.domains for m in d.mounts if location_ref.startswith(m.location_prefix)
         ]
         return matches[0] if len(matches) == 1 else None
 
-    def get(self, domain_id: str) -> FailureDomain | None:
-        return next((d for d in self.domains if d.domain_id == domain_id), None)
+    def resolve(self, location_ref: str) -> ResolvedObject:
+        """The one object path a location names on this worker, or a refusal."""
+        for domain in self.domains:
+            for mount in domain.mounts:
+                if not location_ref.startswith(mount.location_prefix):
+                    continue
+                if mount.read_root is None:
+                    raise VerificationFailed("that location's mount is not readable on this worker")
+                rest = location_ref[len(mount.location_prefix) :]
+                parts = rest.split("/")
+                if not rest or any(
+                    p in ("", ".", "..") or any(c in p for c in _FORBIDDEN_SEGMENT_CHARS)
+                    for p in parts
+                ):
+                    raise VerificationFailed("location_ref does not name an object under its mount")
+                return ResolvedObject(domain, mount.read_root, mount.read_root.joinpath(*parts))
+        raise VerificationFailed("the copy's failure domain is not an approved domain")
 
 
 def _resolved(path: Path) -> Path:
@@ -181,43 +263,44 @@ def _device_of(path: Path) -> int | None:
 
 
 def _separate_domains(
-    domains: FailureDomains,
-    *,
-    source_location: str,
-    target_location: str,
-    allowed_root: ReadRoot,
-    copy_path: Path,
-) -> tuple[FailureDomain, FailureDomain, dict[str, Any]]:
-    source_domain = domains.for_location(source_location)
+    domains: FailureDomains, *, source_location: str, target_location: str
+) -> tuple[ResolvedObject, dict[str, Any]]:
+    source_domain = domains.domain_of(source_location)
     if source_domain is None:
         raise VerificationFailed("the source's failure domain is not an approved domain")
-    target_domain = domains.for_location(target_location)
-    if target_domain is None:
+    if domains.domain_of(target_location) is None:
         raise VerificationFailed("the copy's failure domain is not an approved domain")
-    if source_domain.domain_id == target_domain.domain_id:
+    target = domains.resolve(target_location)
+    if source_domain.domain_id == target.domain.domain_id:
         raise VerificationFailed("the copy is in the same failure domain as its source")
-    if not any(_resolved(Path(allowed_root.path)) == _resolved(r) for r in target_domain.read_roots):
-        raise VerificationFailed("the read root is not one of the target domain's roots")
     for root in source_domain.read_roots:
-        if _within(copy_path, root) or _within(Path(allowed_root.path), root):
+        if _within(target.path, root) or _within(target.read_root, root):
             raise VerificationFailed("the copy is read from the source's failure domain")
-    copy_device = _device_of(copy_path)
+    object_device = _device_of(target.path)
     compared: list[str] = []
     for root in source_domain.read_roots:
         source_device = _device_of(root)
         if source_device is None:
             continue
         compared.append(str(root))
-        if copy_device is not None and copy_device == source_device:
+        if object_device is not None and object_device == source_device:
             raise VerificationFailed("the copy is on the same device as its source's domain")
     facts = {
         "sourceDomainId": source_domain.domain_id,
-        "targetDomainId": target_domain.domain_id,
+        "targetDomainId": target.domain.domain_id,
         "failureDomainsSha256": domains.sha256,
         "sourceRootsDeviceCompared": compared,
         "scope": "approved-domain-map; physical separation is operational evidence elsewhere",
     }
-    return source_domain, target_domain, facts
+    return target, facts
+
+
+def _read_object(target: ResolvedObject, *, os_type: str) -> ByteObservation:
+    try:
+        root = ReadRoot(target.read_root)
+    except OSError:
+        raise VerificationFailed("the copy's read root is not available on this worker") from None
+    return verification.hash_file(target.path, allowed_root=root, os_type=os_type)
 
 
 # ------------------------------------------------------------------------ results
@@ -233,12 +316,16 @@ class OffSiteCopyResult:
     observation: ByteObservation
     source_domain_id: str
     target_domain_id: str
+    linked_legacy_backup_id: str | None = None
+    renewed: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         return {
             "backupId": self.backup_id,
             "sourceBackupId": self.source_backup_id,
             "replayed": self.replayed,
+            "renewed": self.renewed,
+            "linkedLegacyBackupId": self.linked_legacy_backup_id,
             "sourceDomainId": self.source_domain_id,
             "targetDomainId": self.target_domain_id,
             "observedSha256": self.observation.sha256,
@@ -324,17 +411,50 @@ def _locked_source(
         raise VerificationFailed(
             "source backup is outside its retention window", cause_ref=source_backup_id
         )
+    if source.off_site:
+        raise VerificationFailed(
+            "the source must be the backup itself, not another off-site copy",
+            cause_ref=source_backup_id,
+        )
     return source
 
 
-def _bound_to(row: BackupRecord, source: BackupRecord) -> bool:
-    """Whether an off-site row is a copy of exactly this source backup."""
-    return (
-        row.checksum_sha256 == source.checksum_sha256
-        and row.byte_size == source.byte_size
-        and row.kind == source.kind
-        and row.started_at == source.started_at
-    )
+def _legacy_link_allowed(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    row: BackupRecord,
+    source: BackupRecord,
+    location_ref: str,
+) -> bool:
+    """Whether a pre-binding row is provably a copy of ``source`` (never a guess).
+
+    A row carrying a derived copy identity is never pre-binding: it already
+    names its source, and since it is not this request's identity it names
+    another one -- even if that source has since been deleted. Otherwise the
+    candidates are every verified non-off-site backup in the tenant whose
+    content is indistinguishable from the row's, and the link is allowed only
+    when the request's source is the single candidate.
+    """
+    if is_copy_backup_id(tenant_id, location_ref, row.backup_id):
+        return False
+    if (row.checksum_sha256, row.byte_size, row.kind) != (
+        source.checksum_sha256,
+        source.byte_size,
+        source.kind,
+    ):
+        return False
+    candidates = session.scalars(
+        select(BackupRecord).where(
+            BackupRecord.tenant_id == tenant_id,
+            BackupRecord.off_site.is_(False),
+            BackupRecord.verified.is_(True),
+            BackupRecord.checksum_sha256 == source.checksum_sha256,
+            BackupRecord.byte_size == source.byte_size,
+            BackupRecord.kind == source.kind,
+        )
+    ).all()
+    return [c.backup_id for c in candidates] == [source.backup_id]
 
 
 # ------------------------------------------------------------------------- record
@@ -345,8 +465,6 @@ def record_off_site_copy(
     *,
     tenant_id: uuid.UUID,
     source_backup_id: str,
-    copy_path: str | os.PathLike[str],
-    allowed_root: ReadRoot,
     location_ref: str,
     domains: FailureDomains,
     actor_id: str,
@@ -360,8 +478,6 @@ def record_off_site_copy(
     :class:`VerificationFailed` before any row is written, so a caller that
     rolls back on error leaves the catalogue exactly as it was.
     """
-    if not isinstance(allowed_root, ReadRoot):
-        raise VerificationFailed("an authorized read root is required")
     if not isinstance(domains, FailureDomains):
         raise VerificationFailed("an approved failure-domain map is required")
     if type(retention_days) is not int or not (
@@ -372,7 +488,6 @@ def record_off_site_copy(
         )
     ref = _location_ref(location_ref)
     actor = _clean_text(actor_id, name="actor_id", limit=MAX_TEXT)
-    copy = Path(copy_path)
 
     _lock_location(session, tenant_id=tenant_id, location_ref=ref)
     source = _locked_source(
@@ -382,18 +497,10 @@ def record_off_site_copy(
         raise VerificationFailed(
             "the copy must live somewhere other than its source", cause_ref=source_backup_id
         )
-    if source.off_site:
-        raise VerificationFailed(
-            "the source must be the backup itself, not another off-site copy",
-            cause_ref=source_backup_id,
-        )
-    source_domain, target_domain, domain_facts = _separate_domains(
-        domains,
-        source_location=source.location_ref,
-        target_location=ref,
-        allowed_root=allowed_root,
-        copy_path=copy,
+    target, domain_facts = _separate_domains(
+        domains, source_location=source.location_ref, target_location=ref
     )
+    expected_id = copy_backup_id(tenant_id, source_backup_id, ref)
 
     existing = session.scalars(
         select(BackupRecord)
@@ -402,25 +509,34 @@ def record_off_site_copy(
             BackupRecord.off_site.is_(True),
             BackupRecord.location_ref == ref,
         )
-        .order_by(BackupRecord.started_at)
+        .order_by(BackupRecord.backup_id)
         .with_for_update()
     ).all()
+    bound: BackupRecord | None = None
+    legacy: BackupRecord | None = None
     for row in existing:
         if row.checksum_sha256 != source.checksum_sha256:
             raise VerificationFailed(
                 "that off-site location already records different bytes",
                 cause_ref=row.backup_id,
             )
-        if not _bound_to(row, source):
-            # Same bytes, another backup. Replaying would answer with this
-            # request's source while the stored record names the other one.
+        if row.backup_id == expected_id:
+            bound = row
+        elif not row.verified:
+            continue  # demoted or superseded: no current claim to contradict
+        elif legacy is None and _legacy_link_allowed(
+            session, tenant_id=tenant_id, row=row, source=source, location_ref=ref
+        ):
+            legacy = row
+        else:
             raise VerificationFailed(
-                "that off-site location is already recorded as a copy of another backup",
+                "that off-site location is already recorded as a copy of another backup, "
+                "or of one that cannot be told apart from it",
                 cause_ref=row.backup_id,
             )
 
-    # The bytes, read by this process. Nothing above is evidence of the copy.
-    observation = verification.hash_file(copy, allowed_root=allowed_root, os_type=os_type)
+    # The bytes, read by this process from the object the location names.
+    observation = _read_object(target, os_type=os_type)
     if observation.byte_size != source.byte_size:
         raise VerificationFailed(
             "the off-site copy is a different size than its source",
@@ -435,25 +551,50 @@ def record_off_site_copy(
             observedSha256=observation.sha256,
         )
 
-    for row in existing:
-        if row.retention_until is not None and row.retention_until <= now:
-            continue
-        if not row.verified:
+    result = dict(
+        source_backup_id=source_backup_id,
+        observation=observation,
+        source_domain_id=domain_facts["sourceDomainId"],
+        target_domain_id=domain_facts["targetDomainId"],
+    )
+    detail: dict[str, Any] = {
+        "sourceBackupId": source_backup_id,
+        "sourceLocationRef": source.location_ref,
+        "locationRef": ref,
+        "objectPath": str(target.path),
+        "observedSha256": observation.sha256,
+        "observedBytes": observation.byte_size,
+        "identity": "copy_backup_id(tenant, sourceBackupId, locationRef)",
+        **domain_facts,
+    }
+    if bound is not None:
+        if not bound.verified:
             raise VerificationFailed(
                 "that copy's last re-verification failed; re-verify the existing record",
-                cause_ref=row.backup_id,
+                cause_ref=bound.backup_id,
             )
-        return OffSiteCopyResult(
-            backup_id=row.backup_id,
-            source_backup_id=source_backup_id,
-            replayed=True,
-            observation=observation,
-            source_domain_id=source_domain.domain_id,
-            target_domain_id=target_domain.domain_id,
+        if bound.retention_until is None or bound.retention_until > now:
+            if legacy is not None:
+                # Already linked once; an undemoted pre-binding twin is a contradiction.
+                raise VerificationFailed(
+                    "the location holds two current records", cause_ref=legacy.backup_id
+                )
+            return OffSiteCopyResult(backup_id=bound.backup_id, replayed=True, **result)
+        # Expired: the same copy, re-read now, starts a new retention window.
+        bound.retention_until = now + dt.timedelta(days=retention_days)
+        verify_backup(
+            session,
+            tenant_id=tenant_id,
+            backup_id=bound.backup_id,
+            checksum_sha256=observation.sha256,
+            now=now,
         )
+        _audit(session, actor=actor, action=AUDIT_RECORDED, outcome="allow", tenant_id=tenant_id,
+               backup_id=bound.backup_id, now=now, detail={**detail, "renewed": True})
+        return OffSiteCopyResult(backup_id=bound.backup_id, replayed=False, renewed=True, **result)
 
     row = BackupRecord(
-        backup_id=new_id("backup"),
+        backup_id=expected_id,
         tenant_id=tenant_id,
         kind=source.kind,
         location_ref=ref,
@@ -462,39 +603,42 @@ def record_off_site_copy(
         checksum_sha256=observation.sha256,
         verified=True,
         verified_at=now,
-        # When the backup this copy holds was taken: the binding to its source.
         started_at=source.started_at,
         completed_at=now,
         retention_until=now + dt.timedelta(days=retention_days),
     )
     session.add(row)
+    if legacy is not None:
+        # Superseded, not deleted: its history stays; only the bound row counts.
+        legacy.verified = False
+        detail["linkedLegacyBackupId"] = legacy.backup_id
+        detail["linkEvidence"] = (
+            "the only verified non-off-site backup in the tenant with this digest, size and "
+            "kind; not another candidate's derived identity; object bytes re-read"
+        )
     session.flush()
+    _audit(session, actor=actor, action=AUDIT_RECORDED, outcome="allow", tenant_id=tenant_id,
+           backup_id=row.backup_id, now=now, detail=detail)
+    return OffSiteCopyResult(
+        backup_id=row.backup_id,
+        replayed=False,
+        linked_legacy_backup_id=legacy.backup_id if legacy is not None else None,
+        **result,
+    )
+
+
+def _audit(session, *, actor, action, outcome, tenant_id, backup_id, now, detail) -> None:
     audit_service.record_event(
         session,
         now=now,
         actor_type="user",
         actor_id=actor,
-        action=AUDIT_RECORDED,
-        outcome="allow",
+        action=action,
+        outcome=outcome,
         tenant_id=tenant_id,
         target_type="backup_record",
-        target_id=row.backup_id,
-        detail={
-            "sourceBackupId": source_backup_id,
-            "sourceLocationRef": source.location_ref,
-            "locationRef": ref,
-            "observedSha256": observation.sha256,
-            "observedBytes": observation.byte_size,
-            **domain_facts,
-        },
-    )
-    return OffSiteCopyResult(
-        backup_id=row.backup_id,
-        source_backup_id=source_backup_id,
-        replayed=False,
-        observation=observation,
-        source_domain_id=source_domain.domain_id,
-        target_domain_id=target_domain.domain_id,
+        target_id=backup_id,
+        detail=detail,
     )
 
 
@@ -506,23 +650,21 @@ def reverify_off_site_copy(
     *,
     tenant_id: uuid.UUID,
     backup_id: str,
-    copy_path: str | os.PathLike[str],
-    allowed_root: ReadRoot,
+    domains: FailureDomains,
     actor_id: str,
     now: dt.datetime,
-    domains: FailureDomains | None = None,
     os_type: str = "linux",
 ) -> ReverifyResult:
-    """Re-read a recorded off-site copy against its stored digest and size.
+    """Re-read the object a recorded off-site copy names, against its stored digest.
 
-    A trusted failed observation is *returned* and written in this transaction:
-    the copy is demoted (``verified=false``, digest and last ``verified_at``
-    kept) and an audit event records what was seen. The caller must commit it.
-    A matching read promotes the copy again. Anything that is not an
-    observation of the copy raises and writes nothing.
+    The object path comes from the record's own ``location_ref`` through the
+    approved map; there is no path argument to point elsewhere. A trusted failed
+    observation is *returned* and written in this transaction (demotion plus an
+    audit event); the caller must commit it. A matching read promotes the copy
+    again. Anything that is not an observation of that object raises.
     """
-    if not isinstance(allowed_root, ReadRoot):
-        raise VerificationFailed("an authorized read root is required")
+    if not isinstance(domains, FailureDomains):
+        raise VerificationFailed("an approved failure-domain map is required")
     actor = _clean_text(actor_id, name="actor_id", limit=MAX_TEXT)
     row = session.scalars(
         select(BackupRecord)
@@ -536,18 +678,13 @@ def reverify_off_site_copy(
         raise VerificationFailed("that backup is not an off-site record", cause_ref=backup_id)
     if row.checksum_sha256 is None or not row.byte_size:
         raise VerificationFailed("off-site record has no stored digest", cause_ref=backup_id)
-    if domains is not None:
-        target = domains.for_location(row.location_ref)
-        if target is None or not any(
-            _resolved(Path(allowed_root.path)) == _resolved(r) for r in target.read_roots
-        ):
-            raise VerificationFailed("the read root is not one of the copy's domain roots")
+    target = domains.resolve(row.location_ref)
 
     observed_sha: str | None = None
     observed_bytes: int | None = None
     reason: str | None = None
     try:
-        observation = verification.hash_file(copy_path, allowed_root=allowed_root, os_type=os_type)
+        observation = _read_object(target, os_type=os_type)
     except VerificationFailed as refusal:
         if refusal.message != _ABSENT_COPY:
             raise
@@ -561,11 +698,13 @@ def reverify_off_site_copy(
 
     detail = {
         "locationRef": row.location_ref,
+        "objectPath": str(target.path),
         "recordedSha256": row.checksum_sha256,
         "recordedBytes": row.byte_size,
         "observedSha256": observed_sha,
         "observedBytes": observed_bytes,
         "lastVerifiedAt": row.verified_at.isoformat() if row.verified_at else None,
+        "failureDomainsSha256": domains.sha256,
     }
     if reason is None:
         verify_backup(
@@ -583,18 +722,8 @@ def reverify_off_site_copy(
         session.flush()
         action, outcome = AUDIT_REVERIFY_FAILED, "error"
         detail["reason"] = reason
-    audit_service.record_event(
-        session,
-        now=now,
-        actor_type="user",
-        actor_id=actor,
-        action=action,
-        outcome=outcome,
-        tenant_id=tenant_id,
-        target_type="backup_record",
-        target_id=backup_id,
-        detail=detail,
-    )
+    _audit(session, actor=actor, action=action, outcome=outcome, tenant_id=tenant_id,
+           backup_id=backup_id, now=now, detail=detail)
     return ReverifyResult(
         backup_id=backup_id,
         passed=reason is None,
