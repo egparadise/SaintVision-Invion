@@ -31,8 +31,9 @@ A copy is recorded only after all of these hold:
 
 **The copy is bound to its exact source by its identity.** Its ``backup_id`` is
 derived from ``(tenant, source backup_id, location_ref, target domain, resolved
-read root)`` -- the source ULID's timestamp, 48 bits of a SHA-256 over those,
-and a 32-bit tag over (tenant, location, those 48 bits) -- so the binding is
+object path, explicitly linked pre-binding record)`` -- the source ULID's
+timestamp, 48 bits of a SHA-256 over those, and a 32-bit tag over (tenant,
+location, those 48 bits) -- so the binding is
 persistent, enforced by the primary key, checkable by anyone holding a
 candidate source ID, pinned to the object the location resolved to, and a
 derived identity is recognisable as one without knowing its source. A retry is
@@ -114,15 +115,20 @@ def copy_backup_id(
     source_backup_id: str,
     location_ref: str,
     *,
-    domain_id: str,
-    read_root: str | os.PathLike[str],
+    target: "ResolvedObject",
+    linked_legacy_backup_id: str | None = None,
 ) -> str:
     """The backup_id an off-site copy of ``source_backup_id`` at ``location_ref`` has.
 
-    ``domain_id`` and ``read_root`` are the approved mapping the location
-    resolved through when the copy was read, so the identity also pins *which
-    object* the record is about: under a changed mapping it no longer
-    reproduces, and the record has to be bound again explicitly.
+    ``target`` is what the location resolved to when the copy was read: its
+    domain and the resolved object path (which, for a fixed location, already
+    reflects the mount prefix and read root). The identity therefore pins
+    *which object* the record is about. Under any change that resolves the
+    location to another object it no longer reproduces, and the record has to
+    be bound again explicitly; two mounts that resolve to the same file name
+    the same object and keep the identity. ``linked_legacy_backup_id`` is the
+    pre-binding record an operator explicitly linked, so the link is part of the
+    identity too and a later request naming another record cannot reproduce it.
     """
     material = "\x1f".join(
         [
@@ -130,8 +136,9 @@ def copy_backup_id(
             str(tenant_id),
             source_backup_id,
             location_ref,
-            domain_id,
-            str(_resolved(Path(read_root))),
+            target.domain.domain_id,
+            str(_resolved(target.path)),
+            linked_legacy_backup_id or "",
         ]
     )
     binding = hashlib.sha256(material.encode("utf-8")).digest()[:6]
@@ -184,6 +191,7 @@ class FailureDomain:
 @dataclass(frozen=True, slots=True)
 class ResolvedObject:
     domain: FailureDomain
+    mount_prefix: str
     read_root: Path
     path: Path
 
@@ -263,7 +271,9 @@ class FailureDomains:
                     for p in parts
                 ):
                     raise VerificationFailed("location_ref does not name an object under its mount")
-                return ResolvedObject(domain, mount.read_root, mount.read_root.joinpath(*parts))
+                return ResolvedObject(
+                    domain, mount.location_prefix, mount.read_root, mount.read_root.joinpath(*parts)
+                )
         raise VerificationFailed("the copy's failure domain is not an approved domain")
 
 
@@ -532,13 +542,10 @@ def record_off_site_copy(
     target, domain_facts = _separate_domains(
         domains, source_location=source.location_ref, target_location=ref
     )
-    expected_id = copy_backup_id(
-        tenant_id,
-        source_backup_id,
-        ref,
-        domain_id=target.domain.domain_id,
-        read_root=target.read_root,
-    )
+    def identity(linked: str | None) -> str:
+        return copy_backup_id(
+            tenant_id, source_backup_id, ref, target=target, linked_legacy_backup_id=linked
+        )
 
     existing = session.scalars(
         select(BackupRecord)
@@ -550,16 +557,35 @@ def record_off_site_copy(
         .order_by(BackupRecord.backup_id)
         .with_for_update()
     ).all()
-    bound: BackupRecord | None = None
-    legacy: BackupRecord | None = None
     for row in existing:
         if row.checksum_sha256 != source.checksum_sha256:
             raise VerificationFailed(
                 "that off-site location already records different bytes",
                 cause_ref=row.backup_id,
             )
-        if row.backup_id == expected_id:
+    # Identities this source and object can have here: unlinked, or linked to one
+    # of the pre-binding records at this location. Only the one the request asks
+    # for is a replay; another of them is this copy recorded under a different
+    # link, which the request contradicts.
+    pre_binding = [r for r in existing if not is_copy_backup_id(tenant_id, ref, r.backup_id)]
+    ours = {identity(None): None} | {identity(r.backup_id): r.backup_id for r in pre_binding}
+    if link_legacy_backup_id is None:
+        acceptable = set(ours)
+    else:
+        acceptable = {identity(link_legacy_backup_id)}
+    bound: BackupRecord | None = None
+    legacy: BackupRecord | None = None
+    for row in existing:
+        if row.backup_id in acceptable:
             bound = row
+        elif row.backup_id in ours:
+            linked = ours[row.backup_id]
+            raise VerificationFailed(
+                "this copy is already recorded "
+                + (f"as a link of {linked}" if linked else "without a link")
+                + "; the named pre-binding record is not the one it was bound to",
+                cause_ref=row.backup_id,
+            )
         elif not row.verified:
             continue  # demoted or superseded: no current claim to contradict
         elif is_copy_backup_id(tenant_id, ref, row.backup_id):
@@ -621,7 +647,11 @@ def record_off_site_copy(
         "observedSha256": observation.sha256,
         "observedBytes": observation.byte_size,
         "readRoot": str(_resolved(target.read_root)),
-        "identity": "copy_backup_id(tenant, sourceBackupId, locationRef, targetDomainId, readRoot)",
+        "mountPrefix": target.mount_prefix,
+        "identity": (
+            "copy_backup_id(tenant, sourceBackupId, locationRef, targetDomainId, objectPath, "
+            "linkedLegacyBackupId)"
+        ),
         **domain_facts,
     }
     if bound is not None:
@@ -636,7 +666,12 @@ def record_off_site_copy(
                 raise VerificationFailed(
                     "the location holds two current records", cause_ref=legacy.backup_id
                 )
-            return OffSiteCopyResult(backup_id=bound.backup_id, replayed=True, **result)
+            return OffSiteCopyResult(
+                backup_id=bound.backup_id,
+                replayed=True,
+                linked_legacy_backup_id=ours.get(bound.backup_id),
+                **result,
+            )
         # Expired: the same copy, re-read now, starts a new retention window.
         bound.retention_until = now + dt.timedelta(days=retention_days)
         verify_backup(
@@ -651,7 +686,7 @@ def record_off_site_copy(
         return OffSiteCopyResult(backup_id=bound.backup_id, replayed=False, renewed=True, **result)
 
     row = BackupRecord(
-        backup_id=expected_id,
+        backup_id=identity(legacy.backup_id if legacy is not None else None),
         tenant_id=tenant_id,
         kind=source.kind,
         location_ref=ref,
@@ -705,13 +740,25 @@ def _audit(session, *, actor, action, outcome, tenant_id, backup_id, now, detail
 
 def _bound_source(
     session: Session, *, tenant_id: uuid.UUID, row: BackupRecord, target: ResolvedObject
-) -> BackupRecord | None:
-    """The exact source a derived copy row names under the current mapping, if any.
+) -> tuple[BackupRecord, str | None] | None:
+    """The exact source (and explicit link, if any) a derived copy row names, if any.
 
     The identity is recomputed for every verified non-off-site backup with the
-    row's content; only the one it was derived from reproduces it, and only if
-    the location still resolves through the same domain and read root.
+    row's content, unlinked and linked to each pre-binding record at the
+    location; only what it was derived from reproduces it, and only while the
+    location still resolves to the same object.
     """
+    pre_binding = [
+        r.backup_id
+        for r in session.scalars(
+            select(BackupRecord).where(
+                BackupRecord.tenant_id == tenant_id,
+                BackupRecord.off_site.is_(True),
+                BackupRecord.location_ref == row.location_ref,
+            )
+        )
+        if not is_copy_backup_id(tenant_id, row.location_ref, r.backup_id)
+    ]
     candidates = session.scalars(
         select(BackupRecord).where(
             BackupRecord.tenant_id == tenant_id,
@@ -723,15 +770,16 @@ def _bound_source(
         )
     ).all()
     for candidate in candidates:
-        derived = copy_backup_id(
-            tenant_id,
-            candidate.backup_id,
-            row.location_ref,
-            domain_id=target.domain.domain_id,
-            read_root=target.read_root,
-        )
-        if derived == row.backup_id:
-            return candidate
+        for linked in [None, *pre_binding]:
+            derived = copy_backup_id(
+                tenant_id,
+                candidate.backup_id,
+                row.location_ref,
+                target=target,
+                linked_legacy_backup_id=linked,
+            )
+            if derived == row.backup_id:
+                return candidate, linked
     return None
 
 
@@ -810,14 +858,16 @@ def reverify_off_site_copy(
         detail["objectPath"] = str(target.path)
         detail["readRoot"] = str(_resolved(target.read_root))
         if derived:
-            source = _bound_source(session, tenant_id=tenant_id, row=row, target=target)
-            if source is None:
+            binding = _bound_source(session, tenant_id=tenant_id, row=row, target=target)
+            if binding is None:
                 reason = (
                     "the record's identity no longer reproduces: its approved mapping "
                     "changed or its source is gone; record the copy again to rebind it"
                 )
             else:
+                source, linked = binding
                 detail["sourceBackupId"] = source.backup_id
+                detail["linkedLegacyBackupId"] = linked
                 try:
                     _target, facts = _separate_domains(
                         domains,
