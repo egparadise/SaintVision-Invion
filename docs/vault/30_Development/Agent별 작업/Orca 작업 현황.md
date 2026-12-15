@@ -1,20 +1,28 @@
 ---
 doc_id: "WORKBOARD-ORCA-001"
 title: "Orca 작업 현황"
-version: "1.0.6"
+version: "1.0.7"
 status: "review"
 author: "Codex"
-updated: "2026-11-04T17:21:44+09:00"
+updated: "2026-12-15T16:49:03+09:00"
 source_of_truth: "Git"
 ---
 
 # Orca 작업 현황
 
+## 2026-12-15 VF-CL attestation 현행화
+
+- task `task_b29a5622386a`, base `c94a968c`, evidence candidate `07288420801c1f070ec1af8cdf32731b38d62c1f`, worker Kimi.
+- 한 일: 세 실패 로그를 대조하고 정식 S12 workflow_dispatch·OIDC attestation으로 만료 Evidence를 갱신했다. 날짜만 고치거나 만료 검사를 완화하지 않았다.
+- 확인한 것: run `49489620860`의 signature·repository·workflow·ref·head·receipt bytes가 독립 `VERIFIED`다. 새 artifact `16855371196`, expiry 2027-01-14, 음성 head 거부, shape accepted, registry focused 215 passed다.
+- 다음 행동: 같은 후보 SHA의 Backend `49491239076`·Core `49491244767` 결과를 확인하고 reviewer에게 인계한다. 운영 인수·공유 브랜치 직접 변경은 하지 않는다.
+- 상세 정본: [[2026-12-15_16-49-03_KST_VFCL-RENEWAL_Kimi_검증보고]].
+
 현재 관리 owner는 **Codex root(Orca 관리 역할 대행)**, 독립 reviewer는 Claude다. 별도 Orca 제품 구현 Agent가 동작했다고 주장하지 않는다. Run `run_e57ecd84a7bc`, 부모 카드 SUPERVISION-20261104.
 
 | 관리 범위 | 현재 확인·다음 담당 |
 |---|---|
-| OR-01 진행·인계 | Index v1.0.389 기준. 각 Agent 결과의 실제 수신을 집계 중. 상세 증거는 아래 부모 History 한 곳에 둔다. |
+| OR-01 진행·인계 | Index v1.0.390 기준. 각 Agent 결과의 실제 수신을 집계 중. 상세 증거는 아래 부모 History 한 곳에 둔다. |
 | OR-02 소스·PR | 전체 OPEN234 source 감사와 legacy13 분류 완료. train79/PR405는 정상 착지. 원래 card owner를 바꾸지 않았다. |
 | OR-03 CI | 현재 필수 hosted lane 실행은 가능하다. 과거 계정 제한은 역사로 보존하며 전역 결제/한도를 변경하지 않았다. |
 | OR-04 운영 인수 | 원래48-task2 done/4 blocked/42 planned/0 ready. 입력 차단과 실제 인수를 source CI 성공과 구분한다. |
