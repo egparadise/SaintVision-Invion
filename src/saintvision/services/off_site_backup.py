@@ -30,33 +30,39 @@ A copy is recorded only after all of these hold:
   equal the source's recorded size and digest.
 
 **The copy is bound to its exact source by its identity.** Its ``backup_id`` is
-derived from ``(tenant, source backup_id, location_ref)`` -- the source ULID's
-timestamp, 48 bits of a SHA-256 over those three, and a 32-bit tag over
-(tenant, location, those 48 bits) -- so the binding is persistent, enforced by
-the primary key, checkable by anyone holding a candidate source ID, and a
-derived identity is recognisable as one without knowing its source. A retry is a replay only when the record at that location
-*is* the ID derived from the request's source. Another source with identical
+derived from ``(tenant, source backup_id, location_ref, target domain, resolved
+read root)`` -- the source ULID's timestamp, 48 bits of a SHA-256 over those,
+and a 32-bit tag over (tenant, location, those 48 bits) -- so the binding is
+persistent, enforced by the primary key, checkable by anyone holding a
+candidate source ID, pinned to the object the location resolved to, and a
+derived identity is recognisable as one without knowing its source. A retry is
+a replay only when the record at that location *is* the ID derived from the
+request's source under the same mapping. Another source with identical
 bytes, started_at and location derives another ID and is refused, so a
 response can never name a source that the stored record and its audit event do
 not. (The application role cannot read audit events back -- 0047 -- which is
 why the binding lives in the row's identity.)
 
-**Rows written before this binding existed** carry a random ``backup_id``. A
-retry links one only on trusted evidence: the row does not carry a derived
-identity (which would already name a source), the requested source is the
-*only* verified, non-off-site backup in the tenant with that digest, size and
-kind, and the object's bytes are re-read and match. The
-link writes a derived row and demotes the old one (``verified=false``, history
-kept), with an audit event naming both. Anything ambiguous is refused rather
-than guessed; the remedy is to record a fresh copy at a new location.
+**Rows written before this binding existed** carry a random ``backup_id``, and
+the catalogue cannot say which backup they copied: the source is named only in
+an audit event this role cannot read, and a unique matching backup today does
+not prove which one it was then. So such a row is never linked automatically.
+A record request links it only when the operator names it
+(``link_legacy_backup_id``) -- an explicit, audited assertion -- and the row
+carries no derived identity, the requested source is the only verified
+non-off-site backup in the tenant with that content, and the object's bytes
+are re-read and match. The link writes the derived row and demotes the old one
+(history kept). Such a row is never promoted by re-verification.
 
-**Re-verification failures are committed.** :func:`reverify_off_site_copy`
-returns a result for a trusted failed observation (the object's bytes or size
-differ, or it is absent inside its root): the copy is demoted -- digest and the
-last ``verified_at`` kept -- with an audit event, so readiness stops counting it.
-A later matching read promotes it again. An observation that says nothing about
-the object (unsafe path, unreadable, changed during the read) raises and writes
-nothing.
+**Re-verification applies the recording rules again, under the map in force
+now.** The record's identity must still reproduce from an existing source and
+the location's current domain and read root, the domains must still be
+separate, and the object must hash to its stored digest. Any failure is
+committed -- the copy is demoted (digest and the last ``verified_at`` kept) with
+an audit event, and a failed read of the object demotes every current record
+of it at that location -- so readiness stops counting it; re-recording binds it
+again. An observation that says nothing about the object (unsafe path,
+unreadable, changed during the read) raises and writes nothing.
 """
 
 from __future__ import annotations
@@ -103,9 +109,31 @@ _FORBIDDEN_SEGMENT_CHARS: Final[str] = "\\:\x00"
 # ------------------------------------------------------------------- identity
 
 
-def copy_backup_id(tenant_id: uuid.UUID, source_backup_id: str, location_ref: str) -> str:
-    """The backup_id an off-site copy of ``source_backup_id`` at ``location_ref`` has."""
-    material = "\x1f".join([COPY_ID_NAMESPACE, str(tenant_id), source_backup_id, location_ref])
+def copy_backup_id(
+    tenant_id: uuid.UUID,
+    source_backup_id: str,
+    location_ref: str,
+    *,
+    domain_id: str,
+    read_root: str | os.PathLike[str],
+) -> str:
+    """The backup_id an off-site copy of ``source_backup_id`` at ``location_ref`` has.
+
+    ``domain_id`` and ``read_root`` are the approved mapping the location
+    resolved through when the copy was read, so the identity also pins *which
+    object* the record is about: under a changed mapping it no longer
+    reproduces, and the record has to be bound again explicitly.
+    """
+    material = "\x1f".join(
+        [
+            COPY_ID_NAMESPACE,
+            str(tenant_id),
+            source_backup_id,
+            location_ref,
+            domain_id,
+            str(_resolved(Path(read_root))),
+        ]
+    )
     binding = hashlib.sha256(material.encode("utf-8")).digest()[:6]
     return derived_id(
         "backup",
@@ -425,18 +453,21 @@ def _legacy_link_allowed(
     tenant_id: uuid.UUID,
     row: BackupRecord,
     source: BackupRecord,
-    location_ref: str,
+    link_legacy_backup_id: str | None,
 ) -> bool:
-    """Whether a pre-binding row is provably a copy of ``source`` (never a guess).
+    """Whether a pre-binding row may be linked to ``source`` -- only when asked by name.
 
-    A row carrying a derived copy identity is never pre-binding: it already
-    names its source, and since it is not this request's identity it names
-    another one -- even if that source has since been deleted. Otherwise the
-    candidates are every verified non-off-site backup in the tenant whose
-    content is indistinguishable from the row's, and the link is allowed only
-    when the request's source is the single candidate.
+    The catalogue cannot say which backup a pre-binding row was a copy of: its
+    source is named only in an audit event this role cannot read (0047), and a
+    unique matching backup *today* does not prove which one it was *then* (the
+    original may have been deleted). So a link is never automatic. It needs the
+    operator to name the row (``link_legacy_backup_id``) -- an explicit,
+    audited assertion -- and then still its content equals the source's and the
+    source is the only verified non-off-site backup in the tenant with that
+    content. The caller has already refused rows carrying a derived identity
+    (they name a source already) and re-reads the object's bytes.
     """
-    if is_copy_backup_id(tenant_id, location_ref, row.backup_id):
+    if link_legacy_backup_id is None or row.backup_id != link_legacy_backup_id:
         return False
     if (row.checksum_sha256, row.byte_size, row.kind) != (
         source.checksum_sha256,
@@ -471,6 +502,7 @@ def record_off_site_copy(
     now: dt.datetime,
     retention_days: int = 35,
     os_type: str = "linux",
+    link_legacy_backup_id: str | None = None,
 ) -> OffSiteCopyResult:
     """Record a verified off-site copy of ``source_backup_id``, or refuse.
 
@@ -500,7 +532,13 @@ def record_off_site_copy(
     target, domain_facts = _separate_domains(
         domains, source_location=source.location_ref, target_location=ref
     )
-    expected_id = copy_backup_id(tenant_id, source_backup_id, ref)
+    expected_id = copy_backup_id(
+        tenant_id,
+        source_backup_id,
+        ref,
+        domain_id=target.domain.domain_id,
+        read_root=target.read_root,
+    )
 
     existing = session.scalars(
         select(BackupRecord)
@@ -524,16 +562,34 @@ def record_off_site_copy(
             bound = row
         elif not row.verified:
             continue  # demoted or superseded: no current claim to contradict
+        elif is_copy_backup_id(tenant_id, ref, row.backup_id):
+            raise VerificationFailed(
+                "that off-site location is already recorded as a copy of another backup, "
+                "or under a different approved mapping (re-verify that record: a mapping "
+                "it no longer reproduces under demotes it, and then record again)",
+                cause_ref=row.backup_id,
+            )
         elif legacy is None and _legacy_link_allowed(
-            session, tenant_id=tenant_id, row=row, source=source, location_ref=ref
+            session,
+            tenant_id=tenant_id,
+            row=row,
+            source=source,
+            link_legacy_backup_id=link_legacy_backup_id,
         ):
             legacy = row
         else:
             raise VerificationFailed(
-                "that off-site location is already recorded as a copy of another backup, "
-                "or of one that cannot be told apart from it",
+                "that off-site location holds a record made before copies were bound to "
+                "their source; its source cannot be told from the catalogue, so it is "
+                "linked only when named explicitly (link_legacy_backup_id) and its "
+                "source is the only backup with that content",
                 cause_ref=row.backup_id,
             )
+    if link_legacy_backup_id is not None and legacy is None and bound is None:
+        raise VerificationFailed(
+            "the named pre-binding record is not a current record at this location",
+            cause_ref=link_legacy_backup_id,
+        )
 
     # The bytes, read by this process from the object the location names.
     observation = _read_object(target, os_type=os_type)
@@ -564,7 +620,8 @@ def record_off_site_copy(
         "objectPath": str(target.path),
         "observedSha256": observation.sha256,
         "observedBytes": observation.byte_size,
-        "identity": "copy_backup_id(tenant, sourceBackupId, locationRef)",
+        "readRoot": str(_resolved(target.read_root)),
+        "identity": "copy_backup_id(tenant, sourceBackupId, locationRef, targetDomainId, readRoot)",
         **domain_facts,
     }
     if bound is not None:
@@ -613,8 +670,9 @@ def record_off_site_copy(
         legacy.verified = False
         detail["linkedLegacyBackupId"] = legacy.backup_id
         detail["linkEvidence"] = (
-            "the only verified non-off-site backup in the tenant with this digest, size and "
-            "kind; not another candidate's derived identity; object bytes re-read"
+            "operator named the pre-binding record; it carries no derived identity; the "
+            "source is the only verified non-off-site backup in the tenant with this "
+            "digest, size and kind; object bytes re-read"
         )
     session.flush()
     _audit(session, actor=actor, action=AUDIT_RECORDED, outcome="allow", tenant_id=tenant_id,
@@ -645,6 +703,38 @@ def _audit(session, *, actor, action, outcome, tenant_id, backup_id, now, detail
 # ----------------------------------------------------------------------- reverify
 
 
+def _bound_source(
+    session: Session, *, tenant_id: uuid.UUID, row: BackupRecord, target: ResolvedObject
+) -> BackupRecord | None:
+    """The exact source a derived copy row names under the current mapping, if any.
+
+    The identity is recomputed for every verified non-off-site backup with the
+    row's content; only the one it was derived from reproduces it, and only if
+    the location still resolves through the same domain and read root.
+    """
+    candidates = session.scalars(
+        select(BackupRecord).where(
+            BackupRecord.tenant_id == tenant_id,
+            BackupRecord.off_site.is_(False),
+            BackupRecord.verified.is_(True),
+            BackupRecord.checksum_sha256 == row.checksum_sha256,
+            BackupRecord.byte_size == row.byte_size,
+            BackupRecord.kind == row.kind,
+        )
+    ).all()
+    for candidate in candidates:
+        derived = copy_backup_id(
+            tenant_id,
+            candidate.backup_id,
+            row.location_ref,
+            domain_id=target.domain.domain_id,
+            read_root=target.read_root,
+        )
+        if derived == row.backup_id:
+            return candidate
+    return None
+
+
 def reverify_off_site_copy(
     session: Session,
     *,
@@ -655,57 +745,112 @@ def reverify_off_site_copy(
     now: dt.datetime,
     os_type: str = "linux",
 ) -> ReverifyResult:
-    """Re-read the object a recorded off-site copy names, against its stored digest.
+    """Re-check a recorded off-site copy: its binding, its separation, its bytes.
 
-    The object path comes from the record's own ``location_ref`` through the
-    approved map; there is no path argument to point elsewhere. A trusted failed
-    observation is *returned* and written in this transaction (demotion plus an
-    audit event); the caller must commit it. A matching read promotes the copy
-    again. Anything that is not an observation of that object raises.
+    The same rules as recording, under the map in force now:
+
+    * the record's identity must still reproduce from an existing source and
+      the location's current domain and read root -- a changed mapping, or a
+      source that is gone, is not silently carried forward;
+    * the source and the copy must still be separate failure domains;
+    * the object the location names must still hash to the stored digest.
+
+    Any of those failing is a committed outcome: the copy is demoted (digest
+    and the last ``verified_at`` kept) with an audit event, so readiness stops
+    counting it; re-recording is the explicit rebind. A failed read of the
+    object demotes *every* current record of it at that location, so no other
+    row keeps an object counted that was just seen to be wrong. Only a record
+    whose identity reproduces is ever promoted -- a pre-binding record is not
+    (record it with ``link_legacy_backup_id``). An observation that says
+    nothing about the object (unsafe path, unreadable, changed during the
+    read) raises and writes nothing.
     """
     if not isinstance(domains, FailureDomains):
         raise VerificationFailed("an approved failure-domain map is required")
     actor = _clean_text(actor_id, name="actor_id", limit=MAX_TEXT)
-    row = session.scalars(
-        select(BackupRecord)
-        .where(BackupRecord.tenant_id == tenant_id, BackupRecord.backup_id == backup_id)
-        .with_for_update()
-        .execution_options(populate_existing=True)
-    ).first()
+
+    def load(*, lock: bool) -> BackupRecord | None:
+        query = select(BackupRecord).where(
+            BackupRecord.tenant_id == tenant_id, BackupRecord.backup_id == backup_id
+        )
+        if lock:
+            query = query.with_for_update()
+        return session.scalars(query.execution_options(populate_existing=True)).first()
+
+    # Same lock order as recording: the location's advisory lock, then rows.
+    unlocked = load(lock=False)
+    if unlocked is None:
+        raise VerificationFailed("backup is unavailable in this tenant")
+    _lock_location(session, tenant_id=tenant_id, location_ref=unlocked.location_ref)
+    row = load(lock=True)
     if row is None:
         raise VerificationFailed("backup is unavailable in this tenant")
     if not row.off_site:
         raise VerificationFailed("that backup is not an off-site record", cause_ref=backup_id)
     if row.checksum_sha256 is None or not row.byte_size:
         raise VerificationFailed("off-site record has no stored digest", cause_ref=backup_id)
-    target = domains.resolve(row.location_ref)
 
-    observed_sha: str | None = None
-    observed_bytes: int | None = None
-    reason: str | None = None
-    try:
-        observation = _read_object(target, os_type=os_type)
-    except VerificationFailed as refusal:
-        if refusal.message != _ABSENT_COPY:
-            raise
-        reason = "the off-site copy is absent"
-    else:
-        observed_sha, observed_bytes = observation.sha256, observation.byte_size
-        if observation.byte_size != row.byte_size:
-            reason = "the off-site copy is a different size than its record"
-        elif observation.sha256 != row.checksum_sha256:
-            reason = "the off-site copy no longer hashes to its recorded digest"
-
-    detail = {
+    detail: dict[str, Any] = {
         "locationRef": row.location_ref,
-        "objectPath": str(target.path),
         "recordedSha256": row.checksum_sha256,
         "recordedBytes": row.byte_size,
-        "observedSha256": observed_sha,
-        "observedBytes": observed_bytes,
         "lastVerifiedAt": row.verified_at.isoformat() if row.verified_at else None,
         "failureDomainsSha256": domains.sha256,
     }
+    derived = is_copy_backup_id(tenant_id, row.location_ref, row.backup_id)
+    reason: str | None = None
+    object_failed = False
+    observed_sha: str | None = None
+    observed_bytes: int | None = None
+
+    if domains.domain_of(row.location_ref) is None:
+        reason = "the location is not in the current approved failure-domain map"
+    else:
+        target = domains.resolve(row.location_ref)
+        detail["objectPath"] = str(target.path)
+        detail["readRoot"] = str(_resolved(target.read_root))
+        if derived:
+            source = _bound_source(session, tenant_id=tenant_id, row=row, target=target)
+            if source is None:
+                reason = (
+                    "the record's identity no longer reproduces: its approved mapping "
+                    "changed or its source is gone; record the copy again to rebind it"
+                )
+            else:
+                detail["sourceBackupId"] = source.backup_id
+                try:
+                    _target, facts = _separate_domains(
+                        domains,
+                        source_location=source.location_ref,
+                        target_location=row.location_ref,
+                    )
+                except VerificationFailed as refusal:
+                    reason = f"no longer separate from its source: {refusal.message}"
+                else:
+                    detail.update(facts)
+        if reason is None:
+            try:
+                observation = _read_object(target, os_type=os_type)
+            except VerificationFailed as refusal:
+                if refusal.message != _ABSENT_COPY:
+                    raise
+                reason, object_failed = "the off-site copy is absent", True
+            else:
+                observed_sha, observed_bytes = observation.sha256, observation.byte_size
+                if observation.byte_size != row.byte_size:
+                    reason = "the off-site copy is a different size than its record"
+                    object_failed = True
+                elif observation.sha256 != row.checksum_sha256:
+                    reason = "the off-site copy no longer hashes to its recorded digest"
+                    object_failed = True
+    detail["observedSha256"], detail["observedBytes"] = observed_sha, observed_bytes
+
+    if reason is None and not derived:
+        raise VerificationFailed(
+            "a record made before copies were bound to their source is not re-verified; "
+            "record the copy (naming this record as link_legacy_backup_id) to bind it",
+            cause_ref=backup_id,
+        )
     if reason is None:
         verify_backup(
             session,
@@ -719,9 +864,25 @@ def reverify_off_site_copy(
         # Demote, keep the history: the digest and the last successful
         # verified_at stay; readiness counts only verified rows.
         row.verified = False
+        also: list[str] = []
+        if object_failed:
+            for other in session.scalars(
+                select(BackupRecord)
+                .where(
+                    BackupRecord.tenant_id == tenant_id,
+                    BackupRecord.off_site.is_(True),
+                    BackupRecord.location_ref == row.location_ref,
+                    BackupRecord.backup_id != row.backup_id,
+                    BackupRecord.verified.is_(True),
+                )
+                .with_for_update()
+            ):
+                other.verified = False
+                also.append(other.backup_id)
         session.flush()
         action, outcome = AUDIT_REVERIFY_FAILED, "error"
         detail["reason"] = reason
+        detail["alsoDemoted"] = also
     _audit(session, actor=actor, action=action, outcome=outcome, tenant_id=tenant_id,
            backup_id=backup_id, now=now, detail=detail)
     return ReverifyResult(

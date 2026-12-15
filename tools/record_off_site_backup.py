@@ -14,11 +14,15 @@ it to exactly one object path, for ``record`` and for every later ``verify``.
              source and the copy must resolve to two different approved
              domains, and the object's size and SHA-256 must equal the source's.
              Only then is an ``off_site=true, verified=true`` row written whose
-             ID is derived from (tenant, source, location), with an audit event.
-             A retry of the same source and location replays that row.
-  verify  -- re-read the object a recorded copy names against its stored
-             digest. A failed re-read is committed: the copy stops counting as
-             verified (its history is kept) until a later re-read matches.
+             ID is derived from (tenant, source, location, target domain, read
+             root), with an audit event. A retry of the same source and location
+             under the same mapping replays that row. A record made before this
+             binding is linked only when named with --link-legacy-backup-id.
+  verify  -- re-check a recorded copy under the current map: its identity
+             must still reproduce from its source and mapping, the domains
+             must still be separate, and the object must hash to its digest.
+             A failure is committed: the copy stops counting as verified (its
+             history is kept); re-recording binds it again.
 
 The database DSN is read from an environment variable (``--dsn-env``, default
 ``INV_OFFSITE_RECORD_DSN``) and never from the command line.
@@ -69,6 +73,13 @@ def _parser() -> argparse.ArgumentParser:
     record.add_argument("--source-backup-id", required=True)
     record.add_argument("--location-ref", required=True, help="opaque, credential-free")
     record.add_argument("--retention-days", type=int, default=35)
+    record.add_argument(
+        "--link-legacy-backup-id",
+        help=(
+            "explicitly link a record made before copies were bound to their source; "
+            "only after confirming that record's source (its audit event)"
+        ),
+    )
 
     verify = sub.add_parser("verify", help="re-read the object a recorded copy names")
     verify.add_argument("--backup-id", required=True)
@@ -130,6 +141,7 @@ def run(args: argparse.Namespace, *, engine=None, now: dt.datetime | None = None
                     now=moment,
                     retention_days=args.retention_days,
                     os_type=os_type,
+                    link_legacy_backup_id=getattr(args, "link_legacy_backup_id", None),
                 )
                 status = (
                     "replayed" if result.replayed else "renewed" if result.renewed else "recorded"

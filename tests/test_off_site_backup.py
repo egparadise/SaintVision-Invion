@@ -94,6 +94,12 @@ def separate_devices(monkeypatch, tmp_path):
     monkeypatch.setattr(off_site_backup, "_device_of", device_of)
 
 
+def _expected_id(tenant, source, remote, location=TARGET_REF):
+    return off_site_backup.copy_backup_id(
+        tenant, source, location, domain_id="dr-site", read_root=remote
+    )
+
+
 def _object(remote, location=TARGET_REF, payload=PAYLOAD):
     """Put bytes at the object path a nas://dr-site/ location names."""
     path = remote.joinpath(*location[len("nas://dr-site/") :].split("/"))
@@ -238,7 +244,7 @@ def test_matching_bytes_record_one_verified_bound_row_and_clear_the_ac12_blocker
 
     digest = hashlib.sha256(PAYLOAD).hexdigest()
     assert result.replayed is False
-    assert result.backup_id == off_site_backup.copy_backup_id(tenant, source, TARGET_REF)
+    assert result.backup_id == _expected_id(tenant, source, remote)
     assert parse_id(result.backup_id)[1][:10] == parse_id(source)[1][:10]
     assert (result.source_domain_id, result.target_domain_id) == ("cp-site", "dr-site")
     assert _off_site_rows(app_sessionmaker, tenant) == [
@@ -510,9 +516,7 @@ def test_twin_sources_racing_for_one_location_never_split_response_and_audit(
     [(target, _, detail)] = _audit(owner_engine, tenant)
     assert target == recorded[0].backup_id
     assert detail["sourceBackupId"] == recorded[0].source_backup_id
-    assert recorded[0].backup_id == off_site_backup.copy_backup_id(
-        tenant, recorded[0].source_backup_id, TARGET_REF
-    )
+    assert recorded[0].backup_id == _expected_id(tenant, recorded[0].source_backup_id, remote)
     assert len(_off_site_rows(app_sessionmaker, tenant)) == 1
 
 
@@ -617,6 +621,36 @@ def test_concurrent_recorders_of_one_copy_write_one_row(app_sessionmaker, owner_
     assert _audit_count(owner_engine, tenant) == 1
 
 
+def test_concurrent_record_and_verify_of_one_location_share_one_lock_order(
+    app_sessionmaker, owner_engine, pilot, roots, domains
+):
+    """Verify takes the location lock before the row, as record does: no deadlock (40P01)."""
+    tenant = pilot["tenant_a"]
+    local, remote = roots
+    source = _verified_source(app_sessionmaker, tenant, local)
+    _object(remote)
+    recorded = _record(app_sessionmaker, tenant, source, domains)
+
+    for _ in range(5):
+        barrier = threading.Barrier(2)
+
+        def replay():
+            barrier.wait(timeout=10)
+            return _record(app_sessionmaker, tenant, source, domains)
+
+        def verify():
+            barrier.wait(timeout=10)
+            return _reverify(app_sessionmaker, tenant, recorded.backup_id, domains)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            replayed, verified = pool.submit(replay), pool.submit(verify)
+            assert replayed.result(timeout=60).replayed
+            assert verified.result(timeout=60).passed
+    assert len(_off_site_rows(app_sessionmaker, tenant)) == 1
+    assert _audit_count(owner_engine, tenant) == 1
+    assert _audit_count(owner_engine, tenant, off_site_backup.AUDIT_REVERIFIED) == 5
+
+
 def test_a_failure_after_the_row_is_flushed_rolls_back_both_row_and_audit(
     app_sessionmaker, owner_engine, pilot, roots, domains, monkeypatch
 ):
@@ -642,7 +676,7 @@ def test_a_failure_after_the_row_is_flushed_rolls_back_both_row_and_audit(
 # ------------------------------------------- rows written before the identity binding
 
 
-def test_a_pre_binding_row_is_linked_on_trusted_evidence_and_then_replays(
+def test_a_pre_binding_row_is_linked_only_when_named_and_then_replays(
     app_sessionmaker, owner_engine, pilot, roots, domains
 ):
     tenant = pilot["tenant_a"]
@@ -650,25 +684,71 @@ def test_a_pre_binding_row_is_linked_on_trusted_evidence_and_then_replays(
     source = _verified_source(app_sessionmaker, tenant, local)
     _object(remote)
     legacy = _legacy_row(app_sessionmaker, tenant)
-    assert _reverify(app_sessionmaker, tenant, legacy, domains).passed  # still re-verifiable
-    assert OFF_SITE_BLOCKER not in _blockers(app_sessionmaker, tenant)
 
-    linked = _record(app_sessionmaker, tenant, source, domains)
+    # Not automatic: the catalogue cannot say which backup it copied.
+    _refused(app_sessionmaker, tenant, source, domains, "named explicitly")
+    with pytest.raises(InvError, match="not re-verified"):  # and verify never promotes it
+        _reverify(app_sessionmaker, tenant, legacy, domains)
+
+    linked = _record(app_sessionmaker, tenant, source, domains, link_legacy_backup_id=legacy)
 
     assert linked.linked_legacy_backup_id == legacy and linked.replayed is False
-    assert linked.backup_id == off_site_backup.copy_backup_id(tenant, source, TARGET_REF)
+    assert linked.backup_id == _expected_id(tenant, source, remote)
     rows = {r[0]: r[2] for r in _off_site_rows(app_sessionmaker, tenant)}
     assert rows == {legacy: False, linked.backup_id: True}  # superseded, history kept
     [(target, _, detail)] = _audit(owner_engine, tenant)
     assert target == linked.backup_id
     assert (detail["sourceBackupId"], detail["linkedLegacyBackupId"]) == (source, legacy)
-    assert "only verified" in detail["linkEvidence"]
+    assert "operator named" in detail["linkEvidence"]
     assert OFF_SITE_BLOCKER not in _blockers(app_sessionmaker, tenant)
 
     again = _record(app_sessionmaker, tenant, source, domains)
     assert again.replayed and again.backup_id == linked.backup_id
     assert again.linked_legacy_backup_id is None
     assert _audit_count(owner_engine, tenant) == 1
+
+
+def test_a_superseded_id_cannot_be_reverified_into_a_second_current_record(
+    app_sessionmaker, owner_engine, pilot, roots, domains
+):
+    """The r3 probe: after linking, the old ID must not come back and outlive a failure."""
+    tenant = pilot["tenant_a"]
+    local, remote = roots
+    source = _verified_source(app_sessionmaker, tenant, local)
+    obj = _object(remote)
+    legacy = _legacy_row(app_sessionmaker, tenant)
+    linked = _record(app_sessionmaker, tenant, source, domains, link_legacy_backup_id=legacy)
+
+    with pytest.raises(InvError, match="not re-verified"):
+        _reverify(app_sessionmaker, tenant, legacy, domains)
+    assert _row(app_sessionmaker, tenant, legacy).verified is False
+
+    obj.write_bytes(b"corrupt")
+    assert not _reverify(app_sessionmaker, tenant, linked.backup_id, domains).passed
+    assert [r[2] for r in _off_site_rows(app_sessionmaker, tenant)] == [False, False]
+    assert OFF_SITE_BLOCKER in _blockers(app_sessionmaker, tenant)
+
+
+def test_a_failed_read_demotes_every_current_record_of_that_object(
+    app_sessionmaker, owner_engine, pilot, roots, domains
+):
+    tenant = pilot["tenant_a"]
+    local, remote = roots
+    source = _verified_source(app_sessionmaker, tenant, local)
+    obj = _object(remote)
+    bound = _record(app_sessionmaker, tenant, source, domains)
+    stale = _legacy_row(app_sessionmaker, tenant)  # e.g. a hand-written or pre-binding row
+    obj.write_bytes(b"corrupt")
+
+    failed = _reverify(app_sessionmaker, tenant, bound.backup_id, domains)
+
+    assert not failed.passed
+    assert {r[0]: r[2] for r in _off_site_rows(app_sessionmaker, tenant)} == {
+        bound.backup_id: False, stale: False,
+    }
+    [(_, _, detail)] = _audit(owner_engine, tenant, off_site_backup.AUDIT_REVERIFY_FAILED)
+    assert detail["alsoDemoted"] == [stale]
+    assert OFF_SITE_BLOCKER in _blockers(app_sessionmaker, tenant)
 
 
 def test_a_pre_binding_row_is_not_linked_when_its_source_is_ambiguous(
@@ -681,8 +761,9 @@ def test_a_pre_binding_row_is_not_linked_when_its_source_is_ambiguous(
     _object(remote)
     legacy = _legacy_row(app_sessionmaker, tenant)
 
-    for source in (source_a, source_b):
-        _refused(app_sessionmaker, tenant, source, domains, "cannot be told apart")
+    for source in (source_a, source_b):  # even when named explicitly
+        _refused(app_sessionmaker, tenant, source, domains, "named explicitly",
+                 link_legacy_backup_id=legacy)
 
     assert _off_site_rows(app_sessionmaker, tenant) == [
         (legacy, TARGET_REF, True, hashlib.sha256(PAYLOAD).hexdigest(), len(PAYLOAD))
@@ -693,6 +774,35 @@ def test_a_pre_binding_row_is_not_linked_when_its_source_is_ambiguous(
     _object(remote, fresh_ref)
     fresh = _record(app_sessionmaker, tenant, source_a, domains, location=fresh_ref)
     assert fresh.source_backup_id == source_a and fresh.linked_legacy_backup_id is None
+
+
+def test_a_pre_binding_row_whose_original_source_was_deleted_is_not_inherited(
+    app_sessionmaker, owner_engine, pilot, roots, domains
+):
+    """The r3 probe: A recorded the row, A is deleted, B (same content) is now unique."""
+    tenant = pilot["tenant_a"]
+    local, remote = roots
+    original = _verified_source(app_sessionmaker, tenant, local, name="a.dump")
+    heir = _verified_source(app_sessionmaker, tenant, local, name="b.dump")
+    _object(remote)
+    legacy = _legacy_row(app_sessionmaker, tenant)
+    with owner_engine.begin() as c:
+        c.execute(text("DELETE FROM backup_records WHERE backup_id = :b"), {"b": original})
+
+    _refused(app_sessionmaker, tenant, heir, domains, "named explicitly")
+    assert {r[0]: r[2] for r in _off_site_rows(app_sessionmaker, tenant)} == {legacy: True}
+    assert _audit_count(owner_engine, tenant) == 0
+
+
+def test_a_named_link_must_name_a_current_record_at_that_location(app_sessionmaker, pilot, roots,
+                                                                  domains):
+    tenant = pilot["tenant_a"]
+    local, remote = roots
+    source = _verified_source(app_sessionmaker, tenant, local)
+    _object(remote)
+    _refused(app_sessionmaker, tenant, source, domains, "not a current record",
+             link_legacy_backup_id="bkp_01JABCDEFGHJKMNPQRSTVWXYZ0")
+    assert _off_site_rows(app_sessionmaker, tenant) == []
 
 
 def test_a_derived_row_whose_source_was_deleted_is_never_linked_to_a_twin(
@@ -716,7 +826,8 @@ def test_a_derived_row_whose_source_was_deleted_is_never_linked_to_a_twin(
 def test_derived_copy_ids_are_recognisable_and_random_ids_are_not(pilot):
     tenant = pilot["tenant_a"]
     source = "bkp_01JABCDEFGHJKMNPQRSTVWXYZ0"
-    derived = off_site_backup.copy_backup_id(tenant, source, TARGET_REF)
+    derived = off_site_backup.copy_backup_id(tenant, source, TARGET_REF, domain_id="dr-site",
+                                             read_root="/mnt/dr")
     assert off_site_backup.is_copy_backup_id(tenant, TARGET_REF, derived)
     assert not off_site_backup.is_copy_backup_id(tenant, "nas://dr-site/other.dump", derived)
     assert not off_site_backup.is_copy_backup_id(pilot["tenant_b"], TARGET_REF, derived)
@@ -724,7 +835,12 @@ def test_derived_copy_ids_are_recognisable_and_random_ids_are_not(pilot):
     assert not any(
         off_site_backup.is_copy_backup_id(tenant, TARGET_REF, new_id("backup")) for _ in range(200)
     )
-    assert derived != off_site_backup.copy_backup_id(tenant, "bkp_01JABCDEFGHJKMNPQRSTVWXYZ1", TARGET_REF)
+    for other in (
+        dict(source_backup_id="bkp_01JABCDEFGHJKMNPQRSTVWXYZ1", domain_id="dr-site", read_root="/mnt/dr"),
+        dict(source_backup_id=source, domain_id="dr-site-2", read_root="/mnt/dr"),
+        dict(source_backup_id=source, domain_id="dr-site", read_root="/mnt/dr2"),
+    ):
+        assert derived != off_site_backup.copy_backup_id(tenant, location_ref=TARGET_REF, **other)
 
 
 def test_a_pre_binding_row_with_other_bytes_is_still_a_conflict(app_sessionmaker, pilot, roots,
@@ -794,6 +910,93 @@ def test_good_bytes_in_a_sibling_file_cannot_heal_the_recorded_object(
 
     assert again.passed is False and obj.read_bytes() == b"corrupt"
     assert _row(app_sessionmaker, tenant, recorded.backup_id).verified is False
+    assert OFF_SITE_BLOCKER in _blockers(app_sessionmaker, tenant)
+
+
+def test_a_mount_moved_into_the_source_domain_cannot_heal_a_corrupt_copy(
+    app_sessionmaker, pilot, roots, domains
+):
+    """The r3 probe: same logical location, mount re-pointed at good bytes in the source domain."""
+    tenant = pilot["tenant_a"]
+    local, remote = roots
+    source = _verified_source(app_sessionmaker, tenant, local)
+    obj = _object(remote)
+    recorded = _record(app_sessionmaker, tenant, source, domains)
+    obj.write_bytes(b"corrupt")
+    assert not _reverify(app_sessionmaker, tenant, recorded.backup_id, domains).passed
+    good = local / "good"
+    _object(good)
+    moved = off_site_backup.FailureDomains.from_document(_domain_document(local, None, dr_root=good))
+
+    _refused(app_sessionmaker, tenant, source, moved, "source's failure domain")
+    again = _reverify(app_sessionmaker, tenant, recorded.backup_id, moved)
+
+    assert again.passed is False and "no longer reproduces" in again.reason
+    assert obj.read_bytes() == b"corrupt"
+    assert _row(app_sessionmaker, tenant, recorded.backup_id).verified is False
+    assert OFF_SITE_BLOCKER in _blockers(app_sessionmaker, tenant)
+
+
+def test_a_changed_mapping_demotes_the_record_until_it_is_recorded_again(
+    app_sessionmaker, owner_engine, pilot, roots, domains
+):
+    tenant = pilot["tenant_a"]
+    local, remote = roots
+    source = _verified_source(app_sessionmaker, tenant, local)
+    _object(remote)
+    first = _record(app_sessionmaker, tenant, source, domains)
+    elsewhere = remote / "remounted"
+    _object(elsewhere)
+    remapped = off_site_backup.FailureDomains.from_document(
+        _domain_document(local, None, dr_root=elsewhere)
+    )
+
+    # The old record conflicts until verify has seen that it no longer reproduces.
+    _refused(app_sessionmaker, tenant, source, remapped, "different approved mapping")
+    stale = _reverify(app_sessionmaker, tenant, first.backup_id, remapped)
+    assert stale.passed is False and "no longer reproduces" in stale.reason
+    assert OFF_SITE_BLOCKER in _blockers(app_sessionmaker, tenant)
+
+    rebound = _record(app_sessionmaker, tenant, source, remapped)  # the explicit rebind
+    assert rebound.backup_id == _expected_id(tenant, source, elsewhere) != first.backup_id
+    assert {r[0]: r[2] for r in _off_site_rows(app_sessionmaker, tenant)} == {
+        first.backup_id: False, rebound.backup_id: True,
+    }
+    assert OFF_SITE_BLOCKER not in _blockers(app_sessionmaker, tenant)
+    assert _reverify(app_sessionmaker, tenant, rebound.backup_id, remapped).passed
+
+
+def test_a_map_that_puts_the_copy_inside_the_source_domain_demotes_it(
+    app_sessionmaker, pilot, roots, domains
+):
+    tenant = pilot["tenant_a"]
+    local, remote = roots
+    source = _verified_source(app_sessionmaker, tenant, local)
+    _object(remote)
+    recorded = _record(app_sessionmaker, tenant, source, domains)
+    document = _domain_document(local, remote)
+    document["domains"][0]["mounts"].append({"locationPrefix": "host://cp-02/", "readRoot": str(remote)})
+    widened = off_site_backup.FailureDomains.from_document(document)
+
+    result = _reverify(app_sessionmaker, tenant, recorded.backup_id, widened)
+
+    assert result.passed is False and "no longer separate" in result.reason
+    assert OFF_SITE_BLOCKER in _blockers(app_sessionmaker, tenant)
+
+
+def test_a_location_dropped_from_the_map_demotes_its_record(app_sessionmaker, pilot, roots, domains):
+    tenant = pilot["tenant_a"]
+    local, remote = roots
+    source = _verified_source(app_sessionmaker, tenant, local)
+    _object(remote)
+    recorded = _record(app_sessionmaker, tenant, source, domains)
+    document = _domain_document(local, remote)
+    document["domains"][1]["mounts"][0]["locationPrefix"] = "nas://other-site/"
+    dropped = off_site_backup.FailureDomains.from_document(document)
+
+    result = _reverify(app_sessionmaker, tenant, recorded.backup_id, dropped)
+
+    assert result.passed is False and "not in the current approved" in result.reason
     assert OFF_SITE_BLOCKER in _blockers(app_sessionmaker, tenant)
 
 
