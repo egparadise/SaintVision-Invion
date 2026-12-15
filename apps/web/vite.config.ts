@@ -1,6 +1,12 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
+import { realpathSync } from 'node:fs';
+
+// Resolve junctions before Vite, Rollup and test workers derive module IDs from cwd.
+if (process.platform === 'win32') {
+  process.chdir(realpathSync.native(process.cwd()));
+}
 
 // https://vite.dev/config/
 export default defineConfig({

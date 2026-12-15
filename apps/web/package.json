@@ -8,7 +8,7 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "lint": "eslint . --max-warnings 0",
-    "test": "vitest run",
+    "test": "vitest run --execArgv=--no-experimental-webstorage",
     "eval:check": "vitest run tests/agent-eval-runner.test.ts",
     "contracts:generate": "node scripts/api-response-contracts.mjs --write",
     "contracts:check": "node scripts/api-response-contracts.mjs --check"
