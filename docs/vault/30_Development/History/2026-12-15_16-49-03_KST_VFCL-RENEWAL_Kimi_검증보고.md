@@ -1,11 +1,11 @@
 ---
 doc_id: "HIST-VFCL-RENEWAL-C94A-001"
 title: "c94a968c VF-CL attestation 현행화와 격리 후보 재검증"
-version: "1.0.0"
+version: "1.0.1"
 status: "review"
 author: "Kimi"
 created: "2026-12-15T16:49:03+09:00"
-updated: "2026-12-15T16:54:18+09:00"
+updated: "2026-12-15T17:19:56+09:00"
 timezone: "Asia/Seoul"
 source_of_truth: "Git"
 base_sha: "c94a968c14f3779f87d7c164f582cc1b5b1f367c"
@@ -99,14 +99,20 @@ Evidence commit은 `07288420801c1f070ec1af8cdf32731b38d62c1f`다. `agent/kimi/ta
 
 ## 5. 수정 후보의 Backend·Core
 
-다음 run은 evidence commit `07288420801c1f070ec1af8cdf32731b38d62c1f`에 대한 `workflow_dispatch`다.
+다음 기존 run은 evidence commit `07288420801c1f070ec1af8cdf32731b38d62c1f`에 대한 `workflow_dispatch`다. 중복 실행 없이 완료까지 확인했다.
 
-| 검사 | run | 결과 |
+| 검사 | run | 최종 결과 |
 |---|---|---|
-| Backend 3.12·3.14 | [49491239076](https://github.com/egparadise/SaintVision-Invion/actions/runs/49491239076) | 진행 중 |
-| Core | [49491244767](https://github.com/egparadise/SaintVision-Invion/actions/runs/49491244767) | 진행 중 |
+| Backend 3.12·3.14 | [49491239076](https://github.com/egparadise/SaintVision-Invion/actions/runs/49491239076) | **completed / success** |
+| Core | [49491244767](https://github.com/egparadise/SaintVision-Invion/actions/runs/49491244767) | **completed / success** |
 
-최종 결과는 run 완료 뒤 이 절을 갱신한다.
+다운로드한 JUnit artifact를 직접 읽은 결과:
+
+- Backend 3.12: tests 8723, skipped 75, failures 0, errors 0 → **8648 passed**.
+- Backend 3.14: tests 8723, skipped 75, failures 0, errors 0 → **8648 passed**.
+- Core: tests 9052, skipped 46, failures 0, errors 0 → **9006 passed**.
+
+Backend의 mlflow-live도 success다. Core는 Python suite뿐 아니라 Node·Docker·PostgreSQL·Go test·package build·contracts TypeScript 검사와 s01-storage-roundtrip이 모두 success다. 실패가 없으므로 추가 수정이나 재검증 run을 만들지 않았다.
 
 ## 6. 남은 경계
 
@@ -115,7 +121,7 @@ Evidence commit은 `07288420801c1f070ec1af8cdf32731b38d62c1f`다. `agent/kimi/ta
 - 새 attestation도 2027-01-14에 만료하므로 그 전에 실제 후속 후보에서 같은 정식 절차를 반복해야 한다.
 - 독립 reviewer와 공유 브랜치 병합 결정은 coordinator에게 남긴다.
 
-## 7. 보고서 검증과 pending
+## 7. 보고서 검증과 최종 상태
 
 | 명령 | 결과 |
 |---|---|
@@ -124,4 +130,4 @@ Evidence commit은 `07288420801c1f070ec1af8cdf32731b38d62c1f`다. `agent/kimi/ta
 | `git diff --check` | PASS |
 | `python tools/sync_obsidian.py --check` | 2251 managed files, 2251 pending exports, 0 conflicts, No writes |
 
-Obsidian `--apply`는 수행하지 않았다. Backend run `49491239076`과 Core run `49491244767`은 보고서 커밋 시점에 **in_progress**이므로 완료·성공으로 표시하지 않는다. 후속 담당자는 두 run을 읽어 exact evidence candidate `07288420801c1f070ec1af8cdf32731b38d62c1f`의 최종 결과를 기록해야 한다.
+Obsidian `--apply`는 수행하지 않았다. Backend run `49491239076`과 Core run `49491244767`은 exact evidence candidate `07288420801c1f070ec1af8cdf32731b38d62c1f`에서 모두 **completed/success**로 종료했다. 남은 것은 독립 review와 공유 브랜치 병합 결정이며 CI pending은 없다.
