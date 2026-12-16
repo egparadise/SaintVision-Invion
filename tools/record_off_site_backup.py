@@ -18,6 +18,8 @@ it to exactly one object path, for ``record`` and for every later ``verify``.
              root), with an audit event. A retry of the same source and location
              under the same mapping replays that row. A record made before this
              binding is linked only when named with --link-legacy-backup-id.
+  reconcile -- demote every current copy whose location the map no longer
+             approves (readiness cannot read the map itself).
   verify  -- re-check a recorded copy under the current map: its identity
              must still reproduce from its source and mapping, the domains
              must still be separate, and the object must hash to its digest.
@@ -83,6 +85,11 @@ def _parser() -> argparse.ArgumentParser:
 
     verify = sub.add_parser("verify", help="re-read the object a recorded copy names")
     verify.add_argument("--backup-id", required=True)
+
+    sub.add_parser(
+        "reconcile",
+        help="stop counting every current copy whose location left the approved map",
+    )
     return parser
 
 
@@ -147,6 +154,12 @@ def run(args: argparse.Namespace, *, engine=None, now: dt.datetime | None = None
                     "replayed" if result.replayed else "renewed" if result.renewed else "recorded"
                 )
                 body = {"status": status, **result.as_dict()}
+                code = EXIT_OK
+            elif args.command == "reconcile":
+                withdrawn = off_site_backup.withdraw_unmapped_off_site_copies(
+                    session, tenant_id=tenant, domains=domains, actor_id=args.actor, now=moment
+                )
+                body = {"status": "reconciled", "withdrawn": withdrawn}
                 code = EXIT_OK
             else:
                 outcome = off_site_backup.reverify_off_site_copy(

@@ -64,6 +64,16 @@ an audit event, and a failed read of the object demotes every current record
 of it at that location -- so readiness stops counting it; re-recording binds it
 again. An observation that says nothing about the object (unsafe path,
 unreadable, changed during the read) raises and writes nothing.
+
+**One location holds at most one current record.** Record never writes a
+row beside another current one at the same tenant and location. A
+successful verify makes its record the current one and demotes any other in
+the same transaction, under the location's advisory lock, so a map changed
+and changed back cannot leave two current records. A location that has
+left the approved map stops counting entirely: a verify there demotes
+everything at it, and :func:`withdraw_unmapped_off_site_copies` (CLI
+``reconcile``) does that for a whole tenant, since readiness cannot read the
+map itself.
 """
 
 from __future__ import annotations
@@ -738,6 +748,34 @@ def _audit(session, *, actor, action, outcome, tenant_id, backup_id, now, detail
 # ----------------------------------------------------------------------- reverify
 
 
+def _demote_others_at_location(
+    session: Session, *, tenant_id: uuid.UUID, location_ref: str, keep: str
+) -> list[str]:
+    """Demote every *other* current off-site record at this tenant's location.
+
+    One location holds at most one current record. Called under the
+    location's advisory lock, inside the transaction that decides which
+    record (if any) is current, so the change is atomic with that decision.
+    Only this tenant and this exact location are touched.
+    """
+    demoted: list[str] = []
+    for other in session.scalars(
+        select(BackupRecord)
+        .where(
+            BackupRecord.tenant_id == tenant_id,
+            BackupRecord.off_site.is_(True),
+            BackupRecord.location_ref == location_ref,
+            BackupRecord.backup_id != keep,
+            BackupRecord.verified.is_(True),
+        )
+        .order_by(BackupRecord.backup_id)
+        .with_for_update()
+    ):
+        other.verified = False
+        demoted.append(other.backup_id)
+    return demoted
+
+
 def _bound_source(
     session: Session, *, tenant_id: uuid.UUID, row: BackupRecord, target: ResolvedObject
 ) -> tuple[BackupRecord, str | None] | None:
@@ -851,7 +889,8 @@ def reverify_off_site_copy(
     observed_sha: str | None = None
     observed_bytes: int | None = None
 
-    if domains.domain_of(row.location_ref) is None:
+    location_withdrawn = domains.domain_of(row.location_ref) is None
+    if location_withdrawn:
         reason = "the location is not in the current approved failure-domain map"
     else:
         target = domains.resolve(row.location_ref)
@@ -909,26 +948,25 @@ def reverify_off_site_copy(
             checksum_sha256=row.checksum_sha256,
             now=now,
         )
+        # This record is the one the current map reproduces for this location;
+        # any other record still current here (another mapping, an earlier
+        # binding) stops being current in the same transaction.
+        detail["superseded"] = _demote_others_at_location(
+            session, tenant_id=tenant_id, location_ref=row.location_ref, keep=backup_id
+        )
+        session.flush()
         action, outcome = AUDIT_REVERIFIED, "allow"
     else:
         # Demote, keep the history: the digest and the last successful
         # verified_at stay; readiness counts only verified rows.
         row.verified = False
         also: list[str] = []
-        if object_failed:
-            for other in session.scalars(
-                select(BackupRecord)
-                .where(
-                    BackupRecord.tenant_id == tenant_id,
-                    BackupRecord.off_site.is_(True),
-                    BackupRecord.location_ref == row.location_ref,
-                    BackupRecord.backup_id != row.backup_id,
-                    BackupRecord.verified.is_(True),
-                )
-                .with_for_update()
-            ):
-                other.verified = False
-                also.append(other.backup_id)
+        if object_failed or location_withdrawn:
+            # The object was seen to be wrong, or the location is no longer an
+            # approved off-site location at all: nothing recorded there is current.
+            also = _demote_others_at_location(
+                session, tenant_id=tenant_id, location_ref=row.location_ref, keep=backup_id
+            )
         session.flush()
         action, outcome = AUDIT_REVERIFY_FAILED, "error"
         detail["reason"] = reason
@@ -942,3 +980,60 @@ def reverify_off_site_copy(
         observed_sha256=observed_sha,
         observed_bytes=observed_bytes,
     )
+
+
+# ---------------------------------------------------------------------- reconcile
+
+
+AUDIT_WITHDRAWN: Final[str] = "backup.off_site_copy_withdrawn"
+
+
+def withdraw_unmapped_off_site_copies(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    domains: FailureDomains,
+    actor_id: str,
+    now: dt.datetime,
+) -> list[str]:
+    """Stop counting every current off-site record whose location left the map.
+
+    Readiness cannot read the approved map -- it lives with the workers -- so a
+    location removed from it would keep counting until something re-checks it.
+    This is that re-check for a whole tenant: each location is taken under its
+    advisory lock (the same lock record and verify take), and every current
+    record at a location the map no longer approves is demoted with an audit
+    event. Records at approved locations, and other tenants, are not touched.
+    Returns the demoted IDs.
+    """
+    if not isinstance(domains, FailureDomains):
+        raise VerificationFailed("an approved failure-domain map is required")
+    actor = _clean_text(actor_id, name="actor_id", limit=MAX_TEXT)
+    locations = sorted(
+        {
+            location
+            for location in session.scalars(
+                select(BackupRecord.location_ref).where(
+                    BackupRecord.tenant_id == tenant_id,
+                    BackupRecord.off_site.is_(True),
+                    BackupRecord.verified.is_(True),
+                )
+            )
+            if domains.domain_of(location) is None
+        }
+    )
+    withdrawn: list[str] = []
+    for location in locations:
+        _lock_location(session, tenant_id=tenant_id, location_ref=location)
+        demoted = _demote_others_at_location(
+            session, tenant_id=tenant_id, location_ref=location, keep=""
+        )
+        session.flush()
+        for backup_id in demoted:
+            _audit(session, actor=actor, action=AUDIT_WITHDRAWN, outcome="error",
+                   tenant_id=tenant_id, backup_id=backup_id, now=now,
+                   detail={"locationRef": location,
+                           "reason": "the location is not in the current approved failure-domain map",
+                           "failureDomainsSha256": domains.sha256})
+        withdrawn.extend(demoted)
+    return withdrawn

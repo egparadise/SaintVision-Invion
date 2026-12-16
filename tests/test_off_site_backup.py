@@ -1115,6 +1115,205 @@ def test_a_location_dropped_from_the_map_demotes_its_record(app_sessionmaker, pi
     assert OFF_SITE_BLOCKER in _blockers(app_sessionmaker, tenant)
 
 
+def _reprefixed(local, remote, prefix="nas://dr-site/inv/"):
+    document = _domain_document(local, remote)
+    document["domains"][1]["mounts"][0]["locationPrefix"] = prefix
+    return off_site_backup.FailureDomains.from_document(document)
+
+
+def _withdrawn(local, remote):
+    document = _domain_document(local, remote)
+    document["domains"][1]["mounts"][0]["locationPrefix"] = "nas://other-site/"
+    return off_site_backup.FailureDomains.from_document(document)
+
+
+def _current(factory, tenant, location=TARGET_REF):
+    return [r[0] for r in _off_site_rows(factory, tenant) if r[1] == location and r[2]]
+
+
+def test_a_map_round_trip_leaves_one_current_record_and_removal_leaves_none(
+    app_sessionmaker, owner_engine, pilot, roots, domains
+):
+    """The r5 probe: map A -> map B (rebind) -> map A again -> location removed."""
+    tenant = pilot["tenant_a"]
+    local, remote = roots
+    source = _verified_source(app_sessionmaker, tenant, local)
+    original = _object(remote)
+    first = _record(app_sessionmaker, tenant, source, domains)
+    original.write_bytes(b"corrupt")
+    assert not _reverify(app_sessionmaker, tenant, first.backup_id, domains).passed
+    map_b = _reprefixed(local, remote)
+    (remote / "base.dump").write_bytes(PAYLOAD)
+    second = _record(app_sessionmaker, tenant, source, map_b)  # explicit rebind under map B
+    assert _current(app_sessionmaker, tenant) == [second.backup_id]
+
+    original.write_bytes(PAYLOAD)
+    back = _reverify(app_sessionmaker, tenant, first.backup_id, domains)  # map A again
+
+    assert back.passed
+    assert _current(app_sessionmaker, tenant) == [first.backup_id]  # B superseded, not kept
+    [*_, (_, _, detail)] = _audit(owner_engine, tenant, off_site_backup.AUDIT_REVERIFIED)
+    assert detail["superseded"] == [second.backup_id]
+    assert _record(app_sessionmaker, tenant, source, domains).replayed
+
+    gone = _reverify(app_sessionmaker, tenant, first.backup_id, _withdrawn(local, remote))
+    assert gone.passed is False and _current(app_sessionmaker, tenant) == []
+    assert OFF_SITE_BLOCKER in _blockers(app_sessionmaker, tenant)
+
+
+def test_verifying_any_record_at_a_withdrawn_location_demotes_all_of_it(
+    app_sessionmaker, owner_engine, pilot, roots, domains
+):
+    tenant = pilot["tenant_a"]
+    local, remote = roots
+    source = _verified_source(app_sessionmaker, tenant, local)
+    original = _object(remote)
+    first = _record(app_sessionmaker, tenant, source, domains)
+    original.write_bytes(b"corrupt")
+    assert not _reverify(app_sessionmaker, tenant, first.backup_id, domains).passed
+    (remote / "base.dump").write_bytes(PAYLOAD)
+    second = _record(app_sessionmaker, tenant, source, _reprefixed(local, remote))
+    assert OFF_SITE_BLOCKER not in _blockers(app_sessionmaker, tenant)
+
+    # The already-demoted record is the one verified; the current one still goes.
+    result = _reverify(app_sessionmaker, tenant, first.backup_id, _withdrawn(local, remote))
+
+    assert result.passed is False and _current(app_sessionmaker, tenant) == []
+    [*_, (_, _, detail)] = _audit(owner_engine, tenant, off_site_backup.AUDIT_REVERIFY_FAILED)
+    assert detail["alsoDemoted"] == [second.backup_id]
+    assert OFF_SITE_BLOCKER in _blockers(app_sessionmaker, tenant)
+
+
+def test_existing_duplicate_current_records_collapse_to_the_verified_one(
+    app_sessionmaker, owner_engine, pilot, roots, domains
+):
+    """Rows an earlier revision left both current at one location."""
+    tenant = pilot["tenant_a"]
+    local, remote = roots
+    source = _verified_source(app_sessionmaker, tenant, local)
+    _object(remote)
+    bound = _record(app_sessionmaker, tenant, source, domains)
+    duplicate = _legacy_row(app_sessionmaker, tenant)  # verified, same location
+    assert sorted(_current(app_sessionmaker, tenant)) == sorted([bound.backup_id, duplicate])
+    _refused(app_sessionmaker, tenant, source, domains, "named explicitly")  # record never adds
+
+    assert _reverify(app_sessionmaker, tenant, bound.backup_id, domains).passed
+    assert _current(app_sessionmaker, tenant) == [bound.backup_id]
+    assert _row(app_sessionmaker, tenant, duplicate).checksum_sha256 is not None  # history kept
+
+
+def test_superseding_is_atomic_with_its_audit(app_sessionmaker, owner_engine, pilot, roots,
+                                              domains, monkeypatch):
+    tenant = pilot["tenant_a"]
+    local, remote = roots
+    source = _verified_source(app_sessionmaker, tenant, local)
+    _object(remote)
+    bound = _record(app_sessionmaker, tenant, source, domains)
+    duplicate = _legacy_row(app_sessionmaker, tenant)
+    before = sorted(_current(app_sessionmaker, tenant))
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("audit write failed")
+
+    with monkeypatch.context() as m:
+        m.setattr(off_site_backup.audit_service, "record_event", fail)
+        with pytest.raises(RuntimeError):
+            _reverify(app_sessionmaker, tenant, bound.backup_id, domains)
+    assert sorted(_current(app_sessionmaker, tenant)) == before == sorted([bound.backup_id, duplicate])
+    assert _audit_count(owner_engine, tenant, off_site_backup.AUDIT_REVERIFIED) == 0
+
+
+def test_concurrent_verifies_at_one_location_never_leave_two_current(
+    app_sessionmaker, owner_engine, pilot, roots, domains
+):
+    tenant = pilot["tenant_a"]
+    local, remote = roots
+    source = _verified_source(app_sessionmaker, tenant, local)
+    original = _object(remote)
+    first = _record(app_sessionmaker, tenant, source, domains)
+    original.write_bytes(b"corrupt")
+    _reverify(app_sessionmaker, tenant, first.backup_id, domains)
+    map_b = _reprefixed(local, remote)
+    (remote / "base.dump").write_bytes(PAYLOAD)
+    second = _record(app_sessionmaker, tenant, source, map_b)
+    original.write_bytes(PAYLOAD)
+
+    for _ in range(5):
+        barrier = threading.Barrier(2)
+
+        def verify(backup_id, mapping):
+            barrier.wait(timeout=10)
+            return _reverify(app_sessionmaker, tenant, backup_id, mapping)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            a = pool.submit(verify, first.backup_id, domains)
+            b = pool.submit(verify, second.backup_id, map_b)
+            a.result(timeout=60), b.result(timeout=60)
+        assert len(_current(app_sessionmaker, tenant)) == 1
+
+
+def test_reconcile_withdraws_only_unmapped_locations_of_one_tenant(
+    app_engine, app_sessionmaker, owner_engine, pilot, roots, domains, tmp_path
+):
+    tenant, other_tenant = pilot["tenant_a"], pilot["tenant_b"]
+    local, remote = roots
+    source = _verified_source(app_sessionmaker, tenant, local)
+    other_source = _verified_source(app_sessionmaker, other_tenant, local, name="t2.dump")
+    kept_ref = "nas://dr-site/keep/base.dump"
+    _object(remote)
+    _object(remote, kept_ref)
+    dropped = _record(app_sessionmaker, tenant, source, domains)
+    kept = _record(app_sessionmaker, tenant, source, domains, location=kept_ref)
+    foreign = _record(app_sessionmaker, other_tenant, other_source, domains)
+    document = _domain_document(local, remote)
+    document["domains"][1]["mounts"][0]["locationPrefix"] = "nas://dr-site/keep/"
+    narrowed = off_site_backup.FailureDomains.from_document(document)
+
+    with app_sessionmaker() as s, s.begin(), tenant_scope(s, tenant):
+        withdrawn = off_site_backup.withdraw_unmapped_off_site_copies(
+            s, tenant_id=tenant, domains=narrowed, actor_id="usr_operator", now=_now()
+        )
+    assert withdrawn == [dropped.backup_id]
+    assert {r[0]: r[2] for r in _off_site_rows(app_sessionmaker, tenant)} == {
+        dropped.backup_id: False, kept.backup_id: True,
+    }
+    assert _off_site_rows(app_sessionmaker, other_tenant)[0][:3] == (foreign.backup_id, TARGET_REF, True)
+    [(target, outcome, _)] = _audit(owner_engine, tenant, off_site_backup.AUDIT_WITHDRAWN)
+    assert (target, outcome) == (dropped.backup_id, "error")
+    assert OFF_SITE_BLOCKER not in _blockers(app_sessionmaker, tenant)  # kept still counts
+
+    domains_file = tmp_path / "narrowed.json"
+    domains_file.write_text(json.dumps(document), encoding="utf-8")
+    code, body = cli.run(argparse.Namespace(
+        dsn_env="INV_OFFSITE_TEST_DSN_UNSET", tenant=str(tenant), failure_domains=domains_file,
+        actor="usr_operator", json=True, command="reconcile"), engine=app_engine)
+    assert (code, body) == (cli.EXIT_OK, {"status": "reconciled", "withdrawn": []})  # idempotent
+
+
+def test_the_tenant_filter_holds_even_on_a_connection_that_bypasses_rls(
+    app_sessionmaker, owner_engine, pilot, roots, domains
+):
+    """Defence in depth: RLS hides other tenants from the app role; the query must too."""
+    from sqlalchemy.orm import sessionmaker
+
+    tenant, other_tenant = pilot["tenant_a"], pilot["tenant_b"]
+    local, remote = roots
+    source = _verified_source(app_sessionmaker, tenant, local)
+    other_source = _verified_source(app_sessionmaker, other_tenant, local, name="t2.dump")
+    _object(remote)
+    mine = _record(app_sessionmaker, tenant, source, domains)
+    theirs = _record(app_sessionmaker, other_tenant, other_source, domains)
+    owner = sessionmaker(bind=owner_engine, future=True)
+
+    with owner() as s, s.begin():
+        withdrawn = off_site_backup.withdraw_unmapped_off_site_copies(
+            s, tenant_id=tenant, domains=_withdrawn(local, remote), actor_id="usr_operator",
+            now=_now(),
+        )
+    assert withdrawn == [mine.backup_id]
+    assert _off_site_rows(app_sessionmaker, other_tenant)[0][:3] == (theirs.backup_id, TARGET_REF, True)
+
+
 def test_an_absent_object_is_a_trusted_failure_and_another_valid_copy_keeps_readiness(
     app_sessionmaker, pilot, roots, domains
 ):
