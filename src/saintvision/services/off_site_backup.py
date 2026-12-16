@@ -74,6 +74,15 @@ left the approved map stops counting entirely: a verify there demotes
 everything at it, and :func:`withdraw_unmapped_off_site_copies` (CLI
 ``reconcile``) does that for a whole tenant, since readiness cannot read the
 map itself.
+
+**Per tenant, the calls are serialisable, and each is judged under its own
+map.** Lock order is tenant lock, then location lock, then rows. record and
+verify take the tenant lock shared; reconcile takes it exclusive before it
+enumerates, so it withdraws exactly what is current after every call ordered
+before it, and a call ordered after it runs entirely after it. The map is an
+input of each call, not shared state: distribute a new map before
+reconciling, because a worker still holding an older one can make a withdrawn
+location count again (a later reconcile withdraws it again).
 """
 
 from __future__ import annotations
@@ -105,6 +114,7 @@ AUDIT_REVERIFY_FAILED: Final[str] = "backup.off_site_copy_reverify_failed"
 AUDIT_ACTION: Final[str] = AUDIT_RECORDED
 DOMAINS_SCHEMA: Final[str] = "inv-off-site-failure-domains:2"
 LOCK_NAMESPACE: Final[str] = "saintvision.backup.off_site_location.v1"
+TENANT_LOCK_NAMESPACE: Final[str] = "saintvision.backup.off_site_tenant.v1"
 COPY_ID_NAMESPACE: Final[str] = "saintvision.backup.off_site_copy_id.v1"
 COPY_ID_TAG_NAMESPACE: Final[str] = "saintvision.backup.off_site_copy_id_tag.v1"
 MAX_LOCATION_REF: Final[int] = 1024
@@ -429,10 +439,42 @@ def _location_ref(value: Any) -> str:
     return ref
 
 
+def _advisory_key(*parts: str) -> int:
+    material = "\x1f".join(parts)
+    return int.from_bytes(hashlib.sha256(material.encode("utf-8")).digest()[:8], "big", signed=True)
+
+
+def location_lock_key(tenant_id: uuid.UUID, location_ref: str) -> int:
+    return _advisory_key(LOCK_NAMESPACE, str(tenant_id), location_ref)
+
+
+def tenant_lock_key(tenant_id: uuid.UUID) -> int:
+    return _advisory_key(TENANT_LOCK_NAMESPACE, str(tenant_id))
+
+
+def _lock_tenant(session: Session, *, tenant_id: uuid.UUID, exclusive: bool) -> None:
+    """The tenant-wide order between reconcile and record/verify.
+
+    Lock order everywhere in this module: this tenant lock, then a location
+    lock, then rows. record and verify take it *shared* -- they never wait for
+    one another here; locations order them -- and reconcile takes it
+    *exclusive*, before it enumerates anything. So, per tenant, every call is
+    serialisable: a reconcile sees exactly the record/verify calls ordered
+    before it, and one ordered after it runs entirely after it. Which map is in
+    force is not shared state: every call is judged under the map it was given.
+    A worker still holding an older map after a reconcile can therefore make
+    a withdrawn location count again; distribute the new map first, and a later
+    reconcile withdraws it again.
+    """
+    function = "pg_advisory_xact_lock" if exclusive else "pg_advisory_xact_lock_shared"
+    session.execute(text(f"SELECT {function}(:key)"), {"key": tenant_lock_key(tenant_id)})
+
+
 def _lock_location(session: Session, *, tenant_id: uuid.UUID, location_ref: str) -> None:
-    material = "\x1f".join([LOCK_NAMESPACE, str(tenant_id), location_ref])
-    key = int.from_bytes(hashlib.sha256(material.encode("utf-8")).digest()[:8], "big", signed=True)
-    session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": key})
+    session.execute(
+        text("SELECT pg_advisory_xact_lock(:key)"),
+        {"key": location_lock_key(tenant_id, location_ref)},
+    )
 
 
 def _locked_source(
@@ -541,6 +583,7 @@ def record_off_site_copy(
     ref = _location_ref(location_ref)
     actor = _clean_text(actor_id, name="actor_id", limit=MAX_TEXT)
 
+    _lock_tenant(session, tenant_id=tenant_id, exclusive=False)
     _lock_location(session, tenant_id=tenant_id, location_ref=ref)
     source = _locked_source(
         session, tenant_id=tenant_id, source_backup_id=source_backup_id, now=now
@@ -863,10 +906,12 @@ def reverify_off_site_copy(
             query = query.with_for_update()
         return session.scalars(query.execution_options(populate_existing=True)).first()
 
-    # Same lock order as recording: the location's advisory lock, then rows.
+    # Same lock order as recording: the tenant lock (shared), the location's
+    # advisory lock, then rows.
     unlocked = load(lock=False)
     if unlocked is None:
         raise VerificationFailed("backup is unavailable in this tenant")
+    _lock_tenant(session, tenant_id=tenant_id, exclusive=False)
     _lock_location(session, tenant_id=tenant_id, location_ref=unlocked.location_ref)
     row = load(lock=True)
     if row is None:
@@ -1000,15 +1045,19 @@ def withdraw_unmapped_off_site_copies(
 
     Readiness cannot read the approved map -- it lives with the workers -- so a
     location removed from it would keep counting until something re-checks it.
-    This is that re-check for a whole tenant: each location is taken under its
-    advisory lock (the same lock record and verify take), and every current
-    record at a location the map no longer approves is demoted with an audit
-    event. Records at approved locations, and other tenants, are not touched.
-    Returns the demoted IDs.
+    This is that re-check for a whole tenant. It first takes the tenant lock
+    *exclusively* (see :func:`_lock_tenant`), so no record or verify of this
+    tenant is in flight while it enumerates: the locations it withdraws are
+    exactly those current after every call ordered before it. Then each
+    withdrawn location is taken under its own lock (same order as everywhere),
+    and every current record there is demoted with an audit event, all in one
+    transaction. Approved locations, other tenants, and other tenants' locks
+    are not touched. Returns the demoted IDs.
     """
     if not isinstance(domains, FailureDomains):
         raise VerificationFailed("an approved failure-domain map is required")
     actor = _clean_text(actor_id, name="actor_id", limit=MAX_TEXT)
+    _lock_tenant(session, tenant_id=tenant_id, exclusive=True)
     locations = sorted(
         {
             location

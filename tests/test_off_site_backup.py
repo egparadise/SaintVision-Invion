@@ -1314,6 +1314,270 @@ def test_the_tenant_filter_holds_even_on_a_connection_that_bypasses_rls(
     assert _off_site_rows(app_sessionmaker, other_tenant)[0][:3] == (theirs.backup_id, TARGET_REF, True)
 
 
+def _reconcile(factory, tenant, domains, *, lock_timeout_ms=None, scoped=True):
+    with factory() as s, s.begin():
+        if lock_timeout_ms is not None:
+            s.execute(text(f"SET LOCAL lock_timeout = '{int(lock_timeout_ms)}ms'"))
+        if scoped:
+            with tenant_scope(s, tenant):
+                return off_site_backup.withdraw_unmapped_off_site_copies(
+                    s, tenant_id=tenant, domains=domains, actor_id="usr_operator", now=_now()
+                )
+        return off_site_backup.withdraw_unmapped_off_site_copies(
+            s, tenant_id=tenant, domains=domains, actor_id="usr_operator", now=_now()
+        )
+
+
+def _two_location_tenant(factory, tenant, local, remote, domains):
+    """A current at nas://dr-site/a/…; B's object staged at nas://dr-site/b/… but not recorded."""
+    source = _verified_source(factory, tenant, local)
+    a_ref, b_ref = "nas://dr-site/a/base.dump", "nas://dr-site/b/base.dump"
+    _object(remote, a_ref)
+    _object(remote, b_ref)
+    a = _record(factory, tenant, source, domains, location=a_ref)
+    new_map = _withdrawn(local, remote)  # excludes both a and b
+    return source, a, a_ref, b_ref, new_map
+
+
+def test_a_record_in_flight_when_reconcile_starts_is_withdrawn_by_that_reconcile(
+    app_sessionmaker, owner_engine, pilot, roots, domains, monkeypatch
+):
+    """The r6 probe: record(B) under the old map overlaps reconcile under the new one."""
+    tenant = pilot["tenant_a"]
+    local, remote = roots
+    source, a, a_ref, b_ref, new_map = _two_location_tenant(
+        app_sessionmaker, tenant, local, remote, domains
+    )
+    inside, release = threading.Event(), threading.Event()
+    real_read = off_site_backup._read_object  # noqa: SLF001
+
+    def paused_read(target, **kw):
+        if threading.current_thread().name == "writer":
+            inside.set()
+            assert release.wait(timeout=30)
+        return real_read(target, **kw)
+
+    monkeypatch.setattr(off_site_backup, "_read_object", paused_read)
+    writer = threading.Thread(
+        name="writer",
+        target=lambda: _record(app_sessionmaker, tenant, source, domains, location=b_ref),
+    )
+    writer.start()
+    assert inside.wait(timeout=30)  # record(B) holds the tenant (shared) and location locks
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        reconciled = pool.submit(_reconcile, app_sessionmaker, tenant, new_map)
+        assert not reconciled.done() and not _wait_done(reconciled, 1.0)  # ordered after B
+        release.set()
+        writer.join(timeout=60)
+        withdrawn = reconciled.result(timeout=60)
+
+    b = off_site_backup.copy_backup_id(tenant, source, b_ref, target=domains.resolve(b_ref))
+    assert sorted(withdrawn) == sorted([a.backup_id, b])  # nothing left for a second run
+    assert _current(app_sessionmaker, tenant, a_ref) == _current(app_sessionmaker, tenant, b_ref) == []
+    assert OFF_SITE_BLOCKER in _blockers(app_sessionmaker, tenant)
+    assert _reconcile(app_sessionmaker, tenant, new_map) == []
+
+
+def test_a_verify_in_flight_when_reconcile_starts_is_withdrawn_by_that_reconcile(
+    app_sessionmaker, owner_engine, pilot, roots, domains, monkeypatch
+):
+    """verify(A) under the old map re-promotes A while reconcile under the new one starts."""
+    tenant = pilot["tenant_a"]
+    local, remote = roots
+    source, a, a_ref, _b_ref, new_map = _two_location_tenant(
+        app_sessionmaker, tenant, local, remote, domains
+    )
+    obj = remote / "a" / "base.dump"
+    obj.write_bytes(b"corrupt")
+    assert not _reverify(app_sessionmaker, tenant, a.backup_id, domains).passed  # A not current
+    obj.write_bytes(PAYLOAD)
+    inside, release = threading.Event(), threading.Event()
+    real_read = off_site_backup._read_object  # noqa: SLF001
+
+    def paused_read(target, **kw):
+        if threading.current_thread().name == "writer":
+            inside.set()
+            assert release.wait(timeout=30)
+        return real_read(target, **kw)
+
+    monkeypatch.setattr(off_site_backup, "_read_object", paused_read)
+    writer = threading.Thread(
+        name="writer", target=lambda: _reverify(app_sessionmaker, tenant, a.backup_id, domains)
+    )
+    writer.start()
+    assert inside.wait(timeout=30)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        reconciled = pool.submit(_reconcile, app_sessionmaker, tenant, new_map)
+        assert not _wait_done(reconciled, 1.0)
+        release.set()
+        writer.join(timeout=60)
+        withdrawn = reconciled.result(timeout=60)
+
+    assert withdrawn == [a.backup_id]
+    assert _current(app_sessionmaker, tenant, a_ref) == []
+    assert OFF_SITE_BLOCKER in _blockers(app_sessionmaker, tenant)
+
+
+def test_a_record_started_during_reconcile_runs_after_it_under_its_own_map(
+    app_sessionmaker, owner_engine, pilot, roots, domains, monkeypatch
+):
+    tenant = pilot["tenant_a"]
+    local, remote = roots
+    source, a, a_ref, b_ref, new_map = _two_location_tenant(
+        app_sessionmaker, tenant, local, remote, domains
+    )
+    holding, release = threading.Event(), threading.Event()
+    real_lock = off_site_backup._lock_tenant  # noqa: SLF001
+
+    def paused_lock(session, *, tenant_id, exclusive):
+        real_lock(session, tenant_id=tenant_id, exclusive=exclusive)
+        if exclusive:
+            holding.set()
+            assert release.wait(timeout=30)
+
+    monkeypatch.setattr(off_site_backup, "_lock_tenant", paused_lock)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        reconciled = pool.submit(_reconcile, app_sessionmaker, tenant, new_map)
+        assert holding.wait(timeout=30)
+        recorded = pool.submit(_record, app_sessionmaker, tenant, source, domains, location=b_ref)
+        assert not _wait_done(recorded, 1.0)  # waits for the reconcile, not interleaved with it
+        release.set()
+        withdrawn = reconciled.result(timeout=60)
+        b = recorded.result(timeout=60)
+
+    # Serial order reconcile -> record(B, old map): A withdrawn, B recorded under its map.
+    assert withdrawn == [a.backup_id]
+    assert _current(app_sessionmaker, tenant, b_ref) == [b.backup_id]
+    assert _reconcile(app_sessionmaker, tenant, new_map) == [b.backup_id]  # the next run
+
+
+def _wait_done(future, seconds):
+    try:
+        future.result(timeout=seconds)
+    except concurrent.futures.TimeoutError:
+        return False
+    return True
+
+
+def _hold_advisory(owner_engine, key, *, shared=False):
+    connection = owner_engine.connect()
+    transaction = connection.begin()
+    function = "pg_advisory_xact_lock_shared" if shared else "pg_advisory_xact_lock"
+    connection.execute(text(f"SELECT {function}(:k)"), {"k": key})
+    return connection, transaction
+
+
+def test_records_and_verifies_at_other_locations_of_a_tenant_do_not_wait_on_each_other(
+    app_sessionmaker, owner_engine, pilot, roots, domains, monkeypatch
+):
+    """record/verify take the tenant lock shared: only reconcile serialises a tenant.
+
+    Two sources, so the source row lock (which does order two copies of one
+    source) is not what is measured here.
+    """
+    tenant = pilot["tenant_a"]
+    local, remote = roots
+    source = _verified_source(app_sessionmaker, tenant, local)
+    other_payload = b"another backup" * 40
+    other = _verified_source(app_sessionmaker, tenant, local, other_payload, name="o.dump")
+    one_ref, two_ref = "nas://dr-site/one/base.dump", "nas://dr-site/two/o.dump"
+    _object(remote, one_ref)
+    _object(remote, two_ref, payload=other_payload)
+    existing = _record(app_sessionmaker, tenant, other, domains, location=two_ref)
+    inside, release = threading.Event(), threading.Event()
+    real_read = off_site_backup._read_object  # noqa: SLF001
+
+    def paused_read(target, **kw):
+        if threading.current_thread().name == "writer":
+            inside.set()
+            assert release.wait(timeout=30)
+        return real_read(target, **kw)
+
+    monkeypatch.setattr(off_site_backup, "_read_object", paused_read)
+    writer = threading.Thread(
+        name="writer",
+        target=lambda: _record(app_sessionmaker, tenant, source, domains, location=one_ref),
+    )
+    writer.start()
+    try:
+        assert inside.wait(timeout=30)  # record(one) holds its locks
+        with app_sessionmaker() as s, s.begin(), tenant_scope(s, tenant):
+            s.execute(text("SET LOCAL lock_timeout = '1000ms'"))
+            replay = off_site_backup.record_off_site_copy(
+                s, tenant_id=tenant, source_backup_id=other, location_ref=two_ref,
+                domains=domains, actor_id="usr_operator", now=_now(), os_type=OS_TYPE,
+            )
+        with app_sessionmaker() as s, s.begin(), tenant_scope(s, tenant):
+            s.execute(text("SET LOCAL lock_timeout = '1000ms'"))
+            verified = off_site_backup.reverify_off_site_copy(
+                s, tenant_id=tenant, backup_id=existing.backup_id, domains=domains,
+                actor_id="usr_operator", now=_now(), os_type=OS_TYPE,
+            )
+    finally:
+        release.set()
+        writer.join(timeout=60)
+    assert replay.replayed and verified.passed
+    assert len(_current(app_sessionmaker, tenant, one_ref)) == 1
+
+
+def test_reconcile_waits_only_on_its_own_tenant_and_withdrawn_locations(
+    app_sessionmaker, owner_engine, pilot, roots, domains
+):
+    """X08: lock contention of unrelated tenants and locations is not reconcile's to wait on.
+
+    Run on an RLS-bypassing (owner) connection, so the tenant filter of the
+    location enumeration -- not RLS -- is what keeps another tenant's location
+    out of the locks taken. A positive control shows the timeout does bite.
+    """
+    from psycopg.errors import LockNotAvailable
+    from sqlalchemy.exc import OperationalError
+    from sqlalchemy.orm import sessionmaker
+
+    tenant, other_tenant = pilot["tenant_a"], pilot["tenant_b"]
+    local, remote = roots
+    source = _verified_source(app_sessionmaker, tenant, local)
+    other_source = _verified_source(app_sessionmaker, other_tenant, local, name="t2.dump")
+    mine_ref, kept_ref = "nas://dr-site/a/base.dump", "nas://dr-site/keep/base.dump"
+    theirs_ref = "nas://dr-site/only-theirs/base.dump"
+    for ref in (mine_ref, kept_ref, theirs_ref):
+        _object(remote, ref)
+    mine = _record(app_sessionmaker, tenant, source, domains, location=mine_ref)
+    _record(app_sessionmaker, tenant, source, domains, location=kept_ref)
+    _record(app_sessionmaker, other_tenant, other_source, domains, location=theirs_ref)
+    document = _domain_document(local, remote)
+    document["domains"][1]["mounts"][0]["locationPrefix"] = "nas://dr-site/keep/"
+    narrowed = off_site_backup.FailureDomains.from_document(document)
+    owner = sessionmaker(bind=owner_engine, future=True)
+
+    unrelated = [
+        off_site_backup.tenant_lock_key(other_tenant),
+        off_site_backup.location_lock_key(other_tenant, theirs_ref),
+        off_site_backup.location_lock_key(tenant, theirs_ref),  # the X08 key
+        off_site_backup.location_lock_key(tenant, kept_ref),  # still approved
+    ]
+    held = [_hold_advisory(owner_engine, key) for key in unrelated]
+    try:
+        assert _reconcile(owner, tenant, narrowed, lock_timeout_ms=500, scoped=False) == [
+            mine.backup_id
+        ]
+    finally:
+        for connection, transaction in held:
+            transaction.rollback()
+            connection.close()
+    assert _off_site_rows(app_sessionmaker, other_tenant)[0][2] is True
+
+    # Positive control: this tenant's own lock does make it wait (and time out).
+    connection, transaction = _hold_advisory(owner_engine, off_site_backup.tenant_lock_key(tenant),
+                                             shared=True)
+    try:
+        with pytest.raises(OperationalError) as caught:
+            _reconcile(owner, tenant, narrowed, lock_timeout_ms=300, scoped=False)
+        assert isinstance(caught.value.orig, LockNotAvailable)
+    finally:
+        transaction.rollback()
+        connection.close()
+
+
 def test_an_absent_object_is_a_trusted_failure_and_another_valid_copy_keeps_readiness(
     app_sessionmaker, pilot, roots, domains
 ):
