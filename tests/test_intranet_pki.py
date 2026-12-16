@@ -181,16 +181,25 @@ def test_rejects_a_certificate_from_another_issuer(tmp_path: Path):
         intranet_pki.revoke(ca_dir, certificate_path, reason="key-compromise", now=now)
 
 
+PILOT_EVIDENCE = "docs/vault/30_Development/Evidence/card150-intranet-pki-lan-pilot.json"
+
+
+def test_public_pilot_preserves_the_corrected_historical_observation():
+    # This correction identifies the uncommitted observation tools first captured in d3d8d927.
+    correction = "1125536392cd42ba45ba81ac13b7c9e4aeb167ef"
+    original = json.loads(subprocess.check_output(
+        ["git", "show", f"{correction}:{PILOT_EVIDENCE}"], cwd=REPO_ROOT
+    ))
+    current = json.loads((REPO_ROOT / PILOT_EVIDENCE).read_text(encoding="utf-8"))
+    # Only the current-tool hashes evolve. Keep every tool in each map and compare
+    # its current bytes below; the pilot, workers, image recipe and source commits stay historical.
+    for key in ("toolSHA256", "toolGitBlobSHA1"):
+        assert current["source"].pop(key).keys() == original["source"].pop(key).keys()
+    assert current == original
+
+
 def test_public_pilot_evidence_is_redacted_and_bound_to_the_tooling():
-    evidence_path = (
-        REPO_ROOT
-        / "docs"
-        / "vault"
-        / "30_Development"
-        / "Evidence"
-        / "card150-intranet-pki-lan-pilot.json"
-    )
-    evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
+    evidence = json.loads((REPO_ROOT / PILOT_EVIDENCE).read_text(encoding="utf-8"))
     serialized = json.dumps(evidence, sort_keys=True).lower()
 
     assert not re.search(
