@@ -33,7 +33,8 @@ Exit 0: recorded, replayed, renewed or re-verified. 1: refused (bytes differ,
 evidence absent, domain not approved or not separate, location conflict) and
 nothing was written -- or, for ``verify`` only, a failed re-read that *was*
 committed (``status: failed``). 2: could not run (usage, DSN, domain map,
-database).
+database, or a connection whose transactions are not READ COMMITTED --
+``status: unsupported-isolation``; this tool never changes the level).
 
 This changes no storage and takes no copy. It records what it read.
 """
@@ -175,6 +176,10 @@ def run(args: argparse.Namespace, *, engine=None, now: dt.datetime | None = None
                 # must reach readiness, so it is not raised (and rolled back).
                 body = {"status": "verified" if outcome.passed else "failed", **outcome.as_dict()}
                 code = EXIT_OK if outcome.passed else EXIT_REFUSED
+    except off_site_backup.UnsupportedIsolation as error:
+        # A deployment/connection problem, not a verdict about any copy: the
+        # transaction is not READ COMMITTED. Nothing was locked or written.
+        return EXIT_UNAVAILABLE, {"status": "unsupported-isolation", "reason": error.message}
     except InvError as error:
         # The transaction above has rolled back: a refusal writes nothing.
         return EXIT_REFUSED, {"status": "refused", "reason": error.message}

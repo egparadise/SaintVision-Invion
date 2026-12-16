@@ -1670,3 +1670,196 @@ def test_cli_exit_codes_and_a_failed_verify_is_committed(app_engine, app_session
     code, bad = cli.run(_args(tenant, bad_map, **record), engine=app_engine)
     assert (code, bad["status"]) == (cli.EXIT_UNAVAILABLE, "unavailable")
     assert len(_off_site_rows(app_sessionmaker, tenant)) == 1
+
+
+# ------------------------------------------------- isolation contract (READ COMMITTED)
+
+LEVELS = ("READ COMMITTED", "REPEATABLE READ", "SERIALIZABLE")
+
+
+def _session_default_engine(app_engine, level):
+    """An app-role engine whose *session default* is ``level`` (server settings untouched)."""
+    from sqlalchemy import create_engine, event
+
+    engine = create_engine(app_engine.url, future=True)
+
+    @event.listens_for(engine, "connect")
+    def _default(dbapi_connection, _record):
+        with dbapi_connection.cursor() as cursor:
+            cursor.execute(f"SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL {level}")
+        dbapi_connection.commit()
+
+    return engine
+
+
+def _run_operation(factory, tenant, operation, ids, domains, explicit_level=None):
+    """Run one entry point; return (result, isolation seen afterwards in the same transaction)."""
+    with factory() as s, s.begin():
+        if explicit_level is not None:
+            s.execute(text(f"SET TRANSACTION ISOLATION LEVEL {explicit_level}"))
+        with tenant_scope(s, tenant):
+            try:
+                if operation == "record":
+                    result = off_site_backup.record_off_site_copy(
+                        s, tenant_id=tenant, source_backup_id=ids["source"],
+                        location_ref=ids["new_ref"], domains=domains, actor_id="usr_operator",
+                        now=_now(), os_type=OS_TYPE,
+                    )
+                elif operation == "verify":
+                    result = off_site_backup.reverify_off_site_copy(
+                        s, tenant_id=tenant, backup_id=ids["existing"], domains=domains,
+                        actor_id="usr_operator", now=_now(), os_type=OS_TYPE,
+                    )
+                else:
+                    result = off_site_backup.withdraw_unmapped_off_site_copies(
+                        s, tenant_id=tenant, domains=ids["narrowed"], actor_id="usr_operator",
+                        now=_now(),
+                    )
+            except off_site_backup.UnsupportedIsolation as refusal:
+                result = refusal
+            seen = s.execute(text("SHOW transaction_isolation")).scalar_one()
+        return result, seen
+
+
+def _isolation_fixture(app_sessionmaker, tenant, local, remote, domains):
+    source = _verified_source(app_sessionmaker, tenant, local)
+    existing_ref, new_ref = "nas://dr-site/old/base.dump", "nas://dr-site/new/base.dump"
+    _object(remote, existing_ref)
+    _object(remote, new_ref)
+    existing = _record(app_sessionmaker, tenant, source, domains, location=existing_ref)
+    document = _domain_document(local, remote)
+    document["domains"][1]["mounts"][0]["locationPrefix"] = "nas://dr-site/new/"
+    narrowed = off_site_backup.FailureDomains.from_document(document)  # withdraws "old"
+    return {"source": source, "existing": existing.backup_id, "new_ref": new_ref,
+            "existing_ref": existing_ref, "narrowed": narrowed}
+
+
+def _snapshot(app_sessionmaker, owner_engine, tenant):
+    with owner_engine.begin() as c:
+        audits = c.execute(text("SELECT count(*) FROM audit_events WHERE tenant_id=:t"),
+                           {"t": tenant}).scalar_one()
+    return _off_site_rows(app_sessionmaker, tenant), audits, _blockers(app_sessionmaker, tenant)
+
+
+@pytest.mark.parametrize("operation", ["record", "verify", "reconcile"])
+@pytest.mark.parametrize("level", LEVELS)
+@pytest.mark.parametrize("mode", ["session-default", "explicit"])
+def test_only_read_committed_runs_and_other_levels_are_refused_before_any_write(
+    app_engine, app_sessionmaker, owner_engine, pilot, roots, domains, operation, level, mode
+):
+    from sqlalchemy.orm import sessionmaker
+
+    tenant = pilot["tenant_a"]
+    local, remote = roots
+    ids = _isolation_fixture(app_sessionmaker, tenant, local, remote, domains)
+    before = _snapshot(app_sessionmaker, owner_engine, tenant)
+    if mode == "session-default":
+        engine = _session_default_engine(app_engine, level)
+        factory, explicit = sessionmaker(bind=engine, future=True, expire_on_commit=False), None
+    else:
+        engine, factory, explicit = None, app_sessionmaker, level
+    try:
+        result, seen = _run_operation(factory, tenant, operation, ids, domains, explicit)
+    finally:
+        if engine is not None:
+            engine.dispose()
+
+    assert seen == level.lower()  # the caller's transaction level is never changed
+    after = _snapshot(app_sessionmaker, owner_engine, tenant)
+    if level != "READ COMMITTED":
+        assert isinstance(result, off_site_backup.UnsupportedIsolation)
+        assert level in result.message and "Nothing was locked or written" in result.message
+        assert after == before  # rows, audit and readiness untouched
+        return
+    if operation == "record":
+        assert result.replayed is False and result.backup_id == _expected_id(
+            tenant, ids["source"], remote, ids["new_ref"]
+        )
+    elif operation == "verify":
+        assert result.passed is True
+    else:
+        assert result == [ids["existing"]]
+        assert _current(app_sessionmaker, tenant, ids["existing_ref"]) == []
+    assert after != before
+
+
+@pytest.mark.parametrize("level", LEVELS)
+@pytest.mark.parametrize("mode", ["session-default", "explicit"])
+def test_cli_exit_codes_follow_the_isolation_contract(
+    app_engine, app_sessionmaker, owner_engine, pilot, roots, domains, tmp_path, level, mode
+):
+    tenant = pilot["tenant_a"]
+    local, remote = roots
+    ids = _isolation_fixture(app_sessionmaker, tenant, local, remote, domains)
+    narrowed_file = tmp_path / "narrowed.json"
+    document = _domain_document(local, remote)
+    document["domains"][1]["mounts"][0]["locationPrefix"] = "nas://dr-site/new/"
+    narrowed_file.write_text(json.dumps(document), encoding="utf-8")
+    before = _snapshot(app_sessionmaker, owner_engine, tenant)
+    if mode == "session-default":
+        engine = _session_default_engine(app_engine, level)
+    else:
+        engine = app_engine.execution_options(isolation_level=level)
+    try:
+        code, body = cli.run(argparse.Namespace(
+            dsn_env="INV_OFFSITE_TEST_DSN_UNSET", tenant=str(tenant),
+            failure_domains=narrowed_file, actor="usr_operator", json=True, command="reconcile",
+        ), engine=engine)
+    finally:
+        if mode == "session-default":
+            engine.dispose()
+
+    if level == "READ COMMITTED":
+        assert (code, body) == (cli.EXIT_OK, {"status": "reconciled", "withdrawn": [ids["existing"]]})
+        assert OFF_SITE_BLOCKER in _blockers(app_sessionmaker, tenant)
+    else:
+        assert (code, body["status"]) == (cli.EXIT_UNAVAILABLE, "unsupported-isolation")
+        assert level in body["reason"]
+        assert _snapshot(app_sessionmaker, owner_engine, tenant) == before
+        assert OFF_SITE_BLOCKER not in _blockers(app_sessionmaker, tenant)
+
+
+def test_a_repeatable_read_reconcile_during_a_write_is_refused_not_silently_short(
+    app_engine, app_sessionmaker, owner_engine, pilot, roots, domains, monkeypatch, tmp_path
+):
+    """The r7 probe: under REPEATABLE READ reconcile used to wait, then enumerate a stale snapshot."""
+    tenant = pilot["tenant_a"]
+    local, remote = roots
+    source, a, a_ref, b_ref, new_map = _two_location_tenant(
+        app_sessionmaker, tenant, local, remote, domains
+    )
+    map_file = tmp_path / "new.json"
+    document = _domain_document(local, remote)
+    document["domains"][1]["mounts"][0]["locationPrefix"] = "nas://other-site/"
+    map_file.write_text(json.dumps(document), encoding="utf-8")
+    inside, release = threading.Event(), threading.Event()
+    real_read = off_site_backup._read_object  # noqa: SLF001
+
+    def paused_read(target, **kw):
+        if threading.current_thread().name == "writer":
+            inside.set()
+            assert release.wait(timeout=30)
+        return real_read(target, **kw)
+
+    monkeypatch.setattr(off_site_backup, "_read_object", paused_read)
+    writer = threading.Thread(
+        name="writer",
+        target=lambda: _record(app_sessionmaker, tenant, source, domains, location=b_ref),
+    )
+    writer.start()
+    try:
+        assert inside.wait(timeout=30)
+        rr = app_engine.execution_options(isolation_level="REPEATABLE READ")
+        args = argparse.Namespace(dsn_env="INV_OFFSITE_TEST_DSN_UNSET", tenant=str(tenant),
+                                  failure_domains=map_file, actor="usr_operator", json=True,
+                                  command="reconcile")
+        code, body = cli.run(args, engine=rr)  # refused at once: it does not wait or enumerate
+        assert (code, body["status"]) == (cli.EXIT_UNAVAILABLE, "unsupported-isolation")
+    finally:
+        release.set()
+        writer.join(timeout=60)
+
+    code, body = cli.run(args, engine=app_engine)  # READ COMMITTED
+    b = off_site_backup.copy_backup_id(tenant, source, b_ref, target=domains.resolve(b_ref))
+    assert code == cli.EXIT_OK and sorted(body["withdrawn"]) == sorted([a.backup_id, b])
+    assert OFF_SITE_BLOCKER in _blockers(app_sessionmaker, tenant)

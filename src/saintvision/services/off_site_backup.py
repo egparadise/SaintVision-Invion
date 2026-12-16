@@ -83,6 +83,12 @@ before it, and a call ordered after it runs entirely after it. The map is an
 input of each call, not shared state: distribute a new map before
 reconciling, because a worker still holding an older one can make a withdrawn
 location count again (a later reconcile withdraws it again).
+
+**Transactions must be READ COMMITTED.** That ordering depends on each
+statement taking a fresh snapshot after the lock it waited on. Every entry
+point checks the caller's level first and refuses REPEATABLE READ or
+SERIALIZABLE (:class:`UnsupportedIsolation`) before any lock or write; it
+never sets the level itself.
 """
 
 from __future__ import annotations
@@ -415,6 +421,34 @@ class ReverifyResult:
 # ------------------------------------------------------------------------ helpers
 
 
+SUPPORTED_ISOLATION: Final[str] = "read committed"
+
+
+class UnsupportedIsolation(VerificationFailed):
+    """The caller's transaction is not READ COMMITTED; nothing was locked or written."""
+
+
+def _require_read_committed(session: Session) -> None:
+    """Refuse, before any lock or write, a transaction this module cannot order.
+
+    The lock order (tenant, location, rows) only makes a call see what was
+    committed before it if each statement takes a fresh snapshot after the
+    lock it waited on -- READ COMMITTED, the level the repository's write paths
+    are written for (``storage.locked_contribution``, ``run_seal``). Under
+    REPEATABLE READ or SERIALIZABLE the snapshot is taken by the first
+    statement, which for reconcile is the lock it then waits on, so it would
+    enumerate as of *before* the writers it waited for, and report success.
+    This reads the level only (``SHOW`` changes nothing); it never sets it, so
+    neither the caller's transaction nor the server's defaults are altered.
+    """
+    level = str(session.execute(text("SHOW transaction_isolation")).scalar_one())
+    if level.lower() != SUPPORTED_ISOLATION:
+        raise UnsupportedIsolation(
+            f"off-site backup records need a READ COMMITTED transaction; this one is "
+            f"{level.upper()}. Nothing was locked or written."
+        )
+
+
 def _clean_text(value: Any, *, name: str, limit: int) -> str:
     if not isinstance(value, str):
         raise VerificationFailed(f"{name} is required")
@@ -572,6 +606,7 @@ def record_off_site_copy(
     :class:`VerificationFailed` before any row is written, so a caller that
     rolls back on error leaves the catalogue exactly as it was.
     """
+    _require_read_committed(session)
     if not isinstance(domains, FailureDomains):
         raise VerificationFailed("an approved failure-domain map is required")
     if type(retention_days) is not int or not (
@@ -894,6 +929,7 @@ def reverify_off_site_copy(
     nothing about the object (unsafe path, unreadable, changed during the
     read) raises and writes nothing.
     """
+    _require_read_committed(session)
     if not isinstance(domains, FailureDomains):
         raise VerificationFailed("an approved failure-domain map is required")
     actor = _clean_text(actor_id, name="actor_id", limit=MAX_TEXT)
@@ -1054,6 +1090,7 @@ def withdraw_unmapped_off_site_copies(
     transaction. Approved locations, other tenants, and other tenants' locks
     are not touched. Returns the demoted IDs.
     """
+    _require_read_committed(session)
     if not isinstance(domains, FailureDomains):
         raise VerificationFailed("an approved failure-domain map is required")
     actor = _clean_text(actor_id, name="actor_id", limit=MAX_TEXT)
