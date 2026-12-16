@@ -140,6 +140,7 @@ import {
   PlacementPreviewResponse,
   DistributedPlanResponse,
   NodeDetailResponse,
+  ObservedNodeResourceUsage,
   DiscoveryCandidate,
   AdmissionResponse,
   getStorageContributions,
@@ -153,6 +154,7 @@ import {
   addPoolMember,
   removePoolMember,
   getNodeDetail,
+  getNodeResourceUsage,
   postNodeHeartbeat,
   triggerLivenessSweep,
   getDiscoveryCandidates,
@@ -218,6 +220,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
   const [filterMode, setFilterMode] = useState<'all' | 'schedulable' | 'gpu' | 'observe'>('all');
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(nodes[0]?.id || null);
   const selectedNode = useMemo(() => nodes.find((n) => n.id === selectedNodeId) || nodes[0] || null, [nodes, selectedNodeId]);
+  const activeNodeId = selectedNode?.id ?? selectedNodeId;
 
   // ---------------------------------------------------------------------------
   // 1. Storage State
@@ -279,6 +282,9 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
   const [nodeDetail, setNodeDetail] = useState<NodeDetailResponse | null>(initialNodeDetail || null);
   const [isLoadingNodeDetail, setIsLoadingNodeDetail] = useState(false);
   const [nodeDetailError, setNodeDetailError] = useState<string | null>(initialNodeDetailError || null);
+  const [nodeResourceUsage, setNodeResourceUsage] = useState<ObservedNodeResourceUsage | null>(null);
+  const [nodeResourceUsageState, setNodeResourceUsageState] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
+  const [nodeResourceUsageError, setNodeResourceUsageError] = useState<string | null>(null);
   const [heartbeatSeq, setHeartbeatSeq] = useState(1);
   const [livenessMessage, setLivenessMessage] = useState<string | null>(null);
 
@@ -298,7 +304,18 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
   // ---------------------------------------------------------------------------
   // Summary Calculation (Strict Distinction: Static Capacity vs Dynamic Utilization)
   // ---------------------------------------------------------------------------
-  const logicalSummary: LogicalResourceSummary = useMemo(() => {
+  const { summary: logicalSummary, known: logicalKnown } = useMemo((): {
+    summary: LogicalResourceSummary;
+    known: {
+      cores: boolean;
+      allocatableCores: boolean;
+      memory: boolean;
+      allocatableMemory: boolean;
+      gpu: boolean;
+      gpuVram: boolean;
+      storage: boolean;
+    };
+  } => {
     let totalCores = 0;
     let allocatableCores = 0;
     let usedCores = 0;
@@ -319,11 +336,19 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
     let hasKnownAllocatableMemory = false;
     let hasKnownUsedMemory = false;
     let hasKnownGpu = false;
+    let hasKnownGpuVram = false;
     let hasKnownStorage = false;
     let hasKnownUsedStorage = false;
 
     for (const node of nodes) {
-      if (node.status === 'online' || node.status === 'draining') {
+      const isSchedulableForAllocation =
+        !node.observationOnly &&
+        node.schedulable !== false &&
+        node.status !== 'offline' &&
+        node.status !== 'lost' &&
+        node.status !== 'retired' &&
+        node.status !== 'unknown';
+      if (node.status === 'online' || node.status === 'active' || node.status === 'draining') {
         onlineNodeCount++;
       }
       if (typeof node.cpuCores === 'number' && Number.isFinite(node.cpuCores) && node.cpuCores > 0) {
@@ -331,7 +356,9 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
         hasKnownCores = true;
       }
       if (typeof node.allocatableCores === 'number' && Number.isFinite(node.allocatableCores)) {
-        allocatableCores += node.allocatableCores;
+        if (isSchedulableForAllocation) {
+          allocatableCores += node.allocatableCores;
+        }
         hasKnownAllocatableCores = true;
       }
       // Dynamic utilization is ONLY counted if node has finite non-negative usage and telemetry is NOT marked unavailable
@@ -345,7 +372,9 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
         hasKnownMemory = true;
       }
       if (typeof node.allocatableMemoryBytes === 'number' && Number.isFinite(node.allocatableMemoryBytes)) {
-        allocatableMemoryBytes += node.allocatableMemoryBytes;
+        if (isSchedulableForAllocation) {
+          allocatableMemoryBytes += node.allocatableMemoryBytes;
+        }
         hasKnownAllocatableMemory = true;
       }
       if (!node.telemetryUnavailable && typeof node.memoryUsedBytes === 'number' && Number.isFinite(node.memoryUsedBytes)) {
@@ -356,9 +385,13 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
       if (typeof node.gpuCount === 'number' && Number.isFinite(node.gpuCount)) {
         totalGpuCount += node.gpuCount;
         hasKnownGpu = true;
-      }
-      if (typeof node.gpuVramTotalBytes === 'number' && Number.isFinite(node.gpuVramTotalBytes)) {
+        if (node.gpuCount > 0 && typeof node.gpuVramTotalBytes === 'number' && Number.isFinite(node.gpuVramTotalBytes)) {
+          totalGpuVramBytes += node.gpuVramTotalBytes;
+          hasKnownGpuVram = true;
+        }
+      } else if (typeof node.gpuVramTotalBytes === 'number' && Number.isFinite(node.gpuVramTotalBytes) && node.gpuVramTotalBytes > 0) {
         totalGpuVramBytes += node.gpuVramTotalBytes;
+        hasKnownGpuVram = true;
       }
       if (!node.telemetryUnavailable && typeof node.gpuVramUsedBytes === 'number' && Number.isFinite(node.gpuVramUsedBytes)) {
         usedGpuVramBytes += node.gpuVramUsedBytes;
@@ -374,22 +407,35 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
       }
     }
 
+    const gpuVramKnown = (hasKnownGpu && totalGpuCount === 0) || hasKnownGpuVram;
+
     return {
-      totalCores: hasKnownCores ? totalCores : 0,
-      allocatableCores: hasKnownAllocatableCores ? allocatableCores : 0,
-      usedCores: hasKnownUsedCores ? Math.round(usedCores * 10) / 10 : null,
-      totalMemoryBytes: hasKnownMemory ? totalMemoryBytes : 0,
-      allocatableMemoryBytes: hasKnownAllocatableMemory ? allocatableMemoryBytes : 0,
-      usedMemoryBytes: hasKnownUsedMemory ? usedMemoryBytes : null,
-      totalGpuCount: hasKnownGpu ? totalGpuCount : 0,
-      totalGpuVramBytes: hasKnownGpu ? totalGpuVramBytes : 0,
-      usedGpuVramBytes: !hasKnownGpu || totalGpuCount === 0 ? 0 : (usedGpuVramBytes > 0 ? usedGpuVramBytes : null),
-      totalStorageBytes: hasKnownStorage ? totalStorageBytes : 0,
-      usedStorageBytes: hasKnownUsedStorage ? usedStorageBytes : null,
-      onlineNodeCount,
-      totalNodeCount: nodes.length,
-      disclaimer:
-        '논리 통합 자원은 INV 클러스터 제어 평면이 관측·합산한 전체 용량 스냅샷입니다. 서로 다른 물리 PC의 CPU 코어나 GPU VRAM이 단일 하드웨어 버스로 마법처럼 병합된 것이 아니며, 모든 실제 연산과 VRAM 배치는 작업의 데이터 근접성(Locality)과 스케줄러 정책에 따라 각 독립 물리 노드에 분산 격리 실행됩니다.',
+      summary: {
+        totalCores: hasKnownCores ? totalCores : 0,
+        allocatableCores: hasKnownAllocatableCores ? allocatableCores : 0,
+        usedCores: hasKnownUsedCores ? Math.round(usedCores * 10) / 10 : null,
+        totalMemoryBytes: hasKnownMemory ? totalMemoryBytes : 0,
+        allocatableMemoryBytes: hasKnownAllocatableMemory ? allocatableMemoryBytes : 0,
+        usedMemoryBytes: hasKnownUsedMemory ? usedMemoryBytes : null,
+        totalGpuCount: hasKnownGpu ? totalGpuCount : 0,
+        totalGpuVramBytes: gpuVramKnown ? totalGpuVramBytes : 0,
+        usedGpuVramBytes: !hasKnownGpu ? null : totalGpuCount === 0 ? 0 : (usedGpuVramBytes > 0 ? usedGpuVramBytes : null),
+        totalStorageBytes: hasKnownStorage ? totalStorageBytes : 0,
+        usedStorageBytes: hasKnownUsedStorage ? usedStorageBytes : null,
+        onlineNodeCount,
+        totalNodeCount: nodes.length,
+        disclaimer:
+          '논리 통합 자원은 INV 클러스터 제어 평면이 관측·합산한 전체 용량 스냅샷입니다. 서로 다른 물리 PC의 CPU 코어나 GPU VRAM이 단일 하드웨어 버스로 마법처럼 병합된 것이 아니며, 모든 실제 연산과 VRAM 배치는 작업의 데이터 근접성(Locality)과 스케줄러 정책에 따라 각 독립 물리 노드에 분산 격리 실행됩니다.',
+      },
+      known: {
+        cores: hasKnownCores,
+        allocatableCores: hasKnownAllocatableCores,
+        memory: hasKnownMemory,
+        allocatableMemory: hasKnownAllocatableMemory,
+        gpu: hasKnownGpu,
+        gpuVram: gpuVramKnown,
+        storage: hasKnownStorage,
+      },
     };
   }, [nodes]);
 
@@ -462,6 +508,20 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
     }
   }, []);
 
+  const loadNodeResourceUsageData = useCallback(async (nodeId: string, targetProjectId: string) => {
+    setNodeResourceUsageState('loading');
+    setNodeResourceUsageError(null);
+    try {
+      const usage = await getNodeResourceUsage(nodeId, targetProjectId);
+      setNodeResourceUsage(usage);
+      setNodeResourceUsageState('success');
+    } catch (err: any) {
+      setNodeResourceUsage(null);
+      setNodeResourceUsageError(err?.message || `노드 '${nodeId}'의 커널 자원 관측 정보를 조회할 수 없습니다.`);
+      setNodeResourceUsageState('error');
+    }
+  }, []);
+
   const loadDiscoveryCandidates = useCallback(async () => {
     setCandidatesState('loading');
     setCandidatesError(null);
@@ -483,16 +543,23 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
       if (!initialPoolCapacityState) {
         loadPoolData(selectedPoolId);
       }
-    } else if (activeTab === 'nodes' && selectedNodeId) {
+    } else if (activeTab === 'nodes' && activeNodeId) {
       if (!initialNodeDetail && !initialNodeDetailError) {
-        loadNodeDetailData(selectedNodeId);
+        loadNodeDetailData(activeNodeId);
+      }
+      if (projectId && projectId.trim()) {
+        loadNodeResourceUsageData(activeNodeId, projectId.trim());
+      } else {
+        setNodeResourceUsage(null);
+        setNodeResourceUsageState('idle');
+        setNodeResourceUsageError(null);
       }
     } else if (activeTab === 'discovery') {
       if (!initialCandidatesState) {
         loadDiscoveryCandidates();
       }
     }
-  }, [activeTab, loadStorage, loadPoolData, loadNodeDetailData, loadDiscoveryCandidates, selectedPoolId, selectedNodeId, initialCandidatesState, initialPoolCapacityState, initialNodeDetail, initialNodeDetailError]);
+  }, [activeTab, loadStorage, loadPoolData, loadNodeDetailData, loadNodeResourceUsageData, loadDiscoveryCandidates, selectedPoolId, activeNodeId, projectId, initialCandidatesState, initialPoolCapacityState, initialNodeDetail, initialNodeDetailError]);
 
   // ---------------------------------------------------------------------------
   // Handlers for Control Plane Mutations
@@ -694,6 +761,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
 
   return (
     <div
+      data-testid="resource-explorer-root"
       style={{
         padding: '20px 24px',
         backgroundColor: 'var(--color-bg-surface)',
@@ -702,19 +770,23 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
         flexDirection: 'column',
         gap: '20px',
         minHeight: '100%',
+        minWidth: 0,
+        boxSizing: 'border-box',
       }}
     >
       {/* 1. Header with System Banner */}
       <div
         style={{
           display: 'flex',
+          flexWrap: 'wrap',
           justifyContent: 'space-between',
           alignItems: 'center',
+          gap: '12px',
           borderBottom: '1px solid var(--color-border-subtle)',
           paddingBottom: '16px',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '14px', minWidth: 0, flexWrap: 'wrap' }}>
           <div
             style={{
               width: '44px',
@@ -726,11 +798,12 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
               justifyContent: 'center',
               fontSize: '1.5rem',
               border: '1px solid var(--color-border-subtle)',
+              flexShrink: 0,
             }}
           >
             💻
           </div>
-          <div>
+          <div style={{ minWidth: 0 }}>
             <h1 style={{ fontSize: '1.25rem', fontWeight: 700, margin: 0 }}>
               내 컴퓨터 (SaintVision Virtual Computer)
             </h1>
@@ -747,7 +820,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
         </div>
 
         {/* Freshness Indicator & Global Cluster Sweep Button */}
-        <div style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px', alignItems: 'center' }}>
           <div
             role="status"
             data-testid="node-freshness-notice"
@@ -850,10 +923,10 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
         aria-label="자원 탐색기 탭 목록"
         style={{
           display: 'flex',
+          flexWrap: 'wrap',
           gap: '8px',
           borderBottom: '1px solid var(--color-border-subtle)',
           paddingBottom: '10px',
-          overflowX: 'auto',
         }}
       >
         {(
@@ -1021,7 +1094,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
           <div
             style={{
               display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))',
               gap: '14px',
             }}
           >
@@ -1033,14 +1106,14 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
               <div style={{ fontSize: '1.5rem', fontWeight: 700, marginTop: '6px' }}>
                 {nodesError ? (
                   <span style={{ fontSize: '1.125rem', color: 'var(--color-status-offline)' }}>조회 실패</span>
-                ) : logicalSummary.totalCores > 0 ? (
+                ) : logicalKnown.cores ? (
                   <>{logicalSummary.totalCores} <span style={{ fontSize: '0.875rem', fontWeight: 400 }}>Cores</span></>
                 ) : (
                   '용량 미확인'
                 )}
               </div>
               <div style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', marginTop: '4px' }}>
-                스케줄 가용: <strong>{logicalSummary.allocatableCores > 0 ? `${logicalSummary.allocatableCores} Cores` : '0 Cores'}</strong> · 실시간 점유: <span data-testid="logical-vcpu-used">{logicalSummary.usedCores !== null ? `${logicalSummary.usedCores} Cores` : '미제공 (API 미노출)'}</span>
+                스케줄 가용: <strong data-testid="logical-vcpu-allocatable">{nodesError ? '조회 실패' : logicalKnown.allocatableCores ? `${logicalSummary.allocatableCores} Cores` : '미확인'}</strong> · 실시간 점유: <span data-testid="logical-vcpu-used">{logicalSummary.usedCores !== null ? `${logicalSummary.usedCores} Cores` : '미제공 (API 미노출)'}</span>
               </div>
             </div>
 
@@ -1052,14 +1125,14 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
               <div style={{ fontSize: '1.5rem', fontWeight: 700, marginTop: '6px' }}>
                 {nodesError ? (
                   <span style={{ fontSize: '1.125rem', color: 'var(--color-status-offline)' }}>조회 실패</span>
-                ) : logicalSummary.totalMemoryBytes > 0 ? (
+                ) : logicalKnown.memory ? (
                   formatBytes(logicalSummary.totalMemoryBytes)
                 ) : (
                   '용량 미확인'
                 )}
               </div>
               <div style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', marginTop: '4px' }}>
-                스케줄 가용: <strong>{formatBytes(logicalSummary.allocatableMemoryBytes)}</strong> · 점유: <span data-testid="logical-ram-used">{logicalSummary.usedMemoryBytes !== null ? formatBytes(logicalSummary.usedMemoryBytes) : '미제공 (API 미노출)'}</span>
+                스케줄 가용: <strong data-testid="logical-ram-allocatable">{nodesError ? '조회 실패' : logicalKnown.allocatableMemory ? formatBytes(logicalSummary.allocatableMemoryBytes) : '미확인'}</strong> · 점유: <span data-testid="logical-ram-used">{logicalSummary.usedMemoryBytes !== null ? formatBytes(logicalSummary.usedMemoryBytes) : '미제공 (API 미노출)'}</span>
               </div>
             </div>
 
@@ -1071,6 +1144,8 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
               <div style={{ fontSize: '1.5rem', fontWeight: 700, marginTop: '6px' }}>
                 {nodesError ? (
                   <span style={{ fontSize: '1.125rem', color: 'var(--color-status-offline)' }}>조회 실패</span>
+                ) : !logicalKnown.gpu ? (
+                  '장치 미확인'
                 ) : logicalSummary.totalGpuCount > 0 ? (
                   <>{logicalSummary.totalGpuCount} <span style={{ fontSize: '0.875rem', fontWeight: 400 }}>장 (독립)</span></>
                 ) : (
@@ -1078,7 +1153,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
                 )}
               </div>
               <div style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', marginTop: '4px' }}>
-                총 VRAM: <strong>{formatBytes(logicalSummary.totalGpuVramBytes)}</strong>
+                총 VRAM: <strong data-testid="logical-gpu-vram">{nodesError ? '조회 실패' : logicalKnown.gpuVram ? formatBytes(logicalSummary.totalGpuVramBytes) : '미확인'}</strong>
               </div>
             </div>
 
@@ -1090,7 +1165,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
               <div style={{ fontSize: '1.5rem', fontWeight: 700, marginTop: '6px' }}>
                 {nodesError ? (
                   <span style={{ fontSize: '1.125rem', color: 'var(--color-status-offline)' }}>조회 실패</span>
-                ) : logicalSummary.totalStorageBytes > 0 ? (
+                ) : logicalKnown.storage ? (
                   formatBytes(logicalSummary.totalStorageBytes)
                 ) : (
                   '용량 미확인'
@@ -1104,11 +1179,11 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
 
           {/* Physical Node Topology */}
           <div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '12px' }}>
               <h2 style={{ fontSize: '0.9375rem', fontWeight: 600, margin: 0 }}>
                 🖥️ 물리 노드별 실제 토폴로지 (Physical Nodes)
               </h2>
-              <div style={{ display: 'flex', gap: '6px' }}>
+              <div role="group" aria-label="물리 노드 토폴로지 필터" style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
                 {(
                   [
                     { id: 'all', label: `전체 (${nodes.length})` },
@@ -1123,6 +1198,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
                       key={filter.id}
                       type="button"
                       data-testid={`filter-${filter.id}-btn`}
+                      aria-pressed={active}
                       onClick={() => setFilterMode(filter.id)}
                       style={{
                         padding: '4px 8px',
@@ -1232,19 +1308,62 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
                   textAlign: 'center',
                 }}
               >
-                <div style={{ fontWeight: 600, fontSize: '0.875rem', color: 'var(--color-text-primary)' }}>
-                  ℹ️ 등록된 물리 노드가 없습니다 (정상 조회 결과: 0대).
-                </div>
-                <div style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', marginTop: '6px' }}>
-                  클러스터에 등록된 활성 노드가 존재하지 않거나 현재 선택된 필터 조건에 부합하는 노드가 없습니다.
-                </div>
+                {nodes.length === 0 ? (
+                  <>
+                    <div style={{ fontWeight: 600, fontSize: '0.875rem', color: 'var(--color-text-primary)' }}>
+                      ℹ️ 등록된 물리 노드가 없습니다 (정상 조회 결과: 0대).
+                    </div>
+                    <div style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', marginTop: '6px' }}>
+                      클러스터에 등록된 활성 노드가 존재하지 않거나 현재 선택된 필터 조건에 부합하는 노드가 없습니다.
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div style={{ fontWeight: 600, fontSize: '0.875rem', color: 'var(--color-text-primary)' }}>
+                      ℹ️ 현재 필터 조건에 부합하는 물리 노드가 없습니다 (전체 {nodes.length}대 중 0대 표시).
+                    </div>
+                    <div style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', marginTop: '6px' }}>
+                      다른 토폴로지 필터를 선택하거나 전체 노드 보기로 초기화하세요.
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="reset-topology-filter-btn"
+                      onClick={() => setFilterMode('all')}
+                      style={{
+                        marginTop: '10px',
+                        padding: '5px 10px',
+                        fontSize: '0.75rem',
+                        fontWeight: 600,
+                        borderRadius: '6px',
+                        backgroundColor: 'var(--color-bg-surface)',
+                        color: 'var(--color-brand-primary)',
+                        border: '1px solid var(--color-brand-primary)',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      전체 노드 보기 ({nodes.length})
+                    </button>
+                  </>
+                )}
               </div>
             )}
 
             {!nodesError && filteredNodes.length > 0 && (
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: '12px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 280px), 1fr))', gap: '12px' }}>
                 {filteredNodes.map((node) => {
                   const isSelected = selectedNodeId === node.id;
+                  const isSchedulableForAllocation =
+                    !node.observationOnly &&
+                    node.schedulable !== false &&
+                    node.status !== 'offline' &&
+                    node.status !== 'lost' &&
+                    node.status !== 'retired' &&
+                    node.status !== 'unknown';
+                  const hasKnownNodeAllocatable =
+                    typeof node.allocatableCores === 'number' && Number.isFinite(node.allocatableCores);
+                  const nodeAllocatableLabel = hasKnownNodeAllocatable
+                    ? `${isSchedulableForAllocation ? node.allocatableCores : 0} 가용`
+                    : '가용 미확인';
                   return (
                     <div
                       key={node.id}
@@ -1259,16 +1378,17 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
                         borderRadius: '8px',
                         border: isSelected ? '1.5px solid var(--color-brand-primary)' : '1px solid var(--color-border-subtle)',
                         cursor: 'pointer',
+                        minWidth: 0,
                       }}
                     >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-                        <div>
-                          <div style={{ fontWeight: 600, fontSize: '0.875rem' }}>{node.hostname}</div>
-                          <div style={{ fontSize: '0.6875rem', color: 'var(--color-text-muted)' }}>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'flex-start', gap: '6px' }}>
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontWeight: 600, fontSize: '0.875rem', wordBreak: 'break-word' }}>{node.hostname}</div>
+                          <div style={{ fontSize: '0.6875rem', color: 'var(--color-text-muted)', wordBreak: 'break-all' }}>
                             {node.id} {node.ipAddress ? `· ${node.ipAddress}` : ''}
                           </div>
                         </div>
-                        <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', alignItems: 'center' }}>
                           {node.observationOnly && (
                             <span
                               data-testid={`observe-only-badge-${node.id}`}
@@ -1312,12 +1432,16 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
                               borderColor:
                                 node.status === 'online'
                                   ? 'var(--color-status-online)'
+                                  : node.status === 'active'
+                                  ? 'var(--color-brand-primary)'
                                   : node.status === 'unknown'
                                   ? 'var(--color-status-unknown)'
                                   : 'var(--color-status-offline)',
                               color:
                                 node.status === 'online'
                                   ? 'var(--color-status-online)'
+                                  : node.status === 'active'
+                                  ? 'var(--color-brand-primary)'
                                   : node.status === 'unknown'
                                   ? 'var(--color-status-unknown)'
                                   : 'var(--color-status-offline)',
@@ -1328,8 +1452,8 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
                         </div>
                       </div>
 
-                      <div style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', marginTop: '8px', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '4px' }}>
-                        <div data-testid={`node-cpu-${node.id}`}>CPU: {typeof node.cpuCores === 'number' && Number.isFinite(node.cpuCores) ? `${node.cpuCores}C` : '용량 미확인'} ({typeof node.allocatableCores === 'number' && Number.isFinite(node.allocatableCores) ? `${node.allocatableCores} 가용` : '0 가용'})</div>
+                      <div style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', marginTop: '8px', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 120px), 1fr))', gap: '4px' }}>
+                        <div data-testid={`node-cpu-${node.id}`}>CPU: {typeof node.cpuCores === 'number' && Number.isFinite(node.cpuCores) ? `${node.cpuCores}C` : '용량 미확인'} ({nodeAllocatableLabel})</div>
                         <div data-testid={`node-ram-${node.id}`}>RAM: {formatBytes(node.memoryTotalBytes)}</div>
                         <div data-testid={`node-gpu-${node.id}`}>GPU: {typeof node.gpuCount === 'number' && Number.isFinite(node.gpuCount) ? (node.gpuCount === 0 ? '없음 (0대)' : `${node.gpuName || 'GPU'} (${node.gpuCount}대)`) : '장치 미확인'}</div>
                         <div data-testid={`node-storage-${node.id}`}>스토리지: {formatBytes(node.storageTotalBytes)}</div>
@@ -1374,7 +1498,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
                         📊 자원 사용률: {node.telemetryUnavailable ? '미제공 (HTTP 읽기 경로 부재)' : `CPU ${node.cpuUsagePercent ?? 0}% · RAM ${formatBytes(node.memoryUsedBytes)}`}
                       </div>
 
-                      <div style={{ display: 'flex', gap: '6px', marginTop: '10px', justifyContent: 'flex-end' }}>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '10px', justifyContent: 'flex-end' }}>
                         <button
                           type="button"
                           onClick={(e) => {
@@ -1433,14 +1557,14 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
           id="tabpanel-storage"
           aria-labelledby="tab-storage"
           tabIndex={0}
-          style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}
+          style={{ display: 'flex', flexDirection: 'column', gap: '20px', minWidth: 0 }}
         >
           {/* New Contribution Form */}
           <div style={{ padding: '16px', backgroundColor: 'var(--color-bg-surface)', borderRadius: '8px', border: '1px solid var(--color-border-subtle)' }}>
             <h3 style={{ fontSize: '0.875rem', fontWeight: 600, margin: '0 0 12px 0' }}>
               ➕ 새 스토리지 폴더 기여 등록 (POST /v1/storage/contributions)
             </h3>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '10px' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 200px), 1fr))', gap: '10px' }}>
               <div>
                 <label style={{ fontSize: '0.6875rem', color: 'var(--color-text-muted)' }}>대상 물리 노드</label>
                 <select
@@ -1539,8 +1663,8 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
           </div>
 
           {/* Contributions List */}
-          <div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+          <div style={{ minWidth: 0 }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '8px' }}>
               <h3 style={{ fontSize: '0.875rem', fontWeight: 600, margin: 0 }}>
                 📂 등록된 스토리지 기여 목록 (GET /v1/storage/contributions) {isLoadingStorage && <span style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', fontWeight: 400 }}>(조회 중...)</span>}
               </h3>
@@ -1587,6 +1711,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
             )}
 
             {!storageError && contributions.length > 0 && (
+              <div style={{ overflowX: 'auto', maxWidth: '100%' }}>
               <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.75rem', backgroundColor: 'var(--color-bg-surface)', borderRadius: '8px', overflow: 'hidden', border: '1px solid var(--color-border-subtle)' }}>
                 <thead>
                   <tr style={{ backgroundColor: 'var(--color-bg-subtle)', textAlign: 'left', color: 'var(--color-text-muted)' }}>
@@ -1647,11 +1772,12 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
                   ))}
                 </tbody>
               </table>
+              </div>
             )}
           </div>
 
           {/* Locations Section */}
-          <div>
+          <div style={{ minWidth: 0 }}>
             <h3 style={{ fontSize: '0.875rem', fontWeight: 600, margin: '0 0 8px 0' }}>
               📍 데이터 위치 원장 (GET /v1/storage/locations)
             </h3>
@@ -1660,12 +1786,12 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
                 확인된 데이터 위치 항목이 없습니다.
               </div>
             ) : (
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: '10px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 260px), 1fr))', gap: '10px' }}>
                 {locations.map((loc) => (
-                  <div key={loc.locationId} style={{ padding: '10px', backgroundColor: 'var(--color-bg-surface)', borderRadius: '6px', border: '1px solid var(--color-border-subtle)', fontSize: '0.75rem' }}>
+                  <div key={loc.locationId} style={{ padding: '10px', backgroundColor: 'var(--color-bg-surface)', borderRadius: '6px', border: '1px solid var(--color-border-subtle)', fontSize: '0.75rem', minWidth: 0 }}>
                     <div style={{ fontWeight: 600, color: 'var(--color-brand-primary)', wordBreak: 'break-all' }}>{loc.uri}</div>
                     <div style={{ color: 'var(--color-text-muted)', marginTop: '4px' }}>크기: {formatBytes(loc.byteSize)} · 종류: {loc.kind}</div>
-                    <div style={{ color: 'var(--color-text-muted)', fontSize: '0.6875rem', marginTop: '2px', fontFamily: 'monospace' }}>SHA: {loc.checksumSha256 || '미생성'}</div>
+                    <div style={{ color: 'var(--color-text-muted)', fontSize: '0.6875rem', marginTop: '2px', fontFamily: 'monospace', wordBreak: 'break-all' }}>SHA: {loc.checksumSha256 || '미생성'}</div>
                   </div>
                 ))}
               </div>
@@ -1684,7 +1810,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
               노드 에이전트가 기록한 스토리지 점유 증명(verify_sample) 관측 결과를 대조합니다. currentHealth는 서버 정의에 따라 "unknown"으로 보존되며, 임의의 "healthy" 상태를 합성하지 않습니다.
             </p>
 
-            <div style={{ display: 'flex', gap: '8px', alignItems: 'center', marginBottom: '12px' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center', marginBottom: '12px' }}>
               <input
                 type="text"
                 data-testid="storage-sample-req-input"
@@ -1693,6 +1819,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
                 placeholder="샘플 요청 ID (예: 66666666-6666-4666-8666-666666666666)"
                 style={{
                   flex: 1,
+                  minWidth: '180px',
                   padding: '6px 10px',
                   borderRadius: '4px',
                   backgroundColor: 'var(--color-bg-surface)',
@@ -1894,8 +2021,10 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
               color: 'var(--color-brand-primary)',
               fontSize: '0.75rem',
               display: 'flex',
+              flexWrap: 'wrap',
               justifyContent: 'space-between',
               alignItems: 'center',
+              gap: '8px',
             }}
           >
             <span>ℹ️ <strong>[스냅샷 모드 · 수동 갱신]</strong>: 본 탭의 자원 풀 용량 및 멤버 배치는 실시간 자동 폴링되지 않는 정적 스냅샷입니다.</span>
@@ -1911,7 +2040,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
 
           {/* Pool Capacity Card */}
           <div style={{ padding: '16px', backgroundColor: 'var(--color-bg-surface)', borderRadius: '8px', border: '1px solid var(--color-border-subtle)' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '10px' }}>
               <h3 style={{ fontSize: '0.875rem', fontWeight: 600, margin: 0 }}>
                 🏊 풀 집계 용량 (GET /v1/pools/{selectedPoolId}/capacity)
               </h3>
@@ -1951,27 +2080,86 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
             )}
 
             {poolCapacity && poolCapacityState !== 'error' && (
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '10px' }}>
-                <div style={{ padding: '10px', backgroundColor: 'var(--color-bg-subtle)', borderRadius: '6px', border: '1px solid var(--color-border-subtle)' }}>
-                  <div style={{ fontSize: '0.6875rem', color: 'var(--color-text-muted)' }}>총 제공량 (Total Offered)</div>
-                  <div style={{ fontSize: '1.125rem', fontWeight: 700, color: 'var(--color-brand-primary)', marginTop: '4px' }}>
-                    {poolCapacity.totalOffered.cpuMillicores / 1000}C · {formatBytes(poolCapacity.totalOffered.ramBytes)} · {poolCapacity.totalOffered.gpuDevices} GPU
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', minWidth: 0 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 180px), 1fr))', gap: '10px' }}>
+                  <div style={{ padding: '10px', backgroundColor: 'var(--color-bg-subtle)', borderRadius: '6px', border: '1px solid var(--color-border-subtle)' }}>
+                    <div style={{ fontSize: '0.6875rem', color: 'var(--color-text-muted)' }}>총 제공량 (Total Offered)</div>
+                    <div style={{ fontSize: '1.125rem', fontWeight: 700, color: 'var(--color-brand-primary)', marginTop: '4px' }}>
+                      {poolCapacity.totalOffered.cpuMillicores / 1000}C · {formatBytes(poolCapacity.totalOffered.ramBytes)} · {poolCapacity.totalOffered.gpuDevices} GPU
+                    </div>
+                  </div>
+
+                  <div style={{ padding: '10px', backgroundColor: 'var(--color-bg-subtle)', borderRadius: '6px', border: '1px solid var(--color-border-subtle)' }}>
+                    <div style={{ fontSize: '0.6875rem', color: 'var(--color-status-degraded)' }}>단일 노드 최대 한도 (Largest Single)</div>
+                    <div style={{ fontSize: '1.125rem', fontWeight: 700, color: 'var(--color-status-degraded)', marginTop: '4px' }}>
+                      {poolCapacity.largestSingleNode.cpuMillicores / 1000}C · {formatBytes(poolCapacity.largestSingleNode.ramBytes)} · {poolCapacity.largestSingleNode.gpuDevices} GPU
+                    </div>
+                  </div>
+
+                  <div style={{ padding: '10px', backgroundColor: 'var(--color-bg-subtle)', borderRadius: '6px', border: '1px solid var(--color-border-subtle)' }}>
+                    <div style={{ fontSize: '0.6875rem', color: 'var(--color-status-online)' }}>현재 유휴 여유량 (Spare Now)</div>
+                    <div style={{ fontSize: '1.125rem', fontWeight: 700, color: 'var(--color-status-online)', marginTop: '4px' }}>
+                      {poolCapacity.spareNow.cpuMillicores / 1000}C · {formatBytes(poolCapacity.spareNow.ramBytes)} · {poolCapacity.spareNow.gpuDevices} GPU
+                    </div>
                   </div>
                 </div>
 
-                <div style={{ padding: '10px', backgroundColor: 'var(--color-bg-subtle)', borderRadius: '6px', border: '1px solid var(--color-border-subtle)' }}>
-                  <div style={{ fontSize: '0.6875rem', color: 'var(--color-status-degraded)' }}>단일 노드 최대 한도 (Largest Single)</div>
-                  <div style={{ fontSize: '1.125rem', fontWeight: 700, color: 'var(--color-status-degraded)', marginTop: '4px' }}>
-                    {poolCapacity.largestSingleNode.cpuMillicores / 1000}C · {formatBytes(poolCapacity.largestSingleNode.ramBytes)} · {poolCapacity.largestSingleNode.gpuDevices} GPU
+                {Array.isArray(poolCapacity.unmeasuredNodes) && poolCapacity.unmeasuredNodes.length > 0 && (
+                  <div
+                    role="status"
+                    data-testid="pool-unmeasured-nodes-notice"
+                    style={{
+                      padding: '8px 12px',
+                      borderRadius: '6px',
+                      backgroundColor: 'var(--color-bg-subtle)',
+                      border: '1px solid var(--color-status-degraded)',
+                      color: 'var(--color-status-degraded)',
+                      fontSize: '0.75rem',
+                    }}
+                  >
+                    ⚠️ 미측정 멤버 노드({poolCapacity.unmeasuredNodes.length}대): {poolCapacity.unmeasuredNodes.join(', ')} — 실측 사용량 부재로 유휴 여유량 산정에서 보수 처리됩니다.
                   </div>
-                </div>
+                )}
 
-                <div style={{ padding: '10px', backgroundColor: 'var(--color-bg-subtle)', borderRadius: '6px', border: '1px solid var(--color-border-subtle)' }}>
-                  <div style={{ fontSize: '0.6875rem', color: 'var(--color-status-online)' }}>현재 유휴 여유량 (Spare Now)</div>
-                  <div style={{ fontSize: '1.125rem', fontWeight: 700, color: 'var(--color-status-online)', marginTop: '4px' }}>
-                    {poolCapacity.spareNow.cpuMillicores / 1000}C · {formatBytes(poolCapacity.spareNow.ramBytes)} · {poolCapacity.spareNow.gpuDevices} GPU
+                {Array.isArray(poolCapacity.nodes) && poolCapacity.nodes.length > 0 && (
+                  <div style={{ overflowX: 'auto', maxWidth: '100%' }}>
+                    <table
+                      data-testid="pool-node-breakdown-table"
+                      style={{
+                        width: '100%',
+                        borderCollapse: 'collapse',
+                        fontSize: '0.75rem',
+                        backgroundColor: 'var(--color-bg-surface)',
+                        borderRadius: '6px',
+                        overflow: 'hidden',
+                        border: '1px solid var(--color-border-strong)',
+                      }}
+                    >
+                      <thead>
+                        <tr style={{ textAlign: 'left', color: 'var(--color-text-muted)', backgroundColor: 'var(--color-bg-subtle)', borderBottom: '1px solid var(--color-border-strong)' }}>
+                          <th style={{ padding: '6px 10px' }}>노드</th>
+                          <th style={{ padding: '6px 10px' }}>제공량 (Offered)</th>
+                          <th style={{ padding: '6px 10px' }}>사용량 (Used)</th>
+                          <th style={{ padding: '6px 10px' }}>여유량 (Spare)</th>
+                          <th style={{ padding: '6px 10px' }}>측정 여부</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {poolCapacity.nodes.map((pn) => (
+                          <tr key={pn.nodeId} style={{ borderBottom: '1px solid var(--color-border-strong)' }}>
+                            <td style={{ padding: '6px 10px', fontWeight: 600 }}>{pn.hostname} ({pn.nodeId})</td>
+                            <td style={{ padding: '6px 10px' }}>{pn.offered.cpuMillicores / 1000}C · {formatBytes(pn.offered.ramBytes)} · {pn.offered.gpuDevices} GPU</td>
+                            <td style={{ padding: '6px 10px' }}>{pn.measured ? `${pn.used.cpuMillicores / 1000}C · ${formatBytes(pn.used.ramBytes)} · ${pn.used.gpuDevices} GPU` : '미측정 (measured: false)'}</td>
+                            <td style={{ padding: '6px 10px' }}>{pn.measured ? `${pn.spare.cpuMillicores / 1000}C · ${formatBytes(pn.spare.ramBytes)} · ${pn.spare.gpuDevices} GPU` : '미측정 (measured: false)'}</td>
+                            <td style={{ padding: '6px 10px', color: pn.measured ? 'var(--color-status-online)' : 'var(--color-status-degraded)', fontWeight: 600 }}>
+                              {pn.measured ? '실측 (measured)' : '미측정 (unmeasured)'}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
                   </div>
-                </div>
+                )}
               </div>
             )}
           </div>
@@ -1999,12 +2187,12 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
             <h3 style={{ fontSize: '0.875rem', fontWeight: 600, margin: '0 0 10px 0' }}>
               👥 풀 멤버 노드 관리 (PUT/DELETE /v1/pools/{selectedPoolId}/members/{'{node_id}'})
             </h3>
-            <div style={{ display: 'flex', gap: '8px', alignItems: 'center', marginBottom: '12px' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center', marginBottom: '12px' }}>
               <select
                 value={memberNodeToAdd}
                 data-testid="pool-member-select"
                 onChange={(e) => setMemberNodeToAdd(e.target.value)}
-                style={{ padding: '6px', borderRadius: '4px', backgroundColor: 'var(--color-bg-surface)', border: '1px solid var(--color-border-subtle)', color: 'var(--color-text-primary)', fontSize: '0.75rem' }}
+                style={{ padding: '6px', borderRadius: '4px', backgroundColor: 'var(--color-bg-surface)', border: '1px solid var(--color-border-subtle)', color: 'var(--color-text-primary)', fontSize: '0.75rem', maxWidth: '100%' }}
               >
                 {nodes.map((n) => (
                   <option
@@ -2043,13 +2231,13 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
           </div>
 
           {/* Placement Preview & Distributed Planning */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '14px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))', gap: '14px' }}>
             {/* Preview Box */}
-            <div style={{ padding: '16px', backgroundColor: 'var(--color-bg-surface)', borderRadius: '8px', border: '1px solid var(--color-border-subtle)' }}>
+            <div style={{ padding: '16px', backgroundColor: 'var(--color-bg-surface)', borderRadius: '8px', border: '1px solid var(--color-border-subtle)', minWidth: 0 }}>
               <h3 style={{ fontSize: '0.875rem', fontWeight: 600, margin: '0 0 10px 0' }}>
                 🔍 배치 미리보기 (GET /v1/pools/{selectedPoolId}/placement-preview)
               </h3>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px', fontSize: '0.75rem' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 96px), 1fr))', gap: '6px', fontSize: '0.75rem' }}>
                 <div>
                   <label style={{ color: 'var(--color-text-muted)' }}>CPU (mC)</label>
                   <input
@@ -2108,11 +2296,11 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
             </div>
 
             {/* Plan Box */}
-            <div style={{ padding: '16px', backgroundColor: 'var(--color-bg-surface)', borderRadius: '8px', border: '1px solid var(--color-border-subtle)' }}>
+            <div style={{ padding: '16px', backgroundColor: 'var(--color-bg-surface)', borderRadius: '8px', border: '1px solid var(--color-border-subtle)', minWidth: 0 }}>
               <h3 style={{ fontSize: '0.875rem', fontWeight: 600, margin: '0 0 10px 0' }}>
                 🗺️ 분산 배치 계획 수립 (POST /v1/pools/{selectedPoolId}/plans)
               </h3>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '6px', fontSize: '0.75rem' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 96px), 1fr))', gap: '6px', fontSize: '0.75rem' }}>
                 <div>
                   <label style={{ color: 'var(--color-text-muted)' }}>Run ID</label>
                   <input
@@ -2204,17 +2392,17 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
           id="tabpanel-nodes"
           aria-labelledby="tab-nodes"
           tabIndex={0}
-          style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}
+          style={{ display: 'flex', flexDirection: 'column', gap: '20px', minWidth: 0 }}
         >
           {/* Node Selector & Actions */}
-          <div style={{ padding: '16px', backgroundColor: 'var(--color-bg-surface)', borderRadius: '8px', border: '1px solid var(--color-border-subtle)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+          <div style={{ padding: '16px', backgroundColor: 'var(--color-bg-surface)', borderRadius: '8px', border: '1px solid var(--color-border-subtle)', display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '10px' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center', minWidth: 0 }}>
               <label style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>검사 노드:</label>
               <select
-                value={selectedNodeId || ''}
+                value={activeNodeId || ''}
                 data-testid="node-selector"
                 onChange={(e) => setSelectedNodeId(e.target.value)}
-                style={{ padding: '6px', borderRadius: '4px', backgroundColor: 'var(--color-bg-surface)', border: '1px solid var(--color-border-subtle)', color: 'var(--color-text-primary)', fontSize: '0.75rem' }}
+                style={{ padding: '6px', borderRadius: '4px', backgroundColor: 'var(--color-bg-surface)', border: '1px solid var(--color-border-subtle)', color: 'var(--color-text-primary)', fontSize: '0.75rem', maxWidth: '100%' }}
               >
                 {nodes.map((n) => (
                   <option key={n.id} value={n.id}>
@@ -2241,12 +2429,12 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
               })()}
             </div>
 
-            <div style={{ display: 'flex', gap: '8px' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', maxWidth: '100%' }}>
               <button
                 type="button"
                 data-testid="send-heartbeat-btn"
                 onClick={handleSendHeartbeat}
-                style={{ padding: '6px 12px', fontSize: '0.75rem', backgroundColor: 'var(--color-bg-subtle)', color: 'var(--color-status-online)', border: '1px solid var(--color-status-online)', borderRadius: '6px', cursor: 'pointer', fontWeight: 600 }}
+                style={{ padding: '6px 12px', fontSize: '0.75rem', backgroundColor: 'var(--color-bg-subtle)', color: 'var(--color-status-online)', border: '1px solid var(--color-status-online)', borderRadius: '6px', cursor: 'pointer', fontWeight: 600, maxWidth: '100%', overflowWrap: 'anywhere', textAlign: 'left' }}
               >
                 💓 하트비트 시퀀스 전송 (POST /v1/nodes/{selectedNodeId}/heartbeats)
               </button>
@@ -2278,8 +2466,8 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
           )}
 
           {nodeDetail && !nodeDetailError && (
-            <div style={{ padding: '16px', backgroundColor: 'var(--color-bg-surface)', borderRadius: '8px', border: '1px solid var(--color-border-subtle)' }}>
-              <h3 style={{ fontSize: '0.875rem', fontWeight: 600, margin: '0 0 10px 0' }}>
+            <div style={{ padding: '16px', backgroundColor: 'var(--color-bg-surface)', borderRadius: '8px', border: '1px solid var(--color-border-subtle)', minWidth: 0 }}>
+              <h3 style={{ fontSize: '0.875rem', fontWeight: 600, margin: '0 0 10px 0', overflowWrap: 'anywhere' }}>
                 🔍 노드 상세 및 자원 역량 (GET /v1/nodes/{nodeDetail.node.nodeId}) {isLoadingNodeDetail && <span style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', fontWeight: 400 }}>(조회 중...)</span>}
               </h3>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '10px', fontSize: '0.75rem', marginBottom: '14px' }}>
@@ -2330,6 +2518,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
               </div>
 
               <div style={{ fontWeight: 600, fontSize: '0.75rem', marginBottom: '6px', color: 'var(--color-text-muted)' }}>하드웨어 Capabilities 원장:</div>
+              <div style={{ overflowX: 'auto', maxWidth: '100%' }}>
               <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.75rem', backgroundColor: 'var(--color-bg-surface)', borderRadius: '6px', overflow: 'hidden', border: '1px solid var(--color-border-subtle)' }}>
                 <thead>
                   <tr style={{ textAlign: 'left', color: 'var(--color-text-muted)', backgroundColor: 'var(--color-bg-subtle)', borderBottom: '1px solid var(--color-border-subtle)' }}>
@@ -2352,6 +2541,121 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
                   ))}
                 </tbody>
               </table>
+              </div>
+            </div>
+          )}
+
+          {/* Kernel Resource Usage Observation (GET /v1/projects/{project}/nodes/{nodeId}/resource-usage) */}
+          {projectId?.trim() && activeNodeId && (
+            <div
+              data-testid="node-resource-usage-section"
+              style={{
+                padding: '16px',
+                backgroundColor: 'var(--color-bg-surface)',
+                borderRadius: '8px',
+                border: '1px solid var(--color-border-strong)',
+                minWidth: 0,
+              }}
+            >
+              <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '10px' }}>
+                <h3 style={{ fontSize: '0.875rem', fontWeight: 600, margin: 0, overflowWrap: 'anywhere' }}>
+                  📈 커널 자원 관측 원장 (GET /v1/projects/{projectId}/nodes/{activeNodeId}/resource-usage)
+                </h3>
+                <button
+                  type="button"
+                  data-testid="node-resource-usage-refresh-btn"
+                  onClick={() => loadNodeResourceUsageData(activeNodeId, projectId.trim())}
+                  style={{
+                    padding: '3px 8px',
+                    fontSize: '0.6875rem',
+                    backgroundColor: 'var(--color-bg-subtle)',
+                    border: '1px solid var(--color-border-strong)',
+                    color: 'var(--color-text-primary)',
+                    borderRadius: '4px',
+                    cursor: 'pointer',
+                  }}
+                >
+                  🔄 관측 새로고침
+                </button>
+              </div>
+
+              {nodeResourceUsageState === 'loading' && (
+                <div data-testid="node-resource-usage-loading" style={{ padding: '12px', color: 'var(--color-text-muted)', fontSize: '0.75rem' }}>
+                  커널 자원 관측 정보를 조회 중입니다...
+                </div>
+              )}
+
+              {nodeResourceUsageState === 'error' && (
+                <div
+                  role="alert"
+                  data-testid="node-resource-usage-error"
+                  style={{
+                    padding: '10px 12px',
+                    borderRadius: '6px',
+                    backgroundColor: 'var(--color-bg-subtle)',
+                    border: '1px solid var(--color-status-offline)',
+                    color: 'var(--color-status-offline)',
+                    fontSize: '0.75rem',
+                  }}
+                >
+                  ⚠️ 커널 자원 관측 조회 실패: {nodeResourceUsageError}
+                </div>
+              )}
+
+              {nodeResourceUsage && nodeResourceUsageState === 'success' && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', minWidth: 0 }}>
+                  <div
+                    role="status"
+                    data-testid="node-resource-usage-freshness"
+                    style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}
+                  >
+                    출처: <strong>{nodeResourceUsage.source}</strong> · 관측 기준 시각(stateAsOf):{' '}
+                    <strong>{nodeResourceUsage.stateAsOf ? formatKstDateTime(nodeResourceUsage.stateAsOf) : '미관측'}</strong>
+                    {' '}(단일 공통 스냅샷이 아닌 커널 기록 시점이며, 미측정 항목은 0이 아닌 미측정으로 보존됩니다)
+                  </div>
+                  <div style={{ overflowX: 'auto', maxWidth: '100%' }}>
+                    <table
+                      data-testid="node-resource-usage-table"
+                      style={{
+                        width: '100%',
+                        borderCollapse: 'collapse',
+                        fontSize: '0.75rem',
+                        backgroundColor: 'var(--color-bg-surface)',
+                        borderRadius: '6px',
+                        overflow: 'hidden',
+                        border: '1px solid var(--color-border-strong)',
+                      }}
+                    >
+                      <thead>
+                        <tr style={{ textAlign: 'left', color: 'var(--color-text-muted)', backgroundColor: 'var(--color-bg-subtle)', borderBottom: '1px solid var(--color-border-strong)' }}>
+                          <th style={{ padding: '6px 10px' }}>자원 (Kind)</th>
+                          <th style={{ padding: '6px 10px' }}>총용량 (Capacity)</th>
+                          <th style={{ padding: '6px 10px' }}>제공량 (Offered)</th>
+                          <th style={{ padding: '6px 10px' }}>점유 (Reserved)</th>
+                          <th style={{ padding: '6px 10px' }}>여유 (Spare)</th>
+                          <th style={{ padding: '6px 10px' }}>측정 상태</th>
+                          <th style={{ padding: '6px 10px' }}>관측 시각 (KST)</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {nodeResourceUsage.resources.map((res) => (
+                          <tr key={res.resourceId} data-testid={`node-resource-row-${res.kind}`} style={{ borderBottom: '1px solid var(--color-border-strong)' }}>
+                            <td style={{ padding: '6px 10px', fontWeight: 600 }}>{res.kind} ({res.unit})</td>
+                            <td style={{ padding: '6px 10px' }}>{res.capacity !== null ? (res.unit === 'bytes' ? formatBytes(res.capacity) : res.capacity) : '미확인'}</td>
+                            <td style={{ padding: '6px 10px' }}>{res.offered !== null ? (res.unit === 'bytes' ? formatBytes(res.offered) : res.offered) : '미확인'}</td>
+                            <td style={{ padding: '6px 10px' }}>{res.measured && res.reserved !== null ? (res.unit === 'bytes' ? formatBytes(res.reserved) : res.reserved) : '미측정'}</td>
+                            <td style={{ padding: '6px 10px' }}>{res.measured && res.spare !== null ? (res.unit === 'bytes' ? formatBytes(res.spare) : res.spare) : '미측정'}</td>
+                            <td style={{ padding: '6px 10px', color: res.measured ? 'var(--color-status-online)' : 'var(--color-status-degraded)', fontWeight: 600 }}>
+                              {res.measured ? '실측 (measured)' : '미측정 (unmeasured)'}
+                            </td>
+                            <td style={{ padding: '6px 10px' }}>{res.observedAt ? formatKstDateTime(res.observedAt) : '미관측'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -2380,8 +2684,10 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
               color: 'var(--color-brand-primary)',
               fontSize: '0.75rem',
               display: 'flex',
+              flexWrap: 'wrap',
               justifyContent: 'space-between',
               alignItems: 'center',
+              gap: '8px',
             }}
           >
             <span>ℹ️ <strong>[스냅샷 모드 · 수동 갱신]</strong>: 승인 대기 중인 디스커버리 후보 목록은 실시간 자동 폴링되지 않는 스냅샷입니다.</span>
@@ -2423,13 +2729,13 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
                 </div>
               </div>
             )}
-            <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
               <input
                 type="text"
                 value={announcementHostname}
                 onChange={(e) => setAnnouncementHostname(e.target.value)}
                 placeholder="호스트 이름"
-                style={{ padding: '6px', borderRadius: '4px', backgroundColor: 'var(--color-bg-surface)', border: '1px solid var(--color-border-subtle)', color: 'var(--color-text-primary)', fontSize: '0.75rem' }}
+                style={{ padding: '6px', borderRadius: '4px', backgroundColor: 'var(--color-bg-surface)', border: '1px solid var(--color-border-subtle)', color: 'var(--color-text-primary)', fontSize: '0.75rem', maxWidth: '100%' }}
               />
               <select
                 value={announcementOs}
@@ -2515,7 +2821,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
 
           {/* Candidates List */}
           <div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '8px' }}>
               <h3 style={{ fontSize: '0.875rem', fontWeight: 600, margin: 0 }}>
                 📋 승인 대기 중인 디스커버리 후보 (Discovery Candidates)
               </h3>
@@ -2592,10 +2898,10 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
             )}
 
             {candidatesState !== 'error' && candidates.length > 0 && (
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: '12px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 280px), 1fr))', gap: '12px' }}>
                 {candidates.map((cand) => (
-                <div key={cand.announcementId} style={{ padding: '14px', backgroundColor: 'var(--color-bg-surface)', borderRadius: '8px', border: '1px solid var(--color-border-subtle)' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                <div key={cand.announcementId} style={{ padding: '14px', backgroundColor: 'var(--color-bg-surface)', borderRadius: '8px', border: '1px solid var(--color-border-subtle)', minWidth: 0 }}>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'flex-start', gap: '6px' }}>
                     <div>
                       <div style={{ fontWeight: 600, fontSize: '0.875rem' }}>{cand.claimedHostname}</div>
                       <div style={{ fontSize: '0.6875rem', color: 'var(--color-text-muted)' }}>IP: {cand.sourceIp} · ID: {cand.announcementId}</div>
@@ -2631,12 +2937,12 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
                   </div>
 
                   {(cand.state === 'pending' || cand.state === 'candidate') && (
-                    <div style={{ display: 'flex', gap: '8px', marginTop: '12px', justifyContent: 'flex-end' }}>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '12px', justifyContent: 'flex-end' }}>
                       <button
                         type="button"
                         data-testid="decline-candidate-btn"
                         onClick={() => handleDeclineCandidate(cand.announcementId)}
-                        style={{ padding: '4px 8px', fontSize: '0.6875rem', backgroundColor: 'var(--color-bg-subtle)', color: 'var(--color-status-offline)', border: '1px solid var(--color-status-offline)', borderRadius: '4px', cursor: 'pointer' }}
+                        style={{ padding: '4px 8px', fontSize: '0.6875rem', backgroundColor: 'var(--color-bg-subtle)', color: 'var(--color-status-offline)', border: '1px solid var(--color-status-offline)', borderRadius: '4px', cursor: 'pointer', maxWidth: '100%', overflowWrap: 'anywhere' }}
                       >
                         거부 (DELETE /candidates/{cand.announcementId})
                       </button>
@@ -2644,7 +2950,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
                         type="button"
                         data-testid="admit-candidate-btn"
                         onClick={() => handleAdmitCandidate(cand.announcementId)}
-                        style={{ padding: '4px 10px', fontSize: '0.6875rem', backgroundColor: 'var(--color-bg-subtle)', color: 'var(--color-status-online)', border: '1px solid var(--color-status-online)', borderRadius: '4px', cursor: 'pointer', fontWeight: 600 }}
+                        style={{ padding: '4px 10px', fontSize: '0.6875rem', backgroundColor: 'var(--color-bg-subtle)', color: 'var(--color-status-online)', border: '1px solid var(--color-status-online)', borderRadius: '4px', cursor: 'pointer', fontWeight: 600, maxWidth: '100%', overflowWrap: 'anywhere' }}
                       >
                         승인 & 토큰 발급 (POST /candidates/{cand.announcementId}/admission)
                       </button>
