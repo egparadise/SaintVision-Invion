@@ -1,0 +1,13 @@
+{
+ "control": "baseline-inventory-failure",
+ "expectedFailed": [
+  "outer:baseline-volume-inventory-succeeded",
+  "outer:no-new-volumes"
+ ],
+ "observedFailed": [
+  "outer:baseline-volume-inventory-succeeded",
+  "outer:no-new-volumes"
+ ],
+ "problems": [],
+ "status": "MET"
+}
