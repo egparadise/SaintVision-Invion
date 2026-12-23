@@ -6,6 +6,7 @@ import {
   ExecutionPlanMode,
   ExecutionPlan,
 } from '@/contracts/virtualFabric';
+import { ModelStudioFabricWorkbench } from './ModelStudioFabricWorkbench';
 
 export interface ModelStudioViewProps {
   projectId: string;
@@ -335,9 +336,13 @@ export const ModelStudioView: React.FC<ModelStudioViewProps> = ({
   return (
     <section
       style={{
-        padding: '24px',
+        padding: '16px',
         overflow: 'auto',
         height: '100%',
+        width: '100%',
+        maxWidth: '100%',
+        minWidth: 0,
+        boxSizing: 'border-box',
         backgroundColor: 'var(--color-bg-canvas)',
         color: 'var(--color-text-primary)',
         display: 'flex',
@@ -372,9 +377,12 @@ export const ModelStudioView: React.FC<ModelStudioViewProps> = ({
           backgroundColor: 'var(--color-bg-surface)',
           borderRadius: '8px',
           border: '1px solid var(--color-border-subtle)',
+          boxSizing: 'border-box',
+          maxWidth: '100%',
+          minWidth: 0,
         }}
       >
-        <label style={{ fontSize: '0.8125rem', color: 'var(--color-text-secondary)' }}>
+        <label style={{ fontSize: '0.8125rem', color: 'var(--color-text-secondary)', maxWidth: '100%', minWidth: 0 }}>
           모델 ID{' '}
           <input
             data-testid="model-id-input"
@@ -390,10 +398,12 @@ export const ModelStudioView: React.FC<ModelStudioViewProps> = ({
               border: '1px solid var(--color-border-subtle)',
               borderRadius: '4px',
               color: 'var(--color-text-primary)',
+              maxWidth: '100%',
+              boxSizing: 'border-box',
             }}
           />
         </label>
-        <label style={{ fontSize: '0.8125rem', color: 'var(--color-text-secondary)' }}>
+        <label style={{ fontSize: '0.8125rem', color: 'var(--color-text-secondary)', maxWidth: '100%', minWidth: 0 }}>
           버전{' '}
           <input
             data-testid="model-version-input"
@@ -409,6 +419,8 @@ export const ModelStudioView: React.FC<ModelStudioViewProps> = ({
               border: '1px solid var(--color-border-subtle)',
               borderRadius: '4px',
               color: 'var(--color-text-primary)',
+              maxWidth: '100%',
+              boxSizing: 'border-box',
             }}
           />
         </label>
@@ -443,6 +455,10 @@ export const ModelStudioView: React.FC<ModelStudioViewProps> = ({
             display: 'flex',
             flexDirection: 'column',
             gap: '8px',
+            boxSizing: 'border-box',
+            maxWidth: '100%',
+            minWidth: 0,
+            overflowWrap: 'anywhere',
           }}
         >
           <h3 style={{ margin: 0, fontSize: '1.125rem' }}>
@@ -451,7 +467,7 @@ export const ModelStudioView: React.FC<ModelStudioViewProps> = ({
           <p data-testid="model-committed-at" style={{ margin: 0, fontSize: '0.8125rem', color: 'var(--color-text-secondary)' }}>
             커밋 시각: {result.committedAt ? result.committedAt : '미관측 (CommittedAt Absent)'}
           </p>
-          <p style={{ margin: 0, fontSize: '0.8125rem', color: 'var(--color-text-secondary)', fontFamily: 'monospace' }}>
+          <p style={{ margin: 0, fontSize: '0.8125rem', color: 'var(--color-text-secondary)', fontFamily: 'monospace', overflowWrap: 'anywhere' }}>
             Manifest SHA-256: {result.manifestHash || result.contentHash}
           </p>
           <p style={{ margin: 0, fontSize: '0.8125rem', color: 'var(--color-text-secondary)' }}>
@@ -723,9 +739,12 @@ export const ModelStudioView: React.FC<ModelStudioViewProps> = ({
             display: 'flex',
             flexDirection: 'column',
             gap: '12px',
+            boxSizing: 'border-box',
+            maxWidth: '100%',
+            minWidth: 0,
           }}
         >
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
             <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: 600 }}>
               분산 실행 계획기 (Execution Planner - ADR-028/041)
             </h3>
@@ -791,7 +810,7 @@ export const ModelStudioView: React.FC<ModelStudioViewProps> = ({
           )}
 
           {/* Mode Selector */}
-          <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+          <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
             <label style={{ fontSize: '0.8125rem', color: 'var(--color-text-secondary)' }}>실행 모드:</label>
             <select
               data-testid="execution-mode-select"
@@ -804,6 +823,8 @@ export const ModelStudioView: React.FC<ModelStudioViewProps> = ({
                 border: '1px solid var(--color-border-subtle)',
                 borderRadius: '4px',
                 fontSize: '0.8125rem',
+                maxWidth: '100%',
+                boxSizing: 'border-box',
               }}
             >
               <option value="single_node">단일 노드 (Single-Node Co-located)</option>
@@ -891,6 +912,13 @@ export const ModelStudioView: React.FC<ModelStudioViewProps> = ({
           </div>
         </section>
       )}
+      <ModelStudioFabricWorkbench
+        projectId={projectId}
+        clusterNodes={clusterNodes}
+        activeModelId={result?.modelId ?? ''}
+        activeVersion={result?.version ?? ''}
+        activeSourceRunId={result?.sourceRunId ?? null}
+      />
     </section>
   );
 };
