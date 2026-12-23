@@ -2,6 +2,12 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
 import { execFileSync } from 'node:child_process';
+import { realpathSync } from 'node:fs';
+
+// Resolve junctions before Vite, Rollup and test workers derive module IDs from cwd.
+if (process.platform === 'win32') {
+  process.chdir(realpathSync.native(process.cwd()));
+}
 
 // Shipped launchers invoke vite.js directly, bypassing npm lifecycle hooks.
 // Always refresh the same canonical ESM before serving/building any main graph;

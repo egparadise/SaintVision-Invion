@@ -1,0 +1,104 @@
+S02-DB focused validation run summary (disposable data only)
+environment: portable PostgreSQL 16.2 (pgserver 0.1.4 wheel binaries), scratch cluster bound to loopback, superuser/database named as in backend.yml; CPython 3.14.7 venv with requirements-core and requirements-test; Windows 11
+product source: 7ff504cd (S02 pins equal the 2026-10-28 review pins); collector change: 1711b913
+
+[7ff504cd, product files unchanged at 1711b913]
+focused :: 32 passed
+test_migrations :: 27 passed
+test_database :: 22 passed, 1 warning
+test_audit_events_isolation :: 18 passed, 1 warning
+test_collect_rls_evidence :: 33 passed
+test_collect_s02_acceptance_evidence (before change, venv path with session UUID) :: 1 failed, 30 passed  -- refused: provenance.interpreter embedded a UUID (environment artifact)
+test_collect_s02_acceptance_evidence (before change, UUID-free interpreter path) :: 31 passed
+collect_s02_acceptance_evidence at 7ff504cd :: exit 3, verdict NOT_RUN, RLS UNMEASURED (inv_cancel_bridge_owner public.audit_events compared over 0 rows)
+
+[1711b913]
+test_collect_s02_acceptance_evidence :: 34 passed
+test_run_ac11_security_threat_reports :: 32 passed
+test_api :: 33 passed, 66 warnings
+collect_s02_acceptance_evidence at 1711b913 :: exit 0, verdict PASS, 4/4 clauses pass, RLS PASS unmeasured 0, acceptanceClaim false
+
+single mutations against the new tests (PG-free selection):
+M1-no-seed :: 2 failed, 2 passed, 30 deselected
+M2-swallow-refusal :: 1 failed, 3 passed, 30 deselected
+M3-measure-first :: 2 failed, 2 passed, 30 deselected
+M4-disposable-flag :: 1 failed, 3 passed, 30 deselected
+
+evidence sha256 in docs/vault/30_Development/Evidence/s02-db-acceptance
+(committed LF copy, then the CRLF copy as the collector wrote it on Windows; the
+ collector's own rawJsonSha256/jsonSha256 fields refer to the as-written copy):
+7eef043ca053e425465be1ea3b9c7676df705671a6d18416eab05b9d862dfa65  e7949f4d6e49aa90f3b76e4182fa62381cacdeb8556e50984016481e3be6e3e0  s02-acceptance-1711b913398b-20261201T185649Z-rls.json
+3c71ce7ac2fb2a1fe7c6e9977a01b7c2ded9a76ff89639ea1270cbb7b06488c4  694f3304d09477a380eb687889618e916d6eafeaef7b36e9e0c2f03e431dbaa2  s02-acceptance-1711b913398b-20261201T185649Z-rls.md
+5dc02f773cd5622e132622a73b2f1eb5427496e68e85a23761373fd7d810ecb5  34ae5e0aefeb52cd5ef129f2c6791f5849800d92d477884a16d25088656b8523  s02-acceptance-1711b913398b-20261201T185649Z.json
+e9f62cc45d980aef72871b1976b23d591aea2a19636deed00212f5d3b5af9294  06fddcac86424bed6fd39f80aa05819204ea980eeaa46098ff14256a9100eee7  s02-acceptance-1711b913398b-20261201T185649Z.md
+4fc5c9fc2c9c8add3aa37fc4266518d3a75c770b1b3aab54fd066106250a6d95  e02d447290cef0a147bc9f36e2ebe6c0ea02d3356015972e1fcb52b90c73d6db  s02-acceptance-7ff504cdec45-20261201T184843Z-rls.json
+fe78af4a6cc07eeaeb856c81147b91d03302775dba6c88088aa8618b14b74162  aeba980dbef07c50ea84df380eea527738eef8db641244433576b40d933da0d0  s02-acceptance-7ff504cdec45-20261201T184843Z-rls.md
+521a5f360b69692f82be21253b89a22b9d83898b742787a108c3fef5959ca441  3447c20837e0d7fe9db722e9fb76a3f16200b986fd3c21818f6a93ecd5dc45dd  s02-acceptance-7ff504cdec45-20261201T184843Z.json
+78732e38bf32beefd9bdbc60201687cd0b9025bd85185c1a26f6c16e3e06ba37  5aed3e257addb1fc9f2b513b9a128dfe5d60ca9d7104934a6a20c058cd4365f8  s02-acceptance-7ff504cdec45-20261201T184843Z.md
+
+[d9d18e80, correction for Codex review 79c55176]
+test_collect_s02_acceptance_evidence (real PG included) :: 40 passed
+collect_s02_acceptance_evidence at d9d18e80 :: exit 0, verdict PASS, 4/4 clauses pass, RLS PASS unmeasured 0, acceptanceClaim false; 0 disposable databases left
+single mutations against the correction (PG-free selection):
+M5-cleanup-masks-measurement :: 2 failed, 37 passed, 1 deselected
+M6-no-sanitize-on-cleanup-failure :: 3 failed, 36 passed, 1 deselected
+M7-withhold-without-removal :: 2 failed, 37 passed, 1 deselected
+M8-withheld-pass-stays-pass :: 1 failed, 38 passed, 1 deselected
+M9-withheld-violation-downgraded :: 1 failed, 38 passed, 1 deselected
+M10-seed-generic-error-escapes :: 1 failed, 38 passed, 1 deselected
+M11-cleanup-error-dropped :: 4 failed, 35 passed, 1 deselected
+evidence sha256 (committed LF copy, then as-written CRLF copy):
+9a8c33d21cfc57e64a5783c6cf91860d3bdc05cb10245c565488fcc3f6e0add7  23cafc658aed70ae29c3761d483c874da6026434498b266c6a10baf10739a486  s02-acceptance-d9d18e80db27-20261201T192503Z-rls.json
+d3adb3bb91ca94f7b536825c9f3c4140260e2bf678aae4eb77e02416ff5cc13d  165242302c890a48844cbff91cb7638a58511403ccfa1042f9392286ae9be3a5  s02-acceptance-d9d18e80db27-20261201T192503Z-rls.md
+e9884b447a55b466ef856c26f459c7aa0eb9ef019a4763afbaf1e9a1d372791a  c926e464fbf3e22a43568b8ad0aad5e4c96e1df3df1b1cf773d84c0fc91a3c09  s02-acceptance-d9d18e80db27-20261201T192503Z.json
+f76b821b62a6b40bb3420b98fe54f169f788aa420f5e7939f7054513334b65e8  f08583d67d8ad2c08cb8ac2e3420628ca599664d0d5bfb4dcd8c3063e646c1ec  s02-acceptance-d9d18e80db27-20261201T192503Z.md
+
+[e7f41126, correction for Codex review a92a9b33]
+test_collect_s02_acceptance_evidence (real PG included) :: 47 passed
+collect_s02_acceptance_evidence at e7f41126 :: exit 0, verdict PASS, 4/4 clauses pass, RLS PASS unmeasured 0, nothing withheld, no diagnostics, acceptanceClaim false; 0 disposable databases and 0 staging directories left
+single mutations against the correction (PG-free selection):
+M12-publish-raw-on-failure :: 6 failed, 40 passed, 1 deselected
+M13-digest-unguarded :: 1 failed, 45 passed, 1 deselected
+M14-no-json-value-redaction :: 1 failed, 45 passed, 1 deselected
+M15-no-text-secret-redaction :: 2 failed, 44 passed, 1 deselected
+M16-no-final-secret-check :: 1 failed, 45 passed, 1 deselected
+M17-collector-writes-to-publication-dir :: 7 failed, 39 passed, 1 deselected
+M18-staging-not-removed :: 6 failed, 40 passed, 1 deselected
+M19-digest-failure-skips-cleanup :: 1 failed, 45 passed, 1 deselected
+evidence sha256 (committed LF copy, then as-written CRLF copy):
+f99c003262fbd41a5ea0244da6df9221525e04fd72d421768601f34ad6bd7b4f  3ae557305eac8ae302af0ffdebc663db2cebdb1aa559a1f49053ae8f960515b6  s02-acceptance-e7f41126a713-20261201T194319Z-rls.json
+9b43dcb8df93dae88f13783bb029d0d0296a7d1f8b0893cff7724f3d5f64d39c  d446f7df16bbda6b1f5e012ca174ab106af3cc13c5c98e247d7a7b090e8c8c34  s02-acceptance-e7f41126a713-20261201T194319Z-rls.md
+416a4aaba238c923584888cca8275b442ac8f87c901f580d184c16ea1139aada  ec335bb2c04ed3bac023737eb238bbfc4c8ebe8af78fd8ee3458071c1b574334  s02-acceptance-e7f41126a713-20261201T194319Z.json
+a3bc7818976271d9ce7017f141c2d4039a7aab502d03e5ffaa279a114c483f35  543f63a088d9174c9d89ca5f2b53cf1ed0375f81a4a31e75ba8a8d2af63fac12  s02-acceptance-e7f41126a713-20261201T194319Z.md
+
+[2b9dd7a9, correction for Codex review 030afb1b]
+test_collect_s02_acceptance_evidence (real PG included) :: 65 passed
+collect_s02_acceptance_evidence at 2b9dd7a9 :: exit 0, verdict PASS, 4/4 clauses pass, RLS PASS unmeasured 0, nothing withheld, acceptanceClaim false; 0 disposable databases and 0 staging directories left
+single mutations against the correction (PG-free selection):
+M20-identifiers-before-credentials :: 1 failed, 63 passed, 1 deselected
+M21-no-encoded-password-forms :: 2 failed, 62 passed, 1 deselected
+M22-no-label-validation :: 11 failed, 53 passed, 1 deselected
+M23-no-disjoint-check :: 3 failed, 61 passed, 1 deselected
+M24-removal-without-recheck :: 1 failed, 63 passed, 1 deselected
+M25-child-not-verified :: 1 failed, 63 passed, 1 deselected
+M26-cli-label-not-validated :: 1 failed, 63 passed, 1 deselected
+evidence sha256 (committed LF copy, then as-written CRLF copy):
+9a4e4ff77bd9c2fdc9ddf16698a1563adf48c151509cfe8a004502abe10d2b2f  0a1c1056b44f233b8bf05bf759b1b211b7d847a17b60a7e4a1a219d84fd4211e  s02-acceptance-2b9dd7a90809-20261201T195916Z-rls.json
+1f338363d389ab0252b96c1fccc15960e0623b9eca242a61bc8fcaa0b3e03a43  5c06aa775a490f119494d62c446a397f4e94bd9a525676c76e4fee5c6e78b48d  s02-acceptance-2b9dd7a90809-20261201T195916Z-rls.md
+6ccd4013c4f372be5ae32118e9fcf581cd5a7d172fe92377cd173d87eb4ea57c  6112d04122043bf4f3c57fb87fb5f60d02a460090d4f2fd5c4023f6a97799472  s02-acceptance-2b9dd7a90809-20261201T195916Z.json
+25d235c980e493b3c0b6914d99db854a2394d3a719079f6145e37cfc0ff93fa5  fe552f14ea119c39cf45dc12d28e52e15edfa383535742da74bdcab7828a42b4  s02-acceptance-2b9dd7a90809-20261201T195916Z.md
+
+[5e3ccba4, residual from Codex review 4bffdfb1 on 2b9dd7a9]
+test_collect_s02_acceptance_evidence + test_collect_rls_evidence + test_run_ac11_security_threat_reports (real PG included) :: 132 passed, 1 skipped (the symbolic-link variant: links are not available to this Windows user)
+test_collect_s02_acceptance_evidence PG-free :: 66 passed, 2 skipped (real PG; symbolic link)
+collect_s02_acceptance_evidence at 5e3ccba4 :: exit 0, verdict PASS, 4/4 clauses pass, RLS PASS unmeasured 0, nothing withheld, acceptanceClaim false; 0 staging directories left
+single mutations against the correction (child-rejection selection):
+M27-no-removal :: 1 failed, 1 passed, 1 skipped
+M28-no-prefix-check :: 1 failed, 1 passed, 1 skipped
+M29-recursive-removal :: 1 failed, 1 passed, 1 skipped
+M30-refusal-swallowed :: 2 failed, 1 skipped
+evidence sha256 (committed LF copy, then as-written CRLF copy):
+232929cf047074e9b3bcd29106f47acf6a12391d644f6fdcb17c53df5c13e3a5  9f99f9b1594121ac0023cda77c3c6f0dff7257ff46d27d7338b65f570846f485  s02-acceptance-5e3ccba438b4-20261201T203412Z-rls.json
+afb889fa7d8dade622e7d534cce09598595052e6588d1ab4059e89cf7e589259  19aacad090a511d093f6eaf72a46b32182f492144a2f4a78669752ebdaf199c3  s02-acceptance-5e3ccba438b4-20261201T203412Z-rls.md
+acfb4da91920dbe62ea95a15c3b43834ef20a1847bb1868729ee4dd3bcceb0ff  7b110ca29d95e93dc86dd74af0cdfdc391631a45c0ab64f25c6ad4732fb3b26c  s02-acceptance-5e3ccba438b4-20261201T203412Z.json
+90cf310c114bbc5539c2873118a515b0821b952f608ca88a7348e66fe06f3633  0fbf70ad8fe22218fd42ae81eb58ceafa80a358dd833fa9242746b1849ef7f10  s02-acceptance-5e3ccba438b4-20261201T203412Z.md

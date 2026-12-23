@@ -3,10 +3,10 @@
   "card": "VF-CL-04",
   "repository": "egparadise/SaintVision-Invion",
   "workflowPath": ".github/workflows/s12-acceptance-evidence.yml",
-  "runId": "41792498330",
+  "runId": "49489620860",
   "runAttempt": "1",
   "event": "workflow_dispatch",
-  "headSha": "fd1530d9b46e6b90a708daa59b4394599684309a",
+  "headSha": "c94a968c14f3779f87d7c164f582cc1b5b1f367c",
   "headRef": "refs/heads/integration/all-agents-unified",
   "producerJob": {
     "name": "s12-acceptance-evidence",
@@ -19,12 +19,12 @@
     "Upload the acceptance evidence"
   ],
   "evidenceArtifact": {
-    "id": "13304081651",
-    "name": "s12-acceptance-fd1530d9b46e6b90a708daa59b4394599684309a",
-    "digest": "sha256:87bcbda1e0a98e5869bbca1719ab2b34557d0012bfa8a354b3dfa1b1e878b4a3",
-    "createdAt": "2026-11-04T07:29:04Z",
-    "expiresAt": "2026-12-04T07:29:03Z"
+    "id": "16855371196",
+    "name": "s12-acceptance-c94a968c14f3779f87d7c164f582cc1b5b1f367c",
+    "digest": "sha256:1d57f776b7beee0976c9446c6598c2785eafca0664fe843f26cc3f2dc458f5c8",
+    "createdAt": "2026-12-15T07:38:00Z",
+    "expiresAt": "2027-01-14T07:38:00Z"
   },
-  "recordedAt": "2026-11-04T07:29:15.327566Z",
-  "receiptSha256": "3c17ca5c272478c463cf8d85edc72e3909b31207a6a04f837913ffa83bd6e975"
+  "recordedAt": "2026-12-15T07:38:14.367915Z",
+  "receiptSha256": "046e9d4ba3c2017abd95e42b8aa8e37558b91d55a176b0d1414c5b94141c92e2"
 }

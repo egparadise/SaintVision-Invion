@@ -64,7 +64,9 @@ def _owned(container: str, network: str) -> None:
     )
 
 
-def test_prepare_verify_roundtrip_uses_real_psql_variable_semantics(tmp_path: Path) -> None:
+def test_prepare_verify_roundtrip_uses_real_psql_variable_semantics(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     suffix = uuid.uuid4().hex[:10]
     container = f"saintvision-card297-{suffix}"
     network = f"saintvision-card297-{suffix}-network"
@@ -75,17 +77,30 @@ def test_prepare_verify_roundtrip_uses_real_psql_variable_semantics(tmp_path: Pa
     port = _free_port()
 
     try:
-        bootstrapped = _run(
-            "bash",
-            str(PREPARE),
-            IMAGE,
-            container,
-            str(port),
-            str(private_dir),
-            network,
-            "saintvision_lan",
+        # Hold the real socket-only initialization server open across readiness polls.
+        # Mount the hook only on this run, preserving the exact digest-pinned image.
+        hook = tmp_path / "slow-init.sql"
+        hook.write_text("SELECT pg_sleep(5);\n", encoding="utf-8")
+        hook.chmod(0o644)
+        docker = tmp_path / "docker"
+        docker.write_text(
+            '#!/bin/sh\nif [ "$1" = run ]; then\n'
+            '  shift\n  exec "$REAL_DOCKER" run --mount '
+            '"type=bind,source=$INIT_SQL,target=/docker-entrypoint-initdb.d/slow.sql,readonly" "$@"\n'
+            'fi\nexec "$REAL_DOCKER" "$@"\n',
+            encoding="utf-8",
         )
+        docker.chmod(0o700)
+        with monkeypatch.context() as env:
+            env.setenv("REAL_DOCKER", str(shutil.which("docker")))
+            env.setenv("INIT_SQL", str(hook))
+            env.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+            bootstrapped = _run(
+                "bash", str(PREPARE), IMAGE, container, str(port), str(private_dir),
+                network, "saintvision_lan",
+            )
         assert bootstrapped.returncode == 0, "initial prepare failed with redacted diagnostics"
+        assert _run("docker", "exec", container, "pg_isready", "-h", "127.0.0.1").returncode == 0
 
         # Reuse the already-hardened container while creating an isolated r3 database.
         prepared = _run(

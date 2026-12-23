@@ -78,35 +78,22 @@ describe('G-07 100 Prompt / 30 Coding Golden Eval Runner (EVL-05)', () => {
     const objType = execFileSync('git', ['cat-file', '-t', loaded.sourceHeadSha], { cwd: rootDir, encoding: 'utf-8' }).trim();
     expect(objType).toBe('commit');
 
-    // 3. Invariant: gitBlobOids match git blob hashes of target files in that commit
-    const expectedAgentEngine = execSync(`git rev-parse ${loaded.sourceHeadSha}:apps/web/src/features/agent/agentEngine.ts`, { cwd: rootDir, encoding: 'utf-8' }).trim();
-    expect(loaded.gitBlobOids.agentEngine).toBe(expectedAgentEngine);
-
-    const expectedEvalRunner = execSync(`git rev-parse ${loaded.sourceHeadSha}:apps/web/src/features/agent/evalRunner.ts`, { cwd: rootDir, encoding: 'utf-8' }).trim();
-    expect(loaded.gitBlobOids.evalRunner).toBe(expectedEvalRunner);
-
-    const expectedMutationTools = execSync(`git rev-parse ${loaded.sourceHeadSha}:apps/web/src/features/agent/mutationTools.ts`, { cwd: rootDir, encoding: 'utf-8' }).trim();
-    expect(loaded.gitBlobOids.mutationTools).toBe(expectedMutationTools);
-
-    const expectedPrompts = execSync(`git rev-parse ${loaded.sourceHeadSha}:apps/web/tests/fixtures/prompts_100.json`, { cwd: rootDir, encoding: 'utf-8' }).trim();
-    expect(loaded.gitBlobOids.promptsFixture).toBe(expectedPrompts);
-
-    const expectedCoding = execSync(`git rev-parse ${loaded.sourceHeadSha}:apps/web/tests/fixtures/coding_tasks_30.json`, { cwd: rootDir, encoding: 'utf-8' }).trim();
-    expect(loaded.gitBlobOids.codingTasksFixture).toBe(expectedCoding);
-
-    // 3b. Invariant: Disk files match committed gitBlobOids (1-byte runner change fails drift check)
-    const diskBlobOids = {
-      agentEngine: execSync(`git hash-object "${path.join(rootDir, 'apps/web/src/features/agent/agentEngine.ts')}"`, { cwd: rootDir, encoding: 'utf-8' }).trim(),
-      evalRunner: execSync(`git hash-object "${path.join(rootDir, 'apps/web/src/features/agent/evalRunner.ts')}"`, { cwd: rootDir, encoding: 'utf-8' }).trim(),
-      mutationTools: execSync(`git hash-object "${path.join(rootDir, 'apps/web/src/features/agent/mutationTools.ts')}"`, { cwd: rootDir, encoding: 'utf-8' }).trim(),
-      promptsFixture: execSync(`git hash-object "${path.join(rootDir, 'apps/web/tests/fixtures/prompts_100.json')}"`, { cwd: rootDir, encoding: 'utf-8' }).trim(),
-      codingTasksFixture: execSync(`git hash-object "${path.join(rootDir, 'apps/web/tests/fixtures/coding_tasks_30.json')}"`, { cwd: rootDir, encoding: 'utf-8' }).trim(),
+    // Verify each evidence anchor against both the historical tree and current files.
+    const paths = {
+      agentEngine: 'apps/web/src/features/agent/agentEngine.ts',
+      evalRunner: 'apps/web/src/features/agent/evalRunner.ts',
+      mutationTools: 'apps/web/src/features/agent/mutationTools.ts',
+      promptsFixture: 'apps/web/tests/fixtures/prompts_100.json',
+      codingTasksFixture: 'apps/web/tests/fixtures/coding_tasks_30.json',
     };
-    expect(diskBlobOids.agentEngine).toBe(loaded.gitBlobOids.agentEngine);
-    expect(diskBlobOids.evalRunner).toBe(loaded.gitBlobOids.evalRunner);
-    expect(diskBlobOids.mutationTools).toBe(loaded.gitBlobOids.mutationTools);
-    expect(diskBlobOids.promptsFixture).toBe(loaded.gitBlobOids.promptsFixture);
-    expect(diskBlobOids.codingTasksFixture).toBe(loaded.gitBlobOids.codingTasksFixture);
+    const filesAtRoot = Object.values(paths);
+    const git = (args: string[]) => execFileSync('git', args, { cwd: rootDir, encoding: 'utf8' })
+      .trim().split(/\r?\n/);
+    const historical = git(['rev-parse', ...filesAtRoot.map(file => `${loaded.sourceHeadSha}:${file}`)]);
+    const working = git(['hash-object', '--', ...filesAtRoot]);
+    const expected = Object.keys(paths).map(key => loaded.gitBlobOids[key]);
+    expect(historical).toEqual(expected);
+    expect(working).toEqual(expected);
 
     // 4. Invariant: Summary arithmetic sum consistency and zero fail (Codex C3)
     expect(loaded.summary.promptsPass + loaded.summary.promptsFail + loaded.summary.promptsKnownFalsePositive).toBe(100);
