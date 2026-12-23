@@ -1,4 +1,4 @@
-import { restoreDesktopLayout } from './desktopLayout';
+import { fitDesktopWindowToViewport, restoreDesktopLayout } from './desktopLayout';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   AppId,
@@ -224,6 +224,11 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
   });
 
   const [activeWindowId, setActiveWindowId] = useState<string | null>('win_my_computer');
+  const [focusedShortcutId, setFocusedShortcutId] = useState<AppId | null>(null);
+  const [viewport, setViewport] = useState<{ width: number; height: number }>(() => ({
+    width: typeof window === 'undefined' ? 1280 : window.innerWidth,
+    height: typeof window === 'undefined' ? 800 : window.innerHeight,
+  }));
   const [currentTime, setCurrentTime] = useState<string>('');
   const [notifications] = useState<DesktopNotification[]>(initialNotifications || []);
 
@@ -299,6 +304,16 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
       firstBtn?.focus();
     }
   }, [activeOverlay]);
+
+  // Track viewport resizes for responsive window clamping (VF-GM-01)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleResize = () => {
+      setViewport({ width: window.innerWidth, height: window.innerHeight });
+    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
 
   // Clock timer
   useEffect(() => {
@@ -507,6 +522,7 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
   };
 
   const activeWindow = windows.find((w) => w.id === activeWindowId && w.isOpen && !w.isMinimized);
+  const focusedShortcutZIndex = Math.min(9990, Math.max(...windows.map((w) => w.zIndex), 10) + 10);
 
   return (
     <div
@@ -539,7 +555,10 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
+          gap: '12px',
           padding: '0 16px',
+          overflowX: 'auto',
+          flexShrink: 0,
           zIndex: 9999,
           color: 'var(--color-text-primary)',
           fontSize: '0.8125rem',
@@ -622,6 +641,8 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
           <button
             type="button"
             onClick={onToggleTheme}
+            aria-label="테마 전환"
+            aria-pressed={currentTheme === 'dark'}
             style={{
               background: 'none',
               border: 'none',
@@ -694,6 +715,9 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
             top: '40px',
             left: '16px',
             width: '280px',
+            maxWidth: 'calc(100vw - 32px)',
+            maxHeight: 'calc(100vh - 120px)',
+            overflowY: 'auto',
             backgroundColor: 'var(--color-bg-surface)',
             backdropFilter: 'blur(20px)',
             border: '1px solid var(--color-border-subtle)',
@@ -777,6 +801,9 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
             top: '40px',
             right: '16px',
             width: '320px',
+            maxWidth: 'calc(100vw - 32px)',
+            maxHeight: 'calc(100vh - 120px)',
+            overflowY: 'auto',
             backgroundColor: 'var(--color-bg-surface)',
             backdropFilter: 'blur(20px)',
             border: '1px solid var(--color-border-subtle)',
@@ -862,79 +889,90 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
       >
         {/* Desktop Icons */}
         <div
+          data-testid="desktop-shortcuts-grid"
           style={{
             display: 'grid',
-            gridAutoFlow: 'column',
-            gridTemplateRows: 'repeat(auto-fill, 90px)',
+            gridTemplateColumns: 'repeat(auto-fill, 84px)',
             gap: '16px',
-            width: 'max-content',
-            zIndex: 1,
+            width: '100%',
+            maxWidth: '100%',
             position: 'relative',
           }}
         >
-          {DESKTOP_SHORTCUTS.map((item) => (
-            <div
-              key={item.appId}
-              role="button"
-              tabIndex={0}
-              onClick={() => openApp(item.appId)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') openApp(item.appId);
-              }}
-              style={{
-                width: '84px',
-                height: '84px',
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                justifyContent: 'center',
-                borderRadius: '10px',
-                cursor: 'pointer',
-                padding: '6px',
-                transition: 'background-color 0.15s ease',
-              }}
-              onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = 'var(--color-bg-subtle)')}
-              onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
-            >
+          {DESKTOP_SHORTCUTS.map((item) => {
+            const isFocusedShortcut = focusedShortcutId === item.appId;
+            return (
               <div
+                key={item.appId}
+                role="button"
+                tabIndex={0}
+                onClick={() => openApp(item.appId)}
+                onFocus={() => setFocusedShortcutId(item.appId)}
+                onBlur={() => setFocusedShortcutId((prev) => (prev === item.appId ? null : prev))}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    if (e.key === ' ') e.preventDefault();
+                    openApp(item.appId);
+                  }
+                }}
                 style={{
-                  width: '44px',
-                  height: '44px',
-                  borderRadius: '12px',
-                  backgroundColor: 'var(--color-bg-surface)',
-                  backdropFilter: 'blur(8px)',
+                  width: '84px',
+                  height: '84px',
                   display: 'flex',
+                  flexDirection: 'column',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  fontSize: '1.5rem',
-                  boxShadow: 'var(--shadow-md)',
-                  border: '1px solid var(--color-border-subtle)',
+                  borderRadius: '10px',
+                  cursor: 'pointer',
+                  padding: '6px',
+                  position: 'relative',
+                  zIndex: isFocusedShortcut ? focusedShortcutZIndex : 1,
+                  transition: 'background-color 0.15s ease',
                 }}
+                onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = 'var(--color-bg-subtle)')}
+                onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = '')}
               >
-                {item.icon}
+                <div
+                  style={{
+                    width: '44px',
+                    height: '44px',
+                    borderRadius: '12px',
+                    backgroundColor: 'var(--color-bg-surface)',
+                    backdropFilter: 'blur(8px)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    fontSize: '1.5rem',
+                    boxShadow: 'var(--shadow-md)',
+                    border: '1px solid var(--color-border-subtle)',
+                  }}
+                >
+                  {item.icon}
+                </div>
+                <span
+                  style={{
+                    marginTop: '6px',
+                    fontSize: '0.6875rem',
+                    fontWeight: 600,
+                    color: 'var(--color-text-primary)',
+                    textAlign: 'center',
+                    lineHeight: 1.2,
+                  }}
+                >
+                  {item.title}
+                </span>
               </div>
-              <span
-                style={{
-                  marginTop: '6px',
-                  fontSize: '0.6875rem',
-                  fontWeight: 600,
-                  color: 'var(--color-text-primary)',
-                  textAlign: 'center',
-                  lineHeight: 1.2,
-                }}
-              >
-                {item.title}
-              </span>
-            </div>
-          ))}
+            );
+          })}
         </div>
 
         {/* Windows Rendering Area */}
         {windows.map((win) => {
+          const fittedWindow = fitDesktopWindowToViewport(win, viewport.width, viewport.height);
           return (
             <DesktopWindowComponent
               key={win.id}
-              window={win}
+              window={fittedWindow}
               isActive={activeWindowId === win.id}
               isOverlayOpen={isStartMenuOpen || isNotifOpen}
               onFocus={() => focusWindow(win.id)}
@@ -1045,6 +1083,8 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
             display: 'flex',
             alignItems: 'center',
             gap: '8px',
+            maxWidth: 'calc(100vw - 16px)',
+            overflowX: 'auto',
             padding: '6px 14px',
             backgroundColor: 'var(--color-bg-surface)',
             backdropFilter: 'blur(24px)',
