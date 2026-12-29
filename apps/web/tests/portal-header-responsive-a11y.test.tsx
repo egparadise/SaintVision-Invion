@@ -30,8 +30,10 @@ describe('Shared Classic Portal Header Responsive Layout & Keyboard Accessibilit
     vi.restoreAllMocks();
   });
 
-  it('wraps header rows, constrains 69-char OIDC subjectId with ellipsis/title, and keeps all controls accessible', async () => {
-    const longOidcSubject = `oidc:${'a'.repeat(64)}`;
+  it('wraps header rows, formats 69-char OIDC subjectId without exposing raw hash in text or attributes, and keeps all controls accessible', async () => {
+    const rawHex = 'a'.repeat(64);
+    const longOidcSubject = `oidc:${rawHex}`;
+    const expectedFormattedLabel = '사용자 (aaaaaaaa…)';
     const onSelectTab = vi.fn();
     const onSwitchToDesktop = vi.fn();
     const onToggleTheme = vi.fn();
@@ -73,12 +75,25 @@ describe('Shared Classic Portal Header Responsive Layout & Keyboard Accessibilit
     expect(directDivs[1].style.flexWrap).toBe('wrap');
     expect(directDivs[1].style.maxWidth).toBe('100%');
 
-    // Long OIDC subjectId must preserve full text in title while truncating visually via maxWidth + ellipsis
-    const userNameSpan = container.querySelector<HTMLSpanElement>(`span[title="${longOidcSubject}"]`);
+    // Formatted OIDC label must be used for BOTH text and title; raw subject must be absent from text and all DOM attributes
+    const userNameSpan = container.querySelector<HTMLSpanElement>(`span[title="${expectedFormattedLabel}"]`);
     expect(userNameSpan).not.toBeNull();
+    expect(userNameSpan?.textContent).toContain(expectedFormattedLabel);
     expect(userNameSpan?.style.textOverflow).toBe('ellipsis');
     expect(userNameSpan?.style.overflow).toBe('hidden');
+    expect(userNameSpan?.style.whiteSpace).toBe('nowrap');
     expect(userNameSpan?.style.maxWidth).toBe('180px');
+
+    expect(container.textContent).not.toContain(longOidcSubject);
+    expect(container.textContent).not.toContain(rawHex);
+    expect(container.innerHTML).not.toContain(longOidcSubject);
+    expect(container.innerHTML).not.toContain(rawHex);
+    for (const el of Array.from(container.querySelectorAll('*'))) {
+      for (const attr of Array.from(el.attributes)) {
+        expect(attr.value).not.toContain(longOidcSubject);
+        expect(attr.value).not.toContain(rawHex);
+      }
+    }
 
     // Verify all primary interactive controls remain functional
     const fabricTab = container.querySelector<HTMLButtonElement>('[data-testid="header-tab-fabric"]');
@@ -104,6 +119,47 @@ describe('Shared Classic Portal Header Responsive Layout & Keyboard Accessibilit
     expect(onSwitchToDesktop).toHaveBeenCalledTimes(1);
     expect(onToggleTheme).toHaveBeenCalledTimes(1);
     expect(onLogout).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves ellipsis truncation and full long human display name in title without exposing raw OIDC id', async () => {
+    const rawHex = 'b'.repeat(64);
+    const rawOidcId = `oidc:${rawHex}`;
+    const longHumanDisplayName = 'Dr. Elizabeth Montgomery-Worthington Chief Radiologist';
+
+    await act(async () => {
+      root.render(
+        <Header
+          currentTheme="dark"
+          onToggleTheme={vi.fn()}
+          onlineNodesCount={1}
+          totalNodesCount={2}
+          activeTab="dashboard"
+          onSelectTab={vi.fn()}
+          currentUser={{ id: rawOidcId, name: longHumanDisplayName, role: 'operator' }}
+          onLogout={vi.fn()}
+          onSwitchToDesktop={vi.fn()}
+        />
+      );
+    });
+
+    const userNameSpan = container.querySelector<HTMLSpanElement>(`span[title="${longHumanDisplayName}"]`);
+    expect(userNameSpan).not.toBeNull();
+    expect(userNameSpan?.textContent).toContain(longHumanDisplayName);
+    expect(userNameSpan?.style.textOverflow).toBe('ellipsis');
+    expect(userNameSpan?.style.overflow).toBe('hidden');
+    expect(userNameSpan?.style.whiteSpace).toBe('nowrap');
+    expect(userNameSpan?.style.maxWidth).toBe('180px');
+
+    expect(container.textContent).not.toContain(rawOidcId);
+    expect(container.textContent).not.toContain(rawHex);
+    expect(container.innerHTML).not.toContain(rawOidcId);
+    expect(container.innerHTML).not.toContain(rawHex);
+    for (const el of Array.from(container.querySelectorAll('*'))) {
+      for (const attr of Array.from(el.attributes)) {
+        expect(attr.value).not.toContain(rawOidcId);
+        expect(attr.value).not.toContain(rawHex);
+      }
+    }
   });
 
   it('constrains ProjectSelectorControl label and native select even when an unselected option has a long schema-valid displayName', async () => {
