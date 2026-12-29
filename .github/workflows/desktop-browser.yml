@@ -62,6 +62,16 @@ jobs:
           EOF
           docker build --pull -t "inv-web-test:${GITHUB_SHA}" ../../.work/web-container-image
           echo "INV_WEB_IMAGE=$(docker image inspect --format '{{.Id}}' "inv-web-test:${GITHUB_SHA}")" >> "$GITHUB_ENV"
+      - name: Verify resource explorer gateway fixture in Chromium
+        timeout-minutes: 3
+        run: |
+          python -m pytest -q --strict-markers tests/test_vf_gm_healthz_fixture_scope.py::test_real_chromium_blocks_unexpected_healthz_against_successful_loopback_responders --junitxml=.work/gateway-healthz.xml
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          cases = ET.parse('.work/gateway-healthz.xml').findall('.//testcase')
+          assert any(case.get('name') == 'test_real_chromium_blocks_unexpected_healthz_against_successful_loopback_responders[vf-gm-02]' for case in cases)
+          assert all(case.find(tag) is None for case in cases for tag in ('failure', 'error', 'skipped')), 'Every Chromium case must pass'
+          PY
       - name: Real browser, canonical HTTP and disposable PostgreSQL
         env:
           VF_BROWSER_TEST: '1'
