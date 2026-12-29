@@ -42,7 +42,10 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from playwright.sync_api import sync_playwright
+if __package__:
+    from .vf_gm_gateway_healthz import _install_local_gateway_healthz_route
+else:
+    from vf_gm_gateway_healthz import _install_local_gateway_healthz_route
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 APPS_WEB = REPO_ROOT / "apps" / "web"
@@ -245,7 +248,7 @@ def _launch_browser(playwright_instance: Any) -> Any:
         raise
 
 
-def _verify_product_entry_point(browser: Any, base_url: str, page_errors: list[str], console_errors: list[str]) -> dict[str, Any]:
+def _verify_product_entry_point(browser: Any, base_url: str, page_errors: list[str], console_errors: list[str], healthz_violations: list[dict[str, Any]]) -> dict[str, Any]:
     """Exercise the real product entry point (index.html -> main.tsx -> App.tsx) at 390x844."""
     context = browser.new_context(viewport={"width": 390, "height": 844})
     page = context.new_page()
@@ -385,6 +388,7 @@ def _verify_product_entry_point(browser: Any, base_url: str, page_errors: list[s
             return
         route.continue_()
 
+    _install_local_gateway_healthz_route(page, base_url, healthz_violations)
     page.route("**/v1/**", handle_route)
     page.route("**/oauth/**", handle_route)
     page.route("**/favicon.ico", handle_route)
@@ -657,6 +661,9 @@ def run_verification(output_path: Path | None = None) -> dict[str, Any]:
     base_url = f"http://127.0.0.1:{port}"
     url = f"{base_url}/tests/browser/vf-gm-01-desktop.html"
     page_errors: list[str] = []
+    from playwright.sync_api import sync_playwright
+
+    healthz_violations: list[dict[str, Any]] = []
     console_errors: list[str] = []
     viewport_results: list[dict[str, Any]] = []
     keyboard_checks: dict[str, bool] = {}
@@ -859,7 +866,7 @@ def run_verification(output_path: Path | None = None) -> dict[str, Any]:
             context.close()
 
             # 5. Product entry-point mobile Tab traversal + bidirectional Enter portal focus
-            product_portal_results = _verify_product_entry_point(browser, base_url, page_errors, console_errors)
+            product_portal_results = _verify_product_entry_point(browser, base_url, page_errors, console_errors, healthz_violations)
 
             browser.close()
     finally:
@@ -876,6 +883,7 @@ def run_verification(output_path: Path | None = None) -> dict[str, Any]:
         and all_keyboard_passed
         and all_contrast_passed
         and all_persistence_passed
+        and not healthz_violations
         and product_portal_passed
         and zero_runtime_errors
     )
@@ -911,6 +919,7 @@ def run_verification(output_path: Path | None = None) -> dict[str, Any]:
         "productPortalMobileAndFocus": product_portal_results,
         "pageErrors": page_errors,
         "consoleErrors": console_errors,
+        "unexpectedGatewayHealthzRequests": healthz_violations,
         "outstandingManualChecks": OUTSTANDING_MANUAL_CHECKS,
     }
 
