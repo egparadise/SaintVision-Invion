@@ -49,11 +49,13 @@ import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from jsonschema import Draft202012Validator
-from playwright.sync_api import Browser, BrowserContext, Page, Route, sync_playwright
 from referencing import Registry, Resource
+
+if TYPE_CHECKING:
+    from playwright.sync_api import Browser, BrowserContext, Page, Route
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB_DIR = ROOT / "apps" / "web"
@@ -596,7 +598,75 @@ def _build_legacy_enriched_pages(now_utc: datetime.datetime) -> tuple[dict[str, 
     return page_1, page_2
 
 
-def _install_contract_routes(page: Page, state: dict[str, Any]) -> None:
+def _is_gateway_healthz_url(url: str) -> bool:
+    parsed = urllib.parse.urlsplit(url)
+    return parsed.path == "/gateway-healthz" or parsed.path.startswith("/gateway-healthz/")
+
+
+def _assert_no_unexpected_gateway_healthz_requests(violations: list[dict[str, Any]]) -> None:
+    assert len(violations) == 0, f"Unexpected gateway-healthz requests: {violations}"
+
+
+def _install_local_gateway_healthz_route(
+    page: Page, base_url: str, violations: list[dict[str, Any]]
+) -> None:
+    """Fulfill only exact local-origin GET /gateway-healthz; record and reject mismatches."""
+    expected_url = f"{base_url.rstrip('/')}/gateway-healthz"
+    expected = urllib.parse.urlsplit(expected_url)
+
+    def handle_gateway_healthz(route: Route) -> None:
+        raw_url = route.request.url
+        parsed = urllib.parse.urlsplit(raw_url)
+        has_query = bool(parsed.query) or ("?" in raw_url.split("#", 1)[0])
+        reasons: list[str] = []
+        if route.request.method != "GET":
+            reasons.append("method")
+        if (
+            parsed.scheme.lower() != expected.scheme.lower()
+            or (parsed.hostname or "").lower() != (expected.hostname or "").lower()
+            or parsed.port != expected.port
+            or parsed.username is not None
+            or parsed.password is not None
+        ):
+            reasons.append("origin")
+        if parsed.path != expected.path:
+            reasons.append("path")
+        if has_query:
+            reasons.append("query")
+        if not reasons:
+            route.fulfill(
+                status=200,
+                content_type="application/json",
+                headers={"Cache-Control": "no-store"},
+                body=json.dumps({"status": "ok"}),
+            )
+            return
+        host = (parsed.hostname or "").lower()
+        if ":" in host:
+            host = f"[{host}]"
+        port_suffix = f":{parsed.port}" if parsed.port is not None else ""
+        redacted_origin = f"{parsed.scheme.lower()}://{host}{port_suffix}" if parsed.scheme else host
+        violations.append(
+            {
+                "method": route.request.method,
+                "origin": redacted_origin,
+                "pathCategory": "exact" if parsed.path == expected.path else "subpath",
+                "hasQuery": has_query,
+                "hasCredentials": parsed.username is not None or parsed.password is not None,
+                "reasons": reasons,
+            }
+        )
+        route.abort("blockedbyclient")
+
+    page.route(_is_gateway_healthz_url, handle_gateway_healthz)
+
+
+def _install_contract_routes(
+    page: Page,
+    state: dict[str, Any],
+    base_url: str,
+    healthz_violations: list[dict[str, Any]],
+) -> None:
     fixtures = state["fixtures"]
 
     def _json_response(route: Route, body: Any, status: int = 200) -> None:
@@ -713,6 +783,7 @@ def _install_contract_routes(page: Page, state: dict[str, Any]) -> None:
 
     page.route("**/oauth/**", handle_oauth)
     page.route("**/v1/**", handle_v1)
+    _install_local_gateway_healthz_route(page, base_url, healthz_violations)
     page.route("**/favicon.ico", lambda r: r.fulfill(status=204, body=""))
 
 
@@ -869,6 +940,8 @@ def _measure_desktop_window_geometry(page: Page) -> dict[str, Any]:
 
 
 def run_verification(require_mobile_desktop_window_fit: bool = False, run_context: str = "") -> dict[str, Any]:
+    from playwright.sync_api import sync_playwright
+
     provenance = _git_provenance(run_context)
     now_utc = datetime.datetime.now(datetime.timezone.utc)
     fixtures = _build_canonical_fixtures(now_utc)
@@ -888,6 +961,7 @@ def run_verification(require_mobile_desktop_window_fit: bool = False, run_contex
 
     primary_console_errors: list[str] = []
     primary_page_errors: list[str] = []
+    unexpected_healthz_requests: list[dict[str, Any]] = []
     results: dict[str, Any] = {
         "schemaValidation": {
             "passed": True,
@@ -924,7 +998,7 @@ def run_verification(require_mobile_desktop_window_fit: bool = False, run_contex
                 "trust_mode": "ok",
                 "api_hits": [],
             }
-            _install_contract_routes(page1, state1)
+            _install_contract_routes(page1, state1, base_url, unexpected_healthz_requests)
             _authenticate_product_entry(page1, base_url)
             _open_fabric_tab(page1)
 
@@ -1122,7 +1196,7 @@ def run_verification(require_mobile_desktop_window_fit: bool = False, run_contex
                 "trust_mode": "renewal-window",
                 "api_hits": [],
             }
-            _install_contract_routes(page2, state2)
+            _install_contract_routes(page2, state2, base_url, unexpected_healthz_requests)
             _authenticate_product_entry(page2, base_url)
             _open_fabric_tab(page2)
 
@@ -1197,7 +1271,7 @@ def run_verification(require_mobile_desktop_window_fit: bool = False, run_contex
                 "trust_mode": "ok",
                 "api_hits": [],
             }
-            _install_contract_routes(page3, state3)
+            _install_contract_routes(page3, state3, base_url, unexpected_healthz_requests)
             _authenticate_product_entry(page3, base_url)
             _open_fabric_tab(page3)
             page3.locator(f'[data-testid="node-card-{NODE_ID_05}"]').wait_for(state="visible", timeout=15000)
@@ -1250,6 +1324,7 @@ def run_verification(require_mobile_desktop_window_fit: bool = False, run_contex
         except Exception:  # noqa: BLE001
             vite_proc.kill()
 
+    _assert_no_unexpected_gateway_healthz_requests(unexpected_healthz_requests)
     assert len(primary_console_errors) == 0, f"Primary scenario console errors: {primary_console_errors}"
     assert len(primary_page_errors) == 0, f"Primary scenario page errors: {primary_page_errors}"
 
@@ -1264,6 +1339,7 @@ def run_verification(require_mobile_desktop_window_fit: bool = False, run_contex
         "provenance": provenance,
         "consoleErrors": primary_console_errors,
         "pageErrors": primary_page_errors,
+        "unexpectedGatewayHealthzRequests": unexpected_healthz_requests,
         "results": results,
         "outstandingManualChecks": [
             "Live 5-node physical cluster resource telemetry, node-certificate mTLS expiry, and operator portal acceptance (U1-U6).",
