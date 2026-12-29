@@ -58,10 +58,22 @@ import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from jsonschema import Draft202012Validator
-from playwright.sync_api import Browser, Page, Route, WebSocketRoute, sync_playwright
+if TYPE_CHECKING:
+    from playwright.sync_api import Browser, Page, Route, WebSocketRoute
+
+if __package__:
+    from .vf_gm_gateway_healthz import (
+        _assert_no_unexpected_gateway_healthz_requests,
+        _install_local_gateway_healthz_route,
+    )
+else:
+    from vf_gm_gateway_healthz import (
+        _assert_no_unexpected_gateway_healthz_requests,
+        _install_local_gateway_healthz_route,
+    )
 from referencing import Registry, Resource
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -527,6 +539,7 @@ def _run_async_binding_regressions(
     runtime_validated_schemas: set[str],
     page_errors: list[str],
     unexpected_console_errors: list[str],
+    healthz_violations: list[dict[str, Any]],
 ) -> dict[str, Any]:
     """Verify Finding 3 through the real product entry:
     - Order 1: nodes first -> UUID entered -> Linux ready workspace (toolName=bash) arrives -> selection change to Windows
@@ -573,7 +586,8 @@ def _run_async_binding_regressions(
         return False
 
     # --- Order 1: Hold both -> release nodes -> enter UUID -> release Linux ready workspace -> selection change ---
-    ctx1 = browser.new_context(viewport={"width": 1280, "height": 800})
+    # A registered service worker can handle requests before the fixture routes.
+    ctx1 = browser.new_context(viewport={"width": 1280, "height": 800}, service_workers="block")
     p1 = ctx1.new_page()
     p1.on("pageerror", lambda err: page_errors.append(f"[order1] {err}"))
     p1.on("console", lambda m: unexpected_console_errors.append(f"[order1] {m.text}") if m.type == "error" else None)
@@ -648,6 +662,7 @@ def _run_async_binding_regressions(
     p1.route("**/oauth/**", o1_route)
     p1.route("**/v1/**", o1_route)
     p1.route("**/favicon.ico", o1_route)
+    _install_local_gateway_healthz_route(p1, base_url, healthz_violations)
     p1.route_web_socket("**/v1/workspaces/*/terminals/*", o1_ws)
 
     _authenticate_and_open_terminal(p1, base_url, state_suffix="o1")
@@ -723,7 +738,7 @@ def _run_async_binding_regressions(
     ctx1.close()
 
     # --- Order 2: Workspaces released FIRST -> Nodes released SECOND ---
-    ctx2 = browser.new_context(viewport={"width": 1280, "height": 800})
+    ctx2 = browser.new_context(viewport={"width": 1280, "height": 800}, service_workers="block")
     p2 = ctx2.new_page()
     p2.on("pageerror", lambda err: page_errors.append(f"[order2] {err}"))
     p2.on("console", lambda m: unexpected_console_errors.append(f"[order2] {m.text}") if m.type == "error" else None)
@@ -764,6 +779,7 @@ def _run_async_binding_regressions(
     p2.route("**/oauth/**", o2_route)
     p2.route("**/v1/**", o2_route)
     p2.route("**/favicon.ico", o2_route)
+    _install_local_gateway_healthz_route(p2, base_url, healthz_violations)
     p2.route_web_socket("**/v1/workspaces/*/terminals/*", o1_ws)
 
     _authenticate_and_open_terminal(p2, base_url, state_suffix="o2")
@@ -798,7 +814,7 @@ def _run_async_binding_regressions(
     ctx2.close()
 
     # --- Order 3: All nodes draining + ready workspace -> unavailable state & 0 POSTs ---
-    ctx3 = browser.new_context(viewport={"width": 1280, "height": 800})
+    ctx3 = browser.new_context(viewport={"width": 1280, "height": 800}, service_workers="block")
     p3 = ctx3.new_page()
     p3.on("pageerror", lambda err: page_errors.append(f"[disabled] {err}"))
     p3.on("console", lambda m: unexpected_console_errors.append(f"[disabled] {m.text}") if m.type == "error" else None)
@@ -828,6 +844,7 @@ def _run_async_binding_regressions(
     p3.route("**/oauth/**", o3_route)
     p3.route("**/v1/**", o3_route)
     p3.route("**/favicon.ico", o3_route)
+    _install_local_gateway_healthz_route(p3, base_url, healthz_violations)
 
     _authenticate_and_open_terminal(p3, base_url, state_suffix="o3")
     p3.locator('[data-testid="terminal-binding-unavailable"]').wait_for(state="visible", timeout=10000)
@@ -878,6 +895,9 @@ def run_verification(
     )
 
     page_errors: list[str] = []
+    from playwright.sync_api import sync_playwright
+
+    healthz_violations: list[dict[str, Any]] = []
     unexpected_console_errors: list[str] = []
     injected_http_error_console_count = 0
 
@@ -903,7 +923,7 @@ def run_verification(
         _wait_http(base_url, timeout_s=45.0)
         with sync_playwright() as p:
             browser = _launch_browser(p)
-            context = browser.new_context(viewport={"width": 1280, "height": 800})
+            context = browser.new_context(viewport={"width": 1280, "height": 800}, service_workers="block")
             page = context.new_page()
 
             def on_console(msg: Any) -> None:
@@ -1113,6 +1133,7 @@ def run_verification(
             page.route("**/oauth/**", handle_route)
             page.route("**/v1/**", handle_route)
             page.route("**/favicon.ico", handle_route)
+            _install_local_gateway_healthz_route(page, base_url, healthz_violations)
             page.route_web_socket("**/v1/workspaces/*/terminals/*", handle_ws)
 
             # Authenticate & open Terminal from desktop dock
@@ -1431,9 +1452,11 @@ def run_verification(
                 runtime_validated_schemas=runtime_validated_schemas,
                 page_errors=page_errors,
                 unexpected_console_errors=unexpected_console_errors,
+                healthz_violations=healthz_violations,
             )
 
             assert not page_errors, f"Uncaught page errors: {page_errors}"
+            _assert_no_unexpected_gateway_healthz_requests(healthz_violations)
             assert not unexpected_console_errors, f"Unexpected console errors: {unexpected_console_errors}"
             browser.close()
 
@@ -1480,6 +1503,7 @@ def run_verification(
             "mobileDesktopWindowFitRequired": require_mobile_desktop_window_fit,
             "pageErrors": page_errors,
             "unexpectedConsoleErrors": unexpected_console_errors,
+            "unexpectedGatewayHealthzRequests": healthz_violations,
             "injectedHttpErrorConsoleCount": injected_http_error_console_count,
         }
     finally:
