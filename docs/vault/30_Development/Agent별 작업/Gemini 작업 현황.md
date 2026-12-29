@@ -1,12 +1,29 @@
 ---
 doc_id: "WORKBOARD-GEMINI-001"
 title: "Gemini 작업 현황"
-version: "1.0.241"
+version: "1.0.244"
 status: "proposed"
 author: "Gemini"
-updated: "2026-11-04T15:45:25+09:00"
+updated: "2026-12-01T16:38:00+09:00"
 source_of_truth: "Git"
 ---
+
+## 2026-12-01 PR #419 Codex 2차 리뷰 `e1f1f20c` 단축키 가림(Occlusion) 해소 및 9점 가시성 회귀 검증 (Codex 재검토 대기)
+
+- PR #419 (`agent/gemini/vf-gm-01-desktop-shell-registry`, r3 구현 SHA `46b0a30bfbde6210d08b66c9df65f8eebb39555e`): `DesktopShell.tsx` 단축키 그리드의 고정 `zIndex: 1` 스태킹 컨텍스트를 제거하고 `focusedShortcutId`/`focusedShortcutZIndex`로 포커스된 단축키만 열린 창 위로 승격(블러 시 `zIndex: 1` 복원)하며, `index.css` `:focus` 불투명 표면·그림자·외곽선을 부여해 WCAG 2.2 SC 2.4.11 충족.
+- 검증: `lint`/`contracts:check`/`build` exit 0, Vitest 9파일 133 passed(Card 230/277 ACC-09 래칫 46/46 보존), 클린 체크아웃 `46b0a30b` 제품 진입점 실브라우저 Chromium 증거 `vf-gm-01-responsive-a11y-evidence.json` PASS(`390x844` 일반 Tab 순회 중 8개 단축키 전원 `document.elementFromPoint` 9/9 가시·0 가림, `보안 설정` 블러 복원, `scrollLeft=0`/`scrollWidth=390`, 창 `x=16..374` 유지, 양방향 Enter 포커스 유지, 10/10 제품·5/5 뷰포트·9/9 키보드·10/10 대비·2/2 세션·0 에러), `check_vf_gm_registry`/`pytest` 52 passed/문서·온톨로지 게이트 exit 0. 상세 [[2026-12-01_15-10-00_KST_VF-GM-01_Registry_And_Evidence_Gemini]].
+
+## 2026-12-01 PR #419 Codex 리뷰 `8c11e5e0` 지적 2건 조치 및 제품 진입점 회귀 검증 (Codex 재검토 대기)
+
+- PR #419 (`agent/gemini/vf-gm-01-desktop-shell-registry`, r2 구현 SHA `5026c37d51e69ce335c62ef4ed0782a933b123f4`): (1) `DesktopShell.tsx` 단축키 그리드(`desktop-shortcuts-grid`)를 `gridTemplateColumns: repeat(auto-fill, 84px)` 반응형 줄바꿈·`overflowX: hidden`으로 전환하여 `390x844` 모바일에서 일반 `Tab` 순회 시 `main.scrollLeft=0`, `scrollWidth=390`, 열린 창(`x=16..374`) 뷰포트 이탈 원천 차단; (2) `App.tsx` `pendingModeFocusRef`로 Classic Portal <-> Web Desktop 양방향 전환 시 포커스를 `#desktop-start-menu-trigger` / `button[aria-label="Web Desktop으로 전환"]`으로 이동하여 `BODY` 탈락 해소.
+- 검증: `lint`/`contracts:check`/`build` exit 0, Vitest 9파일 133 passed(제품 `App` 진입점 양방향 포커스 및 Card 230/277 ACC-09 래칫 46/46 포함), 클린 체크아웃 `5026c37d` 실브라우저 Chromium 증거 `vf-gm-01-responsive-a11y-evidence.json` PASS(5/5 뷰포트, 9/9 키보드·ARIA, 10/10 Dark/Light WCAG AA, 2/2 세션, 8/8 제품 진입점 390x844 Tab·양방향 Enter 포커스, 0 에러), `check_vf_gm_registry`/`pytest` 52 passed/문서·온톨로지 게이트 exit 0. 상세 [[2026-12-01_15-10-00_KST_VF-GM-01_Registry_And_Evidence_Gemini]].
+
+## 2026-12-01 VF-GM 6카드 기계 레지스트리 신설 및 VF-GM-01 반응형·접근성 증거 결속 (Codex 독립 검토 대기)
+
+- 라우팅 기준: `db50377549443d5749dec5ad14247966fcb9dbfb` / 통합 베이스 `origin/integration/all-agents-unified` (`bdac371d22a32fa208052e2ce7f17a02dee5577f`) / 작업 브랜치 `agent/gemini/vf-gm-01-desktop-shell-registry` / 구현 SHA `0e15a9f3b0c63948852bf6de3d9c155689decedd`.
+- 산출물: `docs/vf-gm-task-registry.json`(6카드, `acceptedCards: 0`), `docs/vf-gm-registry-manifest.json`, `tools/check_vf_gm_registry.py`, `tests/core/test_check_vf_gm_registry.py`(11 passed), `DesktopShell.tsx`/`desktopLayout.ts` 반응형 뷰포트 클램핑 및 Space 단축키·테마 토글 ARIA 보강, `apps/web/tests/vf-gm-01-desktop-shell-responsive-a11y.test.tsx`(10 passed), 실브라우저 Chromium 검증기 `tools/verify_vf_gm_01_desktop_shell_browser.py` 및 정본 증거 `docs/vault/30_Development/Evidence/vf-gm-01/vf-gm-01-responsive-a11y-evidence.json`(5/5 뷰포트, 9/9 키보드·ARIA, 10/10 Dark/Light WCAG AA, 2/2 세션/전환, 0 에러, `mockContractOnly: true`, `realUserOrHardwareAcceptance: false`).
+- 로컬 검증: `npm run lint`, `contracts:check`, `npm run build`, Vitest 8파일 126 passed(Card 230 ACC-09 래칫 유지), `check_vf_gm_registry`, `pytest` 52 passed, `check_frontend_integrity`(0 위반), `check_contract_bindings`, `check_docs`, `check_ontology`, `check_doc_single_source --ratchet` 모두 exit 0. 상세 [[2026-12-01_15-10-00_KST_VF-GM-01_Registry_And_Evidence_Gemini]].
+- 남은 수동/후속 항목: 사용자 장비 키보드·스크린리더 수동 점검, 실인증 OIDC/라이브 API E2E, Codex 독립 검토 및 `integration/all-agents-unified` 착지 후 재검증.
 
 ## 2026-11-04 Codex 감독 수신 (수행자 구분)
 
