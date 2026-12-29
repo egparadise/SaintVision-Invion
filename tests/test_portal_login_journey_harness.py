@@ -34,17 +34,6 @@ from pathlib import Path
 from typing import Any, Dict
 import types
 
-try:
-    import playwright
-    import playwright.sync_api
-except ImportError:
-    mock_playwright = types.ModuleType("playwright")
-    mock_sync_api = types.ModuleType("playwright.sync_api")
-    mock_sync_api.sync_playwright = None
-    mock_playwright.sync_api = mock_sync_api
-    sys.modules["playwright"] = mock_playwright
-    sys.modules["playwright.sync_api"] = mock_sync_api
-
 import jsonschema
 import pytest
 from cryptography import x509
@@ -55,6 +44,36 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "tools"))
+
+
+def test_collection_leaves_missing_playwright_unavailable():
+    # A separate interpreter reproduces collection even on hosts with Playwright.
+    probe = """
+import runpy
+import sys
+sys.modules["playwright"] = None
+runpy.run_path(sys.argv[1])
+assert sys.modules["playwright"] is None
+assert "playwright.sync_api" not in sys.modules
+"""
+    subprocess.run([sys.executable, "-c", probe, __file__], check=True)
+
+
+@pytest.fixture(autouse=True)
+def _scope_optional_playwright(monkeypatch):
+    try:
+        import playwright.sync_api
+    except ModuleNotFoundError as exc:
+        if exc.name != "playwright":
+            raise
+        # Harness preflight tests can stop before launching a browser. Other
+        # tests replace this factory explicitly. Restore both modules on teardown.
+        package = types.ModuleType("playwright")
+        sync_api = types.ModuleType("playwright.sync_api")
+        sync_api.sync_playwright = None
+        package.sync_api = sync_api
+        monkeypatch.setitem(sys.modules, "playwright", package)
+        monkeypatch.setitem(sys.modules, "playwright.sync_api", sync_api)
 
 
 @pytest.fixture(autouse=True)

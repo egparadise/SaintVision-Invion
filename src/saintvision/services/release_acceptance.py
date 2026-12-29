@@ -459,6 +459,12 @@ def propose_or_record(
         # Stale target, not malformed input: the caller accepted a composition this
         # release no longer has (§5).
         raise InvError(GRAPH_INVALID_TRANSITION, "the release composition has changed")
+    slot = _slot(
+        session,
+        tenant_id=principal.tenant_id,
+        release_id=release_id,
+        acceptance_id_ref=request.acceptance_id_ref,
+    )
     resolution = resolver.resolve(
         session,
         tenant_id=principal.tenant_id,
@@ -467,12 +473,6 @@ def propose_or_record(
         measurement_refs=list(request.measurement_refs),
     )
     _require_resolution_criterion(resolution, request.acceptance_id_ref)
-    slot = _slot(
-        session,
-        tenant_id=principal.tenant_id,
-        release_id=release_id,
-        acceptance_id_ref=request.acceptance_id_ref,
-    )
 
     if request.outcome != "accepted":
         return Outcome(
