@@ -1,11 +1,11 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Button } from './Button';
 
 export interface HeaderProps {
   currentTheme: 'light' | 'dark';
   onToggleTheme: () => void;
-  onlineNodesCount?: number;
-  totalNodesCount?: number;
+  onlineNodesCount?: number | null;
+  totalNodesCount?: number | null;
   activeTab: string;
   onSelectTab: (tab: string) => void;
   currentUser?: { id: string; name: string; role: string } | null;
@@ -13,47 +13,89 @@ export interface HeaderProps {
   onSwitchToDesktop?: () => void;
 }
 
+function formatUserDisplayName(name: string): string {
+  if (typeof name === 'string' && name.startsWith('oidc:') && name.length > 16) {
+    return `사용자 (${name.slice(5, 13)}…)`;
+  }
+  return name;
+}
+
+type GatewayState =
+  | { kind: 'unknown' }
+  | { kind: 'healthy'; rttMs: number }
+  | { kind: 'degraded' }
+  | { kind: 'offline' };
+
 export const Header: React.FC<HeaderProps> = ({
   currentTheme,
   onToggleTheme,
-  onlineNodesCount = 5,
-  totalNodesCount = 5,
+  onlineNodesCount = null,
+  totalNodesCount = null,
   activeTab,
   onSelectTab,
   currentUser,
   onLogout,
   onSwitchToDesktop,
 }) => {
-  const [gatewayStatus, setGatewayStatus] = useState<{ online: boolean; rttMs: number | null }>({
-    online: true,
-    rttMs: 8,
-  });
+  const [gatewayStatus, setGatewayStatus] = useState<GatewayState>({ kind: 'unknown' });
+  const reqSeqRef = useRef(0);
 
   useEffect(() => {
     let isMounted = true;
+    let activeAbortController: AbortController | null = null;
+
     const checkGateway = async () => {
+      const reqId = ++reqSeqRef.current;
+
+      activeAbortController = new AbortController();
+      const currentController = activeAbortController;
+      const timeoutId = setTimeout(() => {
+        currentController.abort();
+      }, 4000);
+
       const start = performance.now();
       try {
-        const res = await fetch('/v1/health');
-        const rtt = Math.round(performance.now() - start);
-        if (isMounted) {
-          if (res.ok) {
-            setGatewayStatus({ online: true, rttMs: rtt });
-          } else {
-            setGatewayStatus({ online: false, rttMs: null });
+        const res = await fetch('/gateway-healthz', { signal: currentController.signal, cache: 'no-store', credentials: 'omit' });
+        const contentType = res.headers.get('content-type') || '';
+
+        if (!isMounted || reqId !== reqSeqRef.current) return;
+
+        // Same-origin /gateway-healthz forwards the CP /healthz, not portal liveness.
+        // HTML fallback (200 text/html) or 401/404/500/503 is not health success
+        if (res.status === 200 && contentType.split(';')[0].trim().toLowerCase() === 'application/json') {
+          let data: any = null;
+          try {
+            data = await res.json();
+          } catch (jsonErr: any) {
+            if (currentController.signal.aborted) {
+              throw jsonErr;
+            }
+            data = null;
           }
+          const rtt = Math.round(performance.now() - start);
+          if (!isMounted || reqId !== reqSeqRef.current) return;
+          if (data && data.status === 'ok') {
+            setGatewayStatus({ kind: 'healthy', rttMs: rtt });
+          } else {
+            setGatewayStatus({ kind: 'degraded' });
+          }
+        } else {
+          setGatewayStatus({ kind: 'degraded' });
         }
       } catch {
-        if (isMounted) {
-          setGatewayStatus({ online: false, rttMs: null });
-        }
+        if (!isMounted || reqId !== reqSeqRef.current) return;
+        setGatewayStatus({ kind: 'offline' });
+      } finally {
+        clearTimeout(timeoutId);
       }
     };
+
     checkGateway();
     const interval = setInterval(checkGateway, 5000);
     return () => {
       isMounted = false;
       clearInterval(interval);
+      activeAbortController?.abort();
     };
   }, []);
 
@@ -77,14 +119,38 @@ export const Header: React.FC<HeaderProps> = ({
     { id: 'login', label: 'SSO 로그인' },
   ];
 
+  const ensureNavButtonInView = (button: HTMLButtonElement) => {
+    const nav = button.parentElement;
+    if (!nav) return;
+    const navRect = nav.getBoundingClientRect();
+    const btnRect = button.getBoundingClientRect();
+    if (navRect.width <= 0 || btnRect.width <= 0) return;
+    const focusMargin = 8;
+    const visibleLeft = navRect.left + focusMargin;
+    const visibleRight = navRect.right - focusMargin;
+    if (btnRect.width + focusMargin * 2 > navRect.width) {
+      nav.scrollLeft += Math.round(btnRect.left - visibleLeft);
+    } else if (btnRect.right > visibleRight) {
+      nav.scrollLeft += Math.ceil(btnRect.right - visibleRight);
+    } else if (btnRect.left < visibleLeft) {
+      nav.scrollLeft -= Math.ceil(visibleLeft - btnRect.left);
+    }
+  };
+
   return (
     <header
       style={{
         display: 'flex',
+        flexWrap: 'wrap',
         alignItems: 'center',
         justifyContent: 'space-between',
-        padding: '0 24px',
-        height: '60px',
+        rowGap: '8px',
+        columnGap: '16px',
+        padding: '6px 16px',
+        minHeight: '60px',
+        width: '100%',
+        maxWidth: '100%',
+        boxSizing: 'border-box',
         backgroundColor: 'var(--color-bg-surface)',
         borderBottom: '1px solid var(--color-border-subtle)',
         position: 'sticky',
@@ -92,7 +158,7 @@ export const Header: React.FC<HeaderProps> = ({
         zIndex: 50,
       }}
     >
-      <div style={{ display: 'flex', alignItems: 'center', gap: '24px', flex: 1, minWidth: 0 }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', rowGap: '6px', columnGap: '16px', flex: '1 1 280px', minWidth: 0, maxWidth: '100%' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexShrink: 0 }}>
           <span style={{ fontSize: '1.25rem', fontWeight: 700, color: 'var(--color-brand-primary)' }}>
             SaintVision
@@ -110,17 +176,32 @@ export const Header: React.FC<HeaderProps> = ({
           </span>
         </div>
 
-        <nav style={{ display: 'flex', gap: '8px', overflowX: 'auto', flex: 1, minWidth: 0, scrollbarWidth: 'none' }}>
-          {tabs.map((tab) => {
+        <nav
+          aria-label="포털 주요 탐색"
+          style={{
+            display: 'flex',
+            gap: '8px',
+            overflowX: 'auto',
+            flex: '1 1 220px',
+            minWidth: 0,
+            maxWidth: '100%',
+            padding: '5px 0 5px 8px',
+            scrollPaddingInline: '8px',
+            scrollbarWidth: 'none',
+          }}
+        >
+          {tabs.map((tab, index) => {
             const isActive = activeTab === tab.id;
+            const isLast = index === tabs.length - 1;
             return (
               <button
                 key={tab.id}
                 data-testid={`header-tab-${tab.id}`}
                 aria-current={isActive ? 'page' : undefined}
                 onClick={() => onSelectTab(tab.id)}
+                onFocus={(e) => ensureNavButtonInView(e.currentTarget)}
                 style={{
-                  padding: '8px 12px',
+                  padding: '6px 12px',
                   fontSize: '0.875rem',
                   fontWeight: isActive ? 600 : 500,
                   color: isActive ? 'var(--color-brand-primary)' : 'var(--color-text-secondary)',
@@ -130,6 +211,8 @@ export const Header: React.FC<HeaderProps> = ({
                   borderRadius: 'var(--radius-sm) var(--radius-sm) 0 0',
                   whiteSpace: 'nowrap',
                   flexShrink: 0,
+                  scrollMarginInline: '8px',
+                  marginRight: isLast ? '8px' : undefined,
                 }}
               >
                 {tab.label}
@@ -139,7 +222,7 @@ export const Header: React.FC<HeaderProps> = ({
         </nav>
       </div>
 
-      <div style={{ display: 'flex', alignItems: 'center', gap: '16px', flexShrink: 0, whiteSpace: 'nowrap' }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px', flex: '0 1 auto', minWidth: 0, maxWidth: '100%' }}>
         <div
           style={{
             display: 'flex',
@@ -152,16 +235,30 @@ export const Header: React.FC<HeaderProps> = ({
           }}
         >
           <span
+            data-testid="cluster-status-dot"
             style={{
               width: '8px',
               height: '8px',
               borderRadius: '50%',
-              backgroundColor: 'var(--color-status-online)',
+              backgroundColor:
+                onlineNodesCount === null || totalNodesCount === null
+                  ? 'var(--color-status-unknown)'
+                  : onlineNodesCount > 0
+                    ? 'var(--color-status-online)'
+                    : 'var(--color-status-neutral)',
               display: 'inline-block',
             }}
           />
           <span style={{ color: 'var(--color-text-secondary)' }}>
-            클러스터: <strong>{onlineNodesCount}/{totalNodesCount}</strong> Node 가동 중
+            클러스터:{' '}
+            {onlineNodesCount === null || totalNodesCount === null ? (
+              <strong>확인 중...</strong>
+            ) : (
+              <strong>
+                {onlineNodesCount}/{totalNodesCount}
+              </strong>
+            )}{' '}
+            Node 가동 중
           </span>
         </div>
 
@@ -178,23 +275,42 @@ export const Header: React.FC<HeaderProps> = ({
           title="Control Plane Gateway 실시간 RTT 지연시간"
         >
           <span
+            data-testid="gateway-status-dot"
             style={{
               width: '8px',
               height: '8px',
               borderRadius: '50%',
-              backgroundColor: gatewayStatus.online ? 'var(--color-status-online)' : 'var(--color-status-offline)',
+              backgroundColor:
+                gatewayStatus.kind === 'unknown'
+                  ? 'var(--color-status-unknown)'
+                  : gatewayStatus.kind === 'healthy'
+                    ? 'var(--color-status-online)'
+                    : 'var(--color-status-offline)',
               display: 'inline-block',
             }}
           />
           <span style={{ color: 'var(--color-text-secondary)' }}>
-            Gateway: {gatewayStatus.online ? <strong>{gatewayStatus.rttMs ?? 0}ms</strong> : <strong style={{ color: 'var(--color-status-offline)' }}>Offline</strong>}
+            Gateway:{' '}
+            {gatewayStatus.kind === 'unknown' ? (
+              <strong>확인 중...</strong>
+            ) : gatewayStatus.kind === 'healthy' ? (
+              <strong>{gatewayStatus.rttMs}ms</strong>
+            ) : (
+              <strong style={{ color: 'var(--color-status-offline)' }}>
+                {gatewayStatus.kind === 'degraded' ? '비정상 응답' : 'Offline'}
+              </strong>
+            )}
           </span>
         </div>
 
         {currentUser ? (
+          (() => {
+            const formattedUserName = formatUserDisplayName(currentUser.name);
+            return (
           <div
             style={{
               display: 'flex',
+              flexWrap: 'wrap',
               alignItems: 'center',
               gap: '8px',
               padding: '4px 10px',
@@ -202,10 +318,24 @@ export const Header: React.FC<HeaderProps> = ({
               border: '1px solid var(--color-border-strong)',
               borderRadius: 'var(--radius-md)',
               fontSize: '0.8125rem',
+              minWidth: 0,
+              maxWidth: '100%',
             }}
           >
-            <span style={{ fontWeight: 600, color: 'var(--color-brand-primary)' }}>
-              👤 {currentUser.name}
+            <span
+              title={formattedUserName}
+              style={{
+                fontWeight: 600,
+                color: 'var(--color-brand-primary)',
+                maxWidth: '180px',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+                display: 'inline-block',
+                verticalAlign: 'bottom',
+              }}
+            >
+              👤 {formattedUserName}
             </span>
             <span
               style={{
@@ -224,6 +354,8 @@ export const Header: React.FC<HeaderProps> = ({
               </Button>
             )}
           </div>
+            );
+          })()
         ) : (
           <Button variant="primary" size="sm" onClick={() => onSelectTab('login')}>
             SSO 로그인

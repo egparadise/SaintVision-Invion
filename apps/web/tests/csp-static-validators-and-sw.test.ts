@@ -2,10 +2,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import vm from 'node:vm';
 import { describe, expect, it } from 'vitest';
-import {
-  validateProjectNodeCertificateObservationResponse,
-  validateTerminalBrowserOutput,
-} from '../src/contracts/core-schema-validators.generated';
+import validateProjectNodeCertificateObservationResponse from '../src/contracts/node-certificate-validator.mjs';
+import { validateTerminalBrowserOutput } from '../src/contracts/core-schema-validators.generated';
 
 const webRoot = resolve(import.meta.dirname, '..');
 const repoRoot = resolve(webRoot, '../..');

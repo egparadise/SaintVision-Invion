@@ -1,5 +1,5 @@
+import validate from '@/contracts/node-certificate-validator.mjs';
 import type { ProjectNodeCertificateObservationResponse, NodeCertificateTrustSummary } from '@/contracts/node-certificate-observation';
-import { validateProjectNodeCertificateObservationResponse as validate } from '@/contracts/core-schema-validators.generated';
 import { apiClient } from './client';
 
 const renewalWindowMillis = 2 * 86400 * 1000;

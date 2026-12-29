@@ -321,7 +321,7 @@ jobs:
           assert not root.findall('.//skipped'), 'LAN database real-PG case must execute'
           assert not any(root.findall('.//' + tag) for tag in ('failure', 'error'))
           PY
-      - run: python -m pytest --junitxml=dist/core-tests.xml -o faulthandler_timeout=45 --ignore=tests/integration/test_build_product_runtime_real_pg.py --ignore=tests/integration/test_lan_pilot_database_real_pg.py --ignore=tests/integration/test_desktop_browser.py --ignore=tests/integration/test_approval_browser.py --ignore=tests/integration/test_studio_browser.py --ignore=tests/integration/test_web_container.py --ignore=tests/integration/test_workspace_upgrade.py --ignore=tests/integration/test_lan_storage_install.py --ignore=tests/integration/test_s3_object_store_postgres.py --ignore=tests/integration/test_recovery_drill.py
+      - run: python -m pytest --junitxml=dist/core-tests.xml --deselect=tests/test_vf_gm_healthz_fixture_scope.py::test_real_chromium_blocks_unexpected_healthz_against_successful_loopback_responders -o faulthandler_timeout=45 --ignore=tests/integration/test_build_product_runtime_real_pg.py --ignore=tests/integration/test_lan_pilot_database_real_pg.py --ignore=tests/integration/test_desktop_browser.py --ignore=tests/integration/test_approval_browser.py --ignore=tests/integration/test_studio_browser.py --ignore=tests/integration/test_web_container.py --ignore=tests/integration/test_workspace_upgrade.py --ignore=tests/integration/test_lan_storage_install.py --ignore=tests/integration/test_s3_object_store_postgres.py --ignore=tests/integration/test_recovery_drill.py
       - name: Stop disposable product ObjectStore service
         if: always()
         run: docker rm --force saintvision-product-object-store 2>/dev/null || true

@@ -1,5 +1,29 @@
 import type {DesktopWindow} from '@/contracts/virtualFabric';
 
+/** Clamp rendered window geometry within the visible desktop canvas across breakpoints. */
+export function fitDesktopWindowToViewport(win: DesktopWindow, width = 1280, height = 800): DesktopWindow {
+  const viewportWidth = Number.isFinite(width) ? Math.max(320, width) : 1280;
+  const viewportHeight = Number.isFinite(height) ? Math.max(240, height) : 800;
+  const mainHeight = Math.max(200, viewportHeight - 36);
+  const maxRenderWidth = Math.max(240, viewportWidth - 32);
+  const maxRenderHeight = Math.max(120, mainHeight - 116);
+  const clampedWidth = Math.min(Math.max(240, win.size.width), maxRenderWidth);
+  const clampedHeight = Math.min(Math.max(120, win.size.height), maxRenderHeight);
+  const maxX = Math.max(16, viewportWidth - clampedWidth - 16);
+  const maxY = Math.max(40, mainHeight - clampedHeight - 76);
+  return {
+    ...win,
+    position: {
+      x: Math.min(Math.max(16, win.position.x), maxX),
+      y: Math.min(Math.max(40, win.position.y), maxY),
+    },
+    size: {
+      width: clampedWidth,
+      height: clampedHeight,
+    },
+  };
+}
+
 /** Storage holds presentation preferences only. Application identity comes from code. */
 export function restoreDesktopLayout(raw: string | null, defaults: DesktopWindow[], width = 1280, height = 800): DesktopWindow[] {
   const fallback = () => defaults.map(item => ({...item, position: {...item.position}, size: {...item.size}}));
