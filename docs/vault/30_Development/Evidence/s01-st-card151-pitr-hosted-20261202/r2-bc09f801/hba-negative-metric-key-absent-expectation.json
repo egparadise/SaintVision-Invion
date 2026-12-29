@@ -1,0 +1,11 @@
+{
+ "control": "metric-key-absent",
+ "expectedFailed": [
+  "rto-explicit-null"
+ ],
+ "observedFailed": [
+  "rto-explicit-null"
+ ],
+ "problems": [],
+ "status": "MET"
+}

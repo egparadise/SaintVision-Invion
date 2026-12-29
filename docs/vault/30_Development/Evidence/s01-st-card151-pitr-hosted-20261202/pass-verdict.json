@@ -1,0 +1,33 @@
+{
+ "case": "pass",
+ "checks": {
+  "independent-directory-tree-matches": true,
+  "independent-download-digests-match": true,
+  "independent-restore-before-only": true,
+  "independent-restore-promoted": true,
+  "independent-restore-rows-not-after-target": true,
+  "owned-containers-removed": true,
+  "pitr-identity-cannot-delete": true,
+  "pitr-identity-cannot-write-outside-prefix": true,
+  "report-after-marker-absent": true,
+  "report-code-sha": true,
+  "report-directory-tree-matched": true,
+  "report-pass": true,
+  "report-rpo-null": true,
+  "runner-digest-lists-equal": true,
+  "runner-directory-lists-equal": true,
+  "runner-exit-0": true,
+  "source-database-set-unchanged": true,
+  "source-rehearsal-database-dropped": true,
+  "uploaded-directory-manifest-matches": true,
+  "uploaded-report-matches-local": true
+ },
+ "codeSha": "90ff5ff1f56bc6197cfdc9b2076d2e5fff051cc6",
+ "githubRunAttempt": "1",
+ "githubRunId": "46824234924",
+ "observedAt": "2026-12-02T06:25:35.042973Z",
+ "runnerExit": 0,
+ "schemaVersion": "card151-disposable-pitr-harness:1",
+ "scope": "synthetic source and MinIO on a disposable hosted runner; not operational acceptance",
+ "status": "PASS"
+}

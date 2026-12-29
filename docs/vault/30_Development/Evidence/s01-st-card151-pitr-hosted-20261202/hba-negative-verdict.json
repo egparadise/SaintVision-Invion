@@ -1,0 +1,24 @@
+{
+ "case": "hba-negative",
+ "checks": {
+  "nothing-uploaded": true,
+  "owned-containers-removed": true,
+  "reason-hba-rejected": true,
+  "report-blocked-external": true,
+  "report-code-sha": true,
+  "restore-not-attempted": true,
+  "rto-rpo-null": true,
+  "runner-exit-2": true,
+  "source-database-set-unchanged": true,
+  "source-not-mutated": true,
+  "source-rehearsal-database-dropped": true
+ },
+ "codeSha": "90ff5ff1f56bc6197cfdc9b2076d2e5fff051cc6",
+ "githubRunAttempt": "1",
+ "githubRunId": "46824234924",
+ "observedAt": "2026-12-02T06:23:44.330585Z",
+ "runnerExit": 2,
+ "schemaVersion": "card151-disposable-pitr-harness:1",
+ "scope": "synthetic source and MinIO on a disposable hosted runner; not operational acceptance",
+ "status": "PASS"
+}
