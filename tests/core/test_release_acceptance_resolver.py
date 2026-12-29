@@ -72,6 +72,52 @@ def test_resolved_target_must_name_the_write_criterion():
         acceptance._require_resolution_criterion(None, "AC-12")  # noqa: SLF001
 
 
+def test_decision_locks_the_criterion_slot_before_resolving_references(monkeypatch):
+    events = []
+    release = SimpleNamespace(manifest_sha256="a" * 64)
+    request = SimpleNamespace(
+        acceptance_id_ref="AC-12",
+        outcome="rejected",
+        target_manifest_sha256="a" * 64,
+        target_refs=[],
+        measurement_refs=[],
+    )
+
+    monkeypatch.setattr(
+        acceptance,
+        "_locked_release",
+        lambda *args, **kwargs: events.append("release") or release,
+    )
+    monkeypatch.setattr(acceptance, "_required_criterion", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        acceptance,
+        "_slot",
+        lambda *args, **kwargs: events.append("slot") or SimpleNamespace(),
+    )
+    monkeypatch.setattr(
+        acceptance,
+        "_record_final",
+        lambda *args, **kwargs: events.append("final") or {},
+    )
+
+    class Resolver:
+        def resolve(self, *args, **kwargs):
+            events.append("resolve")
+            return SimpleNamespace(acceptance_id_ref="AC-12")
+
+    acceptance.propose_or_record(
+        None,
+        principal=SimpleNamespace(tenant_id="tenant"),
+        release_id="release",
+        request=request,
+        proof=None,
+        resolver=Resolver(),
+        now=None,
+    )
+
+    assert events == ["release", "slot", "resolve", "final"]
+
+
 def test_cursor_is_opaque_exact_and_rejects_extra_or_naive_state():
     instant = dt.datetime(2026, 10, 1, 1, 2, 3, 456789, tzinfo=UTC)
     encoded = resolver._encode_cursor(instant, "ev_01")  # noqa: SLF001
