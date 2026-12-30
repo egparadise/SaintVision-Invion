@@ -11,6 +11,54 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1] / "tools"))
 import node_first_release_cli as cli
 
 
+def test_measure_requires_exact_committed_peer_policy(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from lan_pki import ca_pair, issue, pem
+    import peer_policy_phase as phase
+    import node_first_release_lineage
+
+    monkeypatch.setattr(cli, "secure", lambda path: path)
+    monkeypatch.setattr(node_first_release_lineage, "lineage", lambda *args: ("previous", ["node"], ["stage"]))
+    key = Ed25519PrivateKey.generate()
+    control = pem(issue(*ca_pair(), key.public_key(), "spiffe://saintvision.ai/tenant/test/control-plane/epoch/one"))
+    manifest = dict(schemaVersion=phase.SCHEMA, rotationId="1"*32, nodeId="node", targetChannelVersion=4,
+                    nextNodeCertificateSHA256="b"*64, currentPeerPolicyVersion=7, overlapPeerPolicyVersion=8,
+                    finalPeerPolicyVersion=9, currentPeerPolicySHA256="c"*64, overlapPeerPolicySHA256="d"*64,
+                    finalPeerPolicySHA256="e"*64, floorObservationSHA256="f"*64)
+    raw = phase.canonical(manifest)
+    files = {"control-cert.pem":control, "node-cert.pem":b"leaf", "peer-policy-final.json":b"policy"}
+    for name, data in files.items():
+        (tmp_path/name).write_bytes(data)
+    batch = {"tenantId":"tenant", "recoveryEpoch":"epoch"}
+    batch_raw = phase.canonical(batch)
+    scope = dict(tenant="tenant", epoch="epoch", node="node", batch=cli.digest(batch_raw))
+    canonical = lambda data: phase.canonical(data) + b"\n"
+    pilot = SimpleNamespace(load=lambda path: dict(tenantId="tenant", epoch="epoch"),
+        _batch_material=lambda path: (batch_raw, batch, {"node":(raw, manifest, files)}),
+        _load_batch_journal=lambda path: dict(phase="switched", stagedNodeIds=["node"]),
+        _assert_batch_journal=lambda *a, **kw: None, active_configured_nodes=lambda state: [{"nodeId":"node"}],
+        node_by_id=lambda state,node: node, node_certificate_path=lambda *args: tmp_path/"node-cert.pem",
+        node_policy_path=lambda *args: tmp_path/"peer-policy-final.json", peer_phase=phase, _canonical_json=canonical)
+    channel = (4, "b"*64, True, "epoch", "fixture", datetime.now(timezone.utc)+timedelta(hours=1))
+    conn = SimpleNamespace(execute=lambda *args: SimpleNamespace(fetchone=lambda: channel))
+    args = SimpleNamespace(state=tmp_path, batch=tmp_path, commits=tmp_path)
+    expected = phase.commit_body(manifest, raw)
+    def present(body):
+        (tmp_path/"node.json").write_bytes(canonical(dict(body, controlSignature=key.sign(canonical(body)).hex())))
+        return cli.measure(pilot, conn, args, scope)
+    assert present(expected)["expected"] == expected
+    for field in phase.PEER_FIELDS:
+        with pytest.raises(ValueError, match="control receipt differs"):
+            present({k:v for k,v in expected.items() if k != field})
+        changed = expected[field]+1 if type(expected[field]) is int else "0"*64
+        with pytest.raises(ValueError, match="control receipt differs"):
+            present(dict(expected, **{field:changed}))
+    stale = dict(manifest, currentPeerPolicyVersion=4, overlapPeerPolicyVersion=5, finalPeerPolicyVersion=6)
+    with pytest.raises(ValueError, match="control receipt differs"):
+        present(phase.commit_body(stale, phase.canonical(stale)))
+
+
 @pytest.fixture
 def registry(tmp_path,monkeypatch):
     # Windows cannot fsync a directory or verify POSIX ownership. Replace only
