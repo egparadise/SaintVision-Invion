@@ -752,7 +752,10 @@ def test_a_withdrawn_delivery_never_renews_and_is_not_called_stopped(long):
 
 @pytest.fixture
 def attached(long, monkeypatch):
-    a = running(long)
+    return with_terminal(running(long), monkeypatch)
+
+
+def with_terminal(a, monkeypatch):
     # The shared fixture approves no terminal; present the frozen launch as if it had one.
     monkeypatch.setattr(terminal, "strict_json", lambda raw: {"launch": {
         "workspaceId": WORKSPACE, "workspaceInput": {}, "terminal": {"sessionId": TERMINAL}}})
@@ -773,6 +776,26 @@ def attach(a):
 def typed(sequence=0):
     return {"operation": "input" if sequence else "poll", "sequence": sequence, "cursor": 0,
             "dataBase64": "YQ==" if sequence else "", "rows": 24, "columns": 80, "nonce": token_hex(32)}
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_a_ticket_asked_before_the_node_confirms_is_told_to_wait_not_refused(long, monkeypatch, cancelled):
+    queued(long)
+    assert long.worker.once(long.e.tenant) == "progress"
+    a = with_terminal(long, monkeypatch)
+    assert session(a)["acked_sequence"] == 0
+    with pytest.raises(DomainError) as waiting:
+        attach(a)
+    assert (waiting.value.code, waiting.value.status, waiting.value.retryable) == ("NODE-0030", 409, True)
+    assert count(a, "terminal_tickets") == 0
+    if cancelled:
+        cancel(a)
+        with pytest.raises(DomainError) as refused:
+            attach(a)
+        assert (refused.value.code, refused.value.retryable) == ("AUTH-0070", False)
+    else:
+        assert poll(a) == "progress"
+        assert attach(a).command_id == a.command["commandId"]
 
 
 def test_a_lost_browser_reattaches_at_once_to_the_same_execution(attached):

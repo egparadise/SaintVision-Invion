@@ -108,7 +108,7 @@ def failure_location(raw, work, product):
     worker = [{"source": name, "line": int(line)} for name, line in
               re.findall(r"(?m)^worker-frame ([a-z_][a-z_0-9]*\.py):([0-9]{1,5})$", text)
               if name in worker_names]
-    observer = re.findall(r"(?m)^worker-observer (docker|arguments|floor|floor-identity|floor-ctime|floor-length|response|unknown)$", text)
+    observer = re.findall(r"(?m)^worker-observer (docker|arguments|floor|floor-(?:identity|ctime|length|links|mode|type|owner|open|missing|prior|target|repeat|version)|response|unknown)$", text)
     denial = re.findall(
         r"(?m)^renewal-refused (hold|begin_restart|require_idle_node|_advance|_scope|publish|observe-floor|replacement-boot|clear) "
         r"(DomainError|ValueError|RuntimeError|InsufficientPrivilege|CheckViolation|UndefinedTable|"

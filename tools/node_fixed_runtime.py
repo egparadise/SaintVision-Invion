@@ -144,34 +144,31 @@ def expected_floor(policy):
 
 
 def wait_for_published_floor(binding, previous, expected):
-    from node_fixed_files import DisplacedFloor
+    from node_fixed_files import DisplacedFloor, floor_check
     target = None
-    seen_expected = False
 
     def sample():
-        nonlocal target, seen_expected
-        if target is not None:
-            # Reopen every directory and the file. Never catch a second displacement.
-            actual, observed = journal_floor(binding, with_identity=True)
-            require(observed == target and actual == expected, "unexpected replacement floor")
-            return actual, actual
+        nonlocal target
         try:
-            actual = journal_floor(binding)
+            actual, observed = journal_floor(binding, with_identity=True)
         except DisplacedFloor as change:
-            require(not seen_expected and previous is not None and change.prior == previous
-                    and json.loads(previous)["Version"] < json.loads(expected)["Version"],
-                    "unexpected displaced floor")
+            floor_check(target is None, "repeat")
+            floor_check(previous is not None and change.prior == previous, "prior")
+            floor_check(json.loads(previous)["Version"] < json.loads(expected)["Version"], "version")
             target = change.target
             raise PublicationPending("previous floor replaced during read") from None
         except MissingJournalFloor:
-            if previous is not None:
+            if previous is not None or target is not None:
                 raise
             raise PublicationPending("initial journal floor not yet published") from None
-        if actual != expected:
+        if target is not None:
+            floor_check(observed == target, "identity")
+            floor_check(actual == expected, "target")
+        elif actual != expected:
             require(actual == previous, "unexpected journal floor during restart")
             raise PublicationPending("replacement did not publish expected floor")
-        seen_expected = True
-        return actual, actual
+        target = observed
+        return (observed, actual), actual
 
     stable_read(sample)
 

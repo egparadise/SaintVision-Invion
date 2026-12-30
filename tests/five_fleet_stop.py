@@ -7,8 +7,9 @@ import os
 from pathlib import Path
 import secrets
 import sys
+import subprocess
 import time
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import psycopg
 from psycopg import sql
@@ -31,17 +32,14 @@ def provision_scope(cycle, request, node, action):
     batch = hashlib.sha256((cycle.bundle / "batch.json").read_bytes()).hexdigest()
     proposal = (cycle.bundle / "nodes" / node / "rotation.json").read_bytes()
     spec = json.loads(proposal)
-    state = json.loads((cycle.workers[node] / "fixed-host.json").read_bytes())
     if (spec["nodeId"], spec["tenantId"], spec["recoveryEpoch"]) != (
         node,
         request["tenant"],
         request["epoch"],
     ):
         raise ValueError("wrong fixture scope")
-    attempt = uuid4()
-    login = "fixture_renew_" + attempt.hex
+    login = "fixture_renew_" + uuid4().hex
     password = secrets.token_urlsafe(32)
-    prefix = "overlap" if action == "install" else "final"
     dsn = request["database"]["dsn"]
     with psycopg.connect(dsn) as conn:
         role = sql.Identifier(login)
@@ -51,27 +49,31 @@ def provision_scope(cycle, request, node, action):
             )
         )
         conn.execute(sql.SQL("GRANT inv_renewal_worker TO {} WITH INHERIT FALSE").format(role))
-        conn.execute(
-            """INSERT INTO inv.node_renewal_scopes
-            (attempt_id,tenant_id,node_id,epoch,batch_sha256,publication,policy_version,
-             certificate_sha256,policy_sha256,channel_version,worker_oid,container_id,proposal_sha256)
-            VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::regrole::oid,%s,%s)""",
-            (
-                attempt,
-                request["tenant"],
-                node,
-                request["epoch"],
-                batch,
-                action,
-                spec[prefix + "PeerPolicyVersion"],
-                spec["nextNodeCertificateSHA256"],
-                spec[prefix + "PeerPolicySHA256"],
-                spec["targetChannelVersion"],
-                login,
-                state["container"],
-                hashlib.sha256(proposal).hexdigest(),
-            ),
+
+    previous = {"four-renew": "three-renew", "five-renew": "four-renew",
+                "five-rerenew": "five-renew"}[request["command"]]
+    receipt = cycle.output / (node + "-" + action + "-scope.json")
+    receipt.parent.mkdir(exist_ok=True, parents=True)
+
+    def call(*flags):
+        proc = subprocess.run(
+            [sys.executable, str(ROOT / "tools/provision_renewal_scope.py"),
+             "--package", cycle.pilot.parents[1], "--state", cycle.state,
+             "--previous", cycle.bundle.parent / previous, "--node", node, "--worker", login, *flags],
+            env=dict(os.environ, INV_PROVISION_DSN=dsn), capture_output=True, timeout=30,
         )
+        if proc.returncode:
+            raise ValueError("scope provisioning failed")
+        return json.loads(proc.stdout)
+
+    plan = call("--check")
+    if plan["publication"] != action or plan["existing"] or plan["blocked"]:
+        raise ValueError("scope is not ready for publication")
+    result = call("--apply", "--confirm", plan["confirm"], "--reason", "renew", "--receipt", receipt)
+    value = json.loads(receipt.read_bytes())
+    if not result["applied"] or value["batch"] != batch or value["publication"] != action:
+        raise ValueError("scope differs from publication")
+    attempt = UUID(value["attempt"])
     db = Database(
         make_conninfo(dsn, user=login, password=password), recovery_epoch=request["epoch"]
     )
@@ -85,7 +87,7 @@ def publication(cycle, request, node, action, run, stage):
         if request["command"] == "five-rerenew":
             raise ValueError("regular worker lost its first completion")
         return stage(run())
-    r = provision_scope(cycle, request, node, action)
+    r = cycle.prepared_scopes.pop((node, action), None) or provision_scope(cycle, request, node, action)
     client = NodeTLSClient(
         ca_file=cycle.state / "ca.pem",
         certificate_file=cycle.state / "control-cert.pem",

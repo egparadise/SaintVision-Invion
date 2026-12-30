@@ -220,7 +220,10 @@ def require_administrator(
 def _owner_count(session: Session, tenant_id: uuid.UUID, project_id: str) -> int:
     return len(
         session.scalars(
-            select(ProjectMember.user_id).where(
+            select(ProjectMember.user_id).join(
+                User, (User.tenant_id == ProjectMember.tenant_id) & (User.user_id == ProjectMember.user_id)
+            ).where(
+                User.status == "active",
                 ProjectMember.tenant_id == tenant_id,
                 ProjectMember.project_id == project_id,
                 ProjectMember.role_code == "owner",

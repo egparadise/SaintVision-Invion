@@ -50,6 +50,20 @@ describe('ApprovalReviewPanel Async Effect & State Transition (DOM Harness)', ()
     vi.restoreAllMocks();
   });
 
+  it.each([
+    ['nobody yet', undefined, 'usr_a', '0/2', '승인 확정', true],
+    ['the first approver', 'usr_a', 'usr_a', '1/2', '2차 최종 승인 확정', false],
+    ['the second approver', 'usr_a', 'usr_b', '1/2', '2차 최종 승인 확정', true],
+  ])('shows the two-person progress to %s', async (_name, first, viewer, progress, label, enabled) => {
+    vi.spyOn(approvalReviewApi, 'fetchApprovalReview').mockResolvedValue(approvalReviewFixture);
+    await act(async () => root.render(<ApprovalReviewPanel currentUserId={viewer} onApprove={vi.fn()} onReject={vi.fn()}
+      approval={{ ...sampleApprovalItem, requiredApprovals: 2, votesObserved: true, firstApprovedBy: first }} />));
+    expect(container.querySelector('[data-testid="approval-progress"]')?.textContent).toContain(`현재 ${progress} 승인.`);
+    const button = [...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === label);
+    expect(button?.disabled).toBe(!enabled);
+    expect(container.textContent?.includes('자가 승인 차단')).toBe(first === viewer);
+  });
+
   it('1. pending state: shows review loading status and keeps approve button disabled', async () => {
     const pending = deferred<approvalReviewApi.ApprovalReview>();
     vi.spyOn(approvalReviewApi, 'fetchApprovalReview').mockReturnValue(pending.promise);

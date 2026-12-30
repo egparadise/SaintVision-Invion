@@ -127,6 +127,21 @@ superuser, BYPASSRLS, 상속이 꺼져 있고 소속 관계와 소유한 표가 
 superuser, BYPASSRLS, 상속이 꺼져 있고 소속 관계와 소유한 표가 없다. 없는 버전과 다른
 테넌트의 버전은 똑같이 거짓이라 존재 여부가 드러나지 않는다.
 
+## 0089에서 늘어난 함수 한 개 — Claude 확인, 2026-12-31
+
+새 DB를 0089까지 올려 읽었다. 정의 SHA-256은 정책과 같다.
+
+| 함수 | 소유자 | 실행 | 필요한 이유와 확인한 경계 |
+|---|---|---|---|
+| `public.reduce_project_authority` | `inv_project_authority_owner` | 없음(트리거 전용) | 프로젝트 역할이 바뀌거나 빠질 때, 사용자가 중지되거나 로그인 연결이 바뀔 때, 업무 주체가 꺼질 때 커널의 프로젝트 권한을 같은 거래에서 줄인다. 업무 쪽 역할은 `inv.project_grants`를 고칠 수 없다. 기존 값과 AND로만 계산하므로 권한을 늘리지 않는다. 업무 프로젝트에 연결된 권한만 바꾼다. |
+
+`search_path`는 `pg_catalog, pg_temp`이고 PUBLIC, `inv_app`, `inv_kernel`, `inv_audit_reader`는 직접 실행할 수
+없다. 소유자는 로그인, superuser, BYPASSRLS, 상속이 꺼져 있고 소속 관계와 소유한 표가 없다. 가진 권한은
+`business_projects`, `business_subjects`, `project_grants`의 필요한 열 SELECT와 `project_grants`의
+`enabled`, `can_request`, `can_approve` UPDATE뿐이다. 세 표는 RLS가 강제되어 있고 이 소유자 전용
+정책은 없다. PUBLIC 테넌트 정책을 그대로 받으므로 테넌트 설정이 비었거나 다르면 0행을 본다.
+함수는 바뀐 행의 테넌트로 설정을 바꿔 처리하고 끝나면 이전 값으로 돌려놓는다.
+
 # 생성·pin 절차
 
 1. reviewer-owned source

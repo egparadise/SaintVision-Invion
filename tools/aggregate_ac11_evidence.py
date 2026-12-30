@@ -42,8 +42,8 @@ DEFAULT_ALLOWLIST = (
 TARGET_REGISTRY_PATH = "docs/vault/30_Development/Evidence/s11-ac11-target-registry-v0.json"
 TARGET_REGISTRY_BLOB = "d53b11f8b0e32e70911f30c6c73c24d7ed4e104c"
 V1_ALLOWLIST_BLOB = "273a1a876880e928a5a9fd3761e1805378fe3ece"
-ALLOWLIST_BLOB = "d5b63400443226c889643fa53fcf5e408ddad613"
-ALLOWLIST_CANONICAL_SHA256 = "d59ccd67d3650244497ad033107466b757e81930b6ce8e36d0e3f08b0aac2c03"
+ALLOWLIST_BLOB = "5a2480e7a29eaa73c4376101b0a78d4fbf471f38"
+ALLOWLIST_CANONICAL_SHA256 = "77be5141d2dbd9d161e02541f873698d99eb4cb251b24d489e87a7deedd88ba5"
 # Each source policy pins exactly one Desktop Browser workflow. Keep historical
 # policies independently reproducible when a release includes older receipts.
 REVIEWED_POLICY_DIGESTS = {
@@ -51,6 +51,7 @@ REVIEWED_POLICY_DIGESTS = {
     "a0701ce8c8bea806bec310b2119f990b7faf2742": "8a86599441da17b9b2f5a47cdd91f47d515cd9684c96ace4d3fe4b34cb79b508",
     "19f6ddc51c1a6b575ac3965e6f6264a3b4f6633f": "874ac8b39291a5996ae77ac73edf027ec164074f0bbf7772140039d5beb60209",
     "b5f6094a055388e3ab81685a8fa48e571b93bfdd": "26ca9750bd02108e8cd89fdda84fce9d89d00abcf191407a7dc4ae6ba070d7fc",
+    "d5b63400443226c889643fa53fcf5e408ddad613": "d59ccd67d3650244497ad033107466b757e81930b6ce8e36d0e3f08b0aac2c03",
     V1_ALLOWLIST_BLOB: "dcea5226c7a3057c93666a3b54b7eacf702121735244c8c5405b7570888ab888",
     "f55d49e3d95a3e60252297edc79dc9744ab2bbe9": "35e89ed2df22cc237bccfe0a9312d626f21694ff76b4e30290718602826226f5",
     "cad3a525d22739c1c78fc6321d2c494071e0799e": "fa173acda71624f14ab4c098f8c59d6c9d39b4ca9160734d958819b545ed908b",
@@ -58,7 +59,8 @@ REVIEWED_POLICY_DIGESTS = {
 }
 # Each count belongs to one reviewed policy; every policy before 0077 lists exactly 15 functions.
 DEFINER_SIGNATURES = {
-    ALLOWLIST_CANONICAL_SHA256: 23,
+    ALLOWLIST_CANONICAL_SHA256: 24,
+    "d59ccd67d3650244497ad033107466b757e81930b6ce8e36d0e3f08b0aac2c03": 23,
     "26ca9750bd02108e8cd89fdda84fce9d89d00abcf191407a7dc4ae6ba070d7fc": 22,
     "874ac8b39291a5996ae77ac73edf027ec164074f0bbf7772140039d5beb60209": 21,
     "8a86599441da17b9b2f5a47cdd91f47d515cd9684c96ace4d3fe4b34cb79b508": 17,
@@ -113,10 +115,10 @@ PIN_RE = re.compile(r"^([A-Za-z0-9_.-]+)(?:\[[^\]]+\])?==([^\s;]+)$")
 
 DEFINER_FILES = [
     {"path": "tools/check_definer_functions.py", "blob": "195fb8a80e342670ca0a7057f169ae492ddbabaa"},
-    {"path": "tools/definer-policy.json", "blob": "ffddd0072d395b597ef24a607d3192e27fc1dde7"},
+    {"path": "tools/definer-policy.json", "blob": "401a07bdeb94e04059d76e529fce02fab3ffa35f"},
 ]
 RLS_FILES = [
-    {"path": "tools/collect_rls_evidence.py", "blob": "4b174b19eff5f8238425d2fc5c461c109189045b"},
+    {"path": "tools/collect_rls_evidence.py", "blob": "68622d3435d06c50252b9333125848c0aaa85620"},
     {"path": "tools/rls-boundary-baseline.json", "blob": "a6b86004a90c5f2f919e7a75862c3d019eaf4c5d"},
 ]
 
@@ -703,7 +705,7 @@ RLS_REQUIRED_ROLES = frozenset({
     "inv_app", "inv_kernel", "inv_runtime_dev", "inv_discovery_issuer",
     "inv_discovery_issuer_guard", "inv_audit_writer", "inv_audit_reader",
     "inv_cancel_bridge_owner", "inv_slo_reader", "inv_business_start_owner", "inv_project_link_owner",
-    "inv_business_fleet_owner", "inv_deployment_guard_owner", "inv_stored_measurement_owner", "inv_model_lineage_owner",
+    "inv_business_fleet_owner", "inv_deployment_guard_owner", "inv_stored_measurement_owner", "inv_model_lineage_owner", "inv_project_authority_owner",
 })
 #: The one measured role that may be reported absent, and why: ``inv_runtime_dev`` is a
 #: developer login no migration creates (measured on the hosted producer's disposable database,
@@ -747,7 +749,7 @@ RLS_REPORT_KEYS = frozenset({
 #: that adds or removes a table in ``inv``/``public`` makes this stale: regenerate with
 #: ``tools/collect_rls_evidence.py --disposable`` and repin the blob in the same reviewed change.
 RLS_CENSUS_REPO_PATH = "tools/rls-table-census.json"
-RLS_CENSUS_BLOB = "8014de59d9a185f467830ad8e84739c024eb4306"
+RLS_CENSUS_BLOB = "4d201378732ee5a51d27ab05118842e388ca07d4"
 #: Tables that must appear in the measured set, derived from the pinned readable-key scope (the
 #: reviewed allowlist's own tables are anchored separately, because ``baselineAccepted`` has to
 #: match it exactly and every table it names has to be measured).  An independent anchor against
