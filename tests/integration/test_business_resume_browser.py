@@ -1,7 +1,7 @@
 """A business Run stops on a real Node and people resume it on screen from its last collected savepoint.
 
 The first attempt is started through the API, as test_live_checkpoint_node.py does. From the stop on,
-people only use the screen: prepare, two approvals, start and release of the edit lock. No answer is
+people only use the screen: correct a file, prepare, two approvals and start. No answer is
 faked; one response is lost on purpose.
 """
 
@@ -179,15 +179,14 @@ def test_a_stopped_business_run_continues_from_its_last_savepoint(portal, tmp_pa
     assert files["corrected"] == b"yes"
     assert own(a, "SELECT checkout_id::text FROM inv.workspace_checkouts WHERE run_id=%s", (run,)) == [(checkout,)]
 
+    # The database released the edit lock with the settled result, so nobody has to.
+    assert held_locks(a, run) == (1, 0)
     with person(a, "requester"):
         open_run(a, run)
         expect(page.get_by_test_id("run-detail-status-badge")).to_contain_text("SUCCEEDED")
         expect(page.get_by_test_id("resume-live-checkpoint")).to_have_count(0)
-        with page.expect_response(lambda r: r.url.endswith("/reconcile")) as released:
-            page.get_by_test_id("resume-release-lock").click()
-        assert released.value.status == 200, released.value.text()
+        expect(page.get_by_test_id("resume-progress")).to_contain_text("실행 2차 · succeeded")
         expect(page.get_by_test_id("resume-edit-lock")).to_have_count(0)
-    assert held_locks(a, run) == (1, 0)
     assert len(bindings(a, run)) == 1
     assert not a.errors
 
