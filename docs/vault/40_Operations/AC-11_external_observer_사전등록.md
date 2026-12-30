@@ -25,6 +25,7 @@ tags: ["ac11", "long-soak", "external-observer", "preregistration", "adr-100"]
 - 10분 기록마다 서비스 이름 하나(targets 파일의 `service`)에 DNS 조회 한 번과 인증서·호스트 이름을 검증하는 TLS handshake 한 번을 한다. handshake가 끝나면 응용 데이터 없이 닫는다.
 - 하트비트는 표본마다 읽기 전용 조회기로 읽는다. 조회기는 쓰기를 하지 않으며 이 도구는 자격 증명을 만들지 않는다. **현재 저장소에는 무인 인증 조회기가 없다.** CLI는 `unconfigured` 조회기만 가지므로 모든 하트비트가 `UNVERIFIED`이고 최종 판정은 통과하지 않는다.
 - 이 창 하나로 long-soak 축이 PASS가 되지 않는다. 열·전원·switch·WAN 고장 case, WS, storage/hosted reference가 같은 창에 별도로 필요하다. 이 창의 산출물은 `externalObserverReceipt`와 그 coverage 하나다.
+- **이 24시간 관측 창에는 계획된 고장(전원·switch·NTP·WAN 등)을 넣지 않는다.** 장비가 60초를 넘게 끊기면 그 구간은 `UNHEALTHY`이고 창은 통과하지 않는다. 고장 구간을 판정에서 빼는 기능은 없다. 물리 고장 case를 이 창과 분리할지는 소유자 결정 대기이며, 같은 창에 넣기로 정해지면 시작 전 등록 방식으로 다시 정한다.
 - 자기 관측 receipt는 진단 근거로 보존할 수 있지만 importer가 독립 외부 관측 evidence로 수용하지 않는다.
 
 ## 2. 고정 값
