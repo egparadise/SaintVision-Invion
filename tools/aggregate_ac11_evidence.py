@@ -103,10 +103,10 @@ PIN_RE = re.compile(r"^([A-Za-z0-9_.-]+)(?:\[[^\]]+\])?==([^\s;]+)$")
 
 DEFINER_FILES = [
     {"path": "tools/check_definer_functions.py", "blob": "195fb8a80e342670ca0a7057f169ae492ddbabaa"},
-    {"path": "tools/definer-policy.json", "blob": "87a356f253784a878fdff4778a59300452635307"},
+    {"path": "tools/definer-policy.json", "blob": "3c9a06c5a15d7b942dd1ba076467634ad52f65e3"},
 ]
 RLS_FILES = [
-    {"path": "tools/collect_rls_evidence.py", "blob": "83e204c6b9692f06bce0fd0bb1dfa3bdbf249b87"},
+    {"path": "tools/collect_rls_evidence.py", "blob": "6e66298d833fe7056d3e4949b495d2ffc91b08ed"},
     {"path": "tools/rls-boundary-baseline.json", "blob": "a6b86004a90c5f2f919e7a75862c3d019eaf4c5d"},
 ]
 
@@ -690,7 +690,7 @@ def validate_allowlist(allowlist: Any) -> None:
 RLS_REQUIRED_ROLES = frozenset({
     "inv_app", "inv_kernel", "inv_runtime_dev", "inv_discovery_issuer",
     "inv_discovery_issuer_guard", "inv_audit_writer", "inv_audit_reader",
-    "inv_cancel_bridge_owner", "inv_slo_reader", "inv_business_start_owner",
+    "inv_cancel_bridge_owner", "inv_slo_reader", "inv_business_start_owner", "inv_project_link_owner",
 })
 #: The one measured role that may be reported absent, and why: ``inv_runtime_dev`` is a
 #: developer login no migration creates (measured on the hosted producer's disposable database,
@@ -734,7 +734,7 @@ RLS_REPORT_KEYS = frozenset({
 #: that adds or removes a table in ``inv``/``public`` makes this stale: regenerate with
 #: ``tools/collect_rls_evidence.py --disposable`` and repin the blob in the same reviewed change.
 RLS_CENSUS_REPO_PATH = "tools/rls-table-census.json"
-RLS_CENSUS_BLOB = "869a7ac86c6cde95c0d03a767c51b5bea58067ed"
+RLS_CENSUS_BLOB = "2812417ada3336213c3c0ea55955b08623765c2c"
 #: Tables that must appear in the measured set, derived from the pinned readable-key scope (the
 #: reviewed allowlist's own tables are anchored separately, because ``baselineAccepted`` has to
 #: match it exactly and every table it names has to be measured).  An independent anchor against
