@@ -4,6 +4,7 @@ import { Button } from '@/shared/ui/Button';
 import { useModalA11y } from '@/shared/ui/useModalA11y';
 import { apiClient } from '@/shared/api/client';
 import { SecurityControlManager } from './securityEngine';
+import { LongRunGatePanel } from './LongRunGatePanel';
 
 export const RFC4122_UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -615,6 +616,8 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
 
   return (
     <div style={{ padding: '24px', maxWidth: '1400px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '20px' }}>
+      <LongRunGatePanel />
+
       {/* Emergency Kill Switch Banner if Active */}
       {(status.emergencyKillSwitchActive || backendKillSwitch.status === 'active') && (
         <div
