@@ -64,11 +64,11 @@ func (c *controller) finish(cause string, code int, child *int64) {
 // pipe must never keep the namespace alive while the exit frame is written.
 func exitNamespace(frame contracts.SupervisorExitV2, code int) {
 	if os.Getpid() != 1 {
-		os.Exit(125)
+		os.Exit(localFailure("exit_pid"))
 	}
 	time.AfterFunc(100*time.Millisecond, func() { os.Exit(code) })
 	if err := syscall.Kill(-1, syscall.SIGKILL); err != nil && err != syscall.ESRCH {
-		os.Exit(125)
+		os.Exit(localFailure("exit_kill"))
 	}
 	raw, err := json.Marshal(frame)
 	if err == nil && len(raw)+1 <= 1024 {
@@ -81,7 +81,7 @@ func (c *controller) watchdog() {
 		c.mu.Lock()
 		boot, err := bootTime()
 		if err != nil {
-			c.finish("supervisor_error", 125, nil)
+			c.finish("supervisor_error", localFailure("watch_clock"), nil)
 		}
 		if cause, code := c.expiry(time.Now(), boot); cause != "" {
 			c.finish(cause, code, nil)
@@ -116,7 +116,7 @@ func (c *controller) serve(conn *net.UnixConn) {
 	c.mu.Lock()
 	boot, err := bootTime()
 	if err != nil {
-		c.finish("supervisor_error", 125, nil)
+		c.finish("supervisor_error", localFailure("control_clock"), nil)
 	}
 	now := time.Now()
 	if cause, code := c.expiry(now, boot); cause != "" {
@@ -147,38 +147,91 @@ func (c *controller) listen(l *net.UnixListener) {
 		}
 	}
 }
-func runRenewable() int {
-	if os.Getpid() != 1 || os.Geteuid() != 65532 {
-		return 125
+
+// PID 1 only. A blocked or closed log pipe must never delay termination.
+// Only fixed names reach the local Docker stderr stream, never a receipt.
+func localFailure(stage string) int {
+	if syscall.SetNonblock(2, true) == nil {
+		_, _ = syscall.Write(2, []byte("supervisor125:"+stage+"\n"))
 	}
+	return 125
+}
+
+func runRenewable() int {
+	if os.Getpid() != 1 {
+		return localFailure("pid")
+	}
+	if os.Geteuid() != 65532 {
+		return localFailure("uid")
+	}
+
 	if _, _, err := syscall.Syscall6(syscall.SYS_PRCTL, 4, 0, 0, 0, 0, 0); err != 0 {
-		return 125
+		return localFailure("prctl")
 	}
 	var init supervisorBootstrap
-	if json.Unmarshal([]byte(os.Getenv("INV_SUPERVISOR_V2")), &init) != nil || bytes.Equal(init.StartKey, init.RenewalKey) {
-		return 125
+	if json.Unmarshal([]byte(os.Getenv("INV_SUPERVISOR_V2")), &init) != nil {
+		return localFailure("bootstrap")
 	}
+	if bytes.Equal(init.StartKey, init.RenewalKey) {
+		return localFailure("keys")
+	}
+
 	os.Unsetenv("INV_SUPERVISOR_V2")
 	start, digest, err := renewal.VerifyStart(init.Permit, ed25519.PublicKey(init.StartKey))
-	if err != nil || len(start.Launch.Argv) == 0 || start.Launch.TimeoutSeconds > 93600 {
-		return 125
+	if err != nil {
+		return localFailure("permit")
 	}
+	if len(start.Launch.Argv) == 0 {
+		return localFailure("argv")
+	}
+	if start.Launch.TimeoutSeconds > 93600 {
+		return localFailure("timeout")
+	}
+
 	session, err := renewal.New(start, digest, init.RenewalKey)
 	if err != nil {
-		return 125
+		return localFailure("session")
 	}
 	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: controlAddress, Net: "unix"})
 	if err != nil {
-		return 125
+		return localFailure("listen")
 	}
 	defer l.Close()
 	boot, err := bootTime()
 	now := time.Now()
 	limit, errLimit := time.Parse(time.RFC3339Nano, string(start.Claim.NotAfter))
 	issued, errIssued := time.Parse(time.RFC3339Nano, string(start.IssuedAt))
-	if err != nil || errLimit != nil || errIssued != nil || !limit.After(issued) || limit.Sub(issued) > 30*time.Second || issued.After(now.Add(5*time.Second)) || !limit.Add(-5*time.Second).After(now) || session.Decide(init.Renewal, now, boot) != "accepted" {
-		return 125
+	if err != nil {
+		return localFailure("start_clock")
 	}
+	if errLimit != nil {
+		return localFailure("claim_time")
+	}
+	if errIssued != nil {
+		return localFailure("issued_time")
+	}
+	if !limit.After(issued) {
+		return localFailure("claim_order")
+	}
+	if limit.Sub(issued) > 30*time.Second {
+		return localFailure("claim_window")
+	}
+	if issued.After(now.Add(5 * time.Second)) {
+		return localFailure("future")
+	}
+	if !limit.Add(-5 * time.Second).After(now) {
+		return localFailure("claim_expired")
+	}
+	switch session.Decide(init.Renewal, now, boot) {
+	case "accepted":
+	case "stale":
+		return localFailure("first_stale")
+	case "terminal":
+		return localFailure("first_terminal")
+	default:
+		return localFailure("first_rejected")
+	}
+
 	c := controller{session: session, permit: start}
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT)
@@ -191,7 +244,8 @@ func runRenewable() int {
 	go c.watchdog()
 	go c.listen(l)
 	var childCode *int64
-	code := workload(start.Launch.Argv, nil, func(n int) {
+	stage := "workload"
+	code := workloadStage(start.Launch.Argv, nil, &stage, func(n int) {
 		if n >= 0 {
 			value := int64(n)
 			childCode = &value
@@ -201,7 +255,7 @@ func runRenewable() int {
 	defer c.mu.Unlock()
 	boot, err = bootTime()
 	if err != nil {
-		c.finish("supervisor_error", 125, nil)
+		c.finish("supervisor_error", localFailure("finish_clock"), nil)
 	}
 	if cause, ec := c.expiry(time.Now(), boot); cause != "" {
 		c.finish(cause, ec, nil)
@@ -215,7 +269,7 @@ func runRenewable() int {
 	if code == 143 && childCode == nil {
 		c.finish("cancelled", 143, nil)
 	}
-	c.finish("supervisor_error", 125, nil)
+	c.finish("supervisor_error", localFailure(stage), nil)
 	return 125
 }
 func controlClient(mode string) int {
