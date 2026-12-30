@@ -266,10 +266,13 @@ describe('백엔드 내구성 시각 필드 3종(stateUpdatedAt, stateAsOf, comp
       expect(artRow?.textContent).toContain('output/result.json');
       expect(artRow?.textContent).toContain('2,048 B');
 
-      // 다운로드 링크 확인
-      const downloadLink = container.querySelector('[data-testid="download-artifact-output/result.json"]');
-      expect(downloadLink).not.toBeNull();
-      expect(downloadLink?.getAttribute('href')).toContain('/artifacts/content?path=output%2Fresult.json');
+      // 다운로드 단추 확인
+      const downloadButton = container.querySelector<HTMLButtonElement>('[data-testid="download-artifact-output/result.json"]');
+      expect(downloadButton).not.toBeNull();
+      const fetchContent = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('', { status: 404 }));
+      await act(async () => { downloadButton!.click(); });
+      expect(fetchContent.mock.calls[0][0]).toContain('/artifacts/content?path=output%2Fresult.json');
+      fetchContent.mockRestore();
 
       // Mutation killer: "다운로드 시각"이나 "수집 시각"으로 사칭하지 않는다
       expect(container.textContent).not.toContain('산출물 다운로드 시각:');

@@ -2,6 +2,7 @@
 
 An edit appends immutable bytes in PostgreSQL. It never rewrites a user's source
 or a committed generation. The next approved Node Step materializes these bytes.
+After success the same edits stay beside the Run: its result and evidence are kept.
 All writers share working-root -> tenant gate -> Run ordering with prepare.
 """
 
@@ -126,8 +127,13 @@ class WorkspaceEditor:
             raise DomainError("STORE-0022", "Current Workspace checkout required", 404)
         if writing:
             require_execution(conn)
-            if run["state"] != "recovering" or run["attempt"] != checkout["source_attempt"]:
-                raise DomainError("GRAPH-0003", "Only a stopped recovering checkout is editable")
+            if (
+                run["state"] not in {"recovering", "succeeded"}
+                or run["attempt"] != checkout["source_attempt"]
+            ):
+                raise DomainError(
+                    "GRAPH-0003", "Only a checkout of the stopped current attempt is editable"
+                )
             if conn.execute(
                 "SELECT 1 FROM inv.resource_leases WHERE run_id=%s AND released_at IS NULL",
                 (run_id,),

@@ -655,7 +655,7 @@
     },
     {
      "name": "workspace-resume-browser",
-     "minimumPassed": 1
+     "minimumPassed": 2
     },
     {
      "name": "start-button-browser",
@@ -681,7 +681,7 @@
     },
     {
      "file": "workspace-resume-browser\\.xml",
-     "minimumPassed": 1
+     "minimumPassed": 2
     },
     {
      "file": "start-button-browser\\.xml",

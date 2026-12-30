@@ -277,19 +277,19 @@ def test_current_resumption_scope_and_attempts(workspace_http):
     a = workspace_http
     url = a.url + "/resumptions/current"
 
-    def check(attempt, source=None, prepared=None):
+    def check(attempt, source=None, prepared=None, checkout=None):
         response = a.http.get(url, headers=a.headers())
         assert response.status_code == 200, response.text
         run = a.http.get(a.url, headers=a.headers()).json()
         assert response.json() == {
             "runId": a.run["runId"], "attempt": attempt, "version": run["version"],
-            "sourceResumeId": source, "preparedResumeId": prepared,
+            "sourceResumeId": source, "preparedResumeId": prepared, "checkoutId": checkout,
         }
 
-    check(1)
+    check(1, checkout=a.checkout_id)
     prepare(a)
     first = a.prepared["resumeId"]
-    check(1, prepared=first)
+    check(1, prepared=first, checkout=a.checkout_id)
     other = new_id("prj")
     with psycopg.connect(a.e.owner) as conn:
         conn.execute("INSERT INTO inv.projects(tenant_id,project_id) VALUES(%s,%s)", (a.e.tenant, other))

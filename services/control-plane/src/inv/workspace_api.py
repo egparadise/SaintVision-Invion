@@ -286,8 +286,14 @@ class WorkspaceAPI:
             ids = {row["source_attempt"]:str(row["resume_id"]) for row in rows}
             if len(ids) != len(rows):
                 raise DomainError("GRAPH-0003", "Ambiguous resumption history")
+            checkout = conn.execute(
+                """SELECT checkout_id FROM inv.workspace_checkouts
+                   WHERE project_id=%s AND run_id=%s AND source_attempt=%s AND recovery_epoch=%s""",
+                (project, run_id, attempt, self.db.recovery_epoch),
+            ).fetchone()
             return {"runId":run_id, "attempt":attempt, "version":run["version"],
-                    "sourceResumeId":ids.get(attempt-1), "preparedResumeId":ids.get(attempt)}
+                    "sourceResumeId":ids.get(attempt-1), "preparedResumeId":ids.get(attempt),
+                    "checkoutId":str(checkout["checkout_id"]) if checkout else None}
 
     def get(self, principal, project, run_id, resume_id):
         with self.db.transaction(principal.tenant_id) as conn:

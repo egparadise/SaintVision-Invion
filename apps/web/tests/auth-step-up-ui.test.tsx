@@ -88,7 +88,12 @@ describe('Card 192 / S12-FE: Portal Step-Up Re-Authentication UI Entry Point', (
 
     const badge = container.querySelector('[data-testid="deployment-step-up-status-badge"]');
     expect(badge).not.toBeNull();
-    expect(badge?.textContent).toContain('재인증 필요 (Step-Up Required)');
+    expect(badge?.textContent).toContain('앱 내 릴리스 수락 미지원 (Step-Up Required)');
+    expect(stepUpSection?.textContent).toContain('이번 판에서는 앱에서 릴리스를 수락할 수 없습니다');
+    const unsupported = container.querySelector('[data-testid="deployment-acceptance-unsupported"]')?.textContent;
+    expect(unsupported).toContain('이번 판에서는 앱에서 배포 인수를 진행하지 않습니다');
+    expect(unsupported).toContain('r12 배포 절차');
+    expect(unsupported).toContain('사용자 인수 문서');
 
     // Informational honest notices
     expect(stepUpSection?.textContent).toContain('INV_RELEASE_ACCEPTANCE_WRITE_ENABLED=false');

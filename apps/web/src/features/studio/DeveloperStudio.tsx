@@ -2680,7 +2680,9 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                   {selectedReceipt?.physicallyStopped || (currentRun as any)?.allPhysicallyStopped ? (
                     <span style={{ color: 'var(--color-status-online)' }}>✓ NodeStopReceipt 물리 정지 및 자원 반환 일치</span>
                   ) : (
-                    <span style={{ color: 'var(--color-text-muted)' }}>미수신 (정지 영수증 대기 중)</span>
+                    <span style={{ color: 'var(--color-text-muted)' }}>{typeof artifactData?.exitCode === 'number'
+                      ? '정지 영수증 받음 · 자세한 내용은 영수증 & Evidence 대조에서 확인'
+                      : '미수신 (정지 영수증 대기 중)'}</span>
                   )}
                 </div>
               </div>

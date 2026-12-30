@@ -100,7 +100,7 @@ export async function fetchWorkspaceResume(
 }
 
 export function currentResumption(projectId: string, runId: string) {
-  return apiClient<{runId: string; attempt: number; version: number; sourceResumeId: string | null; preparedResumeId: string | null}>(
+  return apiClient<{runId: string; attempt: number; version: number; sourceResumeId: string | null; preparedResumeId: string | null; checkoutId?: string | null}>(
     `/v1/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}/resumptions/current`);
 }
 

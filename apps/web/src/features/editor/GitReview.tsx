@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import type { RemoteGitView } from '../../../../../packages/contracts-ts/src';
 import { applyWorkspaceGit, fetchWorkspaceGit, reconcileWorkspaceGit, voteWorkspaceGit } from '@/shared/api/workspaceGit';
+import { Button } from '@/shared/ui/Button';
 
 export function GitReview({ projectId, proposed }: {projectId: string; proposed?: RemoteGitView}) {
   const storageKey = 'workspace-git:' + projectId;
@@ -48,7 +49,7 @@ export function GitReview({ projectId, proposed }: {projectId: string; proposed?
   return <section data-testid="workspace-git-operation" aria-label="원격 Git 작업 상태">
     <form onSubmit={event => {event.preventDefault(); void perform(id.trim());}}>
       <label>Git 제안 번호 <input value={id} disabled={busy} required onChange={event => setId(event.target.value)} /></label>
-      <button disabled={busy || !id.trim()}>Git 제안 열기</button>
+      <Button type="submit" size="sm" variant="secondary" disabled={busy || !id.trim()}>Git 제안 열기</Button>
     </form>
     {error && <p role="alert">{error}</p>}
     {view && view.projectId === projectId && view.operationId === id.trim() && <>
@@ -64,15 +65,15 @@ export function GitReview({ projectId, proposed }: {projectId: string; proposed?
       </details>
       {view.phase === 'pending' && <>
         {(['approve','reject'] as const).map(decision =>
-          <button key={decision} disabled={busy} onClick={() => perform(view.operationId, () =>
+          <Button size="sm" variant="secondary" key={decision} disabled={busy} onClick={() => perform(view.operationId, () =>
             voteWorkspaceGit(projectId,view.operationId,view.contentDigest,decision))}>
             {decision === 'approve' ? 'Git 제안 승인' : 'Git 제안 거절'}
-          </button>)}
-        <button disabled={busy || approvals < 2} onClick={() => perform(view.operationId,
-          () => applyWorkspaceGit(projectId,view.operationId))}>Git 제안 적용</button>
+          </Button>)}
+        <Button size="sm" variant="secondary" disabled={busy || approvals < 2} onClick={() => perform(view.operationId,
+          () => applyWorkspaceGit(projectId,view.operationId))}>Git 제안 적용</Button>
       </>}
-      {view.phase === 'dispatched' && <button disabled={busy} onClick={() => perform(view.operationId,
-        () => reconcileWorkspaceGit(projectId,view.operationId))}>원격 Git 결과 확인</button>}
+      {view.phase === 'dispatched' && <Button size="sm" variant="secondary" disabled={busy} onClick={() => perform(view.operationId,
+        () => reconcileWorkspaceGit(projectId,view.operationId))}>원격 Git 결과 확인</Button>}
       {view.phase === 'completed' && <p>원격 커밋 <code data-testid="git-result">{view.result?.commit}</code></p>}
     </>}
   </section>;
