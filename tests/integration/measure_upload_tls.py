@@ -31,3 +31,24 @@ def test_enabled_upload_tls(env, tmp_path):
         f = client.get(url).json()["file"]
         path = a.root + "/files/" + f["objectId"] + "/versions/" + f["versionId"] + "/content"
         assert client.get(path).content == b"abc"
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("size", [16 * 1024**2 + 1, 64 * 1024**2])
+def test_snapshot_through_internal_tls(env, size):
+    import hashlib
+    import psycopg
+    from inv.snapshots import SnapshotStore
+    from test_snapshots import published
+
+    provider = S3Objects("real", os.environ["INV_OBJECT_STORE_PREFIX"], s3client())
+    with psycopg.connect(env.owner) as conn:
+        conn.execute("INSERT INTO inv.storage_budgets VALUES(%s,%s,%s)", (env.tenant, env.project, size))
+    data = os.urandom(size)
+    oid = published(env, SnapshotStore(env.db, provider), data)
+    with env.db.transaction(env.tenant) as conn:
+        entry = conn.execute("SELECT locator, state FROM inv.storage_objects WHERE project_id=%s AND object_id=%s",
+                             (env.project, oid)).fetchone()
+    assert entry["state"] == "ready"
+    if provider.get(entry["locator"], hashlib.sha256(data).hexdigest(), size) != data:
+        raise AssertionError("redownload mismatch")
