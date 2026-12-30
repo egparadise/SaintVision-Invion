@@ -97,6 +97,7 @@ DEFAULT_OUT_DIR = REPO_ROOT / "docs/vault/30_Development/Evidence/landing"
 #: not all read. `test_every_push_triggered_workflow_has_a_lane` holds that set equal to
 #: this one; a new workflow fails that test instead of disappearing from the proof.
 LANES: tuple[dict[str, Any], ...] = (
+    {"key": "nodeTrustTransition", "workflow": "node-trust-transition.yml", "jobs": {"transition-ledger": 1, "transition-interruption": 9, "transition-container": 1, "reviewed-node-image": 1}},
     {"key": "backend", "workflow": "backend.yml", "jobs": {"backend": 2, "mlflow-live": 1}},
     {"key": "core", "workflow": "core.yml", "jobs": {"core": 1, "s01-storage-roundtrip": 1}},
     {"key": "frontend", "workflow": "frontend.yml", "jobs": {"frontend": 1}},

@@ -43,7 +43,9 @@ def test_restricted_install_and_restore(tmp_path):
                      "VALUES(%s,%s,repeat('a',64),repeat('b',64),repeat('c',64),'prepared')",(op,scope))
     call("psql","-X","-f",str(SQL/"uninstall.sql"),user="guard_owner",ok=False)
     call("psql","-X","-c","SELECT * FROM sv_transition.operations",user="guard_runtime",ok=False)
-    call("psql","-X","-c","UPDATE inv.nodes SET heartbeat_at=clock_timestamp(),status='online'",user="guard_runtime")
+    env["PGOPTIONS"] = "-c inv.tenant_id=" + tenant
+    updated = call("psql","-X","-c","UPDATE inv.nodes SET heartbeat_at=clock_timestamp(),status='online'",user="guard_runtime")
+    assert "UPDATE 1" in updated.stdout
     call("psql","-X","-c","DELETE FROM inv.nodes",user="guard_runtime",ok=False)
     with psycopg.connect(dsn,autocommit=True) as conn:
         conn.execute("UPDATE sv_transition.operations SET phase='complete' WHERE operation=%s",(op,))
