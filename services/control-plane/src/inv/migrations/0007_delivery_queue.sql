@@ -18,7 +18,7 @@ CREATE TABLE inv.execution_deliveries (
   REFERENCES inv.tool_claims(tenant_id,project_id,run_id,node_id,command_id),
  CHECK((worker_token IS NULL)=(lease_until IS NULL))
 );
-CREATE INDEX execution_delivery_pending ON inv.execution_deliveries(tenant_id,next_attempt_at,created_at) WHERE phase<>'stopped';
+CREATE INDEX execution_delivery_pending ON inv.execution_deliveries(tenant_id,next_attempt_at,created_at) WHERE phase IN ('queued','uncertain');
 ALTER TABLE inv.execution_deliveries ENABLE ROW LEVEL SECURITY;
 ALTER TABLE inv.execution_deliveries FORCE ROW LEVEL SECURITY;
 CREATE POLICY tenant_isolation ON inv.execution_deliveries
@@ -37,7 +37,7 @@ BEGIN
  IS DISTINCT FROM
  (OLD.tenant_id,OLD.project_id,OLD.run_id,OLD.node_id,OLD.command_id,OLD.envelope,OLD.created_at)
  OR (OLD.phase<>'queued' AND NEW.phase='queued')
- OR (OLD.phase='stopped' AND NEW IS DISTINCT FROM OLD)
+ OR (OLD.phase IN ('stopped','withdrawn') AND NEW IS DISTINCT FROM OLD)
  OR NEW.attempts<OLD.attempts THEN
   RAISE EXCEPTION 'immutable delivery content or backwards progress' USING ERRCODE='23514';
  END IF;

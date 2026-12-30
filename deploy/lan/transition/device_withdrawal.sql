@@ -50,6 +50,9 @@ ALTER TABLE inv.resource_leases ADD CONSTRAINT lease_release_proof CHECK (
 ALTER TABLE inv.execution_deliveries ADD COLUMN withdrawal_authorization uuid;
 ALTER TABLE inv.execution_deliveries ADD FOREIGN KEY(tenant_id,node_id,withdrawal_authorization)
     REFERENCES sv_transition.membership_withdrawals(tenant,removed_node,authorization_id);
+DROP INDEX inv.execution_delivery_pending;
+CREATE INDEX execution_delivery_pending ON inv.execution_deliveries(tenant_id,next_attempt_at,created_at)
+ WHERE phase IN ('queued','uncertain');
 ALTER TABLE inv.execution_deliveries DROP CONSTRAINT execution_deliveries_phase_check;
 ALTER TABLE inv.execution_deliveries ADD CHECK (phase IN ('queued','uncertain','stopped','withdrawn'));
 ALTER TABLE inv.execution_deliveries ADD CHECK ((phase='withdrawn')=(withdrawal_authorization IS NOT NULL));
@@ -94,7 +97,8 @@ DECLARE w sv_transition.membership_withdrawals; proof sv_transition.withdrawal_r
         approval_id uuid; n integer;
 BEGIN
  SELECT * INTO w FROM sv_transition.membership_withdrawals
- WHERE tenant=p_tenant ORDER BY confirmed_at DESC, generation DESC LIMIT 1;
+ WHERE tenant=p_tenant AND epoch=(SELECT epoch FROM inv.control_epoch WHERE singleton)
+ ORDER BY generation DESC LIMIT 1;
  IF NOT FOUND THEN RETURN; END IF;
  IF jsonb_array_length(w.receipt->'remaining')=2 THEN
    RAISE EXCEPTION 'two survivors: assignment requires an owner policy decision';
