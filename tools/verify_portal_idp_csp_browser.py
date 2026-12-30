@@ -105,6 +105,8 @@ class MockIdp:
         self.access_tokens: dict[str, int] = {}
         self.issued_secrets: list[str] = []  # every code and token handed out (leak probes)
         self.token_delay = 0.0  # seconds the token endpoint stalls (failure-path probes)
+        # end-session answer: "redirect" (302 back), "error" (400) or "confirm" (a page that never returns)
+        self.logout_mode = "redirect"
         self.log: list[dict] = []
         self.lock = threading.Lock()
 
@@ -197,8 +199,11 @@ class MockIdp:
         if endpoint == "logout" and method == "GET":
             ok = query.get("client_id") == self.client_id and query.get("post_logout_redirect_uri") == self.portal_origin
             entry["accepted"] = bool(ok)
-            if not ok:
+            if not ok or self.logout_mode == "error":
                 return 400, {}, b"invalid logout request"
+            if self.logout_mode == "confirm":
+                return 200, {"Content-Type": "text/html; charset=utf-8"}, (
+                    b"<!doctype html><title>Logging out</title><p>Do you want to log out?</p>")
             return 302, {"Location": query["post_logout_redirect_uri"]}, b""
         return 404, {}, b"not found"
 
@@ -266,12 +271,13 @@ def render_through_tool(profile: str, idp: MockIdp, redirect_uri: str, workdir: 
 class MockSite:
     """The built portal and a mock IdP on loopback, rendered and checked through the renderer.
 
-    ``reject_sessions`` makes ``/v1/session`` answer 401 to every token and ``token_delay`` stalls the
-    token endpoint (failure-path probes).
+    ``reject_sessions`` makes ``/v1/session`` answer 401 to every token, ``token_delay`` stalls the
+    token endpoint and ``logout_mode`` changes the end-session answer (failure-path probes).
     """
 
     def __init__(self, profile: str, dist: Path, token_iss: str | None = None, token_ttl: int = 30,
-                 unchecked_stale_key: bool = False, reject_sessions: bool = False, token_delay: float = 0.0):
+                 unchecked_stale_key: bool = False, reject_sessions: bool = False, token_delay: float = 0.0,
+                 logout_mode: str = "redirect"):
         self.issuer = renderer.clean_issuer(renderer.template_defaults()["issuer"])
         self.idp_origin = origin_of(self.issuer)
         idp_host = urlsplit(self.issuer).hostname
@@ -321,6 +327,7 @@ class MockSite:
         self.idp = idp = MockIdp(self.issuer, profile, token_iss or self.issuer, token_ttl, renderer.CLIENT_ID,
                                  redirect_uri, self.portal_origin)
         idp.token_delay = token_delay
+        idp.logout_mode = logout_mode
         self.workdir = Path(tempfile.mkdtemp(prefix="portal-idp-csp-"))
         self.files, self.render_evidence = render_through_tool(profile, idp, redirect_uri, self.workdir,
                                                                unchecked_stale_key)
