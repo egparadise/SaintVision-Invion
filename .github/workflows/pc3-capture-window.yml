@@ -1,0 +1,60 @@
+name: PC3 first record window
+on:
+  push:
+    branches: [agent/codex/first-record-pc3-window]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        mutation: [admit, exhaust]
+    env:
+      PRODUCT: ${{ github.sha }}
+      PREVIOUS: 1efea494f026e932360c35ae811b6423d874a2e7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/node-agent/go.mod
+          cache-dependency-path: services/node-agent/go.sum
+      - name: Exercise pinned full schema and first-record CLI
+        env:
+          MUTATION: ${{ matrix.mutation }}
+        run: |
+          set -eu
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends age
+          parent=/var/lib/transition-interruption
+          sudo install -d -m 0755 "$parent/product"
+          sudo install -m 0444 tests/pc3_capture_window.py "$parent/test.py"
+          sudo cp -R "$GITHUB_WORKSPACE/." "$parent/product/"
+          sudo git -C "$parent/product" checkout --quiet --detach "$PRODUCT"
+          sudo git -C "$parent/product" worktree add --quiet --detach "$parent/previous" "$PREVIOUS"
+          test "$(sudo git -C "$parent/product" rev-parse HEAD)" = "$PRODUCT"
+          git worktree add --quiet --detach "$RUNNER_TEMP/current" "$PRODUCT"
+          git worktree add --quiet --detach "$RUNNER_TEMP/previous" "$PREVIOUS"
+          python -m pip install "$RUNNER_TEMP/current" "$RUNNER_TEMP/current/services/control-plane" pytest
+          (cd "$RUNNER_TEMP/current/services/node-agent" && CGO_ENABLED=0 go build -o "$RUNNER_TEMP/current-node" ./cmd/inv-node)
+          (cd "$RUNNER_TEMP/previous/services/node-agent" && CGO_ENABLED=0 go build -o "$RUNNER_TEMP/old-node" ./cmd/inv-node)
+          sudo --preserve-env=PATH unshare --mount --propagation private env GITHUB_ACTIONS=true \
+            PYTHONPATH="$parent/product/tools:$parent/product/tests:$parent/product/deploy/lan" \
+            TRANSITION_OPERATING_CHECKOUT="$parent/previous" "$(command -v python)" "$parent/test.py" \
+            --root "$parent/product" --case "$MUTATION" --work "$parent/work" \
+            --node-binary "$RUNNER_TEMP/current-node" --old-node-binary "$RUNNER_TEMP/old-node" \
+            >"$RUNNER_TEMP/private.log" 2>&1 || {
+              rc=$?
+              grep -E '^Fixture(Refusal [A-Za-z_]+|Line [0-9]+)$' "$RUNNER_TEMP/private.log" || true
+              python tests/transition_failure_location.py "$RUNNER_TEMP/private.log"
+              exit "$rc"
+            }
+          echo "$MUTATION admission checks passed on PostgreSQL 16" >> "$GITHUB_STEP_SUMMARY"
