@@ -76,9 +76,9 @@ def measure(pilot, conn, args, scope):
                 "published certificates or policy differ")
         channels[node_id] = [*row[:5], row[5].isoformat(), digest(files["peer-policy-final.json"])]
     proposal_raw, proposal, _ = bundles[scope["node"]]
-    expected = dict(schemaVersion=proposal["schemaVersion"], rotationId=proposal["rotationId"],
-                    proposalDigest=digest(proposal_raw), nodeId=scope["node"], channelVersion=proposal["targetChannelVersion"],
-                    certificateSHA256=proposal["nextNodeCertificateSHA256"], committed=True)
+    require(proposal["nodeId"] == scope["node"] and proposal["schemaVersion"] == pilot.peer_phase.SCHEMA,
+            "unexpected first-finalization proposal")
+    expected = pilot.peer_phase.commit_body(proposal, proposal_raw)
     commit = secure(args.commits / (scope["node"] + ".json")).read_bytes()
     receipt = json.loads(commit, object_pairs_hook=unique)
     sig = bytes.fromhex(receipt.pop("controlSignature"))
