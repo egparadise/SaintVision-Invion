@@ -39,6 +39,7 @@ export type TerminalProblemCategory =
   | 'permission_denied'
   | 'workspace_mismatch'
   | 'already_attached'
+  | 'starting'
   | 'lease_expired'
   | 'contract_invalid'
   | 'service_unavailable'
@@ -77,6 +78,16 @@ export function classifyTerminalProblem(err: unknown): ClassifiedTerminalProblem
     const code = problem.code || null;
     const status = problem.status;
     const detail = sanitizeMessage(problem.detail || problem.title || 'PTY 티켓 요청 거부');
+    // The only refusal that means "not yet": the server reports a permission or an ended Run as AUTH-0070.
+    if (code === 'NODE-0030' && problem.retryable) {
+      return {
+        code,
+        status,
+        category: 'starting',
+        message: '기기에서 실행이 시작됐다는 확인을 아직 받지 못했습니다.',
+        retryable: true,
+      };
+    }
     if (code === 'AUTH-0070') {
       return {
         code,
@@ -210,6 +221,34 @@ export function terminalTicketHandshake(ticket: TerminalTicketResult) {
     authFrame,
     firstFrame: JSON.stringify(authFrame),
   };
+}
+
+export const STARTING_RETRY_MS = 2000;
+export const STARTING_ATTEMPTS = 20;
+
+const pause = (ms: number, signal: AbortSignal) => new Promise<void>((resolve) => {
+  const done = () => { clearTimeout(timer); signal.removeEventListener('abort', done); resolve(); };
+  const timer = setTimeout(done, ms);
+  signal.addEventListener('abort', done);
+});
+
+/** Ask again only while the server says the execution is still starting; every other refusal is final. */
+export async function issueTicketOnceStarted(
+  workspaceId: string,
+  input: TerminalTicketInput,
+  signal: AbortSignal,
+  onWaiting: () => void,
+): Promise<TerminalTicketResult> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await issueTerminalTicket(workspaceId, input, signal);
+    } catch (error) {
+      if (attempt >= STARTING_ATTEMPTS || signal.aborted || classifyTerminalProblem(error).category !== 'starting') throw error;
+      if (attempt === 1) onWaiting();
+      await pause(STARTING_RETRY_MS, signal);
+      if (signal.aborted) throw error;
+    }
+  }
 }
 
 export async function issueTerminalTicket(

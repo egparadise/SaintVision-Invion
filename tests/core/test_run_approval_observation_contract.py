@@ -42,7 +42,7 @@ def fixture(name: str) -> dict:
 def test_shared_page_fixtures_match_runtime_and_generated_contracts(filename, contract, model):
     payload = fixture(filename)
     validate_contract(contract, payload)
-    serialized = model.model_validate(payload).model_dump(by_alias=True, mode="json")
+    serialized = model.model_validate(payload).model_dump(by_alias=True, mode="json", exclude_unset=True)
     if contract == "ApprovalPage":
         # The wire provider uses datetime.isoformat() (+00:00); Pydantic's JSON
         # serializer canonicalizes the same UTC instant as Z.

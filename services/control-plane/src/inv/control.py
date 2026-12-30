@@ -11,6 +11,11 @@ from .runs import RunStore, event, public
 from .tracing import nonzero_id
 
 
+APPROVALS = """SELECT a.*,ARRAY(SELECT v.actor_id FROM inv.approval_votes v WHERE v.tenant_id=a.tenant_id
+    AND v.approval_id=a.approval_id AND v.decision='approve' ORDER BY v.decided_at,v.actor_id) AS approved_by
+    FROM inv.approval_requests a WHERE a.project_id=%s"""
+
+
 class Control:
     def __init__(self, database):
         self.db = database
@@ -127,7 +132,7 @@ class Control:
         with self.db.transaction(principal.tenant_id) as conn:
             self.grant(conn, principal, project)
             rows = conn.execute(
-                """SELECT * FROM inv.approval_requests WHERE project_id=%s
+                APPROVALS + """
                 AND (%s::text IS NULL OR approval_id>%s)
                 AND (%s::text IS NULL OR run_id=%s)
                 ORDER BY approval_id LIMIT %s""",
@@ -147,7 +152,7 @@ class Control:
         with self.db.transaction(principal.tenant_id) as conn:
             self.grant(conn, principal, project)
             row = conn.execute(
-                "SELECT * FROM inv.approval_requests WHERE project_id=%s AND approval_id=%s",
+                APPROVALS + " AND a.approval_id=%s",
                 (project, approval_id),
             ).fetchone()
             if not row:

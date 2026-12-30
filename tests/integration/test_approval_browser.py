@@ -75,14 +75,18 @@ def test_actual_browser_quorum_snapshot_and_no_duplicate_vote(api, tmp_path):
         with psycopg.connect(a.e.owner) as c:
             assert c.execute('SELECT status FROM inv.approval_requests WHERE tenant_id=%s AND approval_id=%s',
                              (a.e.tenant, row['approvalId'])).fetchone()[0] == 'pending'
-        button.click(); expect(page.get_by_test_id('mutation-result')).to_have_text('decision rejected')
-        mount(page, a, 'bob'); expect(button).to_be_enabled(); button.click()
+        second = page.get_by_role('button', name='2차 최종 승인 확정', exact=True)
+        progress, waiting = page.get_by_test_id('approval-progress'), page.get_by_test_id('approval-two-person-' + row['approvalId'])
+        expect(waiting).to_have_text('1/2 승인 (2차 대기)'); expect(progress).to_contain_text('현재 1/2 승인.')
+        expect(second).to_be_disabled(); expect(page.get_by_text('자가 승인 차단')).to_be_visible()
+        mount(page, a, 'bob'); expect(second).to_be_enabled(); second.click()
         expect(page.get_by_test_id('mutation-result')).to_have_text('decision committed')
         with psycopg.connect(a.e.owner) as c:
             assert c.execute('SELECT status FROM inv.approval_requests WHERE tenant_id=%s AND approval_id=%s',
                              (a.e.tenant, row['approvalId'])).fetchone()[0] == 'approved'
             assert c.execute('SELECT count(*) FROM inv.approval_votes WHERE tenant_id=%s AND approval_id=%s',
                              (a.e.tenant, row['approvalId'])).fetchone()[0] == 2
+        expect(progress).to_contain_text('현재 2/2 승인.')
         expect(button).to_be_disabled()
         expect(page.get_by_role('button', name='반려', exact=True)).to_be_disabled()
         expect(page.get_by_text('파일 변경 내역이 이 응답에 포함되어 있지 않습니다.', exact=True)).to_be_visible()
