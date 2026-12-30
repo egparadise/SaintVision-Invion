@@ -46,6 +46,7 @@ def check_isolated_replacement(operator, admin_dsn, document, raw, signatures, a
         keys = setup_keys(trust)
         scope = (tenant,epoch,origin,None)
         grant, sig = envelope(keys, node, scope, ttl=8)
+        recovery.execute("SELECT set_config('inv.tenant_id',%s,true)",(tenant,))
         admit(recovery,grant,sig,trust,node=node,tenant=tenant,epoch=epoch,origin=origin,
               tip=None,members=members,observed_state=OBSERVED)
         recovery.commit()
@@ -85,6 +86,22 @@ def check_isolated_replacement(operator, admin_dsn, document, raw, signatures, a
         operator.commit()
         until = datetime.fromisoformat(parent["expiresAt"])
         time.sleep(max(0,(until-datetime.now(timezone.utc)).total_seconds())+0.1)
+        # A killed SSH client does not prove the remote worker has stopped.
+        import subprocess
+        import sys
+        from node_overlap_command import _exchange
+        with psycopg.connect(admin_dsn,autocommit=True) as other:
+            lock = "SELECT kill_switch FROM inv.tenant_controls WHERE tenant_id=%s FOR UPDATE NOWAIT"
+            with pytest.raises(subprocess.TimeoutExpired), recovery.transaction():
+                recovery.execute("SELECT set_config('inv.tenant_id',%s,true)",(tenant,))
+                recovery.execute("SELECT * FROM sv_transition.overlap_lock_fleet(%s,%s)",(tenant,epoch))
+                with pytest.raises(psycopg.errors.LockNotAvailable):
+                    other.execute(lock,(tenant,))
+                _exchange([sys.executable,"-c","import time; time.sleep(10)"],{},timeout=0.25)
+            assert other.execute(lock,(tenant,)).fetchone()==(True,)
+            with pytest.raises(psycopg.errors.RaiseException,match="unsettled overlap"):
+                other.execute("UPDATE inv.tenant_controls SET kill_switch=false WHERE tenant_id=%s",(tenant,))
+            assert other.execute(lock,(tenant,)).fetchone()==(True,)
         for wrong in (dict(stop,attemptId=str(uuid4())), dict(stop,grantSha256="a"*64)):
             with pytest.raises(psycopg.errors.RaiseException,match="unsettled final publication"):
                 withdraw(wrong)
@@ -96,6 +113,7 @@ def check_isolated_replacement(operator, admin_dsn, document, raw, signatures, a
                     hostStateSha256=OBSERVED)
         successor = envelope(keys,node,scope,supersedes=link)
         def succeed():
+            recovery.execute("SELECT set_config('inv.tenant_id',%s,true)",(tenant,))
             admit(recovery,*successor,trust,node=node,tenant=tenant,epoch=epoch,origin=origin,
                   tip=None,members=members,observed_state=OBSERVED)
 
@@ -113,7 +131,7 @@ def check_isolated_replacement(operator, admin_dsn, document, raw, signatures, a
         with pytest.raises(psycopg.errors.RaiseException,match="not fenced in this transaction"):
             withdraw(stop)
         operator.rollback()
-        withdraw(stop)
+        terminal = withdraw(stop)
         with pytest.raises(psycopg.errors.LockNotAvailable):
             succeed()
         recovery.rollback()
@@ -152,8 +170,42 @@ def check_isolated_replacement(operator, admin_dsn, document, raw, signatures, a
         assert operator.execute("SELECT enabled,version FROM inv.node_channels WHERE tenant_id=%s AND node_id=%s",
                                 (tenant,node)).fetchone()==(False,members[node]+1)
         assert receipt_chain(operator,tenant,epoch,origin)[-1]["removedNodeId"]==node
+        return terminal
 
 
 def receipt_chain(conn, tenant, epoch, origin):
     from node_departure_receipt import read_chain
     return read_chain(conn,tenant=tenant,epoch=epoch,original_commit_sha256=origin)
+
+
+def check_approved_clear(dsn, tenant, epoch, survivor, tip, try_clear):
+    """The two votes and verified restore remain usable only after the last head settles."""
+    node, version, certificate = survivor
+    origin = digest(uuid4().bytes)
+    scope = tenant, epoch, origin, tip
+    with TemporaryDirectory(dir="/var/lib") as home, psycopg.connect(dsn) as conn:
+        trust = Path(home)
+        keys = setup_keys(trust)
+        oid, = conn.execute("SELECT oid FROM pg_database WHERE datname=current_database()").fetchone()
+        conn.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(f"sv_overlap_operator_{oid}")))
+        conn.execute("SELECT set_config('inv.tenant_id',%s,false)", (tenant,))
+        conn.commit()
+
+        def attempt(**options):
+            pair = envelope(keys, node, scope, fields=dict(channelVersion=version,
+                            certificateSha256=certificate), **options)
+            admit(conn,*pair,trust,node=node,tenant=tenant,epoch=epoch,origin=origin,
+                  tip=tip,members={node:version},observed_state=OBSERVED)
+            conn.commit()
+            with pytest.raises(psycopg.errors.RaiseException, match="unsettled overlap"):
+                try_clear()
+            return pair
+
+        parent = attempt(ttl=3)
+        doc = json.loads(parent[0])
+        until = datetime.fromisoformat(doc["expiresAt"])
+        time.sleep(max(0,(until-datetime.now(timezone.utc)).total_seconds())+0.1)
+        child = attempt(supersedes=dict(attemptId=doc["attemptId"],
+                        recordSha256=attempt_record_sha256(*parent),hostStateSha256=OBSERVED))
+        assert conn.execute("UPDATE sv_transition.overlap_attempts SET archive_sha=%s WHERE attempt_id=%s",
+                            (digest(child[0]),json.loads(child[0])["attemptId"])).rowcount == 1

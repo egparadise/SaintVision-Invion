@@ -8,7 +8,7 @@
     "sqlSHA256": {
       "approved_kill.sql": "02432a69c9556ac92b3962898a5cbfcf7221ae5f62d451851551266a9cbbdcd2",
       "device_withdrawal.sql": "5eb60c452da9c98de7b7d25de689a0563780e8b27b8f72038ff5908498c5cdb2",
-      "node_overlap_attempts.sql": "4e8a7b2da865da46493865a8553d4fbbc37365aae19528c20119cd4ef9ab5c3d",
+      "node_overlap_attempts.sql": "9402887b9065c27b6e9f78fd703434644a94fbe6b1bb88137305ec2d2662a268",
       "ledger.sql": "4c06fe62bd5df7ebf13b91706acab6228e1b6467eb3733c2fa130566e13ecabf",
       "registration_guard.sql": "6be026f0a185aa37b7b84a235fa3b87d78fd3d2ea38f6485187d5c0817249fe7",
       "device_resume_binding.sql": "48289b221081ecf2acc227608b1c0bc0f9f49b398b0a0467887cd3d9edca4afb",
@@ -123,9 +123,10 @@
       "allowedWrites": [
         "sv_transition.overlap_attempts(attempt_id):UPDATE",
         "sv_transition.overlap_withdrawal_closures:INSERT",
+        "inv.tenant_controls(updated_at):UPDATE",
         "inv.node_channels(lock_sentinel):UPDATE"
       ],
-      "note": "Locks attempts and the removed node's channel and appends terminal withdrawal links. FOR UPDATE needs one UPDATE column: lock_sentinel, which carries no state."
+      "note": "Locks attempts, the tenant gate and the removed node's channel and appends terminal withdrawal links. A row lock needs one UPDATE column: updated_at on the gate, lock_sentinel on the channel. The pinned body changes neither."
     },
     "overlapFleet": {
       "roleTemplate": "sv_overlap_fleet_{databaseOid}",
@@ -145,9 +146,10 @@
       "allowedWrites": [
         "inv.control_epoch(singleton):UPDATE",
         "inv.tenant_controls(tenant_id):UPDATE",
+        "inv.nodes(node_id):UPDATE",
         "inv.node_channels(lock_sentinel):UPDATE"
       ],
-      "note": "One column per locked relation for FOR SHARE. Tenant advisory lock excludes inserts into the immutable withdrawal chain."
+      "note": "One column per locked relation for its row lock; the pinned bodies change none. Tenant advisory lock excludes inserts into the immutable withdrawal chain. EXECUTE on approved_kill and column SELECTs prove the stop and the idle device."
     }
   },
   "accessRoles": {
@@ -303,9 +305,15 @@
           "grantor": "@owner",
           "privilege": "EXECUTE",
           "grantable": false
+        },
+        {
+          "grantee": "@role:overlapFleet",
+          "grantor": "@owner",
+          "privilege": "EXECUTE",
+          "grantable": false
         }
       ],
-      "definerReason": "The transition operator proves an approved kill (two distinct approving votes, consumed request, gate version) without column access to containment approvals, requests or votes. Reads only; FOR SHARE locks the tenant gate row."
+      "definerReason": "The transition operator, and the owner of overlap_require_idle for its caller, proves an approved kill (two distinct approving votes, consumed request, gate version) without column access to containment approvals, requests or votes. Reads only; FOR SHARE locks the tenant gate row."
     },
     "sv_transition.withdrawal_now()": {
       "kind": "withdrawal-clock",
@@ -419,7 +427,7 @@
       "kind": "trigger",
       "owner": "overlapFence",
       "group": null,
-      "definitionSHA256": "06b494cd5eaa57cb3044fee982c1c5a0de1cf4f68131786661893cca4ecdea46",
+      "definitionSHA256": "4bfcc4511cdddae4cc49f859f8f9ba4218cfa61f400cee285a0f231b1a05b399",
       "config": [
         "search_path=pg_catalog, pg_temp"
       ],
@@ -431,7 +439,7 @@
           "grantable": false
         }
       ],
-      "definerReason": "Locks attempts and the removed node's channel and appends terminal withdrawal links. FOR UPDATE needs one UPDATE column: lock_sentinel, which carries no state."
+      "definerReason": "Locks attempts, the tenant gate and the removed node's channel and appends terminal withdrawal links. A row lock needs one UPDATE column: updated_at on the gate, lock_sentinel on the channel. The pinned body changes neither. While an attempt is unsettled the tenant gate cannot be opened or deleted."
     },
     "sv_transition.overlap_lock_fleet(uuid, uuid)": {
       "kind": "overlap-fleet-lock",
@@ -456,6 +464,30 @@
         }
       ],
       "definerReason": "One column per locked relation for FOR SHARE. Tenant advisory lock excludes inserts into the immutable withdrawal chain."
+    },
+    "sv_transition.overlap_require_idle(uuid, uuid, text)": {
+      "kind": "overlap-idle-proof",
+      "owner": "overlapFleet",
+      "group": null,
+      "definitionSHA256": "a510d54222f882c6794ae7f41343019ee239411970154ed853b2b89bdd1ceeb3",
+      "config": [
+        "search_path=pg_catalog, pg_temp"
+      ],
+      "acl": [
+        {
+          "grantee": "@owner",
+          "grantor": "@owner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        },
+        {
+          "grantee": "@role:overlapOperator",
+          "grantor": "@owner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        }
+      ],
+      "definerReason": "Before a live publication the recovery login proves an approved closed gate and that the device holds no lease, delivery, unfinished claim or running session, without reading those tables itself. Keeps the gate, epoch and device rows locked until the transaction ends; changes nothing."
     }
   },
   "callees": {
@@ -698,6 +730,12 @@
       "trigger": "overlap_attempt_history",
       "function": "sv_transition.overlap_attempt_fence()",
       "type": "BEFORE INSERT OR UPDATE OR DELETE FOR EACH ROW"
+    },
+    {
+      "relation": "inv.tenant_controls",
+      "trigger": "overlap_clear_fence",
+      "function": "sv_transition.overlap_attempt_fence()",
+      "type": "BEFORE UPDATE OR DELETE FOR EACH ROW"
     },
     {
       "relation": "sv_transition.membership_withdrawals",

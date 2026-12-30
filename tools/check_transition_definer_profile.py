@@ -518,6 +518,7 @@ def main() -> int:
             raise ValueError("Missing audit connection")
         findings = (audit_declared(args.dsn, args.expect, args.operator_role) if args.expect
                     else audit(args.dsn, operator=args.operator_role))
+        holders = full_audit.temporary_right_holders(args.dsn)
     except Exception:
         # Same redaction rule as the full audit: never print driver text or a partial pass.
         value = {"status": "unavailable", "error": "catalog_observation_failed", "unsafe": None}
@@ -526,13 +527,16 @@ def main() -> int:
     unsafe = sum(bool(f["problems"]) for f in findings)
     status = "requires_review" if unsafe else "matches_reviewed_policy"
     if args.json:
-        print(json.dumps({"status": status, "functions": findings, "unsafe": unsafe}, indent=2))
+        print(json.dumps({"status": status, "functions": findings, "unsafe": unsafe,
+                          "temporaryRightByNature": holders}, indent=2))
     else:
         print(status)
         for finding in findings:
             print(f"  {finding['function']}: {', '.join(finding['problems']) or 'matches policy'}")
             for name in finding.get("missing", ()):
                 print(f"    missing: {name}")
+        for holder in holders:
+            print(f"  temporary right by nature: {holder['role']} ({holder['reason']})")
     return 1 if unsafe else 0
 
 

@@ -102,7 +102,7 @@ SCAN_FRESHNESS = timedelta(days=30)
 PIN_RE = re.compile(r"^([A-Za-z0-9_.-]+)(?:\[[^\]]+\])?==([^\s;]+)$")
 
 DEFINER_FILES = [
-    {"path": "tools/check_definer_functions.py", "blob": "ec30ceacc21d5dfbd537b6e584a2744939f78115"},
+    {"path": "tools/check_definer_functions.py", "blob": "6f7bd92718c154e165f89b6fab84815a3c62ebf8"},
     {"path": "tools/definer-policy.json", "blob": "87a356f253784a878fdff4778a59300452635307"},
 ]
 RLS_FILES = [
@@ -133,6 +133,11 @@ DEFINER_HIGH = {
     "execute_grants_differ_from_policy",
     "expected_privileged_function_missing",
     "search_path_not_fixed",
+    "temporary_right_granted_to_public",
+    "temporary_right_granted",
+    "temporary_right_inherited",
+    "temporary_right_through_set_role",
+    "temporary_right_unexplained",
 }
 DEFINER_INVALID = {"migration_revision_mismatch"}
 DEFINER_UNOBSERVED = {"runtime_role_missing"}

@@ -161,6 +161,8 @@ def rehearse(directory, expected_hash, image):
                 conn.execute(sql.SQL('CREATE ROLE {} NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION').format(sql.Identifier(role)))
             conn.execute(sql.SQL('CREATE ROLE {} LOGIN PASSWORD {} NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION').format(sql.Identifier(login), sql.Literal(login_password)))
             conn.execute(sql.SQL('GRANT inv_kernel TO {}').format(sql.Identifier(login)))
+            # As migration 0079 did on the source: pg_dump does not carry this revocation.
+            conn.execute(sql.SQL('REVOKE TEMPORARY ON DATABASE {} FROM PUBLIC').format(sql.Identifier(conn.info.dbname)))
         inside = make_conninfo(owner, port=5432)
         stage = 'restore-pinned-archive'
         restored = Postgres(name).run('pg_restore', ['--dbname', inside, '--single-transaction', '--exit-on-error'], stdin=archive)

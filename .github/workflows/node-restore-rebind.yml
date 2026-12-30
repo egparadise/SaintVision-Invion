@@ -1,7 +1,7 @@
 name: Restore transition role binding
 on:
   push:
-    branches: [agent/codex/restore-role-rebind, agent/claude/restore-rebind-fixes, agent/codex/long-run-candidate2]
+    branches: [agent/claude/definer-search-path, agent/codex/restore-role-rebind, agent/claude/restore-rebind-fixes, agent/codex/long-run-candidate2]
   pull_request:
     paths:
       - tools/node_restore_rebind.py

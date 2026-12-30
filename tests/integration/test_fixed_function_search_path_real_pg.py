@@ -184,6 +184,87 @@ def test_the_audit_reports_every_other_path(upgraded, function, path, where):
     assert problems(dsn) == {}
 
 
+@contextmanager
+def two_roles(dsn):
+    """A login and a group, each new and without any right or membership."""
+    names = ["right_login_" + uuid4().hex, "right_group_" + uuid4().hex]
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        try:
+            conn.execute(f'CREATE ROLE "{names[0]}" LOGIN NOSUPERUSER; CREATE ROLE "{names[1]}" NOLOGIN NOSUPERUSER')
+            yield conn, *names
+        finally:
+            conn.execute("RESET SESSION AUTHORIZATION")
+            conn.execute(f'DROP OWNED BY "{names[0]}","{names[1]}"; DROP ROLE "{names[0]}","{names[1]}"')
+
+
+def can_create_temporary(conn, login, role=None):
+    """What PostgreSQL itself allows, independent of the tool."""
+    try:
+        with conn.transaction(force_rollback=True):
+            conn.execute(f'SET LOCAL SESSION AUTHORIZATION "{login}"')
+            if role:
+                conn.execute(f'SET LOCAL ROLE "{role}"')
+            conn.execute("CREATE TEMPORARY TABLE right_probe(id int)")
+        return True
+    except psycopg.errors.InsufficientPrivilege:
+        return False
+
+
+@pytest.mark.parametrize(
+    ("changes", "login_problem", "group_problem", "direct", "as_group"),
+    [
+        (['GRANT TEMPORARY ON DATABASE "{db}" TO "{login}"'], "temporary_right_granted", None, True, False),
+        (['GRANT TEMPORARY ON DATABASE "{db}" TO "{group}"', 'GRANT "{group}" TO "{login}" WITH INHERIT TRUE, SET FALSE'],
+         "temporary_right_inherited", "temporary_right_granted", True, False),
+        (['GRANT TEMPORARY ON DATABASE "{db}" TO "{group}"', 'GRANT "{group}" TO "{login}" WITH INHERIT FALSE, SET TRUE'],
+         "temporary_right_through_set_role", "temporary_right_granted", False, True),
+        # An ADMIN option alone gives nothing yet, but its holder can add the SET option.
+        (['GRANT TEMPORARY ON DATABASE "{db}" TO "{group}"',
+          'GRANT "{group}" TO "{login}" WITH ADMIN TRUE, INHERIT FALSE, SET FALSE'],
+         "temporary_right_through_set_role", "temporary_right_granted", False, False),
+        (['ALTER ROLE "{group}" SUPERUSER', 'GRANT "{group}" TO "{login}" WITH INHERIT TRUE, SET TRUE'],
+         "temporary_right_through_set_role", None, False, True),
+        (['ALTER DATABASE "{db}" OWNER TO "{group}"', 'GRANT "{group}" TO "{login}" WITH INHERIT FALSE, SET TRUE'],
+         "temporary_right_through_set_role", None, False, True),
+    ],
+    ids=["direct", "inherited", "set-role", "admin-only", "superuser-role", "database-owner-role"],
+)
+def test_the_audit_fails_on_each_way_to_the_temporary_right(changes, login_problem, group_problem, direct, as_group):
+    with disposable("head") as dsn:
+        with two_roles(dsn) as (conn, login, group):
+            assert problems(dsn) == {} and not can_create_temporary(conn, login)
+            for change in changes:
+                conn.execute(change.format(db=conn.info.dbname, login=login, group=group))
+            assert can_create_temporary(conn, login) is direct
+            assert can_create_temporary(conn, login, group) is as_group
+            wanted = {f"<temporary right {login}>": [login_problem]}
+            if group_problem:
+                wanted[f"<temporary right {group}>"] = [group_problem]
+            before = conn.execute("SELECT datacl::text FROM pg_database WHERE datname=current_database()").fetchone()
+            assert problems(dsn) == wanted
+            done = subprocess.run([sys.executable, str(ROOT / "tools/check_definer_functions.py")], check=False,
+                                  capture_output=True, text=True, timeout=60, env={**os.environ, "INV_AUDIT_DSN": dsn})
+            assert done.returncode == 1 and f"<temporary right {login}>: {login_problem}" in done.stdout
+            holders = {h["role"]: h["reason"] for h in audit_tool.temporary_right_holders(dsn)}
+            assert login not in holders
+            if direct is False and not group_problem:
+                assert holders[group] == ("superuser" if "SUPERUSER" in changes[0] else "database owner")
+                assert f"temporary right by nature: {group} ({holders[group]})" in done.stdout
+            # Reported, never taken away.
+            assert conn.execute(
+                "SELECT datacl::text FROM pg_database WHERE datname=current_database()").fetchone() == before
+            conn.execute(f'ALTER ROLE "{group}" NOSUPERUSER; ALTER DATABASE "{conn.info.dbname}" OWNER TO CURRENT_USER')
+        assert problems(dsn) == {}
+
+
+def test_the_default_right_of_everybody_fails_until_it_is_revoked():
+    with disposable("head") as dsn, psycopg.connect(dsn, autocommit=True) as conn:
+        conn.execute(f'GRANT TEMPORARY ON DATABASE "{conn.info.dbname}" TO PUBLIC')
+        assert problems(dsn) == {"<temporary right PUBLIC>": ["temporary_right_granted_to_public"]}
+        conn.execute(MIGRATION.REVOKE_TEMPORARY)
+        assert problems(dsn) == {}
+
+
 def test_the_migration_renders_offline():
     done = subprocess.run([sys.executable, "-m", "alembic", "-c", "alembic.ini", "upgrade", f"{BEFORE}:{HEAD}", "--sql"],
                           cwd=ROOT, check=False, capture_output=True, text=True, timeout=60,

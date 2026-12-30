@@ -241,7 +241,7 @@ def guarded_final_publication(args,worker,rotation,runtime,*,recovery=None):
     def finalize():
         if recovery is None:
             return rotation.finalize(args.bundle,root,args.commit_receipt,restart=runtime.restart)
-        return rotation.finalize(args.bundle,root,args.commit_receipt,restart=runtime.restart,recovery=recovery)
+        return rotation.finalize(args.bundle,root,args.commit_receipt,restart=recovery.restart,recovery=recovery)
 
     journal=phase.strict(worker._history_bytes(root/"leaf-rotation.json"))
     require(journal["proposalDigest"]==digest(manifest_raw) and journal["peerSchemaVersion"]==4,

@@ -11,6 +11,11 @@ Every privileged routine, and every other routine that names its own search_path
 use exactly ``pg_catalog, pg_temp``: no writable schema is on the path and temporary
 objects come last. That rule holds for unrecognized routines and in every schema.
 
+No role except a superuser and the database owner may create temporary objects in the
+database: not by its own grant, not by inheritance, and not through a role it can become
+with SET ROLE. The roles are read from the catalogue. This tool revokes nothing; a right
+that somebody granted is reported and the check fails until its owner decides.
+
 Usage: INV_AUDIT_DSN=... python tools/check_definer_functions.py --json
 Exit 0: matches policy; 1: review required; 2: observation unavailable.
 """
@@ -61,6 +66,59 @@ WHERE NOT p.prosecdef AND left(n.nspname,3)<>'pg_' AND n.nspname<>'information_s
                     AND d.objid=p.oid AND d.deptype='e')
 ORDER BY 1
 """
+# Every role except the server's own pg_* groups, which cannot log in; a login that belongs to one
+# of them is reported itself. MEMBER counts every membership, including one without the SET or
+# INHERIT option, because an ADMIN option can add them. A superuser's right is never inherited, so
+# it can only be reached with SET ROLE.
+TEMPORARY_QUERY = """
+WITH db AS (SELECT oid, datdba, coalesce(datacl, pg_catalog.acldefault('d', datdba)) AS acl
+            FROM pg_catalog.pg_database WHERE datname=pg_catalog.current_database()),
+granted AS (SELECT a.grantee FROM db, pg_catalog.aclexplode(db.acl) a WHERE a.privilege_type='TEMPORARY'),
+holders AS (SELECT r.oid, r.rolname, r.rolsuper FROM pg_catalog.pg_roles r, db
+            WHERE r.rolsuper OR r.oid=db.datdba OR r.oid IN (SELECT grantee FROM granted))
+SELECT r.rolname AS role, r.rolsuper AS superuser, r.oid=db.datdba AS owner,
+       r.oid IN (SELECT grantee FROM granted) AS direct,
+       EXISTS (SELECT FROM holders h WHERE h.oid<>r.oid AND NOT h.rolsuper
+                 AND pg_catalog.pg_has_role(r.oid, h.oid, 'USAGE')) AS inherited,
+       ARRAY(SELECT h.rolname::text FROM holders h WHERE h.oid<>r.oid
+               AND pg_catalog.pg_has_role(r.oid, h.oid, 'MEMBER') ORDER BY 1) AS through,
+       pg_catalog.has_database_privilege(r.oid, db.oid, 'TEMPORARY') AS effective,
+       EXISTS (SELECT FROM granted WHERE grantee=0) AS public
+FROM pg_catalog.pg_roles r CROSS JOIN db
+WHERE r.rolcanlogin OR left(r.rolname,3)<>'pg_'
+ORDER BY 1
+"""
+
+
+def temporary_rights(conn) -> tuple[list[dict], list[dict]]:
+    """(roles that hold the right by nature, findings for everybody else)."""
+    expected, findings = [], []
+    rows = conn.execute(TEMPORARY_QUERY).fetchall()
+    if rows and rows[0]["public"]:
+        findings.append({"function": "<temporary right PUBLIC>", "problems": ["temporary_right_granted_to_public"]})
+    for row in rows:
+        if row["superuser"] or row["owner"]:
+            expected.append({"role": row["role"], "reason": "superuser" if row["superuser"] else "database owner"})
+            continue
+        if row["direct"]:
+            problem = "temporary_right_granted"
+        elif row["inherited"]:
+            problem = "temporary_right_inherited"
+        elif row["through"]:
+            problem = "temporary_right_through_set_role"
+        elif row["effective"] and not row["public"]:
+            problem = "temporary_right_unexplained"
+        else:
+            continue
+        findings.append({"function": f"<temporary right {row['role']}>", "problems": [problem],
+                         "through": row["through"]})
+    return expected, findings
+
+
+def temporary_right_holders(dsn) -> list[dict]:
+    """Superusers and the database owner, for the operator to read. They are not a failure."""
+    with catalog_cursor(dsn) as conn:
+        return temporary_rights(conn)[0]
 
 
 def path_is_fixed(config: list[str] | None) -> bool:
@@ -132,6 +190,7 @@ def audit(dsn) -> list[dict]:
                 findings.append(
                     {"function": "<runtime role " + role["rolname"] + ">", "problems": problems}
                 )
+        findings.extend(temporary_rights(conn)[1])
         observed = set()
         for row in conn.execute(QUERY).fetchall():
             signature = f"{row['schema']}.{row['name']}({row['argtypes']})"
@@ -194,6 +253,7 @@ def main() -> int:
         if not args.dsn:
             raise ValueError("Missing audit connection")
         findings = audit(args.dsn)
+        holders = temporary_right_holders(args.dsn)
     except Exception:
         # Driver exceptions may contain credentials/SQL/data. Never publish them
         # or turn a failed observation into an empty passing inventory.
@@ -207,11 +267,14 @@ def main() -> int:
     unsafe = sum(bool(f["problems"]) for f in findings)
     status = "requires_review" if unsafe else "matches_reviewed_policy"
     if args.json:
-        print(json.dumps({"status": status, "functions": findings, "unsafe": unsafe}, indent=2))
+        print(json.dumps({"status": status, "functions": findings, "unsafe": unsafe,
+                          "temporaryRightByNature": holders}, indent=2))
     else:
         print(status)
         for finding in findings:
             print(f"  {finding['function']}: {', '.join(finding['problems']) or 'matches policy'}")
+        for holder in holders:
+            print(f"  temporary right by nature: {holder['role']} ({holder['reason']})")
         print("Read-only catalogue observation; runtime tenant and recovery tests remain required.")
     return 1 if unsafe else 0
 

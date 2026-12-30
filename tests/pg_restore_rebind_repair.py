@@ -151,9 +151,98 @@ def test_the_reader_baseline_is_the_schema_at_its_revision():
     assert sorted(live) == value["relations"]
 
 
+RELATIONS = """SELECT CASE c.relkind WHEN 'S' THEN 'SEQUENCE ' ELSE 'TABLE ' END||n.nspname||'.'||c.relname
+ FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+ WHERE n.nspname IN ('inv','public') AND c.relkind IN ('r','p','v','m','f','S')"""
+
+
+def test_a_restore_loses_the_default_temporary_right_and_reports_any_other(archive):
+    held = "SELECT datacl::text FROM pg_database WHERE datname=current_database()"
+    everybody = ("SELECT EXISTS (SELECT FROM pg_database d, aclexplode(coalesce(d.datacl, acldefault('d', d.datdba))) a "
+                 "WHERE d.datname=current_database() AND a.grantee=0 AND a.privilege_type='TEMPORARY')")
+    target = fresh(A)
+    restore(target, archive)
+    assert run(target, everybody) == [(True,)]
+    run(target, f"GRANT TEMPORARY ON DATABASE {name_of(target)} TO {OPERATOR}")
+    before = run(target, held)
+    with pytest.raises(ValueError, match="restored transition profile differs"):
+        call(target, tool.rebind, OPERATOR)
+    assert run(target, held) == before
+    # The person who granted it takes it back; the tool never does.
+    run(target, f"REVOKE TEMPORARY ON DATABASE {name_of(target)} FROM {OPERATOR}")
+    assert call(target, tool.rebind, OPERATOR) == oid(target)
+    assert run(target, everybody) == [(False,)]
+
+
+# The installer refuses a cluster whose verification role an earlier installation still uses, so
+# this historical installation comes before the shared source and leaves no database behind.
+@pytest.fixture
+def own_databases():
+    listed = "SELECT datname::text FROM pg_database WHERE datname LIKE 'repair\\_%'"
+    before = set(run(A, listed))
+    yield
+    for (name,) in set(run(A, listed)) - before:
+        run(A, f"DROP DATABASE {name} WITH (FORCE)")
+
+
+@pytest.mark.parametrize("installation", ["current", "before the default privileges"])
+def test_later_migrations_keep_the_installation_restorable(operator_role, monkeypatch, installation, own_databases):
+    # Historical fixture is the exact 0336032f policy, never inferred from the observed DB.
+    source = installed("0074_device_withdrawal")
+    with monkeypatch.context() as old:
+        old.setattr(base_audit, "POLICY_PATH", Path(__file__).with_name("definer-policy-0074.json"))
+        # The release of that revision had no path rule; its policy pins the definitions it had.
+        old.setattr(base_audit, "path_is_fixed", lambda config: True)
+        assert run(source, "SELECT version_num FROM alembic_version") == [("0074_device_withdrawal",)]
+        assert finding(source)["problems"] == []
+        dsn = copy_of(dump(source))
+        assert finding(dsn)["problems"] == []
+        assert drill._definer_verdict(dsn, "transition", OPERATOR)["status"] == "matches_reviewed_policy"
+    run(dsn, "ALTER DATABASE %s CONNECTION LIMIT -1" % name_of(dsn))
+    legacy = installation != "current"
+    if legacy:
+        forget_later_objects(dsn)
+    known = set(run(dsn, RELATIONS))
+    upgrade(dsn)
+    assert run(dsn, "SELECT version_num FROM alembic_version") == [(base_audit._policy()["revision"],)]
+
+    created = {name for (name,) in set(run(dsn, RELATIONS)) - known}
+    print(run(dsn, "SELECT version_num FROM alembic_version"), sorted(created))
+    assert {"TABLE inv.execution_sessions", "TABLE inv.renewal_stop_events",
+            "SEQUENCE inv.operator_quarantine_clock_us"} <= created
+    target = fresh(A)
+    if not legacy:
+        assert finding(dsn)["problems"] == []
+        restore(target, dump(dsn))
+        assert call(target, tool.rebind, OPERATOR) == oid(target)
+    else:
+        assert created <= set(finding(dsn)["missing"])
+        restore(target, dump(dsn))
+        with pytest.raises(tool.ReaderAccessMissing) as refused:
+            call(target, tool.rebind, OPERATOR)
+        assert created <= set(refused.value.missing)
+        names, digest = call(target, tool.list_new_table_rights, OPERATOR)
+        assert names == refused.value.missing and created <= set(names)
+        assert digest == tool.confirmation(oid(dsn), names)
+        wrong = ("0" if digest[0] != "0" else "1") + digest[1:]
+        with pytest.raises(ValueError, match="list to fill differs"):
+            call(target, tool.rebind_filling_new_tables, OPERATOR, wrong)
+        assert call(target, tool.list_new_table_rights, OPERATOR) == (names, digest)
+        number, filled = call(target, tool.rebind_filling_new_tables, OPERATOR, digest)
+        assert names == filled
+        assert number == oid(target) and filled == refused.value.missing
+        assert {name for name in filled if not name.startswith("DEFAULT ")} == created
+        # The source is repaired in place and its next archive needs no option.
+        call(dsn, sync_reader_access, OPERATOR)
+        again = fresh(A)
+        restore(again, dump(dsn))
+        assert call(again, tool.rebind, OPERATOR) == oid(again)
+    assert finding(target)["problems"] == []
+
+
 OWNERS = """SELECT p.proname::text, regexp_replace(pg_get_userbyid(p.proowner),'[0-9]+$','') FROM pg_proc p
  WHERE pronamespace='sv_transition'::regnamespace
-   AND proname IN ('approved_kill','overlap_now','overlap_attempt_fence','overlap_lock_fleet') ORDER BY 1"""
+   AND proname IN ('approved_kill','overlap_now','overlap_attempt_fence','overlap_lock_fleet','overlap_require_idle') ORDER BY 1"""
 
 
 @pytest.mark.parametrize("cluster", ["same", "independent"])
@@ -170,18 +259,19 @@ def test_an_installation_with_overlap_is_restored_to_its_own_owners(source, arch
     assert finding(target) == {"function": "<transition backup reader>", "problems": [], "missing": []}
     assert run(target, OWNERS) == run(source, OWNERS) == [
         ("approved_kill", "sv_kill_proof_"), ("overlap_attempt_fence", "sv_overlap_fence_"),
-        ("overlap_lock_fleet", "sv_overlap_fleet_"), ("overlap_now", "sv_overlap_clock_")]
+        ("overlap_lock_fleet", "sv_overlap_fleet_"), ("overlap_now", "sv_overlap_clock_"),
+        ("overlap_require_idle", "sv_overlap_fleet_")]
     own = str(oid(target))
     assert all(owner.endswith("_" + own) for (owner,) in run(target, """
         SELECT pg_get_userbyid(proowner) FROM pg_proc WHERE pronamespace='sv_transition'::regnamespace
-          AND proname IN ('approved_kill','overlap_now','overlap_attempt_fence','overlap_lock_fleet')"""))
+          AND proname IN ('approved_kill','overlap_now','overlap_attempt_fence','overlap_lock_fleet','overlap_require_idle')"""))
     with psycopg.connect(target) as a, psycopg.connect(source) as b:
         for prefix in tool.ALL_PREFIXES:
             def rights(conn, number):
-                return {tuple(re.sub(r"^(sv_overlap_\w+_)\d+$", r"\1", v) if isinstance(v, str) else v for v in row)
+                return {tuple(re.sub(r"^(sv_(?:overlap_\w+|kill_proof)_)\d+$", r"\1", v) if isinstance(v, str) else v for v in row)
                         for row in tool.acl(conn, prefix + str(number))}
             assert rights(a, oid(target)) == rights(b, oid(source)), prefix
-        # The three routines work under their new owners.
+        # The routines work under their new owners.
         a.execute(sql.SQL("SET ROLE {}").format(sql.Identifier("sv_overlap_operator_" + own)))
         assert a.execute("SELECT sv_transition.overlap_now()").fetchone()[0]
     assert finding(target)["problems"] == []
@@ -245,64 +335,6 @@ def test_sync_refuses_a_reader_with_another_membership(archive, grant, undo):
     finally:
         run(A, undo.format(**names))
     assert call(dsn, sync_reader_access, OPERATOR) == before
-
-
-RELATIONS = """SELECT CASE c.relkind WHEN 'S' THEN 'SEQUENCE ' ELSE 'TABLE ' END||n.nspname||'.'||c.relname
- FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
- WHERE n.nspname IN ('inv','public') AND c.relkind IN ('r','p','v','m','f','S')"""
-
-
-@pytest.mark.parametrize("installation", ["current", "before the default privileges"])
-def test_later_migrations_keep_the_installation_restorable(operator_role, monkeypatch, installation):
-    # Historical fixture is the exact 0336032f policy, never inferred from the observed DB.
-    source = installed("0074_device_withdrawal")
-    with monkeypatch.context() as old:
-        old.setattr(base_audit, "POLICY_PATH", Path(__file__).with_name("definer-policy-0074.json"))
-        assert run(source, "SELECT version_num FROM alembic_version") == [("0074_device_withdrawal",)]
-        assert finding(source)["problems"] == []
-        dsn = copy_of(dump(source))
-        assert finding(dsn)["problems"] == []
-        assert drill._definer_verdict(dsn, "transition", OPERATOR)["status"] == "matches_reviewed_policy"
-    run(dsn, "ALTER DATABASE %s CONNECTION LIMIT -1" % name_of(dsn))
-    legacy = installation != "current"
-    if legacy:
-        forget_later_objects(dsn)
-    known = set(run(dsn, RELATIONS))
-    upgrade(dsn)
-    assert run(dsn, "SELECT version_num FROM alembic_version") == [(base_audit._policy()["revision"],)]
-
-    created = {name for (name,) in set(run(dsn, RELATIONS)) - known}
-    print(run(dsn, "SELECT version_num FROM alembic_version"), sorted(created))
-    assert {"TABLE inv.execution_sessions", "TABLE inv.renewal_stop_events",
-            "SEQUENCE inv.operator_quarantine_clock_us"} <= created
-    target = fresh(A)
-    if not legacy:
-        assert finding(dsn)["problems"] == []
-        restore(target, dump(dsn))
-        assert call(target, tool.rebind, OPERATOR) == oid(target)
-    else:
-        assert created <= set(finding(dsn)["missing"])
-        restore(target, dump(dsn))
-        with pytest.raises(tool.ReaderAccessMissing) as refused:
-            call(target, tool.rebind, OPERATOR)
-        assert created <= set(refused.value.missing)
-        names, digest = call(target, tool.list_new_table_rights, OPERATOR)
-        assert names == refused.value.missing and created <= set(names)
-        assert digest == tool.confirmation(oid(dsn), names)
-        wrong = ("0" if digest[0] != "0" else "1") + digest[1:]
-        with pytest.raises(ValueError, match="list to fill differs"):
-            call(target, tool.rebind_filling_new_tables, OPERATOR, wrong)
-        assert call(target, tool.list_new_table_rights, OPERATOR) == (names, digest)
-        number, filled = call(target, tool.rebind_filling_new_tables, OPERATOR, digest)
-        assert names == filled
-        assert number == oid(target) and filled == refused.value.missing
-        assert {name for name in filled if not name.startswith("DEFAULT ")} == created
-        # The source is repaired in place and its next archive needs no option.
-        call(dsn, sync_reader_access, OPERATOR)
-        again = fresh(A)
-        restore(again, dump(dsn))
-        assert call(again, tool.rebind, OPERATOR) == oid(again)
-    assert finding(target)["problems"] == []
 
 
 # ---- the explicit choice for an existing archive -------------------------------------------------

@@ -126,7 +126,12 @@ def test_success_leaves_the_source_and_its_roles_exactly_as_they_were(source, re
     assert len(names) == 8 and all(new in n for n in names)
     ids = {r[1] for r in after if r[0] == "role" and r[2] in names}
     rest = [r for r in after if not (r[0] == "role" and r[1] in ids) and not (r[0] == "member" and r[1] in ids)]
-    assert rest == before
+    # The one other change: the restored database itself no longer gives everybody TEMPORARY.
+    def target(rows):
+        return [r[3] for r in rows if r[0] == "database" and r[1] == new]
+
+    assert target(before) == [None] and target(rest) == ["{=c/postgres,postgres=CTc/postgres}"]
+    assert [r for r in rest if r[:2] != ("database", new)] == [r for r in before if r[:2] != ("database", new)]
 
 
 @pytest.mark.parametrize("damage", [

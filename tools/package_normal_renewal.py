@@ -68,6 +68,7 @@ def package(repository, output):
                                 b'        recover.add_argument("--"+name,type=Path,required=True)\n'
                                 b'    for name in ("first-batch-manifest","first-release","first-release-signature"):\n'
                                 b'        recover.add_argument("--"+name,type=Path)\n'
+                                b'    recover.add_argument("--idle-proof",type=Path)\n'
                                 b'    recover.add_argument("--first-operation")\n'
                                 b'    recover.add_argument("--fence-only",action="store_true")\n'
                                 b'    for child in (install_parser,finalize_parser):\n'
