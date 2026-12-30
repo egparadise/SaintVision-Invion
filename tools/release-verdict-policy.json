@@ -510,6 +510,21 @@
    ]
   },
   {
+   "title": "운영자 격리 화면",
+   "workflow": "admin-containment-browser.yml",
+   "jobs": [
+    {
+     "name": "browser (this-branch)"
+    }
+   ],
+   "junit": [
+    {
+     "file": "admin-containment-browser\\.xml",
+     "minimumPassed": 3
+    }
+   ]
+  },
+  {
    "title": "업무 서버 Linux",
    "workflow": "business-fleet-linux.yml",
    "jobs": [
