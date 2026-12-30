@@ -336,18 +336,22 @@ jobs:
                   pass
 
           import time
+          print('Mock process reached the controlled startup wait', flush=True)
           deadline = time.monotonic() + 180
           while not Path('/tmp/portal-ci/release-test-listener').exists():
               if time.monotonic() >= deadline:
                   raise TimeoutError('controlled startup gate expired')
               time.sleep(0.1)
+          print("Mock process released; opening listener", flush=True)
           httpd = http.server.HTTPServer(("0.0.0.0", 443), Handler)
           ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
           ctx.load_cert_chain("/tmp/portal-ci/upstream-certs/cp.crt", "/tmp/portal-ci/upstream-certs/cp.key")
           httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
+          print("Mock TLS socket ready", flush=True)
           httpd.serve_forever()
           EOF
 
+          echo $! > /tmp/portal-ci/mock-launcher.pid
           sleep 1
 
       - name: Launch Portal Container via portal-up.sh
@@ -566,6 +570,14 @@ jobs:
               exit 1
           fi
           echo "✔ Automatic rollback successfully restored running container and /healthz is OK."
+
+      - name: Record controlled listener and nginx state
+        if: always()
+        run: |
+          cat /tmp/portal-ci/mock_upstream.log || true
+          ps -o pid,ppid,stat,comm -p "$(cat /tmp/portal-ci/mock-launcher.pid)" || true
+          sudo ss -ltnp 'sport = :443' || true
+          docker logs saintvision-portal > /dev/null || true
 
       - name: Teardown Portal Container via portal-down.sh
         if: always()
