@@ -50,6 +50,10 @@ class FakeAdapter:
     def __init__(self, value: dict):
         self.manifest = value
         self.node_ids = [row["deviceId"] for row in value["devices"] if "node" in row["roles"]]
+        self.load_ids = [row["deviceId"] for row in value["devices"]
+                         if row["nodeRole"] == "worker" and row["physicalOs"] == "ubuntu"
+                         and not {"control-plane", "database", "login", "observer"}.intersection(row["roles"])]
+        self.excluded_ids = [device_id for device_id in self.node_ids if device_id not in self.load_ids]
         self.placement_count = 0
         self.cancel_calls = []
         self.evidence_calls = []
@@ -87,10 +91,10 @@ class FakeAdapter:
         return {"runCount": count}
 
     def export_collector_input(self):
-        registration = {"schemaVersion": runner.REGISTRATION_SCHEMA, "dataClass": "synthetic",
-                        "deviceIds": self.node_ids}
-        observations = {"schemaVersion": runner.OBSERVATIONS_SCHEMA, "dataClass": "synthetic",
-                        "deviceIds": self.node_ids,
+        scope = {"deviceIds": self.node_ids, "loadDeviceIds": self.load_ids,
+                 "excludedDeviceIds": self.excluded_ids}
+        registration = {"schemaVersion": runner.REGISTRATION_SCHEMA, "dataClass": "synthetic", **scope}
+        observations = {"schemaVersion": runner.OBSERVATIONS_SCHEMA, "dataClass": "synthetic", **scope,
                         "ledgers": {name: {"records": []} for name in runner.REQUIRED_LEDGERS}}
         return {"registration": registration, "observations": observations}
 
@@ -124,6 +128,24 @@ def test_added_ubuntu_pc_satisfies_four_worker_topology_without_measuring() -> N
     assert result["topology"]["registeredNodeCount"] == 5
     assert result["topology"]["cpIndependentWorkerCount"] == 4
     assert result["topology"]["timedWorkerIds"] == ["pc1", "pc2", "pc4", "pc6"]
+    assert result["topology"]["excludedDeviceIds"] == ["pc3"]
+
+
+@pytest.mark.parametrize("device_id,message", [
+    ("pc1 ", "ASCII"), ("pc1\u200b", "ASCII"), ("p\u04411", "ASCII"),
+])
+def test_manifest_rejects_noncanonical_device_ids(device_id: str, message: str) -> None:
+    value = manifest()
+    value["devices"][1]["deviceId"] = device_id
+    with pytest.raises(runner.ManifestError, match=message):
+        runner.plan(value)
+
+
+def test_manifest_rejects_case_insensitive_device_duplicate() -> None:
+    value = manifest()
+    value["devices"][1]["deviceId"] = "PC3"
+    with pytest.raises(runner.ManifestError, match="case-insensitively duplicate"):
+        runner.plan(value)
 
 
 def test_execute_without_adapter_is_unmeasured_before_any_collection() -> None:

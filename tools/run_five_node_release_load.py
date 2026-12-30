@@ -19,6 +19,7 @@ OBSERVATIONS_SCHEMA = "release-slo-observations:2"
 GATEWAY_SCHEMA = "portal-gateway-access:1"
 RESULT_SCHEMA = "five-node-release-load-result:1"
 SHA = re.compile(r"[0-9a-f]{40}\Z")
+DEVICE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
 REQUIRED_VIEWS = ("slo_runs", "slo_run_events", "slo_executions", "slo_cancellations")
 REQUIRED_LEDGERS = ("occurrence", "device", "cancellation", "evidence", "trace")
 DEFAULT_RUNGS = (20, 35, 50)
@@ -40,6 +41,7 @@ class ExecutionUnavailable(RuntimeError):
 class Topology:
     node_device_ids: tuple[str, ...]
     timed_worker_ids: tuple[str, ...]
+    excluded_device_ids: tuple[str, ...]
     observer_device_id: str
     service_device_id: str
     issues: tuple[str, ...]
@@ -93,11 +95,15 @@ def validate_manifest(value: dict[str, Any]) -> tuple[dict[str, Any], Topology]:
     raw_devices = value.get("devices")
     _require(isinstance(raw_devices, list) and raw_devices, "devices must be a nonempty array")
     devices = {}
+    folded_device_ids = set()
     for index, raw in enumerate(raw_devices):
         device = _object(raw, f"devices[{index}]")
         device_id = device.get("deviceId")
-        _require(isinstance(device_id, str) and device_id.strip(), "deviceId is required")
-        _require(device_id not in devices, "duplicate deviceId")
+        _require(isinstance(device_id, str) and DEVICE_ID.fullmatch(device_id),
+                 "deviceId must use ASCII letters, digits, underscore or hyphen only")
+        _require(device_id not in devices and device_id.casefold() not in folded_device_ids,
+                 "duplicate or case-insensitively duplicate deviceId")
+        folded_device_ids.add(device_id.casefold())
         roles = device.get("roles")
         _require(isinstance(roles, list) and roles and all(isinstance(role, str) for role in roles),
                  "device roles must be nonempty text")
@@ -139,9 +145,11 @@ def validate_manifest(value: dict[str, Any]) -> tuple[dict[str, Any], Topology]:
     for device in devices.values():
         if {"control-plane", "database", "login", "observer"}.intersection(device["roles"]) and device["maxTestRuns"]:
             issues.append(f"protected-device-has-test-runs:{device['deviceId']}")
+    timed_ids = {device["deviceId"] for device in timed}
     topology = Topology(
         tuple(device["deviceId"] for device in nodes),
         tuple(device["deviceId"] for device in timed),
+        tuple(device["deviceId"] for device in nodes if device["deviceId"] not in timed_ids),
         observer["deviceId"], service["deviceId"], tuple(issues),
     )
     return value, topology
@@ -153,6 +161,7 @@ def topology_json(topology: Topology) -> dict[str, Any]:
         "nodeDeviceIds": list(topology.node_device_ids),
         "registeredNodeCount": len(topology.node_device_ids),
         "timedWorkerIds": list(topology.timed_worker_ids),
+        "excludedDeviceIds": list(topology.excluded_device_ids),
         "cpIndependentWorkerCount": len(topology.timed_worker_ids),
         "observerDeviceId": topology.observer_device_id,
         "serviceDeviceId": topology.service_device_id,
@@ -253,8 +262,13 @@ def execute(value: dict[str, Any], *, adapter: LoadAdapter | None = None, collec
         observations = _object(exported.get("observations"), "observations")
         if registration.get("schemaVersion") != REGISTRATION_SCHEMA or observations.get("schemaVersion") != OBSERVATIONS_SCHEMA:
             raise ExecutionUnavailable("collector input schema differs")
-        if registration.get("deviceIds") != list(topology.node_device_ids) or observations.get("deviceIds") != list(topology.node_device_ids):
-            raise ExecutionUnavailable("collector input devices differ")
+        for key, expected in (
+            ("deviceIds", topology.node_device_ids),
+            ("loadDeviceIds", topology.timed_worker_ids),
+            ("excludedDeviceIds", topology.excluded_device_ids),
+        ):
+            if registration.get(key) != list(expected) or observations.get(key) != list(expected):
+                raise ExecutionUnavailable("collector input devices differ")
         result = _object(collector(registration, observations), "collector result")
         response = {
             "schemaVersion": RESULT_SCHEMA, "status": result.get("status", "UNMEASURED"),
