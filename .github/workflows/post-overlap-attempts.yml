@@ -1,7 +1,8 @@
 name: Post-overlap device recovery ledger
 on:
   push:
-    branches: [agent/codex/node-overlap-0074]
+    branches: [agent/codex/node-overlap-0074, agent/codex/node-survivor-permit]
+    paths: ["deploy/lan/transition/**", "tests/pg_overlap*.py", ".github/workflows/post-overlap-attempts.yml"]
 permissions:
   contents: read
 jobs:
