@@ -541,7 +541,7 @@ def test_real_tls_refuses_unexpired_foreign_client_and_detects_swap(tmp_path):
     """Do not rely on an expired leaf or a wrong server CA for this negative control."""
     import http.client
     import ssl
-    import sys
+    import socket
     import threading
     from datetime import datetime, timedelta, timezone
     from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -592,6 +592,7 @@ def test_real_tls_refuses_unexpired_foreign_client_and_detects_swap(tmp_path):
             pass
 
         def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", "0")))
             self.send_response(200)
             self.end_headers()
 
@@ -599,13 +600,27 @@ def test_real_tls_refuses_unexpired_foreign_client_and_detects_swap(tmp_path):
     ip = h.node_addresses["node1"]
     leaf = x509.load_pem_x509_certificate((node / "node-cert.pem").read_bytes())
     server_pin = harness.digest(leaf.public_bytes(serialization.Encoding.DER))
-    with HTTPServer((ip, 0), Handler) as service:
+    class TestTLSServer(HTTPServer):
+        def get_request(self):
+            client, address = super().get_request()
+            with client.dup() as transport:
+                try:
+                    return ctx.wrap_socket(client, server_side=True), address
+                except ssl.SSLError:
+                    # Deliver the TLS alert before closing a socket with unread
+                    # TLS 1.3 application data. A TCP reset proves nothing.
+                    transport.shutdown(socket.SHUT_WR)
+                    transport.settimeout(2)
+                    while transport.recv(8192):
+                        pass
+                    raise
+
+    with TestTLSServer((ip, 0), Handler) as service:
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.minimum_version = ssl.TLSVersion.TLSv1_3
         ctx.load_cert_chain(node / "node-cert.pem", node / "node-key.pem")
         ctx.load_verify_locations(cafile=src / "ca.pem")
         ctx.verify_mode = ssl.CERT_REQUIRED
-        service.socket = ctx.wrap_socket(service.socket, server_side=True)
         thread = threading.Thread(target=service.serve_forever, daemon=True)
         thread.start()
         try:
@@ -617,15 +632,8 @@ def test_real_tls_refuses_unexpired_foreign_client_and_detects_swap(tmp_path):
                 assert conn.getresponse().status == 200
             finally:
                 conn.close()
-            try:
-                reason = harness.probe_retired(endpoint, server_pin, src, valid_archive["path"])
-            except ConnectionResetError:
-                # Winsock can discard the TLS alert when the listener closes.
-                # The production probe must propagate the reset as inconclusive.
-                if sys.platform != "win32":
-                    raise
-            else:
-                assert reason == "untrusted-ca"
+            reason = harness.probe_retired(endpoint, server_pin, src, valid_archive["path"])
+            assert reason == "untrusted-ca"
             with pytest.raises(harness.HarnessError, match="received HTTP 200"):
                 harness.probe_retired(endpoint, server_pin, src, src)
             with pytest.raises(harness.HarnessError, match="old and current"):
