@@ -31,6 +31,7 @@ from inv.ids import new_id
 from inv.leases import Allocation
 from inv.long_run_gate import LongRunGate, release
 from inv.long_runs import RenewalWorker
+from inv.node_execution import NodeReceiptStore
 from inv.node_transport import NodeDelivery
 from inv.result_view import ResultView
 from inv.sessions import RenewalAuthority
@@ -143,7 +144,7 @@ class Node:
 
     def stop(self, command, cause, *, reason="exited", code=0, finished=None):
         r = self.runs[command]
-        started = reason != "not_started"
+        started = reason not in {"not_started", "recovered"}
         receipt = {name: r["claim"][name] for name in (
             "claimId", "commandId", "tenantId", "projectId", "runId", "nodeId", "recoveryEpoch", "planDigest")}
         receipt |= {
@@ -539,6 +540,45 @@ def test_a_refused_start_fails_at_once_and_still_needs_its_tombstone(long):
     assert evidence(a)["envelope"]["action"] == "during-execution.start-unconfirmed"
     assert a.worker.once(a.e.tenant, control_only=True) == "stopped"
     assert session(a)["stop_cause"] == "not_started"
+
+
+def lost_creation(a):
+    """The Node has the start on record but its Docker never said whether it took it."""
+    queued(a)
+    a.fake.confirm = False
+    assert a.worker.once(a.e.tenant) == "progress"
+    a.fake.stop(a.command["commandId"], "unknown", reason="recovered", code=-1)
+
+
+def test_an_unconfirmed_start_ends_as_unknown_and_is_never_repeated(long):
+    a = long
+    lost_creation(a)
+    assert poll(a) == "stopped"
+    ended = session(a)
+    assert ended["node_state"] == "stopped" and ended["stop_cause"] == "unknown"
+    assert ended["container_id"] is None and state(a) == "failed"
+    assert evidence(a)["envelope"]["action"] == "during-execution.stop-cause-unknown"
+    assert fetch(a, "SELECT count(*) AS n FROM inv.resource_leases WHERE run_id=%s AND released_at IS NULL",
+                 (a.run["runId"],))["n"] == 0
+    assert len(a.fake.starts) == 1 and count(a, "execution_attempts") == 1
+    assert poll(a) == "idle" and len(a.fake.starts) == 1
+
+
+def test_an_unconfirmed_start_after_observed_contact_is_refused(long):
+    a = running(long)
+    assert session(a)["container_id"] == CONTAINER
+    a.fake.stop(a.command["commandId"], "unknown", reason="recovered", code=-1)
+    assert poll(a) != "stopped" and delivery(a)["last_error_code"] == "NODE-0035"
+    assert count(a, "node_stop_receipts") == 0 and state(a) == "running"
+
+
+def test_protocol_one_cannot_report_an_unconfirmed_start(long):
+    a = long
+    lost_creation(a)
+    receipt = a.fake.runs[a.command["commandId"]]["report"]["receipt"]
+    with pytest.raises(DomainError, match="NODE-0035"):
+        NodeReceiptStore(a.e.db).record(a.node, receipt)
+    assert count(a, "node_stop_receipts") == 0
 
 
 def test_another_worker_only_observes_and_never_starts_again(long):
