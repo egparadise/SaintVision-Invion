@@ -126,12 +126,15 @@ describe('EvidenceViewer Integrity Contract Guard (허위 PASS 차단 및 정직
     expect(noticeEl).toBeNull();
   });
 
-  it('실행이 실패한 경우(state === failed) 무결성 위조로 오도하지 않고 RUN_FAILED 뱃지와 실행 실패 안내 배너를 정직하게 표출한다', async () => {
+  it('증거가 없는 실행 실패(0073 이전 failed, evidence === null)는 원인을 단정하지 않고 실패 증거 부재 안내와 해시 공백을 표출한다', async () => {
     const mockResult = {
       runId: 'run_test_failed_03',
       projectId: 'prj_test_pacs',
       state: 'failed',
       sealed: false,
+      output: null,
+      evidence: null,
+      stopReceipt: null,
       outputAbsentReason: 'EXECUTION_ERROR',
       completedAt: '2026-09-22T04:00:00.000Z',
     };
@@ -166,11 +169,17 @@ describe('EvidenceViewer Integrity Contract Guard (허위 PASS 차단 및 정직
     // 2. Must NOT display PASS badge
     expect(renderedText).not.toContain('✓ 출력 무결성 검증 통과 (PASS)');
 
-    // 3. Must display honest execution failure notice distinguishing process failure from output tampering
+    // 3. Must NOT assume process crash or non-tampering when no failure evidence exists
     const noticeEl = container.querySelector('[data-testid="evidence-run-failed-notice"]');
     expect(noticeEl).not.toBeNull();
-    expect(noticeEl?.textContent).toContain('작업 실행 실패 (RUN_FAILED)');
-    expect(noticeEl?.textContent).toContain('프로세스 실행 자체의 미완료 또는 실패');
+    expect(noticeEl?.textContent).toContain('실패 증거가 기록되지 않아 원인을 여기서 확인할 수 없습니다');
+    expect(noticeEl?.textContent).not.toContain('프로세스 비정상 종료');
+    expect(noticeEl?.textContent).not.toContain('출력물 변조가 아니라');
+
+    // 4. Both manifestDigest and outcomeRecordDigest must be absent
+    const renderedJson = JSON.parse(container.querySelector('pre')?.textContent || '{}');
+    expect(renderedJson.manifestDigest).toBeUndefined();
+    expect(renderedJson.outcomeRecordDigest).toBeUndefined();
   });
 
   it('출력이 존재하나 verified === false인 경우 FAIL 뱃지와 다이제스트 불일치 경고 배너를 표출한다 (계약 확장 대비)', async () => {
@@ -467,5 +476,167 @@ describe('EvidenceViewer Integrity Contract Guard (허위 PASS 차단 및 정직
 
     const digestCode = container.querySelector('[data-testid="evidence-outcome-record-digest"]');
     expect(digestCode?.textContent).toBe(refusalHash);
+  });
+
+  it('denied와 stopReceipt가 함께 있을 때(예: 시작 권한 상실) 영수증이 아닌 거절 결정 기록 해시(refusal_record)로 분류한다', async () => {
+    const refusalHash = 'f'.repeat(64);
+    const mockResult = {
+      runId: 'run_test_denied_with_receipt_09',
+      projectId: 'prj_test_pacs',
+      state: 'failed',
+      sealed: false,
+      output: null,
+      outputAbsentReason: 'No committed output for this attempt',
+      stopReceipt: {
+        receiptId: 'rcp_late_09',
+        processStarted: false,
+        exitCode: 0,
+        reason: 'start_authority_lost',
+        finishedAt: '2026-12-30T10:12:00.000Z',
+      },
+      evidence: {
+        evidenceId: 'evd_denied_09',
+        tenantId: 'ten_01',
+        runId: 'run_test_denied_with_receipt_09',
+        traceId: '8'.repeat(32),
+        timestamp: '2026-12-30T10:12:00.000Z',
+        actorId: 'delivery-queue:v1',
+        action: 'authorize-execution-start',
+        policyDecisionId: 'pol_09',
+        inputSha256: '9'.repeat(64),
+        outputSha256: refusalHash,
+        result: 'denied',
+      },
+      completedAt: null,
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => mockResult,
+    }) as any);
+
+    await act(async () => {
+      root.render(
+        <EvidenceViewer
+          runId="run_test_denied_with_receipt_09"
+          projectId="prj_test_pacs"
+          onBack={() => {}}
+        />
+      );
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 50));
+    });
+
+    const renderedJson = JSON.parse(container.querySelector('pre')?.textContent || '{}');
+    expect(renderedJson.manifestDigest).toBeUndefined();
+    expect(renderedJson.outcomeRecordDigest).toBe(refusalHash);
+    expect(renderedJson.outcomeRecordDigestKind).toBe('refusal_record');
+
+    const noticeEl = container.querySelector('[data-testid="evidence-run-failed-notice"]');
+    expect(noticeEl?.textContent).toContain('거절 결정 기록 해시');
+    expect(noticeEl?.textContent).not.toContain('노드 정지 영수증 해시');
+    expect(container.querySelector('[data-testid="evidence-outcome-record-digest"]')?.textContent).toBe(refusalHash);
+  });
+
+  it('증거가 없는 취소 Run(state === cancelled)은 출력 해시 없이 취소로 끝나 출력이 없다고 안내한다', async () => {
+    const mockResult = {
+      runId: 'run_test_cancelled_10',
+      projectId: 'prj_test_pacs',
+      state: 'cancelled',
+      sealed: false,
+      output: null,
+      evidence: null,
+      stopReceipt: null,
+      outputAbsentReason: 'No committed output for this attempt',
+      completedAt: null,
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => mockResult,
+    }) as any);
+
+    await act(async () => {
+      root.render(
+        <EvidenceViewer
+          runId="run_test_cancelled_10"
+          projectId="prj_test_pacs"
+          onBack={() => {}}
+        />
+      );
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 50));
+    });
+
+    const renderedJson = JSON.parse(container.querySelector('pre')?.textContent || '{}');
+    expect(renderedJson.manifestDigest).toBeUndefined();
+    expect(renderedJson.outcomeRecordDigest).toBeUndefined();
+
+    const noticeEl = container.querySelector('[data-testid="evidence-unverified-notice"]');
+    expect(noticeEl).not.toBeNull();
+    expect(noticeEl?.textContent).toContain('취소로 끝나 출력 산출물이 없습니다');
+    expect(noticeEl?.textContent).not.toContain('완료 후 다시 조회');
+    expect(noticeEl?.textContent).not.toContain('진행 중이거나');
+  });
+
+  it('exitCode 0으로 끝났지만 출력 검증이 실패한 Run은 비정상 종료나 출력 무변조로 단정하지 않는다', async () => {
+    const receiptHash = 'c'.repeat(64);
+    const mockResult = {
+      runId: 'run_test_exit0_verify_fail_11',
+      projectId: 'prj_test_pacs',
+      state: 'failed',
+      sealed: false,
+      output: null,
+      stopReceipt: {
+        receiptId: 'rcp_exit0_11',
+        processStarted: true,
+        exitCode: 0,
+        reason: 'completed',
+        finishedAt: '2026-12-30T10:15:00.000Z',
+      },
+      evidence: {
+        evidenceId: 'evd_exit0_11',
+        tenantId: 'ten_01',
+        runId: 'run_test_exit0_verify_fail_11',
+        traceId: 'a'.repeat(32),
+        timestamp: '2026-12-30T10:15:00.000Z',
+        actorId: 'node-output-verifier:v1',
+        action: 'verify-process-output',
+        policyDecisionId: 'pol_11',
+        inputSha256: 'b'.repeat(64),
+        outputSha256: receiptHash,
+        result: 'failed',
+      },
+      completedAt: '2026-12-30T10:15:00.000Z',
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => mockResult,
+    }) as any);
+
+    await act(async () => {
+      root.render(
+        <EvidenceViewer
+          runId="run_test_exit0_verify_fail_11"
+          projectId="prj_test_pacs"
+          onBack={() => {}}
+        />
+      );
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 50));
+    });
+
+    const noticeEl = container.querySelector('[data-testid="evidence-run-failed-notice"]');
+    expect(noticeEl?.textContent).toContain('종료 코드 0');
+    expect(noticeEl?.textContent).toContain('출력 검증');
+    expect(noticeEl?.textContent).not.toContain('프로세스 비정상 종료');
+    expect(noticeEl?.textContent).not.toContain('출력물 변조가 아니라');
   });
 });

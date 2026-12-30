@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   EvidenceData,
   deriveIntegrityStatus,
+  describeRunFailureNotice,
   getEvidenceIntegrityConfig,
   resolveEvidenceDigests,
 } from '../src/features/evidence/EvidenceViewer';
@@ -268,7 +269,7 @@ describe('S01-FE / S04-FE EvidenceViewer & Canonical Evidence Resolution', () =>
       outcomeRecordDigestKind: 'failure_record',
     });
 
-    // 3. Denied/Refused Run -> never populates manifestDigest; classifies as refusal_record
+    // 3a. Denied/Refused Run without stopReceipt -> refusal_record
     const denied = resolveEvidenceDigests({
       state: 'failed',
       output: null,
@@ -281,5 +282,42 @@ describe('S01-FE / S04-FE EvidenceViewer & Canonical Evidence Resolution', () =>
       outcomeRecordDigestKind: 'refusal_record',
     });
     expect(deriveIntegrityStatus({ state: 'failed', output: null, evidence: { result: 'denied' } })).toBe('RUN_FAILED');
+
+    // 3b. Denied Run WITH late stopReceipt (start_authority_lost) -> MUST still classify as refusal_record, NOT stop_receipt
+    const deniedWithReceipt = resolveEvidenceDigests({
+      state: 'failed',
+      output: null,
+      stopReceipt: { receiptId: 'rcp_late', processStarted: false, exitCode: 0 },
+      evidence: { result: 'denied', outputSha256: refusalHash },
+    });
+    expect(deniedWithReceipt).toEqual({
+      manifestDigest: undefined,
+      outcomeRecordDigest: refusalHash,
+      outcomeRecordDigestKind: 'refusal_record',
+    });
+
+    // 4. Evidence-less cancelled Run and pre-0073 evidence-less failed Run -> no digests
+    expect(resolveEvidenceDigests({ state: 'cancelled', output: null, evidence: null })).toEqual({
+      manifestDigest: undefined,
+    });
+    expect(resolveEvidenceDigests({ state: 'failed', output: null, evidence: null })).toEqual({});
+
+    // 5. describeRunFailureNotice stays strictly grounded in server-reported fields
+    const exit0Copy = describeRunFailureNotice({
+      evidence: { result: 'failed', action: 'verify-process-output' },
+      stopReceipt: { processStarted: true, exitCode: 0 },
+    });
+    expect(exit0Copy.summary).toContain('종료 코드 0');
+    expect(exit0Copy.detailPrefix).not.toContain('변조가 아니라');
+
+    const shardCopy = describeRunFailureNotice({
+      evidence: { result: 'failed', action: 'aggregate-verified-shards' },
+      stopReceipt: null,
+    });
+    expect(shardCopy.summary).toContain('샤드 집계');
+    expect(shardCopy.summary).not.toContain('비정상 종료');
+
+    const noEvidenceCopy = describeRunFailureNotice({ evidence: null, stopReceipt: null });
+    expect(noEvidenceCopy.fallbackDetail).toContain('실패 증거가 기록되지 않아 원인을 여기서 확인할 수 없습니다');
   });
 });

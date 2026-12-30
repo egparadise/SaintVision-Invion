@@ -99,6 +99,68 @@ export function resolveEvidenceDigests(res: {
   };
 }
 
+export interface RunFailureNoticeCopy {
+  headline: string;
+  summary: string;
+  detailPrefix: string;
+  fallbackDetail: string;
+}
+
+export function describeRunFailureNotice(res: {
+  evidence?: { result?: string | null; action?: string | null } | null;
+  stopReceipt?: { processStarted?: boolean; exitCode?: number } | null;
+}): RunFailureNoticeCopy {
+  const evidenceResult = res.evidence?.result;
+  if (evidenceResult === 'denied') {
+    return {
+      headline: '실행 거절 · 출력 부재 (RUN_FAILED / DENIED):',
+      summary: '승인 거절·만료 또는 권한 상실로 작업이 실행되지 않아 검증할 출력 산출물이 생성되지 않았습니다.',
+      detailPrefix: '실행 전 거절로 출력이 생성되지 않았으며',
+      fallbackDetail: '실행 전 거절로 종료되어 봉인된 출력 산출물이 없습니다. 승인 이력 및 정책 결정을 확인하십시오.',
+    };
+  }
+  if (evidenceResult === 'failed') {
+    const started = res.stopReceipt?.processStarted === true;
+    const exitCode = res.stopReceipt?.exitCode;
+    if (started && exitCode === 0) {
+      return {
+        headline: '작업 실행 실패 · 출력 미봉인 (RUN_FAILED):',
+        summary: '프로세스는 종료 코드 0으로 끝났으나 출력 검증 또는 수집 단계에서 실패하여 봉인된 산출물이 확정되지 않았습니다.',
+        detailPrefix: '출력 검증 실패로 산출물이 봉인되지 않았으므로 출력 바이트 불일치 가능성을 배제할 수 없으며',
+        fallbackDetail: '프로세스는 종료 코드 0으로 끝났으나 출력 검증 또는 수집 단계에서 실패했습니다. 실행 로그와 종료 영수증을 확인하십시오.',
+      };
+    }
+    if (started && typeof exitCode === 'number' && exitCode !== 0) {
+      return {
+        headline: '작업 실행 실패 (RUN_FAILED):',
+        summary: `프로세스가 종료 코드 ${exitCode}로 종료되어 검증할 대상 산출물이 봉인되지 않았습니다.`,
+        detailPrefix: `프로세스가 종료 코드 ${exitCode}로 끝난 기록이며`,
+        fallbackDetail: `프로세스가 종료 코드 ${exitCode}로 종료되었습니다. 상세 원인은 실시간 SSE 로그 및 종료 영수증을 확인하십시오.`,
+      };
+    }
+    if (res.evidence?.action === 'aggregate-verified-shards') {
+      return {
+        headline: '작업 실행 실패 · 출력 부재 (RUN_FAILED):',
+        summary: '샤드 집계 단계에서 실패하여 봉인된 출력 산출물이 생성되지 않았습니다.',
+        detailPrefix: '별도 실행 프로세스 없이 샤드 집계 실패로 종료된 기록이며',
+        fallbackDetail: '샤드 집계 실패로 봉인된 출력 산출물이 생성되지 않았습니다. 하위 샤드 실행 상태를 확인하십시오.',
+      };
+    }
+    return {
+      headline: '작업 실행 실패 · 출력 부재 (RUN_FAILED):',
+      summary: '실패 증거가 기록되었으나 실행 프로세스 종료 기록이 없거나 시작되지 않아 봉인된 출력 산출물이 생성되지 않았습니다.',
+      detailPrefix: '실행 실패로 봉인된 출력이 없으며',
+      fallbackDetail: '실패 증거가 기록되었으나 프로세스 종료 기록이 없습니다. 실행 이력과 로그를 확인하십시오.',
+    };
+  }
+  return {
+    headline: '작업 실행 실패 · 출력 부재 (RUN_FAILED):',
+    summary: '실패한 실행으로 봉인된 출력 산출물이 없습니다.',
+    detailPrefix: '실패 증거가 기록되지 않아 원인을 여기서 확인할 수 없으며',
+    fallbackDetail: '실패 증거가 기록되지 않아 원인을 여기서 확인할 수 없습니다. 승인 이력, 실시간 SSE 로그 및 종료 영수증을 별도로 확인하십시오.',
+  };
+}
+
 export interface EvidenceIntegrityConfigItem {
   label: string;
   icon: string;
@@ -187,6 +249,7 @@ export interface EvidenceData {
 
 export const EvidenceViewer: React.FC<EvidenceViewerProps> = ({ runId, projectId, onBack }) => {
   const [evidenceData, setEvidenceData] = useState<EvidenceData | null>(null);
+  const [failureNotice, setFailureNotice] = useState<RunFailureNoticeCopy | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [copySuccess, setCopySuccess] = useState(false);
@@ -204,6 +267,7 @@ export const EvidenceViewer: React.FC<EvidenceViewerProps> = ({ runId, projectId
       const res = await apiClient<RunResultView>(`/v1/projects/${prjId}/runs/${runId}/result`);
       const integrityStatus = deriveIntegrityStatus(res);
       const digests = resolveEvidenceDigests(res);
+      setFailureNotice(integrityStatus === 'RUN_FAILED' ? describeRunFailureNotice(res) : null);
 
       const data: EvidenceData = {
         evidenceId: res.evidence?.evidenceId || '미발급 (출력 미봉인)',
@@ -235,6 +299,7 @@ export const EvidenceViewer: React.FC<EvidenceViewerProps> = ({ runId, projectId
       console.warn('Evidence load failed:', err);
       // Surface actual backend error; never synthesize fake PASS or mock data on failure
       setEvidenceData(null);
+      setFailureNotice(null);
       setErrorMessage(`증거 패키지 로드 실패: ${err?.message || '백엔드 응답을 불러올 수 없습니다.'}`);
     } finally {
       setIsLoading(false);
@@ -373,7 +438,7 @@ export const EvidenceViewer: React.FC<EvidenceViewerProps> = ({ runId, projectId
             </div>
           </div>
 
-          {/* Run Failed / Denied explanation banner: Distinguishes process failure or refusal from output tampering and output digests */}
+          {/* Run Failed / Denied explanation banner: Grounded strictly in server-reported evidence and stopReceipt */}
           {evidenceData.integrityVerification === 'RUN_FAILED' && (
             <div
               role="status"
@@ -390,26 +455,15 @@ export const EvidenceViewer: React.FC<EvidenceViewerProps> = ({ runId, projectId
             >
               <div>
                 <p style={{ margin: '0 0 6px 0' }}>
-                  {evidenceData.evidenceResult === 'denied' ? (
-                    <>
-                      ℹ️ <strong>실행 거절 · 출력 부재 (RUN_FAILED / DENIED):</strong> 승인 거절·만료 또는 권한 상실로 작업이 실행되지 않아 검증할 출력 산출물이 생성되지 않았습니다.
-                    </>
-                  ) : (
-                    <>
-                      ℹ️ <strong>작업 실행 실패 (RUN_FAILED):</strong> 프로세스 비정상 종료(exitCode 비정상 또는 커널 중단)로 인해 검증할 대상 산출물이 생성되지 않았습니다.
-                    </>
-                  )}
+                  ℹ️ <strong>{failureNotice?.headline || '작업 실행 실패 · 출력 부재 (RUN_FAILED):'}</strong>{' '}
+                  {failureNotice?.summary || '실패한 실행으로 봉인된 출력 산출물이 없습니다.'}
                 </p>
                 <p style={{ margin: 0, fontSize: '0.75rem', opacity: 0.9 }}>
                   {evidenceData.outcomeRecordDigest ? (
                     <>
-                      👉 <strong>기록 해시 안내 (출력 해시 아님):</strong> 이 판정은 출력물 변조가 아니라{' '}
-                      <strong>
-                        {evidenceData.evidenceResult === 'denied'
-                          ? '실행 전 거절'
-                          : '프로세스 실행 자체의 미완료 또는 실패'}
-                      </strong>
-                      이며, 아래 <code>outcomeRecordDigest</code>는{' '}
+                      👉 <strong>기록 해시 안내 (출력 해시 아님):</strong>{' '}
+                      {failureNotice?.detailPrefix || '실패 증거가 기록되지 않아 원인을 여기서 확인할 수 없으며'}, 아래{' '}
+                      <code>outcomeRecordDigest</code>는{' '}
                       <strong>
                         {evidenceData.outcomeRecordDigestKind === 'refusal_record'
                           ? '거절 결정 기록 해시'
@@ -422,7 +476,9 @@ export const EvidenceViewer: React.FC<EvidenceViewerProps> = ({ runId, projectId
                     </>
                   ) : (
                     <>
-                      👉 <strong>상태 안내:</strong> 이 판정은 저장소 출력물의 암호학적 다이제스트 손상/변조가 아니라, <strong>프로세스 실행 자체의 미완료 또는 실패</strong>를 의미합니다. 상세 원인은 상단 뒤로가기 후 <strong>2. 실시간 SSE 로그</strong> 및 종료 영수증을 확인하십시오.
+                      👉 <strong>상태 안내:</strong>{' '}
+                      {failureNotice?.fallbackDetail ||
+                        '실패 증거가 기록되지 않아 원인을 여기서 확인할 수 없습니다. 승인 이력, 실시간 SSE 로그 및 종료 영수증을 별도로 확인하십시오.'}
                     </>
                   )}
                 </p>
@@ -482,10 +538,26 @@ export const EvidenceViewer: React.FC<EvidenceViewerProps> = ({ runId, projectId
               ) : (
                 <div>
                   <p style={{ margin: '0 0 6px 0' }}>
-                    ⚠️ <strong>출력 검증 정보 부재:</strong> {evidenceData.outputAbsentReason ? `${evidenceData.outputAbsentReason} · ` : ''}출력 검증 정보가 확인되지 않아 <strong>미검증 (UNVERIFIED)</strong> 상태로 유지됩니다.
+                    {evidenceData.state === 'cancelled' ? (
+                      <>
+                        ⚠️ <strong>실행 취소 · 출력 부재 (CANCELLED):</strong> {evidenceData.outputAbsentReason ? `${evidenceData.outputAbsentReason} · ` : ''}실행이 취소로 끝나 출력 산출물이 없습니다.
+                      </>
+                    ) : (
+                      <>
+                        ⚠️ <strong>출력 검증 정보 부재:</strong> {evidenceData.outputAbsentReason ? `${evidenceData.outputAbsentReason} · ` : ''}출력 검증 정보가 확인되지 않아 <strong>미검증 (UNVERIFIED)</strong> 상태로 유지됩니다.
+                      </>
+                    )}
                   </p>
                   <p style={{ margin: 0, fontSize: '0.75rem', opacity: 0.9 }}>
-                    👉 <strong>권장 조치:</strong> 실행이 진행 중이거나 산출물 커밋 전일 수 있습니다. 실행 완료 후 다시 조회하거나 결과 뷰(/result) 동기화 상태를 확인하십시오.
+                    {evidenceData.state === 'cancelled' ? (
+                      <>
+                        👉 <strong>상태 안내:</strong> 취소로 종료된 실행이므로 출력 산출물이나 완료 증거가 생성되지 않았습니다.
+                      </>
+                    ) : (
+                      <>
+                        👉 <strong>권장 조치:</strong> 실행이 진행 중이거나 산출물 커밋 전일 수 있습니다. 실행 완료 후 다시 조회하거나 결과 뷰(/result) 동기화 상태를 확인하십시오.
+                      </>
+                    )}
                   </p>
                 </div>
               )}
