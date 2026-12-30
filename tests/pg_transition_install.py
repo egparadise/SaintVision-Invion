@@ -50,8 +50,14 @@ def test_restricted_install_and_restore(tmp_path):
     with psycopg.connect(dsn,autocommit=True) as conn:
         conn.execute("UPDATE sv_transition.operations SET phase='complete' WHERE operation=%s",(op,))
     archive=tmp_path/"synthetic.dump"
-    call("pg_dump","-Fc","-f",str(archive))
-    call("pg_restore","--exit-on-error","--dbname=guard_restored",str(archive),db="guard_restored")
+    service = os.environ["TRANSITION_FIXTURE_POSTGRES_CONTAINER"]
+    # Dump and restore with the same major version as the fixture server.
+    with archive.open("wb") as output:
+        subprocess.run(["docker","exec",service,"pg_dump","-U","postgres","-Fc","guard_fixture"],
+                       stdout=output,check=True)
+    with archive.open("rb") as source:
+        subprocess.run(["docker","exec","-i",service,"pg_restore","-U","postgres","--exit-on-error",
+                        "--dbname=guard_restored"],stdin=source,check=True)
     with psycopg.connect(dsn.replace("guard_fixture","guard_restored")) as conn:
         assert conn.execute("SELECT phase,scope FROM sv_transition.operations").fetchone()==("complete",scope)
         assert conn.execute("SELECT node_id,status FROM inv.nodes").fetchone()==(node,"online")

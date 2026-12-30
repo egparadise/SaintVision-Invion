@@ -28,6 +28,8 @@ jobs:
           TRANSITION_FIXTURE_DSN: postgresql://postgres:fixture@localhost/postgres
 
       - run: python -m pytest --noconftest -q tests/pg_transition_install.py
+        env:
+          TRANSITION_FIXTURE_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
       - run: psql -c 'CREATE DATABASE serving_fixture'
         env:
           PGHOST: localhost
