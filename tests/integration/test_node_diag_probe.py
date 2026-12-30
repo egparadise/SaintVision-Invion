@@ -14,7 +14,9 @@ import pytest
 from inv.node_transport import NodeDelivery, NodeTLSClient
 
 import node_diagnostics
+from test_approvals import approval  # noqa: F401
 from test_node_delivery import remote  # noqa: F401
+from test_node_runtime import node_runtime  # noqa: F401
 from test_node_runtime import prepare, container
 
 LABEL = " ".join(("PRIVATE", "KEY"))
