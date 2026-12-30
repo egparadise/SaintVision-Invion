@@ -47,11 +47,12 @@ def database():
             OPERATOR["role"] = ledger_owner
             oid = scalar(admin, "SELECT oid FROM pg_database WHERE datname=%s", (name,))
             yield {"dsn": dsn, "ledger_owner": ledger_owner, "kill_owner": f"sv_kill_proof_{oid}",
-                   "overlap_role": f"sv_overlap_operator_{oid}"}
+                   "overlap_role": f"sv_overlap_operator_{oid}", "clock_owner": f"sv_overlap_clock_{oid}"}
         finally:
             provision.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(name)))
             provision.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(ledger_owner)))
-            for role in (f"sv_kill_proof_{oid}", f"sv_overlap_operator_{oid}"):
+            for role in (f"sv_kill_proof_{oid}", f"sv_overlap_operator_{oid}",
+                         *(f"sv_overlap_{name}_{oid}" for name in ("clock","fence","fleet"))):
                 provision.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(role)))
             OPERATOR.clear()
 
@@ -134,6 +135,31 @@ def test_2_draft_profile_fails_closed_on_the_installed_ledger(database):
     # Printed for the reviewer who pins the final profile; not read back by any test.
     print(json.dumps({s: v["definitionSHA256"] for s, v in pinned_from(database["dsn"])["functions"].items()},
                      indent=1))
+
+
+def test_2b_overlap_owners_are_limited_even_when_selected_by_the_installer(database):
+    with psycopg.connect(database["dsn"], autocommit=True) as conn:
+        oid = conn.execute("SELECT oid FROM pg_database WHERE datname=current_database()").fetchone()[0]
+        for name, denied in (
+            ("clock", "SELECT * FROM inv.node_channels"),
+            ("fence", "UPDATE sv_transition.overlap_attempts SET archive_sha=NULL WHERE false"),
+            ("fence", "UPDATE inv.node_channels SET enabled=true WHERE false"),
+            ("fleet", "UPDATE inv.tenant_controls SET kill_switch=false WHERE false"),
+            ("fleet", "UPDATE inv.node_channels SET enabled=true WHERE false"),
+            ("fleet", "UPDATE inv.control_epoch SET epoch=NULL WHERE false"),
+            ("fleet", "UPDATE sv_transition.membership_withdrawals SET generation=1 WHERE false"),
+            ("fleet", "SELECT setval('sv_transition.overlap_clock_us',1)"),
+        ):
+            with pytest.raises(psycopg.errors.InsufficientPrivilege), conn.transaction():
+                conn.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(f"sv_overlap_{name}_{oid}")))
+                conn.execute(denied)
+        with conn.transaction():
+            conn.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(database["overlap_role"])))
+            assert conn.execute("SELECT sv_transition.overlap_now()").fetchone()[0]
+            tenant,epoch = uuid4(),uuid4()
+            conn.execute("SELECT set_config('inv.tenant_id',%s,true)",(str(tenant),))
+            with pytest.raises(psycopg.errors.RaiseException,match="different control epoch"), conn.transaction():
+                conn.execute("SELECT * FROM sv_transition.overlap_lock_fleet(%s,%s)",(tenant,epoch))
 
 
 def test_3_exact_installation_passes_the_committed_pinned_profile(database):
@@ -238,7 +264,7 @@ def test_3b_operator_grants_need_the_operator(database):
          "REVOKE EXECUTE ON FUNCTION sv_transition.overlap_lock_fleet(uuid,uuid) FROM {ledger_owner}",
          "sv_transition.overlap_lock_fleet(uuid, uuid)", "execute_grants_differ_from_policy"),
         (f"ALTER FUNCTION sv_transition.overlap_now() OWNER TO {READER}",
-         "ALTER FUNCTION sv_transition.overlap_now() OWNER TO CURRENT_USER",
+         "ALTER FUNCTION sv_transition.overlap_now() OWNER TO {clock_owner}",
          "sv_transition.overlap_now()", "transition_owner_differs"),
         ("DROP TRIGGER unresolved_overlap ON sv_transition.membership_withdrawals",
          "CREATE TRIGGER unresolved_overlap BEFORE INSERT ON sv_transition.membership_withdrawals FOR EACH ROW "
