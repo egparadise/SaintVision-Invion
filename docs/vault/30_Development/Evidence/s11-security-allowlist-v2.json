@@ -43,7 +43,7 @@
     "testFiles": [
       {
         "path": "tests/integration/test_approval_browser.py",
-        "blob": "2617ad0376be3354a8b3fc482e9c7f8bd02e8cf5"
+        "blob": "b9fd20401a6749548030ef77538f9983fdfb2cd1"
       },
       {
         "path": "tests/integration/test_desktop_browser.py",
