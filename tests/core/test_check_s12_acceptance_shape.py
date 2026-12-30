@@ -86,6 +86,17 @@ def provenance(**overrides):
     return base
 
 
+def site_row(name):
+    """The parts tools/on_site_evidence.py writes for a PASS."""
+    judge, moment = shape.on_site_evidence, "2027-01-05T09:30:00+00:00"
+    known = {"nodes": 5, "runs": 5, "developmentRun": True, "deploymentVotes": 2, "recoveredOnAnotherNode": True, "observedAt": moment,
+             "targetTime": moment, "recoveredTo": moment, "targetRpoSeconds": judge.TARGET_RPO_SECONDS, "targetRtoSeconds": judge.TARGET_RTO_SECONDS}
+    return {"source": "on_site_evidence", "rawFiles": 3, "rawSha256": "c" * 64, "limits": list(judge.LIMITS),
+            "automatic": {key: known.get(key, 7) for key in judge.FACTS[name]},
+            "human": {"confirmedBySha256": "d" * 64, "confirmedAt": moment} if name == judge.BROWSER else None,
+            "measuredFrom": "2027-01-05T09:00:00+00:00", "measuredTo": "2027-01-05T11:00:00+00:00"}
+
+
 def bundle(item_statuses=None, verdict="FAIL", **overrides):
     item_statuses = statuses() if item_statuses is None else item_statuses
     items = {
@@ -99,7 +110,7 @@ def bundle(item_statuses=None, verdict="FAIL", **overrides):
     }
     answered = [name for name in shape.ON_SITE if item_statuses[name] in ("PASS", "FAIL")]
     for name in answered:
-        items[name].update(source="on_site_evidence", rawFiles=3, rawSha256="c" * 64, automatic={"nodes": 5}, limits=["x"])
+        items[name].update(site_row(name))
     document = {
         "schemaVersion": SCHEMA,
         "codeSha": HEAD,
@@ -284,7 +295,7 @@ def test_an_external_item_that_claims_a_source_is_refused():
     """
     document = bundle()
     document["items"]["five-node-full-journey"]["source"] = "operational_readiness.probe"
-    with pytest.raises(ShapeRefused, match="expected None"):
+    with pytest.raises(ShapeRefused, match="source is not the one"):
         accepted(document)
 
 
@@ -308,6 +319,20 @@ def test_an_on_site_pass_without_its_raw_files_its_judge_or_its_place_is_refused
     change(document)
     with pytest.raises(ShapeRefused):
         accepted(document)
+
+
+def test_a_refused_on_site_item_repeats_nothing_from_the_bundle():
+    private = "account@192.0.2.7"
+    document = bundle(statuses(**{SITE_ITEM: "PASS"}))
+    document["items"][SITE_ITEM].update(source=private)
+    with pytest.raises(ShapeRefused) as refused:
+        accepted(document)
+    assert private not in str(refused.value)
+
+
+def test_the_summary_says_which_on_site_passes_it_did_not_judge():
+    assert accepted(bundle(statuses(**{SITE_ITEM: "PASS"})))["onSiteNotRejudgedHere"] == [SITE_ITEM]
+    assert accepted(bundle())["onSiteNotRejudgedHere"] == []
 
 
 def test_an_on_site_item_is_never_reported_as_not_observed():

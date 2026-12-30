@@ -51,12 +51,14 @@ python tools/collect_s12_acceptance_evidence.py --tenant <테넌트> --executor 
   4. 장비 밖의 백업과 보관된 WAL로 별도 서버에 복원하고 `target`: 복원한 DB의 기록
   5. `still`: 원본의 기록. 원본이 그대로임을 보입니다.
 - `backup`: 사용한 기준 백업의 번호. 운영 DB에 검증됨과 장비 밖으로 기록되어 있어야 합니다.
+- 네 기록 모두 운영 DB의 모든 표와 정해진 내용 비교 표, 권한과 행 보안을 담아야 합니다. 하나라도 빠지거나 읽지 못했으면 거절합니다.
 - `target`이 `before`와 행 수, 내용, 권한까지 같아야 합니다. 잃는 시간은 15분 이하여야 합니다.
 
 **`operational-rpo-rto-measured`** — 위와 같은 원자료에 더해 서비스 전체를 되살린 기록이 필요합니다.
 - `objectsSource`, `objectsTarget`: 원본과 복원한 파일 저장소의 목록
 - `service`: 복원한 서비스의 답. `[{"check": …, "status": …, "at": …}, …]`이고 `page` 200, `ready` 200,
   `session-without-token` 401, `session-with-token` 200이어야 합니다.
+- 서비스는 `target` 기록을 만든 뒤에 확인합니다. 그 시각을 복원이 끝난 시각으로 보며, 먼저 확인한 답은 거절합니다.
 - 장애 시각부터 서비스가 답할 때까지 60분 이하여야 합니다.
 
 DB 기록과 파일 목록은 아래 명령으로 만듭니다. 읽기만 하며 이미 있는 파일은 덮어쓰지 않습니다.
@@ -66,11 +68,18 @@ python tools/on_site_evidence.py snapshot --dsn-env <연결 문자열이 든 환
 python tools/on_site_evidence.py objects --folder <내려받은 사본 폴더> --out objects-source.json
 ```
 
+## 최종 판정에서 다시 확인하기
+
+묶음에는 원자료가 없으므로 `tools/check_s12_acceptance_shape.py`는 형식만 봅니다. 최종 판정은 원자료를 다시 읽어
+같은 결과가 나올 때만 이 네 항목을 인정합니다. 명령은 `docs/release-workflows.md`에 있습니다.
+최종 판정이 끝날 때까지 원자료 폴더를 바꾸거나 지우지 마세요.
+
 ## 이 도구가 증명하지 못하는 것
 
 결과 묶음의 `limits`에도 같은 내용이 남습니다.
 
 - 파일을 누가 어디서 만들었는지는 증명하지 못합니다. 숫자가 서로 맞고 운영 DB의 기록과 맞는지만 봅니다.
 - 운영 환경이고 합성 자료가 아니라는 말은 작성자의 신고입니다. CI 실행, 일회용 이름의 DB, 다른 DB의 기록은 거절합니다.
+- 복원한 서비스의 답이 정말 복원한 쪽에서 나왔는지는 작성자의 기록입니다.
 - 노드 다섯 대가 서로 다른 실제 PC인지, 백업이 실제로 다른 장소에 있는지는 사람이 확인해야 합니다.
 - 화면 도구를 시험용 옵션으로 실행했는지는 모두 가려내지 못합니다.

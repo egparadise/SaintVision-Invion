@@ -606,10 +606,10 @@ def on_site(saved, tmp_path_factory, monkeypatch):
     document = s12.bundle(s12.statuses(**{"pitr-configuration-possible": "PASS", "operational-inputs-present": "FAIL"}))
     document["provenance"]["executor"] = "site operator"
 
-    def judge(document=document, name="s12-acceptance-site.json", give=True):
+    def judge(document=document, name="s12-acceptance-site.json", give=True, again=None):
         (folder / name).write_text(json.dumps(document), encoding="utf-8")
         saved.judge()  # records what is in the folder
-        result = verdict.judge(SHA, saved.folder, saved.policy, folder if give else None)
+        result = verdict.judge(SHA, saved.folder, saved.policy, folder if give else None, again)
         return {row["field"].split(".")[1] if "." in row["field"] else row["field"]: (row["value"], row["met"]) for row in result["acceptance"]}, result
     return judge, document
 
@@ -637,6 +637,71 @@ def test_a_bundle_that_is_not_from_pc3_for_this_sha_meets_nothing(on_site, chang
     change(document)
     rows, result = judge()
     assert not any(met for _value, met in rows.values()) and result["lines"]["acceptance"] == "FAIL"
+
+
+SITE_ITEM = "five-node-full-journey"
+
+
+def test_an_on_site_pass_counts_only_when_its_raw_files_give_the_same_answer_again(on_site):
+    judge, _document = on_site
+    document = s12.bundle(s12.statuses(**{SITE_ITEM: "PASS", "pitr-configuration-possible": "PASS"}))
+    row = document["items"][SITE_ITEM]
+    held = (verdict.NOT_REPEATED, False)
+    assert judge(document)[0][SITE_ITEM] == held  # nobody gave the raw files
+    assert judge(document, again={})[0][SITE_ITEM] == held
+    assert judge(document, again={SITE_ITEM: {"status": "FAIL", "reason": "x"}})[0][SITE_ITEM] == held
+    assert judge(document, again={SITE_ITEM: {**row, "rawSha256": "0" * 64}})[0][SITE_ITEM] == held
+    rows = judge(document, again={SITE_ITEM: dict(row)})[0]
+    assert rows[SITE_ITEM] == ("PASS", True) and rows["pitr-configuration-possible"] == ("PASS", True)
+
+
+def test_the_bundles_own_verdict_is_held_with_its_on_site_items(on_site):
+    judge, _document = on_site
+    document = s12.bundle(dict.fromkeys(s12.statuses(), "PASS"), "PASS")
+    again = {name: document["items"][name] for name in s12.shape.ON_SITE}
+    assert judge(document, again=again)[0]["verdict"] == ("PASS", True)
+    again.pop(SITE_ITEM)
+    rows = judge(document, again=again)[0]
+    assert rows["verdict"] == (verdict.NOT_REPEATED, False)
+
+
+def test_a_refused_bundle_repeats_nothing_it_says(on_site):
+    judge, document = on_site
+    private = "account@192.0.2.7"
+    for change in (lambda d: d["items"][SITE_ITEM].update(source=private), lambda d: d["items"]["offer-agreement"].update(source=private),
+                   lambda d: d["provenance"].update(commit_sha=private), lambda d: d["items"].update({private: {}}), lambda d: d.update(verdict=private)):
+        changed = json.loads(json.dumps(document))
+        change(changed)
+        rows, result = judge(changed)
+        assert not any(met for _value, met in rows.values())
+        assert private not in json.dumps(result, ensure_ascii=False) + verdict.markdown(result)
+
+
+def test_the_command_judges_the_raw_files_itself(on_site, saved, monkeypatch, tmp_path):
+    judge, _document = on_site
+    document = s12.bundle(s12.statuses(**{SITE_ITEM: "PASS"}))
+    judge(document)
+    folder, asked = tmp_path / "bundle", []
+    folder.mkdir()
+    (folder / "s12-acceptance-site.json").write_text(json.dumps(document), encoding="utf-8")
+    policy = tmp_path / "policy.json"
+    policy.write_text(json.dumps(saved.policy), encoding="utf-8")
+    import collect_s12_acceptance_evidence as collector
+
+    def once_more(args, sha):
+        asked.append((args.on_site_evidence, args.release_manifest, args.tenant, args.readiness_dsn_env, sha))
+        return {SITE_ITEM: dict(document["items"][SITE_ITEM])}
+    monkeypatch.setattr(collector, "judge_on_site", once_more)
+    common = ["judge", "--sha", SHA, "--out", str(saved.folder), "--policy", str(policy), "--on-site", str(folder)]
+
+    def value():
+        rows = json.loads((saved.folder / "verdict.json").read_text(encoding="utf-8"))["acceptance"]
+        return next(row["value"] for row in rows if row["field"] == f"items.{SITE_ITEM}.status")
+    verdict.main(common)
+    assert value() == verdict.NOT_REPEATED and not asked
+    verdict.main([*common, "--on-site-evidence", str(tmp_path), "--release-manifest", str(policy), "--tenant", "t-private"])
+    assert value() == "PASS" and asked == [(tmp_path, policy, "t-private", "INV_READINESS_DSN", SHA)]
+    assert "t-private" not in (saved.folder / "verdict.json").read_text(encoding="utf-8")
 
 
 def test_two_pc3_bundles_are_not_chosen_between(on_site):

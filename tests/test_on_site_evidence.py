@@ -14,6 +14,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
 from tools import on_site_evidence as tool  # noqa: E402
 import verify_five_node_browser_acceptance as five  # noqa: E402
 import verify_portal_login_acceptance as portal  # noqa: E402
+from recovery_drill import DIGESTED  # noqa: E402
 
 SHA, NOW = "a" * 40, dt.datetime(2027, 1, 5, 12, tzinfo=dt.timezone.utc)
 COMMITTED = NOW - dt.timedelta(days=2)
@@ -44,6 +45,9 @@ class Site:
     def identity(self):
         return self.database
 
+    def tables(self):
+        return TABLES
+
     def nodes(self):
         return self.known
 
@@ -63,11 +67,18 @@ class Site:
         return self.copy if backup == BACKUP else None
 
 
+TABLES = {"public.projects", "inv.runs"}
+CONTENT = {name: "5" * 64 for name in DIGESTED}
+PRIVILEGES = {"table": "a" * 64, "column": "b" * 64, "tableGrantCount": "9", "columnGrantCount": "9"}
+AUTHORISATION = {"roles": "c" * 64, "memberships": "d" * 64, "rowSecurity": "e" * 64, "policies": "f" * 64,
+                 "counts": {"roles": 3, "memberships": 0, "rowSecurity": 2, "policies": 2}}
+
+
 def shot(minute, **changes):
     return {"schemaVersion": tool.SNAPSHOT, "takenAt": at(minute).isoformat(), "systemIdSha256": SYSTEM, "instanceSha256": "4" * 64,
             "timeline": 1, "inRecovery": False, "lastReplayAt": None, "archiving": True, "revision": REVISION,
-            "counts": {"public.projects": 3, "inv.runs": 8}, "content": {"inv.evidence": "5" * 64},
-            "privileges": {"table": "p"}, "authorisation": {"roles": "r"}, **changes}
+            "counts": {"public.projects": 3, "inv.runs": 8}, "content": dict(CONTENT),
+            "privileges": dict(PRIVILEGES), "authorisation": copy.deepcopy(AUTHORISATION), **changes}
 
 
 def login():
@@ -256,14 +267,14 @@ def test_the_journey_is_read_from_the_operating_database(folder, change):
 
 
 @pytest.mark.parametrize("change", [
-    lambda f: f.raw["target"].update(counts={"public.projects": 2, "inv.runs": 8}), lambda f: f.raw["target"].update(content={"inv.evidence": "0" * 64}),
-    lambda f: f.raw["target"].update(privileges={"table": "x"}), lambda f: f.raw["target"].update(authorisation={"roles": "x"}),
+    lambda f: f.raw["target"].update(counts={"public.projects": 2, "inv.runs": 8}), lambda f: f.raw["target"]["content"].update({"inv.evidence": "0" * 64}),
+    lambda f: f.raw["target"]["privileges"].update(table="0" * 64), lambda f: f.raw["target"]["authorisation"].update(roles="0" * 64),
     lambda f: f.raw["target"].update(instanceSha256="4" * 64), lambda f: f.raw["target"].update(timeline=1),
     lambda f: f.raw["target"].update(inRecovery=True), lambda f: f.raw["target"].update(lastReplayAt=None),
     lambda f: f.raw["target"].update(lastReplayAt=at(41).isoformat()), lambda f: f.raw["target"].update(lastReplayAt=at(34).isoformat()),
     lambda f: f.raw["target"].update(systemIdSha256="0" * 64), lambda f: f.raw["target"].update(revision="0088_account_only"),
     lambda f: f.raw["target"].update(counts={"public.projects": -1, "inv.runs": 8}), lambda f: f.raw["target"].update(verdict="PASS"),
-    lambda f: f.raw["after"].update(counts=dict(f.raw["before"]["counts"])), lambda f: f.raw["before"].update(content={"inv.evidence": "unreadable:X"}),
+    lambda f: f.raw["after"].update(counts=dict(f.raw["before"]["counts"])), lambda f: f.raw["before"]["content"].update({"inv.evidence": "unreadable:X"}),
     lambda f: f.raw["before"].update(archiving=False), lambda f: f.raw["still"].update(timeline=2), lambda f: f.raw["still"].update(instanceSha256="6" * 64),
     lambda f: f.site.database.update(timeline=2), lambda f: f.raw["before"].update(takenAt=at(45).isoformat()),
     lambda f: f.raw["after"].update(takenAt=at(35).isoformat()), lambda f: f.site.copy.update(offSite=False), lambda f: f.site.copy.update(verified=False),
@@ -280,12 +291,66 @@ def test_recovery_is_compared_again_and_must_be_a_separate_target(folder, change
     lambda f: f.raw["objectsTarget"]["objects"]["one"].update(sha256="0" * 64), lambda f: f.raw["objectsTarget"]["objects"].clear(),
     lambda f: f.facts[tool.OPERATIONAL]["service"].pop(), lambda f: f.facts[tool.OPERATIONAL]["service"][0].update(status=503),
     lambda f: f.facts[tool.OPERATIONAL]["service"][0].update(at=at(45).isoformat()),
+    # After the failure, but before the target was restored: something else answered.
+    lambda f: f.facts[tool.OPERATIONAL]["service"][0].update(at=at(65).isoformat()),
+    lambda f: f.facts[tool.OPERATIONAL]["service"][0].update(at=at(70).isoformat()),
     lambda f: f.facts[tool.OPERATIONAL]["service"][0].update(at=at(111).isoformat()),
 ])
 def test_operational_targets_need_the_files_and_the_service_too(folder, change):
     change(folder)
     results = fails(folder, tool.OPERATIONAL)
     assert results[tool.RECOVERY]["status"] == "PASS"
+
+
+SHOTS = ("before", "after", "target", "still")
+
+
+@pytest.mark.parametrize("change", [
+    lambda s: s["counts"].pop("inv.runs"), lambda s: s["counts"].update({"inv.other": 1}),
+    lambda s: s["content"].pop("inv.evidence"), lambda s: s["content"].update({"inv.other": "5" * 64}), lambda s: s.update(content={}),
+    lambda s: s["privileges"].pop("column"), lambda s: s["privileges"].update(column="x"), lambda s: s["privileges"].update(tableGrantCount="0"),
+    lambda s: s["authorisation"].pop("policies"), lambda s: s["authorisation"].update(policies="unreadable:InsufficientPrivilege"),
+    lambda s: s["authorisation"].pop("counts"), lambda s: s["authorisation"]["counts"].update(policies=None),
+    lambda s: s["authorisation"]["counts"].update(rowSecurity=0),
+])
+@pytest.mark.parametrize("where", [SHOTS, SHOTS[:1], SHOTS[2:3]], ids=["everywhere", "source", "target"])
+def test_a_table_or_permission_left_out_fails_even_when_every_record_leaves_it_out(folder, change, where):
+    for name in where:
+        change(folder.raw[name])
+    results = fails(folder, tool.RECOVERY)
+    assert results[tool.OPERATIONAL]["status"] == "FAIL"
+
+
+def test_a_handed_over_pass_is_confirmed_only_by_the_same_raw_files(folder):
+    first = json.loads(json.dumps(folder.judge()))
+    assert all(tool.well_formed(item, row) and tool.confirmed(item, row, folder.judge()) for item, row in first.items())
+    for item, row in first.items():
+        assert not tool.confirmed(item, row, {})
+        for key in tool.REPEATED:
+            assert not tool.confirmed(item, {**row, key: "other"}, folder.judge())
+            assert not tool.confirmed(item, {name: value for name, value in row.items() if name != key}, folder.judge())
+    folder.site.runs.pop(RUNS[0])  # the database no longer supports it
+    assert not tool.confirmed(tool.JOURNEY, first[tool.JOURNEY], folder.judge())
+
+
+@pytest.mark.parametrize(("item", "change"), [
+    (tool.JOURNEY, lambda r: r.update(automatic={"nodes": 5})), (tool.JOURNEY, lambda r: r["automatic"].update(nodes=4)),
+    (tool.JOURNEY, lambda r: r["automatic"].update(developmentRun=False)), (tool.JOURNEY, lambda r: r["automatic"].update(deploymentVotes=1)),
+    (tool.JOURNEY, lambda r: r.update(human={"confirmedAt": at(45).isoformat()})), (tool.JOURNEY, lambda r: r.pop("measuredFrom")),
+    (tool.JOURNEY, lambda r: r.update(measuredTo=r["measuredFrom"])), (tool.JOURNEY, lambda r: r.update(limits=["x"])),
+    (tool.JOURNEY, lambda r: r.update(measuredFrom=(NOW - dt.timedelta(days=9)).isoformat())),
+    (tool.JOURNEY, lambda r: r.update(automatic=None)), (tool.JOURNEY, lambda r: r.update(rawSha256=None)),
+    (tool.RECOVERY, lambda r: r["automatic"].update(rpoSeconds=901)), (tool.RECOVERY, lambda r: r["automatic"].update(targetRpoSeconds=9000)),
+    (tool.RECOVERY, lambda r: r["automatic"].update(targetTime=at(-5).isoformat())),
+    (tool.OPERATIONAL, lambda r: r["automatic"].update(rtoSeconds=3601)), (tool.OPERATIONAL, lambda r: r["automatic"].pop("objects")),
+    (tool.BROWSER, lambda r: r.update(human=None)), (tool.BROWSER, lambda r: r["human"].update(confirmedBySha256=USER)),
+    (tool.BROWSER, lambda r: r["human"].update(confirmedAt=at(20).isoformat())),
+])
+def test_a_pass_without_what_the_judge_writes_is_not_well_formed(folder, item, change):
+    row = json.loads(json.dumps(folder.judge()[item]))
+    assert tool.well_formed(item, row)
+    change(row)
+    assert not tool.well_formed(item, row)
 
 
 def test_a_changed_raw_file_or_a_path_out_of_the_folder_fails(folder):

@@ -344,6 +344,7 @@ def judge_like_the_site(a, shots, began, target_time):
     assert site.deployment("none") is None and site.retried("none", "none") is False and site.backup("none") is None
     ran = [site.run(run) for (run,) in own(a, "SELECT run_id FROM inv.runs WHERE tenant_id=%s AND state='succeeded'", (a.e.tenant,))]
     assert ran and all(row["nodes"] == [a.e.node] and row["completed"] for row in ran)
+    assert site.tables() == set(shots["before"]["counts"]) and len(site.tables()) > 100
     database = site.identity()
     assert database["disposable"] and database["timeline"] == 1 and not database["recovering"]
     folder = WORK / "on-site"

@@ -62,6 +62,7 @@ LIMITS = [
     "운영 환경이고 합성 자료가 아니라는 말은 작성자의 신고입니다. DB 식별값, 이미지, 기록과의 대조로 보완합니다.",
     "노드 다섯 대가 서로 다른 실제 PC인지는 확인하지 못합니다. 등록된 노드가 서로 다른 것만 확인합니다.",
     "장비 밖 백업의 위치는 DB에 기록된 선언입니다. 실제 장소는 사람이 확인해야 합니다.",
+    "복원한 서비스의 답이 정말 복원한 쪽에서 나왔는지는 작성자의 기록입니다. 복원이 끝난 뒤의 시각인지만 확인합니다.",
     "화면 도구가 시험용 옵션으로 실행됐는지는 그 도구의 기록만으로 모두 가려내지 못합니다.",
 ]
 
@@ -157,6 +158,11 @@ class Site:
         need(len(revisions) == 1 and len(epochs) == 1, "운영 DB의 버전 또는 세대를 하나로 정할 수 없음")
         return {"system": sha256(system), "timeline": timeline, "recovering": recovering,
                 "disposable": bool(DISPOSABLE.search(name)), "revision": revisions[0], "epoch": str(epochs[0][0])}
+
+    def tables(self) -> set[str]:
+        """Every table a snapshot of this database has to list; the same question ``recovery_drill._table_counts`` asks."""
+        return {f"{schema}.{table}" for schema, table in self.rows(
+            "SELECT schemaname, tablename FROM pg_catalog.pg_tables WHERE schemaname IN ('public', 'inv')")}
 
     def nodes(self) -> set[str]:
         return {row[0] for row in self.rows("""SELECT n.node_id FROM inv.nodes n JOIN public.nodes p USING(tenant_id,node_id)
@@ -340,24 +346,45 @@ def journey(evidence: Evidence, site: Site, database: dict) -> dict:
 
 SNAPSHOT_KEYS = {"schemaVersion", "takenAt", "systemIdSha256", "instanceSha256", "timeline", "inRecovery", "lastReplayAt",
                  "archiving", "revision", "counts", "content", "privileges", "authorisation"}
+GRANTS = {"table": "tableGrantCount", "column": "columnGrantCount"}
+AUTHORISATION = {"roles", "memberships", "rowSecurity", "policies"}
+
+
+def _digest(value: Any) -> bool:
+    return isinstance(value, str) and HEX64.fullmatch(value) is not None
+
+
+def _whole_database(shot: dict, tables: set[str]) -> None:
+    """Every table and every part of the permissions was read; a list with something left out is no comparison."""
+    from recovery_drill import DIGESTED
+    counts, content, grants, model = (shot[key] for key in ("counts", "content", "privileges", "authorisation"))
+    need(isinstance(counts, dict) and all(map(whole, counts.values())), "행 수를 읽지 못한 표가 있음")
+    need(set(counts) == tables, "DB 기록의 표 목록이 운영 DB와 다름")
+    need(isinstance(content, dict) and all(map(_digest, content.values())), "내용을 읽지 못한 표가 있음")
+    need(set(content) == set(DIGESTED), "내용을 비교해야 하는 표가 빠지거나 더 있음")
+    need(isinstance(grants, dict) and set(grants) == {*GRANTS, *GRANTS.values()} and all(
+        _digest(grants[key]) and re.fullmatch(r"[1-9][0-9]*", str(grants[count])) for key, count in GRANTS.items()),
+         "표와 열의 권한 기록이 빠짐")
+    need(isinstance(model, dict) and set(model) == {*AUTHORISATION, "counts"} and all(_digest(model[key]) for key in AUTHORISATION),
+         "역할과 행 보안의 기록을 읽지 못했거나 빠짐")
+    rows = model["counts"]
+    need(isinstance(rows, dict) and set(rows) == AUTHORISATION and all(map(whole, rows.values()))
+         and all(rows[key] > 0 for key in AUTHORISATION - {"memberships"}), "역할과 행 보안의 건수가 맞지 않음")
 
 
 def recovery(evidence: Evidence, site: Site, database: dict, *extra: str) -> dict:
     """Compare what the source held at T, what it held at the failure, and what the separate target holds."""
     evidence.exactly("targetTime", "backup", "before", "after", "target", "still", *extra)
-    shots, times = {}, {}
+    shots, times, tables = {}, {}, site.tables()
     for name in ("before", "after", "target", "still"):
         shot = shots[name] = evidence.attached(name)
         need(set(shot) == SNAPSHOT_KEYS and shot["schemaVersion"] == SNAPSHOT, "DB 기록의 형식이 다름")
         times[name] = evidence.inside(shot["takenAt"])
         need(shot["systemIdSha256"] == database["system"], "운영 DB나 그 백업에서 만든 DB의 기록이 아님")
         need(shot["revision"] == database["revision"], "DB 기록의 버전이 운영 DB와 다름")
-        need(isinstance(shot["counts"], dict) and shot["counts"] and all(map(whole, shot["counts"].values())), "행 수를 읽지 못한 표가 있음")
-        need(isinstance(shot["content"], dict) and shot["content"] and all(
-            isinstance(value, str) and HEX64.fullmatch(value) for value in shot["content"].values()), "내용을 읽지 못한 표가 있음")
-        need(isinstance(shot["instanceSha256"], str) and HEX64.fullmatch(shot["instanceSha256"]) and whole(shot["timeline"])
+        _whole_database(shot, tables)
+        need(_digest(shot["instanceSha256"]) and whole(shot["timeline"])
              and shot["inRecovery"] is False, "DB 기록의 서버 상태가 맞지 않음")
-        need(all(isinstance(shot[key], dict) and shot[key] for key in ("privileges", "authorisation")), "권한 기록이 없음")
     wanted = evidence.inside(evidence.facts["targetTime"])
     need(times["before"] <= wanted < times["after"] < times["target"] < times["still"], "목표 시점과 기록의 순서가 맞지 않음")
 
@@ -405,9 +432,10 @@ def operational(evidence: Evidence, site: Site, database: dict) -> dict:
     need(isinstance(checks, list) and len(checks) == len(SERVICE) and all(
         isinstance(row, dict) and set(row) == {"check", "status", "at"} for row in checks), "복원한 서비스의 확인 기록이 다름")
     need({str(row["check"]): row["status"] for row in checks} == SERVICE, "복원한 서비스가 정해진 답을 하지 않음")
-    ready = max(evidence.inside(row["at"]) for row in checks)
-    need(all(moment(row["at"]) > result["failedAt"] for row in checks), "장애 시각보다 먼저 확인한 서비스 기록")
-    rto = math.ceil((max(ready, result["restoredAt"]) - result["failedAt"]).total_seconds())
+    answered = [evidence.inside(row["at"]) for row in checks]
+    # The target's snapshot is taken once it is promoted and complete, so an earlier answer came from something else.
+    need(min(answered) > result["restoredAt"], "복원이 끝나기 전에 확인한 서비스 기록")
+    rto = math.ceil((max(answered) - result["failedAt"]).total_seconds())
     need(rto <= TARGET_RTO_SECONDS, "복구에 걸린 시간이 목표를 넘음")
     result["automatic"].update(rtoSeconds=rto, targetRtoSeconds=TARGET_RTO_SECONDS, objects=len(target),
                                objectBytes=sum(row["bytes"] for row in target.values()))
@@ -457,6 +485,50 @@ def judge(folder: Path | None, *, manifest: Path | None, site: Site | None, code
         results[item]["rawSha256"] = sha256(json.dumps(evidence.used, sort_keys=True)) if evidence else None
         results[item]["limits"] = LIMITS
     return results
+
+
+# ------------------------------------------------------------------ a result somebody hands over
+
+FACTS = {BROWSER: {"loginChecks", "nodes", "observedAt"},
+         JOURNEY: {"nodes", "runs", "developmentRun", "deploymentVotes", "recoveredOnAnotherNode"},
+         RECOVERY: {"rpoSeconds", "targetRpoSeconds", "tables", "rows", "targetTime", "recoveredTo"}}
+FACTS[OPERATIONAL] = FACTS[RECOVERY] | {"rtoSeconds", "targetRtoSeconds", "objects", "objectBytes"}
+#: What a second judgement of the same raw files must repeat exactly.
+REPEATED = ("status", "automatic", "human", "measuredFrom", "measuredTo", "rawFiles", "rawSha256", "limits")
+
+
+def well_formed(item: str, row: dict) -> bool:
+    """Whether a PASS has the parts this judge writes. Only ``confirmed`` says the raw files support it."""
+    try:
+        facts, person = row["automatic"], row["human"]
+        begun, ended = moment(row["measuredFrom"]), moment(row["measuredTo"])
+        need(set(facts) == FACTS[item] and row["limits"] == LIMITS and _digest(row["rawSha256"]), "")
+        need(whole(row["rawFiles"]) and row["rawFiles"] >= 1 and dt.timedelta() < ended - begun <= MAX_DURATION, "")
+        for key, value in facts.items():
+            if key in ("observedAt", "targetTime", "recoveredTo"):
+                need(moment(value) <= ended and (key == "recoveredTo" or begun <= moment(value)), "")
+            elif key in ("developmentRun", "recoveredOnAnotherNode"):
+                need(type(value) is bool, "")
+            else:
+                need(whole(value), "")
+        need(facts.get("nodes", 5) == facts.get("runs", 5) == 5 and facts.get("developmentRun", True) is True
+             and facts.get("deploymentVotes", 2) >= 2, "")
+        need(facts.get("rpoSeconds", 0) <= facts.get("targetRpoSeconds", TARGET_RPO_SECONDS) == TARGET_RPO_SECONDS, "")
+        need(facts.get("rtoSeconds", 0) <= facts.get("targetRtoSeconds", TARGET_RTO_SECONDS) == TARGET_RTO_SECONDS, "")
+        if item == BROWSER:
+            need(set(person) == {"confirmedBySha256", "confirmedAt"} and _digest(person["confirmedBySha256"])
+                 and moment(person["confirmedAt"]) >= moment(facts["observedAt"]), "")
+        else:
+            need(person is None, "")
+    except (Refused, KeyError, TypeError, AttributeError):
+        return False
+    return True
+
+
+def confirmed(item: str, row: dict, again: dict[str, dict]) -> bool:
+    """Whether judging the raw files and the operating database once more gave this same PASS."""
+    second = again.get(item)
+    return second is not None and second["status"] == "PASS" and all(key in row and row[key] == second.get(key) for key in REPEATED)
 
 
 # ------------------------------------------------------------------ the two read-only commands

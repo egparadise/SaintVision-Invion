@@ -87,6 +87,7 @@ ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 DEVICES, PERSON = "physical devices", "a person"
 ON_SITE = "PC3 / S12 인수 증거"
+NOT_REPEATED = "묶음은 PASS이지만 원자료로 다시 확인하지 못함"
 # The whole second line: what each field needs, and the only value that meets it. A value that a
 # test on GitHub can measure does not belong here, except once more for PC3; adding one needs a
 # change of this table, of the test that repeats it, and a new review.
@@ -375,11 +376,23 @@ def on_site_bundle(folder: Path | None, wanted: dict, sha: str) -> tuple[dict | 
         document = json.loads(raw)
         # The gate GitHub uses: complete items, their own sources, the collector of this tree, a clean checkout of this SHA.
         check(document, raw, expected_head=sha)
-    except (ShapeRefused, ValueError, AttributeError, KeyError, TypeError) as error:
-        return None, f"묶음을 받을 수 없음: {str(error)[:200]}"
+    except (ShapeRefused, OSError, ValueError, AttributeError, KeyError, TypeError):
+        # Its text can repeat what the file says. tools/check_s12_acceptance_shape.py shows it to whoever holds the file.
+        return None, "묶음의 형식, 커밋 또는 출처가 맞지 않음"
     if document["provenance"]["executor"].strip().lower() == "github-actions":
         return None, "GitHub에서 만든 묶음은 PC3를 재지 않음"
     return document, ""
+
+
+def unconfirmed(document: dict, again: dict | None) -> set[str]:
+    """Fields that say PASS for the operating site and were not repeated from its raw files.
+
+    A bundle is text that anybody can write. Its four on-site items count only when
+    ``tools/on_site_evidence.py`` reads the raw files and the operating database now and answers the same."""
+    from collect_s12_acceptance_evidence import on_site_evidence as site
+    held = {f"items.{name}.status" for name in site.ITEMS if document["items"][name]["status"] == "PASS"
+            and not site.confirmed(name, document["items"][name], again or {})}
+    return held | ({"verdict"} if held else set())
 
 
 def _newest(runs: list[dict], workflow: str, name: str) -> list[tuple[dict, dict]]:
@@ -417,7 +430,7 @@ def _log(folder: Path, job: dict) -> str | None:
     return path.read_text(encoding="utf-8", errors="replace") if path.is_file() and _hash(path) == job.get("logSha256") else None
 
 
-def judge(sha: str, folder: Path, policy: dict, on_site: Path | None = None) -> dict:
+def judge(sha: str, folder: Path, policy: dict, on_site: Path | None = None, again: dict | None = None) -> dict:
     try:
         saved = json.loads((folder / "runs.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -567,10 +580,12 @@ def judge(sha: str, folder: Path, policy: dict, on_site: Path | None = None) -> 
                     differs("unlisted", f"{entry['workflow']} / {path.name}", f"states {document['verdict']} and is not in the policy")
     if "onSite" in policy:
         document, absent = on_site_bundle(on_site, policy["onSite"], sha)
+        held = unconfirmed(document, again) if document else set()
         for row in policy["onSite"]["acceptance"]:
             value = field(document, row["field"]) if document else None
-            acceptance.append({"report": ON_SITE, "field": row["field"], "value": value if document else absent,
-                               "needs": row["needs"], "reason": row["reason"], "met": document is not None and same(value, row["accepted"][0])})
+            value = absent if document is None else NOT_REPEATED if row["field"] in held else value
+            acceptance.append({"report": ON_SITE, "field": row["field"], "value": value, "needs": row["needs"], "reason": row["reason"],
+                               "met": document is not None and row["field"] not in held and same(value, row["accepted"][0])})
     for run in chosen_runs.values():
         base = folder / "artifacts" / str(run["id"])
         paths = [path for _name, path in files[run["id"]]]
@@ -774,6 +789,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path)
     parser.add_argument("--policy", type=Path, default=POLICY)
     parser.add_argument("--on-site", type=Path, help="judge: folder with the S12 bundle written on PC3 for this SHA")
+    parser.add_argument("--on-site-evidence", type=Path, help="judge: the raw files behind that bundle (docs/on-site-evidence.md); "
+                        "without them its on-site items are held. Needs --release-manifest, --tenant and INV_READINESS_DSN")
+    parser.add_argument("--release-manifest", type=Path, help="judge: approved images of this SHA")
+    parser.add_argument("--tenant", default="", help="judge: tenant of the operating database; never written out")
     args = parser.parse_args(argv)
     try:
         policy = json.loads(args.policy.read_text(encoding="utf-8"))
@@ -793,7 +812,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "fetch":
             fetch(args.sha, args.out, policy)
             return 0
-        result = judge(args.sha, args.out, policy, args.on_site)
+        again = None
+        if args.on_site_evidence is not None:
+            from collect_s12_acceptance_evidence import judge_on_site
+            args.readiness_dsn_env, args.executor = "INV_READINESS_DSN", "release-verdict"
+            again = judge_on_site(args, args.sha)
+        result = judge(args.sha, args.out, policy, args.on_site, again)
     except (Unreadable, OSError, ValueError, KeyError) as error:
         print(f"release verdict could not be read: {type(error).__name__}: {error}", file=sys.stderr)
         return 2

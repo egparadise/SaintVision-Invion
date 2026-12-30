@@ -60,6 +60,7 @@ from collect_s12_acceptance_evidence import (  # noqa: E402
     EXIT_BY_VERDICT,
     EXTERNAL_ITEMS,
     ON_SITE_SOURCE,
+    on_site_evidence,
     overall_verdict,
     scope as status_scope,
 )
@@ -208,17 +209,19 @@ def _check_sources(items: dict) -> None:
 
 
 def _check_on_site(document: dict, items: dict, provenance: dict) -> None:
-    """Answered with raw files by the judge in this tree and never on a CI runner, or not at all."""
+    """Answered with raw files by the judge in this tree and never on a CI runner, or not at all.
+
+    The bundle does not hold the raw files, so a PASS is only checked for its form here.
+    ``collect_release_verdict.py`` counts it after judging the raw files again. The messages name
+    no value from the bundle: a hand-written one could hold an address or an account."""
     answered = sorted(name for name in ON_SITE if items[name]["status"] != "BLOCKED_EXTERNAL")
     for name in ON_SITE:
         item = items[name]
         wanted = ON_SITE_SOURCE if name in answered else None
         if item["status"] == "NOT_OBSERVED" or item.get("source") != wanted:
-            raise ShapeRefused(f"{name} is {item['status']} with source {item.get('source')!r}, expected {wanted!r}")
-        if item["status"] == "PASS" and not (
-                item.get("rawFiles") and re.fullmatch(r"[0-9a-f]{64}", str(item.get("rawSha256")))
-                and item.get("automatic") and item.get("limits")):
-            raise ShapeRefused(f"{name} passed without the digest of its raw files, its measurements or its limits")
+            raise ShapeRefused(f"{name} is {item['status']} and its source is not the one that status needs")
+        if item["status"] == "PASS" and not on_site_evidence.well_formed(name, item):
+            raise ShapeRefused(f"{name} passed without the period, measurements, confirmation, raw-file digest or limits its judge writes")
     if not answered:
         return
     if str(provenance.get("executor")).strip().lower() == "github-actions":
@@ -347,6 +350,7 @@ def check(
             status: sorted(name for name, value in counted.items() if value == status)
             for status in sorted(STATUSES)
         },
+        "onSiteNotRejudgedHere": sorted(name for name in ON_SITE if counted[name] == "PASS"),
         "ciDerived": {name: counted[name] for name in CI_DERIVED_CLAIM},
         "ciDerivedSources": {name: items[name].get("source") for name in CI_DERIVED_CLAIM},
         "collectorSha256": provenance.get("collectorSha256"),
