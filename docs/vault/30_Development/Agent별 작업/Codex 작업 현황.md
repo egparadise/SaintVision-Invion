@@ -1,15 +1,17 @@
 ---
 doc_id: "WORKBOARD-CODEX-001"
 title: "Codex 작업 현황"
-version: "1.0.350"
+version: "1.0.351"
 status: "review"
 author: "Codex"
-updated: "2026-11-04T17:21:44+09:00"
+updated: "2026-12-31T00:26:00+09:00"
 source_of_truth: "Git"
 active_card: "SUPERVISION-20261104 overall delivery supervision"
 active_card_status: "Train79 pre/post exact lanes passed; independent PG16 tool repair accepted with207 tests; next candidate hosted verification and bounded operations continue"
 active_card_next: "Validate candidate migration and Docs at exact head, land with a normal fast-forward and verify all lanes; finish reviewed attended renewal context while preserving OS/physical blockers"
 ---
+
+2026-12-31 · task_814b9b32359b · [[2026-12-31_Fleet5_overlap_handover_Codex|겹침 만료 복구 검증]]에서 정산과 네 대 첫 허가 승인을 확인했다. Codex가 새 신원 등록과 배정 재개를 검증 중이다.
 
 ## 2026-11-04 AC11 client 호환 후속과 운영 차단 분리
 
