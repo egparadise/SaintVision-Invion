@@ -98,6 +98,11 @@ def read_chain(conn, *, tenant, epoch, original_commit_sha256):
         FROM sv_transition.membership_withdrawals WHERE tenant=%s AND epoch=%s
         ORDER BY original_commit,generation FOR SHARE
         """, (tenant,epoch)).fetchall()
+    return verify_chain_rows(rows, tenant, epoch, original_commit_sha256)
+
+
+def verify_chain_rows(rows, tenant, epoch, original_commit_sha256):
+    """Verify every signed record from an ordered, transaction-locked membership read."""
     chain = []
     removed = {}
     original = None
