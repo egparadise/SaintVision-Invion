@@ -78,10 +78,6 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
   const effectiveProjectId = propProjectId || currentProjectId || '';
   const effectiveInitialModelId = propModelId || initialModelId || '';
   const effectiveInitialVersion = propVersion || initialVersion || '';
-  const effectiveCanRequest =
-    propCanRequest !== undefined
-      ? propCanRequest === true
-      : (currentUser as { canRequest?: boolean } | null | undefined)?.canRequest === true;
   const effectiveCanApprove =
     propCanApprove !== undefined
       ? propCanApprove === true
@@ -387,8 +383,8 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
   const relGenerationRef = useRef(0);
 
   useEffect(() => {
+    setProjectId(effectiveProjectId);
     if (effectiveProjectId) {
-      setProjectId(effectiveProjectId);
       setCommitmentProject(effectiveProjectId);
       setConformanceProjectId(effectiveProjectId);
       verifyAbortControllerRef.current?.abort();
@@ -1314,10 +1310,11 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
         {/* Tab Content: 0. Dataset Registration & Stored Model Commitment */}
         {activeTab === 'dataset-commitment' && (
           <DatasetAndStorageCommitmentPanel
+            key={JSON.stringify([currentUser?.id, effectiveProjectId])}
             projectId={projectId}
-            initialModelId={modelId}
-            initialVersion={version}
-            canRequest={effectiveCanRequest}
+            initialModelId={effectiveInitialModelId}
+            initialVersion={effectiveInitialVersion}
+            canRequest={propCanRequest ?? currentUser?.canRequest === true}
             canApprove={canApprove}
           />
         )}
