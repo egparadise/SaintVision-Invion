@@ -431,6 +431,8 @@ def test_worker_limits_resources_and_protected_roles_are_plan_gates() -> None:
                    "window": {"start": "2025-12-31T23:00:00Z", "end": "2026-01-01T23:00:00Z"}}},
     {"quiet24h": {"observed": True, "active": True, "runId": "fake-load",
                    "window": {"start": "2026-01-02T00:00:00Z", "end": "2026-01-03T00:00:00Z"}}},
+    {"quiet24h": {"observed": True, "active": True,
+                   "window": {"start": "2026-01-02T00:00:00Z", "end": "2026-01-03T00:00:00Z"}}},
 ])
 def test_health_memory_disk_and_quiet_guards_fail_closed(tmp_path: Path, override: dict) -> None:
     value = reduced_manifest()
@@ -498,7 +500,7 @@ def test_collector_below_target_has_distinct_cli_exit(tmp_path: Path, monkeypatc
 
 
 def test_evidence_below_target_is_not_relabelled_unmeasured(tmp_path: Path) -> None:
-    value = reduced_manifest()
+    value = manifest()
     adapter = FakeAdapter(value)
 
     def below(registration, observations):
@@ -507,6 +509,19 @@ def test_evidence_below_target_is_not_relabelled_unmeasured(tmp_path: Path) -> N
     result = execute_signed(value, adapter, tmp_path, collector=below)
     assert result["status"] == "BELOW_TARGET"
     assert result["reason"] == "EVIDENCE_WINDOW_BELOW_TARGET"
+    assert not adapter.cancel_calls
+
+
+def test_reduced_evidence_below_target_remains_unmeasured(tmp_path: Path) -> None:
+    value = reduced_manifest()
+    adapter = FakeAdapter(value)
+
+    def below(registration, observations):
+        return {"status": "BELOW_TARGET", "dataClass": "synthetic", "metrics": {}}
+
+    result = execute_signed(value, adapter, tmp_path, collector=below)
+    assert result["status"] == "UNMEASURED"
+    assert result["reason"] == "REQUEST_BUDGET_BELOW_TARGET"
     assert not adapter.cancel_calls
 
 

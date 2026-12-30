@@ -198,6 +198,8 @@ def validate_manifest(value: dict[str, Any]) -> tuple[dict[str, Any], Topology]:
     _window(windows["cancellation"], "windows.cancellation")
     _require(not _overlaps(windows["evidence"], windows["cancellation"]),
              "evidence and cancellation windows must not overlap")
+    _require(_time(windows["evidence"]["end"]) <= _time(windows["cancellation"]["start"]),
+             "evidence window must finish before the cancellation window starts")
     safety = _object(value.get("safety"), "safety")
     _positive(safety.get("pc3MinDiskFreeBytes"), "safety.pc3MinDiskFreeBytes")
     _positive(safety.get("pc3MinWalFreeBytes"), "safety.pc3MinWalFreeBytes")
@@ -373,7 +375,8 @@ def _health(manifest: dict[str, Any], value: Any, *, inventory: bool = False) ->
              "quiet observation state is unknown")
     if quiet["active"]:
         quiet_window = _window(quiet.get("window"), "quiet24h.window")
-        _require(quiet.get("runId") != manifest["runId"], "load and quiet observation runId must differ")
+        _require(isinstance(quiet.get("runId"), str) and quiet["runId"].strip()
+                 and quiet["runId"] != manifest["runId"], "load and quiet observation runId must differ and be known")
         for window in manifest["windows"].values():
             _require(not _overlaps(window, quiet_window), "load overlaps quiet 24h observation")
     if inventory:
@@ -683,13 +686,19 @@ def execute(value: dict[str, Any], *, adapter: LoadAdapter | None = None, collec
         if not budget["fullAcceptanceBudget"]:
             response["status"] = "UNMEASURED"
     except BaseException as error:
-        if isinstance(error, ExecutionBelowTarget):
+        if isinstance(error, ExecutionBelowTarget) and budget["fullAcceptanceBudget"]:
             response = {
                 "schemaVersion": RESULT_SCHEMA, "status": "BELOW_TARGET", "reason": str(error),
                 "topology": topology_json(topology), "placement": placement_reports,
                 "execution": {"placementWaves": len(placement_reports), **statistics},
                 "collectorResults": collector_results,
             }
+        elif isinstance(error, ExecutionBelowTarget):
+            response = _unmeasured(
+                topology, "REQUEST_BUDGET_BELOW_TARGET", placement=placement_reports,
+                execution={"placementWaves": len(placement_reports), **statistics},
+                collectorResults=collector_results,
+            )
         else:
             response = _unmeasured(
                 topology, "EXECUTION_INTERRUPTED" if interrupted else "EXECUTION_INCOMPLETE",
@@ -703,6 +712,7 @@ def execute(value: dict[str, Any], *, adapter: LoadAdapter | None = None, collec
             if response is not None and response.get("reason") == "CLEANUP_UNVERIFIED":
                 response["reason"] = "EXECUTION_INCOMPLETE"
         except BaseException as error:
+            cleanup = None
             if response is None:
                 response = _unmeasured(topology, "CLEANUP_FAILED")
             response["status"] = "UNMEASURED"

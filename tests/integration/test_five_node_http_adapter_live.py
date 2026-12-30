@@ -133,7 +133,7 @@ def test_one_synthetic_run_reaches_gateway_cancel_evidence_trace_and_collector_i
                                         (lease["resourceId"],)).fetchone()
             allocations.append({"nodeId": a.e.node, "kind": resource["kind"], "lease": lease})
         receipt = {
-            "receiptId": str(uuid4()), "claimId": a.command["claimId"], "commandId": a.command["commandId"],
+            "receiptId": str(uuid4()), "claimId": a.claim.claim["claimId"], "commandId": a.command["commandId"],
             "tenantId": a.e.tenant, "projectId": a.e.project, "runId": a.run["runId"], "nodeId": a.e.node,
             "recoveryEpoch": a.e.epoch, "planDigest": claim_row["plan_digest"], "containerId": "c" * 64,
             "stopped": True, "processStarted": True, "exitCode": -1, "reason": "cancelled",
