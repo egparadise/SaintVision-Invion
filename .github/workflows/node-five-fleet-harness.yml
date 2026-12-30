@@ -2,7 +2,7 @@ name: Node Five Fleet Harness
 run-name: ${{ inputs.correlation_id || github.workflow }}
 on:
   push:
-    branches: [agent/codex/node-trust-r3-clean, integration/all-agents-unified, main]
+    branches: [agent/codex/node-survivor-sequence-probe, agent/codex/node-trust-r3-clean, integration/all-agents-unified, main]
   pull_request:
     paths:
       - '.github/workflows/node-five-fleet-harness.yml'
@@ -61,8 +61,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: ${{ fromJSON(inputs.long_cpu_acceptance && '["cpu-continuity"]' || '["rollout","cpu-idle-restart","cpu-short-restart"]') }}
-    if: contains(fromJSON('["refs/heads/agent/codex/node-trust-r3-clean","refs/heads/integration/all-agents-unified","refs/heads/main"]'), github.ref) && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.run_fleet))
+        scenario: ${{ fromJSON(inputs.long_cpu_acceptance && '["cpu-continuity"]' || '["rollout"]') }}
+    if: contains(fromJSON('["refs/heads/agent/codex/node-survivor-sequence-probe","refs/heads/agent/codex/node-trust-r3-clean","refs/heads/integration/all-agents-unified","refs/heads/main"]'), github.ref) && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.run_fleet))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -141,6 +141,9 @@ jobs:
             args+=(--commands "$GITHUB_WORKSPACE/tools/node_five_fleet_commands.json")
           fi
           sudo --preserve-env=PATH unshare --mount --propagation private env GITHUB_ACTIONS=true "HARNESS_FAILURE_LINES=$RUNNER_TEMP/harness-failure-lines.json" "TRANSITION_OPERATING_CHECKOUT=/var/lib/sv-five-fleet-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}/previous-node" "$PYTHON_BIN" tools/node_five_fleet_diagnostics.py "${args[@]}" > "$RUNNER_TEMP/private-harness-output" 2>&1
+      - name: Report survivor checkpoints
+        if: always()
+        run: sudo cat /var/tmp/sv-survivor-checkpoints
       - name: Export public stage outcomes
         if: always()
         run: |

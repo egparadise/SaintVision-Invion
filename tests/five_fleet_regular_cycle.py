@@ -137,6 +137,10 @@ class RegularCycle:
             permits = nullcontext(lambda identity: [])
         else:
             permits = first_finalization_arguments(request, self, commits)
+        if request["command"] == "five-renew":
+            from five_fleet_survivor_probe import run
+            run(request,self,commits)
+            raise RuntimeError("survivor diagnostic finished before retirement")
         with permits as flags:
             for identity, root in self.workers.items():
                 node_bundle = self.bundle / "nodes" / identity
