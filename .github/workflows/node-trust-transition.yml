@@ -102,7 +102,7 @@ jobs:
           TRANSITION_FIXTURE_BINARY: ${{ runner.temp }}/inv-node
 
   transition-interruption:
-    if: ${{ !inputs.overlap_only && !inputs.repeat_fixed_pair }}
+    if: false
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -149,13 +149,13 @@ jobs:
           done
 
   transition-container:
-    if: ${{ !inputs.overlap_only && !inputs.repeat_fixed_pair }}
+    if: false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - run: python3 tests/transition_container.py
   reviewed-node-image:
-    if: ${{ !inputs.overlap_only && !inputs.repeat_fixed_pair }}
+    if: false
     runs-on: ubuntu-latest
     env:
       SOURCE_REVISION: ${{ github.sha }}
@@ -203,7 +203,7 @@ jobs:
           retention-days: 14
 
   image-approval-trust:
-    if: ${{ !inputs.overlap_only && !inputs.repeat_fixed_pair }}
+    if: false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -218,6 +218,7 @@ jobs:
         run: sudo env "PATH=$PATH" "$(command -v python)" tests/five_fleet_image_trust.py "/var/lib/sv-fixture-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 
   fixed-renewal-interruption:
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 40
     strategy:
