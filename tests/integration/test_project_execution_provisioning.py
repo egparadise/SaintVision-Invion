@@ -96,6 +96,35 @@ def test_storage_never_shrinks_below_what_is_used(op, storage):  # noqa: F811
     assert a.do(quota=700)["applied"] is True and state(a)[1] == [(700,)]
 
 
+def test_quota_rechecks_uploads_after_confirmation_and_holds_uncollected_parts(op, tmp_path):
+    from test_user_uploads import configure, begin as start_file, put
+    from test_storage_part_intents import Bucket
+    from inv.s3_object_store import S3Objects
+    from inv.snapshots import SnapshotStore
+    from hashlib import sha256
+
+    e = op.e
+    provider = S3Objects("test", "fixture", Bucket())
+    api = configure(e, tmp_path, provider, 100)
+    SnapshotStore(e.db, provider).begin(e.tenant, e.project, str(uuid4()), sha256(b"ab").hexdigest(), 2)
+    target = op.target(quota=4)
+    prior = op.check(target)
+    assert prior["observed"]["usedBytes"] == 2 and prior["confirm"]
+    url = api.root + "/uploads/" + start_file(api).json()["uploadId"]
+    assert refused(op.apply, target, prior["confirm"]) == ["QUOTA_BELOW_USE"]
+    assert state(op)[1:] == ([(100,)], 0)
+    assert put(api, url).status_code == 200
+    assert api.client.delete(url).status_code == 200
+    assert op.check(target)["observed"]["usedBytes"] == 5
+    uid = start_file(api, key="next").json()["uploadId"]
+    assert put(api, api.root + "/uploads/" + uid).status_code == 200
+    api.service.transition(api.user, e.project, uid)
+    assert op.check(target)["observed"]["usedBytes"] == 8
+    api.service.verify(api.user, e.project, uid)
+    assert op.check(target)["observed"]["usedBytes"] == 8
+    assert op.do(quota=8)["applied"] is True
+
+
 def test_a_node_is_released_and_assigned_again(op):
     a = op
     a.do(assign=a.e.node)

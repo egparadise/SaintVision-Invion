@@ -145,11 +145,25 @@ def _plan(conn, t, *, lock=False):
         budget = one("SELECT quota_bytes FROM inv.storage_budgets WHERE tenant_id=%s AND project_id=%s",
                      (tenant, project), "UPDATE" if lock else None)
         # Uploads add their bytes under the lock just taken.
-        used = int(one("SELECT coalesce(sum(size_bytes),0) FROM inv.storage_objects"
-                       " WHERE tenant_id=%s AND project_id=%s AND state<>'deleted'", (tenant, project))[0])
+        if any(one("""SELECT row_security_active('inv.storage_objects'),
+                   row_security_active('inv.user_uploads'),row_security_active('inv.user_upload_parts')""")):
+            if not any(code=="ACCOUNT_CANNOT_SEE" for code,_ in blockers):
+                blockers.append(("ACCOUNT_CANNOT_SEE", "Storage reservations are not fully visible."))
+            used = None
+        else:
+            used = int(one("SELECT coalesce(sum(size_bytes),0) FROM inv.storage_objects"
+                           " WHERE tenant_id=%s AND project_id=%s AND state<>'deleted'", (tenant, project))[0])
+            # Keep this predicate aligned with inv.user_uploads.held. The operator
+            # can see all tenants, so scope both the upload and its attempts.
+            used += int(one("""SELECT coalesce(sum(u.size_bytes),0) FROM inv.user_uploads u
+                WHERE u.tenant_id=%s AND u.project_id=%s AND
+                  (u.state IN ('uploading','verifying','ready') OR EXISTS (
+                    SELECT FROM inv.user_upload_parts p
+                    WHERE (p.tenant_id,p.project_id,p.upload_id)=(u.tenant_id,u.project_id,u.upload_id)
+                    AND p.phase<>'closed'))""", (tenant, project))[0])
         before["quotaBytes"], after["quotaBytes"] = budget and budget[0], t["quota"]
         work["usedBytes"] = used
-        if t["quota"] < used:
+        if used is not None and t["quota"] < used:
             blockers.append(("QUOTA_BELOW_USE", f"이미 {used}바이트를 쓰고 있어 그보다 작게 줄일 수 없습니다."))
     changes = [name for name in after if after[name] != before[name]]
     seen = json.dumps([t, before], sort_keys=True, separators=(",", ":"))
