@@ -52,6 +52,7 @@ import { countConnectedNodes, observedNode } from '@/shared/api/nodeObservation'
 import { assertDashboardIdentities, joinDashboardResources } from '@/shared/api/dashboardResources';
 import type { DashboardNodeResourceObservation } from '@/contracts/dashboard-resources';
 import { deriveEffectiveClusterTrust, fetchProjectNodeCertificates, isCurrentNodeCertificateObservation, nextNodeCertificateTransition } from '@/shared/api/nodeCertificateObservation';
+import { setSessionOwner } from '@/shared/api/sessionOwner';
 import { decideApproval, cancelKernelRun } from '@/shared/api/kernelMutations';
 import { getNodeResourceUsage } from '@/features/desktop/fabricControlApi';
 import type { ObservedNodeResourceUsage } from '@/contracts/kernel-observation';
@@ -116,6 +117,8 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
   const [actionError, setActionError] = useState<string | null>(null);
   const [nodeSimState, setNodeSimState] = useState<'normal' | 'loading' | 'empty' | 'error' | 'forbidden'>('normal');
   const [currentUser, setCurrentUser] = useState<{ id: string; name: string; role: string; tenantId?: string } | null>(null);
+  // Before any effect of a child reads what this browser kept for the account.
+  React.useLayoutEffect(() => setSessionOwner(currentUser), [currentUser]);
   const editorOwner = React.useRef<string | null>(null);
   React.useEffect(() => {
     if (!currentUser) return;

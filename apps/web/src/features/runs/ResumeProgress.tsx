@@ -1,14 +1,15 @@
 import { useEffect, useState } from 'react';
 import { currentResumption, enqueueWorkspaceResume, fetchWorkspaceResume } from '@/shared/api/workspaceResume';
-import { enqueueBinding, fetchBinding, releaseBinding } from '@/shared/api/businessResume';
+import { enqueueBinding, fetchBinding, releaseBinding, releaseUnboundLock } from '@/shared/api/businessResume';
 import { workspaceProblem } from '@/shared/api/workspaceProblem';
 import type { BusinessBindingView, WorkspaceResumptionView } from '../../../../../packages/contracts-ts/src';
 
-export function ResumeProgress({projectId, runId, version, refresh}: {
-  projectId: string; runId: string; version?: number; refresh?: () => void;
+export function ResumeProgress({projectId, runId, version, preparing, refresh}: {
+  projectId: string; runId: string; version?: number; preparing?: boolean; refresh?: () => void;
 }) {
   const [view, setView] = useState<WorkspaceResumptionView>();
   const [binding, setBinding] = useState<BusinessBindingView | null>(null);
+  const [ownLock, setOwnLock] = useState<{ lockId: string; runVersion: number; sourceAttempt: number } | null>(null);
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
   const [counter, setCounter] = useState(0);
@@ -22,6 +23,8 @@ export function ResumeProgress({projectId, runId, version, refresh}: {
         if (cursor.runId !== runId) throw new Error('실행 번호가 일치하지 않습니다.');
         const id = cursor.preparedResumeId || cursor.sourceResumeId;
         if (!alive) return;
+        setOwnLock(cursor.editLock
+          ? { lockId: cursor.editLock.lockId, runVersion: cursor.version, sourceAttempt: cursor.attempt } : null);
         if (!id) { setError(''); return; }
         const value = await fetchWorkspaceResume(projectId, runId, id);
         if (value.resumeId !== id || value.run.runId !== runId || value.workload.projectId !== projectId) {
@@ -40,7 +43,7 @@ export function ResumeProgress({projectId, runId, version, refresh}: {
     }
     void update();
     return () => { alive = false; clearTimeout(timer); };
-  }, [projectId, runId, version, counter]);
+  }, [projectId, runId, version, preparing, counter]);
   const enqueue = async () => {
     if (pending || !view) return;
     setPending(true);
@@ -61,7 +64,17 @@ export function ResumeProgress({projectId, runId, version, refresh}: {
     } catch (reason) { setError(workspaceProblem(reason, '편집 잠금을 풀었는지 확인하지 못했습니다. 상태를 다시 조회하세요.')); }
     finally { setPending(false); }
   };
-  if (!view && !error) return null;
+  const releaseOwn = async () => {
+    if (pending || !ownLock) return;
+    setPending(true);
+    try {
+      await releaseUnboundLock(ownLock.lockId, { projectId, runId, ...ownLock });
+      setOwnLock(null);
+      setError('');
+    } catch (reason) { setError(workspaceProblem(reason, '편집 잠금을 풀었는지 확인하지 못했습니다. 상태를 다시 조회하세요.')); }
+    finally { setPending(false); }
+  };
+  if (!view && !error && !ownLock) return null;
   return <section aria-label="재개 상태" data-testid="resume-progress">
     {view && <><p>재개 {view.resumeId} · 실행 {view.run.attempt}차 · {view.run.state}</p>
       <p>승인 {view.approval?.approvalId} · {view.approval?.status}</p>
@@ -73,6 +86,10 @@ export function ResumeProgress({projectId, runId, version, refresh}: {
           : '실행이 멈추고 자원이 반납되면 풀 수 있습니다.'}
       </p>}
     </>}
+    {ownLock && !preparing && <p data-testid="resume-unbound-lock">
+      재개 준비가 중간에 멈춰 내가 건 편집 잠금이 남아 있습니다. 재개 준비를 다시 누르면 이어서 진행하고, 파일을 더 고치려면 잠금을 푸세요.{' '}
+      <button disabled={pending} data-testid="resume-release-unbound-lock" onClick={releaseOwn}>편집 잠금 풀기</button>
+    </p>}
     {error && <p role="alert">{error}</p>}
     <button onClick={() => setCounter(n => n+1)}>재개 상태 다시 확인</button>
   </section>;

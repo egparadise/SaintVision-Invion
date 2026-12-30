@@ -1,5 +1,6 @@
 import { apiClient } from './client';
-import { rememberedOperation, submitBusinessResume } from './businessResume';
+import { refused, rememberedOperation, submitBusinessResume } from './businessResume';
+import { sessionOwner } from './sessionOwner';
 import { fetchWorkspaceStart } from './workspaceStart';
 import type {
   ApprovalView,
@@ -14,6 +15,8 @@ import type {
 } from '../../../../../packages/contracts-ts/src';
 
 export interface WorkspaceResumeOperation {
+  /** The account that made it; nobody else repeats it. */
+  owner?: string;
   projectId: string;
   runId: string;
   runVersion: number;
@@ -31,6 +34,8 @@ export interface WorkspaceResumeOperation {
   previousBindingId?: string;
   /** The checkout this attempt already has, for example from the editor. */
   existingCheckout?: boolean;
+  /** An edit lock this person already holds for the checkout, without a binding. */
+  heldLockId?: string;
   liveCheckpoint?: WorkspaceLiveCheckpoint;
   /** The server refused it and nothing is held; the next try must be a new request. */
   abandoned?: boolean;
@@ -67,16 +72,17 @@ export async function createWorkspaceResumeOperation(input: {
   delete workload.workspaceStart;
   delete workload.workspaceResume;
   const operation: WorkspaceResumeOperation = {
-    ...input, stepId, nextStepId: `resume-${uuid()}`, workload,
+    ...input, owner: sessionOwner() ?? undefined, stepId, nextStepId: `resume-${uuid()}`, workload,
     restoreId: uuid(), checkoutId: uuid(), resumeId: uuid(),
     prepareKey: `workspace-resume-prepare:${input.runId}:${uuid()}`,
     ...(source.liveCheckpoint && { liveCheckpoint: source.liveCheckpoint }),
   };
   // An attempt has one checkout. If the editor or an earlier try opened it, its files are the ones to continue with.
-  const opened = (await currentResumption(projectId, runId)).checkoutId;
+  const { checkoutId: opened, editLock } = await currentResumption(projectId, runId);
   if (opened) Object.assign(operation, { checkoutId: opened, existingCheckout: true });
   if (source.businessRun) {
     Object.assign(operation, { businessRun: true, previousBindingId: 'bindingId' in source ? source.bindingId : undefined });
+    if (editLock) Object.assign(operation, { checkoutId: editLock.checkoutId, existingCheckout: true, heldLockId: editLock.lockId });
   }
   return operation;
 }
@@ -101,6 +107,15 @@ export async function restoreWorkspaceCheckout(operation: WorkspaceResumeOperati
 
 export async function submitWorkspaceResume(operation: WorkspaceResumeOperation): Promise<PreparedResume> {
   if (operation.businessRun) return submitBusinessResume(operation, restoreWorkspaceCheckout);
+  try {
+    return await prepareOrdinaryResume(operation);
+  } catch (error) {
+    if (refused(error)) operation.abandoned = true;
+    throw error;
+  }
+}
+
+async function prepareOrdinaryResume(operation: WorkspaceResumeOperation): Promise<PreparedResume> {
   if (!operation.existingCheckout) await restoreWorkspaceCheckout(operation);
   const base = `/v1/projects/${encodeURIComponent(operation.projectId)}/runs/${encodeURIComponent(operation.runId)}`;
   const prepared = await apiClient<WorkspacePrepareResult>(`${base}/resume/prepare`, {
@@ -129,7 +144,7 @@ export async function fetchWorkspaceResume(
 }
 
 export function currentResumption(projectId: string, runId: string) {
-  return apiClient<{runId: string; attempt: number; version: number; sourceResumeId: string | null; preparedResumeId: string | null; checkoutId?: string | null}>(
+  return apiClient<{runId: string; attempt: number; version: number; sourceResumeId: string | null; preparedResumeId: string | null; checkoutId?: string | null; editLock?: {lockId: string; checkoutId: string} | null}>(
     `/v1/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}/resumptions/current`);
 }
 
@@ -137,7 +152,9 @@ export function currentResumption(projectId: string, runId: string) {
 export function isSameResume(
   operation: WorkspaceResumeOperation | null, input: Parameters<typeof createWorkspaceResumeOperation>[0],
 ): operation is WorkspaceResumeOperation {
-  return !!operation && !operation.abandoned && operation.projectId === input.projectId && operation.runId === input.runId &&
+  // What the browser kept decides for a business Run: its lock may have been released in the meantime.
+  if (operation?.businessRun && operation.owner && rememberedOperation(input)?.resumeId !== operation.resumeId) return false;
+  return !!operation && !operation.abandoned && operation.owner === (sessionOwner() ?? undefined) && operation.projectId === input.projectId && operation.runId === input.runId &&
     operation.runVersion === input.runVersion && operation.sourceAttempt === input.sourceAttempt;
 }
 
