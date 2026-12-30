@@ -24,6 +24,17 @@ GRANT SELECT (tenant_id,approval_id,decision,person_id) ON inv.containment_votes
 GRANT SELECT (tenant_id,node_id,version) ON inv.node_controls TO sv_transition_registration_reader;
 ALTER FUNCTION sv_transition.guard_registration() OWNER TO sv_transition_registration_reader;
 ALTER FUNCTION sv_transition.guard_truncate() OWNER TO sv_transition_registration_reader;
+GRANT SELECT (operation,node_id,channel_version,certificate_sha256,evidence_digest)
+    ON sv_transition.closed_node_steps TO sv_transition_registration_reader;
+GRANT SELECT (tenant_id,node_id,recovery_epoch,version,certificate_sha256,certificate_not_after,enabled)
+    ON inv.node_channels TO sv_transition_registration_reader;
+ALTER FUNCTION sv_transition.current_resume_close(uuid,text,uuid) OWNER TO sv_transition_registration_reader;
+ALTER FUNCTION sv_transition.lock_close_publication() OWNER TO sv_transition_registration_reader;
+ALTER FUNCTION sv_transition.bind_resume_request() OWNER TO sv_transition_registration_reader;
+ALTER FUNCTION sv_transition.verify_resume_vote() OWNER TO sv_transition_registration_reader;
+REVOKE ALL ON FUNCTION sv_transition.current_resume_close(uuid,text,uuid),
+    sv_transition.lock_close_publication(), sv_transition.bind_resume_request(),
+    sv_transition.verify_resume_vote() FROM PUBLIC;
 -- Fail closed if an existing role, PUBLIC grant or ownership would permit any mutation.
 DO $privileges$
 BEGIN

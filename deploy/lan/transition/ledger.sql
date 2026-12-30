@@ -88,7 +88,7 @@ CREATE TABLE sv_transition.closed_node_steps (
     certificate_sha256 text NOT NULL CHECK (certificate_sha256 ~ '^[0-9a-f]{64}$'),
     channel_version bigint NOT NULL CHECK (channel_version > 0),
     evidence_digest text NOT NULL CHECK (evidence_digest ~ '^[0-9a-f]{64}$'),
-    PRIMARY KEY (operation,node_id)
+    PRIMARY KEY (operation,node_id,channel_version)
 );
 CREATE TABLE sv_transition.successor_batches (
     kind text NOT NULL CHECK (kind IN ('closure','membership')),
