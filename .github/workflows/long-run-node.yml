@@ -4,6 +4,7 @@ on:
     branches:
       - agent/codex/long-run-node
       - agent/codex/long-run-candidate2
+      - agent/codex/candidate2-renewal-r2
 permissions:
   contents: read
 jobs:
