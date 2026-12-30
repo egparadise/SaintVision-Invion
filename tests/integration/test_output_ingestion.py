@@ -11,7 +11,7 @@ from inv.errors import DomainError
 from inv.output_ingestion import OutputIngestion, output_bytes
 from inv.snapshots import SnapshotStore, object_key
 from test_approvals import approval, count
-from test_node_runtime import node_runtime, active, container
+from test_node_runtime import node_runtime, active, container, assert_program_exit
 from test_node_delivery import remote
 from test_dispatch_node import prepare_queue
 from test_snapshots import storage
@@ -163,4 +163,5 @@ def test_output_overflow_is_a_failed_process_without_success_evidence(remote, st
     assert worker.once(a.e.tenant) == "stopped"
     assert a.e.runs.get(a.e.tenant, a.run["runId"])["state"] == "failed"
     assert count(a, "evidence") == 1 and active(a) == 0
+    assert_program_exit(a, a.command["commandId"], 122)
     assert failure(a)["result"] == "failed"

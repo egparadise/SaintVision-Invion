@@ -19,7 +19,7 @@ from inv.workspace_recovery import WorkspaceRecovery
 from inv.workspace_resume import WorkspaceResume
 from node_delivery_support import deliver_once_then_observe
 from test_approvals import approval, request, challenge, decide, dispatch, count
-from test_node_runtime import node_runtime, active, container
+from test_node_runtime import node_runtime, active, container, assert_program_exit
 from test_node_delivery import remote
 from test_dispatch_node import prepare_queue
 from test_tool_admission import gateway, inputs
@@ -335,6 +335,7 @@ def test_bad_node_workspace_cannot_be_success_or_checkpoint(remote, storage, tmp
     )
     assert a.e.runs.get(a.e.tenant, a.run["runId"])["state"] == "failed"
     assert active(a) == 0 and count(a, "result_completions") == 0
+    assert_program_exit(a, a.command["commandId"], 122)
     with pytest.raises(DomainError, match="RES-0004"):
         a.storage.restore(a.e.tenant, a.e.project, a.run["runId"], 2, "resumed-step")
 

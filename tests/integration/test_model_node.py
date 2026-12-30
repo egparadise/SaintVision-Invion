@@ -37,7 +37,7 @@ from saintvision.storage.readroot import ReadRoot
 from model_support import model_body
 from test_approvals import approval, request as request_approval, decide, challenge, dispatch, count
 from test_node_delivery import remote, start, policy
-from test_node_runtime import node_runtime, active, container
+from test_node_runtime import node_runtime, active, container, assert_program_exit
 from test_snapshots import storage
 from test_storage_commit import register_owner
 from test_workspace_start import first
@@ -415,6 +415,7 @@ def test_failed_model_retries_on_second_real_node_with_new_approval(model_node):
         == "stopped"
     )
     assert run(a)["state"] == "failed" and active(a) == 0
+    assert_program_exit(a, original_command, 7)
     a.daemon.terminate()
     a.daemon.communicate(timeout=12)
     with psycopg.connect(a.e.owner) as c:

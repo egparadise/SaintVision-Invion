@@ -34,7 +34,7 @@ from jwt_support import jwt_fixture
 from tools.studio_templates import AI, GENERAL
 from test_approvals import approval, count
 from test_node_delivery import remote, start
-from test_node_runtime import node_runtime, active, container
+from test_node_runtime import node_runtime, active, container, assert_program_exit
 from test_snapshots import storage
 from test_workspace_api import approve
 
@@ -484,6 +484,7 @@ def test_first_program_failure_has_no_success_evidence(first):
     )
     assert run(a)["state"] == "failed" and run(a)["attempt"] == 1
     assert active(a) == 0 and container(a) is None and count(a, "result_completions") == 0
+    assert_program_exit(a, a.enqueued["commandId"], 7)
     record(a, "failure")
 
 
