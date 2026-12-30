@@ -219,4 +219,4 @@ def test_committed_chain_and_unknown_work():
         assert current==("withdrawn",1,UUID(doc["authorization"]))
         assert db.execute("SELECT count(*) FROM inv.node_stop_receipts WHERE command_id=%s",(command,)).fetchone()==(0,)
         from pg_withdrawal_survivors import verify_survivors
-        verify_survivors(db, dsn, runtime_dsn, tenant, epoch, origin, versions, row)
+        verify_survivors(db, dsn, operator_dsn, runtime_dsn, tenant, epoch, origin, versions, row)
