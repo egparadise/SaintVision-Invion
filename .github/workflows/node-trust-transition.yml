@@ -6,6 +6,10 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      expiry_probe_only:
+        description: Compare actual heartbeats before expiry, after expiry and after signed recovery
+        type: boolean
+        default: false
       replacement_only:
         description: Run the five-host replacement including the full one-hour isolation interval
         type: boolean
@@ -32,7 +36,7 @@ permissions:
   contents: read
 jobs:
   transition-ledger:
-    if: ${{ !inputs.replacement_only && !inputs.survivor_only && !inputs.overlap_only && !inputs.repeat_fixed_pair }}
+    if: ${{ !inputs.expiry_probe_only && !inputs.replacement_only && !inputs.survivor_only && !inputs.overlap_only && !inputs.repeat_fixed_pair }}
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -103,7 +107,7 @@ jobs:
           TRANSITION_FIXTURE_BINARY: ${{ runner.temp }}/inv-node
 
   transition-interruption:
-    if: ${{ !inputs.replacement_only && !inputs.survivor_only && !inputs.overlap_only && !inputs.repeat_fixed_pair }}
+    if: ${{ !inputs.expiry_probe_only && !inputs.replacement_only && !inputs.survivor_only && !inputs.overlap_only && !inputs.repeat_fixed_pair }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -150,13 +154,13 @@ jobs:
           done
 
   transition-container:
-    if: ${{ !inputs.replacement_only && !inputs.survivor_only && !inputs.overlap_only && !inputs.repeat_fixed_pair }}
+    if: ${{ !inputs.expiry_probe_only && !inputs.replacement_only && !inputs.survivor_only && !inputs.overlap_only && !inputs.repeat_fixed_pair }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - run: python3 tests/transition_container.py
   reviewed-node-image:
-    if: ${{ !inputs.replacement_only && !inputs.survivor_only && !inputs.overlap_only && !inputs.repeat_fixed_pair }}
+    if: ${{ !inputs.expiry_probe_only && !inputs.replacement_only && !inputs.survivor_only && !inputs.overlap_only && !inputs.repeat_fixed_pair }}
     runs-on: ubuntu-latest
     env:
       SOURCE_REVISION: ${{ github.sha }}
@@ -204,7 +208,7 @@ jobs:
           retention-days: 14
 
   image-approval-trust:
-    if: ${{ !inputs.replacement_only && !inputs.survivor_only && !inputs.overlap_only && !inputs.repeat_fixed_pair }}
+    if: ${{ !inputs.expiry_probe_only && !inputs.replacement_only && !inputs.survivor_only && !inputs.overlap_only && !inputs.repeat_fixed_pair }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -223,7 +227,7 @@ jobs:
     timeout-minutes: ${{ inputs.replacement_only && 110 || 40 }}
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(inputs.replacement_only && '{"boundary":["replacement-sequence"]}' || inputs.survivor_only && '{"boundary":["survivor-release"]}' || inputs.overlap_only && '{"boundary":["overlap-publication"]}' || inputs.repeat_fixed_pair && '{"boundary":["issuer-two-hosts","write-before"],"sample":[1,2,3,4,5]}' || '{"boundary":["write-before","write-after","stopped","started","db-before","db-after","response-lost","issuer-two-hosts","overlap-publication"]}') }}
+      matrix: ${{ fromJSON(inputs.expiry_probe_only && '{"boundary":["expiry-probe"]}' || inputs.replacement_only && '{"boundary":["replacement-sequence"]}' || inputs.survivor_only && '{"boundary":["survivor-release"]}' || inputs.overlap_only && '{"boundary":["overlap-publication"]}' || inputs.repeat_fixed_pair && '{"boundary":["issuer-two-hosts","write-before"],"sample":[1,2,3,4,5]}' || '{"boundary":["write-before","write-after","stopped","started","db-before","db-after","response-lost","issuer-two-hosts","overlap-publication"]}') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -259,3 +263,6 @@ jobs:
             python tests/transition_failure_location.py "$RUNNER_TEMP/private-interruption.log"
             exit "$result"
           }
+          if test "$BOUNDARY" = expiry-probe || test "$BOUNDARY" = replacement-sequence; then
+            sudo cat /var/tmp/sv-survivor-checkpoints
+          fi

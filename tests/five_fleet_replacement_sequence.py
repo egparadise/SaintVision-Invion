@@ -102,9 +102,42 @@ def run(request, cycle, commits):
     assert end-datetime.now(timezone.utc)<timedelta(minutes=13)
     # The still-installed overlap policy stops accepting traffic at its deadline.
     # Record a genuine heartbeat while the two control certificates are accepted.
-    observer.poll(old)
-    record("authenticated-before-overlap-expiry")
+    peer=Scenario(request,"node1",cycle.bundle,cycle.output)
+    healthy=NodePrincipal(peer.tenant,peer.identity)
+    def challenge(device,principal,stage,*,expired=False):
+        authority=observer.channels.snapshot(principal,observation_only=True)
+        policy=(device.state/"peer-policy.json").read_bytes()
+        manifest=json.loads((device.bundle/"rotation.json").read_bytes())
+        current=json.loads(policy)
+        cp=x509.load_pem_x509_certificate((cycle.state/"control-cert.pem").read_bytes())
+        assert cp.fingerprint(hashes.SHA256()).hex() in current["clientFingerprints"]
+        assert cp.not_valid_after_utc>datetime.now(timezone.utc)
+        assert authority.certificate_sha256==manifest["nextNodeCertificateSHA256"]
+        assert inspect(device.name)["State"]["Running"]
+        expiry=datetime.fromisoformat(current["expiresAt"])
+        assert (expiry<=datetime.now(timezone.utc))==expired
+        if stage!="after-final":
+            assert expiry==end
+        else:
+            assert digest(policy)==manifest["finalPeerPolicySHA256"]
+        try:
+            observer.poll(principal)
+        except DomainError as exc:
+            if exc.code in ("NODE-0030","NODE-0032","NODE-0033","NODE-0050"):
+                record(stage+"-"+exc.code)
+            if not expired or exc.code!="NODE-0030":
+                raise
+        else:
+            assert not expired
+            record(stage+"-authenticated")
+        return authority,policy
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes
+    original=challenge(s,old,"node2-before")
+    other=challenge(peer,healthy,"node1-before")
     time.sleep(max(0,(end-datetime.now(timezone.utc)).total_seconds())+0.2)
+    assert challenge(s,old,"node2-expired",expired=True)==original
+    assert challenge(peer,healthy,"node1-expired",expired=True)==other
     with psycopg.connect(s.dsn) as db:
         heartbeat,=db.execute("SELECT heartbeat_at FROM inv.nodes WHERE tenant_id=%s AND node_id=%s",
                               (s.tenant,s.identity)).fetchone()
@@ -156,8 +189,15 @@ def run(request, cycle, commits):
             publish_json(path,proof)
             receipts.extend(["--finalized-receipt",path])
             target.verify_preserved()
-            observer.poll(NodePrincipal(s.tenant,node))
+            after,_=challenge(target,NodePrincipal(s.tenant,node),"after-final")
+            if slot=="node1":
+                assert after==other[0]
+                record("same-channel-final-policy-authenticated")
             record(slot+"-signed-recovery")
+    if request["extra"].get("expiryProbe"):
+        assert len(receipts)==8 and not inspect(s.name)["State"]["Running"]
+        record("expiry-probe-only-four-peers-complete")
+        return
     time.sleep(max(0,(first+timedelta(hours=1)-datetime.now(timezone.utc)).total_seconds())+0.2)
     last=isolated()
     s.worker_call("recover-final-publication",*late,reject=True)
