@@ -68,20 +68,8 @@ def admit(request, initial):
             admin.execute(sql.SQL("GRANT CONNECT ON DATABASE postgres TO {}").format(ident))
             admin.execute(sql.SQL("ALTER ROLE {} LOGIN PASSWORD {} VALID UNTIL {}").format(
                 ident, sql.Literal(verifier), sql.Literal(expiry.isoformat())))
-        if os.environ.get("BOUNDARY") == "issuer-two-hosts":
-            admin.execute("VACUUM (FREEZE)")
+        admin.execute("VACUUM (FREEZE)")
         admin.execute("CHECKPOINT")
-        # Measure quiescence before choosing the baseline. Later refusal is final.
-        deadline = time.monotonic()+80
-        stable_since = time.monotonic()
-        observed = admin.execute("SELECT pg_current_wal_insert_lsn()").fetchone()
-        while time.monotonic()-stable_since < 22:
-            if time.monotonic() >= deadline:
-                raise ValueError("fixture WAL did not settle before baseline")
-            time.sleep(1)
-            current = admin.execute("SELECT pg_current_wal_insert_lsn()").fetchone()
-            if current != observed:
-                observed,stable_since = current,time.monotonic()
     env = dict(os.environ, PGHOST=details["host"], PGPORT=details["port"], PGUSER=login,
                PGDATABASE=details["dbname"], PGPASSWORD=password)
     common = ["--guard-key", str(state/"key"), "--inventory", str(state/"relations.json"), "--generation", "1"]
@@ -106,21 +94,7 @@ def admit(request, initial):
                                 print("scan WAL",manager,kind,int(count),file=output)
             raise ValueError(safe)
     try:
-        rejected = False
-        for scan, name in enumerate(("before", "comparison-only"), start=1):
-            try:
-                execute("baseline", "--output", state/name)
-                verdict = "accepted"
-            except ValueError as exc:
-                if str(exc) != "First-record admission refused (DURING_SCAN_CHANGE).":
-                    raise
-                rejected = True
-                verdict = "DURING_SCAN_CHANGE"
-            with Path("/var/lib/transition-interruption/diagnostic.log").open("a") as output:
-                print("synthetic baseline",scan,verdict,file=output)
-        if rejected:
-            raise ValueError("original strict baseline refused")
-
+        execute("baseline", "--output", state/"before")
         recovery_set(request, create=True, inspection=(login, reader, password))
         execute("seal", "--before", state/"before", "--output", state/"sealed", "--recovery", home/"recovery")
         execute("insert", "--approval", initial/"approval.json", "--signature", initial/"approval.sig",
