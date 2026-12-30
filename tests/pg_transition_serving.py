@@ -172,9 +172,19 @@ def test_serving_transition(tmp_path,monkeypatch,request):
                                  ("peer-policy.json",rawjson(policy)),("node-key.pem",pilot.private_pem(key))):
                 (active/name).write_bytes(payload)
     pilot.save(state_path,state)
-    data=rawjson(batch)
-    (bundle/"batch.json").write_bytes(data)
-    doc["batch"]=digest(data)
+    from node_transition_pack import pack
+    material=tmp_path/"approved-public-material"
+    material.mkdir()
+    (material/"ca.pem").write_bytes(chain)
+    (material/"control-cert.pem").write_bytes(pilot.pem(newcp)+pilot.pem(issuer[1]))
+    for row in doc["nodes"].values():
+        nid=row["id"]
+        shutil.copyfile(bundle/"nodes"/nid/"node-cert.pem",material/(nid+".pem"))
+    draft=tmp_path/"draft"
+    draft.write_bytes(rawjson(doc))
+    bundle=tmp_path/"assembled"
+    pack(state_path,material,draft,bundle)
+    doc=json.loads((bundle/"unsigned-approval.json").read_bytes())
     approval=tmp_path/"approval"
     signature=tmp_path/"signature"
     approval.write_bytes(rawjson(doc)); signature.write_bytes(operator.sign(DOMAIN+approval.read_bytes()))
@@ -206,6 +216,12 @@ def test_serving_transition(tmp_path,monkeypatch,request):
                                         action=action,**options))
     run("begin")
     with pytest.raises(ValueError,match="consumed"): run("begin")
+    lockfile=state_path/"leaf-rotation.lock"
+    lockfile.write_text("unrelated lock")
+    with pytest.raises(ValueError,match="another writer"): run("prepare")
+    lockfile.unlink()
+    # Simulate an unlinked process that held the legacy lock path at exit.
+    lockfile.write_text("node-transition/v1 "+op+"\n")
     run("prepare")
     with psycopg.connect(dsn,autocommit=True) as other:
         with pytest.raises(psycopg.Error,match="reserved"):

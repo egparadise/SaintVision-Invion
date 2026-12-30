@@ -4,6 +4,9 @@ Install the ledger and registration guard separately. The trust directory, state
 and input bundle must be protected from other writers throughout execution.
 """
 import argparse
+from contextlib import contextmanager
+from functools import partial
+import tempfile
 import base64
 import hashlib
 import json
@@ -35,6 +38,33 @@ def secure(path):
         require(info.st_uid == 0 and not stat.S_ISLNK(info.st_mode) and not info.st_mode & 0o022,
                 "operator files require a root-owned protected path")
     return path
+
+
+@contextmanager
+def transition_lock(target, *, operation_id):
+    """Coexist with the product O_EXCL lock and recover only our exact abandoned lock."""
+    import fcntl
+    marker=("node-transition/v1 "+operation_id+"\n").encode("ascii")
+    descriptor,name=tempfile.mkstemp(dir=target.parent,prefix=".transition-lock-")
+    try:
+        with os.fdopen(descriptor,"wb") as pending:
+            pending.write(marker)
+            pending.flush()
+            os.fsync(pending.fileno())
+        try:
+            os.link(name,target)
+        except FileExistsError:
+            pass
+        with target.open("rb") as locked:
+            fcntl.flock(locked,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            require(not target.is_symlink() and os.path.samestat(os.fstat(locked.fileno()),target.stat())
+                    and locked.read(len(marker)+1)==marker,"another writer owns the state lock")
+            try:
+                yield
+            finally:
+                target.unlink()
+    finally:
+        os.unlink(name)
 
 
 def inventory(state_dir, state):
@@ -109,7 +139,7 @@ def enroll_reserved(conn, args, doc, issuer, state):
 def publish_reserved(args,doc,data):
     row=doc["enrollments"][args.slot]
     endpoint=urlsplit(row["endpoint"])
-    with pilot.exclusive_file(args.state/"leaf-rotation.lock"):
+    with transition_lock(args.state/"leaf-rotation.lock",operation_id=doc["operation"]):
         state=pilot.load(args.state)
         matching=[n for n in state["nodes"] if n["nodeId"]==row["id"]]
         if matching:
@@ -175,10 +205,10 @@ def execute(args):
                 reserve(conn,doc)
                 conn.execute("INSERT INTO sv_transition.preimages VALUES(%s,%s)",(doc["operation"],Jsonb(previous)))
                 return
-            shared = dict(state=args.state,bundle=bundle)
+            shared = dict(state=args.state,bundle=bundle,_transition_lock=partial(transition_lock,operation_id=doc["operation"]))
             if args.action=="prepare":
                 require(phase=="prepared","preparation phase closed")
-                with pilot.exclusive_file(args.state/"leaf-rotation.lock"):
+                with transition_lock(args.state/"leaf-rotation.lock",operation_id=doc["operation"]):
                     journal = pilot._load_batch_journal(args.state)
                     if journal and journal["batchDigest"]==doc["batch"]:
                         pilot._assert_batch_journal(journal,manifest_raw=batch_raw,manifest=batch,bundle=bundle)
