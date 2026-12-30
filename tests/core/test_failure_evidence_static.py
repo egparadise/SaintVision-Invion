@@ -13,7 +13,8 @@ from inv.build_governance import BUILD_ACTION
 from inv.contracts import validate_contract
 from inv.errors import DomainError
 from inv.outcomes import (
-    AFTER_START, BEFORE_EXECUTION, CLOSING, DECISIONS, NO_TRACE, RESERVED, Failure, approval_refusal, failure_id,
+    AFTER_START, BEFORE_EXECUTION, CLOSING, DECISIONS, LOST_EXECUTION, NO_TRACE, RENEWAL_AUTHORITY_LOST, RESERVED,
+    Failure, approval_refusal, failure_id,
     record_failure, refused, require_success_envelope,
 )
 
@@ -46,7 +47,7 @@ def test_one_place_changes_run_state_and_every_failed_transition_names_its_failu
                     and any(isinstance(v, ast.Constant) and v.value == "failed" for v in node.args)):
                 failed.append((path.name, any(k.arg == "failure" for k in node.keywords)))
     assert writers == ["runs.py"]
-    assert len(failed) == 7 and all(named for _file, named in failed)
+    assert len(failed) == 8 and all(named for _file, named in failed)
 
 
 def test_envelope_is_contract_valid_and_carries_only_digests():
@@ -82,6 +83,22 @@ def test_every_decision_is_listed_and_the_prefix_alone_tells_it_from_an_executio
     for action in ("before-execution.invented", "before-execution.", "containment.invented"):
         with pytest.raises(DomainError, match="VERIFY-0002"):
             record_failure(Connection(), TENANT, RUN, Failure("denied", action, "x", "x", "a" * 64, "b" * 64))
+
+
+def test_a_renewable_execution_that_was_lost_is_a_failure_and_only_lost_authority_is_a_decision():
+    assert RENEWAL_AUTHORITY_LOST in DECISIONS and RENEWAL_AUTHORITY_LOST not in CLOSING
+    assert not set(LOST_EXECUTION) & set(DECISIONS) and set(LOST_EXECUTION.values()) == {"failed"}
+    for action in LOST_EXECUTION:
+        conn = Connection()
+        record_failure(conn, TENANT, RUN, Failure("failed", action, "x", "x", "a" * 64, "b" * 64))
+        assert conn.calls[-1][1][5] is None
+        with pytest.raises(DomainError, match="VERIFY-0002"):
+            record_failure(Connection(), TENANT, RUN, Failure("denied", action, "x", "x", "a" * 64, "b" * 64))
+        with pytest.raises(DomainError, match="VERIFY-0002"):
+            require_success_envelope(Connection(), RUN, {"traceId": NO_TRACE, "action": action})
+    with pytest.raises(DomainError, match="VERIFY-0002"):
+        record_failure(
+            Connection(), TENANT, RUN, Failure("failed", "during-execution.other", "x", "x", "a" * 64, "b" * 64))
 
 
 @pytest.mark.parametrize("stored,given,new,sealed", [

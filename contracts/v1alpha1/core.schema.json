@@ -2930,11 +2930,37 @@
             }
           },
           "else": {
-            "properties": {
-              "containerId": {
-                "pattern": "^[0-9a-f]{64}$"
+            "anyOf": [
+              {
+                "properties": {
+                  "containerId": {
+                    "pattern": "^[0-9a-f]{64}$"
+                  }
+                }
+              },
+              {
+                "description": "Start never confirmed; only NodeStopReportV2 with stopCause unknown may carry it.",
+                "properties": {
+                  "reason": {
+                    "const": "recovered"
+                  },
+                  "containerId": {
+                    "const": ""
+                  },
+                  "processStarted": {
+                    "const": false
+                  },
+                  "exitCode": {
+                    "const": -1
+                  }
+                },
+                "not": {
+                  "required": [
+                    "output"
+                  ]
+                }
               }
-            }
+            ]
           }
         }
       ]
@@ -2958,7 +2984,21 @@
         "receipt",
         "cleanupPending"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "not": {
+        "properties": {
+          "receipt": {
+            "properties": {
+              "reason": {
+                "const": "recovered"
+              },
+              "containerId": {
+                "const": ""
+              }
+            }
+          }
+        }
+      }
     },
     "NodePeerPolicy": {
       "type": "object",
@@ -4420,6 +4460,89 @@
         "workload"
       ]
     },
+    "OperatorQuarantineReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "receiptId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "recordedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "approvalDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "previousStatus": {
+          "type": "string"
+        },
+        "nodeId": {
+          "$ref": "#/$defs/NodeId"
+        },
+        "reasonCode": {
+          "type": "string",
+          "enum": [
+            "maintenance",
+            "incident",
+            "operator_request"
+          ]
+        },
+        "evidence": {
+          "$ref": "#/$defs/OperatorQuarantineEvidence"
+        }
+      },
+      "required": [
+        "receiptId",
+        "recordedAt",
+        "approvalDigest",
+        "previousStatus",
+        "nodeId",
+        "reasonCode",
+        "evidence"
+      ]
+    },
+    "OperatorQuarantineEvidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "quarantine-before-revoke",
+            "already-revoked"
+          ]
+        },
+        "certificate": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "channelVersion": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "stoppedInterval": {
+          "type": "string",
+          "enum": [
+            "after-policy-replacement-without-floor",
+            "after-container-stop-without-floor"
+          ]
+        },
+        "revokedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "mode",
+        "certificate",
+        "channelVersion",
+        "stoppedInterval"
+      ]
+    },
     "ContainmentInput": {
       "type": "object",
       "additionalProperties": false,
@@ -4440,6 +4563,9 @@
         "approvalId": {
           "type": "string",
           "format": "uuid"
+        },
+        "quarantine": {
+          "$ref": "#/$defs/OperatorQuarantineEvidence"
         }
       },
       "required": [
@@ -4452,6 +4578,8 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "channelDisabled": {"type": "boolean"},
+        "operatorQuarantineReceipt": {"$ref": "#/$defs/OperatorQuarantineReceipt"},
         "nodeId": {
           "anyOf": [
             {
@@ -4530,7 +4658,8 @@
             "kill",
             "clear",
             "drain",
-            "resume"
+            "resume",
+            "quarantine"
           ]
         },
         "control": {
@@ -4539,6 +4668,9 @@
         "approvalId": {
           "type": "string",
           "format": "uuid"
+        },
+        "quarantineReceipt": {
+          "$ref": "#/$defs/OperatorQuarantineReceipt"
         }
       },
       "required": [
@@ -4558,7 +4690,8 @@
             "kill",
             "clear",
             "drain",
-            "resume"
+            "resume",
+            "quarantine"
           ]
         },
         "nodeId": {
@@ -4583,6 +4716,9 @@
             "incident",
             "operator_request"
           ]
+        },
+        "quarantine": {
+          "$ref": "#/$defs/OperatorQuarantineEvidence"
         }
       },
       "required": [
@@ -4632,7 +4768,8 @@
             "kill",
             "clear",
             "drain",
-            "resume"
+            "resume",
+            "quarantine"
           ]
         },
         "nodeId": {
@@ -4683,6 +4820,9 @@
         "requiredApprovals": {
           "type": "integer",
           "const": 2
+        },
+        "quarantine": {
+          "$ref": "#/$defs/OperatorQuarantineEvidence"
         }
       },
       "required": [
@@ -4780,6 +4920,13 @@
         },
         "targetNodeId": {
           "$ref": "#/$defs/NodeId"
+        },
+        "objective": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "pattern": "^[^\\s\\x00-\\x1F\\x7F-\\x9F](?:[^\\x00-\\x1F\\x7F-\\x9F]*[^\\s\\x00-\\x1F\\x7F-\\x9F])?$",
+          "description": "Why the work is run, on one line. Required exactly when start-readiness says objectiveRequired; stored in the business Workload and never logged."
         }
       },
       "required": [
@@ -4960,6 +5107,361 @@
         }
       }
     },
+    "LongRunGateNode": {
+      "description": "Running renewable executions on one Node.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "nodeId": {
+          "$ref": "#/$defs/NodeId"
+        },
+        "active": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "nodeId",
+        "active"
+      ]
+    },
+    "LongRunGateView": {
+      "description": "Read-only redeploy gate (ADR-101). Only inv-long-run-gate changes it.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "closed": {
+          "type": "boolean"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "confirmed": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How many executions an operator accepted may end; null when nobody did."
+        },
+        "active": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "lostContact": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "description": "Active executions whose last renewal ended without a stop receipt."
+        },
+        "latestTotalNotAfter": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "nodes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LongRunGateNode"
+          }
+        },
+        "observedAt": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "closed",
+        "version",
+        "confirmed",
+        "active",
+        "lostContact",
+        "latestTotalNotAfter",
+        "nodes",
+        "observedAt"
+      ]
+    },
+    "ExecutionNodeLimits": {
+      "description": "What the approval of a workload on this Node may ask for.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "nodeId": {
+          "$ref": "#/$defs/NodeId"
+        },
+        "maxTimeoutSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 93600,
+          "description": "Ceiling of WorkloadSpec.timeoutSeconds. A larger value is refused, never shortened."
+        },
+        "renewable": {
+          "type": "boolean",
+          "description": "The execution is renewed while it runs. The operator profile decides it, not the request."
+        }
+      },
+      "required": [
+        "nodeId",
+        "maxTimeoutSeconds",
+        "renewable"
+      ]
+    },
+    "ExecutionLimitsView": {
+      "description": "Operator-fixed limits of the Nodes this project may target.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "longRunsClosed": {
+          "type": "boolean",
+          "description": "New renewable executions wait for a redeploy."
+        },
+        "nodes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ExecutionNodeLimits"
+          }
+        },
+        "observedAt": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "projectId",
+        "longRunsClosed",
+        "nodes",
+        "observedAt"
+      ]
+    },
+    "WorkspaceStartProfile": {
+      "description": "The operator-approved profile the first execution must match exactly. The server checks it again at every step.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Version of the operator profile."
+        },
+        "nodeId": {
+          "$ref": "#/$defs/NodeId",
+          "description": "The only value start/prepare accepts as targetNodeId."
+        },
+        "imageDigests": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          },
+          "description": "Accepted WorkloadSpec.imageDigest values."
+        },
+        "commands": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "description": "Accepted first elements of WorkloadSpec.command: programs inside the image, never host paths."
+        },
+        "maxCpuMillis": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "maxMemoryBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "maxTimeoutSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "renewable": {
+          "type": "boolean",
+          "description": "The execution is renewed while it runs."
+        },
+        "maxSnapshotBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991,
+          "description": "Bound of the decoded snapshot document."
+        },
+        "maxContentBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991,
+          "description": "Bound of all file contents together."
+        }
+      },
+      "required": [
+        "name",
+        "nodeId",
+        "imageDigests",
+        "commands",
+        "maxCpuMillis",
+        "maxMemoryBytes",
+        "maxTimeoutSeconds",
+        "renewable",
+        "maxSnapshotBytes",
+        "maxContentBytes"
+      ]
+    },
+    "WorkspaceStartReadiness": {
+      "description": "Whether start/prepare may be requested now (ADR-104). It is not an execution approval: two approvals and every check of start/prepare and start/enqueue still follow, and may refuse.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "workspaceId": {
+          "$ref": "#/$defs/WorkspaceId"
+        },
+        "canPrepare": {
+          "type": "boolean",
+          "description": "True exactly when blockedBy is empty. The only value a screen enables its button with."
+        },
+        "scope": {
+          "type": "string",
+          "const": "prepare-request-only-not-execution-approval"
+        },
+        "blockedBy": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "execution_stopped",
+              "workspace_not_ready",
+              "node_not_in_project",
+              "node_unavailable",
+              "node_draining",
+              "long_runs_unsupported",
+              "long_runs_closed"
+            ]
+          }
+        },
+        "requiredApprovals": {
+          "type": "integer",
+          "const": 2
+        },
+        "objectiveRequired": {
+          "type": "boolean",
+          "description": "start/prepare needs an objective, which the business Workload stores."
+        },
+        "profile": {
+          "$ref": "#/$defs/WorkspaceStartProfile"
+        },
+        "observedAt": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "projectId",
+        "workspaceId",
+        "canPrepare",
+        "scope",
+        "blockedBy",
+        "requiredApprovals",
+        "objectiveRequired",
+        "profile",
+        "observedAt"
+      ]
+    },
+    "RunLongExecution": {
+      "description": "Contact with a renewable execution (ADR-101). Absent for every other execution.",
+      "type": "object",
+      "properties": {
+        "instanceId": {
+          "type": "string",
+          "format": "uuid",
+          "description": "Unchanged across Control Plane and Node restarts; a different value is a different execution."
+        },
+        "connectionState": {
+          "type": "string",
+          "enum": [
+            "starting",
+            "connected",
+            "lost",
+            "ended"
+          ],
+          "description": "Control Plane to Node only, never the browser connection. lost: no renewal is valid and no stop receipt arrived; the outcome is unknown."
+        },
+        "lastConfirmedAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "totalNotAfter": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "observedAt": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "Database time of this reading. Subtract it, not the browser clock, from totalNotAfter."
+        },
+        "stopCause": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "exited",
+                "total_limit",
+                "renewal_expired",
+                "cancelled",
+                "peer_revoked",
+                "recovered",
+                "not_started",
+                "unknown"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "instanceId",
+        "connectionState",
+        "lastConfirmedAt",
+        "totalNotAfter",
+        "stopCause",
+        "observedAt"
+      ],
+      "additionalProperties": false
+    },
     "RunResultView": {
       "type": "object",
       "additionalProperties": false,
@@ -4983,6 +5485,9 @@
         "resourceReleasePending"
       ],
       "properties": {
+        "longRun": {
+          "$ref": "#/$defs/RunLongExecution"
+        },
         "source": {
           "type": "string",
           "const": "execution-kernel"
@@ -7507,6 +8012,799 @@
           "$ref": "#/$defs/NodeCertificateTrustSummary"
         }
       }
+    },
+    "NodeStartPermitV2": {
+      "description": "Admission to start one execution. claim.notAfter bounds acceptance only; ExecutionRenewal carries the authority to keep running.",
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "integer",
+          "const": 2
+        },
+        "claim": {
+          "$ref": "#/$defs/ExecutionClaim"
+        },
+        "launch": {
+          "$ref": "#/$defs/SandboxLaunchSpec"
+        },
+        "allocations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NodeAllocation"
+          },
+          "minItems": 1,
+          "maxItems": 128
+        },
+        "instanceId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "leaseWindowSeconds": {
+          "type": "integer",
+          "minimum": 20,
+          "maximum": 50
+        },
+        "issuedAt": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "protocol",
+        "claim",
+        "launch",
+        "allocations",
+        "instanceId",
+        "leaseWindowSeconds",
+        "issuedAt"
+      ],
+      "additionalProperties": false
+    },
+    "SignedNodeStartPermitV2": {
+      "description": "Ed25519 over the domain SaintVision.NodeStartPermit.v2 NUL followed by the decoded payload bytes.",
+      "type": "object",
+      "properties": {
+        "payload": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1400000
+        },
+        "signature": {
+          "type": "string",
+          "minLength": 88,
+          "maxLength": 88
+        }
+      },
+      "required": [
+        "payload",
+        "signature"
+      ],
+      "additionalProperties": false
+    },
+    "ExecutionRenewal": {
+      "description": "Short authority for exactly one already admitted execution instance.",
+      "type": "object",
+      "properties": {
+        "tenantId": {
+          "$ref": "#/$defs/TenantId"
+        },
+        "nodeId": {
+          "$ref": "#/$defs/NodeId"
+        },
+        "recoveryEpoch": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "runId": {
+          "$ref": "#/$defs/RunId"
+        },
+        "commandId": {
+          "$ref": "#/$defs/CommandId"
+        },
+        "claimId": {
+          "$ref": "#/$defs/ClaimId"
+        },
+        "instanceId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "permitDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "issuedAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "notAfter": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "totalNotAfter": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "tenantId",
+        "nodeId",
+        "recoveryEpoch",
+        "runId",
+        "commandId",
+        "claimId",
+        "instanceId",
+        "permitDigest",
+        "sequence",
+        "issuedAt",
+        "notAfter",
+        "totalNotAfter"
+      ],
+      "additionalProperties": false
+    },
+    "SignedExecutionRenewal": {
+      "description": "Ed25519 by the renewal-only key over the domain SaintVision.ExecutionRenewal.v1 NUL followed by the decoded payload bytes.",
+      "type": "object",
+      "properties": {
+        "keyId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{16}$"
+        },
+        "payload": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "signature": {
+          "type": "string",
+          "minLength": 88,
+          "maxLength": 88
+        }
+      },
+      "required": [
+        "keyId",
+        "payload",
+        "signature"
+      ],
+      "additionalProperties": false
+    },
+    "ExecutionRef": {
+      "description": "Exact execution instance.",
+      "type": "object",
+      "properties": {
+        "commandId": {
+          "$ref": "#/$defs/CommandId"
+        },
+        "claimId": {
+          "$ref": "#/$defs/ClaimId"
+        },
+        "instanceId": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "required": [
+        "commandId",
+        "claimId",
+        "instanceId"
+      ],
+      "additionalProperties": false
+    },
+    "NodeStartRequestV2": {
+      "description": "Start admission together with renewal sequence 1.",
+      "type": "object",
+      "properties": {
+        "permit": {
+          "$ref": "#/$defs/SignedNodeStartPermitV2"
+        },
+        "renewal": {
+          "$ref": "#/$defs/SignedExecutionRenewal"
+        }
+      },
+      "required": [
+        "permit",
+        "renewal"
+      ],
+      "additionalProperties": false
+    },
+    "NodeRenewRequestV2": {
+      "description": "Independent renewals for one Node.",
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SignedExecutionRenewal"
+          },
+          "minItems": 1,
+          "maxItems": 16
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "NodeStatusRequestV2": {
+      "description": "Read-only observation; never stops or starts an execution.",
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ExecutionRef"
+          },
+          "minItems": 1,
+          "maxItems": 16
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "NodeCancelRequestV2": {
+      "description": "Idempotent stop. An unseen command becomes a durable tombstone.",
+      "type": "object",
+      "properties": {
+        "permit": {
+          "$ref": "#/$defs/SignedNodeStartPermitV2"
+        }
+      },
+      "required": [
+        "permit"
+      ],
+      "additionalProperties": false
+    },
+    "NodeExecutionStatusV2": {
+      "description": "Durable Node view. Only stopped is evidence of a physical stop.",
+      "type": "object",
+      "properties": {
+        "commandId": {
+          "$ref": "#/$defs/CommandId"
+        },
+        "claimId": {
+          "$ref": "#/$defs/ClaimId"
+        },
+        "instanceId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "unknown",
+            "accepted",
+            "running",
+            "stopping",
+            "unconfirmed",
+            "stopped"
+          ]
+        },
+        "containerId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "acceptedSequence": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "notAfter": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "observedAt": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "commandId",
+        "claimId",
+        "instanceId",
+        "state",
+        "containerId",
+        "acceptedSequence",
+        "notAfter",
+        "observedAt"
+      ],
+      "additionalProperties": false
+    },
+    "NodeStatusResultV2": {
+      "description": "Statuses in request order.",
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NodeExecutionStatusV2"
+          },
+          "minItems": 1,
+          "maxItems": 16
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "RenewalAck": {
+      "description": "accepted is reported only after PID 1 confirmed the sequence. notAfter is the deadline PID 1 now enforces.",
+      "type": "object",
+      "properties": {
+        "commandId": {
+          "$ref": "#/$defs/CommandId"
+        },
+        "instanceId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "result": {
+          "type": "string",
+          "enum": [
+            "accepted",
+            "duplicate",
+            "stale",
+            "rejected",
+            "terminal",
+            "unavailable"
+          ]
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "unknown",
+            "accepted",
+            "running",
+            "stopping",
+            "unconfirmed",
+            "stopped"
+          ]
+        },
+        "notAfter": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "commandId",
+        "instanceId",
+        "sequence",
+        "result",
+        "state",
+        "notAfter"
+      ],
+      "additionalProperties": false
+    },
+    "NodeRenewResultV2": {
+      "description": "Acknowledgements in request order.",
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RenewalAck"
+          },
+          "minItems": 1,
+          "maxItems": 16
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "NodeStopReportV2": {
+      "description": "The unchanged stop receipt plus the cause PID 1 or the Node journal proved.",
+      "type": "object",
+      "properties": {
+        "receipt": {
+          "$ref": "#/$defs/NodeStopReceipt"
+        },
+        "instanceId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "stopCause": {
+          "type": "string",
+          "enum": [
+            "exited",
+            "total_limit",
+            "renewal_expired",
+            "cancelled",
+            "peer_revoked",
+            "recovered",
+            "not_started",
+            "unknown"
+          ]
+        }
+      },
+      "required": [
+        "receipt",
+        "instanceId",
+        "stopCause"
+      ],
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "receipt": {
+            "properties": {
+              "reason": {
+                "const": "recovered"
+              },
+              "containerId": {
+                "const": ""
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "stopCause": {
+            "const": "unknown"
+          }
+        }
+      }
+    },
+    "NodeExecutionLimitsV2": {
+      "description": "Operator-fixed local ceilings.",
+      "type": "object",
+      "properties": {
+        "maxConcurrent": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
+        },
+        "maxCpuMillisPerExecution": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "totalCpuMillis": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "maxMemoryBytesPerExecution": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "totalMemoryBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "maxWallSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 93600
+        },
+        "maxLeaseWindowSeconds": {
+          "type": "integer",
+          "minimum": 20,
+          "maximum": 50
+        }
+      },
+      "required": [
+        "maxConcurrent",
+        "maxCpuMillisPerExecution",
+        "totalCpuMillis",
+        "maxMemoryBytesPerExecution",
+        "totalMemoryBytes",
+        "maxWallSeconds",
+        "maxLeaseWindowSeconds"
+      ],
+      "additionalProperties": false
+    },
+    "NodeExecutionLoadV2": {
+      "description": "Executions the Node still holds resources for.",
+      "type": "object",
+      "properties": {
+        "executions": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 64
+        },
+        "cpuMillis": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "memoryBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "executions",
+        "cpuMillis",
+        "memoryBytes"
+      ],
+      "additionalProperties": false
+    },
+    "NodeRenewalKeyV2": {
+      "description": "Trusted renewal key; revoked keys are never listed.",
+      "type": "object",
+      "properties": {
+        "keyId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{16}$"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "active",
+            "retiring"
+          ]
+        }
+      },
+      "required": [
+        "keyId",
+        "state"
+      ],
+      "additionalProperties": false
+    },
+    "NodeCapabilitiesV2": {
+      "description": "Authenticated protocol and limit observation. 404 from this path means protocol 1 only.",
+      "type": "object",
+      "properties": {
+        "nonce": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "tenantId": {
+          "$ref": "#/$defs/TenantId"
+        },
+        "nodeId": {
+          "$ref": "#/$defs/NodeId"
+        },
+        "recoveryEpoch": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "profileVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "observedAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "protocols": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2
+          },
+          "minItems": 1,
+          "maxItems": 2
+        },
+        "renewalKeys": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NodeRenewalKeyV2"
+          },
+          "minItems": 0,
+          "maxItems": 2
+        },
+        "limits": {
+          "$ref": "#/$defs/NodeExecutionLimitsV2"
+        },
+        "active": {
+          "$ref": "#/$defs/NodeExecutionLoadV2"
+        }
+      },
+      "required": [
+        "nonce",
+        "tenantId",
+        "nodeId",
+        "recoveryEpoch",
+        "profileVersion",
+        "observedAt",
+        "protocols",
+        "renewalKeys",
+        "limits",
+        "active"
+      ],
+      "additionalProperties": false
+    },
+    "NodeTerminalInputV2": {
+      "description": "Terminal frame bound to the instance in the start permit and to its current renewed deadline.",
+      "type": "object",
+      "properties": {
+        "permit": {
+          "$ref": "#/$defs/SignedNodeStartPermitV2"
+        },
+        "frame": {
+          "$ref": "#/$defs/TerminalFrameInput"
+        }
+      },
+      "required": [
+        "permit",
+        "frame"
+      ],
+      "additionalProperties": false
+    },
+    "SupervisorControlRequestV2": {
+      "description": "inv-node to PID 1. renewal is null exactly for status.",
+      "type": "object",
+      "properties": {
+        "nonce": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "operation": {
+          "type": "string",
+          "enum": [
+            "renew",
+            "status"
+          ]
+        },
+        "renewal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SignedExecutionRenewal"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "nonce",
+        "operation",
+        "renewal"
+      ],
+      "additionalProperties": false
+    },
+    "SupervisorControlResultV2": {
+      "description": "PID 1 to inv-node. result is ok for status.",
+      "type": "object",
+      "properties": {
+        "nonce": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "instanceId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "notAfter": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "running",
+            "terminal"
+          ]
+        },
+        "result": {
+          "type": "string",
+          "enum": [
+            "ok",
+            "accepted",
+            "duplicate",
+            "stale",
+            "rejected",
+            "terminal"
+          ]
+        }
+      },
+      "required": [
+        "nonce",
+        "instanceId",
+        "sequence",
+        "notAfter",
+        "state",
+        "result"
+      ],
+      "additionalProperties": false
+    },
+    "SupervisorExitV2": {
+      "description": "The only line PID 1 writes to container stderr, immediately before it exits.",
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "integer",
+          "const": 2
+        },
+        "commandId": {
+          "$ref": "#/$defs/CommandId"
+        },
+        "instanceId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "notAfter": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cause": {
+          "type": "string",
+          "enum": [
+            "exited",
+            "total_limit",
+            "renewal_expired",
+            "cancelled",
+            "supervisor_error"
+          ]
+        },
+        "childExitCode": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 255
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "version",
+        "commandId",
+        "instanceId",
+        "sequence",
+        "notAfter",
+        "cause",
+        "childExitCode"
+      ],
+      "additionalProperties": false
     }
   },
   "oneOf": [

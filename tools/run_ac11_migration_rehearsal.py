@@ -69,6 +69,7 @@ EXPECTED_LOSSY = {
     "0010_canonical_resource_units",
     "0025_workspace_tool_choice",
 }
+KEPT_HARDENING_REVISION = "0079_fixed_function_search_path"
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
 RUN_ID = re.compile(r"^[0-9]+$")
 
@@ -364,6 +365,22 @@ def _alembic_downgrade(admin_dsn: str, database: str, target: str) -> None:
         env=env,
         label=f"alembic downgrade {target}",
     )
+
+
+def kept_hardening_sql(revisions: Iterable[Revision]) -> str:
+    """The statements 0079's downgrade repeats, read from the migration without importing it."""
+    path = next(item.path for item in revisions if item.revision == KEPT_HARDENING_REVISION)
+    for node in ast.parse(path.read_text(encoding="utf-8")).body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id == "FIX_SEARCH_PATHS" for target in node.targets
+        ):
+            return ast.literal_eval(node.value)
+    raise RehearsalError("kept hardening statements are missing")
+
+
+def _apply_kept_hardening(admin_dsn: str, database: str, revisions: Iterable[Revision]) -> None:
+    with psycopg.connect(_db_conninfo(admin_dsn, database), autocommit=True) as conn:
+        conn.execute(kept_hardening_sql(revisions))
 
 
 def _write_fixture_alembic(root: Path, *, head_source: str) -> Path:
@@ -1062,6 +1079,9 @@ def run_rehearsal(
             downgrade_sentinel = _seed_sentinel(admin_dsn, candidate)
             _alembic_upgrade(admin_dsn, candidate, "head")
             _alembic_downgrade(admin_dsn, candidate, restore_barrier.revision)
+            # 0079 keeps the fixed function paths on downgrade. The reference takes the same
+            # statements so that everything else must still match exactly.
+            _apply_kept_hardening(admin_dsn, reference, ordered)
             validate_reversible_roundtrip(
                 catalog_fingerprint(admin_dsn, reference),
                 catalog_fingerprint(admin_dsn, candidate),

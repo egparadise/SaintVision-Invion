@@ -94,10 +94,12 @@
          _target(root, record)
          kill("before-install")
          legacy._atomic(root / "node-cert.pem", files["node-cert.pem"])
-@@ -182,23 +183,29 @@
+@@ -182,23 +183,31 @@
                  "installedNodeCertificateSHA256": manifest["nextNodeCertificateSHA256"],
                  "installedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"), "restartObserved": True,
                  **phase.binding(manifest), "prePeerFloor": record["prePeerFloor"], "postPeerFloor": post}
++        if not phase.changed_instance(record["prePeerFloor"],post):
++            raise ValueError("signed process instance did not change")
 +        installation_context = _target(root, record)
 +        fixed.verify_context(installation_context, manifest["nodeId"], manifest["tenantId"],
 +                             manifest["recoveryEpoch"], legacy._utc(body["installedAt"]))

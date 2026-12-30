@@ -12,13 +12,13 @@ from psycopg import sql
 WITHDRAWAL_OWNER = "sv_withdrawal_guard_owner"
 SQL_DIR = Path(__file__).resolve().parents[1] / "deploy/lan/transition"
 PINS = {
-    'approved_kill.sql': 'cf07d0cf57401de86f214eed61e907c43b0caa0f9b0a12511c998ab7048b0ee5',
-    "device_withdrawal.sql": "25ab315daa7518a9f9dd695582809f9070f55a2947252e41def0e63e22c48f78",
-    "node_overlap_attempts.sql": "b8407398e4f3a5bfc7a92189d118284b6b3c83f49f00137adec3a170e68e7007",
-    "ledger.sql": "af318d5a95233e7df34bc7a37a99e09382feab909980277d698fcaf262addc1d",
-    "registration_guard.sql": "77899b50c234b2ccadb657f09af9ab2fd12ad850d35550998b91633f4352ea06",
-    "device_resume_binding.sql": "cd25a877c3e3b592d45a435c1d69e72f35dc1e04b93b3ce9f8076784972d08d8",
-    "preserve_registration.sql": "790fcbfdd8f9ec15c0ea09eb89ee420af93aa78d66f2a65b705b8efd13245f75",
+    'approved_kill.sql': '02432a69c9556ac92b3962898a5cbfcf7221ae5f62d451851551266a9cbbdcd2',
+    "device_withdrawal.sql": "5eb60c452da9c98de7b7d25de689a0563780e8b27b8f72038ff5908498c5cdb2",
+    "node_overlap_attempts.sql": "4e8a7b2da865da46493865a8553d4fbbc37365aae19528c20119cd4ef9ab5c3d",
+    "ledger.sql": "4c06fe62bd5df7ebf13b91706acab6228e1b6467eb3733c2fa130566e13ecabf",
+    "registration_guard.sql": "6be026f0a185aa37b7b84a235fa3b87d78fd3d2ea38f6485187d5c0817249fe7",
+    "device_resume_binding.sql": "48289b221081ecf2acc227608b1c0bc0f9f49b398b0a0467887cd3d9edca4afb",
+    "preserve_registration.sql": "0c5b00c254f8636139d744dbda450ecb5009720def7dd455ec77fcf80635b094",
     "resume_guard_privileges.sql": "c25ab0caea759f23414279fc8d34bfc78f72da52d6c83f6e94076add14079c5a",
 }
 READER = "sv_transition_registration_reader"
@@ -163,7 +163,8 @@ def install_withdrawal(conn, operator):
         conn.execute(sql.SQL("CREATE ROLE {} NOLOGIN NOINHERIT").format(role))
     conn.execute(source("device_withdrawal.sql"))
     conn.execute(sql.SQL("GRANT USAGE ON SCHEMA inv,sv_transition TO {}").format(role))
-    for table in ("sv_transition.membership_withdrawals","sv_transition.withdrawal_releases",
+    for table in ("sv_transition.replacement_enrollments","sv_transition.replacement_readiness",
+                  "sv_transition.membership_withdrawals","sv_transition.withdrawal_releases",
                   "sv_transition.closed_node_steps","sv_transition.operations","inv.control_epoch",
                   "inv.containment_approvals","inv.containment_requests","inv.containment_votes",
                   "inv.node_channels","inv.nodes","inv.node_resource_snapshots","inv.resources","inv.tool_claims"):
@@ -176,7 +177,7 @@ def install_withdrawal(conn, operator):
         conn.execute(sql.SQL("ALTER FUNCTION sv_transition.{} OWNER TO {}").format(sql.SQL(function), role))
     login = sql.Identifier(operator)
     conn.execute(sql.SQL("GRANT EXECUTE ON FUNCTION sv_transition.withdrawal_now() TO {}").format(login))
-    conn.execute(sql.SQL("GRANT SELECT, INSERT ON sv_transition.membership_withdrawals, sv_transition.withdrawal_releases TO {}").format(login))
+    conn.execute(sql.SQL("GRANT SELECT, INSERT ON sv_transition.membership_withdrawals, sv_transition.withdrawal_releases, sv_transition.replacement_enrollments, sv_transition.replacement_readiness TO {}").format(login))
 
 
 # Private owner, routine and the exact rights its pinned body needs.
@@ -191,14 +192,14 @@ OVERLAP_OWNERS = (
         "SELECT,INSERT ON sv_transition.overlap_withdrawal_closures",
         "SELECT(tenant_id,kill_switch) ON inv.tenant_controls",
         "SELECT(tenant_id,node_id,status) ON inv.nodes",
-        "SELECT(tenant_id,node_id,enabled,recovery_epoch) ON inv.node_channels")),
+        "SELECT(tenant_id,node_id,enabled,recovery_epoch,version,certificate_sha256),UPDATE(lock_sentinel) ON inv.node_channels")),
     ("fleet", "overlap_lock_fleet(uuid,uuid)", (
         "USAGE ON SCHEMA inv",
         # FOR SHARE requires UPDATE on at least one column of each relation.
         "SELECT(singleton,epoch),UPDATE(singleton) ON inv.control_epoch",
         "SELECT(tenant_id),UPDATE(tenant_id) ON inv.tenant_controls",
         "SELECT(tenant_id,node_id,recovery_epoch,enabled,version,certificate_sha256,certificate_not_after),"
-        "UPDATE(node_id) ON inv.node_channels")),
+        "UPDATE(lock_sentinel) ON inv.node_channels")),
 )
 OVERLAP_OPERATOR = (
     "USAGE ON SCHEMA inv, sv_transition",
@@ -255,8 +256,6 @@ def install(conn, owner):
         from node_first_record_install import install as install_first_record
         install_kill_reader(conn, owner)
         install_withdrawal(conn, owner)
-        # Its read role inventories every application relation installed so far. The
-        # overlap block below needs that role and grants it the later relations itself.
         install_first_record(conn, owner)
         conn.execute(source("node_overlap_attempts.sql"))
         conn.execute(sql.SQL("GRANT SELECT ON sv_transition.overlap_withdrawal_closures TO {}").format(sql.Identifier(owner)))
@@ -266,6 +265,7 @@ def install(conn, owner):
         # Its existing backup contract includes every user table and sequence.
         reader = sql.Identifier("sv_cutover_read_" + str(db_oid))
         conn.execute(sql.SQL("GRANT SELECT ON sv_transition.membership_withdrawals,sv_transition.withdrawal_releases,"
+                             "sv_transition.replacement_enrollments,sv_transition.replacement_readiness,"
                              "sv_transition.overlap_attempts,sv_transition.overlap_withdrawal_closures TO {}").format(reader))
         conn.execute(sql.SQL("GRANT SELECT ON SEQUENCE sv_transition.withdrawal_clock_us,"
                              "sv_transition.overlap_clock_us TO {}").format(reader))
@@ -276,6 +276,8 @@ def install(conn, owner):
         database = conn.execute("SELECT pg_catalog.current_database()").fetchone()[0]
         conn.execute(sql.SQL("REVOKE CREATE ON DATABASE {} FROM {}").format(
             sql.Identifier(database), sql.Identifier(owner)))
+        # Supporting measure, as in migration 0079: a restored database starts with this right again.
+        conn.execute(sql.SQL("REVOKE TEMPORARY ON DATABASE {} FROM PUBLIC").format(sql.Identifier(database)))
         require(conn.execute("SELECT NOT pg_catalog.has_database_privilege(%s, current_database(), 'CREATE')",
                              (owner,)).fetchone() == (True,), "ledger owner retains database CREATE")
 

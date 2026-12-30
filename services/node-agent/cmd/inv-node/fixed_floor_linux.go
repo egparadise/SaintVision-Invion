@@ -100,9 +100,9 @@ func (v *fixedView) read(parent *os.File, name string, rule fixedFileRule) ([]by
 }
 
 type fixedObservation struct {
-	floor        node.PeerPolicyFloorObservation
-	process, exe string
-	cert, key    []byte
+	floor                  node.PeerPolicyFloorObservation
+	process, exe, instance string
+	cert, key              []byte
 }
 
 func checkFixedArgs(raw []byte, c node.Config, cpu map[string]string) error {
@@ -275,6 +275,10 @@ func (v *fixedView) observe(root, proc *os.File, c node.Config, generation int64
 	if err != nil {
 		return o, err
 	}
+	o.instance, err = node.ProcessInstanceSHA256(fmt.Sprintf("/proc/self/fd/%d", proc.Fd()))
+	if err != nil {
+		return o, err
+	}
 	o.process, o.exe, err = v.process(proc, c, cpu)
 	return o, err
 }
@@ -300,7 +304,7 @@ func observeFixedFloor(c node.Config, state, policy, cert, key, nonce string, pi
 	if err != nil {
 		return nil, err
 	}
-	receipt, err := transport.SignObservedPeerFloor(c, nonce, pid, o.cert, o.key, o.floor, o.process, o.exe)
+	receipt, err := transport.SignObservedPeerFloor(c, nonce, pid, o.cert, o.key, o.floor, o.process, o.exe, o.instance)
 	if err != nil {
 		return nil, err
 	}

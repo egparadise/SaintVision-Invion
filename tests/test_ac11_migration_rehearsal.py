@@ -43,7 +43,7 @@ def test_fixture_manifest_covers_graph_and_routes_all_ten_lossy_revisions_to_res
     assert {
         key
         for key in mapping
-        if key.startswith(("0047_", "0050_", "0053_", "0054_", "0055_", "0056_", "0057_", "0058_", "0059_", "0060_", "0061_", "0062_", "0063_", "0064_", "0072_", "0073_", "0074_"))
+        if key.startswith(("0047_", "0050_", "0053_", "0054_", "0055_", "0056_", "0057_", "0058_", "0059_", "0060_", "0061_", "0062_", "0063_", "0064_", "0072_", "0073_", "0074_", "0075_", "0076_", "0077_", "0078_", "0079_", "0080_"))
     } == {
         "0047_audit_events_isolation",
         "0050_dataset_digest_lookup",
@@ -62,6 +62,12 @@ def test_fixture_manifest_covers_graph_and_routes_all_ten_lossy_revisions_to_res
         "0072_slo_reader",
         "0073_failure_evidence",
         "0074_device_withdrawal",
+        "0075_long_running_executions",
+        "0076_node_renewal_fence",
+        "0077_operator_quarantine",
+        "0078_renewal_stop_proof",
+        "0079_fixed_function_search_path",
+        "0080_business_start_records",
     }
     # 0054 (W3 seam, #213): the downgrade refuses while any version is bound to
     # a measurement or any measurement row exists, and otherwise drops only
@@ -79,6 +85,13 @@ def test_fixture_manifest_covers_graph_and_routes_all_ten_lossy_revisions_to_res
     # column can never discard one.
     # 0072 keeps its nullable columns in place whenever they hold an observation, or
     # when the owner cannot see the rows, and drops them only when provably empty.
+    # 0074 refuses while a withdrawal is installed or recorded.
+    # 0075 refuses while any execution session exists and otherwise drops empty tables.
+    # 0076 refuses to drop populated renewal scopes, fences or checks.
+    # 0077 preserves recorded operator quarantine evidence.
+    # 0078 refuses while any stop event or bound container exists.
+    # 0080 drops one function and its rights; the business rows it recorded stay.
+    # 0079 stores nothing; its downgrade applies the same fixed function paths again.
     # 0063 likewise refuses while any immutable profile version carries an activation
     # budget; an empty authority extension can be removed without discarding data.
     assert all(
@@ -101,6 +114,12 @@ def test_fixture_manifest_covers_graph_and_routes_all_ten_lossy_revisions_to_res
             "0072_slo_reader",
             "0073_failure_evidence",
             "0074_device_withdrawal",
+            "0075_long_running_executions",
+            "0076_node_renewal_fence",
+            "0077_operator_quarantine",
+            "0078_renewal_stop_proof",
+            "0079_fixed_function_search_path",
+            "0080_business_start_records",
         )
     )
     ordered = chain()
@@ -116,7 +135,13 @@ def test_fixture_manifest_covers_graph_and_routes_all_ten_lossy_revisions_to_res
     assert [item.revision for item in ordered[last_irreversible + 1 :]] == [
         "0072_slo_reader",
         "0073_failure_evidence",
-        "0074_device_withdrawal"
+        "0074_device_withdrawal",
+        "0075_long_running_executions",
+        "0076_node_renewal_fence",
+        "0077_operator_quarantine",
+        "0078_renewal_stop_proof",
+        "0079_fixed_function_search_path",
+        "0080_business_start_records",
     ]
 
 

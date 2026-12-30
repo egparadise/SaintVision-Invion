@@ -994,13 +994,34 @@ type BusinessBindingView struct {
     Workload WorkloadSpec `json:"workload"`
 }
 
+type OperatorQuarantineReceipt struct {
+    ReceiptId string `json:"receiptId"`
+    RecordedAt string `json:"recordedAt"`
+    ApprovalDigest string `json:"approvalDigest"`
+    PreviousStatus string `json:"previousStatus"`
+    NodeId NodeId `json:"nodeId"`
+    ReasonCode string `json:"reasonCode"`
+    Evidence OperatorQuarantineEvidence `json:"evidence"`
+}
+
+type OperatorQuarantineEvidence struct {
+    Mode string `json:"mode"`
+    Certificate string `json:"certificate"`
+    ChannelVersion int64 `json:"channelVersion"`
+    StoppedInterval string `json:"stoppedInterval"`
+    RevokedAt *string `json:"revokedAt,omitempty"`
+}
+
 type ContainmentInput struct {
     ExpectedVersion int64 `json:"expectedVersion"`
     ReasonCode string `json:"reasonCode"`
     ApprovalId string `json:"approvalId"`
+    Quarantine *OperatorQuarantineEvidence `json:"quarantine,omitempty"`
 }
 
 type ContainmentView struct {
+    ChannelDisabled *bool `json:"channelDisabled,omitempty"`
+    OperatorQuarantineReceipt *OperatorQuarantineReceipt `json:"operatorQuarantineReceipt,omitempty"`
     NodeId *NodeId `json:"nodeId"`
     Version int64 `json:"version"`
     KillSwitchActive bool `json:"killSwitchActive"`
@@ -1016,6 +1037,7 @@ type ContainmentResult struct {
     Operation string `json:"operation"`
     Control ContainmentView `json:"control"`
     ApprovalId string `json:"approvalId"`
+    QuarantineReceipt *OperatorQuarantineReceipt `json:"quarantineReceipt,omitempty"`
 }
 
 type ContainmentProposalInput struct {
@@ -1023,6 +1045,7 @@ type ContainmentProposalInput struct {
     NodeId *NodeId `json:"nodeId"`
     ExpectedVersion int64 `json:"expectedVersion"`
     ReasonCode string `json:"reasonCode"`
+    Quarantine *OperatorQuarantineEvidence `json:"quarantine,omitempty"`
 }
 
 type ContainmentDecisionInput struct {
@@ -1042,6 +1065,7 @@ type ContainmentApprovalView struct {
     Status string `json:"status"`
     ExpiresAt string `json:"expiresAt"`
     RequiredApprovals int64 `json:"requiredApprovals"`
+    Quarantine *OperatorQuarantineEvidence `json:"quarantine,omitempty"`
 }
 
 type WorkspaceStartRef struct {
@@ -1063,6 +1087,7 @@ type WorkspaceStartPrepareInput struct {
     StartId string `json:"startId"`
     SnapshotBase64 string `json:"snapshotBase64"`
     TargetNodeId NodeId `json:"targetNodeId"`
+    Objective *string `json:"objective,omitempty"`
 }
 
 type WorkspaceStartPrepareResult struct {
@@ -1107,7 +1132,71 @@ type ResultStopReceipt struct {
     FinishedAt Timestamp `json:"finishedAt"`
 }
 
+type LongRunGateNode struct {
+    NodeId NodeId `json:"nodeId"`
+    Active int64 `json:"active"`
+}
+
+type LongRunGateView struct {
+    Closed bool `json:"closed"`
+    Version int64 `json:"version"`
+    Confirmed *int64 `json:"confirmed"`
+    Active int64 `json:"active"`
+    LostContact int64 `json:"lostContact"`
+    LatestTotalNotAfter *Timestamp `json:"latestTotalNotAfter"`
+    Nodes []LongRunGateNode `json:"nodes"`
+    ObservedAt Timestamp `json:"observedAt"`
+}
+
+type ExecutionNodeLimits struct {
+    NodeId NodeId `json:"nodeId"`
+    MaxTimeoutSeconds int64 `json:"maxTimeoutSeconds"`
+    Renewable bool `json:"renewable"`
+}
+
+type ExecutionLimitsView struct {
+    ProjectId ProjectId `json:"projectId"`
+    LongRunsClosed bool `json:"longRunsClosed"`
+    Nodes []ExecutionNodeLimits `json:"nodes"`
+    ObservedAt Timestamp `json:"observedAt"`
+}
+
+type WorkspaceStartProfile struct {
+    Name string `json:"name"`
+    NodeId NodeId `json:"nodeId"`
+    ImageDigests []string `json:"imageDigests"`
+    Commands []string `json:"commands"`
+    MaxCpuMillis int64 `json:"maxCpuMillis"`
+    MaxMemoryBytes int64 `json:"maxMemoryBytes"`
+    MaxTimeoutSeconds int64 `json:"maxTimeoutSeconds"`
+    Renewable bool `json:"renewable"`
+    MaxSnapshotBytes int64 `json:"maxSnapshotBytes"`
+    MaxContentBytes int64 `json:"maxContentBytes"`
+}
+
+type WorkspaceStartReadiness struct {
+    ProjectId ProjectId `json:"projectId"`
+    WorkspaceId WorkspaceId `json:"workspaceId"`
+    CanPrepare bool `json:"canPrepare"`
+    Scope string `json:"scope"`
+    BlockedBy []string `json:"blockedBy"`
+    RequiredApprovals int64 `json:"requiredApprovals"`
+    ObjectiveRequired bool `json:"objectiveRequired"`
+    Profile WorkspaceStartProfile `json:"profile"`
+    ObservedAt Timestamp `json:"observedAt"`
+}
+
+type RunLongExecution struct {
+    InstanceId string `json:"instanceId"`
+    ConnectionState string `json:"connectionState"`
+    LastConfirmedAt *Timestamp `json:"lastConfirmedAt"`
+    TotalNotAfter *Timestamp `json:"totalNotAfter"`
+    ObservedAt Timestamp `json:"observedAt"`
+    StopCause *string `json:"stopCause"`
+}
+
 type RunResultView struct {
+    LongRun *RunLongExecution `json:"longRun,omitempty"`
     Source string `json:"source"`
     RunId RunId `json:"runId"`
     ProjectId ProjectId `json:"projectId"`
@@ -1598,4 +1687,161 @@ type ProjectNodeCertificateObservationResponse struct {
     Complete bool `json:"complete"`
     Items []NodeCertificateObservation `json:"items"`
     Trust NodeCertificateTrustSummary `json:"trust"`
+}
+
+type NodeStartPermitV2 struct {
+    Protocol int64 `json:"protocol"`
+    Claim ExecutionClaim `json:"claim"`
+    Launch SandboxLaunchSpec `json:"launch"`
+    Allocations []NodeAllocation `json:"allocations"`
+    InstanceId string `json:"instanceId"`
+    LeaseWindowSeconds int64 `json:"leaseWindowSeconds"`
+    IssuedAt Timestamp `json:"issuedAt"`
+}
+
+type SignedNodeStartPermitV2 struct {
+    Payload string `json:"payload"`
+    Signature string `json:"signature"`
+}
+
+type ExecutionRenewal struct {
+    TenantId TenantId `json:"tenantId"`
+    NodeId NodeId `json:"nodeId"`
+    RecoveryEpoch string `json:"recoveryEpoch"`
+    RunId RunId `json:"runId"`
+    CommandId CommandId `json:"commandId"`
+    ClaimId ClaimId `json:"claimId"`
+    InstanceId string `json:"instanceId"`
+    PermitDigest string `json:"permitDigest"`
+    Sequence int64 `json:"sequence"`
+    IssuedAt Timestamp `json:"issuedAt"`
+    NotAfter Timestamp `json:"notAfter"`
+    TotalNotAfter Timestamp `json:"totalNotAfter"`
+}
+
+type SignedExecutionRenewal struct {
+    KeyId string `json:"keyId"`
+    Payload string `json:"payload"`
+    Signature string `json:"signature"`
+}
+
+type ExecutionRef struct {
+    CommandId CommandId `json:"commandId"`
+    ClaimId ClaimId `json:"claimId"`
+    InstanceId string `json:"instanceId"`
+}
+
+type NodeStartRequestV2 struct {
+    Permit SignedNodeStartPermitV2 `json:"permit"`
+    Renewal SignedExecutionRenewal `json:"renewal"`
+}
+
+type NodeRenewRequestV2 struct {
+    Items []SignedExecutionRenewal `json:"items"`
+}
+
+type NodeStatusRequestV2 struct {
+    Items []ExecutionRef `json:"items"`
+}
+
+type NodeCancelRequestV2 struct {
+    Permit SignedNodeStartPermitV2 `json:"permit"`
+}
+
+type NodeExecutionStatusV2 struct {
+    CommandId CommandId `json:"commandId"`
+    ClaimId ClaimId `json:"claimId"`
+    InstanceId string `json:"instanceId"`
+    State string `json:"state"`
+    ContainerId *string `json:"containerId"`
+    AcceptedSequence int64 `json:"acceptedSequence"`
+    NotAfter *Timestamp `json:"notAfter"`
+    ObservedAt Timestamp `json:"observedAt"`
+}
+
+type NodeStatusResultV2 struct {
+    Items []NodeExecutionStatusV2 `json:"items"`
+}
+
+type RenewalAck struct {
+    CommandId CommandId `json:"commandId"`
+    InstanceId string `json:"instanceId"`
+    Sequence int64 `json:"sequence"`
+    Result string `json:"result"`
+    State string `json:"state"`
+    NotAfter *Timestamp `json:"notAfter"`
+}
+
+type NodeRenewResultV2 struct {
+    Items []RenewalAck `json:"items"`
+}
+
+type NodeStopReportV2 struct {
+    Receipt NodeStopReceipt `json:"receipt"`
+    InstanceId string `json:"instanceId"`
+    StopCause string `json:"stopCause"`
+}
+
+type NodeExecutionLimitsV2 struct {
+    MaxConcurrent int64 `json:"maxConcurrent"`
+    MaxCpuMillisPerExecution int64 `json:"maxCpuMillisPerExecution"`
+    TotalCpuMillis int64 `json:"totalCpuMillis"`
+    MaxMemoryBytesPerExecution int64 `json:"maxMemoryBytesPerExecution"`
+    TotalMemoryBytes int64 `json:"totalMemoryBytes"`
+    MaxWallSeconds int64 `json:"maxWallSeconds"`
+    MaxLeaseWindowSeconds int64 `json:"maxLeaseWindowSeconds"`
+}
+
+type NodeExecutionLoadV2 struct {
+    Executions int64 `json:"executions"`
+    CpuMillis int64 `json:"cpuMillis"`
+    MemoryBytes int64 `json:"memoryBytes"`
+}
+
+type NodeRenewalKeyV2 struct {
+    KeyId string `json:"keyId"`
+    State string `json:"state"`
+}
+
+type NodeCapabilitiesV2 struct {
+    Nonce string `json:"nonce"`
+    TenantId TenantId `json:"tenantId"`
+    NodeId NodeId `json:"nodeId"`
+    RecoveryEpoch string `json:"recoveryEpoch"`
+    ProfileVersion string `json:"profileVersion"`
+    ObservedAt Timestamp `json:"observedAt"`
+    Protocols []int64 `json:"protocols"`
+    RenewalKeys []NodeRenewalKeyV2 `json:"renewalKeys"`
+    Limits NodeExecutionLimitsV2 `json:"limits"`
+    Active NodeExecutionLoadV2 `json:"active"`
+}
+
+type NodeTerminalInputV2 struct {
+    Permit SignedNodeStartPermitV2 `json:"permit"`
+    Frame TerminalFrameInput `json:"frame"`
+}
+
+type SupervisorControlRequestV2 struct {
+    Nonce string `json:"nonce"`
+    Operation string `json:"operation"`
+    Renewal *SignedExecutionRenewal `json:"renewal"`
+}
+
+type SupervisorControlResultV2 struct {
+    Nonce string `json:"nonce"`
+    InstanceId string `json:"instanceId"`
+    Sequence int64 `json:"sequence"`
+    NotAfter *Timestamp `json:"notAfter"`
+    State string `json:"state"`
+    Result string `json:"result"`
+}
+
+type SupervisorExitV2 struct {
+    Version int64 `json:"version"`
+    CommandId CommandId `json:"commandId"`
+    InstanceId string `json:"instanceId"`
+    Sequence int64 `json:"sequence"`
+    NotAfter *Timestamp `json:"notAfter"`
+    Cause string `json:"cause"`
+    ChildExitCode *int64 `json:"childExitCode"`
 }

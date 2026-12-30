@@ -7,6 +7,7 @@ logging. SIGTERM waits for the existing bounded mTLS calls, without re-execution
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import os
+from pathlib import Path
 import signal
 from threading import Event
 from uuid import UUID
@@ -15,9 +16,14 @@ from .build_execution import PRODUCT_ENABLE_SETTING, PRODUCT_ENABLE_VALUE
 from .db import Database
 from .dispatch import DeliveryWorker
 from .identity import strict_object, trusted_file
-from .node_transport import NodeDelivery, NodeTLSClient
+from .long_runs import RenewalWorker
+from .node_transport import NodeDelivery, NodeTLSClient, private_key
+from .sessions import RenewalAuthority
 
-WORKER_KEYS = frozenset({"tenantId", "tls", "outputRoot", "buildExecution"})
+WORKER_KEYS = frozenset({"tenantId", "tls", "outputRoot", "buildExecution", "renewal", "lanes"})
+RENEWAL_KEYS = frozenset({"keyFiles", "policyVersions", "profileVersions"})
+#: Thread counts: (default, ceiling).  Control lanes only cancel.
+LANES = {"execution": (2, 16), "control": (5, 32)}
 TLS_KEYS = frozenset({"ca_file", "certificate_file", "key_file", "timeout"})
 BUILD_EXECUTION_KEYS = frozenset(
     {
@@ -72,7 +78,46 @@ def validated_worker_configuration(value):
             raise ValueError("Exact build execution configuration required")
         if type(build["providerRecoveryEpoch"]) is not int or build["providerRecoveryEpoch"] < 1:
             raise ValueError("Measured provider recovery epoch required")
+    if "renewal" in config:
+        renewal = config["renewal"]
+        if (
+            not isinstance(renewal, dict)
+            or set(renewal) != RENEWAL_KEYS
+            or any(
+                not isinstance(renewal[name], list)
+                or not renewal[name]
+                or any(not isinstance(value, str) or not value for value in renewal[name])
+                for name in RENEWAL_KEYS
+            )
+            or len(renewal["keyFiles"]) > 2
+        ):
+            raise ValueError("Exact renewal configuration required")
+    lanes = config.get("lanes", {})
+    if (
+        not isinstance(lanes, dict)
+        or set(lanes) - set(LANES)
+        or any(type(n) is not int or not 1 <= n <= LANES[name][1] for name, n in lanes.items())
+    ):
+        raise ValueError("Worker lanes out of range")
     return config
+
+
+def renewal_authority(config):
+    """The renewal-only keys, never the start key.  None keeps this worker on protocol 1."""
+
+    if "renewal" not in config:
+        return None
+    from cryptography.hazmat.primitives.serialization import load_pem_private_key
+
+    settings = config["renewal"]
+    return RenewalAuthority(
+        tuple(
+            load_pem_private_key(Path(private_key(name)).read_bytes(), password=None)
+            for name in settings["keyFiles"]
+        ),
+        frozenset(settings["policyVersions"]),
+        frozenset(settings["profileVersions"]),
+    )
 
 
 def _output_provider(config):
@@ -138,7 +183,8 @@ def main():
             recovery_epoch=os.environ["INV_RECOVERY_EPOCH"],
             registry_binding_policy=_registry_policy(),
         )
-        delivery = NodeDelivery(db, NodeTLSClient(**config["tls"]))
+        authority = renewal_authority(config)
+        delivery = NodeDelivery(db, NodeTLSClient(**config["tls"]), authority=authority)
         output_provider = _output_provider(config)
         # Migrations and tenant/epoch privileges are checked before serving work.
         with db.transaction(tenant) as conn:
@@ -178,7 +224,7 @@ def main():
             except Exception:
                 outcome = "unavailable"
             # No raw exception, request, permit, identity token or key is logged.
-            stop.wait(0.1 if outcome == "stopped" else 1.0)
+            stop.wait(0.1 if outcome in {"stopped", "progress"} else 1.0)
 
     def consume_builds():
         while not stop.is_set():
@@ -188,12 +234,28 @@ def main():
                 outcome = "unavailable"
             stop.wait(0.1 if outcome not in (None, "unavailable") else 1.0)
 
-    # Five bounded control lanes remain available when execution lanes block in
+    def renew():
+        renewals = RenewalWorker(db, delivery.client, delivery.channels, authority)
+        try:
+            while not stop.is_set():
+                try:
+                    renewals.sweep(tenant)
+                except Exception:
+                    pass  # Still due; the next turn decides it again.
+                stop.wait(1.0)
+        finally:
+            renewals.close()
+
+    # Bounded control lanes remain available when execution lanes block in
     # network I/O. They can only cancel, never reserve another execution. Queue
     # leases coordinate all lanes and additional worker processes.
-    with ThreadPoolExecutor(max_workers=8 if build_runtime is not None else 7) as executor:
-        futures = [executor.submit(consume) for _ in range(2)]
-        futures += [executor.submit(consume, True) for _ in range(5)]
+    lanes = {name: config.get("lanes", {}).get(name, n) for name, (n, _) in LANES.items()}
+    threads = sum(lanes.values()) + (build_runtime is not None) + (authority is not None)
+    with ThreadPoolExecutor(max_workers=threads) as executor:
+        futures = [executor.submit(consume) for _ in range(lanes["execution"])]
+        futures += [executor.submit(consume, True) for _ in range(lanes["control"])]
+        if authority is not None:
+            futures.append(executor.submit(renew))
         if build_runtime is not None:
             futures.append(executor.submit(consume_builds))
         for future in futures:

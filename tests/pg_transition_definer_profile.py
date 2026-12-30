@@ -109,7 +109,7 @@ def test_1_uninstalled_database_passes_and_rejects_lookalike_functions(database)
     assert problems(dsn, PROFILE) == {}
     execute(dsn, "CREATE SCHEMA sv_transition")
     execute(dsn, "CREATE FUNCTION sv_transition.guard_truncate() RETURNS trigger LANGUAGE plpgsql "
-                 "SECURITY DEFINER SET search_path=pg_catalog AS $$ BEGIN RETURN NULL; END $$")
+                 "SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$ BEGIN RETURN NULL; END $$")
     try:
         found = problems(dsn, PROFILE)
         assert found["<transition installation>"] == ["transition_installation_incomplete"]
@@ -117,7 +117,7 @@ def test_1_uninstalled_database_passes_and_rejects_lookalike_functions(database)
     finally:
         execute(dsn, "DROP SCHEMA sv_transition CASCADE")
     execute(dsn, "CREATE FUNCTION public.guard_truncate() RETURNS trigger LANGUAGE plpgsql "
-                 "SECURITY DEFINER SET search_path=pg_catalog AS $$ BEGIN RETURN NULL; END $$")
+                 "SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$ BEGIN RETURN NULL; END $$")
     try:
         assert problems(dsn, PROFILE)["public.guard_truncate()"] == ["unrecognized_privileged_function"]
     finally:
@@ -144,6 +144,7 @@ def test_2b_overlap_owners_are_limited_even_when_selected_by_the_installer(datab
             ("clock", "SELECT * FROM inv.node_channels"),
             ("fence", "UPDATE sv_transition.overlap_attempts SET archive_sha=NULL WHERE false"),
             ("fence", "UPDATE inv.node_channels SET enabled=true WHERE false"),
+            ("fence", "UPDATE inv.node_channels SET version=version WHERE false"),
             ("fleet", "UPDATE inv.tenant_controls SET kill_switch=false WHERE false"),
             ("fleet", "UPDATE inv.node_channels SET enabled=true WHERE false"),
             ("fleet", "UPDATE inv.control_epoch SET epoch=NULL WHERE false"),
@@ -182,7 +183,7 @@ def test_3b_operator_grants_need_the_operator(database):
     [
         (f"ALTER FUNCTION {TARGET} OWNER TO CURRENT_USER", f"ALTER FUNCTION {TARGET} OWNER TO {READER}",
          TARGET, "transition_owner_differs"),
-        (f"ALTER FUNCTION {TARGET} SET search_path=public", f"ALTER FUNCTION {TARGET} SET search_path=pg_catalog",
+        (f"ALTER FUNCTION {TARGET} SET search_path=public", f"ALTER FUNCTION {TARGET} SET search_path=pg_catalog,pg_temp",
          TARGET, "transition_search_path_differs"),
         (f"GRANT EXECUTE ON FUNCTION {TARGET} TO PUBLIC", f"REVOKE EXECUTE ON FUNCTION {TARGET} FROM PUBLIC",
          TARGET, "execute_grants_differ_from_policy"),
@@ -197,7 +198,7 @@ def test_3b_operator_grants_need_the_operator(database):
         (f"GRANT INSERT ON inv.runs TO {READER}", f"REVOKE INSERT ON inv.runs FROM {READER}",
          "<transition function owner registrationReader>", "transition_owner_can_write"),
         ("CREATE FUNCTION sv_transition.fixture_extra() RETURNS void LANGUAGE sql SECURITY DEFINER "
-         "SET search_path=pg_catalog AS 'SELECT'", "DROP FUNCTION sv_transition.fixture_extra()",
+         "SET search_path=pg_catalog,pg_temp AS 'SELECT'", "DROP FUNCTION sv_transition.fixture_extra()",
          "sv_transition.fixture_extra()", "unrecognized_privileged_function"),
         ("ALTER SCHEMA sv_transition OWNER TO {ledger_owner}", "ALTER SCHEMA sv_transition OWNER TO CURRENT_USER",
          "<transition installation>", "transition_schema_owner_untrusted"),

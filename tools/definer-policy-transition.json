@@ -6,13 +6,13 @@
   "source": {
     "installer": "tools/install_transition_guards.py",
     "sqlSHA256": {
-      "approved_kill.sql": "cf07d0cf57401de86f214eed61e907c43b0caa0f9b0a12511c998ab7048b0ee5",
-      "device_withdrawal.sql": "25ab315daa7518a9f9dd695582809f9070f55a2947252e41def0e63e22c48f78",
-      "node_overlap_attempts.sql": "b8407398e4f3a5bfc7a92189d118284b6b3c83f49f00137adec3a170e68e7007",
-      "ledger.sql": "af318d5a95233e7df34bc7a37a99e09382feab909980277d698fcaf262addc1d",
-      "registration_guard.sql": "77899b50c234b2ccadb657f09af9ab2fd12ad850d35550998b91633f4352ea06",
-      "device_resume_binding.sql": "cd25a877c3e3b592d45a435c1d69e72f35dc1e04b93b3ce9f8076784972d08d8",
-      "preserve_registration.sql": "790fcbfdd8f9ec15c0ea09eb89ee420af93aa78d66f2a65b705b8efd13245f75",
+      "approved_kill.sql": "02432a69c9556ac92b3962898a5cbfcf7221ae5f62d451851551266a9cbbdcd2",
+      "device_withdrawal.sql": "5eb60c452da9c98de7b7d25de689a0563780e8b27b8f72038ff5908498c5cdb2",
+      "node_overlap_attempts.sql": "4e8a7b2da865da46493865a8553d4fbbc37365aae19528c20119cd4ef9ab5c3d",
+      "ledger.sql": "4c06fe62bd5df7ebf13b91706acab6228e1b6467eb3733c2fa130566e13ecabf",
+      "registration_guard.sql": "6be026f0a185aa37b7b84a235fa3b87d78fd3d2ea38f6485187d5c0817249fe7",
+      "device_resume_binding.sql": "48289b221081ecf2acc227608b1c0bc0f9f49b398b0a0467887cd3d9edca4afb",
+      "preserve_registration.sql": "0c5b00c254f8636139d744dbda450ecb5009720def7dd455ec77fcf80635b094",
       "resume_guard_privileges.sql": "c25ab0caea759f23414279fc8d34bfc78f72da52d6c83f6e94076add14079c5a"
     }
   },
@@ -122,9 +122,10 @@
       ],
       "allowedWrites": [
         "sv_transition.overlap_attempts(attempt_id):UPDATE",
-        "sv_transition.overlap_withdrawal_closures:INSERT"
+        "sv_transition.overlap_withdrawal_closures:INSERT",
+        "inv.node_channels(lock_sentinel):UPDATE"
       ],
-      "note": "Locks attempts and appends terminal withdrawal links. No writes to application tables or the clock."
+      "note": "Locks attempts and the removed node's channel and appends terminal withdrawal links. FOR UPDATE needs one UPDATE column: lock_sentinel, which carries no state."
     },
     "overlapFleet": {
       "roleTemplate": "sv_overlap_fleet_{databaseOid}",
@@ -144,7 +145,7 @@
       "allowedWrites": [
         "inv.control_epoch(singleton):UPDATE",
         "inv.tenant_controls(tenant_id):UPDATE",
-        "inv.node_channels(node_id):UPDATE"
+        "inv.node_channels(lock_sentinel):UPDATE"
       ],
       "note": "One column per locked relation for FOR SHARE. Tenant advisory lock excludes inserts into the immutable withdrawal chain."
     }
@@ -177,9 +178,9 @@
     "sv_transition.lock_close_publication()": {
       "kind": "trigger",
       "group": null,
-      "definitionSHA256": "f05c972e1e92e1749077076e8b6aa69f0994accbc3340eaa1bed0f7d2bf7dfda",
+      "definitionSHA256": "88ad170530cf508189834cbb7a65ffa0922755c99141535ddc4883ea279ac295",
       "config": [
-        "search_path=pg_catalog"
+        "search_path=pg_catalog, pg_temp"
       ],
       "acl": [
         {
@@ -195,9 +196,9 @@
     "sv_transition.bind_resume_request()": {
       "kind": "trigger",
       "group": null,
-      "definitionSHA256": "530e590aa3d2a4751aefb05cc7886c4f17b2bc7ab78e45a806b65c351aaa4aa7",
+      "definitionSHA256": "dc7ca8cd54ee0eb16fcdeea86ff8f20a1c7517818149ed992575e2890d9a5679",
       "config": [
-        "search_path=pg_catalog"
+        "search_path=pg_catalog, pg_temp"
       ],
       "acl": [
         {
@@ -213,9 +214,9 @@
     "sv_transition.verify_resume_vote()": {
       "kind": "trigger",
       "group": null,
-      "definitionSHA256": "3b1ca05a044c12f51f59d598a01b253367e93d8424f49163f0d4dd4b915bfc16",
+      "definitionSHA256": "48fe5330f97b5c52d640bc74c6505fa022d9a11bb9bc0b95b36d3b580e4e1dd2",
       "config": [
-        "search_path=pg_catalog"
+        "search_path=pg_catalog, pg_temp"
       ],
       "acl": [
         {
@@ -231,9 +232,9 @@
     "sv_transition.guard_registration()": {
       "kind": "trigger",
       "group": "registrationGuard",
-      "definitionSHA256": "e4634bcb10e7963af5cb1137c65e71ff1fa39d68e3db6853d4b85429e06ea455",
+      "definitionSHA256": "5a72391ba7d0d051e3b2023e8a23879e29c207910607425bccc6695712fd0f66",
       "config": [
-        "search_path=pg_catalog"
+        "search_path=pg_catalog, pg_temp"
       ],
       "acl": [
         {
@@ -249,9 +250,9 @@
     "sv_transition.guard_truncate()": {
       "kind": "trigger",
       "group": "registrationGuard",
-      "definitionSHA256": "0f4a01ba5e28001564e0d85ccb3bb7b6685c997b6cde72250125ad3751837603",
+      "definitionSHA256": "d08ba155bf6a3f8d05c50e799a9548f20723f3691304a67707de08dcd072e344",
       "config": [
-        "search_path=pg_catalog"
+        "search_path=pg_catalog, pg_temp"
       ],
       "acl": [
         {
@@ -267,9 +268,9 @@
     "sv_transition.preserve_unlinked()": {
       "kind": "trigger",
       "group": null,
-      "definitionSHA256": "ff21c506d096b18dbc1e93278d7eee1de94de4d0ea97efb6a6e62f43be753442",
+      "definitionSHA256": "6c1e88c8e4d887e84294e294ea24248e2b7892dd6db7459d13e617b383a39ca6",
       "config": [
-        "search_path=pg_catalog"
+        "search_path=pg_catalog, pg_temp"
       ],
       "acl": [
         {
@@ -286,9 +287,9 @@
       "kind": "kill-proof",
       "owner": "killProof",
       "group": null,
-      "definitionSHA256": "03f3b424943fa8ac30261311eae75a9fbc3bc4cbc2b26e23fe3e8eb791a7f40b",
+      "definitionSHA256": "bf6c5d8cfe82fdcf82e2ea753f0b4ece841745dbce82fd00dc641b50a270610d",
       "config": [
-        "search_path=pg_catalog"
+        "search_path=pg_catalog, pg_temp"
       ],
       "acl": [
         {
@@ -334,7 +335,7 @@
       "kind": "withdrawal-guard",
       "owner": "withdrawalGuard",
       "group": null,
-      "definitionSHA256": "2c2efe12bd43ac81b8df6f2a36ad4e4e2d2305b220a393743a8aeaa8219a592a",
+      "definitionSHA256": "ebe3da49cb2c3aa7abf3d74d48ae2f8dc6220855014a3239ac36cc0e2e16a73f",
       "config": [
         "search_path=pg_catalog, pg_temp"
       ],
@@ -418,7 +419,7 @@
       "kind": "trigger",
       "owner": "overlapFence",
       "group": null,
-      "definitionSHA256": "a22118a7e0421a0706d44f06d09850a73f03a98858435d3488793346855d6929",
+      "definitionSHA256": "06b494cd5eaa57cb3044fee982c1c5a0de1cf4f68131786661893cca4ecdea46",
       "config": [
         "search_path=pg_catalog, pg_temp"
       ],
@@ -430,7 +431,7 @@
           "grantable": false
         }
       ],
-      "definerReason": "Locks attempts and appends terminal withdrawal links. No writes to application tables or the clock."
+      "definerReason": "Locks attempts and the removed node's channel and appends terminal withdrawal links. FOR UPDATE needs one UPDATE column: lock_sentinel, which carries no state."
     },
     "sv_transition.overlap_lock_fleet(uuid, uuid)": {
       "kind": "overlap-fleet-lock",
@@ -461,9 +462,9 @@
     "sv_transition.resume_device_lock(uuid, text)": {
       "kind": "invoker-callee",
       "owner": "@schemaOwner",
-      "definitionSHA256": "6359c7aa3db5e50a6a78b5faad9f4110a1d327f2566a57e9097975cad5446725",
+      "definitionSHA256": "bb4c7cff43bf067b7253e433ba13245fbc675f24026698193948dd0537900b20",
       "config": [
-        "search_path=pg_catalog"
+        "search_path=pg_catalog, pg_temp"
       ],
       "acl": [
         {
@@ -484,9 +485,9 @@
     "sv_transition.current_resume_close(uuid, text, uuid)": {
       "kind": "invoker-callee",
       "owner": "registrationReader",
-      "definitionSHA256": "1151af795b0019f25f7f1001611198ef94a8a606a53eb4837e68f8e498ddaa82",
+      "definitionSHA256": "0d413070f913c586504c01f64cd4231bd4ca21bcd3b173c8885451505b48928e",
       "config": [
-        "search_path=pg_catalog"
+        "search_path=pg_catalog, pg_temp"
       ],
       "acl": [
         {
@@ -703,6 +704,12 @@
       "trigger": "unresolved_overlap",
       "function": "sv_transition.overlap_attempt_fence()",
       "type": "BEFORE INSERT FOR EACH ROW"
+    },
+    {
+      "relation": "sv_transition.membership_withdrawals",
+      "trigger": "interrupted_channel_fenced",
+      "function": "sv_transition.overlap_attempt_fence()",
+      "type": "AFTER INSERT FOR EACH ROW"
     }
   ]
 }

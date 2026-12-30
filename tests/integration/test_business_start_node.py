@@ -1,0 +1,58 @@
+"""A linked project's first work: requested, approved by two people and run on a real Node."""
+
+import base64
+import sys
+
+import pytest
+
+from business_start_support import approve, call, linked_project, new_request, own, prepare, readiness
+from inv.dispatch import DeliveryWorker
+from inv.object_store import LocalObjectStore, ObjectStoreRegistry
+from inv.workspace_api import WorkspaceAPI
+from test_node_delivery import remote  # noqa: F401
+from test_node_runtime import active, node_runtime  # noqa: F401
+from test_approvals import approval  # noqa: F401
+from test_snapshots import storage  # noqa: F401
+from test_workspace_start import first  # noqa: F401
+
+pytestmark = [
+    pytest.mark.postgres,
+    pytest.mark.skipif(sys.platform != "linux", reason="Linux first Workspace execution"),
+]
+
+
+@pytest.fixture
+def operated(first, monkeypatch):  # noqa: F811
+    """The real Node of the first-start suite, in a project linked by its operator."""
+    f = first
+    # The operator's observation loop keeps the heartbeat that the screen's reading needs.
+    f.runtime.observe()
+    with linked_project(f.e, f.jwt, monkeypatch, WorkspaceAPI(f.e.db, f.working, f.runtime),
+                        object_stores=ObjectStoreRegistry([LocalObjectStore(f.storage.provider)])) as a:
+        a.node, a.memory, a.run = f, f.memory, None
+        yield a
+
+
+def test_work_requested_with_shown_values_runs_on_the_node(operated):
+    a = operated
+    f = a.node
+    assert readiness(a)["canPrepare"] is True
+    program = b"print('started by a person')\n"
+    run, body = new_request(a, files={"src/app.py": program})
+    body["workload"]["command"].append("src/app.py")
+    body["workload"]["resources"] = f.workload["resources"]
+    body["workload"]["timeoutSeconds"] = 10
+    prepared = prepare(a, run, body, status=201).json()
+    request = {"startId": body["startId"], "approvalId": prepared["approval"]["approvalId"],
+               "expectedVersion": prepared["run"]["version"]}
+    assert call(a, "POST", f"{a.base}/runs/{run}/start/enqueue", request).status_code == 403
+    approve(a, prepared["approval"])
+    call(a, "POST", f"{a.base}/runs/{run}/start/enqueue", request, status=202)
+    worker = DeliveryWorker(a.e.db, f.delivery, output_provider=f.storage.provider)
+    assert worker.once(a.e.tenant) == "stopped"
+    assert call(a, "GET", f"{a.base}/runs/{run}", status=200).json()["state"] == "succeeded"
+    result = call(a, "GET", f"/v1/runs/{run}/result", status=200).json()
+    assert result["sealed"] is True, result
+    assert own(a, "SELECT count(*) FROM inv.business_runs WHERE run_id=%s", (run,)) == [(1,)]
+    assert own(a, "SELECT count(*) FROM inv.resource_leases WHERE run_id=%s AND released_at IS NULL", (run,)) == [(0,)]
+    assert base64.b64encode(program).decode() not in str(result)

@@ -1,7 +1,7 @@
 name: Restore transition role binding
 on:
   push:
-    branches: [agent/codex/restore-role-rebind, agent/claude/restore-rebind-fixes]
+    branches: [agent/codex/restore-role-rebind, agent/claude/restore-rebind-fixes, agent/claude/start-role-restore]
   pull_request:
     paths:
       - tools/node_restore_rebind.py
@@ -11,6 +11,7 @@ on:
       - tools/recovery_drill.py
       - tools/transition-reader-baseline.json
       - tests/pg_restore_rebind*.py
+      - tests/pg_restore_start_role.py
 permissions:
   contents: read
 jobs:
@@ -20,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [pg_restore_rebind.py, pg_restore_rebind_review.py, pg_restore_rebind_repair.py]
+        suite: [pg_restore_rebind.py, pg_restore_rebind_review.py, pg_restore_rebind_repair.py, pg_restore_start_role.py]
     services:
       primary:
         image: postgres:16

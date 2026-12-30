@@ -200,6 +200,16 @@ def dispatch(args):
 
 def ordinary_dispatch(args,worker,rotation,runtime):
     root = args.worker_root
+    if args.command in ("install","finalize"):
+        marker=root/"first-fixed-finalized.json"
+        if os.path.lexists(marker):
+            require(args.renewal_attempt and args.renewal_batch and args.stop_exchange,
+                    "regular publication requires scoped CP stop exchange")
+            runtime.prepare_stop(args,worker)
+        elif (root/"leaf-rotation-finalized").exists() and any((root/"leaf-rotation-finalized").iterdir()):
+            require(args.command=="finalize" and args.first_release is not None,
+                    "prior publication without immutable first completion")
+
     if args.command == "install":
         from node_finalization_release import distinct_authorities
         distinct_authorities(worker._regular(args.bundle/"control-cert.pem"))
@@ -276,6 +286,7 @@ def guarded_final_publication(args,worker,rotation,runtime,*,recovery=None):
     proof=dict(raw=worker._regular(args.first_release),signature=worker._regular(args.first_release_signature),
                scope=scope,commit=worker._regular(args.commit_receipt),expected_commit=phase.commit_body(manifest,manifest_raw),
                control_certificate=worker._regular(args.bundle/"control-cert.pem"))
+    proof["batch_nodes"] = [row["nodeId"] for row in batch["nodes"]]
     if args.command=="resume-publication":
         verify_node(**proof)
         return resume()

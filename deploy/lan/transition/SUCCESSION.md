@@ -179,9 +179,48 @@ After the first committed transition record the expired predecessor certificates
 
 ## Backup retry limit before the first database record
 
-Stop ordinary writers and fence admission before the backup. On PC3, the PostgreSQL 16 installation DBA completes `VACUUM (FREEZE)` outside a transaction, then `CHECKPOINT`, and closes the preparation connection before capturing the first baseline. Keep cluster autovacuum settings unchanged. Take a new baseline and a new protected backup, validate the backup and compare the complete inventory, rows, sequences and WAL position. Keep the ordinary writer fence in place throughout.
+Complete the independent PC3 backup and verify its restore first. Only after that check succeeds, and before writing the first transition record, stop ordinary writers and fence admission for the admission backup. On PC3, the PostgreSQL 16 installation DBA completes `VACUUM (FREEZE)` outside a transaction, then `CHECKPOINT`, and closes the preparation connection before capturing the first baseline. Keep cluster autovacuum settings unchanged. Take a new baseline and a new protected backup, validate the backup and compare the complete inventory, rows, sequences and WAL position. Keep the ordinary writer fence in place throughout.
+
+Before opening the inspection login, restore the independent archive to an isolated
+target and compare the restored inventory, schema and recovery identity. The DBA
+retains the original archive and records the successful rehearsal in a private
+JSON report. The exact fields are `purpose` (`pc3-independent-restore/v1`),
+`operation` (the approved UUID), `approvalSHA256` (approval file bytes),
+`backupSHA256` (independent archive bytes), `restoreResult` (`verified`),
+`databaseOid` (source integer) and `systemIdentifier` (source decimal string).
+After checking the evidence separately, the installation administrator pins the
+exact report bytes by writing their SHA-256 in ASCII to
+`/etc/saintvision/node-transition-approval/restore-verifications/<operation>.sha256`.
+Keep these input files root-owned with mode 0600 or 0400. Supply
+`--independent-backup`, `--backup-sha256`, `--restore-report`, `--approval`
+and `--signature` to baseline, seal and insert. Each call checks the pin,
+archive and original signed approval before measurement. A new operation
+requires a new verified record. The inspection dump remains separate.
+
+Stop immediately on `DURING_SCAN_CHANGE`, even if a WAL write is suspected.
+Only `INTERVENING_WAL` follows a complete equal inventory and data comparison.
+The hosted expired fleet proves refusal to clear. Original service readiness,
+successful authenticated heartbeats and the subsequent approved clear require
+separate field evidence.
 
 Allow one initial attempt and at most two fresh attempts in the same maintenance window. Retry only a confirmed WAL-only refusal before any transition record was written. For each retry repeat the DBA preparation, discard the failed baseline as authorization, take a new backup in a new private location and repeat all checks. Never relabel an older dump with a fresh baseline. On a row or inventory difference, loss of the fence, an unknown first-write outcome, insufficient remaining window or the third refusal, stop with assignment closed. Keep the backups and report the refusal code and elapsed time for each attempt. Reconcile uncertain commits against the operation ledger before any further action.
+
+### Return to the original service after three refused captures
+
+Keep assignment closed. Confirm from a fresh DBA session that the original
+operation has no first record, succession, operation or reservation and that
+the admission host has no insert-intent marker. Reconcile any uncertain result
+before proceeding. Retain all three refusal reports, backups and pins. Close
+the inspection login, clear its password, terminate its sessions and verify
+zero remaining sessions. Restore the recorded database CONNECT grants and
+connection limit. Check the original CP and node configuration, channel versions
+and journal identities against the pre-window inventory. Start the original
+services under the saved configuration and verify their original health and
+authenticated heartbeats. If they were already offline or any check fails,
+keep the affected assignments closed. Only after verification use the normal
+two-person clear procedure for the maintenance hold created in this window.
+Preserve earlier administrative blocks and quarantines. A committed first
+record requires forward recovery and excludes this return procedure.
 
 ## Approvals during the maintenance window
 
@@ -360,3 +399,78 @@ complete reads. An exact prior floor during replacement, or a missing first floo
 signed, previously empty journal, can precede publication. A Docker or observer error,
 invalid signature, changed job record or unknown file ends the operation. Preserve the
 intent and the journal for inspection if the node exits with its staging file present.
+
+## Candidate two manual renewal window (0078)
+
+The duty CP operator schedules the six-day leaf rotation. No timer starts it.
+Use the earliest actual expiry E across the participating node and control
+leaves, peer policies and issuing chain. Work backwards in UTC. Reserve B for
+the *entire* measured serial batch (both publications per node, transfers,
+verification, retry and recovery) and S for clock, reconciliation and incident
+margin. Close admission for long work by **E minus (26 h + B + S)** at the
+latest. For example with B = 2 h and S = 1 h, the latest closure is 29 h
+before E, or hour 115 of a full 144 h leaf. These are illustrative budgets.
+Prefer draining at the opening of the configured 72 h renewal window, around
+hour 72 for a six-day leaf. That window sets the earliest permitted preparation.
+Do not add it to the required remaining validity. If the allowed preparation
+time is later than E minus (B + S), stop and escalate. Recompute using every
+actual expiry and require enough time for the complete fleet. The CP operator
+must confirm the drain with the designated administrator. The administrator
+uses the ordinary approved drain procedure, preserving any earlier isolation.
+If a node cannot be drained safely, defer the batch and escalate before expiry.
+Never cancel a running job to meet this deadline.
+
+The short renewal fence is separate from advance draining. It waits 60 seconds
+by default and 0076 caps the wait at 15 minutes. On timeout the CP abandons
+only its own waiting fence. Running work and administrative controls survive.
+A fresh approved batch is required after abandonment. Once restarting begins,
+failure leaves the fence closed. Resume the same attempt or complete the
+two-person quarantine procedure before handoff. Inspect overdue attempts using
+status. Never clear a fence simply because its deadline passed.
+
+1. Before hold and before each exchange, verify that CP, its database and the
+   device use synchronized UTC clocks and differ pairwise by at most two
+   seconds. If the difference exceeds two seconds or cannot be measured,
+   stop and restore time synchronization before issuing any response.
+   Finish migrations through 0078 and verify the backup reader. The installer
+   provisions one immutable inv.node_renewal_scopes row per publication and
+   device, using the approved batch.json and rotation.json byte digests,
+   signed host container ID, tenant, epoch, node, attempt UUID, target channel
+   version and new node certificate DER digest. Use the overlap policy version
+   and digest for install and the final pair for finalize. Bind worker_oid to
+   the dedicated CP runtime login with inv_kernel and SET ROLE permission on
+   inv_renewal_worker (INHERIT FALSE on the latter membership). The runtime
+   cannot provision its own scope. Keep the first-transition permits unchanged.
+2. From the reviewed checkout with repository, tools and services/control-plane/src
+   on PYTHONPATH run python tools/node_renewal_control.py with hold, issue,
+   verify, status or handoff. Every call takes --dsn-file, --tenant, --epoch,
+   --node, --attempt, --batch (digest) and --publication. Protect private files
+   with root ownership and mode 0600. Use a fresh root-only exchange directory.
+   Proceed only when hold reports restarting.
+3. Add --renewal-attempt UUID --renewal-batch /path/to/batch.json
+   --stop-exchange /path/to/exchange to the fixed worker install or finalize.
+   Relay the nonce.request.json to issue with --request, --exchange, --node-cert
+   (currently serving leaf), --control-key and --control-cert. Transfer the
+   resulting nonce.reply.json atomically. The existing CP signer uses a
+   dedicated stop domain. The host checks the actual executable and journal
+   with --adoption-check and accepts only completed work. No response, a
+   reused nonce, clock disagreement or expiry prevents stop. Wait for the
+   outstanding 20-second window to expire before requesting a fresh challenge
+   for the same attempt. Preserve partial publication records for recovery.
+4. After install, stage the installed node receipt before checking its channel.
+   After the last reply expires run verify with --exchange, --node-cert,
+   --control-key, --control-cert and --ca. Relay the new nonce.observe.json
+   to the installed observe-floor command with --worker-root and --nonce.
+   Return its signed JSON as nonce.floor.json. A v3 servingInstanceSHA256
+   change with the same executable, target policy and authenticated heartbeat
+   is required. The original servingProcessSHA256 still describes argv.
+   Unchanged means no restart was proved and leaves admission closed.
+   Only verified releases this renewal fence. Check other independent holds.
+   Complete all installs before CP commit, then repeat for each finalize.
+   For an interrupted restart, handoff requires actual approved quarantine.
+
+| Case | Earlier acceptance | Candidate two acceptance |
+| --- | --- | --- |
+| Forced interruption | Renewal restarted a busy node. One cancelled receipt, exit 137 or 143 and no duplicate start were required. | A separate disposable Docker restart injects the failure. The same receipt, exit and single-start checks remain, including receipt equality after renewal. |
+| Regular renewal | Idle was checked before preparation. | Hold admission, check DB sessions and adoption again, observe the job terminate before any stop, and compare its success receipt and terminal run before and after restart. |
+| Wait expires | Busy preparation was refused. | Keep that refusal and also require abandonment without stop or cancellation of the active lease. |

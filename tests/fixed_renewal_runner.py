@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from node_five_fleet_harness import Harness, STAGES
 
-CASES = ("write-before", "write-after", "stopped", "started", "db-before", "db-after", "response-lost", "issuer-two-hosts","overlap-publication")
+CASES = ("write-before", "write-after", "stopped", "started", "db-before", "db-after", "response-lost", "issuer-two-hosts","overlap-publication","survivor-release","replacement-sequence","expiry-probe")
 
 
 def prepare(request):
@@ -100,11 +100,40 @@ def main():
     if args.case=="issuer-two-hosts":
         fleet.commands={"three-transition":[sys.executable,str(ROOT/"tests/created_start_interruption_stage.py")],
                         "three-renew":[sys.executable,str(ROOT/"tests/first_release_two_hosts.py")]}
+    if args.case in ("survivor-release","replacement-sequence","expiry-probe"):
+        from node_five_fleet_harness import load_commands
+        fleet.commands = load_commands(ROOT/"tools/node_five_fleet_commands.json")
+        # The ordinary five-receipt observer cannot process a deliberate missing receipt.
+        fleet.commands["five-renew"] = ["{python}","tests/five_fleet_renew_stage.py"]
     fleet.require_docker()
     os.environ["TRANSITION_ADMISSION_LOG"] = str(args.work.parent / "admission.txt")
     try:
         fleet.setup()
         fleet.verify_bootstrap()
+        if args.case in ("survivor-release","replacement-sequence","expiry-probe"):
+            # The synthetic expired v1 channels were seeded directly, without
+            # their corresponding audit events. Complete this fixture before
+            # taking its first backup. Never repair an operational audit gap.
+            import psycopg
+            with psycopg.connect(fleet.dsn) as conn:
+                conn.execute("SELECT set_config('inv.tenant_id',%s,true)",(fleet.tenant,))
+                assert conn.execute("SELECT count(*) FROM inv.node_channel_audit").fetchone()==(0,)
+                seeded = conn.execute("""INSERT INTO inv.node_channel_audit
+                    (tenant_id,node_id,version,action,certificate_sha256)
+                    SELECT tenant_id,node_id,version,'provision',certificate_sha256
+                    FROM inv.node_channels WHERE tenant_id=%s AND version=1 AND enabled
+                    AND recovery_epoch=%s AND certificate_not_after<clock_timestamp()
+                    RETURNING node_id""",(fleet.tenant,fleet.epoch)).fetchall()
+                assert {r[0] for r in seeded}=={fleet.node_ids[s] for s in ("node2","node3","node4")}
+            full = args.case in ("replacement-sequence","expiry-probe")
+            if full:
+                os.environ["SV_REPLACEMENT_SEQUENCE"]="1"
+            for stage in STAGES[:5]:
+                fleet.run_stage(stage)
+            result = fleet.run_external("five-renew", {"survivorProbe":True,"replacement":full,"expiryProbe":args.case=="expiry-probe"},timeout=5700 if full else 900)
+            assert result == {"case":args.case,"result":"PASS"}
+            print(f"{args.case} passed on real PostgreSQL and Docker")
+            return
         fleet.run_stage(STAGES[0])
         # This case waits for the real 720s overlap and the 180s successor to expire.
         result = fleet.run_external("three-renew", timeout=1500 if args.case=="overlap-publication" else 900)
@@ -114,7 +143,7 @@ def main():
     except Exception:
         from transition_failure_location import child_location
         command = getattr(fleet, "current_command", None)
-        if command in ("three-transition", "three-renew"):
+        if command in {stage.name for stage in STAGES}:
             logs = sorted((args.work / "commands" / command).glob("*/stderr.txt"))
             if logs:
                 child_location(command, logs[-1], ROOT)

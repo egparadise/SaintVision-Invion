@@ -83,7 +83,7 @@ def test_packaged_overlap_recovery_commands(tmp_path):
     with tarfile.open(archive) as bundle:
         bundle.extractall(tmp_path/"installed",filter="data")
     lan = tmp_path/"installed"/"deploy"/"lan"
-    for action,option in (("recover-final-publication","--recovery-signature"),
+    for action,option in (("install","--renewal-attempt"),("finalize","--stop-exchange"),("recover-final-publication","--recovery-signature"),
                           ("inspect-recovery-settlement","--attempt-id")):
         proc = subprocess.run([sys.executable,str(lan/"worker_leaf_rotation.py"),action,"--help"],
                               check=True,capture_output=True,text=True,cwd=lan)
@@ -158,3 +158,34 @@ except ValueError as error:
             owner.wait(timeout=10)
         owner.stdin.close()
         owner.stdout.close()
+
+
+def test_regular_restart_checks_adoption_before_consuming_stop(monkeypatch,tmp_path):
+    from types import SimpleNamespace
+    import pytest
+    import node_fixed_runtime as fixed
+    root=tmp_path
+    (root/"first-fixed-finalized.json").write_text("{}")
+    host=dict(container="a"*64,executable="b"*64)
+    entry=dict(Args=["--serve","--limits","/config/limits.json"],running=True,restarting=False,status="running")
+    monkeypatch.setattr(fixed,"inspect_target",lambda _: (host,entry))
+    actions=[]
+    monkeypatch.setattr(fixed,"_challenge",SimpleNamespace(before_stop=lambda cid:actions.append(("grant",cid))))
+    def action(op,cid):
+        actions.append((op,cid))
+        raise RuntimeError("stop boundary")
+    monkeypatch.setattr(fixed,"docker_action",action)
+    report=dict(BinarySHA256=host["executable"],LimitsSHA256="c"*64,ConfigSHA256="d"*64,Items=[],Ready=True)
+    def inspect(argv,**opts):
+        assert argv[-3:]==["--adoption-check","--limits","/config/limits.json"]
+        return SimpleNamespace(returncode=0,stdout=json.dumps(report))
+    monkeypatch.setattr(fixed.subprocess,"run",inspect)
+    for decision in ("adopt","reject","unknown"):
+        report["Items"]=[dict(Decision=decision,Reason="verified")]
+        with pytest.raises(ValueError):
+            fixed.restart(root)
+        assert not actions
+    report["Items"]=[dict(Decision="complete",Reason="receipt_bound")]
+    with pytest.raises(RuntimeError,match="stop boundary"):
+        fixed.restart(root)
+    assert actions==[("grant",host["container"]),("stop",host["container"])]

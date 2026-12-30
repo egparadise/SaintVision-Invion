@@ -52,6 +52,41 @@ def pending(conn, node_id=None):
     return {"activeLeases": leases, "pendingDeliveries": deliveries, "unsettledRuns": runs}
 
 
+def require_idle_node(conn, node_id, *, statuses=("draining", "quarantined")):
+    """Prove that a Node holds no work, for a change made in this same transaction.
+
+    Call it before locking any Run, delivery or lease, and lock no Run afterwards: the
+    delivery path locks Run before Node.  Lock ``node_channels`` only after it.  The
+    returned counts are zero and mean nothing outside this transaction.  It sees the
+    database only; containers and the Node journal need their own check.
+    """
+    gate = conn.execute("SELECT tenant_id FROM inv.tenant_controls FOR SHARE").fetchone()
+    if not gate:
+        raise DomainError("AUTH-0060", "Tenant containment control unavailable", 503)
+    node = conn.execute(
+        "SELECT status FROM inv.nodes WHERE node_id=%s FOR UPDATE", (node_id,)
+    ).fetchone()
+    if not node:
+        raise DomainError("RES-0004", "Node unavailable", 404)
+    if node["status"] not in statuses:
+        raise DomainError("NODE-0062", "Node still accepts new work", 409)
+    work = pending(conn, node_id)
+    row = conn.execute(
+        """SELECT count(s.command_id) AS n,clock_timestamp() AS now FROM inv.execution_sessions s
+        WHERE s.node_id=%s AND s.node_state<>'stopped'""",
+        (node_id,),
+    ).fetchone()
+    work["activeSessions"] = row["n"]
+    if any(work.values()):
+        raise DomainError("LEASE-0003", "Node still holds unsettled work", 409)
+    return {
+        "nodeId": node_id,
+        "status": node["status"],
+        **work,
+        "observedAt": row["now"].isoformat(),
+    }
+
+
 class Containment:
     def __init__(self, database):
         self.db = database
@@ -85,12 +120,30 @@ class Containment:
             validate_contract("NodeId", node_id)
         with self.db.transaction(principal.tenant_id) as conn:
             operator(conn, principal)
-            return self._view(conn, node_id)
+            result = self._view(conn, node_id)
+            if node_id is not None:
+                channel = conn.execute("SELECT enabled FROM inv.node_channels WHERE node_id=%s",
+                                       (node_id,)).fetchone()
+                if channel and not channel["enabled"]:
+                    result["channelDisabled"] = True
+                if result["nodeStatus"] == "quarantined":
+                    last = conn.execute(
+                        """SELECT operation,response FROM inv.containment_requests
+                           WHERE node_id=%s AND operation IN ('quarantine','resume') AND response IS NOT NULL
+                           ORDER BY (response->'control'->>'version')::bigint DESC LIMIT 1""",
+                        (node_id,),
+                    ).fetchone()
+                    if last and last["operation"] == "quarantine":
+                        result["operatorQuarantineReceipt"] = last["response"]["quarantineReceipt"]
+            validate_contract("ContainmentView", result)
+            return result
 
     def change(self, principal, operation, data, key, node_id=None):
         validate_contract("ContainmentInput", data)
-        if operation not in {"kill", "clear", "drain", "resume"}:
+        if operation not in {"kill", "clear", "drain", "resume", "quarantine"}:
             raise DomainError("VAL-0003", "Unknown containment operation", 422)
+        if ("quarantine" in data) != (operation == "quarantine"):
+            raise DomainError("VAL-0003", "Quarantine evidence required for this operation", 422)
         if (node_id is None) != (operation in {"kill", "clear"}):
             raise DomainError("VAL-0003", "Containment scope differs", 422)
         if node_id is not None:
@@ -100,7 +153,7 @@ class Containment:
         request_hash = digest(
             {"operation": operation, "node": node_id, "actor": principal.subject_id, **data}
         )
-        with self.db.transaction(principal.tenant_id, containment_write=node_id is None) as conn:
+        with self.db.transaction(principal.tenant_id, containment_write=node_id is None or operation == "quarantine") as conn:
             operator(
                 conn, principal, "can_resume" if operation in {"clear", "resume"} else "can_contain"
             )
@@ -140,7 +193,7 @@ class Containment:
                 raise DomainError("GRAPH-0003", "Control version changed; reload before retry")
             from .containment_approvals import ControlApprovals
 
-            ControlApprovals(self.db).consume(
+            approval = ControlApprovals(self.db).consume(
                 conn, principal, operation, node_id, data, prior["request_id"]
             )
             if operation == "kill":
@@ -156,7 +209,12 @@ class Containment:
                     "UPDATE inv.tenant_controls SET kill_switch=false,version=version+1,updated_at=clock_timestamp()"
                 )
             else:
-                if operation == "drain":
+                if operation == "quarantine":
+                    from .operator_quarantine import receipt
+
+                    quarantine = receipt(conn, node_id, approval, data, prior["request_id"], node["status"])
+                    target = "quarantined"
+                elif operation == "drain":
                     if node["status"] == "quarantined":
                         raise DomainError(
                             "NODE-0062", "Quarantined Node requires operator reconciliation", 409
@@ -204,6 +262,8 @@ class Containment:
                 "operation": operation,
                 "control": self._view(conn, node_id),
             }
+            if operation == "quarantine":
+                result["quarantineReceipt"] = quarantine
             validate_contract("ContainmentResult", result)
             conn.execute(
                 "UPDATE inv.containment_requests SET response=%s WHERE operation=%s AND key=%s",

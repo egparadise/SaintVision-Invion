@@ -13,6 +13,7 @@ dependencies = ["fastapi==0.141.1", "uvicorn==0.52.4", "websockets==17.1", "psyc
 inv-control-plane = "inv.app:main"
 inv-delivery-worker = "inv.worker:main"
 inv-observer-worker = "inv.observer_worker:main"
+inv-long-run-gate = "inv.long_run_gate:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
