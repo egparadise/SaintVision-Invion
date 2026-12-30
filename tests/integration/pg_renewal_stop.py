@@ -223,6 +223,12 @@ def test_stop_boundary(env, tmp_path):
         with pytest.raises(ValueError):
             q.consume(lost, cp.key.public_key())
         assert r.verify(observe, leaf.pem, client) == "unchanged" and blocked(e)
+        assert r.verify(observe, leaf.pem, client) == "unchanged" and blocked(e)
+        with psycopg.connect(e.owner) as c:
+            assert c.execute(
+                "SELECT count(*) FROM inv.renewal_stop_events WHERE attempt_id=%s AND kind='unchanged'",
+                (attempt,),
+            ).fetchone() == (1,)
         q, reply = request()
         assert q.request["nonce"] != lost["body"]["nonce"]
         with pytest.raises(DomainError, match="RES-0006"):
@@ -239,13 +245,24 @@ def test_stop_boundary(env, tmp_path):
         q.consume(reply, cp.key.public_key())
         with pytest.raises(ValueError):
             q.consume(reply, cp.key.public_key())
+        deadline = reply["body"]["expiresAt"]
+        time.sleep(max(0, deadline - time.time() - 6))
+        command = json.loads(docker("inspect", "--format", "{{json .Config.Cmd}}", cid))
+        assert command[:2] == ["/inv-node", "--serve"]
+        report = json.loads(docker("exec", cid, "/inv-node", "--adoption-check", *command[2:]))
+        assert report["Ready"] is True and report["Items"] == []
+        assert report["BinarySHA256"] == q.request["floor"]["servingExecutableSHA256"]
         q.before_stop(cid)
         with pytest.raises(ValueError):
             q.before_stop(cid)
-        docker("stop", cid)
         with pytest.raises(ValueError, match="window"):
             r.verify(observe, leaf.pem, client)
-        time.sleep(max(0, reply["body"]["expiresAt"] - time.time() + 0.1))
+        # Keep the old service suspended through the expiry boundary. Docker
+        # must finish the in-flight stop before we start the same container.
+        docker("kill", "--signal", "STOP", cid)
+        assert time.time() < deadline
+        docker("stop", "--timeout", "8", cid)
+        assert time.time() > deadline
         assert blocked(e)
         with pytest.raises(subprocess.CalledProcessError):
             r.verify(observe, leaf.pem, client)
@@ -306,6 +323,33 @@ def test_0076_roundtrip_and_history(postgres):
         upgrade(dsn)
         migrate(dsn, "downgrade", "0077_operator_quarantine")
         upgrade(dsn)
+        from tools.collect_rls_evidence import TABLE_QUERY, SCHEMAS
+
+        census = json.loads(
+            (Path(__file__).resolve().parents[2] / "tools/rls-table-census.json").read_bytes()
+        )
+        with psycopg.connect(dsn) as c:
+            actual = sorted(a + "." + b for a, b, *_ in c.execute(TABLE_QUERY, (list(SCHEMAS),)))
+            assert actual == census["tables"]
+            assert c.execute(
+                "SELECT relrowsecurity,relforcerowsecurity FROM pg_class WHERE oid='inv.renewal_stop_events'::regclass"
+            ).fetchone() == (True, True)
+            c.execute(
+                "INSERT INTO inv.node_renewal_fences(attempt_id,tenant_id,node_id,wait_until) VALUES(%s,%s,%s,clock_timestamp()+interval '1 minute')",
+                (attempt, tenant, node),
+            )
+            c.execute(
+                """INSERT INTO inv.renewal_stop_events(attempt_id,nonce,kind,process_sha256,executable_sha256,evidence_sha256,expires_at)
+                VALUES(%s,repeat('a',64),'issued',repeat('b',64),repeat('c',64),repeat('d',64),clock_timestamp()+interval '20 seconds')""",
+                (attempt,),
+            )
+        with pytest.raises(subprocess.CalledProcessError) as error:
+            migrate(dsn, "downgrade", "0077_operator_quarantine")
+        assert b"preserve renewal stop history" in error.value.stderr
+        with psycopg.connect(dsn) as c:
+            assert c.execute(
+                "SELECT attempt_id,kind,evidence_sha256 FROM inv.renewal_stop_events"
+            ).fetchall() == [(attempt, "issued", "d" * 64)]
     finally:
         with psycopg.connect(admin, autocommit=True) as c:
             c.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(dbname)))
@@ -345,3 +389,38 @@ def test_wrong_stop_authority(field):
         q.consume(dict(body=body, signature=signature.hex()), signer.public_key())
     with pytest.raises(ValueError):
         q.before_stop("b" * 64)
+
+
+from test_long_run_sessions_real_pg import session
+from test_tool_admission import gateway
+
+
+def test_session_outlives_delivery(session, monkeypatch):
+    """A contradictory delivery must not hide the still-open 0075 session."""
+    from db_integrity import suspended_triggers
+    from tools.node_work_preflight import check_pending_work, PendingWorkError
+    from inv import containment
+    from psycopg.rows import dict_row
+
+    e = session.e
+    with psycopg.connect(e.owner) as c:
+        with c.transaction(force_rollback=True):
+            with suspended_triggers(c, "inv.execution_deliveries", "delivery_guard"):
+                assert (
+                    c.execute(
+                        "UPDATE inv.execution_deliveries SET phase='stopped' WHERE command_id=%s",
+                        (session.command_id,),
+                    ).rowcount
+                    == 1
+                )
+            with pytest.raises(PendingWorkError, match="execution session"):
+                check_pending_work(c, e.tenant, [e.node])
+            # Isolate the session count from all the ordinary lease/run checks.
+            monkeypatch.setattr(
+                containment,
+                "pending",
+                lambda *_: dict(activeLeases=0, pendingDeliveries=0, unsettledRuns=0),
+            )
+            c.row_factory = dict_row
+            with pytest.raises(DomainError, match="LEASE-0003"):
+                containment.require_idle_node(c, e.node, statuses=("online", "draining"))

@@ -213,6 +213,24 @@ class Renewal:
             or not current["expired"]
         ):
             raise ValueError("stop authority changed during observation")
+        if kind == "unchanged":
+            recorded = c.execute(
+                "SELECT process_sha256,executable_sha256,evidence_sha256 FROM inv.renewal_stop_events "
+                "WHERE attempt_id=%s AND nonce=%s AND kind='unchanged'",
+                (self.key[0], reply["nonce"]),
+            ).fetchone()
+            if recorded:
+                if (
+                    recorded["process_sha256"],
+                    recorded["executable_sha256"],
+                    recorded["evidence_sha256"],
+                ) != (
+                    floor["servingInstanceSHA256"],
+                    floor["servingExecutableSHA256"],
+                    floor["floorSHA256"],
+                ):
+                    raise ValueError("unchanged observation disagrees with the recorded floor")
+                return
         c.execute(
             "INSERT INTO inv.renewal_stop_events(attempt_id,nonce,kind,process_sha256,executable_sha256,evidence_sha256) VALUES(%s,%s,%s,%s,%s,%s)",
             (
