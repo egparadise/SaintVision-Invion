@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"time"
 )
 
@@ -130,6 +131,11 @@ func (d *Docker) exitFrame(ctx context.Context, s State, ref contracts.Execution
 	}
 	defer response.Body.Close()
 	raw, err := readStream(response.Body, 2, 1024)
+	if response.StatusCode == 200 && err == nil && s.ExitCode == 125 {
+		if stage := supervisorStage(raw); stage != "" {
+			_, _ = os.Stderr.WriteString("supervisor125:" + stage + "\n")
+		}
+	}
 	var f contracts.SupervisorExitV2
 	if response.StatusCode != 200 || err != nil || !bytes.HasSuffix(raw, []byte("\n")) || bytes.Count(raw, []byte("\n")) != 1 || wire.Validate("SupervisorExitV2", raw) != nil || json.Unmarshal(raw, &f) != nil || f.CommandId != ref.CommandId || f.InstanceId != ref.InstanceId || f.Sequence < max(1, minSeq) || f.NotAfter == nil {
 		return "unknown", s.ExitCode
@@ -144,4 +150,23 @@ func (d *Docker) exitFrame(ctx context.Context, s State, ref contracts.Execution
 		return f.Cause, s.ExitCode
 	}
 	return "unknown", s.ExitCode
+}
+
+// Diagnostics never influence the exit frame, cause, or receipt.
+func supervisorStage(raw []byte) string {
+	line, _, ok := bytes.Cut(raw, []byte("\n"))
+	if !ok || !bytes.HasPrefix(line, []byte("supervisor125:")) {
+		return ""
+	}
+	stage := string(line[len("supervisor125:"):])
+	switch stage {
+	case "pid", "uid", "prctl", "bootstrap", "keys", "permit", "argv", "timeout", "session", "listen",
+		"start_clock", "claim_time", "issued_time", "claim_order", "claim_window", "future", "claim_expired",
+		"first_stale", "first_terminal", "first_rejected", "watch_clock", "control_clock", "finish_clock",
+		"exit_pid", "exit_kill", "input", "manifest", "seed", "terminal_spec", "terminal_open", "child_start",
+		"terminal_failed", "child_kill", "child_reap", "terminal_finish", "capture", "workspace_output",
+		"output", "child_wait", "workload":
+		return stage
+	}
+	return ""
 }
