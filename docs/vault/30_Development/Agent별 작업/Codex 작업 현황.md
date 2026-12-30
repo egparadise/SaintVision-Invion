@@ -1,15 +1,17 @@
 ---
 doc_id: "WORKBOARD-CODEX-001"
 title: "Codex 작업 현황"
-version: "1.0.362"
+version: "1.0.363"
 status: "review"
 author: "Codex"
-updated: "2026-12-31T07:43:17+09:00"
+updated: "2026-12-31T07:55:56+09:00"
 source_of_truth: "Git"
 active_card: "SUPERVISION-20261104 overall delivery supervision"
 active_card_status: "Train79 pre/post exact lanes passed; independent PG16 tool repair accepted with207 tests; next candidate hosted verification and bounded operations continue"
 active_card_next: "Validate candidate migration and Docs at exact head, land with a normal fast-forward and verify all lanes; finish reviewed attended renewal context while preserving OS/physical blockers"
 ---
+
+2026-12-31 **캡처 전 정리 검토** · 44444b4a 후속 실행 240건 통과. 8e9de3db 코드 승인, PID 1 회귀는 별도 확인한다. [[2026-12-31_06-20-02_KST_정책_하한_확인_Codex]]
 
 2026-12-31 **재기동 후 실행 분석** · 06840a63의 화면만으로 종료 코드를 확정할 수 없다. Codex 3이 실물 영수증과 시작 기한을 대조한다. [[2026-12-31_06-20-02_KST_정책_하한_확인_Codex]]
 
