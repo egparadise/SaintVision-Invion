@@ -856,11 +856,9 @@ def _close_proposal(
     # Why not the canonical denial boundary. That boundary audits the AC-02 category --
     # ``AUTH``/``SEC`` at 401/403, which ``is_audited_denial`` states and a global test
     # pins -- and this is a ``GRAPH`` 409 that the boundary deliberately does not record.
-    # Reaching it would mean widening a security contract for one route. It also could not
-    # describe this fact honestly: the only post-response hook above the route is the
-    # trace middleware, and that runs *before* ``get_write_session`` commits (measured:
-    # route, middleware, teardown), so a row written there would precede the commit it
-    # claims to describe and would survive a commit that failed.
+    # Reaching it would mean widening a security contract for one route.
+    # The trace middleware runs after function-scoped session commit, too
+    # late to record the transition and its audit in the same transaction.
     #
     # In this transaction it is atomic with what it describes: the lifecycle event, the
     # emptied slot, the 409 receipt and this row all exist, or none of them do. That is

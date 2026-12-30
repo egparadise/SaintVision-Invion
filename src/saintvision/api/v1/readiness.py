@@ -36,7 +36,7 @@ router = APIRouter(prefix="/v1", tags=["readiness"])
 def read_execution_readiness(
     workspace_id: str,
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ) -> dict:
     """Every precondition for running work here, and who resolves each unmet one.
 

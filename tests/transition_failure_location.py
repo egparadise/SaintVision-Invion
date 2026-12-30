@@ -27,6 +27,15 @@ PHASES = frozenset(("hold", "begin_restart", "require_idle_node", "_advance",
                     "_scope", "publish", "observe-floor", "replacement-boot"))
 
 
+PRESERVATION = {
+    "missing or changed columns: ": "schema-changed",
+    "unapproved columns: ": "schema-extra",
+    "preserved observation state differs": "observation-state",
+    "preserved registration acquired an association": "associated",
+    "signed registration row differs": "digest-differs",
+}
+
+
 def public_refusal(line):
     parts = line.split(" ")
     return (len(parts) == 4 and parts[0] == "renewal-refused" and parts[1] in PHASES
@@ -55,6 +64,9 @@ def child_location(command, path, root):
     kind = "UnknownFailure"
     nested = []
     for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        for prefix, reason in PRESERVATION.items():
+            if line.startswith("ValueError: " + prefix):
+                print("preservation-refused", reason, file=sys.stderr)
         if public_refusal(line):
             kind = line.split(" ")[2]
             print(line, file=sys.stderr)
@@ -98,6 +110,8 @@ def locations(stream, root):
         if DB_STOP.fullmatch(line.rstrip()) or DB_SAMPLE.fullmatch(line.rstrip()):
             print(line.rstrip())
         if re.fullmatch(r"worker-observer (docker|arguments|floor|response|unknown)", line.rstrip()):
+            print(line.rstrip())
+        if line.rstrip() in {"preservation-refused " + reason for reason in PRESERVATION.values()}:
             print(line.rstrip())
         if public_refusal(line.rstrip()):
             print(line.rstrip())

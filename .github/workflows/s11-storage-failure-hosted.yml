@@ -126,7 +126,7 @@ jobs:
         env:
           PYTHONPATH: services/control-plane/src
         run: >-
-          env -u MINIO_ROOT_USER -u MINIO_ROOT_PASSWORD python -m pytest -q -s
+          env -u MINIO_ROOT_USER -u MINIO_ROOT_PASSWORD python -m pytest -q -s -rfEp
           tests/integration/test_s11_storage_failure_hosted.py
 
       - name: Import fail-closed reference evidence

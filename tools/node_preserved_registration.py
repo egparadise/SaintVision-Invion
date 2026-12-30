@@ -26,6 +26,8 @@ REBIND = "saintvision/node-preserved-registration/rebind/v2"
 BASE = {"tenant_id":"uuid:-1", "node_id":"text:-1", "status":"text:-1",
         "heartbeat_at":"timestamptz:-1", "recovery_epoch":"uuid:-1",
         "clock_skew_seconds":"numeric:-1", "probe_started_at":"timestamptz:-1"}
+OBSERVATION = {"observed_version": "int8:-1", "observed_certificate": "text:-1", "link_guard": "bool:-1"}
+INTEGRATED = BASE | OBSERVATION
 SUPPORTED = {"uuid","text","varchar","timestamptz","numeric","int2","int4","int8","bool","bytea"}
 
 FIELDS = {"purpose", "authorization", "tenant", "epoch", "node", "status", "channelAbsent", "rowDigest",
@@ -37,7 +39,11 @@ def verify(raw, signatures, trust, tenant, epoch, *, now=None):
     doc = json.loads(raw, object_pairs_hook=unique)
     require(type(doc) is dict and doc.get("purpose") in (LEGACY, PURPOSE, REBIND), "exclusion purpose differs")
     rebind = doc["purpose"] == REBIND
-    require(set(doc) == (FIELDS | {"previousGrant","columns"} if rebind else FIELDS), "approval fields differ")
+    fields = FIELDS
+    if doc["purpose"] == PURPOSE and "columns" in doc:
+        require(doc["columns"] == INTEGRATED, "unknown initial registration projection")
+        fields = FIELDS | {"columns"}
+    require(set(doc) == (FIELDS | {"previousGrant","columns"} if rebind else fields), "approval fields differ")
     if rebind:
         require(type(doc["columns"]) is dict and HEX.fullmatch(doc["previousGrant"]), "previous grant and columns required")
     require((doc["tenant"],doc["epoch"]) == (tenant, epoch) and NODE.fullmatch(doc["node"]),
@@ -91,10 +97,14 @@ def compare_columns(expected, actual, *, allow_added=False):
 
 
 def measure(conn, tenant, epoch, node, *, lock=True, columns=None, legacy=False, allow_added=False):
-    columns = BASE if columns is None else columns
     # Pin the relation before inspecting its catalog (also valid in read-only transactions).
     conn.execute("LOCK TABLE inv.nodes IN ACCESS SHARE MODE")
-    compare_columns(columns, schema(conn), allow_added=allow_added)
+    actual = schema(conn)
+    if columns is None:
+        columns = INTEGRATED if actual == INTEGRATED and not legacy else BASE
+    compare_columns(columns, actual, allow_added=allow_added)
+    if OBSERVATION.keys() & columns.keys():
+        compare_columns(INTEGRATED, columns, allow_added=True)
     conn.execute("SET LOCAL TIME ZONE 'UTC'")
     conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (tenant,))
     conn.execute("SET LOCAL DateStyle = 'ISO, YMD'")
@@ -122,6 +132,12 @@ def measure(conn, tenant, epoch, node, *, lock=True, columns=None, legacy=False,
         " n.heartbeat_at < pg_catalog.clock_timestamp()-interval '60 seconds' "
         "FROM inv.nodes n WHERE tenant_id=%s AND node_id=%s" + (" FOR UPDATE" if lock else "")).format(projection), (tenant,node)).fetchone()
     require(row and row[-3:] == ("offline",epoch,True), "registration scope, status or heartbeat changed")
+    if "link_guard" in columns:
+        # A preserved row never has a channel. Only an authenticated observation
+        # of an active channel may write the version and certificate together.
+        values = dict(zip(sorted(columns), row[:-3], strict=True))
+        require((values["observed_version"], values["observed_certificate"], values["link_guard"])
+                == (None, None, "true"), "preserved observation state differs")
     # Holding the node row prevents new child foreign-key references. Locks on the
     # unkeyed and historical inventories also serialize independent reservation writers.
     for table in ("node_channels","node_channel_audit","resources","tool_claims","execution_deliveries",
@@ -149,7 +165,7 @@ def grant_chain(conn, row, trust, tenant, epoch):
     revisions = conn.execute("SELECT previous_digest,grant_digest,approval,signatures,recorded_at,authorization_id::text "
                              "FROM sv_transition.preservation_revisions WHERE root_id=%s", (root_id,)).fetchall()
     remaining = {r[0]:r[1:] for r in revisions}
-    columns = BASE
+    columns = head.get("columns", BASE)
     ids = {root_id}
     while remaining:
         require(current in remaining, "broken preservation history")
@@ -232,7 +248,7 @@ def _admit(conn, raw, signatures, trust, tenant, epoch, identity_evidence):
          "sv_transition.immutable_preservation_audit",58),
     }, "persistent audit guards not installed")
     args = tenant,epoch,doc["node"]
-    columns = BASE
+    columns = doc.get("columns", BASE)
     conn.execute("LOCK TABLE sv_transition.operations, sv_transition.membership_additions, "
                  "sv_transition.successor_batches, "
                  "sv_transition.preservation_revisions IN SHARE ROW EXCLUSIVE MODE")
@@ -281,7 +297,11 @@ def proposal(conn, tenant, epoch, node, trust):
                         "FROM sv_transition.preserved_registrations WHERE tenant=%s AND epoch=%s AND node_id=%s",
                         (tenant,epoch,node)).fetchone()
     if not root:
-        return {"purpose": PURPOSE, "rowDigest": measure(conn,tenant,epoch,node,lock=False)}
+        columns = INTEGRATED if schema(conn) == INTEGRATED else BASE
+        result = {"purpose": PURPOSE, "rowDigest": measure(conn,tenant,epoch,node,lock=False,columns=columns)}
+        if columns == INTEGRATED:
+            result["columns"] = columns
+        return result
     old, predecessor, known, _ = grant_chain(conn,root,trust,tenant,epoch)
     require(measure(conn,tenant,epoch,node,lock=False,columns=known,legacy=old["purpose"] == LEGACY,
                     allow_added=True) == old["rowDigest"], "previously signed row values changed")

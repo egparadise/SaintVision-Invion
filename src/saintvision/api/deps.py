@@ -57,6 +57,9 @@ def get_principal(request: Request, authorization: str | None = Header(default=N
     return principal
 
 
+# Both transaction dependencies must use Depends(..., scope="function").
+# FastAPI then serializes the response inside the transaction and exits
+# session.begin() before sending headers, including on idempotent replays.
 def get_session(
     request: Request, principal: Principal = Depends(get_principal)
 ) -> Iterator[Session]:

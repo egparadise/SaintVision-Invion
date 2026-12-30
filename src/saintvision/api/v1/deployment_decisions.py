@@ -25,7 +25,7 @@ class Vote(Strict):
 
 
 def _target(request: Request, project_id: str, model_id: str, version: str,
-            principal: Principal = Depends(get_principal), session: Session = Depends(get_session)):
+            principal: Principal = Depends(get_principal), session: Session = Depends(get_session, scope="function")):
     decide = getattr(request.app.state, "deployment_decision", None)
     if decide is None:
         raise CanonicalProblem(GRAPH_PRECONDITION, 409, "Kernel deployment approval unavailable.")

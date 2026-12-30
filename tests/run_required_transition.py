@@ -17,7 +17,7 @@ def main(tests):
     with tempfile.TemporaryDirectory() as folder:
         report = Path(folder) / "tests.xml"
         admission_log = Path(folder) / "admission.log"
-        result = subprocess.run([sys.executable, "-m", "pytest", "--noconftest", "-q",
+        result = subprocess.run([sys.executable, "-m", "pytest", "--noconftest", "-q", "-rfEp",
                                  "--junitxml", str(report), *tests],
                                 env=dict(os.environ, TRANSITION_ADMISSION_LOG=str(admission_log)))
         if admission_log.exists():

@@ -28,14 +28,12 @@ def folder(owner_engine, pilot, tmp_path):
     root.mkdir()
     (root / "data.bin").write_bytes(b"catalogued bytes")
     location = new_id("data_location")
+    pilot["contribution_id"] = new_id("storage_contribution")
     with owner_engine.begin() as c:
-        c.execute(
-            text(
-                "UPDATE storage_contributions SET normalized_path=:root, declared_path=:root "
-                "WHERE contribution_id=:id"
-            ),
-            {"root": str(root), "id": pilot["contribution_id"]},
-        )
+        c.execute(text("""INSERT INTO storage_contributions
+            (tenant_id,contribution_id,node_id,declared_path,normalized_path,mode,status,registered_by_user_id)
+            VALUES(:tenant_a,:contribution_id,:node_id,:root,:root,'read_only','active',:user_id)"""),
+                  dict(pilot, root=str(root)))
         c.execute(
             text(
                 "INSERT INTO data_locations (tenant_id,location_id,contribution_id,uri,kind,"
@@ -131,11 +129,13 @@ def test_root_junction_cannot_be_authorized(folder, tmp_path, owner_engine):
     link = tmp_path / "junction"
     directory_link(link, Path(args.root))
     args.root = str(link)
+    other = new_id("storage_contribution")
     with owner_engine.begin() as c:
-        c.execute(
-            text("UPDATE storage_contributions SET normalized_path=:p WHERE contribution_id=:id"),
-            {"p": str(link), "id": args.contribution},
-        )
+        c.execute(text("""INSERT INTO storage_contributions
+            (tenant_id,contribution_id,node_id,declared_path,normalized_path,mode,status,registered_by_user_id)
+            SELECT tenant_id,:new,node_id,:p,:p,mode,status,registered_by_user_id FROM storage_contributions
+            WHERE contribution_id=:id"""), {"new":other,"p":str(link),"id":args.contribution})
+    args.contribution = other
     try:
         with pytest.raises(OSError):
             tool.run(args)
