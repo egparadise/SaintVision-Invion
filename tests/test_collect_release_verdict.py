@@ -24,9 +24,11 @@ POLICY = {
          "junit": [{"file": r"suite\.xml", "minimumPassed": 1}]},
         {"title": "Live", "workflow": "live.yml", "jobs": [{"name": "live"}]},
     ],
-    "provenByJob": [{"test": r"tests\.live::.*", "job": "live.yml / live", "minimumPassed": 1}],
     "exceptions": [],
 }
+
+
+LIVE = "2026-01-01T00:00:00.0Z PASSED tests/live.py::two\n2026-01-01T00:00:00.0Z 1 passed in 1.00s\n"
 
 
 def run(number, workflow, job, conclusion="success", steps=(), created="2026-01-01T00:00:00Z"):
@@ -80,7 +82,7 @@ def saved(tmp_path):
     value.put(1, "suite.xml", '<testsuite><testcase classname="tests.a" name="one"/>'
               '<testcase classname="tests.live" name="two"><skipped message="needs a server"/></testcase></testsuite>')
     value.log(1, "2026-01-01T00:00:00.0Z 2 passed, 1 skipped in 1.00s\n")
-    value.log(2, "2026-01-01T00:00:00.0Z 1 passed in 1.00s\n")
+    value.log(2, LIVE)
     return value
 
 
@@ -106,6 +108,7 @@ def test_unmeasured_entries_missing_reports_and_other_shas_fail(saved):
 
 def test_a_failed_job_names_the_steps_that_did_not_run(saved):
     saved.runs[1] = run(2, "live.yml", "live", "failure", [("first", "success"), ("second", "failure"), ("third", "skipped")])
+    saved.log(2, "1 failed in 1.00s\n")
     result = saved.judge()
     row = next(row for row in result["jobs"] if row["job"] == "live.yml / live")
     assert row["stepsNotRun"] == ["third"] and "- third" in verdict.markdown(result)
@@ -138,14 +141,14 @@ def test_too_few_tests_fail(saved):
 def test_required_tests_and_go_tests_are_read_from_logs(saved):
     saved.policy["requiredTests"] = [{"test": "go::TestLive", "reason": "r"}]
     assert saved.problems() == [("required test", "go::TestLive")]
-    saved.log(2, "1 passed in 1.00s\n--- PASS: TestLive (0.10s)\n")
+    saved.log(2, LIVE + "--- PASS: TestLive (0.10s)\n")
     assert saved.problems() == []
-    saved.log(2, "1 passed in 1.00s\n--- SKIP: TestLive (0.00s)\n")
+    saved.log(2, LIVE + "--- SKIP: TestLive (0.00s)\n")
     assert saved.problems() == [("required test", "go::TestLive"), ("test", "go::TestLive")]
 
 
 def test_an_exception_is_exact_stays_listed_and_goes_stale(saved):
-    saved.policy["provenByJob"] = []
+    saved.log(2, "1 passed in 1.00s\n")
     assert saved.problems() == [("test", "tests.live::two")]
     saved.policy["exceptions"] = [{"kind": "test", "subject": "tests.live::two", "value": "never ran", "reason": "no server"}]
     result = saved.judge()
@@ -165,7 +168,7 @@ def test_jobs_and_verdict_reports_outside_the_policy_fail(saved):
 def test_a_file_that_no_suite_collected_is_reported(saved):
     saved.files = [*saved.files, "tests/integration/test_silent.py"]
     assert saved.problems() == [("test file", "tests/integration/test_silent.py")]
-    saved.policy["provenByJob"].append({"test": r"tests\.integration\.test_silent::.*", "job": "live.yml / live", "minimumPassed": 1})
+    saved.log(2, LIVE.replace("1 passed", "2 passed") + "tests/integration/test_silent.py::Case::test_it[a b] PASSED [100%]\n")
     assert saved.problems() == []
 
 
@@ -173,6 +176,7 @@ def test_a_file_left_to_another_suite_must_have_run_there(saved):
     saved.policy["runs"][0]["reports"][0]["filesRunIn"] = {"left": "live.yml"}
     report = {"verdict": "PASS", "unmeasured": [], "left": ["tests/live.py"]}
     saved.put(1, "report.json", report)
+    saved.log(2, "1 passed in 1.00s\n")
     assert saved.problems() == [("test file", "tests/live.py")]
     # A pass in the suite that leaves the file out, or a skip in the other one, does not count.
     saved.put(1, "more.xml", '<testsuite><testcase classname="tests.live" name="two"/></testsuite>')
@@ -309,20 +313,29 @@ def test_a_lane_file_must_have_run_not_only_be_listed(saved):
     lane = "tests/pg_never.py"
     saved.put(1, "report.json", {"verdict": "PASS", "unmeasured": [], "laneOnlyFiles": [lane]})
     assert saved.problems() == [("lane file", lane)]
-    saved.policy["laneFiles"] = [{"file": lane, "job": "live.yml / live"}]
-    assert saved.problems() == [("lane file", lane)]
-    saved.log(2, f"##[group]Run pytest {lane}\n1 passed in 1.00s\n")
+    # Neither a command that names the file nor a count of other tests is an execution of it.
+    for text in (f"##[group]Run pytest {lane}\n", f"echo PASSED {lane}::test_it\n", f"skipping {lane}::test_it PASSED later\n",
+                 "tests/pg_never_again.py::test_it PASSED\n", f"SKIPPED [1] {lane}:3: no database\n"):
+        saved.log(2, LIVE + text)
+        assert ("lane file", lane) in saved.problems(), text
+    for text in (f"PASSED {lane}::test_it\n", f"\x1b[32m{lane}::test_it[x-1] PASSED\x1b[0m [ 50%]\n"):
+        saved.log(2, LIVE + text)
+        assert saved.problems() == []
+
+
+def test_each_skip_needs_the_same_test_to_have_passed(saved):
+    """A file, or as many passes as there are skips, does not free a skip."""
+    saved.put(1, "suite.xml", '<testsuite><testcase classname="tests.a" name="one"/>' + "".join(
+        f'<testcase classname="tests.live" name="{name}"><skipped/></testcase>' for name in ("two", "three", "four[a::b]")) + "</testsuite>")
+    saved.log(1, "2 passed, 3 skipped in 1.00s")
+    saved.log(2, LIVE.replace("1 passed", "9 passed"))
+    assert saved.problems() == [("test", "tests.live::four[a::b]"), ("test", "tests.live::three")]
+    saved.log(2, LIVE + "PASSED tests/live.py::three\nPASSED tests/live.py::four[a::b]\n")
     assert saved.problems() == []
-    saved.log(2, f"##[group]Run pytest {lane}\n")
-    assert ("lane file", lane) in saved.problems()
-    saved.policy["laneFiles"][0]["withoutCount"] = "a script that only ends with an exit code"
-    assert ("lane file", lane) not in saved.problems()
-    saved.runs[1] = run(2, "live.yml", "live", "failure")
-    assert ("lane file", lane) in saved.problems()
 
 
 def test_a_skipped_go_subtest_is_read(saved):
-    saved.log(2, "1 passed in 1.00s\n--- PASS: TestExample (0.01s)\n    --- SKIP: TestExample/sub_test#01 (0.00s)\n")
+    saved.log(2, LIVE + "--- PASS: TestExample (0.01s)\n    --- SKIP: TestExample/sub_test#01 (0.00s)\n")
     assert saved.problems() == [("test", "go::TestExample/sub_test#01")]
 
 
@@ -491,19 +504,9 @@ def test_every_workflow_of_this_tree_starts_on_the_release_branch():
     assert all(entry["start"] or entry.get("optional") for entry in policy["runs"])
 
 
-def test_every_lane_only_file_has_a_job():
-    from check_test_collection import lane_files
-    policy = json.loads(verdict.POLICY.read_text(encoding="utf-8"))
-    jobs = {f"{entry['workflow']} / {job['name']}" for entry in policy["runs"] for job in entry["jobs"]}
-    assert set(lane_files(ROOT)) == {item["file"] for item in policy["laneFiles"]}
-    assert {item["job"] for item in policy["laneFiles"]} <= jobs
-
-
 def test_the_policy_lists_every_workflow_and_gives_every_exception_a_reason():
     policy = json.loads(verdict.POLICY.read_text(encoding="utf-8"))
     listed = {entry["workflow"] for entry in policy["runs"]}
     assert {path.name for path in (ROOT / ".github/workflows").glob("*.yml")} <= listed
     assert all(item["reason"].strip() for item in policy["exceptions"] + policy["requiredTests"])
     assert {"ac11-aggregate.yml", "s12-acceptance-evidence.yml", "s08-buildkit-reference.yml"} <= listed
-    jobs = {f"{entry['workflow']} / {job['name']}" for entry in policy["runs"] for job in entry["jobs"]}
-    assert {item["job"] for item in policy["provenByJob"]} <= jobs

@@ -41,7 +41,7 @@ jobs:
           chmod 0500 "$RUNNER_TEMP/inv-node"
           echo "INV_NODE_BINARY=$RUNNER_TEMP/inv-node" >> "$GITHUB_ENV"
           docker pull alpine:3.21
-      - run: python -m pytest -q tests/integration/pg_renewal_stop.py --tb=short
+      - run: python -m pytest -q -rfEp tests/integration/pg_renewal_stop.py --tb=short
       - run: >-
           python -m pytest -q -o faulthandler_timeout=45
           tests/integration/test_regular_renewal_fence.py

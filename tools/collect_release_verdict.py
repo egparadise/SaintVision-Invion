@@ -28,9 +28,10 @@ fields those are, and the policy cannot add one. The release is complete when bo
   every other value is not a pass. A report that names a verdict and is not in the policy fails.
 * Every test file of this SHA must appear in a JUnit file or belong to a lane that proves it.
 * Every test file that Backend leaves to Core must have a passed test in Core's JUnit files.
-* Every file that only a special lane runs must have passed in JUnit or in the job that
-  ``laneFiles`` names for it, and that job's log must name the file.
-* Every test that was skipped somewhere must have passed somewhere else on this SHA, and every
+* Every file that only a special lane runs must have a passed test, by name.
+* A passed test is one that a JUnit file, a Go log, or pytest's own ``PASSED`` line names. A
+  file name in a command, or a number in a summary, is not one.
+* Every test that was skipped somewhere must itself have passed elsewhere on this SHA, and every
   test in ``requiredTests`` must have passed. A lane marked ``optional`` may be absent; when it
   ran it is judged like the others.
 * An exception never turns into a pass. It is listed with its reason, and one that no longer
@@ -69,6 +70,8 @@ SUBTESTS = re.compile(r"(\d+) subtests (failed|skipped)\b")
 PYTEST = re.compile(r"(?:^|\s)((?:\d+ [a-z]+(?: [a-z]+)?(?:, )?)+) in [\d.]+s")
 VITEST = re.compile(r"^\s*Tests\s+(.*\d+ passed.*)$")
 NODE_TEST = re.compile(r"^(?:#|\u2139) (pass|fail|skipped) (\d+)\s*$")
+# Written by pytest -v, and by -rp or -rA. Both start the line, so an echoed command never matches.
+PYTEST_NAME = re.compile(r"^(?:PASSED )?([\w./-]+\.py)::(.+?)(?: PASSED(?: +\[ *\d+%\])?)?$")
 GO_TEST = re.compile(r"^\s*--- (PASS|FAIL|SKIP): (\S+)")
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
@@ -193,9 +196,9 @@ def fetch(sha: str, out: Path, policy: dict) -> None:
 # ---------------------------------------------------------------- read
 
 def log_counts(text: str) -> tuple[dict[str, int], dict[str, set[str]]]:
-    """Totals of all test summaries in one job log, and the Go tests it names."""
+    """Totals of all test summaries in one job log, and the tests it names: outcome -> identities."""
     totals: dict[str, int] = defaultdict(int)
-    go: dict[str, set[str]] = defaultdict(set)
+    named: dict[str, set[str]] = defaultdict(set)
     for line in text.splitlines():
         line = ANSI.sub("", re.sub(r"^\ufeff?\d{4}-\d\d-\d\dT[\d:.]+Z ", "", line)).rstrip()
         found = PYTEST.search(line) or VITEST.match(line)
@@ -207,8 +210,12 @@ def log_counts(text: str) -> tuple[dict[str, int], dict[str, set[str]]]:
         elif node := NODE_TEST.match(line):
             totals[{"pass": "passed", "fail": "failed"}.get(node[1], node[1])] += int(node[2])
         elif case := GO_TEST.match(line):
-            go[case[1]].add(case[2])
-    return dict(totals), dict(go)
+            named[{"PASS": "passed", "FAIL": "failed", "SKIP": "skipped"}[case[1]]].add(f"go::{case[2]}")
+        elif (line.startswith("PASSED ") or re.search(r" PASSED(?: +\[ *\d+%\])?$", line)) and (case := PYTEST_NAME.match(line)):
+            *classes, test = case[2].split("::") if "[" not in case[2] else case[2].split("[")[0].split("::")
+            test += case[2][case[2].index("["):] if "[" in case[2] else ""
+            named["passed"].add(".".join([case[1].removesuffix(".py").replace("/", "."), *classes]) + "::" + test)
+    return dict(totals), dict(named)
 
 
 def junit(path: Path) -> dict[str, dict[str, str]]:
@@ -356,7 +363,7 @@ def judge(sha: str, folder: Path, policy: dict) -> dict:
             if steps.get(step) != "success":
                 differs("step", f"{name} / {step}", f"{steps.get(step) or 'absent'}", steps.get(step) or "absent")
         if logs.get(job["id"]) is not None:
-            totals, _go = log_counts(logs[job["id"]])
+            totals, _named = log_counts(logs[job["id"]])
             row["tests"] = totals
             if job["conclusion"] == "success" and (totals.get("failed") or totals.get("error")) and not wanted.get("failuresExpected"):
                 differs("count", name, f"the log reports {totals}", "failed")
@@ -459,13 +466,13 @@ def judge(sha: str, folder: Path, policy: dict) -> dict:
         for path in [path for path in paths if path.suffix == ".log"]:
             for state, tests in log_counts(path.read_text(encoding="utf-8", errors="replace"))[1].items():
                 for test in tests:
-                    outcomes[{"PASS": "passed", "FAIL": "failed", "SKIP": "skipped"}[state]][f"go::{test}"].append((run["workflow"], ""))
+                    outcomes[state][test].append((run["workflow"], ""))
 
     for run, job in chosen.values():
         if logs.get(job["id"]) is not None:
             for state, tests in log_counts(logs[job["id"]])[1].items():
                 for test in tests:
-                    outcomes[{"PASS": "passed", "FAIL": "failed", "SKIP": "skipped"}[state]][f"go::{test}"].append((run["workflow"], ""))
+                    outcomes[state][test].append((run["workflow"], ""))
 
     # A skipped test that no JUnit file names could be any test. JUnit writes an expected failure as skipped.
     for run in chosen_runs.values():
@@ -481,16 +488,9 @@ def judge(sha: str, folder: Path, policy: dict) -> dict:
             differs("required test", item["test"], f"did not pass on this SHA; {item['reason']}", "not passed")
     for test, where in sorted(outcomes["failed"].items()):
         differs("test", test, f"failed in {', '.join(sorted({w for w, _ in where}))}: {where[0][1]}", "failed")
-    # Lanes that write no JUnit file prove a skipped test by the summary of their own job.
-    succeeded = {row["job"]: row for row in rows if row["state"] == "success"}
-    elsewhere = {}
-    for item in policy["provenByJob"]:
-        row = succeeded.get(item["job"])
-        if row and row["tests"].get("passed", 0) >= item["minimumPassed"] and not row["tests"].get("skipped"):
-            elsewhere[item["test"]] = item["job"]
     never = []
     for test, where in sorted(outcomes["skipped"].items()):
-        if test in outcomes["passed"] or any(re.fullmatch(pattern, test) for pattern in elsewhere):
+        if test in outcomes["passed"]:
             continue
         never.append({"test": test, "reasons": sorted({message for _, message in where})})
         differs("test", test, f"ran nowhere: {'; '.join(never[-1]['reasons'])}", "never ran")
@@ -505,20 +505,14 @@ def judge(sha: str, folder: Path, policy: dict) -> dict:
         if not ran:
             differs("test file", path, f"left to {workflow}, where none of its tests passed", "not run there")
 
-    # A name in a list is not an execution: each lane file needs a job that ran it.
+    # A name in a list or in a command is not an execution: each lane file needs a passed test of its own.
     lanes = []
     for path in sorted(lane_only):
         module = path.removesuffix(".py").replace("/", ".")
         shown = sorted({workflow for workflow, name in passed_in if name == module or name.startswith(module + ".")})
-        for item in policy.get("laneFiles", []):
-            row = succeeded.get(item["job"])
-            job = next((job["id"] for run, job in chosen.values() if f"{run['workflow']} / {job['name']}" == item["job"]), None)
-            if item["file"] == path and row and path in (logs.get(job) or "") and not row["tests"].get("skipped") and (
-                    row["tests"].get("passed") or item.get("withoutCount")):
-                shown.append(item["job"])
         lanes.append({"file": path, "ranIn": shown})
         if not shown:
-            differs("lane file", path, "only a special lane runs it, and no passed job is known to have run it", "not run")
+            differs("lane file", path, "only a special lane runs it, and no test of it is named as passed", "not run")
 
     observed = {row["report"] for row in reports}
     # A file that every suite ignored leaves no skipped case behind, only silence.
@@ -526,8 +520,7 @@ def judge(sha: str, folder: Path, policy: dict) -> dict:
     silent = []
     for path in saved["testFiles"]:
         module = path.removesuffix(".py").replace("/", ".")
-        if not any(name == module or name.startswith(module + ".") for name in recorded) and not any(
-                re.fullmatch(pattern, module + "::") for pattern in elsewhere):
+        if not any(name == module or name.startswith(module + ".") for name in recorded):
             silent.append(path)
             differs("test file", path, "no test of this file was recorded as run or skipped", "silent")
 
