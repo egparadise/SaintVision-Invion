@@ -84,11 +84,16 @@ class TerminalService:
             raise DomainError("AUTH-0070", "Terminal Node is unavailable", 403)
         session = conn.execute(
             """SELECT last_not_after,acked_sequence>0 AND ended_reason IS NULL
-            AND node_state IN ('accepted','running') AS attached
+            AND node_state IN ('accepted','running') AS attached,
+            ended_reason IS NULL AND node_state IN ('unknown','accepted','running')
+            AND (last_not_after IS NULL OR last_not_after>clock_timestamp()) AS starting
             FROM inv.execution_sessions WHERE command_id=%s""",
             (row["command_id"],),
         ).fetchone()
         if session:
+            if not session["attached"] and session["starting"]:
+                # Not a refusal: the Node has not confirmed the start yet, so the browser may ask again.
+                raise DomainError("NODE-0030", "Terminal execution is still starting", 409, True)
             if not session["attached"]:
                 raise DomainError("AUTH-0070", "Renewable execution is not running", 403)
             row = {**row, "not_after": session["last_not_after"], "renewable": True}

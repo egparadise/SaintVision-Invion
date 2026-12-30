@@ -38,11 +38,13 @@ export async function fetchObservedApprovals(projectId: string, options?: { sign
     if (item.projectId !== projectId || !item.approvalId || !item.runId || !item.requesterId ||
         !item.actionDigest || ![1, 2].includes(item.requiredApprovals) ||
         !['pending','approved','rejected','expired','dispatched'].includes(item.status) ||
-        !Number.isFinite(Date.parse(item.expiresAt)) || !Number.isSafeInteger(item.runVersion) || item.runVersion < 1)
+        !Number.isFinite(Date.parse(item.expiresAt)) || !Number.isSafeInteger(item.runVersion) || item.runVersion < 1 ||
+        (item.approvedBy !== undefined && (!Array.isArray(item.approvedBy) || item.approvedBy.some(id => !id))))
       throw new Error('승인 관측 계약 불일치');
     return { id: item.approvalId, projectId: item.projectId, runId: item.runId,
       requestedBy: item.requesterId, actionDigest: item.actionDigest, requiredApprovals: item.requiredApprovals,
       status: item.status, expiresAt: item.expiresAt, boundRunVersion: item.runVersion,
-      policyReason: item.policyVersion };
+      policyReason: item.policyVersion,
+      ...(item.approvedBy && { votesObserved: true, firstApprovedBy: item.approvedBy[0], secondApprovedBy: item.approvedBy[1] }) };
   });
 }

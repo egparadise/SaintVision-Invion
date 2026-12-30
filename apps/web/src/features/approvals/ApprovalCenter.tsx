@@ -310,7 +310,8 @@ export const ApprovalCenter: React.FC<ApprovalCenterProps> = ({
                 const isSelected = item.id === selectedApproval?.id;
                 const statusCfg = getApprovalStatusConfig(item.status);
                 const isTwoPerson = item.requiredApprovals === 2;
-                const isWaitingSecond = Boolean(item.firstApprovedBy && !item.secondApprovedBy);
+                const isWaitingSecond = isTwoPerson && item.status === 'pending' &&
+                  Boolean(item.firstApprovedBy && !item.secondApprovedBy);
 
                 return (
                   <div

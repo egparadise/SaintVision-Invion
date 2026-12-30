@@ -61,6 +61,21 @@ describe('run and approval observation response contract fixtures', () => {
     await expect(read(projectId)).rejects.toThrow('응답 형식 불일치');
   });
 
+  it('maps who approved, in order, and rejects a malformed list', async () => {
+    const page = readFixture('approval-page-response.json');
+    const read = async (approvedBy: unknown) => {
+      page.items[0].approvedBy = approvedBy;
+      api.mockResolvedValue(page);
+      const [item] = await fetchObservedApprovals(page.items[0].projectId);
+      return [item!.votesObserved, item!.firstApprovedBy, item!.secondApprovedBy];
+    };
+    expect(await read([])).toEqual([true, undefined, undefined]);
+    expect(await read(['usr_b'])).toEqual([true, 'usr_b', undefined]);
+    expect(await read(['usr_b', 'usr_a'])).toEqual([true, 'usr_b', 'usr_a']);
+    expect(validateApprovalPage(page)).toBe(true);
+    await expect(read('usr_b')).rejects.toThrow('승인 관측 계약 불일치');
+  });
+
   it('maps the shared approval fixture and uses the project-scoped route', async () => {
     const fixture = readFixture('approval-page-response.json');
     api.mockResolvedValue(fixture);
