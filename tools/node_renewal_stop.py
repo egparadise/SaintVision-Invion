@@ -93,6 +93,7 @@ def issue(renewal,request,certificate,signing_key):
             or not -2<=now-request["requestedAt"]<TTL-2 or canonical(request)!=canonical(dict(expected,floor=request["floor"]))):
             raise ValueError("unbound stop request")
         floor=verify_floor(request["floor"],certificate,dict(tenantId=scope["tenant"],nodeId=scope["node"],epoch=scope["epoch"]),nonce=digest(expected))
+        if "servingInstanceSHA256" not in floor: raise ValueError("signed process instance required")
         if (channel["certificate_sha256"]!=floor["certificateDER_SHA256"] or str(channel["recovery_epoch"])!=scope["epoch"]
             or channel["version"]!=s["channel_version"]-int(scope["publication"]=="install")
             or floor["peerPolicyVersion"]+1!=s["policy_version"]):
@@ -100,7 +101,7 @@ def issue(renewal,request,certificate,signing_key):
         body=dict(request,issuedAt=now,expiresAt=now+TTL)
         reply=dict(body=body,signature=signing_key.sign(DOMAIN+canonical(body)).hex())
         c.execute('''INSERT INTO inv.renewal_stop_events(attempt_id,nonce,kind,process_sha256,evidence_sha256,expires_at)
-           VALUES(%s,%s,'issued',%s,%s,to_timestamp(%s))''',(renewal.key[0],request["nonce"],floor["servingProcessSHA256"],digest(reply),now+TTL))
+           VALUES(%s,%s,'issued',%s,%s,to_timestamp(%s))''',(renewal.key[0],request["nonce"],floor["servingInstanceSHA256"],digest(reply),now+TTL))
     return reply
 
 def latest(c,attempt):

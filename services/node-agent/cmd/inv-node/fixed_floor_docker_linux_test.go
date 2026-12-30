@@ -173,7 +173,7 @@ func TestFixedFloorServingCLI(t *testing.T) {
 				signature, err := hex.DecodeString(encoded)
 				delete(body, "nodeSignature")
 				raw, canonicalErr := transport.CanonicalPeerFloorBody(body)
-				if err != nil || canonicalErr != nil || !ed25519.Verify(pub, append([]byte(transport.PeerFloorDomain), raw...), signature) || body["nonce"] != strings.Repeat("4", 64) || body["journalUID"] != json.Number(fmt.Sprint(uid)) || body["servingExecutableSHA256"] != hashBytes(binary) || body["peerPolicySHA256"] != hashBytes(policy) {
+				if err != nil || canonicalErr != nil || !ed25519.Verify(pub, append([]byte(transport.PeerFloorInstanceDomain), raw...), signature) || body["nonce"] != strings.Repeat("4", 64) || body["journalUID"] != json.Number(fmt.Sprint(uid)) || body["servingExecutableSHA256"] != hashBytes(binary) || body["peerPolicySHA256"] != hashBytes(policy) {
 					t.Fatal("unexpected v2 signed receipt")
 				}
 			}

@@ -18,7 +18,7 @@ from inv.node_renewal import Renewal, admission_closed
 from inv.ids import new_id
 from inv.errors import DomainError
 from test_postgres import planned, reserve, release
-from deploy.lan.peer_policy_phase import DOMAIN, floor_canonical
+from deploy.lan.peer_policy_phase import INSTANCE_DOMAIN as DOMAIN, floor_canonical
 
 pytestmark = pytest.mark.postgres
 
@@ -73,7 +73,7 @@ def scope(e, node=None):
 
     def floor(nonce,prior=False):
         f = dict(
-            schemaVersion="saintvision-node-peer-policy-floor:2",
+            schemaVersion="saintvision-node-peer-policy-floor:3",
             tenantId=e.tenant,
             nodeId=n.node_id,
             recoveryEpoch=e.epoch,
@@ -86,7 +86,7 @@ def scope(e, node=None):
             journalIdentitySHA256="d" * 64,
             journalUID=1000,
             servingPID=1,
-            servingProcessSHA256=("9" if prior else "e") * 64,
+            servingProcessSHA256="e"*64,servingInstanceSHA256=("9" if prior else "8")*64,
             servingExecutableSHA256="f" * 64,
             plainServingProcess=True,
         )

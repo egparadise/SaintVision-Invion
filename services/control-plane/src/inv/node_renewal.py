@@ -149,7 +149,8 @@ class Renewal:
             ),
             nonce=nonce,
         )
-        same = floor["servingProcessSHA256"]==reply["process_sha256"]
+        if "servingInstanceSHA256" not in floor: raise ValueError("signed process instance required")
+        same = floor["servingInstanceSHA256"]==reply["process_sha256"]
         if same:
             with self.db.transaction(self.node.tenant_id) as c:
                 channel=c.execute("SELECT certificate_sha256 FROM inv.node_channels WHERE node_id=%s AND enabled FOR SHARE",(self.node.node_id,)).fetchone()
@@ -197,4 +198,4 @@ class Renewal:
         if not locked or locked["phase"]!="restarting" or current["nonce"]!=reply["nonce"] or not current["expired"]:
             raise ValueError("stop authority changed during observation")
         c.execute("INSERT INTO inv.renewal_stop_events(attempt_id,nonce,kind,process_sha256,evidence_sha256) VALUES(%s,%s,%s,%s,%s)",
-           (self.key[0],reply["nonce"],kind,floor["servingProcessSHA256"],floor["floorSHA256"]))
+           (self.key[0],reply["nonce"],kind,floor["servingInstanceSHA256"],floor["floorSHA256"]))

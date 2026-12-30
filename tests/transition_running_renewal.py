@@ -96,7 +96,7 @@ def run_cycle(tmp, pilot, old_binary, binary, tenant, epoch, identity, signer, n
         cid = docker("inspect", "-f", "{{.Id}}", name)
         result = json.loads(observe(cid, tenant, identity, epoch, nonce))
         signature=bytes.fromhex(result.pop("nodeSignature"))
-        node_key.public_key().verify(signature,b"saintvision/node-peer-policy-floor/v2\0"+
+        node_key.public_key().verify(signature,(b"saintvision/node-peer-policy-floor/v2\0" if exe==old_binary else b"saintvision/node-peer-policy-floor/v3\0")+
                                      json.dumps(result,sort_keys=True,separators=(",",":")).encode())
         assert (result["nonce"],result["certificateDER_SHA256"],result["peerPolicyVersion"],
                 result["servingExecutableSHA256"])==(nonce,pilot.fingerprint(leaf),version,
