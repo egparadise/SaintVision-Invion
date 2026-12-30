@@ -132,19 +132,16 @@ def admit(request, initial):
             with psycopg.connect(request["database"]["dsn"], autocommit=True) as admin:
                 admin.execute("VACUUM (FREEZE)")
                 admin.execute("CHECKPOINT")
-        result = subprocess.run([*cli, action, *common, *map(str, args)], env=env, capture_output=True)
+        from first_record_wal_diagnostics import monitor, summarize
+        with monitor(request["database"]["dsn"]) as activity:
+            result = subprocess.run([*cli, action, *common, *map(str, args)], env=env, capture_output=True)
         if result.returncode:
             safe = result.stdout.strip().decode("ascii", "replace")
             import re
             match = re.fullmatch(r"First-record admission refused \(([A-Za-z_]+)\)\.", safe)
             if not match:
                 raise ValueError("first-record command failed")
-            if match[1] in {"DURING_SCAN_CHANGE", "INTERVENING_WAL"}:
-                from first_record_wal_diagnostics import summarize
-                try:
-                    summarize(request["database"]["dsn"], action, result.stderr)
-                except psycopg.Error:
-                    print("WAL classification unavailable", file=sys.stderr)
+            summarize(request["database"]["dsn"], action, result.stderr, activity)
             raise FixtureGuardRefusal(action, match[1])
     try:
         from node_transition_approval import TRUST

@@ -28,6 +28,7 @@ def test_serving_transition(tmp_path,monkeypatch,request):
     import node_transition as adapter
     from node_transition import pilot
     from rehearse import authority
+    from transition_operator_rights import operator_rights
 
     dsn=os.environ["TRANSITION_FIXTURE_DSN"]
     state_path=tmp_path/"pilot"
@@ -152,20 +153,13 @@ def test_serving_transition(tmp_path,monkeypatch,request):
     with psycopg.connect(dsn,autocommit=True) as conn:
         from pg_full_schema import upgrade
         upgrade(dsn)
-        from install_transition_guards import install, install_kill_reader
-        if os.getenv("TRANSITION_BREAK_STAGE"):
-            conn.execute((ROOT/"deploy/lan/transition/ledger.sql").read_text(encoding="utf-8-sig"))
-            conn.execute((ROOT/"deploy/lan/transition/registration_guard.sql").read_text(encoding="utf-8-sig"))
-            from node_first_record_install import install as install_first_record
-            with conn.transaction():
-                install_first_record(conn,conn.info.user)
-                install_kill_reader(conn,conn.info.user)
-        else:
-            conn.execute("CREATE ROLE transition_owner LOGIN NOINHERIT PASSWORD 'fixture' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS")
-            conn.execute(psycopg.sql.SQL("GRANT CREATE ON DATABASE {} TO transition_owner").format(
-                psycopg.sql.Identifier(conn.info.dbname)))
-            install(conn,"transition_owner")
-            assert conn.execute("SELECT ledger_operator FROM sv_transition.installation_authority WHERE singleton").fetchone() == ("transition_owner",)
+        from install_transition_guards import install
+        # Interrupted runs use the same restricted login as the uninterrupted one.
+        conn.execute("CREATE ROLE transition_owner LOGIN NOINHERIT PASSWORD 'fixture' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS")
+        conn.execute(psycopg.sql.SQL("GRANT CREATE ON DATABASE {} TO transition_owner").format(
+            psycopg.sql.Identifier(conn.info.dbname)))
+        install(conn,"transition_owner")
+        assert conn.execute("SELECT ledger_operator FROM sv_transition.installation_authority WHERE singleton").fetchone() == ("transition_owner",)
         conn.execute("INSERT INTO inv.tenants VALUES(%s,'fixture')",(tenant,))
         conn.execute("INSERT INTO inv.control_epoch(epoch) VALUES(%s)",(epoch,))
         for i in range(1,6):
@@ -219,28 +213,14 @@ def test_serving_transition(tmp_path,monkeypatch,request):
             for name,payload in (("client-ca.pem",old_chain),("node-cert.pem",pilot.pem(oldleaf)),
                                  ("peer-policy.json",rawjson(policy)),("node-key.pem",pilot.private_pem(key))):
                 (active/name).write_bytes(payload)
-    if not os.getenv("TRANSITION_BREAK_STAGE"):
-        # Run the adapter with a restricted operations owner; fixture setup and
-        # external assertions use the disposable service administrator.
-        with psycopg.connect(dsn,autocommit=True) as conn:
-            conn.execute("GRANT USAGE ON SCHEMA inv TO transition_owner")
-            conn.execute("GRANT pg_read_all_stats TO transition_owner WITH INHERIT TRUE, SET FALSE")
-            for table, columns in {
-                "resources": "tenant_id,resource_id,node_id",
-                "resource_leases": "tenant_id,resource_id,released_at",
-                "tool_claims": "tenant_id,project_id,run_id,node_id,command_id,claim_id",
-                "node_stop_receipts": "tenant_id,command_id,claim_id",
-                "execution_deliveries": "tenant_id,node_id,phase",
-                "runs": "tenant_id,project_id,run_id,state",
-            }.items():
-                conn.execute(f"GRANT SELECT ({columns}) ON inv.{table} TO transition_owner")
-            conn.execute("GRANT SELECT,INSERT,UPDATE ON inv.nodes,inv.node_channels TO transition_owner")
-            # Same two insertion columns used by the installed containment_seed trigger.
-            conn.execute("GRANT INSERT(tenant_id,node_id) ON inv.node_controls TO transition_owner")
-            conn.execute("GRANT SELECT,UPDATE(singleton) ON inv.control_epoch TO transition_owner")
-            conn.execute("GRANT INSERT ON inv.node_channel_audit TO transition_owner")
-            conn.execute("GRANT USAGE ON ALL SEQUENCES IN SCHEMA inv TO transition_owner")
-        state["adminDSN"]=dsn.replace("//postgres:", "//transition_owner:")
+    # Run the adapter with a restricted operations owner; fixture setup and
+    # external assertions use the disposable service administrator.
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        # The list a DBA is told to apply, read from the operator guide.
+        for statement in operator_rights("transition_owner"):
+            conn.execute(statement)
+    state["adminDSN"]=dsn.replace("//postgres:", "//transition_owner:")
+    assert state["adminDSN"]!=dsn
     pilot.save(state_path,state)
     from node_transition_pack import pack
     material=tmp_path/"approved-public-material"

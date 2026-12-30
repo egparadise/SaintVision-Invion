@@ -109,12 +109,19 @@ def failure_location(raw, work, product):
               re.findall(r"(?m)^worker-frame ([a-z_][a-z_0-9]*\.py):([0-9]{1,5})$", text)
               if name in worker_names]
     observer = re.findall(r"(?m)^worker-observer (docker|arguments|floor|response|unknown)$", text)
-    return {"observerRefusal": observer[-1] if observer else None, "command": command, "frames": frames[-6:], "issuerFrames": issuer[-12:], "workerFrames": worker[-12:], "admissionRefusal": admission_code,
+    denial = re.findall(
+        r"(?m)^renewal-refused (hold|begin_restart|require_idle_node|_advance|_scope|publish|observe-floor|replacement-boot) "
+        r"(DomainError|ValueError|RuntimeError|InsufficientPrivilege|CheckViolation|UndefinedTable|"
+        r"UndefinedColumn|UndefinedFunction|RaiseException|LockNotAvailable|DeadlockDetected|UnknownFailure) "
+        r"(LEASE-0003|RES-0004|NODE-0062|42501|23514|42P01|42703|42883|40P01|55P03|P0001|"
+        r"not-running|docker|arguments|floor|response|unknown)$", text)
+    safe = dict(zip(("stage", "exception", "code"), denial[-1])) if denial else None
+    return {"renewalRefusal": safe, "observerRefusal": observer[-1] if observer else None, "command": command, "frames": frames[-6:], "issuerFrames": issuer[-12:], "workerFrames": worker[-12:], "admissionRefusal": admission_code,
             "stageOutputPresent": (logs[-1].parent / "output.json").is_file(),
             "milestones": [marker for marker in markers if (work / marker).exists()],
             "stderrPresent": bool(text.strip()),
             "errorClass": next((cls for cls in classes if re.search(
-                r"(?m)^(?:[a-zA-Z_]+\.)*" + cls + r":", text)), None)}
+                r"(?m)^(?:[a-zA-Z_]+\.)*" + cls + r":", text)), safe["exception"] if safe else None)}
 
 
 

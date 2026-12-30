@@ -69,3 +69,30 @@ def test_target_install_preserves_existing_roles_and_limits_first_writer():
                     if cleanup.execute("SELECT FROM pg_roles WHERE rolname=%s",(name,)).fetchone() is not None:
                         cleanup.execute(sql.SQL("DROP OWNED BY {}").format(sql.Identifier(name)))
                         cleanup.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(name)))
+
+
+
+def test_wal_diagnostics_public_classes_only(tmp_path, monkeypatch):
+    from first_record_wal_diagnostics import WAL_LINE, monitor, summarize
+
+    path = tmp_path / "public"
+    monkeypatch.setenv("TRANSITION_ADMISSION_LOG", str(path))
+    with database() as cluster, cluster.writer() as writer:
+        with monitor(cluster.dsn) as activity:
+            start = writer.execute("SELECT pg_current_wal_insert_lsn()").fetchone()[0]
+            writer.execute("CREATE TABLE public.private_wal_fixture (id int PRIMARY KEY)")
+            writer.execute("INSERT INTO public.private_wal_fixture VALUES (1)")
+            writer.execute("CHECKPOINT")
+            end = writer.execute("SELECT pg_current_wal_insert_lsn()").fetchone()[0]
+        summarize(cluster.dsn, "baseline", f"wal-window {start} {end}".encode(), activity)
+        lines = path.read_text().splitlines()
+        assert lines and all(WAL_LINE.fullmatch(line) for line in lines)
+        assert all("checkpoint=seen" in line and "evidence=records" in line for line in lines)
+        assert any(" Heap INSERT " in line and "relation=business " in line for line in lines)
+        assert any("relation=system " in line for line in lines)
+        assert any("relation=index " in line for line in lines)
+        assert any(" CHECKPOINT_ONLINE " in line for line in lines)
+        assert not WAL_LINE.fullmatch(lines[0] + " " + cluster.db)
+        assert not WAL_LINE.fullmatch(lines[0].replace("relation=", "relation=private_wal_fixture"))
+        summarize(cluster.dsn, "seal", b"not a window")
+        assert path.read_text().splitlines()[-1].endswith("evidence=no-window")

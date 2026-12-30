@@ -9,6 +9,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import time
 from uuid import uuid4
 
 import pytest
@@ -96,7 +97,7 @@ def installation(tmp_path):
     for file in ["start-node.sh", "repair-node.sh", "worker_config.py", "worker_storage.py"]:
         shutil.copyfile(Path(__file__).resolve().parents[2] / "deploy/lan" / file, folder / file)
     try:
-        yield dict(folder=folder, source=source, name=name, node=node, originals=originals)
+        yield dict(folder=folder, source=source, name=name, node=node, originals=originals, control=control)
     finally:
         # Only disposable containers bearing this fixture's unique Node ownership.
         for identifier in (
@@ -181,7 +182,31 @@ def test_real_bad_policy_hash_creates_no_node_or_volume(installation):
     )
 
 
-def test_real_replacement_preflight_preserves_state_and_rejects_stale_restart(installation):
+def restart_until_storage_ready(name, plan, original_id):
+    # Docker start returns before the process installs its SIGTERM handler.
+    # Never accept the first incarnation's log or a second automatic restart.
+    storage.docker("start", name)
+    current = json.loads(storage.docker("inspect", name))[0]
+    assert current["Id"] == original_id
+    started = current["State"]["StartedAt"]
+    deadline = time.monotonic() + 30  # Same bound as worker_storage.docker.
+    while (remaining := deadline - time.monotonic()) > 0:
+        result = subprocess.run(
+            ["docker", "logs", "--since", started, original_id],
+            capture_output=True, timeout=remaining, check=True,
+        )
+        if result.stdout:
+            observed = json.loads(storage.docker("inspect", original_id))[0]
+            assert observed["State"]["StartedAt"] == started
+            assert observed["RestartCount"] == current["RestartCount"]
+            storage.receipt(plan, observed, result.stdout)
+            return
+        time.sleep(0.05)
+    pytest.fail("Restart produced no current storage receipt")
+
+
+@pytest.mark.parametrize("wait_for_receipt", [False, True], ids=["immediate", "ready"])
+def test_real_replacement_preflight_preserves_state_and_rejects_stale_restart(installation, wait_for_receipt):
     import worker_replacement as replacement
 
     a = installation
@@ -199,13 +224,161 @@ def test_real_replacement_preflight_preserves_state_and_rejects_stale_restart(in
     assert replacement.recheck(plan, receipt) == receipt
     assert replacement.state_digest(original, plan["manifest"]) == receipt["stateSHA256"]
     # A restart invalidates the old inspection even when the same container survives.
-    storage.docker("start", a["name"])
+    if wait_for_receipt:
+        restart_until_storage_ready(a["name"], plan, receipt["containerId"])
+    else:
+        storage.docker("start", a["name"])
     storage.docker("stop", a["name"])
+    stopped = replacement.inspected(a["name"])["State"]
+    assert (stopped["Status"], stopped["OOMKilled"], stopped["ExitCode"]) == ("exited", False, 0)
+    fresh = replacement.capture(plan)
+    assert fresh["containerSHA256"] != receipt["containerSHA256"]
     with pytest.raises(ValueError):
         replacement.recheck(plan, receipt)
-    fresh = replacement.capture(plan)
+    assert replacement.recheck(plan, fresh) == fresh
     assert fresh["containerId"] == receipt["containerId"]
     assert fresh["stateSHA256"] == receipt["stateSHA256"]
+
+
+def _serve_command(folder, journal):
+    manifest = json.loads((folder / "manifest.json").read_bytes())
+    return [
+        os.environ["INV_NODE_BINARY"], "--serve", "--listen", "127.0.0.1:0",
+        "--tenant", manifest["tenantId"], "--node", manifest["nodeId"], "--epoch", manifest["epoch"],
+        "--state", str(journal), "--profile", "lan-observe-v1", "--image", manifest["agentImage"],
+        "--executable", "/inv-node", "--public-key", "signer.pub", "--peer-policy", "peer-policy.json",
+        "--client-ca", "ca.pem", "--tls-cert", "node-cert.pem", "--tls-key", "node-key.pem",
+    ]
+
+
+def test_stop_during_authentication_twice(installation, tmp_path):
+    import fcntl
+    import signal
+    import threading
+
+    folder = installation["folder"]
+    journal = tmp_path / "blocked"
+    opened = threading.Event()
+    previous = signal.signal(signal.SIGIO, lambda *_: opened.set())
+    try:
+        with (folder / "peer-policy.json").open("r+b") as stream:
+            fcntl.fcntl(stream, fcntl.F_SETLEASE, fcntl.F_WRLCK)
+            proc = subprocess.Popen(_serve_command(folder, journal), cwd=folder, stdout=subprocess.PIPE)
+            try:
+                assert opened.wait(5)
+                proc.terminate()
+                with pytest.raises(subprocess.TimeoutExpired):
+                    proc.wait(timeout=1)
+                proc.terminate()
+                assert proc.wait(timeout=5) == -signal.SIGTERM
+                assert not proc.stdout.read() and not journal.exists()
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+    finally:
+        signal.signal(signal.SIGIO, previous)
+
+
+def test_stop_during_authentication_watch_disarmed_before_shutdown(installation, tmp_path):
+    import select
+    import ssl
+
+    folder = installation["folder"]
+    journal = tmp_path / "served"
+
+    def snapshot():
+        return {p.relative_to(journal): p.read_bytes() for p in journal.rglob("*") if p.is_file()}
+
+    for attempt in range(2):
+        proc = subprocess.Popen(_serve_command(folder, journal), cwd=folder, stdout=subprocess.PIPE)
+        try:
+            assert select.select([proc.stdout], [], [], 10)[0]
+            host, port = json.loads(proc.stdout.readline())["listening"].split(":")
+            address = host, int(port)
+            if not attempt:
+                before = snapshot()
+                assert before and (journal / ".peer-policy").is_file()
+            assert snapshot() == before
+            # A pending handshake is cancelled by BaseContext. Wait for the
+            # authenticated handler itself to request the body instead.
+            cert, key = tmp_path / "cp.pem", tmp_path / "cp.key"
+            cert.write_bytes(installation["control"].pem)
+            key.write_bytes(installation["control"].private)
+            key.chmod(0o600)
+            context = ssl.create_default_context(cafile=str(folder / "ca.pem"))
+            context.load_cert_chain(cert, key)
+            with context.wrap_socket(socket.create_connection(address, timeout=2), server_hostname=host) as client:
+                client.sendall(b"POST /v1/heartbeats HTTP/1.1\r\nHost: localhost\r\n"
+                               b"Content-Type: application/json\r\nContent-Length: 2\r\n"
+                               b"Expect: 100-continue\r\nConnection: close\r\n\r\n")
+                response = client.makefile("rb")
+                assert response.readline() == b"HTTP/1.1 100 Continue\r\n"
+                assert response.readline() == b"\r\n"
+                client.sendall(b"{")
+                proc.terminate()
+                deadline = time.monotonic() + 2
+                while True:
+                    try:
+                        socket.create_connection(address, timeout=.2).close()
+                    except ConnectionRefusedError:
+                        break
+                    assert time.monotonic() < deadline
+                    time.sleep(.01)
+                assert proc.poll() is None, proc.returncode
+                proc.terminate()
+                with pytest.raises(subprocess.TimeoutExpired):
+                    proc.wait(timeout=.2)
+                client.sendall(b"}")
+                assert response.readline().startswith(b"HTTP/1.1 400 ")
+                response.close()
+            assert proc.wait(timeout=10) == 0
+            assert snapshot() == before
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+
+@pytest.mark.parametrize("fault,expected", [(None, None), ("policy", b"NODE-0041"), ("tls", b"NODE-0042")])
+def test_stop_during_authentication(installation, tmp_path, fault, expected):
+    """Pause the actual binary at policy open, without adding a production test hook."""
+    import fcntl
+    import signal
+    import threading
+
+    folder = installation["folder"]
+    policy = folder / "peer-policy.json"
+    if fault == "policy":
+        data = json.loads(policy.read_bytes())
+        data["expiresAt"] = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+        policy.write_text(json.dumps(data))
+    elif fault == "tls":
+        (folder / "node-cert.pem").write_bytes(b"invalid")
+    journal = tmp_path / "no-journal"
+    cmd = _serve_command(folder, journal)
+    opened = threading.Event()
+    previous = signal.signal(signal.SIGIO, lambda *_: opened.set())
+    try:
+        with policy.open("r+b") as stream:
+            fcntl.fcntl(stream, fcntl.F_SETLEASE, fcntl.F_WRLCK)
+            proc = subprocess.Popen(cmd, cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            try:
+                assert opened.wait(5)
+                proc.terminate()
+                fcntl.fcntl(stream, fcntl.F_SETLEASE, fcntl.F_UNLCK)
+                stdout, stderr = proc.communicate(timeout=10)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+    finally:
+        signal.signal(signal.SIGIO, previous)
+    assert not stdout and not journal.exists()
+    if expected:
+        assert proc.returncode == 1 and expected in stderr
+    else:
+        assert proc.returncode == 0 and not stderr
 
 
 @pytest.mark.parametrize(
