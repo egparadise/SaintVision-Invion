@@ -82,6 +82,10 @@ def test_ce7b_nextval_between_begin_and_seal(cluster, tmp_path):
 def test_ce7c_change_after_handoff_sample_before_fence(cluster, tmp_path, monkeypatch, statement, label):
     """Simulates the race: a superuser change after handoff's data read and before its final fence."""
     prime(cluster)
+    # Let the background writer log its running-xacts record (every ~15 s after WAL) so the
+    # interval under test is quiet; otherwise housekeeping WAL refuses before the race point.
+    time.sleep(20)
+    q0 = lsn(cluster)
     f = tmp_path / "b.dump"
     f.write_bytes(b"bytes")
     with f.open("rb") as s:
@@ -103,4 +107,4 @@ def test_ce7c_change_after_handoff_sample_before_fence(cluster, tmp_path, monkey
                                           lambda fd: entered.append(1) or "restore-entered"))
         end = seq(cluster)
     report(f"ce7c_{label}_after_sample_before_fence",
-           f"{r} restoreEntered={bool(entered)} seqBefore={start[0]} seqAfter={end[0]}")
+           f"{r} restoreEntered={bool(entered)} seqBefore={start[0]} seqAfter={end[0]} quietStart={q0} lsnEnd={lsn(cluster)}")
