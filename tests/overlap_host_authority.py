@@ -66,6 +66,15 @@ def test_complete_signed_device_observation(monkeypatch):
         args = dict(manifest_raw=manifest,commit_raw=commit,journal=journal,floor=floor(now,"6"*64),
                     node_certificate=pem(leaf),control_certificate=pem(cp))
         assert auth.verify_host(*grant,**args)["nodeId"] == node
+        # Resign every binding so that only the missing restart prevents acceptance.
+        same = floor(installed_at-timedelta(seconds=1),"8"*64)
+        unchanged = sign(dict({k:v for k,v in receipt.items() if k!="nodeSignature"},
+                              prePeerFloor=same),leaf_key,"nodeSignature")
+        no_restart = dict(journal,prePeerFloor=same,receipt=unchanged)
+        bound = dict(fields,installationSha256=digest(phase.canonical(unchanged)),
+                     approvalStateSha256=auth.host_state_sha256(no_restart,post))
+        with pytest.raises(ValueError,match="invalid original installation receipt"):
+            auth.verify_host(*envelope(keys,node,scope,fields=bound),**dict(args,journal=no_restart))
         with pytest.raises(ValueError):
             auth.verify_host(*envelope(keys,"nod_"+"2"*26,scope,fields=fields),**args)
         with pytest.raises(ValueError):
