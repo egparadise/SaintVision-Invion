@@ -149,8 +149,29 @@ def main(repo, binary, package):
             write(root / "fixed-host.json", signed, 0o600)
             write(root / "fixed-host.sig", operator.sign(host.PURPOSE.encode() + b"\0" + signed), 0o600)
         def observe(case, accept):
+            # Preserve the packaged command's own exit and stdout. Record the first
+            # redacted verifier rejection in this synthetic run for CI diagnosis.
+            wrapper = """
+import os, runpy, sys
+args = sys.argv[1:]
+sys.path.insert(0, os.path.dirname(args[0]))
+sys.argv = args
+errors = []
+def trace(frame, event, arg):
+    if event == "exception" and frame.f_code.co_name in {"require", "verify_floor", "observe"}:
+        error = arg[1]
+        errors.append(f"{frame.f_code.co_name}:{frame.f_lineno}: {error}")
+    return trace
+sys.settrace(trace)
+try:
+    runpy.run_path(args[0], run_name="__main__")
+except SystemExit:
+    if errors:
+        print(errors[0], file=sys.stderr)
+    raise
+"""
             nonce = secrets.token_hex(32)
-            result = subprocess.run([sys.executable, "-B", str(cli), "observe-floor", "--worker-root",
+            result = subprocess.run([sys.executable, "-B", "-c", wrapper, str(cli), "observe-floor", "--worker-root",
                                      str(root), "--nonce", nonce], capture_output=True, timeout=30)
             if accept:
                 if result.returncode:
@@ -164,7 +185,8 @@ def main(repo, binary, package):
                 assert result.returncode == 1 and not result.stdout and b"Node leaf rotation rejected" in result.stderr, case
             print(case, "PASS", flush=True)
         install(doc)
-        observe("normal", True)
+        for i in range(3):
+            observe(f"normal-{i}", True)
         install(doc, corrupt=True)
         observe("altered-signature", False)
         install(doc, generation=2)
@@ -172,7 +194,8 @@ def main(repo, binary, package):
         install(dict(doc, cpuArgs=dict(cpu, executable="/different")))
         observe("different-arguments", False)
         install(doc)
-        observe("restored", True)
+        for i in range(3):
+            observe(f"restored-{i}", True)
         docker("rm", "-f", original)
         assert start() != original
         observe("replaced-container", False)
