@@ -1,4 +1,4 @@
-import { apiClient, generateTraceId } from './client';
+import { ApiError, apiClient, generateTraceId } from './client';
 import type {
   ApprovalChallenge,
   ApprovalDecisionInput,
@@ -123,6 +123,14 @@ export async function decideApproval(
 }
 
 /** Read the current version; never retry a mutation through an alternate route. Reuses Idempotency-Key and payload on retry. */
+/** Only a refusal says that nothing was cancelled; a server fault or a lost answer leaves it open. */
+export function cancelProblem(error: unknown): string {
+  const problem = error instanceof ApiError ? error.problem : null;
+  const reason = problem ? `${problem.detail || problem.title} (${problem.code || `HTTP ${problem.status}`})` : '';
+  if (problem && problem.status < 500) return `취소가 거절됐습니다: ${reason}`;
+  return `취소를 확인하지 못했습니다. 실행 상태를 새로고침한 뒤 확인하세요.${reason && ` 서버 응답: ${reason}`}`;
+}
+
 export async function cancelKernelRun(
   projectId: string | undefined,
   runId: string,

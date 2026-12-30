@@ -1106,7 +1106,7 @@ class FiveNodeAcceptanceRunner:
                     gateway_text = "미확인"
                     try:
                         gw_title_loc = page.locator(
-                            '[title="Control Plane Gateway 실시간 RTT 지연시간"]'
+                            '[title="제어 서버 응답 시간. DB와 실행 작업자는 확인하지 않음"]'
                         )
                         if int(gw_title_loc.count()) > 0:
                             gateway_text = str(gw_title_loc.first.inner_text())
@@ -1339,7 +1339,7 @@ def _build_transient_fault_phase_hook(
         from playwright.sync_api import expect
 
         target_node = expected_nodes[0]
-        gateway = page.locator('[title="Control Plane Gateway 실시간 RTT 지연시간"]')
+        gateway = page.locator('[title="제어 서버 응답 시간. DB와 실행 작업자는 확인하지 않음"]')
         evidence: Dict[str, Any] = {
             "faultTargetNode": target_node,
             "resourceFailureObserved": False,

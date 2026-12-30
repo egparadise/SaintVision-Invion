@@ -4202,11 +4202,11 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
     // Ratchet assertions for RunDetail: 103 of 227 style declarations carry color/background properties (100% audited)
     expect(runStats.totalStyleAttrs, 'Total style attributes in RunDetail must be exactly 218').toBe(218);
     expect(runStats.checkedObjects, 'Explicit style objects in RunDetail must be exactly 28').toBe(28);
-    expect(runStats.checkedPairs, 'Evaluated pairs in RunDetail must be exactly 135').toBe(135);
+    expect(runStats.checkedPairs, 'Evaluated pairs in RunDetail must be exactly 137').toBe(137);
     expect(runStats.unboundColorObjects, 'Unbound color objects in RunDetail must be exactly 75').toBe(75);
     expect(runStats.coveredColorObjects, 'Total covered color objects in RunDetail must be exactly 103').toBe(103);
     expect(runStats.checkedBorderObjects, 'Border objects in RunDetail must be exactly 43').toBe(43);
-    expect(runStats.checkedBorderPairs, 'Border pairs in RunDetail must be exactly 54').toBe(54);
+    expect(runStats.checkedBorderPairs, 'Border pairs in RunDetail must be exactly 56').toBe(56);
     expect(runStats.violations, `RunDetail violations:\n${runStats.violations.join('\n')}`).toEqual([]);
   });
 

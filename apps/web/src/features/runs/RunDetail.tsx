@@ -16,7 +16,7 @@ import { prepareModelRetry, formatModelRetryProblem } from '@/shared/api/modelRe
 import { SealRecordPanel } from './SealRecordPanel';
 import { LongRunStatusPanel } from './LongRunStatusPanel';
 import { TimeLimitNotice } from './TimeLimitNotice';
-import { receiptOfResult, stopReceiptText } from './stopReceipt';
+import { readStopReceipt, stopReceiptText } from './stopReceipt';
 import { endedByTimeLimit, evaluateLongRunReconnect, isLongRunObservationComplete, LongRunNotice } from './longRunObservation';
 import {
   createWorkspaceResumeOperation,
@@ -67,7 +67,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
   const [isLoadingShards, setIsLoadingShards] = useState(false);
   const [isReclaiming, setIsReclaiming] = useState(false);
   const [isBulkCancelling, setIsBulkCancelling] = useState(false);
-  const [reclaimNotice, setReclaimNotice] = useState<string | null>(null);
+  const [reclaimNotice, setReclaimNotice] = useState<{ type: 'success' | 'info' | 'error'; message: string } | null>(null);
   const [isPreparingResume, setIsPreparingResume] = useState(false);
   const resumeOperationRef = useRef<WorkspaceResumeOperation | null>(null);
   const [resumeNotice, setResumeNotice] = useState<string | null>(null);
@@ -227,7 +227,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
         setShards(shardRows(result));
       }
     }).catch(() => {
-      if (mounted) setReclaimNotice('샤드 상태를 확인하지 못했습니다. 권한과 연결 상태를 확인하세요.');
+      if (mounted) setReclaimNotice({ type: 'error', message: '샤드 상태를 확인하지 못했습니다. 권한과 연결 상태를 확인하세요.' });
     }).finally(() => {
       if (mounted) setIsLoadingShards(false);
     });
@@ -472,7 +472,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
     if (runIdentity.current !== identity) return;
     setShardObservation(result);
     setShards(shardRows(result));
-    setReclaimNotice(shardRefreshNotice(result));
+    setReclaimNotice({ type: result.allPhysicallyStopped ? 'success' : 'info', message: shardRefreshNotice(result) });
   };
 
   const handleBulkCancelShards = async () => {
@@ -494,7 +494,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
       await refreshShardState();
       await onRefreshRun?.();
     } catch {
-      setReclaimNotice('샤드 상태 새로고침에 실패했습니다. 마지막 확인 상태를 표시합니다.');
+      setReclaimNotice({ type: 'error', message: '샤드 상태 새로고침에 실패했습니다. 마지막 확인 상태를 표시합니다.' });
     } finally {
       setIsReclaiming(false);
     }
@@ -502,21 +502,21 @@ export const RunDetail: React.FC<RunDetailProps> = ({
 
   const handleInspectReceipt = async (receiptId: string) => {
     setIsLoadingReceipt(true);
-    const prjId = run.projectId;
     try {
       let receipt: NodeStopReceiptView | null = null;
       if (run.stopReceipt && ((run.stopReceipt as any).receiptId === receiptId || !receiptId)) {
         receipt = run.stopReceipt as NodeStopReceiptView;
       }
-      if (!receipt && prjId) {
-        try {
-          const resultRes = await apiClient<RunResultView>(`/v1/projects/${prjId}/runs/${run.id}/result`);
-          if (resultRes?.stopReceipt) {
-            receipt = receiptOfResult(resultRes);
-          }
-        } catch {
-          // Result not yet available or receipt not present in ResultView
+      if (!receipt) {
+        const identity = runIdentity.current;
+        const read = await readStopReceipt(run.projectId, run.id);
+        if (runIdentity.current !== identity) return;
+        if (read.error !== undefined) {
+          setSelectedReceipt(null);
+          setActionNotice({ type: 'error', message: `물리 정지 영수증(NodeStopReceipt) 조회 실패: ${read.error}` });
+          return;
         }
+        receipt = read.receipt;
       }
       if (!receipt) {
         setActionNotice({
@@ -1221,18 +1221,21 @@ export const RunDetail: React.FC<RunDetailProps> = ({
       {/* Reclaim / Bulk Cancel Notice Banner */}
       {reclaimNotice && (
         <div
+          role={reclaimNotice.type === 'error' ? 'alert' : 'status'}
+          data-testid="run-reclaim-notice"
+          data-tone={reclaimNotice.type}
           style={{
             padding: '12px 18px',
             backgroundColor: 'var(--color-bg-subtle)',
-            border: '1px solid var(--color-status-online)',
-            color: 'var(--color-status-online)',
+            border: `1px solid ${reclaimNotice.type === 'error' ? 'var(--color-status-offline)' : reclaimNotice.type === 'success' ? 'var(--color-status-online)' : 'var(--color-text-secondary)'}`,
+            color: reclaimNotice.type === 'error' ? 'var(--color-status-offline)' : reclaimNotice.type === 'success' ? 'var(--color-status-online)' : 'var(--color-text-secondary)',
             borderRadius: 'var(--radius-md)',
             marginBottom: '16px',
             fontSize: '0.875rem',
             fontWeight: 500,
           }}
         >
-          {reclaimNotice}
+          {reclaimNotice.message}
         </div>
       )}
 

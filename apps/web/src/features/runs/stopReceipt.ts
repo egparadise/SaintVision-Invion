@@ -1,4 +1,5 @@
 import type { NodeStopReceiptView, ResultStopReceipt, RunResultView } from '@/contracts/types';
+import { apiClient, ApiError } from '@/shared/api/client';
 
 const REASONS: Record<string, string> = {
   exited: '프로세스가 끝남',
@@ -34,4 +35,20 @@ export function receiptOfResult(result: RunResultView): NodeStopReceiptView | nu
     ...(result.output && { output: { sha256: result.output.sha256, sizeBytes: result.output.sizeBytes } }),
     ...receipt,
   };
+}
+
+/** "No receipt" is said only when the server answered so; a read that failed says why it failed. */
+export async function readStopReceipt(
+  projectId: string | null | undefined, runId: string,
+): Promise<{ receipt: NodeStopReceiptView | null; error?: undefined } | { receipt?: undefined; error: string }> {
+  if (!projectId) return { error: '실행의 프로젝트를 확인하지 못했습니다.' };
+  try {
+    const result = await apiClient<RunResultView>(
+      `/v1/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}/result`);
+    return { receipt: receiptOfResult(result) };
+  } catch (error) {
+    if (!(error instanceof ApiError)) return { error: '서버의 응답을 받지 못했습니다. 연결을 확인한 뒤 다시 시도하세요.' };
+    const { status, code, detail, title } = error.problem;
+    return { error: `${detail || title || '이유 없음'} (${code || `HTTP ${status}`})` };
+  }
 }

@@ -283,7 +283,7 @@ export const Header: React.FC<HeaderProps> = ({
             backgroundColor: 'var(--color-bg-subtle)',
             borderRadius: 'var(--radius-md)',
           }}
-          title="Control Plane Gateway 실시간 RTT 지연시간"
+          title="제어 서버 응답 시간. DB와 실행 작업자는 확인하지 않음"
         >
           <span
             data-testid="gateway-status-dot"

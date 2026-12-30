@@ -307,7 +307,7 @@ describe('PORTAL-REFRESH-FLEET-20261106: Stable Polling, Honest Gateway & Identi
         );
       });
 
-      const gatewayContainer = container.querySelector('[title*="Gateway 실시간 RTT"]');
+      const gatewayContainer = container.querySelector('[title^="제어 서버 응답 시간"]');
       expect(gatewayContainer).not.toBeNull();
       expect(gatewayContainer?.textContent).toContain('Gateway: 확인 중...');
       expect(gatewayContainer?.textContent).not.toContain('8ms');
@@ -346,7 +346,7 @@ describe('PORTAL-REFRESH-FLEET-20261106: Stable Polling, Honest Gateway & Identi
         '/gateway-healthz',
         expect.objectContaining({ signal: expect.any(Object) })
       );
-      const gatewayContainer = container.querySelector('[title*="Gateway 실시간 RTT"]');
+      const gatewayContainer = container.querySelector('[title^="제어 서버 응답 시간"]');
       expect(gatewayContainer?.textContent).toMatch(/Gateway:\s*\d+ms/);
       const dot = container.querySelector('[data-testid="gateway-status-dot"]') as HTMLElement;
       expect(dot.style.backgroundColor).toBe('var(--color-status-online)');
@@ -378,7 +378,7 @@ describe('PORTAL-REFRESH-FLEET-20261106: Stable Polling, Honest Gateway & Identi
         await new Promise((r) => setTimeout(r, 10));
       });
 
-      const gatewayContainer = container.querySelector('[title*="Gateway 실시간 RTT"]');
+      const gatewayContainer = container.querySelector('[title^="제어 서버 응답 시간"]');
       expect(gatewayContainer?.textContent).toContain('Gateway: 비정상 응답');
       const dot = container.querySelector('[data-testid="gateway-status-dot"]') as HTMLElement;
       expect(dot.style.backgroundColor).toBe('var(--color-status-offline)');
@@ -409,7 +409,7 @@ describe('PORTAL-REFRESH-FLEET-20261106: Stable Polling, Honest Gateway & Identi
         await new Promise((r) => setTimeout(r, 10));
       });
 
-      const gatewayContainer = container.querySelector('[title*="Gateway 실시간 RTT"]');
+      const gatewayContainer = container.querySelector('[title^="제어 서버 응답 시간"]');
       expect(gatewayContainer?.textContent).toContain('Gateway: 비정상 응답');
       const dot = container.querySelector('[data-testid="gateway-status-dot"]') as HTMLElement;
       expect(dot.style.backgroundColor).toBe('var(--color-status-offline)');
@@ -435,7 +435,7 @@ describe('PORTAL-REFRESH-FLEET-20261106: Stable Polling, Honest Gateway & Identi
         await new Promise((r) => setTimeout(r, 10));
       });
 
-      const gatewayContainer = container.querySelector('[title*="Gateway 실시간 RTT"]');
+      const gatewayContainer = container.querySelector('[title^="제어 서버 응답 시간"]');
       expect(gatewayContainer?.textContent).toContain('Gateway: Offline');
       const dot = container.querySelector('[data-testid="gateway-status-dot"]') as HTMLElement;
       expect(dot.style.backgroundColor).toBe('var(--color-status-offline)');
