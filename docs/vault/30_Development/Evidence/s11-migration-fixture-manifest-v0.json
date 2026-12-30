@@ -165,6 +165,10 @@
     {
       "revision": "0087_business_node_links",
       "expected": "PRESERVED"
+    },
+    {
+      "revision": "0088_account_only",
+      "expected": "PRESERVED"
     }
   ]
 }

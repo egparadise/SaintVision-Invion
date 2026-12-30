@@ -40,6 +40,7 @@ def active(session, tenant, node):
 
 def capacity(session, tenant, node_ids, project):
     from .pools import NodeSpare
+    from ..units import KINDS
     output, excluded = [], {}
     for node in sorted(node_ids):
         result = state(session, tenant, node, project=project)
@@ -48,6 +49,8 @@ def capacity(session, tenant, node_ids, project):
             continue
         measurement = result.get("measurement")
         entry = NodeSpare(node, node, measured=bool(measurement))
+        for amounts in (entry.used, entry.offered, entry.spare):
+            amounts.update(dict.fromkeys(KINDS, 0))
         output.append(entry)
         if not measurement:
             continue
@@ -58,7 +61,9 @@ def capacity(session, tenant, node_ids, project):
             reserved = sum(r["reserved"] for r in rows)
             entry.offered[key] = offered
             entry.used[key] = used + reserved
-            entry.spare[key] = max(0, offered - used - reserved)
+            available = measurement[key] - used
+            spare = sum(max(0, min(r["offered"], available) - r["reserved"]) for r in rows)
+            entry.spare[key] = max(0, min(spare, available - reserved))
     return output, excluded
 
 
