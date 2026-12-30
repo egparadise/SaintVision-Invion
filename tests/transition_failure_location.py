@@ -24,6 +24,9 @@ def child_location(command, path, root):
     for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
         if re.fullmatch(r"worker-observer (docker|arguments|floor|response|unknown)", line):
             print(line, file=sys.stderr)
+        issuer = re.fullmatch(r"IssuerCoordinate (control|custodian) ([a-z_0-9]+[.]py) ([0-9]{1,6})", line)
+        if issuer and (root / "tools" / issuer[2]).is_file():
+            nested.append((issuer[2], issuer[3]))
         worker = re.fullmatch(r"worker-frame ([a-z_][a-z_0-9]*[.]py):([0-9]{1,6})", line)
         if worker and (root / "tools" / worker[1]).is_file():
             nested.append((worker[1], worker[2]))

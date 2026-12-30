@@ -22,7 +22,7 @@ def record(label):
         print(label, file=stream, flush=True)
 
 
-def quarantine(target, epoch):
+def quarantine(target, epoch, *, revoked=True):
     login, password = "fixture_control_" + uuid4().hex, uuid4().hex
     tenant, identity = target.tenant, target.identity
     subjects = [Principal(tenant, "fixture-gate-" + part) for part in ("requester", "one", "two")]
@@ -34,17 +34,20 @@ def quarantine(target, epoch):
             ops, approvals = Containment(db), ControlApprovals(db)
             with db.transaction(tenant) as conn:
                 event = conn.execute("""SELECT version,certificate_sha256,recorded_at FROM inv.node_channel_audit
-                    WHERE tenant_id=%s AND node_id=%s AND action='revoke' ORDER BY version DESC LIMIT 1""",
-                    (tenant,identity)).fetchone()
+                    WHERE tenant_id=%s AND node_id=%s AND action=%s ORDER BY version DESC LIMIT 1""",
+                    (tenant,identity,'revoke' if revoked else 'provision')).fetchone()
                 history = conn.execute("""SELECT version,recorded_at FROM inv.node_channel_audit
                     WHERE tenant_id=%s AND node_id=%s ORDER BY version""",(tenant,identity)).fetchall()
                 assert [r["version"] for r in history]==list(range(1,event["version"]+1))
                 assert all(a["recorded_at"]<b["recorded_at"] for a,b in zip(history,history[1:]))
             prior = ops.get(subjects[0],identity)
-            assert prior["channelDisabled"] and "operatorQuarantineReceipt" not in prior
+            assert prior.get("channelDisabled",False) is revoked and "operatorQuarantineReceipt" not in prior
             evidence = dict(mode="already-revoked", stoppedInterval="after-container-stop-without-floor",
                             certificate=event["certificate_sha256"],channelVersion=event["version"],
                             revokedAt=event["recorded_at"].astimezone(timezone.utc).isoformat())
+            if not revoked:
+                evidence.pop("revokedAt")
+                evidence["mode"]="quarantine-before-revoke"
             body = dict(expectedVersion=prior["version"], reasonCode="incident", quarantine=evidence)
             proposal = approvals.propose(subjects[0],dict(body,operation="quarantine",nodeId=identity),str(uuid4()))
             approval = proposal["approvalId"]
@@ -96,6 +99,11 @@ def run(request, cycle, commits):
             assert proof["nodeId"]==survivor.identity and survivor.floor()["nodeId"]==survivor.identity
             survivor.verify_preserved()
             record(slot+"-finalized-signed-floor")
+        other = Scenario(request,"node1",cycle.bundle,cycle.output)
+        wrong_receipt = quarantine(other,request["epoch"],revoked=False)
+        assert wrong_receipt!=receipt
+        docker(*cmd,"--isolated-receipt",wrong_receipt,reject=True)
+        record("other-device-quarantine-receipt-refused")
         with paused(hosts,[*cmd,"--isolated-receipt",receipt],"age") as (child,pid):
             from inv.node_channels import revoke_channel
             from inv.tooling import NodePrincipal
