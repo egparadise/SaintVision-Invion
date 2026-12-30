@@ -1,5 +1,7 @@
 name: S05 Legacy Concurrency Staircase
 on:
+  push:
+    branches: [agent/claude/final-release]
   workflow_dispatch:
   pull_request:
     types:
@@ -10,6 +12,7 @@ jobs:
   s05-legacy-staircase:
     if: >-
       github.event_name == 'workflow_dispatch' ||
+      github.event_name == 'push' ||
       github.event.label.name == 'run-s05-legacy-staircase'
     concurrency:
       group: ${{ github.workflow }}-${{ github.ref }}
@@ -63,7 +66,7 @@ jobs:
   # The approved two-wave lock diagnostic. No other lane runs its test; the full
   # suites only show it as skipped.
   lock-wait-diagnostic:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     services:

@@ -2,6 +2,7 @@ name: Long-run node
 on:
   push:
     branches:
+      - agent/claude/final-release
       - agent/codex/long-run-node
       - agent/codex/long-run-candidate2
       - agent/codex/candidate2-renewal-r2

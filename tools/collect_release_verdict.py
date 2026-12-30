@@ -6,23 +6,37 @@ This tool reads the reports, the JUnit files and the job logs, and compares them
 
     python tools/collect_release_verdict.py fetch --sha <40 hex> --out <new folder>
     python tools/collect_release_verdict.py judge --sha <40 hex> --out <the same folder>
+    python tools/collect_release_verdict.py starts [--out <folder>]
 
 ``fetch`` only reads GitHub (through ``gh``). ``judge`` uses nothing but the saved files, so
 anybody can repeat it. It writes ``verdict.json`` and ``verdict.md`` into the folder.
+``starts`` shows how each workflow begins on the release branch and fails when one cannot.
 
-* Every job in the policy must have run on this SHA. Its newest execution counts; earlier
-  failures stay visible. A job that is missing, skipped, cancelled or running is not a pass.
+There are two lines. ``code`` is what the code and the automatic tests show. ``acceptance`` is
+what only physical devices or a person can confirm; ``ACCEPTANCE`` below fixes which report
+fields those are, and the policy cannot add one. The release is complete when both pass.
+
+* Every job in the policy must have run on this SHA. Its newest execution counts, also when it
+  was cancelled; earlier failures stay visible. A job that is missing, skipped, cancelled or
+  running is not a pass. Only a job that a successful run left out on purpose is passed over.
+* A failed step inside a green job is a difference.
+* Only artifacts of the newest attempt count, and only files whose hash ``fetch`` recorded from
+  the archive GitHub names. After "re-run failed jobs" the other jobs' artifacts are therefore
+  missing: re-run all jobs instead.
+* The skipped tests in the logs of a run must be the ones its JUnit files name.
 * Every report in the policy must state one of its passing values. UNMEASURED, NOT_OBSERVED and
   every other value is not a pass. A report that names a verdict and is not in the policy fails.
 * Every test file of this SHA must appear in a JUnit file or belong to a lane that proves it.
 * Every test file that Backend leaves to Core must have a passed test in Core's JUnit files.
+* Every file that only a special lane runs must have passed in JUnit or in the job that
+  ``laneFiles`` names for it, and that job's log must name the file.
 * Every test that was skipped somewhere must have passed somewhere else on this SHA, and every
   test in ``requiredTests`` must have passed. A lane marked ``optional`` may be absent; when it
   ran it is judged like the others.
 * An exception never turns into a pass. It is listed with its reason, and one that no longer
   matches what was observed fails, so the list cannot grow stale.
 
-Exit 0: everything passed except listed exceptions. Exit 1: something differs. Exit 2: the
+Exit 0: both lines passed, except listed exceptions. Exit 1: something differs. Exit 2: the
 input could not be read.
 """
 
@@ -31,24 +45,59 @@ from __future__ import annotations
 import argparse
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from fnmatch import fnmatchcase
+import hashlib
+import io
 import json
 from pathlib import Path
 import re
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 POLICY = ROOT / "tools/release-verdict-policy.json"
 SHA_FIELDS = ("sourceHeadSha", "codeSha", "sourceSHA", "releaseSha", "sourceCommitSha", "sourceSha",
               "productSha", "productRevision")
+# These name another object on purpose: the tree, the reviewed design document, or the integration
+# commit that the evidence was started from.
+OTHER_OBJECTS = re.compile(r"tree|blob|(^|\.)targetRef\.|(^|\.)provenance\.integration_?sha$", re.I)
+NAMES_A_COMMIT = re.compile(r"(sha|commit|revision)$", re.I)
 COUNT = re.compile(r"(\d+) (passed|failed|skipped|errors?|xfailed|xpassed|deselected)\b")
-PYTEST = re.compile(r"(?:^|\s)=*\s*((?:\d+ (?:passed|failed|skipped|errors?|xfailed|xpassed|deselected|warnings?)(?:, )?)+)"
-                    r" in [\d.]+s")
+SUBTESTS = re.compile(r"(\d+) subtests (failed|skipped)\b")
+PYTEST = re.compile(r"(?:^|\s)((?:\d+ [a-z]+(?: [a-z]+)?(?:, )?)+) in [\d.]+s")
 VITEST = re.compile(r"^\s*Tests\s+(.*\d+ passed.*)$")
 NODE_TEST = re.compile(r"^(?:#|\u2139) (pass|fail|skipped) (\d+)\s*$")
-GO_TEST = re.compile(r"^--- (PASS|FAIL|SKIP): (\w+) ")
+GO_TEST = re.compile(r"^\s*--- (PASS|FAIL|SKIP): (\S+)")
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+DEVICES, PERSON = "physical devices", "a person"
+# The whole second line. A value that a test on GitHub can measure does not belong here; adding
+# one needs a change of this table, of the test that repeats it, and a new review.
+ACCEPTANCE = {
+    "ac11-accessibility-e2e.yml / 접근성": {
+        "payload.observations[metric=manualAcceptanceMissingCount].value": PERSON,
+        "verdict": PERSON},
+    "ac11-aggregate.yml / AC-11 종합": {
+        "axes[axis=accessibility-e2e].verdict": PERSON,
+        "axes[axis=actual-pitr-rpo-rto-retention].verdict": DEVICES,
+        "axes[axis=physical-five-node-ac05-placement-load].verdict": DEVICES,
+        "axes[axis=physical-five-node-failure-recovery].verdict": DEVICES,
+        "axes[axis=long-soak].verdict": DEVICES,
+        "verdict": DEVICES},
+    "s12-acceptance-evidence.yml / S12 인수 증거": {
+        "items.authenticated-browser-acceptance-on-physical-node.status": DEVICES,
+        "items.five-node-full-journey.status": DEVICES,
+        "items.operational-rpo-rto-measured.status": DEVICES,
+        "items.real-pitr-target-time-recovery.status": DEVICES,
+        "items.verified-off-site-backup.status": DEVICES,
+        "items.release-manifest-recorded.status": PERSON,
+        "items.user-acceptance-record-ac12.status": PERSON,
+        "items.known-limitations-recorded.status": PERSON,
+        "verdict": DEVICES},
+}
 
 
 class Unreadable(RuntimeError):
@@ -69,38 +118,67 @@ def _pages(repository: str, path: str, key: str) -> list[dict]:
     return [row for page in json.loads(raw) for row in page[key]]
 
 
+def _hash(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _current(run: dict) -> list[dict]:
+    """The artifacts of the newest attempt, one for each name."""
+    newest: dict[str, dict] = {}
+    for item in sorted(run["artifacts"], key=lambda a: a["id"]):
+        if not item["expired"] and (run["attempt"] == 1 or item["createdAt"] >= run["startedAt"]):
+            newest[item["name"]] = item
+    return list(newest.values())
+
+
 def fetch(sha: str, out: Path, policy: dict) -> None:
     repository = policy["repository"]
     runs = []
     for run in _pages(repository, f"actions/runs?head_sha={sha}&per_page=100", "workflow_runs"):
-        runs.append({"id": run["id"], "workflow": Path(run["path"]).name, "sha": run["head_sha"],
+        runs.append({"id": run["id"], "workflow": Path(run["path"].split("@")[0]).name, "sha": run["head_sha"],
                      "event": run["event"], "attempt": run["run_attempt"], "createdAt": run["created_at"],
-                     "status": run["status"], "conclusion": run["conclusion"]})
+                     "startedAt": run["run_started_at"], "status": run["status"], "conclusion": run["conclusion"]})
 
     def details(run: dict) -> None:
-        run["jobs"] = [{key: job[key] for key in ("id", "name", "status", "conclusion", "started_at")}
+        run["jobs"] = [{key: job[key] for key in ("id", "name", "status", "conclusion", "started_at", "run_attempt")}
                        | {"steps": [{key: step[key] for key in ("name", "status", "conclusion")} for step in job["steps"]]}
                        for job in _pages(repository, f"actions/runs/{run['id']}/jobs?per_page=100", "jobs")]
-        run["artifacts"] = [{"name": a["name"], "bytes": a["size_in_bytes"], "expired": a["expired"]}
+        run["artifacts"] = [{"id": a["id"], "name": a["name"], "digest": a["digest"], "createdAt": a["created_at"],
+                             "expired": a["expired"]}
                             for a in _pages(repository, f"actions/runs/{run['id']}/artifacts?per_page=100", "artifacts")]
 
-    def artifact(run: dict, name: str) -> None:
-        target = out / "artifacts" / str(run["id"]) / name
-        if not target.exists():
-            _gh("run", "download", str(run["id"]), "-R", repository, "-n", name, "-D", str(target))
+    def artifact(run: dict, item: dict) -> None:
+        """Take the archive GitHub names now; one saved earlier counts only with the same hash."""
+        saved = out / "archives" / f"{item['id']}.zip"
+        wanted = (item["digest"] or "").removeprefix("sha256:")
+        content = saved.read_bytes() if saved.is_file() else b""
+        if not wanted or hashlib.sha256(content).hexdigest() != wanted:
+            content = _gh("api", f"repos/{repository}/actions/artifacts/{item['id']}/zip")
+            if hashlib.sha256(content).hexdigest() != wanted:
+                raise Unreadable(f"artifact {item['id']} does not have the hash GitHub states")
+            saved.parent.mkdir(parents=True, exist_ok=True)
+            saved.write_bytes(content)
+        target = out / "artifacts" / str(run["id"]) / item["name"]
+        item["files"] = {}
+        with zipfile.ZipFile(io.BytesIO(content)) as archive:
+            for member in archive.infolist():
+                if not member.is_dir():
+                    path = Path(archive.extract(member, target))
+                    item["files"][path.relative_to(target.resolve() if path.is_absolute() and not target.is_absolute() else target).as_posix()] = _hash(path)
 
     def log(job: dict) -> None:
+        # GitHub gives every attempt of a job its own number, so a saved log cannot be an older one.
         target = out / "logs" / f"{job['id']}.log"
         if not target.exists():
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(_gh("api", "--allow-escape-sequences", f"repos/{repository}/actions/jobs/{job['id']}/logs"))
+        job["logSha256"] = _hash(target)
 
     out.mkdir(parents=True, exist_ok=True)
     skipped = re.compile("|".join(policy["artifactsNotRead"]) or "$^")
     with ThreadPoolExecutor(max_workers=8) as pool:
         list(pool.map(details, runs))
-        work = [pool.submit(artifact, run, a["name"]) for run in runs for a in run["artifacts"]
-                if not a["expired"] and not skipped.search(a["name"])]
+        work = [pool.submit(artifact, run, item) for run in runs for item in _current(run) if not skipped.search(item["name"])]
         work += [pool.submit(log, job) for run in runs for job in run["jobs"]
                  if job["status"] == "completed" and job["conclusion"] in ("success", "failure")]
         for item in work:
@@ -124,6 +202,8 @@ def log_counts(text: str) -> tuple[dict[str, int], dict[str, set[str]]]:
         if found:
             for number, word in COUNT.findall(found[1].replace(" | ", ", ")):
                 totals["error" if word.startswith("error") else word] += int(number)
+            for number, word in SUBTESTS.findall(found[1]):
+                totals[word] += int(number)
         elif node := NODE_TEST.match(line):
             totals[{"pass": "passed", "fail": "failed"}.get(node[1], node[1])] += int(node[2])
         elif case := GO_TEST.match(line):
@@ -152,8 +232,14 @@ def junit(path: Path) -> dict[str, dict[str, str]]:
 
 
 def field(document, path: str):
-    for part in path.split("."):
-        if isinstance(document, list) and part.isdigit() and int(part) < len(document):
+    """``a.b.0`` and ``rows[name=x].value``; None when nothing, or more than one row, is there."""
+    for part, key, wanted in re.findall(r"([^.\[\]]+)|\[([^=\]]+)=([^\]]+)\]", path):
+        if key:
+            rows = [row for row in document if isinstance(row, dict) and row.get(key) == wanted] if isinstance(document, list) else []
+            if len(rows) != 1:
+                return None
+            document = rows[0]
+        elif isinstance(document, list) and part.isdigit() and int(part) < len(document):
             document = document[int(part)]
         elif isinstance(document, dict) and part in document:
             document = document[part]
@@ -162,21 +248,52 @@ def field(document, path: str):
     return document
 
 
+def other_commits(document, sha: str, path: str = "") -> set[str]:
+    """Where a report names a commit that is not this one."""
+    if isinstance(document, dict):
+        return {found for key, value in document.items() for found in other_commits(value, sha, f"{path}.{key}" if path else key)}
+    if isinstance(document, list):
+        return {found for value in document for found in other_commits(value, sha, path)}
+    named = isinstance(document, str) and NAMES_A_COMMIT.search(path) and not OTHER_OBJECTS.search(path)
+    # A field of the known list must hold this SHA, whatever else it holds.
+    return {path} if named and document != sha and (path in SHA_FIELDS or re.fullmatch(r"[0-9a-f]{40}", document)) else set()
+
+
 # ---------------------------------------------------------------- judge
 
-def _newest(runs: list[dict], workflow: str, pattern: str) -> tuple[list[tuple[dict, dict]], int]:
-    """All executions of a job on this SHA, newest first; and how many of them were only skipped."""
-    found, passed_over = [], 0
-    for run in sorted(runs, key=lambda r: (r["createdAt"], r["id"]), reverse=True):
+def _newest(runs: list[dict], workflow: str, name: str) -> list[tuple[dict, dict]]:
+    """Every execution of a job on this SHA, newest first, whatever its outcome."""
+    base = name.split(" (")[0]
+    found = []
+    for run in sorted(runs, key=lambda r: (r.get("startedAt") or r["createdAt"], r["id"]), reverse=True):
         if run["workflow"] != workflow:
             continue
-        for job in run["jobs"]:
-            if re.fullmatch(pattern, job["name"]):
-                if job["conclusion"] in ("skipped", "cancelled"):
-                    passed_over += 1
-                else:
-                    found.append((run, job))
-    return found, passed_over
+        # A matrix that never started is listed once, under its bare or unexpanded name.
+        jobs = [job for job in run["jobs"] if job["name"] == name] or [
+            job for job in run["jobs"] if job["name"] == base or job["name"].startswith(base + " (${{")]
+        jobs.sort(key=lambda job: job["conclusion"] == "success")
+        if jobs and not (jobs[0]["conclusion"] == "skipped" and run["conclusion"] == "success"):
+            found.append((run, jobs[0]))
+        elif not jobs and run["conclusion"] not in ("success", "failure"):
+            found.append((run, {"id": None, "name": name, "status": run["status"], "conclusion": run["conclusion"], "steps": []}))
+    return found
+
+
+def _files(folder: Path, run: dict) -> list[tuple[str, Path]]:
+    """(artifact name, file) for the files that ``fetch`` recorded; anything else in the folder is ignored."""
+    result = []
+    for item in _current(run):
+        for name, digest in sorted(item.get("files", {}).items()):
+            path = folder / "artifacts" / str(run["id"]) / item["name"] / name
+            if not path.is_file() or _hash(path) != digest:
+                raise Unreadable(f"{item['name']}/{name} is not the file that was fetched")
+            result.append((item["name"], path))
+    return result
+
+
+def _log(folder: Path, job: dict) -> str | None:
+    path = folder / "logs" / f"{job['id']}.log"
+    return path.read_text(encoding="utf-8", errors="replace") if path.is_file() and _hash(path) == job.get("logSha256") else None
 
 
 def judge(sha: str, folder: Path, policy: dict) -> dict:
@@ -187,6 +304,13 @@ def judge(sha: str, folder: Path, policy: dict) -> dict:
     if saved["sha"] != sha or any(run["sha"] != sha for run in saved["runs"]):
         raise Unreadable("the saved runs belong to another SHA")
     runs = saved["runs"]
+    for entry in policy["runs"]:
+        for wanted in entry.get("reports", []):
+            subject = f"{entry['workflow']} / {wanted['title']}"
+            if {row["field"]: row["needs"] for row in wanted.get("acceptance", [])} != ACCEPTANCE.get(subject, {}):
+                raise Unreadable(f"the acceptance items of {subject} are not the reviewed ones")
+    files = {run["id"]: _files(folder, run) for run in runs}
+    logs = {job["id"]: _log(folder, job) for run in runs for job in run["jobs"]}
     problems: list[dict] = []
     exceptions = [dict(item, seen=False) for item in policy["exceptions"]]
     rows, chosen, by_job = [], {}, {}
@@ -203,7 +327,7 @@ def judge(sha: str, folder: Path, policy: dict) -> dict:
     listed = [(entry, job) for entry in policy["runs"] for job in entry["jobs"]]
     for entry, wanted in listed:
         name = f"{entry['workflow']} / {wanted['name']}"
-        found, passed_over = _newest(runs, entry["workflow"], wanted.get("pattern") or re.escape(wanted["name"]))
+        found = _newest(runs, entry["workflow"], wanted["name"])
         row = {"title": entry["title"], "job": name, "run": None, "state": "not run", "tests": {}, "stepsNotRun": [],
                "earlierFailures": [run["id"] for run, job in found[1:] if job["conclusion"] == "failure"]}
         rows.append(row)
@@ -211,24 +335,28 @@ def judge(sha: str, folder: Path, policy: dict) -> dict:
             if entry.get("optional"):
                 rows.pop()
                 continue
-            differs("job", name, "never ran on this SHA" + (" (only skipped or cancelled)" if passed_over else ""), "not run")
+            differs("job", name, "never ran on this SHA", "not run")
             continue
         run, job = found[0]
-        chosen[job["id"]] = (run, job)
-        by_job[name] = run["id"]
+        if job["id"] is not None:
+            chosen[job["id"]] = (run, job)
+            by_job[name] = run["id"]
         row.update(run=run["id"], state=job["conclusion"] or job["status"])
         if job["conclusion"] != "success":
             failed = [step["name"] for step in job["steps"] if step["conclusion"] == "failure"]
             row["stepsNotRun"] = [step["name"].splitlines()[0] for step in job["steps"] if step["conclusion"] == "skipped"
                                   and not step["name"].startswith("Post ")]
             differs("job", name, f"{row['state']}" + (f" at: {'; '.join(failed)}" if failed else ""), row["state"])
+        else:
+            for step in job["steps"]:
+                if step["conclusion"] not in ("success", "skipped"):
+                    differs("step", f"{name} / {step['name']}", f"{step['conclusion'] or step['status']} inside a green job", str(step["conclusion"]))
         steps = {step["name"]: step["conclusion"] for step in job["steps"]}
         for step in wanted.get("steps", []):
             if steps.get(step) != "success":
                 differs("step", f"{name} / {step}", f"{steps.get(step) or 'absent'}", steps.get(step) or "absent")
-        log = folder / "logs" / f"{job['id']}.log"
-        if log.is_file():
-            totals, _go = log_counts(log.read_text(encoding="utf-8", errors="replace"))
+        if logs.get(job["id"]) is not None:
+            totals, _go = log_counts(logs[job["id"]])
             row["tests"] = totals
             if job["conclusion"] == "success" and (totals.get("failed") or totals.get("error")) and not wanted.get("failuresExpected"):
                 differs("count", name, f"the log reports {totals}", "failed")
@@ -237,17 +365,16 @@ def judge(sha: str, folder: Path, policy: dict) -> dict:
         elif job["conclusion"] == "success":
             differs("count", name, "the log was not saved", "no log")
 
-    patterns = [(entry["workflow"], wanted.get("pattern") or re.escape(wanted["name"])) for entry, wanted in listed]
+    known_jobs = {(entry["workflow"], wanted["name"]) for entry, wanted in listed}
     for run in runs:
         for job in run["jobs"]:
-            if job["conclusion"] not in ("skipped", "cancelled") and not any(
-                    run["workflow"] == workflow and re.fullmatch(pattern, job["name"]) for workflow, pattern in patterns):
+            if job["conclusion"] not in ("skipped", "cancelled") and (run["workflow"], job["name"]) not in known_jobs:
                 differs("unlisted", f"{run['workflow']} / {job['name']}", f"ran in {run['id']} and is not in the policy")
 
     # ---- reports and tests of the chosen runs only
     chosen_runs = {run["id"]: run for run, _job in chosen.values()}
     outcomes: dict[str, dict[str, list]] = {key: defaultdict(list) for key in ("passed", "failed", "skipped")}
-    reports, junit_rows, handed_over = [], [], []
+    reports, junit_rows, handed_over, acceptance, lane_only = [], [], [], [], set()
     for entry in policy["runs"]:
         mine = {run["id"] for run, job in chosen.values() if run["workflow"] == entry["workflow"]}
         if entry.get("optional") and not mine:
@@ -255,10 +382,10 @@ def judge(sha: str, folder: Path, policy: dict) -> dict:
         for wanted in entry.get("reports", []):
             # A report of one matrix case comes from the run chosen for that case, not from an older one.
             sources = mine if "job" not in wanted else {by_job.get(f"{entry['workflow']} / {wanted['job']}")} - {None}
-            matches = [path for run in sorted(sources) for path in (folder / "artifacts" / str(run)).rglob("*")
-                       if path.is_file() and re.fullmatch(wanted["file"], path.name)
-                       and re.fullmatch(wanted.get("artifact", ".*"), path.relative_to(folder / "artifacts" / str(run)).parts[0])]
+            matches = [path for run in sorted(sources) for artifact, path in files[run]
+                       if re.fullmatch(wanted["file"], path.name) and re.fullmatch(wanted.get("artifact", ".*"), artifact)]
             subject = f"{entry['workflow']} / {wanted['title']}"
+            documents = []
             if len(matches) < wanted.get("count", 1):
                 differs("report", subject, f"{len(matches)} of {wanted.get('count', 1)} reports", "missing")
             for path in matches:
@@ -267,9 +394,12 @@ def judge(sha: str, folder: Path, policy: dict) -> dict:
                 except ValueError:
                     differs("report", subject, "not JSON", "unreadable")
                     continue
-                shas = {document[key] for key in SHA_FIELDS if isinstance(document, dict) and isinstance(document.get(key), str)}
-                if shas - {sha}:
-                    differs("report", subject, "the report belongs to another SHA", "other SHA")
+                if others := other_commits(document, sha):
+                    differs("report", subject, f"the report belongs to another SHA: {', '.join(sorted(others))}", "other SHA")
+                else:
+                    documents.append(document)
+                if isinstance(document, dict) and isinstance(document.get("laneOnlyFiles"), list):
+                    lane_only.update(document["laneOnlyFiles"])
                 for where, workflow in wanted.get("filesRunIn", {}).items():
                     names = field(document, where)
                     if not isinstance(names, list) or not names:
@@ -281,20 +411,25 @@ def judge(sha: str, folder: Path, policy: dict) -> dict:
                     reports.append({"report": subject, "field": where, "value": value})
                     if not any(type(value) is type(one) and value == one for one in accepted):
                         differs("report", subject, f"{where}={json.dumps(value, ensure_ascii=False)}", str(value))
+            for row in wanted.get("acceptance", []):
+                values = [field(document, row["field"]) for document in documents]
+                acceptance.append({"report": subject, "field": row["field"], "value": values[0] if len(values) == 1 else values or None,
+                                   "needs": row["needs"], "reason": row["reason"],
+                                   "met": len(values) >= wanted.get("count", 1) and all(
+                                       any(type(value) is type(one) and value == one for one in row["accepted"]) for value in values)})
         for wanted in entry.get("junit", []):
             subject = f"{entry['workflow']} / {wanted['file']}"
-            files = [path for run in sorted(mine) for path in sorted((folder / "artifacts" / str(run)).rglob("*.xml"))
-                     if re.fullmatch(wanted["file"], path.name)]
-            if len(files) < wanted.get("count", 1):
-                differs("count", subject, f"{len(files)} of {wanted.get('count', 1)} JUnit files", "missing")
-            for path in files:
+            matches = [path for run in sorted(mine) for _name, path in files[run] if re.fullmatch(wanted["file"], path.name)]
+            if len(matches) < wanted.get("count", 1):
+                differs("count", subject, f"{len(matches)} of {wanted.get('count', 1)} JUnit files", "missing")
+            for path in matches:
                 ran = len(junit(path)["passed"])
                 if ran < wanted["minimumPassed"]:
                     differs("count", subject, f"{ran} passed, at least {wanted['minimumPassed']} required", "too few")
         known = [re.compile(w["file"]) for w in entry.get("reports", [])] + [re.compile(p) for p in entry.get("supporting", [])]
         for run in sorted(mine):
-            for path in sorted((folder / "artifacts" / str(run)).rglob("*.json")):
-                if any(pattern.fullmatch(path.name) for pattern in known):
+            for _name, path in files[run]:
+                if path.suffix != ".json" or any(pattern.fullmatch(path.name) for pattern in known):
                     continue
                 try:
                     document = json.loads(path.read_text(encoding="utf-8-sig"))
@@ -304,7 +439,8 @@ def judge(sha: str, folder: Path, policy: dict) -> dict:
                     differs("unlisted", f"{entry['workflow']} / {path.name}", f"states {document['verdict']} and is not in the policy")
     for run in chosen_runs.values():
         base = folder / "artifacts" / str(run["id"])
-        for path in sorted(base.rglob("*.xml")):
+        paths = [path for _name, path in files[run["id"]]]
+        for path in [path for path in paths if path.suffix == ".xml"]:
             found = junit(path)
             relative = path.relative_to(base).as_posix().replace(sha, "SHA")
             if not any(found.values()):
@@ -314,23 +450,31 @@ def judge(sha: str, folder: Path, policy: dict) -> dict:
             for key, tests in found.items():
                 for test, message in tests.items():
                     outcomes[key][test].append((run["workflow"], message))
-        for path in sorted(base.rglob("*.jsonl")):
+        for path in [path for path in paths if path.suffix == ".jsonl"]:
             for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
                 event = json.loads(line) if line.startswith("{") else {}
                 if event.get("Test") and event.get("Action") in ("pass", "fail", "skip"):
                     key = {"pass": "passed", "fail": "failed", "skip": "skipped"}[event["Action"]]
                     outcomes[key][f"go::{event['Test']}"].append((run["workflow"], ""))
-        for path in sorted(base.rglob("*.log")):
+        for path in [path for path in paths if path.suffix == ".log"]:
             for state, tests in log_counts(path.read_text(encoding="utf-8", errors="replace"))[1].items():
                 for test in tests:
                     outcomes[{"PASS": "passed", "FAIL": "failed", "SKIP": "skipped"}[state]][f"go::{test}"].append((run["workflow"], ""))
 
     for run, job in chosen.values():
-        log = folder / "logs" / f"{job['id']}.log"
-        if log.is_file():
-            for state, tests in log_counts(log.read_text(encoding="utf-8", errors="replace"))[1].items():
+        if logs.get(job["id"]) is not None:
+            for state, tests in log_counts(logs[job["id"]])[1].items():
                 for test in tests:
                     outcomes[{"PASS": "passed", "FAIL": "failed", "SKIP": "skipped"}[state]][f"go::{test}"].append((run["workflow"], ""))
+
+    # A skipped test that no JUnit file names could be any test. JUnit writes an expected failure as skipped.
+    for run in chosen_runs.values():
+        counted = [log_counts(logs[job["id"]])[0] for job in run["jobs"] if logs.get(job["id"]) is not None]
+        in_logs = sum(totals.get("skipped", 0) + totals.get("xfailed", 0) for totals in counted)
+        named = sum(case.find("skipped") is not None for _name, path in files[run["id"]] if path.suffix == ".xml"
+                    for case in ET.parse(path).iter("testcase"))
+        if in_logs != named:
+            differs("skips", run["workflow"], f"run {run['id']}: the logs report {in_logs} skipped tests, the JUnit files name {named}")
 
     for item in policy["requiredTests"]:
         if not any(re.fullmatch(item["test"], test) for test in outcomes["passed"]):
@@ -361,6 +505,21 @@ def judge(sha: str, folder: Path, policy: dict) -> dict:
         if not ran:
             differs("test file", path, f"left to {workflow}, where none of its tests passed", "not run there")
 
+    # A name in a list is not an execution: each lane file needs a job that ran it.
+    lanes = []
+    for path in sorted(lane_only):
+        module = path.removesuffix(".py").replace("/", ".")
+        shown = sorted({workflow for workflow, name in passed_in if name == module or name.startswith(module + ".")})
+        for item in policy.get("laneFiles", []):
+            row = succeeded.get(item["job"])
+            job = next((job["id"] for run, job in chosen.values() if f"{run['workflow']} / {job['name']}" == item["job"]), None)
+            if item["file"] == path and row and path in (logs.get(job) or "") and not row["tests"].get("skipped") and (
+                    row["tests"].get("passed") or item.get("withoutCount")):
+                shown.append(item["job"])
+        lanes.append({"file": path, "ranIn": shown})
+        if not shown:
+            differs("lane file", path, "only a special lane runs it, and no passed job is known to have run it", "not run")
+
     observed = {row["report"] for row in reports}
     # A file that every suite ignored leaves no skipped case behind, only silence.
     recorded = {test.split("::")[0] for tests in outcomes.values() for test in tests}
@@ -376,24 +535,95 @@ def judge(sha: str, folder: Path, policy: dict) -> dict:
         # A report that never appeared is already a difference of its own.
         if not item["seen"] and (item["kind"] != "report" or item["subject"] in observed):
             problems.append({"kind": "stale exception", "subject": item["subject"], "detail": "nothing matched it any more"})
-    return {"schemaVersion": "1.0.0", "sha": sha, "verdict": "PASS_WITH_EXCEPTIONS" if exceptions and not problems
-            else "FAIL" if problems else "PASS", "problems": problems, "exceptions": exceptions, "jobs": rows,
-            "reports": reports, "junit": junit_rows, "neverRan": never, "silentFiles": silent, "filesLeftToAnotherSuite": left, "limitations": policy["limitations"],
+    code = "FAIL" if problems else "PASS_WITH_EXCEPTIONS" if exceptions else "PASS"
+    accepted = "PASS" if all(row["met"] for row in acceptance) else "FAIL"
+    return {"schemaVersion": "2.0.0", "sha": sha, "verdict": "FAIL" if accepted == "FAIL" else code,
+            "lines": {"code": code, "acceptance": accepted}, "problems": problems, "exceptions": exceptions,
+            "acceptance": acceptance, "jobs": rows, "reports": reports, "junit": junit_rows, "neverRan": never,
+            "silentFiles": silent, "filesLeftToAnotherSuite": left, "laneFiles": lanes, "limitations": policy["limitations"],
             "totals": {"distinctPassed": len(outcomes["passed"]), "distinctSkippedSomewhere": len(outcomes["skipped"])}}
+
+
+# ---------------------------------------------------------------- starts
+
+def starts(policy: dict, workflows: dict[str, dict], registered: dict[str, str] | None = None) -> tuple[list[dict], list[str]]:
+    """How each workflow of the policy begins on the release branch, and what stops one.
+
+    GitHub starts a dispatch for every workflow it already knows, also when the default branch does
+    not hold the file; ``registered`` is that list. The file on the release branch must allow it.
+    """
+    branch, rows, problems, groups = policy["branch"], [], [], {}
+    for entry in policy["runs"]:
+        name = entry["workflow"]
+        document = workflows.get(name)
+        if document is None:
+            problems.append(f"{name}: the release branch has no such file")
+            continue
+        events = document.get("on", document.get(True)) or {}
+        events = dict.fromkeys([events] if isinstance(events, str) else events) if not isinstance(events, dict) else events
+        push = events.get("push") or {}
+        pushed = "push" in events and any(fnmatchcase(branch, pattern) for pattern in push.get("branches", ["*"]))
+        dispatch = (events.get("workflow_dispatch") or {}).get("inputs") or {}
+        for start in entry["start"]:
+            given = start.get("inputs", {})
+            rows.append({"workflow": name, "event": start["event"], "inputs": given, "after": start.get("after", []),
+                         "alsoOnPush": pushed and start["event"] != "push"})
+            if start["event"] == "push" and (not pushed or "paths" in push):
+                problems.append(f"{name}: a push to {branch} does not always start it")
+            if start["event"] == "workflow_dispatch":
+                if "workflow_dispatch" not in events:
+                    problems.append(f"{name}: it has no workflow_dispatch")
+                if registered is not None and registered.get(name) != "active":
+                    problems.append(f"{name}: GitHub does not know it yet; its first run needs a push")
+                if set(given) - set(dispatch) or {key for key, value in dispatch.items() if (value or {}).get("required") and "default" not in value} - set(given):
+                    problems.append(f"{name}: the inputs do not match its workflow_dispatch")
+        for job, body in document["jobs"].items():
+            for where, condition in [(job, body.get("if"))] + [(f"{job} / {step.get('name')}", step.get("if")) for step in body.get("steps", [])]:
+                condition = str(condition or "")
+                if re.search(r"refs/heads/|ref_name *==", condition) and branch not in condition and "!=" not in condition \
+                        and "workflow_dispatch' ||" not in condition and not entry.get("optional"):
+                    problems.append(f"{name} / {where}: its condition names other branches, so it is left out on {branch}")
+        group = document.get("concurrency")
+        group = group.get("group") if isinstance(group, dict) else group
+        if group:
+            group = re.sub(r"\$\{\{ *github\.workflow *\}\}", str(document.get("name", name)), group)
+            if group in groups:
+                problems.append(f"{name}: shares its concurrency group with {groups[group]}, so one cancels the other")
+            groups[group] = name
+            if len(entry["start"]) > 1:
+                problems.append(f"{name}: it starts more than once in one concurrency group")
+    return rows, problems
+
+
+def starts_markdown(rows: list[dict], problems: list[str], branch: str) -> str:
+    lines = [f"# `{branch}`에서 시작하는 방법", "", "| 워크플로 | 시작 | 입력 | 먼저 끝나야 하는 것 | push로도 시작 |", "|---|---|---|---|---|"]
+    lines += [f"| {r['workflow']} | {r['event']} | {json.dumps(r['inputs']) if r['inputs'] else '-'} | {', '.join(r['after']) or '-'} | "
+              f"{'예' if r['alsoOnPush'] else '-'} |" for r in rows]
+    lines += ["", f"## 시작하지 못하는 것 {len(problems)}건", "", *([f"- {p}" for p in problems] or ["- 없음"]), "", "## 직접 시작하는 명령", "", "```"]
+    lines += [f"gh workflow run {r['workflow']} --ref {branch}" + "".join(f" -f {k}={v}" for k, v in r["inputs"].items())
+              for r in rows if r["event"] == "workflow_dispatch"]
+    return "\n".join([*lines, "```", ""])
 
 
 def markdown(result: dict) -> str:
     def cell(value) -> str:
         return str(value).replace("|", "\\|").replace("\n", " ")
 
+    met = sum(row["met"] for row in result["acceptance"])
     lines = [f"# 후보 `{result['sha']}` 판정: **{result['verdict']}**", "",
-             "초록 표시가 아니라 보고서와 기록에 적힌 값으로 판정했습니다.", "", f"## 어긋난 것 {len(result['problems'])}건", ""]
+             f"1. 코드와 자동 시험: **{result['lines']['code']}** (어긋난 것 {len(result['problems'])}건, 예외 {len(result['exceptions'])}건)",
+             f"2. 실기기와 사람 확인이 필요한 인수: **{result['lines']['acceptance']}** ({len(result['acceptance'])}건 가운데 {met}건 확인)", "",
+             "두 줄이 모두 통과해야 완료입니다. 초록 표시가 아니라 보고서와 기록에 적힌 값으로 판정했습니다.", "",
+             f"## 1줄: 어긋난 것 {len(result['problems'])}건", ""]
     nowhere = {test["test"] for test in result["neverRan"]}
     listed_below = [p for p in result["problems"] if p["kind"] == "test" and p["subject"] in nowhere]
     lines += [f"- [{p['kind']}] {cell(p['subject'])}: {cell(p['detail'])}" for p in result["problems"] if p not in listed_below]
     lines += [f"- [test] 어디서도 돌지 않은 시험 {len(listed_below)}건 (아래 목록, 예외 제외)"] if listed_below else []
     lines += [] if result["problems"] else ["- 없음"]
-    lines += ["", f"## 예외 {len(result['exceptions'])}건 (통과로 세지 않음)", ""]
+    lines += ["", f"## 2줄: 실기기나 사람이 확인할 것 {len(result['acceptance'])}건", "", "| 보고서 | 항목 | 값 | 확인 | 필요한 것 | 이유 |", "|---|---|---|---|---|---|"]
+    lines += [f"| {cell(r['report'])} | {cell(r['field'])} | {cell(json.dumps(r['value'], ensure_ascii=False))} | {'예' if r['met'] else '아니요'} | "
+              f"{ {DEVICES: '실기기', PERSON: '사람'}[r['needs']]} | {cell(r['reason'])} |" for r in result["acceptance"]]
+    lines += ["", f"## 1줄의 예외 {len(result['exceptions'])}건 (미측정이며 통과로 세지 않음)", ""]
     lines += [f"- [{e['kind']}] {cell(e['subject'])}: {cell(e['reason'])}" + (f" (관측: {cell(e['observed'])})" if e["seen"] else " (이번 실행에는 없음)")
               for e in result["exceptions"]] or ["- 없음"]
     lines += ["", "## 작업", "", "| 작업 | 실행 | 상태 | 통과 | 건너뜀 | 이전 실패 |", "|---|---|---|---|---|---|"]
@@ -415,15 +645,26 @@ def markdown(result: dict) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("fetch", "judge"))
-    parser.add_argument("--sha", required=True)
-    parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("command", choices=("fetch", "judge", "starts"))
+    parser.add_argument("--sha", default="")
+    parser.add_argument("--out", type=Path)
     parser.add_argument("--policy", type=Path, default=POLICY)
     args = parser.parse_args(argv)
     try:
-        if not re.fullmatch(r"[0-9a-f]{40}", args.sha):
-            raise Unreadable("--sha needs the full commit SHA")
         policy = json.loads(args.policy.read_text(encoding="utf-8"))
+        if args.command == "starts":
+            import yaml
+            workflows = {path.name: yaml.safe_load(path.read_text(encoding="utf-8")) for path in (ROOT / ".github/workflows").glob("*.yml")}
+            known = {Path(row["path"]).name: row["state"] for row in _pages(policy["repository"], "actions/workflows?per_page=100", "workflows")}
+            rows, problems = starts(policy, workflows, known)
+            text = starts_markdown(rows, problems, policy["branch"])
+            print(text)
+            if args.out:
+                args.out.mkdir(parents=True, exist_ok=True)
+                (args.out / "starts.md").write_text(text, encoding="utf-8")
+            return 1 if problems else 0
+        if not re.fullmatch(r"[0-9a-f]{40}", args.sha) or args.out is None:
+            raise Unreadable("--sha needs the full commit SHA, and --out the folder")
         if args.command == "fetch":
             fetch(args.sha, args.out, policy)
             return 0
@@ -433,9 +674,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     (args.out / "verdict.json").write_text(json.dumps(result, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     (args.out / "verdict.md").write_text(markdown(result), encoding="utf-8")
-    print(f"{result['verdict']}: {len(result['problems'])} differences, {len(result['exceptions'])} exceptions, "
+    print(f"code {result['lines']['code']}, acceptance {result['lines']['acceptance']}: {len(result['problems'])} differences, {len(result['exceptions'])} exceptions, "
           f"{len(result['neverRan'])} tests ran nowhere")
-    return 1 if result["problems"] else 0
+    return 1 if result["verdict"] == "FAIL" else 0
 
 
 if __name__ == "__main__":

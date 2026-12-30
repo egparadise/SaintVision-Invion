@@ -1,5 +1,6 @@
 {
  "repository": "egparadise/SaintVision-Invion",
+ "branch": "agent/claude/final-release",
  "artifactsNotRead": [
   "^saintvision-guidelines$",
   "^saintvision-web-dist$",
@@ -10,6 +11,14 @@
   {
    "title": "Core",
    "workflow": "core.yml",
+   "start": [
+    {
+     "event": "workflow_dispatch",
+     "inputs": {
+      "run_s08_acceptance": "true"
+     }
+    }
+   ],
    "jobs": [
     {
      "name": "core"
@@ -102,6 +111,11 @@
   {
    "title": "Backend",
    "workflow": "backend.yml",
+   "start": [
+    {
+     "event": "workflow_dispatch"
+    }
+   ],
    "jobs": [
     {
      "name": "backend (3.12)"
@@ -130,6 +144,11 @@
   {
    "title": "Frontend",
    "workflow": "frontend.yml",
+   "start": [
+    {
+     "event": "workflow_dispatch"
+    }
+   ],
    "jobs": [
     {
      "name": "frontend",
@@ -216,10 +235,15 @@
   {
    "title": "로그인과 데스크톱 브라우저",
    "workflow": "desktop-browser.yml",
+   "start": [
+    {
+     "event": "workflow_dispatch"
+    }
+   ],
    "jobs": [
     {
      "name": "desktop-browser",
-     "minimumPassed": 28
+     "minimumPassed": 29
     }
    ],
    "reports": [
@@ -246,13 +270,18 @@
     },
     {
      "file": "web-container-tests\\.xml",
-     "minimumPassed": 7
+     "minimumPassed": 8
     }
    ]
   },
   {
    "title": "로그인 여정",
    "workflow": "portal-login-harness.yml",
+   "start": [
+    {
+     "event": "push"
+    }
+   ],
    "jobs": [
     {
      "name": "portal-login-harness",
@@ -263,6 +292,17 @@
   {
    "title": "노드 신뢰 전환",
    "workflow": "node-trust-transition.yml",
+   "start": [
+    {
+     "event": "workflow_dispatch"
+    },
+    {
+     "event": "workflow_dispatch",
+     "inputs": {
+      "replacement_only": "true"
+     }
+    }
+   ],
    "jobs": [
     {
      "name": "transition-ledger",
@@ -348,6 +388,11 @@
   {
    "title": "장치 회수",
    "workflow": "device-withdrawal-fixture.yml",
+   "start": [
+    {
+     "event": "push"
+    }
+   ],
    "jobs": [
     {
      "name": "postgres (3)"
@@ -360,6 +405,11 @@
   {
    "title": "기간이 겹친 뒤 복구",
    "workflow": "post-overlap-attempts.yml",
+   "start": [
+    {
+     "event": "push"
+    }
+   ],
    "jobs": [
     {
      "name": "recovery (ledger)",
@@ -374,6 +424,11 @@
   {
    "title": "복원 뒤 역할 연결",
    "workflow": "node-restore-rebind.yml",
+   "start": [
+    {
+     "event": "push"
+    }
+   ],
    "jobs": [
     {
      "name": "archive (pg_restore_rebind.py)",
@@ -388,6 +443,10 @@
      "minimumPassed": 35
     },
     {
+     "name": "archive (pg_restore_owner_roles.py)",
+     "minimumPassed": 1
+    },
+    {
      "name": "neighbours",
      "minimumPassed": 74
     }
@@ -396,6 +455,11 @@
   {
    "title": "노드 최소 판 소유",
    "workflow": "node-floor-ownership.yml",
+   "start": [
+    {
+     "event": "push"
+    }
+   ],
    "jobs": [
     {
      "name": "packaged-floor",
@@ -406,6 +470,11 @@
   {
    "title": "장시간 실행 노드",
    "workflow": "long-run-node.yml",
+   "start": [
+    {
+     "event": "push"
+    }
+   ],
    "jobs": [
     {
      "name": "docker",
@@ -419,6 +488,11 @@
   {
    "title": "갱신 중지 증명",
    "workflow": "renewal-stop-proof.yml",
+   "start": [
+    {
+     "event": "push"
+    }
+   ],
    "jobs": [
     {
      "name": "postgres",
@@ -429,6 +503,11 @@
   {
    "title": "첫 기록 창",
    "workflow": "pc3-capture-window.yml",
+   "start": [
+    {
+     "event": "push"
+    }
+   ],
    "jobs": [
     {
      "name": "verify (admit)"
@@ -444,6 +523,23 @@
   {
    "title": "다섯 노드 모의 묶음",
    "workflow": "node-five-fleet-harness.yml",
+   "start": [
+    {
+     "event": "workflow_dispatch",
+     "inputs": {
+      "run_fleet": "true",
+      "commands": "tools/node_five_fleet_commands.json"
+     }
+    },
+    {
+     "event": "workflow_dispatch",
+     "inputs": {
+      "run_fleet": "true",
+      "long_cpu_acceptance": "true",
+      "commands": "tools/node_five_fleet_commands.json"
+     }
+    }
+   ],
    "jobs": [
     {
      "name": "contract",
@@ -510,16 +606,115 @@
    ]
   },
   {
-   "title": "운영자 격리 화면",
-   "workflow": "admin-containment-browser.yml",
+   "title": "실제 서버의 화면 여정",
+   "workflow": "product-browser.yml",
+   "start": [
+    {
+     "event": "push"
+    }
+   ],
    "jobs": [
     {
-     "name": "browser (this-branch)"
+     "name": "operator-console-browser",
+     "minimumPassed": 3
+    },
+    {
+     "name": "user-files-browser",
+     "minimumPassed": 3
+    },
+    {
+     "name": "long-run-browser",
+     "minimumPassed": 3
+    },
+    {
+     "name": "production-bundle-browser",
+     "minimumPassed": 6
     }
    ],
    "junit": [
     {
-     "file": "admin-containment-browser\\.xml",
+     "file": "operator-console-browser\\.xml",
+     "minimumPassed": 3
+    },
+    {
+     "file": "user-files-browser\\.xml",
+     "minimumPassed": 3
+    },
+    {
+     "file": "long-run-browser\\.xml",
+     "minimumPassed": 3
+    },
+    {
+     "file": "production-bundle-browser\\.xml",
+     "minimumPassed": 6
+    }
+   ]
+  },
+  {
+   "title": "전용 작업에서만 도는 시험",
+   "workflow": "lane-only-tests.yml",
+   "start": [
+    {
+     "event": "push"
+    }
+   ],
+   "jobs": [
+    {
+     "name": "database",
+     "minimumPassed": 7
+    },
+    {
+     "name": "user-files",
+     "minimumPassed": 3
+    }
+   ],
+   "reports": [
+    {
+     "title": "S04 DB",
+     "file": "s04-db\\.json",
+     "pass": {
+      "cases.0.status": [
+       "PASS"
+      ],
+      "cases.1.status": [
+       "PASS"
+      ],
+      "cases.2.status": [
+       "PASS"
+      ],
+      "cases.3.status": [
+       "PASS"
+      ]
+     }
+    },
+    {
+     "title": "S07 합성 노드 복구",
+     "file": "s07-recovery\\.json",
+     "pass": {
+      "detectionSloMet": [
+       true
+      ],
+      "recoveryTargetMet": [
+       true
+      ]
+     }
+    }
+   ],
+   "junit": [
+    {
+     "file": "first-record-capture-trials\\.xml",
+     "minimumPassed": 5
+    },
+    {
+     "file": "s04-db\\.xml",
+     "minimumPassed": 1
+    },
+    {
+     "file": "s07-recovery\\.xml",
+     "minimumPassed": 1
+    },
+    {
+     "file": "measure-user-files\\.xml",
      "minimumPassed": 3
     }
    ]
@@ -527,9 +722,20 @@
   {
    "title": "업무 서버 Linux",
    "workflow": "business-fleet-linux.yml",
+   "start": [
+    {
+     "event": "push"
+    }
+   ],
    "jobs": [
     {
      "name": "live",
+     "minimumPassed": 4
+    }
+   ],
+   "junit": [
+    {
+     "file": "live\\.xml",
      "minimumPassed": 4
     }
    ]
@@ -537,6 +743,11 @@
   {
    "title": "다섯 노드 부하 모의",
    "workflow": "five-node-release-load-smoke.yml",
+   "start": [
+    {
+     "event": "push"
+    }
+   ],
    "jobs": [
     {
      "name": "synthetic-smoke"
@@ -557,6 +768,11 @@
   {
    "title": "역할별 릴리스 모의",
    "workflow": "role-release-smoke.yml",
+   "start": [
+    {
+     "event": "push"
+    }
+   ],
    "jobs": [
     {
      "name": "role-smoke"
@@ -577,6 +793,11 @@
   {
    "title": "AC-11 마이그레이션",
    "workflow": "ac11-migration-rehearsal.yml",
+   "start": [
+    {
+     "event": "workflow_dispatch"
+    }
+   ],
    "jobs": [
     {
      "name": "migration-rehearsal"
@@ -603,6 +824,11 @@
   {
    "title": "AC-11 보안",
    "workflow": "ac11-security-scan.yml",
+   "start": [
+    {
+     "event": "workflow_dispatch"
+    }
+   ],
    "jobs": [
     {
      "name": "security-critical-high"
@@ -656,6 +882,11 @@
   {
    "title": "AC-11 접근성",
    "workflow": "ac11-accessibility-e2e.yml",
+   "start": [
+    {
+     "event": "workflow_dispatch"
+    }
+   ],
    "jobs": [
     {
      "name": "accessibility-e2e"
@@ -666,16 +897,57 @@
      "title": "접근성",
      "file": "s11-ac11-accessibility-e2e\\.json",
      "pass": {
-      "verdict": [
-       "MEASURED_PASS"
+      "payload.observations[metric=canonicalJourneyFailureCount].value": [
+       0
+      ],
+      "payload.observations[metric=desktopInvariantFailureCount].value": [
+       0
+      ],
+      "payload.observations[metric=contrastFailureCount].value": [
+       0
+      ],
+      "payload.observations[metric=keyboardFailureCount].value": [
+       0
       ]
-     }
+     },
+     "acceptance": [
+      {
+       "field": "payload.observations[metric=manualAcceptanceMissingCount].value",
+       "accepted": [
+        0
+       ],
+       "needs": "a person",
+       "reason": "사람이 화면 읽기 프로그램과 키보드로 직접 확인한 기록이 있어야 0이 됩니다."
+      },
+      {
+       "field": "verdict",
+       "accepted": [
+        "MEASURED_PASS"
+       ],
+       "needs": "a person",
+       "reason": "위의 사람 확인 한 건 때문에 전체 판정이 통과가 아닙니다. 자동으로 잰 네 값은 1줄에서 따로 봅니다."
+      }
+     ]
     }
    ]
   },
   {
    "title": "AC-11 종합",
    "workflow": "ac11-aggregate.yml",
+   "start": [
+    {
+     "event": "workflow_dispatch",
+     "inputs": {
+      "source_sha": "<SHA>"
+     },
+     "after": [
+      "ac11-migration-rehearsal.yml",
+      "ac11-security-scan.yml",
+      "ac11-accessibility-e2e.yml",
+      "desktop-browser.yml"
+     ]
+    }
+   ],
    "jobs": [
     {
      "name": "ac11-aggregate"
@@ -686,10 +958,66 @@
      "title": "AC-11 종합",
      "file": "ac11-aggregate-result\\.json",
      "pass": {
-      "verdict": [
+      "axes[axis=migration-reversible-segment].verdict": [
+       "MEASURED_PASS"
+      ],
+      "axes[axis=irreversible-restore-forward].verdict": [
+       "MEASURED_PASS"
+      ],
+      "axes[axis=security-critical-high-zero].verdict": [
        "MEASURED_PASS"
       ]
-     }
+     },
+     "acceptance": [
+      {
+       "field": "axes[axis=accessibility-e2e].verdict",
+       "accepted": [
+        "MEASURED_PASS"
+       ],
+       "needs": "a person",
+       "reason": "접근성 보고서의 사람 확인이 빠져 있습니다. 자동으로 잰 값은 접근성 항목의 1줄에서 봅니다."
+      },
+      {
+       "field": "axes[axis=actual-pitr-rpo-rto-retention].verdict",
+       "accepted": [
+        "MEASURED_PASS"
+       ],
+       "needs": "physical devices",
+       "reason": "장애 영역이 다른 저장소에 실제 보관 자료를 2주 동안 쌓고 되돌려야 잴 수 있습니다."
+      },
+      {
+       "field": "axes[axis=physical-five-node-ac05-placement-load].verdict",
+       "accepted": [
+        "MEASURED_PASS"
+       ],
+       "needs": "physical devices",
+       "reason": "실제 다섯 노드의 배치 부하입니다."
+      },
+      {
+       "field": "axes[axis=physical-five-node-failure-recovery].verdict",
+       "accepted": [
+        "MEASURED_PASS"
+       ],
+       "needs": "physical devices",
+       "reason": "실제 노드를 끄고 복구해야 잴 수 있습니다."
+      },
+      {
+       "field": "axes[axis=long-soak].verdict",
+       "accepted": [
+        "MEASURED_PASS"
+       ],
+       "needs": "physical devices",
+       "reason": "실제 다섯 노드를 24시간 돌려야 잴 수 있습니다."
+      },
+      {
+       "field": "verdict",
+       "accepted": [
+        "MEASURED_PASS"
+       ],
+       "needs": "physical devices",
+       "reason": "위의 다섯 축이 모두 모여야 통과가 됩니다."
+      }
+     ]
     }
    ],
    "supporting": [
@@ -699,6 +1027,11 @@
   {
    "title": "S11 저장소 장애",
    "workflow": "s11-storage-failure-hosted.yml",
+   "start": [
+    {
+     "event": "workflow_dispatch"
+    }
+   ],
    "jobs": [
     {
      "name": "hosted-storage-fault-matrix",
@@ -720,6 +1053,11 @@
   {
    "title": "S05 동시성",
    "workflow": "s05-legacy-staircase.yml",
+   "start": [
+    {
+     "event": "push"
+    }
+   ],
    "jobs": [
     {
      "name": "s05-legacy-staircase"
@@ -760,6 +1098,11 @@
   {
    "title": "S08 BuildKit",
    "workflow": "s08-buildkit-reference.yml",
+   "start": [
+    {
+     "event": "workflow_dispatch"
+    }
+   ],
    "jobs": [
     {
      "name": "rootless-roundtrip"
@@ -786,6 +1129,11 @@
   {
    "title": "S12 인수 증거",
    "workflow": "s12-acceptance-evidence.yml",
+   "start": [
+    {
+     "event": "workflow_dispatch"
+    }
+   ],
    "jobs": [
     {
      "name": "s12-acceptance-evidence"
@@ -799,16 +1147,119 @@
      "title": "S12 인수 증거",
      "file": "s12-acceptance-.*\\.json",
      "pass": {
-      "verdict": [
+      "items.contributed-folders-checked.status": [
+       "PASS"
+      ],
+      "items.offer-agreement.status": [
+       "PASS"
+      ],
+      "items.pitr-rehearsal-dry-run-observed.status": [
+       "PASS"
+      ],
+      "items.pitr-configuration-possible.status": [
+       "PASS"
+      ],
+      "items.database-recovery-drill-passed-with-targets.status": [
+       "PASS"
+      ],
+      "items.verified-backup-in-retention.status": [
+       "PASS"
+      ],
+      "items.operational-inputs-present.status": [
+       "PASS"
+      ],
+      "items.admission-gates-observed-open.status": [
+       "PASS"
+      ],
+      "items.web-smoke-journeys.status": [
        "PASS"
       ]
-     }
+     },
+     "acceptance": [
+      {
+       "field": "items.authenticated-browser-acceptance-on-physical-node.status",
+       "accepted": [
+        "PASS"
+       ],
+       "needs": "physical devices",
+       "reason": "실제 노드가 연결된 화면을 로그인한 사람이 써 봐야 합니다."
+      },
+      {
+       "field": "items.five-node-full-journey.status",
+       "accepted": [
+        "PASS"
+       ],
+       "needs": "physical devices",
+       "reason": "실제 다섯 노드에서 처음부터 끝까지 한 번 도는 것입니다."
+      },
+      {
+       "field": "items.operational-rpo-rto-measured.status",
+       "accepted": [
+        "PASS"
+       ],
+       "needs": "physical devices",
+       "reason": "운영 자료와 운영 저장소에서 잰 복구 시간이 필요합니다."
+      },
+      {
+       "field": "items.real-pitr-target-time-recovery.status",
+       "accepted": [
+        "PASS"
+       ],
+       "needs": "physical devices",
+       "reason": "운영 보관 자료로 지정한 시각까지 되돌려야 합니다."
+      },
+      {
+       "field": "items.verified-off-site-backup.status",
+       "accepted": [
+        "PASS"
+       ],
+       "needs": "physical devices",
+       "reason": "다른 장소의 백업을 실제로 확인해야 합니다."
+      },
+      {
+       "field": "items.release-manifest-recorded.status",
+       "accepted": [
+        "PASS"
+       ],
+       "needs": "a person",
+       "reason": "배포를 맡은 사람이 배포할 묶음을 정하고 기록합니다."
+      },
+      {
+       "field": "items.user-acceptance-record-ac12.status",
+       "accepted": [
+        "PASS"
+       ],
+       "needs": "a person",
+       "reason": "사용자가 써 보고 남기는 인수 기록입니다."
+      },
+      {
+       "field": "items.known-limitations-recorded.status",
+       "accepted": [
+        "PASS"
+       ],
+       "needs": "a person",
+       "reason": "남은 제한을 사람이 받아들였다는 기록입니다."
+      },
+      {
+       "field": "verdict",
+       "accepted": [
+        "PASS"
+       ],
+       "needs": "physical devices",
+       "reason": "위의 항목이 모두 모여야 통과가 됩니다."
+      }
+     ]
     }
    ]
   },
   {
    "title": "시험 수집",
    "workflow": "test-collection.yml",
+   "start": [
+    {
+     "event": "push"
+    }
+   ],
    "jobs": [
     {
      "name": "collect"
@@ -838,6 +1289,11 @@
   {
    "title": "문서와 화면 경로",
    "workflow": "docs.yml",
+   "start": [
+    {
+     "event": "workflow_dispatch"
+    }
+   ],
    "jobs": [
     {
      "name": "docs"
@@ -864,6 +1320,11 @@
   {
    "title": "Windows CRL",
    "workflow": "windows-crl.yml",
+   "start": [
+    {
+     "event": "workflow_dispatch"
+    }
+   ],
    "jobs": [
     {
      "name": "windows-crl",
@@ -880,6 +1341,11 @@
   {
    "title": "Windows 실행기",
    "workflow": "windows-launcher.yml",
+   "start": [
+    {
+     "event": "workflow_dispatch"
+    }
+   ],
    "jobs": [
     {
      "name": "windows-launcher",
@@ -896,6 +1362,7 @@
   {
    "title": "장시간 실행 DB (Core와 Backend에서도 도는 시험)",
    "workflow": "long-run-fixture.yml",
+   "start": [],
    "jobs": [
     {
      "name": "postgres"
@@ -906,6 +1373,7 @@
   {
    "title": "정기 갱신 울타리 (Core와 Backend에서도 도는 시험)",
    "workflow": "regular-renewal-fence.yml",
+   "start": [],
    "jobs": [
     {
      "name": "postgres"
@@ -926,6 +1394,145 @@
   {
    "test": "go::TestExitWithFullStderrAndDetachedChild",
    "reason": "감독 프로세스가 출력이 가득 찬 채 끝나는 경우입니다"
+  }
+ ],
+ "laneFiles": [
+  {
+   "file": "tests/five_fleet_bootstrap_contract.py",
+   "job": "node-trust-transition.yml / transition-ledger"
+  },
+  {
+   "file": "tests/five_fleet_image_layout_contract.py",
+   "job": "node-trust-transition.yml / transition-ledger"
+  },
+  {
+   "file": "tests/five_fleet_runner_contract.py",
+   "job": "node-trust-transition.yml / transition-ledger"
+  },
+  {
+   "file": "tests/five_fleet_tls_evidence.py",
+   "job": "node-trust-transition.yml / transition-ledger"
+  },
+  {
+   "file": "tests/normal_renewal_package.py",
+   "job": "node-trust-transition.yml / transition-ledger"
+  },
+  {
+   "file": "tests/pg_admission_succession.py",
+   "job": "node-trust-transition.yml / transition-ledger"
+  },
+  {
+   "file": "tests/pg_assignment_verification.py",
+   "job": "node-trust-transition.yml / transition-ledger"
+  },
+  {
+   "file": "tests/pg_cancel_membership.py",
+   "job": "node-trust-transition.yml / transition-ledger"
+  },
+  {
+   "file": "tests/pg_closed_device_resume.py",
+   "job": "node-trust-transition.yml / transition-ledger"
+  },
+  {
+   "file": "tests/pg_definer_profile_selection.py",
+   "job": "node-trust-transition.yml / transition-ledger"
+  },
+  {
+   "file": "tests/pg_first_record.py",
+   "job": "node-trust-transition.yml / transition-ledger"
+  },
+  {
+   "file": "tests/pg_membership_succession.py",
+   "job": "node-trust-transition.yml / transition-ledger"
+  },
+  {
+   "file": "tests/pg_preserved_registration.py",
+   "job": "node-trust-transition.yml / transition-ledger"
+  },
+  {
+   "file": "tests/pg_restore_guard.py",
+   "job": "node-trust-transition.yml / transition-ledger"
+  },
+  {
+   "file": "tests/pg_transition_definer_profile.py",
+   "job": "node-trust-transition.yml / transition-ledger"
+  },
+  {
+   "file": "tests/pg_transition_install.py",
+   "job": "node-trust-transition.yml / transition-ledger"
+  },
+  {
+   "file": "tests/pg_transition_membership.py",
+   "job": "node-trust-transition.yml / transition-ledger"
+  },
+  {
+   "file": "tests/pg_transition_postgres.py",
+   "job": "node-trust-transition.yml / transition-ledger"
+  },
+  {
+   "file": "tests/pg_transition_serving.py",
+   "job": "node-trust-transition.yml / transition-interruption (complete)"
+  },
+  {
+   "file": "tests/transition_container.py",
+   "job": "node-trust-transition.yml / transition-container",
+   "withoutCount": "스스로 검사하고 실패하면 작업이 멈추는 스크립트라 시험 건수를 적지 않습니다."
+  },
+  {
+   "file": "tests/overlap_host_authority.py",
+   "job": "post-overlap-attempts.yml / recovery (ledger)"
+  },
+  {
+   "file": "tests/pg_overlap_attempts.py",
+   "job": "post-overlap-attempts.yml / recovery (ledger)"
+  },
+  {
+   "file": "tests/pg_device_withdrawal.py",
+   "job": "device-withdrawal-fixture.yml / postgres (5)"
+  },
+  {
+   "file": "tests/pg_withdrawal_migration.py",
+   "job": "device-withdrawal-fixture.yml / postgres (5)"
+  },
+  {
+   "file": "tests/pg_restore_rebind.py",
+   "job": "node-restore-rebind.yml / archive (pg_restore_rebind.py)"
+  },
+  {
+   "file": "tests/pg_restore_rebind_repair.py",
+   "job": "node-restore-rebind.yml / archive (pg_restore_rebind_repair.py)"
+  },
+  {
+   "file": "tests/pg_restore_rebind_review.py",
+   "job": "node-restore-rebind.yml / archive (pg_restore_rebind_review.py)"
+  },
+  {
+   "file": "tests/pg_restore_owner_roles.py",
+   "job": "node-restore-rebind.yml / archive (pg_restore_owner_roles.py)"
+  },
+  {
+   "file": "tests/integration/pg_overlap_idle_live.py",
+   "job": "renewal-stop-proof.yml / postgres"
+  },
+  {
+   "file": "tests/integration/pg_renewal_stop.py",
+   "job": "renewal-stop-proof.yml / postgres"
+  },
+  {
+   "file": "tests/first_record_capture_trials.py",
+   "job": "lane-only-tests.yml / database"
+  },
+  {
+   "file": "tests/integration/s04_db_runner_case.py",
+   "job": "lane-only-tests.yml / database"
+  },
+  {
+   "file": "tests/integration/s07_recovery_measurement_case.py",
+   "job": "lane-only-tests.yml / database"
+  },
+  {
+   "file": "tests/integration/measure_user_files.py",
+   "job": "lane-only-tests.yml / user-files"
   }
  ],
  "provenByJob": [
@@ -974,13 +1581,13 @@
    "kind": "report",
    "subject": "five-node-release-load-smoke.yml / 다섯 노드 부하 모의",
    "value": "UNMEASURED",
-   "reason": "합성 자료 한 건의 연결 확인이라 스스로 측정값이 아니라고 적습니다. 실제 다섯 노드 부하는 따로 재야 합니다."
+   "reason": "미측정입니다. 합성 자료 한 건의 연결 확인이라 스스로 측정값이 아니라고 적습니다. 실제 다섯 노드 부하는 따로 재야 합니다."
   },
   {
    "kind": "report",
    "subject": "role-release-smoke.yml / 역할별 릴리스 모의",
    "value": "UNMEASURED",
-   "reason": "합성 환경의 배포와 되돌리기 확인이라 스스로 측정값이 아니라고 적습니다. 실제 배포 확인은 따로 필요합니다."
+   "reason": "미측정입니다. 합성 환경의 배포와 되돌리기 확인이라 스스로 측정값이 아니라고 적습니다. 실제 배포 확인은 따로 필요합니다."
   }
  ],
  "limitations": [

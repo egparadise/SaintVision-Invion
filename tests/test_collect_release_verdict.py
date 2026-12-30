@@ -1,11 +1,15 @@
 """The release verdict must fail on everything that is not an observed pass."""
 
 import copy
+import hashlib
+import io
 import json
 from pathlib import Path
 import sys
+import zipfile
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -28,7 +32,11 @@ POLICY = {
 def run(number, workflow, job, conclusion="success", steps=(), created="2026-01-01T00:00:00Z"):
     return {"id": number, "workflow": workflow, "sha": SHA, "createdAt": created, "status": "completed", "conclusion": conclusion,
             "jobs": [{"id": number * 10, "name": job, "status": "completed", "conclusion": conclusion,
-                      "steps": [{"name": n, "status": "completed", "conclusion": c} for n, c in steps]}]}
+                      "steps": [{"name": n, "status": "completed", "conclusion": c} for n, c in steps]}], "attempt": 1}
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 @pytest.fixture
@@ -47,7 +55,19 @@ def saved(tmp_path):
             (tmp_path / "logs" / f"{number * 10}.log").write_text(text, encoding="utf-8")
 
         def judge(self):
-            (tmp_path / "runs.json").write_text(json.dumps({"sha": SHA, "runs": self.runs, "testFiles": self.files}), encoding="utf-8")
+            """Record what is in the folder, as fetch does, unless a test already recorded something else."""
+            for one in self.runs:
+                for job in one["jobs"]:
+                    log = tmp_path / "logs" / f"{job['id']}.log"
+                    job["logSha256"] = digest(log) if log.is_file() else None
+            runs = [dict(one) for one in self.runs]
+            for one in runs:
+                folders = (tmp_path / "artifacts" / str(one["id"])).glob("*")
+                one.setdefault("artifacts", [
+                    {"id": number, "name": folder.name, "createdAt": one["createdAt"], "expired": False,
+                     "files": {path.relative_to(folder).as_posix(): digest(path) for path in folder.rglob("*") if path.is_file()}}
+                    for number, folder in enumerate(sorted(folders))])
+            (tmp_path / "runs.json").write_text(json.dumps({"sha": SHA, "runs": runs, "testFiles": self.files}), encoding="utf-8")
             result = verdict.judge(SHA, tmp_path, self.policy)
             assert verdict.markdown(result).startswith("# ")
             return result
@@ -108,9 +128,9 @@ def test_the_newest_execution_counts_and_older_failures_stay_visible(saved):
 
 
 def test_too_few_tests_fail(saved):
-    saved.log(1, "1 passed in 1.00s\n")
+    saved.log(1, "1 passed, 1 skipped in 1.00s\n")
     assert saved.problems() == [("count", "suite.yml / suite")]
-    saved.log(1, "2 passed in 1.00s\n")
+    saved.log(1, "2 passed, 1 skipped in 1.00s\n")
     saved.policy["runs"][0]["junit"][0]["minimumPassed"] = 2
     assert saved.problems() == [("count", r"suite.yml / suite\.xml")]
 
@@ -132,6 +152,7 @@ def test_an_exception_is_exact_stays_listed_and_goes_stale(saved):
     assert result["verdict"] == "PASS_WITH_EXCEPTIONS" and "no server" in verdict.markdown(result)
     saved.put(1, "suite.xml", '<testsuite><testcase classname="tests.live" name="two"><failure message="broke"/></testcase>'
               '<testcase classname="tests.a" name="one"/></testsuite>')
+    saved.log(1, "2 passed in 1.00s\n")
     assert saved.problems() == [("test", "tests.live::two"), ("stale exception", "tests.live::two")]
 
 
@@ -156,8 +177,10 @@ def test_a_file_left_to_another_suite_must_have_run_there(saved):
     # A pass in the suite that leaves the file out, or a skip in the other one, does not count.
     saved.put(1, "more.xml", '<testsuite><testcase classname="tests.live" name="two"/></testsuite>')
     saved.put(2, "live.xml", '<testsuite><testcase classname="tests.live" name="two"><skipped/></testcase></testsuite>')
+    saved.log(2, "1 passed, 1 skipped in 1.00s\n")
     assert saved.problems() == [("test file", "tests/live.py")]
     saved.put(2, "live.xml", '<testsuite><testcase classname="tests.live.Case" name="two"/></testsuite>')
+    saved.log(2, "1 passed in 1.00s\n")
     assert saved.problems() == []
     assert saved.judge()["filesLeftToAnotherSuite"] == [{"file": "tests/live.py", "workflow": "live.yml", "ran": True}]
     saved.put(1, "report.json", {**report, "left": []})
@@ -193,6 +216,287 @@ def test_unusable_input_is_not_a_verdict(saved, capsys):
     assert verdict.main(arguments) == 0
     assert verdict.main(["judge", "--sha", "b" * 40, *arguments[3:]]) == 2
     assert verdict.main(["judge", "--sha", "abc", *arguments[3:]]) == 2
+
+
+# ---- the seven ways a failure once became a pass
+
+@pytest.mark.parametrize("conclusion", ["cancelled", "startup_failure", None])
+def test_a_newer_unfinished_execution_replaces_an_older_success(saved, conclusion):
+    saved.runs.append(run(3, "suite.yml", "suite", conclusion, created="2026-01-02T00:00:00Z"))
+    assert ("job", "suite.yml / suite") in saved.problems()
+    # The same when the run ended before it listed any job.
+    saved.runs[-1]["jobs"] = []
+    assert ("job", "suite.yml / suite") in saved.problems()
+
+
+def test_a_matrix_that_never_started_replaces_an_older_success(saved):
+    saved.policy["runs"].append({"title": "Matrix", "workflow": "matrix.yml", "jobs": [{"name": "case (a)"}]})
+    saved.runs.append(run(8, "matrix.yml", "case (a)"))
+    saved.log(8, "")
+    assert saved.problems() == []
+    for name in ("case", "case (${{ matrix.x }})"):
+        broken = run(9, "matrix.yml", name, "skipped", created="2026-01-02T00:00:00Z")
+        broken["conclusion"] = "failure"
+        saved.runs[3:] = [broken]
+        assert saved.problems() == [("job", "matrix.yml / case (a)")]
+
+
+def test_only_a_successful_run_may_leave_a_job_out(saved):
+    partial = run(3, "suite.yml", "suite", "skipped", created="2026-01-02T00:00:00Z")
+    partial["conclusion"] = "success"
+    saved.runs.append(partial)
+    assert saved.problems() == []
+    partial["conclusion"] = "failure"
+    assert ("job", "suite.yml / suite") in saved.problems()
+
+
+@pytest.mark.parametrize("conclusion", ["failure", "cancelled", "timed_out", None])
+def test_a_failed_step_inside_a_green_job_is_a_difference(saved, conclusion):
+    saved.runs[0]["jobs"][0]["steps"] = [{"name": "verification", "status": "completed", "conclusion": conclusion}]
+    assert saved.problems() == [("step", "suite.yml / suite / verification")]
+
+
+@pytest.mark.parametrize("line", ["2 passed, 9 skipped in 2.00s", "2 passed in 2.00s", "2 passed, 1 skipped, 1 xfailed in 2.00s",
+                                  "2 passed, 1 skipped, 2 subtests skipped, 3 subtests passed in 2.00s"])
+def test_skipped_tests_in_the_log_must_be_the_named_ones(saved, line):
+    saved.log(1, line)
+    assert saved.problems() == [("skips", "suite.yml")]
+
+
+def test_a_skip_without_any_junit_file_is_a_difference(saved):
+    saved.log(2, "1 passed, 1 skipped in 1.00s")
+    assert ("skips", "live.yml") in saved.problems()
+
+
+@pytest.mark.parametrize("report", [{"headSha": "b" * 40}, {"provenance": {"commit_sha": "b" * 40}},
+                                    {"cases": [{"revision": "b" * 40}]}, {"sourceSha": "unknown"}])
+def test_a_commit_named_anywhere_in_a_report_must_be_this_one(saved, report):
+    saved.put(1, "report.json", {"verdict": "PASS", "unmeasured": [], **report})
+    assert saved.problems() == [("report", "suite.yml / report")]
+
+
+def test_other_objects_in_a_report_are_not_mistaken_for_its_commit(saved):
+    saved.put(1, "report.json", {"verdict": "PASS", "unmeasured": [], "headSha": SHA, "checkoutTreeSha": "c" * 40,
+                                 "targetRef": {"commit": "d" * 40}, "provenance": {"integration_sha": "e" * 40}})
+    assert saved.problems() == []
+
+
+def test_files_of_an_earlier_attempt_or_outside_the_record_are_not_read(saved):
+    saved.runs[0].update(attempt=2, artifacts=[])
+    assert ("report", "suite.yml / report") in saved.problems()
+    path = saved.folder / "artifacts/1/evidence/report.json"
+    old = {"id": 5, "name": "evidence", "createdAt": "2026-01-01T00:00:00Z", "expired": False,
+           "files": {name: digest(path.parent / name) for name in ("report.json", "suite.xml")}}
+    saved.runs[0].update(startedAt="2026-01-01T01:00:00Z", artifacts=[old])
+    assert ("report", "suite.yml / report") in saved.problems()
+    saved.runs[0]["artifacts"] = [{**old, "createdAt": "2026-01-01T01:30:00Z"}]
+    assert saved.problems() == []
+    path.write_text(json.dumps({"verdict": "PASS", "unmeasured": [], "edited": True}), encoding="utf-8")
+    with pytest.raises(verdict.Unreadable):
+        saved.judge()
+
+
+def test_a_changed_log_does_not_count(saved):
+    saved.judge()
+    record = json.loads((saved.folder / "runs.json").read_text(encoding="utf-8"))
+    saved.log(1, "5 passed, 1 skipped in 1.00s")
+    (saved.folder / "runs.json").write_text(json.dumps(record), encoding="utf-8")
+    problems = verdict.judge(SHA, saved.folder, saved.policy)["problems"]
+    assert ("count", "suite.yml / suite") in [(p["kind"], p["subject"]) for p in problems]
+
+
+def test_a_lane_file_must_have_run_not_only_be_listed(saved):
+    lane = "tests/pg_never.py"
+    saved.put(1, "report.json", {"verdict": "PASS", "unmeasured": [], "laneOnlyFiles": [lane]})
+    assert saved.problems() == [("lane file", lane)]
+    saved.policy["laneFiles"] = [{"file": lane, "job": "live.yml / live"}]
+    assert saved.problems() == [("lane file", lane)]
+    saved.log(2, f"##[group]Run pytest {lane}\n1 passed in 1.00s\n")
+    assert saved.problems() == []
+    saved.log(2, f"##[group]Run pytest {lane}\n")
+    assert ("lane file", lane) in saved.problems()
+    saved.policy["laneFiles"][0]["withoutCount"] = "a script that only ends with an exit code"
+    assert ("lane file", lane) not in saved.problems()
+    saved.runs[1] = run(2, "live.yml", "live", "failure")
+    assert ("lane file", lane) in saved.problems()
+
+
+def test_a_skipped_go_subtest_is_read(saved):
+    saved.log(2, "1 passed in 1.00s\n--- PASS: TestExample (0.01s)\n    --- SKIP: TestExample/sub_test#01 (0.00s)\n")
+    assert saved.problems() == [("test", "go::TestExample/sub_test#01")]
+
+
+def test_fetch_binds_every_file_to_the_archive_that_github_names(tmp_path, monkeypatch):
+    """A second attempt without artifacts must not find the download of the first one."""
+    def archive(text):
+        content = io.BytesIO()
+        with zipfile.ZipFile(content, "w") as made:
+            made.writestr("deep/report.json", text)
+        return content.getvalue()
+
+    state = {"attempt": 1, "zips": {7: archive("first")}, "downloads": 0}
+
+    def gh(*arguments):
+        path = arguments[-1]
+        if path.endswith("/zip"):
+            state["downloads"] += 1
+            return state["zips"][int(path.split("/")[-2])]
+        if "/logs" in path:
+            return b"1 passed in 1.00s"
+        if "/git/trees/" in path:
+            return json.dumps({"truncated": False, "tree": [{"path": "tests/test_a.py"}, {"path": "tests/helper.py"}]}).encode()
+        started = f"2026-01-0{state['attempt']}T00:00:00Z"
+        if "/artifacts?" in path:
+            return json.dumps([{"artifacts": [{"id": number, "name": "evidence", "expired": False, "created_at": f"2026-01-0{number - 6}T00:01:00Z",
+                                               "digest": "sha256:" + state.get("digest", hashlib.sha256(content).hexdigest())}
+                                              for number, content in state["zips"].items()]}]).encode()
+        if "/jobs?" in path:
+            return json.dumps([{"jobs": [{"id": 10 + state["attempt"], "name": "suite", "status": "completed", "conclusion": "success",
+                                          "started_at": started, "run_attempt": state["attempt"], "steps": []}]}]).encode()
+        return json.dumps([{"workflow_runs": [{"id": 1, "path": ".github/workflows/suite.yml", "head_sha": SHA, "event": "push",
+                                               "run_attempt": state["attempt"], "created_at": "2026-01-01T00:00:00Z", "run_started_at": started,
+                                               "status": "completed", "conclusion": "success"}]}]).encode()
+
+    monkeypatch.setattr(verdict, "_gh", gh)
+
+    def files():
+        verdict.fetch(SHA, tmp_path, POLICY)
+        one = json.loads((tmp_path / "runs.json").read_text(encoding="utf-8"))["runs"][0]
+        return [(name, path.read_text(encoding="utf-8")) for name, path in verdict._files(tmp_path, one)]
+
+    assert files() == [("evidence", "first")] == files() and state["downloads"] == 1
+    state["attempt"] = 2
+    assert files() == [] and (tmp_path / "artifacts/1/evidence/deep/report.json").is_file()
+    state["zips"][8] = archive("second")
+    assert files() == [("evidence", "second")]
+    (tmp_path / "archives/8.zip").write_bytes(b"damaged")
+    assert files() == [("evidence", "second")] and state["downloads"] == 3
+    state["digest"] = "0" * 64
+    with pytest.raises(verdict.Unreadable):
+        files()
+
+
+# ---- two lines
+
+SECOND_LINE = {
+    "ac11-accessibility-e2e.yml / 접근성": {
+        "payload.observations[metric=manualAcceptanceMissingCount].value": "a person", "verdict": "a person"},
+    "ac11-aggregate.yml / AC-11 종합": {
+        "axes[axis=accessibility-e2e].verdict": "a person", "axes[axis=actual-pitr-rpo-rto-retention].verdict": "physical devices",
+        "axes[axis=physical-five-node-ac05-placement-load].verdict": "physical devices",
+        "axes[axis=physical-five-node-failure-recovery].verdict": "physical devices",
+        "axes[axis=long-soak].verdict": "physical devices", "verdict": "physical devices"},
+    "s12-acceptance-evidence.yml / S12 인수 증거": {
+        **{f"items.{name}.status": "physical devices" for name in (
+            "authenticated-browser-acceptance-on-physical-node", "five-node-full-journey", "operational-rpo-rto-measured",
+            "real-pitr-target-time-recovery", "verified-off-site-backup")},
+        **{f"items.{name}.status": "a person" for name in (
+            "release-manifest-recorded", "user-acceptance-record-ac12", "known-limitations-recorded")},
+        "verdict": "physical devices"},
+}
+
+
+@pytest.fixture
+def two_lines(saved, monkeypatch):
+    monkeypatch.setattr(verdict, "ACCEPTANCE", {"suite.yml / report": {"rows[name=person].count": verdict.PERSON}})
+    saved.policy["runs"][0]["reports"][0]["acceptance"] = [
+        {"field": "rows[name=person].count", "accepted": [0], "needs": verdict.PERSON, "reason": "somebody must look"}]
+    return saved
+
+
+def test_both_lines_must_pass(two_lines):
+    report = {"verdict": "PASS", "unmeasured": [], "rows": [{"name": "person", "count": 1}, {"name": "robot", "count": 0}]}
+    two_lines.put(1, "report.json", report)
+    result = two_lines.judge()
+    assert (result["lines"], result["verdict"]) == ({"code": "PASS", "acceptance": "FAIL"}, "FAIL")
+    assert result["problems"] == [] and "somebody must look" in verdict.markdown(result)
+    report["rows"][0]["count"] = 0
+    two_lines.put(1, "report.json", report)
+    assert two_lines.judge()["verdict"] == "PASS"
+    two_lines.put(1, "report.json", {**report, "verdict": "FAIL"})
+    assert two_lines.judge()["lines"] == {"code": "FAIL", "acceptance": "PASS"}
+
+
+def test_a_missing_or_foreign_report_meets_neither_line(two_lines):
+    row = {"rows": [{"name": "person", "count": 0}]}
+    for content in ({"verdict": "PASS", "unmeasured": [], "headSha": "b" * 40, **row}, {"verdict": "PASS", "unmeasured": [], "rows": row["rows"] * 2}):
+        two_lines.put(1, "report.json", content)
+        assert two_lines.judge()["lines"]["acceptance"] == "FAIL"
+    (two_lines.folder / "artifacts/1/evidence/report.json").unlink()
+    assert two_lines.judge()["lines"] == {"code": "FAIL", "acceptance": "FAIL"}
+
+
+def test_the_policy_cannot_move_a_measured_value_to_the_second_line(two_lines):
+    rows = two_lines.policy["runs"][0]["reports"][0]["acceptance"]
+    for changed in (rows + [{**rows[0], "field": "verdict"}], [], [{**rows[0], "needs": verdict.DEVICES}]):
+        two_lines.policy["runs"][0]["reports"][0]["acceptance"] = changed
+        with pytest.raises(verdict.Unreadable):
+            two_lines.judge()
+
+
+def test_the_second_line_is_the_reviewed_list():
+    assert verdict.ACCEPTANCE == SECOND_LINE
+    policy = json.loads(verdict.POLICY.read_text(encoding="utf-8"))
+    written = {f"{entry['workflow']} / {report['title']}": report for entry in policy["runs"] for report in entry.get("reports", [])}
+    assert {name: {row["field"]: row["needs"] for row in report["acceptance"]}
+            for name, report in written.items() if report.get("acceptance")} == SECOND_LINE
+    for report in written.values():
+        assert all(row["reason"].strip() for row in report.get("acceptance", []))
+        assert not {row["field"] for row in report.get("acceptance", [])} & set(report["pass"])
+    # The storage failure report is measured on GitHub, so it stays in the first line.
+    assert written["s11-storage-failure-hosted.yml / S11 저장소 장애"]["pass"] == {"verdict": ["MEASURED_PASS"]}
+
+
+# ---- how the workflows start
+
+WORKFLOW = {"on": {"push": {"branches": ["release"]}}, "jobs": {"job": {"steps": []}}}
+
+
+def begin(document, start=None, registered=None, **entry):
+    policy = {"branch": "release", "runs": [{"workflow": "a.yml", "start": start or [{"event": "push"}], **entry}]}
+    return verdict.starts(policy, {"a.yml": document} if document else {}, registered)[1]
+
+
+def test_what_keeps_a_workflow_from_starting():
+    dispatch = [{"event": "workflow_dispatch"}]
+    assert begin(WORKFLOW) == []
+    assert begin(None) and begin({**WORKFLOW, "on": {"push": {"branches": ["other"]}}})
+    assert begin({**WORKFLOW, "on": {"push": {"branches": ["rel*"], "paths": ["a"]}}})
+    assert begin(WORKFLOW, dispatch)
+    manual = {**WORKFLOW, "on": {"workflow_dispatch": {"inputs": {"sha": {"required": True}}}}}
+    assert begin(manual, dispatch) and begin(manual, [{**dispatch[0], "inputs": {"sha": "x", "more": "y"}}])
+    given = [{**dispatch[0], "inputs": {"sha": "x"}}]
+    assert begin(manual, given) == [] == begin(manual, given, {"a.yml": "active"})
+    assert begin(manual, given, {}) and begin(manual, given, {"a.yml": "disabled_manually"})
+
+
+def test_a_condition_or_a_shared_group_that_drops_the_release_branch():
+    named = "contains(fromJSON('[\"refs/heads/other\"]'), github.ref)"
+    assert begin({**WORKFLOW, "jobs": {"job": {"if": named, "steps": []}}})
+    assert begin({**WORKFLOW, "jobs": {"job": {"if": named.replace("other", "release"), "steps": []}}}) == []
+    assert begin({**WORKFLOW, "jobs": {"job": {"steps": [{"name": "s", "if": "github.ref_name == 'other'"}]}}})
+    group = {**WORKFLOW, "concurrency": {"group": "same-${{ github.ref }}"}}
+    policy = {"branch": "release", "runs": [{"workflow": name, "start": [{"event": "push"}]} for name in ("a.yml", "b.yml")]}
+    assert verdict.starts(policy, {"a.yml": group, "b.yml": group})[1]
+    own = {**WORKFLOW, "concurrency": {"group": "${{ github.workflow }}-${{ github.ref }}"}}
+    assert verdict.starts(policy, {"a.yml": {**own, "name": "A"}, "b.yml": {**own, "name": "B"}})[1] == []
+
+
+def test_every_workflow_of_this_tree_starts_on_the_release_branch():
+    policy = json.loads(verdict.POLICY.read_text(encoding="utf-8"))
+    here = {path.name: yaml.safe_load(path.read_text(encoding="utf-8")) for path in (ROOT / ".github/workflows").glob("*.yml")}
+    policy["runs"] = [entry for entry in policy["runs"] if entry["workflow"] in here]
+    rows, problems = verdict.starts(policy, here)
+    assert problems == [] and "gh workflow run core.yml" in verdict.starts_markdown(rows, problems, policy["branch"])
+    assert all(entry["start"] or entry.get("optional") for entry in policy["runs"])
+
+
+def test_every_lane_only_file_has_a_job():
+    from check_test_collection import lane_files
+    policy = json.loads(verdict.POLICY.read_text(encoding="utf-8"))
+    jobs = {f"{entry['workflow']} / {job['name']}" for entry in policy["runs"] for job in entry["jobs"]}
+    assert set(lane_files(ROOT)) == {item["file"] for item in policy["laneFiles"]}
+    assert {item["job"] for item in policy["laneFiles"]} <= jobs
 
 
 def test_the_policy_lists_every_workflow_and_gives_every_exception_a_reason():
