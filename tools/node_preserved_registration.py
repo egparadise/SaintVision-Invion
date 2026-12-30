@@ -1,6 +1,16 @@
-"""Two-person authorization for one preserved, independently identified unlinked registration."""
+"""Two-person authorization for one preserved, independently identified unlinked registration.
+
+Upgrade the guarded ledger by reapplying preserve_registration.sql. Use --inspect NODE
+to obtain proposed signature fields. Approvers review each added column and sign the
+entire JSON with its purpose as signature domain. Old v1 signatures remain readable
+through the pinned original projection. Dropped, renamed or retyped columns need a
+separate migration. Before commit, rollback discards a failed revision. After commit
+retain the complete ledger and guards; roll back the application with writers paused
+and keep this verifier for inventory. A v1-only verifier cannot consume v2 approvals.
+"""
 from datetime import datetime, timezone
 import json
+from psycopg import sql
 from uuid import UUID
 
 from cryptography.hazmat.primitives import serialization
@@ -8,7 +18,16 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from node_transition_approval import HEX, NODE, TRUST, digest, secure, require, unique
 
-PURPOSE = "saintvision/node-preserved-registration/v1"
+LEGACY = "saintvision/node-preserved-registration/v1"
+PURPOSE = "saintvision/node-preserved-registration/v2"
+REBIND = "saintvision/node-preserved-registration/rebind/v2"
+# Each type tag includes PostgreSQL's type modifier. Changes to an existing
+# column require a separately reviewed migration, never an additive rebind.
+BASE = {"tenant_id":"uuid:-1", "node_id":"text:-1", "status":"text:-1",
+        "heartbeat_at":"timestamptz:-1", "recovery_epoch":"uuid:-1",
+        "clock_skew_seconds":"numeric:-1", "probe_started_at":"timestamptz:-1"}
+SUPPORTED = {"uuid","text","varchar","timestamptz","numeric","int2","int4","int8","bool","bytea"}
+
 FIELDS = {"purpose", "authorization", "tenant", "epoch", "node", "status", "channelAbsent", "rowDigest",
           "reason", "identityEvidence", "requester", "expires"}
 
@@ -16,7 +35,11 @@ FIELDS = {"purpose", "authorization", "tenant", "epoch", "node", "status", "chan
 def verify(raw, signatures, trust, tenant, epoch, *, now=None):
     require(len(raw) <= 8192 and len(signatures) == 2, "exactly two detached approvals required")
     doc = json.loads(raw, object_pairs_hook=unique)
-    require(type(doc) is dict and set(doc) == FIELDS and doc["purpose"] == PURPOSE, "exclusion purpose differs")
+    require(type(doc) is dict and doc.get("purpose") in (LEGACY, PURPOSE, REBIND), "exclusion purpose differs")
+    rebind = doc["purpose"] == REBIND
+    require(set(doc) == (FIELDS | {"previousGrant","columns"} if rebind else FIELDS), "approval fields differ")
+    if rebind:
+        require(type(doc["columns"]) is dict and HEX.fullmatch(doc["previousGrant"]), "previous grant and columns required")
     require((doc["tenant"],doc["epoch"]) == (tenant, epoch) and NODE.fullmatch(doc["node"]),
             "exact preserved device scope required")
     for field in ("authorization","tenant","epoch","requester"):
@@ -38,7 +61,7 @@ def verify(raw, signatures, trust, tenant, epoch, *, now=None):
         pin = digest(key.public_bytes(serialization.Encoding.DER,serialization.PublicFormat.SubjectPublicKeyInfo))
         require(pin not in seen and secure(folder/"approver.spki-sha256").read_text("ascii").strip() == pin,
                 "distinct pinned approver keys required")
-        key.verify(signature, PURPOSE.encode() + b"\0" + raw)
+        key.verify(signature, doc["purpose"].encode() + b"\0" + raw)
         seen.add(pin)
     return doc
 
@@ -50,14 +73,55 @@ def effective_members(registered, exclusions):
     return sorted(set(registered).difference(exclusions))
 
 
-def measure(conn, tenant, epoch, node, *, lock=True):
+def schema(conn):
+    return dict(conn.execute("""
+        SELECT a.attname, CASE WHEN ns.nspname='pg_catalog' THEN t.typname ELSE ns.nspname||'.'||t.typname END
+                          ||':'||a.atttypmod::text
+        FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_type t ON t.oid=a.atttypid
+        JOIN pg_catalog.pg_namespace ns ON ns.oid=t.typnamespace
+        WHERE a.attrelid='inv.nodes'::regclass AND a.attnum>0 AND NOT a.attisdropped
+    """).fetchall())
+
+
+def compare_columns(expected, actual, *, allow_added=False):
+    changed = sorted(k for k in expected if actual.get(k) != expected[k])
+    extra = sorted(set(actual) - set(expected))
+    require(not changed, "missing or changed columns: " + ", ".join(changed))
+    require(allow_added or not extra, "unapproved columns: " + ", ".join(extra))
+
+
+def measure(conn, tenant, epoch, node, *, lock=True, columns=None, legacy=False, allow_added=False):
+    columns = BASE if columns is None else columns
+    # Pin the relation before inspecting its catalog (also valid in read-only transactions).
+    conn.execute("LOCK TABLE inv.nodes IN ACCESS SHARE MODE")
+    compare_columns(columns, schema(conn), allow_added=allow_added)
     conn.execute("SET LOCAL TIME ZONE 'UTC'")
     conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (tenant,))
-    row = conn.execute(
-        "SELECT to_jsonb(n)::text,n.status,n.recovery_epoch::text,"
+    conn.execute("SET LOCAL DateStyle = 'ISO, YMD'")
+    conn.execute("SET LOCAL bytea_output = 'hex'")
+    parts = []
+    for name, tag in sorted(columns.items()):
+        kind = tag.split(":")[0]
+        require(kind in SUPPORTED, "unsupported column codec: " + name)
+        col = sql.Identifier(name)
+        if legacy:
+            parts.append(col)
+        elif kind == "timestamptz":
+            parts.append(sql.SQL("encode(pg_catalog.timestamptz_send({}), 'hex')").format(col))
+        elif kind == "bytea":
+            parts.append(sql.SQL("encode({}, 'hex')").format(col))
+        elif kind == "numeric":
+            parts.append(sql.SQL("trim_scale({})::text").format(col))
+        else:
+            parts.append(sql.SQL("{}::text").format(col))
+    projection = sql.SQL(",").join(parts)
+    if legacy:
+        projection = sql.SQL("(SELECT to_jsonb(old_row)::text FROM (SELECT {}) old_row)").format(projection)
+    row = conn.execute(sql.SQL(
+        "SELECT {},n.status,n.recovery_epoch::text,"
         " n.heartbeat_at < clock_timestamp()-interval '60 seconds' "
-        "FROM inv.nodes n WHERE tenant_id=%s AND node_id=%s" + (" FOR UPDATE" if lock else ""), (tenant,node)).fetchone()
-    require(row and row[1:] == ("offline",epoch,True), "registration scope, status or heartbeat changed")
+        "FROM inv.nodes n WHERE tenant_id=%s AND node_id=%s" + (" FOR UPDATE" if lock else "")).format(projection), (tenant,node)).fetchone()
+    require(row and row[-3:] == ("offline",epoch,True), "registration scope, status or heartbeat changed")
     # Holding the node row prevents new child foreign-key references. Locks on the
     # unkeyed and historical inventories also serialize independent reservation writers.
     for table in ("node_channels","node_channel_audit","resources","tool_claims","execution_deliveries",
@@ -66,7 +130,39 @@ def measure(conn, tenant, epoch, node, *, lock=True):
                                  (tenant,node)).fetchone(), "preserved registration acquired an association")
     require(not conn.execute("SELECT 1 FROM sv_transition.reservations WHERE scope=%s AND node_id=%s LIMIT 1",
                              (tenant+"/"+epoch,node)).fetchone(), "preserved registration has a reservation")
-    return digest(row[0].encode())
+    if legacy:
+        return digest(row[0].encode("utf-8"))
+    # ASCII escaped UTF-8 JSON, ordered names, explicit nulls, no locale dependent formatting.
+    values = [[name, columns[name], value] for name, value in zip(sorted(columns), row[:-3])]
+    return digest(json.dumps([2, values], ensure_ascii=True, separators=(",",":")).encode("ascii"))
+
+
+def grant_chain(conn, row, trust, tenant, epoch):
+    node, row_digest, root_id, current, raw, signatures, admitted = row
+    def recorded(raw, signatures, admitted, checksum):
+        require(digest(raw) == checksum, "preservation ledger grant digest differs")
+        return verify(raw, {p:bytes.fromhex(v) for p,v in signatures.items()}, trust, tenant, epoch, now=admitted)
+    head = recorded(raw, signatures, admitted, current)
+    require(head["purpose"] in (LEGACY, PURPOSE) and
+            (head["node"],head["rowDigest"],head["authorization"]) == (node,row_digest,root_id),
+            "preservation ledger scope differs from signed approval")
+    revisions = conn.execute("SELECT previous_digest,grant_digest,approval,signatures,recorded_at,authorization_id::text "
+                             "FROM sv_transition.preservation_revisions WHERE root_id=%s", (root_id,)).fetchall()
+    remaining = {r[0]:r[1:] for r in revisions}
+    columns = BASE
+    ids = {root_id}
+    while remaining:
+        require(current in remaining, "broken preservation history")
+        checksum, raw, signatures, admitted, auth_id = remaining.pop(current)
+        nxt = recorded(raw, signatures, admitted, checksum)
+        require(nxt["purpose"] == REBIND and nxt["previousGrant"] == current and nxt["node"] == node
+                and nxt["authorization"] == auth_id and auth_id not in ids
+                and nxt["identityEvidence"] == head["identityEvidence"], "revision scope or predecessor differs")
+        compare_columns(columns, nxt["columns"], allow_added=True)
+        require(nxt["columns"] != columns or head["purpose"] == LEGACY, "no schema or format change")
+        ids.add(auth_id)
+        head, current, columns = nxt, checksum, nxt["columns"]
+    return head, current, columns, ids
 
 
 def check_inventory(conn, tenant, epoch, *, lock=True, trust=TRUST):
@@ -75,26 +171,36 @@ def check_inventory(conn, tenant, epoch, *, lock=True, trust=TRUST):
         "FROM sv_transition.preserved_registrations WHERE tenant=%s AND epoch=%s ORDER BY node_id",
         (tenant, epoch)).fetchall()
     verified = []
-    for node, row_digest, grant_id, grant_digest, raw, signatures, admitted_at in rows:
-        require(digest(raw) == grant_digest, "preservation ledger grant digest differs")
-        votes = {person: bytes.fromhex(signature) for person, signature in signatures.items()}
-        grant = verify(raw, votes, trust, tenant, epoch, now=admitted_at)
-        require((grant["node"], grant["rowDigest"], grant["authorization"]) == (node, row_digest, grant_id),
-                "preservation ledger scope differs from signed approval")
-        require(measure(conn, tenant, epoch, node, lock=lock) == row_digest, "preserved registration changed")
-        verified.append(node)
+    for row in rows:
+        head, _, columns, _ = grant_chain(conn, row, trust, tenant, epoch)
+        require(measure(conn, tenant, epoch, head["node"], lock=lock, columns=columns,
+                        legacy=head["purpose"] == LEGACY) == head["rowDigest"], "preserved registration changed")
+        verified.append(head["node"])
     return verified
 
 
 def preserve(conn, raw, signatures, trust, tenant, epoch, identity_evidence):
     require(not conn.autocommit, "preservation requires an explicit transaction")
+    require(conn.execute("SHOW transaction_isolation").fetchone()[0] == "read committed", "read committed required")
+    # SHOW opened the caller's transaction even on an idle connection. The
+    # nested transaction is a savepoint: a rejected final measurement cannot
+    # leave an approval behind if a caller catches the exception and commits.
+    with conn.transaction():
+        _admit(conn, raw, signatures, trust, tenant, epoch, identity_evidence)
+
+
+def _admit(conn, raw, signatures, trust, tenant, epoch, identity_evidence):
     doc = verify(raw,signatures,trust,tenant,epoch)
+    require(doc["purpose"] != LEGACY, "legacy approvals are read-only")
     require(0 < len(identity_evidence) <= 65536 and digest(identity_evidence) == doc["identityEvidence"],
             "verified source evidence is missing or different")
     origin = json.loads(identity_evidence, object_pairs_hook=unique)
     require(origin.get("node") == doc["node"] and origin.get("tenant") == tenant and origin.get("epoch") == epoch
             and origin.get("resolution") == "confirmed" and isinstance(origin.get("sourceDigest"),str)
             and HEX.fullmatch(origin["sourceDigest"]), "origin of the preserved registration is unconfirmed")
+    if doc["purpose"] == REBIND:
+        require(conn.execute("SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0))",
+                             (tenant+"/"+epoch,)).fetchone()[0], "handover in progress")
     # Take relation locks in the same order before both measurements, including
     # tables whose writers do not acquire a foreign-key lock on inv.nodes.
     conn.execute("LOCK TABLE inv.nodes, inv.node_channels, inv.node_channel_audit, inv.resources, "
@@ -108,14 +214,63 @@ def preserve(conn, raw, signatures, trust, tenant, epoch, identity_evidence):
                 "execution_deliveries","project_nodes","node_resource_snapshots")} | {"sv_transition.reservations"}
     require(required == {r[0] for r in protected}, "persistent exclusion guards not installed")
     args = tenant,epoch,doc["node"]
-    require(measure(conn,*args) == doc["rowDigest"], "signed registration row differs")
-    conn.execute("INSERT INTO sv_transition.preserved_registrations "
+    columns = BASE
+    if doc["purpose"] == REBIND:
+        conn.execute("LOCK TABLE sv_transition.operations, sv_transition.membership_additions, "
+                     "sv_transition.successor_batches, "
+                     "sv_transition.preservation_revisions IN SHARE ROW EXCLUSIVE MODE")
+        pending = conn.execute("""
+            SELECT EXISTS(SELECT FROM sv_transition.operations WHERE scope=%s AND phase NOT IN ('complete','superseded'))
+                OR EXISTS(SELECT FROM sv_transition.membership_additions WHERE tenant=%s AND epoch=%s AND phase<>'handed-over')
+                OR EXISTS(SELECT FROM sv_transition.successor_batches b
+                          LEFT JOIN sv_transition.operations o ON b.kind='closure' AND o.operation=b.authority_id
+                          LEFT JOIN sv_transition.membership_additions m ON b.kind='membership' AND m.grant_id=b.authority_id
+                          WHERE b.phase='prepared' AND (o.scope=%s OR (m.tenant=%s AND m.epoch=%s)
+                              OR (o.operation IS NULL AND m.grant_id IS NULL)))
+        """,(tenant+"/"+epoch,tenant,epoch,tenant+"/"+epoch,tenant,epoch)).fetchone()[0]
+        require(not pending, "handover in progress")
+        root = conn.execute("SELECT node_id,row_digest,authorization_id::text,grant_digest,approval,signatures,recorded_at "
+                            "FROM sv_transition.preserved_registrations WHERE tenant=%s AND epoch=%s AND node_id=%s",
+                            args).fetchone()
+        require(root, "previous preservation for this row required")
+        previous, checksum, old_columns, ids = grant_chain(conn, root, trust, tenant, epoch)
+        require(doc["previousGrant"] == checksum and doc["authorization"] not in ids
+                and doc["identityEvidence"] == previous["identityEvidence"], "previous approval differs")
+        require(measure(conn,*args,columns=old_columns,legacy=previous["purpose"] == LEGACY,allow_added=True)
+                == previous["rowDigest"], "previously signed row values changed")
+        columns = doc["columns"]
+        compare_columns(old_columns, columns, allow_added=True)
+        require(columns != old_columns or previous["purpose"] == LEGACY, "no schema or format change")
+    require(measure(conn,*args,columns=columns) == doc["rowDigest"], "signed registration row differs")
+    votes = json.dumps({person:sig.hex() for person,sig in signatures.items()})
+    if doc["purpose"] == REBIND:
+        conn.execute("INSERT INTO sv_transition.preservation_revisions "
+                     "(authorization_id,root_id,previous_digest,grant_digest,approval,signatures) "
+                     "VALUES(%s,%s,%s,%s,%s,%s::jsonb)",(doc["authorization"],root[2],checksum,digest(raw),raw,votes))
+    else:
+        conn.execute("INSERT INTO sv_transition.preserved_registrations "
                  "(authorization_id,tenant,epoch,node_id,row_digest,grant_digest,approval,signatures) "
                  "VALUES(%s,%s,%s,%s,%s,%s,%s,%s::jsonb)",
                  (doc["authorization"],*args,doc["rowDigest"],digest(raw),raw,
-                  json.dumps({person:sig.hex() for person,sig in signatures.items()})))
-    require(measure(conn,*args) == doc["rowDigest"], "registration changed before confirmation")
+                  votes))
+    require(measure(conn,*args,columns=columns) == doc["rowDigest"], "registration changed before confirmation")
     verify(raw,signatures,trust,tenant,epoch)
+
+
+def proposal(conn, tenant, epoch, node, trust):
+    require(NODE.fullmatch(node), "invalid registration identifier")
+    root = conn.execute("SELECT node_id,row_digest,authorization_id::text,grant_digest,approval,signatures,recorded_at "
+                        "FROM sv_transition.preserved_registrations WHERE tenant=%s AND epoch=%s AND node_id=%s",
+                        (tenant,epoch,node)).fetchone()
+    if not root:
+        return {"purpose": PURPOSE, "rowDigest": measure(conn,tenant,epoch,node,lock=False)}
+    old, predecessor, known, _ = grant_chain(conn,root,trust,tenant,epoch)
+    require(measure(conn,tenant,epoch,node,lock=False,columns=known,legacy=old["purpose"] == LEGACY,
+                    allow_added=True) == old["rowDigest"], "previously signed row values changed")
+    columns = schema(conn)
+    require(columns != known or old["purpose"] == LEGACY, "no schema or format change")
+    return {"purpose":REBIND, "columns":columns, "previousGrant":predecessor,
+            "rowDigest":measure(conn,tenant,epoch,node,lock=False,columns=columns)}
 
 
 def main():
@@ -124,12 +279,20 @@ def main():
     import psycopg
     from node_transition_approval import TRUST
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--approval", required=True, type=Path)
-    parser.add_argument("--signatures", required=True, type=Path)
+    parser.add_argument("--inspect", metavar="NODE", help="print proposed signature fields in a read-only snapshot")
+    parser.add_argument("--approval", type=Path)
+    parser.add_argument("--signatures", type=Path)
     parser.add_argument("--state", required=True, type=Path)
-    parser.add_argument("--identity-evidence", required=True, type=Path)
+    parser.add_argument("--identity-evidence", type=Path)
     args = parser.parse_args()
     state = json.loads(secure(args.state/"private-state.json").read_bytes(), object_pairs_hook=unique)
+    if args.inspect:
+        with psycopg.connect(state["adminDSN"]) as conn:
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            print(json.dumps(proposal(conn,state["tenantId"],state["epoch"],args.inspect,TRUST),sort_keys=True))
+        return
+    if not all((args.approval, args.signatures, args.identity_evidence)):
+        parser.error("approval, signatures and identity-evidence required for admission")
     raw = secure(args.approval).read_bytes()
     signatures = json.loads(secure(args.signatures).read_bytes(), object_pairs_hook=unique)
     with psycopg.connect(state["adminDSN"]) as conn:
@@ -143,4 +306,6 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as error:
-        raise SystemExit(f"Registration preservation failed ({type(error).__name__}).") from None
+        raise SystemExit(str(error) if isinstance(error, ValueError) and str(error).startswith(
+            ("unapproved columns:", "missing or changed columns:", "unsupported column codec:"))
+                         else f"Registration preservation failed ({type(error).__name__}).") from None
