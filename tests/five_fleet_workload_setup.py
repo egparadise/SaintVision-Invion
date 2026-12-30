@@ -28,6 +28,9 @@ def provision(request):
         for name in ("requester","one","two"):
             conn.execute("INSERT INTO inv.project_grants(tenant_id,project_id,subject_id,can_request,can_approve) "
                          "VALUES(%s,%s,%s,%s,%s)",(tenant,project,"fixture-cpu-"+name,name=="requester",name!="requester"))
+        if request.get("scenario") == "cpu-continuity":
+            conn.execute("INSERT INTO inv.node_execution_limits(tenant_id,node_id,protocol_max,max_concurrent,changed_by)"
+                         " VALUES(%s,%s,2,1,'operator')", (tenant, request["nodes"]["node2"]["nodeId"]))
         resources = {}
         for slot, node in request["nodes"].items():
             resources[slot] = {}
