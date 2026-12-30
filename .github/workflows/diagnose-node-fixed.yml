@@ -1,0 +1,49 @@
+name: Diagnose two fixed renewal cases
+on:
+  push:
+    branches: [diagnostics/node-fixed-two-branches]
+permissions:
+  contents: read
+jobs:
+  fixed-renewal-interruption:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        boundary: [write-before, issuer-two-hosts]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/node-agent/go.mod
+          cache-dependency-path: services/node-agent/go.sum
+      - name: Prepare isolated package and binaries
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends age
+          python -m pip install . ./services/control-plane pytest
+          (cd services/node-agent && CGO_ENABLED=0 go build -o "$RUNNER_TEMP/current-node" ./cmd/inv-node)
+          git worktree add --detach "$RUNNER_TEMP/previous" 1efea494f026e932360c35ae811b6423d874a2e7
+          (cd "$RUNNER_TEMP/previous/services/node-agent" && CGO_ENABLED=0 go build -o "$RUNNER_TEMP/old-node" ./cmd/inv-node)
+      - name: Require real interruption and recovery
+        env:
+          BOUNDARY: ${{ matrix.boundary }}
+        run: |
+          parent="/var/lib/transition-interruption"
+          sudo install -d -o root -g root -m 0755 "$parent/product"
+          sudo cp -R "$GITHUB_WORKSPACE/." "$parent/product/"
+          sudo chmod -R go-w "$parent/product"
+          sudo git -C "$parent/product" worktree add --detach "$parent/previous" 1efea494f026e932360c35ae811b6423d874a2e7
+          sudo git -C "$parent/product" show 90e96ac374305e79fb60eed44a119cf8286dc8b0:tools/node_five_fleet_harness.py > "$RUNNER_TEMP/fleet-harness.py"
+          sudo install -d -m 0755 "$parent/harness"
+          sudo install -m 0644 "$RUNNER_TEMP/fleet-harness.py" "$parent/harness/node_five_fleet_harness.py"
+          trap 'rc=$?; if [[ -f "$parent/diagnostic.log" ]]; then sudo tail -n 65 "$parent/diagnostic.log"; fi; exit $rc' EXIT
+          umask 077
+          sudo --preserve-env=PATH unshare --mount --propagation private env PYTHONPATH="$parent/product/tests/hosted-diagnostics" GITHUB_ACTIONS=true TRANSITION_HARNESS_DIR="$parent/harness" TRANSITION_OPERATING_CHECKOUT="$parent/previous" "$(command -v python)" "$parent/product/tests/fixed_renewal_runner.py" --case "$BOUNDARY" --work "$parent/work" --node-binary "$RUNNER_TEMP/current-node" --old-node-binary "$RUNNER_TEMP/old-node" > "$RUNNER_TEMP/private-interruption.log" 2>&1
