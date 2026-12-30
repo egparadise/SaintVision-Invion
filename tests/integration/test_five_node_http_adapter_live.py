@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import subprocess
 import threading
 import time
 from uuid import uuid4
@@ -33,7 +34,9 @@ from test_snapshots import published, storage  # noqa: F401
 from test_tool_admission import claim, gateway  # noqa: F401
 
 pytestmark = pytest.mark.postgres
-SOURCE = os.environ.get("FIVE_NODE_PRODUCT_SHA", "7329900c1bc23e7f597a6e0dcb83dde66612c387")
+SOURCE = os.environ.get("FIVE_NODE_PRODUCT_SHA") or subprocess.check_output(
+    ["git", "rev-parse", "HEAD"], text=True,
+).strip()
 
 
 class LiveServer:
