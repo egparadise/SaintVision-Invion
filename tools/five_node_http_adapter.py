@@ -34,7 +34,7 @@ class ApprovalError(ConnectorError):
 
 class ApiError(ConnectorError):
     def __init__(self, status: int, code: str | None = None):
-        super().__init__(f"API request failed with status {status}")
+        super().__init__(f"API request failed with status {status}" + (f" and code {code}" if code else ""))
         self.status = status
         self.code = code
 
