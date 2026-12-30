@@ -1749,6 +1749,33 @@ type ExecutionRef struct {
     InstanceId string `json:"instanceId"`
 }
 
+type NodeCheckpointSupportRequestV2 struct {
+    ImageDigest string `json:"imageDigest"`
+}
+
+type NodeCheckpointSupportResultV2 struct {
+    ImageDigest string `json:"imageDigest"`
+    Supported bool `json:"supported"`
+}
+
+type NodeCheckpointRequestV2 struct {
+    CommandId CommandId `json:"commandId"`
+    ClaimId ClaimId `json:"claimId"`
+    InstanceId string `json:"instanceId"`
+    Sequence int64 `json:"sequence"`
+}
+
+type NodeCheckpointResultV2 struct {
+    CommandId CommandId `json:"commandId"`
+    ClaimId ClaimId `json:"claimId"`
+    InstanceId string `json:"instanceId"`
+    Sequence int64 `json:"sequence"`
+    InputSha256 string `json:"inputSha256"`
+    Sha256 string `json:"sha256"`
+    SizeBytes int64 `json:"sizeBytes"`
+    DataBase64 string `json:"dataBase64"`
+}
+
 type NodeStartRequestV2 struct {
     Permit SignedNodeStartPermitV2 `json:"permit"`
     Renewal SignedExecutionRenewal `json:"renewal"`

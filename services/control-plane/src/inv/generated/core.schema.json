@@ -8280,6 +8280,116 @@
       ],
       "additionalProperties": false
     },
+    "NodeCheckpointSupportRequestV2": {
+      "description": "Probe a pinned image before starting a checkpoint-enabled Workspace.",
+      "type": "object",
+      "properties": {
+        "imageDigest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      },
+      "required": [
+        "imageDigest"
+      ],
+      "additionalProperties": false
+    },
+    "NodeCheckpointSupportResultV2": {
+      "description": "Support for live Workspace snapshots on this image.",
+      "type": "object",
+      "properties": {
+        "imageDigest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "supported": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "imageDigest",
+        "supported"
+      ],
+      "additionalProperties": false
+    },
+    "NodeCheckpointRequestV2": {
+      "description": "Read one published sequence from a running execution.",
+      "type": "object",
+      "properties": {
+        "commandId": {
+          "$ref": "#/$defs/CommandId"
+        },
+        "claimId": {
+          "$ref": "#/$defs/ClaimId"
+        },
+        "instanceId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16
+        }
+      },
+      "required": [
+        "commandId",
+        "claimId",
+        "instanceId",
+        "sequence"
+      ],
+      "additionalProperties": false
+    },
+    "NodeCheckpointResultV2": {
+      "description": "Complete immutable Workspace snapshot from the named instance.",
+      "type": "object",
+      "properties": {
+        "commandId": {
+          "$ref": "#/$defs/CommandId"
+        },
+        "claimId": {
+          "$ref": "#/$defs/ClaimId"
+        },
+        "instanceId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16
+        },
+        "inputSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65536
+        },
+        "dataBase64": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 87384
+        }
+      },
+      "required": [
+        "commandId",
+        "claimId",
+        "instanceId",
+        "sequence",
+        "inputSha256",
+        "sha256",
+        "sizeBytes",
+        "dataBase64"
+      ],
+      "additionalProperties": false
+    },
     "NodeStartRequestV2": {
       "description": "Start admission together with renewal sequence 1.",
       "type": "object",

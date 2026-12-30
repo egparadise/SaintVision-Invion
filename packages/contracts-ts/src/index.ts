@@ -1747,6 +1747,33 @@ export interface ExecutionRef {
   instanceId: string;
 }
 
+export interface NodeCheckpointSupportRequestV2 {
+  imageDigest: string;
+}
+
+export interface NodeCheckpointSupportResultV2 {
+  imageDigest: string;
+  supported: boolean;
+}
+
+export interface NodeCheckpointRequestV2 {
+  commandId: CommandId;
+  claimId: ClaimId;
+  instanceId: string;
+  sequence: number;
+}
+
+export interface NodeCheckpointResultV2 {
+  commandId: CommandId;
+  claimId: ClaimId;
+  instanceId: string;
+  sequence: number;
+  inputSha256: string;
+  sha256: string;
+  sizeBytes: number;
+  dataBase64: string;
+}
+
 export interface NodeStartRequestV2 {
   permit: SignedNodeStartPermitV2;
   renewal: SignedExecutionRenewal;

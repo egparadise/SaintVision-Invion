@@ -2472,6 +2472,45 @@ class ExecutionRef(BaseModel):
     instanceId: UUID
 
 
+class NodeCheckpointSupportRequestV2(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    imageDigest: constr(pattern=r'^sha256:[0-9a-f]{64}$')
+
+
+class NodeCheckpointSupportResultV2(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    imageDigest: constr(pattern=r'^sha256:[0-9a-f]{64}$')
+    supported: bool
+
+
+class NodeCheckpointRequestV2(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    commandId: CommandId
+    claimId: ClaimId
+    instanceId: UUID
+    sequence: conint(ge=1, le=16)
+
+
+class NodeCheckpointResultV2(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    commandId: CommandId
+    claimId: ClaimId
+    instanceId: UUID
+    sequence: conint(ge=1, le=16)
+    inputSha256: constr(pattern=r'^[0-9a-f]{64}$')
+    sha256: constr(pattern=r'^[0-9a-f]{64}$')
+    sizeBytes: conint(ge=1, le=65536)
+    dataBase64: constr(min_length=4, max_length=87384)
+
+
 class NodeStartRequestV2(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
