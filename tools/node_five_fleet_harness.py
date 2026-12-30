@@ -568,7 +568,7 @@ class Harness:
                     raise HarnessError(f"active node is stopped: {slot}: state={state} logs={logs[-1000:]}")
                 proof = ChannelProof(self.tenant, self.node_ids[slot], self.epoch, row["channelVersion"], actual[2],
                                      row["certificateSha256"])
-                nonce = uuid4().hex
+                nonce = uuid4().hex + uuid4().hex
                 deadline = time.monotonic() + 30
                 while True:
                     try:
@@ -598,7 +598,7 @@ class Harness:
                 proof = ChannelProof(self.tenant, self.node_ids[slot], self.epoch, row["channelVersion"], endpoint,
                                      row["certificateSha256"])
                 try:
-                    self.client(credentials["path"]).probe(proof, {"nonce": uuid4().hex})
+                    self.client(credentials["path"]).probe(proof, {"nonce": uuid4().hex + uuid4().hex})
                 except Exception:
                     continue
                 raise HarnessError(f"retired control certificate was accepted by {slot}")
