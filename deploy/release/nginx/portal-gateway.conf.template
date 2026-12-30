@@ -1,0 +1,83 @@
+server {
+    listen @HTTPS_PORT@ ssl;
+    server_name portal.sv.lan;
+
+    ssl_certificate /etc/nginx/certs/portal.crt;
+    ssl_certificate_key /etc/nginx/certs/portal.key;
+
+    root /usr/share/nginx/portal;
+    index index.html;
+
+    add_header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://idp.sv.lan; frame-ancestors 'none'; base-uri 'self'; form-action 'self'" always;
+    add_header X-Content-Type-Options nosniff always;
+    add_header Referrer-Policy no-referrer always;
+
+    location = /healthz {
+        access_log off;
+        default_type text/plain;
+        return 200 'portal-ok';
+    }
+
+    location = /readyz {
+        proxy_pass http://@UPSTREAM_HOST@:@UPSTREAM_PORT@/readyz;
+        proxy_set_header Host $host;
+        proxy_set_header Cookie "";
+        proxy_set_header Authorization "";
+    }
+
+    location = /auth-config.js {
+        add_header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' https://idp.sv.lan; frame-ancestors 'none'; base-uri 'self'; form-action 'self'" always;
+        add_header Cache-Control no-store always;
+        add_header X-Content-Type-Options nosniff always;
+        try_files $uri =404;
+    }
+
+    location = /callback {
+        access_log off;
+        try_files /index.html =404;
+    }
+
+    location ^~ /assets/ {
+        add_header Cache-Control "public, immutable" always;
+        add_header X-Content-Type-Options nosniff always;
+        try_files $uri =404;
+    }
+
+    location /v1/ {
+        proxy_pass http://@UPSTREAM_HOST@:@UPSTREAM_PORT@;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Cookie "";
+        proxy_set_header Authorization $http_authorization;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header Connection "";
+        proxy_read_timeout 75s;
+    }
+
+    location ~ ^/v1/projects/[^/]+/runs/[^/]+/events {
+        proxy_pass http://@UPSTREAM_HOST@:@UPSTREAM_PORT@;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Cookie "";
+        proxy_set_header Authorization $http_authorization;
+        proxy_set_header Connection "";
+        proxy_buffering off;
+        proxy_read_timeout 75s;
+    }
+
+    location ~ ^/v1/(terminal/ws|workspaces/[^/]+/terminals/) {
+        proxy_pass http://@UPSTREAM_HOST@:@UPSTREAM_PORT@;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Cookie "";
+        proxy_set_header Authorization $http_authorization;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 75s;
+    }
+
+    location / {
+        try_files $uri /index.html;
+    }
+}

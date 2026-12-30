@@ -1,0 +1,10 @@
+server {
+    listen @HTTPS_PORT@ ssl default_server;
+    server_name _;
+
+    ssl_certificate /etc/nginx/certs/cp.crt;
+    ssl_certificate_key /etc/nginx/certs/cp.key;
+
+    access_log off;
+    return 444;
+}
