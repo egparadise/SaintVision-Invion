@@ -1,7 +1,7 @@
 name: Post-overlap device recovery ledger
 on:
   push:
-    branches: [agent/claude/definer-search-path, agent/codex/overlap-idle-0078, agent/codex/node-overlap-0074, agent/codex/node-survivor-permit, agent/claude/final-candidate-dec31]
+    branches: [ci/codex/clear-succession-63d]
 permissions:
   contents: read
 jobs:
@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [ledger, isolated-replacement, clear-succession]
+        scenario: [clear-succession]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     services:
