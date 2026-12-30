@@ -114,8 +114,79 @@ def _fresh_auth_claims(claims):
     return auth_time, tuple(sorted(amr))
 
 
+# The service-role claim a non-human caller carries. A Keycloak client-role mapper on the
+# dedicated observer client writes it (deploy/intranet/idp-realm.sh); no user token may carry it.
+SERVICE_ROLE_CLAIM = "inv_service_roles"
+NODE_OBSERVER_ROLE = "inv-node-observer"
+# A service token is verified offline, so revoking the client or its secret cannot recall a token
+# already issued. Its whole lifetime is therefore capped here, independently of the IdP setting:
+# a revoked observer token stops working at most this many seconds after it was issued.
+SERVICE_TOKEN_MAX_LIFETIME_SECONDS = 300
+_CLIENT_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_ROLE = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
+_PROJECT_ID = re.compile(r"^prj_[0-9A-HJKMNP-TV-Z]{26}$")
+
+
+@dataclass(frozen=True)
+class ServiceIdentity:
+    """A verified non-human caller: one client, one role, one project, one read.
+
+    Deliberately not a ``Principal``. Grants, approvals, approver counts and every user route
+    take a ``Principal``; a service identity cannot be passed where a person is expected, so it
+    cannot act for, impersonate or be counted as one. Its ``subject_id`` is namespaced
+    (``service:``) so even its audit identifier cannot collide with a user's.
+    """
+
+    tenant_id: str
+    subject_id: str
+    client_id: str
+    role: str
+    project_id: str
+    expires_at: int
+    kind: str = "service"
+
+
+@dataclass(frozen=True)
+class NodeObserverPolicy:
+    """The only service principal the API accepts: read one project's node list."""
+
+    client_id: str
+    project_id: str
+    role: str = NODE_OBSERVER_ROLE
+    subject: str | None = None
+
+    @classmethod
+    def parse(cls, value, user_client_ids):
+        if not isinstance(value, dict) or not {"client_id", "project_id"} <= set(value) <= {
+            "client_id",
+            "project_id",
+            "role",
+            "subject",
+        }:
+            raise ValueError("node observer needs client_id and project_id")
+        client_id, project_id = value["client_id"], value["project_id"]
+        role = value.get("role", NODE_OBSERVER_ROLE)
+        subject = value.get("subject")
+        if (
+            not isinstance(client_id, str)
+            or not _CLIENT_ID.fullmatch(client_id)
+            or client_id in user_client_ids
+            or not isinstance(project_id, str)
+            or not _PROJECT_ID.fullmatch(project_id)
+            or not isinstance(role, str)
+            or not _ROLE.fullmatch(role)
+            or (subject is not None and (not isinstance(subject, str) or not 1 <= len(subject) <= 200))
+        ):
+            # A user client can never double as the service client, or a user token would be
+            # one client-id check away from the service path.
+            raise ValueError("node observer client, project, role or subject is invalid")
+        return cls(client_id, project_id, role, subject)
+
+
 class AccessTokens:
-    def __init__(self, *, tenant_id, issuer, audience, client_ids, jwks_file):
+    def __init__(
+        self, *, tenant_id, issuer, audience, client_ids, jwks_file, node_observer=None
+    ):
         self.tenant_id = str(UUID(tenant_id))
         if (
             not isinstance(issuer, str)
@@ -127,6 +198,12 @@ class AccessTokens:
         self.issuer, self.audience = issuer, audience
         self.client_ids = frozenset(client_ids)
         self.jwks_file = Path(jwks_file)
+        # Off unless configured: without it no token is ever read as a service principal.
+        self.node_observer = (
+            None
+            if node_observer is None
+            else NodeObserverPolicy.parse(node_observer, self.client_ids)
+        )
         self._keys()  # Refuse startup with incomplete trust; no dev fallback.
 
     def _keys(self):
@@ -160,59 +237,75 @@ class AccessTokens:
             keys[kid] = key
         return keys
 
+    def _verified_claims(self, token):
+        """Signature, issuer, audience, lifetime and inv.api scope; raises on any doubt."""
+        if not isinstance(token, str) or len(token) > 16384:
+            raise ValueError()
+        segments = token.split(".")
+        if len(segments) != 3 or any(
+            not re.fullmatch(r"[A-Za-z0-9_-]+", s) for s in segments
+        ):
+            raise ValueError()
+        decoded = [
+            base64.urlsafe_b64decode(s + "=" * (-len(s) % 4)) for s in segments
+        ]
+        if any(
+            base64.urlsafe_b64encode(b).decode().rstrip("=") != s
+            for b, s in zip(decoded, segments)
+        ):
+            raise ValueError()
+        header, untrusted = strict_object(decoded[0]), strict_object(decoded[1])
+        if (
+            set(header) != {"alg", "typ", "kid"}
+            or header["alg"] != "RS256"
+            or header["typ"] not in {"at+jwt", "application/at+jwt"}
+        ):
+            raise ValueError()
+        claims = jwt.decode(
+            token,
+            self._keys()[header["kid"]],
+            algorithms=["RS256"],
+            issuer=self.issuer,
+            audience=self.audience,
+            options={
+                "require": ["iss", "aud", "sub", "iat", "exp", "jti", "client_id"],
+                "strict_aud": True,
+            },
+        )
+        if claims != untrusted or any(
+            type(claims[k]) is not int for k in ["iat", "exp"]
+        ):
+            raise ValueError()
+        if "nbf" in claims and type(claims["nbf"]) is not int:
+            raise ValueError()
+        if not 0 < claims["exp"] - claims["iat"] <= 3600:
+            raise ValueError()
+        if any(
+            not isinstance(claims[k], str) or not 1 <= len(claims[k]) <= 200
+            for k in ["sub", "jti", "client_id"]
+        ):
+            raise ValueError()
+        scope = claims.get("scope")
+        if not isinstance(scope, str) or "inv.api" not in scope.split(" "):
+            raise ValueError()
+        return claims
+
+    _REJECTED = (
+        ValueError,
+        TypeError,
+        KeyError,
+        OSError,
+        RecursionError,
+        jwt.PyJWTError,
+    )
+
     def verify(self, token):
+        """A person signed in through one of the user clients. Never a service principal."""
         try:
-            if not isinstance(token, str) or len(token) > 16384:
-                raise ValueError()
-            segments = token.split(".")
-            if len(segments) != 3 or any(
-                not re.fullmatch(r"[A-Za-z0-9_-]+", s) for s in segments
-            ):
-                raise ValueError()
-            decoded = [
-                base64.urlsafe_b64decode(s + "=" * (-len(s) % 4)) for s in segments
-            ]
-            if any(
-                base64.urlsafe_b64encode(b).decode().rstrip("=") != s
-                for b, s in zip(decoded, segments)
-            ):
-                raise ValueError()
-            header, untrusted = strict_object(decoded[0]), strict_object(decoded[1])
-            if (
-                set(header) != {"alg", "typ", "kid"}
-                or header["alg"] != "RS256"
-                or header["typ"] not in {"at+jwt", "application/at+jwt"}
-            ):
-                raise ValueError()
-            claims = jwt.decode(
-                token,
-                self._keys()[header["kid"]],
-                algorithms=["RS256"],
-                issuer=self.issuer,
-                audience=self.audience,
-                options={
-                    "require": ["iss", "aud", "sub", "iat", "exp", "jti", "client_id"],
-                    "strict_aud": True,
-                },
-            )
-            if claims != untrusted or any(
-                type(claims[k]) is not int for k in ["iat", "exp"]
-            ):
-                raise ValueError()
-            if "nbf" in claims and type(claims["nbf"]) is not int:
-                raise ValueError()
-            if (
-                not 0 < claims["exp"] - claims["iat"] <= 3600
-                or claims["client_id"] not in self.client_ids
-            ):
-                raise ValueError()
-            if any(
-                not isinstance(claims[k], str) or not 1 <= len(claims[k]) <= 200
-                for k in ["sub", "jti"]
-            ):
-                raise ValueError()
-            scope = claims.get("scope")
-            if not isinstance(scope, str) or "inv.api" not in scope.split(" "):
+            claims = self._verified_claims(token)
+            # A user token never carries a service role; one that does is refused outright
+            # rather than read as a person.
+            if claims["client_id"] not in self.client_ids or SERVICE_ROLE_CLAIM in claims:
                 raise ValueError()
             auth_time, amr = _fresh_auth_claims(claims)
             return Identity(
@@ -223,14 +316,44 @@ class AccessTokens:
                 self.issuer,
                 claims["client_id"],
             )
-        except (
-            ValueError,
-            TypeError,
-            KeyError,
-            OSError,
-            RecursionError,
-            jwt.PyJWTError,
-        ):
+        except self._REJECTED:
+            raise DomainError(
+                "AUTH-0050", "A current access token is required", 401
+            ) from None
+
+    def verify_service(self, token):
+        """The configured node observer, and only when client, audience, issuer and role match.
+
+        Issuer, audience, signature, lifetime and scope are the same checks as for a person.
+        The client must be the observer client (``client_id`` and ``azp`` agree), the token must
+        carry exactly the observer role, it must not carry any interactive-login claim, and when
+        the operator pinned the service account's subject it must be that subject.
+        """
+        try:
+            policy = self.node_observer
+            if policy is None:
+                raise ValueError()
+            claims = self._verified_claims(token)
+            roles = claims.get(SERVICE_ROLE_CLAIM)
+            if (
+                claims["client_id"] != policy.client_id
+                or claims.get("azp") != policy.client_id
+                or not isinstance(roles, list)
+                or roles != [policy.role]
+                or "amr" in claims
+                or claims["exp"] - claims["iat"] > SERVICE_TOKEN_MAX_LIFETIME_SECONDS
+                or (policy.subject is not None and claims["sub"] != policy.subject)
+            ):
+                raise ValueError()
+            return ServiceIdentity(
+                self.tenant_id,
+                "service:" + public_subject(self.issuer, claims["sub"]),
+                policy.client_id,
+                policy.role,
+                policy.project_id,
+                claims["exp"],
+            )
+        except self._REJECTED:
             raise DomainError(
                 "AUTH-0050", "A current access token is required", 401
             ) from None

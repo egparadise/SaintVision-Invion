@@ -1576,6 +1576,18 @@ export interface NodeCertificateTrustSummary {
   secondsUntilEarliestExpiry: (number | null);
 }
 
+export interface ProjectNodeObservation {
+  nodeId: NodeId;
+  status: "online" | "offline" | "draining" | "quarantined";
+  lastHeartbeatAt: Timestamp;
+  heartbeatAuthenticated: boolean;
+}
+
+export interface ProjectNodeListResponse {
+  items: Array<ProjectNodeObservation>;
+  observedAt: Timestamp;
+}
+
 export interface ProjectNodeCertificateObservationResponse {
   source: "execution-kernel";
   scope: "project-node-certificates";

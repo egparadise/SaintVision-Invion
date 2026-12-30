@@ -20,7 +20,12 @@ fixed in the samples header before the first sample and the verifier refuses any
 ``verify-progress`` recomputes every record from the original samples and reports record
 integrity and service health separately; the final verdict needs both.
 
-The heartbeat reader is a seam, not a credential. Without a configured authenticated reader the
+The heartbeat reader is a seam. ``run --heartbeat-reader FILE`` configures the read-only API reader
+(``api-service-account``): one confidential IdP client whose service account may only list one
+project's nodes; the API answers ``heartbeatAuthenticated`` (a heartbeat accepted over the node's
+current mTLS channel, never a registration default) and the database clock of the same query. The
+client secret is read from an owner-only file outside the repository and the access token is kept
+in memory only; neither reaches a sample, record or console line. Without a configured reader the
 CLI records every heartbeat as ``UNVERIFIED`` and no final verdict can pass.
 
 Coverage is the observer's own continuity over the window: an interval between consecutive samples
@@ -49,6 +54,7 @@ verified so far, not final.
 from __future__ import annotations
 
 import argparse
+import base64
 import bisect
 import copy
 import hashlib
@@ -58,6 +64,7 @@ import os
 import re
 import socket
 import ssl
+import stat
 import sys
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -66,6 +73,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Protocol
+from urllib import error as urlerror
+from urllib import parse as urlparse
+from urllib import request as urlrequest
 
 SCHEMA_VERSION = "external-monotonic-observer:4"
 KIND = "external-monotonic-v1"
@@ -253,6 +263,379 @@ class UnconfiguredHeartbeatReader:
         return {
             alias: HeartbeatReading(None, None, False, "reader_unconfigured") for alias in aliases
         }
+
+
+# --- the read-only API reader (option B) ----------------------------------------------------
+#
+# One confidential IdP client with a service account mints a short client-credentials token; the
+# control plane accepts it for exactly one read, GET /v1/projects/{project}/nodes, and answers
+# with each node's ``heartbeatAuthenticated`` and the database clock of the same statement. The
+# client secret lives only in an operator file outside the repository with owner-only access; it
+# is read when a token is requested and not kept. The token lives only in this object's memory.
+# Neither is ever written to samples, records, stdout or stderr: every failure is a fixed code.
+
+READER_KIND = "api-service-account"
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+_READER_KEYS = frozenset(
+    {"tokenUrl", "apiBaseUrl", "projectId", "clientId", "clientSecretFile", "caFile", "nodes"}
+)
+_PROJECT_ID = re.compile(r"^prj_[0-9A-HJKMNP-TV-Z]{26}$")
+_NODE_ID = re.compile(r"^nod_[0-9A-HJKMNP-TV-Z]{26}$")
+_CLIENT_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_SECRET = re.compile(r"^[\x21-\x7e]{16,512}$")
+_TOKEN_MARGIN_SECONDS = 30
+Transport = Callable[[str, str, Mapping[str, str], "bytes | None", float], "tuple[int, bytes]"]
+
+
+@dataclass(frozen=True)
+class ReaderConfig:
+    token_url: str
+    api_base_url: str
+    project_id: str
+    client_id: str
+    client_secret_file: Path
+    ca_file: str | None
+    nodes: tuple[tuple[str, str], ...]  # (alias, nodeId)
+
+    def __repr__(self) -> str:  # never echo hosts or paths
+        return f"ReaderConfig(nodes={len(self.nodes)})"
+
+
+def _https_url(value: Any, what: str) -> str:
+    if not isinstance(value, str) or len(value) > 2048:
+        raise ObserverInputError(f"{what} must be an https URL")
+    parts = urlparse.urlsplit(value)
+    if (
+        parts.scheme != "https"
+        or not parts.hostname
+        or parts.username is not None
+        or parts.password is not None
+        or parts.query
+        or parts.fragment
+    ):
+        raise ObserverInputError(f"{what} must be an https URL without credentials or query")
+    return value.rstrip("/")
+
+
+def _inside(path: Path, root: Path) -> bool:
+    try:
+        path.relative_to(root)
+    except ValueError:
+        return False
+    return True
+
+
+def check_secret_file(path: Path, *, repo_root: Path = _REPO_ROOT) -> Path:
+    """The client secret file: outside the repository, a regular file, owner-only.
+
+    POSIX: no group/other permission bits and owned by this user. Windows has no POSIX mode, so
+    the file must sit under this user's profile directory, whose default ACL admits only the
+    user, SYSTEM and administrators. Errors never echo the path.
+    """
+
+    if not isinstance(path, Path) or not path.is_absolute():
+        raise ObserverInputError("clientSecretFile must be an absolute path")
+    try:
+        info = path.lstat()
+        resolved = path.resolve(strict=True)
+    except OSError:
+        raise ObserverInputError("clientSecretFile is not readable") from None
+    if _inside(resolved, repo_root.resolve()) or _inside(path, repo_root):
+        raise ObserverInputError("clientSecretFile must live outside the repository")
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+        raise ObserverInputError("clientSecretFile must be a regular file, not a link")
+    if not 16 <= info.st_size <= 4096:
+        raise ObserverInputError("clientSecretFile has an implausible size")
+    if os.name == "nt":
+        _windows_profile_only(resolved, Path.home().resolve())
+    else:
+        _posix_owner_only(info.st_mode, info.st_uid, os.getuid())
+    return path
+
+
+def _windows_profile_only(resolved: Path, home: Path) -> None:
+    if not _inside(resolved, home):
+        raise ObserverInputError("clientSecretFile must be under this user's profile")
+
+
+def _posix_owner_only(mode: int, owner: int, me: int) -> None:
+    if mode & 0o077:
+        raise ObserverInputError("clientSecretFile must be readable by its owner only")
+    if owner != me:
+        raise ObserverInputError("clientSecretFile must be owned by this user")
+
+
+def load_reader_config(
+    payload: Any, aliases: Iterable[str], *, repo_root: Path = _REPO_ROOT
+) -> ReaderConfig:
+    """Validate the private reader file. Nothing in it is ever copied to an artefact."""
+
+    if not isinstance(payload, dict) or set(payload) != _READER_KEYS:
+        raise ObserverInputError(
+            "reader file needs exactly tokenUrl, apiBaseUrl, projectId, clientId, "
+            "clientSecretFile, caFile and nodes"
+        )
+    project_id, client_id = payload["projectId"], payload["clientId"]
+    if not isinstance(project_id, str) or not _PROJECT_ID.fullmatch(project_id):
+        raise ObserverInputError("reader projectId is malformed")
+    if not isinstance(client_id, str) or not _CLIENT_ID.fullmatch(client_id):
+        raise ObserverInputError("reader clientId is malformed")
+    ca_file = payload["caFile"]
+    if ca_file is not None and (not isinstance(ca_file, str) or not ca_file):
+        raise ObserverInputError("reader caFile must be a path or null")
+    nodes = payload["nodes"]
+    expected = sorted(aliases)
+    if not isinstance(nodes, dict) or sorted(nodes) != expected:
+        raise ObserverInputError("reader nodes must map exactly the registered target aliases")
+    if any(not isinstance(v, str) or not _NODE_ID.fullmatch(v) for v in nodes.values()) or len(
+        set(nodes.values())
+    ) != len(nodes):
+        raise ObserverInputError("reader nodes must map each alias to a distinct nodeId")
+    secret = payload["clientSecretFile"]
+    if not isinstance(secret, str):
+        raise ObserverInputError("clientSecretFile must be a path")
+    return ReaderConfig(
+        _https_url(payload["tokenUrl"], "tokenUrl"),
+        _https_url(payload["apiBaseUrl"], "apiBaseUrl"),
+        project_id,
+        client_id,
+        check_secret_file(Path(secret), repo_root=repo_root),
+        ca_file,
+        tuple(sorted(nodes.items())),
+    )
+
+
+class _NoRedirect(urlrequest.HTTPRedirectHandler):
+    """A redirect would carry the bearer token or client secret to another URL; refuse it."""
+
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
+def https_transport(ca_file: str | None) -> Transport:
+    """urllib with certificate and host-name verification, no proxies and no redirects."""
+
+    context = ssl.create_default_context(cafile=ca_file)
+    opener = urlrequest.build_opener(
+        urlrequest.ProxyHandler({}), urlrequest.HTTPSHandler(context=context), _NoRedirect()
+    )
+
+    def send(
+        method: str, url: str, headers: Mapping[str, str], body: bytes | None, timeout: float
+    ) -> tuple[int, bytes]:
+        request = urlrequest.Request(url, data=body, headers=dict(headers), method=method)
+        try:
+            with opener.open(request, timeout=timeout) as response:
+                return response.status, response.read(1_048_577)
+        except urlerror.HTTPError as answered:
+            code = answered.code
+            answered.close()
+            return code, b""  # an error body is never parsed or surfaced
+
+    return send
+
+
+def _utc_z(value: Any) -> str | None:
+    """An ISO timestamp with an offset, as the observer's canonical UTC ``...Z`` string."""
+
+    if not isinstance(value, str) or len(value) > 64:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return _utc_dt(parsed.astimezone(timezone.utc))
+
+
+class ApiHeartbeatReader:
+    """Read-only heartbeat reader over the control plane's project node list.
+
+    ``authenticated`` is True only where the API says ``heartbeatAuthenticated`` -- a heartbeat
+    accepted over the node's current mTLS channel, never a registration default -- and
+    ``source_now`` is the database clock of the same statement.
+    """
+
+    kind = READER_KIND
+
+    def __init__(
+        self,
+        config: ReaderConfig,
+        *,
+        transport: Transport | None = None,
+        monotonic: Callable[[], float] = time.monotonic,
+        budget: float = 2.5,
+    ) -> None:
+        self._config = config
+        self._send = transport if transport is not None else https_transport(config.ca_file)
+        self._monotonic = monotonic
+        # One read (token fetch, list, one retry) must finish inside the observer's 3 s reader
+        # timeout, so every HTTP call gets only what is left of this per-read budget.
+        self._budget = budget
+        self._deadline = 0.0
+        self._token: str | None = None
+        self._refresh_at = 0.0
+
+    def __repr__(self) -> str:
+        return f"ApiHeartbeatReader(kind={self.kind!r}, nodes={len(self._config.nodes)})"
+
+    def _remaining(self) -> float:
+        left = self._deadline - self._monotonic()
+        if left <= 0.05:
+            raise TimeoutError
+        return left
+
+    def _drop_token(self) -> None:
+        self._token, self._refresh_at = None, 0.0
+
+    def _fetch_token(self) -> str | None:
+        """A fresh client-credentials token, or a fixed failure code in ``self._failure``."""
+
+        self._drop_token()
+        path = self._config.client_secret_file
+        # Re-checked before every read, not only at start: a file loosened, replaced by a link or
+        # moved into the repository during a 24 h window is refused, never read.
+        try:
+            check_secret_file(path)
+        except ObserverInputError:
+            self._failure = (
+                "client_secret_insecure" if os.path.lexists(path) else "client_secret_unreadable"
+            )
+            return None
+        try:
+            raw = path.read_bytes()
+        except OSError:
+            self._failure = "client_secret_unreadable"
+            return None
+        secret = raw.decode("ascii", "replace").strip()
+        if not _SECRET.fullmatch(secret):
+            self._failure = "client_secret_malformed"
+            return None
+        basic = base64.b64encode(
+            (
+                urlparse.quote(self._config.client_id, safe="")
+                + ":"
+                + urlparse.quote(secret, safe="")
+            ).encode("ascii")
+        ).decode("ascii")
+        del secret, raw
+        try:
+            status, body = self._send(
+                "POST",
+                self._config.token_url,
+                {
+                    "Authorization": "Basic " + basic,
+                    "Content-Type": "application/x-www-form-urlencoded",
+                    "Accept": "application/json",
+                },
+                b"grant_type=client_credentials",
+                self._remaining(),
+            )
+        except Exception:
+            self._failure = "token_endpoint_unreachable"
+            return None
+        finally:
+            del basic
+        if status in (400, 401, 403):
+            self._failure = "token_rejected"  # disabled client, rotated or revoked secret
+            return None
+        if status != 200:
+            self._failure = "token_endpoint_error"
+            return None
+        try:
+            answer = json.loads(body)
+            token, kind, lifetime = (
+                answer["access_token"],
+                answer["token_type"],
+                answer["expires_in"],
+            )
+        except (ValueError, TypeError, KeyError):
+            self._failure = "token_response_malformed"
+            return None
+        if (
+            not isinstance(token, str)
+            or not 16 <= len(token) <= 16384
+            or not isinstance(kind, str)
+            or kind.lower() != "bearer"
+            or not _is_int(lifetime)
+            or not 1 <= lifetime <= 3600
+        ):
+            self._failure = "token_response_malformed"
+            return None
+        margin = min(_TOKEN_MARGIN_SECONDS, lifetime / 2)
+        self._token, self._refresh_at = token, self._monotonic() + lifetime - margin
+        return token
+
+    def _current_token(self) -> str | None:
+        if self._token is not None and self._monotonic() < self._refresh_at:
+            return self._token
+        return self._fetch_token()
+
+    def _get_nodes(self, token: str) -> tuple[int, bytes]:
+        return self._send(
+            "GET",
+            f"{self._config.api_base_url}/v1/projects/{self._config.project_id}/nodes",
+            {"Authorization": "Bearer " + token, "Accept": "application/json"},
+            None,
+            self._remaining(),
+        )
+
+    def _all(self, aliases: tuple[str, ...], error: str) -> dict[str, HeartbeatReading]:
+        return {alias: HeartbeatReading(None, None, False, error) for alias in aliases}
+
+    def read(self, aliases: tuple[str, ...]) -> Mapping[str, HeartbeatReading]:
+        self._failure = "token_unavailable"
+        self._deadline = self._monotonic() + self._budget
+        token = self._current_token()
+        if token is None:
+            return self._all(aliases, self._failure)
+        try:
+            status, body = self._get_nodes(token)
+            if status == 401:
+                # Expired early, revoked keys or a rotated trust bundle: never reuse this token.
+                token = self._fetch_token()
+                if token is None:
+                    return self._all(aliases, self._failure)
+                status, body = self._get_nodes(token)
+        except Exception:
+            return self._all(aliases, "api_unreachable")
+        if status == 401:
+            self._drop_token()
+            return self._all(aliases, "api_unauthorized")
+        if status == 403:
+            return self._all(aliases, "api_forbidden")
+        if status != 200:
+            return self._all(aliases, "api_http_error")
+        try:
+            answer = json.loads(body)
+            items, observed_at = answer["items"], _utc_z(answer["observedAt"])
+            if not isinstance(items, list) or observed_at is None:
+                raise ValueError
+            rows: dict[str, dict[str, Any]] = {}
+            for item in items:
+                if not isinstance(item, dict) or not isinstance(item.get("nodeId"), str):
+                    raise ValueError
+                rows[item["nodeId"]] = item
+        except (ValueError, TypeError, KeyError):
+            return self._all(aliases, "api_response_malformed")
+        by_alias = dict(self._config.nodes)
+        readings: dict[str, HeartbeatReading] = {}
+        for alias in aliases:
+            item = rows.get(by_alias.get(alias, ""))
+            if item is None:
+                readings[alias] = HeartbeatReading(None, observed_at, False, "node_absent")
+                continue
+            heartbeat_at = _utc_z(item.get("lastHeartbeatAt"))
+            if item.get("heartbeatAuthenticated") is not True:
+                readings[alias] = HeartbeatReading(
+                    None, observed_at, False, "heartbeat_unauthenticated"
+                )
+            elif heartbeat_at is None:
+                readings[alias] = HeartbeatReading(None, observed_at, False, "malformed")
+            else:
+                readings[alias] = HeartbeatReading(heartbeat_at, observed_at, True)
+        return readings
 
 
 def _is_int(value: Any) -> bool:
@@ -2061,6 +2444,12 @@ def main(argv: list[str] | None = None) -> int:
         metavar="ALIAS",
         help="owner-approved exception: permit exactly this one own-host target",
     )
+    run.add_argument(
+        "--heartbeat-reader",
+        type=Path,
+        help="private API reader JSON (tokenUrl, apiBaseUrl, projectId, clientId, "
+        "clientSecretFile, caFile, nodes); never copied. Without it every heartbeat is UNVERIFIED",
+    )
     check = sub.add_parser(
         "summarize", help="revalidate samples and ten-minute records and recompute the verdict"
     )
@@ -2109,6 +2498,14 @@ def main(argv: list[str] | None = None) -> int:
                 connect_timeout=args.connect_timeout,
                 duration_seconds=args.duration_seconds,
             )
+            reader: HeartbeatReader = UnconfiguredHeartbeatReader()
+            if args.heartbeat_reader is not None:
+                reader = ApiHeartbeatReader(
+                    load_reader_config(
+                        json.loads(args.heartbeat_reader.read_text(encoding="utf-8")),
+                        tuple(t.alias for t in plan.targets),
+                    )
+                )
             samples = args.out_dir / f"{args.label}.samples.jsonl"
             summary_path = args.out_dir / f"{args.label}.summary.json"
             diagnostic_path = args.out_dir / f"{args.label}.diagnostic.json"
@@ -2127,7 +2524,7 @@ def main(argv: list[str] | None = None) -> int:
                     os.fsync(handle.fileno())
 
                 try:
-                    Observer(plan).run(samples, progress=emit)
+                    Observer(plan, heartbeat_reader=reader).run(samples, progress=emit)
                 except KeyboardInterrupt:
                     # An interrupted window has no end record; it can never exit 0.
                     print("observer interrupted: the window is incomplete", file=sys.stderr)

@@ -17,7 +17,7 @@ from .contracts import validate_contract
 from .control import Control
 from .db import Database
 from .errors import DomainError
-from .identity import AccessTokens, strict_object, trusted_file
+from .identity import AccessTokens, ServiceIdentity, strict_object, trusted_file
 from .tracing import request_trace, nonzero_id
 
 
@@ -320,13 +320,29 @@ def create_app(
             request.state.trace_id,
         )
 
-    def authenticated(request: Request):
+    def resolve(request: Request):
+        """A verified person (``Identity``) or the configured node observer (``ServiceIdentity``).
+
+        A token is read as a person first; only a token every user check refused is tried as the
+        service principal, and only when one is configured. Nothing is widened for people.
+        """
         if control is None or tokens is None:
             raise DomainError("AUTH-0050", "Identity configuration unavailable", 503)
         header = request.headers.get("authorization", "")
         if not header.startswith("Bearer ") or header.count(" ") != 1:
             raise DomainError("AUTH-0050", "A current access token is required", 401)
-        identity = tokens.verify(header[7:])
+        try:
+            identity = tokens.verify(header[7:])
+        except DomainError:
+            if getattr(tokens, "node_observer", None) is None:
+                raise
+            service = tokens.verify_service(header[7:])
+            # Pinned for the denial recorder like a person, but as a non-human actor whose
+            # identifier is namespaced ``service:``; the audit row can never read as a user.
+            request.state.actor_type = "system"
+            request.state.actor_id = service.subject_id
+            request.state.tenant_id = service.tenant_id
+            return service
         # Card 266: pin what the credential proved, for the denial recorder.
         # Its contract is that the actor comes only from a *verified* credential
         # pinned on request.state -- never parsed again from the header or body. The
@@ -336,6 +352,24 @@ def create_app(
         request.state.actor_type = "user"
         request.state.actor_id = getattr(identity.principal, "subject_id", None)
         request.state.tenant_id = getattr(identity.principal, "tenant_id", None)
+        return identity
+
+    def service_refused():
+        return DomainError(
+            "AUTH-0064", "This service principal may only read its project's node list", 403
+        )
+
+    def authenticated(request: Request):
+        identity = resolve(request)
+        if isinstance(identity, ServiceIdentity):
+            # Every route but the node list: writes, other reads, approvals, sessions.
+            raise service_refused()
+        return identity
+
+    def node_list_reader(request: Request, project: str):
+        identity = resolve(request)
+        if isinstance(identity, ServiceIdentity) and project != identity.project_id:
+            raise service_refused()
         return identity
 
     def key(request):
@@ -716,7 +750,9 @@ def create_app(
         return response
 
     @api.get("/v1/projects/{project}/nodes")
-    def nodes(project: str, identity=Depends(authenticated)):
+    def nodes(project: str, identity=Depends(node_list_reader)):
+        if isinstance(identity, ServiceIdentity):
+            return control.observed_nodes(identity, project)
         return control.nodes(identity.principal, project)
 
     @api.get("/v1/projects/{project}/node-certificates")
