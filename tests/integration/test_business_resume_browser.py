@@ -98,6 +98,27 @@ def bindings(a, run):
     return own(a, "SELECT binding_id::text, approval_id FROM public.execution_bindings WHERE run_id=%s", (run,))
 
 
+def correct(a, run, line):
+    """Add one line to the stopped program in the editor, then come back to the Run."""
+    from playwright.sync_api import expect
+    page = a.page
+    page.get_by_test_id("run-open-editor").click()
+    with page.expect_response(lambda r: r.url.endswith("/files")) as opened:
+        page.get_by_role("button", name="현재 차수의 파일 열기").click()
+    checkout = opened.value.json()["checkoutId"]
+    page.get_by_text("app.py", exact=True).first.click()
+    buffer = page.get_by_test_id("workspace-buffer")
+    expect(buffer).to_have_value(re.compile("inv-checkpoint-v1"))
+    buffer.fill(buffer.input_value() + line)
+    with page.expect_response(
+        lambda r: r.url.endswith(f"/checkouts/{checkout}/files") and r.request.method == "POST"
+    ) as saved:
+        page.get_by_test_id("editor-save-btn").click()
+    assert saved.value.status == 200, saved.value.text()
+    open_run(a, run)
+    return checkout
+
+
 @pytest.mark.parametrize("env", ["empty_resources"], indirect=True)
 def test_a_stopped_business_run_continues_from_its_last_savepoint(portal, tmp_path):
     from playwright.sync_api import expect
@@ -126,20 +147,7 @@ def test_a_stopped_business_run_continues_from_its_last_savepoint(portal, tmp_pa
         expect(source).to_contain_text("가져오지 못한 저장은 포함되지 않습니다")
         expect(page.get_by_test_id("resume-unavailable")).to_have_count(0)
         # The person first corrects the stopped files; the resume must use that checkout, not a new one.
-        page.get_by_test_id("run-open-editor").click()
-        with page.expect_response(lambda r: r.url.endswith("/files")) as opened:
-            page.get_by_role("button", name="현재 차수의 파일 열기").click()
-        checkout = opened.value.json()["checkoutId"]
-        page.get_by_text("app.py", exact=True).first.click()
-        buffer = page.get_by_test_id("workspace-buffer")
-        expect(buffer).to_have_value(re.compile("inv-checkpoint-v1"))
-        buffer.fill(buffer.input_value() + "Path('corrected').write_text('yes')\n")
-        with page.expect_response(
-            lambda r: r.url.endswith(f"/checkouts/{checkout}/files") and r.request.method == "POST"
-        ) as saved:
-            page.get_by_test_id("editor-save-btn").click()
-        assert saved.value.status == 200, saved.value.text()
-        open_run(a, run)
+        checkout = correct(a, run, "Path('corrected').write_text('yes')\n")
         # The answer to the edit lock is lost: pressing again must not take a second lock.
         page.route("**/v1/workspaces/*/edit-lock", lose_first)
         prepare = page.get_by_test_id("resume-prepare")
@@ -188,6 +196,81 @@ def test_a_stopped_business_run_continues_from_its_last_savepoint(portal, tmp_pa
         expect(page.get_by_test_id("resume-progress")).to_contain_text("실행 2차 · succeeded")
         expect(page.get_by_test_id("resume-edit-lock")).to_have_count(0)
     assert len(bindings(a, run)) == 1
+    assert not a.errors
+
+
+@contextmanager
+def without_automatic_release(a):
+    """The database releases the lock itself, in the transaction that settles the Run. Only without
+    those two triggers is a lock left for a person, so this is the one way to meet the button."""
+    triggers = (("inv.runs", "business_run_settlement"), ("inv.resource_leases", "business_lease_settlement"))
+    for table, trigger in triggers:
+        own(a, f"ALTER TABLE {table} DISABLE TRIGGER {trigger}")
+    try:
+        yield
+    finally:
+        for table, trigger in triggers:
+            own(a, f"ALTER TABLE {table} ENABLE TRIGGER {trigger}")
+
+
+@pytest.mark.parametrize("env", ["empty_resources"], indirect=True)
+def test_only_the_holder_releases_a_lock_and_only_after_the_resume_has_ended(portal, tmp_path):
+    from playwright.sync_api import expect
+    from business_start_support import approve as vote, call
+    from test_business_start_node import renewable_node
+    from test_live_checkpoint_node import dispatch, until, worker_env
+
+    a, page = portal, portal.page
+    env = worker_env(a, renewable_node(a), tmp_path)
+    run, path, _ = dispatch(a)
+    until(a, env, path, "recovering", 95)
+    with person(a, "requester"):
+        open_run(a, run)
+        checkout = correct(a, run, "time.sleep(15)\n")
+        with page.expect_response(lambda r: r.url.endswith(f"/v1/runs/{run}/bindings")) as bound:
+            page.get_by_test_id("resume-prepare").click()
+        assert bound.value.status == 201, bound.value.text()
+    binding = bound.value.json()
+    vote(a, binding["approval"])
+    files = f"{path}/checkouts/{checkout}/files"
+    before = call(a, "GET", files, status=200).json()
+
+    def in_use(state):
+        """The screen offers no release, and the server refuses one that is sent anyway."""
+        with person(a, "requester"):
+            open_run(a, run)
+            expect(page.get_by_test_id("resume-progress")).to_contain_text(state)
+            expect(page.get_by_test_id("resume-edit-lock")).to_contain_text("실행이 멈추고 자원이 반납되면")
+            expect(page.get_by_test_id("resume-release-lock")).to_have_count(0)
+        refused = call(a, "POST", f"/v1/bindings/{binding['bindingId']}/reconcile", {}, status=409)
+        assert refused.json()["code"] == "GRAPH-0003"
+        assert held_locks(a, run) == (1, 1)
+        assert call(a, "GET", files, status=200).json() == before
+
+    in_use("approved")
+    with without_automatic_release(a):
+        call(a, "POST", f"/v1/bindings/{binding['bindingId']}/enqueue", {}, status=202)
+        until(a, env, path, "running", 20)
+        in_use("running")
+        until(a, env, path, "succeeded", 45)
+    assert held_locks(a, run) == (1, 1)
+
+    def press(status):
+        open_run(a, run)
+        with page.expect_response(lambda r: r.url.endswith("/reconcile")) as answer:
+            page.get_by_test_id("resume-release-lock").click()
+        assert answer.value.status == status, answer.value.text()
+        return answer.value.json()
+
+    with person(a, "alice"):
+        assert press(403)["code"] == "AUTH-0045"
+        expect(page.get_by_test_id("resume-progress").get_by_role("alert")).to_contain_text("잠금을 건 요청자 계정인지")
+        expect(page.get_by_test_id("resume-edit-lock")).to_be_visible()
+    assert held_locks(a, run) == (1, 1)
+    with person(a, "requester"):
+        assert press(200)["releasedAt"]
+        expect(page.get_by_test_id("resume-edit-lock")).to_have_count(0)
+    assert held_locks(a, run) == (1, 0)
     assert not a.errors
 
 
