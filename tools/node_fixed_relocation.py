@@ -3,7 +3,7 @@ import hashlib
 import json
 import os
 import re
-import time
+from node_fixed_files import PublicationPending, stable_read
 import stat
 from contextlib import ExitStack
 
@@ -116,10 +116,9 @@ def snapshot(directory, owner=1000, *, startup=False, publication=None):
 
 def preserved_after_start(directory, expected, floor_bytes, *, owner=1000):
     """Permit one atomic floor rename. Every complete scan must match the signed job journal."""
-    deadline = time.monotonic() + 2
     pending = None
-    clean = None
-    while True:
+    def sample():
+        nonlocal pending
         publication = {"expected": floor_bytes}
         try:
             measured = snapshot(directory, owner, startup=True, publication=publication)
@@ -137,19 +136,14 @@ def preserved_after_start(directory, expected, floor_bytes, *, owner=1000):
         if measured is not None:
             require(measured == expected, "predecessor identity or job files differ")
         if seen or measured is None:
-            clean = None
-        else:
-            floor = publication["floor"]
-            if pending:
-                require(floor == (*pending[1:], digest(floor_bytes), 0o600), "policy staging file did not become floor")
-            if clean is not None:
-                require(clean == floor, "policy floor changed between journal checks")
-                require(not pending or time.monotonic() <= deadline, "policy publication exceeded deadline")
-                return
-            clean = floor
-        require(not pending or time.monotonic() < deadline, "unfinished policy publication; retain journal for inspection")
-        if seen:
-            time.sleep(0.025)
+            raise PublicationPending("unfinished policy publication; retain journal for inspection")
+        floor = publication["floor"]
+        require(floor[2:] == (digest(floor_bytes), 0o600), "published floor differs")
+        if pending:
+            require(floor == (*pending[1:], digest(floor_bytes), 0o600), "policy staging file did not become floor")
+        return floor, measured
+
+    return stable_read(sample)
 
 
 def verify_relocation(*, raw, signature, node, tenant, epoch, previous, generation,

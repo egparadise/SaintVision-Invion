@@ -22,6 +22,8 @@ def child_location(command, path, root):
     kind = "UnknownFailure"
     nested = []
     for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if re.fullmatch(r"worker-observer (docker|arguments|floor|response|unknown)", line):
+            print(line, file=sys.stderr)
         worker = re.fullmatch(r"worker-frame ([a-z_][a-z_0-9]*[.]py):([0-9]{1,6})", line)
         if worker and (root / "tools" / worker[1]).is_file():
             nested.append((worker[1], worker[2]))
@@ -50,6 +52,8 @@ def locations(stream, root):
                        r"TimeoutExpired|PermissionError|AttributeError|TypeError|SyntaxError):")
     for line in stream:
         child = re.fullmatch(r"child-stage (three-transition|three-renew) ([A-Za-z]+)", line.rstrip())
+        if re.fullmatch(r"worker-observer (docker|arguments|floor|response|unknown)", line.rstrip()):
+            print(line.rstrip())
         if child and child[2] in CHILD_ERRORS:
             print(child[0])
         if WAL_LINE.fullmatch(line.rstrip()) or re.fullmatch(r"first-record attempt=[123] outcome=(?:RECORDED|REFUSED_(?:baseline|seal|insert)_[A-Z_]{1,50}) seconds=[0-9]+\.[0-9]{2}", line.rstrip()):

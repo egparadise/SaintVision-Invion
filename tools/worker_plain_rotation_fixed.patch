@@ -199,7 +199,7 @@
              actual_identity = phase.strict(entries['journal/identity.json'])
              if actual_identity != dict(Tenant=manifest['tenantId'],Node=manifest['nodeId'],Epoch=manifest['recoveryEpoch']):
                  raise ValueError('RS1 actual durable identity differs')
-@@ -368,22 +374,39 @@
+@@ -368,22 +374,40 @@
                  raise ValueError('RS1 actual durable floor is outside the frozen tuples')
              wanted = {'node-cert.pem':files['node-cert.pem'], 'peer-policy.json':files['peer-policy-'+phase_name+'.json'],
                        'ca.pem':files['ca.pem'], 'node-key.pem':legacy._regular(root/'node-key.pem'), 'signer.pub':legacy._regular(root/'signer.pub')}
@@ -241,9 +241,10 @@
 +                _, value = fixed.inspect_target(root)
 +                if not value['running'] or value['restarting']:
                      raise ValueError('RS1 uncertain start remains forward-only') from None
++            fixed.wait_for_published_floor(binding, entries['journal/.peer-policy'], fixed.expected_floor(wanted['peer-policy.json']))
          _target(root, record)
          actual = _floor(root, manifest, files)
-@@ -391,4 +414,4 @@
+@@ -391,4 +415,4 @@
          if actual['servingExecutableSHA256'] != record['prePeerFloor']['servingExecutableSHA256']:
              raise ValueError('RS1 serving executable changed')
          return dict(schemaVersion='saintvision-peer-publication-reentry:1', rotationId=manifest['rotationId'],

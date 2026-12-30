@@ -73,7 +73,7 @@ def test_backup_authorization_cannot_rebind_inode(rebind):
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="uses Linux descriptor-relative journal checks")
-@pytest.mark.parametrize("case", ["rename", "rename-before-open", "killed", "changed", "removed", "unrelated", "bad-bytes", "two-files"])
+@pytest.mark.parametrize("case", ["rename", "rename-before-open", "killed", "changed", "removed", "unrelated", "bad-bytes", "two-files", "bad-final", "wrong-name"])
 def test_created_journal_publication_boundary(tmp_path, monkeypatch, case):
     import multiprocessing
     import os
@@ -113,6 +113,11 @@ def test_created_journal_publication_boundary(tmp_path, monkeypatch, case):
         if case == "killed":
             worker.kill()
             worker.join(5)
+        elif case == "wrong-name":
+            staging.rename(journal / ".peer-policy-01")
+        elif case == "bad-final":
+            staging.rename(floor)
+            floor.write_bytes(b"wrong")
         elif case == "changed":
             job.write_bytes(b"changed")
         elif case == "removed":
@@ -147,7 +152,12 @@ def test_created_journal_publication_boundary(tmp_path, monkeypatch, case):
         else:
             with pytest.raises(ValueError):
                 relocation.preserved_after_start(tmp_path, expected, incoming, owner=owner)
-            assert staging.exists() and floor.read_bytes() == b"old"
+            if case == "bad-final":
+                assert floor.read_bytes() == b"wrong"
+            elif case == "wrong-name":
+                assert (journal / ".peer-policy-01").exists()
+            else:
+                assert staging.exists() and floor.read_bytes() == b"old"
     finally:
         finish.set()
         if worker.is_alive():
