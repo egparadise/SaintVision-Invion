@@ -1,6 +1,7 @@
 """Run the packaged recovery worker on a disposable fleet using real clocks and node signatures."""
 from datetime import datetime, timedelta, timezone
 import secrets
+import psycopg
 import time
 from uuid import uuid4
 
@@ -113,13 +114,43 @@ def run(request):
         assert s.floor()["peerPolicyVersion"]==m["finalPeerPolicyVersion"]
         s.verify_preserved()
 
-        stopped = Scenario(request,"node3",cycle.bundle,cycle.output)
-        old = signed_attempt(stopped,issuer,person,signers,origin,commits)
-        call(stopped,old,"--fence-only")
-        flags = issue_for_node(hosts,cycle,"node3")
-        call(stopped,old,*flags,case="stopped")
-        assert not inspect(stopped.name)["State"]["Running"]
-        call(stopped,old,*flags,reject=True)
-        stopped.worker_call("resume-publication","--commit-receipt",commits/(stopped.identity+".json"),*flags,reject=True)
-        stopped.verify_preserved()
-        assert not inspect(stopped.name)["State"]["Running"]
+        def assignment_state(device):
+            with psycopg.connect(device.dsn) as conn:
+                conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (device.tenant,))
+                gate = conn.execute("SELECT kill_switch FROM inv.tenant_controls WHERE tenant_id=%s",
+                                    (device.tenant,)).fetchone()
+                assert gate == (True,), "assignments must remain closed"
+                return conn.execute("""
+                    SELECT command_id::text,phase FROM inv.execution_deliveries
+                    WHERE tenant_id=%s AND node_id=%s ORDER BY command_id
+                    """, (device.tenant, device.identity)).fetchall()
+
+        for slot, boundary in (("node3", "stopped"), ("node4", "final-policy-replaced")):
+            target = Scenario(request,slot,cycle.bundle,cycle.output)
+            jobs = assignment_state(target)
+            reference = s.floor()
+            old = signed_attempt(target,issuer,person,signers,origin,commits)
+            call(target,old,"--fence-only")
+            old_head = target.root/"overlap-recovery"/"active.json"
+            before_head = old_head.read_bytes()
+            flags = issue_for_node(hosts,cycle,slot)
+            call(target,old,*flags,case=boundary)
+            policy = target.state/"peer-policy.json"
+            journal_path = target.root/"leaf-rotation.json"
+            disk = (policy.read_bytes(),journal_path.read_bytes())
+            assert phase.strict(disk[1])["phase"] == "finalizing"
+            assert digest(disk[0]) == phase.strict(old[0].read_bytes())["finalPolicySha256"]
+            running = inspect(target.name)["State"]["Running"]
+            assert running == (boundary == "final-policy-replaced")
+            target.worker_call("observe-floor","--nonce",secrets.token_hex(32),reject=True)
+            call(target,old,*flags,reject=True)
+            target.worker_call("resume-publication","--commit-receipt",commits/(target.identity+".json"),*flags,reject=True)
+            assert old_head.read_bytes() == before_head
+            assert (policy.read_bytes(),journal_path.read_bytes()) == disk
+            assert assignment_state(target) == jobs
+            assert inspect(target.name)["State"]["Running"] == running
+            target.verify_preserved()
+            after = s.floor()
+            for field in ("nodeId","peerPolicySHA256","journalIdentitySHA256","servingExecutableSHA256"):
+                assert reference[field] == after[field]
+            s.verify_preserved()

@@ -34,6 +34,9 @@ def at_boundary(frame, event, case, program):
         return (file.name == "node_fixed_files.py" and name == "publish" and
                 frame.f_locals.get("name") == "node-cert.pem" and
                 (event == "call" if case == "write-before" else returned(frame, event)))
+    if case == "final-policy-replaced":
+        return (file.name == "node_fixed_files.py" and name == "publish"
+                and frame.f_locals.get("name") == "peer-policy.json" and returned(frame, event))
     if case in {"stopped", "started"}:
         action = "stop" if case == "stopped" else "start"
         return (file.name == "node_fixed_runtime.py" and name == "docker_action" and
