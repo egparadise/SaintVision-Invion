@@ -34,6 +34,7 @@ describe('long run accessible panels', () => {
   afterEach(() => {
     act(() => root.unmount());
     container.remove();
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -56,13 +57,13 @@ describe('long run accessible panels', () => {
     expect(container.querySelector('[role="status"]')?.textContent).toContain('최대 실행 시간 한도');
   });
 
-  it('shows the operator maximum without inventing a default', () => {
+  it('shows the server-approved maximum without inventing a default', () => {
     act(() => {
       root.render(<LongRunTimeoutField id="timeout" value="" onChange={() => undefined}
         limits={{ maxTimeoutSeconds: 600, renewable: true }} />);
     });
     expect(container.querySelector('input')!.max).toBe('600');
-    expect(container.textContent).toContain('운영자 허용 최대값은 600초');
+    expect(container.textContent).toContain('서버가 공개한 승인 시간 600초');
     expect(container.textContent).not.toContain('서버 기본값');
   });
 
@@ -122,5 +123,107 @@ describe('long run accessible panels', () => {
       (button) => button.textContent?.includes('⛔ Run 취소 (S04)'),
     );
     expect(Boolean(cancel)).toBe(status === 503);
+  });
+
+  it('stops result polling on 401 and asks the user to log in again', async () => {
+    vi.useFakeTimers();
+    let resultRequests = 0;
+    vi.spyOn(client, 'apiClient').mockImplementation(async (url: string) => {
+      if (url.endsWith('/result')) {
+        resultRequests += 1;
+        throw new client.ApiError({ status: 401, title: 'unauthorized', detail: 'expired' } as any);
+      }
+      return { shards: [] } as any;
+    });
+    await act(async () => {
+      root.render(<RunDetail
+        run={{ id: 'run', projectId: 'project', state: 'running', attempt: 1, version: 1 }}
+        onBack={() => undefined}
+      />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.querySelector('[data-testid="run-result-error"]')?.textContent).toContain('다시 로그인');
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(resultRequests).toBe(1);
+  });
+
+  it('labels a cached result as stale and backs off after a 404', async () => {
+    vi.useFakeTimers();
+    let resultRequests = 0;
+    vi.spyOn(client, 'apiClient').mockImplementation(async (url: string) => {
+      if (url.endsWith('/result')) {
+        resultRequests += 1;
+        if (resultRequests === 2) {
+          throw new client.ApiError({ status: 404, title: 'missing', detail: 'not found' } as any);
+        }
+        return {
+          ...result, state: 'running', longRun: {
+            ...result.longRun, connectionState: 'connected', stopCause: null,
+          },
+        } as any;
+      }
+      return { shards: [] } as any;
+    });
+    await act(async () => {
+      root.render(<RunDetail
+        run={{ id: 'run', projectId: 'project', state: 'running', attempt: 1, version: 1 }}
+        onBack={() => undefined}
+      />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.querySelector('[data-testid="long-run-status-panel"]')).not.toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(resultRequests).toBe(2);
+    expect(container.querySelector('[data-testid="run-result-error"]')?.textContent).toContain('마지막으로 읽은 값이며 지금은 확인하지 못했습니다');
+    expect(container.querySelector('[data-testid="long-run-status-panel"]')).not.toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(3999); });
+    expect(resultRequests).toBe(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(resultRequests).toBe(3);
+  });
+
+  it('ignores a late cancellation response after the selected Run changes', async () => {
+    let finishCancel!: () => void;
+    const pendingCancel = new Promise<void>((resolve) => { finishCancel = resolve; });
+    vi.spyOn(client, 'apiClient').mockImplementation(async (url: string) => {
+      if (url.endsWith('/result')) return {
+        ...result, state: 'running', longRun: {
+          ...result.longRun, connectionState: 'connected', stopCause: null,
+        },
+      } as any;
+      return { shards: [] } as any;
+    });
+    const onCancelRun = vi.fn().mockReturnValue(pendingCancel);
+    await act(async () => {
+      root.render(<RunDetail
+        run={{ id: 'run-a', projectId: 'project', state: 'running', attempt: 1, version: 1 }}
+        onBack={() => undefined}
+        onCancelRun={onCancelRun}
+      />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const openCancel = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent?.includes('⛔ Run 취소 (S04)'),
+    )!;
+    await act(async () => { openCancel.click(); });
+    const confirm = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent?.includes('즉시 취소 실행'),
+    )!;
+    await act(async () => { confirm.click(); });
+    expect(onCancelRun).toHaveBeenCalledWith('run-a');
+    await act(async () => {
+      root.render(<RunDetail
+        run={{ id: 'run-b', projectId: 'project', state: 'running', attempt: 1, version: 1 }}
+        onBack={() => undefined}
+        onCancelRun={vi.fn().mockResolvedValue(undefined)}
+      />);
+      await Promise.resolve();
+    });
+    await act(async () => { finishCancel(); await pendingCancel; });
+    expect(container.textContent).not.toContain('취소 요청이 전달되었습니다');
+    expect(container.querySelector('[data-testid="long-run-stop-notice"]')).toBeNull();
   });
 });

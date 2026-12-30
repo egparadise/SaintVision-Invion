@@ -21,8 +21,9 @@ export function longRunRemainingSeconds(value: LongRunView): number | null {
 }
 
 export function isLongRunObservationComplete(result: RunResultView): boolean {
-  if (result.longRun) return result.longRun.connectionState === 'ended';
-  return ['succeeded', 'failed', 'cancelled'].includes(result.state);
+  const terminal = ['succeeded', 'failed', 'cancelled'].includes(result.state);
+  if (result.longRun) return terminal && result.longRun.connectionState === 'ended';
+  return terminal;
 }
 
 export function longRunStopNotice(result: RunResultView): LongRunNotice | null {
@@ -49,6 +50,9 @@ export function longRunStopNotice(result: RunResultView): LongRunNotice | null {
       return { kind: 'info', text: '서버가 종료를 기록했지만 장비 정지는 아직 확인되지 않았습니다.' };
     }
     return null;
+  }
+  if (!['succeeded', 'failed', 'cancelled'].includes(result.state)) {
+    return { kind: 'info', text: '장비는 멈췄고 결과를 확인하는 중입니다.' };
   }
   if (action === 'containment.kill-switch') {
     return { kind: 'error', text: '운영자의 비상 정지로 작업이 종료되었습니다.' };
@@ -104,15 +108,6 @@ export function evaluateLongRunReconnect(
   if (!before || before.runId !== after.runId || !before.longRun || !after.longRun ||
       before.longRun.instanceId !== after.longRun.instanceId || before.attemptCount !== after.attemptCount) {
     return { kind: 'error', text: '같은 작업인지 확인할 수 없습니다. 새 작업은 만들지 않았습니다.' };
-  }
-  const stop = longRunStopNotice(after);
-  if (after.longRun.connectionState === 'ended') {
-    const notice = stop || { kind: 'error' as const, text: '작업이 종료되었지만 원인을 확인할 수 없습니다.' };
-    return { kind: notice.kind, text: `${notice.text} 새 작업은 만들지 않았습니다.` };
-  }
-  if (stop) return { kind: stop.kind, text: `${stop.text} 새 작업은 만들지 않았습니다.` };
-  if (after.longRun.connectionState === 'lost') {
-    return { kind: 'error', text: '같은 작업이지만 제어 서버와 장비 사이 연결이 끊겼습니다. 종료나 재연결 성공으로 판단하지 않습니다.' };
   }
   if (elapsed > 60_000) {
     return { kind: 'error', text: `같은 작업에 다시 연결했지만 60초를 초과했습니다 (${Math.ceil(elapsed / 1000)}초).` };

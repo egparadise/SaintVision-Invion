@@ -4,7 +4,7 @@ import {
   WebTerminal,
   isAuthorizedCommandId,
 } from '@/features/terminal/WebTerminal';
-import { MonacoWorkspaceEditor } from '@/features/editor/MonacoWorkspaceEditor';
+import { ConnectedWorkspaceEditor } from '@/features/editor/ConnectedWorkspaceEditor';
 import { NodeItem, RunItem, WorkspaceItem } from '@/contracts/types';
 import { TerminalShellType } from '@/contracts/virtualFabric';
 import { isCanonicalCommandUuid } from '@/shared/api/terminalTicket';
@@ -924,7 +924,7 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
       <div style={{ flex: 1, overflow: 'hidden', display: 'flex', flexDirection: 'column', minWidth: 0, maxWidth: '100%' }}>
         {activeSession?.mode === 'ide' ? (
           <div data-testid="active-ide-container" style={{ flex: 1, overflow: 'auto', backgroundColor: 'var(--color-bg-surface)', minWidth: 0, maxWidth: '100%', boxSizing: 'border-box' }}>
-            <MonacoWorkspaceEditor
+            <ConnectedWorkspaceEditor
               workspaceId={resolvedWorkspaceId}
               projectId={projectId}
             />

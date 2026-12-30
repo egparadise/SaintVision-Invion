@@ -34,6 +34,14 @@ describe('connected Node count', () => {
     expect(countConnectedNodes(list([row(1, -3)]), read(), NOW)).toBeNull();
   });
 
+  it('counts a Node that has never reported as not connected and keeps the others', () => {
+    const nodes = list([row(1, 2), row(2, 3), row(3, 0, { lastHeartbeatAt: null, heartbeatAuthenticated: false })]);
+    expect(countConnectedNodes(nodes, read(), NOW)).toEqual({ connected: 2, total: 3 });
+    expect(nodeReportText(nodes[2], true)).toBe('연결 안 됨 · 아직 상태를 보고한 적이 없음');
+    expect(countConnectedNodes(nodes, read({ failed: true }), NOW)).toBeNull();
+    expect(countConnectedNodes(nodes, read(), NOW + 30_001)).toBeNull();
+  });
+
   it('describes one Node without calling an unauthenticated or old report a connection', () => {
     const [fresh, old, unproven] = list([row(1, 2), row(2, 90), row(3, 1, { heartbeatAuthenticated: false })]);
     expect(nodeReportText(fresh, true)).toMatch(/^연결됨 · 마지막 인증된 상태 보고 20/);

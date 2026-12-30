@@ -1520,12 +1520,12 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
       expect(getContrast(lightTokens[freshBorderVar], lightTokens[freshBgVar]), 'Freshness notice light border contrast >= 3.0:1').toBeGreaterThanOrEqual(3.0);
       expect(getContrast(darkTokens[freshBorderVar], darkTokens[freshBgVar]), 'Freshness notice dark border contrast >= 3.0:1').toBeGreaterThanOrEqual(3.0);
 
-      // 1.b) Liveness sweep button (action): bg var(--color-bg-subtle), text/border var(--color-status-offline)
-      const livenessBtn = container.querySelector('[data-testid="liveness-sweep-btn"]') as HTMLElement;
-      expect(livenessBtn, 'Liveness sweep button must render').not.toBeNull();
-      expect(livenessBtn.style.backgroundColor, 'Liveness btn background must bind to var(--color-bg-subtle)').toBe('var(--color-bg-subtle)');
-      expect(livenessBtn.style.color, 'Liveness btn text must bind to var(--color-status-offline)').toBe('var(--color-status-offline)');
-      expect(livenessBtn.style.borderColor, 'Liveness btn border must bind to var(--color-status-offline)').toBe('var(--color-status-offline)');
+      // 1.b) Authenticated heartbeat read-only notice.
+      const livenessBtn = container.querySelector('[data-testid="authenticated-heartbeat-readonly"]') as HTMLElement;
+      expect(livenessBtn, 'Authenticated heartbeat notice must render').not.toBeNull();
+      expect(livenessBtn.style.backgroundColor, 'Heartbeat notice background must bind to var(--color-bg-subtle)').toBe('var(--color-bg-subtle)');
+      expect(livenessBtn.style.color, 'Heartbeat notice text must bind to var(--color-status-online)').toBe('var(--color-status-online)');
+      expect(livenessBtn.style.borderColor, 'Heartbeat notice border must bind to var(--color-status-online)').toBe('var(--color-status-online)');
 
       const liveBtnBgVar = helperExtractVar(livenessBtn.style.backgroundColor);
       const liveBtnFgVar = helperExtractVar(livenessBtn.style.color);
@@ -3575,13 +3575,13 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
     traverseJsx(sf, [], [], 1.0);
 
     // Exact ratchet assertions covering 100% of DeveloperStudio style declarations
-    expect(totalStyleAttrs, 'Total style attributes in DeveloperStudio must be exactly 252').toBe(252);
-    expect(checkedObjects, 'Style objects with explicit background and foreground must be exactly 36').toBe(36);
-    expect(checkedPairs, 'Evaluated foreground-background pairs across conditional branches must be exactly 157').toBe(157);
-    expect(unboundColorObjects, 'Elements with foreground color inheriting container background must be exactly 92').toBe(92);
-    expect(checkedObjects + unboundColorObjects, 'Total covered color style objects must be exactly 128').toBe(128);
-    expect(checkedBorderObjects, 'Style objects with explicit border token declarations must be exactly 68').toBe(68);
-    expect(checkedBorderPairs, 'Evaluated border-background pairs across conditional and container branches must be exactly 93').toBe(93);
+    expect(totalStyleAttrs, 'Total style attributes in DeveloperStudio must be exactly 247').toBe(247);
+    expect(checkedObjects, 'Style objects with explicit background and foreground must be exactly 31').toBe(31);
+    expect(checkedPairs, 'Evaluated foreground-background pairs across conditional branches must be exactly 153').toBe(153);
+    expect(unboundColorObjects, 'Elements with foreground color inheriting container background must be exactly 93').toBe(93);
+    expect(checkedObjects + unboundColorObjects, 'Total covered color style objects must be exactly 124').toBe(124);
+    expect(checkedBorderObjects, 'Style objects with explicit border token declarations must be exactly 63').toBe(63);
+    expect(checkedBorderPairs, 'Evaluated border-background pairs across conditional and container branches must be exactly 88').toBe(88);
     expect(violations, `Expected 0 style-pair contrast/collision violations in DeveloperStudio, got:\n${violations.join('\n')}`).toEqual([]);
   });
 
@@ -4236,14 +4236,14 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
     expect(sealStats.checkedBorderPairs, 'Border pairs in SealRecordPanel must be exactly 38').toBe(38);
     expect(sealStats.violations, `SealRecordPanel violations:\n${sealStats.violations.join('\n')}`).toEqual([]);
 
-    // Ratchet assertions for RunDetail: 103 of 229 style declarations carry color/background properties (100% audited)
-    expect(runStats.totalStyleAttrs, 'Total style attributes in RunDetail must be exactly 229').toBe(229);
-    expect(runStats.checkedObjects, 'Explicit style objects in RunDetail must be exactly 29').toBe(29);
+    // Ratchet assertions for RunDetail: 103 of 227 style declarations carry color/background properties (100% audited)
+    expect(runStats.totalStyleAttrs, 'Total style attributes in RunDetail must be exactly 227').toBe(227);
+    expect(runStats.checkedObjects, 'Explicit style objects in RunDetail must be exactly 28').toBe(28);
     expect(runStats.checkedPairs, 'Evaluated pairs in RunDetail must be exactly 135').toBe(135);
-    expect(runStats.unboundColorObjects, 'Unbound color objects in RunDetail must be exactly 74').toBe(74);
+    expect(runStats.unboundColorObjects, 'Unbound color objects in RunDetail must be exactly 75').toBe(75);
     expect(runStats.coveredColorObjects, 'Total covered color objects in RunDetail must be exactly 103').toBe(103);
-    expect(runStats.checkedBorderObjects, 'Border objects in RunDetail must be exactly 45').toBe(45);
-    expect(runStats.checkedBorderPairs, 'Border pairs in RunDetail must be exactly 56').toBe(56);
+    expect(runStats.checkedBorderObjects, 'Border objects in RunDetail must be exactly 44').toBe(44);
+    expect(runStats.checkedBorderPairs, 'Border pairs in RunDetail must be exactly 55').toBe(55);
     expect(runStats.violations, `RunDetail violations:\n${runStats.violations.join('\n')}`).toEqual([]);
   });
 
@@ -9497,7 +9497,7 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
       root.render(
         <GitCommitModal
           files={sampleFiles}
-          parentCommit={{ commitId: '0123456789abcdef0123456789abcdef01234567', parentCommitId: null, author: 'Gemini', message: 'init', timestamp: '2026-10-06T00:00:00Z', stagedFiles: ['src/main.ts'], treeHash: 'tree_123' }}
+          snapshotSha256={"a".repeat(64)}
           onCommit={vi.fn()}
           onCancel={vi.fn()}
         />
@@ -9509,11 +9509,11 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
     expect(gitDialog.style.borderColor || gitDialog.style.border).toContain('var(--color-border-subtle)');
     expect(gitDialog.style.boxShadow).toBe('var(--shadow-lg)');
 
-    const authorInput = container.querySelector('[data-testid="commit-author-input"]') as HTMLInputElement;
+    const authorInput = container.querySelector('[data-testid="commit-snapshot-input"]') as HTMLInputElement;
     expect(authorInput.style.backgroundColor).toBe('var(--color-bg-canvas)');
     expect(authorInput.style.borderColor || authorInput.style.border).toContain('var(--color-border-subtle)');
 
-    const messageInput = container.querySelector('[data-testid="commit-message-input"]') as HTMLTextAreaElement;
+    const messageInput = container.querySelector('[data-testid="commit-base-input"]') as HTMLTextAreaElement;
     expect(messageInput.style.backgroundColor).toBe('var(--color-bg-canvas)');
     expect(messageInput.style.borderColor || messageInput.style.border).toContain('var(--color-border-subtle)');
 
@@ -10428,21 +10428,21 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
 
     const gitCommitStats = analyzeFile('features/editor/GitCommitModal.tsx');
     expect(gitCommitStats.violations, `GitCommitModal violations:\n${gitCommitStats.violations.join('\n')}`).toEqual([]);
-    expect(gitCommitStats.totalStyleAttrs, 'Total style attributes in GitCommitModal must be exactly 25').toBe(25);
+    expect(gitCommitStats.totalStyleAttrs, 'Total style attributes in GitCommitModal must be exactly 22').toBe(22);
     expect(gitCommitStats.checkedObjects, 'Explicit style objects in GitCommitModal must be exactly 4').toBe(4);
-    expect(gitCommitStats.checkedPairs, 'Evaluated pairs in GitCommitModal must be exactly 12').toBe(12);
-    expect(gitCommitStats.unboundColorObjects, 'Unbound color objects in GitCommitModal must be exactly 8').toBe(8);
-    expect(gitCommitStats.coveredColorObjects, 'Total covered color objects in GitCommitModal must be exactly 12').toBe(12);
+    expect(gitCommitStats.checkedPairs, 'Evaluated pairs in GitCommitModal must be exactly 10').toBe(10);
+    expect(gitCommitStats.unboundColorObjects, 'Unbound color objects in GitCommitModal must be exactly 6').toBe(6);
+    expect(gitCommitStats.coveredColorObjects, 'Total covered color objects in GitCommitModal must be exactly 10').toBe(10);
     expect(gitCommitStats.checkedBorderObjects, 'Border objects in GitCommitModal must be exactly 6').toBe(6);
     expect(gitCommitStats.checkedBorderPairs, 'Border pairs in GitCommitModal must be exactly 6').toBe(6);
 
     const monacoStats = analyzeFile('features/editor/MonacoWorkspaceEditor.tsx');
     expect(monacoStats.violations, `MonacoWorkspaceEditor violations:\n${monacoStats.violations.join('\n')}`).toEqual([]);
-    expect(monacoStats.totalStyleAttrs, 'Total style attributes in MonacoWorkspaceEditor must be exactly 69').toBe(69);
+    expect(monacoStats.totalStyleAttrs, 'Total style attributes in MonacoWorkspaceEditor must be exactly 68').toBe(68);
     expect(monacoStats.checkedObjects, 'Explicit style objects in MonacoWorkspaceEditor must be exactly 15').toBe(15);
-    expect(monacoStats.checkedPairs, 'Evaluated pairs in MonacoWorkspaceEditor must be exactly 42').toBe(42);
-    expect(monacoStats.unboundColorObjects, 'Unbound color objects in MonacoWorkspaceEditor must be exactly 26').toBe(26);
-    expect(monacoStats.coveredColorObjects, 'Total covered color objects in MonacoWorkspaceEditor must be exactly 41').toBe(41);
+    expect(monacoStats.checkedPairs, 'Evaluated pairs in MonacoWorkspaceEditor must be exactly 41').toBe(41);
+    expect(monacoStats.unboundColorObjects, 'Unbound color objects in MonacoWorkspaceEditor must be exactly 25').toBe(25);
+    expect(monacoStats.coveredColorObjects, 'Total covered color objects in MonacoWorkspaceEditor must be exactly 40').toBe(40);
     expect(monacoStats.checkedBorderObjects, 'Border objects in MonacoWorkspaceEditor must be exactly 21').toBe(21);
     expect(monacoStats.checkedBorderPairs, 'Border pairs in MonacoWorkspaceEditor must be exactly 22').toBe(22);
 

@@ -14,7 +14,7 @@ import { WorkspaceCreateModal } from '@/features/workspaces/WorkspaceCreateModal
 import { ProjectCreateModal } from '@/features/projects/ProjectCreateModal';
 import { ExecutionResultView } from '@/features/workspaces/ExecutionResultView';
 import { PlacementSimulator } from '@/features/placement/PlacementSimulator';
-import { MonacoWorkspaceEditor } from '@/features/editor/MonacoWorkspaceEditor';
+import { ConnectedWorkspaceEditor } from '@/features/editor/ConnectedWorkspaceEditor';
 import { DistributedRecoveryView } from '@/features/recovery/DistributedRecoveryView';
 import { AdminSecurityConsole } from '@/features/admin/AdminSecurityConsole';
 import { NaturalLanguageRunView } from '@/features/agent/NaturalLanguageRunView';
@@ -822,7 +822,7 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
     }
   };
 
-  const handleCancelRun = async (runId: string, _reason: string) => {
+  const handleCancelRun = async (runId: string) => {
     const currentSession = sessionRef.current;
     const currentScope = scopeRef.current;
     try {
@@ -1325,7 +1325,7 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
 
         {/* Tab 2.5: Development Workspace Editor (S06-FE · hidden in prod until real editor integration) */}
         {allowSimulation && activeTab === 'editor' && (
-          <MonacoWorkspaceEditor
+          <ConnectedWorkspaceEditor runId={selectedRunId || undefined}
             workspaceId={selectedWorkspaceId || ''}
             projectId={projectId}
           />

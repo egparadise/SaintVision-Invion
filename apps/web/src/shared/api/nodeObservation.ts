@@ -70,18 +70,22 @@ export const hasFreshHeartbeat = (node: NodeItem): boolean =>
   node.heartbeatAuthenticated === true && node.heartbeatAgeSeconds !== undefined &&
   node.heartbeatAgeSeconds <= HEARTBEAT_FRESH_SECONDS;
 
-/** Null means it cannot be told: the last read failed, is old, or came without the server's clock. */
+/**
+ * Null means it cannot be told: the last read failed, is old, or came without the server's clock.
+ * A Node that has never reported is simply not connected; it does not hide the others.
+ */
 export function countConnectedNodes(
   nodes: NodeItem[], read: { failed: boolean; at: Date | null }, now = Date.now(),
 ): { connected: number; total: number } | null {
   if (read.failed || !read.at || now - read.at.getTime() > NODE_LIST_MAX_AGE_MS ||
-      nodes.some((node) => node.heartbeatAgeSeconds === undefined)) return null;
+      nodes.some((node) => node.heartbeatAt !== '' && node.heartbeatAgeSeconds === undefined)) return null;
   return { connected: nodes.filter(hasFreshHeartbeat).length, total: nodes.length };
 }
 
 /** `current` is false when the list this Node came from no longer describes the present. */
 export function nodeReportText(node: NodeItem, current: boolean): string {
   const at = Number.isFinite(Date.parse(node.heartbeatAt)) ? new Date(node.heartbeatAt).toLocaleString('ko-KR') : '없음';
+  if (current && node.heartbeatAt === '') return '연결 안 됨 · 아직 상태를 보고한 적이 없음';
   if (!current || node.heartbeatAgeSeconds === undefined) return `지금 연결됐는지 확인할 수 없음 · 마지막으로 읽은 보고 시각 ${at}`;
   if (!node.heartbeatAuthenticated) return '연결 확인 안 됨 · 현재 인증서로 보낸 상태 보고가 없음';
   return `${hasFreshHeartbeat(node) ? '연결됨' : '연결 끊김'} · 마지막 인증된 상태 보고 ${at}`;
