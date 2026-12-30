@@ -28,6 +28,7 @@ TRACE_TARGET_NUMERATOR = 99
 TRACE_TARGET_DENOMINATOR = 100
 COMMIT = re.compile(r"[0-9a-f]{40}\Z")
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
+TRACE_ID = re.compile(r"[0-9a-f]{32}\Z")
 DEVICE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
 TIMESTAMP = re.compile(
     r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})\Z"
@@ -574,6 +575,9 @@ def _evidence_metric(targets: list[dict[str, Any]], records: list[dict[str, Any]
     counts = _counts(len(targets))
     successful_denominator = 0
     successful_completed = 0
+    decision_evidence_count = 0
+    before_execution_decision_count = 0
+    execution_outcomes = {"succeeded": 0, "failed": 0, "cancelled": 0, "otherOrUnknown": 0}
     if records is not None:
         grouped = _group(records, "eventId", "evidence")
         by_id = {target["eventId"]: target for target in targets}
@@ -598,7 +602,10 @@ def _evidence_metric(targets: list[dict[str, Any]], records: list[dict[str, Any]
             _bind_record(record, target, registered)
             status = record.get("status")
             _require(status in {"stored", "failed", "timeout"}, "invalid evidence status")
-            successful = record.get("runState") == "succeeded"
+            decision = record.get("evidenceDecision")
+            _require(decision is None or (isinstance(decision, str) and decision.strip()),
+                     "evidenceDecision must be nonempty text or null")
+            successful = decision is None and record.get("runState") == "succeeded"
             successful_denominator += int(successful)
             if status == "failed":
                 counts["failures"] += 1
@@ -619,6 +626,13 @@ def _evidence_metric(targets: list[dict[str, Any]], records: list[dict[str, Any]
                 continue
             counts["completed"] += 1
             successful_completed += int(successful)
+            if decision is not None:
+                decision_evidence_count += 1
+                before_execution_decision_count += int(decision.startswith("before-execution."))
+            else:
+                run_state = record.get("runState")
+                outcome = run_state if run_state in {"succeeded", "failed", "cancelled"} else "otherOrUnknown"
+                execution_outcomes[outcome] += 1
     denominator = counts["denominator"]
     rate = counts["completed"] / denominator if denominator and records is not None else None
     successful_rate = successful_completed / successful_denominator if successful_denominator else None
@@ -629,6 +643,14 @@ def _evidence_metric(targets: list[dict[str, Any]], records: list[dict[str, Any]
         "ledgerPresent": records is not None, "target": {"recordedRate": EVIDENCE_TARGET},
         "counts": counts, "recordedRate": rate,
         "recordedRatio": {"numerator": counts["completed"], "denominator": denominator},
+        "decisionEvidenceCount": decision_evidence_count,
+        "beforeExecutionDecisionCount": before_execution_decision_count,
+        "executionOutcomeCounts": execution_outcomes,
+        "evidenceDecisionSemantics": {
+            "field": "evidenceDecision",
+            "absentMeans": "0072_EXECUTION_RESULT_EVIDENCE",
+            "decisionEvidenceExcludedFromExecutionOutcomes": True,
+        },
         "successfulExecutionReference": {
             "recordedRate": successful_rate,
             "recordedRatio": {"numerator": successful_completed, "denominator": successful_denominator},
@@ -658,6 +680,10 @@ def _trace_metric(targets: list[dict[str, Any]], records: list[dict[str, Any]] |
             grouped.setdefault(pair, []).append(record)
         for target in targets:
             problems = set()
+            trace_id = target["traceId"]
+            if TRACE_ID.fullmatch(trace_id) is None or trace_id == "0" * 32:
+                counts["missing"] += 1
+                continue
             if not target["requiredSegments"] or any(
                 not segment.strip() for segment in target["requiredSegments"]
             ):

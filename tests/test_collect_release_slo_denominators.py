@@ -50,7 +50,7 @@ def registration() -> dict:
                  "occurredAt": at(40)},
             ],
             "traces": [
-                {"traceId": "trace-1", "tenantId": "tenant-a", "route": "/v1/runs",
+                {"traceId": "a" * 32, "tenantId": "tenant-a", "route": "/v1/runs",
                  "startedAt": at(50), "requiredSegments": ["accepted", "stopped", "released"]},
             ],
         },
@@ -104,7 +104,7 @@ def observations() -> dict:
              evidence_targets[1], registered, "pc4"),
     ]
     traces = [
-        bind({"traceId": "trace-1", "spanId": f"span-{index}", "segment": segment, "status": "complete",
+        bind({"traceId": "a" * 32, "spanId": f"span-{index}", "segment": segment, "status": "complete",
               "startedAt": at(50 + index * 2), "endedAt": at(51 + index * 2)}, trace_target, registered)
         for index, segment in enumerate(trace_target["requiredSegments"])
     ]
@@ -393,7 +393,7 @@ def test_trace_anomalies_and_empty_segments_have_separate_counts() -> None:
         {"segment": "clock", "status": "complete", "startedAt": at(52), "endedAt": at(51)},
     ]
     observed["ledgers"]["trace"]["records"] = [
-        bind({"traceId": "trace-1", "spanId": f"span-{index}", **record}, target, registered)
+        bind({"traceId": "a" * 32, "spanId": f"span-{index}", **record}, target, registered)
         for index, record in enumerate(raw)
     ]
     metric = collector.collect(registered, observed)["metrics"]["trace"]
@@ -682,7 +682,7 @@ def trace_run_population(incomplete_runs: int) -> dict:
     targets = []
     records = []
     for index in range(100):
-        target = {"traceId": f"trace-{index}", "tenantId": "tenant-a", "route": "/v1/runs",
+        target = {"traceId": f"{index + 1:032x}", "tenantId": "tenant-a", "route": "/v1/runs",
                   "startedAt": at(50), "requiredSegments": ["accepted", "released"]}
         targets.append(target)
         if index < 100 - incomplete_runs:
@@ -959,3 +959,48 @@ def test_cancellation_window_may_finish_before_evidence_window() -> None:
     evidence["scope"]["arrivalDeadline"] = at(1860)
     result = collector.combine_window_results([evidence, cancellation])
     assert result["status"] == "MEETS_TARGET"
+
+
+@pytest.mark.parametrize("trace_id,completed,missing", [
+    ("0" * 32, 0, 1), ("short", 0, 1), ("1" * 32, 1, 0),
+])
+def test_trace_id_must_be_nonzero_lowercase_hex(trace_id, completed, missing) -> None:
+    registered = registration()
+    observed = observations()
+    registered["targets"]["traces"][0]["traceId"] = trace_id
+    observed["ledgers"]["occurrence"]["records"] = occurrence_rows(registered)
+    for record in observed["ledgers"]["trace"]["records"]:
+        record["traceId"] = trace_id
+    metric = collector.collect(registered, observed)["metrics"]["trace"]
+    assert metric["counts"]["denominator"] == 1
+    assert metric["counts"]["completed"] == completed
+    assert metric["counts"]["missing"] == missing
+    assert metric["meetsTarget"] is (completed == 1)
+
+
+def test_decision_evidence_is_stored_but_not_an_execution_outcome() -> None:
+    observed = observations()
+    decision, execution = observed["ledgers"]["evidence"]["records"]
+    decision.update(evidenceDecision="before-execution.start-authority-lost", runState="failed")
+    execution.update(evidenceDecision=None, runState="succeeded")
+    metric = collector.collect(registration(), observed)["metrics"]["evidence"]
+    assert metric["recordedRate"] == 1
+    assert metric["decisionEvidenceCount"] == 1
+    assert metric["beforeExecutionDecisionCount"] == 1
+    assert metric["executionOutcomeCounts"] == {
+        "succeeded": 1, "failed": 0, "cancelled": 0, "otherOrUnknown": 0,
+    }
+    assert metric["successfulExecutionReference"]["recordedRatio"] == {"numerator": 1, "denominator": 1}
+
+
+def test_0072_absence_is_explicit_and_invalid_decision_is_rejected() -> None:
+    metric = evaluate()["metrics"]["evidence"]
+    assert metric["decisionEvidenceCount"] == 0
+    assert metric["evidenceDecisionSemantics"] == {
+        "field": "evidenceDecision", "absentMeans": "0072_EXECUTION_RESULT_EVIDENCE",
+        "decisionEvidenceExcludedFromExecutionOutcomes": True,
+    }
+    observed = observations()
+    observed["ledgers"]["evidence"]["records"][0]["evidenceDecision"] = []
+    with pytest.raises(collector.InputError, match="evidenceDecision"):
+        collector.collect(registration(), observed)
