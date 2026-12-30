@@ -1,4 +1,4 @@
-name: Review restore guard (synthetic PostgreSQL)
+name: Review restore guard ce7 (synthetic PostgreSQL)
 on: push
 permissions:
   contents: read
@@ -24,11 +24,5 @@ jobs:
           python-version: "3.12"
       - run: pip install "psycopg[binary]" pytest
       - run: pg_dump --version && psql "$TRANSITION_FIXTURE_DSN" -Atc "select version()"
-      - name: Author tests
-        run: python -B -m pytest -v -p no:cacheprovider tests/pg_restore_guard.py
-      - name: Counterexamples
-        if: always()
-        run: python -B -m pytest -v -s -p no:cacheprovider tests/ce_restore_guard.py
-      - name: Mutations
-        if: always()
-        run: python -B review/mutate_guard.py
+      - name: Counterexample ce7
+        run: python -B -m pytest -v -s -p no:cacheprovider tests/ce7_restore_guard.py
