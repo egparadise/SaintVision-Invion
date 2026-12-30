@@ -1,14 +1,14 @@
-# Core에서 건너뛴 시험 95건
+# Core에서 건너뛴 시험 96건
 
 실행 52833885783(커밋 `710fb5c0`, 통과 11283건, 실패 0건)의 네 묶음이 건너뛴 시험을 이유별로 나눈
-것입니다. 건너뛴 시험은 통과가 아닙니다. 같은 이름의 시험이 다른 필수 작업에서 통과해야만 확인한 것으로
+것에, 그 뒤 추가된 운영자 화면 시험 1건을 더했습니다. 건너뛴 시험은 통과가 아닙니다. 같은 이름의 시험이 다른 필수 작업에서 통과해야만 확인한 것으로
 봅니다. `tools/collect_release_verdict.py`가 최종 SHA마다 이름으로 대조하고, 어디서도 통과하지 않은
 시험이 하나라도 있으면 첫 줄을 실패로 판정합니다.
 
-앞서 76건으로 적었던 목록에서 22건이 늘고 3건이 줄었습니다. 늘어난 것은 모두 화면 시험이며
+앞서 76건으로 적었던 목록에서 23건이 늘고 3건이 줄었습니다. 늘어난 것은 모두 화면 시험이며
 `product-browser.yml`의 필수 작업에서 돕니다. 줄어든 3건은 아래 "없앤 것"에 적었습니다.
 
-## 다른 필수 작업에서 도는 것 91건
+## 다른 필수 작업에서 도는 것 92건
 
 | 건수 | 시험 파일 | 건너뛴 이유 | 도는 작업 | 통과를 확인한 실행 |
 |---:|---|---|---|---|
@@ -18,7 +18,7 @@
 | 13 | `test_live_renewal.py` 9, `test_live_renewal_load.py` 4 | 버려도 되는 Linux 전용 | `long-run-node.yml` | 이름으로, 6647dac7 |
 | 1 | `test_placement_benchmark.py` | 부하 도구로만 실행 | `s05-legacy-staircase.yml` | 이름으로, 6647dac7 |
 | 1 | `test_portal_login_journey_harness.py` | Linux 인증서 도구와 브라우저 필요 | `portal-login-harness.yml` | 이름으로, 889a4187 (52830879394) |
-| 3 | `test_admin_containment_browser.py` | 브라우저 전용 | `product-browser.yml`의 operator-console-browser | 이름으로, 889a4187 (52830879427) |
+| 4 | `test_admin_containment_browser.py` | 브라우저 전용 | `product-browser.yml`의 operator-console-browser | 3건은 이름으로, 889a4187 (52830879427). 네 번째(운영자 권한 부여)는 그 뒤에 추가돼 아직 없음 |
 | 3 | `test_long_run_browser.py` | 브라우저 전용 | `product-browser.yml`의 long-run-browser | 이름으로, 889a4187 |
 | 7 | `test_ui_gaps_browser.py` | 브라우저 전용 | `product-browser.yml`의 production-bundle-browser | 이름으로, 889a4187 |
 | 7 | `test_start_browser.py` | 브라우저 전용 | `product-browser.yml`의 start-button-browser | 이름으로, 889a4187 |
