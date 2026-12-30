@@ -49,7 +49,11 @@ def main():
         (shim/"gpg").chmod(0o700)
         entry=r/("entry-"+case);entry.write_text("#!/bin/bash\necho $$ > "+str(out/"pid")+"\nexec unshare --mount --propagation private python3 -B "+sh(pkg/"backup.py",cfg)+"\n");entry.chmod(0o700)
         cmd="export PYTHONPATH="+str(trace)+"; export PATH="+str(shim)+":$PATH; "+sh(entry)+" >"+str(out/"log")+" 2>&1; echo $? >"+str(out/"rc")
-        command("tmux","new-session","-d","-s","fixture-"+case,cmd)
+        launcher=r/("launch-"+case)
+        launcher.write_text("#!/bin/bash\nset +e\n"+cmd+"\n")
+        launcher.chmod(0o700)
+        command("tmux","new-session","-d","-s","fixture-"+case,"exec /bin/bash "+sh(launcher))
+
         try:
             if case=="normal":
                 wait(lambda:(out/"rc").exists());assert (out/"rc").read_text().strip()=="0"
@@ -68,13 +72,14 @@ def main():
             assert command("docker","inspect","-f","{{.State.Running}}",cid)=="true"
             print("PASS",case,"rc="+(out/"rc").read_text().strip(),"published="+str(len(archives)),flush=True)
         finally:
+            print("fixture",case,"files",sorted(p.name for p in out.rglob("*")),flush=True)
             if (out/"log").exists():print((out/"log").read_text()[-700:],flush=True)
     # Real kernel namespace and tmpfs, no external interfaces or host mounts altered.
     child="import tempfile,pathlib,restore; p=pathlib.Path(tempfile.mkdtemp()); cm=restore.ram_space(p); d=cm.__enter__(); (d/'synthetic').write_bytes(bytes(1024)); cm.__exit__(None,None,None); assert not d.exists(); p.rmdir(); print('PASS isolated tmpfs unmounted')"
     command("unshare","--net","--mount","--propagation","private","python3","-B","-c",child,cwd=pkg)
     print("PASS isolated tmpfs unmounted",flush=True)
 if __name__=="__main__":
-    main()
     import runpy
     runpy.run_path(str(pkg/"ci_restore.py"),run_name="__main__")
+    main()
 
