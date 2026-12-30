@@ -1,0 +1,18 @@
+name: Isolated recovery fixture
+on: [push]
+permissions:
+  contents: read
+jobs:
+  recovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare disposable Linux host
+        run: |
+          sudo swapoff -a
+          command -v tmux && command -v lsof || { sudo apt-get update -qq && sudo apt-get install -y tmux lsof; }
+      - name: Exercise recovery and tmpfs
+        run: sudo env GITHUB_ACTIONS=true python3 -B ci_linux.py
