@@ -142,7 +142,7 @@ def record_model_deployment(
     version: str,
     payload: schemas.ModelDeploymentRequest,
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_write_session),
+    session: Session = Depends(get_write_session, scope="function"),
     settings: Settings = Depends(get_settings),
     now: dt.datetime = Depends(get_now),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),

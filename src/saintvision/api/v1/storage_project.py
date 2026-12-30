@@ -199,7 +199,7 @@ def catalogue_project_location(
     project_id: str,
     payload: schemas.ProjectDataLocationRequest,
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_write_session),
+    session: Session = Depends(get_write_session, scope="function"),
     settings: Settings = Depends(get_settings),
     now: dt.datetime = Depends(get_now),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
@@ -329,7 +329,7 @@ def catalogue_project_location(
 def list_project_locations(
     project_id: str,
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
     settings: Settings = Depends(get_settings),
     kind: str | None = Query(default=None),
     ready_only: bool = Query(default=False, alias="readyOnly"),
@@ -361,7 +361,7 @@ def resolve_project_location(
     project_id: str,
     uri: str = Query(min_length=1, max_length=2048),
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ) -> dict:
     """Resolve one ``inv://`` URI **within this project**; grants no byte access."""
     try:
@@ -391,7 +391,7 @@ def project_replica_status(
     project_id: str,
     uri: str = Query(min_length=1, max_length=2048),
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ) -> dict:
     """Recorded replica states for a location of this project.
 
@@ -435,7 +435,7 @@ def project_replica_repair_plan(
     replica_factor: int = Query(default=None, ge=1, le=16, alias="replicaFactor"),
     limit: int = Query(default=50, ge=1, le=REPAIR_PLAN_MAX),
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
     now: dt.datetime = Depends(get_now),
 ) -> dict:
     """Which of this project's locations are short of ready copies, and from where.
