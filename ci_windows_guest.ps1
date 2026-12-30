@@ -18,8 +18,18 @@ $ErrorActionPreference='Stop'
 foreach($name in 'SaintVisionIdP','SaintVisionIdPGateway'){
     New-Service -Name $name -BinaryPathName "$env:SystemRoot\System32\cmd.exe" -StartupType Disabled | Out-Null
 }
-New-NetFirewallRule -Name SaintVisionIdP-Isolation -DisplayName FixtureBlock -Action Block -Direction Inbound -Protocol TCP -LocalPort 443 | Out-Null
-New-NetFirewallRule -Name SaintVisionIdP-LAN443 -DisplayName FixtureAllow -Action Allow -Direction Inbound -Enabled False -Protocol TCP -LocalPort 443 | Out-Null
+try{
+    foreach($n in 'BFE','MpsSvc'){
+        $service=Get-Service $n -ErrorAction Stop
+        if($service.Status -ne 'Running'){Set-Service $n -StartupType Manual;Start-Service $n}
+    }
+    New-NetFirewallRule -Name SaintVisionIdP-Isolation -DisplayName FixtureBlock -Action Block -Direction Inbound -Protocol TCP -LocalPort 443 | Out-Null
+    New-NetFirewallRule -Name SaintVisionIdP-LAN443 -DisplayName FixtureAllow -Action Allow -Direction Inbound -Enabled False -Protocol TCP -LocalPort 443 | Out-Null
+    [IO.File]::WriteAllText('C:\mode','full')
+}catch{
+    [IO.File]::WriteAllText('C:\mode','scm')
+    Write-Output 'GUEST_FIREWALL_UNAVAILABLE; measuring SCM and kernel boot separately'
+}
 '@ | Set-Content $temp -Encoding ascii
     foreach($pair in @(@($temp,'C:\setup.ps1'),@("$PSScriptRoot\verify-windows-boot.ps1",'C:\boot.ps1'))){
         $payload=[Convert]::ToBase64String([IO.File]::ReadAllBytes($pair[0]))
@@ -28,9 +38,30 @@ New-NetFirewallRule -Name SaintVisionIdP-LAN443 -DisplayName FixtureAllow -Actio
         Native @('exec',$n,'powershell','-NoProfile','-EncodedCommand',$encoded)
     }
     Native @('exec',$n,'powershell','-ExecutionPolicy','Bypass','-File','C:\setup.ps1')
-    Native @('exec',$n,'powershell','-ExecutionPolicy','Bypass','-File','C:\boot.ps1','Before','C:\boot.json')
+    $mode=(& docker.exe exec $n cmd /c type C:\mode) -join ''
+    if($LASTEXITCODE -ne 0 -or $mode -notin 'full','scm'){throw 'Guest feature state unknown'}
+    function GuestFacts {
+        $probe=@'
+$ErrorActionPreference='Stop'
+$boot=(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime().Ticks
+foreach($name in 'SaintVisionIdP','SaintVisionIdPGateway'){
+    $s=Get-CimInstance Win32_Service -Filter "Name='$name'"
+    if(!$s -or $s.State -ne 'Stopped' -or $s.StartMode -ne 'Disabled' -or $s.ProcessId -ne 0){throw 'Service fence lost'}
+}
+"$boot"
+'@
+        $code=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($probe))
+        $result=(& docker.exe exec $n powershell -NoProfile -EncodedCommand $code) -join ''
+        if($LASTEXITCODE -ne 0 -or $result -notmatch '^[0-9]+$'){throw 'Guest SCM or boot unknown'}
+        return $result
+    }
+    $before=GuestFacts
+    if($mode -eq 'full'){Native @('exec',$n,'powershell','-ExecutionPolicy','Bypass','-File','C:\boot.ps1','Before','C:\boot.json')}
     Native @('stop','-t','5',$n)
     Native @('start',$n)
-    Native @('exec',$n,'powershell','-ExecutionPolicy','Bypass','-File','C:\boot.ps1','After','C:\boot.json')
+    $after=GuestFacts
+    if($before -eq $after){throw 'Distinct Windows kernel boot not established'}
+    if($mode -eq 'full'){Native @('exec',$n,'powershell','-ExecutionPolicy','Bypass','-File','C:\boot.ps1','After','C:\boot.json')}
+    Write-Output "WINDOWS_DISTINCT_KERNEL_BOOTS_DISABLED_STOPPED_PID_ZERO firewall=$mode"
 }finally{Native @('rm','-f',$n)}
 
