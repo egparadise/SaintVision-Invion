@@ -1,13 +1,11 @@
-"""Control Plane share of the load targets: 50 executions on 4 Nodes (ADR-101, tests 16-18).
-
-PostgreSQL, the worker loop and its thread counts are real.  Nodes are doubles that answer
-after 20 ms and need one second to stop an execution, so the figures bound the Control
-Plane only.  They are not the acceptance result; that needs real Nodes and containers.
-"""
+"""Control Plane and PostgreSQL load measurements; Node doubles are not acceptance evidence."""
 
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
+from datetime import datetime
 import json
 import os
+from pathlib import Path
 from threading import Event, Timer
 from time import monotonic, sleep
 from types import SimpleNamespace
@@ -23,15 +21,28 @@ from test_approvals import approval, challenge, count, decide, dispatch, request
 from test_dispatch_queue import queued
 from test_long_runs_real_pg import Node, long, own, prolong  # noqa: F401
 from test_tool_admission import gateway  # noqa: F401
+from tools.long_run_load import renewal_summary
 
 pytestmark = pytest.mark.postgres
 TOTAL, NODES, LATENCY, STOP = 50, 4, 0.02, 1.0
 
 
 class SlowNode(Node):
+    def __init__(self):
+        super().__init__()
+        self.renewal_observations = []
+
     def _enter(self, name, contract, value):
         sleep(LATENCY)
         super()._enter(name, contract, value)
+
+    def long_renew(self, channel, items):
+        began = monotonic()
+        result = super().long_renew(channel, items)
+        self.renewal_observations.append({
+            "began": began, "ended": monotonic(), "items": deepcopy(result["items"]),
+        })
+        return result
 
     def long_cancel(self, channel, value):
         self._enter("cancel", "NodeCancelRequestV2", value)
@@ -82,31 +93,107 @@ def start(a, node, number):
     assert a.worker.once(a.e.tenant, command_id=command) == "progress"
     own(a, "UPDATE inv.execution_deliveries SET next_attempt_at=clock_timestamp() WHERE phase='uncertain'")
     assert a.worker.once(a.e.tenant, command_id=command) == "progress"
-    # The fixture approves 30 seconds; a job that reached its total has nothing to renew.
     prolong(b)
     return b
 
 
 def percentile(values, share):
-    return round(sorted(values)[max(0, int(len(values) * share + 0.999) - 1)], 2)
+    if not values:
+        return None
+    return sorted(values)[max(0, int(len(values) * share + 0.999) - 1)]
+
+
+def database_metrics(a):
+    with a.e.db.transaction(a.e.tenant) as conn:
+        activity = conn.execute(
+            "SELECT count(*) AS total,count(*) FILTER (WHERE state='active') AS active "
+            "FROM pg_catalog.pg_stat_activity WHERE datname=current_database()"
+        ).fetchone()
+        database = conn.execute(
+            "SELECT xact_commit,xact_rollback,blks_read,blks_hit FROM pg_catalog.pg_stat_database "
+            "WHERE datname=current_database()"
+        ).fetchone()
+    return {
+        "connections": activity["total"], "activeConnections": activity["active"],
+        "xactCommit": database["xact_commit"], "xactRollback": database["xact_rollback"],
+        "blocksRead": database["blks_read"], "blocksHit": database["blks_hit"],
+    }
+
+
+def publish(figures, name):
+    figures = {
+        "schemaVersion": "long-run-control-plane-load:1", "dataClass": "synthetic",
+        "measurementScope": "CONTROL_PLANE_POSTGRES_WITH_NODE_DOUBLE", "realNode": False,
+        "fiveNodeLoadTest": False, "operationalAcceptance": False, **figures,
+    }
+    print("LOAD " + json.dumps(figures))
+    output = os.getenv("LONG_RUN_LOAD_REPORT")
+    if output:
+        path = Path(output)
+        path = path.with_name(path.stem + "-" + name + path.suffix)
+        path.write_text(json.dumps(figures, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    if os.getenv("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+            summary.write("`" + json.dumps(figures) + "`\n\n")
+
+
+def install_node(a):
+    a.fake = a.delivery.client = a.delivery.long_runs.client = SlowNode()
+    a.renewer.close()
+    a.renewer = RenewalWorker(a.e.db, a.fake, a.delivery.channels, a.authority)
+
+
+def test_thirteen_concurrent_renewals_on_one_node(long):  # noqa: F811
+    a = long
+    install_node(a)
+    node = add_node(a)
+    jobs = []
+    for number in range(13):
+        own(a, "UPDATE inv.nodes SET heartbeat_at=clock_timestamp()")
+        [s.result() for s in a.renewer.sweep(a.e.tenant)]
+        jobs.append(start(a, node, number))
+    assert len(a.fake.runs) == 13 and {r["state"] for r in a.fake.runs.values()} == {"running"}
+    own(a, "UPDATE inv.execution_sessions SET next_renew_at=clock_timestamp()")
+    before = database_metrics(a)
+    began = monotonic()
+    sends = a.renewer.sweep(a.e.tenant)
+    committed = monotonic() - began
+    confirmed = sum(s.result(timeout=30) for s in sends)
+    renewed = monotonic() - began
+    after = database_metrics(a)
+    observation = a.fake.renewal_observations[-1]
+    samples = [{
+        "commandId": ack["commandId"], "sequence": ack["sequence"],
+        "runningAt": observation["began"], "startedAt": observation["began"],
+        "acceptedAt": observation["ended"] if ack["result"] == "accepted" else None,
+        "result": ack["result"],
+    } for ack in observation["items"]]
+    measured = renewal_summary(samples)
+    publish({
+        "status": measured["status"], "controlLanes": 8, "executions": 13, "nodes": 1,
+        "renewalCommitSeconds": committed, "renewalConfirmedSeconds": renewed,
+        "renewalsConfirmed": confirmed, "maxRenewalRoundTripSeconds": measured["maxRoundTripSeconds"],
+        "p95RenewalRoundTripSeconds": measured["p95RoundTripSeconds"],
+        "maxRenewalIntervalSeconds": measured["maxRenewalIntervalSeconds"],
+        "databaseBefore": before, "databaseAfter": after,
+    }, "renewal-13")
+    assert confirmed == 13 and len(jobs) == 13
+    assert len(a.fake.starts) == count(a, "execution_attempts") == 13
 
 
 @pytest.mark.parametrize("lanes", [5, 16])
 def test_fifty_renewals_and_fifty_cancellations(long, lanes):  # noqa: F811
     a = long
-    a.fake = a.delivery.client = a.delivery.long_runs.client = SlowNode()
-    a.renewer.close()
-    a.renewer = RenewalWorker(a.e.db, a.fake, a.delivery.channels, a.authority)
+    install_node(a)
     nodes = [add_node(a) for _ in range(NODES)]
     jobs = []
     for number in range(TOTAL):
         own(a, "UPDATE inv.nodes SET heartbeat_at=clock_timestamp()")
-        # The renewal thread of a real worker keeps the earlier ones alive meanwhile.
         [s.result() for s in a.renewer.sweep(a.e.tenant)]
         jobs.append(start(a, nodes[number % NODES], number))
     assert {r["state"] for r in a.fake.runs.values()} == {"running"} and len(a.fake.runs) == TOTAL
-    # All due at once: the worst case for one sweep.
     own(a, "UPDATE inv.execution_sessions SET next_renew_at=clock_timestamp()")
+    before = database_metrics(a)
     began = monotonic()
     sends = a.renewer.sweep(a.e.tenant)
     committed = monotonic() - began
@@ -141,15 +228,30 @@ def test_fifty_renewals_and_fifty_cancellations(long, lanes):  # noqa: F811
                 break
             sleep(0.1)
         stop.set()
+    with a.e.db.transaction(a.e.tenant) as conn:
+        receipt_rows = conn.execute(
+            """SELECT c.run_id,r.envelope->>'finishedAt' AS t FROM inv.node_stop_receipts r
+            JOIN inv.tool_claims c ON c.command_id=r.command_id"""
+        ).fetchall()
+    after = database_metrics(a)
     waits = [(r["t"] - accepted[r["run_id"]]).total_seconds() for r in rows if r["run_id"] in accepted]
-    figures = {"controlLanes": lanes, "executions": TOTAL, "nodes": NODES, "renewalCommitSeconds": round(committed, 2),
-               "renewalConfirmedSeconds": round(renewed, 2), "renewalsConfirmed": confirmed,
-               "cancelToLeaseReturnP50": percentile(waits, 0.5), "cancelToLeaseReturnP95": percentile(waits, 0.95),
-               "cancelToLeaseReturnMax": percentile(waits, 1), "leasesNotReturned": TOTAL - len(waits),
-               "nodeStopSeconds": STOP}
-    print("LOAD " + json.dumps(figures))
-    if os.getenv("GITHUB_STEP_SUMMARY"):
-        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
-            summary.write("`" + json.dumps(figures) + "`\n\n")
-    assert confirmed == TOTAL and len(waits) == TOTAL
+    stops = {
+        r["run_id"]: (datetime.fromisoformat(r["t"]) - accepted[r["run_id"]]).total_seconds()
+        for r in receipt_rows if r["run_id"] in accepted
+    }
+    stop_waits = list(stops.values())
+    complete = len(waits) == TOTAL and len(stop_waits) == TOTAL
+    all_within = complete and max(stop_waits) <= 10 and max(waits) <= 10
+    publish({
+        "status": "MEETS_TARGET" if all_within else "BELOW_TARGET", "controlLanes": lanes,
+        "executions": TOTAL, "nodes": NODES, "renewalCommitSeconds": committed,
+        "renewalConfirmedSeconds": renewed, "renewalsConfirmed": confirmed,
+        "cancelToStopP50": percentile(stop_waits, 0.5), "cancelToStopP95": percentile(stop_waits, 0.95),
+        "cancelToStopMax": percentile(stop_waits, 1), "stopsNotReceived": TOTAL - len(stop_waits),
+        "cancelToLeaseReturnP50": percentile(waits, 0.5), "cancelToLeaseReturnP95": percentile(waits, 0.95),
+        "cancelToLeaseReturnMax": percentile(waits, 1), "leasesNotReturned": TOTAL - len(waits),
+        "allWithin10Seconds": all_within, "nodeStopSeconds": STOP,
+        "databaseBefore": before, "databaseAfter": after,
+    }, f"cancel-50-lanes-{lanes}")
+    assert confirmed == TOTAL and len(waits) == TOTAL and len(stop_waits) == TOTAL
     assert len(a.fake.starts) == count(a, "execution_attempts") == count(a, "node_stop_receipts") == TOTAL
