@@ -13,12 +13,163 @@ def admission_closed(conn, tenant, node):
         "SELECT pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtextextended(%s,0))",
         (f"inv.node-renewal:{tenant}:{node}",),
     )
-    return conn.execute(
-        "SELECT 1 FROM inv.node_renewal_fences WHERE tenant_id=%s AND node_id=%s "
-        "AND phase IN ('waiting','restarting')", (tenant, node),
-    ).fetchone() is not None
+    return (
+        conn.execute(
+            "SELECT 1 FROM inv.node_renewal_fences WHERE tenant_id=%s AND node_id=%s "
+            "AND phase IN ('waiting','restarting','isolated')",
+            (tenant, node),
+        ).fetchone()
+        is not None
+    )
 
 
 def require_open(conn, tenant, node):
     if admission_closed(conn, tenant, node):
-        raise DomainError("RES-0006", "Regular renewal has paused admission on this Node", 409, retryable=True)
+        raise DomainError(
+            "RES-0006", "Regular renewal has paused admission on this Node", 409, retryable=True
+        )
+
+
+class Renewal:
+    """The CP verifier takes the worker role only for the scoped write."""
+
+    def __init__(self, db, node, attempt, batch, publication):
+        self.db, self.node = db, node
+        self.key = (attempt, node.tenant_id, node.node_id, db.recovery_epoch, batch, publication)
+
+    def _scope(self, c):
+        c.execute("SET LOCAL ROLE inv_renewal_worker")
+        row = c.execute(
+            """SELECT s.*,f.phase,f.reason,f.held_at,f.wait_until,f.restart_at,f.ended_at,f.actor,
+            clock_timestamp() >= f.wait_until AS overdue
+            FROM inv.node_renewal_scopes s LEFT JOIN inv.node_renewal_fences f USING(attempt_id)
+            WHERE (s.attempt_id,s.tenant_id,s.node_id,s.epoch,s.batch_sha256,s.publication)=(%s,%s,%s,%s,%s,%s)""",
+            self.key,
+        ).fetchone()
+        if not row:
+            raise ValueError("renewal scope unavailable")
+        return row
+
+    def status(self):
+        with self.db.transaction(self.node.tenant_id) as c:
+            return self._scope(c)
+
+    def hold(self, seconds=60):
+        with self.db.transaction(self.node.tenant_id) as c:
+            s = self._scope(c)
+            if s["phase"] is None:
+                c.execute(
+                    """INSERT INTO inv.node_renewal_fences(attempt_id,tenant_id,node_id,wait_until)
+                    VALUES (%s,%s,%s,clock_timestamp()+%s*interval '1 second')""",
+                    (*self.key[:3], seconds),
+                )
+            return self._scope(c)["phase"]
+
+    def _advance(self, c, phase, kind=None, digest=None, heartbeat=None):
+        if kind:
+            c.execute(
+                """INSERT INTO inv.node_renewal_checks(attempt_id,kind,floor_sha256,heartbeat_at)
+                       VALUES (%s,%s,%s,%s)""",
+                (self.key[0], kind, digest, heartbeat),
+            )
+        c.execute("SET LOCAL ROLE inv_renewal_worker")
+        if (
+            c.execute(
+                """UPDATE inv.node_renewal_fences SET phase=%s,floor_sha256=%s,heartbeat_at=%s
+                      WHERE attempt_id=%s""",
+                (phase, digest, heartbeat, self.key[0]),
+            ).rowcount
+            != 1
+        ):
+            raise ValueError("renewal transition lost")
+        return phase
+
+    def begin_restart(self):
+        from .containment import require_idle_node
+
+        with self.db.transaction(self.node.tenant_id) as c:
+            s = self._scope(c)
+            if s["phase"] != "waiting":
+                raise ValueError("renewal is not waiting")
+            if s["overdue"]:
+                return self._advance(c, "abandoned")
+            c.execute("RESET ROLE")
+            require_idle_node(c, self.node.node_id, statuses=("online", "draining"))
+            return self._advance(c, "restarting", "idle")
+
+    def publish(self, restart, seconds=60):
+        import time
+
+        if self.hold(seconds) != "waiting":
+            raise ValueError("inspect the existing renewal before recovery")
+        while True:
+            try:
+                phase = self.begin_restart()
+                break
+            except DomainError as exc:
+                if exc.code != "LEASE-0003":
+                    raise
+                time.sleep(0.2)
+        if phase == "restarting":
+            restart(*self.key)
+        return phase
+
+    def handoff(self):
+        with self.db.transaction(self.node.tenant_id) as c:
+            if self._scope(c)["phase"] != "restarting":
+                raise ValueError("no interrupted restart")
+            c.execute("RESET ROLE")
+            if not c.execute(
+                "SELECT 1 FROM inv.nodes WHERE node_id=%s AND status='quarantined' FOR UPDATE",
+                (self.node.node_id,),
+            ).fetchone():
+                raise ValueError("formal quarantine required")
+            return self._advance(c, "isolated", "quarantine")
+
+    def verify(self, observe_floor, certificate, client):
+        import secrets
+        from deploy.lan.peer_policy_phase import verify_floor
+        from .observation import NodeObservation
+        from .node_channels import assert_channel
+
+        s = self.status()
+        if s["phase"] != "restarting":
+            raise ValueError("no restart to verify")
+        nonce = secrets.token_hex(32)
+        floor = verify_floor(
+            observe_floor(nonce),
+            certificate,
+            dict(
+                tenantId=self.node.tenant_id, nodeId=self.node.node_id, epoch=self.db.recovery_epoch
+            ),
+            nonce=nonce,
+        )
+        if (
+            floor["certificateDER_SHA256"],
+            floor["peerPolicyVersion"],
+            floor["peerPolicySHA256"],
+        ) != (s["certificate_sha256"], s["policy_version"], s["policy_sha256"]):
+            raise ValueError("unexpected renewal floor")
+        observer = NodeObservation(self.db, client)
+        proof, request = observer.begin(self.node)
+        if (proof.version, proof.certificate_sha256) != (
+            s["channel_version"],
+            s["certificate_sha256"],
+        ):
+            raise ValueError("unexpected renewal channel")
+        observer.accept(self.node, proof, request, client.probe(proof, request))
+        with self.db.transaction(self.node.tenant_id) as c:
+            row = c.execute(
+                """SELECT n.heartbeat_at FROM inv.nodes n JOIN inv.node_probes p
+                  USING(tenant_id,node_id) WHERE n.node_id=%s AND p.nonce=%s
+                  AND n.heartbeat_at=p.consumed_at AND n.probe_started_at=p.issued_at
+                  AND p.issued_at>=%s AND n.heartbeat_at>=clock_timestamp()-interval '10 seconds'
+                  FOR UPDATE OF n""",
+                (self.node.node_id, request["nonce"], s["restart_at"]),
+            ).fetchone()
+            if not row:
+                raise ValueError("fresh authenticated heartbeat required")
+            assert_channel(c, proof)
+            return self._advance(
+                c, "verified", "healthy", floor["floorSHA256"], row["heartbeat_at"]
+            )
