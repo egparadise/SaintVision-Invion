@@ -316,18 +316,22 @@ def test_fault_transport_preserves_real_reads_and_injects_only_one_put(monkeypat
         def __init__(self):
             self.calls = []
 
-        def put(self, key, body, digest):
+        config = type("Config", (), {"bucket": "fixture"})()
+
+        def put(self, key, body, digest, *, owner):
+            assert owner == "same-request"
             self.calls.append((key, body, digest))
             return producer.HttpResponse(200, {}, b"")
 
     control = Control()
-    transport = producer._FaultTransport(control, "safe-key", "success-partial", b"partial")
+    transport = producer._FaultTransport(control, "success-partial", b"partial")
     monkeypatch.setattr(
         transport.delegate,
         "request",
         lambda method, url, headers, body: producer.HttpResponse(200, {"x": "y"}, b"read"),
     )
-    result = transport.request("PUT", "ignored", {}, b"full")
+    result = transport.request("PUT", "https://example.invalid/fixture/safe-key",
+                               {"if-none-match": "*", "x-amz-meta-part-owner": "same-request"}, b"full")
     assert result.status == 200 and transport.observed is True
     assert control.calls[0][0] == "safe-key" and control.calls[0][1] == b"partial"
     assert transport.request("GET", "safe", {}, b"").body == b"read"
