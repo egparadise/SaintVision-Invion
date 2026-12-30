@@ -6,6 +6,10 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      repeat_fixed_pair:
+        description: Run five independent samples of each of the two intermittent boundaries
+        type: boolean
+        default: false
       correlation_id:
         description: Optional post-landing verification correlation ID
         required: false
@@ -15,6 +19,7 @@ permissions:
   contents: read
 jobs:
   transition-ledger:
+    if: ${{ !inputs.repeat_fixed_pair }}
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -79,6 +84,7 @@ jobs:
           TRANSITION_FIXTURE_BINARY: ${{ runner.temp }}/inv-node
 
   transition-interruption:
+    if: ${{ !inputs.repeat_fixed_pair }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -125,11 +131,13 @@ jobs:
           done
 
   transition-container:
+    if: ${{ !inputs.repeat_fixed_pair }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - run: python3 tests/transition_container.py
   reviewed-node-image:
+    if: ${{ !inputs.repeat_fixed_pair }}
     runs-on: ubuntu-latest
     env:
       SOURCE_REVISION: ${{ github.sha }}
@@ -177,6 +185,7 @@ jobs:
           retention-days: 14
 
   image-approval-trust:
+    if: ${{ !inputs.repeat_fixed_pair }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -195,8 +204,7 @@ jobs:
     timeout-minutes: 40
     strategy:
       fail-fast: false
-      matrix:
-        boundary: [write-before, write-after, stopped, started, db-before, db-after, response-lost, issuer-two-hosts]
+      matrix: ${{ fromJSON(inputs.repeat_fixed_pair && '{"boundary":["issuer-two-hosts","write-before"],"sample":[1,2,3,4,5]}' || '{"boundary":["write-before","write-after","stopped","started","db-before","db-after","response-lost","issuer-two-hosts"]}') }}
     steps:
       - uses: actions/checkout@v4
         with:

@@ -2,6 +2,8 @@
 import hashlib
 import json
 import os
+import re
+import time
 import stat
 from contextlib import ExitStack
 
@@ -11,7 +13,11 @@ from node_transition_approval import HEX, TRUST, digest, require
 PURPOSE = "saintvision/node-fixed-journal-relocation/v4"
 
 
-def snapshot(directory, owner=1000, *, startup=False):
+class PolicyRenameDuringScan(ValueError):
+    pass
+
+
+def snapshot(directory, owner=1000, *, startup=False, publication=None):
     """Hash the journal contents and measure the actual state mount without following links."""
     require(directory.is_absolute() and ".." not in directory.parts, "unsafe state source")
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
@@ -22,7 +28,33 @@ def snapshot(directory, owner=1000, *, startup=False):
     def tree(fd, *, root=False):
         start = meta(os.fstat(fd))
         records = []
-        for name in sorted(os.listdir(fd)):
+        names = sorted(os.listdir(fd))
+        if root and publication is not None:
+            # Open the staging inode before inspecting the name it may replace.
+            names.sort(key=lambda name: not name.startswith(".peer-policy-"))
+        for name in names:
+            def same(value, message):
+                if not value and publication is not None and root and name == ".peer-policy":
+                    raise PolicyRenameDuringScan(message)
+                require(value, message)
+
+            if root and publication is not None and name.startswith(".peer-policy-"):
+                suffix = name.removeprefix(".peer-policy-")
+                require(re.fullmatch(r"0|[1-9][0-9]{0,9}", suffix) and int(suffix) <= 0xffffffff
+                        and publication.get("seen") is None, "unexpected policy staging file")
+                try:
+                    child = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+                except FileNotFoundError:
+                    # A disappearing name alone cannot prove the identity of the renamed file.
+                    raise PolicyRenameDuringScan("unverified policy staging file") from None
+                with os.fdopen(child, "rb") as stream:
+                    item = os.fstat(child)
+                    require(stat.S_ISREG(item.st_mode) and item.st_nlink == 1 and item.st_uid == owner
+                            and stat.S_IMODE(item.st_mode) == 0o600, "unsafe policy staging file")
+                    payload = stream.read(len(publication["expected"]) + 1)
+                    require(payload in (b"", publication["expected"]), "invalid staged policy bytes")
+                    publication["seen"] = (name, item.st_dev, item.st_ino)
+                continue
             item = os.stat(name, dir_fd=fd, follow_symlinks=False)
             mode = stat.S_IMODE(item.st_mode)
             require(item.st_uid == owner and mode & 0o077 == 0, "unexpected journal owner or mode")
@@ -38,16 +70,20 @@ def snapshot(directory, owner=1000, *, startup=False):
                 require(stat.S_ISREG(item.st_mode) and item.st_nlink == 1, "unexpected journal entry")
                 child = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
                 with os.fdopen(child, "rb") as stream:
-                    require(meta(os.fstat(child)) == meta(item), "journal file replaced")
+                    same(meta(os.fstat(child)) == meta(item), "journal file replaced")
                     value = hashlib.file_digest(stream, "sha256").hexdigest()
-                    require(meta(os.fstat(child)) == meta(item), "journal file changed")
+                    same(meta(os.fstat(child)) == meta(item), "journal file changed")
                 kind = "file"
-            require(meta(os.stat(name, dir_fd=fd, follow_symlinks=False)) == meta(item),
+            same(meta(os.stat(name, dir_fd=fd, follow_symlinks=False)) == meta(item),
                     "journal entry changed")
             if startup and root and name in (".lock", ".peer-policy"):
                 require(kind == "file", "invalid startup metadata")
+                if publication is not None and name == ".peer-policy":
+                    publication["floor"] = (item.st_dev, item.st_ino, value)
             else:
                 records.append([name, kind, mode, item.st_uid, item.st_gid, value])
+        if root and publication is not None and meta(os.fstat(fd)) != start:
+            raise PolicyRenameDuringScan("journal directory changed")
         require(meta(os.fstat(fd)) == start, "journal directory changed")
         return digest(json.dumps(records, separators=(",", ":"), ensure_ascii=True).encode())
 
@@ -66,9 +102,49 @@ def snapshot(directory, owner=1000, *, startup=False):
             require(stat.S_ISREG(os.stat(name, dir_fd=root, follow_symlinks=False).st_mode),
                     "restored journal lacks identity or policy floor")
         content = tree(root, root=True)
+        if publication is not None and meta(os.stat("journal", dir_fd=fd, follow_symlinks=False)) != meta(journal):
+            raise PolicyRenameDuringScan("journal directory changed")
         require(meta(os.stat("journal", dir_fd=fd, follow_symlinks=False)) == meta(journal)
                 and meta(os.stat(directory, follow_symlinks=False)) == meta(state), "state path changed")
         return {"source": str(directory), "device": state.st_dev, "inode": state.st_ino, "journal": content}
+
+
+def preserved_after_start(directory, expected, floor_bytes, *, owner=1000):
+    """Permit one atomic floor rename. Every complete scan must match the signed job journal."""
+    deadline = time.monotonic() + 2
+    pending = None
+    clean = None
+    while True:
+        publication = {"expected": floor_bytes}
+        try:
+            measured = snapshot(directory, owner, startup=True, publication=publication)
+        except PolicyRenameDuringScan:
+            seen = publication.get("seen") or pending
+            if seen is None:
+                raise
+            floor = (directory / "journal" / ".peer-policy").lstat()
+            require((floor.st_dev, floor.st_ino) == seen[1:], "unverified policy rename")
+            measured = None
+        seen = publication.get("seen")
+        if seen:
+            require(pending in (None, seen), "more than one policy staging inode")
+            pending = seen
+        if measured is not None:
+            require(measured == expected, "predecessor identity or job files differ")
+        if seen or measured is None:
+            clean = None
+        else:
+            floor = publication["floor"]
+            if pending:
+                require(floor == (*pending[1:], digest(floor_bytes)), "policy staging file did not become floor")
+            if clean is not None:
+                require(clean == floor, "policy floor changed between journal checks")
+                require(not pending or time.monotonic() <= deadline, "policy publication exceeded deadline")
+                return
+            clean = floor
+        require(not pending or time.monotonic() < deadline, "unfinished policy publication; retain journal for inspection")
+        if seen:
+            time.sleep(0.025)
 
 
 def verify_relocation(*, raw, signature, node, tenant, epoch, previous, generation,

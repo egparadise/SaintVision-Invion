@@ -186,3 +186,11 @@ sides of an idle restart, and a separate cancelled job during an active restart.
 The 22-second uninterrupted-job acceptance is pending long-job support. Run the
 distinct workflow dispatch with `run_fleet`, `long_cpu_acceptance` and the
 repository command manifest to collect its own result.
+### 교체 장비 첫 기동 중 정책 파일 게시
+
+실행 중인 노드가 새 정책 바닥을 게시할 때에는 저널의 `.peer-policy-<십진수>` 파일 한 개를
+`.peer-policy`로 바꾼다. 기동 도구는 서명된 보존 저널과 작업 파일을 다시 읽는다.
+임시 파일을 관찰했으면 최대 2초 안에 그 inode가 예상 정책 내용으로 게시되고 임시 파일이 없는
+두 번의 대조 결과가 일치해야 한다. 완료 기록에는 새 nonce로 관찰한 서명 바닥도 필요하다.
+프로세스가 죽어 임시 파일이 남으면 기동을 거절한다. 현장에서는 정지 상태와 기존 기동 의도,
+승인, 저널을 보존하고 점검한다. 임시 파일을 수동으로 지우거나 이름을 바꿔 완료 처리하지 않는다.
