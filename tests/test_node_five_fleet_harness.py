@@ -256,6 +256,7 @@ def test_synthetic_certificate_uses_short_cn_and_full_san_identity(tmp_path: Pat
     from datetime import datetime, timezone
     import ipaddress
     from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
     from cryptography.x509.oid import ExtensionOID, NameOID
 
     value = make_harness(tmp_path)
@@ -273,14 +274,43 @@ def test_synthetic_certificate_uses_short_cn_and_full_san_identity(tmp_path: Pat
     assert len(set(value.node_addresses.values())) == 5
     assert len(x509.load_pem_x509_certificates(value.ca_chain)) == 2
     now = datetime.now(timezone.utc)
+    assert all(certificate.not_valid_after_utc > now for certificate in x509.load_pem_x509_certificates(value.ca_chain))
     for slot in harness.INITIAL_ACTIVE:
-        leaf = x509.load_pem_x509_certificate((value.work / f"nodes/{slot}/config/node-cert.pem").read_bytes())
+        raw_chain = (value.work / f"nodes/{slot}/config/node-cert.pem").read_bytes()
+        chain = x509.load_pem_x509_certificates(raw_chain)
+        leaf = chain[0]
         assert leaf.not_valid_after_utc <= now
+        assert len(chain) == 3 and all(certificate.not_valid_after_utc <= now for certificate in chain)
+        assert [certificate.extensions.get_extension_for_class(x509.BasicConstraints).value.ca for certificate in chain] == [False, True, True]
+        harness.validate_fully_expired_chain(raw_chain)
         policy = json.loads((value.work / f"nodes/{slot}/config/state/peer-policy.json").read_text())
         assert datetime.fromisoformat(policy["expiresAt"].replace("Z", "+00:00")) > now
+    control_chain = (value.work / "control/current/cert.pem").read_bytes()
+    assert all(certificate.not_valid_after_utc <= now
+               for certificate in x509.load_pem_x509_certificates(control_chain))
+    harness.validate_fully_expired_chain(control_chain)
     for slot in ("node1", "node5"):
-        leaf = x509.load_pem_x509_certificate((value.work / f"nodes/{slot}/config/node-cert.pem").read_bytes())
-        assert leaf.not_valid_after_utc > now
+        chain = x509.load_pem_x509_certificates((value.work / f"nodes/{slot}/config/node-cert.pem").read_bytes())
+        assert chain[0].not_valid_after_utc > now
+        assert [certificate.public_bytes(serialization.Encoding.DER)
+                for certificate in chain[1:]] == [
+                    certificate.public_bytes(serialization.Encoding.DER)
+                    for certificate in x509.load_pem_x509_certificates(value.ca_chain)
+                ]
+
+
+def test_bootstrap_rejects_expired_leaf_with_still_valid_cas(tmp_path: Path) -> None:
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
+
+    value = make_harness(tmp_path)
+    value.work.mkdir()
+    value.setup_pki()
+    expired_leaf = x509.load_pem_x509_certificate(
+        (value.work / "nodes/node2/config/node-cert.pem").read_bytes()
+    ).public_bytes(serialization.Encoding.PEM)
+    with pytest.raises(harness.HarnessError, match="not fully expired"):
+        harness.validate_fully_expired_chain(expired_leaf + value.ca_chain)
 
 
 def test_policy_signing_key_matches_every_node_public_key(tmp_path: Path) -> None:

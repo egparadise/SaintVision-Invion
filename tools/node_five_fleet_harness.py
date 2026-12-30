@@ -145,6 +145,19 @@ def validate_transition_link_archive(raw: bytes) -> None:
             "transition approval image link differs")
 
 
+def validate_fully_expired_chain(raw: bytes) -> None:
+    from cryptography import x509
+
+    certificates = x509.load_pem_x509_certificates(raw)
+    require(len(certificates) == 3, "old certificate chain must contain a leaf, issuer and root")
+    constraints = [certificate.extensions.get_extension_for_class(x509.BasicConstraints).value for certificate in certificates]
+    require([value.ca for value in constraints] == [False, True, True],
+            "old certificate chain must contain a leaf, issuer and root")
+    now = datetime.now(timezone.utc)
+    require(all(certificate.not_valid_after_utc <= now for certificate in certificates),
+            "old certificate chain is not fully expired")
+
+
 def validate_cpu_events(events: list[dict[str, Any]], job_id: str, outcome: str) -> None:
     require(events, "CPU proof is empty")
     require(outcome in {"continued", "recovered"}, "CPU outcome must be continued or recovered")
@@ -346,30 +359,38 @@ class Harness:
             return key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
                                      serialization.NoEncryption())
 
-        root_key = Ed25519PrivateKey.generate()
-        root = (x509.CertificateBuilder().subject_name(name("synthetic-five-fleet-root"))
-                .issuer_name(name("synthetic-five-fleet-root")).public_key(root_key.public_key())
-                .serial_number(x509.random_serial_number())
-                .not_valid_before(now - timedelta(minutes=1)).not_valid_after(now + timedelta(days=30))
-                .add_extension(x509.BasicConstraints(ca=True, path_length=1), True)
-                .add_extension(x509.SubjectKeyIdentifier.from_public_key(root_key.public_key()), False)
-                .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(root_key.public_key()), False)
-                .add_extension(x509.KeyUsage(True, False, False, False, False, True, True, False, False), True)
-                .sign(root_key, None))
-        issuer_key = Ed25519PrivateKey.generate()
-        issuer = (x509.CertificateBuilder().subject_name(name("synthetic-five-fleet-issuer"))
-                  .issuer_name(root.subject).public_key(issuer_key.public_key())
-                  .serial_number(x509.random_serial_number())
-                  .not_valid_before(now - timedelta(minutes=1)).not_valid_after(now + timedelta(days=20))
-                  .add_extension(x509.BasicConstraints(ca=True, path_length=0), True)
-                  .add_extension(x509.SubjectKeyIdentifier.from_public_key(issuer_key.public_key()), False)
-                  .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(root_key.public_key()), False)
-                  .add_extension(x509.KeyUsage(True, False, False, False, False, True, True, False, False), True)
-                  .sign(root_key, None))
-        self.ca_value = (issuer_key, issuer)
-        self.ca_chain = public(issuer) + public(root)
+        def authority(label: str, not_before: datetime, root_after: datetime, issuer_after: datetime):
+            root_key = Ed25519PrivateKey.generate()
+            root = (x509.CertificateBuilder().subject_name(name(f"synthetic-five-fleet-{label}-root"))
+                    .issuer_name(name(f"synthetic-five-fleet-{label}-root")).public_key(root_key.public_key())
+                    .serial_number(x509.random_serial_number())
+                    .not_valid_before(not_before).not_valid_after(root_after)
+                    .add_extension(x509.BasicConstraints(ca=True, path_length=1), True)
+                    .add_extension(x509.SubjectKeyIdentifier.from_public_key(root_key.public_key()), False)
+                    .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(root_key.public_key()), False)
+                    .add_extension(x509.KeyUsage(True, False, False, False, False, True, True, False, False), True)
+                    .sign(root_key, None))
+            issuer_key = Ed25519PrivateKey.generate()
+            issuer = (x509.CertificateBuilder().subject_name(name(f"synthetic-five-fleet-{label}-issuer"))
+                      .issuer_name(root.subject).public_key(issuer_key.public_key())
+                      .serial_number(x509.random_serial_number())
+                      .not_valid_before(not_before).not_valid_after(issuer_after)
+                      .add_extension(x509.BasicConstraints(ca=True, path_length=0), True)
+                      .add_extension(x509.SubjectKeyIdentifier.from_public_key(issuer_key.public_key()), False)
+                      .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(root_key.public_key()), False)
+                      .add_extension(x509.KeyUsage(True, False, False, False, False, True, True, False, False), True)
+                      .sign(root_key, None))
+            return (issuer_key, issuer), public(issuer) + public(root)
 
-        def leaf(key, uri: str, address: str | None, server: bool, expired: bool = False):
+        self.old_ca_value, self.old_ca_chain = authority(
+            "old", now - timedelta(days=60), now - timedelta(days=1), now - timedelta(days=1)
+        )
+        self.ca_value, self.ca_chain = authority(
+            "new", now - timedelta(minutes=1), now + timedelta(days=30), now + timedelta(days=20)
+        )
+
+        def leaf(key, uri: str, address: str | None, server: bool, ca_value, expired: bool = False):
+            issuer_key, issuer = ca_value
             san = [x509.UniformResourceIdentifier(uri)]
             if address:
                 san.append(x509.IPAddress(__import__("ipaddress").ip_address(address)))
@@ -388,11 +409,11 @@ class Harness:
 
         control_key = Ed25519PrivateKey.generate()
         control_uri = f"spiffe://saintvision.ai/tenant/{self.tenant}/control-plane/epoch/{self.epoch}"
-        control = leaf(control_key, control_uri, None, False)
+        control = leaf(control_key, control_uri, None, False, self.old_ca_value, expired=True)
         control_dir = self.work / "control" / "current"
         control_dir.mkdir(parents=True)
-        (control_dir / "ca.pem").write_bytes(self.ca_chain)
-        (control_dir / "cert.pem").write_bytes(public(control) + self.ca_chain)
+        (control_dir / "ca.pem").write_bytes(self.old_ca_chain)
+        (control_dir / "cert.pem").write_bytes(public(control) + self.old_ca_chain)
         (control_dir / "key.pem").write_bytes(private(control_key))
         (control_dir / "key.pem").chmod(0o600)
         signer = Ed25519PrivateKey.generate()
@@ -430,15 +451,17 @@ class Harness:
             key = Ed25519PrivateKey.generate()
             node_id = self.node_ids[slot]
             uri = f"spiffe://saintvision.ai/tenant/{self.tenant}/node/{node_id}/epoch/{self.epoch}"
-            cert = leaf(key, uri, self.node_addresses[slot], True, expired=slot in INITIAL_ACTIVE)
-            (config / "client-ca.pem").write_bytes(self.ca_chain)
-            (config / "node-cert.pem").write_bytes(public(cert) + self.ca_chain)
+            expired = slot in INITIAL_ACTIVE
+            ca_value, ca_chain = (self.old_ca_value, self.old_ca_chain) if expired else (self.ca_value, self.ca_chain)
+            cert = leaf(key, uri, self.node_addresses[slot], True, ca_value, expired=expired)
+            (config / "client-ca.pem").write_bytes(ca_chain)
+            (config / "node-cert.pem").write_bytes(public(cert) + ca_chain)
             (config / "node-key.pem").write_bytes(private(key))
             (config / "node-key.pem").chmod(0o600)
             if os.name == "posix" and os.geteuid() == 0:
                 os.chown(config / "node-key.pem", 1000, 1000)
             (config / "launch-signer.pub").write_bytes(signer.public_key().public_bytes_raw())
-            expiry = control.not_valid_after_utc
+            expiry = now + timedelta(days=5)
             policy = {"tenantId": self.tenant, "nodeId": node_id, "recoveryEpoch": self.epoch,
                       "version": 1, "expiresAt": expiry.isoformat().replace("+00:00", "Z"),
                       "clientFingerprints": [digest(control.public_bytes(serialization.Encoding.DER))]}
@@ -616,7 +639,12 @@ class Harness:
         from inv.node_channels import ChannelProof
 
         self.assert_identities()
-        require(len(x509.load_pem_x509_certificates(self.ca_chain)) == 2, "two-tier CA chain required")
+        new_chain = x509.load_pem_x509_certificates(self.ca_chain)
+        require(len(new_chain) == 2 and all(
+            certificate.extensions.get_extension_for_class(x509.BasicConstraints).value.ca
+            and certificate.not_valid_after_utc > datetime.now(timezone.utc) for certificate in new_chain
+        ), "valid two-tier new CA chain required")
+        validate_fully_expired_chain((self.work / "control/current/cert.pem").read_bytes())
         expired_nodes = []
         standby_nodes = []
         groups = {}
@@ -651,6 +679,7 @@ class Harness:
                     continue
                 cert_der = (self.work / "nodes" / slot / "config/state/initial-node.der").read_bytes()
                 cert = x509.load_der_x509_certificate(cert_der)
+                validate_fully_expired_chain((self.work / "nodes" / slot / "config/node-cert.pem").read_bytes())
                 require(cert.not_valid_after_utc <= datetime.now(timezone.utc), f"initial certificate is valid: {slot}")
                 row = conn.execute("SELECT n.status,c.certificate_not_after FROM inv.nodes n "
                                    "JOIN inv.node_channels c ON c.tenant_id=n.tenant_id AND c.node_id=n.node_id "
@@ -676,6 +705,8 @@ class Harness:
                 "node addresses must be unique synthetic loopback values")
         self.bootstrap_result = {
             "expiredCertificateNodes": expired_nodes,
+            "oldChainFullyExpired": True,
+            "oldControlChainExpired": True,
             "offlineNodes": expired_nodes,
             "oldImageNodes": expired_nodes,
             "standbyNodes": standby_nodes,
