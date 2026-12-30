@@ -36,7 +36,7 @@ def mc(*args):
                  "--mount", f"type=bind,src={ca},dst=/root/.mc/certs/CAs/storage.crt,readonly",
                  "--env", "SSL_CERT_FILE=/root/.mc/certs/CAs/storage.crt"]
     p = subprocess.run(
-        ["docker", "run", "--rm", "-i", "--network", "host", *trust, "--entrypoint", "/bin/sh",
+        ["docker", "run", "--pull=never", "--rm", "-i", "--network", "host", *trust, "--entrypoint", "/bin/sh",
          IMAGE, "-ec", 'read -r MC_HOST_local; export MC_HOST_local; exec mc --json "$@"',
          "sh", *args], input=alias + "\n", capture_output=True, text=True, timeout=10, check=True)
     rows = [json.loads(line) for line in p.stdout.splitlines()]

@@ -44,6 +44,7 @@ router = APIRouter(prefix="/v1", tags=["projects"])
 # placeholder. ``register`` adds the real route.
 from . import (  # noqa: E402
     catalog,
+    datasets,
     conformance_status,
     context_bundles,
     eval_runs,
@@ -60,6 +61,7 @@ from . import (  # noqa: E402
 )
 
 catalog.register(router)
+datasets.register(router)
 model_release.register(router)
 lineage_query.register(router)
 run_records.register(router)

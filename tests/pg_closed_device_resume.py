@@ -91,11 +91,11 @@ class Scenario:
                 conn.execute("INSERT INTO inv.node_resource_snapshots VALUES(%s,%s,%s,1,now(),'{}')",
                              (self.tenant,node,self.epoch))
 
-    def begin(self, closed):
+    def begin(self, closed, phase="switched"):
         with psycopg.connect(self.owner) as conn:
             conn.execute("INSERT INTO sv_transition.operations(operation,scope,batch,plan_digest,digest,phase) "
-                         "VALUES(%s,%s,%s,'fixture',%s,'switched')",
-                         (self.operation,self.tenant+"/"+self.epoch,"1"*64,"2"*64))
+                         "VALUES(%s,%s,%s,'fixture',%s,%s)",
+                         (self.operation,self.tenant+"/"+self.epoch,"1"*64,"2"*64,phase))
             for node in closed:
                 conn.execute("INSERT INTO sv_transition.closed_node_steps VALUES(%s,%s,%s,1,%s)",
                              (self.operation,node,"a"*64,"b"*64))
@@ -142,6 +142,50 @@ class Scenario:
 @pytest.fixture
 def fleet(cluster):
     return Scenario(cluster)
+
+
+def test_transition_channel_observation(fleet):
+    from inv.observation import NodeObservation
+    from inv.tooling import NodePrincipal
+
+    fleet.begin([], phase="prepared")
+    node = NodePrincipal(fleet.tenant, fleet.node)
+    observer = NodeObservation(fleet.db, None)
+    for version, phase in enumerate(("prepared", "staged", "switched", "complete"), 1):
+        if version > 1:
+            with psycopg.connect(fleet.owner) as conn:
+                conn.execute("UPDATE sv_transition.operations SET phase=%s WHERE operation=%s",
+                             (phase, fleet.operation))
+                conn.execute("UPDATE inv.node_channels SET version=%s,certificate_sha256=%s,"
+                             "certificate_not_after=certificate_not_after+interval '1 day' "
+                             "WHERE tenant_id=%s AND node_id=%s",
+                             (version, str(version)*64, fleet.tenant, fleet.node))
+        proof, request = observer.begin(node)
+        response = dict(nonce=request["nonce"], tenantId=fleet.tenant, nodeId=fleet.node,
+                        recoveryEpoch=fleet.epoch, profileVersion="a"*64,
+                        observedAt=datetime.now(timezone.utc).isoformat())
+        assert observer.accept(node, proof, request, response)["status"] == "draining"
+        with fleet.db.transaction(fleet.tenant) as conn:
+            row = conn.execute("SELECT observed_version,observed_certificate,link_guard "
+                               "FROM inv.nodes WHERE node_id=%s", (fleet.node,)).fetchone()
+            assert tuple(row.values()) == (version, proof.certificate_sha256, True)
+
+
+@pytest.mark.parametrize("version,certificate,guard", [
+    (1, "a", True), (2, "a", True), (1, "b", True), (1, "a", False),
+])
+def test_transition_binding_consistency(fleet, version, certificate, guard):
+    fleet.begin([])
+    with psycopg.connect(fleet.owner) as conn:
+        started, finished = conn.execute("SELECT clock_timestamp(),clock_timestamp()").fetchone()
+        conn.execute("INSERT INTO inv.node_probes(tenant_id,node_id,nonce,issued_at,consumed_at) "
+                     "VALUES(%s,%s,%s,%s,%s)", (fleet.tenant, fleet.node, "a"*64, started, finished))
+        if version == 1 and certificate == "a" and guard:
+            conn.commit()
+        with pytest.raises(psycopg.errors.RaiseException), conn.transaction():
+            conn.execute("UPDATE inv.nodes SET observed_version=%s,observed_certificate=%s,"
+                         "link_guard=%s,probe_started_at=%s,heartbeat_at=%s WHERE node_id=%s",
+                         (version, certificate*64, guard, started, finished, fleet.node))
 
 
 def test_closed_resume_spends_one_approval_once_under_contention(fleet):
@@ -245,7 +289,9 @@ def test_function_owner_and_runtime_privileges(cluster):
         for table, column in (("containment_requests","xmin"),("containment_approvals","xmin"),
                               ("containment_votes","person_id"),("node_controls","version")):
             conn.execute(sql.SQL("SELECT {} FROM inv.{} LIMIT 0").format(sql.Identifier(column),sql.Identifier(table)))
-        for statement in ("SELECT * FROM inv.projects LIMIT 0",
+        conn.execute("SELECT tenant_id,node_id,issued_at,consumed_at,xmin FROM inv.node_probes LIMIT 0")
+        for statement in ("SELECT nonce FROM inv.node_probes LIMIT 0",
+                          "SELECT * FROM inv.projects LIMIT 0",
                           "UPDATE inv.node_controls SET version=version WHERE false",
                           "DELETE FROM sv_transition.closed_node_steps WHERE false"):
             with pytest.raises(psycopg.errors.InsufficientPrivilege), conn.transaction():

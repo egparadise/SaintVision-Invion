@@ -24,13 +24,14 @@ from .model_manifest import (
     rejected,
 )
 from .runs import event
+from .stored_models import StoredModels
 
 OPERATION = "model.manifest.commit"
 
 
 class ModelManifestStore:
     def __init__(self, database, verifier):
-        if not isinstance(verifier, ConfiguredModelVerifier):
+        if not isinstance(verifier, (ConfiguredModelVerifier, StoredModels)):
             raise ValueError("An operator-configured model verifier is required")
         self.db, self.verifier = database, verifier
         self.auth = ApprovalStore(database)
@@ -67,6 +68,9 @@ class ModelManifestStore:
         return (run["version"], run["attempt"]), capture_locations(conn, owner, body)
 
     def commit(self, principal, project, run_id, manifest, proofs, *, key):
+        if isinstance(self.verifier, StoredModels):
+            from .stored_commitment import commit_file
+            return commit_file(self, principal, project, run_id, manifest, proofs, key)
         body = manifest_copy(manifest)
         try:
             proofs = json.loads(canonical(proofs))
@@ -147,7 +151,7 @@ class ModelManifestStore:
             if not row:
                 raise DomainError("MODEL-0004", "Committed model not found", 404)
             return {
-                "manifest": row["manifest"],
+                "manifest": manifest_copy(row["manifest"]),
                 "manifestHash": row["manifest_sha256"],
                 "sourceRunId": row["source_run_id"],
                 "committed": True,

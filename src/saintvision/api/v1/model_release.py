@@ -393,7 +393,7 @@ def register(router: APIRouter) -> None:
         RELEASE_PATH,
         release_model,
         methods=["POST"],
-        response_model=schemas.ModelReleaseResponse,
+        response_model=schemas.StoredReleaseResponse | schemas.ModelReleaseResponse,
         tags=["model-registry"],
         name="release_model_version",
     )
@@ -488,12 +488,22 @@ async def release_model(
 
     # (2) The observation, with no transaction open. Reached only on a ledger
     # miss: nothing stored under this key yet.
-    observation = await _observation(
-        request, project_id=project_id, model_id=model_id, version=version
-    )
-
     from .stored_models import inspect_file
     measured = await run_in_threadpool(inspect_file, request, principal, project_id, model_id, version)
+    if measured:
+        from inv.errors import DomainError
+        from inv.stored_commitment import observation as stored_observation
+        store = getattr(request.app.state, "stored_commitments", None)
+        if store is None:
+            raise CanonicalProblem(GRAPH_PRECONDITION, 409, "Stored file commitment unavailable.")
+        try:
+            observation = await run_in_threadpool(
+                stored_observation, store, principal, project_id, model_id, version, measured
+            )
+        except DomainError:
+            raise CanonicalProblem(GRAPH_PRECONDITION, 409, "Matching stored file commitment required.") from None
+    else:
+        observation = await _observation(request, project_id=project_id, model_id=model_id, version=version)
 
     # (3) One atomic transaction, in the lane's lock order: serialisation
     # point, live permission, clock, ledger again (two concurrent first
@@ -557,6 +567,9 @@ async def release_model(
                     raise CanonicalProblem(
                         GRAPH_PRECONDITION, 409, "The model version is already released."
                     )
+                if measured and (row.stored_measurement_id != measured["measurementId"]
+                                 or row.produced_by_run_id != observation["sourceRunId"]):
+                    raise CanonicalProblem(GRAPH_PRECONDITION, 409, "Stored model identity changed.")
                 _require_release_preconditions(session, row)
                 manifest = {field: observation[field] for field in DECLARED}
                 try:
@@ -604,6 +617,9 @@ async def release_model(
                     stage="released",
                     contentSha256=released.content_sha256,
                 ).model_dump(by_alias=True, mode="json")
+                if measured:
+                    body.update(evidenceKind=measured["evidenceKind"], provesNodeReadiness=False,
+                                executionVerified=False, manifestHash=observation["manifestHash"])
                 store_idempotent_response(
                     session,
                     principal=principal,

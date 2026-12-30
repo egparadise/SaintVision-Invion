@@ -2465,3 +2465,53 @@ class ReleaseManifestPageResponse(Strict):
     next_cursor: str | None = Field(alias="nextCursor")
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+
+class DatasetCreateRequest(Strict):
+    name: str = Field(pattern=r"^[a-z0-9](?:[a-z0-9-]{0,126}[a-z0-9])?$")
+    sensitivity: Literal["synthetic", "internal", "restricted"]
+    description: str | None = Field(None, max_length=4096)
+
+
+class DatasetCreateResponse(DatasetCreateRequest):
+    dataset_id: str = Field(alias="datasetId")
+    project_id: str = Field(alias="projectId")
+
+
+class DatasetRegisterRequest(Strict):
+    version: str = Field(max_length=64, pattern=r"^[0-9]+[.][0-9]+[.][0-9]+(?:-[A-Za-z0-9.-]+)?$")
+    digest: str = Field(alias="contentSha256", pattern="^[0-9a-f]{64}$")
+    size: StrictInt = Field(alias="byteSize", ge=0, le=9007199254740991)
+    records: StrictInt = Field(alias="recordCount", ge=0, le=9007199254740991)
+    uri: str = Field(min_length=1, max_length=2048)
+
+
+class DatasetRegisterResponse(DatasetRegisterRequest):
+    dataset_id: str = Field(alias="datasetId")
+    project_id: str = Field(alias="projectId")
+    version_id: str = Field(alias="datasetVersionId")
+    metadata_source: Literal["declared"] = Field(alias="metadataSource")
+    bytes_matched: bool = Field(alias="storageMetadataMatched")
+
+
+class StoredCommitmentRequest(ModelReleaseRequest):
+    model_config = ConfigDict(extra="forbid", populate_by_name=False)
+
+
+class StoredCommitmentResponse(Strict):
+    parent_id: str = Field(alias="modelId")
+    version: str
+    run_id: str = Field(alias="sourceRunId")
+    manifest_hash: str = Field(alias="manifestHash", pattern="^[0-9a-f]{64}$")
+    measurement: str = Field(alias="measurementId")
+    committed: Literal[True]
+    kind: Literal["stored-object-v1"] = Field(alias="evidenceKind")
+    readiness: Literal[False] = Field(alias="provesNodeReadiness")
+    executed: Literal[False] = Field(alias="executionVerified")
+
+
+class StoredReleaseResponse(ModelReleaseResponse):
+    kind: Literal["stored-object-v1"] = Field(alias="evidenceKind")
+    readiness: Literal[False] = Field(alias="provesNodeReadiness")
+    executed: Literal[False] = Field(alias="executionVerified")
+    manifest_hash: str = Field(alias="manifestHash", pattern="^[0-9a-f]{64}$")

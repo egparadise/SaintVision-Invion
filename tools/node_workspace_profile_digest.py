@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'services/control-p
 from inv.sandbox import SandboxProfile
 
 FIELDS = {"version", "images", "executables", "max_cpu_millis", "max_memory_bytes",
-          "max_timeout_seconds", "allow_terminal"}
+          "max_timeout_seconds", "allow_terminal", "renewable"}
 
 
 def profile(value):

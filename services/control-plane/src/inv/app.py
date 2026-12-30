@@ -1473,7 +1473,11 @@ def create_configured_app():
             from .user_upload_maintenance import check_deployment
             if business is not None:
                 from .stored_models import StoredModels
-                business.state.measure_stored_model = StoredModels(database, object_stores).measure
+                from .model_commit import ModelManifestStore
+                files = StoredModels(database, object_stores)
+                business.state.measure_stored_model = files.measure
+                business.state.dataset_file_matches = files.dataset_file_matches
+                business.state.stored_commitments = ModelManifestStore(database, files)
 
             try:
                 check_deployment(database, identity.tenant_id, remote_object_store)

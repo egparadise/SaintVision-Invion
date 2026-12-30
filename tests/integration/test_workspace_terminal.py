@@ -43,9 +43,42 @@ def frame(operation="poll", *, sequence=0, cursor=0, text=""):
 
 @pytest.fixture
 def terminal(first):
-    a = first
-    a.profile = replace(a.profile, allow_terminal=True)
-    a.runtime.profile = a.profile
+    import json
+    import subprocess
+    import time
+    from dataclasses import replace
+    import psycopg
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from inv.long_runs import RenewalWorker
+    from inv.node_channels import provision_channel
+    from inv.node_transport import NodeDelivery
+    from inv.sessions import RenewalAuthority
+    from test_node_delivery import start
+
+    a = f = first
+    f.daemon.terminate()
+    f.daemon.communicate(timeout=12)
+    key = Ed25519PrivateKey.generate()
+    f.profile = f.runtime.profile = replace(f.profile, allow_terminal=True, renewable=True, max_timeout_seconds=90)
+    limits = f.path / "limits.json"
+    limits.write_text(json.dumps(dict(
+        protocols=[1, 2], maxConcurrent=1, totalCpuMillis=1000,
+        maxCpuMillisPerExecution=500, totalMemoryBytes=1024**3,
+        maxMemoryBytesPerExecution=64*1024**2, maxWallSeconds=600,
+        maxLeaseWindowSeconds=50, renewalPublicKeys=[dict(
+            state="active", publicKey=base64.b64encode(key.public_key().public_bytes_raw()).decode())])))
+    subprocess.run(["sudo", "chown", "root:root", str(limits)], check=True)
+    f.args.extend(["--limits", str(limits)])
+    start(f)
+    with psycopg.connect(a.e.owner) as conn:
+        provision_channel(conn, f.node, epoch=a.e.epoch, endpoint=f.endpoint,
+                          certificate_der=f.server_cert.der, expected_version=2)
+    f.runtime.observe()
+    with psycopg.connect(a.e.owner) as conn:
+        conn.execute("INSERT INTO inv.node_execution_limits(tenant_id,node_id,protocol_max,max_concurrent,changed_by)"
+                     " VALUES(%s,%s,2,1,'operator')", (a.e.tenant, a.e.node))
+    authority = RenewalAuthority((key,), frozenset({a.runtime.policy_version}), frozenset({a.profile.version}))
+    a.delivery = NodeDelivery(a.e.db, a.client, authority=authority)
     a.service = WorkspaceAPI(a.e.db, a.working, a.runtime)
     a.http.close()
     a.http = TestClient(
@@ -71,7 +104,7 @@ def terminal(first):
     )
     a.prepare_input["snapshotBase64"] = base64.b64encode(snapshot).decode()
     a.prepare_input["workload"].update(
-        timeoutSeconds=30,
+        timeoutSeconds=90,
         terminal=dict(
             sessionId=str(uuid4()), rows=24, columns=80, maxInputBytes=4096, maxOutputBytes=8192
         ),
@@ -80,16 +113,34 @@ def terminal(first):
     approve(a)
     assert enqueue(a).status_code == 202
     a.terminal = TerminalService(a.service, (ORIGIN,))
+    def serve():
+        worker = DeliveryWorker(a.e.db, a.delivery, output_provider=a.storage.provider)
+        renewer = RenewalWorker(a.e.db, a.client, a.delivery.channels, authority)
+        try:
+            deadline = time.monotonic() + 100
+            while time.monotonic() < deadline:
+                if worker.once(a.e.tenant, command_id=a.command["commandId"]) == "stopped":
+                    return
+                for pending in renewer.sweep(a.e.tenant):
+                    pending.result(timeout=5)
+                time.sleep(.25)
+            pytest.fail("Terminal execution did not stop")
+        finally:
+            renewer.close()
+
     with ThreadPoolExecutor(max_workers=1) as pool:
-        future = pool.submit(
-            DeliveryWorker(a.e.db, a.delivery, output_provider=a.storage.provider).once, a.e.tenant
-        )
+        future = pool.submit(serve)
         try:
             deadline = time.monotonic() + 8
             while time.monotonic() < deadline:
                 state = container(a)
                 if run(a)["state"] == "running" and state and state["State"]["Running"]:
-                    break
+                    with a.e.db.transaction(a.e.tenant) as conn:
+                        if conn.execute(
+                            "SELECT 1 FROM inv.execution_sessions WHERE command_id=%s AND acked_sequence>0 "
+                            "AND node_state IN ('accepted','running') AND ended_reason IS NULL", (a.command["commandId"],)
+                        ).fetchone():
+                            break
                 if future.done():
                     future.result()
                     pytest.fail("PTY execution stopped before attachment")
@@ -106,7 +157,7 @@ def terminal(first):
                     headers=a.headers(key="terminal-cleanup"),
                 )
                 assert response.status_code == 200, response.text
-            DeliveryWorker(a.e.db, a.delivery).once(a.e.tenant, control_only=True)
+            # The renewable delivery loop owns cancellation and the final receipt.
             future.result(timeout=40)
     # Physical deletion and reservation release must follow the signed stop receipt.
     worker = DeliveryWorker(a.e.db, a.delivery, output_provider=a.storage.provider)
@@ -139,6 +190,14 @@ def test_actual_terminal_input_replay_reconnect_and_cancel(terminal):
     attached = redeem(a, value)
     with pytest.raises(DomainError):
         redeem(a, value)
+    # Like the browser, refresh the five-second attachment while the execution renews.
+    until = time.monotonic() + 31
+    while time.monotonic() < until:
+        a.terminal.frame(attached, frame())
+        time.sleep(.5)
+    with a.e.db.transaction(a.e.tenant) as conn:
+        assert conn.execute("SELECT acked_sequence FROM inv.execution_sessions WHERE command_id=%s",
+                            (a.command["commandId"],)).fetchone()["acked_sequence"] >= 2
     request = frame("input", sequence=1, text="one\n")
     first_result = a.terminal.frame(attached, request)
     assert a.terminal.frame(attached, request) == first_result
@@ -193,9 +252,12 @@ def test_terminal_ticket_scope_expiry_and_current_grant(terminal):
     value = ticket(a).json()
     attached = redeem(a, value)
     second = ticket(a).json()
-    with pytest.raises(DomainError) as busy:
-        redeem(a, second)
-    assert busy.value.status == 409
+    # Renewable sessions hand over to the new requester connection atomically.
+    previous, attached = attached, redeem(a, second)
+    with pytest.raises(DomainError) as superseded:
+        a.terminal.frame(previous, frame())
+    assert superseded.value.status == 403
+    a.terminal.frame(attached, frame())
     with psycopg.connect(a.e.owner) as conn:
         conn.execute(
             "UPDATE inv.project_grants SET enabled=false WHERE tenant_id=%s AND subject_id=%s",
@@ -244,7 +306,7 @@ def test_terminal_intent_survives_uncertain_dispatch_and_pins_replay(terminal, m
     a = terminal
     attached = redeem(a, ticket(a).json())
     request = frame("input", sequence=1, text="intent-once\n")
-    original = a.runtime.client.terminal_frame
+    original = a.runtime.client.long_terminal_frame
     calls = []
 
     def uncertain(channel, payload):
@@ -259,7 +321,7 @@ def test_terminal_intent_survives_uncertain_dispatch_and_pins_replay(terminal, m
             raise TimeoutError("test response lost after Node accepted input")
         return {**result, "nonce": "0" * 64}
 
-    monkeypatch.setattr(a.runtime.client, "terminal_frame", uncertain)
+    monkeypatch.setattr(a.runtime.client, "long_terminal_frame", uncertain)
     with pytest.raises((TimeoutError, DomainError)):
         a.terminal.frame(attached, request)
     assert count(a, "terminal_frame_intents") == 1
@@ -273,7 +335,7 @@ def test_terminal_intent_survives_uncertain_dispatch_and_pins_replay(terminal, m
         with pytest.raises(DomainError):
             service.frame(attached, invalid)
     assert len(calls) == 1  # Rejections occur before contacting the Node.
-    monkeypatch.setattr(a.runtime.client, "terminal_frame", original)
+    monkeypatch.setattr(a.runtime.client, "long_terminal_frame", original)
     service.frame(attached, frame())  # Reading alone is not completion evidence.
     assert count(a, "terminal_frame_audit") == 0
     service.frame(attached, request)
@@ -322,7 +384,7 @@ def test_terminal_failed_intent_transaction_never_dispatches(terminal, monkeypat
         return original_event(conn, tenant, run_id, event_type, payload)
 
     monkeypatch.setattr(module, "event", fail_event)
-    monkeypatch.setattr(a.runtime.client, "terminal_frame", lambda *args: calls.append(args))
+    monkeypatch.setattr(a.runtime.client, "long_terminal_frame", lambda *args: calls.append(args))
     with pytest.raises(RuntimeError, match="intent transaction failure"):
         a.terminal.frame(attached, frame("input", sequence=1, text="not-dispatched\n"))
     assert calls == []
