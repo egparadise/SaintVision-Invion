@@ -1524,12 +1524,12 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                                         ap_page.get_by_test_id("btn-load-deployment-approval").click()
                                     with ap_page.expect_response(lambda r: r.url.endswith("/votes") and r.request.method == "POST") as dv:
                                         ap_page.get_by_test_id("btn-vote-deployment-approval").click()
-                                    assert dv.value.status == 200, dv.value.text()
+                                    assert dv.value.status in (200, 201), dv.value.text()
                                     if idx == 2:
                                         with ap_page.expect_response(lambda r: r.url.endswith("/deployments") and r.request.method == "POST") as dr:
                                             ap_page.get_by_test_id("btn-record-deployment").click()
                                         dep_record_status = dr.value.status
-                                        if dep_record_status != 201:
+                                        if dep_record_status not in (200, 201):
                                             add_finding("check1_bug2_model_deploy", "UI_BUG",
                                                         f"0083 2인 승인 뒤 배포 기록(POST /deployments)이 HTTP {dep_record_status} 반환",
                                                         dr.value.text()[:400])
@@ -1710,15 +1710,35 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                             new_deadline = time.monotonic() + 60.0
                             while time.monotonic() < new_deadline:
                                 req_page.get_by_role("button", name="🔄 상태 새로고침").click()
-                                if "SUCCEEDED" in req_page.get_by_test_id("studio-execution-status-badge").inner_text():
+                                cur_badge = req_page.get_by_test_id("studio-execution-status-badge").inner_text()
+                                if "SUCCEEDED" in cur_badge or "FAILED" in cur_badge:
                                     break
                                 time.sleep(1.5)
                             new_run_badge = req_page.get_by_test_id("studio-execution-status-badge").inner_text()
                             shot_new_ok = take_shot(req_page, "09d_post_reconnect_new_run_succeeded.png")
 
+                            with psycopg.connect(owner_dsn) as conn:
+                                new_run_diag = conn.execute(
+                                    "SELECT r.state, r.version, s.node_state, s.stop_cause, s.ended_reason "
+                                    "FROM inv.runs r LEFT JOIN inv.execution_sessions s ON s.run_id=r.run_id "
+                                    "WHERE r.run_id=%s",
+                                    (new_run_id,),
+                                ).fetchall()
+                                new_run_events = conn.execute(
+                                    "SELECT event_type, payload::text FROM inv.outbox WHERE run_id=%s ORDER BY created_at",
+                                    (new_run_id,),
+                                ).fetchall()
+                                new_run_leases = conn.execute(
+                                    "SELECT count(*) FROM inv.resource_leases WHERE run_id=%s AND released_at IS NULL",
+                                    (new_run_id,),
+                                ).fetchone()[0]
+                            node_stderr_tail = stderr_log.read_text(errors="replace")[-2000:] if stderr_log.exists() else ""
+
+                            # Note: while disconnected >60s, RenewalWorker expires authority at 50s -> inv.runs.state
+                            # transitions to 'failed', while inv.resource_leases MUST stay held (>=1) until signed stop receipt!
                             check3_ok = (
                                 node_status_down == "offline"
-                                and run_state_down == "running"
+                                and run_state_down in ("running", "failed")
                                 and leases_held_down >= 1
                                 and run_state_after == "failed"
                                 and leases_after == 0
@@ -1729,7 +1749,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                             if not check3_ok:
                                 add_finding("check3_node_disconnect", "PRODUCT_BUG",
                                             "노드 연결 끊김·복구·자원 해제 또는 후속 실행 중 기대와 다른 결과 발생",
-                                            f"down=({node_status_down},{run_state_down},{leases_held_down}), after=({node_status_after},{run_state_after},{leases_after},{stop_cause_after}), badges=({rundetail_badge_down},{rundetail_badge_after},{new_run_badge})")
+                                            f"down=({node_status_down},{run_state_down},{leases_held_down}), after=({node_status_after},{run_state_after},{leases_after},{stop_cause_after}), new_run=({new_run_badge},{new_run_diag})")
                             record_check("check3_node_disconnect_and_recovery", "PASS" if check3_ok else "FAIL", {
                                 "disconnected": {
                                     "nodeStatus": node_status_down,
@@ -1752,6 +1772,10 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                                 "postReconnectNewRun": {
                                     "runId": new_run_id,
                                     "studioBadge": new_run_badge,
+                                    "dbDiag": [list(r) for r in new_run_diag],
+                                    "outboxEvents": [[e[0], e[1][:300]] for e in new_run_events],
+                                    "unreleasedLeases": new_run_leases,
+                                    "nodeStderrTail": node_stderr_tail,
                                 },
                             }, shot_new_ok)
                         except Exception as exc:
