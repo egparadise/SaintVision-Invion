@@ -6,7 +6,7 @@ from uuid import UUID
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-from node_transition_approval import HEX, NODE, digest, secure, require, unique
+from node_transition_approval import HEX, NODE, TRUST, digest, secure, require, unique
 
 PURPOSE = "saintvision/node-preserved-registration/v1"
 FIELDS = {"purpose", "authorization", "tenant", "epoch", "node", "status", "channelAbsent", "rowDigest",
@@ -69,12 +69,22 @@ def measure(conn, tenant, epoch, node, *, lock=True):
     return digest(row[0].encode())
 
 
-def check_inventory(conn, tenant, epoch, *, lock=True):
-    rows = conn.execute("SELECT node_id,row_digest FROM sv_transition.preserved_registrations "
-                        "WHERE tenant=%s AND epoch=%s ORDER BY node_id", (tenant,epoch)).fetchall()
-    for node, expected in rows:
-        require(measure(conn,tenant,epoch,node,lock=lock) == expected, "preserved registration changed")
-    return [node for node,_ in rows]
+def check_inventory(conn, tenant, epoch, *, lock=True, trust=TRUST):
+    rows = conn.execute(
+        "SELECT node_id,row_digest,authorization_id::text,grant_digest,approval,signatures,recorded_at "
+        "FROM sv_transition.preserved_registrations WHERE tenant=%s AND epoch=%s ORDER BY node_id",
+        (tenant, epoch)).fetchall()
+    verified = []
+    for node, row_digest, grant_id, grant_digest, raw, signatures, admitted_at in rows:
+        require(digest(raw) == grant_digest, "preservation ledger grant digest differs")
+        votes = {person: bytes.fromhex(signature) for person, signature in signatures.items()}
+        grant = verify(raw, votes, trust, tenant, epoch, now=admitted_at)
+        require((grant["node"], grant["rowDigest"], grant["authorization"]) == (node, row_digest, grant_id),
+                "preservation ledger scope differs from signed approval")
+        require(measure(conn, tenant, epoch, node, lock=lock) == row_digest, "preserved registration changed")
+        verified.append(node)
+    return verified
+
 
 def preserve(conn, raw, signatures, trust, tenant, epoch, identity_evidence):
     require(not conn.autocommit, "preservation requires an explicit transaction")

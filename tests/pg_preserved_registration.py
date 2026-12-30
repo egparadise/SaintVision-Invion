@@ -90,7 +90,7 @@ def test_one_preserved_registration_across_fleet_generations(database, grant):
             if device:
                 register(conn,device)
                 active.append(device)
-            keep = preservation.check_inventory(conn,tenant,epoch)
+            keep = preservation.check_inventory(conn,tenant,epoch,trust=trust)
             assert keep == [node]
             assert preservation.effective_members(members(conn),keep) == active
         with pytest.raises(psycopg.errors.RaiseException,match="cannot be changed"):
