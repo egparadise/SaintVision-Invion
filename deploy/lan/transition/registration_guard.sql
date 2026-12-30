@@ -14,9 +14,33 @@ BEGIN
     IF TG_OP = 'UPDATE' AND NEW.heartbeat_at >= OLD.heartbeat_at
        AND (NEW.status = OLD.status OR NEW.status IN ('offline','draining','quarantined') OR (OLD.status='offline' AND NEW.status='online'
                                         AND NEW.heartbeat_at > OLD.heartbeat_at)) AND
-       (to_jsonb(NEW) - ARRAY['status','heartbeat_at','probe_started_at','clock_skew_seconds']) =
-       (to_jsonb(OLD) - ARRAY['status','heartbeat_at','probe_started_at','clock_skew_seconds']) THEN
-        RETURN NEW;
+       (to_jsonb(NEW) - ARRAY['status','heartbeat_at','probe_started_at','clock_skew_seconds',
+                              'observed_version','observed_certificate']) =
+       (to_jsonb(OLD) - ARRAY['status','heartbeat_at','probe_started_at','clock_skew_seconds',
+                              'observed_version','observed_certificate']) THEN
+        -- Before 0087 both keys are absent. A changed binding requires the
+        -- challenge consumed by this transaction and the current channel.
+        IF (to_jsonb(NEW)->'observed_version',to_jsonb(NEW)->'observed_certificate')
+           IS NOT DISTINCT FROM
+           (to_jsonb(OLD)->'observed_version',to_jsonb(OLD)->'observed_certificate') THEN
+            RETURN NEW;
+        END IF;
+        IF NEW.heartbeat_at > OLD.heartbeat_at
+           AND (OLD.probe_started_at IS NULL OR NEW.probe_started_at > OLD.probe_started_at)
+           AND NEW.heartbeat_at - NEW.probe_started_at BETWEEN interval '0' AND interval '10 seconds'
+           AND abs(NEW.clock_skew_seconds) <= 5
+           AND EXISTS (
+               SELECT FROM inv.node_probes p JOIN inv.node_channels c USING(tenant_id,node_id)
+               WHERE p.tenant_id=NEW.tenant_id AND p.node_id=NEW.node_id
+                 AND p.issued_at=NEW.probe_started_at AND p.consumed_at=NEW.heartbeat_at
+                 AND p.xmin=pg_current_xact_id()::xid
+                 AND c.recovery_epoch=NEW.recovery_epoch AND c.enabled
+                 AND c.certificate_not_after > clock_timestamp()
+                 AND to_jsonb(c.version)=to_jsonb(NEW)->'observed_version'
+                 AND to_jsonb(c.certificate_sha256)=to_jsonb(NEW)->'observed_certificate'
+           ) THEN
+            RETURN NEW;
+        END IF;
     END IF;
     FOR active IN SELECT operation, scope FROM sv_transition.operations
         WHERE phase NOT IN ('complete','superseded')

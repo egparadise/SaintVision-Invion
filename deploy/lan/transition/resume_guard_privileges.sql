@@ -31,6 +31,8 @@ GRANT SELECT (operation,node_id,channel_version,certificate_sha256,evidence_dige
     ON sv_transition.closed_node_steps TO sv_transition_registration_reader;
 GRANT SELECT (tenant_id,node_id,recovery_epoch,version,certificate_sha256,certificate_not_after,enabled)
     ON inv.node_channels TO sv_transition_registration_reader;
+GRANT SELECT (tenant_id,node_id,issued_at,consumed_at,xmin)
+    ON inv.node_probes TO sv_transition_registration_reader;
 ALTER FUNCTION sv_transition.current_resume_close(uuid,text,uuid) OWNER TO sv_transition_registration_reader;
 ALTER FUNCTION sv_transition.lock_close_publication() OWNER TO sv_transition_registration_reader;
 ALTER FUNCTION sv_transition.bind_resume_request() OWNER TO sv_transition_registration_reader;
