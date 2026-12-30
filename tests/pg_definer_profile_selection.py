@@ -47,16 +47,16 @@ def dump_and_restore(admin, source, target):
     params = conninfo_to_dict(admin)
     if container:
         user = params.get("user") or "postgres"
-        dump = ["docker", "exec", "-i", container, "pg_dump", "-U", user, "--format=custom", "-d", source]
-        restore = ["docker", "exec", "-i", container, "pg_restore", "-U", user, "--exit-on-error", "-d", target]
-        env = None
+        dump = ["docker", "exec", "-i", "-e", "PGPASSWORD", container, "pg_dump", "-U", user, "--format=custom", "-d", source]
+        restore = ["docker", "exec", "-i", "-e", "PGPASSWORD", container, "pg_restore", "-U", user, "--exit-on-error", "-d", target]
+        env = dict(os.environ)
     else:
         dump = ["pg_dump", "--format=custom", "--dbname", source]
         restore = ["pg_restore", "--exit-on-error", "--dbname", target]
         env = dict(os.environ, PGHOST=str(params.get("host") or "localhost"), PGPORT=str(params.get("port") or 5432),
                    PGUSER=str(params.get("user") or "postgres"))
-        if params.get("password"):
-            env["PGPASSWORD"] = str(params["password"])
+    if params.get("password"):
+        env["PGPASSWORD"] = str(params["password"])
     archive = subprocess.run(dump, check=True, capture_output=True, timeout=180, env=env).stdout
     subprocess.run(restore, input=archive, check=True, capture_output=True, timeout=180, env=env)
 

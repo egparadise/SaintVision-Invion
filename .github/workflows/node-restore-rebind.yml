@@ -66,7 +66,7 @@ jobs:
           for client in pg_dump pg_restore; do
             "$client" --version | grep -E 'PostgreSQL[)] 16[.]'
           done
-          python -m pytest --noconftest -q -rA --tb=short tests/${{ matrix.suite }}
+          python -m pytest --noconftest -q -rA --tb=short --durations=8 tests/${{ matrix.suite }}
   # The installer, the profile audit and the backup guard changed as well.
   neighbours:
     runs-on: ubuntu-latest

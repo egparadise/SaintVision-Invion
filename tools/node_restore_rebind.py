@@ -396,9 +396,10 @@ def _rebind(conn, operator, fill):
         conn.execute("SET LOCAL search_path=pg_catalog")
         conn.execute("SET LOCAL lock_timeout='5s'")
         # Serialize all DB-local ownership and role/ACL changes against other installers.
+        # pg_class comes last: an autovacuum worker holds its catalog and then updates pg_class.
         conn.execute(
-            "LOCK TABLE pg_authid, pg_auth_members, pg_database, pg_proc, pg_namespace, pg_class, "
-            "pg_attribute, pg_event_trigger, pg_default_acl IN SHARE ROW EXCLUSIVE MODE"
+            "LOCK TABLE pg_authid, pg_auth_members, pg_database, pg_proc, pg_namespace, "
+            "pg_attribute, pg_event_trigger, pg_default_acl, pg_class IN SHARE ROW EXCLUSIVE MODE"
         )
         current = closed_target(conn)
         require(
@@ -548,7 +549,11 @@ def scoped_roles(conn):
 
 
 def leftover_roles(conn):
-    """Report, never remove, per-database roles whose database no longer exists."""
+    """Report, never remove, per-database roles whose database no longer exists.
+
+    A placeholder is named after a database of another cluster, whose OID can also exist here.
+    It belongs to the restore target in its record, so that target decides.
+    """
     databases = {oid for (oid,) in conn.execute("SELECT oid FROM pg_catalog.pg_database")}
     details = {
         name: (login, bypass, comment)
@@ -557,16 +562,22 @@ def leftover_roles(conn):
             "FROM pg_catalog.pg_roles WHERE rolname LIKE 'sv\\_%'"
         ).fetchall()
     }
-    return [
-        {
-            "role": name,
-            "canLogin": details[name][0],
-            "bypassRLS": details[name][1],
-            "restorePlaceholder": (details[name][2] or "").startswith("sv_restore placeholder "),
-        }
-        for name, (_, database) in sorted(scoped_roles(conn).items())
-        if database not in databases
-    ]
+    found = []
+    for name, (oid, database) in sorted(scoped_roles(conn).items()):
+        login, bypass, comment = details[name]
+        record = re.fullmatch(
+            PLACEHOLDER.format(role=oid, source=database, target="([1-9][0-9]{0,9})"), comment or ""
+        )
+        if (int(record[1]) if record else database) not in databases:
+            found.append(
+                {
+                    "role": name,
+                    "canLogin": login,
+                    "bypassRLS": bypass,
+                    "restorePlaceholder": record is not None,
+                }
+            )
+    return found
 
 
 def drop_rehearsal_roles(conn, target_oid, known):

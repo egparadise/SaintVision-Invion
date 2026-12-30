@@ -339,7 +339,7 @@ def abandoned(source, archive, independent):
     yield first
     if run(B, "SELECT 1 FROM pg_database WHERE datname=%s", (name_of(first),)):
         run(B, f"DROP DATABASE {name_of(first)}")
-    for name in scoped(B) - known:
+    for name in {n for n in scoped(B) - known if n.endswith("_" + str(oid(source)))}:
         run(B, f"DROP ROLE {name}")
 
 
@@ -405,6 +405,11 @@ BYPASS = "SELECT rolname::text FROM pg_roles WHERE rolbypassrls ORDER BY 1"
 def test_a_rehearsal_removes_its_own_roles_and_only_those(
     source, archive, independent, tmp_path, monkeypatch, server, failure
 ):
+    if server == B:
+        # A later migration test may have added a global product role to the source cluster only.
+        for (role,) in run(A, "SELECT rolname::text FROM pg_roles WHERE rolname LIKE 'inv%'"):
+            if not run(B, "SELECT 1 FROM pg_roles WHERE rolname=%s", (role,)):
+                run(B, f"CREATE ROLE {role} NOLOGIN NOINHERIT")
     orphan = "sv_cutover_read_4294967001"
     run(server, f"CREATE ROLE {orphan} NOLOGIN NOINHERIT BYPASSRLS")
     try:
@@ -447,3 +452,20 @@ def test_a_rehearsal_does_not_replace_placeholders_of_an_earlier_restore(source,
     assert call(B, tool.scoped_roles) == before
     listed = {row["role"] for row in call(B, tool.leftover_roles) if row["restorePlaceholder"]}
     assert {n for n in before if n.endswith("_" + str(oid(source)))} <= listed
+
+
+def test_a_placeholder_named_like_a_database_of_this_cluster_is_still_reported(independent):
+    # OIDs repeat between clusters: this source OID is also the OID of a database here.
+    number = run(B, "SELECT oid FROM pg_database WHERE datname='postgres'")[0][0]
+    target = fresh(B)
+    call(target, tool.prepare_archive_roles, number)
+    names = {n for n in scoped(B) if n.endswith(f"_{number}")}
+    try:
+        def listed():
+            return {row["role"] for row in call(B, tool.leftover_roles)} & names
+        assert len(names) == len(tool.ALL_PREFIXES) and not listed()
+        run(B, f"DROP DATABASE {name_of(target)}")
+        assert listed() == names
+    finally:
+        for name in names:
+            run(B, f"DROP ROLE {name}")

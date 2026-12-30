@@ -2,6 +2,7 @@
 
 Unchanged from the review of 5b0fc581 except for the role count of one installation: the review ran
 on a base without the overlap roles (4), this base also installs their three owners and login (8).
+The disabled-trigger damage uses the repository's suspension helper instead of raw SQL.
 """
 
 from argparse import Namespace
@@ -19,6 +20,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import node_restore_rebind as tool
 from install_transition_guards import install
+from db_integrity import suspended_triggers
 from pg_full_schema import upgrade
 
 A, B = os.environ["REBIND_FIXTURE_PRIMARY"], os.environ["REBIND_FIXTURE_SECONDARY"]
@@ -132,7 +134,6 @@ def test_success_leaves_the_source_and_its_roles_exactly_as_they_were(source, re
     "ALTER FUNCTION sv_transition.approved_kill(uuid,uuid) RESET ALL",
     "ALTER FUNCTION sv_transition.withdrawal_now() OWNER TO CURRENT_USER",
     "GRANT EXECUTE ON FUNCTION sv_transition.withdrawal_guard() TO PUBLIC",
-    "ALTER TABLE inv.project_nodes DISABLE TRIGGER USER",
     "GRANT UPDATE ON inv.tenant_controls TO {kill}",
     "GRANT DELETE ON inv.nodes TO {kill}",
     "GRANT SELECT ON inv.nodes TO {first}",
@@ -153,6 +154,15 @@ def test_damaged_archives_are_refused_without_a_trace(source, restored, damage):
     except psycopg.Error as error:
         pytest.skip("mutation itself refused: " + type(error).__name__)
     refused(restored)
+
+
+def test_disabled_guards_in_an_archive_are_refused_without_a_trace(restored):
+    with psycopg.connect(restored, autocommit=True) as c, suspended_triggers(c, "inv.project_nodes"):
+        before = snapshot(restored)
+        with pytest.raises(ValueError) as error:
+            tool.rebind(c, OPERATOR)
+        assert snapshot(restored) == before
+        print("refused:", error.value)
 
 
 @pytest.mark.parametrize("part", ["kill_proof", "cutover_login", "cutover_read", "cutover_first"])

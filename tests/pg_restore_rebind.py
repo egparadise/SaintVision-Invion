@@ -17,6 +17,12 @@ from node_restore_rebind import acl, prepare_archive_roles, rebind
 from pg_full_schema import upgrade
 
 
+def named_after(oid, rights):
+    """The overlap routines are granted by their own per-database owner; compare it without the OID."""
+    suffix = "_" + str(oid)
+    return {(*row[:6], row[6].removesuffix(suffix)) for row in rights}
+
+
 def test_restored_owners_and_atomic_refusal():
     primary = os.environ["REBIND_FIXTURE_PRIMARY"]
     secondary = os.environ["REBIND_FIXTURE_SECONDARY"]
@@ -61,7 +67,7 @@ def test_restored_owners_and_atomic_refusal():
         initial_acl = acl(c, source_owner)
         overlap = "sv_overlap_operator_" + str(source_oid)
         reader = "sv_cutover_read_" + str(source_oid)
-        original_overlap = acl(c, overlap)
+        original_overlap = named_after(source_oid, acl(c, overlap))
         assert original_overlap
 
     # Provision the independent cluster's normal, global product roles. No
@@ -85,7 +91,7 @@ def test_restored_owners_and_atomic_refusal():
             assert rebind(c, operator) == oid
             assert not acl(c, source_owner)
             assert not acl(c, overlap)
-            assert acl(c, "sv_overlap_operator_" + str(oid)) == original_overlap
+            assert named_after(oid, acl(c, "sv_overlap_operator_" + str(oid))) == original_overlap
             assert acl(c, "sv_kill_proof_" + str(oid)) == initial_acl
     with psycopg.connect(source) as c:
         assert acl(c, source_owner) == initial_acl

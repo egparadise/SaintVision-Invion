@@ -137,8 +137,10 @@ def test_overlap_routines_and_recovery_role_match_the_installer():
     assert role["attributes"] == {
         "rolcanlogin": True, "rolsuper": False, "rolinherit": False, "rolcreaterole": False,
         "rolcreatedb": False, "rolreplication": False, "rolbypassrls": False}
-    block = re.search(r"for rights in \((.*?)\): conn\.execute", INSTALLER).group(1)
-    writes = [r for r in re.findall(r'"([^"]+)"', block) if re.search("INSERT|UPDATE|DELETE|TRUNCATE|CREATE", r)]
+    from install_transition_guards import OVERLAP_OPERATOR, OVERLAP_OWNERS
+
+    assert 'grant_rights(conn, "sv_overlap_operator_" + str(db_oid), OVERLAP_OPERATOR)' in INSTALLER
+    writes = [r for r in OVERLAP_OPERATOR if re.search("INSERT|UPDATE|DELETE|TRUNCATE|CREATE", r)]
     assert writes == ["SELECT,INSERT,UPDATE(archive_sha,superseded_by) ON sv_transition.overlap_attempts"]
     assert role["allowedWrites"] == [
         "sv_transition.overlap_attempts(archive_sha):UPDATE",
@@ -146,10 +148,14 @@ def test_overlap_routines_and_recovery_role_match_the_installer():
     uses = {s for s, c in PROFILE["functions"].items()
             if any(e["grantee"] == "@role:overlapOperator" for e in c["acl"])}
     assert uses == {"sv_transition.overlap_now()", "sv_transition.overlap_lock_fleet(uuid, uuid)"}
-    assert '"EXECUTE ON FUNCTION sv_transition.overlap_now(),sv_transition.overlap_lock_fleet(uuid,uuid)"' in block
-    # Only these three definers run as the trusted installer itself.
-    assert {s for s, c in PROFILE["functions"].items() if c["owner"] == "@schemaOwner"} == {
-        *uses, "sv_transition.overlap_attempt_fence()"}
+    assert "EXECUTE ON FUNCTION sv_transition.overlap_now(),sv_transition.overlap_lock_fleet(uuid,uuid)" \
+        in OVERLAP_OPERATOR
+    # No definer runs as the trusted installer: each overlap routine has its own private owner.
+    assert not [s for s, c in PROFILE["functions"].items() if c["owner"] == "@schemaOwner"]
+    assert {"sv_transition." + signature.replace(",", ", "): f"sv_overlap_{name}_{{databaseOid}}"
+            for name, signature, _ in OVERLAP_OWNERS} == {
+        s: PROFILE["functionOwners"][PROFILE["functions"][s]["owner"]]["roleTemplate"]
+        for s in {*uses, "sv_transition.overlap_attempt_fence()"}}
 
 
 def test_the_recovery_role_is_checked_like_an_owner():
