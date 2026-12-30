@@ -87,12 +87,9 @@ def test_actual_browser_long_run_status_gate_timeout_and_reconnect(long, tmp_pat
         assert not errors
 
 
-@pytest.mark.parametrize('cause,pending,finished', [
-    ('kill', '운영자의 비상 정지가 요청되어 장비 정지를 확인하는 중', '운영자의 비상 정지로 작업이 종료되었습니다'),
-    ('drain', '장비 비우기가 요청되어 장비 정지를 확인하는 중', '장비 비우기로 작업이 종료되었습니다'),
-])
+@pytest.mark.parametrize('cause', ['kill', 'drain'])
 def test_actual_browser_distinguishes_containment_from_user_cancellation(  # noqa: F811
-        long, tmp_path, cause, pending, finished):
+        long, tmp_path, cause):
     from playwright.sync_api import expect
 
     a = running(long)
@@ -118,13 +115,24 @@ def test_actual_browser_distinguishes_containment_from_user_cancellation(  # noq
             own(a, "UPDATE inv.tenant_controls SET kill_switch=true")
         else:
             own(a, "UPDATE inv.nodes SET status='draining'")
+        if cause == 'drain':
+            # A drain takes no new work but leaves started work running (test_long_runs_real_pg).
+            assert ContainmentReconciler(a.e.db).once(a.e.tenant) == 'idle'
+            assert a.e.runs.get(a.e.tenant, a.run['runId'])['state'] == 'running'
+            for _ in range(2):  # The first answer may have been read before the drain.
+                with page.expect_response(lambda r: r.url.endswith('/result') and r.status == 200):
+                    pass
+            expect(page.get_by_test_id('long-run-connection')).to_have_text('제어 서버와 장비 연결됨')
+            expect(page.get_by_test_id('long-run-stop-notice')).to_have_count(0)
+            assert not errors
+            return
         assert ContainmentReconciler(a.e.db).once(a.e.tenant) == 'cancelled'
-        expect(page.get_by_test_id('long-run-stop-notice')).to_contain_text(pending)
+        expect(page.get_by_test_id('long-run-stop-notice')).to_contain_text('운영자의 비상 정지가 요청되어 장비 정지를 확인하는 중')
         expect(page.get_by_test_id('long-run-stop-notice')).not_to_contain_text('사용자가 작업을 취소')
 
         a.fake.stop(a.command['commandId'], 'cancelled', reason='cancelled', code=137)
         assert poll(a) == 'stopped'
-        expect(page.get_by_test_id('long-run-stop-notice')).to_contain_text(finished)
+        expect(page.get_by_test_id('long-run-stop-notice')).to_contain_text('운영자의 비상 정지로 작업이 종료되었습니다')
         expect(page.get_by_test_id('long-run-stop-notice')).not_to_contain_text('사용자가 작업을 취소')
         expect(page.get_by_test_id('long-run-connection')).to_have_text('종료됨')
         assert not errors
