@@ -391,6 +391,14 @@ def main() -> int:
                 (epoch_id,),
             )
             conn.execute(
+                "INSERT INTO public.tenants(tenant_id,slug,display_name) VALUES(%s,'rehearsal','Rehearsal Tenant')",
+                (tenant_id,),
+            )
+            conn.execute(
+                "INSERT INTO inv.tenants(tenant_id,name) VALUES(%s,'rehearsal')",
+                (tenant_id,),
+            )
+            conn.execute(
                 "INSERT INTO public.users(tenant_id,user_id,external_subject,display_name) VALUES(%s,%s,%s,%s)",
                 (tenant_id, user_id, ext_subject, "Rehearsal Operator"),
             )
