@@ -21,7 +21,7 @@ from inv.long_runs import RenewalWorker
 from inv.tooling import NodePrincipal
 from test_approvals import approval, challenge, count, decide, dispatch, request  # noqa: F401
 from test_dispatch_queue import queued
-from test_long_runs_real_pg import Node, long, own  # noqa: F401
+from test_long_runs_real_pg import Node, long, own, prolong  # noqa: F401
 from test_tool_admission import gateway  # noqa: F401
 
 pytestmark = pytest.mark.postgres
@@ -82,6 +82,8 @@ def start(a, node, number):
     assert a.worker.once(a.e.tenant, command_id=command) == "progress"
     own(a, "UPDATE inv.execution_deliveries SET next_attempt_at=clock_timestamp() WHERE phase='uncertain'")
     assert a.worker.once(a.e.tenant, command_id=command) == "progress"
+    # The fixture approves 30 seconds; a job that reached its total has nothing to renew.
+    prolong(b)
     return b
 
 
@@ -103,7 +105,7 @@ def test_fifty_renewals_and_fifty_cancellations(long, lanes):  # noqa: F811
         [s.result() for s in a.renewer.sweep(a.e.tenant)]
         jobs.append(start(a, nodes[number % NODES], number))
     assert {r["state"] for r in a.fake.runs.values()} == {"running"} and len(a.fake.runs) == TOTAL
-    # The session guard counts sequences, not due times, so all may be made due at once.
+    # All due at once: the worst case for one sweep.
     own(a, "UPDATE inv.execution_sessions SET next_renew_at=clock_timestamp()")
     began = monotonic()
     sends = a.renewer.sweep(a.e.tenant)
