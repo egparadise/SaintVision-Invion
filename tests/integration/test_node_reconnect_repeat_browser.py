@@ -133,6 +133,50 @@ def safe_event_type(value: object) -> str:
     return text if re.fullmatch(r"[a-z][a-z0-9._]{1,63}", text) else "other_event"
 
 
+KNOWN_503_DETAILS = {
+    "Node is unavailable or heartbeat is stale": "node_unavailable_or_stale",
+    "Node may not run this execution now": "node_may_not_run_now",
+    "Service temporarily unavailable": "service_temporarily_unavailable",
+    "Node delivery deadline exceeded": "node_delivery_deadline",
+    "Node delivery unconfirmed; observe the same command": "node_delivery_unconfirmed",
+    "Node observation capacity reached": "node_observation_capacity",
+    "Node execution capacity reached": "node_execution_capacity",
+    "New renewable executions are closed for a redeploy": "redeploy_closed",
+}
+
+
+def safe_detail_class(value: object) -> str:
+    if value is None:
+        return "none"
+    return KNOWN_503_DETAILS.get(str(value).strip(), "other_detail")
+
+
+def safe_problem_code(value: object) -> str:
+    if value is None:
+        return "none"
+    text = str(value).strip()
+    return text if re.fullmatch(r"[A-Z]{2,12}-[0-9]{4}", text) else "other_code"
+
+
+def read_node_heartbeat_snapshot(owner_dsn: str, node_id: str, expected_epoch: str) -> dict:
+    """Return ONLY fixed status enum, heartbeat age sec, clock skew sec, and epoch match bool."""
+    with psycopg.connect(owner_dsn) as conn:
+        row = conn.execute(
+            "SELECT status, EXTRACT(EPOCH FROM (clock_timestamp() - heartbeat_at)), "
+            "clock_skew_seconds, recovery_epoch "
+            "FROM inv.nodes WHERE node_id=%s",
+            (node_id,),
+        ).fetchone()
+    if not row:
+        return {"nodeStatus": "none", "heartbeatAgeSec": None, "clockSkewSec": None, "recoveryEpochMatched": False}
+    return {
+        "nodeStatus": safe_enum(row[0]),
+        "heartbeatAgeSec": round(float(row[1]), 3) if row[1] is not None else None,
+        "clockSkewSec": round(float(row[2]), 3) if row[2] is not None else None,
+        "recoveryEpochMatched": bool(row[3] is not None and str(row[3]) == expected_epoch),
+    }
+
+
 def safe_error_class(exc: Exception) -> str:
     if isinstance(exc, DomainError):
         code = str(exc.code)
@@ -394,6 +438,7 @@ def test_node_disconnect_reconnect_immediate_new_run_repeat(monkeypatch, tmp_pat
             "pageErrorCount": 0,
             "unexpectedWorkerErrorCounts": {},
             "supervisor125StageTotals": {},
+            "enqueueNon202CodeCounts": {},
             "failedNewRunExitCodeCounts": {},
             "failedNewRunStopCauseCounts": {},
             "failedNewRunReceiptReasonCounts": {},
@@ -1011,26 +1056,120 @@ def test_node_disconnect_reconnect_immediate_new_run_repeat(monkeypatch, tmp_pat
                             approve_in_ui(new_appr_id)
                             req_page.get_by_role("button", name="승인 상태 다시 확인", exact=True).click()
                             expect(req_page.get_by_test_id("studio-start-approval-status")).to_contain_text("approved", timeout=15_000)
+
+                            before_enq_node = read_node_heartbeat_snapshot(owner_dsn, node_id, epoch_id)
                             with req_page.expect_response(lambda r: r.url.endswith("/start/enqueue")) as enq_new:
                                 req_page.get_by_role("button", name="승인된 작업 시작 접수", exact=True).click()
-                            assert enq_new.value.status == 202
                             enq_t = time.monotonic()
                             elapsed_reconn_to_enq = round(enq_t - settle_done_t, 2)
+                            after_enq_node = read_node_heartbeat_snapshot(owner_dsn, node_id, epoch_id)
 
-                            # Wait for terminal state in Studio (ZERO retries!)
-                            badge_enum = "TIMEOUT"
-                            new_dl = time.monotonic() + 60.0
-                            while time.monotonic() < new_dl:
-                                req_page.get_by_role("button", name="🔄 상태 새로고침").click()
-                                txt = req_page.get_by_test_id("studio-execution-status-badge").inner_text().strip()
-                                if "SUCCEEDED" in txt:
-                                    badge_enum = "SUCCEEDED"
-                                    break
-                                if "FAILED" in txt:
-                                    badge_enum = "FAILED"
-                                    break
-                                time.sleep(1.5)
-                            elapsed_enq_to_term = round(time.monotonic() - enq_t, 2)
+                            enq_http_status = int(enq_new.value.status)
+                            enq_error_code = "none"
+                            enq_detail_class = "none"
+                            enq_retryable = None
+                            if enq_http_status != 202:
+                                try:
+                                    ej = enq_new.value.json()
+                                    if isinstance(ej, dict):
+                                        enq_error_code = safe_problem_code(ej.get("code"))
+                                        enq_detail_class = safe_detail_class(ej.get("detail"))
+                                        if isinstance(ej.get("retryable"), bool):
+                                            enq_retryable = ej["retryable"]
+                                except Exception:
+                                    enq_error_code = "non_json_error"
+                                    enq_detail_class = "other_detail"
+
+                            ui_notice_on_non202 = None
+                            user_reclick_same_screen = None
+
+                            if enq_http_status == 202:
+                                # Wait for terminal state in Studio (ZERO retries!)
+                                badge_enum = "TIMEOUT"
+                                new_dl = time.monotonic() + 60.0
+                                while time.monotonic() < new_dl:
+                                    req_page.get_by_role("button", name="🔄 상태 새로고침").click()
+                                    txt = req_page.get_by_test_id("studio-execution-status-badge").inner_text().strip()
+                                    if "SUCCEEDED" in txt:
+                                        badge_enum = "SUCCEEDED"
+                                        break
+                                    if "FAILED" in txt:
+                                        badge_enum = "FAILED"
+                                        break
+                                    time.sleep(1.5)
+                                elapsed_enq_to_term = round(time.monotonic() - enq_t, 2)
+                            else:
+                                # Non-202 (e.g. 503): count this cycle strictly as FAIL (NEVER merged into PASS),
+                                # inspect sanitized UI guidance, and observe a separate user reclick on the same screen.
+                                badge_enum = "OTHER"
+                                elapsed_enq_to_term = 0.0
+                                time.sleep(0.5)
+                                alerts = req_page.locator("[role='alert']")
+                                alert_texts = [t for t in alerts.all_inner_texts() if t.strip()]
+                                alert_joined = " ".join(alert_texts)
+                                enq_btn = req_page.get_by_role("button", name="승인된 작업 시작 접수", exact=True)
+                                ui_notice_on_non202 = {
+                                    "alertVisible": len(alert_texts) > 0,
+                                    "alertContainsErrorCode": bool(enq_error_code != "none" and enq_error_code in alert_joined),
+                                    "alertContainsHttpStatus": str(enq_http_status) in alert_joined,
+                                    "enqueueButtonStillVisible": enq_btn.count() > 0 and enq_btn.first.is_visible(),
+                                    "enqueueButtonEnabled": enq_btn.count() > 0 and enq_btn.first.is_enabled(),
+                                }
+                                # Separate user reclick observation (kept strictly separate from cycle verdict=FAIL)
+                                time.sleep(5.0)
+                                reclick_node_before = read_node_heartbeat_snapshot(owner_dsn, node_id, epoch_id)
+                                reclick_attempted = False
+                                reclick_http = None
+                                reclick_code = "none"
+                                reclick_badge = "none"
+                                if enq_btn.count() > 0 and enq_btn.first.is_enabled():
+                                    reclick_attempted = True
+                                    with req_page.expect_response(lambda r: r.url.endswith("/start/enqueue")) as re_enq:
+                                        enq_btn.first.click()
+                                    reclick_http = int(re_enq.value.status)
+                                    if reclick_http != 202:
+                                        try:
+                                            rej = re_enq.value.json()
+                                            if isinstance(rej, dict):
+                                                reclick_code = safe_problem_code(rej.get("code"))
+                                        except Exception:
+                                            reclick_code = "non_json_error"
+                                    else:
+                                        reclick_badge = "TIMEOUT"
+                                        re_dl = time.monotonic() + 60.0
+                                        while time.monotonic() < re_dl:
+                                            req_page.get_by_role("button", name="🔄 상태 새로고침").click()
+                                            rtxt = req_page.get_by_test_id("studio-execution-status-badge").inner_text().strip()
+                                            if "SUCCEEDED" in rtxt:
+                                                reclick_badge = "SUCCEEDED"
+                                                break
+                                            if "FAILED" in rtxt:
+                                                reclick_badge = "FAILED"
+                                                break
+                                            time.sleep(1.5)
+                                with psycopg.connect(owner_dsn) as conn:
+                                    claims_cnt = conn.execute(
+                                        "SELECT count(*) FROM inv.tool_claims WHERE run_id=%s",
+                                        (new_run_id,),
+                                    ).fetchone()[0]
+                                    auth_cnt = conn.execute(
+                                        "SELECT count(*) FROM inv.outbox WHERE run_id=%s AND event_type='inv.command.authorized'",
+                                        (new_run_id,),
+                                    ).fetchone()[0]
+                                    re_leases = conn.execute(
+                                        "SELECT count(*) FROM inv.resource_leases WHERE run_id=%s AND released_at IS NULL",
+                                        (new_run_id,),
+                                    ).fetchone()[0]
+                                user_reclick_same_screen = {
+                                    "nodeBeforeReclick": reclick_node_before,
+                                    "reclickAttempted": reclick_attempted,
+                                    "reclickHttpStatus": reclick_http,
+                                    "reclickErrorCode": reclick_code,
+                                    "reclickTerminalBadge": reclick_badge,
+                                    "toolClaimsCountForRun": int(claims_cnt),
+                                    "commandAuthorizedCountForRun": int(auth_cnt),
+                                    "unreleasedLeasesAfterReclick": int(re_leases),
+                                }
 
                             # Allow brief flush of bounded stderr queue from a8018810
                             time.sleep(0.5)
@@ -1092,6 +1231,7 @@ def test_node_disconnect_reconnect_immediate_new_run_repeat(monkeypatch, tmp_pat
                                 and run_state_after == "failed"
                                 and leases_after == 0
                                 and safe_enum(stop_cause_after) == "renewal_expired"
+                                and enq_http_status == 202
                                 and badge_enum == "SUCCEEDED"
                                 and db_run_state == "succeeded"
                                 and new_leases == 0
@@ -1119,6 +1259,14 @@ def test_node_disconnect_reconnect_immediate_new_run_repeat(monkeypatch, tmp_pat
                                     "elapsedSec": elapsed_settle,
                                 },
                                 "postReconnectNewRun": {
+                                    "beforeEnqueueNode": before_enq_node,
+                                    "enqueueHttpStatus": enq_http_status,
+                                    "enqueueErrorCode": enq_error_code,
+                                    "enqueueDetailClass": enq_detail_class,
+                                    "enqueueRetryable": enq_retryable,
+                                    "afterEnqueueNode": after_enq_node,
+                                    "uiNoticeOnNon202": ui_notice_on_non202,
+                                    "userReclickSameScreen": user_reclick_same_screen,
                                     "studioBadge": badge_enum,
                                     "dbRunState": db_run_state,
                                     "dbRunVersion": db_run_version,
@@ -1146,6 +1294,9 @@ def test_node_disconnect_reconnect_immediate_new_run_repeat(monkeypatch, tmp_pat
                             # Aggregate sanitized counters
                             summary = report["summary"]
                             summary["completedCycles"] += 1
+                            if enq_http_status != 202:
+                                enq_key = f"{enq_http_status}:{enq_error_code}"
+                                summary["enqueueNon202CodeCounts"][enq_key] = summary["enqueueNon202CodeCounts"].get(enq_key, 0) + 1
                             if cycle_ok:
                                 summary["passedCycles"] += 1
                             else:
