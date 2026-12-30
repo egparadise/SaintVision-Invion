@@ -665,7 +665,7 @@ def test_three_account_model_deployment_approval_and_idempotent_record_in_postgr
     req_subject = a.jwt.subject('requester')
     with psycopg.connect(a.e.owner) as conn:
         conn.execute(
-            "UPDATE public.project_members SET role_code='approver' "
+            "UPDATE public.project_members SET role_code='owner' "
             "WHERE tenant_id=%s AND project_id=%s AND user_id=("
             "  SELECT user_id FROM public.users WHERE tenant_id=%s AND external_subject=%s"
             ")",
