@@ -1,0 +1,49 @@
+name: LAN restart timing comparison
+on:
+  push:
+    branches: [agent/codex/lan-restart-comparison]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.1'
+          cache: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-test.txt
+      - name: Compare immediate stops with the release build and check the new test
+        run: |
+          set -euo pipefail
+          mkdir -p .work/storage-source .work/lan-node-image
+          export INV_STORAGE_SOURCE_ROOT="$GITHUB_WORKSPACE/.work/storage-source"
+          export PYTHONPATH=".:src:tools:services/control-plane/src:tests:tests/integration:deploy/lan"
+          for rev in 0336032fa7111e42d640f6b1ad978db32f720865 6647dac7e3ffbbbcc53f8bbe3f4cb61a7d081a87; do
+            mkdir "$RUNNER_TEMP/$rev"
+            git archive "$rev" | tar -x -C "$RUNNER_TEMP/$rev"
+            pushd "$RUNNER_TEMP/$rev"
+            (cd services/node-agent && CGO_ENABLED=0 go build -trimpath -o "$GITHUB_WORKSPACE/.work/lan-node-image/inv-node" ./cmd/inv-node)
+            cp deploy/lan/Dockerfile.node "$GITHUB_WORKSPACE/.work/lan-node-image/Dockerfile"
+            docker build --network=none --pull=false -t "lan-test:$rev" "$GITHUB_WORKSPACE/.work/lan-node-image"
+            export INV_STORAGE_AGENT_IMAGE="$(docker image inspect --format '{{.Id}}' "lan-test:$rev")"
+            export INV_UPGRADE_AGENT_IMAGE="$INV_STORAGE_AGENT_IMAGE"
+            cp "$GITHUB_WORKSPACE/tests/integration/probe_restart.py" tests/integration/
+            echo "Original tree $rev"
+            python -m pytest -q -s tests/integration/probe_restart.py
+            popd
+          done
+          python -m pytest -q tests/integration/test_workspace_upgrade.py tests/integration/test_lan_storage_install.py --junitxml=lan.xml -o faulthandler_timeout=45
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          root=ET.parse('lan.xml')
+          assert len(root.findall('.//testcase'))==16
+          assert not any(root.findall('.//'+tag) for tag in ('failure','error','skipped'))
+          PY
