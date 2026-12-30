@@ -1,0 +1,168 @@
+name: TEMP succeeded run editor
+on:
+  push:
+    branches: [agent/claude/succeeded-run-editor-ci]
+permissions:
+  contents: read
+jobs:
+  models:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env: {POSTGRES_PASSWORD: fixture}
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
+    env:
+      INV_TEST_ADMIN_DSN: postgresql://postgres:fixture@127.0.0.1:5432/postgres
+      INV_BROWSER_TEST: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - uses: actions/setup-node@v4
+        with: {node-version: 22, cache: npm, cache-dependency-path: apps/web/package-lock.json}
+      - run: npm ci --ignore-scripts
+        working-directory: apps/web
+      - run: python -m pip install -q -r requirements-backend.txt playwright==1.62.0
+      - run: python -m playwright install --with-deps chromium
+      - run: npm run build
+        working-directory: apps/web
+      - run: python -m pytest -q -ra --strict-markers -o faulthandler_timeout=300 tests/integration/test_ui_gaps_browser.py
+  workspace:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix: {remote: [replaced, real]}
+    permissions:
+      contents: write
+    services:
+      postgres:
+        image: postgres:16
+        env: {POSTGRES_PASSWORD: fixture}
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
+    env:
+      INV_TEST_ADMIN_DSN: postgresql://postgres:fixture@127.0.0.1:5432/postgres
+      INV_LIVE_WORKSPACE_BROWSER: '1'
+      PYTHONPATH: src:services/control-plane/src:tools:tests:tests/integration
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - uses: actions/setup-go@v5
+        with: {go-version-file: services/node-agent/go.mod, cache: false}
+      - uses: actions/setup-node@v4
+        with: {node-version: 22, cache: npm, cache-dependency-path: apps/web/package-lock.json}
+      - run: npm ci --ignore-scripts
+        working-directory: apps/web
+      - run: python -m pip install -q -r requirements-test.txt playwright==1.62.0
+      - run: python -m playwright install --with-deps chromium
+      - name: Compile the production browser entry
+        working-directory: apps/web
+        run: |
+          node scripts/node-certificate-validator.mjs --write
+          node scripts/compile-schema-validators.mjs --write
+          npx --no-install vite build --config tests/browser/workspace.config.ts
+      - name: Build the Node and the isolated Python workload image
+        working-directory: services/node-agent
+        run: |
+          image="$GITHUB_WORKSPACE/.work/node-image"
+          mkdir -p "$image" "$GITHUB_WORKSPACE/dist"
+          export CGO_ENABLED=0
+          go build -trimpath -o "$GITHUB_WORKSPACE/dist/inv-node" ./cmd/inv-node
+          go build -trimpath -o "$GITHUB_WORKSPACE/dist/inv-discover" ./cmd/inv-discover
+          go build -trimpath -o "$image/probe" ./tests/probe
+          go build -trimpath -o "$image/inv-supervisor" ./cmd/inv-supervisor
+          cp tests/probe/Dockerfile "$image/Dockerfile"
+          python "$GITHUB_WORKSPACE/tools/prepare_git_probe.py" "$image"
+          docker build --network=none --pull=false -t "inv-node-test:$GITHUB_SHA" "$image"
+          docker pull python:3.12-slim
+          base=$(docker image inspect --format '{{index .RepoDigests 0}}' python:3.12-slim)
+          docker build --pull=false --build-arg "PYTHON_IMAGE=$base" \
+            -f "$GITHUB_WORKSPACE/deploy/testing/Dockerfile.python-node" -t "inv-python-node:$GITHUB_SHA" "$image"
+          {
+            echo "INV_NODE_IMAGE=$(docker image inspect --format '{{.Id}}' "inv-node-test:$GITHUB_SHA")"
+            echo "INV_PYTHON_NODE_IMAGE=$(docker image inspect --format '{{.Id}}' "inv-python-node:$GITHUB_SHA")"
+            echo "INV_NODE_BINARY=$GITHUB_WORKSPACE/dist/inv-node"
+            echo "INV_RUN_NODE_TESTS=1"
+          } >> "$GITHUB_ENV"
+      - name: Make a test-only branch with one unrelated file
+        if: matrix.remote == 'real'
+        env: {GH_TOKEN: '${{ github.token }}'}
+        run: |
+          branch="test/workspace-git-publish-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          blob=$(printf 'Test-only branch of a workspace publishing check.\n' | git hash-object -w --stdin)
+          tree=$(printf '100644 blob %s\tREADME.txt\n' "$blob" | git mktree)
+          base=$(git -c user.name=test -c user.email=test@example.invalid commit-tree "$tree" -m 'Test-only base')
+          git push origin "$base:refs/heads/$branch"
+          (umask 077; printf '%s' "$GH_TOKEN" > "$RUNNER_TEMP/git-token")
+          {
+            echo "INV_TEST_GIT_REPOSITORY=$GITHUB_REPOSITORY"
+            echo "INV_TEST_GIT_BRANCH=$branch"
+            echo "INV_TEST_GIT_BASE=$base"
+            echo "INV_TEST_GIT_TOKEN_FILE=$RUNNER_TEMP/git-token"
+          } >> "$GITHUB_ENV"
+      - run: >-
+          python -m pytest -q -ra --strict-markers -o faulthandler_timeout=300
+          tests/integration/test_live_workspace_browser.py --junitxml=.work/ws.xml
+      - name: Show what arrived on the test-only branch, then remove that branch
+        if: always() && matrix.remote == 'real' && env.INV_TEST_GIT_BRANCH != ''
+        run: |
+          git fetch -q origin "$INV_TEST_GIT_BRANCH"
+          git log --format='%H %P %s%n%b' FETCH_HEAD
+          git ls-tree -r FETCH_HEAD
+          git show FETCH_HEAD:src/app.py || true
+          rm -f "$RUNNER_TEMP/git-token"
+          git push origin --delete "$INV_TEST_GIT_BRANCH"
+  kernel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        tests:
+          - tests/integration/test_succeeded_run_editor.py
+          - tests/integration/test_workspace_api.py tests/integration/test_workspace_resume.py
+          - tests/integration/test_workspace_recovery.py tests/integration/test_workspace_checkout.py tests/integration/test_workspace_recovery_http.py tests/integration/test_configured_workspace_writes.py tests/integration/test_business_handoff.py
+    services:
+      postgres:
+        image: postgres:16
+        env: {POSTGRES_PASSWORD: fixture}
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
+    env:
+      INV_TEST_ADMIN_DSN: postgresql://postgres:fixture@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - uses: actions/setup-go@v5
+        with: {go-version-file: services/node-agent/go.mod, cache: false}
+      - run: python -m pip install -q -r requirements-backend.txt -r requirements-test.txt
+      - name: Build the Node and the isolated Python workload image
+        working-directory: services/node-agent
+        run: |
+          image="$GITHUB_WORKSPACE/.work/node-image"
+          mkdir -p "$image" "$GITHUB_WORKSPACE/dist"
+          export CGO_ENABLED=0
+          go build -trimpath -o "$GITHUB_WORKSPACE/dist/inv-node" ./cmd/inv-node
+          go build -trimpath -o "$GITHUB_WORKSPACE/dist/inv-discover" ./cmd/inv-discover
+          go build -trimpath -o "$image/probe" ./tests/probe
+          go build -trimpath -o "$image/inv-supervisor" ./cmd/inv-supervisor
+          cp tests/probe/Dockerfile "$image/Dockerfile"
+          python "$GITHUB_WORKSPACE/tools/prepare_git_probe.py" "$image"
+          docker build --network=none --pull=false -t "inv-node-test:$GITHUB_SHA" "$image"
+          docker pull python:3.12-slim
+          base=$(docker image inspect --format '{{index .RepoDigests 0}}' python:3.12-slim)
+          docker build --pull=false --build-arg "PYTHON_IMAGE=$base" \
+            -f "$GITHUB_WORKSPACE/deploy/testing/Dockerfile.python-node" -t "inv-python-node:$GITHUB_SHA" "$image"
+          {
+            echo "INV_NODE_IMAGE=$(docker image inspect --format '{{.Id}}' "inv-node-test:$GITHUB_SHA")"
+            echo "INV_PYTHON_NODE_IMAGE=$(docker image inspect --format '{{.Id}}' "inv-python-node:$GITHUB_SHA")"
+            echo "INV_NODE_BINARY=$GITHUB_WORKSPACE/dist/inv-node"
+            echo "INV_RUN_NODE_TESTS=1"
+          } >> "$GITHUB_ENV"
+      - run: python -m pytest -q -ra --strict-markers -o faulthandler_timeout=120 ${{ matrix.tests }}
