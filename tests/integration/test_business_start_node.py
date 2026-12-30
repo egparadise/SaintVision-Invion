@@ -23,12 +23,16 @@ pytestmark = [
 
 
 @pytest.fixture
-def operated(first, monkeypatch):  # noqa: F811
+def operated(first, monkeypatch, tmp_path):  # noqa: F811
     """The real Node of the first-start suite, in a project linked by its operator."""
     f = first
     # The operator's observation loop keeps the heartbeat that the screen's reading needs.
     f.runtime.observe()
-    with linked_project(f.e, f.jwt, monkeypatch, WorkspaceAPI(f.e.db, f.working, f.runtime),
+    from jwt_support import jwt_fixture
+    realm = tmp_path / "business"
+    realm.mkdir()
+    jwt = jwt_fixture(realm, f.e.tenant, issuer=f"https://synthetic-idp.invalid/{f.e.tenant}")
+    with linked_project(f.e, jwt, monkeypatch, WorkspaceAPI(f.e.db, f.working, f.runtime),
                         object_stores=ObjectStoreRegistry([LocalObjectStore(f.storage.provider)])) as a:
         a.node, a.memory, a.run = f, f.memory, None
         yield a
