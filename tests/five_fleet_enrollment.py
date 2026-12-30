@@ -6,6 +6,7 @@ from pathlib import Path
 import psycopg
 
 from five_fleet_measurements import continuity
+from node_preserved_registration import check_inventory, effective_members
 
 
 def check_committed_phase(request, state, grant_path, phase, bundle):
@@ -23,6 +24,10 @@ def check_committed_phase(request, state, grant_path, phase, bundle):
             (grant["id"],)).fetchone()
         members = [v[0] for v in conn.execute("SELECT node_id FROM inv.nodes WHERE tenant_id=%s ORDER BY node_id",
                                                (grant["tenant"],))]
+        preserved = check_inventory(conn, grant["tenant"], grant["epoch"], lock=False)
+        if preserved != [request["preservedNode"]] or set(preserved).intersection(grant["after"]):
+            raise ValueError("signed enrollment and preserved inventory differ")
+        members = effective_members(members, preserved)
         channel = conn.execute("SELECT version,certificate_sha256,recovery_epoch::text,enabled "
                                "FROM inv.node_channels WHERE tenant_id=%s AND node_id=%s",
                                (grant["tenant"],grant["added"])).fetchone()
