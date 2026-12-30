@@ -39,6 +39,49 @@ def send_frame(stream, frame):
     stream.flush()
 
 
+def isolated_peer(conn, scope, node, proposed, row, survivors):
+    tenant = scope["tenant"]
+    device = node["nodeId"]
+    require(node.get("credentialRevoked") is True and row[:4] == (
+        proposed["targetChannelVersion"]+1, proposed["nextNodeCertificateSHA256"], False, scope["epoch"]),
+        "isolated channel differs from the committed device")
+    require(conn.execute("SELECT kill_switch FROM inv.tenant_controls WHERE tenant_id=%s FOR SHARE",
+                         (tenant,)).fetchone() == (True,), "assignments must be closed")
+    require(conn.execute("SELECT status,recovery_epoch::text FROM inv.nodes WHERE tenant_id=%s AND node_id=%s FOR SHARE",
+                         (tenant,device)).fetchone() == ("quarantined",scope["epoch"]), "device is not quarantined")
+    decision=conn.execute("""SELECT r.operation,r.response,a.content_digest,a.quarantine_evidence,r.request_id::text
+        FROM inv.containment_requests r JOIN inv.containment_approvals a
+          ON a.tenant_id=r.tenant_id AND a.consumed_request_id=r.request_id AND a.node_id=r.node_id
+        WHERE r.tenant_id=%s AND r.node_id=%s AND r.operation IN ('resume','quarantine')
+          AND r.response IS NOT NULL AND a.status='consumed' AND a.recovery_epoch=%s
+        ORDER BY (r.response->'control'->>'version')::bigint DESC LIMIT 1""",
+        (tenant,device,scope["epoch"])).fetchone()
+    require(decision and decision[0]=="quarantine","operator quarantine receipt required")
+    receipt=decision[1]["quarantineReceipt"]
+    evidence=receipt["evidence"]
+    require(evidence==decision[3] and receipt["approvalDigest"]==decision[2] and
+            receipt["receiptId"]==decision[4] and receipt["nodeId"]==device and
+            evidence["certificate"]==row[1], "signed quarantine differs")
+    events=conn.execute("""SELECT version, action, certificate_sha256, recorded_at FROM inv.node_channel_audit
+        WHERE tenant_id=%s AND node_id=%s ORDER BY version""",(tenant,device)).fetchall()
+    require(events and len(events)==row[0] and all(v==i for i,(v,*_) in enumerate(events,1))
+            and all(before[3]<after[3] for before,after in zip(events,events[1:]))
+            and events[-1][:3]==(row[0],"revoke",row[1]), "revocation history is incomplete or superseded")
+    revoked=events[-1][3].astimezone(timezone.utc)
+    isolated=datetime.fromisoformat(receipt["recordedAt"])
+    if evidence["mode"]=="already-revoked":
+        require(evidence["channelVersion"]==row[0] and evidence["revokedAt"]==revoked.isoformat()
+                and revoked<isolated,"historical revocation differs")
+    else:
+        require(evidence["mode"]=="quarantine-before-revoke" and evidence["channelVersion"]==row[0]-1
+                and events[-2][1:3]==("provision",row[1]) and events[-2][3]<isolated<revoked,
+                "later revocation differs from quarantine")
+    return dict(device=device,reasonCode=receipt["reasonCode"],interval=evidence["stoppedInterval"],
+                receiptId=receipt["receiptId"],recordedAt=receipt["recordedAt"],approvalDigest=decision[2],
+                mode=evidence["mode"],certificate=row[1],revocationVersion=row[0],revokedAt=revoked.isoformat(),
+                survivors=survivors)
+
+
 def measure(pilot, conn, args, scope):
     secure(args.batch)
     secure(args.commits)
@@ -58,18 +101,28 @@ def measure(pilot, conn, args, scope):
     journal = pilot._load_batch_journal(args.state)
     pilot._assert_batch_journal(journal, manifest_raw=raw, manifest=batch, bundle=args.batch)
     members = sorted(bundles)
-    require(journal["phase"] == "switched" and sorted(journal["stagedNodeIds"]) == members and
-            sorted(n["nodeId"] for n in pilot.active_configured_nodes(state)) == members, "incomplete CP commit")
+    require(journal["phase"] == "switched" and sorted(journal["stagedNodeIds"]) == members, "incomplete CP commit")
+    active = sorted(n["nodeId"] for n in pilot.active_configured_nodes(state))
+    isolated = None
+    if active != members:
+        require(len(members)==5 and len(active)==4 and set(active)<set(members) and scope["node"] in active,
+                "incomplete CP survivor set")
+    configured = {n["nodeId"]: n for n in pilot.configured_nodes(state)} if active != members else None
     channels = {}
     for node_id in members:
-        node = pilot.node_by_id(state, node_id)
+        node = configured[node_id] if configured is not None else pilot.node_by_id(state, node_id)
         _, proposal, files = bundles[node_id]
         row = conn.execute(
             "SELECT version,certificate_sha256,enabled,recovery_epoch::text,endpoint,certificate_not_after "
             "FROM inv.node_channels WHERE tenant_id=%s AND node_id=%s FOR SHARE",
             (scope["tenant"], node_id)).fetchone()
-        require(row and row[:4] == (proposal["targetChannelVersion"], proposal["nextNodeCertificateSHA256"],
-                                     True, scope["epoch"]), "channel stage differs")
+        require(row, "missing committed device channel")
+        if node_id in active:
+            require(row[:4] == (proposal["targetChannelVersion"], proposal["nextNodeCertificateSHA256"],
+                                True, scope["epoch"]), "channel stage differs")
+        else:
+            isolated = isolated_peer(conn,scope,node,proposal,row,active)
+            release.validate_isolation(isolated,scope)
         require(control == files["control-cert.pem"] and
                 secure(pilot.node_certificate_path(args.state,state,node)).read_bytes() == files["node-cert.pem"] and
                 secure(pilot.node_policy_path(args.state,state,node)).read_bytes() == files["peer-policy-final.json"],
@@ -88,7 +141,11 @@ def measure(pilot, conn, args, scope):
     now = datetime.now(timezone.utc)
     require(cert.not_valid_before_utc <= now < cert.not_valid_after_utc, "CP certificate expired")
     checkpoint = digest(release.canonical([scope, history, journal, channels, digest(control), digest(commit)]))
-    return dict(checkpoint=checkpoint, previous=previous, members=recovery_nodes, certificate=control.hex(),
+    extra = {}
+    if isolated is not None:
+        checkpoint = digest(release.canonical([checkpoint,isolated]))
+        extra["isolation"] = isolated
+    return dict(**extra,checkpoint=checkpoint, previous=previous, members=recovery_nodes, certificate=control.hex(),
                 commit=commit.hex(), expected=expected)
 
 
@@ -245,6 +302,10 @@ def issue(args):
         fcntl.flock(lock,fcntl.LOCK_EX)
         with observer(args,scope) as sample, retained_backups(args.backup_directory,inv["backups"]) as custody:
             first = sample()
+            isolation=first.get("isolation")
+            require((isolation is None and getattr(args,"isolated_receipt",None) is None) or
+                    (isolation is not None and args.isolated_receipt==isolation["receiptId"]),
+                    "explicit approval of the measured operator quarantine receipt required")
             def checkpoint():
                 require(sample() == first, "CP measurement changed")
                 return first["checkpoint"]
@@ -261,7 +322,7 @@ def issue(args):
             raw,sig = release.issue(scope,confirmation=args.confirm,backup=backup,recovery_identity=args.age_identity,
                                     checkpoint=checkpoint,expected_checkpoint=first["checkpoint"],commit=commit,
                                     restore_evidence=None,signer=Signer(),before_sign=lambda:custody(contents=True),
-                                    deadline=datetime.fromisoformat(layout["expires"].replace("Z","+00:00")))
+                                    isolation=isolation, deadline=datetime.fromisoformat(layout["expires"].replace("Z","+00:00")))
             release.verify_node(raw,sig,**values)
             require(approved(args.layout,args.layout_signature,LAYOUT) == layout, "signed layout changed")
             require(secure(args.inventory).read_bytes() == inventory_raw and
@@ -291,6 +352,7 @@ def main():
         custodian.add_argument("--"+name,type=Path,required=True)
     for name in ("cp-host","cp-user","operation","node","confirm","batch-digest"):
         custodian.add_argument("--"+name,required=True)
+    custodian.add_argument("--isolated-receipt", help="ID of the operator quarantine receipt reviewed for this release")
     custodian.add_argument("--operator-key-password-file", type=Path)
     custodian.add_argument("--cp-port",type=int,default=22)
     args = parser.parse_args()

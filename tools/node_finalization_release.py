@@ -14,6 +14,7 @@ from node_fixed_backup import CONFIRM, check_cutover, signed_document
 from node_transition_approval import HEX, NODE, TRUST, digest, require, secure, unique
 
 PURPOSE = "saintvision/node-first-fixed-finalization-release/v4"
+ISOLATED_PURPOSE = "saintvision/node-first-fixed-finalization-isolated/v1"
 SCOPE = {"operation","batch","node","tenant","epoch","generation"}
 FIELDS = SCOPE | {"purpose","verifiedAt","expires","nonce","inventory","checkpoint","controlCommit","restoreEvidence"}
 MAX_AGE = timedelta(minutes=5)
@@ -46,7 +47,7 @@ def age_authenticator(identity):
 
 
 def issue(scope, *, confirmation, backup, recovery_identity, checkpoint, expected_checkpoint,
-          commit, restore_evidence, signer, trust=TRUST, before_sign=None, deadline=None):
+          commit, restore_evidence, signer, trust=TRUST, before_sign=None, deadline=None, isolation=None):
     """Caller holds the database and CP journal locks for checkpoint measurement and publication."""
     validate_scope(scope)
     require(confirmation==CONFIRM and scope["node"] in backup["nodes"] and
@@ -73,12 +74,38 @@ def issue(scope, *, confirmation, backup, recovery_identity, checkpoint, expecte
     grant=dict(scope,purpose=PURPOSE,verifiedAt=now.isoformat(),expires=end.isoformat(),
                nonce=str(uuid4()),inventory=digest(canonical(inventory_doc["backups"])),checkpoint=before,
                controlCommit=digest(commit),restoreEvidence=restore)
+    if isolation is not None:
+        validate_isolation(isolation,scope)
+        grant.update(purpose=ISOLATED_PURPOSE,isolation=isolation)
+    purpose=grant["purpose"]
     raw=canonical(grant)
     require(checkpoint()==before,"DB or certificate stage changed during backup validation")
-    signature=signer.sign(PURPOSE.encode()+b"\0"+raw)
-    signed_document(raw,signature,PURPOSE,trust)
+    signature=signer.sign(purpose.encode()+b"\0"+raw)
+    signed_document(raw,signature,purpose,trust)
     require(checkpoint()==before,"DB or certificate stage changed before release")
     return raw,signature
+
+
+def validate_isolation(value,scope):
+    require(type(value) is dict and set(value)=={"device","reasonCode","interval","receiptId","recordedAt",
+            "approvalDigest","mode","certificate","revocationVersion","revokedAt","survivors"},
+            "unexpected isolation evidence")
+    require(NODE.fullmatch(value["device"]) and value["device"] != scope["node"]
+            and value["interval"] in {"after-policy-replacement-without-floor","after-container-stop-without-floor"}
+            and value["reasonCode"] in {"maintenance","incident","operator_request"}
+            and str(UUID(value["receiptId"]))==value["receiptId"] and UUID(value["receiptId"]).version==4
+            and HEX.fullmatch(value["approvalDigest"]) and HEX.fullmatch(value["certificate"])
+            and type(value["revocationVersion"]) is int and value["revocationVersion"]>1,
+            "invalid isolation evidence")
+    survivors=value["survivors"]
+    require(type(survivors) is list and len(survivors)==4 and survivors==sorted(set(survivors))
+            and all(NODE.fullmatch(n) for n in survivors) and scope["node"] in survivors
+            and value["device"] not in survivors, "invalid survivor set")
+    isolated=datetime.fromisoformat(value["recordedAt"])
+    revoked=datetime.fromisoformat(value["revokedAt"])
+    require(isolated.utcoffset()==timedelta(0) and revoked.utcoffset()==timedelta(0) and (
+        value["mode"]=="already-revoked" and revoked<isolated or
+        value["mode"]=="quarantine-before-revoke" and isolated<revoked), "isolation and revocation order differs")
 
 
 def distinct_authorities(control_certificate, trust=TRUST):
@@ -93,8 +120,15 @@ def verify_node(raw,signature,*,scope,commit,expected_commit,control_certificate
     """The caller supplies the exact control certificate and commit body from the validated bundle."""
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
     validate_scope(scope)
-    grant=signed_document(raw,signature,PURPOSE,trust)
-    require(set(grant)==FIELDS and all(grant[k]==v for k,v in scope.items()),"finalization release binding differs")
+    require(len(raw)<=32768,"oversized release")
+    purpose=json.loads(raw,object_pairs_hook=unique)["purpose"]
+    require(purpose in (PURPOSE,ISOLATED_PURPOSE),"unknown release purpose")
+    grant=signed_document(raw,signature,purpose,trust)
+    fields=FIELDS
+    if purpose==ISOLATED_PURPOSE:
+        validate_isolation(grant["isolation"],scope)
+        fields=FIELDS | {"isolation"}
+    require(set(grant)==fields and all(grant[k]==v for k,v in scope.items()),"finalization release binding differs")
     issued=datetime.fromisoformat(grant["verifiedAt"])
     end=datetime.fromisoformat(grant["expires"])
     now=datetime.now(timezone.utc)
