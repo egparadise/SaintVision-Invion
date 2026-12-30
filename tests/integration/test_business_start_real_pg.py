@@ -64,6 +64,7 @@ def test_a_person_requests_and_two_others_approve_without_prepared_rows(linked):
     assert view["profile"] == {
         "name": "restricted:start:1", "nodeId": a.e.node, "imageDigests": [IMAGE], "commands": [PROGRAM],
         "maxCpuMillis": 1000, "maxMemoryBytes": 536870912, "maxTimeoutSeconds": 15, "renewable": False,
+        "terminalAvailable": False, "terminalBlockedBy": ["terminal_disabled", "renewable_required"],
         "maxSnapshotBytes": 65536, "maxContentBytes": 32768}
     assert records(a) == NOTHING
     run, body = new_request(a)
@@ -305,3 +306,19 @@ def test_a_renewable_profile_also_waits_for_the_node_and_the_gate(linked):
     own(a, "UPDATE inv.tenant_controls SET long_run_closed=true WHERE tenant_id=%s", (a.e.tenant,))
     assert readiness(a)["blockedBy"] == ["long_runs_closed"]
     own(a, "UPDATE inv.tenant_controls SET long_run_closed=false WHERE tenant_id=%s", (a.e.tenant,))
+
+@pytest.mark.parametrize("allowed,renewable,reason", [
+    (True, False, "renewable_required"), (False, True, "terminal_disabled"),
+])
+def test_terminal_profile_is_checked_before_approval(linked, allowed, renewable, reason):
+    a = linked
+    a.runtime.profile = replace(a.profile, allow_terminal=allowed, renewable=renewable)
+    profile = readiness(a)["profile"]
+    assert not profile["terminalAvailable"] and profile["terminalBlockedBy"] == [reason]
+    run, body = new_request(a)
+    body["workload"]["terminal"] = dict(
+        sessionId=str(uuid4()), rows=24, columns=80, maxInputBytes=4096, maxOutputBytes=8192
+    )
+    response = prepare(a, run, body, status=403)
+    assert "SANDBOX-0002" in response.text
+    assert records(a) == NOTHING

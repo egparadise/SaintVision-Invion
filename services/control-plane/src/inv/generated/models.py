@@ -1565,6 +1565,11 @@ class Command(RootModel[constr(min_length=1, max_length=4096)]):
     root: constr(min_length=1, max_length=4096)
 
 
+class TerminalBlockedByEnum(StrEnum):
+    terminal_disabled = 'terminal_disabled'
+    renewable_required = 'renewable_required'
+
+
 class WorkspaceStartProfile(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -1584,6 +1589,8 @@ class WorkspaceStartProfile(BaseModel):
     maxCpuMillis: conint(ge=1, le=9007199254740991)
     maxMemoryBytes: conint(ge=1, le=9007199254740991)
     maxTimeoutSeconds: conint(ge=1, le=9007199254740991)
+    terminalAvailable: bool
+    terminalBlockedBy: list[TerminalBlockedByEnum] = Field(..., max_length=2)
     renewable: bool = Field(..., description='The execution is renewed while it runs.')
     maxSnapshotBytes: conint(ge=1, le=9007199254740991) = Field(
         ..., description='Bound of the decoded snapshot document.'
