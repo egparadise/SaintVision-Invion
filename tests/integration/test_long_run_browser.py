@@ -15,7 +15,6 @@ from inv.containment import ContainmentReconciler
 from inv.leases import Allocation
 from inv.node_execution import NodeReceiptStore
 from inv.output_ingestion import OutputIngestion
-from inv.sandbox import SandboxProfile
 from inv.tooling import ToolGateway
 from test_tool_admission import gateway  # noqa: F401
 from jwt_support import jwt_fixture
@@ -95,8 +94,7 @@ def test_actual_browser_long_run_status_gate_timeout_and_reconnect(long, tmp_pat
         c.leases = a.e.leases.reserve(
             a.e.tenant, a.e.project, c.run['runId'], [Allocation(a.e.resource, 1), Allocation(a.memory, 1)],
             key='leases-3', ttl_seconds=60)
-        short = SandboxProfile(a.profile.version, a.profile.image_digests, a.profile.executables)
-        c.profile = replace(a.profile, renewable=False, max_timeout_seconds=short.max_timeout_seconds)
+        c.profile = replace(a.profile, renewable=False, max_timeout_seconds=30)
         c.gateway = ToolGateway(a.e.db, c.profile)
         started(c)
         page.evaluate('(input) => window.mountLongRunTest(input)', {
