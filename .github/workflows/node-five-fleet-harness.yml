@@ -86,6 +86,10 @@ jobs:
         run: |
           parent="/var/lib/sv-five-fleet-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           sudo install -d -o root -g root -m 0755 "$parent"
+          sudo cp -R previous-node "$parent/previous-node"
+          sudo chown -R root:root "$parent/previous-node"
+          sudo chmod -R go-w "$parent/previous-node"
+          test "$(sudo git -C "$parent/previous-node" rev-parse HEAD)" = "1efea494f026e932360c35ae811b6423d874a2e7"
           sudo cp -R product "$parent/product"
           sudo chown -R root:root "$parent/product"
           sudo chmod -R go-w "$parent/product"
@@ -114,7 +118,7 @@ jobs:
           else
             args+=(--commands "$GITHUB_WORKSPACE/tools/node_five_fleet_commands.json")
           fi
-          sudo --preserve-env=PATH env GITHUB_ACTIONS=true "TRANSITION_OPERATING_CHECKOUT=$GITHUB_WORKSPACE/previous-node" "$PYTHON_BIN" tools/node_five_fleet_harness.py "${args[@]}" > "$RUNNER_TEMP/private-harness-output" 2>&1
+          sudo --preserve-env=PATH env GITHUB_ACTIONS=true "TRANSITION_OPERATING_CHECKOUT=/var/lib/sv-five-fleet-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}/previous-node" "$PYTHON_BIN" tools/node_five_fleet_harness.py "${args[@]}" > "$RUNNER_TEMP/private-harness-output" 2>&1
       - name: Export public stage outcomes
         if: always()
         run: |
