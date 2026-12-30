@@ -20,3 +20,5 @@ Compare CLI help from both built inv-node executables. For the shipped binary
 use Go's linux/amd64 dependency graph and inspect the OCI revision, the loaded
 image ID and extracted executable SHA-256. A successful build alone cannot
 establish runtime compatibility.
+
+The transition source build uses `deploy/lan/Dockerfile.node.transition-remote` from the repository root. The historical remote build recipe remains pinned by the pilot evidence. The hosted binary build uses `deploy/lan/Dockerfile.node` and compares its approval path with the packaged OCI image.

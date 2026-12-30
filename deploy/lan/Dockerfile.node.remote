@@ -7,9 +7,6 @@ WORKDIR /src/services/node-agent
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
     go build -trimpath -o /out/inv-node ./cmd/inv-node
 
-RUN mkdir -p /layout/etc/saintvision && chmod 0755 /layout/etc /layout/etc/saintvision && ln -s /config/transition-approval /layout/etc/saintvision/node-transition-approval
-
 FROM scratch
-COPY --from=build /layout/etc/ /etc/
 COPY --from=build /out/inv-node /inv-node
 ENTRYPOINT ["/inv-node"]
