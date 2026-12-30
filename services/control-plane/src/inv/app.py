@@ -46,6 +46,7 @@ def problem(error, trace_id=None):
         status_code=error.status,
         headers={
             "Cache-Control": "no-store",
+            **({"Retry-After": str(error.retry_after)} if hasattr(error, "retry_after") else {}),
             **({"WWW-Authenticate": "Bearer"} if error.status == 401 else {}),
         },
         media_type="application/problem+json",
@@ -265,6 +266,7 @@ def create_app(
     unresolved_settings=None,
     object_stores=None,
     upload_provider=None,
+    monitor_uploads=False,
     build_admission_entry=None,
     build_preparations=None,
     storage_sample_collector=None,
@@ -414,6 +416,10 @@ def create_app(
                 status_code=503,
             )
         tokens._keys()
+        if monitor_uploads:
+            from .user_upload_maintenance import check_deployment
+
+            check_deployment(database, tokens.tenant_id, upload_provider)
         with database.transaction(tokens.tenant_id) as conn:
             conn.execute("SELECT event_sequence FROM inv.runs LIMIT 0")
         return {
@@ -608,7 +614,7 @@ def create_app(
         from .user_upload_api import register
         from .user_uploads import Uploads
 
-        register(api, Uploads(control, upload_provider, object_stores), authenticated, key)
+        register(api, Uploads(control, upload_provider, object_stores, monitored=monitor_uploads), authenticated, key)
     result_view = ResultView(database, object_stores)
 
     from .storage_view import StorageObservationView
@@ -1396,6 +1402,7 @@ def create_configured_app():
                 "buildCapsuleProviderId",
                 "buildPlanAuthority",
                 "storageSample",
+                "userUploads",
             }
         ):
             raise ValueError()
@@ -1453,6 +1460,13 @@ def create_configured_app():
             if not unresolved_object_store(object_store_configuration):
                 remote_object_store = configured_object_store(object_store_configuration)
         object_stores = _configured_object_stores(workspace, remote_object_store)
+        enabled = settings.get("userUploads", False)
+        if type(enabled) is not bool:
+            raise ValueError()
+        if enabled:
+            from .user_upload_maintenance import check_deployment
+
+            check_deployment(database, identity.tenant_id, remote_object_store)
         from .build_product_runtime import TrustedBuildAdmissionEntry
 
         build_preparations = None
@@ -1504,7 +1518,8 @@ def create_configured_app():
             unresolved_settings=unresolved_settings,
             object_stores=object_stores,
             build_admission_entry=TrustedBuildAdmissionEntry(database),
-            upload_provider=remote_object_store,
+            upload_provider=remote_object_store if enabled else None,
+            monitor_uploads=enabled,
             build_preparations=build_preparations,
             storage_sample_collector=storage_sample_collector,
             denial_engine=denial_engine,

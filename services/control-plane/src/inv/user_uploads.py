@@ -23,6 +23,12 @@ def conflict():
     return DomainError("IDEM-0001", "Upload state or content conflicts", 409)
 
 
+class PartPending(DomainError):
+    def __init__(self, seconds):
+        super().__init__("STORE-0001", "Previous part publication is still settling", 503, True)
+        self.retry_after = max(30, min(120, seconds))
+
+
 def integrity():
     return DomainError("VERIFY-0010", "File verification failed", 422)
 
@@ -97,7 +103,8 @@ def iter_verified_bytes(
 
 
 class Uploads:
-    def __init__(self, control, provider, stores):
+    def __init__(self, control, provider, stores, *, monitored=False):
+        self.monitored = monitored
         self.control, self.db = control, control.db
         self.provider, self.stores, self.cap = (
             provider,
@@ -146,6 +153,10 @@ class Uploads:
         )
 
     def begin(self, user, project, key, data):
+        if self.monitored:
+            from .user_upload_maintenance import check_deployment
+
+            check_deployment(self.db, user.tenant_id, self.provider)
         name, size = data.get("name"), data.get("sizeBytes")
         if (
             set(data) != {"name", "sizeBytes"}
@@ -208,14 +219,17 @@ class Uploads:
             ):
                 raise conflict()
             old = conn.execute(
-                """SELECT * FROM inv.user_upload_parts WHERE upload_id=%s
+                """SELECT *,ceil(extract(epoch FROM due_at-clock_timestamp()))::int AS retry_seconds
+                FROM inv.user_upload_parts WHERE upload_id=%s
                 AND part_index=%s AND phase<>'closed'""",
                 (uid, index),
             ).fetchone()
             if old:
-                if old["phase"] == "linked" and old["content_hash"] == digest:
+                if old["content_hash"] != digest:
+                    raise conflict()
+                if old["phase"] == "linked":
                     return old
-                raise conflict()
+                raise PartPending(old["retry_seconds"])
             key = self.provider.locator(tenant, project, "user-parts", attempt)
             part = conn.execute(
                 """INSERT INTO inv.user_upload_parts
@@ -265,6 +279,18 @@ class Uploads:
             return state
 
     def verify(self, user, project, uid):
+        try:
+            self._verify(user, project, uid)
+        except DomainError as error:
+            if error.status != 403:
+                raise
+            # Permission can disappear before a durable verifier even claims the row.
+            with self.db.transaction(user.tenant_id) as conn:
+                conn.execute("""UPDATE inv.user_uploads SET state='failed'
+                    WHERE upload_id=%s AND project_id=%s AND requester=%s AND state='verifying'""",
+                    (uid, project, user.subject_id))
+
+    def _verify(self, user, project, uid):
         tenant, claim = user.tenant_id, uuid4()
         with self.db.transaction(tenant) as conn:
             row = self.lock(conn, user, project, uid)
@@ -301,10 +327,14 @@ class Uploads:
                         WHERE upload_id=%s AND expires_at>clock_timestamp()""",
                         (digest.hexdigest(), uid),
                     )
-        except (DomainError, FileNotFoundError):
+        except (DomainError, FileNotFoundError) as error:
+            permanent = isinstance(error, DomainError) and (
+                error.code in {"VERIFY-0010", "STORE-0003"} or error.status == 403
+            )
             with self.db.transaction(tenant) as conn:
                 conn.execute(
-                    """UPDATE inv.user_uploads SET state='failed' WHERE upload_id=%s
+                    """UPDATE inv.user_uploads SET state=%s,claim=NULL,
+                    lease_until=clock_timestamp()+interval '30 seconds' WHERE upload_id=%s
                     AND state='verifying' AND claim=%s""",
-                    (uid, claim),
+                    ("failed" if permanent else "verifying", uid, claim),
                 )

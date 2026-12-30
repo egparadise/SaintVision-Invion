@@ -7,6 +7,36 @@ from . import part_authority
 from .user_uploads import checked_key
 
 
+def check_deployment(db, tenant, provider):
+    from .user_uploads import unavailable
+
+    if not provider:
+        raise unavailable()
+    part_authority.require_exclusive_writer(provider)
+    with db.transaction(tenant) as conn:
+        if not conn.execute(
+            """SELECT 1 FROM inv.user_upload_limits WHERE tenant_id=%s AND maintenance_provider=%s
+            AND maintenance_at BETWEEN clock_timestamp()-interval '3 minutes' AND clock_timestamp()""",
+            (tenant, provider.provider_id),
+        ).fetchone():
+            raise unavailable()
+
+
+def run_scheduled(service, tenant):
+    part_authority.require_exclusive_writer(service.provider)
+    result = maintain(service, tenant)
+    if not result["errors"]:
+        part_authority.require_exclusive_writer(service.provider)
+        with service.db.transaction(tenant) as conn:
+            if not conn.execute(
+                """UPDATE inv.user_upload_limits SET maintenance_at=clock_timestamp(),
+                   maintenance_provider=%s WHERE tenant_id=%s""",
+                (service.provider.provider_id, tenant),
+            ).rowcount:
+                raise ValueError("Missing tenant upload limits")
+    return result
+
+
 def reconcile(service, tenant, uid, attempt):
     provider = service.provider
     with service.db.transaction(tenant) as conn:

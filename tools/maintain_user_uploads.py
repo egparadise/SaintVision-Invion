@@ -9,7 +9,7 @@ from inv.control import Control
 from inv.db import Database
 from inv.object_store import ObjectStoreRegistry
 from inv.object_store_config import configured_object_store, parse_object_store_configuration
-from inv.user_upload_maintenance import maintain
+from inv.user_upload_maintenance import run_scheduled
 from inv.user_uploads import Uploads
 
 
@@ -23,7 +23,7 @@ def main():
     provider = configured_object_store(
         parse_object_store_configuration(json.loads(args.object_store.read_bytes()))
     )
-    counts = maintain(Uploads(Control(db), provider, ObjectStoreRegistry([provider])), args.tenant)
+    counts = run_scheduled(Uploads(Control(db), provider, ObjectStoreRegistry([provider])), args.tenant)
     print(json.dumps(counts, sort_keys=True))
     return int(any(counts.values()))
 

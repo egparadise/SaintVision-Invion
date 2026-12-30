@@ -11,7 +11,8 @@ def upgrade():
     op.execute("""
     CREATE TABLE inv.user_upload_limits(
       tenant_id uuid PRIMARY KEY, max_active integer NOT NULL CHECK(max_active BETWEEN 1 AND 1000),
-      max_bytes bigint NOT NULL CHECK(max_bytes>=0)
+      max_bytes bigint NOT NULL CHECK(max_bytes>=0),
+      maintenance_at timestamptz, maintenance_provider text
     );
     CREATE TABLE inv.user_uploads(
       tenant_id uuid NOT NULL REFERENCES inv.user_upload_limits, project_id text NOT NULL,
@@ -88,6 +89,7 @@ def upgrade():
         GRANT SELECT ON inv.{table} TO inv_kernel;
         """)
     op.execute("""
+    GRANT UPDATE(maintenance_at, maintenance_provider) ON inv.user_upload_limits TO inv_kernel;
     GRANT INSERT(tenant_id,project_id,requester,request_key,name,size_bytes),
       UPDATE(state,claim,lease_until,verified_bytes,content_hash) ON inv.user_uploads TO inv_kernel;
     GRANT INSERT(tenant_id,project_id,upload_id,attempt_id,part_index,provider_id,locator,
