@@ -586,7 +586,8 @@ class Harness:
                 self.node_ports[slot] = reservation.getsockname()[1]
             requested_group = self.socket_gids.get(slot, host_socket_gid)
             argv = ["create", "--name", self.containers[slot], "--hostname", "synthetic-" + slot,
-                    "--network", "bridge", "--user", "1000:1000", "--read-only", "--cap-drop", "ALL",
+                    "--network", "bridge", "--memory", "128m", "--cpus", "0.5", "--pids-limit", "64",
+                    "--user", "1000:1000", "--read-only", "--cap-drop", "ALL",
                     "--security-opt", "no-new-privileges", "--group-add", str(requested_group),
                     "--mount", f"type=bind,src={config},dst=/config,readonly",
                     "--mount", f"type=bind,src={state},dst=/state",
