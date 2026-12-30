@@ -95,8 +95,10 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
     IF current_setting('transaction_isolation') <> 'read committed'
        OR p_tenant IS DISTINCT FROM nullif(current_setting('inv.tenant_id', true),'')::uuid
-       OR NOT pg_try_advisory_xact_lock(hashtextextended(p_tenant::text||'/'||p_epoch::text,0))
-    THEN RAISE EXCEPTION 'invalid or busy recovery scope'; END IF;
+       THEN RAISE EXCEPTION 'invalid recovery scope'; END IF;
+    IF NOT pg_try_advisory_xact_lock(hashtextextended(p_tenant::text||'/'||p_epoch::text,0)) THEN
+        RAISE EXCEPTION 'membership writer busy' USING ERRCODE='55P03';
+    END IF;
     PERFORM 1 FROM inv.control_epoch WHERE singleton AND epoch=p_epoch FOR SHARE NOWAIT;
     IF NOT FOUND THEN RAISE EXCEPTION 'different control epoch'; END IF;
     PERFORM 1 FROM inv.tenant_controls WHERE tenant_id=p_tenant FOR SHARE NOWAIT;

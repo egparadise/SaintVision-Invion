@@ -11,7 +11,7 @@ from psycopg import sql
 WITHDRAWAL_OWNER = "sv_withdrawal_guard_owner"
 SQL_DIR = Path(__file__).resolve().parents[1] / "deploy/lan/transition"
 PINS = {
-    "node_overlap_attempts.sql": "04977dcc8cfc293dcb357bcf835936d3592b5587df05815e407ca8339881fa6a",
+    "node_overlap_attempts.sql": "0b8fca9fe8e00874573b48fa5b9565153bd1305b10512424f07bb73196b48b35",
     "device_withdrawal.sql": "4fffcbf83de8c24802c83952a6033cbe7c55a362e84d528964eedab5e0ce6381",
     "ledger.sql": "af318d5a95233e7df34bc7a37a99e09382feab909980277d698fcaf262addc1d",
     "registration_guard.sql": "77899b50c234b2ccadb657f09af9ab2fd12ad850d35550998b91633f4352ea06",
