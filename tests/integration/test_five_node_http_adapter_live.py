@@ -135,7 +135,7 @@ def test_one_synthetic_run_reaches_gateway_cancel_evidence_trace_and_collector_i
         with a.e.db.transaction(a.e.tenant) as conn:
             claim_row = conn.execute("SELECT * FROM inv.tool_claims WHERE command_id=%s",
                                      (a.command["commandId"],)).fetchone()
-        output = json.dumps({"stdout": "synthetic", "stderr": "", "truncated": False},
+        output = json.dumps({"stdout": base64.b64encode(b"synthetic").decode(), "stderr": "", "truncated": False},
                             separators=(",", ":")).encode()
         object_id = published(a.e, storage, output)
         evidence_id = new_id("evd")
