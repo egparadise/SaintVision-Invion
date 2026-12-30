@@ -22,7 +22,7 @@ import sys
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT), str(ROOT / "tools")]  # the root, as "python -m pytest" gives every lane
+sys.path.insert(0, str(ROOT / "tools"))
 from node_dependent_tests import dependents  # noqa: E402
 
 # Read while these lane files are imported. Nothing connects during a collection.
@@ -57,6 +57,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--report", required=True, type=Path)
     parser.add_argument("--root", type=Path, default=ROOT)
     args = parser.parse_args(argv)
+    sys.path.insert(0, str(args.root))  # as "python -m pytest" gives every lane
     for name, value in IMPORT_ONLY.items():
         os.environ.setdefault(name, value)
     lanes, seen = lane_files(args.root), Collected()
