@@ -13,6 +13,8 @@ import {
   type ReplicaObservation,
 } from '@/shared/api/fabricObservation';
 import { InvCatalogueUploadPanel } from './InvCatalogueUploadPanel';
+import { InvUserFilesPanel, StorageOriginBadge, UserFileRow } from './InvUserFilesPanel';
+import { isUserFileUri, resolveUserFile, userFileProblem, type UserFile } from '@/shared/api/userFiles';
 
 export interface InvFileExplorerProps {
   projectId?: string;
@@ -66,6 +68,7 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
     observation: ReplicaObservation | null;
     replicaError: string | null;
   } | null>(null);
+  const [foundUserFile, setFoundUserFile] = useState<UserFile | null>(null);
   const [replicaRetrying, setReplicaRetrying] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -102,6 +105,7 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
     setItems([]);
     setCursor(null);
     setDetail(null);
+    setFoundUserFile(null);
     fetchCataloguePage(undefined, controller.signal)
       .then((page) => {
         if (!controller.signal.aborted) {
@@ -146,6 +150,18 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
       const controller = begin();
       setUri(trimmed);
       setDetail(null);
+      setFoundUserFile(null);
+      if (scopedProjectId && isUserFileUri(trimmed)) {
+        try {
+          const found = await resolveUserFile(scopedProjectId, trimmed, controller.signal);
+          if (!controller.signal.aborted) setFoundUserFile(found);
+        } catch (err) {
+          if (!controller.signal.aborted) setError(`파일을 조회할 수 없습니다. (${userFileProblem(err)})`);
+        } finally {
+          if (!controller.signal.aborted) setLoading(false);
+        }
+        return;
+      }
       let resolvedLocation: Location;
       try {
         resolvedLocation = scopedProjectId
@@ -657,7 +673,7 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
         <div style={{ minWidth: 0, flex: '1 1 200px' }}>
           <h2 style={{ fontSize: '1.25rem', fontWeight: 700, margin: 0 }}>내 저장소</h2>
           <p style={{ fontSize: '0.8125rem', color: 'var(--color-text-muted)', margin: '2px 0 0 0' }}>
-            내가 등록한 활성 저장소의 파일 목록입니다. 현재 접근 가능 여부는 별도 확인이 필요합니다.
+            서버에 올린 파일과, 기여 폴더에 있는 파일의 등록된 위치를 함께 보여 줍니다.
           </p>
         </div>
         <button
@@ -679,16 +695,7 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
         </button>
       </div>
 
-      {/* Project-scoped Upload / Version Registration Panel (VF-CL-01 Card 253) */}
-      {scopedProjectId && (
-        <InvCatalogueUploadPanel
-          projectId={scopedProjectId}
-          defaultRunId={runId}
-          catalogueSyncedSeq={catalogueSyncedSeq}
-          onCatalogued={handleCatalogued}
-          onRetryCatalogueRefresh={refreshCatalogueAfterCommit}
-        />
-      )}
+      {scopedProjectId && <InvUserFilesPanel key={scopedProjectId} projectId={scopedProjectId} />}
 
       {/* Canonical Storage Catalogue Query Form & Live Status */}
       <form
@@ -708,6 +715,7 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
               request.current?.abort();
               setLoading(false);
               setDetail(null);
+              setFoundUserFile(null);
               setError('');
               setUri(event.target.value);
             }}
@@ -776,6 +784,15 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
           })}
         </div>
       )}
+      {foundUserFile && scopedProjectId && (
+        <div data-testid="inv-found-user-file"><UserFileRow key={foundUserFile.versionId} projectId={scopedProjectId} file={foundUserFile} /></div>
+      )}
+      <div>
+        <h3 style={{ margin: 0, fontSize: '0.875rem', fontWeight: 700 }}>등록한 위치</h3>
+        <p style={{ margin: '2px 0 0 0', fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>
+          파일은 기여한 기기의 폴더에 있고 서버에는 위치와 크기만 있습니다. 여기서 내려받을 수 없습니다.
+        </p>
+      </div>
       {loading && <p role="status" data-testid="inv-catalogue-loading">조회 중…</p>}
       {error && (
         <div
@@ -838,6 +855,7 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
                   overflowWrap: 'anywhere',
                 }}
               >
+                <StorageOriginBadge origin="contribution" />
                 <button
                   type="button"
                   data-testid={`inv-catalogue-open-${item.locationId}`}
@@ -1001,6 +1019,17 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
             </div>
           )}
         </article>
+      )}
+
+      {/* Records where a file already is; it does not send the file (VF-CL-01 Card 253) */}
+      {scopedProjectId && (
+        <InvCatalogueUploadPanel
+          projectId={scopedProjectId}
+          defaultRunId={runId}
+          catalogueSyncedSeq={catalogueSyncedSeq}
+          onCatalogued={handleCatalogued}
+          onRetryCatalogueRefresh={refreshCatalogueAfterCommit}
+        />
       )}
 
       {/* 2. Address Bar & Namespace Tabs */}

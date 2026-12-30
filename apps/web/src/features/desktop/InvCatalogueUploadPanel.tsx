@@ -302,7 +302,7 @@ export const InvCatalogueUploadPanel: React.FC<InvCatalogueUploadPanelProps> = (
   return (
     <section
       data-testid="inv-catalogue-upload-panel"
-      aria-label="프로젝트 저장소 파일 카탈로그 등록 및 버전 관리"
+      aria-label="기여 폴더에 있는 파일의 위치 등록"
       style={{
         padding: '12px 14px',
         borderRadius: '8px',
@@ -327,10 +327,10 @@ export const InvCatalogueUploadPanel: React.FC<InvCatalogueUploadPanelProps> = (
       >
         <div>
           <h3 style={{ margin: 0, fontSize: '0.875rem', fontWeight: 700, color: 'var(--color-text-primary)' }}>
-            📤 inv:// 카탈로그 등록 / 새 버전 등록
+            이미 있는 파일의 위치 등록
           </h3>
           <p style={{ margin: '2px 0 0 0', fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>
-            활성 기여 폴더의 파일 메타데이터를 프로젝트 <code>inv://</code> 네임스페이스 버전으로 등록합니다 (Idempotency-Key 필수).
+            파일을 올리지 않습니다. 기여 폴더에 이미 있는 파일의 경로와 크기를 프로젝트의 <code>inv://</code> 주소로 등록합니다.
           </p>
         </div>
         <button
@@ -381,7 +381,7 @@ export const InvCatalogueUploadPanel: React.FC<InvCatalogueUploadPanelProps> = (
         }}
       >
         <label style={labelStyle}>
-          로컬 파일 선택 (경로/크기 자동 채움)
+          파일에서 이름과 크기만 읽기 (전송하지 않음)
           <input
             type="file"
             data-testid="inv-upload-file-input"
@@ -578,7 +578,7 @@ export const InvCatalogueUploadPanel: React.FC<InvCatalogueUploadPanelProps> = (
               cursor: submitting || refreshRetrying ? 'not-allowed' : 'pointer',
             }}
           >
-            {submitting ? '등록 중…' : refreshRetrying ? '목록 재조회 중…' : '카탈로그에 등록'}
+            {submitting ? '등록 중…' : refreshRetrying ? '목록 재조회 중…' : '위치 등록'}
           </button>
         </div>
       </form>
@@ -588,7 +588,7 @@ export const InvCatalogueUploadPanel: React.FC<InvCatalogueUploadPanelProps> = (
           data-testid="inv-upload-local-preview"
           style={{ fontSize: '0.6875rem', color: 'var(--color-text-muted)', overflowWrap: 'anywhere' }}
         >
-          선택 파일: <strong>{selectedFileName}</strong>
+          이름과 크기를 읽은 파일 (올리지 않음): <strong>{selectedFileName}</strong>
           {selectedLocalHash && (
             <>
               {' '}· 클라이언트 원본 바이트 SHA-256 미리보기 (서버 검증 아님):{' '}
@@ -699,7 +699,7 @@ export const InvCatalogueUploadPanel: React.FC<InvCatalogueUploadPanelProps> = (
             overflowWrap: 'anywhere',
           }}
         >
-          ✔ 카탈로그 등록 접수: <code>{receipt.uri}</code>
+          ✔ 위치 등록 완료 (파일은 올리지 않음): <code>{receipt.uri}</code>
           {receiptVersion ? ` (v${receiptVersion})` : ''} ·{' '}
           {receipt.byteSize} bytes · locationId: <code>{receipt.locationId}</code> (현재 바이트 가용성은 실행 시 재검증 필요)
         </div>
