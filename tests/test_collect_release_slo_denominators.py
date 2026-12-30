@@ -1046,9 +1046,14 @@ def test_unregistered_invalid_trace_rows_are_counted_not_hidden() -> None:
     observed["ledgers"]["trace"]["records"].append(
         {"traceId": "not-a-trace", "spanId": "orphan", "segment": "accepted"}
     )
-    metric = collector.collect(registration(), observed)["metrics"]["trace"]
+    result = collector.collect(registration(), observed)
+    metric = result["metrics"]["trace"]
     assert metric["unregisteredInvalidTraceRowCount"] == 1
     assert metric["counts"]["completed"] == 1
+    assert result["observationAnomalies"] == {
+        "unregisteredInvalidTraceRows": 1, "statusImpact": "NONE_REPORT_ONLY",
+        "meaning": "Well-formed ledger rows with invalid, unregistered trace IDs were excluded from trace evidence but remain visible.",
+    }
 
 
 def test_registered_invalid_trace_row_is_not_an_unregistered_row() -> None:
@@ -1063,3 +1068,25 @@ def test_registered_invalid_trace_row_is_not_an_unregistered_row() -> None:
     metric = collector.collect(registered, observed)["metrics"]["trace"]
     assert metric["counts"]["missing"] == 1
     assert metric["unregisteredInvalidTraceRowCount"] == 0
+
+
+def test_github_summary_exposes_orphan_rows_without_changing_verdict(tmp_path, monkeypatch) -> None:
+    registered = registration()
+    observed = observations()
+    observed["ledgers"]["trace"]["records"].append(
+        {"traceId": "not-a-trace", "spanId": "orphan", "segment": "accepted"}
+    )
+    registration_path = tmp_path / "registration.json"
+    observations_path = tmp_path / "observations.json"
+    output_path = tmp_path / "result.json"
+    summary_path = tmp_path / "summary.md"
+    registration_path.write_text(json.dumps(registered), encoding="utf-8")
+    observations_path.write_text(json.dumps(observed), encoding="utf-8")
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary_path))
+    assert collector.main(["--registration", str(registration_path), "--observations", str(observations_path),
+                           "--output", str(output_path)]) == 5
+    result = json.loads(output_path.read_text(encoding="utf-8"))
+    assert result["status"] == "MEETS_TARGET"
+    assert result["sampleCounts"]["traces"] == 1
+    assert "1 unregistered invalid trace ledger row" in summary_path.read_text(encoding="utf-8")
+    assert "denominator are unchanged" in summary_path.read_text(encoding="utf-8")
