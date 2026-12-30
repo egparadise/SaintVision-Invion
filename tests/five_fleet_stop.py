@@ -86,6 +86,11 @@ def publication(cycle, request, node, action, run, stage):
             raise ValueError("regular worker lost its first completion")
         return stage(run())
     r = provision_scope(cycle, request, node, action)
+    client = NodeTLSClient(
+        ca_file=cycle.state / "ca.pem",
+        certificate_file=cycle.state / "control-cert.pem",
+        key_file=cycle.state / "control-key.pem",
+    )
     check = None
     if (
         request["command"] == "five-rerenew"
@@ -93,9 +98,9 @@ def publication(cycle, request, node, action, run, stage):
         and node == request["nodes"]["node2"]["nodeId"]
         and action == "install"
     ):
-        check = drain_real_work(request, r)
+        check = drain_real_work(request, r, client)
     try:
-        phase = r.publish(lambda *_: None, seconds=90)
+        phase = r.publish(lambda *_: None, client=client, seconds=90)
     except Exception as exc:
         from transition_failure_location import report_refusal
         report_refusal(exc, "publish")
@@ -135,11 +140,6 @@ def publication(cycle, request, node, action, run, stage):
     def observe(nonce):
         return checked_json(cycle.worker, "observe-floor", "--worker-root", root, "--nonce", nonce)
 
-    client = NodeTLSClient(
-        ca_file=cycle.state / "ca.pem",
-        certificate_file=cycle.state / "control-cert.pem",
-        key_file=cycle.state / "control-key.pem",
-    )
     if r.verify(observe, (bundle / "node-cert.pem").read_bytes(), client) != "verified":
         raise ValueError("missing signed restart proof")
     if check:
@@ -147,7 +147,7 @@ def publication(cycle, request, node, action, run, stage):
     return result
 
 
-def drain_real_work(request, r):
+def drain_real_work(request, r, observer):
     from five_fleet_cpu import client, docker, fixture_signer
     from five_fleet_workload import database, deliver, enqueue, observe, require_terminal
     from lan_execution import verify_result
@@ -177,7 +177,7 @@ def drain_real_work(request, r):
         if not cid or len(cid) != 64:
             raise ValueError("one running job required")
         if (
-            r.hold(seconds=60) != "waiting"
+            r.observe_and_hold(observer, seconds=60) != "waiting"
             or docker("inspect", "--format", "{{.State.Running}}", cid) != "true"
         ):
             raise ValueError("renewal must encounter the active job")

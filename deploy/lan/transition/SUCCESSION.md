@@ -536,6 +536,13 @@ status. Never clear a fence simply because its deadline passed.
    verify, status or handoff. Every call takes --dsn-file, --tenant, --epoch,
    --node, --attempt, --batch (digest) and --publication. Protect private files
    with root ownership and mode 0600. Use a fresh root-only exchange directory.
+   Supply --ca, --control-cert and --control-key for hold using the currently
+   serving CP credentials. Hold probes the existing channel before pausing
+   admission. If the node is down, use node recovery. A failed observation
+   creates no hold. Check status after interruption. Repeat hold for the same
+   waiting attempt without extending its original deadline. To give up, wait
+   until status shows waiting and overdue, then run abandon with the same scope.
+   It cannot release a restarting attempt or remove any administrator block.
    Proceed only when hold reports restarting.
 3. Add --renewal-attempt UUID --renewal-batch /path/to/batch.json
    --stop-exchange /path/to/exchange to the fixed worker install or finalize.

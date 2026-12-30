@@ -37,7 +37,7 @@ def observe(folder, nonce):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("operation", choices=("hold", "issue", "verify", "handoff", "status"))
+    p.add_argument("operation", choices=("hold", "abandon", "issue", "verify", "handoff", "status"))
     p.add_argument("--dsn-file", type=Path, required=True)
     for k in ("tenant", "epoch", "attempt"):
         p.add_argument("--" + k, type=UUID, required=True)
@@ -58,7 +58,14 @@ def main():
         db, NodePrincipal(str(args.tenant), args.node), args.attempt, args.batch, args.publication
     )
     if args.operation == "hold":
-        result = r.publish(lambda *_: None)
+        client = NodeTLSClient(
+            ca_file=file(args.ca),
+            certificate_file=file(args.control_cert),
+            key_file=file(args.control_key, True),
+        )
+        result = r.publish(lambda *_: None, client=client)
+    elif args.operation == "abandon":
+        result = r.abandon()
     elif args.operation == "handoff":
         result = r.handoff()
     elif args.operation == "status":
