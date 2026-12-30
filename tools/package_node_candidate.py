@@ -1,4 +1,4 @@
-﻿"""Write a deterministic linux/amd64 scratch image from one compiled executable."""
+"""Write a deterministic linux/amd64 scratch image from one compiled executable."""
 import argparse
 import hashlib
 import io
@@ -46,9 +46,9 @@ def image(binary, revision):
     }), "config.v1+json")
     manifest = blob(encode({"schemaVersion": 2, "mediaType": media+"manifest.v1+json",
                             "config": config, "layers": [layer]}), "manifest.v1+json")
-    tag = "sv-node-candidate:" + revision
+    tag = "localhost/sv-node-candidate:" + revision
     files["oci-layout"] = encode({"imageLayoutVersion": "1.0.0"}), 0o644
-    index = dict(manifest, annotations={"org.opencontainers.image.ref.name": tag})
+    index = dict(manifest, annotations={"org.opencontainers.image.ref.name": tag, "io.containerd.image.name":tag})
     files["index.json"] = encode({"schemaVersion": 2, "manifests": [index]}), 0o644
     def path(blob):
         return "blobs/sha256/" + blob["digest"].split(":")[1]

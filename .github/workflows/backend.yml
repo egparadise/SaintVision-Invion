@@ -400,7 +400,9 @@ jobs:
           cd "$RUNNER_TEMP/package-1"
           docker load -i node-image.tar
           tag="$(jq -r .tag evidence.json)"
-          test "$(docker image inspect --format '{{.Id}}' "$tag")" = "$(jq -r .imageId evidence.json)"
+          observed="$(docker image inspect --format '{{.Id}}' "$tag")"
+          test "$observed" = "$(jq -r .imageId evidence.json)" || test "$observed" = "$(jq -r .manifest evidence.json)"
+          jq --arg observed "$observed" '. + {dockerImageId: $observed}' evidence.json > installed.json
           test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$tag")" = "$SOURCE_REVISION"
           cid="$(docker create "$tag" -h)"
           docker cp "$cid:/inv-node" "$RUNNER_TEMP/from-image"
