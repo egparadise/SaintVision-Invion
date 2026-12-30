@@ -1505,6 +1505,57 @@ class ResultStopReceipt(BaseModel):
     finishedAt: Timestamp
 
 
+class LongRunGateNode(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    nodeId: NodeId
+    active: conint(ge=0, le=9007199254740991)
+
+
+class LongRunGateView(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    closed: bool
+    version: conint(ge=0, le=9007199254740991)
+    confirmed: conint(ge=0, le=9007199254740991) | None = Field(
+        ..., description='How many executions an operator accepted may end; null when nobody did.'
+    )
+    active: conint(ge=0, le=9007199254740991)
+    lostContact: conint(ge=0, le=9007199254740991) = Field(
+        ..., description='Active executions whose last renewal ended without a stop receipt.'
+    )
+    latestTotalNotAfter: Timestamp | None
+    nodes: list[LongRunGateNode]
+    observedAt: Timestamp
+
+
+class ExecutionNodeLimits(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    nodeId: NodeId
+    maxTimeoutSeconds: conint(ge=1, le=93600) = Field(
+        ...,
+        description='Ceiling of WorkloadSpec.timeoutSeconds. A larger value is refused, never shortened.',
+    )
+    renewable: bool = Field(
+        ...,
+        description='The execution is renewed while it runs. The operator profile decides it, not the request.',
+    )
+
+
+class ExecutionLimitsView(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    projectId: ProjectId
+    longRunsClosed: bool = Field(..., description='New renewable executions wait for a redeploy.')
+    nodes: list[ExecutionNodeLimits]
+    observedAt: Timestamp
+
+
 class ConnectionState(StrEnum):
     starting = 'starting'
     connected = 'connected'
@@ -1537,6 +1588,10 @@ class RunLongExecution(BaseModel):
     )
     lastConfirmedAt: Timestamp | None
     totalNotAfter: Timestamp | None
+    observedAt: Timestamp = Field(
+        ...,
+        description='Database time of this reading. Subtract it, not the browser clock, from totalNotAfter.',
+    )
     stopCause: StopCause | None
 
 

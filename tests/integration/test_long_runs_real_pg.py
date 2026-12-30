@@ -35,6 +35,7 @@ from inv.node_transport import NodeDelivery
 from inv.result_view import ResultView
 from inv.sessions import RenewalAuthority
 from inv.tooling import ToolGateway
+from inv.workspace_api import WorkspaceAPI
 from test_approvals import approval, challenge, count, decide, dispatch, request  # noqa: F401
 from test_dispatch_queue import cancel, queued
 from test_long_run_sessions_real_pg import forget_sessions
@@ -592,6 +593,39 @@ def test_the_redeploy_gate_holds_starts_keeps_renewals_and_checks_the_count(long
             conn.execute("DELETE FROM inv.long_run_gate_audit")
 
 
+def test_the_gate_is_read_by_a_current_operator_only(long):
+    a, gate = running(long), LongRunGate(long.e.db)
+    with pytest.raises(DomainError, match="AUTH-0062"):
+        gate.get(a.people["requester"])
+    own(a, "INSERT INTO inv.operator_grants(tenant_id,subject_id,person_id,can_contain) VALUES(%s,%s,%s,true)",
+        (a.e.tenant, a.people["requester"].subject_id, uuid4()))
+    view = gate.get(a.people["requester"])
+    assert (view["closed"], view["active"], view["confirmed"], view["lostContact"]) == (False, 1, None, 0)
+    assert view["nodes"] == [{"nodeId": a.e.node, "active": 1}]
+    assert view["observedAt"] < view["latestTotalNotAfter"]
+
+
+def test_the_limits_are_the_ones_a_claim_applies(long):
+    a = long
+    own(a, "INSERT INTO inv.project_nodes(tenant_id,project_id,node_id,enabled) VALUES(%s,%s,%s,true) "
+           "ON CONFLICT DO NOTHING", (a.e.tenant, a.e.project, a.e.node))
+    runtime = SimpleNamespace(node=SimpleNamespace(node_id=a.e.node, tenant_id=a.e.tenant),
+                              profile=a.profile, destinations={})
+    api = WorkspaceAPI(a.e.db, None, runtime)
+    view = api.execution_limits(a.people["requester"], a.e.project)
+    assert view["nodes"] == [{"nodeId": a.e.node, "maxTimeoutSeconds": 90, "renewable": True}]
+    assert view["longRunsClosed"] is False
+    LongRunGate(a.e.db).close(a.e.tenant, "operator")
+    assert api.execution_limits(a.people["requester"], a.e.project)["longRunsClosed"] is True
+    own(a, "UPDATE inv.node_execution_limits SET protocol_max=1,max_concurrent=1")
+    assert api.execution_limits(a.people["requester"], a.e.project)["nodes"] == []
+    runtime.profile = replace(a.profile, renewable=False, max_timeout_seconds=30)
+    assert api.execution_limits(a.people["requester"], a.e.project)["nodes"] == [
+        {"nodeId": a.e.node, "maxTimeoutSeconds": 30, "renewable": False}]
+    with pytest.raises(DomainError, match="AUTH-0030"):
+        api.execution_limits(a.people["alice"], a.e.project)
+
+
 def test_a_release_check_sees_every_tenant_or_refuses(long):
     a, gate = running(long), LongRunGate(long.e.db)
 
@@ -617,6 +651,7 @@ def test_the_result_view_tells_lost_contact_from_an_end(long):
     assert poll(a) == "progress"
     first = view()["longRun"]
     assert (first["connectionState"], first["stopCause"]) == ("connected", None)
+    assert first["lastConfirmedAt"] < first["observedAt"] < first["totalNotAfter"]
     assert first["instanceId"] == str(session(a)["instance_id"]) and first["lastConfirmedAt"]
     age(a, 51)
     lost = view()

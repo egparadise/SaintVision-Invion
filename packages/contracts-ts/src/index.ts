@@ -1105,11 +1105,41 @@ export interface ResultStopReceipt {
   finishedAt: Timestamp;
 }
 
+export interface LongRunGateNode {
+  nodeId: NodeId;
+  active: number;
+}
+
+export interface LongRunGateView {
+  closed: boolean;
+  version: number;
+  confirmed: (number | null);
+  active: number;
+  lostContact: number;
+  latestTotalNotAfter: (Timestamp | null);
+  nodes: Array<LongRunGateNode>;
+  observedAt: Timestamp;
+}
+
+export interface ExecutionNodeLimits {
+  nodeId: NodeId;
+  maxTimeoutSeconds: number;
+  renewable: boolean;
+}
+
+export interface ExecutionLimitsView {
+  projectId: ProjectId;
+  longRunsClosed: boolean;
+  nodes: Array<ExecutionNodeLimits>;
+  observedAt: Timestamp;
+}
+
 export interface RunLongExecution {
   instanceId: string;
   connectionState: "starting" | "connected" | "lost" | "ended";
   lastConfirmedAt: (Timestamp | null);
   totalNotAfter: (Timestamp | null);
+  observedAt: Timestamp;
   stopCause: ("exited" | "total_limit" | "renewal_expired" | "cancelled" | "peer_revoked" | "recovered" | "not_started" | "unknown" | null);
 }
 

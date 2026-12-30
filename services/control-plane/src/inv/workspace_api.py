@@ -134,6 +134,42 @@ class WorkspaceAPI:
         self.control.grant(conn, principal, project, "can_request")
         return run
 
+    def execution_limits(self, principal, project):
+        """What :meth:`RestrictedWorkspaceRuntime.policy` and the claim will accept per Node."""
+        validate_contract("ProjectId", project)
+        runtimes = {self.runtime.node.node_id: self.runtime, **self.runtime.destinations}
+        with self.db.transaction(principal.tenant_id) as conn:
+            self.control.grant(conn, principal, project, "can_request")
+            rows = conn.execute(
+                """SELECT p.node_id,coalesce(l.protocol_max,1) AS protocol FROM inv.project_nodes p
+                LEFT JOIN inv.node_execution_limits l USING(tenant_id,node_id)
+                WHERE p.project_id=%s AND p.enabled AND p.node_id=ANY(%s) ORDER BY p.node_id""",
+                (project, [n for n, r in runtimes.items() if r.node.tenant_id == principal.tenant_id]),
+            ).fetchall()
+            gate = conn.execute(
+                "SELECT long_run_closed AS closed,clock_timestamp() AS now FROM inv.tenant_controls"
+            ).fetchone()
+        nodes = []
+        for row in rows:
+            profile = runtimes[row["node_id"]].profile
+            if profile.renewable and row["protocol"] < 2:
+                continue  # Its profile renews but the Node may not: every claim is refused.
+            nodes.append(
+                {
+                    "nodeId": row["node_id"],
+                    "maxTimeoutSeconds": profile.max_timeout_seconds,
+                    "renewable": profile.renewable,
+                }
+            )
+        result = {
+            "projectId": project,
+            "longRunsClosed": gate["closed"],
+            "nodes": nodes,
+            "observedAt": gate["now"].isoformat(),
+        }
+        validate_contract("ExecutionLimitsView", result)
+        return result
+
     def _node_membership(self, conn, project, *, lock=False, runtime=None):
         # Preflight is read-only. The final row lock follows admission's Node
         # locks, matching placement/provisioning; failure rolls admission back.
