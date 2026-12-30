@@ -20,6 +20,25 @@ from test_dispatch_queue import row, expire_worker, cancel
 pytestmark = pytest.mark.postgres
 
 
+def test_short_admission_expires_before_a_22_second_probe(remote):
+    """Protocol 1 preserves its signed admission window and durable failure."""
+    a = remote
+    a.workload.update(command=["/probe", "renewal-continuity"], timeoutSeconds=30)
+    worker = prepare_queue(a)
+    assert worker.once(a.e.tenant) == "stopped"
+    with a.e.db.transaction(a.e.tenant) as conn:
+        receipts = conn.execute(
+            "SELECT envelope FROM inv.node_stop_receipts WHERE command_id=%s",
+            (a.command["commandId"],),
+        ).fetchall()
+    assert len(receipts) == 1
+    receipt = receipts[0]["envelope"]
+    assert receipt["processStarted"] and receipt["stopped"] and receipt["exitCode"] == 124
+    print("short permit failure", receipt["exitCode"], receipt["reason"])
+    assert a.e.runs.get(a.e.tenant, a.run["runId"])["state"] == "failed"
+    assert active(a) == 0 and container(a) is None and worker.once(a.e.tenant) == "idle"
+
+
 def prepare_queue(a):
     a.policy["actionDigest"] = action_digest(a.workload)
     a.command = dispatch(a, approved(a))

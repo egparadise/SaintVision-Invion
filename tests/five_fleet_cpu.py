@@ -55,7 +55,11 @@ def client(root):
 def execute_once(request, root):
     run, _ = scoped(request, root)
     command = json.loads((root/"cpu"/"command.json").read_bytes())
-    outcome = deliver(run, command, client(root))
+    if run["scenario"] == "cpu-continuity":
+        from five_fleet_renewable import complete
+        outcome = complete(run, command, client(root))
+    else:
+        outcome = deliver(run, command, client(root))
     publish_json(root/"cpu"/"delivery.json", {"outcome": outcome})
 
 
@@ -181,9 +185,13 @@ def verify(request,root):
         if (receipt["containerId"] != cid or receipt["reason"] != "cancelled"
                 or receipt["exitCode"] not in (137,143) or "output" in receipt):
             raise ValueError("active restart did not produce the expected cancelled physical receipt")
-    elif (receipt["containerId"], receipt["exitCode"], outcome["stdout"], outcome["stderr"]) != (
-            cid, 0, "renewal-continuity-complete\n", ""):
-        raise ValueError("CPU result lost, interrupted or changed during ordinary rotation")
+    else:
+        from fleet_cpu_events import check_continuity
+        check_continuity(outcome, cid)
+        if first != second or second.get("stopCause") != "exited":
+            raise ValueError("renewable stop reports differ or do not prove a normal exit")
+        if json.loads((root/"cpu"/"delivery.json").read_bytes()) != {"outcome": "renewed-and-stopped"}:
+            raise ValueError("renewal and durable delivery not confirmed")
     # A restart can close the first TLS connection before its reply arrives.
     # The queue allows only observation once the start reservation was consumed.
     until = time.monotonic() + 55
