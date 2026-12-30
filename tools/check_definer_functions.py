@@ -13,6 +13,7 @@ Exit 0: matches policy; 1: review required; 2: observation unavailable.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import argparse
 import hashlib
 import json
@@ -49,18 +50,33 @@ def _policy() -> dict:
     return value
 
 
-def audit(dsn: str) -> list[dict]:
-    """Never execute audited functions; all observations share a snapshot."""
+@contextmanager
+def catalog_cursor(database):
+    """Read one catalog snapshot, including uncommitted changes made by a restore DBA."""
     import psycopg
     from psycopg.rows import dict_row
 
-    policy = _policy()
-    expected = policy["functions"]
-    findings = []
-    with psycopg.connect(dsn, row_factory=dict_row, connect_timeout=5) as conn:
+    if isinstance(database, psycopg.Connection):
+        if database.info.transaction_status != psycopg.pq.TransactionStatus.INTRANS:
+            raise ValueError("Restore audit requires an active transaction")
+        with database.cursor(row_factory=dict_row) as cursor:
+            cursor.execute("SET LOCAL search_path=pg_catalog")
+            cursor.execute("SET LOCAL statement_timeout='10s'")
+            yield cursor
+        return
+    with psycopg.connect(database, row_factory=dict_row, connect_timeout=5) as conn:
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         conn.execute("SET LOCAL search_path=pg_catalog")
         conn.execute("SET LOCAL statement_timeout='10s'")
+        yield conn
+
+
+def audit(dsn) -> list[dict]:
+    """Never execute audited functions; all observations share a snapshot."""
+    policy = _policy()
+    expected = policy["functions"]
+    findings = []
+    with catalog_cursor(dsn) as conn:
         revisions = sorted(
             r["version_num"] for r in conn.execute("SELECT version_num FROM public.alembic_version")
         )

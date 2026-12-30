@@ -252,14 +252,8 @@ def _compare(spec: dict, row: dict, owner: str, schema_owner: str | None, define
 
 def observe(dsn: str, profile: dict) -> dict:
     """One read-only snapshot of everything the profile pins. Never executes the routines."""
-    import psycopg
-    from psycopg.rows import dict_row
-
     marker = profile["installationMarker"]
-    with psycopg.connect(dsn, row_factory=dict_row, connect_timeout=5) as conn:
-        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        conn.execute("SET LOCAL search_path=pg_catalog")
-        conn.execute("SET LOCAL statement_timeout='10s'")
+    with full_audit.catalog_cursor(dsn) as conn:
         state = conn.execute(
             MARKER_QUERY, {**marker, "trusted_owner_of": profile["schemaOwner"]["sameAsOwnerOf"]}
         ).fetchone()
@@ -408,13 +402,7 @@ def audit(dsn: str, profile: dict | None = None, operator: str | None = None) ->
 
 def transition_state(dsn: str, profile: dict) -> tuple[bool, bool]:
     """(ledger schema present, installation marker present), from one read-only snapshot."""
-    import psycopg
-    from psycopg.rows import dict_row
-
-    with psycopg.connect(dsn, row_factory=dict_row, connect_timeout=5) as conn:
-        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        conn.execute("SET LOCAL search_path=pg_catalog")
-        conn.execute("SET LOCAL statement_timeout='10s'")
+    with full_audit.catalog_cursor(dsn) as conn:
         row = conn.execute(STATE_QUERY, profile["installationMarker"]).fetchone()
     return (row["schema_present"], row["marker_present"])
 

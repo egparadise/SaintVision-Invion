@@ -14,13 +14,7 @@ def install(conn, supervisor):
     require(conn.execute("SELECT current_user=session_user AND r.rolsuper AND n.nspowner=r.oid "
                          "FROM pg_catalog.pg_roles r JOIN pg_catalog.pg_namespace n ON n.nspname='sv_transition' "
                          "WHERE r.rolname=current_user").fetchone()==(True,),"TRUSTED_INSTALLER")
-    for name in names:
-        conn.execute(sql.SQL("CREATE ROLE {} NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE "
-                             "NOREPLICATION {} CONNECTION LIMIT 1").format(sql.Identifier(name),
-                             sql.SQL("BYPASSRLS" if name==reader else "NOBYPASSRLS")))
-    for role in (reader,first):
-        conn.execute(sql.SQL("GRANT {} TO {} WITH SET TRUE, INHERIT FALSE, ADMIN FALSE").format(
-                     sql.Identifier(role),sql.Identifier(login)))
+    create_cutover_roles(conn, names)
     conn.execute("""
         CREATE TABLE sv_transition.first_records(
             operation uuid PRIMARY KEY,scope text UNIQUE NOT NULL,authority text NOT NULL,
@@ -42,9 +36,25 @@ def install(conn, supervisor):
     conn.execute(sql.SQL("GRANT SELECT,INSERT(root,predecessor,operation,authority,expires,signed_approval,signature) "
                          "ON sv_transition.admission_successions TO {}").format(
         sql.Identifier(supervisor)))
-    conn.execute(sql.SQL("GRANT USAGE ON SCHEMA sv_transition TO {}, {}").format(
-                 sql.Identifier(first),sql.Identifier(supervisor)))
+    conn.execute(sql.SQL("GRANT USAGE ON SCHEMA sv_transition TO {}").format(sql.Identifier(supervisor)))
     conn.execute(sql.SQL("GRANT SELECT ON sv_transition.first_records TO {}").format(sql.Identifier(supervisor)))
+    grant_cutover_access(conn, names)
+
+
+def create_cutover_roles(conn, names):
+    login, reader, first = names
+    for name in names:
+        conn.execute(sql.SQL("CREATE ROLE {} NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE "
+                             "NOREPLICATION {} CONNECTION LIMIT 1").format(sql.Identifier(name),
+                             sql.SQL("BYPASSRLS" if name==reader else "NOBYPASSRLS")))
+    for role in (reader,first):
+        conn.execute(sql.SQL("GRANT {} TO {} WITH SET TRUE, INHERIT FALSE, ADMIN FALSE").format(
+                     sql.Identifier(role),sql.Identifier(login)))
+
+
+def grant_cutover_access(conn, names):
+    _, reader, first = names
+    conn.execute(sql.SQL("GRANT USAGE ON SCHEMA sv_transition TO {}").format(sql.Identifier(first)))
     conn.execute(sql.SQL("GRANT INSERT(operation,scope,authority,batch,generation,archive,inventory,expires,contract) "
                          "ON sv_transition.first_records TO {}").format(sql.Identifier(first)))
     namespaces=conn.execute("SELECT nspname FROM pg_catalog.pg_namespace WHERE nspname NOT IN "

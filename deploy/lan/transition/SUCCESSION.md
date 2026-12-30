@@ -186,3 +186,40 @@ sides of an idle restart, and a separate cancelled job during an active restart.
 The 22-second uninterrupted-job acceptance is pending long-job support. Run the
 distinct workflow dispatch with `run_fleet`, `long_cpu_acceptance` and the
 repository command manifest to collect its own result.
+
+## Restoring database-scoped transition roles
+
+Use a trusted custom-format archive and an isolated PostgreSQL 16 primary.
+Provision the independently reviewed application roles, memberships, ledger
+operator and shared function owners before restoration. Create a fresh target
+database owned by the installation DBA with `CONNECTION LIMIT 0`. Keep
+applications and dispatch stopped and other DBA sessions out of this database.
+Keep the original database and its role memberships intact.
+
+Point libpq at the new target. On another cluster, prepare archive grantees
+before running `pg_restore --exit-on-error`. Use the database OID from the
+verified source inventory and the operator from the installation record:
+
+```sh
+python tools/install_transition_guards.py rebind --ledger-owner "$OPERATOR" --prepare-source-oid "$SOURCE_OID"
+pg_restore --exit-on-error --dbname "$TARGET_SERVICE" "$VERIFIED_ARCHIVE"
+python tools/install_transition_guards.py rebind --ledger-owner "$OPERATOR"
+```
+
+For an archive containing the post-overlap ledger, include
+`--archive-has-overlap` at preparation and use the independently pinned
+profile for that installation. An absent pin blocks that restore. Preparation
+on an empty target creates inaccessible old-name roles if the archive needs
+them. It records their OIDs in a DBA-owned database setting in the same
+transaction. Rebinding checks the pinned function body, owner, execute ACL,
+installed ledger operator and expected role grants, then transfers ownership
+and grants within the restored database. It removes only the inert placeholders
+recorded for this target and checks the transition definer profile in the
+same transaction. Repeat the rebind command to verify the resulting state.
+
+A failed restore or rebind keeps the target closed. Retain the archive and
+refusal evidence. A DBA can correct an independently verified provisioning
+error and retry on a fresh target. Keep partial archive restores closed.
+The database rehearsal checks content, grants, the role rebind and the reviewed
+definer profile before running its transactional service probes. Operational
+assignment and service startup still require the separate recovery procedure.

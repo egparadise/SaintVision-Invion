@@ -120,6 +120,14 @@ def install_kill_reader(conn, operator):
     oid, = conn.execute("SELECT oid FROM pg_catalog.pg_database WHERE datname=current_database()").fetchone()
     reader = sql.Identifier(f"sv_kill_proof_{oid}")
     conn.execute(sql.SQL("CREATE ROLE {} NOLOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS").format(reader))
+    grant_kill_reader(conn, reader)
+    conn.execute(source("approved_kill.sql"))
+    conn.execute(sql.SQL("ALTER FUNCTION sv_transition.approved_kill(uuid,uuid) OWNER TO {}").format(reader))
+    conn.execute(sql.SQL("GRANT EXECUTE ON FUNCTION sv_transition.approved_kill(uuid,uuid) TO {}").format(
+        sql.Identifier(operator)))
+
+
+def grant_kill_reader(conn, reader):
     conn.execute(sql.SQL("GRANT USAGE ON SCHEMA inv,sv_transition TO {}").format(reader))
     for table, columns in {
         "tenant_controls": "tenant_id,version,kill_switch",
@@ -132,10 +140,6 @@ def install_kill_reader(conn, operator):
     # PostgreSQL requires one UPDATE column for FOR SHARE. Only the non-login
     # function owner receives this privilege. Its pinned body never writes.
     conn.execute(sql.SQL("GRANT UPDATE(updated_at) ON inv.tenant_controls TO {}").format(reader))
-    conn.execute(source("approved_kill.sql"))
-    conn.execute(sql.SQL("ALTER FUNCTION sv_transition.approved_kill(uuid,uuid) OWNER TO {}").format(reader))
-    conn.execute(sql.SQL("GRANT EXECUTE ON FUNCTION sv_transition.approved_kill(uuid,uuid) TO {}").format(
-        sql.Identifier(operator)))
 
 
 def install_withdrawal(conn, operator):
@@ -215,11 +219,24 @@ def install(conn, owner):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("action", nargs="?", default="install", choices=("install","rebind"))
     parser.add_argument("--ledger-owner", required=True)
+    parser.add_argument("--prepare-source-oid", type=int, help="prepare inert archive grantees before pg_restore")
+    parser.add_argument("--archive-has-overlap", action="store_true")
     args = parser.parse_args()
+    if (args.prepare_source_oid is not None and args.action != "rebind"
+            or args.archive_has_overlap and args.prepare_source_oid is None):
+        parser.error("archive preparation requires rebind --prepare-source-oid")
     try:
         with psycopg.connect("", autocommit=True) as conn:
-            install(conn,args.ledger_owner)
+            if args.action == "rebind":
+                from node_restore_rebind import prepare_archive_roles, rebind
+                if args.prepare_source_oid is None:
+                    rebind(conn,args.ledger_owner)
+                else:
+                    prepare_archive_roles(conn,args.prepare_source_oid,overlap=args.archive_has_overlap)
+            else:
+                install(conn,args.ledger_owner)
     except (OSError, ValueError, psycopg.Error) as exc:
         reason = (exc.sqlstate or "database") if isinstance(exc, psycopg.Error) else type(exc).__name__
         print(f"Transition installation refused ({reason}).", file=sys.stderr)

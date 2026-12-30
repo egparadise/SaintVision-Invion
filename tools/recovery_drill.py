@@ -957,11 +957,24 @@ def _restore_and_verify(pg, args, report, backup_bytes, backup_taken_at, source_
     restore_started = time.monotonic()
     recovery_started_at = dt.datetime.now(dt.timezone.utc)
     report["recoveryStartedAt"] = recovery_started_at.isoformat()
+    declared = getattr(args, "definer_profile", None) or os.environ.get("INV_DEFINER_PROFILE") or "base"
+    operator = getattr(args, "transition_operator", None) or os.environ.get("INV_TRANSITION_OPERATOR")
     with _conn(args.admin) as conn:
-        conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(target_db)))
+        statement = "CREATE DATABASE {} CONNECTION LIMIT 0" if declared == "transition" else "CREATE DATABASE {}"
+        conn.execute(sql.SQL(statement).format(sql.Identifier(target_db)))
 
     target_dsn = make_conninfo(args.admin, dbname=target_db)
     try:
+        if declared == "transition":
+            from node_restore_rebind import prepare_archive_roles
+            if _definer_verdict(args.source, declared, operator).get("status") != "matches_reviewed_policy":
+                raise ValueError("source transition profile differs")
+            with _conn(args.source) as source:
+                source_oid, overlap = source.execute(
+                    "SELECT oid,to_regclass('sv_transition.overlap_attempts') IS NOT NULL "
+                    "FROM pg_database WHERE datname=current_database()").fetchone()
+            with _conn(target_dsn) as target:
+                prepare_archive_roles(target, source_oid, overlap=overlap)
         # RTO is measured from the moment the restore begins to the moment the
         # restored database is verified — not to the moment pg_restore returns,
         # which is before anybody knows whether it worked.
@@ -1035,15 +1048,26 @@ def _restore_and_verify(pg, args, report, backup_bytes, backup_taken_at, source_
 
         # The restored definitions of every SECURITY DEFINER function, which
         # bypass RLS and are therefore part of the boundary being restored.
-        definer = _definer_verdict(target_dsn, getattr(args, "definer_profile", None),
-                                   getattr(args, "transition_operator", None))
+        rebind_ok = declared != "transition"
+        if declared == "transition" and restored.returncode == 0 and privileges_match and not authorisation_moved and not (missing or unreadable or differing):
+            from node_restore_rebind import rebind
+            import psycopg
+            try:
+                with _conn(target_dsn) as conn:
+                    rebind(conn, operator)
+                rebind_ok = True
+            except (ValueError, psycopg.Error) as exc:
+                report["transitionRebindError"] = type(exc).__name__
+        if declared == "transition":
+            report["transitionRebound"] = rebind_ok
+        definer = _definer_verdict(target_dsn, declared, operator)
         report["definerFunctions"] = definer
         report["definerFunctionsSafe"] = definer.get("status") == "matches_reviewed_policy"
 
         # Restored is not the same claim as back in service.
         resumption = (
             _service_resumption(target_dsn, args.app_role, args.kernel_role)
-            if restored.returncode == 0 and report["definerFunctionsSafe"]
+            if restored.returncode == 0 and rebind_ok and report["definerFunctionsSafe"]
             else {"resumed": False, "error": "restore_or_definer_verification_failed"}
         )
         report["serviceResumption"] = resumption
