@@ -15,7 +15,7 @@ const DATASET_ID = 'dst_01JBBBBBBBBBBBBBBBBBBBBBBB';
 const DATASET_VER_ID = 'dsv_01JCCCCCCCCCCCCCCCCCCCCCCC';
 const MODEL_ID = 'mdl_01JDDDDDDDDDDDDDDDDDDDDDDD';
 const RUN_ID = 'run_01JEEEEEEEEEEEEEEEEEEEEEEE';
-const MEASUREMENT_ID = 'mvm_01JFFFFFFFFFFFFFFFFFFFFFFF';
+const MEASUREMENT_ID = '3c3ec8ee-0fb7-457f-a112-978ca4845ee6';
 const SHA_64 = 'a'.repeat(64);
 const TRACE_ID = '0123456789abcdef0123456789abcdef';
 
@@ -111,6 +111,7 @@ describe('Dataset registration and stored model commitment UI (a3308066 contract
       executionVerified: false,
     };
     expect(isStoredCommitmentResponse(validCommit)).toBe(true);
+    expect(isStoredCommitmentResponse({ ...validCommit, measurementId: 'mvm_01JFFFFFFFFFFFFFFFFFFFFFFF' })).toBe(false);
     expect(isStoredCommitmentResponse({ ...validCommit, provesNodeReadiness: true })).toBe(false);
     expect(isStoredCommitmentResponse({ ...validCommit, executionVerified: true })).toBe(false);
     expect(isStoredCommitmentResponse({ ...validCommit, evidenceKind: 'node-verified-v1' })).toBe(false);
@@ -322,8 +323,10 @@ describe('Dataset registration and stored model commitment UI (a3308066 contract
       commitBtn.click();
     });
     const errNoMeasurement = container.querySelector('[data-testid="storage-commitment-error"]');
-    expect(errNoMeasurement?.getAttribute('data-error-category')).toBe('missing_measurement');
-    expect(errNoMeasurement?.textContent).toContain('측정 없음');
+    expect(errNoMeasurement?.getAttribute('data-error-category')).toBe('commitment_unconfirmed');
+    expect(errNoMeasurement?.textContent).toContain('측정 기록이 없거나');
+    expect(errNoMeasurement?.textContent).toContain('이미 확정');
+    expect(errNoMeasurement?.textContent).toContain('측정값과 다를');
 
     // 3) 409 Content Conflict on dataset version registration
     await act(async () => {
@@ -354,5 +357,36 @@ describe('Dataset registration and stored model commitment UI (a3308066 contract
     expect(container.querySelector('[data-testid="dataset-storage-commitment-panel"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="dataset-create-permission-banner"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="storage-commitment-permission-banner"]')).not.toBeNull();
+  });
+
+  it.each(['create', 'version', 'commit'])('discards a late %s reply after switching projects', async (operation) => {
+    let finish!: (response: Response) => void;
+    globalThis.fetch = vi.fn(() => new Promise<Response>((resolve) => { finish = resolve; })) as typeof fetch;
+    const show = (id: string) => act(async () => {
+      root.render(<DatasetAndStorageCommitmentPanel projectId={id} canRequest canApprove />);
+    });
+    const field = (id: string) => container.querySelector('[data-testid="' + id + '"]') as HTMLInputElement;
+    await show(PROJECT_ID);
+    const inputs = {
+      'dataset-name': 'example', 'dataset-version-dataset-id': DATASET_ID, 'dataset-version-tag': '1.0.0',
+      'dataset-version-sha256': SHA_64, 'dataset-version-bytes': '5', 'dataset-version-records': '1',
+      'dataset-version-uri': 'https://example.invalid/data', 'commitment-model-id': MODEL_ID,
+      'commitment-version': '1.0.0', 'commitment-license': 'internal',
+    };
+    await act(async () => {
+      for (const [name, value] of Object.entries(inputs)) setInputValue(field('input-' + name), value);
+    });
+    const target = operation === 'create' ? 'create-dataset' :
+      operation === 'version' ? 'register-dataset-version' : 'commit-stored-model';
+    await act(async () => { field('btn-' + target).click(); });
+    expect(globalThis.fetch).toHaveBeenCalledOnce();
+    await show('prj_01JBBBBBBBBBBBBBBBBBBBBBBB');
+    await act(async () => {
+      finish(operation === 'create'
+        ? jsonResponse({ datasetId: DATASET_ID, projectId: PROJECT_ID, name: 'example', sensitivity: 'internal' })
+        : problemResponse(409, 'GRAPH-0002', 'Verified stored model file required.'));
+    });
+    for (const name of Object.keys(inputs)) expect(field('input-' + name).value).toBe('');
+    expect(container.querySelector('[data-error-category], [data-testid$="-result"]')).toBeNull();
   });
 });

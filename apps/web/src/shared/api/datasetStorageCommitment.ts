@@ -58,7 +58,7 @@ export interface StoredCommitmentResponse {
 
 export type DatasetCommitmentErrorCategory =
   | 'permission_denied'
-  | 'missing_measurement'
+  | 'commitment_unconfirmed'
   | 'content_conflict'
   | 'not_found'
   | 'validation_error'
@@ -81,7 +81,7 @@ const DATASET_VERSION_ID_RE = /^dsv_[0-9A-HJKMNP-TV-Z]{26}$/;
 const PROJECT_ID_RE = /^prj_[0-9A-HJKMNP-TV-Z]{26}$/;
 const MODEL_ID_RE = /^mdl_[0-9A-HJKMNP-TV-Z]{26}$/;
 const RUN_ID_RE = /^run_[0-9A-HJKMNP-TV-Z]{26}$/;
-const MEASUREMENT_ID_RE = /^mvm_[0-9A-HJKMNP-TV-Z]{26}$/;
+const MEASUREMENT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const HEX_64_RE = /^[0-9a-f]{64}$/;
 const VALID_SENSITIVITIES = new Set<string>(['synthetic', 'internal', 'restricted']);
 
@@ -342,19 +342,12 @@ export function formatDatasetCommitmentError(
 
     if (status === 409) {
       const lower = safeDetail.toLowerCase();
-      const isMissingMeasurement =
-        context === 'storage_commitment' &&
-        (lower.includes('verified stored model file required') ||
-          lower.includes('measurement') ||
-          (code === 'GRAPH-0002' && !lower.includes('conflict') && !lower.includes('mismatch') && !lower.includes('already')));
-
-      if (isMissingMeasurement) {
+      if (context === 'storage_commitment' && (lower.includes('verified stored model file required') ||
+          code === 'GRAPH-0002')) {
         return {
-          category: 'missing_measurement',
-          heading: '측정 없음 (저장 파일 계측 필요)',
-          detail:
-            '검증된 저장 모델 파일 측정 기록이 없거나 실행 확인·다이제스트 일치가 완료되지 않아 확정할 수 없습니다.' +
-            (safeDetail ? ` (서버: ${safeDetail})` : ''),
+          category: 'commitment_unconfirmed',
+          heading: '저장 모델 확정을 확인할 수 없습니다',
+          detail: '저장 파일 측정 기록이 없거나, 이미 확정된 판본이거나, 현재 파일이 측정값과 다를 수 있습니다. 측정 기록과 기존 확정 내역, 원본 실행의 결과 확정을 확인하세요.',
           code,
           status,
           retryable: false,
@@ -362,7 +355,7 @@ export function formatDatasetCommitmentError(
         };
       }
 
-      const isIdempConflict = code === 'IDEMP-CONFLICT' || code === 'IDEMP-0001' || lower.includes('idempotency');
+      const isIdempConflict = code === 'IDEM-0001' || code === 'IDEMP-CONFLICT' || code === 'IDEMP-0001' || lower.includes('idempotency');
       const isStorageMismatch = lower.includes('stored metadata') || lower.includes('location');
       const detailText = isIdempConflict
         ? `동일한 Idempotency-Key로 서로 다른 요청 본문이 전송되어 충돌했습니다.${safeDetail ? ` (${safeDetail})` : ''}`
