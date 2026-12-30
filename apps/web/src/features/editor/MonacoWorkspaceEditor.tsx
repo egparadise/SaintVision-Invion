@@ -225,6 +225,8 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
         const original = source.current?.snapshot.files.find(file => file.path === activeFile.path);
         if (!original) throw new Error('저장된 파일을 다시 확인하세요.');
         const expectedSha = original.sha256;
+        const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(currentContent));
+        const contentSha = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
         const b64Data = btoa(Array.from(new TextEncoder().encode(currentContent), b => String.fromCharCode(b)).join(''));
 
         const editResult = await saveWorkspaceEditView(projectId, runId, checkoutId, {
@@ -241,7 +243,7 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
         });
 
         const newEtag = editResult.snapshot.files.find(file => file.path === activeFile.path)?.sha256;
-        if (!newEtag || editResult.snapshot.workspaceId !== source.current?.snapshot.workspaceId) throw new Error('저장 결과가 일치하지 않습니다.');
+        if (newEtag !== contentSha || editResult.snapshot.workspaceId !== source.current?.snapshot.workspaceId) throw new Error('저장 결과가 일치하지 않습니다.');
         source.current = editResult;
         setBaseContents((prev) => ({ ...prev, [activeFile.path]: currentContent }));
         setFiles((prev) =>
@@ -760,6 +762,7 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
 
                   {/* Code Area */}
                   <textarea
+                    data-testid="workspace-buffer"
                     value={activeFile.content}
                     onChange={(e) => handleContentChange(e.target.value)}
                     spellCheck={false}

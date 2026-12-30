@@ -66,6 +66,25 @@ def publish_in_browser(a, seed, provider):
         page = page_for()
         page.get_by_label("체크아웃 번호").fill(a.checkout_id)
         page.get_by_role("button", name="체크아웃 열기").click()
+        from hashlib import sha256
+        original = "print('synthetic')\n"
+        stale = page_for()
+        stale.get_by_label("체크아웃 번호").fill(a.checkout_id)
+        stale.get_by_role("button", name="체크아웃 열기").click()
+        expect(stale.get_by_test_id("workspace-buffer")).to_have_value(original)
+        stale.get_by_test_id("workspace-buffer").fill(original + "\n\n")
+        for content in (original + "\n", original):
+            page.get_by_test_id("workspace-buffer").fill(content)
+            with page.expect_response(lambda r:r.url.endswith("/files") and r.request.method=="POST") as saved:
+                page.get_by_test_id("editor-save-btn").click()
+            assert saved.value.status == 200
+            assert saved.value.json()["snapshot"]["files"][0]["sha256"] == sha256(content.encode()).hexdigest()
+            expect(page.get_by_test_id("editor-save-success-notice")).to_be_visible()
+        with stale.expect_response(lambda r:r.url.endswith("/files") and r.request.method=="POST") as conflict:
+            stale.get_by_test_id("editor-save-btn").click()
+        assert conflict.value.status == 409
+        expect(stale.get_by_test_id("editor-save-error-banner")).to_be_visible()
+        stale.close()
         page.get_by_test_id("git-propose").click()
         page.get_by_test_id("git-remote-alias-input").fill("sample")
         page.get_by_test_id("commit-base-input").fill(seed)
@@ -88,3 +107,48 @@ def publish_in_browser(a, seed, provider):
             page.get_by_role("button",name="원격 Git 결과 확인").click()
         expect(page.get_by_test_id("workspace-git-phase")).to_have_text("completed")
         return page.get_by_test_id("git-result").inner_text()
+
+
+def publication_checkout(a, tmp_path):
+    """Use the same real Python execution and fenced restore as the resume lane."""
+    from uuid import uuid4
+    from inv.dispatch import DeliveryQueue
+    from inv.leases import fence
+    from inv.workspace_files import PrivateTree, RestoreGenerations
+    from inv.workspace_recovery import WorkspaceRecovery
+    from test_workspace_start import prepare, enqueue, run
+    from test_workspace_api import approve
+
+    source = tmp_path / "publication-source"
+    source.mkdir(mode=0o700)
+    (source / "src").mkdir(mode=0o700)
+    file = source / "src/main.py"
+    file.write_bytes(b"print('checkpoint')\n")
+    file.chmod(0o600)
+    root = tmp_path / "restores"
+    root.mkdir(mode=0o700)
+    recovery = WorkspaceRecovery(a.storage, RestoreGenerations(root))
+    a.prepare_input["workload"]["command"] = ["/usr/local/bin/python3", "-B", "-c", "raise SystemExit(7)"]
+    prepare(a)
+    approve(a)
+    initial = enqueue(a)
+    assert initial.status_code == 202
+    queue = DeliveryQueue(a.e.db)
+    delivery = queue.acquire(a.e.tenant,command_id=initial.json()["commandId"])
+    assert delivery is not None
+    with a.e.db.transaction(a.e.tenant) as conn:
+        leases = conn.execute(
+            "SELECT * FROM inv.resource_leases WHERE run_id=%s AND released_at IS NULL",
+            (a.run["runId"],)).fetchall()
+    step = a.prepare_input["stepId"]
+    args = (a.e.tenant,a.e.project,a.run["runId"])
+    recovery.checkpoint(*args,a.workspace_id,step,PrivateTree(source),
+                        proofs={r["lease_id"]:fence(r) for r in leases})
+    receipt = a.delivery.deliver(delivery.node,delivery.envelope)["receipt"]
+    assert receipt["processStarted"] and receipt["exitCode"] == 7
+    assert queue.finish(delivery) == "stopped"
+    current = run(a)
+    row = a.e.runs.transition(a.e.tenant,a.run["runId"],"recovering",expected_version=current["version"])
+    rid, a.checkout_id = str(uuid4()), str(uuid4())
+    recovery.restore(*args,a.workspace_id,1,step,rid,expected_version=row["version"])
+    recovery.checkout(*args,rid,a.checkout_id,a.working,expected_version=row["version"])
