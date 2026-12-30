@@ -1556,6 +1556,72 @@ class ExecutionLimitsView(BaseModel):
     observedAt: Timestamp
 
 
+class ImageDigest(RootModel[constr(pattern=r'^sha256:[0-9a-f]{64}$')]):
+    root: constr(pattern=r'^sha256:[0-9a-f]{64}$')
+
+
+class Command(RootModel[constr(min_length=1, max_length=4096)]):
+    root: constr(min_length=1, max_length=4096)
+
+
+class WorkspaceStartProfile(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    name: constr(min_length=1, max_length=200) = Field(
+        ..., description='Version of the operator profile.'
+    )
+    nodeId: NodeId = Field(..., description='The only value start/prepare accepts as targetNodeId.')
+    imageDigests: list[ImageDigest] = Field(
+        ..., description='Accepted WorkloadSpec.imageDigest values.', min_length=1
+    )
+    commands: list[Command] = Field(
+        ...,
+        description='Accepted first elements of WorkloadSpec.command: programs inside the image, never host paths.',
+        min_length=1,
+    )
+    maxCpuMillis: conint(ge=1, le=9007199254740991)
+    maxMemoryBytes: conint(ge=1, le=9007199254740991)
+    maxTimeoutSeconds: conint(ge=1, le=9007199254740991)
+    renewable: bool = Field(..., description='The execution is renewed while it runs.')
+    maxSnapshotBytes: conint(ge=1, le=9007199254740991) = Field(
+        ..., description='Bound of the decoded snapshot document.'
+    )
+    maxContentBytes: conint(ge=1, le=9007199254740991) = Field(
+        ..., description='Bound of all file contents together.'
+    )
+
+
+class BlockedByEnum(StrEnum):
+    execution_stopped = 'execution_stopped'
+    workspace_not_ready = 'workspace_not_ready'
+    node_not_in_project = 'node_not_in_project'
+    node_unavailable = 'node_unavailable'
+    node_draining = 'node_draining'
+    long_runs_unsupported = 'long_runs_unsupported'
+    long_runs_closed = 'long_runs_closed'
+
+
+class WorkspaceStartReadiness(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    projectId: ProjectId
+    workspaceId: WorkspaceId
+    canPrepare: bool = Field(
+        ...,
+        description='True exactly when blockedBy is empty. The only value a screen enables its button with.',
+    )
+    scope: Literal['prepare-request-only-not-execution-approval']
+    blockedBy: list[BlockedByEnum]
+    requiredApprovals: Literal[2]
+    objectiveRequired: bool = Field(
+        ..., description='start/prepare needs an objective, which the business Workload stores.'
+    )
+    profile: WorkspaceStartProfile
+    observedAt: Timestamp
+
+
 class ConnectionState(StrEnum):
     starting = 'starting'
     connected = 'connected'

@@ -21,7 +21,13 @@ from .policy import action_digest
 from .runs import public, event
 from .snapshots import identity
 from .workspace_files import decode_snapshot
-from .workspace_resume import WorkspaceResume, bounded_snapshot, independent_run
+from .workspace_resume import (
+    MAX_RESUME_BYTES,
+    MAX_RESUME_CONTENT,
+    WorkspaceResume,
+    bounded_snapshot,
+    independent_run,
+)
 
 
 def frozen_start(conn, project, run_id, start_id):
@@ -221,10 +227,88 @@ class WorkspaceStart:
             )
             return self.ledger._save(conn, project, "workspace.start.prepare", key, result)
 
-    def get(self, principal, project, run_id, start_id):
+    def readiness(self, principal, project, workspace_id):
+        """Whether :meth:`prepare` may be requested now, and the values it will accept.
+
+        A reading for a screen, never an approval: it reserves nothing, and ``prepare``,
+        the two approvals and ``enqueue`` decide again from the same fixed profile.
+        """
+        validate_contract("ProjectId", project)
+        validate_contract("WorkspaceId", workspace_id)
+        profile, node = self.runtime.profile, self.runtime.node
+        with self.db.transaction(principal.tenant_id) as conn:
+            self.control.grant(conn, principal, project, "can_request")
+            linked = conn.execute(
+                "SELECT 1 FROM inv.business_projects WHERE project_id=%s", (project,)
+            ).fetchone()
+            row = conn.execute(
+                """SELECT clock_timestamp() AS now,c.kill_switch,c.long_run_closed,
+                n.status,m.enabled AS member,l.protocol_max,
+                n.recovery_epoch IS NOT DISTINCT FROM %(epoch)s::uuid
+                  AND n.heartbeat_at>=clock_timestamp()-interval '60 seconds' AS current
+                FROM (SELECT 1) one
+                LEFT JOIN inv.tenant_controls c ON true
+                LEFT JOIN inv.nodes n ON n.node_id=%(node)s
+                LEFT JOIN inv.project_nodes m ON m.project_id=%(project)s AND m.node_id=%(node)s
+                LEFT JOIN inv.node_execution_limits l ON l.node_id=%(node)s""",
+                {"epoch": self.db.recovery_epoch, "node": node.node_id, "project": project},
+            ).fetchone()
+            workspace = linked and conn.execute(
+                "SELECT status FROM public.workspaces WHERE project_id=%s AND workspace_id=%s",
+                (project, workspace_id),
+            ).fetchone()
+        if linked and not workspace:
+            raise DomainError("RES-0004", "Workspace unavailable", 404)
+        blocked = {
+            # A missing row is not permission: prepare refuses it in the same way.
+            "execution_stopped": row["kill_switch"] is not False,
+            "workspace_not_ready": bool(linked) and workspace["status"] != "ready",
+            "node_not_in_project": not row["member"],
+            "node_draining": row["status"] == "draining",
+            "node_unavailable": row["status"] != "draining"
+            and (row["status"] != "online" or not row["current"]),
+            "long_runs_unsupported": profile.renewable and (row["protocol_max"] or 1) < 2,
+            "long_runs_closed": profile.renewable and row["long_run_closed"] is not False,
+        }
+        blocked = [name for name, unmet in blocked.items() if unmet]
+        result = {
+            "projectId": project,
+            "workspaceId": workspace_id,
+            "canPrepare": not blocked,
+            "scope": "prepare-request-only-not-execution-approval",
+            "blockedBy": blocked,
+            "requiredApprovals": 2,
+            "objectiveRequired": bool(linked),
+            "profile": {
+                "name": profile.version,
+                "nodeId": node.node_id,
+                "imageDigests": sorted(profile.images),
+                "commands": sorted(profile.executables),
+                "maxCpuMillis": profile.max_cpu_millis,
+                "maxMemoryBytes": profile.max_memory_bytes,
+                "maxTimeoutSeconds": profile.max_timeout_seconds,
+                "renewable": profile.renewable,
+                "maxSnapshotBytes": MAX_RESUME_BYTES,
+                "maxContentBytes": MAX_RESUME_CONTENT,
+            },
+            "observedAt": row["now"].isoformat(),
+        }
+        validate_contract("WorkspaceStartReadiness", result)
+        return result
+
+    def get(self, principal, project, run_id, start_id=None):
+        """The frozen input. A Run has at most one, so a reloaded screen can omit its ID."""
         validate_contract("RunId", run_id)
         with self.db.transaction(principal.tenant_id) as conn:
             self.control.grant(conn, principal, project)
+            if start_id is None:
+                found = conn.execute(
+                    "SELECT start_id FROM inv.workspace_starts WHERE project_id=%s AND run_id=%s",
+                    (project, run_id),
+                ).fetchone()
+                if not found:
+                    raise DomainError("STORE-0022", "First Workspace input unavailable", 404)
+                start_id = str(found["start_id"])
             row = frozen_start(conn, project, run_id, start_id)
             run, _ = self._scope(
                 conn,
