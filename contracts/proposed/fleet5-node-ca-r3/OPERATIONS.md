@@ -1,0 +1,44 @@
+# Offline operations and verification
+
+The repository plan is a synthetic HOLD template. The recovery lead coordinates
+the five device owners, the separate offline approval signer and the CA custodian.
+The owner must name a custody deputy before first use. The login CA remains a
+separate authority. Use an encrypted offline USB or encrypted offline vault for
+each of the root and issuer. Use different media, passphrases and recovery
+copies. Test opening an encrypted recovery copy offline, compare the public
+pins, reseal it, record the custodian and date. Never use two writable copies
+of the root issuance history concurrently. Protect offline Linux grant files
+under /etc/saintvision/node-transition-approval from writes by issuance users.
+
+| Step | Operator and command | Check and stop |
+|---|---|---|
+| 1 | Independent approver installs operator.pub and operator.spki-sha256 through a separate channel. | Compare the DER SubjectPublicKeyInfo SHA-256 in person. All pins are 64 lowercase hex digits without colons. Stop on any difference. |
+| 2 | Root custodian runs `python ceremony.py root ROOT`. Issuer custodian runs `python ceremony.py issuer ISSUER` on separate media. | Each command needs its own signed grant binding the absolute new directory. Confirm the encrypted PKCS8 and public root or CSR. Stop on a pre-existing directory. |
+| 3 | Root custodian runs `python ceremony.py sign-issuer ROOT ISSUER/request.pem CSR_SHA ROOT_DER_SHA chain.pem`. | Check the independently signed CSR and root pins and all role SPKI pins. Compare the new chain against the public record under ROOT/issued-SPKI/chain.pem. If the record is incomplete, freeze issuance and reconcile custody. If already complete, recover its public chain. |
+| 4 | Device owners generate CSRs locally and sign off on the device-to-key mapping. Recovery lead assembles the private plan and both reservations. | Record all 11 distinct SPKI pins, prior leaf pins, approved chain digest, approval reference and slot identities. Verify the existing nodes' key continuity. |
+| 5 | Issuer custodian runs `python prepare_leaf.py SLOT CSR CHAIN ISSUER_KEY OUTPUT CHAIN_SHA --plan PLAN --approved-plan-sha256 PLAN_SHA --old-leaf OLD` for CP and slots 2?4. For 1 and 5 use `--reservation BOTH --approved-reservation-sha256 BOTH_SHA` in place of `--old-leaf OLD`. | Require the isolated signed issuance grant for that slot. Confirm EKU, URI, pin, validity and IP where applicable. Stop on a mismatch. |
+| 6 | Control operator uses the reviewed serving adapter, beginning with the succession implementation at f8fafb4934c16a62f85ff1935a97d22f7b7bf0ea. See deploy/lan/transition/SUCCESSION.md. | Require an independent rollout approval for the measured binaries, pinned public material and exact batch before serving. |
+| 7 | Monitoring owner runs `python expiry.py --chain CHAIN --inventory INVENTORY` plus six `--leaf ROLE INSTALLED_PEM` and five `--policy ROLE INSTALLED_JSON` arguments. | Compare the inventory SHA-256 independently before installing expiry-inventory.sha256. Use live authenticated device mounts. Record their identities, mount times and the UTC sample time. A snapshot supports only a snapshot result. |
+
+An independent approval signer signs the exact issuance-grant.json bytes
+prefixed by UTF-8 `saintvision/offline-node-issuance/v1` and one zero byte,
+using the dedicated Ed25519 approval key. Install the raw detached signature
+as issuance-grant.sig. The grant contains purpose, action, state APPROVED,
+activation AUTHORIZED, a UUID approvalRef, a timezone-aware expiry and bindings.
+For root and issuer creation the binding is the absolute directory. Sign-issuer
+binds request (CSR bytes SHA-256), root (DER cert SHA-256), issuer (SPKI
+SHA-256) and a separate keyPins map in the grant. For leaf issuance the bindings
+are plan, chain, reservations (null for existing identities) and slot as a
+string. The signed plan includes the matching approvalRef and newAuthorityPin
+(the SHA-256 of the exact PEM chain bytes). keyPins names root, issuer, login,
+policy, approval, CP and device slots 1 through 5. No sample grant authorizes
+a live operation.
+
+Use a UTC clock. Run the alarm hourly and after every renewal. Alert the primary
+custodian and recovery lead for exit 1, page both and the named deputy for exit
+2, and alert independently if no successful invocation is seen in two hours.
+CA warning is 90 days, critical is 60 days, and new leaf issuance stops at 45
+days. Renew leaves and their final policies together at 72 hours remaining;
+24 hours is critical. The final policy expires at the earliest approved leaf
+expiry. The separate short installation window is at most four hours. No
+standalone 48-hour policy reissue is required by this plan.

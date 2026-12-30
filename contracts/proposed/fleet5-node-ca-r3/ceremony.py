@@ -1,4 +1,5 @@
 """Offline ceremony helpers. Operate only on explicit files; no deployment or registry access."""
+import issuance_gate as gate
 import argparse
 import getpass
 import hashlib
@@ -15,11 +16,14 @@ from cryptography.x509.oid import NameOID
 def save(path, data):
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
         out.write(data)
+        out.flush()
+        os.fsync(out.fileno())
 
 
 def create_request(directory, role):
     if directory.exists():
         raise ValueError("Use a new directory on the approved protected medium")
+    gate.authorize(role,{"directory":str(directory.resolve())})
     password = getpass.getpass("New key passphrase: ").encode()
     if len(password) < 16 or password != getpass.getpass("Confirm: ").encode():
         raise ValueError("Passphrases differ or are too short")
@@ -69,8 +73,10 @@ def sign_issuer(root_dir, request_path, approved_request, approved_root, output)
     pem = serialization.Encoding.PEM
     raw = request_path.read_bytes()
     root = x509.load_pem_x509_certificate((root_dir/"root.pem").read_bytes())
-    if hashlib.sha256(raw).hexdigest()!=approved_request or hashlib.sha256(root.public_bytes(serialization.Encoding.DER)).hexdigest()!=approved_root:
-        raise ValueError("Approved public inputs differ")
+    if hashlib.sha256(raw).hexdigest()!=approved_request:
+        raise ValueError("Approved issuer request digest differs")
+    if hashlib.sha256(root.public_bytes(serialization.Encoding.DER)).hexdigest()!=approved_root:
+        raise ValueError("Approved root pin differs")
     req = x509.load_pem_x509_csr(raw)
     if not req.is_signature_valid or req.extensions or not isinstance(req.public_key(),Ed25519PublicKey):
         raise ValueError("Unexpected issuer request")
@@ -78,11 +84,25 @@ def sign_issuer(root_dir, request_path, approved_request, approved_root, output)
         raise ValueError("Unexpected issuer name")
     root.verify_directly_issued_by(root)
     validate_ca(root, 1, datetime.now(timezone.utc))
+    if gate.spki(root.public_key())==gate.spki(req.public_key()):
+        raise ValueError("Root and issuing keys must differ")
+    grant=gate.authorize("sign-issuer",dict(request=approved_request,root=approved_root,issuer=gate.spki(req.public_key())))
+    gate.check_key_pins(grant["keyPins"],req.public_key(),root.public_key())
     key = serialization.load_pem_private_key((root_dir/"encrypted.key").read_bytes(),getpass.getpass("Root passphrase: ").encode())
     if key.public_key().public_bytes_raw()!=root.public_key().public_bytes_raw():
         raise ValueError("Root custody mismatch")
+    # Reserve by issuing public key. A new CSR or output filename cannot
+    # create another valid serial for the same authorized key.
+    record=root_dir/("issued-"+gate.spki(req.public_key()))
+    try:
+        record.mkdir(mode=0o700)
+    except FileExistsError as exc:
+        raise ValueError("Issuing public key already reserved") from exc
+    save(record/"request.sha256",approved_request.encode())
     cert = ca_certificate(req.subject,req.public_key(),key,root)
-    save(output,cert.public_bytes(pem)+root.public_bytes(pem))
+    encoded=cert.public_bytes(pem)+root.public_bytes(pem)
+    save(record/"chain.pem",encoded)
+    save(output,encoded)
 
 
 def main():

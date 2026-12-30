@@ -1,4 +1,4 @@
-﻿# Five-node successor contract
+# Five-node successor contract
 
 Status: HOLD / NOT_AUTHORIZED. The plan file contains documentation-network addresses and synthetic identities. Install the actual private bindings outside the repository. Leave the predecessor contract intact.
 
@@ -11,3 +11,5 @@ The control adapter supports begin, prepare, stage, commit, enroll and complete.
 For the existing nodes, stage the new immutable binary, verify its hash at each host and run its verify-transition mode against the existing mounts, the read-only private approval, and the staged public material. Preserve its journal volume. Recreate one node at a time with the new image and the exact approved config. Check the running executable and live TLS peer before staging the node receipt. Allow 10–15 minutes per host and 10–15 minutes for final cross-checks as a planning estimate. Before any write, reinstating the previous image and config restores the previous offline state. After a channel version advances, retain its journal and resume the same exact operation. Any new rollback to a different identity requires a separately reviewed forward version change.
 
 Issue root and issuer certificates only on the approved encrypted medium. CA lifetime is at most 365 days, with critical signing and CRL usage. Leaves have a six-day encoded maximum including backdating. Supply the complete pair of private approved reservations to the offline issuer. The expiry command requires a trusted six-role inventory plus one distinct public leaf per role and a policy expiry. Exit 1 requests renewal and exit 2 requests intervention. Monitor execution of the checker separately.
+
+See [offline commands, custody and alarm thresholds](OPERATIONS.md) and [command regression coverage](GUARDS.md).

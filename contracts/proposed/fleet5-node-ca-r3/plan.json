@@ -1,5 +1,5 @@
 {
-  "version": "3.1.0",
+  "version": "3.2.0",
   "docId": "FLEET5-NODE-CA-R3",
   "state": "HOLD",
   "activation": "NOT_AUTHORIZED",
@@ -43,12 +43,12 @@
   ],
   "unmappedRow": "nod_99999999999999999999999999",
   "caDays": 365,
-  "caWarningDays": 45,
-  "successorLeadDays": 30,
+  "caWarningDays": 90,
+  "successorLeadDays": 60,
   "leafMaxSeconds": 518400,
   "renewLeafBeforeHours": 72,
-  "policyHours": 48,
-  "renewPolicyBeforeHours": 24,
+  "policyExpiry": "earliest-approved-leaf-expiry",
+  "renewPolicyBeforeHours": 72,
   "custodyOptions": [
     "offline-encrypted-usb",
     "offline-encrypted-vault"

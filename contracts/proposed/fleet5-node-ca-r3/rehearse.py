@@ -76,7 +76,7 @@ def handshake(node, cp, node_uri, cp_uri, pin):
                     if tls.recv(1) == b"?":
                         tls.sendall(b"Y")
             except (OSError, ValueError) as exc:
-                result.append(type(exc).__name__)
+                result.append(exc)
         thread = threading.Thread(target=serve)
         thread.start()
         try:
@@ -84,10 +84,15 @@ def handshake(node, cp, node_uri, cp_uri, pin):
                 with cp[0].wrap_socket(conn, server_hostname="127.0.0.1") as tls:
                     peer(tls, node_uri, pin)
                     tls.sendall(b"?")
-                    assert tls.recv(1) == b"Y"
+                    try:
+                        ack = tls.recv(1)
+                    except ConnectionResetError:
+                        ack = b""
         finally:
             thread.join(5)
-        assert not thread.is_alive() and not result
+        if result:
+            raise result[0]
+        assert not thread.is_alive() and ack == b"Y"
 
 
 def change(db, pc, old, new):
@@ -146,6 +151,14 @@ def run(folder):
         handshake(nodes[pc],cp,uri(pc),cp_uri,nodes[pc][1])
     assert db.execute("SELECT count(*) FROM audit").fetchone() == (5,)
     expired_cp = identity(folder,"expired-cp",cp_uri,old_ca,old_root[1],client=True,expired=True)
+    try:
+        handshake(nodes[2],cp,uri(2),cp_uri+"/other",nodes[2][1])
+    except ValueError as error:
+        if str(error)!="peer binding refused":
+            raise
+        print("PASS reject client identity: peer binding refused")
+    else:
+        raise AssertionError("client identity accepted")
     cases = [
         ("wrong device", nodes[3],cp,uri(2),nodes[3][1],ValueError),
         ("stale pin",nodes[2],cp,uri(2),prior[2][1],ValueError),

@@ -1,0 +1,75 @@
+"""Operator-installed, independently signed, short-lived offline ceremony grant."""
+from datetime import datetime, timezone
+from pathlib import Path
+from uuid import UUID
+import os
+import stat
+import hashlib
+import json
+
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+TRUST = Path("/etc/saintvision/node-transition-approval")
+DOMAIN = b"saintvision/offline-node-issuance/v1\x00"
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def spki(key):
+    return sha(key.public_bytes(serialization.Encoding.DER,serialization.PublicFormat.SubjectPublicKeyInfo))
+
+
+def installed(name):
+    path=TRUST/name
+    if os.name!="posix" or not path.is_absolute():
+        raise ValueError("Protected offline Linux installation required")
+    for component in (path,*path.parents):
+        info=component.lstat()
+        if info.st_uid!=0 or stat.S_ISLNK(info.st_mode) or info.st_mode & 0o022:
+            raise ValueError("Insecure issuance approval installation")
+    return path
+
+
+def authorize(action, bindings):
+    if not TRUST.is_absolute():
+        raise ValueError("Independent trust directory unavailable")
+    key=serialization.load_pem_public_key(installed("operator.pub").read_bytes())
+    if not isinstance(key,Ed25519PublicKey) or spki(key)!=installed("operator.spki-sha256").read_text().strip():
+        raise ValueError("Installed approval key mismatch")
+    raw=installed("issuance-grant.json").read_bytes()
+    key.verify(installed("issuance-grant.sig").read_bytes(),DOMAIN+raw)
+    grant=json.loads(raw)
+    if (grant["purpose"]!=DOMAIN[:-1].decode() or grant["action"]!=action or grant["bindings"]!=bindings
+        or grant["activation"]!="AUTHORIZED" or grant["state"]!="APPROVED"
+        or str(UUID(grant["approvalRef"]))!=grant["approvalRef"]
+        or datetime.fromisoformat(grant["expires"])<=datetime.now(timezone.utc)):
+        raise ValueError("Independent issuance approval mismatch")
+    return grant
+
+
+def authorized_leaf(plan,plan_hash,chain_hash,reservations_hash,slot,public,issuer,root):
+    if plan["state"]!="APPROVED" or plan["activation"]!="AUTHORIZED" or not plan.get("approvalRef"):
+        raise ValueError("Issuance is on HOLD")
+    if plan["newAuthorityPin"]!=chain_hash:
+        raise ValueError("Approved plan authority differs")
+    if plan["leafMaxSeconds"]!=518400:
+        raise ValueError("Approved leaf lifetime exceeds program contract")
+    grant=authorize("leaf",dict(plan=plan_hash,chain=chain_hash,reservations=reservations_hash,slot=slot))
+    if plan["approvalRef"]!=grant["approvalRef"]:
+        raise ValueError("Plan approval reference differs")
+    roles=plan["keyPins"]
+    check_key_pins(roles,issuer.public_key(),root.public_key())
+    if roles[slot]!=spki(public):
+        raise ValueError("Issuance role key mismatch")
+
+
+def check_key_pins(roles,issuer,root):
+    required={"root","issuer","login","policy","approval","CP","1","2","3","4","5"}
+    if (set(roles)!=required or len(set(roles.values()))!=len(required)
+        or any(len(pin)!=64 or any(c not in "0123456789abcdef" for c in pin) for pin in roles.values())
+        or roles["issuer"]!=spki(issuer) or roles["root"]!=spki(root)
+        or roles["approval"]!=installed("operator.spki-sha256").read_text().strip()):
+        raise ValueError("Issuance role key mismatch")

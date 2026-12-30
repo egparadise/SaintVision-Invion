@@ -1,4 +1,5 @@
 """Prepare one replacement leaf from pinned public history. Never installs a file or updates a channel."""
+import issuance_gate as gate
 import argparse
 import getpass
 import hashlib
@@ -76,8 +77,10 @@ def prepare(args):
         if args.old_leaf is None:
             raise ValueError("Historical leaf is required")
         old = x509.load_pem_x509_certificate(args.old_leaf.read_bytes())
-        if fingerprint(old) != expected or public.public_bytes_raw()!=old.public_key().public_bytes_raw():
-            raise ValueError("Historical certificate or key continuity mismatch")
+        if fingerprint(old)!=expected:
+            raise ValueError("Historical certificate pin differs")
+        if public.public_bytes_raw()!=old.public_key().public_bytes_raw():
+            raise ValueError("Historical public key differs")
     chain = args.chain.read_bytes()
     if hashlib.sha256(chain).hexdigest()!=args.approved_chain_sha256:
         raise ValueError("Approved authority differs")
@@ -93,18 +96,23 @@ def prepare(args):
             raise ValueError("Unexpected CA constraints")
         if not cert.not_valid_before_utc <= now or cert.not_valid_after_utc-now <= timedelta(days=45):
             raise ValueError("Authority outside lifecycle window")
+    gate.authorized_leaf(plan,args.approved_plan_sha256,args.approved_chain_sha256,
+                         args.approved_reservation_sha256 if fresh else None,args.slot,public,issuer,root)
     key=serialization.load_pem_private_key(args.issuer_key.read_bytes(),getpass.getpass("Issuer passphrase: ").encode())
     if key.public_key().public_bytes_raw()!=issuer.public_key().public_bytes_raw():
         raise ValueError("Issuing key mismatch")
     leaf=issue(key,issuer,public,uri,address=ip,now=now,valid_for=timedelta(seconds=518100))
     leaf.verify_directly_issued_by(issuer)
     eku=leaf.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
-    assert (ExtendedKeyUsageOID.CLIENT_AUTH if cp else ExtendedKeyUsageOID.SERVER_AUTH) in eku
+    if (ExtendedKeyUsageOID.CLIENT_AUTH if cp else ExtendedKeyUsageOID.SERVER_AUTH) not in eku:
+        raise ValueError("Issued leaf usage differs")
+    if leaf.not_valid_after_utc-leaf.not_valid_before_utc>timedelta(days=6):
+        raise ValueError("Issued leaf lifetime exceeds six days")
     save(args.output,pem(leaf)+pem(issuer))
     print(node_id,fingerprint(leaf),leaf.not_valid_after_utc.isoformat())
 
 
-if __name__ == "__main__":
+def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("slot",choices=["CP","1","2","3","4","5"])
     for field in ["csr","chain","issuer_key","output"]:
@@ -116,3 +124,7 @@ if __name__ == "__main__":
     parser.add_argument("--plan",type=Path,required=True)
     parser.add_argument("--approved-plan-sha256",required=True)
     prepare(parser.parse_args())
+
+
+if __name__=="__main__":
+    main()

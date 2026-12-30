@@ -44,3 +44,40 @@ blocks new registrations, identity rewrites, deletions and truncation during
 the transition. Normal authenticated heartbeat updates remain available. Protective changes to offline, draining and quarantined status remain available.
 Before uninstalling guards, confirm there are zero unfinished scopes and
 archive the ledger and preimages under the approved retention policy.
+
+
+## When the installation window has also expired
+
+A replacement signature alone cannot renew a batch. Capture the signed
+predecessor checkpoint first. Put it in the successor draft, then use
+node_transition_pack.py with the same still-valid offline public material and
+a new output directory. Inspect the fresh batch ID, digest, installation
+deadline and final policy hashes. Sign that new approval. Run supersede and
+then adopt-batch with the new bundle. Both re-read the relevant DB state.
+Adoption verifies the nonce and TLS pin of every device whose channel already
+advanced and carries forward its committed version. It journals only that
+verified set. Install and stage the remaining devices, then commit. A mixed
+fleet must retain its approved keys, final policy, reservations and channel
+targets. Changed payload, expired serving leaf or missing live proof stops the
+procedure. Device claims and terminal markers use atomic publication; exact
+claim replay is safe following a process loss.
+
+## Delayed enrollment
+
+Commit completes the trust switch for nodes 2, 3 and 4. Complete additionally
+requires live proof from nodes 1 and 5. The present release deliberately
+retains that latter requirement. For a future independent onboarding batch,
+persist the three measured live identities in a terminal rotation record,
+transfer both reservations into a separate enrollment scope under a new signed
+approval, and allow normal renewals for the three existing channels. Admit the
+new identities against their own current CSR pins and expiry. Closing this
+five-node approval while either reserved identity is unverified would certify
+a false fleet state, so that shortcut is not supported. If either device cannot
+participate within the remaining leaf lifetime, hold before beginning, or
+obtain independent recovery review if already switched. This release does not
+provide a six-day-expired mixed-fleet recovery.
+
+The offline issuance grant precedes signing a leaf. The later serving grant
+binds the resulting exact leaf bytes, installation window and executable.
+Issue near the planned maintenance window and recheck remaining time before
+starting. Delayed approval never extends certificate validity.
