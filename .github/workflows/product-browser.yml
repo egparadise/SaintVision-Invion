@@ -81,6 +81,7 @@ jobs:
       INV_OBJECT_STORE_PREFIX: saintvision/product
       INV_PART_WRITER_PROOF: /run/user-files-proof/authority.json
       EXPECTED: >-
+          test_dataset_and_stored_commitment_in_browser
           test_file_is_uploaded_resumed_after_a_new_login_listed_and_downloaded
           test_file_over_the_server_limit_is_refused_without_a_request
           test_cancel_and_lost_permission_end_an_unfinished_upload
@@ -143,11 +144,11 @@ jobs:
             LIVE="$INV_PART_WRITER_PROOF" nohup sh "$RUNNER_TEMP/attest.sh" > "$RUNNER_TEMP/attest.log" 2>&1 &
           for _ in $(seq 1 60); do test -s "$INV_PART_WRITER_PROOF" && exit 0; sleep 1; done
           cat "$RUNNER_TEMP/attest.log"; exit 1
-      - name: Upload, resume, refuse, cancel and download
+      - name: Upload files, check datasets and confirm a measured model
         run: >-
           python -m pytest -q -ra --strict-markers -o faulthandler_timeout=300
           tests/integration/test_user_files_browser.py --junitxml=.work/user-files-browser.xml
-      - name: Require exactly these 3 journeys, none skipped
+      - name: Require exactly these 4 journeys, none skipped
         run: python tools/browser_checks/require_journeys.py .work/user-files-browser.xml $EXPECTED
       - uses: actions/upload-artifact@v4
         if: always()
