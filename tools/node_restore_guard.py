@@ -151,6 +151,18 @@ def rows(conn, relation, oid, key):
     return contents
 
 
+def sequence_value(conn, relation, key):
+    value = conn.execute(sql.SQL("SELECT last_value,is_called,log_cnt FROM {}").format(relation)).fetchone()
+    return {"sequence": [tag(key, b"sequence", canon(value)), 1]}
+
+
+def check_sequences(conn, tables, key, reason):
+    for name, (_, _, kind, expected) in tables.items():
+        if kind == "S":
+            relation = sql.Identifier(*name.split("."))
+            require(sequence_value(conn, relation, key) == expected, reason)
+
+
 def sample(conn, inventory, generation, key):
     require(type(generation) is int and generation > 0, "GENERATION")
     require(isinstance(inventory, dict) and CATEGORIES - {"other"} <= set(inventory.values())
@@ -189,14 +201,14 @@ def sample(conn, inventory, generation, key):
                 if kind == "S":
                     cache = conn.execute("SELECT seqcache FROM pg_sequence WHERE seqrelid=%s", (oid,)).fetchone()
                     require(cache and cache[0] == 1, "SEQUENCE_CACHE_UNOBSERVABLE")
-                    value = conn.execute(sql.SQL("SELECT last_value,is_called,log_cnt FROM {}").format(relation)).fetchone()
-                    contents = {"sequence": [tag(key, b"sequence", canon(value)), 1]}
+                    contents = sequence_value(conn, relation, key)
                 elif kind == "p":
                     contents = {}
                 else:
                     contents = rows(conn, relation, oid, key)
                 tables[ns+"."+name] = [inventory[ns+"."+name], oid, kind, contents]
             require(fence(conn) == (db, wal, open_slot), "DURING_SCAN_CHANGE")
+            check_sequences(conn, tables, key, "DURING_SCAN_CHANGE")
         return dict(db=db, wal=wal, generation=generation, tables=tables)
     except psycopg.Error:
         # Includes row_security=off rejecting a filtered scan and missing grants.
@@ -254,6 +266,7 @@ def handoff(conn, inventory, generation, key, sealed, backup, enter_offline_rest
             identity, wal, slot_open = fence(conn)
             require(identity == body["state"]["db"] and wal == body["state"]["wal"], "HANDOFF_CHANGED")
             require(fence(conn) == (identity, wal, slot_open), "HANDOFF_CHANGED")
+            check_sequences(conn, body["state"]["tables"], key, "HANDOFF_CHANGED")
     except psycopg.Error:
         raise Refused("FENCE_LOST") from None
     return enter_offline_restore(backup)

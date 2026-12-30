@@ -240,3 +240,11 @@ def test_observed_autovacuum_without_new_application_writes_refuses(cluster, bac
             verify(cluster, evidence, backup, lambda fd: pytest.fail("restore entered"))
     finally:
         admin.execute(sql.SQL("DROP TABLE {}").format(relation))
+
+def test_final_sequence_sample_compares_the_sealed_values(cluster):
+    original = guard.sample(cluster.reader, cluster.inventory, 1, cluster.key)
+    guard.check_sequences(cluster.reader, original["tables"], cluster.key, "HANDOFF_CHANGED")
+    with cluster.writer() as writer:
+        writer.execute("SELECT nextval('public.receipt_seq')")
+    with pytest.raises(guard.Refused, match="HANDOFF_CHANGED"):
+        guard.check_sequences(cluster.reader, original["tables"], cluster.key, "HANDOFF_CHANGED")
