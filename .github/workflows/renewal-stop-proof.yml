@@ -1,8 +1,7 @@
 name: Renewal stop proof PG16
-# Fast real PostgreSQL feedback for this branch only.  Core and Backend remain the gate.
 on:
   push:
-    branches: [agent/claude/final-release, agent/codex/renewal-stop-0078, agent/codex/overlap-idle-0078, agent/codex/renewal-0078-transition]
+    branches: [agent/claude/final-release]
   # No other lane runs pg_renewal_stop.py and pg_overlap_idle_live.py; a release candidate runs this one.
   workflow_dispatch:
 permissions:
@@ -48,7 +47,6 @@ jobs:
           tests/integration/test_dispatch_queue.py
 
       - name: Build the actual Node, PID 1 and synthetic workload
-        if: github.event_name == 'workflow_dispatch' || github.ref_name == 'agent/codex/overlap-idle-0078' || github.ref_name == 'agent/claude/final-release'
         working-directory: services/node-agent
         run: |
           mkdir -p "$RUNNER_TEMP/image/git-root"
@@ -60,7 +58,6 @@ jobs:
           echo "INV_NODE_BINARY=$RUNNER_TEMP/inv-node" >> "$GITHUB_ENV"
           echo "INV_NODE_IMAGE=$(docker image inspect --format '{{.Id}}' inv-live:ci)" >> "$GITHUB_ENV"
       - name: Exercise live overlap refusal with enforced RLS and two operator votes
-        if: github.event_name == 'workflow_dispatch' || github.ref_name == 'agent/codex/overlap-idle-0078' || github.ref_name == 'agent/claude/final-release'
         env:
           INV_RUN_NODE_TESTS: "1"
           INV_LIVE_RENEWAL: "1"
