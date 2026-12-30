@@ -165,13 +165,9 @@ class SnapshotStore:
                 ):
                     raise DomainError("IDEM-0001", "Upload identity conflicts")
                 return object_id
-            used = conn.execute(
-                "SELECT coalesce(sum(size_bytes),0) AS used FROM inv.storage_objects WHERE project_id=%s AND state<>'deleted'",
-                (project,),
-            ).fetchone()["used"]
-            from .user_uploads import held
+            from .user_uploads import project_storage_used
 
-            if used + size + held(conn, project) > budget["quota_bytes"]:
+            if project_storage_used(conn, project) + size > budget["quota_bytes"]:
                 raise DomainError("RES-0001", "Storage quota exhausted")
             conn.execute(
                 """INSERT INTO inv.storage_objects

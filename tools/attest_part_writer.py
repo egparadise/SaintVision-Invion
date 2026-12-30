@@ -93,14 +93,26 @@ def main():
     path = Path(os.environ["INV_PART_WRITER_PROOF"])
     require(os.geteuid() == 0 and path.is_absolute())
     require(path.parent.stat().st_uid == 0 and not path.parent.stat().st_mode & 0o022)
-    path.unlink(missing_ok=True)
-    proof = audit()
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
-        f.write(json.dumps(proof).encode())
-        f.flush()
-        os.fsync(f.fileno())
-        os.fchmod(f.fileno(), 0o644)
-    os.replace(f.name, path)
+    refresh(path)
+
+
+def refresh(path):
+    temporary = None
+    try:
+        proof = audit()
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+            temporary = Path(f.name)
+            f.write(json.dumps(proof).encode())
+            f.flush()
+            os.fsync(f.fileno())
+            os.fchmod(f.fileno(), 0o644)
+        os.replace(temporary, path)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

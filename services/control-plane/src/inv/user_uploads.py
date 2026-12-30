@@ -33,12 +33,16 @@ def integrity():
     return DomainError("VERIFY-0010", "File verification failed", 422)
 
 
-def held(conn, project):
+def project_storage_used(conn, project):
+    """One statement for snapshot bytes and every unreleased upload reservation."""
     return conn.execute(
-        """SELECT coalesce(sum(size_bytes),0) AS used FROM inv.user_uploads u
-        WHERE project_id=%s AND (state IN ('uploading','verifying','ready') OR EXISTS
-          (SELECT FROM inv.user_upload_parts p WHERE p.upload_id=u.upload_id AND phase<>'closed'))""",
-        (project,),
+        """SELECT (SELECT coalesce(sum(size_bytes),0) FROM inv.storage_objects
+            WHERE project_id=%(project)s AND state<>'deleted')
+          + (SELECT coalesce(sum(size_bytes),0) FROM inv.user_uploads u
+            WHERE project_id=%(project)s AND (state IN ('uploading','verifying','ready') OR EXISTS
+              (SELECT FROM inv.user_upload_parts p WHERE p.upload_id=u.upload_id AND p.phase<>'closed')))
+          AS used""",
+        {"project": project},
     ).fetchone()["used"]
 
 
@@ -135,14 +139,9 @@ class Uploads:
             state IN ('uploading','verifying','ready') OR EXISTS
               (SELECT FROM inv.user_upload_parts p WHERE p.upload_id=u.upload_id AND phase<>'closed')"""
         ).fetchone()
-        internal = conn.execute(
-            """SELECT coalesce(sum(size_bytes),0) used FROM inv.storage_objects
-            WHERE project_id=%s AND state<>'deleted'""",
-            (project,),
-        ).fetchone()["used"]
         free = min(
             limits["max_bytes"] - usage["used"],
-            budget["quota_bytes"] - internal - held(conn, project),
+            budget["quota_bytes"] - project_storage_used(conn, project),
         )
         return dict(
             maxFileBytes=self.cap,
@@ -152,11 +151,14 @@ class Uploads:
             availableUploads=max(0, limits["max_active"] - usage["active"]),
         )
 
-    def begin(self, user, project, key, data):
+    def check_available(self, tenant):
         if self.monitored:
             from .user_upload_maintenance import check_deployment
 
-            check_deployment(self.db, user.tenant_id, self.provider)
+            check_deployment(self.db, tenant, self.provider)
+
+    def begin(self, user, project, key, data):
+        self.check_available(user.tenant_id)
         name, size = data.get("name"), data.get("sizeBytes")
         if (
             set(data) != {"name", "sizeBytes"}

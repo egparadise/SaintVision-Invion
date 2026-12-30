@@ -334,3 +334,56 @@ def test_deployment_requires_recent_worker_and_writer(env,api,monkeypatch):
     monkeypatch.delenv("INV_PART_WRITER_PROOF",raising=False)
     with pytest.raises(DomainError):
         check_deployment(env.db,env.tenant,provider)
+
+
+def test_stale_upload_maintenance_does_not_disable_control_api(env, api, monkeypatch):
+    from inv import part_authority
+    from inv.user_upload_maintenance import run_scheduled
+
+    monkeypatch.delenv("INV_PART_WRITER_PROOF", raising=False)
+    app = create_app(env.db, api.jwt.auth, object_stores=api.stores,
+                     upload_provider=api.service.provider, monitor_uploads=True)
+    with TestClient(app) as client:
+        client.headers.update(api.client.headers)
+        a = SimpleNamespace(client=client, root=api.root)
+        for missing in ("proof", "heartbeat"):
+            if missing == "heartbeat":
+                monkeypatch.setattr(part_authority, "require_exclusive_writer", lambda _: None)
+            assert client.get("/readyz").status_code == 200
+            assert client.get("/v1/session").status_code == 200
+            assert client.get(a.root + "/uploads/limits").status_code == 503
+            assert begin(a).status_code == 503
+        run_scheduled(api.service, env.tenant)
+        assert client.get(a.root + "/uploads/limits").status_code == 200
+        assert begin(a).status_code == 201
+
+
+def test_result_readiness_accounts_for_upload_and_cleanup(env, api):
+    from inv.ids import new_id
+    from inv.sandbox import SandboxProfile
+    from inv.workspace_api import RestrictedWorkspaceRuntime, WorkspaceAPI
+    from inv.workspace_start import WorkspaceStart
+
+    runtime = RestrictedWorkspaceRuntime(
+        env.db, profile=SandboxProfile("restricted:start:1", frozenset({"sha256:" + "a" * 64}),
+                                        frozenset({"/usr/local/bin/python3"})),
+        node=SimpleNamespace(node_id=env.node, tenant_id=env.tenant),
+        resources={"cpu": env.resource, "memory": new_id("res")}, signing_key=None,
+        policy_version="start:1", client=None)
+    with psycopg.connect(env.owner) as conn:
+        conn.execute("UPDATE inv.nodes SET heartbeat_at=clock_timestamp() WHERE node_id=%s", (env.node,))
+        conn.execute("INSERT INTO inv.project_nodes(tenant_id,project_id,node_id) VALUES(%s,%s,%s)",
+                     (env.tenant, env.project, env.node))
+    service = WorkspaceStart(WorkspaceAPI(env.db, None, runtime))
+    workspace = new_id("wsp")
+    def view():
+        return service.readiness(api.user, env.project, workspace)
+
+    assert view()["canPrepare"]
+    response = begin(api, 100)
+    assert response.status_code == 201
+    assert view()["blockedBy"] == ["result_storage_unavailable"]
+    assert not view()["canPrepare"]
+    uid = response.json()["uploadId"]
+    api.service.transition(api.user, env.project, uid, cancel=True)
+    assert view()["canPrepare"]

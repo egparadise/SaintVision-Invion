@@ -39,7 +39,9 @@ def register(api, service, authenticated, key):
         user = identity.principal
         with service.db.transaction(user.tenant_id) as conn:
             service.authorize(conn, user, project_id)
-            return service.limits(conn, project_id, user.tenant_id)
+            result = service.limits(conn, project_id, user.tenant_id)
+        service.check_available(user.tenant_id)
+        return result
 
     @api.post(uploads, status_code=201)
     def begin(project_id: str, request: Request, data: dict, identity=auth):

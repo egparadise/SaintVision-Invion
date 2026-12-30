@@ -416,10 +416,6 @@ def create_app(
                 status_code=503,
             )
         tokens._keys()
-        if monitor_uploads:
-            from .user_upload_maintenance import check_deployment
-
-            check_deployment(database, tokens.tenant_id, upload_provider)
         with database.transaction(tokens.tenant_id) as conn:
             conn.execute("SELECT event_sequence FROM inv.runs LIMIT 0")
         return {
@@ -1466,7 +1462,13 @@ def create_configured_app():
         if enabled:
             from .user_upload_maintenance import check_deployment
 
-            check_deployment(database, identity.tenant_id, remote_object_store)
+            try:
+                check_deployment(database, identity.tenant_id, remote_object_store)
+            except Exception:
+                # The authenticated limits and begin routes recheck on demand.
+                import logging
+
+                logging.getLogger(__name__).warning("New file uploads unavailable at startup")
         from .build_product_runtime import TrustedBuildAdmissionEntry
 
         build_preparations = None

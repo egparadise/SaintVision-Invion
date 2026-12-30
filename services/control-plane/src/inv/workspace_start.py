@@ -283,11 +283,12 @@ class WorkspaceStart:
             linked = conn.execute(
                 "SELECT 1 FROM inv.business_projects WHERE project_id=%s", (project,)
             ).fetchone()
+            from .user_uploads import project_storage_used
+
             row = conn.execute(
                 """SELECT clock_timestamp() AS now,c.kill_switch,c.long_run_closed,
                 n.status,m.enabled AS member,l.protocol_max,
-                b.quota_bytes>(SELECT coalesce(sum(o.size_bytes),0) FROM inv.storage_objects o
-                  WHERE o.project_id=%(project)s AND o.state<>'deleted') AS storage,
+                b.quota_bytes>%(used)s AS storage,
                 coalesce(p.cpu_millis<=u.cpu OR p.memory_bytes<=u.memory,false) AS ceiling,
                 n.recovery_epoch IS NOT DISTINCT FROM %(epoch)s::uuid
                   AND n.heartbeat_at>=clock_timestamp()-interval '60 seconds' AS current
@@ -302,7 +303,8 @@ class WorkspaceStart:
                   WHERE l.project_id=%(project)s AND l.released_at IS NULL) u
                 LEFT JOIN inv.storage_budgets b ON b.project_id=%(project)s
                 LEFT JOIN inv.node_execution_limits l ON l.node_id=%(node)s""",
-                {"epoch": self.db.recovery_epoch, "node": node.node_id, "project": project},
+                {"epoch": self.db.recovery_epoch, "node": node.node_id, "project": project,
+                 "used": project_storage_used(conn, project)},
             ).fetchone()
             workspace = linked and conn.execute(
                 "SELECT status FROM public.workspaces WHERE project_id=%s AND workspace_id=%s",
