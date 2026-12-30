@@ -76,7 +76,12 @@ func New(start contracts.NodeStartPermitV2, digest string, key ed25519.PublicKey
 	return &Session{start: start, digest: digest, keyID: hex.EncodeToString(sum[:8]), key: append(ed25519.PublicKey(nil), key...)}, nil
 }
 
-func (s *Session) Sequence() int64                    { return s.sequence }
+func (s *Session) Sequence() int64     { return s.sequence }
+func (s *Session) Deadline() time.Time { return s.deadline }
+func (s *Session) TotalExpired(wall time.Time, boot time.Duration) bool {
+	total, _ := time.Parse(time.RFC3339Nano, s.total)
+	return s.sequence > 0 && (boot-s.began >= time.Duration(s.start.Launch.TimeoutSeconds)*time.Second || !s.now(wall, boot).Before(total.Add(-skew)))
+}
 func (s *Session) floor(boot time.Duration) time.Time { return s.anchor.Add(boot - s.anchorBoot) }
 func (s *Session) now(wall time.Time, boot time.Duration) time.Time {
 	if s.sequence != 0 && s.floor(boot).After(wall) {
