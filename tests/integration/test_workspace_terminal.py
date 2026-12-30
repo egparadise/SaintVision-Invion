@@ -135,7 +135,12 @@ def terminal(first):
             while time.monotonic() < deadline:
                 state = container(a)
                 if run(a)["state"] == "running" and state and state["State"]["Running"]:
-                    break
+                    with a.e.db.transaction(a.e.tenant) as conn:
+                        if conn.execute(
+                            "SELECT 1 FROM inv.execution_sessions WHERE command_id=%s AND acked_sequence>0 "
+                            "AND node_state='running' AND ended_reason IS NULL", (a.command["commandId"],)
+                        ).fetchone():
+                            break
                 if future.done():
                     future.result()
                     pytest.fail("PTY execution stopped before attachment")
