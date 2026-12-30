@@ -1,5 +1,6 @@
 """Forced SSH command on one fixed worker. Paths come only from protected installed configuration."""
 import os
+import secrets
 from pathlib import Path
 import subprocess
 import sys
@@ -36,8 +37,16 @@ def receive(site, req):
     require(set(req)=={"action","grant","signature"} and req["action"] in ("apply","resume"),
             "unknown node operation")
     raw,sig=bytes.fromhex(req["grant"]),bytes.fromhex(req["signature"])
-    from node_overlap_authorization import authorized
-    grant,_=authorized(raw,sig,TRUST)
+    from node_overlap_authorization import verify_host
+    nonce = secrets.token_hex(32)
+    journal_path = root / "leaf-rotation.json"
+    before = read(journal_path)
+    floor = call("observe-floor", "--nonce", nonce)
+    require(floor.get("nonce") == nonce and read(journal_path) == before, "unstable device evidence")
+    grant = verify_host(raw, sig, manifest_raw=read(bundle/"rotation.json"),
+                        commit_raw=read(secure(Path(site["commit"]))), journal=phase.strict(before),
+                        floor=floor, node_certificate=read(bundle/"node-cert.pem"),
+                        control_certificate=read(bundle/"control-cert.pem"))
     folder=secure(Path(site["inbox"])) / grant["attemptId"]
     folder.mkdir(mode=0o700,exist_ok=True)
     secure(folder)
