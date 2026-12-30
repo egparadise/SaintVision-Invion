@@ -96,8 +96,10 @@ class ControlApprovals:
                 return view(prior)
             if data["operation"] == "quarantine":
                 from .operator_quarantine import evidence
-                evidence(conn, principal.tenant_id, data["nodeId"], data["quarantine"])
+                evidence(conn, principal.tenant_id, data["nodeId"], data["quarantine"], self.db.recovery_epoch)
             current = Containment(self.db)._view(conn, data["nodeId"])
+            if data["operation"] == "quarantine" and current["nodeStatus"] == "quarantined":
+                raise DomainError("NODE-0062", "Node is already quarantined", 409)
             if current["version"] != data["expectedVersion"]:
                 raise DomainError("GRAPH-0003", "Control version changed; reload before approval")
             gate = conn.execute("SELECT version FROM inv.tenant_controls").fetchone()["version"]

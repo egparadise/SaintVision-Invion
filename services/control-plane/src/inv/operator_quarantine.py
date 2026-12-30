@@ -8,12 +8,13 @@ def refused():
     return DomainError("AUTH-0063", "Quarantine evidence differs from the current channel", 409)
 
 
-def evidence(conn, tenant, node, supplied):
+def evidence(conn, tenant, node, supplied, expected_epoch):
     channel = conn.execute(
         """SELECT recovery_epoch, version, enabled, certificate_sha256
            FROM inv.node_channels WHERE tenant_id=%s AND node_id=%s""", (tenant, node)
     ).fetchone()
-    if not channel or supplied["certificate"] != channel["certificate_sha256"]:
+    if (not channel or str(channel["recovery_epoch"]) != str(expected_epoch)
+            or supplied["certificate"] != channel["certificate_sha256"]):
         raise refused()
     rows = conn.execute(
         """SELECT tenant_id, node_id, version, action, certificate_sha256, recorded_at
@@ -43,7 +44,7 @@ def evidence(conn, tenant, node, supplied):
 
 
 def receipt(conn, node, approval, data, request, previous):
-    last = evidence(conn, str(approval["tenant_id"]), node, data["quarantine"])
+    last = evidence(conn, str(approval["tenant_id"]), node, data["quarantine"], approval["recovery_epoch"])
     stamp = conn.execute("SELECT inv.operator_quarantine_now() AS t").fetchone()["t"]
     if stamp <= last.at or previous == "quarantined":
         raise refused()
