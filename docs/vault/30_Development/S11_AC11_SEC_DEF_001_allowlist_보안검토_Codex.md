@@ -102,6 +102,18 @@ superuser, BYPASSRLS, 상속, 역할 생성, DB 생성이 모두 꺼져 있고 �
 다른 테넌트의 인자와 빈 테넌트 설정은 SQLSTATE 42501로 거절됐고, 위 표에 없는 역할의 실행도
 42501로 거절됐다. 프로젝트와 사람 단위의 권한은 이 함수들이 아니라 호출하는 서비스가 판단한다.
 
+## 0085에서 늘어난 함수 한 개 — Claude 확인, 2026-12-31
+
+같은 방법으로 0085까지 넣은 새 DB를 0088까지 올려 읽었다. 정의 SHA-256은 정책과 같다.
+
+| 함수 | 소유자 | 실행 | 필요한 이유와 확인한 경계 |
+|---|---|---|---|
+| `public.bind_stored_model` | `inv_stored_measurement_owner` | `inv_kernel` | 서버가 저장소에서 다시 읽어 잰 파일을 모델 버전에 묶는다. `inv_kernel`은 업무 표에 직접 쓸 수 없다. 세션의 테넌트, 같은 프로젝트, 완료된 업로드, 같은 해시와 크기, 배포 전 단계가 모두 맞아야 한다. 이미 묶인 버전은 다른 파일로 바뀌지 않는다. 쓰기는 `stored_model_measurements` INSERT와 `model_versions.stored_measurement_id`뿐이고 `models`의 UPDATE 권한은 행 잠금용 열 하나다. |
+
+`search_path`는 `pg_catalog, pg_temp`이고 PUBLIC과 `inv_app`은 실행할 수 없다(42501). 소유자는 로그인,
+superuser, BYPASSRLS, 상속이 꺼져 있고 소속 관계와 소유한 표가 없다. 함수는 해시가 업로드 기록과
+같은지만 본다. 실제 바이트를 다시 읽는 책임은 이 함수를 부르는 서버 코드에 있다.
+
 # 생성·pin 절차
 
 1. reviewer-owned source
