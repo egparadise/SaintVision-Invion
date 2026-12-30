@@ -18,7 +18,11 @@ export type UiIntegrityProjectionStatus = (typeof UI_INTEGRITY_PROJECTION_STATUS
 export type IntegrityVerificationStatus = UiIntegrityProjectionStatus;
 export const INTEGRITY_VERIFICATION_STATUSES = UI_INTEGRITY_PROJECTION_STATUSES;
 
-export function deriveIntegrityStatus(res: { output?: { verified?: boolean } | null; state?: string | null }): UiIntegrityProjectionStatus | string {
+export function deriveIntegrityStatus(res: {
+  output?: { verified?: boolean } | null;
+  state?: string | null;
+  evidence?: { result?: string | null } | null;
+}): UiIntegrityProjectionStatus | string {
   let integrityStatus: UiIntegrityProjectionStatus | string;
   if (res.output?.verified === true) {
     integrityStatus = 'PASS';
@@ -28,9 +32,13 @@ export function deriveIntegrityStatus(res: { output?: { verified?: boolean } | n
     // 다만 향후 계약이 boolean으로 확장되어 서버가 무결성 실패를 200 OK로 전달하거나,
     // 프록시/모의 환경에서 명시적 false가 주입될 경우를 대비한 선제적 방어 분기입니다.
     integrityStatus = 'FAIL';
-  } else if (res.state === 'failed') {
-    // [실행 실패 분리]: 실행 자체가 실패한 경우, 출력물이 손상된 것이 아니라
-    // 프로세스 비정상 종료로 인해 검증할 출력물 대상 자체가 생성되지 않은 상태입니다.
+  } else if (
+    res.state === 'failed' ||
+    res.evidence?.result === 'failed' ||
+    res.evidence?.result === 'denied'
+  ) {
+    // [실행 실패/거절 분리]: 실행 자체가 실패하거나 거절된 경우, 출력물이 손상된 것이 아니라
+    // 검증할 출력 산출물 대상 자체가 생성되지 않은 상태입니다.
     // 이를 '출력 무결성 검증 실패(FAIL)'로 왜곡하지 않고 정직하게 '실행 실패(RUN_FAILED)'로 분리합니다.
     integrityStatus = 'RUN_FAILED';
   } else if (res.output && (res.output.verified as unknown) !== undefined && typeof (res.output.verified as unknown) !== 'boolean') {
@@ -40,6 +48,55 @@ export function deriveIntegrityStatus(res: { output?: { verified?: boolean } | n
     integrityStatus = 'UNVERIFIED';
   }
   return integrityStatus;
+}
+
+export type OutcomeRecordDigestKind = 'stop_receipt' | 'failure_record' | 'refusal_record';
+
+export interface ResolvedEvidenceDigests {
+  /** Committed output artifact SHA-256. Strictly absent for failed/denied Runs. */
+  manifestDigest?: string;
+  /** Non-output digest recorded in EvidenceEnvelope.outputSha256 for failed/denied Runs. */
+  outcomeRecordDigest?: string;
+  /** Classification of outcomeRecordDigest so users never confuse it with an output artifact hash. */
+  outcomeRecordDigestKind?: OutcomeRecordDigestKind;
+}
+
+export function resolveEvidenceDigests(res: {
+  state?: string | null;
+  output?: { sha256?: string | null } | null;
+  stopReceipt?: object | null;
+  evidence?: {
+    result?: string | null;
+    outputSha256?: string | null;
+  } | null;
+}): ResolvedEvidenceDigests {
+  const evidenceResult = res.evidence?.result;
+  const isDenied = evidenceResult === 'denied';
+  const isFailed = res.state === 'failed' || evidenceResult === 'failed';
+
+  if (isDenied || isFailed) {
+    const recordHash = res.evidence?.outputSha256 || undefined;
+    if (!recordHash) {
+      return {};
+    }
+    const kind: OutcomeRecordDigestKind = isDenied
+      ? 'refusal_record'
+      : res.stopReceipt
+        ? 'stop_receipt'
+        : 'failure_record';
+    return {
+      manifestDigest: undefined,
+      outcomeRecordDigest: recordHash,
+      outcomeRecordDigestKind: kind,
+    };
+  }
+
+  const outputHash =
+    res.output?.sha256 ||
+    (!evidenceResult || evidenceResult === 'succeeded' ? res.evidence?.outputSha256 || undefined : undefined);
+  return {
+    manifestDigest: outputHash,
+  };
 }
 
 export interface EvidenceIntegrityConfigItem {
@@ -108,6 +165,10 @@ export interface EvidenceData {
   timestamp?: string;
   generatedAt?: string;
   manifestDigest?: string;
+  outcomeRecordDigest?: string;
+  outcomeRecordDigestKind?: OutcomeRecordDigestKind;
+  evidenceResult?: string;
+  evidenceAction?: string;
   specDigest?: string;
   policyVersion?: string;
   integrityVerification: IntegrityVerificationStatus | string;
@@ -142,12 +203,17 @@ export const EvidenceViewer: React.FC<EvidenceViewerProps> = ({ runId, projectId
       const prjId = projectId.trim();
       const res = await apiClient<RunResultView>(`/v1/projects/${prjId}/runs/${runId}/result`);
       const integrityStatus = deriveIntegrityStatus(res);
+      const digests = resolveEvidenceDigests(res);
 
       const data: EvidenceData = {
         evidenceId: res.evidence?.evidenceId || '미발급 (출력 미봉인)',
         runId,
         projectId: prjId,
-        manifestDigest: res.output?.sha256 || res.evidence?.outputSha256 || undefined,
+        manifestDigest: digests.manifestDigest,
+        outcomeRecordDigest: digests.outcomeRecordDigest,
+        outcomeRecordDigestKind: digests.outcomeRecordDigestKind,
+        evidenceResult: res.evidence?.result || undefined,
+        evidenceAction: res.evidence?.action || undefined,
         specDigest: res.evidence?.inputSha256 || undefined,
         policyVersion: res.evidence ? 'immutable-envelope:v1alpha1' : undefined,
         state: res.state,
@@ -307,7 +373,7 @@ export const EvidenceViewer: React.FC<EvidenceViewerProps> = ({ runId, projectId
             </div>
           </div>
 
-          {/* Run Failed explanation banner: Distinguishes process execution failure from output tampering */}
+          {/* Run Failed / Denied explanation banner: Distinguishes process failure or refusal from output tampering and output digests */}
           {evidenceData.integrityVerification === 'RUN_FAILED' && (
             <div
               role="status"
@@ -324,10 +390,41 @@ export const EvidenceViewer: React.FC<EvidenceViewerProps> = ({ runId, projectId
             >
               <div>
                 <p style={{ margin: '0 0 6px 0' }}>
-                  ℹ️ <strong>작업 실행 실패 (RUN_FAILED):</strong> 프로세스 비정상 종료(exitCode 비정상 또는 커널 중단)로 인해 검증할 대상 산출물이 생성되지 않았습니다.
+                  {evidenceData.evidenceResult === 'denied' ? (
+                    <>
+                      ℹ️ <strong>실행 거절 · 출력 부재 (RUN_FAILED / DENIED):</strong> 승인 거절·만료 또는 권한 상실로 작업이 실행되지 않아 검증할 출력 산출물이 생성되지 않았습니다.
+                    </>
+                  ) : (
+                    <>
+                      ℹ️ <strong>작업 실행 실패 (RUN_FAILED):</strong> 프로세스 비정상 종료(exitCode 비정상 또는 커널 중단)로 인해 검증할 대상 산출물이 생성되지 않았습니다.
+                    </>
+                  )}
                 </p>
                 <p style={{ margin: 0, fontSize: '0.75rem', opacity: 0.9 }}>
-                  👉 <strong>상태 안내:</strong> 이 판정은 저장소 출력물의 암호학적 다이제스트 손상/변조가 아니라, <strong>프로세스 실행 자체의 미완료 또는 실패</strong>를 의미합니다. 상세 원인은 상단 뒤로가기 후 <strong>2. 실시간 SSE 로그</strong> 및 종료 영수증을 확인하십시오.
+                  {evidenceData.outcomeRecordDigest ? (
+                    <>
+                      👉 <strong>기록 해시 안내 (출력 해시 아님):</strong> 이 판정은 출력물 변조가 아니라{' '}
+                      <strong>
+                        {evidenceData.evidenceResult === 'denied'
+                          ? '실행 전 거절'
+                          : '프로세스 실행 자체의 미완료 또는 실패'}
+                      </strong>
+                      이며, 아래 <code>outcomeRecordDigest</code>는{' '}
+                      <strong>
+                        {evidenceData.outcomeRecordDigestKind === 'refusal_record'
+                          ? '거절 결정 기록 해시'
+                          : evidenceData.outcomeRecordDigestKind === 'stop_receipt'
+                            ? '노드 정지 영수증 해시'
+                            : '실패 기록 해시'}
+                      </strong>
+                      로서 <strong>출력 산출물 해시(manifestDigest)가 아닙니다</strong>:{' '}
+                      <code data-testid="evidence-outcome-record-digest">{evidenceData.outcomeRecordDigest}</code>
+                    </>
+                  ) : (
+                    <>
+                      👉 <strong>상태 안내:</strong> 이 판정은 저장소 출력물의 암호학적 다이제스트 손상/변조가 아니라, <strong>프로세스 실행 자체의 미완료 또는 실패</strong>를 의미합니다. 상세 원인은 상단 뒤로가기 후 <strong>2. 실시간 SSE 로그</strong> 및 종료 영수증을 확인하십시오.
+                    </>
+                  )}
                 </p>
               </div>
             </div>

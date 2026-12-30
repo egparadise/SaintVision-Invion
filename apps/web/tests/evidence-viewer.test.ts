@@ -1,5 +1,10 @@
 import { describe, it, expect } from 'vitest';
-import { EvidenceData, deriveIntegrityStatus, getEvidenceIntegrityConfig } from '../src/features/evidence/EvidenceViewer';
+import {
+  EvidenceData,
+  deriveIntegrityStatus,
+  getEvidenceIntegrityConfig,
+  resolveEvidenceDigests,
+} from '../src/features/evidence/EvidenceViewer';
 
 describe('S01-FE / S04-FE EvidenceViewer & Canonical Evidence Resolution', () => {
   it('constructs canonical project-scoped result and evidence resolution endpoints accurately', () => {
@@ -221,5 +226,60 @@ describe('S01-FE / S04-FE EvidenceViewer & Canonical Evidence Resolution', () =>
     expect(integrityStatus).toBe('UNVERIFIED');
     expect(integrityStatus).not.toBe('PASS');
     expect(integrityStatus).not.toBe('FAIL');
+  });
+
+  it('regression: resolveEvidenceDigests separates output hash from stop-receipt, failure-record, and refusal-record hashes across succeeded/failed/denied Runs', () => {
+    const outputHash = 'a'.repeat(64);
+    const stopReceiptHash = 'b'.repeat(64);
+    const failureRecordHash = 'c'.repeat(64);
+    const refusalHash = 'd'.repeat(64);
+
+    // 1. Succeeded Run -> manifestDigest holds committed output hash
+    const succeeded = resolveEvidenceDigests({
+      state: 'succeeded',
+      output: { sha256: outputHash },
+      evidence: { result: 'succeeded', outputSha256: outputHash },
+    });
+    expect(succeeded).toEqual({ manifestDigest: outputHash });
+
+    // 2a. Failed Run with stopReceipt -> never populates manifestDigest; classifies as stop_receipt
+    const failedWithReceipt = resolveEvidenceDigests({
+      state: 'failed',
+      output: null,
+      stopReceipt: { receiptId: 'rcp_1', processStarted: true, exitCode: 1 },
+      evidence: { result: 'failed', outputSha256: stopReceiptHash },
+    });
+    expect(failedWithReceipt).toEqual({
+      manifestDigest: undefined,
+      outcomeRecordDigest: stopReceiptHash,
+      outcomeRecordDigestKind: 'stop_receipt',
+    });
+
+    // 2b. Failed Run without stopReceipt -> never populates manifestDigest; classifies as failure_record
+    const failedNoReceipt = resolveEvidenceDigests({
+      state: 'failed',
+      output: null,
+      stopReceipt: null,
+      evidence: { result: 'failed', outputSha256: failureRecordHash },
+    });
+    expect(failedNoReceipt).toEqual({
+      manifestDigest: undefined,
+      outcomeRecordDigest: failureRecordHash,
+      outcomeRecordDigestKind: 'failure_record',
+    });
+
+    // 3. Denied/Refused Run -> never populates manifestDigest; classifies as refusal_record
+    const denied = resolveEvidenceDigests({
+      state: 'failed',
+      output: null,
+      stopReceipt: null,
+      evidence: { result: 'denied', outputSha256: refusalHash },
+    });
+    expect(denied).toEqual({
+      manifestDigest: undefined,
+      outcomeRecordDigest: refusalHash,
+      outcomeRecordDigestKind: 'refusal_record',
+    });
+    expect(deriveIntegrityStatus({ state: 'failed', output: null, evidence: { result: 'denied' } })).toBe('RUN_FAILED');
   });
 });
