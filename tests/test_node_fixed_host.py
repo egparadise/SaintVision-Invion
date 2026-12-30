@@ -67,7 +67,7 @@ def test_restart_waits_only_for_exact_floor_publication(monkeypatch, observation
     values = iter(observations)
     from node_fixed_files import time
     clock = iter([0, 0.1, 0.2, 0.3] if expected_error is None else [0.0, 0.1, 2.1])
-    monkeypatch.setattr(runtime, "journal_floor", lambda binding: next(values))
+    monkeypatch.setattr(runtime, "journal_floor", lambda binding, **kw: (next(values), 1))
     monkeypatch.setattr(time, "monotonic", lambda: next(clock))
     monkeypatch.setattr(time, "sleep", lambda duration: None)
     if expected_error is None:
@@ -98,8 +98,9 @@ def test_fixed_restart_observes_boundary_without_repeating_actions(monkeypatch, 
         values.extend([new,new])
     if boundary == "unknown":
         values.append(b"unexpected")
-    def floor(b):
-        return values.pop(0)
+    def floor(b, *, with_identity=False):
+        raw = values.pop(0)
+        return (raw, 1) if with_identity else raw
     monkeypatch.setattr(runtime,"journal_floor",floor)
     if boundary in ("unknown","node-exited"):
         with pytest.raises(ValueError):
@@ -113,7 +114,7 @@ def test_fixed_restart_observes_boundary_without_repeating_actions(monkeypatch, 
 def test_missing_mount_or_unknown_observer_errors_end_first_start(monkeypatch,failure):
     import node_fixed_runtime as runtime
     calls = []
-    def floor(binding):
+    def floor(binding, **kw):
         calls.append(binding)
         raise failure()
     monkeypatch.setattr(runtime,"journal_floor",floor)
@@ -125,11 +126,11 @@ def test_missing_mount_or_unknown_observer_errors_end_first_start(monkeypatch,fa
 def test_first_floor_can_appear_only_after_approved_empty_journal(monkeypatch):
     import node_fixed_runtime as runtime
     samples = [runtime.MissingJournalFloor(), b"expected", b"expected"]
-    def floor(binding):
+    def floor(binding, **kw):
         item = samples.pop(0)
         if isinstance(item,Exception):
             raise item
-        return item
+        return item, 1
     monkeypatch.setattr(runtime,"journal_floor",floor)
     runtime.wait_for_published_floor({},None,b"expected")
     assert not samples
@@ -278,7 +279,7 @@ def test_exact_journal_publication(tmp_path, monkeypatch, case, capsys):
             return getattr(os, name)
 
         def mapped(self, info):
-            fields = {k: getattr(info, k) for k in ("st_mode", "st_dev", "st_ino", "st_nlink", "st_ctime_ns", "st_size")}
+            fields = {k: getattr(info, k) for k in ("st_mode", "st_dev", "st_ino", "st_nlink", "st_ctime_ns", "st_size", "st_gid")}
             return SimpleNamespace(st_uid=1000, **fields)
 
         def fstat(self, fd):
@@ -328,5 +329,134 @@ def test_exact_journal_publication(tmp_path, monkeypatch, case, capsys):
         with pytest.raises(ValueError):
             runtime.wait_for_published_floor({}, old, expected)
         assert reads <= 2
-    reason = case if case in {"ctime", "length"} else "identity"
-    assert set(capsys.readouterr().err.splitlines()) == {"worker-observer floor-" + reason}
+    reason = {"old-content":"prior", "second":"repeat", "ctime":"ctime", "length":"length"}.get(case, "target")
+    assert capsys.readouterr().err.splitlines() == ([] if case == "approved" else ["worker-observer floor-" + reason])
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux open descriptor semantics")
+@pytest.mark.parametrize("phase", [
+    "lookup", "opened", "first-stat", "reading", "read", "name-stat", "final-stat",
+    "prior", "mode", "owner", "links", "missing", "new-mode", "target", "version",
+    "other-file", "replaced-again",
+])
+def test_exact_journal_publication_boundaries(tmp_path, monkeypatch, capsys, phase):
+    from contextlib import contextmanager
+    import os
+    import node_fixed_files as files
+    import node_fixed_runtime as runtime
+
+    previous = runtime.expected_floor(b'{"version":2}')
+    expected = runtime.expected_floor(b'{"version":3}')
+    if phase == "version":
+        previous = expected
+    journal = tmp_path / "journal"
+    journal.mkdir(mode=0o700)
+    name = "identity.json" if phase == "other-file" else ".peer-policy"
+    path = journal / name
+    path.write_bytes(b"other" if phase == "prior" else previous)
+    path.chmod(0o640 if phase == "mode" else 0o600)
+    if phase == "links":
+        os.link(path, journal / "other")
+    old = path.stat()
+    opens = 0
+
+    def publish():
+        if phase == "missing":
+            path.unlink()
+            return
+        temp = journal / "next"
+        temp.write_bytes(previous if phase == "target" else expected)
+        temp.chmod(0o640 if phase == "new-mode" else 0o600)
+        os.replace(temp, path)
+
+    class Local:
+        stats = 0
+
+        def __getattr__(self, key):
+            return getattr(os, key)
+
+        def mapped(self, info):
+            fields = {key: getattr(info, key) for key in
+                      ("st_mode", "st_dev", "st_ino", "st_nlink", "st_ctime_ns", "st_size", "st_gid")}
+            uid = 0 if phase == "owner" and os.path.samestat(old, info) else 1000
+            return SimpleNamespace(st_uid=uid, **fields)
+
+        def open(self, entry, *args, **kw):
+            nonlocal opens
+            if entry == name:
+                opens += 1
+                if opens == 1 and phase == "lookup":
+                    publish()
+            fd = os.open(entry, *args, **kw)
+            if entry == name and opens == 1 and phase in {
+                "opened", "prior", "mode", "owner", "missing", "new-mode", "target", "version", "other-file"
+            }:
+                publish()
+            if entry == name and phase == "replaced-again":
+                publish()
+            return fd
+
+        def fstat(self, fd):
+            info = os.fstat(fd)
+            if os.path.samestat(info, old):
+                self.stats += 1
+                if (self.stats, phase) in {(1,"first-stat"), (2,"final-stat")}:
+                    publish()
+            return self.mapped(info)
+
+        def stat(self, entry, **kw):
+            if entry == name and opens == 1 and phase == "read":
+                publish()
+            info = os.stat(entry, **kw)
+            if entry == name and opens == 1 and phase == "name-stat" and os.path.samestat(old, info):
+                publish()
+            return self.mapped(info)
+
+        def fdopen(self, fd, *args, **kw):
+            stream = os.fdopen(fd, *args, **kw)
+            if phase != "reading" or opens != 1:
+                return stream
+
+            class Split:
+                def __enter__(self):
+                    return self
+
+                def read(self, size):
+                    head = stream.read(1)
+                    publish()
+                    return head + stream.read(size-1)
+
+                def __exit__(self, *args):
+                    stream.close()
+            return Split()
+
+    @contextmanager
+    def directory(binding, role):
+        fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            yield fd
+        finally:
+            os.close(fd)
+
+    local = Local()
+    monkeypatch.setattr(files, "os", local)
+    monkeypatch.setattr(runtime, "os", local)
+    monkeypatch.setattr(runtime, "directory", directory)
+    if phase == "other-file":
+        fd = os.open(journal, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            with pytest.raises(ValueError, match="unsafe fixed credential"):
+                files.checked_file(fd, name)
+        finally:
+            os.close(fd)
+        return
+    if phase in {"lookup", "opened", "first-stat", "reading", "read", "name-stat", "final-stat"}:
+        runtime.wait_for_published_floor({}, previous, expected)
+        assert opens == (2 if phase == "lookup" else 3)
+        assert not capsys.readouterr().err
+    else:
+        with pytest.raises(ValueError):
+            runtime.wait_for_published_floor({}, previous, expected)
+        reason = {"new-mode":"mode", "replaced-again":"repeat"}.get(phase, phase)
+        assert capsys.readouterr().err.splitlines() == ["worker-observer floor-" + reason]
+        assert opens <= 2
