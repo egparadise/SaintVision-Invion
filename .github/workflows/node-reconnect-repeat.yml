@@ -1,0 +1,118 @@
+name: Node Disconnect-Reconnect Immediate New Run Repeat (Disposable)
+
+# Temporary CI-only workflow on ci/gemini/node-reconnect-repeat (based on a8018810).
+# Do NOT merge into product branches.
+# Runs 3 parallel shards x 6 consecutive cycles = 18 total cycles of:
+#   SIGKILL real Go inv-node -> 65s offline wait -> restart on same port+state ->
+#   immediate new run via Chromium UI 2-person approval (ZERO retries on failure).
+# Public outputs contain ONLY sanitized fixed classifications, counts, and elapsed seconds.
+
+on:
+  push:
+    branches:
+      - ci/gemini/node-reconnect-repeat
+  workflow_dispatch:
+
+concurrency:
+  group: node-reconnect-repeat-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  reconnect-repeat:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: fixture
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
+    env:
+      INV_TEST_ADMIN_DSN: postgresql://postgres:fixture@127.0.0.1:5432/postgres
+      INV_BROWSER_TEST: '1'
+      INV_RECONNECT_SHARD: ${{ matrix.shard }}
+      INV_RECONNECT_CYCLES: '6'
+      PYTHONPATH: src:services/control-plane/src:tools:tests:tests/integration
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/node-agent/go.mod
+          cache: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Install Python test dependencies and Chromium
+        run: |
+          python -m pip install -q -r requirements-test.txt playwright==1.62.0
+          python -m playwright install --with-deps chromium
+
+      - name: Build real production web bundle (apps/web/dist)
+        working-directory: apps/web
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+          test -f dist/index.html
+
+      - name: Build real Go inv-node (a8018810) and isolated Python workload image
+        working-directory: services/node-agent
+        run: |
+          image="$GITHUB_WORKSPACE/.work/node-image"
+          mkdir -p "$image" "$GITHUB_WORKSPACE/dist"
+          export CGO_ENABLED=0
+          go build -trimpath -o "$GITHUB_WORKSPACE/dist/inv-node" ./cmd/inv-node
+          go build -trimpath -o "$GITHUB_WORKSPACE/dist/inv-discover" ./cmd/inv-discover
+          go build -trimpath -o "$image/probe" ./tests/probe
+          go build -trimpath -o "$image/inv-supervisor" ./cmd/inv-supervisor
+          cp tests/probe/Dockerfile "$image/Dockerfile"
+          python "$GITHUB_WORKSPACE/tools/prepare_git_probe.py" "$image"
+          docker build --network=none --pull=false -t "inv-node-test:$GITHUB_SHA" "$image"
+          docker pull python:3.12-slim
+          base=$(docker image inspect --format '{{index .RepoDigests 0}}' python:3.12-slim)
+          docker build --pull=false --build-arg "PYTHON_IMAGE=$base" \
+            -f "$GITHUB_WORKSPACE/deploy/testing/Dockerfile.python-node" -t "inv-python-node:$GITHUB_SHA" "$image"
+          {
+            echo "INV_NODE_IMAGE=$(docker image inspect --format '{{.Id}}' "inv-node-test:$GITHUB_SHA")"
+            echo "INV_PYTHON_NODE_IMAGE=$(docker image inspect --format '{{.Id}}' "inv-python-node:$GITHUB_SHA")"
+            echo "INV_NODE_BINARY=$GITHUB_WORKSPACE/dist/inv-node"
+            echo "INV_RUN_NODE_TESTS=1"
+          } >> "$GITHUB_ENV"
+
+      - name: Run 6 consecutive disconnect-reconnect-immediate-new-run cycles (no retries)
+        run: >-
+          python -m pytest -q --tb=short --strict-markers -o faulthandler_timeout=1200
+          tests/integration/test_node_reconnect_repeat_browser.py
+
+      - name: Print sanitized classification summary
+        if: always()
+        run: |
+          if [ -f ".work/node-reconnect-repeat/reconnect-repeat-shard-${INV_RECONNECT_SHARD}.json" ]; then
+            cat ".work/node-reconnect-repeat/reconnect-repeat-shard-${INV_RECONNECT_SHARD}.json"
+          else
+            echo "No sanitized report generated"
+          fi
+
+      - name: Upload sanitized report only
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: node-reconnect-repeat-shard-${{ matrix.shard }}
+          path: .work/node-reconnect-repeat/reconnect-repeat-shard-${{ matrix.shard }}.json
+          retention-days: 14
