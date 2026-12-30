@@ -8,7 +8,7 @@ from .errors import DomainError
 
 PART = 16 * 1024 * 1024
 MAX_PARTS = 3200
-RELEASE_BYTES = 256 * 1024**2  # Hosted HTTP round trip 52801721591.
+RELEASE_BYTES = 1024**3  # Hosted HTTP round trip 52802332665.
 
 
 def unavailable():

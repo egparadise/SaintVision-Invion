@@ -158,6 +158,41 @@ def register(api, service, authenticated, key):
             service.authorize(conn, user, project_id)
             return file_info(ready(conn, user.tenant_id, project_id, ref.name, ref.version))
 
+    @api.get(files + "/{object_id}/versions/{version_id}/workspace-input")
+    def workspace_input(
+        project_id: str, object_id: UUID, version_id: UUID, workspaceId: str, identity=auth
+    ):
+        from base64 import b64encode
+        from .workspace_files import FORMAT, canonical
+        from .workspace_resume import MAX_RESUME_CONTENT, bounded_snapshot
+
+        user = identity.principal
+        with service.db.transaction(user.tenant_id) as conn:
+            service.authorize(conn, user, project_id)
+            row = ready(conn, user.tenant_id, project_id, object_id, version_id)
+            if row["size_bytes"] > MAX_RESUME_CONTENT:
+                raise DomainError("STORE-0020", "Workspace input exceeds 32 KiB", 413)
+            parts = manifest(conn, row)
+        (data,) = chunks(service.stores, parts, row["size_bytes"], row["content_hash"])
+        raw = canonical(
+            dict(
+                format=FORMAT,
+                workspaceId=workspaceId,
+                directories=[],
+                files=[
+                    dict(
+                        path="input.bin",
+                        executable=False,
+                        sizeBytes=len(data),
+                        sha256=row["content_hash"],
+                        dataBase64=b64encode(data).decode("ascii"),
+                    )
+                ],
+            )
+        )
+        bounded_snapshot(raw, workspaceId)
+        return dict(snapshotBase64=b64encode(raw).decode("ascii"))
+
     @api.get(files + "/{object_id}/versions/{version_id}/content")
     def download(project_id: str, object_id: UUID, version_id: UUID, identity=auth):
         user = identity.principal

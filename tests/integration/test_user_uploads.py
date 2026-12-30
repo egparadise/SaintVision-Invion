@@ -47,8 +47,7 @@ def configure(env, tmp_path, provider, size):
 
 
 @pytest.fixture
-def api(env, tmp_path, monkeypatch):
-    monkeypatch.setattr(files, "RELEASE_BYTES", 256 * 1024**2)
+def api(env, tmp_path):
     return configure(env, tmp_path, S3Objects("test", "fixture", Bucket()), 100)
 
 
@@ -94,6 +93,17 @@ def test_roundtrip(env, api):
     r = a.client.get(path)
     assert r.content == b"abc" and r.headers["x-content-type-options"] == "nosniff"
     assert r.headers["content-disposition"].startswith("attachment")
+    from base64 import b64decode
+    from inv.ids import new_id
+    from inv.workspace_files import decode_snapshot
+
+    workspace = new_id("wsp")
+    payload = a.client.get(
+        path.removesuffix("content") + "workspace-input", params={"workspaceId": workspace}
+    ).json()
+    snap, content = decode_snapshot(b64decode(payload["snapshotBase64"]), workspace)
+    assert content == {"input.bin": b"abc"}
+    assert snap["files"][0]["executable"] is False
     assert f["sha256"] == sha256(b"abc").hexdigest()
     kw = dict(
         tenant_id=env.tenant,
@@ -123,7 +133,7 @@ def test_roundtrip(env, api):
 
 def test_validation(api):
     assert begin(api, 0).status_code == 422
-    assert begin(api, 256 * 1024**2 + 1).status_code == 413
+    assert begin(api, 1024**3 + 1).status_code == 413
     assert begin(api, 101).status_code == 409
     for name in ("../file", "a\rb", "", "a:b"):
         assert begin(api, name=name).status_code == 422
@@ -201,7 +211,10 @@ def test_restart_and_expiry(env, api):
     assert not any(maintain(api.service, env.tenant).values())
     assert api.client.get(url).json()["state"] == "ready"
     uid = begin(api, key="next").json()["uploadId"]
-    with psycopg.connect(env.owner) as conn, suspended_triggers(conn, "inv.user_uploads", "file_state"):
+    with (
+        psycopg.connect(env.owner) as conn,
+        suspended_triggers(conn, "inv.user_uploads", "file_state"),
+    ):
         conn.execute(
             "UPDATE inv.user_uploads SET expires_at=clock_timestamp() WHERE upload_id=%s",
             (uid,),
@@ -209,3 +222,34 @@ def test_restart_and_expiry(env, api):
     assert not any(maintain(api.service, env.tenant).values())
     assert api.client.get(api.root + "/uploads/" + uid).json()["state"] == "expired"
     assert len(api.service.provider.client.data) == 1
+
+
+def test_corruption_and_competing_completion(env, api):
+    from concurrent.futures import ThreadPoolExecutor
+    from inv.s3_client import HttpResponse
+
+    uid = begin(api).json()["uploadId"]
+    url = api.root + "/uploads/" + uid
+    assert put(api, url).status_code == 200
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(lambda _: api.service.transition(api.user, env.project, uid), range(2)))
+    assert results == ["verifying", "verifying"]
+    bucket = api.service.provider.client
+    key, = bucket.data
+    bucket.data[key] = HttpResponse(200, bucket.data[key].headers, b"xyz")
+    api.service.verify(api.user, env.project, uid)
+    assert api.client.get(url).json()["state"] == "failed"
+    assert api.client.get(api.root + "/files").json()["items"] == []
+    assert api.client.get(api.root + "/uploads/limits").json()["availableBytes"] == 97
+
+
+def test_project_quota_includes_user_reservations(env, api):
+    from inv.snapshots import SnapshotStore
+
+    assert begin(api, 99).status_code == 201
+    store = SnapshotStore(env.db, api.service.provider)
+    with pytest.raises(DomainError, match="RES-0001"):
+        store.begin(env.tenant, env.project, str(uuid4()), sha256(b"ab").hexdigest(), 2)
+    with env.db.transaction(env.other) as conn:
+        for table in ("user_uploads", "user_upload_limits", "user_upload_parts"):
+            assert not conn.execute(f"SELECT * FROM inv.{table}").fetchall()

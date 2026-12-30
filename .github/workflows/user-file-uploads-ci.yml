@@ -128,4 +128,4 @@ jobs:
           PY
           watcher=$!
           trap 'touch measurement.done && wait "$watcher"' EXIT
-          /usr/bin/time -v python -m pytest -q -s tests/integration/measure_user_files.py tests/integration/test_user_uploads.py
+          /usr/bin/time -v python -m pytest -q -s tests/integration/measure_user_files.py tests/integration/test_user_uploads.py tests/integration/test_snapshots.py tests/integration/test_storage_part_intents.py

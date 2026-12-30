@@ -90,6 +90,7 @@ class Boundary:
     def __init__(self, app, origins):
         self.app, self.origins = app, frozenset(origins)
         self.slots = BoundedSemaphore(64)
+        self.part_slots = BoundedSemaphore(2)
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
@@ -172,7 +173,12 @@ class Boundary:
                 if not re.fullmatch(rb"[1-9][0-9]{0,7}", length_header) or int(length_header)>16777216:
                     raise DomainError("VAL-0003", "Invalid part length", 413)
                 scope["state"]["file_part_length"] = int(length_header)
-                return await self.app(scope, receive, safe_send)
+                if not self.part_slots.acquire(blocking=False):
+                    raise DomainError("RES-0007", "Upload capacity reached", 429, True)
+                try:
+                    return await self.app(scope, receive, safe_send)
+                finally:
+                    self.part_slots.release()
             chunks, length = [], 0
 
             async def read_body():
