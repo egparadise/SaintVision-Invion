@@ -240,8 +240,11 @@ def test_slow_response_is_bounded_without_reconnect(peer):
     assert time.monotonic() - started < 1.2 and peer.state.requests == 1
 
     started = time.monotonic()
-    with pytest.raises(DomainError, match="NODE-0030"):
+    with pytest.raises(DomainError) as failure:
         peer.client.probe(peer.channel, {"nonce": "a" * 64}, timeout=0.3)
+    # Timer shutdown can interrupt read() or return a partial body at the deadline.
+    assert (failure.value.code, failure.value.status) in {("NODE-0030", 503), ("NODE-0035", 502)}
+    assert not failure.value.retryable
     assert time.monotonic() - started < 1.2 and peer.state.requests == 2
 
 
