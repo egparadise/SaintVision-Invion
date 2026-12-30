@@ -80,7 +80,7 @@ def test_no_server_is_a_failure(capsys):
     port = server.server_port
     server.server_close()
     assert check.main(["--url", f"http://127.0.0.1:{port}", "--timeout", "3"]) == 1
-    assert capsys.readouterr().out.count("FAIL") == 3
+    assert [line.split()[0] for line in capsys.readouterr().out.splitlines()] == ["FAIL"] * 3
 
 
 @pytest.mark.parametrize("arguments", [

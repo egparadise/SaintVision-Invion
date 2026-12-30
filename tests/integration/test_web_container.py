@@ -133,7 +133,7 @@ def test_portal_check_before_login_accepts_the_built_page_over_verified_tls_only
     lines = capsys.readouterr().out.splitlines()
     assert [line.split(':')[0] for line in lines] == ['PASS page', 'FAIL ready', 'FAIL session']
     assert check.main(['--url', web.https]) == 1
-    assert capsys.readouterr().out.count('FAIL') == 3
+    assert [line.split()[0] for line in capsys.readouterr().out.splitlines()] == ['FAIL'] * 3
 
 
 def test_unknown_ca_is_rejected_and_tls_is_negotiated(web):
