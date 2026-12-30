@@ -4000,6 +4000,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "resumeUnavailable": {"type": "string", "enum": ["no_checkpoint", "checkpoint_unusable", "unknown"]},
         "businessRun": {
           "type": "boolean"
         },
@@ -5072,6 +5073,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "resumeUnavailable": {"type": "string", "enum": ["no_checkpoint", "checkpoint_unusable", "unknown"]},
         "businessRun": {
           "type": "boolean"
         },
@@ -9051,6 +9053,206 @@
         "childExitCode"
       ],
       "additionalProperties": false
+    },
+    "ResumeChangeFile": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "executable": {
+          "type": "boolean"
+        },
+        "binary": {
+          "type": "boolean"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "dataBase64": {
+          "type": "string",
+          "maxLength": 10924
+        }
+      },
+      "required": [
+        "sha256",
+        "sizeBytes",
+        "executable",
+        "binary",
+        "truncated"
+      ]
+    },
+    "ResumeFileChange": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "change": {
+          "type": "string",
+          "enum": [
+            "added",
+            "modified",
+            "removed"
+          ]
+        },
+        "before": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResumeChangeFile"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "after": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResumeChangeFile"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "textDiff": {
+          "type": "string",
+          "maxLength": 16384
+        }
+      },
+      "required": [
+        "path",
+        "change",
+        "before",
+        "after",
+        "truncated"
+      ]
+    },
+    "ResumeChangeSource": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "attempt": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "stepId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      },
+      "required": [
+        "attempt",
+        "stepId",
+        "sha256"
+      ]
+    },
+    "ResumeApprovalChanges": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "approvalId": {
+          "$ref": "#/$defs/ApprovalId"
+        },
+        "actionDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "resumeId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "inputSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "inputSizeBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65536
+        },
+        "comparable": {
+          "type": "boolean"
+        },
+        "source": {
+          "$ref": "#/$defs/ResumeChangeSource"
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ResumeFileChange"
+          }
+        },
+        "reason": {
+          "type": "string",
+          "enum": [
+            "source_unavailable",
+            "source_mismatch"
+          ]
+        }
+      },
+      "required": [
+        "approvalId",
+        "actionDigest",
+        "resumeId",
+        "inputSha256",
+        "inputSizeBytes",
+        "comparable"
+      ],
+      "if": {
+        "properties": {
+          "comparable": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "files",
+          "source"
+        ],
+        "not": {
+          "required": [
+            "reason"
+          ]
+        }
+      },
+      "else": {
+        "required": [
+          "reason"
+        ],
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "files"
+              ]
+            },
+            {
+              "required": [
+                "source"
+              ]
+            }
+          ]
+        }
+      }
     }
   },
   "oneOf": [
