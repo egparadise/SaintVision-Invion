@@ -183,14 +183,41 @@ def test_real_nonzero_exit_does_not_mark_application_success(node_runtime):
     record(a, result)
 
 
+def assert_program_exit(a, command_id, expected_code):
+    """Check the specific attempt before any retry can change the run state."""
+    with a.e.db.transaction(a.e.tenant) as conn:
+        rows = conn.execute(
+            """SELECT envelope->'processStarted' AS started, envelope->>'reason' AS reason,
+                      envelope->'exitCode' AS code
+                 FROM inv.node_stop_receipts WHERE command_id=%s""",
+            (command_id,),
+        ).fetchall()
+    assert len(rows) == 1
+    assert rows[0]["started"] is True
+    assert rows[0]["reason"] == "exited"
+    assert rows[0]["code"] == expected_code
+
+
 def test_real_timeout_stops_before_resource_release(node_runtime):
     a = node_runtime
     a.workload.update(command=["/probe", "sleep"], timeoutSeconds=1)
     started = time.monotonic()
-    result = execute(prepare(a))
-    assert time.monotonic() - started < 10
-    assert result["receipt"]["exitCode"] != 0
-    assert result["receipt"]["reason"] in {"timeout", "exited"}
+    args = prepare(a)
+    executing = time.monotonic()
+    result = execute(args)
+    finished = time.monotonic()
+    assert finished - started < 10
+    assert finished - executing >= a.workload["timeoutSeconds"]
+    receipt = result["receipt"]
+    assert receipt["processStarted"] is True
+    # The supervisor watchdog exits 124. Only a deadline-triggered Docker stop
+    # may instead end via SIGTERM (143) or SIGKILL (137).
+    assert (receipt["reason"], receipt["exitCode"]) in {
+        ("exited", 124),
+        ("timeout", 124),
+        ("timeout", 143),
+        ("timeout", 137),
+    }
     assert active(a) == 2
     record(a, result)
 
