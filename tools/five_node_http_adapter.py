@@ -1,0 +1,252 @@
+"""Approved, idempotent HTTP connector for the synthetic five-node release-load harness."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import http.client
+import ipaddress
+import json
+from pathlib import Path
+import socket
+import ssl
+import time
+from typing import Any, Callable
+from urllib import error, parse, request
+
+
+APPROVAL_SCHEMA = "five-node-live-load-approval:1"
+GATEWAY_SCHEMA = "portal-gateway-access:1"
+MAX_RESPONSE_BYTES = 1_048_576
+
+
+class ConnectorError(RuntimeError):
+    pass
+
+
+class ApprovalError(ConnectorError):
+    pass
+
+
+class ApiError(ConnectorError):
+    def __init__(self, status: int, code: str | None = None):
+        super().__init__(f"API request failed with status {status}")
+        self.status = status
+        self.code = code
+
+
+def _json(path: Path) -> dict[str, Any]:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        raise ApprovalError("approval must be readable UTF-8 JSON") from error
+    if not isinstance(value, dict):
+        raise ApprovalError("approval must be an object")
+    return value
+
+
+def _origin(value: str, *, allow_loopback_http: bool = True) -> str:
+    try:
+        parsed = parse.urlsplit(value)
+    except ValueError as error:
+        raise ApprovalError("invalid endpoint origin") from error
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise ApprovalError("endpoint must be HTTP(S)")
+    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise ApprovalError("endpoint credentials, query and fragment are forbidden")
+    if parsed.path not in {"", "/"}:
+        raise ApprovalError("endpoint must not contain a path")
+    if parsed.scheme == "http":
+        try:
+            loopback = ipaddress.ip_address(parsed.hostname).is_loopback
+        except ValueError:
+            loopback = parsed.hostname == "localhost"
+        if not allow_loopback_http or not loopback:
+            raise ApprovalError("plain HTTP is limited to approved loopback endpoints")
+    try:
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    except ValueError as error:
+        raise ApprovalError("invalid endpoint port") from error
+    return f"{parsed.scheme}://{parsed.hostname}:{port}"
+
+
+def _time(value: Any) -> datetime:
+    if not isinstance(value, str):
+        raise ApprovalError("timestamp is required")
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as error:
+        raise ApprovalError("invalid timestamp") from error
+    if parsed.tzinfo is None:
+        raise ApprovalError("timestamp timezone is required")
+    return parsed.astimezone(timezone.utc)
+
+
+def validate_gateway_record(value: dict[str, Any]) -> dict[str, Any]:
+    required = {"schema", "endedAtEpoch", "requestSeconds", "requestId", "traceId", "traceOrigin",
+                "upstreamTraceId", "method", "path", "status", "upstreamStatus", "upstreamSeconds", "completion"}
+    if not isinstance(value, dict) or set(value) != required or value.get("schema") != GATEWAY_SCHEMA:
+        raise ConnectorError("gateway access record shape differs")
+    if any(not isinstance(item, str) for item in value.values()):
+        raise ConnectorError("gateway access record values must be strings")
+    return value
+
+
+class TokenSource:
+    def __init__(self, provider: Callable[[], str | dict[str, Any]]):
+        self.provider = provider
+        self.token: str | None = None
+        self.expires_at: datetime | None = None
+        self.refreshes = 0
+
+    def current(self, *, refresh: bool = False) -> str:
+        now = datetime.now(timezone.utc)
+        expired = self.expires_at is not None and now >= self.expires_at
+        if refresh or self.token is None or expired:
+            value = self.provider()
+            if isinstance(value, str):
+                token, expiry = value, None
+            elif isinstance(value, dict):
+                token = value.get("accessToken")
+                expiry = _time(value["expiresAt"]) if value.get("expiresAt") is not None else None
+            else:
+                raise ConnectorError("token provider returned an invalid value")
+            if not isinstance(token, str) or not token.strip() or any(ord(char) < 33 for char in token):
+                raise ConnectorError("token provider returned an invalid token")
+            self.token, self.expires_at = token, expiry
+            if self.token is not None and refresh:
+                self.refreshes += 1
+        return self.token
+
+
+class ApprovedHttpAdapter:
+    def __init__(self, *, base_url: str, project_id: str, tenant_id: str, source_sha: str,
+                 approval_path: Path, token_provider: Callable[[], str | dict[str, Any]],
+                 timeout: float = 5.0, retry_delay: float = 0.05):
+        self.base_url = _origin(base_url)
+        self.project_id = project_id
+        self.tenant_id = tenant_id
+        self.source_sha = source_sha
+        self.timeout = timeout
+        self.retry_delay = retry_delay
+        self.tokens = TokenSource(token_provider)
+        self.approval = self._approval(approval_path)
+        self.stats = {"attempts": 0, "failures": 0, "lostResponses": 0, "retries": 0,
+                      "tokenRefreshes": 0, "requestsByOperation": {}}
+        self.run_keys: dict[str, str] = {}
+        self.receipts: list[dict[str, Any]] = []
+
+    def _approval(self, path: Path) -> dict[str, Any]:
+        value = _json(Path(path))
+        if value.get("schemaVersion") != APPROVAL_SCHEMA or value.get("dataClass") != "synthetic":
+            raise ApprovalError("synthetic execution approval is required")
+        if value.get("sourceSha") != self.source_sha or value.get("projectId") != self.project_id:
+            raise ApprovalError("approval source or project differs")
+        if value.get("tenantId") != self.tenant_id or not isinstance(value.get("approvedBy"), str):
+            raise ApprovalError("approval tenant or owner differs")
+        if _time(value.get("expiresAt")) <= datetime.now(timezone.utc):
+            raise ApprovalError("approval is expired")
+        allowed = value.get("allowedBaseUrls")
+        if not isinstance(allowed, list) or not allowed:
+            raise ApprovalError("approved endpoint allowlist is required")
+        origins = {_origin(item) for item in allowed}
+        if self.base_url not in origins:
+            raise ApprovalError("endpoint is not in the approval allowlist")
+        return value
+
+    def _count(self, operation: str) -> None:
+        self.stats["requestsByOperation"].setdefault(operation, 0)
+        self.stats["requestsByOperation"][operation] += 1
+
+    def _request(self, method: str, path: str, operation: str, *, body: dict[str, Any] | None = None,
+                 idempotency_key: str | None = None) -> Any:
+        if not path.startswith("/v1/") or ".." in path or "//" in path:
+            raise ConnectorError("invalid API path")
+        if method == "POST" and (not isinstance(idempotency_key, str) or not idempotency_key.strip()):
+            raise ConnectorError("every POST requires a stable Idempotency-Key")
+        payload = None if body is None else json.dumps(body, separators=(",", ":")).encode()
+        max_attempts = 3
+        refreshed = False
+        for attempt in range(max_attempts):
+            self.stats["attempts"] += 1
+            self._count(operation)
+            token = self.tokens.current()
+            headers = {"Accept": "application/json", "Authorization": "Bearer " + token}
+            if payload is not None:
+                headers["Content-Type"] = "application/json"
+            if idempotency_key is not None:
+                headers["Idempotency-Key"] = idempotency_key
+            req = request.Request(self.base_url + path, data=payload, headers=headers, method=method)
+            try:
+                with request.urlopen(req, timeout=self.timeout) as response:
+                    raw = response.read(MAX_RESPONSE_BYTES + 1)
+                    if len(raw) > MAX_RESPONSE_BYTES:
+                        raise ConnectorError("API response exceeds bounds")
+                    result = json.loads(raw) if raw else {}
+                    self.receipts.append({"operation": operation, "method": method, "path": path,
+                                          "status": response.status,
+                                          "traceparent": response.headers.get("traceparent")})
+                    return result
+            except error.HTTPError as exc:
+                if exc.code == 401 and not refreshed:
+                    refreshed = True
+                    self.tokens.current(refresh=True)
+                    self.stats["tokenRefreshes"] += 1
+                    self.stats["retries"] += 1
+                    continue
+                self.stats["failures"] += 1
+                if exc.code in {502, 503, 504} and attempt + 1 < max_attempts:
+                    self.stats["retries"] += 1
+                    time.sleep(self.retry_delay)
+                    continue
+                try:
+                    detail = json.loads(exc.read(MAX_RESPONSE_BYTES))
+                    code = detail.get("code") if isinstance(detail, dict) else None
+                except Exception:
+                    code = None
+                raise ApiError(exc.code, code) from None
+            except (error.URLError, TimeoutError, socket.timeout, http.client.HTTPException,
+                    ConnectionError, ssl.SSLError) as exc:
+                self.stats["failures"] += 1
+                self.stats["lostResponses"] += 1
+                if attempt + 1 >= max_attempts:
+                    raise ConnectorError("API response was lost; retry only with the same idempotency key") from exc
+                self.stats["retries"] += 1
+                time.sleep(self.retry_delay)
+        raise ConnectorError("API request exhausted its bounded retries")
+
+    def create_run(self, *, idempotency_key: str) -> dict[str, Any]:
+        result = self._request("POST", f"/v1/projects/{self.project_id}/runs", "create_run",
+                               body={}, idempotency_key=idempotency_key)
+        if not isinstance(result, dict) or not isinstance(result.get("runId"), str):
+            raise ConnectorError("create Run response differs")
+        self.run_keys[result["runId"]] = idempotency_key
+        return result
+
+    def prepare_model_retry(self, parent_run_id: str, payload: dict[str, Any], *,
+                            idempotency_key: str) -> dict[str, Any]:
+        path = f"/v1/projects/{self.project_id}/runs/{parent_run_id}/model-retries"
+        return self._request("POST", path, "prepare_model_retry", body=payload,
+                             idempotency_key=idempotency_key)
+
+    def cancel(self, run_id: str, expected_version: int, *, idempotency_key: str) -> dict[str, Any]:
+        path = f"/v1/projects/{self.project_id}/runs/{run_id}/cancel"
+        return self._request("POST", path, "cancel", body={"expectedVersion": expected_version},
+                             idempotency_key=idempotency_key)
+
+    def run(self, run_id: str) -> dict[str, Any]:
+        return self._request("GET", f"/v1/projects/{self.project_id}/runs/{run_id}", "run")
+
+    def attempts(self, run_id: str) -> dict[str, Any]:
+        return self._request("GET", f"/v1/projects/{self.project_id}/runs/{run_id}/attempts", "attempts")
+
+    def result(self, run_id: str) -> dict[str, Any]:
+        return self._request("GET", f"/v1/projects/{self.project_id}/runs/{run_id}/result", "result")
+
+    def logs(self, run_id: str) -> dict[str, Any]:
+        return self._request("GET", f"/v1/projects/{self.project_id}/runs/{run_id}/logs", "logs")
+
+    def artifacts(self, run_id: str) -> dict[str, Any]:
+        return self._request("GET", f"/v1/projects/{self.project_id}/runs/{run_id}/artifacts", "artifacts")
+
+    def nodes(self) -> dict[str, Any]:
+        return self._request("GET", f"/v1/projects/{self.project_id}/nodes", "nodes")
