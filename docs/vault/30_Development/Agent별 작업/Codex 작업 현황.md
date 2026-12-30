@@ -1,15 +1,17 @@
 ---
 doc_id: "WORKBOARD-CODEX-001"
 title: "Codex 작업 현황"
-version: "1.0.358"
+version: "1.0.359"
 status: "review"
 author: "Codex"
-updated: "2026-12-31T07:22:16+09:00"
+updated: "2026-12-31T07:26:57+09:00"
 source_of_truth: "Git"
 active_card: "SUPERVISION-20261104 overall delivery supervision"
 active_card_status: "Train79 pre/post exact lanes passed; independent PG16 tool repair accepted with207 tests; next candidate hosted verification and bounded operations continue"
 active_card_next: "Validate candidate migration and Docs at exact head, land with a normal fast-forward and verify all lanes; finish reviewed attended renewal context while preserving OS/physical blockers"
 ---
+
+2026-12-31 **재개 승인 비교 검토** · 44a67ed2 시험 21건 통과. 빈 폴더 변경 표시를 Codex 2에게 요청했다. [[2026-12-31_06-20-02_KST_정책_하한_확인_Codex]]
 
 2026-12-31 **재개 화면 독립 검토** · 다음 후보 ec2e4b53 수정 요청. 화면 담당이 승인 내용과 실패 사유 표시, 계정별 재시도를 보완한다. [[2026-12-31_06-20-02_KST_정책_하한_확인_Codex]]
 
