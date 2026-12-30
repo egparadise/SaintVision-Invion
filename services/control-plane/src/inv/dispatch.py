@@ -15,11 +15,23 @@ from .leases import assert_fences, lock_resources, lock_run
 from .node_execution import seal_permit
 from .outcomes import START_AUTHORITY_LOST, command_failure, decision, failure_id, refused
 from .runs import RunStore, event
+from .sessions import (
+    START_UNCONFIRMED,
+    SessionStore,
+    channel_expiry,
+    reference,
+    require_long_run,
+    seal_session,
+    store_session,
+)
 from .tooling import NodePrincipal
 
 
-def persist_delivery(conn, admitted, allocations, key, *, now):
-    envelope = seal_permit(admitted, allocations, key, now=now)
+def persist_delivery(conn, admitted, allocations, key, *, now, renewable=False):
+    if renewable:
+        instance, envelope = seal_session(admitted, allocations, key, now=now)
+    else:
+        instance, envelope = None, seal_permit(admitted, allocations, key, now=now)
     c = admitted.claim
     conn.execute(
         """INSERT INTO inv.execution_deliveries(tenant_id,project_id,run_id,node_id,command_id,envelope)
@@ -33,6 +45,8 @@ def persist_delivery(conn, admitted, allocations, key, *, now):
             Jsonb(envelope),
         ),
     )
+    if instance is not None:
+        store_session(conn, admitted, instance, envelope)
     event(
         conn,
         c["tenantId"],
@@ -51,76 +65,99 @@ class DeliveryAttempt:
     token: str
     operation: str
     envelope: dict
+    #: Exact instance of a protocol 2 command; None for protocol 1.
+    session: dict | None = None
+    renewal: dict | None = None
+    start_seconds: float = 0
+
+
+START_READY = """status='online'
+    AND heartbeat_at BETWEEN clock_timestamp()-interval '15 seconds' AND clock_timestamp()"""
+#: A running execution outlives a missed heartbeat and a drain, not a quarantine.
+RENEW_READY = "status IN ('online','draining')"
+
+
+def current_authority(db, conn, row, run, claim, *, starting):
+    """Raise unless everything that admitted this command still stands.  Run is locked."""
+    approval = conn.execute(
+        """SELECT a.* FROM inv.approval_requests a JOIN inv.approval_dispatches d
+        ON (a.tenant_id,a.approval_id)=(d.tenant_id,d.approval_id)
+        WHERE a.run_id=%s AND d.command_id=%s AND a.status='dispatched' FOR SHARE OF a""",
+        (run["run_id"], row["command_id"]),
+    ).fetchone()
+    # Dispatch scheduled the Run; the start reservation then moved it to running.
+    if not approval or approval["bound_run_version"] + (1 if starting else 2) != run["version"]:
+        raise DomainError("AUTH-0041", "Run is not its current approved execution", 403)
+    if str(claim["recovery_epoch"]) != db.recovery_epoch:
+        raise DomainError("LEASE-0004", "Execution belongs to an old recovery epoch")
+    allocations = json.loads(base64.b64decode(row["envelope"]["payload"]))["allocations"]
+    proofs = {a["lease"]["leaseId"]: a["lease"]["fencingToken"] for a in allocations}
+    from .containment import require_execution
+
+    require_execution(conn)
+    lock_resources(conn, [a["lease"]["resourceId"] for a in allocations])
+    if not conn.execute(
+        f"""SELECT 1 FROM inv.nodes WHERE node_id=%s AND recovery_epoch=%s::uuid
+        AND abs(clock_skew_seconds)<=5 AND {START_READY if starting else RENEW_READY}""",
+        (row["node_id"], db.recovery_epoch),
+    ).fetchone():
+        raise DomainError("RES-0006", "Node may not run this execution now", 503)
+    assert_fences(conn, run["run_id"], proofs)
+    voters = conn.execute(
+        "SELECT actor_id FROM inv.approval_votes WHERE approval_id=%s AND decision='approve' ORDER BY actor_id",
+        (approval["approval_id"],),
+    ).fetchall()
+    actors = {v["actor_id"] for v in voters}
+    requester = approval["requester_id"]
+    if requester in actors or len(actors) < approval["required_approvals"]:
+        raise DomainError("AUTH-0033", "Distinct approval quorum is missing", 403)
+    store = ApprovalStore(db)
+    for actor in sorted(actors | {requester}):
+        store._grant(
+            conn,
+            row["project_id"],
+            actor,
+            "can_request" if actor == requester else "can_approve",
+        )
+    model = conn.execute(
+        "SELECT workload FROM inv.model_runtime_inputs WHERE run_id=%s", (run["run_id"],)
+    ).fetchone()
+    if model and starting:
+        from .model_runtime import approved_model
+
+        approved_model(
+            conn,
+            run,
+            model["workload"],
+            db.recovery_epoch,
+            node_id=row["node_id"],
+            requester=requester,
+            database=db,
+            proofs=proofs,
+        )
+    elif model:
+        # The approved bytes were frozen into the start permit.  Where they were read from
+        # may move or rotate its certificate without revoking this execution.
+        from .business_auth import permission
+        from .model_runtime import require_model_reference
+
+        require_model_reference(conn, run, model["workload"])
+        permission(conn, row["project_id"], requester, "can_request", linked=True)
+
+
+#: Node answers to a start that cannot turn into an acceptance of the same bytes in time.
+START_REFUSED = frozenset({"NODE-0073", "NODE-0074"})
 
 
 class DeliveryQueue:
-    def __init__(self, database):
-        self.db = database
+    def __init__(self, database, sessions=None):
+        self.db, self.sessions = database, sessions or SessionStore(database)
 
     def _can_start(self, conn, row, run, claim, now):
         if run["state"] != "scheduled" or claim["not_after"] <= now:
             return False
-        if str(claim["recovery_epoch"]) != self.db.recovery_epoch:
-            return False
-        approval = conn.execute(
-            """SELECT a.* FROM inv.approval_requests a JOIN inv.approval_dispatches d
-            ON (a.tenant_id,a.approval_id)=(d.tenant_id,d.approval_id)
-            WHERE a.run_id=%s AND d.command_id=%s AND a.status='dispatched' FOR SHARE OF a""",
-            (run["run_id"], row["command_id"]),
-        ).fetchone()
-        if not approval or approval["bound_run_version"] + 1 != run["version"]:
-            return False
-        allocations = json.loads(base64.b64decode(row["envelope"]["payload"]))["allocations"]
         try:
-            from .containment import require_execution
-
-            require_execution(conn)
-            lock_resources(conn, [a["lease"]["resourceId"] for a in allocations])
-            ready = conn.execute(
-                """SELECT 1 FROM inv.nodes WHERE node_id=%s AND status='online'
-                AND recovery_epoch=%s::uuid AND abs(clock_skew_seconds)<=5
-                AND heartbeat_at BETWEEN clock_timestamp()-interval '15 seconds' AND clock_timestamp()""",
-                (row["node_id"], self.db.recovery_epoch),
-            ).fetchone()
-            if not ready:
-                return False
-            assert_fences(
-                conn,
-                run["run_id"],
-                {a["lease"]["leaseId"]: a["lease"]["fencingToken"] for a in allocations},
-            )
-            voters = conn.execute(
-                "SELECT actor_id FROM inv.approval_votes WHERE approval_id=%s AND decision='approve' ORDER BY actor_id",
-                (approval["approval_id"],),
-            ).fetchall()
-            actors = {v["actor_id"] for v in voters}
-            requester = approval["requester_id"]
-            if requester in actors or len(actors) < approval["required_approvals"]:
-                return False
-            store = ApprovalStore(self.db)
-            for actor in sorted(actors | {requester}):
-                store._grant(
-                    conn,
-                    row["project_id"],
-                    actor,
-                    "can_request" if actor == requester else "can_approve",
-                )
-            model = conn.execute(
-                "SELECT workload FROM inv.model_runtime_inputs WHERE run_id=%s", (run["run_id"],)
-            ).fetchone()
-            if model:
-                from .model_runtime import approved_model
-
-                approved_model(
-                    conn,
-                    run,
-                    model["workload"],
-                    self.db.recovery_epoch,
-                    node_id=row["node_id"],
-                    requester=requester,
-                    database=self.db,
-                    proofs={a["lease"]["leaseId"]: a["lease"]["fencingToken"] for a in allocations},
-                )
+            current_authority(self.db, conn, row, run, claim, starting=True)
         except DomainError:
             return False
         return (
@@ -139,7 +176,9 @@ class DeliveryQueue:
                 WHERE q.phase IN ('queued','uncertain') AND (%s::uuid IS NULL OR q.command_id=%s::uuid)
                 AND (NOT %s OR r.state IN ('cancelled','failed') OR q.operation='cancel')
                 AND ((q.next_attempt_at<=clock_timestamp() AND (q.lease_until IS NULL OR q.lease_until<=clock_timestamp()))
-                 OR (r.state='cancelled' AND q.operation='execute'))
+                 OR (r.state='cancelled' AND q.operation='execute')
+                 OR (r.state='cancelled' AND q.operation='observe' AND EXISTS(SELECT 1 FROM inv.execution_sessions s
+                   WHERE (s.tenant_id,s.command_id)=(q.tenant_id,q.command_id))))
                 ORDER BY q.created_at,q.command_id LIMIT 1 FOR UPDATE OF r SKIP LOCKED""",
                 (command_id, command_id, control_only),
             ).fetchone()
@@ -152,7 +191,15 @@ class DeliveryQueue:
             if not row or (command_id is not None and str(row["command_id"]) != command_id):
                 return None
             now = conn.execute("SELECT clock_timestamp() AS now").fetchone()["now"]
-            takeover = run["state"] == "cancelled" and row["operation"] == "execute"
+            session = conn.execute(
+                "SELECT * FROM inv.execution_sessions WHERE command_id=%s FOR UPDATE",
+                (row["command_id"],),
+            ).fetchone()
+            # A protocol 2 observation is read-only and may be days from the end, so a
+            # cancellation does not wait for its next turn either.
+            takeover = run["state"] == "cancelled" and (
+                row["operation"] == "execute" or (session and row["operation"] == "observe")
+            )
             if not takeover and (
                 row["next_attempt_at"] > now
                 or (row["lease_until"] is not None and row["lease_until"] > now)
@@ -173,11 +220,28 @@ class DeliveryQueue:
                 if run["state"] in {"cancelled", "failed"} or row["operation"] == "cancel"
                 else "observe"
             )
+            if session and row["phase"] == "queued" and not control_only and operation == "observe":
+                if self._wait_for_slot(conn, row, claim, now):
+                    return None
             may_start = (
                 not control_only
                 and row["phase"] == "queued"
                 and self._can_start(conn, row, run, claim, now)
             )
+            renewal = None
+            if may_start and session:
+                # Again, now that _can_start holds the Node row every first reservation needs.
+                if self._wait_for_slot(conn, row, claim, now):
+                    return None
+                try:
+                    renewal = self.sessions.issue(
+                        conn,
+                        session,
+                        claim,
+                        channel_expiry(conn, row["node_id"], self.db.recovery_epoch),
+                    )
+                except DomainError:
+                    may_start = False
             if row["phase"] == "queued" and not may_start:
                 # No transmission was reserved. An invalidated admission must
                 # obtain a Node tombstone, not observe an unseen command forever.
@@ -210,15 +274,18 @@ class DeliveryQueue:
                             "evidenceId": failure_id(run["run_id"]),
                         },
                     )
-            if may_start:
+            if may_start and not session:
                 # _can_start holds the Node row lock. All first reservations on
                 # that Node serialize here, matching its single execution slot.
                 if conn.execute(
-                    """SELECT 1 FROM inv.execution_deliveries WHERE node_id=%s AND command_id<>%s
-                    AND phase='uncertain' AND operation='execute' AND lease_until>clock_timestamp() LIMIT 1""",
+                    """SELECT 1 FROM inv.execution_deliveries d WHERE node_id=%s AND command_id<>%s
+                    AND phase='uncertain' AND operation='execute' AND lease_until>clock_timestamp()
+                    AND NOT EXISTS(SELECT 1 FROM inv.execution_sessions s
+                      WHERE (s.tenant_id,s.command_id)=(d.tenant_id,d.command_id)) LIMIT 1""",
                     (row["node_id"], row["command_id"]),
                 ).fetchone():
                     return None
+            if may_start:
                 operation = "execute"
                 # Record logical attempt ownership before any network side effect.
                 # Running means an attempt is in flight; physical start remains
@@ -267,7 +334,27 @@ class DeliveryQueue:
                 token,
                 operation,
                 row["envelope"],
+                reference(session, claim) if session else None,
+                renewal,
+                (claim["not_after"] - now).total_seconds() if renewal else 0,
             )
+
+    def _wait_for_slot(self, conn, row, claim, now):
+        """Leave a renewable start queued.  Its admission deadline still ends the wait."""
+        ready = self.sessions.authority is not None
+        try:
+            ready = ready and self.sessions.slot(
+                conn, row, require_long_run(conn, row["node_id"])
+            )
+        except DomainError:
+            ready = False
+        if ready or claim["not_after"] <= now:
+            return False
+        conn.execute(
+            "UPDATE inv.execution_deliveries SET next_attempt_at=least(%s,clock_timestamp()+interval '1 second') WHERE command_id=%s",
+            (claim["not_after"], row["command_id"]),
+        )
+        return True
 
     def _stopped(self, conn, row):
         conn.execute(
@@ -346,12 +433,46 @@ class DeliveryQueue:
                 last_error_code=%s,updated_at=clock_timestamp() WHERE command_id=%s""",
                 (error_code or "NODE-0060", attempt.command_id),
             )
+            if attempt.session is None:
+                return "uncertain"
+            return self._followed(conn, run, attempt, error_code)
+
+    def _followed(self, conn, run, attempt, error_code):
+        """A renewable execution is polled, so a clean answer without a stop is progress."""
+        session = conn.execute(
+            "SELECT * FROM inv.execution_sessions WHERE command_id=%s FOR UPDATE",
+            (attempt.command_id,),
+        ).fetchone()
+        if (
+            attempt.operation == "execute"
+            and error_code in START_REFUSED
+            and run["state"] == "running"
+            and session["ended_reason"] is None
+        ):
+            # The Node said no within the admission.  That is not a stop: the tombstone and
+            # its receipt still have to come before the leases are released.
+            self.sessions.fail(
+                conn, run, session, START_UNCONFIRMED, "start_unconfirmed", error_code=error_code
+            )
             return "uncertain"
+        soon = attempt.operation == "cancel" or session["acked_sequence"] == 0
+        conn.execute(
+            """UPDATE inv.execution_deliveries SET last_error_code=%s,
+            next_attempt_at=least(next_attempt_at,clock_timestamp()+%s*interval '1 second')
+            WHERE command_id=%s""",
+            (error_code, (2 if error_code else 1) if soon else 10, attempt.command_id),
+        )
+        return "uncertain" if error_code else "progress"
 
 
 class DeliveryWorker:
     def __init__(self, database, delivery, *, output_provider=None):
-        self.queue, self.delivery = DeliveryQueue(database), delivery
+        self.delivery = delivery
+        #: Protocol 2 transport of the same Node channel; absent in protocol 1 fixtures.
+        self.long_runs = getattr(delivery, "long_runs", None)
+        self.queue = DeliveryQueue(
+            database, self.long_runs.sessions if self.long_runs is not None else None
+        )
         from .output_ingestion import OutputIngestion
 
         self.outputs = OutputIngestion(database, output_provider)
@@ -372,12 +493,17 @@ class DeliveryWorker:
             return outcome if outcome != "idle" else parent if parent != "idle" else reconciled
         error, not_sent = None, False
         try:
-            self.delivery.deliver(
-                attempt.node,
-                attempt.envelope,
-                observation_only=attempt.operation == "observe",
-                cancel_only=attempt.operation == "cancel",
-            )
+            if attempt.session is not None:
+                if self.long_runs is None:
+                    raise DomainError("NODE-0070", "Renewable delivery is unavailable", 503)
+                self.long_runs.deliver(attempt)
+            else:
+                self.delivery.deliver(
+                    attempt.node,
+                    attempt.envelope,
+                    observation_only=attempt.operation == "observe",
+                    cancel_only=attempt.operation == "cancel",
+                )
         except Exception as exc:
             error = exc.code if isinstance(exc, DomainError) else "SYS-0001"
             not_sent = isinstance(exc, DomainError) and getattr(exc, "not_sent", False)

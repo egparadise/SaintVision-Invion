@@ -10,6 +10,7 @@ import re
 from datetime import datetime, timedelta
 from .contracts import validate_contract
 from .errors import DomainError
+from .renewals import MAX_WALL_SECONDS
 
 REQUIRED_CAPABILITIES = frozenset(
     {
@@ -38,8 +39,12 @@ class SandboxProfile:
     max_memory_bytes: int = 536870912
     max_timeout_seconds: int = 30
     allow_terminal: bool = False
+    #: Runs on renewed authority (protocol 2).  False keeps the single start permit.
+    renewable: bool = False
 
     def __post_init__(self):
+        if type(self.renewable) is not bool:
+            raise ValueError("Explicit renewal policy flag required")
         if type(self.allow_terminal) is not bool:
             raise ValueError("Explicit terminal policy flag required")
         if not isinstance(self.version, str) or not 1 <= len(self.version) <= 200:
@@ -75,6 +80,8 @@ class SandboxProfile:
             ]
         ):
             raise ValueError("Positive sandbox limits required")
+        if self.renewable and self.max_timeout_seconds > MAX_WALL_SECONDS:
+            raise ValueError("Renewable execution exceeds the fixed ceiling")
 
 
 @dataclass(frozen=True)
