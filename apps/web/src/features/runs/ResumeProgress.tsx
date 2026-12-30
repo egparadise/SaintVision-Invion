@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { currentResumption, enqueueWorkspaceResume, fetchWorkspaceResume } from '@/shared/api/workspaceResume';
 import type { WorkspaceResumptionView } from '../../../../../packages/contracts-ts/src';
 
@@ -50,7 +50,7 @@ export function ResumeProgress({projectId, runId, resumeId, refresh}: {
   return <section aria-label="재개 상태" data-testid="resume-progress">
     {view && <><p>재개 {view.resumeId} · 실행 {view.run.attempt}차 · {view.run.state}</p>
       <p>승인 {view.approval?.approvalId} · {view.approval?.status}</p>
-      {view.approval?.status === 'approved' && <button disabled={pending} onClick={enqueue}>승인된 재개 실행</button>}
+      {view.approval?.status === 'approved' && <button disabled={pending} data-testid="resume-enqueue" onClick={enqueue}>승인된 재개 실행</button>}
     </>}
     {error && <p role="alert">{error}</p>}
     <button onClick={() => setCounter(n => n+1)}>재개 상태 다시 확인</button>

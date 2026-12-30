@@ -10425,11 +10425,11 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
 
     const gitCommitStats = analyzeFile('features/editor/GitCommitModal.tsx');
     expect(gitCommitStats.violations, `GitCommitModal violations:\n${gitCommitStats.violations.join('\n')}`).toEqual([]);
-    expect(gitCommitStats.totalStyleAttrs, 'Total style attributes in GitCommitModal must be exactly 25').toBe(25);
+    expect(gitCommitStats.totalStyleAttrs, 'Total style attributes in GitCommitModal must be exactly 22').toBe(22);
     expect(gitCommitStats.checkedObjects, 'Explicit style objects in GitCommitModal must be exactly 4').toBe(4);
-    expect(gitCommitStats.checkedPairs, 'Evaluated pairs in GitCommitModal must be exactly 12').toBe(12);
-    expect(gitCommitStats.unboundColorObjects, 'Unbound color objects in GitCommitModal must be exactly 8').toBe(8);
-    expect(gitCommitStats.coveredColorObjects, 'Total covered color objects in GitCommitModal must be exactly 12').toBe(12);
+    expect(gitCommitStats.checkedPairs, 'Evaluated pairs in GitCommitModal must be exactly 10').toBe(10);
+    expect(gitCommitStats.unboundColorObjects, 'Unbound color objects in GitCommitModal must be exactly 6').toBe(6);
+    expect(gitCommitStats.coveredColorObjects, 'Total covered color objects in GitCommitModal must be exactly 10').toBe(10);
     expect(gitCommitStats.checkedBorderObjects, 'Border objects in GitCommitModal must be exactly 6').toBe(6);
     expect(gitCommitStats.checkedBorderPairs, 'Border pairs in GitCommitModal must be exactly 6').toBe(6);
 

@@ -1,0 +1,77 @@
+"""Exercise two distinct recovery checkpoints and three real bounded executions."""
+import os
+import pytest
+from test_workspace_start import first, remote, storage, node_runtime, approval
+from test_server_container import business_login
+
+pytestmark = [pytest.mark.postgres, pytest.mark.skipif(
+    os.getenv("INV_LIVE_WORKSPACE_BROWSER") != "1", reason="dedicated production Chromium lane")]
+
+
+def test_two_resume_attempts(first, tmp_path, monkeypatch, business_login, record_property):
+    from playwright.sync_api import expect
+    from inv.dispatch import DeliveryQueue, DeliveryWorker
+    from inv.leases import fence
+    from inv.workspace_files import PrivateTree, RestoreGenerations
+    from inv.workspace_recovery import WorkspaceRecovery
+    from test_workspace_start import prepare, enqueue, run
+    from test_workspace_api import approve
+    from test_configured_workspace_writes import configured
+    from live_workspace_browser import browser_server
+
+    a = first
+    source = tmp_path / "checkpoint-source"
+    source.mkdir(mode=0o700)
+    (source / "src").mkdir(mode=0o700)
+    root = tmp_path / "restores"
+    root.mkdir(mode=0o700)
+    recovery = WorkspaceRecovery(a.storage, RestoreGenerations(root))
+    # First and second executions fail, each with its own fenced checkpoint.
+    # The third runs the corrected file from the second checkpoint.
+    a.prepare_input["workload"]["command"] = [
+        "/usr/local/bin/python3", "-B", "-c",
+        "from pathlib import Path;raise SystemExit(0 if Path('src/ready').exists() else 7)"]
+    headers = a.headers
+    with configured(a,tmp_path,monkeypatch,business_login,record_property):
+        prepare(a)
+        approve(a)
+        assert enqueue(a).status_code == 202
+        with browser_server(a,recover=True) as page_for:
+            step = a.prepare_input["stepId"]
+            for number in (1,2):
+                queue = DeliveryQueue(a.e.db)
+                delivery = queue.acquire(a.e.tenant)
+                assert delivery is not None
+                with a.e.db.transaction(a.e.tenant) as conn:
+                    leases = conn.execute(
+                        "SELECT * FROM inv.resource_leases WHERE run_id=%s AND released_at IS NULL",
+                        (a.run["runId"],)).fetchall()
+                file = source / "src" / ("ready" if number==2 else "pending")
+                file.write_text("synthetic")
+                file.chmod(0o600)
+                recovery.checkpoint(a.e.tenant,a.e.project,a.run["runId"],a.workspace_id,
+                                    step,PrivateTree(source),proofs={r["lease_id"]:fence(r) for r in leases})
+                a.delivery.deliver(delivery.node,delivery.envelope)
+                assert queue.finish(delivery) == "stopped"
+                current = run(a)
+                assert current["attempt"] == number and current["state"] == "failed"
+                a.e.runs.transition(a.e.tenant,a.run["runId"],"recovering",expected_version=current["version"])
+                page = page_for()
+                with page.expect_response(lambda r:r.url.endswith("/resume/prepare")) as prepared:
+                    page.get_by_test_id("resume-prepare").click()
+                assert prepared.value.status == 201
+                a.prepared = prepared.value.json()
+                ref = a.prepared["workload"]["workspaceResume"]
+                assert ref["stepId"] != step and ref["checkpointAttempt"] == number
+                step = ref["stepId"]
+                a.headers = lambda actor="requester",key="default":headers(actor,f"{number}-{key}")
+                approve(a)
+                with page.expect_response(lambda r:r.url.endswith("/resume/enqueue")) as queued:
+                    page.get_by_test_id("resume-enqueue").click()
+                assert queued.value.status == 202
+                assert queued.value.json()["resumeId"] == a.prepared["resumeId"]
+                if number == 1:
+                    page.close()
+            assert DeliveryWorker(a.e.db,a.delivery,output_provider=a.storage.provider).once(a.e.tenant) == "stopped"
+            assert run(a)["attempt"] == 3 and run(a)["state"] == "succeeded"
+            expect(page.get_by_test_id("resume-progress")).to_contain_text("succeeded", timeout=15000)

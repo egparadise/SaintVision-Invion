@@ -1065,7 +1065,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
               작업 공간의 체크포인트 상태를 불변 스냅샷으로 고정하고 새 L2 승인을 발행하여 다음 Step 실행으로 원자 전이할 수 있습니다.
             </div>
           </div>
-          <Button variant="primary" size="sm" onClick={handlePrepareResume} disabled={isPreparingResume}>
+          <Button variant="primary" size="sm" data-testid="resume-prepare" onClick={handlePrepareResume} disabled={isPreparingResume}>
             {isPreparingResume ? '고정 중...' : '다음 Step 승인 준비 (prepare)'}
           </Button>
         </div>
