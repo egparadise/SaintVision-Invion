@@ -11,6 +11,8 @@ def locations(stream, root):
                        r"FileNotFoundError|ImportError|RuntimeError|CalledProcessError|"
                        r"TimeoutExpired|PermissionError|AttributeError|TypeError|SyntaxError):")
     for line in stream:
+        if re.fullmatch(r"first-record attempt=[123] outcome=(?:RECORDED|REFUSED_(?:baseline|seal|insert)_[A-Z_]{1,50}) seconds=[0-9]+\.[0-9]{2}", line.rstrip()):
+            print(line.rstrip())
         match = frame.match(line)
         if match and Path(match[1]).name in sources:
             print(f"{Path(match[1]).name}:{match[2]}")

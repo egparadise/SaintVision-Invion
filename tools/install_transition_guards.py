@@ -201,9 +201,10 @@ def install(conn, owner):
         conn.execute(sql.SQL("GRANT SELECT,INSERT ON TABLE sv_transition.preservation_revisions TO {}").format(
             sql.Identifier(owner)))
         from node_first_record_install import install as install_first_record
-        install_first_record(conn, owner)
         install_kill_reader(conn, owner)
         install_withdrawal(conn, owner)
+        # Its read role inventories every installed application relation.
+        install_first_record(conn, owner)
         database = conn.execute("SELECT pg_catalog.current_database()").fetchone()[0]
         conn.execute(sql.SQL("REVOKE CREATE ON DATABASE {} FROM {}").format(
             sql.Identifier(database), sql.Identifier(owner)))

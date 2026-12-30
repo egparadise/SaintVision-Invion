@@ -2,7 +2,7 @@
 run-name: ${{ inputs.correlation_id || github.workflow }}
 on:
   push:
-    branches: [agent/codex/node-trust-r3-clean, agent/codex/node-transition-succession, integration/all-agents-unified, main]
+    branches: [agent/codex/node-trust-r3-clean, agent/codex/node-withdrawal-migration, agent/codex/node-transition-succession, integration/all-agents-unified, main]
   pull_request:
   workflow_dispatch:
     inputs:

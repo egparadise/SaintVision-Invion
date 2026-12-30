@@ -90,6 +90,7 @@ def main():
         fleet.commands={"three-transition":[sys.executable,str(ROOT/"tests/created_start_interruption_stage.py")],
                         "three-renew":[sys.executable,str(ROOT/"tests/first_release_two_hosts.py")]}
     fleet.require_docker()
+    os.environ["TRANSITION_ADMISSION_LOG"] = str(args.work.parent / "admission.txt")
     try:
         fleet.setup()
         fleet.verify_bootstrap()
@@ -98,6 +99,19 @@ def main():
         if result != {"case": args.case, "result": "PASS"}:
             raise AssertionError("missing interruption proof")
         print(f"{args.case} passed on real PostgreSQL and Docker")
+    except Exception:
+        from node_five_fleet_public_result import failure_location
+        command = getattr(fleet, "current_command", None)
+        diagnostic = failure_location({"failure": {"command": command}}, args.work, ROOT) or {}
+        for frame in diagnostic.get("frames", []):
+            print(f'  File "{frame["source"]}", line {frame["line"]}, in stage', file=sys.stderr)
+        trace = Path(os.environ["TRANSITION_ADMISSION_LOG"])
+        if trace.is_file():
+            import re
+            for line in trace.read_text(encoding="ascii").splitlines():
+                if re.fullmatch(r"first-record attempt=[123] outcome=(?:RECORDED|REFUSED_(?:baseline|seal|insert)_[A-Z_]{1,50}) seconds=[0-9]+\.[0-9]{2}", line):
+                    print(line, file=sys.stderr)
+        raise
     finally:
         fleet.cleanup()
 
