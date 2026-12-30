@@ -3272,10 +3272,10 @@ Gemini 작성 source `789999d8`의 F1~F4를 수신·통합했다. F5 작업은 p
   - **양방향 영구 회귀 시험 통과**: Vitest 31개 스위트 **307/307 tests 100% 통과**, Pytest **30/30 tests 100% 통과**, docs 559건 PASS.
   - 보고서: [[2026-09-18_19-30-00_KST_EVIDENCE-RESIDUALS-REMEDIATION-AND-BIDIRECTIONAL-REGRESSION_Gemini_검증보고]].
 
-- **MJS02-R1 환경변수 정합 및 통합 레인 물리 격리 완결 (`tests/test_browser_smoke_boundary.py`, `tests/integration/test_browser_smoke_integration.py`)**:
+- **MJS02-R1 환경변수 정합 및 통합 레인 물리 격리 완결 (`tests/test_browser_smoke_boundary.py`, test_browser_smoke_integration.py — 2026-12-31 삭제, 대체 시험은 docs/browser-smoke-replacement.md)**:
   - **가드-러너 간 환경변수 우선순위 및 기본값 완전 정합**: `are_smoke_targets_reachable()`로 개편하여 `TEST_BACKEND_URL`(기본 `http://127.0.0.1:8080`)과 `TEST_BASE_URL`(기본 `http://localhost:3000`)을 엄격히 존중. 접근 불가 주소(`http://127.0.0.1:1`) 오버라이드 시 정상적으로 연결 실패를 감지하여 `SKIPPED` 처리됨을 실증 검증.
   - **환경변수 오버라이드 단위 시험 신설**: `test_smoke_targets_reachability_probe_respects_env_overrides`를 `tests/test_browser_smoke_boundary.py`에 탑재하여 오프라인에서 가드의 환경변수 반응성 100% 검증.
-  - **통합 시험 물리 격리 및 기본 수집 자동 제외**: 실제 러너 기동 시험을 `tests/integration/test_browser_smoke_integration.py`로 분리하고 `INV_BROWSER_SMOKE_INTEGRATION=1` 명시적 옵트인 가드를 적용. 기본 pytest 실행 시 자동 `SKIPPED` (0.06s) 처리되어 백엔드 없는 오프라인 환경 100% 무결성 보장.
+  - **통합 시험 물리 격리 및 기본 수집 자동 제외**: 실제 러너 기동 시험을 test_browser_smoke_integration.py(2026-12-31 삭제)로 분리하고 `INV_BROWSER_SMOKE_INTEGRATION=1` 명시적 옵트인 가드를 적용. 기본 pytest 실행 시 자동 `SKIPPED` (0.06s) 처리되어 백엔드 없는 오프라인 환경 100% 무결성 보장.
   - 보고서: [[2026-09-18_16-10-00_KST_MJS02-R1-ENV-ALIGNMENT-AND-INTEGRATION-LANE-ISOLATION_Gemini_검증보고]].
 
 - **CX-01 제어 평면 16개 정본 경로 전수 실장 현황 정리 및 디스커버리 동기화 완결**:

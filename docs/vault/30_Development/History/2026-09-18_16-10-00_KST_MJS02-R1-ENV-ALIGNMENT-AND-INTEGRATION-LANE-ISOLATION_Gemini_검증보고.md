@@ -25,7 +25,7 @@ source_of_truth: "Git"
 - **조치 요약**:
   - `are_smoke_targets_reachable()`로 가드를 전면 개편하여 `TEST_BACKEND_URL`(기본 `http://127.0.0.1:8080`) 및 `TEST_BASE_URL`(기본 `http://localhost:3000`)을 엄격히 존중하도록 정합.
   - 가드가 환경변수 오버라이드(`127.0.0.1:1` 등)를 정확히 감지해 `False`와 진단 메시지를 반환하는 오프라인 단위 시험 신설.
-  - 실제 러너 호출 시험을 `tests/integration/test_browser_smoke_integration.py`로 물리 격리하고, `INV_BROWSER_SMOKE_INTEGRATION=1` 명시적 옵트인이 없을 경우 기본 pytest 수집에서 100% 자동 SKIP 되도록 설정.
+  - 실제 러너 호출 시험을 test_browser_smoke_integration.py(2026-12-31 삭제)로 물리 격리하고, `INV_BROWSER_SMOKE_INTEGRATION=1` 명시적 옵트인이 없을 경우 기본 pytest 수집에서 100% 자동 SKIP 되도록 설정.
 
 ---
 
@@ -40,7 +40,7 @@ source_of_truth: "Git"
 - 영구 회귀 시험 신설 (`test_smoke_targets_reachability_probe_respects_env_overrides`):
   - `monkeypatch`를 사용해 `TEST_BACKEND_URL=http://127.0.0.1:1` 주입 시 정확히 `reachable is False` 및 진단 문자열 반환 검증 (네트워크 없이 100% 오프라인 통과).
 
-### 2) 통합 시험 물리 격리 (`tests/integration/test_browser_smoke_integration.py`)
+### 2) 통합 시험 물리 격리 (test_browser_smoke_integration.py(2026-12-31 삭제))
 - 러너 호출 시험을 `tests/integration/` 디렉터리로 정식 분리.
 - `pytestmark = [pytest.mark.skipif(os.getenv("INV_BROWSER_SMOKE_INTEGRATION") != "1", reason="Explicit browser smoke integration lane required (INV_BROWSER_SMOKE_INTEGRATION=1)")]` 탑재.
 - 기본 테스트 스위트 실행 시 0.06초 만에 깨끗하게 `SKIPPED` 처리되어, 오프라인 및 백엔드 없는 환경에서 기본 스위트의 결정론적 100% 합격을 영구 보장.
@@ -57,7 +57,7 @@ $ .venv\Scripts\python.exe -m pytest tests/test_browser_smoke_boundary.py tests/
 ```
 - `tests/test_browser_smoke_boundary.py`: 3 passed (상수 부재, 오프라인 격리 요약 하네스, 환경변수 프로브).
 - `tests/test_deploy_intranet_preflight.py`: 10 passed (인증서, 산출물 freshness, 스모크 라벨, Docker/게이트웨이 분기).
-- `tests/integration/test_browser_smoke_integration.py`: 1 skipped (기본 실행 시 자동 제외).
+- test_browser_smoke_integration.py(2026-12-31 삭제): 1 skipped (기본 실행 시 자동 제외).
 
 ### 2) 사용자 재현 조건 검증 (접근 불가 주소 주입 시 정상 skip)
 ```powershell
