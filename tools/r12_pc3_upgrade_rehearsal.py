@@ -1,8 +1,9 @@
-"""Disposable GitHub Actions rehearsal of SEQUENCE-r12 PC3 upgrade sequence (0074 -> 0088 -> restore).
+"""Disposable GitHub Actions rehearsal of SEQUENCE-r12 PC3 upgrade & full rollback.
 
-Exercises every PC3 command verbatim on disposable Docker containers (PostgreSQL 16, MinIO,
-upload-tls nginx, built control-plane/worker backend image) with synthetic 0074 data and
-records per-step wall-clock durations against the 30-minute maintenance window budget.
+Exercises the exact SEQUENCE-r12 01b-1 / 01b-2 / transition-rebind / 01b-1-rollback commands
+on disposable Docker containers (PostgreSQL 16, MinIO, upload-tls nginx, two distinct backend
+image IDs for prev-0074 and new-0088) with synthetic data.
+Synthetic timings are NOT real PC3 maintenance window durations.
 """
 from __future__ import annotations
 
@@ -201,6 +202,25 @@ def make_oidc_keypair(issuer: str):
     return kid, pem, jwks
 
 
+def mint_access_token(issuer: str, raw_sub: str, audience: str, kid: str, priv_pem: bytes) -> str:
+    now = int(time.time())
+    return jwt.encode(
+        {
+            "iss": issuer,
+            "sub": raw_sub,
+            "aud": audience,
+            "jti": str(uuid4()),
+            "client_id": "rehearsal-web",
+            "scope": "openid inv.api",
+            "iat": now - 5,
+            "exp": now + 300,
+        },
+        priv_pem,
+        algorithm="RS256",
+        headers={"kid": kid, "typ": "at+jwt"},
+    )
+
+
 def populate_docker_volume(volume: str, files: dict[str, tuple[bytes, int, str]]):
     with tempfile.TemporaryDirectory() as staging:
         stage = Path(staging)
@@ -218,6 +238,23 @@ def populate_docker_volume(volume: str, files: dict[str, tuple[bytes, int, str]]
                 POSTGRES_IMAGE, "sh", "-ec", " && ".join(cmds),
             ]
         )
+
+
+def build_labeled_image(base_tag: str, label_value: str, target_tag: str) -> str:
+    with tempfile.TemporaryDirectory() as tmp:
+        df = Path(tmp) / "Dockerfile"
+        df.write_text(f"FROM {base_tag}\nLABEL sv.rehearsal.release={label_value}\n", encoding="utf-8")
+        run_cmd(["docker", "build", "-q", "-t", target_tag, tmp])
+    return run_cmd(["docker", "image", "inspect", "--format", "{{.Id}}", target_tag]).stdout.decode().strip()
+
+
+def container_image_id(name: str) -> str:
+    return run_cmd(["docker", "inspect", "--format", "{{.Image}}", name]).stdout.decode().strip()
+
+
+def container_running(name: str) -> bool:
+    out = run_cmd(["docker", "inspect", "--format", "{{.State.Running}}", name]).stdout.decode().strip()
+    return out == "true"
 
 
 def wait_pg(dsn: str, timeout: float = 30.0):
@@ -286,11 +323,12 @@ def main() -> int:
     restore_root_dsn = f"postgresql://postgres:{pg_password}@127.0.0.1:5433/postgres"
 
     report: dict = {
-        "schemaVersion": "r12-pc3-upgrade-rehearsal:1",
+        "schemaVersion": "r12-pc3-upgrade-rehearsal:2",
         "sourceSha": source_sha,
         "startedAt": datetime.now(timezone.utc).isoformat(),
         "dataClass": "synthetic-disposable",
         "operationalAcceptance": False,
+        "timingCaveat": "Synthetic small-DB timings are NOT real PC3 maintenance window durations.",
         "steps": [],
         "findings": [],
     }
@@ -308,27 +346,31 @@ def main() -> int:
     setup_t0 = time.monotonic()
     try:
         # ------------------------------------------------------------------
-        # PRE-WINDOW SETUP: disposable containers, images, and 0074 seed DB
+        # PRE-WINDOW SETUP: disposable PC3 at 0074 with prev-0074 image running
         # ------------------------------------------------------------------
-        print("==> [setup] Preparing disposable PC3 + isolated restore cluster at 0074...", flush=True)
+        print("==> [setup] Preparing disposable PC3 (prev-0074 running) + isolated restore cluster...", flush=True)
         for img in (POSTGRES_IMAGE, MINIO_IMAGE, NGINX_IMAGE):
             run_cmd(["docker", "pull", "-q", img], timeout=300)
-        # Note discrepancy between docker-compose.prod.yml MinIO tag and attest_part_writer pinned digest
         run_cmd(["docker", "tag", MINIO_IMAGE, COMPOSE_MINIO_TAG])
         report["findings"].append(
-            "docker-compose.prod.yml pins minio/minio:RELEASE.2024-05-10T01-41-38Z while "
-            "tools/attest_part_writer.py pins docker.io/coollabsio/minio@sha256:72b4794d...; "
-            "rehearsal tagged the pinned digest to satisfy pc3-services.sh --pull=never."
+            "188cf3e3 predates 7d2f851d (INV_MINIO_IMAGE pin + preflight); rehearsal tagged "
+            "coollabsio/minio@sha256:72b4794d... onto docker-compose.prod.yml's tag."
         )
 
-        # Build backend production image once (used by both control-plane and worker)
-        run_cmd(["docker", "build", "-q", "-f", "deploy/Dockerfile.backend", "-t", f"{PROJECT}-control-plane:latest", "."], timeout=600)
-        run_cmd(["docker", "tag", f"{PROJECT}-control-plane:latest", f"{PROJECT}-worker:latest"])
+        # Build base backend image, then two distinct image IDs: prev-0074 and new-0088
+        base_tag = f"{PROJECT}-backend-base:rehearsal"
+        run_cmd(["docker", "build", "-q", "-f", "deploy/Dockerfile.backend", "-t", base_tag, "."], timeout=600)
+        prev_image_id = build_labeled_image(base_tag, "prev-0074", f"{PROJECT}-prev-0074:latest")
+        new_image_id = build_labeled_image(base_tag, "new-0088", f"{PROJECT}-new-0088:latest")
+        assert prev_image_id != new_image_id, "Previous and new image IDs must be distinct"
+
+        # Start initially on prev-0074 image
+        run_cmd(["docker", "tag", prev_image_id, f"{PROJECT}-control-plane:latest"])
+        run_cmd(["docker", "tag", prev_image_id, f"{PROJECT}-worker:latest"])
 
         for vol in (PG_VOLUME, MINIO_VOLUME, API_CFG_VOLUME, WORKER_CFG_VOLUME):
             run_cmd(["docker", "volume", "create", vol])
 
-        # Prepare upload TLS material, dummy web cert/config for compose interpolation
         upload_etc = Path("/etc/saintvision/upload")
         tls_dir = upload_etc / "tls"
         ca_path = upload_etc / "upload-ca.pem"
@@ -347,32 +389,34 @@ def main() -> int:
         web_auth_js = work_dir / "auth-config.js"
         web_auth_js.write_text("window.__SAINTVISION_CONFIG__ = {};\n", encoding="utf-8")
 
-        compose_setup_env = dict(
-            os.environ,
-            INV_RELEASE_COMPOSE_PROJECT=PROJECT,
-            INV_POSTGRES_VOLUME=PG_VOLUME,
-            INV_MINIO_VOLUME=MINIO_VOLUME,
-            INV_CONFIG_VOLUME=API_CFG_VOLUME,
-            INV_WORKER_CONFIG_VOLUME=WORKER_CFG_VOLUME,
-            INV_BUSINESS_DSN=f"postgresql+psycopg://inv_business_login:{business_password}@postgres:5432/saintvision",
-            INV_RUNTIME_DSN=f"postgresql://inv_runtime_login:{runtime_password}@postgres:5432/saintvision",
-            INV_RECOVERY_EPOCH=epoch_id,
-            POSTGRES_PASSWORD=pg_password,
-            MINIO_ROOT_USER=minio_root_user,
-            MINIO_ROOT_PASSWORD=minio_root_pass,
-            SAINTVISION_DEV_CERT_DIR=str(web_cert_dir),
-            INV_WEB_AUTH_CONFIG=str(web_auth_js),
-        )
+        previous_env_file = upload_etc / "previous.env"
+        current_env_file = upload_etc / "current.env"
+        tls_env_file = upload_etc / "tls.env"
+        audit_env_file = upload_etc / "audit.env"
+        maintain_sh_path = upload_etc / "maintain.sh"
+        backup_receipt_path = work_dir / "role-release-backup.json"
+        rollback_manifest_path = work_dir / "prev-role-release-inspection.json"
 
-        # Start existing PC3 PostgreSQL and MinIO via Compose (matching real PC3 compose project & network labels)
-        run_cmd(
-            [
-                "docker", "compose", "--project-name", PROJECT,
-                "-f", "docker-compose.prod.yml",
-                "up", "-d", "--no-build", "--pull=never", "postgres", "minio",
-            ],
-            env=compose_setup_env,
+        common_env_lines = (
+            f"INV_RELEASE_COMPOSE_PROJECT={PROJECT}\n"
+            f"INV_POSTGRES_VOLUME={PG_VOLUME}\n"
+            f"INV_MINIO_VOLUME={MINIO_VOLUME}\n"
+            f"INV_CONFIG_VOLUME={API_CFG_VOLUME}\n"
+            f"INV_WORKER_CONFIG_VOLUME={WORKER_CFG_VOLUME}\n"
+            f"INV_BUSINESS_DSN=postgresql+psycopg://inv_business_login:{business_password}@postgres:5432/saintvision\n"
+            f"INV_RUNTIME_DSN=postgresql://inv_runtime_login:{runtime_password}@postgres:5432/saintvision\n"
+            f"INV_RECOVERY_EPOCH={epoch_id}\n"
+            f"POSTGRES_PASSWORD={pg_password}\n"
+            f"MINIO_ROOT_USER={minio_root_user}\n"
+            f"MINIO_ROOT_PASSWORD={minio_root_pass}\n"
+            f"SAINTVISION_DEV_CERT_DIR={web_cert_dir}\n"
+            f"INV_WEB_AUTH_CONFIG={web_auth_js}\n"
         )
+        previous_env_file.write_text(common_env_lines + "INV_UPLOAD_TLS=0\n", encoding="utf-8")
+        os.chmod(previous_env_file, 0o600)
+
+        # Start existing PC3 postgres + minio via Compose
+        run_cmd(["bash", "-ec", f"set -a; . {previous_env_file}; set +a; docker compose --project-name $INV_RELEASE_COMPOSE_PROJECT -f docker-compose.prod.yml up -d --no-build --pull=never postgres minio"])
         run_cmd([
             "docker", "run", "-d", "--name", "rehearsal-pg-restore",
             "-p", "127.0.0.1:5433:5432",
@@ -386,8 +430,6 @@ def main() -> int:
         wait_pg(restore_root_dsn)
         wait_http("http://127.0.0.1:9000/minio/health/live")
 
-        # Provision private, never-versioned bucket saintvision-objects + exclusive product user
-        policy_bytes = (ROOT / "deploy/intranet/storage/product-policy.json").read_bytes()
         run_cmd(["docker", "cp", str(ROOT / "deploy/intranet/storage/product-policy.json"), "saintvision-minio:/tmp/product.json"])
         run_cmd(
             [
@@ -417,33 +459,17 @@ def main() -> int:
                 "ON CONFLICT(singleton) DO UPDATE SET epoch=excluded.epoch",
                 (epoch_id,),
             )
-            conn.execute(
-                "INSERT INTO public.tenants(tenant_id,slug,display_name) VALUES(%s,'rehearsal','Rehearsal Tenant')",
-                (tenant_id,),
-            )
-            conn.execute(
-                "INSERT INTO inv.tenants(tenant_id,name) VALUES(%s,'rehearsal')",
-                (tenant_id,),
-            )
-            conn.execute(
-                "INSERT INTO public.users(tenant_id,user_id,external_subject,display_name) VALUES(%s,%s,%s,%s)",
-                (tenant_id, user_id, ext_subject, "Rehearsal Operator"),
-            )
-            conn.execute(
-                "INSERT INTO public.projects(tenant_id,project_id,code,display_name) VALUES(%s,%s,%s,%s)",
-                (tenant_id, project_id, "r12-pilot", "R12 Rehearsal Project"),
-            )
-            conn.execute(
-                "INSERT INTO public.project_members(tenant_id,project_id,user_id,role_code) VALUES(%s,%s,%s,'approver')",
-                (tenant_id, project_id, user_id),
-            )
-            conn.execute(
-                "INSERT INTO inv.nodes(tenant_id,node_id,status,recovery_epoch,clock_skew_seconds) "
-                "VALUES(%s,%s,'offline',%s,0)",
-                (tenant_id, node_id, epoch_id),
-            )
+            conn.execute("INSERT INTO public.tenants(tenant_id,slug,display_name) VALUES(%s,'rehearsal','Rehearsal Tenant')", (tenant_id,))
+            conn.execute("INSERT INTO inv.tenants(tenant_id,name) VALUES(%s,'rehearsal')", (tenant_id,))
+            conn.execute("INSERT INTO public.users(tenant_id,user_id,external_subject,display_name) VALUES(%s,%s,%s,%s)",
+                         (tenant_id, user_id, ext_subject, "Rehearsal Operator"))
+            conn.execute("INSERT INTO public.projects(tenant_id,project_id,code,display_name) VALUES(%s,%s,%s,%s)",
+                         (tenant_id, project_id, "r12-pilot", "R12 Rehearsal Project"))
+            conn.execute("INSERT INTO public.project_members(tenant_id,project_id,user_id,role_code) VALUES(%s,%s,%s,'approver')",
+                         (tenant_id, project_id, user_id))
+            conn.execute("INSERT INTO inv.nodes(tenant_id,node_id,status,recovery_epoch,clock_skew_seconds) VALUES(%s,%s,'offline',%s,0)",
+                         (tenant_id, node_id, epoch_id))
 
-        # Populate OIDC JWKS and protected API / worker configuration volumes
         kid, oidc_priv_pem, jwks = make_oidc_keypair(issuer)
         api_cfg = {
             "identity": {
@@ -496,33 +522,73 @@ def main() -> int:
             },
         )
 
+        # Start existing prev-0074 control-plane and worker so we truly rehearse stopping them before backup
+        run_cmd(["bash", "-ec", f"set -a; . {previous_env_file}; set +a; docker compose --project-name $INV_RELEASE_COMPOSE_PROJECT -f docker-compose.prod.yml up -d --no-build --pull=never control-plane worker"])
+        wait_http("http://127.0.0.1:8080/readyz")
+
+        # Record previous release inspection manifest (role-release-inspection:1) for rollback
+        rollback_manifest_path.write_text(
+            json.dumps({
+                "schemaVersion": "role-release-inspection:1",
+                "composeProject": PROJECT,
+                "services": {
+                    "postgres": {"imageId": container_image_id("saintvision-postgres")},
+                    "minio": {"imageId": container_image_id("saintvision-minio")},
+                    "control-plane": {"imageId": prev_image_id},
+                    "worker": {"imageId": prev_image_id},
+                },
+            }, indent=2),
+            encoding="utf-8",
+        )
         report["setupSeconds"] = round(time.monotonic() - setup_t0, 3)
-        print(f"    [setup] done in {report['setupSeconds']:.3f}s", flush=True)
+        print(f"    [setup] done in {report['setupSeconds']:.3f}s (prev={prev_image_id[:19]}, new={new_image_id[:19]})", flush=True)
 
         # ==================================================================
-        # START PC3 MAINTENANCE WINDOW STOPWATCH (BUDGET: 30 MINUTES = 1800s)
+        # 1. PRE-WINDOW READ-ONLY CHECKS (before stopping services)
+        # ==================================================================
+        initial_version_box = {}
+        def step01_prewindow():
+            with psycopg.connect(primary_admin_dsn) as conn:
+                rows = [r[0] for r in conn.execute("SELECT version_num FROM public.alembic_version").fetchall()]
+            assert rows == ["0074_device_withdrawal"], rows
+            initial_version_box["version"] = rows[0]
+            role_res = run_cmd([sys.executable, "tools/check_migration_roles.py"], env=alembic_env)
+            return {"version": rows[0], "preWindowRoleCheckExit": role_res.returncode}
+        timed("01_prewindow_version_and_role_check", step01_prewindow)
+
+        # ==================================================================
+        # START 01b-1 MAINTENANCE WINDOW STOPWATCH
         # ==================================================================
         window_t0 = time.monotonic()
 
-        # Step 1: Read-only DB version precheck (must be single row <= 0074)
-        initial_version_box = {}
-        def step1_precheck():
-            with psycopg.connect(primary_admin_dsn) as conn:
-                rows = [r[0] for r in conn.execute("SELECT version_num FROM public.alembic_version").fetchall()]
-            assert rows == ["0074_device_withdrawal"], f"Unexpected precheck version: {rows}"
-            initial_version_box["version"] = rows[0]
-            return {"version": rows[0], "rowCount": len(rows)}
-        timed("01_db_version_precheck", step1_precheck)
-
-        # Step 2: Pre-upgrade backup (pg_dump -Fc) + isolated restore verification on independent PG16
+        # Step 2: Confirm active leases/deliveries = 0 -> stop ONLY control-plane & worker -> backup -> receipt -> isolated restore
         backup_0074_path = work_dir / "backup-0074.dump"
-        backup_0074_sha_box = {}
-        def step2_backup_and_isolated_restore():
+        backup_0074_sha_file = work_dir / "backup-0074.dump.sha256"
+        def step02_freeze_stop_backup_and_restore():
+            with psycopg.connect(primary_admin_dsn) as conn:
+                active_leases = conn.execute("SELECT count(*) FROM inv.resource_leases WHERE released_at IS NULL").fetchone()[0]
+                active_deliveries = conn.execute("SELECT count(*) FROM inv.execution_deliveries WHERE phase IN ('queued','uncertain')").fetchone()[0]
+            assert active_leases == 0 and active_deliveries == 0, (active_leases, active_deliveries)
+            # Stop ONLY control-plane & worker; keep postgres & minio running (NEVER pc3-services.sh stop)
+            run_cmd(["bash", "-ec", f"set -a; . {previous_env_file}; set +a; docker compose --project-name $INV_RELEASE_COMPOSE_PROJECT -f docker-compose.prod.yml stop control-plane worker"])
+            assert container_running("saintvision-postgres") and container_running("saintvision-minio")
+            assert not container_running("saintvision-control-plane") and not container_running("saintvision-worker")
+
             dump = run_cmd(["docker", "exec", "saintvision-postgres", "pg_dump", "-U", "postgres", "-Fc", "-d", "saintvision"])
             backup_0074_path.write_bytes(dump.stdout)
             digest = hashlib.sha256(dump.stdout).hexdigest()
-            backup_0074_sha_box["sha256"] = digest
-            # Initialize cluster roles on independent restore cluster via clean 0074 role-seed DB
+            backup_0074_sha_file.write_text(f"{digest}  {backup_0074_path}\n", encoding="utf-8")
+            backup_receipt_path.write_text(
+                json.dumps({
+                    "schemaVersion": "role-release-backup:1",
+                    "status": "completed",
+                    "sourceSha": source_sha,
+                    "database": "saintvision",
+                    "postgresVolume": PG_VOLUME,
+                    "minioVolume": MINIO_VOLUME,
+                }),
+                encoding="utf-8",
+            )
             with psycopg.connect(restore_root_dsn, autocommit=True) as conn:
                 conn.execute("CREATE DATABASE role_seed_0074 TEMPLATE template0")
                 conn.execute("CREATE DATABASE restore_verify_0074 TEMPLATE template0")
@@ -543,82 +609,78 @@ def main() -> int:
                 p_cnt = conn.execute("SELECT count(*) FROM public.projects WHERE project_id=%s", (project_id,)).fetchone()[0]
                 n_cnt = conn.execute("SELECT count(*) FROM inv.nodes WHERE node_id=%s", (node_id,)).fetchone()[0]
             assert ver == ["0074_device_withdrawal"] and p_cnt == 1 and n_cnt == 1
-            return {"archiveBytes": len(dump.stdout), "archiveSha256": digest, "verifiedVersion": ver[0]}
-        timed("02_pre_upgrade_backup_and_isolated_restore", step2_backup_and_isolated_restore)
+            return {
+                "postgresAndMinioKeptRunning": True,
+                "archiveBytes": len(dump.stdout),
+                "archiveSha256": digest,
+                "backupReceiptCreated": True,
+            }
+        timed("02_freeze_stop_app_backup_and_isolated_restore", step02_freeze_stop_backup_and_restore)
 
-        # Step 3: Read-only pre-upgrade migration role check (tools/check_migration_roles.py)
-        def step3_role_check():
-            res = run_cmd([sys.executable, "tools/check_migration_roles.py"], env=alembic_env)
-            return {"exitCode": res.returncode, "output": res.stdout.decode("utf-8", errors="replace").strip()[:300]}
-        timed("03_check_migration_roles", step3_role_check)
-
-        # Step 4: Re-read DB migration version immediately before schema upgrade (r12 polish gate)
-        def step4_version_recheck():
+        # Step 3: Re-run check_migration_roles.py + re-read alembic_version immediately before upgrade
+        def step03_recheck():
+            role_res = run_cmd([sys.executable, "tools/check_migration_roles.py"], env=alembic_env)
             with psycopg.connect(primary_admin_dsn) as conn:
                 rows = [r[0] for r in conn.execute("SELECT version_num FROM public.alembic_version").fetchall()]
-            assert rows == [initial_version_box["version"]], f"Version drifted before upgrade: {rows}"
-            return {"version": rows[0], "matchesInitial": True}
-        timed("04_db_version_recheck_before_upgrade", step4_version_recheck)
+            assert rows == [initial_version_box["version"]], rows
+            return {"roleRecheckExit": role_res.returncode, "versionMatchesInitial": True}
+        timed("03_recheck_roles_and_version_before_upgrade", step03_recheck)
 
-        # Step 5: Upgrade 0074 -> 0088 via alembic upgrade head
-        def step5_alembic_upgrade():
-            res = run_cmd([sys.executable, "-m", "alembic", "upgrade", "head"], env=alembic_env)
+        # Step 4: alembic upgrade head (0074 -> 0088) + base definer audit
+        def step04_upgrade_and_base_audit():
+            run_cmd([sys.executable, "-m", "alembic", "upgrade", "head"], env=alembic_env)
             with psycopg.connect(primary_admin_dsn) as conn:
                 rows = [r[0] for r in conn.execute("SELECT version_num FROM public.alembic_version").fetchall()]
                 p_cnt = conn.execute("SELECT count(*) FROM public.projects WHERE project_id=%s", (project_id,)).fetchone()[0]
                 u_cnt = conn.execute("SELECT count(*) FROM public.users WHERE user_id=%s", (user_id,)).fetchone()[0]
                 n_cnt = conn.execute("SELECT count(*) FROM inv.nodes WHERE node_id=%s", (node_id,)).fetchone()[0]
-            assert rows == ["0088_account_only"], f"Unexpected head after upgrade: {rows}"
-            assert p_cnt == 1 and u_cnt == 1 and n_cnt == 1
-            return {"finalHead": rows[0], "seededRowsPreserved": True}
-        timed("05_alembic_upgrade_0074_to_0088", step5_alembic_upgrade)
-
-        # Step 6: Read-only definer & TEMPORARY profile audit (base)
-        def step6_definer_base():
-            env = dict(os.environ, INV_AUDIT_DSN=primary_admin_dsn)
-            res = run_cmd([sys.executable, "tools/check_transition_definer_profile.py", "--expect", "base", "--json"], env=env)
+            assert rows == ["0088_account_only"] and p_cnt == 1 and u_cnt == 1 and n_cnt == 1
+            res = run_cmd(
+                [sys.executable, "tools/check_transition_definer_profile.py", "--expect", "base", "--json"],
+                env=dict(os.environ, INV_AUDIT_DSN=primary_admin_dsn),
+            )
             parsed = json.loads(res.stdout.decode())
             assert parsed["status"] == "matches_reviewed_policy" and parsed["unsafe"] == 0, parsed
-            return {"status": parsed["status"], "unsafe": parsed["unsafe"], "functionCount": len(parsed["functions"])}
-        timed("06_definer_audit_base", step6_definer_base)
+            return {"finalHead": rows[0], "baseAuditUnsafe": parsed["unsafe"], "functionCount": len(parsed["functions"])}
+        timed("04_alembic_upgrade_0074_to_0088_and_base_audit", step04_upgrade_and_base_audit)
 
-        # Step 7: Transition guards install + sync-reader + definer audit (transition)
-        pg_env = dict(
-            os.environ,
-            PGHOST="127.0.0.1",
-            PGPORT="5432",
-            PGUSER="postgres",
-            PGPASSWORD=pg_password,
-            PGDATABASE="saintvision",
-        )
-        source_oid_box = {}
-        def step7_transition_install():
-            run_cmd([sys.executable, "tools/install_transition_guards.py", "install", "--ledger-owner", "sv_transition_op"], env=pg_env)
-            sync_res = run_cmd([sys.executable, "tools/install_transition_guards.py", "sync-reader", "--ledger-owner", "sv_transition_op"], env=pg_env)
-            env = dict(os.environ, INV_AUDIT_DSN=primary_admin_dsn, INV_TRANSITION_OPERATOR="sv_transition_op")
-            audit_res = run_cmd([sys.executable, "tools/check_transition_definer_profile.py", "--expect", "transition", "--json"], env=env)
-            parsed = json.loads(audit_res.stdout.decode())
-            assert parsed["status"] == "matches_reviewed_policy" and parsed["unsafe"] == 0, parsed
-            with psycopg.connect(primary_admin_dsn) as conn:
-                source_oid_box["oid"] = conn.execute("SELECT oid FROM pg_database WHERE datname='saintvision'").fetchone()[0]
-            return {
-                "sourceOid": source_oid_box["oid"],
-                "syncReader": json.loads(sync_res.stdout.decode()),
-                "transitionAuditStatus": parsed["status"],
-                "transitionUnsafe": parsed["unsafe"],
-            }
-        timed("07_transition_guards_install_and_audit", step7_transition_install)
+        # Step 5: 01b-1 Basic up with NEW image (INV_UPLOAD_TLS=0, userUploads=false) + real RS256 at+jwt login
+        def step05_01b1_basic_up_and_login():
+            run_cmd(["docker", "tag", new_image_id, f"{PROJECT}-control-plane:latest"])
+            run_cmd(["docker", "tag", new_image_id, f"{PROJECT}-worker:latest"])
+            basic_env = work_dir / "01b1-basic.env"
+            basic_env.write_text(
+                common_env_lines
+                + f"INV_UPLOAD_TLS=0\n"
+                + f"INV_RELEASE_EXECUTE=1\n"
+                + f"INV_RELEASE_SOURCE_SHA={source_sha}\n"
+                + f"INV_RELEASE_APPROVED_SHA={source_sha}\n"
+                + f"INV_RELEASE_BACKUP_RECEIPT={backup_receipt_path}\n",
+                encoding="utf-8",
+            )
+            os.chmod(basic_env, 0o600)
+            run_cmd(["bash", "-ec", f"set -a; . {basic_env}; set +a; bash deploy/release/pc3-services.sh config"])
+            run_cmd(["bash", "-ec", f"set -a; . {basic_env}; set +a; bash deploy/release/pc3-services.sh up"])
+            assert container_image_id("saintvision-control-plane") == new_image_id
+            wait_http("http://127.0.0.1:8080/healthz")
+            readyz_body = json.loads(wait_http("http://127.0.0.1:8080/readyz"))
+            anon_status, _ = http_get("http://127.0.0.1:8080/v1/session")
+            assert anon_status == 401
+            token = mint_access_token(issuer, raw_sub, audience, kid, oidc_priv_pem)
+            sess_status, _ = http_get("http://127.0.0.1:8080/v1/session", {"Authorization": f"Bearer {token}"})
+            assert sess_status == 200
+            proj_status, proj_body = http_get("http://127.0.0.1:8080/v1/projects", {"Authorization": f"Bearer {token}"})
+            assert proj_status == 200
+            proj_json = json.loads(proj_body)
+            ids = [p.get("projectId") or p.get("id") for p in proj_json.get("projects", proj_json.get("items", []))]
+            assert project_id in ids, proj_json
+            return {"runningNewImageId": True, "readyzStatus": readyz_body["status"], "anon": 401, "session": 200, "projects": len(ids)}
+        timed("05_01b1_basic_up_tls0_and_real_token_login", step05_01b1_basic_up_and_login)
 
-        # Step 8: Upload 0084 internal TLS gateway + cert checkhost + attest_part_writer.py
-        tls_env_file = upload_etc / "tls.env"
-        audit_env_file = upload_etc / "audit.env"
-        current_env_file = upload_etc / "current.env"
-        maintain_sh_path = upload_etc / "maintain.sh"
-        backup_receipt_path = work_dir / "role-release-backup.json"
-
-        def step8_upload_tls_and_proof():
+        # Step 6: 01b-2 Separate upload-0084 window (gateway FIRST -> attest -> INV_UPLOAD_TLS=1 up -> maintain.sh)
+        def step06_01b2_upload_tls_and_maintain():
             chk = run_cmd(["openssl", "x509", "-in", str(tls_dir / "fullchain.pem"), "-noout", "-checkhost", "storage.sv.internal"])
-            assert "does match" in chk.stdout.decode(), chk.stdout.decode()
+            assert "does match" in chk.stdout.decode()
             tls_env_file.write_text(
                 f"INV_UPLOAD_PROXY_IMAGE={NGINX_IMAGE}\n"
                 f"INV_UPLOAD_TLS_DIR={tls_dir}\n"
@@ -627,21 +689,15 @@ def main() -> int:
                 encoding="utf-8",
             )
             os.chmod(tls_env_file, 0o600)
-            gw_base = [
-                "docker", "compose", "--env-file", str(tls_env_file),
-                "-p", "sv-upload-tls", "-f", "deploy/intranet/storage/upload-tls.compose.yml",
-            ]
+            gw_base = ["docker", "compose", "--env-file", str(tls_env_file), "-p", "sv-upload-tls", "-f", "deploy/intranet/storage/upload-tls.compose.yml"]
             run_cmd([*gw_base, "config", "--quiet"])
             run_cmd([*gw_base, "up", "-d"])
-            # Probe https://storage.sv.internal:9444 via loopback + CA
             deadline = time.monotonic() + 20
             while True:
                 p = run_cmd(
-                    [
-                        "curl", "--noproxy", "*", "--resolve", "storage.sv.internal:9444:127.0.0.1",
-                        "--cacert", str(ca_path), "--fail", "--silent", "--show-error",
-                        "https://storage.sv.internal:9444/minio/health/live",
-                    ],
+                    ["curl", "--noproxy", "*", "--resolve", "storage.sv.internal:9444:127.0.0.1",
+                     "--cacert", str(ca_path), "--fail", "--silent", "--show-error",
+                     "https://storage.sv.internal:9444/minio/health/live"],
                     check=False,
                 )
                 if p.returncode == 0:
@@ -649,18 +705,6 @@ def main() -> int:
                 if time.monotonic() >= deadline:
                     raise RuntimeError(f"upload-tls health probe failed: {p.stderr.decode()}")
                 time.sleep(0.5)
-            # Run tools/attest_part_writer.py as root (GitHub runner sudo -E)
-            audit_env_file.write_text(
-                f"MINIO_ROOT_USER={minio_root_user}\n"
-                f"MINIO_ROOT_PASSWORD={minio_root_pass}\n"
-                f"INV_OBJECT_STORE_ENDPOINT=https://storage.sv.internal:9444\n"
-                f"INV_OBJECT_STORE_BUCKET=saintvision-objects\n"
-                f"INV_OBJECT_STORE_PREFIX=saintvision/product\n"
-                f"INV_OBJECT_STORE_ACCESS_KEY_ID={minio_prod_user}\n"
-                f"INV_UPLOAD_CA={ca_path}\n",
-                encoding="utf-8",
-            )
-            os.chmod(audit_env_file, 0o600)
             attest_env = dict(
                 os.environ,
                 MINIO_ROOT_USER=minio_root_user,
@@ -674,132 +718,39 @@ def main() -> int:
             )
             run_cmd([sys.executable, "-B", "tools/attest_part_writer.py"], env=attest_env)
             proof_doc = json.loads((proof_dir / "authority.json").read_text(encoding="utf-8"))
-            assert proof_doc["exclusive"] is True and proof_doc["versioning"] == "never", proof_doc
-            # Provision tenant upload limits (required by maintain_user_uploads.py before opening uploads;
-            # 6993295a adds tools/provision_upload_limits.py, not yet merged in 188cf3e3).
-            prov_script = ROOT / "tools" / "provision_upload_limits.py"
-            if prov_script.is_file():
-                prov_env = dict(os.environ, INV_PROVISION_DSN=primary_admin_dsn)
-                chk_out = run_cmd([
-                    sys.executable, str(prov_script),
-                    "--tenant", tenant_id, "--max-bytes", "1073741824", "--max-active", "2", "--check",
-                ], env=prov_env).stdout.decode("utf-8", errors="replace")
-                chk_doc = json.loads(chk_out)
-                run_cmd([
-                    sys.executable, str(prov_script),
-                    "--tenant", tenant_id, "--max-bytes", "1073741824", "--max-active", "2",
-                    "--apply", "--confirm", chk_doc["confirm"], "--reason", "r12-rehearsal",
-                ], env=prov_env)
-                limits_mode = "provision_upload_limits.py"
-            else:
-                with psycopg.connect(primary_admin_dsn, autocommit=True) as conn:
-                    conn.execute(
-                        "INSERT INTO inv.user_upload_limits(tenant_id,max_bytes,max_active) "
-                        "VALUES(%s,1073741824,2) ON CONFLICT(tenant_id) DO NOTHING",
-                        (tenant_id,),
-                    )
-                limits_mode = "direct-sql-until-6993295a-merged"
-                report["findings"].append(
-                    "tools/provision_upload_limits.py (6993295a) is not yet merged in 188cf3e3; "
-                    "maintain.sh requires an inv.user_upload_limits row for the tenant, so rehearsal "
-                    "inserted the row directly as DB owner."
-                )
-            return {
-                "checkhost": "does match",
-                "proofExclusive": proof_doc["exclusive"],
-                "proofVersioning": proof_doc["versioning"],
-                "uploadLimitsProvisionedVia": limits_mode,
-            }
-        timed("08_upload_0084_tls_and_writer_proof", step8_upload_tls_and_proof)
-
-        # Step 9: Start PC3 services via pc3-services.sh + run upload-0084/maintain.sh
-        def step9_pc3_services_up_and_maintain():
-            backup_receipt_path.write_text(
-                json.dumps({
-                    "schemaVersion": "role-release-backup:1",
-                    "status": "completed",
-                    "sourceSha": source_sha,
-                    "database": "saintvision",
-                    "postgresVolume": PG_VOLUME,
-                    "minioVolume": MINIO_VOLUME,
-                }),
-                encoding="utf-8",
-            )
-            # Note: docker-compose.prod.yml requires web/postgres/minio vars for Compose interpolation!
+            assert proof_doc["exclusive"] is True and proof_doc["versioning"] == "never"
+            with psycopg.connect(primary_admin_dsn, autocommit=True) as conn:
+                conn.execute("INSERT INTO inv.user_upload_limits(tenant_id,max_bytes,max_active) VALUES(%s,1073741824,2) ON CONFLICT(tenant_id) DO NOTHING", (tenant_id,))
             current_env_file.write_text(
-                f"INV_RELEASE_COMPOSE_PROJECT={PROJECT}\n"
-                f"INV_POSTGRES_VOLUME={PG_VOLUME}\n"
-                f"INV_MINIO_VOLUME={MINIO_VOLUME}\n"
-                f"INV_CONFIG_VOLUME={API_CFG_VOLUME}\n"
-                f"INV_WORKER_CONFIG_VOLUME={WORKER_CFG_VOLUME}\n"
-                f"INV_RELEASE_EXECUTE=1\n"
-                f"INV_RELEASE_SOURCE_SHA={source_sha}\n"
-                f"INV_RELEASE_APPROVED_SHA={source_sha}\n"
-                f"INV_RELEASE_BACKUP_RECEIPT={backup_receipt_path}\n"
-                f"INV_BUSINESS_DSN=postgresql+psycopg://inv_business_login:{business_password}@postgres:5432/saintvision\n"
-                f"INV_RUNTIME_DSN=postgresql://inv_runtime_login:{runtime_password}@postgres:5432/saintvision\n"
-                f"INV_RECOVERY_EPOCH={epoch_id}\n"
-                f"POSTGRES_PASSWORD={pg_password}\n"
-                f"MINIO_ROOT_USER={minio_root_user}\n"
-                f"MINIO_ROOT_PASSWORD={minio_root_pass}\n"
-                f"SAINTVISION_DEV_CERT_DIR={web_cert_dir}\n"
-                f"INV_WEB_AUTH_CONFIG={web_auth_js}\n"
-                f"INV_UPLOAD_TLS=1\n"
-                f"INV_UPLOAD_CA_BUNDLE={bundle_path}\n"
-                f"INV_UPLOAD_PROOF_DIR={proof_dir}\n",
+                common_env_lines
+                + f"INV_RELEASE_EXECUTE=1\n"
+                + f"INV_RELEASE_SOURCE_SHA={source_sha}\n"
+                + f"INV_RELEASE_APPROVED_SHA={source_sha}\n"
+                + f"INV_RELEASE_BACKUP_RECEIPT={backup_receipt_path}\n"
+                + f"INV_UPLOAD_TLS=1\n"
+                + f"INV_UPLOAD_CA_BUNDLE={bundle_path}\n"
+                + f"INV_UPLOAD_PROOF_DIR={proof_dir}\n",
                 encoding="utf-8",
             )
             os.chmod(current_env_file, 0o600)
             maintain_sh_path.write_text(MAINTAIN_SH_BODY, encoding="utf-8")
             os.chmod(maintain_sh_path, 0o700)
-
-            run_cmd(["bash", "-ec", f"set -a; . {current_env_file}; set +a; bash deploy/release/pc3-services.sh config"])
             run_cmd(["bash", "-ec", f"set -a; . {current_env_file}; set +a; bash deploy/release/pc3-services.sh up"])
-            ps_out = run_cmd(["bash", "-ec", f"set -a; . {current_env_file}; set +a; bash deploy/release/pc3-services.sh ps"]).stdout.decode()
-            wait_http("http://127.0.0.1:8080/healthz")
-            readyz_body = wait_http("http://127.0.0.1:8080/readyz")
+            wait_http("http://127.0.0.1:8080/readyz")
             maint_res = run_cmd(["bash", str(maintain_sh_path)])
             maint_counts = json.loads(maint_res.stdout.decode().strip().splitlines()[-1])
             assert maint_counts == {"due": 0, "errors": 0, "pending": 0, "verifying": 0}, maint_counts
-            return {"readyz": json.loads(readyz_body), "maintainCounts": maint_counts, "psLines": len(ps_out.splitlines())}
-        timed("09_pc3_services_up_and_upload_maintain", step9_pc3_services_up_and_maintain)
+            return {"gatewayUpFirst": True, "proofExclusive": True, "maintainCounts": maint_counts}
+        timed("06_01b2_upload_tls_gateway_proof_and_maintain", step06_01b2_upload_tls_and_maintain)
 
-        # Step 10: Real signed RS256 token login (/v1/session 200, anonymous 401, /v1/projects 200)
-        def step10_real_token_login():
-            anon_status, _ = http_get("http://127.0.0.1:8080/v1/session")
-            assert anon_status == 401, f"Expected 401 for anonymous /v1/session, got {anon_status}"
-            now = int(time.time())
-            token = jwt.encode(
-                {
-                    "iss": issuer,
-                    "sub": raw_sub,
-                    "aud": audience,
-                    "jti": str(uuid4()),
-                    "client_id": "rehearsal-web",
-                    "scope": "openid inv.api",
-                    "iat": now - 5,
-                    "exp": now + 300,
-                },
-                oidc_priv_pem,
-                algorithm="RS256",
-                headers={"kid": kid, "typ": "at+jwt"},
-            )
-            sess_status, sess_body = http_get("http://127.0.0.1:8080/v1/session", {"Authorization": f"Bearer {token}"})
-            assert sess_status == 200, f"Expected 200 /v1/session, got {sess_status}: {sess_body}"
-            sess_json = json.loads(sess_body)
-            proj_status, proj_body = http_get("http://127.0.0.1:8080/v1/projects", {"Authorization": f"Bearer {token}"})
-            assert proj_status == 200, f"Expected 200 /v1/projects, got {proj_status}: {proj_body}"
-            proj_json = json.loads(proj_body)
-            ids = [p.get("projectId") or p.get("id") for p in proj_json.get("projects", proj_json.get("items", []))]
-            assert project_id in ids, f"Seeded project {project_id} missing from {proj_json}"
-            return {"anonymousStatus": anon_status, "sessionStatus": sess_status, "subjectId": sess_json.get("subjectId"), "projectCount": len(ids)}
-        timed("10_real_token_login_and_api_check", step10_real_token_login)
-
-        # Step 11: Post-upgrade backup + isolated restore + install_transition_guards.py rebind + transition definer audit
-        def step11_post_upgrade_backup_and_rebind_restore():
+        # Step 7: Transition guards install + sync-reader + post-upgrade backup + CONNECTION LIMIT 0 isolated restore + rebind
+        pg_env = dict(os.environ, PGHOST="127.0.0.1", PGPORT="5432", PGUSER="postgres", PGPASSWORD=pg_password, PGDATABASE="saintvision")
+        def step07_transition_install_and_rebind_restore():
+            run_cmd([sys.executable, "tools/install_transition_guards.py", "install", "--ledger-owner", "sv_transition_op"], env=pg_env)
+            run_cmd([sys.executable, "tools/install_transition_guards.py", "sync-reader", "--ledger-owner", "sv_transition_op"], env=pg_env)
+            with psycopg.connect(primary_admin_dsn) as conn:
+                source_oid = conn.execute("SELECT oid FROM pg_database WHERE datname='saintvision'").fetchone()[0]
             dump = run_cmd(["docker", "exec", "saintvision-postgres", "pg_dump", "-U", "postgres", "-Fc", "-d", "saintvision"])
-            (work_dir / "backup-0088-transition.dump").write_bytes(dump.stdout)
-            # Upgrade role_seed_0074 -> 0088 on independent restore cluster so global 0075..0088 roles exist
             seed_dsn = f"postgresql+psycopg://postgres:{pg_password}@127.0.0.1:5433/role_seed_0074"
             run_cmd([sys.executable, "-m", "alembic", "upgrade", "head"],
                     env=dict(os.environ, INV_MIGRATION_DSN=seed_dsn, INV_DATABASE_URL=seed_dsn))
@@ -808,27 +759,10 @@ def main() -> int:
                     if not conn.execute("SELECT 1 FROM pg_roles WHERE rolname=%s", (role_name,)).fetchone():
                         conn.execute(sql.SQL("CREATE ROLE {} NOLOGIN NOINHERIT").format(sql.Identifier(role_name)))
                 conn.execute("CREATE DATABASE restore_rebind_0088 TEMPLATE template0 CONNECTION LIMIT 0")
-            restore_pg_env = dict(
-                os.environ,
-                PGHOST="127.0.0.1",
-                PGPORT="5433",
-                PGUSER="postgres",
-                PGPASSWORD=pg_password,
-                PGDATABASE="restore_rebind_0088",
-            )
-            run_cmd([
-                sys.executable, "tools/install_transition_guards.py", "rebind",
-                "--prepare-source-oid", str(source_oid_box["oid"]),
-                "--ledger-owner", "sv_transition_op",
-            ], env=restore_pg_env)
-            run_cmd(
-                ["docker", "exec", "-i", "rehearsal-pg-restore", "pg_restore", "-U", "postgres", "-d", "restore_rebind_0088", "--exit-on-error"],
-                input_bytes=dump.stdout,
-            )
-            run_cmd([
-                sys.executable, "tools/install_transition_guards.py", "rebind",
-                "--ledger-owner", "sv_transition_op",
-            ], env=restore_pg_env)
+            restore_pg_env = dict(os.environ, PGHOST="127.0.0.1", PGPORT="5433", PGUSER="postgres", PGPASSWORD=pg_password, PGDATABASE="restore_rebind_0088")
+            run_cmd([sys.executable, "tools/install_transition_guards.py", "rebind", "--prepare-source-oid", str(source_oid), "--ledger-owner", "sv_transition_op"], env=restore_pg_env)
+            run_cmd(["docker", "exec", "-i", "rehearsal-pg-restore", "pg_restore", "-U", "postgres", "-d", "restore_rebind_0088", "--exit-on-error"], input_bytes=dump.stdout)
+            run_cmd([sys.executable, "tools/install_transition_guards.py", "rebind", "--ledger-owner", "sv_transition_op"], env=restore_pg_env)
             rebound_dsn = f"postgresql://postgres:{pg_password}@127.0.0.1:5433/restore_rebind_0088"
             audit_res = run_cmd(
                 [sys.executable, "tools/check_transition_definer_profile.py", "--expect", "transition", "--json"],
@@ -836,35 +770,69 @@ def main() -> int:
             )
             parsed = json.loads(audit_res.stdout.decode())
             assert parsed["status"] == "matches_reviewed_policy" and parsed["unsafe"] == 0, parsed
-            return {"archiveBytes": len(dump.stdout), "reboundAuditStatus": parsed["status"], "reboundUnsafe": parsed["unsafe"]}
-        timed("11_post_upgrade_backup_and_rebind_restore", step11_post_upgrade_backup_and_rebind_restore)
+            return {"sourceOid": source_oid, "reboundUnsafe": parsed["unsafe"]}
+        timed("07_transition_install_and_rebind_isolated_restore", step07_transition_install_and_rebind_restore)
 
-        # Step 12: Restore pre-upgrade 0074 backup on independent cluster (rollback verification)
-        def step12_rollback_restore_0074():
-            with psycopg.connect(restore_root_dsn, autocommit=True) as conn:
-                conn.execute("CREATE DATABASE rollback_0074 TEMPLATE template0")
-            raw = backup_0074_path.read_bytes()
-            assert hashlib.sha256(raw).hexdigest() == backup_0074_sha_box["sha256"]
+        # Step 8: FULL 01b-1 ROLLBACK (stop app -> restore 0074 onto saintvision -> verify epoch -> pc3-services.sh rollback to prev-0074 -> /readyz 200 + login 200)
+        def step08_full_01b1_rollback_to_prev_image():
+            # Stop ONLY control-plane & worker; keep postgres & minio up
+            run_cmd(["bash", "-ec", f"set -a; . {previous_env_file}; set +a; docker compose --project-name $INV_RELEASE_COMPOSE_PROJECT -f docker-compose.prod.yml stop control-plane worker"])
+            assert container_running("saintvision-postgres") and container_running("saintvision-minio")
+            run_cmd(["sha256sum", "-c", str(backup_0074_sha_file)])
+            run_cmd([
+                "docker", "exec", "saintvision-postgres", "psql", "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1",
+                "-c", "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='saintvision' AND pid<>pg_backend_pid();",
+                "-c", "DROP DATABASE saintvision;",
+                "-c", "CREATE DATABASE saintvision TEMPLATE template0;",
+            ])
             run_cmd(
-                ["docker", "exec", "-i", "rehearsal-pg-restore", "pg_restore", "-U", "postgres", "-d", "rollback_0074", "--exit-on-error"],
-                input_bytes=raw,
+                ["docker", "exec", "-i", "saintvision-postgres", "pg_restore", "-U", "postgres", "-d", "saintvision", "--exit-on-error"],
+                input_bytes=backup_0074_path.read_bytes(),
             )
-            rb_dsn = f"postgresql://postgres:{pg_password}@127.0.0.1:5433/rollback_0074"
-            with psycopg.connect(rb_dsn) as conn:
-                ver = [r[0] for r in conn.execute("SELECT version_num FROM public.alembic_version").fetchall()]
-                p_cnt = conn.execute("SELECT count(*) FROM public.projects WHERE project_id=%s", (project_id,)).fetchone()[0]
-                u_cnt = conn.execute("SELECT count(*) FROM public.users WHERE user_id=%s", (user_id,)).fetchone()[0]
-                n_cnt = conn.execute("SELECT count(*) FROM inv.nodes WHERE node_id=%s", (node_id,)).fetchone()[0]
-            assert ver == ["0074_device_withdrawal"] and p_cnt == 1 and u_cnt == 1 and n_cnt == 1
-            return {"restoredVersion": ver[0], "seededRowsPreserved": True}
-        timed("12_rollback_restore_from_0074_backup", step12_rollback_restore_0074)
+            identity_out = run_cmd([
+                "docker", "exec", "saintvision-postgres", "psql", "-U", "postgres", "-d", "saintvision", "-Atqc",
+                "SELECT current_database() || '|' || (SELECT count(*)::text FROM public.alembic_version) || '|' || "
+                "(SELECT version_num FROM public.alembic_version) || '|' || "
+                "(SELECT count(*)::text FROM inv.control_epoch WHERE singleton) || '|' || "
+                "(SELECT epoch::text FROM inv.control_epoch WHERE singleton)",
+            ]).stdout.decode().strip()
+            expected_identity = f"saintvision|1|0074_device_withdrawal|1|{epoch_id}"
+            assert identity_out == expected_identity, f"Expected {expected_identity}, got {identity_out}"
+
+            # Restart services with previous.env + INV_RELEASE_ROLLBACK_MANIFEST (prev_image_id)
+            run_cmd([
+                "bash", "-ec",
+                f"set -a; . {previous_env_file}; set +a; "
+                f"export INV_RELEASE_EXECUTE=1 INV_RELEASE_SOURCE_SHA={source_sha} INV_RELEASE_APPROVED_SHA={source_sha} "
+                f"INV_RELEASE_BACKUP_RECEIPT={backup_receipt_path} INV_RELEASE_ROLLBACK_MANIFEST={rollback_manifest_path}; "
+                "bash deploy/release/pc3-services.sh rollback && bash deploy/release/pc3-services.sh ps",
+            ])
+            actual_cp_image = container_image_id("saintvision-control-plane")
+            actual_wk_image = container_image_id("saintvision-worker")
+            assert actual_cp_image == prev_image_id, f"Expected rollback CP image {prev_image_id}, got {actual_cp_image}"
+            assert actual_wk_image == prev_image_id, f"Expected rollback worker image {prev_image_id}, got {actual_wk_image}"
+
+            wait_http("http://127.0.0.1:8080/healthz")
+            readyz_body = json.loads(wait_http("http://127.0.0.1:8080/readyz"))
+            anon_status, _ = http_get("http://127.0.0.1:8080/v1/session")
+            assert anon_status == 401
+            token = mint_access_token(issuer, raw_sub, audience, kid, oidc_priv_pem)
+            sess_status, _ = http_get("http://127.0.0.1:8080/v1/session", {"Authorization": f"Bearer {token}"})
+            assert sess_status == 200
+            return {
+                "restoredIdentity": identity_out,
+                "rolledBackToPreviousImageId": True,
+                "readyzStatus": readyz_body["status"],
+                "anon": 401,
+                "sessionAfterRollback": 200,
+            }
+        timed("08_full_01b1_rollback_db_and_previous_image_service", step08_full_01b1_rollback_to_prev_image)
 
         window_elapsed = round(time.monotonic() - window_t0, 3)
-        report["maintenanceWindowSeconds"] = window_elapsed
-        report["within30MinBudget"] = window_elapsed < 1800.0
+        report["syntheticWindowSeconds"] = window_elapsed
         report["status"] = "PASS"
         report["completedAt"] = datetime.now(timezone.utc).isoformat()
-        print(f"=== REHEARSAL PASS: maintenanceWindowSeconds={window_elapsed:.3f}s (budget=1800s, within={report['within30MinBudget']}) ===")
+        print(f"=== REHEARSAL PASS: syntheticWindowSeconds={window_elapsed:.3f}s (NOT real PC3 duration) ===")
         return 0
     except Exception as exc:
         report["status"] = "FAIL"
@@ -879,7 +847,6 @@ def main() -> int:
     finally:
         REPORT_PATH.parent.mkdir(parents=True, exist_ok=True)
         REPORT_PATH.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-        # Best-effort cleanup of disposable containers & volumes
         for cmd in (
             ["docker", "compose", "-p", "sv-upload-tls", "-f", "deploy/intranet/storage/upload-tls.compose.yml", "down", "-v"],
             ["docker", "rm", "-f", "saintvision-control-plane", "saintvision-worker", "saintvision-postgres", "saintvision-minio", "rehearsal-pg-restore"],
