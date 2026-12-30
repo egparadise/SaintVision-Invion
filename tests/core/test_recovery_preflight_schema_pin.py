@@ -31,8 +31,8 @@ def alembic_heads():
 
 
 def test_collector_pin_is_the_single_unified_head():
-    assert alembic_heads()==["0075_long_running_executions"]
-    assert common.SCHEMA=="0075_long_running_executions"
+    assert alembic_heads()==["0076_node_renewal_fence"]
+    assert common.SCHEMA=="0076_node_renewal_fence"
     assert cp.SCHEMA is common.SCHEMA
 
 

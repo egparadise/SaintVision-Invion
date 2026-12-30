@@ -199,6 +199,9 @@ class ToolGateway:
             assert_fences(conn, run["run_id"], proofs)
             if any(r["node_id"] != node.node_id for r in resources.values()):
                 raise DomainError("AUTH-0042", "Allocation belongs to a different Node", 403)
+            from .node_renewal import require_open
+
+            require_open(conn, node.tenant_id, node.node_id)
             health = conn.execute(
                 """SELECT status='online' AND heartbeat_at>=clock_timestamp()-interval '15 seconds'
                 AND heartbeat_at<=clock_timestamp() AND abs(clock_skew_seconds)<=5 AND recovery_epoch=%s::uuid AS ready
