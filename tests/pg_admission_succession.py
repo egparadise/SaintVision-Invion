@@ -23,7 +23,7 @@ from node_transition_ledger import admission_contract, operation
 from node_transition_succession import admission_checkpoint, transfer_admission
 
 
-def test_expired_admission_has_one_durable_signed_successor(tmp_path):
+def test_expired_admission_has_one_durable_signed_successor(tmp_path, monkeypatch):
     original = sample()
     original["expires"] = (datetime.now(timezone.utc) + timedelta(seconds=2)).isoformat()
     key = Ed25519PrivateKey.generate()
@@ -119,6 +119,14 @@ def test_expired_admission_has_one_durable_signed_successor(tmp_path):
             with pytest.raises(ValueError, match="empty operations and reservations"):
                 apply(last)
             assert conn.execute("SELECT authority FROM sv_transition.first_records").fetchall()==[(digest(raw),)]
+            import node_first_release_lineage as release_lineage
+            monkeypatch.setattr(release_lineage, "TRUST", tmp_path)
+            scope = original["tenant"] + "/" + original["epoch"]
+            assert release_lineage.admitted_tip(conn, root, scope) == (
+                last["operation"], digest(signed(last)[0]), original["batch"],
+                [digest(signed(one)[0]), digest(signed(last)[0])])
+            with pytest.raises(ValueError, match="original backup admission missing"):
+                release_lineage.admitted_tip(conn, root, str(uuid4()) + "/" + original["epoch"])
 
 
 def verify_tip(conn,doc,state,devices):
