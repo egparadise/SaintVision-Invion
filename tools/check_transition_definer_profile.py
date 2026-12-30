@@ -8,8 +8,12 @@ installed. Everything else passes through as reported. Nothing is excluded from 
 
 The profile pins, per function: signature, owner, ``proconfig`` (search_path), the complete
 EXECUTE ACL including the owner's own entry, and the sha256 of ``pg_get_functiondef``. It
-also pins the owner role's attributes and missing write rights, the trigger bindings, and the
-invoker routines the definer bodies call. Any difference fails. On an installed ledger a
+also pins, per owner role, its attributes and the exact write rights it holds in the ledger
+and application schemas (none for the registration reader; the reviewed few for the
+withdrawal guard and the kill proof owners), the trigger bindings with their column lists,
+and the invoker routines the definer bodies call. ACL entries for the transition operator
+(``@operator``, the ledger owner login the installer was given) need ``--operator-role``;
+without it those routines fail as ``transition_operator_unknown``. Any difference fails. On an installed ledger a
 draft profile (unpinned digests) never passes. On a database without the ledger no transition
 routine may exist, so the result is the full audit plus that refusal.
 
@@ -21,7 +25,7 @@ The full audit and the profile observation use two read-only snapshots. A routin
 differs between them (digest, owner or non-owner EXECUTE grantees) fails as
 ``transition_observation_changed``.
 
-Usage: INV_AUDIT_DSN=... python tools/check_transition_definer_profile.py --json
+Usage: INV_AUDIT_DSN=... INV_TRANSITION_OPERATOR=... python tools/check_transition_definer_profile.py --json
 Exit 0: matches both policies; 1: review required; 2: observation unavailable.
 """
 
@@ -77,27 +81,49 @@ TRIGGER_QUERY = """
 SELECT c.relnamespace::regnamespace::text||'.'||c.relname AS relation, t.tgname AS trigger,
        n.nspname||'.'||p.proname||'('||pg_catalog.oidvectortypes(p.proargtypes)||')' AS function,
        t.tgenabled AS enabled, t.tgtype::int AS tgtype, t.tgqual IS NULL AS unconditional,
-       t.tgattr::text AS columns
+       coalesce((SELECT string_agg(a.attname::text, ',' ORDER BY a.attnum) FROM pg_catalog.pg_attribute a
+                 WHERE a.attrelid=c.oid AND a.attnum = ANY(t.tgattr::int2[])), '') AS columns
 FROM pg_catalog.pg_trigger t
 JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid
 JOIN pg_catalog.pg_proc p ON p.oid=t.tgfoid
 JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
 WHERE NOT t.tgisinternal AND n.nspname=%(schema)s
 """
+DATABASE_QUERY = "SELECT oid FROM pg_catalog.pg_database WHERE datname=pg_catalog.current_database()"
+# Every write right the role holds (directly or through PUBLIC) in the listed schemas, one
+# string each: table-level, column-level where the table-level right is absent, sequence
+# USAGE/UPDATE (nextval/setval) and schema CREATE.
 OWNER_QUERY = """
 SELECT r.rolname, r.rolcanlogin, r.rolsuper, r.rolinherit, r.rolcreaterole, r.rolcreatedb,
        r.rolreplication, r.rolbypassrls, r.rolconfig IS NULL AS no_config,
        NOT EXISTS (SELECT FROM pg_catalog.pg_auth_members m WHERE m.member=r.oid OR m.roleid=r.oid)
            AS no_membership,
-       NOT EXISTS (
-           SELECT FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-           WHERE n.nspname = ANY(%(write_schemas)s) AND c.relkind IN ('r','p')
-             AND (pg_catalog.has_table_privilege(r.oid,c.oid,'DELETE,TRUNCATE,TRIGGER')
-                  OR pg_catalog.has_any_column_privilege(r.oid,c.oid,'INSERT,UPDATE,REFERENCES'))
-       ) AND NOT EXISTS (
-           SELECT FROM pg_catalog.pg_namespace n WHERE n.nspname = ANY(%(write_schemas)s)
-             AND pg_catalog.has_schema_privilege(r.oid,n.oid,'CREATE')
-       ) AS no_write
+       ARRAY(
+           SELECT w FROM (
+               SELECT n.nspname||'.'||c.relname||':'||p AS w
+               FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+               CROSS JOIN unnest(ARRAY['INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER']) p
+               WHERE n.nspname = ANY(%(write_schemas)s) AND c.relkind IN ('r','p','v','f')
+                 AND pg_catalog.has_table_privilege(r.oid,c.oid,p)
+               UNION ALL
+               SELECT n.nspname||'.'||c.relname||'('||a.attname||'):'||p
+               FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+               JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
+               CROSS JOIN unnest(ARRAY['INSERT','UPDATE','REFERENCES']) p
+               WHERE n.nspname = ANY(%(write_schemas)s) AND c.relkind IN ('r','p','v','f')
+                 AND NOT pg_catalog.has_table_privilege(r.oid,c.oid,p)
+                 AND pg_catalog.has_column_privilege(r.oid,c.oid,a.attnum,p)
+               UNION ALL
+               SELECT n.nspname||'.'||c.relname||':'||p
+               FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+               CROSS JOIN unnest(ARRAY['USAGE','UPDATE']) p
+               WHERE n.nspname = ANY(%(write_schemas)s) AND c.relkind='S'
+                 AND pg_catalog.has_sequence_privilege(r.oid,c.oid,p)
+               UNION ALL
+               SELECT n.nspname||':CREATE' FROM pg_catalog.pg_namespace n
+               WHERE n.nspname = ANY(%(write_schemas)s) AND pg_catalog.has_schema_privilege(r.oid,n.oid,'CREATE')
+           ) writes ORDER BY w
+       ) AS writes
 FROM pg_catalog.pg_roles r WHERE r.rolname=%(role)s
 """
 
@@ -109,10 +135,26 @@ def load_profile(path: Path = PROFILE_PATH) -> dict:
         or value.get("status") not in {"draft", "pinned"}
         or not value.get("functions")
         or not isinstance(value.get("installationMarker"), dict)
-        or not isinstance(value.get("functionOwner"), dict)
+        or not isinstance(value.get("functionOwners"), dict)
+        or not value["functionOwners"]
     ):
         raise ValueError("Transition definer profile is unavailable")
+    owners = value["functionOwners"]
+    for owner in owners.values():
+        if (
+            not isinstance(owner.get("role") or owner.get("roleTemplate"), str)
+            or not isinstance(owner.get("attributes"), dict)
+            or not isinstance(owner.get("noWriteSchemas"), list)
+            or not isinstance(owner.get("allowedWrites"), list)
+        ):
+            raise ValueError("Transition definer profile owner is malformed")
     groups = value.get("retirableGroups", {})
+    for spec in value["functions"].values():
+        if spec.get("owner") not in owners:
+            raise ValueError("Transition definer profile owner is unknown")
+    for spec in value.get("callees", {}).values():
+        if spec.get("owner") not in owners and spec.get("owner") != "@schemaOwner":
+            raise ValueError("Transition definer profile owner is unknown")
     for spec in [*value["functions"].values(), *value.get("callees", {}).values()]:
         if not isinstance(spec.get("acl"), list) or not isinstance(spec.get("config"), list):
             raise ValueError("Transition definer profile entry is malformed")
@@ -136,15 +178,27 @@ def trigger_type(tgtype: int) -> str:
     return f"{timing} {' OR '.join(events)} FOR EACH {'ROW' if tgtype & 1 else 'STATEMENT'}"
 
 
-def _owner_name(placeholder: str, owner: str, schema_owner: str | None) -> str:
-    return {"@owner": owner, "@schemaOwner": schema_owner}.get(placeholder, placeholder)
+def _owner_name(placeholder: str, owner: str, schema_owner: str | None, operator: str | None = None) -> str:
+    return {"@owner": owner, "@schemaOwner": schema_owner, "@operator": operator}.get(placeholder, placeholder)
 
 
-def _expected_acl(spec: dict, owner: str, schema_owner: str | None) -> list:
+def owner_role(profile: dict, key: str, database_oid: int | None) -> str | None:
+    """The concrete role name of a profile owner key (role templates name the database OID)."""
+    spec = profile["functionOwners"][key]
+    if "role" in spec:
+        return spec["role"]
+    return None if database_oid is None else spec["roleTemplate"].format(databaseOid=database_oid)
+
+
+def _uses_operator(spec: dict) -> bool:
+    return any("@operator" in (entry["grantee"], entry["grantor"]) for entry in spec["acl"])
+
+
+def _expected_acl(spec: dict, owner: str, schema_owner: str | None, operator: str | None = None) -> list:
     return sorted(
         (
-            _owner_name(entry["grantee"], owner, schema_owner),
-            _owner_name(entry["grantor"], owner, schema_owner),
+            _owner_name(entry["grantee"], owner, schema_owner, operator),
+            _owner_name(entry["grantor"], owner, schema_owner, operator),
             entry["privilege"],
             bool(entry["grantable"]),
         )
@@ -160,7 +214,8 @@ def _digest(row: dict) -> str:
     return hashlib.sha256(row["definition"].encode("utf-8")).hexdigest()
 
 
-def _compare(spec: dict, row: dict, owner: str, schema_owner: str | None, definer: bool) -> list[str]:
+def _compare(spec: dict, row: dict, owner: str, schema_owner: str | None, definer: bool,
+             operator: str | None = None) -> list[str]:
     problems = []
     pinned = spec.get("definitionSHA256")
     if not isinstance(pinned, str) or not SHA256_RE.fullmatch(pinned):
@@ -173,7 +228,9 @@ def _compare(spec: dict, row: dict, owner: str, schema_owner: str | None, define
         problems.append("transition_owner_differs")
     if list(row["config"]) != spec["config"]:
         problems.append("transition_search_path_differs")
-    if _observed_acl(row) != _expected_acl(spec, owner, schema_owner):
+    if _uses_operator(spec) and not operator:
+        problems.append("transition_operator_unknown")
+    elif _observed_acl(row) != _expected_acl(spec, owner, schema_owner, operator):
         problems.append("execute_grants_differ_from_policy")
     return problems
 
@@ -184,7 +241,6 @@ def observe(dsn: str, profile: dict) -> dict:
     from psycopg.rows import dict_row
 
     marker = profile["installationMarker"]
-    owner = profile["functionOwner"]
     with psycopg.connect(dsn, row_factory=dict_row, connect_timeout=5) as conn:
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         conn.execute("SET LOCAL search_path=pg_catalog")
@@ -195,16 +251,20 @@ def observe(dsn: str, profile: dict) -> dict:
         functions = {r["signature"]: r for r in conn.execute(FUNCTION_QUERY, marker).fetchall()}
         triggers = [{**t, "type": trigger_type(t["tgtype"])}
                     for t in conn.execute(TRIGGER_QUERY, marker).fetchall()]
-        role = conn.execute(
-            OWNER_QUERY, {"role": owner["role"], "write_schemas": owner["noWriteSchemas"]}
-        ).fetchone()
-    return {"state": state, "functions": functions, "triggers": triggers, "owner": role}
+        database_oid = conn.execute(DATABASE_QUERY).fetchone()["oid"]
+        owners = {}
+        for key, spec in profile["functionOwners"].items():
+            owners[key] = conn.execute(OWNER_QUERY, {
+                "role": owner_role(profile, key, database_oid), "write_schemas": spec["noWriteSchemas"],
+            }).fetchone()
+    return {"state": state, "functions": functions, "triggers": triggers, "owners": owners,
+            "database_oid": database_oid}
 
 
-def evaluate(full: list[dict], seen: dict, profile: dict) -> list[dict]:
+def evaluate(full: list[dict], seen: dict, profile: dict, operator: str | None = None) -> list[dict]:
     """Combine the unchanged full audit with the profile observation."""
     schema = profile["installationMarker"]["schema"]
-    owner = profile["functionOwner"]["role"]
+    database_oid = seen.get("database_oid")
     expected = profile["functions"]
     groups = profile.get("retirableGroups", {})
     state = seen["state"]
@@ -237,7 +297,9 @@ def evaluate(full: list[dict], seen: dict, profile: dict) -> list[dict]:
             if row is None:
                 problems.append("transition_observation_changed")
             else:
-                found = _compare(expected[signature], row, owner, schema_owner, True)
+                spec = expected[signature]
+                found = _compare(spec, row, owner_role(profile, spec["owner"], database_oid),
+                                 schema_owner, True, operator)
                 grantees = sorted(g["role"] for g in finding.get("executeGrants", []))
                 if (
                     finding.get("definitionSHA256") != _digest(row)
@@ -278,15 +340,16 @@ def evaluate(full: list[dict], seen: dict, profile: dict) -> list[dict]:
 
     for signature, spec in profile.get("callees", {}).items():
         row = rows.get(signature)
-        callee_owner = _owner_name(spec["owner"], owner, schema_owner)
+        callee_owner = (schema_owner if spec["owner"] == "@schemaOwner"
+                        else owner_role(profile, spec["owner"], database_oid))
         problems = (["transition_callee_missing"] if row is None
-                    else _compare(spec, row, callee_owner, schema_owner, False))
+                    else _compare(spec, row, callee_owner, schema_owner, False, operator))
         if row is not None and not problems and profile["status"] != "pinned":
             problems.append("transition_profile_not_pinned")
         findings.append({"function": signature, "policyKind": "transition-callee", "problems": problems})
 
     expected_bindings = {
-        (b["relation"], b["trigger"], b["function"], b["type"], True, "")
+        (b["relation"], b["trigger"], b["function"], b["type"], True, ",".join(b.get("columns", [])))
         for b in profile["triggerBindings"]
         if expected.get(b["function"], {}).get("group") not in retired
     }
@@ -303,38 +366,43 @@ def evaluate(full: list[dict], seen: dict, profile: dict) -> list[dict]:
         + (["transition_trigger_disabled"] if disabled else []),
     })
 
-    role = seen["owner"]
-    attributes = profile["functionOwner"]["attributes"]
-    owner_problems = []
-    if role is None:
-        owner_problems.append("transition_owner_role_missing")
-    else:
-        if any(role[key] is not value for key, value in attributes.items()):
-            owner_problems.append("transition_owner_attributes_differ")
-        if not (role["no_config"] and role["no_membership"]):
-            owner_problems.append("transition_owner_attributes_differ")
-        if not role["no_write"]:
-            owner_problems.append("transition_owner_can_write")
-    findings.append({"function": "<transition function owner>", "problems": sorted(set(owner_problems))})
+    for key, spec in profile["functionOwners"].items():
+        role = seen["owners"].get(key)
+        owner_problems = []
+        if role is None:
+            owner_problems.append("transition_owner_role_missing")
+        else:
+            if any(role[name] is not value for name, value in spec["attributes"].items()):
+                owner_problems.append("transition_owner_attributes_differ")
+            if not (role["no_config"] and role["no_membership"]):
+                owner_problems.append("transition_owner_attributes_differ")
+            writes, allowed = set(role["writes"]), set(spec["allowedWrites"])
+            if writes - allowed:
+                owner_problems.append("transition_owner_can_write")
+            if allowed - writes:
+                owner_problems.append("transition_owner_writes_missing")
+        findings.append({"function": f"<transition function owner {key}>", "problems": sorted(set(owner_problems))})
     return findings
 
 
-def audit(dsn: str, profile: dict | None = None) -> list[dict]:
+def audit(dsn: str, profile: dict | None = None, operator: str | None = None) -> list[dict]:
     profile = profile or load_profile()
     full = full_audit.audit(dsn)
-    return evaluate(full, observe(dsn, profile), profile)
+    return evaluate(full, observe(dsn, profile), profile, operator)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dsn", default=os.getenv("INV_AUDIT_DSN"),
                         help="prefer INV_AUDIT_DSN to command-line secrets")
+    parser.add_argument("--operator-role", default=os.getenv("INV_TRANSITION_OPERATOR"),
+                        help="the ledger owner login the installer granted withdrawal_now and approved_kill to")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
     try:
         if not args.dsn:
             raise ValueError("Missing audit connection")
-        findings = audit(args.dsn)
+        findings = audit(args.dsn, operator=args.operator_role)
     except Exception:
         # Same redaction rule as the full audit: never print driver text or a partial pass.
         value = {"status": "unavailable", "error": "catalog_observation_failed", "unsafe": None}

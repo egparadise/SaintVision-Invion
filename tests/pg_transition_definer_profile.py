@@ -24,8 +24,10 @@ import check_transition_definer_profile as tool  # noqa: E402
 from pg_full_schema import upgrade  # noqa: E402
 
 PROFILE = tool.load_profile()
-READER = PROFILE["functionOwner"]["role"]
+READER = PROFILE["functionOwners"]["registrationReader"]["role"]
+WITHDRAWAL = PROFILE["functionOwners"]["withdrawalGuard"]["role"]
 TARGET = "sv_transition.guard_truncate()"
+OPERATOR = {}
 
 
 @pytest.fixture(scope="module")
@@ -41,10 +43,14 @@ def database():
             provision.execute(sql.SQL("CREATE ROLE {} NOLOGIN NOINHERIT").format(sql.Identifier(ledger_owner)))
             provision.execute(sql.SQL("GRANT CREATE ON DATABASE {} TO {}").format(
                 sql.Identifier(name), sql.Identifier(ledger_owner)))
-            yield {"dsn": dsn, "ledger_owner": ledger_owner}
+            OPERATOR["role"] = ledger_owner
+            oid = scalar(admin, "SELECT oid FROM pg_database WHERE datname=%s", (name,))
+            yield {"dsn": dsn, "ledger_owner": ledger_owner, "kill_owner": f"sv_kill_proof_{oid}"}
         finally:
             provision.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(name)))
             provision.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(ledger_owner)))
+            provision.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(f"sv_kill_proof_{oid}")))
+            OPERATOR.clear()
 
 
 def execute(dsn, statement, params=None):
@@ -70,8 +76,17 @@ def pinned_from(dsn):
     return profile
 
 
-def problems(dsn, profile):
-    return {f["function"]: f["problems"] for f in tool.audit(dsn, profile) if f["problems"]}
+def draft(profile):
+    value = copy.deepcopy(profile)
+    for spec in [*value["functions"].values(), *value["callees"].values()]:
+        spec["definitionSHA256"] = None
+    value["status"] = "draft"
+    return value
+
+
+def problems(dsn, profile, operator=True):
+    operator = OPERATOR.get("role") if operator is True else operator
+    return {f["function"]: f["problems"] for f in tool.audit(dsn, profile, operator) if f["problems"]}
 
 
 @contextmanager
@@ -110,7 +125,7 @@ def test_2_draft_profile_fails_closed_on_the_installed_ledger(database):
 
     with psycopg.connect(database["dsn"], autocommit=True) as conn:
         install(conn, database["ledger_owner"])
-    found = problems(database["dsn"], PROFILE)
+    found = problems(database["dsn"], draft(PROFILE))
     for signature in PROFILE["functions"]:
         assert found[signature] == ["transition_definition_not_pinned"], signature
     # Printed for the reviewer who pins the final profile; not read back by any test.
@@ -118,10 +133,19 @@ def test_2_draft_profile_fails_closed_on_the_installed_ledger(database):
                      indent=1))
 
 
-def test_3_exact_installation_passes_with_pinned_digests(database):
-    profile = pinned_from(database["dsn"])
-    assert problems(database["dsn"], profile) == {}
-    assert tool.load_profile()["status"] == "draft"
+def test_3_exact_installation_passes_the_committed_pinned_profile(database):
+    assert PROFILE["status"] == "pinned"
+    assert problems(database["dsn"], PROFILE) == {}
+    assert pinned_from(database["dsn"]) == PROFILE
+
+
+def test_3b_operator_grants_need_the_operator(database):
+    found = problems(database["dsn"], PROFILE, operator=None)
+    assert found == {"sv_transition.approved_kill(uuid, uuid)": ["transition_operator_unknown"],
+                     "sv_transition.withdrawal_now()": ["transition_operator_unknown"]}
+    found = problems(database["dsn"], PROFILE, operator=READER)
+    assert found == {"sv_transition.approved_kill(uuid, uuid)": ["execute_grants_differ_from_policy"],
+                     "sv_transition.withdrawal_now()": ["execute_grants_differ_from_policy"]}
 
 
 @pytest.mark.parametrize(
@@ -143,9 +167,9 @@ def test_3_exact_installation_passes_with_pinned_digests(database):
          "DROP TRIGGER fixture_extra ON inv.runs",
          "<transition trigger bindings>", "transition_trigger_bindings_differ"),
         (f"ALTER ROLE {READER} BYPASSRLS", f"ALTER ROLE {READER} NOBYPASSRLS",
-         "<transition function owner>", "transition_owner_attributes_differ"),
+         "<transition function owner registrationReader>", "transition_owner_attributes_differ"),
         (f"GRANT INSERT ON inv.runs TO {READER}", f"REVOKE INSERT ON inv.runs FROM {READER}",
-         "<transition function owner>", "transition_owner_can_write"),
+         "<transition function owner registrationReader>", "transition_owner_can_write"),
         ("CREATE FUNCTION sv_transition.fixture_extra() RETURNS void LANGUAGE sql SECURITY DEFINER "
          "SET search_path=pg_catalog AS 'SELECT'", "DROP FUNCTION sv_transition.fixture_extra()",
          "sv_transition.fixture_extra()", "unrecognized_privileged_function"),
@@ -162,14 +186,56 @@ def test_3_exact_installation_passes_with_pinned_digests(database):
         ("CREATE OR REPLACE FUNCTION sv_transition.resume_device_lock(t uuid, n text) RETURNS void "
          "LANGUAGE sql VOLATILE SET search_path=pg_catalog AS 'SELECT'", None,
          "sv_transition.resume_device_lock(uuid, text)", "definition_differs_from_policy"),
+        (f"GRANT INSERT ON inv.runs TO {WITHDRAWAL}", f"REVOKE INSERT ON inv.runs FROM {WITHDRAWAL}",
+         "<transition function owner withdrawalGuard>", "transition_owner_can_write"),
+        (f"GRANT UPDATE(authorization_id) ON sv_transition.withdrawal_releases TO {WITHDRAWAL}",
+         f"REVOKE UPDATE(authorization_id) ON sv_transition.withdrawal_releases FROM {WITHDRAWAL}",
+         "<transition function owner withdrawalGuard>", "transition_owner_can_write"),
+        (f"GRANT USAGE ON SEQUENCE sv_transition.withdrawal_clock_us TO {READER}",
+         f"REVOKE USAGE ON SEQUENCE sv_transition.withdrawal_clock_us FROM {READER}",
+         "<transition function owner registrationReader>", "transition_owner_can_write"),
+        (f"REVOKE UPDATE(used_by) ON sv_transition.withdrawal_releases FROM {WITHDRAWAL}",
+         f"GRANT UPDATE(used_by) ON sv_transition.withdrawal_releases TO {WITHDRAWAL}",
+         "<transition function owner withdrawalGuard>", "transition_owner_writes_missing"),
+        ("GRANT UPDATE(version) ON inv.tenant_controls TO {kill_owner}",
+         "REVOKE UPDATE(version) ON inv.tenant_controls FROM {kill_owner}",
+         "<transition function owner killProof>", "transition_owner_can_write"),
+        ("ALTER ROLE {kill_owner} LOGIN", "ALTER ROLE {kill_owner} NOLOGIN",
+         "<transition function owner killProof>", "transition_owner_attributes_differ"),
+        (f"ALTER FUNCTION sv_transition.approved_kill(uuid,uuid) OWNER TO {WITHDRAWAL}",
+         "ALTER FUNCTION sv_transition.approved_kill(uuid,uuid) OWNER TO {kill_owner}",
+         "sv_transition.approved_kill(uuid, uuid)", "transition_owner_differs"),
+        ("REVOKE EXECUTE ON FUNCTION sv_transition.withdrawal_now() FROM {ledger_owner}",
+         "GRANT EXECUTE ON FUNCTION sv_transition.withdrawal_now() TO {ledger_owner}",
+         "sv_transition.withdrawal_now()", "execute_grants_differ_from_policy"),
+        ("GRANT EXECUTE ON FUNCTION sv_transition.check_withdrawal_clear(uuid,bigint) TO {ledger_owner}",
+         "REVOKE EXECUTE ON FUNCTION sv_transition.check_withdrawal_clear(uuid,bigint) FROM {ledger_owner}",
+         "sv_transition.check_withdrawal_clear(uuid, bigint)", "execute_grants_differ_from_policy"),
+        ("ALTER FUNCTION sv_transition.withdrawal_guard() SET search_path=pg_catalog",
+         "ALTER FUNCTION sv_transition.withdrawal_guard() SET search_path=pg_catalog,pg_temp",
+         "sv_transition.withdrawal_guard()", "transition_search_path_differs"),
+        ("ALTER TABLE sv_transition.membership_withdrawals DISABLE TRIGGER withdrawal_unlink",
+         "ALTER TABLE sv_transition.membership_withdrawals ENABLE TRIGGER withdrawal_unlink",
+         "<transition trigger bindings>", "transition_trigger_disabled"),
+        ("DROP TRIGGER withdrawal_clear ON inv.tenant_controls; CREATE TRIGGER withdrawal_clear "
+         "BEFORE UPDATE ON inv.tenant_controls FOR EACH ROW EXECUTE FUNCTION sv_transition.withdrawal_guard()",
+         "DROP TRIGGER withdrawal_clear ON inv.tenant_controls; CREATE TRIGGER withdrawal_clear "
+         "BEFORE UPDATE OF kill_switch ON inv.tenant_controls FOR EACH ROW "
+         "EXECUTE FUNCTION sv_transition.withdrawal_guard()",
+         "<transition trigger bindings>", "transition_trigger_bindings_differ"),
+        ("DROP TRIGGER withdrawal_stop ON inv.node_stop_receipts",
+         "CREATE TRIGGER withdrawal_stop BEFORE INSERT ON inv.node_stop_receipts FOR EACH ROW "
+         "EXECUTE FUNCTION sv_transition.withdrawn_command_guard()",
+         "<transition trigger bindings>", "transition_trigger_bindings_differ"),
     ],
 )
 def test_4_each_change_fails_and_its_undo_passes(database, change, undo, where, expected):
     dsn = database["dsn"]
     profile = pinned_from(dsn)
-    change = change.replace("{ledger_owner}", '"' + database["ledger_owner"] + '"')
-    if undo is not None:
-        undo = undo.replace("{ledger_owner}", '"' + database["ledger_owner"] + '"')
+    for name in ("ledger_owner", "kill_owner"):
+        change = change.replace("{" + name + "}", '"' + database[name] + '"')
+        if undo is not None:
+            undo = undo.replace("{" + name + "}", '"' + database[name] + '"')
     if undo is None:
         name = where.replace(", ", ",")
         undo = scalar(dsn, "SELECT pg_get_functiondef(to_regprocedure(%s))", (name,))

@@ -24,11 +24,14 @@ SPEC = importlib.util.spec_from_file_location(
 tool = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(tool)
 PROFILE = tool.load_profile()
-READER = PROFILE["functionOwner"]["role"]
+READER = PROFILE["functionOwners"]["registrationReader"]["role"]
 DBA = "fixture_dba"
+OPERATOR = "fixture_operator"
+DATABASE_OID = 16384
 FUNCTION_RE = re.compile(
-    r"CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+([\w.]+)\s*\(([^)]*)\)(.*?)\bAS\s+\$\$", re.I | re.S
+    r"CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+([\w.]+)\s*\(([^)]*)\)(.*?)\bAS\s+\$\w*\$", re.I | re.S
 )
+INSTALLER = " ".join((ROOT / "tools/install_transition_guards.py").read_text(encoding="utf-8").split())
 
 
 def sql_text(name):
@@ -45,10 +48,11 @@ def declared_functions():
         for match in FUNCTION_RE.finditer(sql_text(name)):
             args = ", ".join(a.split()[-1] for a in match.group(2).split(",") if a.strip())
             header = " ".join(match.group(3).split())
-            config = re.search(r"SET search_path\s*=\s*(\w+)", header)
+            config = re.search(r"SET search_path\s*=\s*(\w+(?:\s*,\s*\w+)*)", header)
+            path = ", ".join(part.strip() for part in config.group(1).split(",")) if config else None
             found[f"{match.group(1)}({args})"] = {
                 "definer": "SECURITY DEFINER" in header.upper(),
-                "config": [f"search_path={config.group(1)}"] if config else [],
+                "config": [f"search_path={path}"] if config else [],
                 "file": name,
             }
     return found
@@ -65,22 +69,27 @@ def test_profile_binds_the_installer_pins_and_the_committed_bytes():
 def test_profile_lists_exactly_the_declared_definers_with_their_search_path():
     declared = declared_functions()
     definers = {sig for sig, spec in declared.items() if spec["definer"]}
-    assert definers == set(PROFILE["functions"]) and len(definers) == 6
+    assert definers == set(PROFILE["functions"]) and len(definers) == 11
     for signature, spec in PROFILE["functions"].items():
-        assert spec["config"] == declared[signature]["config"] == ["search_path=pg_catalog"], signature
+        assert spec["config"] == declared[signature]["config"], signature
+        assert spec["config"][0] in {"search_path=pg_catalog", "search_path=pg_catalog, pg_temp"}, signature
         assert spec["definerReason"].strip()
     for signature, spec in PROFILE["callees"].items():
         assert declared[signature]["definer"] is False
         assert spec["config"] == declared[signature]["config"]
 
 
+def owned_by(key):
+    return [s for s, c in [*PROFILE["functions"].items(), *PROFILE["callees"].items()] if c["owner"] == key]
+
+
 def test_profile_owner_and_grants_match_the_privilege_sql():
     text = " ".join(sql_text("resume_guard_privileges.sql").split())
-    owned = [*PROFILE["functions"], *(s for s, c in PROFILE["callees"].items() if c["owner"] == "@owner")]
-    for signature in owned:
+    for signature in owned_by("registrationReader"):
         name, args = signature[:-1].split("(")
         compact = args.replace(" ", "")
         assert f"ALTER FUNCTION {name}({compact}) OWNER TO {READER};" in text, signature
+    owned = [*PROFILE["functions"], *owned_by("registrationReader")]
     revoked = " ".join(sql_text(n) for n in pinned_files())
     revoked = " ".join(revoked.split()).replace(", ", ",")
     for signature in owned:
@@ -90,24 +99,59 @@ def test_profile_owner_and_grants_match_the_privilege_sql():
     assert f"GRANT EXECUTE ON FUNCTION sv_transition.resume_device_lock(uuid,text) TO {READER};" in revoked
 
 
+def test_installer_owners_operator_grants_and_owner_writes_match_the_profile():
+    import install_transition_guards as installer
+
+    owners = PROFILE["functionOwners"]
+    assert owners["withdrawalGuard"]["role"] == installer.WITHDRAWAL_OWNER
+    assert owners["killProof"]["roleTemplate"] == "sv_kill_proof_{databaseOid}"
+    assert 'sql.Identifier(f"sv_kill_proof_{oid}")' in INSTALLER
+    loop = re.search(r'for function in \(("[^)]*\)",?\s*)+\):', INSTALLER)
+    installed = set(re.findall(r'"([\w]+\([^)]*\))"', loop.group(0)))
+    assert {"sv_transition." + f for f in installed} == {
+        s.replace(", ", ",") for s in owned_by("withdrawalGuard")}
+    assert ("ALTER FUNCTION sv_transition.approved_kill(uuid,uuid) OWNER TO {}" in INSTALLER
+            and owned_by("killProof") == ["sv_transition.approved_kill(uuid, uuid)"])
+    # The operator (the installer's ledger owner login) executes exactly these two routines.
+    granted = set(re.findall(r"GRANT EXECUTE ON FUNCTION (sv_transition\.\w+\([^)]*\)) TO \{\}", INSTALLER))
+    uses = {s.replace(", ", ",") for s, c in PROFILE["functions"].items() if tool._uses_operator(c)}
+    assert granted == uses == {"sv_transition.approved_kill(uuid,uuid)", "sv_transition.withdrawal_now()"}
+    for grant in ("GRANT UPDATE(used_by) ON sv_transition.withdrawal_releases TO {}",
+                  "GRANT SELECT,UPDATE ON SEQUENCE sv_transition.withdrawal_clock_us TO {}",
+                  "GRANT SELECT(tenant_id,node_id,enabled),UPDATE(enabled) ON inv.project_nodes TO {}",
+                  "GRANT UPDATE(updated_at) ON inv.tenant_controls TO {}"):
+        assert grant in INSTALLER, grant
+    assert owners["withdrawalGuard"]["allowedWrites"] == [
+        "inv.project_nodes(enabled):UPDATE", "sv_transition.withdrawal_clock_us:UPDATE",
+        "sv_transition.withdrawal_releases(used_by):UPDATE"]
+    assert owners["killProof"]["allowedWrites"] == ["inv.tenant_controls(updated_at):UPDATE"]
+    assert owners["registrationReader"]["allowedWrites"] == []
+
+
 def test_trigger_bindings_match_the_sql():
     expected = set()
     for name in pinned_files():
         text = " ".join(sql_text(name).split())
-        for trigger, timing, events, relation, level, function in re.findall(
-            r"CREATE (?:OR REPLACE )?TRIGGER (\w+) (BEFORE|AFTER) ([A-Z ]+?) ON ([\w.]+) FOR EACH (ROW|STATEMENT) "
-            r"EXECUTE FUNCTION ([\w.]+)\(\)", text
+        for trigger, timing, events, columns, relation, level, function in re.findall(
+            r"CREATE (?:OR REPLACE )?TRIGGER (\w+) (BEFORE|AFTER) ([A-Z ]+?)(?: OF ([\w, ]+?))? ON ([\w.]+) "
+            r"FOR EACH (ROW|STATEMENT) EXECUTE FUNCTION ([\w.]+)\(\)", text
         ):
-            expected.add((relation, trigger, function + "()", f"{timing} {events} FOR EACH {level}"))
+            expected.add((relation, trigger, function + "()", f"{timing} {events} FOR EACH {level}",
+                          ",".join(c.strip() for c in columns.split(",")) if columns else ""))
         loop = re.search(r"FOREACH rel IN ARRAY ARRAY\[(.*?)\]", text)
         if loop:
             kind = re.search(r"TRIGGER preserve_unlinked_row (BEFORE) ([A-Z ]+?) ON %s ' 'FOR EACH (ROW) ", text)
             for relation in re.findall(r"'([\w.]+)'::regclass", loop.group(1)):
                 expected.add((relation, "preserve_unlinked_row", "sv_transition.preserve_unlinked()",
-                              f"{kind.group(1)} {kind.group(2)} FOR EACH {kind.group(3)}"))
+                              f"{kind.group(1)} {kind.group(2)} FOR EACH {kind.group(3)}", ""))
     expected = {b for b in expected if b[2] in PROFILE["functions"]}
-    observed = {(b["relation"], b["trigger"], b["function"], b["type"]) for b in PROFILE["triggerBindings"]}
-    assert observed == expected and len(observed) == 16
+    observed = {(b["relation"], b["trigger"], b["function"], b["type"], ",".join(b.get("columns", [])))
+                for b in PROFILE["triggerBindings"]}
+    assert observed == expected and len(observed) == 29
+    # withdrawal_unlink is not in the installer's clash list (it is on a ledger table the same
+    # transaction creates), so only this profile pins that binding.
+    assert ("sv_transition.membership_withdrawals", "withdrawal_unlink", "sv_transition.withdrawal_guard()",
+            "AFTER INSERT FOR EACH ROW", "") in observed
 
 
 def test_retirable_group_is_exactly_what_uninstall_drops():
@@ -136,56 +180,65 @@ def definition(signature):
 def acl_rows(spec, owner, schema_owner=DBA):
     return [
         {"grantee": g, "grantor": r, "privilege": p, "grantable": a}
-        for g, r, p, a in tool._expected_acl(spec, owner, schema_owner)
+        for g, r, p, a in tool._expected_acl(spec, owner, schema_owner, OPERATOR)
     ]
+
+
+def role_of(profile, key):
+    return DBA if key == "@schemaOwner" else tool.owner_role(profile, key, DATABASE_OID)
 
 
 def world(pinned=True):
     profile = copy.deepcopy(PROFILE)
     rows, full = {}, []
     for signature, spec in profile["functions"].items():
-        row = {"signature": signature, "definer": True, "owner": READER, "config": list(spec["config"]),
-               "definition": definition(signature), "acl": acl_rows(spec, READER)}
+        owner = role_of(profile, spec["owner"])
+        row = {"signature": signature, "definer": True, "owner": owner, "config": list(spec["config"]),
+               "definition": definition(signature), "acl": acl_rows(spec, owner)}
         rows[signature] = row
-        full.append({"function": signature, "owner": READER, "definitionSHA256": tool._digest(row),
-                     "executeGrants": [], "policyKind": None, "problems": [tool.UNRECOGNIZED]})
-        if pinned:
-            spec["definitionSHA256"] = tool._digest(row)
+        full.append({"function": signature, "owner": owner, "definitionSHA256": tool._digest(row),
+                     "executeGrants": [{"role": a["grantee"], "grantable": a["grantable"]}
+                                       for a in row["acl"] if a["grantee"] != owner],
+                     "policyKind": None, "problems": [tool.UNRECOGNIZED]})
+        spec["definitionSHA256"] = tool._digest(row) if pinned else None
     for signature, spec in profile["callees"].items():
-        owner = tool._owner_name(spec["owner"], READER, DBA)
+        owner = role_of(profile, spec["owner"])
         row = {"signature": signature, "definer": False, "owner": owner, "config": list(spec["config"]),
                "definition": "CREATE OR REPLACE FUNCTION " + signature + " -- invoker\n",
                "acl": acl_rows(spec, owner)}
         rows[signature] = row
-        if pinned:
-            spec["definitionSHA256"] = tool._digest(row)
-    if pinned:
-        profile["status"] = "pinned"
+        spec["definitionSHA256"] = tool._digest(row) if pinned else None
+    profile["status"] = "pinned" if pinned else "draft"
     full.append({"function": "public.subject_kernel_link(uuid, character)", "owner": "inv_owner",
                  "definitionSHA256": "0" * 64, "executeGrants": [{"role": "inv_app", "grantable": False}],
                  "policyKind": "tenant-bound", "problems": []})
-    triggers = [{**b, "enabled": "O", "unconditional": True, "columns": ""} for b in profile["triggerBindings"]]
+    triggers = [{**b, "enabled": "O", "unconditional": True, "columns": ",".join(b.get("columns", []))}
+                for b in profile["triggerBindings"]]
     triggers.append({"relation": "sv_transition.renewal_layouts", "trigger": "immutable_renewal_layouts",
                      "function": "sv_transition.keep_cancelled_attempt()", "enabled": "O",
                      "type": "BEFORE UPDATE OR DELETE OR TRUNCATE FOR EACH STATEMENT",
                      "unconditional": True, "columns": ""})
     seen = {
         "state": {"schema_present": True, "marker_present": True, "schema_owner": DBA, "owner_trusted": True},
-        "functions": rows, "triggers": triggers,
-        "owner": {**{k: v for k, v in profile["functionOwner"]["attributes"].items()},
-                  "no_config": True, "no_membership": True, "no_write": True},
+        "functions": rows, "triggers": triggers, "database_oid": DATABASE_OID,
+        "owners": {key: {**spec["attributes"], "rolname": role_of(profile, key), "no_config": True,
+                         "no_membership": True, "writes": list(spec["allowedWrites"])}
+                   for key, spec in profile["functionOwners"].items()},
     }
     return full, seen, profile
 
 
-def problems(full, seen, profile):
-    return {f["function"]: f["problems"] for f in tool.evaluate(full, seen, profile) if f["problems"]}
+def problems(full, seen, profile, operator=OPERATOR):
+    return {f["function"]: f["problems"] for f in tool.evaluate(full, seen, profile, operator) if f["problems"]}
 
 
 def test_complete_pinned_installation_passes_and_keeps_the_full_audit():
     full, seen, profile = world()
-    findings = tool.evaluate(full, seen, profile)
+    findings = tool.evaluate(full, seen, profile, OPERATOR)
     assert not [f for f in findings if f["problems"]]
+    assert problems(full, seen, profile, operator=None) == {
+        "sv_transition.approved_kill(uuid, uuid)": ["transition_operator_unknown"],
+        "sv_transition.withdrawal_now()": ["transition_operator_unknown"]}
     assert {f["function"] for f in findings} >= set(PROFILE["functions"]) | {"public.subject_kernel_link(uuid, character)"}
 
 
@@ -294,21 +347,68 @@ def test_trigger_bindings_and_enablement_are_pinned():
     assert problems(full, seen, profile)["<transition trigger bindings>"] == ["transition_trigger_disabled"]
 
 
+@pytest.mark.parametrize("key", ["registrationReader", "withdrawalGuard", "killProof"])
 @pytest.mark.parametrize(
     ("field", "value", "expected"),
     [
         ("rolcanlogin", True, "transition_owner_attributes_differ"),
         ("rolbypassrls", True, "transition_owner_attributes_differ"),
+        ("rolinherit", True, "transition_owner_attributes_differ"),
         ("no_membership", False, "transition_owner_attributes_differ"),
-        ("no_write", False, "transition_owner_can_write"),
+        ("no_config", False, "transition_owner_attributes_differ"),
+        ("writes", ["inv.runs:INSERT"], "transition_owner_can_write"),
+        ("writes", ["sv_transition:CREATE"], "transition_owner_can_write"),
     ],
 )
-def test_function_owner_role_is_pinned(field, value, expected):
+def test_each_function_owner_role_is_pinned(key, field, value, expected):
     full, seen, profile = world()
-    seen["owner"][field] = value
-    assert problems(full, seen, profile)["<transition function owner>"] == [expected]
-    seen["owner"] = None
-    assert problems(full, seen, profile)["<transition function owner>"] == ["transition_owner_role_missing"]
+    where = f"<transition function owner {key}>"
+    owner = seen["owners"][key]
+    owner[field] = owner[field] + value if field == "writes" else value
+    assert problems(full, seen, profile)[where] == [expected]
+    seen["owners"][key] = None
+    assert problems(full, seen, profile)[where] == ["transition_owner_role_missing"]
+
+
+@pytest.mark.parametrize("key", ["withdrawalGuard", "killProof"])
+def test_owner_writes_are_exact_both_ways(key):
+    full, seen, profile = world()
+    where = f"<transition function owner {key}>"
+    seen["owners"][key]["writes"] = seen["owners"][key]["writes"][1:]
+    assert problems(full, seen, profile)[where] == ["transition_owner_writes_missing"]
+    full, seen, profile = world()
+    seen["owners"][key]["writes"] = ["inv.tenant_controls:UPDATE"]
+    assert problems(full, seen, profile)[where] == ["transition_owner_can_write", "transition_owner_writes_missing"]
+
+
+def test_kill_proof_owner_is_the_role_of_this_database():
+    full, seen, profile = world()
+    target = "sv_transition.approved_kill(uuid, uuid)"
+    assert seen["functions"][target]["owner"] == f"sv_kill_proof_{DATABASE_OID}"
+    seen["database_oid"] = DATABASE_OID + 1
+    assert "transition_owner_differs" in problems(full, seen, profile)[target]
+
+
+@pytest.mark.parametrize("target", ["sv_transition.approved_kill(uuid, uuid)", "sv_transition.withdrawal_now()"])
+def test_operator_grant_is_exact_and_unknown_operator_fails(target):
+    full, seen, profile = world()
+    assert problems(full, seen, profile, operator=None)[target] == ["transition_operator_unknown"]
+    assert problems(full, seen, profile, operator="another_login")[target] == ["execute_grants_differ_from_policy"]
+    full, seen, profile = world()
+    row = seen["functions"][target]
+    row["acl"] = [a for a in row["acl"] if a["grantee"] != OPERATOR]
+    next(f for f in full if f["function"] == target)["executeGrants"] = []
+    assert problems(full, seen, profile)[target] == ["execute_grants_differ_from_policy"]
+
+
+def test_operator_cannot_execute_the_internal_withdrawal_routines():
+    for target in ("sv_transition.check_withdrawal_clear(uuid, bigint)", "sv_transition.withdrawal_guard()",
+                   "sv_transition.withdrawn_command_guard()"):
+        full, seen, profile = world()
+        row = seen["functions"][target]
+        row["acl"].append({"grantee": OPERATOR, "grantor": row["owner"], "privilege": "EXECUTE", "grantable": False})
+        next(f for f in full if f["function"] == target)["executeGrants"] = [{"role": OPERATOR, "grantable": False}]
+        assert problems(full, seen, profile)[target] == ["execute_grants_differ_from_policy"], target
 
 
 def test_callee_is_pinned():
@@ -365,7 +465,7 @@ def test_draft_profile_on_a_database_without_the_ledger_equals_the_full_audit():
     seen["functions"] = {}
     seen["triggers"] = []
     seen["state"] = {"schema_present": False, "marker_present": False, "schema_owner": None, "owner_trusted": False}
-    assert tool.evaluate(full, seen, profile) == full
+    assert tool.evaluate(full, seen, profile, OPERATOR) == full
 
 
 def test_probe_d_untrusted_schema_owner_resolves_nothing():
@@ -379,13 +479,17 @@ def test_probe_d_untrusted_schema_owner_resolves_nothing():
 
 
 @pytest.mark.parametrize(
-    ("field", "value"),
-    [("type", "AFTER INSERT OR UPDATE OR DELETE FOR EACH ROW"), ("type", "BEFORE INSERT FOR EACH ROW"),
-     ("unconditional", False), ("columns", "3")],
+    ("trigger", "field", "value"),
+    [("transition_guard_registration", "type", "AFTER INSERT OR UPDATE OR DELETE FOR EACH ROW"),
+     ("transition_guard_registration", "type", "BEFORE INSERT FOR EACH ROW"),
+     ("transition_guard_registration", "unconditional", False),
+     ("transition_guard_registration", "columns", "kill_switch"),
+     ("withdrawal_clear", "columns", ""), ("withdrawal_clear", "columns", "kill_switch,version"),
+     ("withdrawal_unlink", "type", "BEFORE INSERT FOR EACH ROW")],
 )
-def test_trigger_type_condition_and_columns_are_pinned(field, value):
+def test_trigger_type_condition_and_columns_are_pinned(trigger, field, value):
     full, seen, profile = world()
-    binding = next(t for t in seen["triggers"] if t["trigger"] == "transition_guard_registration")
+    binding = next(t for t in seen["triggers"] if t["trigger"] == trigger)
     binding[field] = value
     assert problems(full, seen, profile)["<transition trigger bindings>"] == ["transition_trigger_bindings_differ"]
 
