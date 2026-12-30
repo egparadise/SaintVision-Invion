@@ -148,9 +148,9 @@ def test_transition_receipt_replacement_and_withdrawal(env):
           CREATE TABLE sv_transition.membership_withdrawals(tenant uuid,epoch uuid,removed_node text,authorization_id uuid);
           CREATE TABLE sv_transition.replacement_enrollments(withdrawal_id uuid,grant_id uuid,node_id text,certificate text);
           CREATE TABLE sv_transition.replacement_readiness(grant_id uuid,authenticated_at timestamptz,floor_sha text);
-          GRANT USAGE ON SCHEMA sv_transition TO inv_business_fleet_owner;
-          GRANT SELECT ON ALL TABLES IN SCHEMA sv_transition TO inv_business_fleet_owner;
         """)
+        from install_transition_guards import grant_business_reader
+        grant_business_reader(c)
     try:
         observe(env,n)
         assert current(env,n)["reason"] == "confirmation-required"
