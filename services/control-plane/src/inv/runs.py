@@ -9,6 +9,7 @@ from .db import Database
 from .errors import DomainError
 from .ids import new_id
 from .leases import lock_run, lock_resources, assert_fences
+from .outcomes import record_failure, with_failure_evidence
 from .state import check_transition
 from .storage import verify_content
 
@@ -61,13 +62,21 @@ class RunStore:
             return public(row)
 
     def _transition(
-        self, conn, tenant_id, row, target, expected_version, *, evidence_ready=False
+        self, conn, tenant_id, row, target, expected_version, *, evidence_ready=False, failure=None
     ):
-        if row["version"] != expected_version:
-            raise DomainError("GRAPH-0003", "Run version changed; reload before retry")
-        check_transition(row["state"], target, evidence_ready=evidence_ready)
+        try:
+            if row["version"] != expected_version:
+                raise DomainError("GRAPH-0003", "Run version changed; reload before retry")
+            check_transition(row["state"], target, evidence_ready=evidence_ready)
+        except DomainError as error:
+            raise with_failure_evidence(conn, row, error)
         if row["state"] == target:
             return public(row)
+        if (target == "failed") != (failure is not None):
+            raise DomainError("VERIFY-0002", "A failed Run requires its failure Evidence")
+        if failure is not None:
+            # Same transaction: a Run never ends as failed without this row.
+            record_failure(conn, tenant_id, row["run_id"], failure)
         if target in {"scheduled", "running", "verifying", "succeeded"}:
             from .containment import require_execution
 
@@ -88,7 +97,9 @@ class RunStore:
         event(conn, tenant_id, row["run_id"], "inv.run.state_changed", public(updated))
         return public(updated)
 
-    def transition(self, tenant_id, run_id, target, *, expected_version, proofs=None):
+    def transition(
+        self, tenant_id, run_id, target, *, expected_version, proofs=None, failure=None
+    ):
         if target == "succeeded":
             raise DomainError("VERIFY-0001", "Use verified completion to succeed")
         with self.db.transaction(tenant_id) as conn:
@@ -106,7 +117,9 @@ class RunStore:
                 raise DomainError(
                     "LEASE-0003", "Recovery awaits physical resource release"
                 )
-            return self._transition(conn, tenant_id, row, target, expected_version)
+            return self._transition(
+                conn, tenant_id, row, target, expected_version, failure=failure
+            )
 
     def checkpoint(self, tenant_id, run_id, step_id, content, *, proofs):
         if not isinstance(step_id, str) or not step_id or len(step_id) > 200:

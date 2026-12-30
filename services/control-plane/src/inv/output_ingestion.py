@@ -9,9 +9,9 @@ from datetime import datetime
 import hashlib
 from uuid import uuid4, uuid5, NAMESPACE_URL
 from .errors import DomainError
-from .ids import ALPHABET
 from .leases import lock_run
 from .node_transport import strict_json
+from .outcomes import command_failure, derived_id, failure_id
 from .results import ResultStore
 from .runs import RunStore, event
 from .snapshots import SnapshotStore
@@ -49,12 +49,32 @@ def output_bytes(receipt):
 
 
 def evidence_id(command):
-    value = int.from_bytes(hashlib.sha256(("inv.output:" + command).encode()).digest()[:16], "big")
-    result = ""
-    for _ in range(26):
-        result = ALPHABET[value & 31] + result
-        value >>= 5
-    return "evd_" + result
+    return derived_id("inv.output:" + command)
+
+
+def execution_failed(db, conn, tenant, run, command, reason):
+    """End the Run, its Evidence and its event as one fact."""
+    RunStore(db)._transition(
+        conn,
+        tenant,
+        run,
+        "failed",
+        run["version"],
+        failure=command_failure(
+            conn,
+            command,
+            reason,
+            actor_id="node-output-verifier:v1",
+            action="verify-process-output",
+        ),
+    )
+    event(
+        conn,
+        tenant,
+        run["run_id"],
+        "inv.execution.failed",
+        {"commandId": command, "reason": reason, "evidenceId": failure_id(run["run_id"])},
+    )
 
 
 class OutputIngestion:
@@ -105,24 +125,17 @@ class OutputIngestion:
                 or receipt["reason"] != "exited"
                 or job["attempts"] >= 3
             ):
-                RunStore(self.db)._transition(conn, tenant, run, "failed", run["version"])
+                execution_failed(
+                    self.db,
+                    conn,
+                    tenant,
+                    run,
+                    command,
+                    "physical_failure" if job["attempts"] < 3 else "output_retries_exhausted",
+                )
                 conn.execute(
                     "UPDATE inv.output_ingestions SET finished=true,token=NULL WHERE command_id=%s",
                     (command,),
-                )
-                event(
-                    conn,
-                    tenant,
-                    run["run_id"],
-                    "inv.execution.failed",
-                    {
-                        "commandId": command,
-                        "reason": (
-                            "physical_failure"
-                            if job["attempts"] < 3
-                            else "output_retries_exhausted"
-                        ),
-                    },
                 )
                 return "failed"
             if self.provider is None:
@@ -203,15 +216,10 @@ class OutputIngestion:
                 return "superseded"
             terminal = current["state"] not in {"running", "verifying"}
             if error and not terminal and job["attempts"] >= 3:
-                RunStore(self.db)._transition(conn, tenant, current, "failed", current["version"])
-                terminal = True
-                event(
-                    conn,
-                    tenant,
-                    current["run_id"],
-                    "inv.execution.failed",
-                    {"commandId": command, "reason": "output_retries_exhausted"},
+                execution_failed(
+                    self.db, conn, tenant, current, command, "output_retries_exhausted"
                 )
+                terminal = True
             conn.execute(
                 "UPDATE inv.output_ingestions SET token=NULL,last_error=%s,finished=%s,next_attempt_at=clock_timestamp()+interval '2 seconds' WHERE command_id=%s",
                 (error, error is None or terminal, command),

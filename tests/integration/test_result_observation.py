@@ -264,7 +264,10 @@ def test_failed_process_reports_actual_exit_without_success_evidence(first):
     body = _get(a, "/result").json()
     assert body["state"] == "failed" and body["executionConfirmed"]
     assert body["stopReceipt"]["exitCode"] == 7
-    assert body["evidence"] is None and not body["sealed"]
+    evidence = body["evidence"]
+    assert evidence["result"] == "failed" and evidence["runId"] == body["runId"]
+    assert not body["sealed"] and body["output"] is None
+    assert _get(a, "/attempts").json()["attempts"][0]["evidenceId"] == evidence["evidenceId"]
     assert _get(a, "/artifacts").json()["artifacts"] == []
     assert _get(a, "/attempts").json()["attempts"][0]["exitCode"] == 7
 

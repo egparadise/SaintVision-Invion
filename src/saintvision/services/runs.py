@@ -367,64 +367,6 @@ def complete_run(
     return run, evidence_id, event_id
 
 
-def fail_run(
-    session: Session,
-    *,
-    tenant_id: uuid.UUID,
-    run_id: str,
-    reason: TerminationReason | str,
-    now: dt.datetime,
-    actor_type: str = "system",
-    actor_id: str = "control-plane",
-    action: str = "run.fail",
-    input_payload: Any = None,
-    error_code: str | None = None,
-) -> tuple[Run, str]:
-    """End a Run as failed, with Evidence for the failure too.
-
-    A failure is as much a thing that happened as a success; recording only
-    successes would make the audit trail a highlight reel.
-    """
-    run = advance(
-        session,
-        tenant_id=tenant_id,
-        run_id=run_id,
-        target=RunState.FAILED,
-        now=now,
-        reason=reason,
-    )
-    evidence_id = record_evidence(
-        session,
-        tenant_id=tenant_id,
-        run_id=run_id,
-        action=action,
-        actor_type=actor_type,
-        actor_id=actor_id,
-        input_schema="RunFailure@1",
-        input_payload=input_payload if input_payload is not None else {"runId": run_id},
-        result="failed",
-        now=now,
-        trace_id=run.trace_id,
-        telemetry={"errorCode": error_code} if error_code else None,
-    )
-    enqueue_event(
-        session,
-        tenant_id=tenant_id,
-        event_type="inv.run.failed",
-        aggregate_type="run",
-        aggregate_id=run_id,
-        payload={
-            "runId": run_id,
-            "reason": run.termination_reason,
-            "errorCode": error_code,
-        },
-        now=now,
-        trace_id=run.trace_id,
-    )
-    session.flush()
-    return run, evidence_id
-
-
 def record_approval(
     session: Session,
     *,

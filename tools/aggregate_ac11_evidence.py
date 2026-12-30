@@ -99,10 +99,10 @@ PIN_RE = re.compile(r"^([A-Za-z0-9_.-]+)(?:\[[^\]]+\])?==([^\s;]+)$")
 
 DEFINER_FILES = [
     {"path": "tools/check_definer_functions.py", "blob": "5831f8d8806900146add2e5e7b51b934dced3952"},
-    {"path": "tools/definer-policy.json", "blob": "32e6554cd5bd461f4dac14ca8a42b0c2a1dfcdc6"},
+    {"path": "tools/definer-policy.json", "blob": "c17af44c175f8b06f57b3ee46fb17c15c9ebf7f8"},
 ]
 RLS_FILES = [
-    {"path": "tools/collect_rls_evidence.py", "blob": "bd14e3d77d57d6d506dc785d376ccb6da4600545"},
+    {"path": "tools/collect_rls_evidence.py", "blob": "e2575d58479a2634a0da570a51f74129c749f776"},
     {"path": "tools/rls-boundary-baseline.json", "blob": "a6b86004a90c5f2f919e7a75862c3d019eaf4c5d"},
 ]
 
@@ -675,13 +675,13 @@ def validate_allowlist(allowlist: Any) -> None:
 RLS_REQUIRED_ROLES = frozenset({
     "inv_app", "inv_kernel", "inv_runtime_dev", "inv_discovery_issuer",
     "inv_discovery_issuer_guard", "inv_audit_writer", "inv_audit_reader",
-    "inv_cancel_bridge_owner",
+    "inv_cancel_bridge_owner", "inv_slo_reader",
 })
 #: The one measured role that may be reported absent, and why: ``inv_runtime_dev`` is a
 #: developer login no migration creates (measured on the hosted producer's disposable database,
-#: where it is absent while the other seven exist).  A role that does not exist cannot bypass
+#: where it is absent while every other one exists).  A role that does not exist cannot bypass
 #: RLS, so its absence is a fact rather than a gap -- but it is pinned here, because
-#: ``present: false`` on any of the other seven would shrink the population a verdict covers.
+#: ``present: false`` on any other role would shrink the population a verdict covers.
 RLS_OPTIONAL_ROLES = frozenset({"inv_runtime_dev"})
 RLS_ROLE_KEYS = frozenset({
     "present", "superuser", "bypassrls", "login", "inherit", "member_of", "granted_to",

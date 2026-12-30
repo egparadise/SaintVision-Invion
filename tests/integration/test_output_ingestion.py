@@ -26,6 +26,13 @@ def prepare(a, s):
     return DeliveryWorker(a.e.db, a.delivery, output_provider=s.provider)
 
 
+def failure(a):
+    with a.e.db.transaction(a.e.tenant) as conn:
+        return conn.execute(
+            "SELECT envelope FROM inv.evidence WHERE command_id=%s", (a.command["commandId"],)
+        ).fetchone()["envelope"]
+
+
 def force_due(a):
     with a.e.db.transaction(a.e.tenant) as conn:
         conn.execute(
@@ -111,7 +118,8 @@ def test_output_retry_budget_stops_at_three_and_never_reexecutes(remote, storage
         assert worker.once(a.e.tenant) == expected
     assert worker.once(a.e.tenant) == "idle"
     assert a.e.runs.get(a.e.tenant, a.run["runId"])["state"] == "failed"
-    assert count(a, "tool_claims") == 1 and active(a) == 0 and count(a, "evidence") == 0
+    assert count(a, "tool_claims") == 1 and active(a) == 0 and count(a, "evidence") == 1
+    assert failure(a)["result"] == "failed"
     with a.e.db.transaction(a.e.tenant) as conn:
         assert (
             conn.execute(
@@ -129,4 +137,5 @@ def test_output_overflow_is_a_failed_process_without_success_evidence(remote, st
     worker = DeliveryWorker(a.e.db, a.delivery, output_provider=storage.provider)
     assert worker.once(a.e.tenant) == "stopped"
     assert a.e.runs.get(a.e.tenant, a.run["runId"])["state"] == "failed"
-    assert count(a, "evidence") == 0 and active(a) == 0
+    assert count(a, "evidence") == 1 and active(a) == 0
+    assert failure(a)["result"] == "failed"

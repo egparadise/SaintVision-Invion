@@ -566,10 +566,11 @@ def test_cancelling_a_finished_run_is_refused(app_sessionmaker, project):
         with session.begin():
             with tenant_scope(session, project["tenant_a"]):
                 run = _new_run(session, project)
-                run_service.fail_run(
+                run_service.advance(
                     session,
                     tenant_id=project["tenant_a"],
                     run_id=run.run_id,
+                    target=RunState.FAILED,
                     reason=TerminationReason.UNRECOVERABLE_ERROR,
                     now=NOW,
                 )

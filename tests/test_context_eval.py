@@ -17,7 +17,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError, ProgrammingError
 from saintvision.db.session import tenant_scope
 from saintvision.errors import InvError
 from saintvision.ids import new_id
-from saintvision.runs.state import TerminationReason
+from saintvision.runs.state import RunState, TerminationReason
 from saintvision.services import context as context_service
 from saintvision.services import evaluation as eval_service
 from saintvision.services import records as record_service
@@ -357,10 +357,11 @@ def test_deduplication_ratio_is_reported(app_sessionmaker, project):
 
 def _finished_run(session, project):
     run = _make_run(session, project)
-    run_service.fail_run(
+    run_service.advance(
         session,
         tenant_id=project["tenant_a"],
         run_id=run.run_id,
+        target=RunState.FAILED,
         reason=TerminationReason.UNRECOVERABLE_ERROR,
         now=NOW,
     )

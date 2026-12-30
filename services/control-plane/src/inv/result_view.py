@@ -14,6 +14,7 @@ from .control import Control
 from .errors import DomainError
 from .leases import lock_run
 from .node_transport import strict_json
+from .outcomes import recorded_failure
 from .output_ingestion import output_bytes
 from .object_store import LocalObjectStore, ObjectStoreRegistry, object_store_session
 from .workspace_files import decode_snapshot, portable_path
@@ -179,7 +180,11 @@ class ResultView:
             row = self._current(conn, run)
             artifact = self._output(row)
             receipt = row["receipt"] if row else None
-            # A nonzero exit or missing receipt never becomes success Evidence.
+            # A nonzero exit or missing receipt never becomes success Evidence. A failed Run
+            # shows its own failed/denied envelope; it stays unsealed and has no output.
+            evidence = row["evidence"] if artifact is not None else None
+            if run["state"] == "failed":
+                evidence = recorded_failure(conn, run_id)
             return _checked(
                 "RunResultView",
                 {
@@ -206,7 +211,7 @@ class ResultView:
                         if receipt
                         else None
                     ),
-                    "evidence": row["evidence"] if artifact is not None else None,
+                    "evidence": evidence,
                     "completedAt": _time(row["completed_at"]) if row else None,
                     "output": (
                         {
@@ -340,10 +345,12 @@ class ResultView:
             self._scope(conn, principal, project, run_id)
             rows = conn.execute(
                 """SELECT a.attempt,a.started_at,x.command_id,x.node_id,
-              s.receipt_id,s.envelope,c.evidence_id FROM inv.run_attempts a
+              s.receipt_id,s.envelope,COALESCE(c.evidence_id,e.evidence_id) AS evidence_id
+              FROM inv.run_attempts a
               LEFT JOIN inv.execution_attempts x USING(tenant_id,run_id,attempt)
               LEFT JOIN inv.node_stop_receipts s ON (s.tenant_id,s.command_id)=(x.tenant_id,x.command_id)
               LEFT JOIN inv.result_completions c ON (c.tenant_id,c.command_id)=(x.tenant_id,x.command_id)
+              LEFT JOIN inv.evidence e ON (e.tenant_id,e.command_id)=(x.tenant_id,x.command_id)
               WHERE a.run_id=%s AND a.attempt>%s ORDER BY a.attempt LIMIT %s""",
                 (run_id, after, limit + 1),
             ).fetchall()

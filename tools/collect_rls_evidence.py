@@ -71,7 +71,13 @@ BASELINE_PATH = Path(__file__).with_name("rls-boundary-baseline.json")
 #: 0067 revokes the dormant reader boundary, and keeping the role in the measured
 #: population makes any later privilege, membership or login drift observable.
 DEFAULT_ROLES = ("inv_app", "inv_kernel", "inv_runtime_dev", "inv_discovery_issuer", "inv_discovery_issuer_guard",
-                 "inv_audit_writer", "inv_audit_reader", "inv_cancel_bridge_owner")
+                 "inv_audit_writer", "inv_audit_reader", "inv_cancel_bridge_owner", "inv_slo_reader")
+#: Roles whose policies compare the row's tenant with ``session_user``: ``SET ROLE`` leaves
+#: session_user at the observer, so it would measure the observer's name, not the boundary.
+#: Such a role is measured the way it is used, as a member named prefix + tenant hex, through
+#: ``SET LOCAL SESSION AUTHORIZATION`` (needs a superuser observer).  The member is created
+#: without LOGIN inside the probe transaction and disappears with its rollback.
+SESSION_BOUND_ROLES = {"inv_slo_reader": "inv_slo_"}
 #: The exact (role, qualified table, identity columns) triples where E4 may fall back to
 #: an owner-verified readable key (card 225, #322 r2).  The fallback is deliberately NOT
 #: generic: a later grant or schema change must not silently promote some other unmeasured
@@ -275,6 +281,26 @@ def _readable_key_refusal(scope: tuple, measured: dict) -> str | None:
     return None
 
 
+def _assume(conn, role: str, tenant: str) -> None:
+    """Become ``role``; for a session-bound role, become its member for ``tenant``."""
+    from psycopg import sql
+    prefix = SESSION_BOUND_ROLES.get(role)
+    if prefix is None:
+        conn.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(role)))
+        return
+    member = prefix + tenant.replace("-", "")
+    if conn.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (member,)).fetchone() is None:
+        conn.execute(sql.SQL("CREATE ROLE {} NOLOGIN").format(sql.Identifier(member)))
+        conn.execute(sql.SQL("GRANT {} TO {}").format(sql.Identifier(role), sql.Identifier(member)))
+    conn.execute(sql.SQL("SET LOCAL SESSION AUTHORIZATION {}").format(sql.Identifier(member)))
+
+
+def _resume(conn) -> None:
+    conn.execute("RESET SESSION AUTHORIZATION")
+    conn.execute("RESET ROLE")
+    conn.execute(f"RESET {TENANT_GUC}")
+
+
 def _identity(conn, role: str, table: dict, tenant_a: str) -> dict:
     """Owner-side tenant-A row set vs the set the role sees under GUC = A (same snapshot).
 
@@ -300,7 +326,7 @@ def _identity(conn, role: str, table: dict, tenant_a: str) -> dict:
         if not key_readable and subset_cols
         else None
     )
-    conn.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(role)))
+    _assume(conn, role, tenant_a)
     conn.execute("SELECT set_config(%s, %s, true)", (TENANT_GUC, tenant_a))
     role_ctid = _fingerprint(conn, schema, name, None)
     result: dict
@@ -341,19 +367,17 @@ def _identity(conn, role: str, table: dict, tenant_a: str) -> dict:
         result = {"method": "unverifiable",
                   "reason": f"ctid denied {role_ctid.get('denied')}; identity columns not "
                             f"readable: {missing}{detail}"}
-    conn.execute("RESET ROLE")
-    conn.execute(f"RESET {TENANT_GUC}")
+    _resume(conn)
     return result
 
 
 def _visibility(conn, role: str, table: dict, tenant_a: str | None, random_tenant: str) -> dict:
     """Row counts the role sees under each GUC state (transaction rolled back by caller)."""
-    from psycopg import sql
     schema, name, scoped = table["schema"], table["name"], table["has_tenant_id"]
     out: dict = {}
     if scoped and tenant_a is not None:
         out["identity"] = _identity(conn, role, table, tenant_a)
-    conn.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(role)))
+    _assume(conn, role, tenant_a or random_tenant)
     conn.execute(f"RESET {TENANT_GUC}")
     out["guc_unset"] = _count(conn, schema, name)
     if tenant_a is not None:
@@ -365,8 +389,14 @@ def _visibility(conn, role: str, table: dict, tenant_a: str | None, random_tenan
     out["guc_unknown_tenant"] = _count(conn, schema, name)
     conn.execute("SELECT set_config(%s, %s, true)", (TENANT_GUC, "not-a-uuid"))
     out["guc_not_uuid"] = _count(conn, schema, name)
-    conn.execute("RESET ROLE")
-    conn.execute(f"RESET {TENANT_GUC}")
+    _resume(conn)
+    if role in SESSION_BOUND_ROLES and tenant_a is not None and out["guc_unknown_tenant"].get("rows") == 0:
+        # The other half of an unknown tenant: a member bound to it that asks for tenant A.
+        # Only the session_user policy stops this one, so losing that policy fails E5 here.
+        _assume(conn, role, random_tenant)
+        conn.execute("SELECT set_config(%s, %s, true)", (TENANT_GUC, tenant_a))
+        out["guc_unknown_tenant"] = _count(conn, schema, name)
+        _resume(conn)
     return out
 
 

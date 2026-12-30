@@ -14,7 +14,8 @@ API_SOURCE = "96afd799d49717fd40e4ddabd538d82accbe1958"
 # 0072_slo_reader adds nullable observation columns, views, and a reader role with its own
 # policies; the queries name their columns, and the policy check covers every policy that
 # can apply to the collecting login.
-SCHEMA = "0072_slo_reader"
+# 0073_failure_evidence adds one nullable column to inv.evidence and re-creates one view.
+SCHEMA = "0073_failure_evidence"
 
 
 class Hold(ValueError):

@@ -287,5 +287,5 @@ def test_nonzero_shard_result_is_reconciled_without_retry(remote):
     first = runtime.reconcile_failures(a.e.tenant, a.e.project, "failure")
     assert first["failedRuns"] == [c["runId"]]
     assert runtime.reconcile_failures(a.e.tenant, a.e.project, "failure")["failedRuns"] == []
-    assert count(a, "execution_attempts") == 1
+    assert count(a, "execution_attempts") == count(a, "evidence") == 1
     assert not runtime.status(a.e.tenant, a.e.project, "failure")["allSucceeded"]

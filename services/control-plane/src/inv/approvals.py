@@ -19,6 +19,7 @@ from .db import Database
 from .errors import DomainError
 from .ids import new_id
 from .leases import lock_run
+from .outcomes import approval_refusal, with_failure_evidence
 from .policy import action_digest
 from .runs import RunStore, event
 
@@ -141,9 +142,15 @@ class ApprovalStore:
             or row["expires_at"] <= now
             or str(row["recovery_epoch"]) != self.db.recovery_epoch
         ):
-            raise DomainError("AUTH-0031", "Approval is expired, stale, or unavailable", 403)
+            raise with_failure_evidence(
+                conn,
+                run,
+                DomainError("AUTH-0031", "Approval is expired, stale, or unavailable", 403),
+            )
         if run["state"] != "awaiting_approval" or run["version"] != row["bound_run_version"]:
-            raise DomainError("AUTH-0032", "Run changed after approval was requested")
+            raise with_failure_evidence(
+                conn, run, DomainError("AUTH-0032", "Run changed after approval was requested")
+            )
 
     def _audit(self, conn, principal, row, phase):
         record = {
@@ -451,7 +458,14 @@ class ApprovalStore:
             ).fetchone()
             self._audit(conn, principal, row, "rejected" if decision == "reject" else "approved")
             if decision == "reject":
-                self.runs._transition(conn, principal.tenant_id, run, "failed", run["version"])
+                self.runs._transition(
+                    conn,
+                    principal.tenant_id,
+                    run,
+                    "failed",
+                    run["version"],
+                    failure=approval_refusal(row, principal.subject_id),
+                )
             response = self._save(conn, project_id, "approval.decide", key, view(row))
             validate_contract("ApprovalView", response)
             return response
@@ -598,5 +612,12 @@ class ApprovalStore:
             ).fetchone()
             self._audit(conn, Principal(tenant_id, "system:approval-expiry"), row, "expired")
             if run["state"] == "awaiting_approval":
-                self.runs._transition(conn, tenant_id, run, "failed", run["version"])
+                self.runs._transition(
+                    conn,
+                    tenant_id,
+                    run,
+                    "failed",
+                    run["version"],
+                    failure=approval_refusal(row, "system:approval-expiry"),
+                )
             return True

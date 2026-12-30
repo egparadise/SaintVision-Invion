@@ -14,6 +14,7 @@ from psycopg.types.json import Jsonb
 from .approvals import ApprovalStore, digest
 from .business_cancel import record_user_cancel
 from .control import Control
+from .outcomes import command_failure, failure_id, with_failure_evidence
 from .contracts import validate_contract
 from .errors import DomainError
 from .leases import lock_run, lock_resources
@@ -416,7 +417,9 @@ class ShardRuntime:
                 and parent["state"] in TERMINAL
                 and parent["state"] != "cancelled"
             ):
-                raise DomainError("GRAPH-0002", "Parent is already terminal")
+                raise with_failure_evidence(
+                    conn, parent, DomainError("GRAPH-0002", "Parent is already terminal")
+                )
             changed = []
             for member, run in members:
                 if run["state"] not in TERMINAL:
@@ -484,13 +487,30 @@ class ShardRuntime:
                     and receipt["reason"] == "exited"
                 ):
                     continue
-                RunStore(self.db)._transition(conn, tenant, run, "failed", run["version"])
+                RunStore(self.db)._transition(
+                    conn,
+                    tenant,
+                    run,
+                    "failed",
+                    run["version"],
+                    failure=command_failure(
+                        conn,
+                        member["command_id"],
+                        "physical_failure",
+                        actor_id="shard-reconciler:v1",
+                        action="verify-process-output",
+                    ),
+                )
                 event(
                     conn,
                     tenant,
                     run["run_id"],
                     "inv.shard.failed",
-                    {"planId": plan_id, "commandId": str(member["command_id"])},
+                    {
+                        "planId": plan_id,
+                        "commandId": str(member["command_id"]),
+                        "evidenceId": failure_id(run["run_id"]),
+                    },
                 )
                 failed.append(run["run_id"])
             return {"planId": plan_id, "failedRuns": failed}

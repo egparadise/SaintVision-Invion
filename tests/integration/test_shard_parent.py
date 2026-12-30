@@ -63,7 +63,18 @@ def test_failure_reaches_parent_and_cancels_unstarted_sibling(remote, storage):
     assert a.e.runs.get(a.e.tenant, shards[1].command["runId"])["state"] == "cancelled"
     assert active(a) == 2
     assert worker.once(a.e.tenant, command_id=shards[1].command["commandId"]) == "stopped"
-    assert active(a) == 0 and count(a, "evidence") == 0
+    # The failed member and its parent each leave one; the cancelled sibling leaves none.
+    assert active(a) == 0 and count(a, "evidence") == 2
+    with a.e.db.transaction(a.e.tenant) as conn:
+        evidence = {
+            r["run_id"]: (r["envelope"]["result"], r["command_id"] is None)
+            for r in conn.execute("SELECT run_id,envelope,command_id FROM inv.evidence").fetchall()
+        }
+    assert evidence == {
+        shards[0].command["runId"]: ("failed", False),
+        parent: ("failed", True),
+    }
+    assert worker.once(a.e.tenant) == "idle" and count(a, "evidence") == 2
     assert runtime.status(a.e.tenant, a.e.project, "parent-plan")["allPhysicallyStopped"]
 
 

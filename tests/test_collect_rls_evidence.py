@@ -801,3 +801,65 @@ def test_real_pg_cli_exit_codes(rls_db, tmp_path):
                           "postgresql://nobody:nothing@127.0.0.1:1/none?connect_timeout=2", "--out-dir", str(tmp_path)],
                          cwd=ROOT, capture_output=True, text=True)
     assert bad.returncode == 2 and "nothing" not in bad.stderr
+
+
+def test_the_slo_reader_is_part_of_the_default_population():
+    assert "inv_slo_reader" in tool.DEFAULT_ROLES and "inv_slo_reader" in tool.SESSION_BOUND_ROLES
+
+
+@pytest.mark.postgres
+def test_real_pg_the_slo_reader_sees_its_own_tenant_and_no_other(rls_db):
+    """Two tenants have Runs; the reader bound to A sees exactly A's, whatever it asks for.
+
+    The negative control removes the session_user policy: the ordinary tenant setting alone
+    then lets a reader of another tenant read A, and the collector must say so.
+    """
+
+    import psycopg
+    from psycopg import sql
+
+    tenant = str(rls_db["tenant_a"])
+    with psycopg.connect(rls_db["owner"]) as conn:
+        projects = conn.execute(
+            "SELECT DISTINCT ON (tenant_id) tenant_id::text,project_id FROM public.projects ORDER BY tenant_id"
+        ).fetchall()
+        assert len(projects) >= 2 and tenant in {t for t, _p in projects}
+        runs = {t: "run_" + uuid4().hex[:26].upper() for t, _p in projects}
+        for owner_tenant, project in projects:
+            conn.execute("INSERT INTO inv.projects(tenant_id,project_id) VALUES(%s,%s) ON CONFLICT DO NOTHING",
+                         (owner_tenant, project))
+            conn.execute("INSERT INTO inv.runs(tenant_id,project_id,run_id) VALUES(%s,%s,%s)",
+                         (owner_tenant, project, runs[owner_tenant]))
+    other = next(t for t in runs if t != tenant)
+    role = ("inv_slo_reader",)
+    observation = tool.collect(rls_db["owner"], role, tenant)
+    tables = observation["roles"]["inv_slo_reader"]["tables"]
+    readable = {name for name, entry in tables.items() if entry["privileges"]["select"]}
+    assert len(readable) == 10 and all(name.startswith("inv.") for name in readable)
+    seen = tables["inv.runs"]["visible"]
+    truth = observation["ground_truth"]["inv.runs"]
+    assert truth["other_tenants"]["rows"] >= 1 and truth["tenant_a"]["rows"] >= 1
+    assert seen["guc_tenant_a"] == truth["tenant_a"] and seen["identity"]["match"] is True
+    for cell in ("guc_unset", "guc_unknown_tenant", "guc_tenant_a_foreign_rows"):
+        assert seen[cell] == {"rows": 0}, cell
+    assert tool.evaluate(observation) == [] and tool.unverified_identities(observation) == []
+
+    with psycopg.connect(rls_db["owner"]) as conn:                 # bound to A, asking for B
+        tool._assume(conn, "inv_slo_reader", tenant)
+        conn.execute("SELECT set_config('inv.tenant_id', %s, true)", (other,))
+        assert conn.execute("SELECT count(*) FROM inv.runs").fetchone() == (0,)
+        conn.rollback()
+        assert conn.execute("SELECT count(*) FROM pg_roles WHERE rolname = %s",
+                            ("inv_slo_" + tenant.replace("-", ""),)).fetchone() == (0,)
+
+        definition = conn.execute("SELECT qual FROM pg_policies WHERE schemaname='inv' AND tablename='runs' "
+                                  "AND policyname='slo_reader_tenant'").fetchone()[0]
+        conn.execute("DROP POLICY slo_reader_tenant ON inv.runs")
+    try:
+        broken = tool.evaluate(tool.collect(rls_db["owner"], role, tenant))
+        assert [(v["rule"], v["table"]) for v in broken] == [("E5", "inv.runs")]
+    finally:
+        with psycopg.connect(rls_db["owner"]) as conn:
+            conn.execute(sql.SQL("CREATE POLICY slo_reader_tenant ON inv.runs AS RESTRICTIVE FOR SELECT "
+                                 "TO inv_slo_reader USING ({})").format(sql.SQL(definition)))
+    assert tool.evaluate(tool.collect(rls_db["owner"], role, tenant)) == []

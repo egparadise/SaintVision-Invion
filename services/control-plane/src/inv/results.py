@@ -217,8 +217,9 @@ class ResultStore:
 
             commit_workspace_output(conn, files, tenant, project, run, command_id, receipt, data)
             conn.execute(
-                "INSERT INTO inv.evidence(tenant_id,run_id,evidence_id,envelope) VALUES(%s,%s,%s,%s)",
-                (tenant, run_id, result["evidence_id"], Jsonb(result["envelope"])),
+                """INSERT INTO inv.evidence(tenant_id,run_id,evidence_id,envelope,command_id)
+                VALUES(%s,%s,%s,%s,%s)""",
+                (tenant, run_id, result["evidence_id"], Jsonb(result["envelope"]), command_id),
             )
             conn.execute(
                 "INSERT INTO inv.result_completions(tenant_id,run_id,attempt,command_id,evidence_id) VALUES(%s,%s,%s,%s,%s)",

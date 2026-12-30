@@ -11,6 +11,7 @@ from .approvals import digest
 from .contracts import validate_contract
 from .ids import new_id
 from .leases import lock_run
+from .outcomes import Failure, failure_id
 from .runs import RunStore, event, public
 from .object_store import object_store_session, require_object_provider
 from .state import TERMINAL
@@ -80,13 +81,35 @@ class ShardCompletion:
                             {"planId": plan["plan_id"], "reason": "shard_fail_fast"},
                         )
                 if parent["state"] not in TERMINAL:
-                    RunStore(self.db)._transition(conn, tenant, parent, "failed", parent["version"])
+                    source = conn.execute(
+                        "SELECT request_hash FROM inv.shard_plans WHERE project_id=%s AND plan_id=%s",
+                        (plan["project_id"], plan["plan_id"]),
+                    ).fetchone()["request_hash"]
+                    RunStore(self.db)._transition(
+                        conn,
+                        tenant,
+                        parent,
+                        "failed",
+                        parent["version"],
+                        failure=Failure(
+                            "failed",
+                            "aggregate-verified-shards",
+                            "shard-completion:v1",
+                            "shard-completion:v1",
+                            source,
+                            # The member states that decided it, before siblings are cancelled.
+                            digest([{"runId": r["run_id"], "state": r["state"]} for _, r in members]),
+                        ),
+                    )
                     event(
                         conn,
                         tenant,
                         parent["run_id"],
                         "inv.shard.parent_failed",
-                        {"planId": plan["plan_id"]},
+                        {
+                            "planId": plan["plan_id"],
+                            "evidenceId": failure_id(parent["run_id"]),
+                        },
                     )
                 return "failed"
             if files is None or not all(run["state"] == "succeeded" for _, run in members):

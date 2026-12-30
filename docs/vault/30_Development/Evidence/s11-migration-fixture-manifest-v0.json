@@ -133,6 +133,10 @@
     {
       "revision": "0072_slo_reader",
       "expected": "PRESERVED"
+    },
+    {
+      "revision": "0073_failure_evidence",
+      "expected": "PRESERVED"
     }
   ]
 }

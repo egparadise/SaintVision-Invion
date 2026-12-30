@@ -593,9 +593,14 @@ def test_legacy_build_quorum_and_approved_drift_terminalize_without_invalid_tran
         )
     assert row["status"] == "approved"
 
-    BuildPreparationService(a.e.db, registered_provider(a.storage.provider))._terminalize(
+    named = BuildPreparationService(a.e.db, registered_provider(a.storage.provider))._terminalize(
         requester, a.e.project, run["runId"], row["approvalId"], "VERIFY-0002"
     )
+    with a.e.db.transaction(a.e.tenant) as conn:
+        (evidence,) = conn.execute(
+            "SELECT evidence_id,envelope FROM inv.evidence WHERE run_id=%s", (run["runId"],)
+        ).fetchall()
+    assert evidence["evidence_id"] == named and evidence["envelope"]["result"] == "denied"
     with a.e.db.transaction(a.e.tenant) as conn:
         observed = conn.execute(
             """SELECT a.status,r.state,

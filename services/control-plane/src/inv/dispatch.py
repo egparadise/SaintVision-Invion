@@ -13,6 +13,7 @@ from .approvals import ApprovalStore
 from .errors import DomainError
 from .leases import assert_fences, lock_resources, lock_run
 from .node_execution import seal_permit
+from .outcomes import command_failure, failure_id
 from .runs import RunStore, event
 from .tooling import NodePrincipal
 
@@ -183,13 +184,31 @@ class DeliveryQueue:
                 # Keep all leases until the authenticated physical receipt.
                 operation = "cancel"
                 if run["state"] not in {"succeeded", "failed", "cancelled"}:
-                    RunStore(self.db)._transition(conn, tenant_id, run, "failed", run["version"])
+                    RunStore(self.db)._transition(
+                        conn,
+                        tenant_id,
+                        run,
+                        "failed",
+                        run["version"],
+                        failure=command_failure(
+                            conn,
+                            row["command_id"],
+                            "start_authority_lost",
+                            actor_id="delivery-queue:v1",
+                            action="authorize-execution-start",
+                            result="denied",
+                        ),
+                    )
                     event(
                         conn,
                         tenant_id,
                         run["run_id"],
                         "inv.execution.start_authority_lost",
-                        {"commandId": str(row["command_id"]), "action": "cancel_and_await_receipt"},
+                        {
+                            "commandId": str(row["command_id"]),
+                            "action": "cancel_and_await_receipt",
+                            "evidenceId": failure_id(run["run_id"]),
+                        },
                     )
             if may_start:
                 # _can_start holds the Node row lock. All first reservations on
