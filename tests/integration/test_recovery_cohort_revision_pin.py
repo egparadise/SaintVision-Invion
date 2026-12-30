@@ -1,4 +1,4 @@
-"""The read-only collector observes only the exact unified Alembic head (0067).
+"""The read-only collector observes only the exact unified Alembic head (0072).
 
 Every other database revision, including 0068_first_workspace_intent, fails closed
 with DATABASE_REVISION_UNKNOWN before any membership, channel or resource row is read.
@@ -17,7 +17,7 @@ from common import Hold, SCHEMA
 
 pytestmark=pytest.mark.postgres
 
-FOREIGN_REVISIONS=("0068_first_workspace_intent","0066_tenant_registry_revoke","0067_audit_reader_revoke_x")
+FOREIGN_REVISIONS=("0068_first_workspace_intent","0067_audit_reader_revoke","0072_slo_reader_x")
 
 
 @pytest.fixture
@@ -76,7 +76,7 @@ def set_revision(env,rows):
 
 def test_fixture_database_is_the_pinned_unified_head(reader):
     _,_,revision=reader
-    assert SCHEMA=="0067_audit_reader_revoke"
+    assert SCHEMA=="0072_slo_reader"
     assert revision==[(SCHEMA,)]
 
 
@@ -100,9 +100,29 @@ def test_mismatched_database_revision_fails_closed(env,reader,rows):
     assert out["facts"]=={"transactionReadOnly":"on"}
 
 
-@pytest.mark.parametrize("expected",["0068_first_workspace_intent","0066_tenant_registry_revoke",""])
+@pytest.mark.parametrize("expected",["0068_first_workspace_intent","0067_audit_reader_revoke",""])
 def test_collector_expecting_another_revision_refuses_unified_head(env,reader,monkeypatch,expected):
     d,binding,_=reader
     monkeypatch.setattr(cp,"SCHEMA",expected)
     with pytest.raises(Hold,match="^DATABASE_REVISION_UNKNOWN$"):
+        observe_as_reader(env,d,binding)
+
+
+@pytest.mark.parametrize("apply,undo",[
+    ("GRANT inv_slo_reader TO {role}","REVOKE inv_slo_reader FROM {role}"),
+    ("CREATE POLICY sneaky ON inv.runs FOR SELECT TO {role} USING (true)","DROP POLICY sneaky ON inv.runs"),
+    ("CREATE POLICY sneaky ON inv.runs FOR SELECT TO inv_kernel USING (true)","DROP POLICY sneaky ON inv.runs"),
+    ("CREATE POLICY sneaky ON inv.runs FOR SELECT USING (true)","DROP POLICY sneaky ON inv.runs"),
+],ids=["holds-reader-role","policy-for-login","policy-for-held-group","policy-for-public"])
+def test_any_further_policy_that_applies_to_the_login_is_refused(env,reader,apply,undo):
+    d,binding,_=reader
+    role=sql.Identifier(env.runtime_role)
+    with psycopg.connect(env.owner,autocommit=True) as owner:
+        owner.execute(sql.SQL(apply).format(role=role))
+        try:
+            with pytest.raises(Hold,match="^OPERATOR_VISIBILITY_UNKNOWN$"):
+                observe_as_reader(env,d,binding)
+        finally:
+            owner.execute(sql.SQL(undo).format(role=role))
+    with pytest.raises(Hold,match="^MEMBERSHIP_UNKNOWN$"):   # undone: the same login passes this check again
         observe_as_reader(env,d,binding)

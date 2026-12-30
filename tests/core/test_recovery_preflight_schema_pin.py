@@ -31,8 +31,8 @@ def alembic_heads():
 
 
 def test_collector_pin_is_the_single_unified_head():
-    assert alembic_heads()==["0067_audit_reader_revoke"]
-    assert common.SCHEMA=="0067_audit_reader_revoke"
+    assert alembic_heads()==["0072_slo_reader"]
+    assert common.SCHEMA=="0072_slo_reader"
     assert cp.SCHEMA is common.SCHEMA
 
 

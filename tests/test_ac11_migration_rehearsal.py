@@ -43,7 +43,7 @@ def test_fixture_manifest_covers_graph_and_routes_all_ten_lossy_revisions_to_res
     assert {
         key
         for key in mapping
-        if key.startswith(("0047_", "0050_", "0053_", "0054_", "0055_", "0056_", "0057_", "0058_", "0059_", "0060_", "0061_", "0062_", "0063_", "0064_"))
+        if key.startswith(("0047_", "0050_", "0053_", "0054_", "0055_", "0056_", "0057_", "0058_", "0059_", "0060_", "0061_", "0062_", "0063_", "0064_", "0072_"))
     } == {
         "0047_audit_events_isolation",
         "0050_dataset_digest_lookup",
@@ -59,6 +59,7 @@ def test_fixture_manifest_covers_graph_and_routes_all_ten_lossy_revisions_to_res
         "0062_data_location_project_scope",
         "0063_build_policy_budgets",
         "0064_model_version_run_fk",
+        "0072_slo_reader",
     }
     # 0054 (W3 seam, #213): the downgrade refuses while any version is bound to
     # a measurement or any measurement row exists, and otherwise drops only
@@ -74,6 +75,8 @@ def test_fixture_manifest_covers_graph_and_routes_all_ten_lossy_revisions_to_res
     # 0062 (card 253) is the same shape as 0053 -- a project column on an existing
     # table -- and refuses while any data location holds a binding, so dropping the
     # column can never discard one.
+    # 0072 keeps its nullable columns in place whenever they hold an observation, or
+    # when the owner cannot see the rows, and drops them only when provably empty.
     # 0063 likewise refuses while any immutable profile version carries an activation
     # budget; an empty authority extension can be removed without discarding data.
     assert all(
@@ -93,6 +96,7 @@ def test_fixture_manifest_covers_graph_and_routes_all_ten_lossy_revisions_to_res
             "0062_data_location_project_scope",
             "0063_build_policy_budgets",
             "0064_model_version_run_fk",
+            "0072_slo_reader",
         )
     )
     ordered = chain()
@@ -105,7 +109,9 @@ def test_fixture_manifest_covers_graph_and_routes_all_ten_lossy_revisions_to_res
         without_marker = source.replace("irreversible = True", "irreversible = False")
         assert runner.downgrade_body_kind(without_marker) == "reversible"
     last_irreversible = max(index for index, item in enumerate(ordered) if item.irreversible)
-    assert [item.revision for item in ordered[last_irreversible + 1 :]] == []
+    assert [item.revision for item in ordered[last_irreversible + 1 :]] == [
+        "0072_slo_reader"
+    ]
 
 
 @pytest.mark.parametrize(

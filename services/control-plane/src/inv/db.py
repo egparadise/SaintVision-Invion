@@ -10,6 +10,7 @@ from uuid import UUID
 import psycopg
 from psycopg.rows import dict_row
 from .errors import DomainError
+from .tracing import current_trace_id
 
 
 _statement_phase = ContextVar("inv_statement_phase", default="outside-transaction")
@@ -190,7 +191,13 @@ class Database:
                         "Runtime must use a non-owner role without RLS bypass",
                         500,
                     )
-                conn.execute("SELECT set_config('inv.tenant_id', %s, true)", (tenant,))
+                # inv.trace_id is correlation only: the schema records an absent or
+                # malformed value as NULL and no policy reads it.
+                conn.execute(
+                    "SELECT set_config('inv.tenant_id', %s, true),"
+                    " set_config('inv.trace_id', %s, true)",
+                    (tenant, current_trace_id()),
+                )
                 conn.execute("SET LOCAL lock_timeout = '500ms'")
                 conn.execute("SET LOCAL statement_timeout = '2s'")
                 observed_conn = (
