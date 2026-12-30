@@ -137,9 +137,10 @@ def test_overlap_routines_and_recovery_role_match_the_installer():
     assert role["attributes"] == {
         "rolcanlogin": True, "rolsuper": False, "rolinherit": False, "rolcreaterole": False,
         "rolcreatedb": False, "rolreplication": False, "rolbypassrls": False}
-    block = INSTALLER.split('sql.Identifier("sv_overlap_operator_" + str(db_oid))', 1)[1]
-    block = re.search(r"for rights in \((.*?)\):", block).group(1)
-    writes = [r for r in re.findall(r'"([^"]+)"', block) if re.search("INSERT|UPDATE|DELETE|TRUNCATE|CREATE", r)]
+    from install_transition_guards import OVERLAP_OPERATOR, OVERLAP_OWNERS
+
+    assert 'grant_rights(conn, "sv_overlap_operator_" + str(db_oid), OVERLAP_OPERATOR)' in INSTALLER
+    writes = [r for r in OVERLAP_OPERATOR if re.search("INSERT|UPDATE|DELETE|TRUNCATE|CREATE", r)]
     assert writes == ["SELECT,INSERT,UPDATE(archive_sha,superseded_by) ON sv_transition.overlap_attempts"]
     assert role["allowedWrites"] == [
         "sv_transition.overlap_attempts(archive_sha):UPDATE",
@@ -147,16 +148,24 @@ def test_overlap_routines_and_recovery_role_match_the_installer():
     uses = {s for s, c in PROFILE["functions"].items()
             if any(e["grantee"] == "@role:overlapOperator" for e in c["acl"])}
     assert uses == {"sv_transition.overlap_now()", "sv_transition.overlap_lock_fleet(uuid, uuid)"}
-    assert '"EXECUTE ON FUNCTION sv_transition.overlap_now(),sv_transition.overlap_lock_fleet(uuid,uuid)"' in block
-    # No definer runs as the trusted installer (a superuser) any more.
+    assert "EXECUTE ON FUNCTION sv_transition.overlap_now(),sv_transition.overlap_lock_fleet(uuid,uuid)" \
+        in OVERLAP_OPERATOR
+    # No definer runs as the trusted installer: each overlap routine has its own private owner.
     assert not [s for s, c in PROFILE["functions"].items() if c["owner"] == "@schemaOwner"]
+    assert {"sv_transition." + signature.replace(",", ", "): f"sv_overlap_{name}_{{databaseOid}}"
+            for name, signature, _ in OVERLAP_OWNERS} == {
+        s: PROFILE["functionOwners"][PROFILE["functions"][s]["owner"]]["roleTemplate"]
+        for s in {*uses, "sv_transition.overlap_attempt_fence()"}}
 
 
 def test_overlap_owners_match_the_installer():
     block = INSTALLER.split("def install_overlap_owners(", 1)[1].split("def install(", 1)[0]
     assert ('"CREATE ROLE {} NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE "' in block
-            and '"NOREPLICATION NOBYPASSRLS").format(role)' in block)
-    assert 'sql.Identifier(f"sv_overlap_{name}_{db_oid}")' in block
+            and '"NOREPLICATION NOBYPASSRLS").format(sql.Identifier(role))' in block)
+    assert 'role = f"sv_overlap_{name}_{db_oid}"' in block
+    from install_transition_guards import OVERLAP_OWNERS
+
+    granted = {name: grants for name, _, grants in OVERLAP_OWNERS}
     expected = {
         "Clock": ("sv_transition.overlap_now()", ["sv_transition.overlap_clock_us:UPDATE"],
                   ["SELECT,UPDATE ON SEQUENCE sv_transition.overlap_clock_us"]),
@@ -179,9 +188,10 @@ def test_overlap_owners_match_the_installer():
         assert owner["allowedWrites"] == writes
         assert [s for s, c in PROFILE["functions"].items() if c["owner"] == "overlap" + name] == [function]
         for grant in grants:
-            assert grant in block, grant
-    # Every write grant in the installer block is one of those listed above.
-    assert len(re.findall(r"\b(?:INSERT|UPDATE|DELETE|TRUNCATE|REFERENCES|TRIGGER|ALL)(?=\(|,| ON )", block)) == 6
+            assert any(grant in right for right in granted[name.lower()]), grant
+    # Every write grant of the installer is one of those listed above.
+    rights = " ".join(right for grants in granted.values() for right in grants)
+    assert len(re.findall(r"\b(?:INSERT|UPDATE|DELETE|TRUNCATE|REFERENCES|TRIGGER|ALL)(?=\(|,| ON )", rights)) == 6
 
 
 def test_the_recovery_role_is_checked_like_an_owner():

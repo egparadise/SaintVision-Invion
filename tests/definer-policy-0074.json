@@ -1,0 +1,114 @@
+{
+  "version": 1,
+  "revision": "0074_device_withdrawal",
+  "referenceSource": "1e8baf045c5a554209aaef601ae4883b64da50a7",
+  "scope": "Exact catalogue definitions and execute grants; runtime authorization tests remain required",
+  "functions": {
+    "public.apply_capability_offer(uuid, character, character, bigint)": {
+      "definitionSHA256": "0c83b0c40f34b726f8c025ec4fe9a02dbe1e38c5de60ec965b3e7f31912fb6b2",
+      "executeRoles": [
+        "inv_app"
+      ],
+      "kind": "tenant-bound"
+    },
+    "public.apply_resource_offer(uuid, character, text, bigint)": {
+      "definitionSHA256": "3e012fd4694de77e75b89c5f636f00fdc1c0f5283c454bde21295e0a752afcbb",
+      "executeRoles": [],
+      "kind": "retired"
+    },
+    "public.business_admin_allowed(uuid, text, text)": {
+      "definitionSHA256": "1c353d562d327b53f7d6d1424dc911363b8af6c579345b498b44398c1e4c48d4",
+      "executeRoles": [
+        "inv_app"
+      ],
+      "kind": "tenant-bound"
+    },
+    "public.business_execution_permission(uuid, text, character)": {
+      "definitionSHA256": "fe4b35f87d28c3c55a84588be1696cb54ffe3b208c573f4be266380320c9b4ec",
+      "executeRoles": [
+        "inv_app"
+      ],
+      "kind": "tenant-bound"
+    },
+    "public.consume_discovery_issue_budget(uuid)": {
+      "definitionSHA256": "1a0023dfe5facae4b793ed74b885af498520b7c29c7ca3b0edef0dd9c476322f",
+      "executeRoles": [
+        "inv_discovery_issuer"
+      ],
+      "kind": "issuer-quota"
+    },
+    "public.model_location_readiness(text[])": {
+      "definitionSHA256": "b8f291d23bc2908ad5379934af6328f1a9c2df866542d4a25bac01d61933ca0b",
+      "executeRoles": [
+        "inv_kernel"
+      ],
+      "kind": "tenant-bound",
+      "sourceMigrationSHA256": "c7105a2dcef3b24b0323e0e737169606502fa80093d452b451e5c5bece02f4a7"
+    },
+    "public.model_registry_snapshot(uuid, text, text)": {
+      "definitionSHA256": "f14a43282ee565f8e6e4dd5ef0f363e33fe8c062ba47ac63a90a44cd05043af6",
+      "executeRoles": [
+        "inv_kernel"
+      ],
+      "kind": "tenant-bound",
+      "sourceMigrationSHA256": "b6401933d8ca573e49cede31b6e5e44b32dcd3bbc42dd845b3444f99a3ef9d4a"
+    },
+    "public.model_version_measurement(text)": {
+      "definitionSHA256": "000e9f58b9e5fbd12e906566e1a6a07681475893b0f2765c51499b8ac2198e31",
+      "executeRoles": [
+        "inv_app"
+      ],
+      "kind": "tenant-bound",
+      "sourceMigrationSHA256": "a7e7f577ba3f9e74d50d49cc3f5075fd6e7e109e032cac2896d3d82884f014ec"
+    },
+    "public.node_by_certificate(character)": {
+      "definitionSHA256": "f8461c2a0de65bab932df2914bfb005a15ee87c6b739c3c1046f59fa97187dc1",
+      "executeRoles": [
+        "inv_app"
+      ],
+      "kind": "pre-auth-certificate"
+    },
+    "public.project_kernel_link(uuid, text)": {
+      "definitionSHA256": "5b00c9ee41b5acf0f19382b2cb33a3c07973a70f029e9546a59ba5df51ba2fa8",
+      "executeRoles": [
+        "inv_app"
+      ],
+      "kind": "tenant-bound"
+    },
+    "public.record_kernel_run_cancel(text, text, text, text, text)": {
+      "definitionSHA256": "3ebb7553073497364f41fd4ede1b363b1db3b743d66b99beb475e8953a32a0c1",
+      "executeRoles": [
+        "inv_kernel"
+      ],
+      "kind": "tenant-bound-cancel-audit",
+      "sourceMigrationSHA256": "305e5671f599fe986556be2709f8b76b6781d939694187625701c5d229188f41"
+    },
+    "public.record_auth_denial(text, text, text, text, text, text, text, text, jsonb, text, text)": {
+      "definitionSHA256": "397bfe6933220324c36678605f48e79bddb02eff0445177bb783707a60536a85",
+      "executeRoles": [
+        "inv_app"
+      ],
+      "kind": "tenant-less-audit-append",
+      "sourceMigrationSHA256": "82e1126db57a15efa91764fc1da97a74e3efc2653d1364d9b8ce5974831e59da"
+    },
+    "public.run_committed_outputs(uuid, text)": {
+      "definitionSHA256": "09203039a0dbfb5b006dff138bc6e6a5f048abeafdb0b22d13f1eba8a0f3d302",
+      "executeRoles": [],
+      "kind": "retired"
+    },
+    "public.subject_kernel_link(uuid, character)": {
+      "definitionSHA256": "fcaa51cd4eaa3a069b750440f3ae10c84d9cdba3b64b37f379ddafcd9d162777",
+      "executeRoles": [
+        "inv_app"
+      ],
+      "kind": "tenant-bound"
+    },
+    "public.workspace_input_state(uuid, text)": {
+      "definitionSHA256": "b3a89702a0e9eaa82674f038189484bf62a68984cdfccda3f60f4343d8bb863d",
+      "executeRoles": [
+        "inv_app"
+      ],
+      "kind": "tenant-bound"
+    }
+  }
+}
