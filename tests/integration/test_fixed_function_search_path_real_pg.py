@@ -186,7 +186,7 @@ def test_the_audit_reports_every_other_path(upgraded, function, path, where):
 
 def test_the_migration_renders_offline():
     done = subprocess.run([sys.executable, "-m", "alembic", "-c", "alembic.ini", "upgrade", f"{BEFORE}:{HEAD}", "--sql"],
-                          cwd=ROOT, check=False, check=False, capture_output=True, text=True, timeout=60,
+                          cwd=ROOT, check=False, capture_output=True, text=True, timeout=60,
                           env={**os.environ, "INV_MIGRATION_DSN": "postgresql+psycopg://offline@127.0.0.1/offline"})
     assert done.returncode == 0, done.stderr[-500:]
     assert "format('ALTER %s %s SET search_path = pg_catalog, pg_temp'" in done.stdout

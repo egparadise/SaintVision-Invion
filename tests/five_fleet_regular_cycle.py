@@ -140,12 +140,16 @@ class RegularCycle:
             # Install the measured node first while its bounded workload is running.
             first = request["nodes"]["node2"]["nodeId"]
             workers.sort(key=lambda entry: entry[0] != first)
+        from five_fleet_stop import publication
         for identity, root in workers:
-            installed = checked_json(self.worker, "install", "--worker-root", root,
-                                     "--bundle", self.bundle / "nodes" / identity)
-            receipt = self.output / "installed" / (identity + ".json")
-            publish_json(receipt, installed)
-            self.cp("stage-leaf-rotation-batch", "--bundle", self.bundle, "--node-receipt", receipt)
+            def install(*extra):
+                return checked_json(self.worker, "install", "--worker-root", root,
+                                    "--bundle", self.bundle / "nodes" / identity,*extra)
+            def stage(installed):
+                receipt = self.output / "installed" / (identity + ".json")
+                publish_json(receipt, installed)
+                self.cp("stage-leaf-rotation-batch", "--bundle", self.bundle, "--node-receipt", receipt)
+            publication(self,request,identity,"install",install,stage)
         commits = self.output / "commits"
         retain_control_certificate(self.state, self.state.parent / "retired-control")
         self.cp("commit-leaf-rotation-batch", "--bundle", self.bundle, "--output", commits)
@@ -166,8 +170,10 @@ class RegularCycle:
         with permits as flags:
             for identity, root in self.workers.items():
                 node_bundle = self.bundle / "nodes" / identity
-                checked_json(self.worker, "finalize", "--worker-root", root, "--bundle", node_bundle,
-                             "--commit-receipt", commits / (identity + ".json"), *flags(identity))
+                def finalize(*extra):
+                    return checked_json(self.worker, "finalize", "--worker-root", root, "--bundle", node_bundle,
+                             "--commit-receipt", commits / (identity + ".json"), *flags(identity),*extra)
+                publication(self,request,identity,"finalize",finalize,lambda value:value)
                 proof = checked_json(self.worker, "attest-finalized", "--worker-root", root, "--bundle", node_bundle)
                 receipt = self.output / "settled" / (identity + ".json")
                 publish_json(receipt, proof)

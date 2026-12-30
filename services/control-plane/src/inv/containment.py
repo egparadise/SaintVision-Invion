@@ -73,8 +73,7 @@ def require_idle_node(conn, node_id, *, statuses=("draining", "quarantined")):
     work = pending(conn, node_id)
     row = conn.execute(
         """SELECT count(s.command_id) AS n,clock_timestamp() AS now FROM inv.execution_sessions s
-        JOIN inv.execution_deliveries d USING(tenant_id,command_id)
-        WHERE s.node_id=%s AND s.node_state<>'stopped' AND d.phase IN ('queued','uncertain')""",
+        WHERE s.node_id=%s AND s.node_state<>'stopped'""",
         (node_id,),
     ).fetchone()
     work["activeSessions"] = row["n"]
