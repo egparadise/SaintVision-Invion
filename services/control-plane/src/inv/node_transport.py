@@ -117,9 +117,9 @@ class NodeTLSClient:
         )
         return self._request(channel, permit, path, "NodeExecutionResult")
 
-    def probe(self, channel, request):
+    def probe(self, channel, request, *, timeout=None):
         validate_contract("NodeProbeInput", request)
-        return self._request(channel, request, "/v1/heartbeats", "NodeProbeResult")
+        return self._request(channel, request, "/v1/heartbeats", "NodeProbeResult", timeout=timeout)
 
     def resource_snapshot(self, channel, request):
         validate_contract("NodeProbeInput", request)

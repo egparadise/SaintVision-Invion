@@ -10,7 +10,7 @@ from copy import deepcopy
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
-from time import sleep
+from time import monotonic, sleep
 
 from .approvals import ApprovalStore, digest, view
 from .contracts import validate_contract
@@ -103,21 +103,37 @@ class RestrictedWorkspaceRuntime:
         )
 
     def observe(self):
-        for attempt in range(3):
+        # A resource sample occupies the shared control slot for at least 150 ms.
+        # One budget across fresh challenges, including TLS and all backoff.
+        deadline = monotonic() + 3.0
+        busy = iter((0.05, 0.10, 0.20, 0.40))
+        superseded = iter((0.01, 0.02))
+        observer = NodeObservation(self.db, self.client)
+        while True:
             try:
-                # A concurrent fresh probe may have overtaken this response.
-                # Retry with a NEW nonce; never accept the superseded response.
-                observation = NodeObservation(self.db, self.client).poll(self.node)
+                observation = observer.poll(self.node, deadline=deadline)
                 break
             except DomainError as error:
-                if not (
-                    attempt < 2
-                    and error.code == "NODE-0050"
-                    and error.status in {409, 503}
-                    and error.retryable
-                ):
+                if error.code != "NODE-0050" or not error.retryable:
                     raise
-                sleep(0.01 * (2**attempt))
+                if error.status == 503:
+                    delay = next(busy, None)
+                elif error.status == 409:
+                    # A newer authenticated observation won. Never use stale bytes.
+                    delay = next(superseded, None)
+                else:
+                    raise
+                if delay is None or monotonic() + delay >= deadline:
+                    if error.status == 503:
+                        raise DomainError(
+                            error.code,
+                            "Node busy. Retry the same request shortly.",
+                            503,
+                            retryable=True,
+                        ) from None
+                    raise
+                # begin/accept own their transactions. No lock spans this wait.
+                sleep(delay)
         if observation["profileVersion"] != self.profile.version:
             raise DomainError("SANDBOX-0001", "Observed Node profile differs", 403)
         return RuntimeCapabilities(
