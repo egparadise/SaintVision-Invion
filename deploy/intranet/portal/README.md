@@ -23,6 +23,7 @@
 - **개인정보 및 토큰 로그 보호 (Log Privacy)**:
   - 로그 포맷 `privacy`는 `$request_method $uri $server_protocol`만을 기록하며, 쿼리 스트링(`$request`)과 `$http_referer`를 일체 기록하지 않습니다.
   - `/callback` 엔드포인트는 `access_log off;`를 지정하여 일회용 인가 코드(`code=...`)가 stdout 로그에 남지 않습니다.
+  - `/v1/` 요청의 시각, 요청 번호, 추적 번호는 호스트의 별도 측정 로그에 남습니다. 끄려면 `PORTAL_ACCESS_LOG=off`를 씁니다. 필드, 회전, 되돌리기는 [`SLO-MEASUREMENT.md`](../SLO-MEASUREMENT.md)를 봅니다.
 - **정적 자산 불변 캐싱 및 404 분기 (M1 & L3 Invariants)**:
   - 해시가 포함된 정적 자산 디렉터리는 `location ^~ /assets/` 접두사 수식어를 사용하여 이후의 정규식 location에 의한 오버라이드를 방지하고 `Cache-Control "public, immutable"` 및 1년 만료를 보장합니다.
   - `/assets/` 외부에 위치한 알려진 정적 확장자(`.js`, `.css`, `.png`, `.svg`, `.ico` 등)의 누락 요청은 SPA fallback(`/index.html` 200)을 타지 않고 즉시 404를 반환합니다 (`try_files $uri =404;`).
@@ -46,6 +47,7 @@ deploy/intranet/portal/
 ├── portal-up.sh                # 운영 컨테이너 안전 기동/교체 스크립트 (스테이징 사전검증, 4-튜플 라벨, CA 검증, sha256 실행)
 ├── portal-smoke-up.sh          # 로컬 개발/스모크 전용 기동 스크립트 (격리된 smoke 튜플, certs/dev/)
 ├── portal-down.sh              # 운영 컨테이너 안전 정지 스크립트 (4-튜플 라벨 검증)
+├── portal-rotate-access-log.sh # 측정 로그 회전 (유실 없이 이름 변경, 재열기, SHA-256)
 ├── generate-dev-certs.sh       # 로컬 스모크용 임시 ECDSA P-256 인증서 생성기 (certs/dev/)
 └── README.md                   # 본 가이드
 ```

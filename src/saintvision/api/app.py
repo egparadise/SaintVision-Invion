@@ -19,7 +19,7 @@ from sqlalchemy import Engine
 from ..config import Settings, unresolved_s01_settings
 from ..db.partitions import PartitionExhausted, assert_partitions_available
 from ..errors import PROBLEM_CONTENT_TYPE, VAL_SCHEMA, InvError
-from ..ids import is_id, is_trace_id, new_trace_id
+from ..ids import is_id, is_trace_id, new_span_id, new_trace_id
 from ..identity.principal import PrincipalVerifier
 from ..services.audit import record_denial_out_of_band
 from . import denial_recorder
@@ -100,7 +100,11 @@ def create_app(
         )
         request.state.trace_id = trace_id
         response = await call_next(request)
-        response.headers["traceparent"] = f"{TRACEPARENT_VERSION}-{trace_id}-{'0'*16}-01"
+        # W3C forbids an all-zero parent-id: a conforming consumer discards the
+        # whole header, trace id included.
+        response.headers["traceparent"] = (
+            f"{TRACEPARENT_VERSION}-{trace_id}-{new_span_id()}-01"
+        )
         return response
 
     #: Denial categories that are audited (AC-02). Both handlers use the shared

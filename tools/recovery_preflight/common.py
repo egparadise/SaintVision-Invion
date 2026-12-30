@@ -11,7 +11,9 @@ API_SOURCE = "96afd799d49717fd40e4ddabd538d82accbe1958"
 # this unified candidate does not authorize observing a 0068 database. 0068 adds only
 # a writer role, two inv functions and public-schema grants/policies, none of which
 # the queries below read; a 0068 target needs its own reviewed retarget.
-SCHEMA = "0067_audit_reader_revoke"
+# 0072_slo_reader adds nullable observation columns, views and a reader role; the
+# queries below name their columns and read none of them.
+SCHEMA = "0072_slo_reader"
 
 
 class Hold(ValueError):
