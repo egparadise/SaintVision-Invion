@@ -3,7 +3,7 @@ name: Windows Launcher
 # display name only, so a tool can recognise the run it dispatched.
 run-name: ${{ inputs.correlation_id || github.workflow }}
 # On the Linux Core and Backend runs the Windows-only cases of these two files are declared
-# skips (34 of their 41 cases; the other 7 run there too). This is where all 41 execute, and
+# skips (34 of their 42 cases; the other 8 run there too). This is where all 42 execute, and
 # a skip fails the job: the launcher guards that a skip would hide are the point of the run.
 on:
   workflow_dispatch:
@@ -21,6 +21,8 @@ on:
       - .github/workflows/windows-launcher.yml
       - deploy/lan/*.ps1
       - deploy/studio/*.ps1
+      - deploy/release/*.ps1
+      - tools/*.ps1
       - tools/lan_pilot.py
       - tests/core/test_launcher_failure_boundaries.py
       - tests/core/test_storage_windows_launcher.py
@@ -63,7 +65,7 @@ jobs:
       - name: Run the Windows launcher tests
         # The files use no shared fixture, so the database conftest is left out.
         run: python -m pytest -v --noconftest --strict-markers -rs --junitxml=windows-launcher.xml tests/core/test_launcher_failure_boundaries.py tests/core/test_storage_windows_launcher.py
-      - name: Require all 41 cases to execute, none skipped
+      - name: Require all 42 cases to execute, none skipped
         if: '!cancelled()'
         shell: python
         run: |
@@ -73,7 +75,7 @@ jobs:
           skipped = [c.get("name") for c in cases if c.find("skipped") is not None]
           failed = [c.get("name") for c in cases if c.find("failure") is not None or c.find("error") is not None]
           # Update the count with the files; a smaller collection must not pass as complete.
-          assert len(cases) == 41, f"expected 41 launcher cases, collected {len(cases)}"
+          assert len(cases) == 42, f"expected 42 launcher cases, collected {len(cases)}"
           assert not skipped, f"launcher cases skipped: {skipped}"
           assert not failed, f"launcher cases failed: {failed}"
           print(f"{len(cases)} launcher cases executed: 0 skipped, 0 failed")

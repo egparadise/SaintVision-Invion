@@ -1,4 +1,4 @@
-# SaintVision-Invion Intranet Automated Deployment Preflight & Validation Script
+﻿# SaintVision-Invion Intranet Automated Deployment Preflight & Validation Script
 # Note: Validates TLS certificate files, unit tests, fresh production build, API contract smoke process, and compose config.
 # Physical multi-node container deployment requires on-prem hardware launch and operator acceptance.
 # Usage: powershell -ExecutionPolicy Bypass -File tools/deploy_intranet.ps1

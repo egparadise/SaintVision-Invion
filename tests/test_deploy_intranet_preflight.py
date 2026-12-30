@@ -51,7 +51,7 @@ def run_ps1_in_dir(
     assert ps_exe is not None
 
     script_path = working_dir / "deploy_intranet.ps1"
-    script_path.write_text(script_content, encoding="utf-8")
+    script_path.write_text(script_content, encoding="utf-8-sig")  # as shipped, with a BOM
     tools_dir = working_dir / "tools"
     tools_dir.mkdir(parents=True, exist_ok=True)
     (tools_dir / "verify_tls_cert_pair.py").write_text(
@@ -78,7 +78,7 @@ def test_cert_generation_native_failure_halts_immediately(tmp_path: Path) -> Non
     mock_generator.write_text("import sys\nsys.stderr.write('synthetic cert generation failure')\nsys.exit(23)\n", encoding="utf-8")
 
     step2_marker = tmp_path / "step2_executed.marker"
-    orig_content = DEPLOY_SCRIPT.read_text(encoding="utf-8")
+    orig_content = DEPLOY_SCRIPT.read_text(encoding="utf-8-sig")
 
     content_with_marker = orig_content.replace(
         "[2/5] Running Frontend & Protocol Automated Tests",
@@ -111,7 +111,7 @@ def test_cert_generation_empty_file_halts_immediately(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    orig_content = DEPLOY_SCRIPT.read_text(encoding="utf-8")
+    orig_content = DEPLOY_SCRIPT.read_text(encoding="utf-8-sig")
     res = run_ps1_in_dir(orig_content, tmp_path)
 
     assert res.returncode == 1
@@ -132,7 +132,7 @@ def test_cert_directory_collisions_are_removed_before_generation(tmp_path: Path)
         "p=Path('deploy/certs'); (p/'saintvision.crt').write_bytes(b'cert'); (p/'saintvision.key').write_bytes(b'key')\n",
         encoding="utf-8",
     )
-    content = DEPLOY_SCRIPT.read_text(encoding="utf-8").replace(
+    content = DEPLOY_SCRIPT.read_text(encoding="utf-8-sig").replace(
         "    # Step 2: Run Automated Unit and Protocol Tests (Vitest)",
         "    throw 'stop after TLS preflight'\n\n    # Step 2: Run Automated Unit and Protocol Tests (Vitest)",
     )
@@ -154,7 +154,7 @@ def test_external_certificate_directory_is_used_for_generation(tmp_path: Path) -
         "(p/'saintvision.crt').write_bytes(b'cert')\n(p/'saintvision.key').write_bytes(b'key')\n",
         encoding="utf-8",
     )
-    content = DEPLOY_SCRIPT.read_text(encoding="utf-8").replace(
+    content = DEPLOY_SCRIPT.read_text(encoding="utf-8-sig").replace(
         "    # Step 2: Run Automated Unit and Protocol Tests (Vitest)",
         "    throw 'stop after external TLS preflight'\n\n    # Step 2: Run Automated Unit and Protocol Tests (Vitest)",
     )
@@ -175,7 +175,7 @@ def test_missing_external_certificate_fails_explicitly(tmp_path: Path) -> None:
     (tools_dir / "generate_tls_cert.py").write_text("import sys; sys.exit(0)\n", encoding="utf-8")
     missing_dir = tmp_path / "missing-certs"
     res = run_ps1_in_dir(
-        DEPLOY_SCRIPT.read_text(encoding="utf-8"),
+        DEPLOY_SCRIPT.read_text(encoding="utf-8-sig"),
         tmp_path,
         env={"SAINTVISION_DEV_CERT_DIR": str(missing_dir)},
     )
@@ -189,7 +189,7 @@ def test_certificate_key_mismatch_fails_preflight(tmp_path: Path) -> None:
     (certs_dir / "saintvision.crt").write_bytes(b"non-empty-cert")
     (certs_dir / "saintvision.key").write_bytes(b"non-empty-key")
     res = run_ps1_in_dir(
-        DEPLOY_SCRIPT.read_text(encoding="utf-8"),
+        DEPLOY_SCRIPT.read_text(encoding="utf-8-sig"),
         tmp_path,
         env={"SAINTVISION_DEV_CERT_DIR": str(certs_dir)},
         verifier_content="import sys; print('synthetic mismatch'); sys.exit(1)\n",
@@ -209,7 +209,7 @@ def test_default_certificate_fallback_when_env_unset(tmp_path: Path) -> None:
         "(p / 'saintvision.key').write_bytes(b'default-key')\n",
         encoding="utf-8",
     )
-    content = DEPLOY_SCRIPT.read_text(encoding="utf-8").replace(
+    content = DEPLOY_SCRIPT.read_text(encoding="utf-8-sig").replace(
         "    # Step 2: Run Automated Unit and Protocol Tests",
         "    throw 'stop after default TLS preflight'\n\n    # Step 2: Run Automated Unit and Protocol Tests",
     )
@@ -240,7 +240,7 @@ def test_external_certificate_directory_summary_reporting(tmp_path: Path) -> Non
     (certs_dir / "saintvision.key").write_bytes(b"key-data")
     (dist_dir / "index.html").write_bytes(b"<html>index</html>")
 
-    orig_content = DEPLOY_SCRIPT.read_text(encoding="utf-8")
+    orig_content = DEPLOY_SCRIPT.read_text(encoding="utf-8-sig")
 
     stubbed_content = orig_content.replace(
         "npm test -- --run",
@@ -289,7 +289,7 @@ def test_external_cert_directory_collisions_are_removed_before_generation(tmp_pa
         "(p/'saintvision.crt').write_bytes(b'cert')\n(p/'saintvision.key').write_bytes(b'key')\n",
         encoding="utf-8",
     )
-    content = DEPLOY_SCRIPT.read_text(encoding="utf-8").replace(
+    content = DEPLOY_SCRIPT.read_text(encoding="utf-8-sig").replace(
         "    # Step 2: Run Automated Unit and Protocol Tests",
         "    throw 'stop after external TLS preflight'\n\n    # Step 2: Run Automated Unit and Protocol Tests",
     )
@@ -312,7 +312,7 @@ def test_missing_cert_file_after_generation_halts_immediately(tmp_path: Path) ->
     mock_generator = tools_dir / "generate_tls_cert.py"
     mock_generator.write_text("import sys\nsys.exit(0)\n", encoding="utf-8")
 
-    orig_content = DEPLOY_SCRIPT.read_text(encoding="utf-8")
+    orig_content = DEPLOY_SCRIPT.read_text(encoding="utf-8-sig")
     res = run_ps1_in_dir(orig_content, tmp_path)
 
     assert res.returncode == 1
@@ -333,7 +333,7 @@ def test_missing_build_dist_index_halts_at_step3(tmp_path: Path) -> None:
     (certs_dir / "saintvision.key").write_bytes(b"-----BEGIN PRIVATE KEY-----\nfake\n-----END PRIVATE KEY-----")
 
     step4_marker = tmp_path / "step4_executed.marker"
-    orig_content = DEPLOY_SCRIPT.read_text(encoding="utf-8")
+    orig_content = DEPLOY_SCRIPT.read_text(encoding="utf-8-sig")
 
     stubbed_content = orig_content.replace(
         "npm test -- --run",
@@ -369,7 +369,7 @@ def test_build_cleans_prior_dist_for_freshness(tmp_path: Path) -> None:
     stale_file = dist_dir / "stale_from_prior_run.txt"
     stale_file.write_text("old stale artifact", encoding="utf-8")
 
-    orig_content = DEPLOY_SCRIPT.read_text(encoding="utf-8")
+    orig_content = DEPLOY_SCRIPT.read_text(encoding="utf-8-sig")
 
     # Mock build script creates index.html but does not recreate stale_from_prior_run.txt
     stubbed_content = orig_content.replace(
@@ -408,7 +408,7 @@ def test_invalid_nonempty_cert_scope_label(tmp_path: Path) -> None:
     (certs_dir / "saintvision.key").write_bytes(b"INVALID_NONEMPTY_SYNTHETIC_KEY_BYTES")
     (dist_dir / "index.html").write_bytes(b"<!doctype html><html><body>SaintVision</body></html>")
 
-    orig_content = DEPLOY_SCRIPT.read_text(encoding="utf-8")
+    orig_content = DEPLOY_SCRIPT.read_text(encoding="utf-8-sig")
 
     stubbed_content = orig_content.replace(
         "npm test -- --run",
@@ -447,7 +447,7 @@ def test_smoke_exit_zero_summary_label_without_hardcoded_count(tmp_path: Path) -
     (certs_dir / "saintvision.key").write_bytes(b"key")
     (dist_dir / "index.html").write_bytes(b"<html>index</html>")
 
-    orig_content = DEPLOY_SCRIPT.read_text(encoding="utf-8")
+    orig_content = DEPLOY_SCRIPT.read_text(encoding="utf-8-sig")
 
     stubbed_content = orig_content.replace(
         "npm test -- --run",
@@ -484,7 +484,7 @@ def test_docker_absent_summary_label(tmp_path: Path) -> None:
     (certs_dir / "saintvision.key").write_bytes(b"key")
     (dist_dir / "index.html").write_bytes(b"<html>index</html>")
 
-    orig_content = DEPLOY_SCRIPT.read_text(encoding="utf-8")
+    orig_content = DEPLOY_SCRIPT.read_text(encoding="utf-8-sig")
 
     # Prepend mock Get-Command that hides docker CLI
     no_docker_content = (
@@ -521,7 +521,7 @@ def test_gateway_offline_summary_label(tmp_path: Path) -> None:
     (certs_dir / "saintvision.key").write_bytes(b"key")
     (dist_dir / "index.html").write_bytes(b"<html>index</html>")
 
-    orig_content = DEPLOY_SCRIPT.read_text(encoding="utf-8")
+    orig_content = DEPLOY_SCRIPT.read_text(encoding="utf-8-sig")
 
     # Prepend mock Invoke-WebRequest that throws (simulating offline gateway)
     offline_gw_content = (
@@ -561,7 +561,7 @@ def test_honest_summary_table_format(tmp_path: Path) -> None:
     (certs_dir / "saintvision.key").write_bytes(b"-----BEGIN PRIVATE KEY-----\nfake\n-----END PRIVATE KEY-----")
     (dist_dir / "index.html").write_bytes(b"<!doctype html><html><body>SaintVision</body></html>")
 
-    orig_content = DEPLOY_SCRIPT.read_text(encoding="utf-8")
+    orig_content = DEPLOY_SCRIPT.read_text(encoding="utf-8-sig")
 
     stubbed_content = orig_content.replace(
         "npm test -- --run",
