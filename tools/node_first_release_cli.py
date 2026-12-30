@@ -315,6 +315,8 @@ def issue(args):
                           nodes=first["members"],previous_batch=first["previous"])
             values = dict(scope=scope,commit=commit,expected_commit=first["expected"],
                           control_certificate=bytes.fromhex(first["certificate"]))
+            if isolation is not None:
+                values["batch_nodes"] = first["members"]
             class Signer:
                 def sign(self,payload):
                     return signing_key(args.operator_key,args.operator_key_password_file).sign(payload)

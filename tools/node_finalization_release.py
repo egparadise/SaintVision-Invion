@@ -116,7 +116,7 @@ def distinct_authorities(control_certificate, trust=TRUST):
     return cert
 
 
-def verify_node(raw,signature,*,scope,commit,expected_commit,control_certificate,trust=TRUST):
+def verify_node(raw,signature,*,scope,commit,expected_commit,control_certificate,trust=TRUST,batch_nodes=None):
     """The caller supplies the exact control certificate and commit body from the validated bundle."""
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
     validate_scope(scope)
@@ -127,6 +127,9 @@ def verify_node(raw,signature,*,scope,commit,expected_commit,control_certificate
     fields=FIELDS
     if purpose==ISOLATED_PURPOSE:
         validate_isolation(grant["isolation"],scope)
+        witness = grant["isolation"]
+        require(batch_nodes is not None and sorted(batch_nodes) == sorted([*witness["survivors"], witness["device"]]),
+                "isolated release and signed batch members differ")
         fields=FIELDS | {"isolation"}
     require(set(grant)==fields and all(grant[k]==v for k,v in scope.items()),"finalization release binding differs")
     issued=datetime.fromisoformat(grant["verifiedAt"])
@@ -149,7 +152,7 @@ def verify_node(raw,signature,*,scope,commit,expected_commit,control_certificate
 
 
 def _finish_locked(root, *, raw, signature, scope, commit, expected_commit, control_certificate,
-                apply, trust=TRUST):
+                apply, trust=TRUST, batch_nodes=None):
     """Call under the node's rotation lock. apply must replay the exact durable product finalization."""
     from node_transition_approval import secure
     validate_scope(scope)
@@ -188,7 +191,7 @@ def _finish_locked(root, *, raw, signature, scope, commit, expected_commit, cont
         require(all(receipt.get(k)==v for k,v in request.items()) and HEX.fullmatch(receipt["result"]),"different authority for completed finalization")
         return receipt["result"]
     permit=verify_node(raw,signature,scope=scope,commit=commit,expected_commit=expected_commit,
-                       control_certificate=control_certificate,trust=trust)
+                       control_certificate=control_certificate,trust=trust,batch_nodes=batch_nodes)
     nonce=home/(permit["nonce"]+".use")
     if nonce.exists():
         require(read(nonce)==request,"release nonce already used by another request")

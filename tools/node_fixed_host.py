@@ -258,13 +258,9 @@ def guarded_final_publication(args,worker,rotation,runtime,*,recovery=None):
     proof=dict(raw=worker._regular(args.first_release),signature=worker._regular(args.first_release_signature),
                scope=scope,commit=worker._regular(args.commit_receipt),expected_commit=phase.commit_body(manifest,manifest_raw),
                control_certificate=worker._regular(args.bundle/"control-cert.pem"))
-    grant = verify_node(**proof)
-    if "isolation" in grant:
-        witness = grant["isolation"]
-        occupants = [row["nodeId"] for row in batch["nodes"]]
-        expected = sorted([*witness["survivors"], witness["device"]])
-        require(sorted(occupants) == expected, "isolated release and signed batch members differ")
+    proof["batch_nodes"] = [row["nodeId"] for row in batch["nodes"]]
     if args.command=="resume-publication":
+        verify_node(**proof)
         return resume()
 
     def complete():
