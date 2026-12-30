@@ -52,6 +52,7 @@ STAGES = (
     Stage("reject-old-certificates", ALL_ACTIVE),
 )
 COMMAND_KEYS = tuple(stage.name for stage in STAGES) + (
+    "assignment-closed", "assignment-open", "assignment-job",
     "five-rerenew-preflight",
     "cpu-busy-start",
     "cpu-busy-resolve",
@@ -269,6 +270,7 @@ def probe_retired(endpoint, server_pin, current, archived):
 class Harness:
     def __init__(self, args: argparse.Namespace):
         self.args = args
+        self.post_open_jobs = []
         self.root = Path(args.root)
         self.work = Path(args.work).resolve()
         self.output = Path(args.output).resolve()
@@ -921,6 +923,7 @@ class Harness:
         output_path = directory / "output.json"
         value = {
             "schemaVersion": SCHEMA_INPUT,
+            "scenario": getattr(self.args, "scenario", "rollout"),
             "command": key,
             "stageIndex": next((index + 1 for index, stage in enumerate(STAGES) if stage.name == key), None),
             "runId": self.run_id,
@@ -987,12 +990,12 @@ class Harness:
     def run_stage(self, stage: Stage) -> None:
         self.attempted += 1
         before_control = self.snapshot_control(stage.name, self.control_credentials())
-        extra = ({"preflightCompleted": True, "cpuStart": self.cpu_start_contract()}
-                 if stage.name == "five-rerenew" else None)
+        continuity = getattr(self.args, "scenario", "rollout") == "cpu-continuity" and stage.name == "five-rerenew"
+        extra = {"preflightCompleted": True, "cpuStart": self.cpu_start_contract()} if continuity else None
         output = self.run_external(stage.name, extra)
         nodes = validate_stage_document(output, stage)
         self.assert_identities(stage)
-        if stage.name == "five-rerenew":
+        if continuity:
             self.cpu_started_after_stage()
         for slot in SLOTS:
             old = self.previous_nodes[slot]
@@ -1151,19 +1154,39 @@ class Harness:
             self.verify_bootstrap()
             if self.bootstrap_only:
                 return self.result("BOOTSTRAP_VERIFIED")
+            continuity = self.args.scenario == "cpu-continuity"
             for stage in STAGES:
-                if stage.name == "five-rerenew":
+                if not continuity and self.completed and stage.name != "reject-old-certificates":
+                    receipt = self.run_external("assignment-closed", {"nextStage":stage.name})
+                    require(receipt.get("status") == "CLOSED", "assignment closure unverified")
+                if continuity and stage.name == "five-rerenew":
+                    self.verify_assignment_open("short-cohort")
                     self.cpu_busy_refusal()
                     self.cpu_preflight()
                 self.run_stage(stage)
-                if stage.name == "five-rerenew":
+                if continuity and stage.name == "five-rerenew":
                     self.cpu_verify_after_stage()
             require(self.completed == [stage.name for stage in STAGES], "not all stages executed")
+            if not continuity:
+                self.verify_assignment_open("six-day-cohort")
+                jobs = set()
+                for slot in SLOTS:
+                    receipt = self.run_external("assignment-job", {"nodeSlot": slot})
+                    require(receipt.get("status") == "PASS" and receipt.get("nodeSlot") == slot
+                            and isinstance(receipt.get("jobId"), str) and receipt["jobId"]
+                            and receipt["jobId"] not in jobs, "distinct post-closure work receipt required")
+                    jobs.add(receipt["jobId"])
+                    self.post_open_jobs.append(slot)
             return self.result("PASS")
         except Exception as error:
             return self.result("FAIL", error)
         finally:
             self.cleanup()
+
+    def verify_assignment_open(self, cohort):
+        receipt = self.run_external("assignment-open", {"cohort":cohort})
+        require(receipt.get("status") == "OPEN" and receipt.get("cohort") == cohort,
+                "assignment opening unverified")
 
     def result(self, status: str, error: Exception | None = None) -> dict[str, Any]:
         failure = None
@@ -1193,10 +1216,11 @@ class Harness:
                        "stageIndex": None if self.bootstrap_only else min(len(self.completed) + 1, len(STAGES)),
                        "command": self.current_command}
         value = {"schemaVersion": "node-five-fleet-result:1", "status": status,
-                 "mode": "bootstrap-only" if self.bootstrap_only else "fleet-stages",
+                 "mode": "bootstrap-only" if self.bootstrap_only else getattr(self.args, "scenario", "rollout"),
                  "executedStages": len(self.completed), "attemptedStages": self.attempted,
                  "completedStages": self.completed, "bootstrap": self.bootstrap_result,
                  "cpuBusyRefusal": self.busy_result, "cpuRestart": self.cpu_result,
+                 "postOpenJobs": self.post_open_jobs,
                  "failure": failure, "retiredCredentialChecks": self.refusals}
         write_json(self.output, value)
         public = self.work / "public-results"
@@ -1216,6 +1240,7 @@ class Harness:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--scenario", choices=("rollout","cpu-continuity"), default="rollout")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)

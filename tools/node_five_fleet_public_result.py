@@ -33,9 +33,21 @@ def export(raw, revision):
                 or type(check["validAtProbe"]) is not bool or check["priorPinExcluded"] is not True
                 or check["refusal"] not in {"expired", "revoked", "untrusted-ca", "peer-bad-certificate"}):
             raise ValueError("invalid public refusal evidence")
-    return (dict(productRevision=revision, status=status, stages=stages, retiredCredentialChecks=checks),
+    mode = raw.get("mode")
+    slots = raw.get("postOpenJobs", [])
+    if not isinstance(slots,list) or slots != [f"node{i}" for i in range(1, len(slots)+1)] or len(slots)>5:
+        raise ValueError("invalid post-opening evidence")
+    if status == "PASS" and mode == "rollout" and len(slots) != 5:
+        raise ValueError("five successful jobs required")
+    if status == "PASS" and mode == "cpu-continuity" and (
+            cpu.get("outcome") not in {"continued","recovered"} or cpu.get("completedResults") != 1
+            or busy.get("renewalRefusalExit") != 1):
+        raise ValueError("CPU restart and busy-refusal evidence required")
+    if mode not in ("rollout","cpu-continuity","bootstrap-only",None,"fleet-stages"):
+        raise ValueError("unexpected run scenario")
+    return (dict(productRevision=revision, status=status, scenario=mode, stages=stages, retiredCredentialChecks=checks),
             dict(completedStages=completed, executedStages=len(completed)),
-            dict(outcome=cpu["outcome"] if cpu.get("outcome") in {"continued","recovered"} else None,
+            dict(scenario=mode, postOpenJobs=slots, outcome=cpu["outcome"] if cpu.get("outcome") in {"continued","recovered"} else None,
                  oneCompletedResult=cpu.get("completedResults") == 1,
                  busyRefusalObserved=busy.get("renewalRefusalExit") == 1))
 

@@ -43,6 +43,10 @@ jobs:
       - run: python -m pip install -e . ./services/control-plane pytest
       - run: python -m pytest -q tests/test_node_five_fleet_harness.py
   disposable-fleet:
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [rollout, cpu-continuity]
     if: github.ref == 'refs/heads/agent/kimi/node-five-fleet-harness' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.run_fleet))
     runs-on: ubuntu-latest
     steps:
@@ -110,6 +114,7 @@ jobs:
             --root "/var/lib/sv-five-fleet-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}/product"
             --work "/var/lib/sv-five-fleet-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}/work"
             --output "$RUNNER_TEMP/private-fleet-result.json"
+            --scenario "${{ matrix.scenario }}"
             --old-node-binary "$RUNNER_TEMP/previous-inv-node"
             --node-binary "$RUNNER_TEMP/inv-node"
           )
@@ -128,7 +133,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: node-five-fleet-result-${{ github.run_id }}
+          name: node-five-fleet-${{ matrix.scenario }}-${{ github.run_id }}
           path: |
             ${{ runner.temp }}/five-fleet-result.json
             ${{ runner.temp }}/work/public-results/stage-summary.json

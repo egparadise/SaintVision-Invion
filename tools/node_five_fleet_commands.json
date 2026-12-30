@@ -1,58 +1,70 @@
 {
-  "add-pc1": [
-    "{python}",
-    "tests/five_fleet_add_stage.py"
-  ],
-  "add-pc5": [
-    "{python}",
-    "tests/five_fleet_add_stage.py"
-  ],
-  "cpu-busy-resolve": [
-    "{python}",
-    "tests/five_fleet_busy.py",
-    "cpu-busy-resolve"
-  ],
-  "cpu-busy-start": [
-    "{python}",
-    "tests/five_fleet_busy.py",
-    "cpu-busy-start"
-  ],
-  "cpu-start": [
-    "{python}",
-    "tests/five_fleet_cpu.py",
-    "cpu-start"
-  ],
-  "cpu-verify": [
-    "{python}",
-    "tests/five_fleet_cpu.py",
-    "cpu-verify"
-  ],
-  "five-renew": [
-    "{python}",
-    "tests/five_fleet_renew_stage.py"
-  ],
-  "five-rerenew": [
-    "{python}",
-    "tests/five_fleet_renew_stage.py"
-  ],
-  "five-rerenew-preflight": [
-    "{python}",
-    "tests/five_fleet_renew_stage.py"
-  ],
-  "four-renew": [
-    "{python}",
-    "tests/five_fleet_renew_stage.py"
-  ],
-  "reject-old-certificates": [
-    "{python}",
-    "tests/five_fleet_retirement.py"
-  ],
-  "three-renew": [
-    "{python}",
-    "tests/five_fleet_renew_stage.py"
-  ],
-  "three-transition": [
-    "{python}",
-    "tests/five_fleet_initial.py"
-  ]
+    "add-pc1":  [
+                    "{python}",
+                    "tests/five_fleet_add_stage.py"
+                ],
+    "add-pc5":  [
+                    "{python}",
+                    "tests/five_fleet_add_stage.py"
+                ],
+    "cpu-busy-resolve":  [
+                             "{python}",
+                             "tests/five_fleet_busy.py",
+                             "cpu-busy-resolve"
+                         ],
+    "cpu-busy-start":  [
+                           "{python}",
+                           "tests/five_fleet_busy.py",
+                           "cpu-busy-start"
+                       ],
+    "cpu-start":  [
+                      "{python}",
+                      "tests/five_fleet_cpu.py",
+                      "cpu-start"
+                  ],
+    "cpu-verify":  [
+                       "{python}",
+                       "tests/five_fleet_cpu.py",
+                       "cpu-verify"
+                   ],
+    "five-renew":  [
+                       "{python}",
+                       "tests/five_fleet_renew_stage.py"
+                   ],
+    "five-rerenew":  [
+                         "{python}",
+                         "tests/five_fleet_renew_stage.py"
+                     ],
+    "five-rerenew-preflight":  [
+                                   "{python}",
+                                   "tests/five_fleet_renew_stage.py"
+                               ],
+    "four-renew":  [
+                       "{python}",
+                       "tests/five_fleet_renew_stage.py"
+                   ],
+    "reject-old-certificates":  [
+                                    "{python}",
+                                    "tests/five_fleet_retirement.py"
+                                ],
+    "three-renew":  [
+                        "{python}",
+                        "tests/five_fleet_renew_stage.py"
+                    ],
+    "three-transition":  [
+                             "{python}",
+                             "tests/five_fleet_initial.py"
+                         ],
+    "assignment-closed":  [
+                              "{python}",
+                              "tests/five_fleet_assignment.py"
+                          ],
+    "assignment-job":  [
+                           "{python}",
+                           "tests/five_fleet_assignment.py"
+                       ],
+    "assignment-open":  [
+                            "{python}",
+                            "tests/five_fleet_assignment.py"
+                        ]
 }
