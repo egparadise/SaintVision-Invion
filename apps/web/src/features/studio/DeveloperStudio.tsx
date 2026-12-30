@@ -26,6 +26,7 @@ import { evaluatePlacement } from '@/features/placement/placementEngine';
 import { computeDiff } from '@/features/editor/diffEngine';
 import { downloadAndVerifyArtifact } from '@/shared/api/runArtifactObservation';
 import { LongRunTimeoutField } from './LongRunTimeoutField';
+import { RunTerminal } from '../terminal/RunTerminal';
 import { StartBlockReasons } from './StartBlockReasons';
 import { TimeLimitNotice } from '../runs/TimeLimitNotice';
 import { endedByTimeLimit, LongRunTimeoutLimits, parseLongRunTimeout } from '../runs/longRunObservation';
@@ -35,6 +36,7 @@ import {
   fetchWorkspaceStart,
   programFor,
   startSizes,
+  terminalSupport,
   submitWorkspaceStart,
 } from '@/shared/api/workspaceStart';
 import { forgetStartIds, recallStartIds, rememberStartIds } from '@/shared/api/startRequestIds';
@@ -141,6 +143,8 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
   const [isCheckingStart, setIsCheckingStart] = useState(false);
   const [preparedStart, setPreparedStart] = useState<WorkspaceStartView | null>(null);
   const [isEnqueueingStart, setIsEnqueueingStart] = useState(false);
+  const [withTerminal, setWithTerminal] = useState(false);
+  const terminal = terminalSupport(startReadiness?.profile);
   const startReadinessRequest = useRef(0);
   const resumeOperationRef = useRef<WorkspaceResumeOperation | null>(null);
   const [isExecuting, setIsExecuting] = useState(false);
@@ -440,6 +444,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
       const value = await apiClient<WorkspaceStartReadiness>(`/v1/projects/${encodeURIComponent(selectedProjectId)}/start-readiness?workspaceId=${encodeURIComponent(selectedWorkspaceId)}`);
       if (request !== startReadinessRequest.current) return;
       setStartReadiness(value);
+      if (!terminalSupport(value.profile).available) setWithTerminal(false);
       setStartReadinessError(null);
       setSelectedNodeId(value.profile.nodeId);
     } catch (error: any) {
@@ -453,6 +458,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
 
   useEffect(() => {
     setStartReadiness(null);
+    setWithTerminal(false);
     setStartReadinessError(null);
     setIsCheckingStart(false);
     void loadStartReadiness();
@@ -515,6 +521,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
     try {
       const request = {
         readiness: startReadiness,
+        terminal: withTerminal && terminal.available,
         tenantId: currentUser.tenantId!,
         objective: startReadiness.objectiveRequired ? runObjective : undefined,
         entrypoint: activeFile.path,
@@ -1999,6 +2006,14 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                 )}
               </div>
 
+              <label>
+                <input type="checkbox" data-testid="studio-start-terminal"
+                  disabled={!terminal.available || !startReadiness?.canPrepare}
+                  checked={withTerminal && terminal.available}
+                  onChange={(event) => setWithTerminal(event.target.checked)} />
+                터미널로 실행
+              </label>
+              {!terminal.available && <p data-testid="studio-terminal-reason">{terminal.reason}</p>}
               {startReadinessError ? (
                 <div role="alert" data-testid="studio-start-readiness-error">
                   실행 준비 상태를 확인하지 못했습니다: {startReadinessError}
@@ -2098,6 +2113,9 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
       {/* STEP 4: 실행 상태, 실시간 로그 & 영수증/결과 확인 */}
       {currentStep === 4 && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
+          {currentPreparedStart?.workload?.terminal && activeRunId &&
+            currentPreparedStart.run.runId === activeRunId && currentPreparedStart.workload.workspaceId === selectedWorkspaceId &&
+            <RunTerminal key={activeRunId} projectId={selectedProjectId} workspaceId={selectedWorkspaceId} runId={activeRunId} />}
           {/* Active Run Status & Actions Bar */}
           <div
             style={{

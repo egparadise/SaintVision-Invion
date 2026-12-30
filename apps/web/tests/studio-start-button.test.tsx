@@ -167,3 +167,25 @@ it('shows the server sentence when a project has no resource ceiling', () => {
   expect(formatModelRetryProblem({ status: 403, code: 'RES-0008', title: '', detail } as any, projectId)).toBe(detail);
   expect(formatModelRetryProblem({ status: 403, code: 'AUTH-0030', title: '', detail: 'no' } as any, projectId)).toContain('권한 거부');
 });
+
+it('only enables a PTY with a renewable server grant and repeats the same terminal after a reload', async () => {
+  answer = { profile: { ...profile, terminalAvailable: false, terminalBlockedBy: ['renewable_required'] } };
+  await open();
+  expect(at('studio-start-terminal').disabled).toBe(true);
+  expect(at('studio-terminal-reason').textContent).toContain('갱신');
+  answer = { profile: { ...profile, renewable: true, terminalAvailable: true, terminalBlockedBy: [] } };
+  await reload();
+  refuse = (url) => url.endsWith('/start/prepare') && new TypeError('connection lost');
+  await press('studio-start-terminal');
+  await press('studio-run-prepare-button');
+  const body = posts[1].body;
+  expect(body.workload.terminal.sessionId).toEqual(body.startId);
+  await reload();
+  await press('studio-start-terminal');
+  await press('studio-run-prepare-button');
+  expect(posts[3].body).toEqual(body);
+  await reload();
+  await press('studio-run-prepare-button');
+  expect(posts[5].body.startId).not.toEqual(body.startId);
+  expect(posts[5].body.workload.terminal).toBeUndefined();
+});

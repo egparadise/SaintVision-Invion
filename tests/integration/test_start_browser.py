@@ -73,9 +73,48 @@ def watched(runtime):
         thread.join(timeout=20)
 
 
+def enable_terminal(f):
+    import base64
+    import json
+    import subprocess
+    from dataclasses import replace
+    import psycopg
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from inv.node_channels import provision_channel
+    from inv.node_transport import NodeDelivery
+    from inv.sessions import RenewalAuthority
+    from test_node_delivery import start
+
+    f.daemon.terminate()
+    f.daemon.communicate(timeout=12)
+    key = Ed25519PrivateKey.generate()
+    f.profile = f.runtime.profile = replace(f.profile, allow_terminal=True, renewable=True, max_timeout_seconds=90)
+    limits = f.path / "limits.json"
+    limits.write_text(json.dumps(dict(
+        protocols=[1, 2], maxConcurrent=1, totalCpuMillis=1000,
+        maxCpuMillisPerExecution=500, totalMemoryBytes=1024**3,
+        maxMemoryBytesPerExecution=128*1024**2, maxWallSeconds=600,
+        maxLeaseWindowSeconds=50, renewalPublicKeys=[dict(
+            state="active", publicKey=base64.b64encode(key.public_key().public_bytes_raw()).decode())])))
+    subprocess.run(["sudo", "chown", "root:root", str(limits)], check=True)
+    f.args.extend(["--limits", str(limits)])
+    start(f)
+    with psycopg.connect(f.e.owner) as conn:
+        provision_channel(conn, f.node, epoch=f.e.epoch, endpoint=f.endpoint,
+                          certificate_der=f.server_cert.der, expected_version=2)
+    f.runtime.observe()
+    with psycopg.connect(f.e.owner) as conn:
+        conn.execute("INSERT INTO inv.node_execution_limits(tenant_id,node_id,protocol_max,max_concurrent,changed_by)"
+                     " VALUES(%s,%s,2,1,'operator')", (f.e.tenant, f.e.node))
+    authority = RenewalAuthority((key,), frozenset({f.runtime.policy_version}), frozenset({f.profile.version}))
+    f.delivery = NodeDelivery(f.e.db, f.client, authority=authority)
+    return authority
+
+
 @pytest.fixture
-def screen(first, monkeypatch, tmp_path):  # noqa: F811
+def screen(first, monkeypatch, tmp_path, request):  # noqa: F811
     f = first
+    authority = enable_terminal(f) if getattr(request, "param", None) == "terminal" else None
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
@@ -92,6 +131,7 @@ def screen(first, monkeypatch, tmp_path):  # noqa: F811
     ) as a, synthetic_idp(identity, origin) as (config, _), served(a.app) as api, \
             browser_page(api, port, entry="/studio", config=config) as page:
         a.node, a.page, a.origin, a.who = f, page, origin, who
+        a.authority = authority
         page.set_default_timeout(20_000)
         try:
             yield a
@@ -154,11 +194,18 @@ def approve(a, name):
     assert decision.value.status == 200, decision.value.text()
 
 
-def test_the_button_two_approvals_a_real_node_and_the_result(screen):
+def start_approved(screen):
     from playwright.sync_api import expect
     a, page = screen, screen.page
     sign_in(a, "requester")
     fill(a)
+    terminal = page.get_by_test_id("studio-start-terminal")
+    if a.authority:
+        terminal.check()
+        page.locator("textarea").first.fill("import time\nprint('terminal-ready', flush=True)\ntime.sleep(22)\n" + PROGRAM)
+    else:
+        expect(terminal).to_be_disabled()
+        expect(page.get_by_test_id("studio-terminal-reason")).to_be_visible()
     press(a)
     expect(page.get_by_test_id("studio-start-approval-status")).to_contain_text("pending")
     assert rows(a) == (1, 1, 1)
@@ -183,6 +230,13 @@ def test_the_button_two_approvals_a_real_node_and_the_result(screen):
     with page.expect_response(lambda r: r.url.endswith("/start/enqueue")) as accepted:
         page.get_by_test_id("studio-start-enqueue-button").click()
     assert accepted.value.status == 202, accepted.value.text()
+    return run, accepted.value.json()["commandId"]
+
+
+def test_the_button_two_approvals_a_real_node_and_the_result(screen):
+    from playwright.sync_api import expect
+    a, page = screen, screen.page
+    run, _ = start_approved(a)
     worker = DeliveryWorker(a.e.db, a.node.delivery, output_provider=a.node.storage.provider)
     assert worker.once(a.e.tenant) == "stopped"
     expect(page.get_by_test_id("studio-execution-status-badge")).to_contain_text("SUCCEEDED")
@@ -235,3 +289,36 @@ def test_a_lost_response_does_not_make_a_second_run(screen, lost, reload):
     press(a)
     expect(page.get_by_test_id("studio-start-approval-status")).to_contain_text("pending")
     assert rows(a) == (1, 1, 1)
+
+
+@pytest.mark.parametrize("screen", ["terminal"], indirect=True, ids=["renewable"])
+def test_terminal_connects_to_the_approved_command(screen):
+    from concurrent.futures import ThreadPoolExecutor
+    from inv.long_runs import RenewalWorker
+    from playwright.sync_api import expect
+
+    a, f = screen, screen.node
+    run, command = start_approved(a)
+
+    def serve():
+        worker = DeliveryWorker(a.e.db, f.delivery, output_provider=f.storage.provider)
+        renewer = RenewalWorker(a.e.db, f.client, f.delivery.channels, screen.authority)
+        try:
+            deadline = time.monotonic() + 100
+            while time.monotonic() < deadline:
+                if worker.once(a.e.tenant, command_id=command) == "stopped":
+                    return
+                for pending in renewer.sweep(a.e.tenant):
+                    pending.result(timeout=5)
+                time.sleep(.25)
+            pytest.fail("Terminal execution did not stop")
+        finally:
+            renewer.close()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        result = pool.submit(serve)
+        expect(a.page.get_by_test_id("web-terminal-container")).to_contain_text("terminal-ready", timeout=20000)
+        assert own(a, """SELECT count(*) FROM inv.terminal_tickets
+                         WHERE command_id=%s AND run_id=%s AND consumed_at IS NOT NULL""", (command, run)) == [(1,)]
+        result.result(timeout=50)
+    expect(a.page.get_by_test_id("studio-execution-status-badge")).to_contain_text("SUCCEEDED")

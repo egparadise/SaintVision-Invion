@@ -356,6 +356,7 @@ jobs:
       EXPECTED: >-
           test_a_node_that_only_reports_is_never_started
           test_the_button_two_approvals_a_real_node_and_the_result
+          test_terminal_connects_to_the_approved_command[renewable]
           test_the_screen_offers_only_sizes_the_server_allows
           test_a_lost_response_does_not_make_a_second_run[runs-same_page]
           test_a_lost_response_does_not_make_a_second_run[runs-after_a_reload]
@@ -408,7 +409,7 @@ jobs:
           tests/integration/test_start_browser.py
           tests/integration/test_business_start_real_pg.py::test_a_node_that_only_reports_is_never_started
           --junitxml=.work/start-button-browser.xml
-      - name: Require exactly these 7 checks, none skipped
+      - name: Require exactly these 8 checks, none skipped
         run: python tools/browser_checks/require_journeys.py .work/start-button-browser.xml $EXPECTED
       - uses: actions/upload-artifact@v4
         if: always()

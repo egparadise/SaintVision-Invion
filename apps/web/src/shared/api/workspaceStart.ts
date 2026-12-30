@@ -27,6 +27,7 @@ export interface WorkspaceStartRequest {
   memoryBytes: number;
   gpuCount: number;
   timeoutSeconds?: number;
+  terminal?: boolean;
 }
 
 export interface WorkspaceStartOperation extends StartRequestIds {
@@ -84,6 +85,21 @@ export function programFor(commands: string[], path: string): string | undefined
     const known = INTERPRETERS.find(([name]) => name.test(command.split('/').pop() || ''));
     return !known || known[1].test(path);
   });
+}
+
+// Older servers omit both fields and cannot authorize a terminal.
+export function terminalSupport(profile?: WorkspaceStartReadiness['profile']) {
+  const reported = profile as (WorkspaceStartReadiness['profile'] & {
+    terminalAvailable?: boolean;
+    terminalBlockedBy?: string[];
+  }) | undefined;
+  if (reported?.terminalAvailable === true && reported.renewable && !reported.terminalBlockedBy?.length) {
+    return { available: true, reason: '' };
+  }
+  const reasons = (reported?.terminalBlockedBy ?? []).map((code) =>
+    code === 'terminal_disabled' ? '실행 프로필에서 터미널을 허용하지 않습니다.'
+      : code === 'renewable_required' ? '터미널에는 갱신 가능한 실행 프로필이 필요합니다.' : code);
+  return { available: false, reason: reasons.join(' ') || '서버에서 터미널 실행을 허용하지 않았습니다.' };
 }
 
 const GIB = 1024 ** 3;
@@ -195,9 +211,11 @@ export async function createWorkspaceStartOperation(
     command: [program, ...(request.entrypoint ? [request.entrypoint] : [])],
     timeoutSeconds,
   };
+  const support = terminalSupport(profile);
+  if (request.terminal && !support.available) throw new Error(support.reason);
   const objective = validateObjective(request);
   const inputHash = await calculateSha256(new TextEncoder().encode(canonicalWorkspaceJson({
-    intent, snapshot, objective: objective ?? null, targetNodeId: profile.nodeId,
+    intent, snapshot, ...(request.terminal ? { terminal: true } : {}), objective: objective ?? null, targetNodeId: profile.nodeId,
   })));
   const ids: StartRequestIds = earlier?.inputHash === inputHash ? earlier : {
     inputHash,
@@ -208,7 +226,13 @@ export async function createWorkspaceStartOperation(
   return {
     inputHash, createKey: ids.createKey, prepareKey: ids.prepareKey, startId: ids.startId, workloadId: ids.workloadId,
     targetNodeId: profile.nodeId,
-    workload: { ...intent, workloadId: ids.workloadId }, snapshotBase64: bytesToBase64(raw), objective,
+    workload: {
+      ...intent, workloadId: ids.workloadId,
+      // One PTY per start. Reuse its random UUID on retries without storing another identifier.
+      ...(request.terminal ? { terminal: {
+        sessionId: ids.startId, rows: 24, columns: 80, maxInputBytes: 4096, maxOutputBytes: 8192,
+      } } : {}),
+    }, snapshotBase64: bytesToBase64(raw), objective,
   };
 }
 
