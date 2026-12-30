@@ -23,6 +23,7 @@ pem=serialization.Encoding.PEM
 der=serialization.Encoding.DER
 sha=gate.sha
 new_key=Ed25519PrivateKey.generate
+protected_path=gate.installed
 
 
 class Fixture:
@@ -285,3 +286,94 @@ def test_activation_required_independently_of_state(f):
     f.plan["activation"]="NOT_AUTHORIZED"
     with pytest.raises(ValueError,match="Issuance is on HOLD"): f.invoke(leaf.main,f.leaf_args("2"))
     assert not f.output.exists()
+
+
+@pytest.mark.parametrize("case,error", [
+    ("signature", "Independent issuance signature rejected"),
+    ("expires", "Independent issuance approval expired"),
+    ("bindings", "Independent issuance bindings mismatch"),
+    ("action", "Independent issuance action mismatch"),
+    ("reference", "Invalid issuance approval reference"),
+    ("pin", "Installed approval key mismatch"),
+    ("purpose", "Independent issuance purpose mismatch"),
+    ("issuer-role", "Issuance role key mismatch"),
+    ("leaf-authority", "Issuance role key mismatch"),
+])
+def test_independent_grant_at_command(f,case,error):
+    sign = case == "issuer-role"
+    args = f.sign_args() if sign else f.leaf_args("1")
+    if case == "leaf-authority":
+        f.plan["keyPins"]["issuer"] = gate.spki(new_key().public_key())
+        args = f.leaf_args("1")
+    grant_file = f.trust/"issuance-grant.json"
+    grant = json.loads(grant_file.read_bytes())
+    if case == "expires": grant["expires"] = (f.now-timedelta(seconds=1)).isoformat()
+    if case == "bindings": grant["bindings"]["slot"] = "5"
+    if case == "action": grant["action"] = "sign-issuer"
+    if case == "reference": grant["approvalRef"] = "invalid"
+    if case == "purpose": grant["purpose"] += "/other"
+    if case == "issuer-role": grant["keyPins"]["root"] = gate.spki(new_key().public_key())
+    data=json.dumps(grant).encode()
+    grant_file.write_bytes(data)
+    key = new_key() if case=="signature" else f.keys["approval"]
+    (f.trust/"issuance-grant.sig").write_bytes(key.sign(gate.DOMAIN+data))
+    if case=="pin": (f.trust/"operator.spki-sha256").write_text("0"*64)
+    with pytest.raises(ValueError,match=error):
+        f.invoke(ceremony.main if sign else leaf.main,args)
+    assert not f.output.exists()
+    assert not list(f.base.glob("issued-*"))
+
+
+def test_generation_binds_new_directory(f):
+    destination=f.base/"fresh"
+    f.grant("root",{"directory":str((f.base/"other").resolve())})
+    with pytest.raises(ValueError,match="Independent issuance bindings mismatch"):
+        f.invoke(ceremony.main,["root",destination])
+    assert not destination.exists()
+
+
+@pytest.mark.parametrize("case,error", [
+    ("chain","Installed authority differs"),
+    ("profile","Unexpected CA profile"),
+    ("policy-end","Policy outlives leaf"),
+])
+def test_expiry_rejects_bad_authority_or_policy(f,case,error,capsys):
+    if case=="policy-end":
+        f.policy("2",f.now+timedelta(days=7))
+    if case=="profile":
+        f.chain.write_bytes(f.ca("issuer",0,sign=False).public_bytes(pem)+f.root.public_bytes(pem))
+    args=f.alert_args()
+    if case=="chain":
+        inventory=f.base/"inventory"
+        data=json.loads(inventory.read_bytes())
+        data["chain"]="0"*64
+        raw=json.dumps(data).encode()
+        inventory.write_bytes(raw)
+        (f.trust/"expiry-inventory.sha256").write_text(sha(raw))
+    assert f.invoke(expiry.main,args)==2
+    assert error in capsys.readouterr().err
+    assert not f.output.exists()
+
+@pytest.mark.skipif(sys.platform!="linux",reason="Linux ownership contract")
+def test_command_rejects_nonroot_trust_file(f):
+    import os
+    import subprocess
+    # A real root-owned directory under /etc on the disposable CI runner.
+    path=Path("/etc")/("sv-fixture-"+str(uuid4()))
+    args=f.leaf_args("1")
+    paths=list(f.trust.iterdir())
+    subprocess.run(["sudo","install","-d","-m","0755",path],check=True)
+    try:
+        for public in paths:
+            subprocess.run(["sudo","install","-m","0644",public,path/public.name],check=True)
+        f.patch.setattr(gate,"TRUST",path)
+        f.patch.setattr(gate,"installed",protected_path)
+        owner=os.getuid() or 65534
+        subprocess.run(["sudo","chown",str(owner),path/"operator.pub"],check=True)
+        with pytest.raises(ValueError,match="Insecure issuance approval installation"):
+            f.invoke(leaf.main,args)
+        assert not f.output.exists()
+    finally:
+        for public in paths:
+            subprocess.run(["sudo","unlink",path/public.name],check=False)
+        subprocess.run(["sudo","rmdir",path],check=True)

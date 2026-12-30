@@ -7,6 +7,7 @@ import stat
 import hashlib
 import json
 
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
@@ -40,13 +41,23 @@ def authorize(action, bindings):
     if not isinstance(key,Ed25519PublicKey) or spki(key)!=installed("operator.spki-sha256").read_text().strip():
         raise ValueError("Installed approval key mismatch")
     raw=installed("issuance-grant.json").read_bytes()
-    key.verify(installed("issuance-grant.sig").read_bytes(),DOMAIN+raw)
+    try:
+        key.verify(installed("issuance-grant.sig").read_bytes(),DOMAIN+raw)
+    except InvalidSignature as exc:
+        raise ValueError("Independent issuance signature rejected") from exc
     grant=json.loads(raw)
-    if (grant["purpose"]!=DOMAIN[:-1].decode() or grant["action"]!=action or grant["bindings"]!=bindings
-        or grant["activation"]!="AUTHORIZED" or grant["state"]!="APPROVED"
-        or str(UUID(grant["approvalRef"]))!=grant["approvalRef"]
-        or datetime.fromisoformat(grant["expires"])<=datetime.now(timezone.utc)):
-        raise ValueError("Independent issuance approval mismatch")
+    for field, expected in (("purpose", DOMAIN[:-1].decode()), ("action", action),
+                            ("bindings", bindings), ("activation", "AUTHORIZED"), ("state", "APPROVED")):
+        if grant[field] != expected:
+            raise ValueError("Independent issuance " + field + " mismatch")
+    try:
+        reference = str(UUID(grant["approvalRef"]))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Invalid issuance approval reference") from exc
+    if reference != grant["approvalRef"]:
+        raise ValueError("Invalid issuance approval reference")
+    if datetime.fromisoformat(grant["expires"]) <= datetime.now(timezone.utc):
+        raise ValueError("Independent issuance approval expired")
     return grant
 
 
