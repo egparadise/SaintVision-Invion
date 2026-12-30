@@ -330,6 +330,17 @@ def _row_device_bound(row: dict[str, Any], registered: dict[str, Any]) -> bool:
     return row.get("deviceId") is None
 
 
+def _unjudged_row_in_scope(row: dict[str, Any], registered: dict[str, Any]) -> bool:
+    return (
+        row.get("commit") == registered["commit"]
+        and row.get("tenantId") in registered["tenantIds"]
+        and row.get("route") in registered["routes"]
+        and _same_window(row.get("window"), registered)
+        and _row_device_bound(row, registered)
+        and row.get("deviceId") not in registered["excludedDeviceIds"]
+    )
+
+
 def _validate_occurrences(registered: dict[str, Any], ledger: dict[str, Any] | None) -> None:
     if ledger is None:
         return
@@ -450,7 +461,7 @@ def _cancellation_metric(targets: list[dict[str, Any]], records: list[dict[str, 
             record = matches[0]
             _bind_record(record, target, registered)
             stage = record.get("cancelStage", "unknown")
-            _require(stage in stage_counts, "invalid cancellation stage")
+            _require(isinstance(stage, str) and stage in stage_counts, "invalid cancellation stage")
             stage_counts[stage] += 1
             status = record.get("status")
             _require(status in {"completed", "failed", "timeout"}, "invalid cancellation status")
@@ -532,6 +543,7 @@ def _cancellation_metric(targets: list[dict[str, Any]], records: list[dict[str, 
         "target": {"p95Seconds": 10, "rankMethod": "nearest-rank"},
         "counts": counts, "sampleCount": denominator, "nearestRank": rank,
         "cancelStageCounts": stage_counts,
+        "stageDiagnosticsUsedForVerdict": False,
         "executingSampleCount": executing_denominator,
         "executingNearestRank": executing_rank,
         "executingP95Seconds": (
@@ -725,13 +737,15 @@ def collect(registration: dict[str, Any], observations: dict[str, Any]) -> dict[
         if name in registered["judgedMetrics"]:
             metrics[name] = metric_functions[name](metric_targets[name], records, registered)
         else:
+            scoped_records = [record for record in records or [] if _unjudged_row_in_scope(record, registered)]
             metrics[name] = {
                 "status": "NOT_JUDGED", "ledgerPresent": records is not None,
                 "counts": _counts(len(metric_targets[name])), "meetsTarget": None,
-                "recordCount": len(records or []),
+                "recordCount": len(scoped_records),
+                "outOfScopeRecordCount": len(records or []) - len(scoped_records),
                 "runStateCounts": dict(Counter(
                     record.get("runState") if isinstance(record.get("runState"), str) else "unknown"
-                    for record in records or []
+                    for record in scoped_records
                 )),
             }
             if name == "trace":
@@ -804,11 +818,10 @@ def collect(registration: dict[str, Any], observations: dict[str, Any]) -> dict[
         for metric in output_metrics.values():
             metric.pop("status", None)
             metric.pop("meetsTarget", None)
-    complete_coverage = set(registered["judgedMetrics"]) == set(METRIC_NAMES)
     return {
         "schemaVersion": RESULT_SCHEMA,
         "status": verdict if synthetic else "OPERATIONAL_OBSERVED_UNVERIFIED",
-        "releaseAcceptanceStatus": (verdict if complete_coverage else "NOT_JUDGED") if synthetic else "NOT_JUDGED",
+        "releaseAcceptanceStatus": "NOT_JUDGED",
         "dataClass": registered["dataClass"],
         "resultScope": "SYNTHETIC_ONLY" if synthetic else "OPERATIONAL_OBSERVATION_ONLY",
         "operationalAcceptanceEligible": False,
@@ -869,8 +882,11 @@ def combine_window_results(results: list[dict[str, Any]]) -> dict[str, Any]:
                  "window results must be synthetic collector outputs")
         scope = _object(result.get("scope"), f"window result {index} scope")
         judged = _strings(scope.get("judgedMetrics"), f"window result {index} judgedMetrics")
-        _require(judged and set(judged) <= set(METRIC_NAMES), "window judgedMetrics differ")
+        _require(set(judged) in ({"evidence", "trace"}, {"cancellation", "trace"}),
+                 "each window must judge exactly evidence+trace or cancellation+trace")
         _object(result.get("metrics"), f"window result {index} metrics")
+        _require(result.get("releaseAcceptanceStatus") == "NOT_JUDGED",
+                 "a single window cannot carry release acceptance")
         scopes.append(scope)
     identity_keys = (
         "commit", "routes", "tenantIds", "deviceIds", "loadDeviceIds", "excludedDeviceIds",
@@ -878,31 +894,45 @@ def combine_window_results(results: list[dict[str, Any]]) -> dict[str, Any]:
     )
     for key in identity_keys:
         _require(scopes[0].get(key) == scopes[1].get(key), f"window scope differs: {key}")
-    windows = []
-    for scope in scopes:
-        window = _object(scope.get("window"), "result window")
-        windows.append((_timestamp(window.get("start"), "window.start"),
-                        _timestamp(window.get("end"), "window.end")))
-    _require(windows[0][0].value < windows[0][1].value and windows[1][0].value < windows[1][1].value,
-             "result windows must not be empty")
-    _require(windows[0][1].value <= windows[1][0].value or windows[1][1].value <= windows[0][0].value,
-             "evidence and cancellation windows overlap")
     judged_lists = [scope["judgedMetrics"] for scope in scopes]
-    for name in ("cancellation", "evidence"):
-        _require(sum(name in judged for judged in judged_lists) == 1,
-                 f"{name} must be judged in exactly one window")
-    _require(all("trace" in judged for judged in judged_lists), "trace must be judged in both windows")
+    _require({tuple(sorted(judged)) for judged in judged_lists} == {
+        tuple(sorted(("evidence", "trace"))), tuple(sorted(("cancellation", "trace"))),
+    }, "evidence and cancellation must be judged in different windows")
+    evidence_index = next(index for index, judged in enumerate(judged_lists) if "evidence" in judged)
+    cancellation_index = 1 - evidence_index
+
+    def window_facts(scope):
+        window = _object(scope.get("window"), "result window")
+        start = _timestamp(window.get("start"), "window.start")
+        end = _timestamp(window.get("end"), "window.end")
+        registered_at = _timestamp(scope.get("registeredAt"), "registeredAt")
+        deadline = _timestamp(scope.get("arrivalDeadline"), "arrivalDeadline")
+        _require(registered_at.value <= start.value < end.value <= deadline.value,
+                 "window registration or arrival deadline is inconsistent")
+        return start, end, registered_at, deadline
+
+    evidence_facts = window_facts(scopes[evidence_index])
+    cancellation_facts = window_facts(scopes[cancellation_index])
+    _require(cancellation_facts[2].value <= evidence_facts[0].value,
+             "both windows must be registered before the evidence window starts")
+    _require(cancellation_facts[0].value >= evidence_facts[3].value,
+             "cancellation window starts before the evidence arrival deadline")
+    five_node_values = [
+        result.get("measurement", {}).get("loadTest", {}).get("fiveNodeLoadTest") is True
+        for result in results
+    ]
+    for result, judged, five_node in zip(results, judged_lists, five_node_values):
+        statuses = [result["metrics"][name]["status"] for name in judged]
+        expected = "UNMEASURED" if not five_node or "UNMEASURED" in statuses else (
+            "BELOW_TARGET" if "BELOW_TARGET" in statuses else "MEETS_TARGET"
+        )
+        _require(result.get("status") == expected, "window result status is inconsistent with its metrics")
     judged_statuses = [
         result["metrics"][name]["status"]
         for result, judged in zip(results, judged_lists) for name in judged
     ]
-    five_node = all(
-        result.get("measurement", {}).get("loadTest", {}).get("fiveNodeLoadTest") is True
-        for result in results
-    )
-    if not five_node or "UNMEASURED" in judged_statuses or any(
-        result.get("status") == "UNMEASURED" for result in results
-    ):
+    five_node = all(five_node_values)
+    if not five_node or "UNMEASURED" in judged_statuses:
         verdict = "UNMEASURED"
     elif "BELOW_TARGET" in judged_statuses:
         verdict = "BELOW_TARGET"
@@ -941,19 +971,28 @@ def _write_json(path: Path, value: dict[str, Any]) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--registration", type=Path, required=True)
-    parser.add_argument("--observations", type=Path, required=True)
+    parser.add_argument("--registration", type=Path)
+    parser.add_argument("--observations", type=Path)
+    parser.add_argument("--combine-windows", type=Path, nargs=2)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
+    protected = set()
     try:
         output = args.output.resolve()
-        inputs = {args.registration.resolve(), args.observations.resolve()}
-        _require(output not in inputs, "output must not overwrite an input ledger")
-        result = collect(_read_json(args.registration), _read_json(args.observations))
+        if args.combine_windows is not None:
+            _require(args.registration is None and args.observations is None,
+                     "combine mode cannot also take registration or observations")
+            protected = {path.resolve() for path in args.combine_windows}
+            result = combine_window_results([_read_json(path) for path in args.combine_windows])
+        else:
+            _require(args.registration is not None and args.observations is not None,
+                     "registration and observations are required outside combine mode")
+            protected = {args.registration.resolve(), args.observations.resolve()}
+            result = collect(_read_json(args.registration), _read_json(args.observations))
+        _require(output not in protected, "output must not overwrite an input ledger")
         _write_json(args.output, result)
     except (InputError, OSError) as error:
         result = {"schemaVersion": RESULT_SCHEMA, "status": "REJECTED", "reason": str(error)}
-        protected = {args.registration.resolve(), args.observations.resolve()}
         if args.output.resolve() not in protected:
             try:
                 _write_json(args.output, result)
@@ -963,7 +1002,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     print(json.dumps(result, sort_keys=True))
     if result["status"] == "MEETS_TARGET":
-        return 0
+        return 0 if result.get("releaseAcceptanceStatus") == "MEETS_TARGET" else 5
     if result["status"] == "UNMEASURED":
         return 3
     if result["status"] == "OPERATIONAL_OBSERVED_UNVERIFIED":

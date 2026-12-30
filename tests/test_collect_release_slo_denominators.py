@@ -612,10 +612,11 @@ def test_cli_keeps_inputs_read_only_and_labels_synthetic_output(tmp_path) -> Non
     assert collector.main([
         "--registration", str(registration_path), "--observations", str(observations_path),
         "--output", str(output_path),
-    ]) == 0
+    ]) == 5
     assert before == (registration_path.read_bytes(), observations_path.read_bytes())
     result = json.loads(output_path.read_text(encoding="utf-8"))
     assert result["status"] == "MEETS_TARGET"
+    assert result["releaseAcceptanceStatus"] == "NOT_JUDGED"
     assert result["operationalAcceptanceEligible"] is False
 
 
@@ -791,12 +792,17 @@ def test_judged_metrics_cannot_change_after_observation() -> None:
         collector.collect(registration(), observed)
 
 
+def later_cancellation(cancellation: dict) -> dict:
+    cancellation["scope"]["window"] = {
+        "start": at(1200), "end": at(1800), "ownership": "start-inclusive,end-exclusive",
+    }
+    cancellation["scope"]["arrivalDeadline"] = at(1860)
+    return cancellation
+
+
 def combined_windows() -> dict:
     evidence = split_window("evidence")
-    cancellation = split_window("cancellation")
-    cancellation["scope"]["window"] = {
-        "start": at(600), "end": at(1200), "ownership": "start-inclusive,end-exclusive",
-    }
+    cancellation = later_cancellation(split_window("cancellation"))
     return collector.combine_window_results([evidence, cancellation])
 
 
@@ -810,10 +816,7 @@ def test_two_complete_windows_are_required_for_release_acceptance() -> None:
 
 def test_window_combination_preserves_below_target() -> None:
     evidence = split_window("evidence")
-    cancellation = split_window("cancellation")
-    cancellation["scope"]["window"] = {
-        "start": at(600), "end": at(1200), "ownership": "start-inclusive,end-exclusive",
-    }
+    cancellation = later_cancellation(split_window("cancellation"))
     cancellation["status"] = cancellation["metrics"]["cancellation"]["status"] = "BELOW_TARGET"
     result = collector.combine_window_results([evidence, cancellation])
     assert result["status"] == "BELOW_TARGET"
@@ -822,13 +825,11 @@ def test_window_combination_preserves_below_target() -> None:
 def test_overlapping_or_duplicate_judged_windows_are_rejected() -> None:
     evidence = split_window("evidence")
     cancellation = split_window("cancellation")
-    with pytest.raises(collector.InputError, match="windows overlap"):
+    with pytest.raises(collector.InputError, match="before the evidence arrival deadline"):
         collector.combine_window_results([evidence, cancellation])
-    cancellation["scope"]["window"] = {
-        "start": at(600), "end": at(1200), "ownership": "start-inclusive,end-exclusive",
-    }
+    later_cancellation(cancellation)
     cancellation["scope"]["judgedMetrics"] = ["evidence", "trace"]
-    with pytest.raises(collector.InputError, match="cancellation must be judged"):
+    with pytest.raises(collector.InputError, match="different windows"):
         collector.combine_window_results([evidence, cancellation])
 
 
@@ -861,3 +862,80 @@ def test_successful_execution_evidence_rate_is_reference_only() -> None:
         "recordedRate": 1, "recordedRatio": {"numerator": 1, "denominator": 1},
         "basis": "KNOWN_RUN_STATE_ONLY", "usedForVerdict": False,
     }
+
+
+def test_single_mixed_window_never_carries_release_acceptance() -> None:
+    result = evaluate()
+    assert result["status"] == "MEETS_TARGET"
+    assert result["releaseAcceptanceStatus"] == "NOT_JUDGED"
+
+
+def test_combination_rejects_mixed_window_plus_trace_only_window() -> None:
+    mixed = evaluate()
+    trace_only = split_window("evidence")
+    trace_only["scope"]["judgedMetrics"] = ["trace"]
+    with pytest.raises(collector.InputError, match="each window must judge exactly"):
+        collector.combine_window_results([mixed, trace_only])
+
+
+def test_combination_requires_preregistration_and_arrival_deadline_separation() -> None:
+    evidence = split_window("evidence")
+    late = later_cancellation(split_window("cancellation"))
+    late["scope"]["registeredAt"] = at(700)
+    with pytest.raises(collector.InputError, match="both windows must be registered"):
+        collector.combine_window_results([evidence, late])
+
+    early = later_cancellation(split_window("cancellation"))
+    early["scope"]["window"] = {
+        "start": at(600), "end": at(1200), "ownership": "start-inclusive,end-exclusive",
+    }
+    early["scope"]["arrivalDeadline"] = at(1260)
+    with pytest.raises(collector.InputError, match="before the evidence arrival deadline"):
+        collector.combine_window_results([evidence, early])
+
+
+def test_non_string_cancel_stage_is_an_input_error() -> None:
+    observed = observations()
+    observed["ledgers"]["cancellation"]["records"][0]["cancelStage"] = []
+    with pytest.raises(collector.InputError, match="invalid cancellation stage"):
+        collector.collect(registration(), observed)
+
+
+def test_unjudged_run_state_counts_separate_out_of_scope_rows() -> None:
+    registered = registration()
+    observed = observations()
+    registered["judgedMetrics"] = observed["judgedMetrics"] = ["cancellation", "trace"]
+    records = observed["ledgers"]["evidence"]["records"]
+    records[0]["runState"] = "succeeded"
+    records[1]["runState"] = "cancelled"
+    excluded = deepcopy(records[0])
+    excluded["deviceId"] = "pc5"
+    other_tenant = deepcopy(records[0])
+    other_tenant["tenantId"] = "tenant-b"
+    records.extend([excluded, other_tenant])
+    metric = collector.collect(registered, observed)["metrics"]["evidence"]
+    assert metric["recordCount"] == 2
+    assert metric["outOfScopeRecordCount"] == 2
+    assert metric["runStateCounts"] == {"succeeded": 1, "cancelled": 1}
+
+
+def test_combination_rejects_status_edited_independently_of_metrics() -> None:
+    evidence = split_window("evidence")
+    cancellation = later_cancellation(split_window("cancellation"))
+    evidence["status"] = "BELOW_TARGET"
+    with pytest.raises(collector.InputError, match="inconsistent with its metrics"):
+        collector.combine_window_results([evidence, cancellation])
+
+
+def test_combine_cli_returns_zero_only_for_complete_acceptance(tmp_path) -> None:
+    evidence = split_window("evidence")
+    cancellation = later_cancellation(split_window("cancellation"))
+    evidence_path = tmp_path / "evidence-result.json"
+    cancellation_path = tmp_path / "cancellation-result.json"
+    output_path = tmp_path / "combined.json"
+    evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
+    cancellation_path.write_text(json.dumps(cancellation), encoding="utf-8")
+    assert collector.main(["--combine-windows", str(evidence_path), str(cancellation_path),
+                           "--output", str(output_path)]) == 0
+    result = json.loads(output_path.read_text(encoding="utf-8"))
+    assert result["releaseAcceptanceStatus"] == "MEETS_TARGET"
