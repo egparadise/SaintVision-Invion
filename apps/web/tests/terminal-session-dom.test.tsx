@@ -779,7 +779,9 @@ describe('VF-GM-05: Terminal & Virtual IDE Web Session UX DOM Harness', () => {
 
     const errAlert = container.querySelector('[data-testid="terminal-error-alert"]');
     expect(errAlert).not.toBeNull();
-    expect(errAlert?.textContent).toContain('AUTH-0070 권한 없음 / 실행 만료');
+    // The words of the refusal itself, not a guess about approval or leases.
+    expect(errAlert?.textContent).toContain('403 Forbidden: AUTH-0070 권한 없음 또는 만료된 실행');
+    expect(errAlert?.textContent).not.toContain('리스 연장');
     expect(container.querySelector('[data-testid="terminal-connection-status"]')?.textContent).toBe('(error)');
 
     // Must NOT render false connection success text

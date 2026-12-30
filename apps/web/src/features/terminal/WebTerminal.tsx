@@ -605,11 +605,7 @@ export const WebTerminal: React.FC<WebTerminalProps> = ({
           }}
         >
           <span>
-            ❌ {lastError?.includes('AUTH-0070')
-              ? '[AUTH-0070 권한 없음 / 실행 만료]: 유효한 승인 실행이 아니거나 세션이 만료되었습니다. (티켓 발급 거부) 🛠️ [운영자 조치 필요]: 관리자/운영자에게 해당 실행(Run) 승인 또는 리스 연장을 요청하십시오.'
-              : lastError?.includes('VAL-0002')
-              ? '[VAL-0002 계약 검증 실패]: 요청 계약 형식이 유효하지 않습니다.'
-              : (lastError || '30초 일회용 PTY 티켓 발급 또는 연결 실패')}
+            ❌ {lastError || '30초 일회용 PTY 티켓 발급 또는 연결 실패'}
           </span>
           <button
             type="button"

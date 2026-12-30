@@ -316,7 +316,7 @@ def test_dataset_and_stored_commitment_in_browser(studio_business, tmp_path):  #
     from sqlalchemy import create_engine
 
     tenant, project, run = a.e.tenant, a.e.project, new_id("run")
-    model = new_id("model")
+    model, unproduced = new_id("model"), new_id("model")
     workspace, workload = new_id("workspace"), new_id("workload")
     # Seed the model and a source run. The versions are registered on the screen.
     user = rows(a, "SELECT user_id FROM public.users WHERE tenant_id=%s AND external_subject=%s",
@@ -328,8 +328,9 @@ def test_dataset_and_stored_commitment_in_browser(studio_business, tmp_path):  #
          workload, tenant, project, sha256(b"{}").hexdigest(), user)
     rows(a, """INSERT INTO public.runs(run_id,tenant_id,workload_id,workspace_id,requested_by_user_id,created_at)
                VALUES(%s,%s,%s,%s,%s,now())""", run, tenant, workload, workspace, user)
-    rows(a, """INSERT INTO public.models(model_id,tenant_id,project_id,name,created_at)
-               VALUES(%s,%s,%s,'sample',now())""", model, tenant, project)
+    for each, name in ((model, "sample"), (unproduced, "unproduced")):
+        rows(a, """INSERT INTO public.models(model_id,tenant_id,project_id,name,created_at)
+                   VALUES(%s,%s,%s,%s,now())""", each, tenant, project, name)
 
     def panel(page):
         page.get_by_test_id("header-tab-mlops").click()
@@ -377,28 +378,36 @@ def test_dataset_and_stored_commitment_in_browser(studio_business, tmp_path):  #
         page.get_by_test_id("header-tab-mlops").click()
         page.get_by_test_id("tab-register").click()
         field = page.get_by_test_id
-        field("input-model-id").fill(model)
+        # Without a Run the person must accept what this version can never do, before anything is sent.
+        field("input-model-id").fill(unproduced)
         field("input-register-sha256").fill(digest)
         field("input-register-bytesize").fill(str(size))
-        # Without a Run the version is registered, and the screen says beforehand what it cannot do.
-        expect(field("register-run-note")).to_contain_text("저장 모델 확정과 배포를 할 수 없습니다")
         field("input-register-version").fill("0.9.0")
+        expect(field("register-run-note")).to_contain_text("저장 모델 확정과 배포를 할 수 없습니다")
+        expect(field("register-run-note")).to_contain_text("나중에 실행을 연결할 수도 없습니다")
+        expect(field("btn-register-version")).to_be_disabled()
+        field("register-without-run").check()
         submit(page, "btn-register-version", "/versions", 201)
         # The only succeeded Run of this project, as the server lists it to this person.
         expect(field("select-register-run").locator("option")).to_have_count(2)
         field("select-register-run").select_option(run)
+        field("input-register-version").fill("0.9.1")
+        submit(page, "btn-register-version", "/versions", 409)
+        expect(field("register-conflict-help")).to_contain_text("같은 파일이 이 모델에 이미 등록되어 있습니다")
+        # Another model takes the same file, now with its Run and data version.
+        field("input-model-id").fill(model)
         field("input-register-version").fill("1.0.0")
         field("input-register-dataset-version").fill(registered["datasetVersionId"])
         version = submit(page, "btn-register-version", "/versions", 201)["modelVersionId"]
         expect(field("registry-register-success")).to_contain_text(version)
-        assert rows(a, "SELECT version,produced_by_run_id FROM public.model_versions WHERE tenant_id=%s AND model_id=%s"
-                       " ORDER BY version", tenant, model) == [("0.9.0", None), ("1.0.0", run)]
+        assert rows(a, "SELECT model_id,version,produced_by_run_id FROM public.model_versions WHERE tenant_id=%s"
+                       " ORDER BY version", tenant) == [(unproduced, "0.9.0", None), (model, "1.0.0", run)]
         assert rows(a, "SELECT kind,subject_id FROM public.model_lineage WHERE tenant_id=%s AND model_version_id=%s"
                        " AND kind='dataset_version'", tenant, version) == [("dataset_version", registered["datasetVersionId"])]
 
         field = panel(page)
         expect(field("btn-create-dataset")).to_be_disabled()
-        field("input-commitment-model-id").fill(model)
+        field("input-commitment-model-id").fill(unproduced)
         field("input-commitment-license").fill("internal")
         button, suffix = "btn-commit-stored-model", "/storage-commitment"
         field("input-commitment-version").fill("0.9.0")
@@ -406,6 +415,7 @@ def test_dataset_and_stored_commitment_in_browser(studio_business, tmp_path):  #
         submit(page, "btn-measure-stored-model", "/storage-measurement", 201)
         submit(page, button, suffix, 409)
         expect(field("storage-commitment-error")).to_be_visible()
+        field("input-commitment-model-id").fill(model)
         field("input-commitment-version").fill("1.0.0")
         submit(page, button, suffix, 409)
         expect(field("storage-commitment-error")).to_contain_text("측정 기록이 없거나")
