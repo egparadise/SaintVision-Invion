@@ -37,6 +37,8 @@ def run_matrix_case(adapter, pilot, run, doc, tmp, state_dir, trust, bundle, rec
                 os._exit(73)
             if action=="stage" and boundary=="database":
                 pilot._write_batch_journal = lambda *a,**kw: os._exit(73)
+            elif action=="enroll" and boundary=="database":
+                adapter.publish_reserved = lambda *a,**kw: os._exit(73)
             elif boundary=="file" and not no_files:
                 original_write = pilot.atomic_write
                 def interrupt(path,data):

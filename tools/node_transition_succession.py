@@ -1,6 +1,6 @@
 """Capture and atomically transfer one unfinished transition with a fresh authorization."""
 import hashlib
-import json
+from pathlib import Path
 import os
 
 from node_transition_approval import require
@@ -17,7 +17,14 @@ def file_pin(path):
 def device_view(mount):
     # Each directory must be the independently authenticated live read-only device
     # export. An absent export must never look like an empty new-node directory.
-    require(os.path.ismount(mount) and os.statvfs(mount).f_flag & os.ST_RDONLY,
+    # A bind mount can have the same device number as its parent. Linux
+    # mountinfo identifies that mount even when ismount() cannot.
+    encoded = os.fsencode(mount)
+    for char in (b"\\", b" ", b"\t", b"\n"):
+        encoded = encoded.replace(char, ("\\%03o" % char[0]).encode())
+    entries = Path("/proc/self/mountinfo").read_bytes().splitlines()
+    require(any(line.split()[4] == encoded for line in entries)
+            and os.statvfs(mount).f_flag & os.ST_RDONLY,
             "live read-only device mount required")
     return {name: file_pin(mount/name) for name in ("ca.pem", "node-cert.pem", "peer-policy.json")}
 

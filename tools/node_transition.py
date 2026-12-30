@@ -226,6 +226,14 @@ def execute(args):
     batch_raw,batch,bundles = pilot._batch_material(bundle)
     files = inventory(args.state,state)
     with psycopg.connect(state["adminDSN"],autocommit=True) as conn:
+        # Keep the scope fenced across the enrollment DB commit and file delivery.
+        # PostgreSQL releases this session lock on connection loss, including a crash.
+        scope = doc["tenant"] + "/" + doc["epoch"]
+        require(conn.execute("SELECT pg_try_advisory_lock(hashtextextended(%s,0))",(scope,)).fetchone()[0],
+                "another transition writer is active")
+        state = pilot.load(args.state)
+        require((state["tenantId"],state["epoch"])==(doc["tenant"],doc["epoch"]), "scope differs")
+        files = inventory(args.state,state)
         if args.action == "supersede":
             require("succession" in doc, "new signed succession required")
             previous_id = doc["succession"]["operation"]
@@ -317,7 +325,6 @@ def execute(args):
                 require(phase=="switched" and args.slot and args.csr and args.leaf and args.output,
                         "initial enrollment requires switched trust, CSR, leaf and delivery path")
                 delivery=enroll_reserved(conn,args,doc,issuer,state)
-                publish_reserved(args,doc,delivery)
             elif args.action=="complete":
                 require(phase=="switched" and digest(files["ca"].read_bytes())==doc["newChain"],"trust switch incomplete")
                 expected = {r["id"]:(r["nextVersion"],r["after"]) for r in doc["nodes"].values()}
@@ -333,6 +340,8 @@ def execute(args):
                     verify_peer(client,doc,node_id,version,result[0],pin)
                 phase="complete"
             conn.execute("UPDATE sv_transition.operations SET phase=%s WHERE operation=%s",(phase,doc["operation"]))
+        if args.action=="enroll":
+            publish_reserved(args,doc,delivery)
 
 
 
