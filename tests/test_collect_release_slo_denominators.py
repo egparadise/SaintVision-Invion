@@ -1,9 +1,7 @@
 from __future__ import annotations
 
-import base64
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
-import hashlib
 import json
 
 import pytest
@@ -128,37 +126,9 @@ def operational_inputs() -> tuple[dict, dict]:
     return registered, observed
 
 
-def canonical(value: dict) -> bytes:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
-
-
-def signed_provenance(registered: dict, observed: dict, key, **changes) -> dict:
-    sources = {"registration": deepcopy(registered["source"])} | {
-        name: {key: observed["ledgers"][name][key] for key in ("sourceId", "collectorId", "sourceFile")}
-        for name in ("occurrence", "cancellation", "evidence", "trace")
-    }
-    payload = {
-        "schemaVersion": "release-slo-provenance:1",
-        "registrationSha256": hashlib.sha256(canonical(registered)).hexdigest(),
-        "observationsSha256": hashlib.sha256(canonical(observed)).hexdigest(),
-        "pinnedAt": registered["registeredAt"], "finalizedAt": observed["finalizedAt"],
-        "operationalApproval": deepcopy(registered["operationalApproval"]), "sources": sources,
-    } | changes
-    payload["signature"] = base64.b64encode(key.sign(canonical(payload))).decode()
-    return payload
-
-
-def public_pem(key) -> bytes:
-    from cryptography.hazmat.primitives import serialization
-
-    return key.public_key().public_bytes(
-        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
-    )
-
-
 def test_complete_synthetic_measurement_cannot_be_an_operational_pass() -> None:
     result = evaluate()
-    assert result["status"] == "SYNTHETIC_PASS"
+    assert result["status"] == "MEETS_TARGET"
     assert result["dataClass"] == "synthetic"
     assert result["operationalAcceptanceEligible"] is False
     assert result["sourceVerification"]["status"] == "UNVERIFIED"
@@ -174,41 +144,25 @@ def test_complete_synthetic_measurement_cannot_be_an_operational_pass() -> None:
     assert "p99" not in json.dumps(result).lower()
 
 
-def test_operational_self_approval_without_external_provenance_is_unmeasured() -> None:
+def test_operational_input_reports_arithmetic_but_never_operational_acceptance() -> None:
+    registered, observed = operational_inputs()
+    registered["externalReference"] = "locally-created-reference"
+    result = collector.collect(registered, observed)
+    assert result["status"] == "MEETS_TARGET"
+    assert result["dataClass"] == "operational"
+    assert result["resultScope"] == "UNVERIFIED_OPERATIONAL_INPUT"
+    assert result["operationalAcceptanceEligible"] is False
+    assert result["sourceVerification"]["status"] == "UNVERIFIED"
+    assert result["sourceVerification"]["preRegistrationPinned"] is False
+
+
+def test_operational_classification_mismatch_is_unmeasured_without_acceptance() -> None:
     registered = registration()
     registered["dataClass"] = "operational"
-    with pytest.raises(collector.InputError, match="operationalApproval"):
-        collector.collect(registered, observations())
-    registered["operationalApproval"] = {
-        "approvalId": "approval-fixture", "approvedAt": "2025-12-31T23:59:00Z",
-    }
     result = collector.collect(registered, observations())
     assert result["status"] == "UNMEASURED"
     assert result["operationalAcceptanceEligible"] is False
     assert result["sourceVerification"]["status"] == "UNVERIFIED"
-
-
-def test_signed_external_provenance_permits_operational_pass() -> None:
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-
-    registered, observed = operational_inputs()
-    key = Ed25519PrivateKey.generate()
-    provenance = signed_provenance(registered, observed, key)
-    result = collector.collect(registered, observed, provenance=provenance, public_key=public_pem(key))
-    assert result["status"] == "PASS"
-    assert result["operationalAcceptanceEligible"] is True
-    assert result["sourceVerification"]["status"] == "VERIFIED"
-    assert result["sourceVerification"]["preRegistrationPinned"] is True
-
-
-def test_external_pin_must_precede_the_window() -> None:
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-
-    registered, observed = operational_inputs()
-    key = Ed25519PrivateKey.generate()
-    provenance = signed_provenance(registered, observed, key, pinnedAt=at(1))
-    with pytest.raises(collector.InputError, match="pinned before"):
-        collector.collect(registered, observed, provenance=provenance, public_key=public_pem(key))
 
 
 def test_successful_only_denominator_is_rejected() -> None:
@@ -242,7 +196,7 @@ def test_cancel_status_is_not_completion_without_stop_and_resource_release(missi
     metric = result["metrics"]["cancellation"]
     assert metric["counts"]["missing"] == 1
     assert metric["withinTarget"] == 1
-    assert result["status"] == "SYNTHETIC_FAIL"
+    assert result["status"] == "BELOW_TARGET"
 
 
 def test_cancel_timeout_uses_exact_acceptance_to_release_time() -> None:
@@ -299,7 +253,7 @@ def test_missing_independent_ledger_is_unmeasured_not_pass() -> None:
     observed = observations()
     del observed["ledgers"]["evidence"]
     result = collector.collect(registration(), observed)
-    assert result["status"] == "SYNTHETIC_UNMEASURED"
+    assert result["status"] == "UNMEASURED"
     assert result["metrics"]["evidence"]["status"] == "UNMEASURED"
     assert "evidence independent read-only ledger" in result["missingInputs"]
 
@@ -308,7 +262,7 @@ def test_non_independent_ledger_cannot_measure_a_rate() -> None:
     observed = observations()
     observed["ledgers"]["trace"]["independent"] = False
     result = collector.collect(registration(), observed)
-    assert result["status"] == "SYNTHETIC_UNMEASURED"
+    assert result["status"] == "UNMEASURED"
     assert result["metrics"]["trace"]["completeSegmentRate"] is None
 
 
@@ -334,7 +288,7 @@ def test_no_preregistered_targets_is_unmeasured() -> None:
     for name in ("cancellation", "evidence", "trace"):
         observed["ledgers"][name]["records"] = []
     result = collector.collect(registered, observed)
-    assert result["status"] == "SYNTHETIC_UNMEASURED"
+    assert result["status"] == "UNMEASURED"
     assert all(metric["status"] == "UNMEASURED" for metric in result["metrics"].values())
     assert len(result["missingInputs"]) >= 3
 
@@ -481,7 +435,7 @@ def test_window_end_is_excluded_so_adjacent_windows_do_not_double_count() -> Non
 def test_completion_grace_is_bounded_by_arrival_deadline_not_window_end() -> None:
     observed = observations()
     observed["ledgers"]["evidence"]["records"][0]["storedAt"] = at(601)
-    assert collector.collect(registration(), observed)["status"] == "SYNTHETIC_PASS"
+    assert collector.collect(registration(), observed)["status"] == "MEETS_TARGET"
     observed["ledgers"]["evidence"]["records"][0]["storedAt"] = at(661)
     metric = collector.collect(registration(), observed)["metrics"]["evidence"]
     assert metric["counts"]["timeouts"] == 1
@@ -514,40 +468,20 @@ def test_cli_keeps_inputs_read_only_and_labels_synthetic_output(tmp_path) -> Non
     ]) == 0
     assert before == (registration_path.read_bytes(), observations_path.read_bytes())
     result = json.loads(output_path.read_text(encoding="utf-8"))
-    assert result["status"] == "SYNTHETIC_PASS"
+    assert result["status"] == "MEETS_TARGET"
     assert result["operationalAcceptanceEligible"] is False
 
 
-def test_tampered_external_signature_is_rejected() -> None:
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-
+def test_cli_operational_result_never_claims_operational_acceptance(tmp_path) -> None:
     registered, observed = operational_inputs()
-    key = Ed25519PrivateKey.generate()
-    provenance = signed_provenance(registered, observed, key)
-    raw = bytearray(base64.b64decode(provenance["signature"]))
-    raw[0] ^= 1
-    provenance["signature"] = base64.b64encode(raw).decode()
-    with pytest.raises(collector.InputError, match="signature"):
-        collector.collect(registered, observed, provenance=provenance, public_key=public_pem(key))
-
-
-def test_cli_accepts_externally_signed_operational_provenance(tmp_path) -> None:
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-
-    registered, observed = operational_inputs()
-    key = Ed25519PrivateKey.generate()
-    provenance = signed_provenance(registered, observed, key)
-    paths = {name: tmp_path / f"{name}.json" for name in ("registration", "observations", "provenance", "output")}
-    paths["key"] = tmp_path / "trusted-public.pem"
+    paths = {name: tmp_path / f"{name}.json" for name in ("registration", "observations", "output")}
     paths["registration"].write_text(json.dumps(registered), encoding="utf-8")
     paths["observations"].write_text(json.dumps(observed), encoding="utf-8")
-    paths["provenance"].write_text(json.dumps(provenance), encoding="utf-8")
-    paths["key"].write_bytes(public_pem(key))
     assert collector.main([
         "--registration", str(paths["registration"]), "--observations", str(paths["observations"]),
-        "--provenance", str(paths["provenance"]), "--trusted-public-key", str(paths["key"]),
         "--output", str(paths["output"]),
     ]) == 0
     result = json.loads(paths["output"].read_text(encoding="utf-8"))
-    assert result["status"] == "PASS"
-    assert result["operationalAcceptanceEligible"] is True
+    assert result["status"] == "MEETS_TARGET"
+    assert result["operationalAcceptanceEligible"] is False
+    assert result["sourceVerification"]["status"] == "UNVERIFIED"

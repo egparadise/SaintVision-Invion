@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import base64
 import calendar
 from copy import deepcopy
 from dataclasses import dataclass
@@ -18,7 +17,6 @@ from typing import Any
 
 REGISTRATION_SCHEMA = "release-slo-registration:2"
 OBSERVATIONS_SCHEMA = "release-slo-observations:2"
-PROVENANCE_SCHEMA = "release-slo-provenance:1"
 RESULT_SCHEMA = "release-slo-denominators:2"
 CANCEL_LIMIT_SECONDS = Decimal("10")
 EVIDENCE_TARGET = 0.9999
@@ -169,13 +167,6 @@ def _validate_registration(registration: dict[str, Any]) -> dict[str, Any]:
     _require(bool(tenants), "tenant scope must not be empty")
     source = _source(registration.get("source"), "source")
 
-    approval = None
-    if data_class == "operational":
-        approval = _object(registration.get("operationalApproval"), "operationalApproval")
-        _text(approval.get("approvalId"), "operationalApproval.approvalId")
-        approved_at = _timestamp(approval.get("approvedAt"), "operationalApproval.approvedAt")
-        _require(approved_at.value <= registered_at.value, "operational approval must precede registration")
-
     prior = _object(registration.get("priorWindows"), "priorWindows")
     prior_ids = {key: set(_strings(prior.get(key, []), f"priorWindows.{key}"))
                  for key in ("requestIds", "eventIds", "traceIds", "evidenceIds")}
@@ -233,7 +224,7 @@ def _validate_registration(registration: dict[str, Any]) -> dict[str, Any]:
         "registrationId": registration_id, "commit": commit, "dataClass": data_class,
         "registeredAt": registered_at, "start": start, "end": end, "deadline": deadline,
         "routes": routes, "tenantIds": tenants, "source": source, "priorEvidenceIds": prior_ids["evidenceIds"],
-        "operationalApproval": deepcopy(approval), "rawTargets": raw_targets,
+        "rawTargets": raw_targets,
         "cancellations": cancellations, "evidenceEvents": evidence_events, "traces": traces,
     }
 
@@ -310,47 +301,6 @@ def _validate_occurrences(registered: dict[str, Any], ledger: dict[str, Any] | N
                         for key, targets in actual.items()}
     _require(actual_canonical == expected_canonical,
              "actual occurrence ledger differs from preregistered targets")
-
-
-def _source_identities(registered: dict[str, Any], ledgers: dict[str, Any]) -> dict[str, Any]:
-    return {"registration": deepcopy(registered["source"])} | {
-        name: deepcopy(ledgers[name]["source"]) for name in LEDGER_NAMES if ledgers[name]
-    }
-
-
-def _verify_provenance(registration: dict[str, Any], observations: dict[str, Any],
-                       registered: dict[str, Any], ledgers: dict[str, Any],
-                       provenance: dict[str, Any], public_key: bytes) -> str:
-    from cryptography.exceptions import InvalidSignature
-    from cryptography.hazmat.primitives import serialization
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-
-    provenance = _object(provenance, "provenance")
-    _require(provenance.get("schemaVersion") == PROVENANCE_SCHEMA, "provenance schema differs")
-    signature = provenance.get("signature")
-    _text(signature, "provenance.signature")
-    payload = {key: deepcopy(value) for key, value in provenance.items() if key != "signature"}
-    _require(payload.get("registrationSha256") == canonical_sha256(registration),
-             "provenance registration digest differs")
-    _require(payload.get("observationsSha256") == canonical_sha256(observations),
-             "provenance observations digest differs")
-    pinned = _timestamp(payload.get("pinnedAt"), "provenance.pinnedAt")
-    _require(pinned.value <= registered["registeredAt"].value,
-             "registration must be externally pinned before the window")
-    _require(_timestamp(payload.get("finalizedAt"), "provenance.finalizedAt").value
-             == _timestamp(observations["finalizedAt"], "observations.finalizedAt").value,
-             "provenance finalization differs")
-    _require(payload.get("operationalApproval") == registered["operationalApproval"],
-             "externally verified operational approval differs")
-    _require(payload.get("sources") == _source_identities(registered, ledgers),
-             "externally verified source identities differ")
-    try:
-        key = serialization.load_pem_public_key(public_key)
-        _require(isinstance(key, Ed25519PublicKey), "trusted public key must be Ed25519")
-        key.verify(base64.b64decode(signature, validate=True), canonical_bytes(payload))
-    except (InvalidSignature, ValueError, TypeError, base64.binascii.Error) as error:
-        raise InputError("provenance signature or trusted public key is invalid") from error
-    return hashlib.sha256(public_key).hexdigest()
 
 
 def _counts(denominator: int) -> dict[str, int]:
@@ -442,7 +392,7 @@ def _cancellation_metric(targets: list[dict[str, Any]], records: list[dict[str, 
     measured = records is not None and counts["denominator"] > 0
     meets = measured and within_target == counts["denominator"] and counts["timeouts"] == 0 and counts["clockSkew"] == 0
     return {
-        "status": "UNMEASURED" if not measured else ("PASS" if meets else "FAIL"),
+        "status": "UNMEASURED" if not measured else ("MEETS_TARGET" if meets else "BELOW_TARGET"),
         "ledgerPresent": records is not None, "target": {"latestCompletionSeconds": 10},
         "counts": counts, "withinTarget": within_target,
         "maxObservedSeconds": _decimal_text(max(durations)) if durations else None,
@@ -501,7 +451,7 @@ def _evidence_metric(targets: list[dict[str, Any]], records: list[dict[str, Any]
     measured = records is not None and denominator > 0
     meets = measured and rate is not None and rate >= EVIDENCE_TARGET
     return {
-        "status": "UNMEASURED" if not measured else ("PASS" if meets else "FAIL"),
+        "status": "UNMEASURED" if not measured else ("MEETS_TARGET" if meets else "BELOW_TARGET"),
         "ledgerPresent": records is not None, "target": {"recordedRate": EVIDENCE_TARGET},
         "counts": counts, "recordedRate": rate, "meetsTarget": meets,
     }
@@ -564,14 +514,13 @@ def _trace_metric(targets: list[dict[str, Any]], records: list[dict[str, Any]] |
     measured = records is not None and denominator > 0
     meets = measured and counts["emptySegments"] == 0 and rate is not None and rate >= TRACE_TARGET
     return {
-        "status": "UNMEASURED" if not measured else ("PASS" if meets else "FAIL"),
+        "status": "UNMEASURED" if not measured else ("MEETS_TARGET" if meets else "BELOW_TARGET"),
         "ledgerPresent": records is not None, "target": {"completeSegmentRate": TRACE_TARGET},
         "counts": counts, "completeSegmentRate": rate, "meetsTarget": meets,
     }
 
 
-def collect(registration: dict[str, Any], observations: dict[str, Any], *,
-            provenance: dict[str, Any] | None = None, public_key: bytes | None = None) -> dict[str, Any]:
+def collect(registration: dict[str, Any], observations: dict[str, Any]) -> dict[str, Any]:
     registered = _validate_registration(_object(registration, "registration"))
     observations = _object(observations, "observations")
     classification_matches = _validate_observations(observations, registered)
@@ -590,25 +539,13 @@ def collect(registration: dict[str, Any], observations: dict[str, Any], *,
         registered["traces"], ledgers["trace"]["records"] if ledgers["trace"] else None, registered,
     )
     metrics = {"cancellation": cancellation, "evidence": evidence, "trace": trace}
-
-    _require((provenance is None) == (public_key is None),
-             "provenance and trusted public key must be supplied together")
-    verified = provenance is not None
-    trust_root = None
-    if verified:
-        trust_root = _verify_provenance(
-            registration, observations, registered, ledgers, provenance, public_key
-        )
-
     statuses = [metric["status"] for metric in metrics.values()]
-    if "UNMEASURED" in statuses or ledgers["occurrence"] is None:
+    if "UNMEASURED" in statuses or ledgers["occurrence"] is None or not classification_matches:
         verdict = "UNMEASURED"
-    elif "FAIL" in statuses:
-        verdict = "FAIL"
+    elif "BELOW_TARGET" in statuses:
+        verdict = "BELOW_TARGET"
     else:
-        verdict = "PASS"
-    if registered["dataClass"] == "operational" and (not verified or not classification_matches):
-        verdict = "UNMEASURED"
+        verdict = "MEETS_TARGET"
 
     missing_inputs = []
     for name, metric in metrics.items():
@@ -618,25 +555,23 @@ def collect(registration: dict[str, Any], observations: dict[str, Any], *,
             missing_inputs.append(f"{name} independent read-only ledger")
     if ledgers["occurrence"] is None:
         missing_inputs.append("actual occurrence independent read-only ledger")
-    if not verified:
-        missing_inputs.append("externally signed preregistration and source provenance")
     if not classification_matches:
         missing_inputs.append("matching operational observation classification")
 
     synthetic = registered["dataClass"] == "synthetic"
-    status = f"SYNTHETIC_{verdict}" if synthetic else verdict
     return {
-        "schemaVersion": RESULT_SCHEMA, "status": status, "dataClass": registered["dataClass"],
-        "operationalAcceptanceEligible": not synthetic and verdict == "PASS" and verified,
+        "schemaVersion": RESULT_SCHEMA, "status": verdict, "dataClass": registered["dataClass"],
+        "resultScope": "SYNTHETIC_ONLY" if synthetic else "UNVERIFIED_OPERATIONAL_INPUT",
+        "operationalAcceptanceEligible": False,
         "longTermPerformance": "NOT_INFERRED",
         "resultRevision": observations["revision"],
         "sourceVerification": {
-            "status": "VERIFIED" if verified else "UNVERIFIED",
-            "preRegistrationPinned": verified,
-            "sourcesIndependent": True,
+            "status": "UNVERIFIED",
+            "preRegistrationPinned": False,
+            "sourceSeparation": "DISTINCT_IDENTIFIERS_ONLY",
             "registrationSha256": canonical_sha256(registration),
             "observationsSha256": canonical_sha256(observations),
-            "trustRootSha256": trust_root,
+            "limitation": "External source verification is not implemented; this is not operational acceptance.",
         },
         "scope": {
             "registrationId": registered["registrationId"], "commit": registered["commit"],
@@ -653,7 +588,7 @@ def collect(registration: dict[str, Any], observations: dict[str, Any], *,
         },
         "metrics": metrics, "missingInputs": missing_inputs,
         "operationalRequirements": {
-            "ledgers": ["externally pinned preregistered all-eligible target ledger",
+            "ledgers": ["preregistered all-eligible target ledger",
                         "independent actual occurrence ledger", "actual stop and resource-release ledger",
                         "durable evidence-ID ledger", "required trace-segment ledger"],
             "permission": "read-only queries limited to the registered commit, window, routes and tenants",
@@ -679,35 +614,17 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--registration", type=Path, required=True)
     parser.add_argument("--observations", type=Path, required=True)
-    parser.add_argument("--provenance", type=Path)
-    parser.add_argument("--trusted-public-key", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
         output = args.output.resolve()
         inputs = {args.registration.resolve(), args.observations.resolve()}
-        if args.provenance:
-            inputs.add(args.provenance.resolve())
-        if args.trusted_public_key:
-            inputs.add(args.trusted_public_key.resolve())
         _require(output not in inputs, "output must not overwrite an input ledger")
-        _require((args.provenance is None) == (args.trusted_public_key is None),
-                 "provenance and trusted public key must be supplied together")
-        provenance = _read_json(args.provenance) if args.provenance else None
-        try:
-            public_key = args.trusted_public_key.read_bytes() if args.trusted_public_key else None
-        except OSError as error:
-            raise InputError("trusted public key must be readable") from error
-        result = collect(_read_json(args.registration), _read_json(args.observations),
-                         provenance=provenance, public_key=public_key)
+        result = collect(_read_json(args.registration), _read_json(args.observations))
         _write_json(args.output, result)
     except (InputError, OSError) as error:
         result = {"schemaVersion": RESULT_SCHEMA, "status": "REJECTED", "reason": str(error)}
         protected = {args.registration.resolve(), args.observations.resolve()}
-        if args.provenance:
-            protected.add(args.provenance.resolve())
-        if args.trusted_public_key:
-            protected.add(args.trusted_public_key.resolve())
         if args.output.resolve() not in protected:
             try:
                 _write_json(args.output, result)
@@ -716,9 +633,9 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(result, sort_keys=True))
         return 2
     print(json.dumps(result, sort_keys=True))
-    if result["status"] in {"PASS", "SYNTHETIC_PASS"}:
+    if result["status"] == "MEETS_TARGET":
         return 0
-    if result["status"] in {"UNMEASURED", "SYNTHETIC_UNMEASURED"}:
+    if result["status"] == "UNMEASURED":
         return 3
     return 1
 
