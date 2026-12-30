@@ -63,17 +63,22 @@ jobs:
           host = {a for a in host if not a.startswith("127.")}
           synthetic = ["stderr-secret-91", "203.0.113.91", "ef" * 32, "stderr-jwt-body", "stderrKEYbody"]
           section = log.count("synthetic Node diagnostics (masked)")
+          # Only the attached section: pytest also prints the failing test's source,
+          # which names the synthetic values the test writes.
+          start = log.find("synthetic Node diagnostics (masked)")
+          end = log.find("short test summary info", start)
+          attached = log[start:end] if start >= 0 and end > start else ""
           checks = {
               "pytest exit 1 (deliberate)": code == "1",
               "one failed test": bool(re.search(r"\b1 failed\b", log)),
               "deliberate failure reached": "deliberate failure: the attached section is the evidence" in log,
               "section attached once": section == 1,
-              "container state": "status=running" in log,
-              "container log summary, no content": "log empty: no output artifact yet" in log,
-              "journal listing": "journal files (name bytes):" in log,
-              "pem removed": "<pem removed>" in log,
-              "no synthetic secret": not [s for s in synthetic if s in log],
-              "no host address": bool(host) and not [a for a in host if a in log],
+              "container state": "status=running" in attached,
+              "container log summary, no content": "log empty: no output artifact yet" in attached,
+              "journal listing": "journal files (name bytes):" in attached,
+              "pem removed": "<pem removed>" in attached,
+              "no synthetic secret in section": bool(attached) and not [s for s in synthetic if s in attached],
+              "no host address in whole log": bool(host) and not [a for a in host if a in log],
           }
           for name, ok in checks.items():
               print(("PASS " if ok else "FAIL ") + name)
