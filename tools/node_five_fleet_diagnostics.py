@@ -21,10 +21,12 @@ def record_failure(frame, event, arg):
         json.dump(lines, output)
 
 
-def run_renewal(program):
+def run_fixture(program, args):
     """Retain code locations when the renewal CLI maps an exception to exit 2."""
     target = Path(program).resolve(strict=True)
-    if target != Path.cwd() / "tests/five_fleet_renew_stage.py":
+    allowed = {"five_fleet_initial.py", "five_fleet_renew_stage.py", "five_fleet_add_stage.py",
+               "five_fleet_assignment.py", "five_fleet_busy.py", "five_fleet_cpu.py", "five_fleet_retirement.py"}
+    if target.parent != Path.cwd() / "tests" or target.name not in allowed:
         raise ValueError("unexpected stage program")
 
     def report(frame, event, arg):
@@ -40,8 +42,8 @@ def run_renewal(program):
             return report
         return None
 
-    sys.argv = [str(target)]
-    sys.path[0] = str(target.parent)
+    sys.argv = [str(target), *args]
+    sys.path[:1] = [str(target.parent), str(Path.cwd() / 'tools')]
     sys.settrace(select)
     try:
         runpy.run_path(str(target), run_name="__main__")
@@ -50,8 +52,8 @@ def run_renewal(program):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "--renewal":
-        run_renewal(sys.argv[2])
+    if len(sys.argv) >= 3 and sys.argv[1] == "--fixture":
+        run_fixture(sys.argv[2], sys.argv[3:])
         raise SystemExit(0)
     sys.setprofile(record_failure)
     try:
