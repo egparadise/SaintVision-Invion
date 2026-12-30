@@ -164,7 +164,7 @@ def inspect_recovery_settlement(args, worker, rotation, runtime):
 def dispatch(args):
     if args.command == "observe-floor":
         return observe(args.worker_root,args.nonce)
-    commands = {"install","resume-publication","verify-settled","finalize","attest-finalized","inspect-recovery-settlement","recover-final-publication"}
+    commands = {"inspect-install","install","resume-publication","verify-settled","finalize","attest-finalized","inspect-recovery-settlement","recover-final-publication"}
     require(args.command in commands,"unsupported signed fixed layout operation")
     import fixed_worker_leaf_rotation as worker
     import fixed_worker_plain_rotation as rotation
@@ -174,6 +174,12 @@ def dispatch(args):
     import peer_policy_phase as phase
     runtime.activate(root)
     worker.runtime_preflight()
+    if args.command == "inspect-install":
+        from node_fleet_preflight import inspect_install
+        return inspect_install(args, worker, runtime)
+    if args.command == "install":
+        from node_fleet_preflight import before_install
+        before_install(args, worker)
     if args.command == "inspect-recovery-settlement":
         return inspect_recovery_settlement(args, worker, rotation, runtime)
     with runtime.exclusive(root/"recovery-publication.lock"):

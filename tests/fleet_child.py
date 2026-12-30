@@ -3,7 +3,7 @@ import subprocess
 import sys
 
 STAGES = frozenset("""
-install finalize observe-floor attest-finalized verify-settled resume-publication
+inspect-install fleet-check install finalize observe-floor attest-finalized verify-settled resume-publication
 recover-final-publication inspect-recovery-settlement prepare-leaf-rotation-batch
 stage-leaf-rotation-batch commit-leaf-rotation-batch retire-leaf-rotation-batch
 revoke-node-certificate worker control handover csr replay readiness

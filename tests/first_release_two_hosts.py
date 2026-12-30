@@ -36,7 +36,7 @@ def docker(*argv, input=None, reject=False):
 def committed(request):
     cycle=prepare(request)
     for node,root in cycle.workers.items():
-        installed=checked_json(cycle.worker,"install","--worker-root",root,"--bundle",cycle.bundle/"nodes"/node)
+        installed=checked_json(cycle.worker,"install","--worker-root",root,"--bundle",cycle.bundle/"nodes"/node,"--fleet-check",cycle.install_check(node))
         receipt=cycle.output/"installed"/(node+".json")
         publish_json(receipt,installed)
         cycle.cp("stage-leaf-rotation-batch","--bundle",cycle.bundle,"--node-receipt",receipt)

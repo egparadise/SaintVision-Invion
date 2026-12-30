@@ -220,6 +220,8 @@ class Scenario:
 
     def worker_call(self, action, *args, **opts):
         common = ["--worker-root", self.root]
+        if action == "install":
+            common.extend(["--fleet-check", self.output / "checks" / (self.identity + ".json")])
         if action not in {"verify-settled", "observe-floor"}:
             common.extend(["--bundle", self.bundle])
         if action=="recover-final-publication" and "--fence-only" not in args and not opts.get("reject"):

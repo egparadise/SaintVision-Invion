@@ -100,7 +100,7 @@ def run(request, cycle, commits):
     observer=NodeObservation(Database(make_conninfo(s.dsn,user="sv_test_observer",password=password),
                                         recovery_epoch=epoch),transport)
     end=datetime.fromisoformat(json.loads((s.bundle/"rotation.json").read_bytes())["overlapExpiresAt"])
-    assert end-datetime.now(timezone.utc)<timedelta(minutes=13)
+    assert timedelta(0) < end-datetime.now(timezone.utc) < timedelta(seconds=960)
     # The still-installed overlap policy stops accepting traffic at its deadline.
     # Record a genuine heartbeat while the two control certificates are accepted.
     peer=Scenario(request,"node1",cycle.bundle,cycle.output)
