@@ -6,6 +6,7 @@ import psycopg
 from psycopg import errors
 import pytest
 
+from inv.long_run_gate import LongRunGate
 from db_integrity import suspended_triggers
 from test_approvals import approval  # noqa: F401 -- fixture
 from test_dispatch_queue import queued
