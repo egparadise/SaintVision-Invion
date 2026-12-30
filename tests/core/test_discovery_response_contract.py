@@ -119,7 +119,8 @@ def test_fastapi_provider_serializes_the_shared_response_contract(monkeypatch, i
     app = FastAPI()
     app.include_router(pools.router)
     app.dependency_overrides[pools.get_principal] = lambda: principal
-    app.dependency_overrides[pools.get_session] = lambda: object()
+    from sqlalchemy.orm import Session
+    app.dependency_overrides[pools.get_session] = lambda: Session()
     app.dependency_overrides[pools.get_now] = lambda: now
 
     response = TestClient(app).get(

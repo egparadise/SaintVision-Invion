@@ -24,9 +24,9 @@ def test_configured_cli_counts_only_registered_routes(env, tmp_path):
     client = tmp_path / 'client'
     client.mkdir()
     (client / 'calls.ts').write_text('''
-        api('/v1/projects/${project}/approvals');
-        api('/v1/projects/${project}/runs/${run}/shards');
-        api('/v1/fixture-only');
+        apiClient(`/v1/projects/${project}/approvals`);
+        apiClient(`/v1/projects/${project}/runs/${run}/shards`);
+        apiClient('/v1/fixture-only');
     ''')
     # A dormant fixture in the same input tree must not enter the served set.
     (client / 'demo.py').write_text('@app.get("/v1/fixture-only")\ndef demo(): pass\n')
@@ -41,7 +41,7 @@ def test_configured_cli_counts_only_registered_routes(env, tmp_path):
     output = json.loads(result.stdout)
     assert output['measurement'] == 'configured-factory'
     assert output['operationalAcceptanceAssessed'] is False
-    assert '/v1/fixture-only' in output['unserved']
+    assert 'GET /v1/fixture-only' in output['unserved']
     served = output['servedByTree']['configured-factory']
     assert '/v1/fixture-only' not in served
     assert '/v1/projects/{}/approvals' in served

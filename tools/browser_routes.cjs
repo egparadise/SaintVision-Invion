@@ -2,11 +2,45 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const root = process.argv[2];
-const ts = require(require.resolve('typescript', {paths: [root, process.cwd()]}));
+const ts = require(require.resolve('typescript', {paths: [root, process.cwd(), path.resolve(__dirname, '../apps/web')]}));
 const calls = [], unresolved = [];
+function returned(fn) {
+  if (!fn.body) return;
+  return ts.isBlock(fn.body) ? fn.body.statements.find(ts.isReturnStatement)?.expression : fn.body;
+}
+
+function bindings(src, vars, exportedOnly=false) {
+  for (const stmt of src.statements) {
+    if (exportedOnly && !stmt.modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword)) continue;
+    if (ts.isFunctionDeclaration(stmt) && stmt.name) vars.set('fn:'+stmt.name.text, returned(stmt));
+    if (ts.isVariableStatement(stmt)) {
+      for (const d of stmt.declarationList.declarations)
+        if (d.initializer && ts.isArrowFunction(d.initializer)) vars.set('fn:'+d.name.text, returned(d.initializer));
+    }
+  }
+}
+
 function visitFile(file) {
   const src = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
   const filename = path.basename(file);
+  const initial = new Map(), argumentsByName = new Map();
+  bindings(src, initial);
+  for (const stmt of src.statements) {
+    if (!ts.isImportDeclaration(stmt)) continue;
+    const names = stmt.importClause?.namedBindings, spec = stmt.moduleSpecifier.text;
+    if (!names || !ts.isNamedImports(names) || !/^(?:@|\.\.?)\//.test(spec)) continue;
+    const base = spec.startsWith('@/') ? path.resolve(root, spec.slice(2)) : path.resolve(path.dirname(file), spec);
+    if (path.relative(root, base).startsWith('..')) continue;
+    const target = ['.ts','.tsx','.js'].map(ext=>base+ext).find(f=>fs.existsSync(f));
+    if (!target) continue;
+    const exports = new Map();
+    bindings(ts.createSourceFile(target, fs.readFileSync(target,'utf8'), ts.ScriptTarget.Latest, true), exports, true);
+    for (const name of names.elements) {
+      const expr = exports.get('fn:'+(name.propertyName || name.name).text);
+      if (expr) initial.set('fn:'+name.name.text, expr);
+    }
+  }
+  let collecting = true;
   function walk(n, vars) {
 
     function values(e, depth = 0) {
@@ -47,21 +81,34 @@ function visitFile(file) {
       if (result) vars.set("fn:"+n.name.text, result.expression);
     }
     if (ts.isFunctionLike(n) || ts.isBlock(n)) vars = new Map(vars);
-    if (ts.isParameter(n) && ts.isIdentifier(n.name) && n.type && ts.isTypeLiteralNode(n.type)
-        && n.type.members.every(member => member.name?.getText(src) === 'signal'))
+    if (!collecting && ts.isFunctionDeclaration(n) && n.name) {
+      const args = argumentsByName.get(n.name.text);
+      if (args) n.parameters.forEach((p,i) => {
+        if (ts.isIdentifier(p.name) && args.every(a => a[i]?.length))
+          vars.set(p.name.text, [...new Set(args.flatMap(a => a[i]))]);
+      });
+    }
+    if (ts.isParameter(n) && ts.isIdentifier(n.name) && n.type
+        && (ts.isUnionTypeNode(n.type) ? n.type.types : [n.type]).every(t =>
+          t.kind === ts.SyntaxKind.UndefinedKeyword || ts.isTypeLiteralNode(t) && t.members.every(member => member.name?.getText(src) === 'signal')))
       vars.set("verbs:"+n.name.text, ["GET"]);
     if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name)) {
       const options = values(n.initializer);
       vars.set(n.name.text, options);
       vars.set("verbs:"+n.name.text, verbs(n.initializer));
-      if (n.name.text==='expectedPath' && filename==='terminalTicket.ts')
+      if (!collecting && n.name.text==='expectedPath' && filename==='terminalTicket.ts')
         for (const value of options) calls.push(['WS',value]);
     }
     if (ts.isBinaryExpression(n) && n.operatorToken.kind===ts.SyntaxKind.EqualsToken && ts.isIdentifier(n.left))
       vars.set(n.left.text, values(n.right));
     if (ts.isCallExpression(n) || ts.isNewExpression(n)) {
       const kind = n.expression.getText(src);
-      if (['apiClient','fetch','WebSocket','EventSource'].includes(kind) ||
+      if (collecting) {
+        if (initial.has('fn:'+kind)) {
+          if (!argumentsByName.has(kind)) argumentsByName.set(kind, []);
+          argumentsByName.get(kind).push((n.arguments || []).map(arg=>values(arg)));
+        }
+      } else if (['apiClient','fetch','WebSocket','EventSource'].includes(kind) ||
           (kind==='get' && filename==='fabricObservation.ts')) {
         const [arg, options] = n.arguments || [];
         const paths = values(arg);
@@ -81,7 +128,9 @@ function visitFile(file) {
     }
     ts.forEachChild(n, child => walk(child,vars));
   }
-  walk(src,new Map());
+  walk(src,new Map(initial));
+  collecting = false;
+  walk(src,new Map(initial));
 }
 function scan(dir) {
   for (const it of fs.readdirSync(dir,{withFileTypes:true})) {
