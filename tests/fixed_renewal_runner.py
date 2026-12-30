@@ -103,6 +103,8 @@ def main():
     if args.case=="survivor-release":
         from node_five_fleet_harness import load_commands
         fleet.commands = load_commands(ROOT/"tools/node_five_fleet_commands.json")
+        # The ordinary five-receipt observer cannot process a deliberate missing receipt.
+        fleet.commands["five-renew"] = ["{python}","tests/five_fleet_renew_stage.py"]
     fleet.require_docker()
     os.environ["TRANSITION_ADMISSION_LOG"] = str(args.work.parent / "admission.txt")
     try:

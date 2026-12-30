@@ -36,6 +36,10 @@ def quarantine(target, epoch):
                 event = conn.execute("""SELECT version,certificate_sha256,recorded_at FROM inv.node_channel_audit
                     WHERE tenant_id=%s AND node_id=%s AND action='revoke' ORDER BY version DESC LIMIT 1""",
                     (tenant,identity)).fetchone()
+                history = conn.execute("""SELECT version,recorded_at FROM inv.node_channel_audit
+                    WHERE tenant_id=%s AND node_id=%s ORDER BY version""",(tenant,identity)).fetchall()
+                assert [r["version"] for r in history]==list(range(1,event["version"]+1))
+                assert all(a["recorded_at"]<b["recorded_at"] for a,b in zip(history,history[1:]))
             prior = ops.get(subjects[0],identity)
             assert prior["channelDisabled"] and "operatorQuarantineReceipt" not in prior
             evidence = dict(mode="already-revoked", stoppedInterval="after-container-stop-without-floor",
@@ -51,6 +55,19 @@ def quarantine(target, epoch):
             result = ops.change(subjects[0],"quarantine",dict(body,approvalId=approval),str(uuid4()),identity)
             assert result["control"]["nodeStatus"]=="quarantined"
             return result["quarantineReceipt"]["receiptId"]
+        except Exception as exc:
+            import traceback
+            from inv.errors import DomainError
+            if isinstance(exc,DomainError) and exc.code in {"AUTH-0063","NODE-0062","GRAPH-0003","VAL-0003"}:
+                record(exc.code)
+            if isinstance(exc,psycopg.Error) and exc.sqlstate:
+                record("SQLSTATE-"+exc.sqlstate)
+            for frame in traceback.extract_tb(exc.__traceback__):
+                filename=Path(frame.filename).name
+                if filename in {"operator_quarantine.py","quarantine_order.py","containment.py",
+                                "containment_approvals.py","contracts.py","db.py","approvals.py"}:
+                    record(f"{filename}-{frame.lineno}")
+            raise
         finally:
             setup.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(login)))
 
