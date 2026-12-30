@@ -1397,28 +1397,6 @@
      "minimumPassed": 42
     }
    ]
-  },
-  {
-   "title": "장시간 실행 DB (Core와 Backend에서도 도는 시험)",
-   "workflow": "long-run-fixture.yml",
-   "start": [],
-   "jobs": [
-    {
-     "name": "postgres"
-    }
-   ],
-   "optional": true
-  },
-  {
-   "title": "정기 갱신 울타리 (Core와 Backend에서도 도는 시험)",
-   "workflow": "regular-renewal-fence.yml",
-   "start": [],
-   "jobs": [
-    {
-     "name": "postgres"
-    }
-   ],
-   "optional": true
   }
  ],
  "requiredTests": [
