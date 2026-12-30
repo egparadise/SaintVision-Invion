@@ -61,13 +61,11 @@ def launch_service(a, ca, client_cert, renewal_key, concurrent=1):
         sock.bind(("127.0.0.1", 0))
         address = sock.getsockname()
     listen = f"127.0.0.1:{address[1]}"
-    a.unit = f"inv-ci-{uuid4().hex}.service"
     a.ca, a.endpoint = ca, "https://" + listen
     a.service_args = [*a.args, "--serve", "--listen", listen,
                       "--tls-cert", files["certificate_file"], "--tls-key", files["key_file"],
                       "--client-ca", files["ca_file"], "--peer-policy", a.peer_policy, "--limits", limits]
-    command("sudo", "systemd-run", "--unit="+a.unit, "--uid="+str(os.getuid()),
-            "--property=SupplementaryGroups=docker", *a.service_args)
+    start_transient(a)
 
     def ready():
         with socket.socket() as s:
@@ -81,6 +79,13 @@ def launch_service(a, ca, client_cert, renewal_key, concurrent=1):
                           certificate_der=server.der, expected_version=0)
     own(a, """INSERT INTO inv.node_execution_limits(tenant_id,node_id,protocol_max,max_concurrent,changed_by)
         VALUES(%s,%s,2,%s,'operator')""", (a.e.tenant, a.e.node, concurrent))
+
+
+def start_transient(a):
+    # A stopped transient unit may already have been garbage-collected.
+    a.unit = f"inv-ci-{uuid4().hex}.service"
+    command("sudo", "systemd-run", "--unit="+a.unit, "--uid="+str(os.getuid()),
+            "--property=SupplementaryGroups=docker", *a.service_args)
 
 
 def stop_service(a):
@@ -300,7 +305,7 @@ def test_authenticated_adoption(live, storage):
     a.client = NodeTLSClient(**credentials(a.path, a.ca, peer, prefix="replacement"))
     a.delivery = NodeDelivery(a.e.db, a.client, authority=a.authority)
     a.worker = DeliveryWorker(a.e.db, a.delivery, output_provider=storage.provider)
-    command("sudo", "systemctl", "restart", a.unit)
+    start_transient(a)
     wait_until(a.ready)
     wait_until(running)
     assert identity(a) == before
