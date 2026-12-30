@@ -86,10 +86,6 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
     propCanApprove !== undefined
       ? propCanApprove === true
       : (currentUser as { canApprove?: boolean } | null | undefined)?.canApprove === true;
-  const effectiveCanRequest =
-    propCanRequest !== undefined
-      ? propCanRequest === true
-      : (currentUser as { canRequest?: boolean } | null | undefined)?.canRequest === true || effectiveCanApprove;
   const [mlopsManager] = useState<MlopsManager>(() => new MlopsManager(initialLineages));
   const [lineages] = useState<ModelLineage[]>(mlopsManager.getLineages());
   const [selectedModelId, setSelectedModelId] = useState<string>(lineages[0]?.modelId || '');
@@ -387,8 +383,8 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
   const relGenerationRef = useRef(0);
 
   useEffect(() => {
+    setProjectId(effectiveProjectId);
     if (effectiveProjectId) {
-      setProjectId(effectiveProjectId);
       setCommitmentProject(effectiveProjectId);
       setConformanceProjectId(effectiveProjectId);
       verifyAbortControllerRef.current?.abort();
@@ -1314,9 +1310,10 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
         {/* Tab Content: 0. Dataset Registration & Stored Model Commitment */}
         {activeTab === 'dataset-commitment' && (
           <DatasetAndStorageCommitmentPanel
+            key={JSON.stringify([currentUser?.id, effectiveProjectId])}
             projectId={projectId}
-            initialModelId={modelId}
-            initialVersion={version}
+            initialModelId={effectiveInitialModelId}
+            initialVersion={effectiveInitialVersion}
             canRequest={effectiveCanRequest}
             canApprove={canApprove}
           />

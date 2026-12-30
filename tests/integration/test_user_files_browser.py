@@ -300,3 +300,105 @@ def test_cancel_and_lost_permission_end_an_unfinished_upload(studio_business, tm
         expect(page.get_by_test_id('user-files-error')).to_contain_text('[403 AUTH-0030]')
         page.get_by_test_id('user-file-input').set_input_files(path)
         expect(page.get_by_test_id('user-upload-problem')).to_contain_text('[403 AUTH-0030]')
+
+
+def test_dataset_and_stored_commitment_in_browser(studio_business, tmp_path):  # noqa: F811
+    """Real file bytes and real app decisions. Lose only the first successful commit response."""
+    from playwright.sync_api import expect
+    from saintvision.ids import new_id
+    from uuid import UUID
+
+    a = studio_business
+    path = tmp_path / "weights.bin"
+    path.write_bytes(b"synthetic model bytes")
+    size, digest = path.stat().st_size, sha256(path.read_bytes()).hexdigest()
+    tenant, project, run = a.e.tenant, a.e.project, a.run["runId"]
+    model, version = new_id("model"), new_id("model_version")
+    workspace, workload = new_id("workspace"), new_id("workload")
+    # Seed a draft declaration with a producer, without a storage measurement or commitment.
+    user = rows(a, "SELECT user_id FROM public.users WHERE tenant_id=%s AND external_subject=%s",
+                tenant, a.jwt.subject("requester"))[0][0]
+    rows(a, """INSERT INTO public.workspaces(workspace_id,tenant_id,project_id,name,created_by_user_id,created_at)
+               VALUES(%s,%s,%s,'work',%s,now())""", workspace, tenant, project, user)
+    rows(a, """INSERT INTO public.workloads(workload_id,tenant_id,project_id,objective,spec,spec_sha256,
+               contract_version,created_by_user_id,created_at) VALUES(%s,%s,%s,'sample','{}',%s,'v1alpha1',%s,now())""",
+         workload, tenant, project, sha256(b"{}").hexdigest(), user)
+    rows(a, """INSERT INTO public.runs(run_id,tenant_id,workload_id,workspace_id,requested_by_user_id,created_at)
+               VALUES(%s,%s,%s,%s,%s,now())""", run, tenant, workload, workspace, user)
+    rows(a, """INSERT INTO public.models(model_id,tenant_id,project_id,name,created_at)
+               VALUES(%s,%s,%s,'sample',now())""", model, tenant, project)
+    rows(a, """INSERT INTO public.model_versions(model_version_id,tenant_id,model_id,version,stage,content_sha256,
+               byte_size,uri,produced_by_run_id,created_at)
+               VALUES(%s,%s,%s,'1.0.0','draft',%s,%s,'inv://models/sample@1.0.0',%s,now())""",
+         version, tenant, model, digest, size, run)
+
+    def panel(page):
+        page.get_by_test_id("header-tab-mlops").click()
+        page.get_by_test_id("tab-dataset-commitment").click()
+        return page.get_by_test_id
+
+    def submit(page, button, suffix, status):
+        with page.expect_response(lambda r: r.url.endswith(suffix) and r.request.method == "POST") as sent:
+            page.get_by_test_id(button).click()
+        assert sent.value.status == status, (suffix, sent.value.status)
+        return sent.value.json()
+
+    with explorer(a, tmp_path, max_bytes=1024**2) as open_files:
+        page = open_files("requester")
+        page.get_by_test_id("user-file-input").set_input_files(path)
+        expect(page.get_by_test_id("user-upload")).to_have_attribute("data-phase", "ready", timeout=60000)
+        obj, ver = rows(a, "SELECT object_id,version_id FROM inv.user_uploads WHERE tenant_id=%s", tenant)[0]
+        uri = f"inv://files/{obj}/{ver}"
+        field = panel(page)
+        expect(field("btn-commit-stored-model")).to_be_disabled()
+        field("input-dataset-name").fill("training")
+        dataset = submit(page, "btn-create-dataset", "/datasets", 201)
+        expect(field("created-dataset-id")).to_have_text(dataset["datasetId"])
+        for name, value in [("tag", "1.0.0"), ("bytes", str(size)), ("records", "1"), ("sha256", digest), ("uri", uri)]:
+            field("input-dataset-version-" + name).fill(value)
+        registered = submit(page, "btn-register-dataset-version", "/versions", 201)
+        assert registered["metadataSource"] == "declared" and registered["storageMetadataMatched"]
+        expect(field("created-dataset-version-id")).to_have_text(registered["datasetVersionId"])
+        field("input-dataset-version-sha256").fill("0" * 64)
+        submit(page, "btn-register-dataset-version", "/versions", 409)
+        expect(field("dataset-version-error")).to_be_visible()
+        expect(field("dataset-version-result")).to_have_count(0)
+        page.close()
+
+        page = open_files("alice")
+        field = panel(page)
+        expect(field("btn-create-dataset")).to_be_disabled()
+        field("input-commitment-model-id").fill(model)
+        field("input-commitment-version").fill("1.0.0")
+        field("input-commitment-license").fill("internal")
+        button, suffix = "btn-commit-stored-model", "/storage-commitment"
+        submit(page, button, suffix, 409)
+        expect(field("storage-commitment-error")).to_contain_text("측정 기록이 없거나")
+        root = page.url.split("/studio")[0] + f"/v1/projects/{project}/models/{model}/versions/1.0.0"
+        measured = page.request.post(root + "/storage-measurement", headers=a.headers("alice", "measure"),
+                                     data={"fileUri": uri})
+        assert measured.status == 201
+        mid = str(UUID(measured.json()["measurementId"]))
+        keys = []
+
+        def lose_once(route):
+            keys.append(route.request.headers["idempotency-key"])
+            if len(keys) == 1:
+                response = route.fetch()
+                assert response.status == 201
+                route.abort()
+            else:
+                route.continue_()
+
+        page.route("**/storage-commitment", lose_once)
+        field(button).click()
+        expect(field("storage-commitment-error")).to_have_attribute("data-error-category", "network_or_lost_response")
+        submit(page, button, suffix, 201)
+        assert len(keys) == 2 and keys[0] and keys[0] == keys[1]
+        expect(field("commitment-measurement-id")).to_have_text(mid)
+        expect(field("storage-commitment-truth-warning")).to_contain_text("실행 확인이 아닙니다")
+        field("input-commitment-license").fill("changed")
+        submit(page, button, suffix, 409)
+        expect(field("storage-commitment-result")).to_have_count(0)
+        expect(field("storage-commitment-error")).to_contain_text("이미 확정")
+        assert rows(a, "SELECT count(*) FROM inv.model_manifests WHERE tenant_id=%s AND model_id=%s", tenant, model) == [(1,)]

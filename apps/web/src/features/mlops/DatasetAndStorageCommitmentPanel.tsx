@@ -83,7 +83,13 @@ function renderErrorBox(err: FormattedDatasetCommitmentError, testId: string): R
   );
 }
 
-export const DatasetAndStorageCommitmentPanel: React.FC<DatasetAndStorageCommitmentPanelProps> = ({
+// A project owns its form state, outstanding requests and retry keys. Late
+// responses can only update the unmounted form from the previous project.
+export function DatasetAndStorageCommitmentPanel(props: DatasetAndStorageCommitmentPanelProps) {
+  return <ProjectForm key={props.projectId} {...props} />;
+}
+
+const ProjectForm: React.FC<DatasetAndStorageCommitmentPanelProps> = ({
   projectId,
   initialModelId = '',
   initialVersion = '',
@@ -170,6 +176,7 @@ export const DatasetAndStorageCommitmentPanel: React.FC<DatasetAndStorageCommitm
     }
     const idempotencyKey = dsIdempRef.current.key;
 
+    setDsResult(null);
     setDsLoading(true);
     setDsError(null);
     try {
@@ -247,6 +254,7 @@ export const DatasetAndStorageCommitmentPanel: React.FC<DatasetAndStorageCommitm
     }
     const idempotencyKey = verIdempRef.current.key;
 
+    setVerResult(null);
     setVerLoading(true);
     setVerError(null);
     try {
@@ -315,6 +323,7 @@ export const DatasetAndStorageCommitmentPanel: React.FC<DatasetAndStorageCommitm
     }
     const idempotencyKey = commitIdempRef.current.key;
 
+    setCommitResult(null);
     setCommitLoading(true);
     setCommitError(null);
     try {
