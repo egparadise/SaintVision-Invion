@@ -1,0 +1,19 @@
+# 내부 TLS로 파일 업로드 켜기
+
+기존 Linux 제어 서버와 같은 호스트에 MinIO가 있는 환경용이다. [업로드 준비와 정리](../user-file-uploads.md)를 함께 적용한다. 기존 저장소와 데이터 볼륨은 유지한다. 기존 HTTP 접속을 다른 주소로 확장하지 않는다.
+
+1. 운영자는 기존 Compose 프로젝트와 네트워크, 승인된 MinIO 이미지, API와 worker가 읽는 설정 볼륨, 버킷·prefix·providerId·리전, 복구 epoch를 대조한다. 네트워크에서 minio 이름이 승인된 인스턴스 하나만 가리키고 외부에 공개되지 않았는지 확인한다. 전용 쓰기 계정과 정책은 tools/attest_part_writer.py로 검사한다. 제품 버킷은 버전 관리를 한 번도 켠 적이 없어야 한다. 별도 PITR 버킷은 버전 관리를 유지한다. 기존 설정과 볼륨 참조를 보호된 장소에 보존한다.
+2. 내부 CA로 DNS SAN storage.sv.internal인 서버 인증서를 발급한다. 호스트의 root 전용 INV_UPLOAD_TLS_DIR에 fullchain.pem과 key.pem을 설치한다. 개인 키는 0600, 디렉터리는 0700이다. root 소유이고 쓰기 제한된 공개 CA 파일을 별도의 INV_UPLOAD_CA 절대 경로에 둔다. API나 정리 작업에 서버 개인 키 또는 관리자 자격을 주지 않는다.
+3. 기존 내부망 이름을 INV_UPLOAD_NETWORK에 지정한다. INV_UPLOAD_PROXY_IMAGE는 승인한 nginx 다이제스트로 고정한다. 실행 52810438796에서 사용한 값은 nginx@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce다. 호스트 루프백 9444 포트가 비어 있고 네트워크 별칭이 중복되지 않아야 한다. 별도 프로젝트에서 다음을 실행한다.
+
+```sh
+docker compose -p sv-upload-tls -f deploy/intranet/storage/upload-tls.compose.yml config --quiet &&
+docker compose -p sv-upload-tls -f deploy/intranet/storage/upload-tls.compose.yml up -d
+```
+
+4. 관문은 호스트 루프백과 지정한 사설 브리지에서만 TLS를 받는다. 기존 minio:9000까지의 마지막 구간은 같은 호스트의 격리된 브리지 안에서 HTTP다. 따라서 그 브리지에 신뢰할 수 없는 서비스나 다른 호스트가 있으면 설치를 중지한다. 기존 외부 포트나 방화벽을 추가하지 않는다. 저장소 컨테이너 교체로 내부 IP가 바뀌면 관문을 다시 기동하여 확인한다.
+5. 기존 쓰기를 비우고 새 설정 볼륨을 만든다. API와 worker의 configurationReadiness.objectStore.endpoint, 정리 작업의 동일 설정, 관리자 작업의 INV_OBJECT_STORE_ENDPOINT를 모두 https://storage.sv.internal:9444 로 맞춘다. API와 worker 및 정리 프로세스에는 기존 신뢰 루트와 위 공개 CA를 담은 번들을 읽기 전용으로 연결하고 SSL_CERT_FILE로 지정한다. 프록시를 쓰는 환경에서는 이 이름을 NO_PROXY에 포함한다. 관리자 도구는 일회용 mc에 별칭을 루프백으로 지정하고 CA만 마운트한다. Docker 소켓과 개인 키를 넘기지 않는다. 검사 주체는 호스트의 기존 Docker 관리자다.
+6. API와 정리 작업에 INV_PART_WRITER_PROOF의 **상위 디렉터리**를 동일 위치로 읽기 전용 마운트한다. 파일 한 개만 마운트하면 원자 교체가 보이지 않는다. 먼저 두 정기 작업을 가동한다. 관리자 비밀은 보호된 입력에서만 주입한다. 명령행·로그·공유 문서에 남기지 않는다. userUploads를 true로 바꾼 설정으로 승인된 전환 절차를 따라 적용한다. 한도 조회, 실제 업로드 후 재다운로드 및 해시 일치, 알림 수신을 확인한다. /readyz만으로 판단하지 않는다.
+7. 긴급 중단은 신규 업로드 시작을 막고 처리 중인 업로드를 확인한다. userUploads를 false로 되돌린 새 설정으로 제어 서버를 교체한다. 미완료 정리와 기존 파일 읽기에 필요한 공급자, 증거 갱신, 정리 작업은 유지한다. TLS까지 되돌릴 때는 쓰기와 전송을 모두 비우고 이전 설정·신뢰 번들·볼륨으로 API와 worker를 함께 복원한다. 같은 버킷의 기존 판본을 읽는지 확인한 뒤에만 위 전용 프로젝트에서 stop upload-tls를 실행한다. 볼륨과 증거 원장은 삭제하지 않는다.
+
+GitHub 52810438796은 격리된 테스트용 인증서로 정상 경로와 동일 CA의 다른 DNS SAN 거절을 확인했다. 실제 장비 인수와 구분한다.

@@ -1,0 +1,27 @@
+# Separate Compose project on the existing private storage network.
+services:
+  upload-tls:
+    image: ${INV_UPLOAD_PROXY_IMAGE:?Set approved nginx image with digest}
+    restart: unless-stopped
+    read_only: true
+    entrypoint: ["nginx", "-g", "daemon off;"]
+    tmpfs: [/var/cache/nginx, /var/run]
+    ports: ["127.0.0.1:9444:9444"]
+    volumes:
+      - type: bind
+        source: ./upload-tls.conf
+        target: /etc/nginx/nginx.conf
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${INV_UPLOAD_TLS_DIR:?Set existing private certificate directory}
+        target: /run/tls
+        read_only: true
+        bind: {create_host_path: false}
+    networks:
+      storage:
+        aliases: [storage.sv.internal]
+networks:
+  storage:
+    external: true
+    name: ${INV_UPLOAD_NETWORK:?Set the existing isolated application network}
