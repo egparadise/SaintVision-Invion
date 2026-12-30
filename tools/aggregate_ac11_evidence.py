@@ -99,7 +99,7 @@ PIN_RE = re.compile(r"^([A-Za-z0-9_.-]+)(?:\[[^\]]+\])?==([^\s;]+)$")
 
 DEFINER_FILES = [
     {"path": "tools/check_definer_functions.py", "blob": "5831f8d8806900146add2e5e7b51b934dced3952"},
-    {"path": "tools/definer-policy.json", "blob": "cd56a468daafa1497ca99127b847688a51ea8c12"},
+    {"path": "tools/definer-policy.json", "blob": "b77a422c2d6ca1a48847fcd90ed9c63276f55900"},
 ]
 RLS_FILES = [
     {"path": "tools/collect_rls_evidence.py", "blob": "e2575d58479a2634a0da570a51f74129c749f776"},
@@ -719,7 +719,7 @@ RLS_REPORT_KEYS = frozenset({
 #: that adds or removes a table in ``inv``/``public`` makes this stale: regenerate with
 #: ``tools/collect_rls_evidence.py --disposable`` and repin the blob in the same reviewed change.
 RLS_CENSUS_REPO_PATH = "tools/rls-table-census.json"
-RLS_CENSUS_BLOB = "063f2489c09042ff377cae45cef1626d79208e77"
+RLS_CENSUS_BLOB = "7fa9708f86f26220cd06acca4fab630e4c2bb67c"
 #: Tables that must appear in the measured set, derived from the pinned readable-key scope (the
 #: reviewed allowlist's own tables are anchored separately, because ``baselineAccepted`` has to
 #: match it exactly and every table it names has to be measured).  An independent anchor against

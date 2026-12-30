@@ -46,8 +46,8 @@ class Renewal:
             WHERE (s.attempt_id,s.tenant_id,s.node_id,s.epoch,s.batch_sha256,s.publication)=(%s,%s,%s,%s,%s,%s)""",
             self.key,
         ).fetchone()
-        if not row:
-            raise ValueError("renewal scope unavailable")
+        if not row or not row.get("container_id") or not row.get("proposal_sha256"):
+            raise ValueError("0078 and a bound renewal scope required")
         return row
 
     def status(self):
@@ -132,7 +132,13 @@ class Renewal:
         from .observation import NodeObservation
         from .node_channels import assert_channel
 
-        s = self.status()
+        from tools.node_renewal_stop import latest
+
+        with self.db.transaction(self.node.tenant_id) as c:
+            s = self._scope(c)
+            reply = latest(c, self.key[0])
+            if not reply or not reply["expired"]:
+                raise ValueError("wait for the signed stop window to close")
         if s["phase"] != "restarting":
             raise ValueError("no restart to verify")
         nonce = secrets.token_hex(32)
@@ -144,6 +150,21 @@ class Renewal:
             ),
             nonce=nonce,
         )
+        if "servingInstanceSHA256" not in floor:
+            raise ValueError("signed process instance required")
+        if floor["servingExecutableSHA256"] != reply["executable_sha256"]:
+            raise ValueError("serving executable changed")
+        same = floor["servingInstanceSHA256"] == reply["process_sha256"]
+        if same:
+            with self.db.transaction(self.node.tenant_id) as c:
+                channel = c.execute(
+                    "SELECT certificate_sha256 FROM inv.node_channels WHERE node_id=%s AND enabled FOR SHARE",
+                    (self.node.node_id,),
+                ).fetchone()
+                if not channel or channel["certificate_sha256"] != floor["certificateDER_SHA256"]:
+                    raise ValueError("unchanged process certificate differs")
+                self._observe_event(c, reply, floor, "unchanged")
+            return "unchanged"
         if (
             floor["certificateDER_SHA256"],
             floor["peerPolicyVersion"],
@@ -170,6 +191,54 @@ class Renewal:
             if not row:
                 raise ValueError("fresh authenticated heartbeat required")
             assert_channel(c, proof)
+            self._observe_event(c, reply, floor, "restarted")
+            c.execute("RESET ROLE")
             return self._advance(
                 c, "verified", "healthy", floor["floorSHA256"], row["heartbeat_at"]
             )
+
+    def _observe_event(self, c, reply, floor, kind):
+        from tools.node_renewal_stop import latest
+
+        self._scope(c)
+        locked = c.execute(
+            "SELECT phase FROM inv.node_renewal_fences WHERE attempt_id=%s FOR UPDATE",
+            (self.key[0],),
+        ).fetchone()
+        current = latest(c, self.key[0])
+        if (
+            not locked
+            or locked["phase"] != "restarting"
+            or current["nonce"] != reply["nonce"]
+            or not current["expired"]
+        ):
+            raise ValueError("stop authority changed during observation")
+        if kind == "unchanged":
+            recorded = c.execute(
+                "SELECT process_sha256,executable_sha256,evidence_sha256 FROM inv.renewal_stop_events "
+                "WHERE attempt_id=%s AND nonce=%s AND kind='unchanged'",
+                (self.key[0], reply["nonce"]),
+            ).fetchone()
+            if recorded:
+                if (
+                    recorded["process_sha256"],
+                    recorded["executable_sha256"],
+                    recorded["evidence_sha256"],
+                ) != (
+                    floor["servingInstanceSHA256"],
+                    floor["servingExecutableSHA256"],
+                    floor["floorSHA256"],
+                ):
+                    raise ValueError("unchanged observation disagrees with the recorded floor")
+                return
+        c.execute(
+            "INSERT INTO inv.renewal_stop_events(attempt_id,nonce,kind,process_sha256,executable_sha256,evidence_sha256) VALUES(%s,%s,%s,%s,%s,%s)",
+            (
+                self.key[0],
+                reply["nonce"],
+                kind,
+                floor["servingInstanceSHA256"],
+                floor["servingExecutableSHA256"],
+                floor["floorSHA256"],
+            ),
+        )

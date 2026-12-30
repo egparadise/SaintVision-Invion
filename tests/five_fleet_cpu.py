@@ -128,6 +128,24 @@ def start(request,root):
     node_id=docker("inspect","--format","{{.Id}}",node["container"])
     publish_json(root/"cpu"/"running.json",dict(job=job,cid=ids[0],node=node_id,since=since))
     append_event(proof,dict(jobId=job,attempt=1,event="started"),new=True)
+    if run["scenario"]=="cpu-short-restart":
+        # Explicit fault injection on the disposable host, outside the renewal command.
+        docker("restart","--time","5",node_id)
+        from inv.errors import DomainError
+        deadline=time.monotonic()+22
+        while time.monotonic()<deadline:
+            try:
+                result=observe(run,"node2",envelope,client(root))
+                if (result.get("receipt") or {}).get("reason")=="cancelled":
+                    deliver(run,job,client(root))
+                    require_terminal(run,job,result["receipt"],"failed")
+                    publish_json(root/"cpu"/"forced.json",result["receipt"])
+                    break
+            except (DomainError,ValueError,ConnectionError,TimeoutError):
+                pass
+            time.sleep(.3)
+        else:
+            raise ValueError("forced interruption not durably recorded")
     return dict(schemaVersion="node-five-fleet-cpu-output:1",status="STARTED",jobId=job,proofPath=str(proof))
 
 
@@ -158,6 +176,8 @@ def verify(request,root):
     receipt=outcome["receipt"]
     interrupted = run["scenario"] == "cpu-short-restart"
     if interrupted:
+        if receipt!=json.loads((root/"cpu"/"forced.json").read_bytes()):
+            raise ValueError("forced interruption receipt changed across renewal")
         if (receipt["containerId"] != cid or receipt["reason"] != "cancelled"
                 or receipt["exitCode"] not in (137,143) or "output" in receipt):
             raise ValueError("active restart did not produce the expected cancelled physical receipt")
@@ -186,7 +206,10 @@ def verify(request,root):
             raise ValueError("CPU creation, start or termination is missing or duplicated")
         unique[action]=matches[0]["timeNano"]
     stops=events(ledger["since"],"type=container","container="+ledger["node"])
-    if not any(e["Action"] in ("kill","die","stop") and unique["start"]<=e["timeNano"]<=unique["die"] for e in stops):
+    if not interrupted and (any(e["Action"] in ("kill","die","stop") and unique["start"]<=e["timeNano"]<=unique["die"] for e in stops)
+            or not any(e["Action"]=="die" and unique["die"]<e["timeNano"] for e in stops)):
+        raise ValueError("ordinary restart must follow job completion")
+    if interrupted and not any(e["Action"] in ("kill","die","stop") and unique["start"]<=e["timeNano"]<=unique["die"] for e in stops):
         raise ValueError("no node restart overlapped the running CPU job")
     path=Path(extra["proofPath"])
     if path!=root/"cpu"/"restart-proof.jsonl":

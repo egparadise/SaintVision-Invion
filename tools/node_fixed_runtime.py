@@ -71,10 +71,39 @@ def stable_context(value):
             {k:v for k,v in layout.items() if k!="expires"})
 
 
+_stop_scope = None
+_challenge = None
+
+def prepare_stop(args,worker):
+    global _stop_scope
+    import peer_policy_phase as phase
+    from node_renewal_stop import binding
+    host,_=inspect_target(args.worker_root)
+    batch_raw=worker._regular(args.renewal_batch)
+    batch=phase.strict(batch_raw)
+    proposal=worker._regular(args.bundle/"rotation.json")
+    rows=[r for r in batch["nodes"] if r["nodeId"]==host["node"]]
+    require(len(rows)==1 and rows[0]["proposalDigest"]==digest(proposal)
+            and batch["batchId"]==phase.strict(proposal)["rotationId"],"stop batch differs")
+    _stop_scope=(phase.strict(proposal),binding(args.renewal_attempt,host["tenant"],host["node"],host["epoch"],
+            digest(batch_raw),args.command,host["container"],digest(proposal)), args.stop_exchange)
+
 def floor(root,manifest,files):
+    global _challenge
     binding,_=inspect_target(root)
     require((binding["node"],binding["tenant"],binding["epoch"]) ==
             (manifest["nodeId"],manifest["tenantId"],manifest["recoveryEpoch"]),"fixed proposal identity differs")
+    if _stop_scope and _challenge is None:
+        from cryptography import x509
+        from node_renewal_stop import Challenge
+        expected,scope,folder=_stop_scope
+        require(manifest==expected,"stop proposal changed")
+        require(scope["container"]==binding["container"],"stop target changed")
+        require_idle_adoption(root)
+        challenge=Challenge(scope,lambda nonce:observe(root,nonce))
+        challenge.exchange(folder,x509.load_pem_x509_certificate(files["control-cert.pem"]).public_key())
+        _challenge=challenge
+        return challenge.request["floor"]
     return observe(root,secrets.token_hex(32))
 
 
@@ -130,11 +159,37 @@ def wait_for_published_floor(binding, previous, expected):
     stable_read(sample)
 
 
+def require_idle_adoption(root):
+    """Check the actual signed command and journal, without starting a second server."""
+    binding, entry = inspect_target(root)
+    args = list(entry["Args"])
+    require(entry["running"] and not entry["restarting"] and entry["status"] == "running"
+            and args.count("--serve")==1, "running signed service required")
+    args[args.index("--serve")] = "--adoption-check"
+    proc = subprocess.run(["/usr/bin/docker","--host","unix:///var/run/docker.sock",
+                           "exec",binding["container"],"/inv-node",*args],
+                          stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                          timeout=18,env={"PATH":"/usr/bin:/bin","HOME":"/nonexistent"})
+    require(proc.returncode == 0, "adoption check refused")
+    report = json.loads(proc.stdout,object_pairs_hook=unique)
+    require(set(report)=={"BinarySHA256","LimitsSHA256","ConfigSHA256","Items","Ready"}
+            and report["Ready"] is True and report["BinarySHA256"]==binding["executable"]
+            and isinstance(report["Items"],list)
+            and all(isinstance(row,dict) and row.get("Decision")=="complete"
+                    and row.get("Reason")=="receipt_bound" for row in report["Items"])
+            and (binding,entry)==inspect_target(root), "adoption is not idle or host changed")
+    return report
+
+
 def restart(root, *, check=None):
     binding,entry=inspect_target(root)
     require(entry["running"] and not entry["restarting"],"use resume-publication for a stopped target")
     if check is not None:
         check()
+    if check is None and os.path.lexists(root/"first-fixed-finalized.json"):
+        require(_challenge is not None,"regular stop requires a fresh CP response")
+        require_idle_adoption(root)
+        _challenge.before_stop(binding["container"])
     docker_action("stop",binding["container"])
     checked,stopped=inspect_target(root)
     require(checked==binding and stopped["status"]=="exited" and not stopped["running"],

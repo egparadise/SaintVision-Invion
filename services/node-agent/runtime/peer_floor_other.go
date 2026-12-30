@@ -22,3 +22,7 @@ func ReadPeerPolicyFloor(state, policyPath string, config Config) (PeerPolicyFlo
 func PeerFloorServingProcess(pid int, state, policy string, config Config, uid uint32) (string, error) {
 	return "", errors.New("NODE-0041: Linux serving process observation required")
 }
+
+func ProcessInstanceSHA256(string) (string, error) {
+	return "", errors.New("Linux process evidence required")
+}

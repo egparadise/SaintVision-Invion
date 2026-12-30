@@ -153,6 +153,10 @@
     {
       "revision": "0077_operator_quarantine",
       "expected": "PRESERVED"
+    },
+    {
+      "revision": "0078_renewal_stop_proof",
+      "expected": "PRESERVED"
     }
   ]
 }
