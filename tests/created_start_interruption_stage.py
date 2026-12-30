@@ -12,6 +12,17 @@ import sys
 from fixed_renewal_interruptions import inspect,stable
 
 
+def first_start_config(entry):
+    # Docker may materialize its default false on first start. Both spellings
+    # must leave the OOM killer enabled, and all remaining fields stay exact.
+    host = dict(entry["HostConfig"])
+    setting = host.get("OomKillDisable")
+    if setting is not None and setting is not False:
+        raise AssertionError("unexpected OOM killer policy on first start")
+    host["OomKillDisable"] = False
+    return stable(dict(entry, HostConfig=host))
+
+
 def trace_main(program, point, marker, argv):
     def trace(frame,event,value):
         if (frame.f_code.co_name=="docker_action" and Path(frame.f_code.co_filename)==program.with_name("node_fixed_runtime.py")
@@ -53,7 +64,7 @@ def run():
         before=inspect(new)
         predecessor=inspect(old)
         assert new!=old and before["State"]["Status"]=="created" and not predecessor["State"]["Running"]
-        config=stable(before)
+        config=first_start_config(before)
         def retained_old():
             data=inspect(old)
             assert stable(data)==stable(predecessor) and not data["State"]["Running"]
@@ -76,17 +87,7 @@ def run():
         first=actual(program,*args)
         assert first=={"started":True,"container":new} and actual(program,*args)==first
         after = inspect(new)
-        if stable(after) != config:
-            out = Path("/var/lib/transition-interruption/diagnostic.log")
-            with out.open("a") as trace:
-                for area in ("Id", "Image", "Mounts", "Config", "HostConfig"):
-                    if before[area] != after[area]:
-                        print("inspect difference",area,file=trace)
-                        if area in ("Config","HostConfig"):
-                            for key in sorted(set(before[area])|set(after[area])):
-                                if key.isascii() and key.isalnum() and before[area].get(key)!=after[area].get(key):
-                                    print("docker field",area,key,file=trace)
-        assert stable(after)==config and after["State"]["Running"]
+        assert first_start_config(after)==config and after["State"]["Running"]
         retained_old()
         assert sentinel.stat().st_ino==ident and sentinel.read_bytes()==payload
         assert (root/"initial-created-start.done").is_file()
