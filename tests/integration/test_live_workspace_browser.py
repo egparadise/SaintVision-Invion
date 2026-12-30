@@ -164,7 +164,6 @@ def test_a_succeeded_run_is_downloaded_edited_and_published_by_three_people(
 
     INV_TEST_GIT_REPOSITORY, _BRANCH, _BASE and _TOKEN_FILE select a real, test-only branch.
     """
-    import hashlib
     from pathlib import Path
     from uuid import uuid4
     import psycopg
@@ -232,7 +231,7 @@ def test_a_succeeded_run_is_downloaded_edited_and_published_by_three_people(
 
             def download():
                 page.get_by_test_id("tab-artifacts").click()
-                button = page.locator('[data-testid^="download-artifact-"]').first
+                button = page.get_by_test_id("download-artifact-src/app.py")
                 with page.expect_response(lambda r: "/artifacts/content" in r.url) as answer:
                     with page.expect_download() as saved:
                         button.click()
@@ -242,7 +241,7 @@ def test_a_succeeded_run_is_downloaded_edited_and_published_by_three_people(
                 return raw
 
             result_bytes = download()
-            assert hashlib.sha256(result_bytes).hexdigest() in before[1].values()
+            assert result_bytes == stored["src/app.py"]
 
             page.get_by_test_id("run-open-editor").click()
             open_files = page.get_by_role("button", name="현재 차수의 파일 열기")
