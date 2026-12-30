@@ -14,7 +14,7 @@ def file_pin(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def device_view(mount):
+def device_view(mount,layout,required):
     # Each directory must be the independently authenticated live read-only device
     # export. An absent export must never look like an empty new-node directory.
     # A bind mount can have the same device number as its parent. Linux
@@ -26,7 +26,9 @@ def device_view(mount):
     require(any(line.split()[4] == encoded for line in entries)
             and os.statvfs(mount).f_flag & os.ST_RDONLY,
             "live read-only device mount required")
-    return {name: file_pin(mount/name) for name in ("ca.pem", "node-cert.pem", "peer-policy.json")}
+    view={key:file_pin(mount/layout[key]) for key in ("ca","leaf","policy")}
+    require(not required or all(view.values()),"missing installed public configuration")
+    return view
 
 
 def checkpoint(conn, doc, predecessor, state, files, devices):
@@ -45,7 +47,7 @@ def checkpoint(conn, doc, predecessor, state, files, devices):
                                "FROM inv.node_channels WHERE tenant_id=%s AND node_id=%s",
                                (doc["tenant"],identity)).fetchone()
         observations[role] = dict(id=identity,registration=list(record) if record else None,
-                                  channel=list(channel) if channel else None,installed=device_view(devices/role))
+                                  channel=list(channel) if channel else None,installed=device_view(devices/role,doc["deviceFiles"][role],role in doc["nodes"]))
     reservations = conn.execute("SELECT slot,node_id,csr_digest,leaf_digest FROM sv_transition.reservations "
                                 "WHERE operation=%s ORDER BY slot",(predecessor,)).fetchall()
     expected = sorted((k,v["id"],v["csr"],v["leaf"]) for k,v in doc["enrollments"].items())

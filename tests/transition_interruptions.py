@@ -31,7 +31,7 @@ def run_matrix_case(adapter, pilot, run, doc, tmp, state_dir, trust, bundle, rec
     if old_slot:
         identity=doc["nodes"][old_slot]["id"]
         baseline=adapter.inventory(state_dir,pilot.load(state_dir))
-        for name,key in (("ca.pem","ca"),("node-cert.pem",identity+"-leaf"),("peer-policy.json",identity+"-policy")):
+        for name,key in (("client-ca.pem","ca"),("node-cert.pem",identity+"-leaf"),("peer-policy.json",identity+"-policy")):
             (tmp/("active-"+old_slot)/name).write_bytes(baseline[key].read_bytes())
     original = approval.read_bytes()
     original_signature = signature.read_bytes()
@@ -151,10 +151,10 @@ def run_matrix_case(adapter, pilot, run, doc, tmp, state_dir, trust, bundle, rec
                 # new plan with their genuine preimages to exercise verify and receipt.
                 active=tmp/("active-"+slot)
                 paths=adapter.inventory(state_dir,pilot.load(state_dir))
-                for name,source in (("ca.pem","ca"),("node-cert.pem",row["id"]+"-leaf"),("peer-policy.json",row["id"]+"-policy")):
+                for name,source in (("client-ca.pem","ca"),("node-cert.pem",row["id"]+"-leaf"),("peer-policy.json",row["id"]+"-policy")):
                     (active/name).write_bytes(paths[source].read_bytes())
                 subprocess.run(commands[slot]+["--verify-transition","/proposal"],check=True)
-                for name,source in (("ca.pem","ca.pem"),("node-cert.pem","node-cert.pem"),("peer-policy.json","peer-policy-final.json")):
+                for name,source in (("client-ca.pem","ca.pem"),("node-cert.pem","node-cert.pem"),("peer-policy.json","peer-policy-final.json")):
                     (active/name).write_bytes((deployment/source).read_bytes())
             receipts[slot].write_bytes(subprocess.check_output(commands[slot]+["--transition-receipt","/proposal"]))
         restart=index+1 if new_batch else index

@@ -40,7 +40,23 @@ type successionBinding struct {
 	}
 }
 
+type deviceLayout struct{ Directory, Ca, Leaf, Policy string }
+
+func (layout deviceLayout) matches(ca, leaf, policy string) bool {
+	if !filepath.IsAbs(layout.Directory) || filepath.Clean(layout.Directory) != layout.Directory {
+		return false
+	}
+	for _, name := range []string{layout.Ca, layout.Leaf, layout.Policy} {
+		if name == "" || name == "." || name == ".." || filepath.Base(name) != name {
+			return false
+		}
+	}
+	return ca == filepath.Join(layout.Directory, layout.Ca) && leaf == filepath.Join(layout.Directory, layout.Leaf) &&
+		policy == filepath.Join(layout.Directory, layout.Policy)
+}
+
 type transitionIntent struct {
+	DeviceFiles                                                       map[string]deviceLayout
 	Succession                                                        *successionBinding
 	Purpose, Operation, Tenant, Epoch, OldChain, NewChain, NewControl string
 	Expires                                                           time.Time
@@ -102,8 +118,8 @@ func checkSuccession(intent transitionIntent, role, journal string, ca, leaf, po
 		return errors.New("invalid predecessor")
 	}
 	view, ok := prev.Checkpoint.Devices[role]
-	if !ok || view.ID != intent.Nodes[role].ID || view.Installed["ca.pem"] != hashBytes(ca) ||
-		view.Installed["node-cert.pem"] != hashBytes(leaf) || view.Installed["peer-policy.json"] != hashBytes(policy) {
+	if !ok || view.ID != intent.Nodes[role].ID || view.Installed["ca"] != hashBytes(ca) ||
+		view.Installed["leaf"] != hashBytes(leaf) || view.Installed["policy"] != hashBytes(policy) {
 		return errors.New("signed installed checkpoint differs")
 	}
 	if err := os.MkdirAll(journal, 0700); err != nil {
@@ -166,6 +182,9 @@ func verifyNodeTransition(root, role, id, tenant, epoch, journal, oldCA, oldLeaf
 	intent, err := approveNode(vals[0], vals[1], vals[2], vals[3], role, id, tenant, epoch, exe, time.Now())
 	if err != nil {
 		return err
+	}
+	if !intent.DeviceFiles[role].matches(oldCA, oldLeaf, oldPolicy) {
+		return errors.New("installed file paths differ")
 	}
 	if err := checkSuccession(intent, role, journal, vals[4], vals[5], vals[6]); err != nil {
 		return err
@@ -259,6 +278,9 @@ func reportNodeTransition(root, role, id, tenant, epoch, journal, ca, leaf, poli
 	}
 	if len(intent.Operation) != 36 || strings.ContainsAny(intent.Operation, "/\\.") {
 		return errors.New("invalid operation")
+	}
+	if !intent.DeviceFiles[role].matches(ca, leaf, policy) {
+		return errors.New("installed file paths differ")
 	}
 	claim, err := os.ReadFile(filepath.Join(journal, "transition-"+intent.Operation))
 	if _, closedErr := os.Lstat(filepath.Join(journal, "closed-"+intent.Operation)); !os.IsNotExist(closedErr) {

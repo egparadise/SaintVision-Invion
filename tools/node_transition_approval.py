@@ -17,7 +17,7 @@ DOMAIN = PURPOSE.encode() + b"\x00"
 HEX = re.compile(r"[0-9a-f]{64}\Z")
 NODE = re.compile(r"nod_[0-9A-HJKMNP-TV-Z]{26}\Z")
 KEYS = {"purpose", "operation", "tenant", "epoch", "expires", "oldChain", "newChain",
-        "oldControl", "newControl", "batch", "nodes", "enrollments", "executables", "policySigner"}
+        "oldControl", "newControl", "batch", "nodes", "enrollments", "executables", "policySigner","deviceFiles"}
 
 
 def digest(raw):
@@ -71,6 +71,14 @@ def read_approval(raw, signature, *, trust=TRUST, now=None):
         require(all(type(row[k]) is int and row[k]>0 for k in ("version","nextVersion","floor","nextPolicy")), "invalid versions")
         require(row["nextVersion"]==row["version"]+1 and row["nextPolicy"]>row["floor"], "regressive version")
     require(set(doc["enrollments"]) == {"node1","node5"}, "enrollment scope")
+    require(set(doc["deviceFiles"])==roles-{"cp"},"device path roles")
+    for layout in doc["deviceFiles"].values():
+        require(set(layout)=={"directory","ca","leaf","policy"} and isinstance(layout["directory"],str)
+                and re.fullmatch(r"/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+",layout["directory"]),
+                "invalid installed configuration directory")
+        names=[layout[k] for k in ("ca","leaf","policy")]
+        require(len(set(names))==3 and all(re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*",n) for n in names),
+                "invalid installed configuration paths")
     reservations = set()
     for row in doc["enrollments"].values():
         require(set(row)=={"id","csr","leaf","endpoint","before","version","nextVersion"} and NODE.fullmatch(row["id"]) and row["id"] not in ids, "reservation")

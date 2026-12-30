@@ -19,7 +19,7 @@ def sample():
         return hashlib.sha256(str(x).encode()).hexdigest()
     def node(i):
         return "nod_" + str(i).zfill(26)
-    return dict(purpose=PURPOSE, operation=str(uuid4()), tenant=str(uuid4()), epoch=str(uuid4()),
+    return dict(deviceFiles={"node"+str(i):dict(directory="/config",ca="client-ca.pem",leaf="node-cert.pem",policy="peer-policy.json") for i in range(1,6)},purpose=PURPOSE, operation=str(uuid4()), tenant=str(uuid4()), epoch=str(uuid4()),
                 expires=(datetime.now(timezone.utc)+timedelta(minutes=10)).isoformat(),
                 oldChain=h("past"),newChain=h("next"),oldControl=h("oldcp"),newControl=h("newcp"),
                 batch=h("batch"),policySigner=h("policy"),

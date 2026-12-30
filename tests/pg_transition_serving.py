@@ -102,7 +102,7 @@ def test_serving_transition(tmp_path,monkeypatch,request):
     roles=["cp"]+["node"+str(i) for i in range(1,6)]
     binary=Path(os.environ["TRANSITION_FIXTURE_BINARY"]).resolve()
     for role in roles: shutil.copyfile(binary,trust/"executables"/role)
-    doc=dict(purpose=PURPOSE,operation=op,tenant=tenant,epoch=epoch,expires=utc(now+timedelta(hours=1)),
+    doc=dict(deviceFiles={"node"+str(i):dict(directory="/config",ca="client-ca.pem",leaf="node-cert.pem",policy="peer-policy.json") for i in range(1,6)},purpose=PURPOSE,operation=op,tenant=tenant,epoch=epoch,expires=utc(now+timedelta(hours=1)),
              oldChain=digest(old_chain),newChain=digest(chain),oldControl=pilot.fingerprint(oldcp),
              newControl=pilot.fingerprint(newcp),policySigner=spki(signer),nodes={},enrollments={},
              executables={r:digest((trust/"executables"/r).read_bytes()) for r in roles})
@@ -169,7 +169,7 @@ def test_serving_transition(tmp_path,monkeypatch,request):
                                        currentChannelVersion=1,targetChannelVersion=2,nextNodeCertificateSHA256=after))
             active=tmp_path/("active-"+role)
             active.mkdir()
-            for name,payload in (("ca.pem",old_chain),("node-cert.pem",pilot.pem(oldleaf)),
+            for name,payload in (("client-ca.pem",old_chain),("node-cert.pem",pilot.pem(oldleaf)),
                                  ("peer-policy.json",rawjson(policy)),("node-key.pem",pilot.private_pem(key))):
                 (active/name).write_bytes(payload)
     pilot.save(state_path,state)
@@ -210,12 +210,12 @@ def test_serving_transition(tmp_path,monkeypatch,request):
                  "-v",str(binary)+":/inv-node:ro","-v",str(trust)+":/etc/saintvision/node-transition-approval:ro",
                  "-v",str(active)+":/config:ro","-v",str(deployment)+":/proposal:ro","-v",str(journal)+":/journal",
                  "alpine:3.21","/inv-node","--transition-role",role,"--node",row["id"],"--tenant",tenant,
-                 "--epoch",epoch,"--state","/journal","--client-ca","/config/ca.pem","--tls-cert","/config/node-cert.pem",
+                 "--epoch",epoch,"--state","/journal","--client-ca","/config/client-ca.pem","--tls-cert","/config/node-cert.pem",
                  "--tls-key","/config/node-key.pem","--peer-policy","/config/peer-policy.json"]
         commands[role]=command
         subprocess.run(command+["--verify-transition","/proposal"],check=True)
         subprocess.run(command+["--verify-transition","/proposal"],check=True)  # exact claim replay
-        for dest,src in (("ca.pem","ca.pem"),("node-cert.pem","node-cert.pem"),("peer-policy.json","peer-policy-final.json")):
+        for dest,src in (("client-ca.pem","ca.pem"),("node-cert.pem","node-cert.pem"),("peer-policy.json","peer-policy-final.json")):
             shutil.copyfile(deployment/src,active/dest)
         receipt=tmp_path/(role+".receipt")
         receipt.write_bytes(subprocess.check_output(command+["--transition-receipt","/proposal"]))
