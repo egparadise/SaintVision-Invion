@@ -14,17 +14,26 @@ func quiesceWorkspace() string {
 	if os.Getpid() != 1 {
 		return "child_reap"
 	}
-	deadline := time.Now().Add(500 * time.Millisecond)
-	signalled := false
-	for time.Now().Before(deadline) {
+	return drainWorkspace(func() (int, error) {
 		var status syscall.WaitStatus
-		pid, err := syscall.Wait4(-1, &status, syscall.WALL|syscall.WNOHANG, nil)
+		return syscall.Wait4(-1, &status, syscall.WALL|syscall.WNOHANG, nil)
+	}, func() error { return syscall.Kill(-1, syscall.SIGKILL) }, aloneInNamespace)
+}
+
+func drainWorkspace(wait func() (int, error), kill func() error, alone func() (bool, error)) string {
+	// Reaping remains under the existing execution watchdog. Only after
+	// ECHILD and a nonempty namespace do we allow a single half-second
+	// grace period for external processes, never extending the lease.
+	var deadline time.Time
+	signalled := false
+	for deadline.IsZero() || time.Now().Before(deadline) {
+		pid, err := wait()
 		switch {
 		case err == syscall.EINTR || (err == nil && pid > 0):
 			continue
 		case err == nil && pid == 0:
 			if !signalled {
-				if err := syscall.Kill(-1, syscall.SIGKILL); err != nil && err != syscall.ESRCH {
+				if err := kill(); err != nil && err != syscall.ESRCH {
 					return "child_kill"
 				}
 				signalled = true
@@ -32,12 +41,15 @@ func quiesceWorkspace() string {
 		case err == syscall.ECHILD:
 			// No workload tree remains. A concurrent external relay must also
 			// disappear before capture. A failed or incomplete scan is not proof.
-			empty, err := aloneInNamespace()
+			empty, err := alone()
 			if err != nil {
 				return "child_scan"
 			}
-			if empty && time.Now().Before(deadline) {
+			if empty && (deadline.IsZero() || time.Now().Before(deadline)) {
 				return ""
+			}
+			if deadline.IsZero() {
+				deadline = time.Now().Add(500 * time.Millisecond)
 			}
 		default:
 			return "child_reap"
