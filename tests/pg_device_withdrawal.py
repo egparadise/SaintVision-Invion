@@ -68,7 +68,6 @@ def test_committed_chain_and_unknown_work():
         setup.execute("GRANT inv_kernel TO withdrawal_fixture_runtime,withdrawal_fixture_operator")
         setup.execute("GRANT USAGE ON SCHEMA sv_transition TO withdrawal_fixture_operator")
         setup.execute("GRANT SELECT,INSERT ON sv_transition.membership_withdrawals,sv_transition.withdrawal_releases TO withdrawal_fixture_operator")
-        setup.execute("GRANT UPDATE(authorization_id) ON sv_transition.membership_withdrawals TO withdrawal_fixture_operator")
         setup.execute("GRANT EXECUTE ON FUNCTION sv_transition.withdrawal_now() TO withdrawal_fixture_operator")
         setup.execute("GRANT INSERT, UPDATE ON inv.node_channels TO withdrawal_fixture_operator")
         setup.execute("GRANT INSERT ON inv.node_channel_audit TO withdrawal_fixture_operator")

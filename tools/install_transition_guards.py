@@ -143,7 +143,6 @@ def install_withdrawal(conn, operator):
                      "withdrawn_command_guard()", "withdrawal_now()"):
         conn.execute(sql.SQL("ALTER FUNCTION sv_transition.{} OWNER TO {}").format(sql.SQL(function), role))
     login = sql.Identifier(operator)
-    conn.execute(sql.SQL("GRANT UPDATE(authorization_id) ON sv_transition.membership_withdrawals TO {}").format(login))
     conn.execute(sql.SQL("GRANT EXECUTE ON FUNCTION sv_transition.withdrawal_now() TO {}").format(login))
     conn.execute(sql.SQL("GRANT SELECT, INSERT ON sv_transition.membership_withdrawals, sv_transition.withdrawal_releases TO {}").format(login))
 

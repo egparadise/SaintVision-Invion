@@ -95,7 +95,7 @@ def verify_survivors(db, dsn, operator_dsn, runtime_dsn, tenant, epoch, origin, 
         restored_login = make_conninfo(runtime_dsn, dbname=restored_db)
         with psycopg.connect(restored_login) as app:
             app.execute("SELECT set_config('inv.tenant_id',%s,false)", (tenant,))
-            assert app.execute("SELECT has_table_privilege(current_user,'sv_transition.membership_withdrawals','DELETE')").fetchone() == (False,)
+            assert app.execute("SELECT has_table_privilege(current_user,c.oid,'DELETE') FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='sv_transition' AND c.relname='membership_withdrawals'").fetchone() == (False,)
             with pytest.raises(psycopg.errors.InsufficientPrivilege):
                 with app.transaction():
                     app.execute("DELETE FROM sv_transition.membership_withdrawals WHERE tenant=%s", (tenant,))
