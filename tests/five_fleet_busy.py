@@ -23,6 +23,7 @@ from inv.db import Database
 from inv.leases import Allocation, LeaseStore
 from inv.node_execution import seal_permit
 from inv.observation import NodeObservation
+from inv.runs import RunStore
 from inv.tooling import ClaimResult, NodePrincipal
 from lan_execution import permit, verify_result
 
@@ -85,13 +86,15 @@ def run_cpu(request, action, db):
         with db.transaction(tenant) as conn:
             conn.execute("INSERT INTO inv.tenant_controls(tenant_id) VALUES(%s) ON CONFLICT DO NOTHING",(tenant,))
             conn.execute("INSERT INTO inv.projects(tenant_id,project_id) VALUES(%s,%s)",(tenant,claim["projectId"]))
-            conn.execute("INSERT INTO inv.runs(tenant_id,project_id,run_id,state) VALUES(%s,%s,%s,'planned')",
-                         (tenant,claim["projectId"],claim["runId"]))
             for item in allocations:
                 lease = item["lease"]
                 conn.execute("INSERT INTO inv.resources(tenant_id,resource_id,node_id,kind,capacity,offered) "
                              "VALUES(%s,%s,%s,%s,%s,%s)",(tenant,lease["resourceId"],principal.node_id,
                              item["kind"],lease["amount"],lease["amount"]))
+        runs = RunStore(db)
+        record = runs.create(tenant, claim["projectId"], run_id=claim["runId"])
+        for state_name in ("validated", "planned"):
+            record = runs.transition(tenant, claim["runId"], state_name, expected_version=record["version"])
         values = LeaseStore(db).reserve(tenant,claim["projectId"],claim["runId"],
                                [Allocation(a["lease"]["resourceId"],a["lease"]["amount"]) for a in allocations],
                                key=work,ttl_seconds=90)
