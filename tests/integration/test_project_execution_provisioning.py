@@ -254,3 +254,26 @@ def test_an_account_that_cannot_write_the_audit_record_is_refused_before_any_cha
         assert state(a) == ([], [], 0)
     finally:
         own(a, f"DROP OWNED BY {role}; DROP ROLE {role}")
+
+
+def test_combined_change_locks_storage_before_node(op, monkeypatch):
+    op.do(quota=100)
+    target = op.target(assign=op.e.node, quota=200)
+    code = op.check(target)["confirm"]
+    original = tool._node
+    observed = []
+
+    def verify_order(one, conn, t, lock):
+        assert lock
+        with psycopg.connect(op.e.owner, autocommit=True) as observer:
+            with pytest.raises(psycopg.errors.LockNotAvailable):
+                observer.execute("SELECT 1 FROM inv.storage_budgets WHERE project_id=%s FOR UPDATE NOWAIT",
+                                 (op.e.project,))
+            assert observer.execute("SELECT 1 FROM inv.nodes WHERE node_id=%s FOR UPDATE NOWAIT",
+                                    (op.e.node,)).fetchone()
+        observed.append(True)
+        return original(one, conn, t, lock)
+
+    monkeypatch.setattr(tool, "_node", verify_order)
+    assert op.apply(target, code)["applied"]
+    assert observed == [True]

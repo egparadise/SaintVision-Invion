@@ -136,14 +136,16 @@ def _plan(conn, t, *, lock=False):
         work["reservedCpuMillis"], work["reservedMemoryBytes"] = map(int, used)
         if t["cpu"] < used[0] or t["memory"] < used[1]:
             blockers.append(("CEILING_BELOW_USE", f"지금 CPU {used[0]}밀리코어와 메모리 {used[1]}바이트가 예약되어 있어 그보다 작게 줄일 수 없습니다."))
+    # Match compile_plan: lock the resource ceiling, then the budget, then the Node.
+    if t["quota"] is not None:
+        budget = one("SELECT quota_bytes FROM inv.storage_budgets WHERE tenant_id=%s AND project_id=%s",
+                     (tenant, project), "UPDATE" if lock else None)
     if t["node"] is not None:
         before["nodeAssigned"], found_work, found = _node(one, conn, t, lock)
         work.update(found_work)
         after["nodeAssigned"] = t["assigned"]
         blockers += found
     if t["quota"] is not None:
-        budget = one("SELECT quota_bytes FROM inv.storage_budgets WHERE tenant_id=%s AND project_id=%s",
-                     (tenant, project), "UPDATE" if lock else None)
         # Uploads add their bytes under the lock just taken.
         if any(one("""SELECT row_security_active('inv.storage_objects'),
                    row_security_active('inv.user_uploads'),row_security_active('inv.user_upload_parts')""")):
