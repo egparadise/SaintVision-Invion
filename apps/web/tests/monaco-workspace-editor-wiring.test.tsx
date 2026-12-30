@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 // @ts-ignore
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+import { createHash } from 'node:crypto';
 import React, { act } from 'react';
 import { createRoot, Root } from 'react-dom/client';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -62,9 +63,15 @@ describe('화면 결함 5대 부류 치유 트랙 3차: MonacoWorkspaceEditor �
   // =========================================================================
   describe('Priority 6-A: 커널 체크아웃 파일 저장 실배선 및 성공 상태 표출', () => {
     it('runId와 checkoutId가 제공되면 커널 POST .../files API를 정합한 payload로 호출하고 성공 배너를 표출한다', async () => {
+      const saved = Buffer.from('// modified content for kernel test\nconst x = 1;');
       const mockResult: WorkspaceEditView = {
         ...actualView,
         revision: 4,
+        snapshot: {
+          ...actualView.snapshot,
+          files: [{ ...actualView.snapshot.files[0], sizeBytes: saved.length,
+            dataBase64: saved.toString('base64'), sha256: createHash('sha256').update(saved).digest('hex') }],
+        },
         sha256: 'a'.repeat(64),
       };
 
@@ -123,6 +130,7 @@ describe('화면 결함 5대 부류 치유 트랙 3차: MonacoWorkspaceEditor �
           changes: expect.arrayContaining([
             expect.objectContaining({
               path: 'src/actual.ts',
+              expectedSha256: actualView.snapshot.files[0].sha256,
               executable: false,
             }),
           ]),
