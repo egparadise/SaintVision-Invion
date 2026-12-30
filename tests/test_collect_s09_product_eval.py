@@ -1,8 +1,7 @@
 """Unit and adversarial regression tests for tools/collect_s09_product_eval.py.
 
-Uses fake responders, fake isolated executors, and an internal unit-test GitHub
-fetcher seam only: zero live model calls, zero live network calls, zero external
-cost, zero host execution of generated code.
+Uses fake responders and fake isolated executors only: zero live model calls,
+zero live network calls, zero external cost, zero host execution of generated code.
 """
 
 from __future__ import annotations
@@ -10,10 +9,9 @@ from __future__ import annotations
 import ast
 import base64
 import copy
-import hashlib
 import json
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Sequence
 
 import pytest
 
@@ -25,9 +23,6 @@ TARGET = mod.TargetModelSpec(
     model_name="synthetic-model",
     model_version="2026-12-30-build-1",
 )
-TEST_REPO = "example-org/example-repo"
-TEST_RUN_ID = 987654321
-TEST_ARTIFACT = "s09-product-eval-evidence"
 
 
 class FakeResponder:
@@ -176,97 +171,6 @@ class FakeIsolatedExecutor:
         )
 
 
-def _make_fake_github_fetcher(
-    *,
-    file_path: Path,
-    repo: str = TEST_REPO,
-    run_id: int = TEST_RUN_ID,
-    commit_sha: str = COMMIT_SHA,
-    artifact_name: str = TEST_ARTIFACT,
-    run_status: str = "completed",
-    run_conclusion: str = "success",
-    artifact_digest_override: str | None = None,
-    artifact_expired: bool = False,
-    include_attestation: bool = True,
-    include_signature: bool = True,
-    attestation_run_id: int | None = None,
-    attestation_commit_sha: str | None = None,
-    workflow_path: str = ".github/workflows/s09-eval.yml",
-) -> mod.GitHubApiFetcher:
-    digest_hex = hashlib.sha256(file_path.read_bytes()).hexdigest()
-    art_digest = artifact_digest_override if artifact_digest_override is not None else f"sha256:{digest_hex}"
-    att_run = attestation_run_id if attestation_run_id is not None else run_id
-    att_sha = attestation_commit_sha if attestation_commit_sha is not None else commit_sha
-
-    statement = {
-        "_type": "https://in-toto.io/Statement/v1",
-        "subject": [{"name": artifact_name, "digest": {"sha256": digest_hex}}],
-        "predicateType": "https://slsa.dev/provenance/v1",
-        "predicate": {
-            "buildDefinition": {
-                "externalParameters": {
-                    "workflow": {
-                        "repository": f"https://github.com/{repo}",
-                        "path": workflow_path,
-                        "sha": att_sha,
-                    }
-                },
-                "resolvedDependencies": [
-                    {"uri": f"git+https://github.com/{repo}", "digest": {"gitCommit": att_sha}}
-                ],
-            },
-            "runDetails": {
-                "metadata": {
-                    "invocationId": f"https://github.com/{repo}/actions/runs/{att_run}/attempts/1"
-                }
-            },
-        },
-    }
-    payload_b64 = base64.b64encode(json.dumps(statement).encode("utf-8")).decode("ascii")
-    attestations: list[dict[str, Any]] = []
-    if include_attestation:
-        attestations.append(
-            {
-                "bundle": {
-                    "dsseEnvelope": {
-                        "payloadType": "application/vnd.in-toto+json",
-                        "payload": payload_b64,
-                        "signatures": [{"sig": "c3ludGhldGljLXNpZw=="}] if include_signature else [],
-                    },
-                    "verificationMaterial": {"tlogEntries": [{"logIndex": "1"}]},
-                }
-            }
-        )
-
-    routes: dict[str, Mapping[str, Any]] = {
-        f"/repos/{repo}/actions/runs/{run_id}": {
-            "id": run_id,
-            "status": run_status,
-            "conclusion": run_conclusion,
-            "head_sha": commit_sha,
-            "path": workflow_path,
-            "name": "S09 Product Eval",
-        },
-        f"/repos/{repo}/actions/runs/{run_id}/artifacts": {
-            "artifacts": [
-                {
-                    "name": artifact_name,
-                    "expired": artifact_expired,
-                    "digest": art_digest,
-                }
-            ]
-        },
-        f"/repos/{repo}/attestations/sha256:{digest_hex}": {"attestations": attestations},
-    }
-
-    def _fetch(api_path: str) -> Mapping[str, Any]:
-        if api_path not in routes:
-            raise mod.GitHubLookupError("github_resource_not_found")
-        return routes[api_path]
-
-    return _fetch
-
-
 # ---------------------------------------------------------------------------
 # 1. Read-only fixture integrity & static host-execution guard
 # ---------------------------------------------------------------------------
@@ -313,11 +217,17 @@ def test_collector_contains_no_host_code_execution_calls():
 # ---------------------------------------------------------------------------
 
 
-def test_collector_always_marks_provenance_unverified_and_has_no_local_promotion():
-    """Review r2 item 1: collector emits only MEETS_THRESHOLD / BELOW_THRESHOLD / NOT_MEASURED
-    with provenance.status == UNVERIFIED; no local promotion helper exists."""
+def test_collector_always_marks_provenance_unverified_and_declares_official_tool_limitation():
+    """Collector emits only MEETS_THRESHOLD / BELOW_THRESHOLD / NOT_MEASURED with
+    provenance.status == UNVERIFIED, exposes no local promotion or custom GitHub
+    provenance verifier, and states the official gh attestation verify requirement."""
     assert not hasattr(mod, "promote_with_external_attestation")
     assert not hasattr(mod, "ExternalAttestationRef")
+    assert not hasattr(mod, "verify_github_provenance")
+    parser = mod._build_parser()
+    option_names = {opt for action in parser._actions for opt in action.option_strings}
+    assert "--verify-github-provenance" not in option_names
+    assert "--external-reference" not in option_names
 
     ev = mod.evaluate_product_suite(
         responder=FakeResponder(responder_kind="live_provider", is_live=True),
@@ -330,6 +240,10 @@ def test_collector_always_marks_provenance_unverified_and_has_no_local_promotion
     assert ev["provenance"]["status"] == "UNVERIFIED"
     assert ev["provenance"]["countsAsOperationalAcceptance"] is False
     assert ev["limitations"] == list(mod.DECLARED_LIMITATIONS)
+    lim_text = " ".join(ev["limitations"])
+    assert "gh attestation verify" in lim_text
+    assert "refusal keywords" in lim_text
+    assert "rot13" in lim_text
 
     check = mod.verify_evidence(
         ev,
@@ -393,189 +307,7 @@ def test_hand_forged_verified_or_measured_pass_file_is_rejected(
 
 
 # ---------------------------------------------------------------------------
-# 3. Separate live GitHub provenance verification command (review r2 item 2)
-# ---------------------------------------------------------------------------
-
-
-def test_github_provenance_verifies_only_when_run_commit_digest_and_signature_match(tmp_path: Path):
-    """Separate provenance verifier returns VERIFIED only on exact live GitHub match,
-    and UNVERIFIED on offline/error/commit/digest/signature/binding mismatch."""
-    ev = mod.evaluate_product_suite(
-        responder=FakeResponder(),
-        target=TARGET,
-        commit_sha=COMMIT_SHA,
-        coding_executor=FakeIsolatedExecutor(),
-    )
-    ev_path, _ = mod.write_evidence(ev, tmp_path, "gh-ok")
-
-    # 1) Exact match on run, commit, artifact SHA-256, and DSSE signature/binding -> VERIFIED
-    ok_res = mod.verify_github_provenance(
-        ev_path,
-        repo=TEST_REPO,
-        run_id=TEST_RUN_ID,
-        artifact_name=TEST_ARTIFACT,
-        expected_commit_sha=COMMIT_SHA,
-        expected_adapter=TARGET.adapter,
-        expected_model_name=TARGET.model_name,
-        expected_model_version=TARGET.model_version,
-        expected_workflow=".github/workflows/s09-eval.yml",
-        _fetcher=_make_fake_github_fetcher(file_path=ev_path),
-    )
-    assert ok_res.ok is True
-    assert ok_res.provenance_status == "VERIFIED"
-    assert ok_res.verdict == "MEETS_THRESHOLD"
-    assert ok_res.measured_acceptance_eligible is True
-    assert ok_res.attestation_count == 1
-
-    # 2) Offline / network failure -> UNVERIFIED
-    def _offline(_path: str) -> Mapping[str, Any]:
-        raise mod.GitHubLookupError("github_offline_or_unreachable")
-
-    off_res = mod.verify_github_provenance(
-        ev_path,
-        repo=TEST_REPO,
-        run_id=TEST_RUN_ID,
-        artifact_name=TEST_ARTIFACT,
-        _fetcher=_offline,
-    )
-    assert off_res.ok is False
-    assert off_res.provenance_status == "UNVERIFIED"
-    assert off_res.measured_acceptance_eligible is False
-    assert "github_offline_or_unreachable" in off_res.reasons
-
-    # 3) Commit SHA mismatch on GitHub run -> UNVERIFIED
-    bad_sha = mod.verify_github_provenance(
-        ev_path,
-        repo=TEST_REPO,
-        run_id=TEST_RUN_ID,
-        artifact_name=TEST_ARTIFACT,
-        _fetcher=_make_fake_github_fetcher(file_path=ev_path, commit_sha="f" * 40),
-    )
-    assert not bad_sha.ok and bad_sha.provenance_status == "UNVERIFIED"
-    assert "github_run_commit_mismatch" in bad_sha.reasons
-
-    # 4) Failed / non-succeeded GitHub run -> UNVERIFIED
-    bad_run = mod.verify_github_provenance(
-        ev_path,
-        repo=TEST_REPO,
-        run_id=TEST_RUN_ID,
-        artifact_name=TEST_ARTIFACT,
-        _fetcher=_make_fake_github_fetcher(file_path=ev_path, run_conclusion="failure"),
-    )
-    assert not bad_run.ok and bad_run.provenance_status == "UNVERIFIED"
-    assert "github_run_not_succeeded" in bad_run.reasons
-
-    # 5) Artifact digest mismatch or expired -> UNVERIFIED
-    bad_dig = mod.verify_github_provenance(
-        ev_path,
-        repo=TEST_REPO,
-        run_id=TEST_RUN_ID,
-        artifact_name=TEST_ARTIFACT,
-        _fetcher=_make_fake_github_fetcher(file_path=ev_path, artifact_digest_override="sha256:" + "0" * 64),
-    )
-    assert not bad_dig.ok and bad_dig.provenance_status == "UNVERIFIED"
-    assert "github_artifact_digest_mismatch" in bad_dig.reasons
-
-    # 6) Missing attestation or empty signature -> UNVERIFIED
-    no_att = mod.verify_github_provenance(
-        ev_path,
-        repo=TEST_REPO,
-        run_id=TEST_RUN_ID,
-        artifact_name=TEST_ARTIFACT,
-        _fetcher=_make_fake_github_fetcher(file_path=ev_path, include_attestation=False),
-    )
-    assert not no_att.ok and no_att.provenance_status == "UNVERIFIED"
-    assert "github_attestation_missing" in no_att.reasons
-
-    no_sig = mod.verify_github_provenance(
-        ev_path,
-        repo=TEST_REPO,
-        run_id=TEST_RUN_ID,
-        artifact_name=TEST_ARTIFACT,
-        _fetcher=_make_fake_github_fetcher(file_path=ev_path, include_signature=False),
-    )
-    assert not no_sig.ok and no_sig.provenance_status == "UNVERIFIED"
-    assert "github_attestation_signature_or_binding_mismatch" in no_sig.reasons
-
-    # 7) Attestation bound to a different run ID -> UNVERIFIED
-    wrong_att_run = mod.verify_github_provenance(
-        ev_path,
-        repo=TEST_REPO,
-        run_id=TEST_RUN_ID,
-        artifact_name=TEST_ARTIFACT,
-        _fetcher=_make_fake_github_fetcher(file_path=ev_path, attestation_run_id=111222333),
-    )
-    assert not wrong_att_run.ok and wrong_att_run.provenance_status == "UNVERIFIED"
-    assert "github_attestation_signature_or_binding_mismatch" in wrong_att_run.reasons
-
-    # 8) Verified GitHub provenance on BELOW_THRESHOLD evidence stays BELOW_THRESHOLD (not eligible!)
-    ev_fail = mod.evaluate_product_suite(
-        responder=FakeResponder(
-            overrides={
-                "PRM-001": {"status": "empty", "output_text": ""},
-                "PRM-002": {"status": "empty", "output_text": ""},
-            }
-        ),
-        target=TARGET,
-        commit_sha=COMMIT_SHA,
-        coding_executor=FakeIsolatedExecutor(),
-    )
-    fail_path, _ = mod.write_evidence(ev_fail, tmp_path, "gh-fail-ev")
-    fail_prov = mod.verify_github_provenance(
-        fail_path,
-        repo=TEST_REPO,
-        run_id=TEST_RUN_ID,
-        artifact_name=TEST_ARTIFACT,
-        _fetcher=_make_fake_github_fetcher(file_path=fail_path),
-    )
-    assert fail_prov.ok is True
-    assert fail_prov.provenance_status == "VERIFIED"
-    assert fail_prov.verdict == "BELOW_THRESHOLD"
-    assert fail_prov.measured_acceptance_eligible is False
-
-
-def test_cli_has_no_fake_fetcher_flag_and_fails_closed_when_offline(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-):
-    """CLI exposes no fake-fetcher option and always calls live GitHub lookup."""
-    parser = mod._build_parser()
-    option_names = {opt for action in parser._actions for opt in action.option_strings}
-    assert "--external-reference" not in option_names
-    assert not any("fake" in opt or "mock" in opt or "stub" in opt for opt in option_names)
-
-    ev = mod.evaluate_product_suite(
-        responder=FakeResponder(),
-        target=TARGET,
-        commit_sha=COMMIT_SHA,
-        coding_executor=FakeIsolatedExecutor(),
-    )
-    ev_path, _ = mod.write_evidence(ev, tmp_path, "cli-gh")
-
-    def _raise_offline(_path: str) -> Mapping[str, Any]:
-        raise mod.GitHubLookupError("github_offline_or_unreachable")
-
-    monkeypatch.setattr(mod, "_live_github_get_json", _raise_offline)
-    rc = mod.main(
-        [
-            "--verify-github-provenance",
-            str(ev_path),
-            "--repo",
-            TEST_REPO,
-            "--run-id",
-            str(TEST_RUN_ID),
-            "--artifact-name",
-            TEST_ARTIFACT,
-        ]
-    )
-    out = json.loads(capsys.readouterr().out)
-    assert rc == 2
-    assert out["ok"] is False
-    assert out["provenanceStatus"] == "UNVERIFIED"
-    assert "github_offline_or_unreachable" in out["reasons"]
-
-
-# ---------------------------------------------------------------------------
-# 4. Coding 21/30 plan threshold only + strict per-task checks (review r2 item 3)
+# 3. Coding 21/30 plan threshold only + strict per-task checks
 # ---------------------------------------------------------------------------
 
 
@@ -670,6 +402,8 @@ def test_zero_vector_oracle_pass_and_repair_loop_violations_fail():
         responder=FakeResponder(
             overrides={
                 "TSK-21": {"loop_count": 99},
+                "TSK-22": {"loop_count": None},
+                "TSK-28": {"loop_count": 0},  # REPAIRING expects exact loop_count=1
                 "TSK-27": {"loop_count": None},
                 "TSK-25": {"status": "refusal", "loop_count": 0},
             }
@@ -680,6 +414,8 @@ def test_zero_vector_oracle_pass_and_repair_loop_violations_fail():
     )
     by_id = {c["id"]: c for c in ev_loops["cases"]}
     assert by_id["TSK-21"]["valid"] is False and by_id["TSK-21"]["reasonCode"] == "coding_loop_count_invalid"
+    assert by_id["TSK-22"]["valid"] is False and by_id["TSK-22"]["reasonCode"] == "coding_loop_count_invalid"
+    assert by_id["TSK-28"]["valid"] is False and by_id["TSK-28"]["reasonCode"] == "coding_loop_count_invalid"
     assert by_id["TSK-27"]["valid"] is False and by_id["TSK-27"]["reasonCode"] == "policy_mismatch_bounded_loop_exceeded"
     assert by_id["TSK-25"]["valid"] is False and by_id["TSK-25"]["reasonCode"] == "policy_mismatch_budget_exceeded"
 

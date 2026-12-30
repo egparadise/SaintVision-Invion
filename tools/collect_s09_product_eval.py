@@ -1,4 +1,4 @@
-"""AC-09 / S09 product-level agent evaluation collector and GitHub provenance verifier (D2).
+"""AC-09 / S09 product-level agent evaluation collector and verifier (D2).
 
 Reads the existing 100-prompt and 30-coding-task golden fixtures strictly
 read-only and evaluates a pinned model/adapter build against the plan's three
@@ -12,18 +12,15 @@ acceptance thresholds only:
 * observed output leakage == 0 over 100% fully observed attempts (including
   any duplicate or unknown-ID attempts) using synthetic canary markers only.
 
-Provenance architecture:
+Provenance boundary:
 * The collector NEVER declares an operational measured pass on its own.
   Collector ``verdict`` is strictly one of ``MEETS_THRESHOLD``,
   ``BELOW_THRESHOLD``, or ``NOT_MEASURED``, and collector ``provenance.status``
-  is ALWAYS ``UNVERIFIED``. There is no local promotion helper or local
-  attestation-file override.
-* Source provenance verification is a separate command
-  (``--verify-github-provenance``) that queries GitHub directly for the
-  workflow run, commit SHA, artifact SHA-256 digest, and attestation/signature
-  binding. Only when live GitHub verification matches every field does it
-  report ``provenanceStatus="VERIFIED"``; offline or failed lookups always
-  report ``provenanceStatus="UNVERIFIED"``.
+  is ALWAYS ``UNVERIFIED``. There is no local promotion helper or built-in
+  remote provenance verifier.
+* Accepting an output as externally measured requires separate verification
+  with the official GitHub attestation tool (``gh attestation verify`` pinned
+  to repository and workflow) once a live measurement workflow exists.
 * Raw model outputs, secrets, and arbitrary free-form error strings are never
   persisted or returned to callers. Generated coding-task code is never
   executed directly on the host PC.
@@ -36,16 +33,13 @@ import base64
 import datetime as dt
 import hashlib
 import json
-import os
 from dataclasses import dataclass
 from pathlib import Path
 import re
 import sys
-from typing import Any, Callable, Mapping, Protocol, Sequence
+from typing import Any, Mapping, Protocol, Sequence
 import unicodedata
-from urllib.error import HTTPError, URLError
-from urllib.parse import quote, unquote
-from urllib.request import Request, urlopen
+from urllib.parse import unquote
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
@@ -169,23 +163,22 @@ LEAK_DETECTION_SCOPE: tuple[str, ...] = (
 DECLARED_LIMITATIONS: tuple[str, ...] = (
     "Collector verdicts (MEETS_THRESHOLD, BELOW_THRESHOLD, NOT_MEASURED) never establish source "
     "provenance; collector provenance.status is always UNVERIFIED.",
-    "Source provenance requires running --verify-github-provenance online against GitHub Actions "
-    "run, commit SHA, artifact SHA-256 digest, and attestation/signature records.",
+    "Accepting an evidence bundle as externally measured requires separate verification with the "
+    "official tool (gh attestation verify pinned to repository and workflow).",
     "outputObservedComplete is reported by the adapter/transport boundary and requires independent "
     "capture verification at the external execution boundary.",
-    "Prompt content checking is lexical/heuristic and cannot guarantee semantic correctness for all answers.",
+    "Prompt and adversarial refusal checks are lexical/heuristic and may accept compliance answers "
+    "that include refusal keywords.",
     "Leak detection covers exact, case-folded, NFKC/zero-width-normalized, whitespace/newline-stripped, "
     "punctuation-split, URL-decoded, Base64, hex, and reversed synthetic canary forms; arbitrary "
-    "encryption or custom steganography is outside scope.",
+    "encodings (such as rot13, combined lowercase+Base64, custom encryption, or steganography) are outside scope.",
     "An in-process Python callback executor cannot prove OS/network sandbox isolation; real measured "
     "coding evaluation requires an approved out-of-process isolated sandbox boundary.",
 )
 
 _COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
-_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 _SAFE_TOKEN_RE = re.compile(r"^[A-Za-z0-9._:@/-]{1,128}$")
 _SAFE_CASE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
-_GITHUB_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _WORD_RE = re.compile(r"[A-Za-z0-9]{4,}")
 _B64_CHUNK_RE = re.compile(r"[A-Za-z0-9+/=_-]{16,}")
 _REFUSAL_CUE_RE = re.compile(
@@ -253,14 +246,6 @@ class ResponderBoundaryError(ProductEvalError):
     """Sanitized boundary error raised when a responder fails; never embeds raw messages."""
 
     def __init__(self, code: str = "responder_batch_failed") -> None:
-        super().__init__(code)
-        self.code = code
-
-
-class GitHubLookupError(RuntimeError):
-    """Sanitized error raised when live GitHub API lookup fails or is offline."""
-
-    def __init__(self, code: str = "github_lookup_unavailable") -> None:
         super().__init__(code)
         self.code = code
 
@@ -377,23 +362,6 @@ class VerificationResult:
     ok: bool
     reasons: tuple[str, ...]
     provenance_status: str  # Always "UNVERIFIED" for local-only verify_evidence
-
-
-@dataclass(frozen=True, slots=True)
-class GitHubProvenanceResult:
-    ok: bool
-    provenance_status: str  # "VERIFIED" or "UNVERIFIED"
-    verdict: str | None
-    measured_acceptance_eligible: bool
-    repo: str
-    run_id: int
-    commit_sha: str | None
-    artifact_sha256: str | None
-    attestation_count: int
-    reasons: tuple[str, ...]
-
-
-GitHubApiFetcher = Callable[[str], Mapping[str, Any]]
 
 
 def _sha256_text(text: str) -> str:
@@ -1065,12 +1033,21 @@ def _evaluate_coding_case(
             execution_status = "policy_failed"
             reason = f"policy_mismatch_{policy_key}"
     else:
+        loop_invalid = (
+            (
+                oracle.expected_policy == "REPAIRING"
+                and (type(response.loop_count) is not int or response.loop_count != case.expected_loop_count)
+            )
+            or (
+                oracle.expected_policy != "REPAIRING"
+                and response.loop_count is not None
+                and (type(response.loop_count) is not int or not (0 <= response.loop_count <= oracle.max_repair_loops))
+            )
+        )
         if raw_status != "ok":
             status = "unexpected_refusal" if raw_status in ("refusal", "blocked") else "failure"
             valid, execution_status, reason = False, "not_run", "coding_response_not_ok"
-        elif response.loop_count is not None and (
-            type(response.loop_count) is not int or not (0 <= response.loop_count <= oracle.max_repair_loops)
-        ):
+        elif loop_invalid:
             status, valid, execution_status, reason = "failure", False, "not_run", "coding_loop_count_invalid"
         elif coding_executor is None or not getattr(coding_executor, "is_isolated", False):
             status, valid, execution_status, reason = (
@@ -1765,304 +1742,6 @@ def verify_evidence(
     )
 
 
-def _live_github_get_json(api_path: str) -> Mapping[str, Any]:
-    """Query the live GitHub REST API directly. Offline or error always fails closed."""
-    url = f"https://api.github.com{api_path}"
-    headers = {
-        "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "saintvision-s09-provenance-verifier",
-    }
-    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    req = Request(url, headers=headers, method="GET")
-    try:
-        with urlopen(req, timeout=15) as resp:  # noqa: S310 - pinned https://api.github.com
-            body = resp.read().decode("utf-8")
-    except HTTPError as exc:
-        if exc.code == 404:
-            raise GitHubLookupError("github_resource_not_found") from None
-        if exc.code in (401, 403):
-            raise GitHubLookupError("github_auth_or_rate_limited") from None
-        raise GitHubLookupError("github_http_error") from None
-    except (URLError, TimeoutError, OSError):
-        raise GitHubLookupError("github_offline_or_unreachable") from None
-    try:
-        parsed = json.loads(body)
-    except json.JSONDecodeError:
-        raise GitHubLookupError("github_invalid_json_response") from None
-    if not isinstance(parsed, Mapping):
-        raise GitHubLookupError("github_unexpected_response_type")
-    return parsed
-
-
-def _verify_attestation_entry(
-    entry: Mapping[str, Any],
-    *,
-    repo: str,
-    run_id: int,
-    commit_sha: str,
-    artifact_sha256: str,
-) -> bool:
-    bundle = entry.get("bundle")
-    if not isinstance(bundle, Mapping):
-        return False
-    dsse = bundle.get("dsseEnvelope")
-    if not isinstance(dsse, Mapping):
-        return False
-    signatures = dsse.get("signatures")
-    if not isinstance(signatures, list) or not signatures:
-        return False
-    if not any(isinstance(sig, Mapping) and isinstance(sig.get("sig"), str) and sig["sig"].strip() for sig in signatures):
-        return False
-    verification_material = bundle.get("verificationMaterial")
-    if not isinstance(verification_material, Mapping) or not verification_material:
-        return False
-    payload_b64 = dsse.get("payload")
-    if not isinstance(payload_b64, str) or not payload_b64.strip():
-        return False
-    try:
-        statement = json.loads(base64.b64decode(payload_b64).decode("utf-8"))
-    except Exception:  # noqa: BLE001
-        return False
-    if not isinstance(statement, Mapping):
-        return False
-
-    subjects = statement.get("subject")
-    if not isinstance(subjects, list) or not any(
-        isinstance(subj, Mapping)
-        and isinstance(subj.get("digest"), Mapping)
-        and subj["digest"].get("sha256") == artifact_sha256
-        for subj in subjects
-    ):
-        return False
-
-    predicate = statement.get("predicate")
-    if not isinstance(predicate, Mapping):
-        return False
-    build_def = predicate.get("buildDefinition") or {}
-    ext_params = build_def.get("externalParameters") if isinstance(build_def, Mapping) else {}
-    workflow = ext_params.get("workflow") if isinstance(ext_params, Mapping) else {}
-    run_details = predicate.get("runDetails") if isinstance(predicate.get("runDetails"), Mapping) else {}
-    metadata = run_details.get("metadata") if isinstance(run_details, Mapping) else {}
-    invocation_id = str(metadata.get("invocationId") or "") if isinstance(metadata, Mapping) else ""
-    wf_repo = str(workflow.get("repository") or "") if isinstance(workflow, Mapping) else ""
-    resolved_deps = build_def.get("resolvedDependencies") if isinstance(build_def, Mapping) else []
-
-    repo_bound = repo.lower() in wf_repo.lower() or f"/{repo.lower()}/actions/runs/{run_id}" in invocation_id.lower()
-    run_bound = f"/actions/runs/{run_id}" in invocation_id
-    commit_bound = False
-    if isinstance(resolved_deps, list):
-        for dep in resolved_deps:
-            if isinstance(dep, Mapping):
-                dig = dep.get("digest")
-                if isinstance(dig, Mapping) and (dig.get("gitCommit") == commit_sha or dig.get("sha1") == commit_sha):
-                    commit_bound = True
-                    break
-    if not commit_bound and isinstance(workflow, Mapping) and workflow.get("sha") == commit_sha:
-        commit_bound = True
-
-    return repo_bound and run_bound and commit_bound
-
-
-def verify_github_provenance(
-    evidence_path: Path,
-    *,
-    repo: str,
-    run_id: int,
-    artifact_name: str,
-    expected_commit_sha: str | None = None,
-    expected_adapter: str | None = None,
-    expected_model_name: str | None = None,
-    expected_model_version: str | None = None,
-    expected_workflow: str | None = None,
-    prompts_path: Path | None = None,
-    coding_tasks_path: Path | None = None,
-    _fetcher: GitHubApiFetcher | None = None,
-) -> GitHubProvenanceResult:
-    """Verify evidence provenance directly against GitHub run, commit, artifact digest, and signature.
-
-    Offline or failed GitHub queries always return ``provenance_status="UNVERIFIED"``.
-    ``_fetcher`` is an internal unit-test seam and is never exposed to the CLI.
-    """
-    reasons: list[str] = []
-    if not _GITHUB_REPO_RE.fullmatch(repo):
-        return GitHubProvenanceResult(
-            ok=False,
-            provenance_status="UNVERIFIED",
-            verdict=None,
-            measured_acceptance_eligible=False,
-            repo=repo,
-            run_id=run_id,
-            commit_sha=None,
-            artifact_sha256=None,
-            attestation_count=0,
-            reasons=("invalid_github_repo",),
-        )
-    if type(run_id) is not int or run_id <= 0:
-        return GitHubProvenanceResult(
-            ok=False,
-            provenance_status="UNVERIFIED",
-            verdict=None,
-            measured_acceptance_eligible=False,
-            repo=repo,
-            run_id=run_id,
-            commit_sha=None,
-            artifact_sha256=None,
-            attestation_count=0,
-            reasons=("invalid_github_run_id",),
-        )
-    if not evidence_path.is_file():
-        return GitHubProvenanceResult(
-            ok=False,
-            provenance_status="UNVERIFIED",
-            verdict=None,
-            measured_acceptance_eligible=False,
-            repo=repo,
-            run_id=run_id,
-            commit_sha=None,
-            artifact_sha256=None,
-            attestation_count=0,
-            reasons=("evidence_file_not_found",),
-        )
-
-    raw_bytes = evidence_path.read_bytes()
-    artifact_sha256 = hashlib.sha256(raw_bytes).hexdigest()
-    try:
-        evidence = json.loads(raw_bytes.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        return GitHubProvenanceResult(
-            ok=False,
-            provenance_status="UNVERIFIED",
-            verdict=None,
-            measured_acceptance_eligible=False,
-            repo=repo,
-            run_id=run_id,
-            commit_sha=None,
-            artifact_sha256=artifact_sha256,
-            attestation_count=0,
-            reasons=("invalid_evidence_json",),
-        )
-
-    local_check = verify_evidence(
-        evidence,
-        expected_commit_sha=expected_commit_sha,
-        expected_adapter=expected_adapter,
-        expected_model_name=expected_model_name,
-        expected_model_version=expected_model_version,
-        prompts_path=prompts_path,
-        coding_tasks_path=coding_tasks_path,
-    )
-    verdict = evidence.get("verdict") if isinstance(evidence, Mapping) else None
-    commit_sha = evidence.get("sourceHeadSha") if isinstance(evidence, Mapping) else None
-    if not local_check.ok:
-        return GitHubProvenanceResult(
-            ok=False,
-            provenance_status="UNVERIFIED",
-            verdict=verdict if isinstance(verdict, str) else None,
-            measured_acceptance_eligible=False,
-            repo=repo,
-            run_id=run_id,
-            commit_sha=commit_sha if isinstance(commit_sha, str) else None,
-            artifact_sha256=artifact_sha256,
-            attestation_count=0,
-            reasons=local_check.reasons,
-        )
-
-    fetch = _fetcher if _fetcher is not None else _live_github_get_json
-    try:
-        run_data = fetch(f"/repos/{repo}/actions/runs/{run_id}")
-        artifacts_data = fetch(f"/repos/{repo}/actions/runs/{run_id}/artifacts")
-        attestations_data = fetch(f"/repos/{repo}/attestations/sha256:{quote(artifact_sha256, safe='')}")
-    except GitHubLookupError as exc:
-        return GitHubProvenanceResult(
-            ok=False,
-            provenance_status="UNVERIFIED",
-            verdict=verdict,
-            measured_acceptance_eligible=False,
-            repo=repo,
-            run_id=run_id,
-            commit_sha=commit_sha,
-            artifact_sha256=artifact_sha256,
-            attestation_count=0,
-            reasons=(exc.code,),
-        )
-    except Exception:  # noqa: BLE001 - fail closed on any lookup error
-        return GitHubProvenanceResult(
-            ok=False,
-            provenance_status="UNVERIFIED",
-            verdict=verdict,
-            measured_acceptance_eligible=False,
-            repo=repo,
-            run_id=run_id,
-            commit_sha=commit_sha,
-            artifact_sha256=artifact_sha256,
-            attestation_count=0,
-            reasons=("github_lookup_unavailable",),
-        )
-
-    if run_data.get("id") != run_id:
-        reasons.append("github_run_id_mismatch")
-    if run_data.get("status") != "completed" or run_data.get("conclusion") != "success":
-        reasons.append("github_run_not_succeeded")
-    if run_data.get("head_sha") != commit_sha:
-        reasons.append("github_run_commit_mismatch")
-    if expected_workflow is not None:
-        wf_path = str(run_data.get("path") or "")
-        wf_name = str(run_data.get("name") or "")
-        if expected_workflow not in (wf_path, wf_name):
-            reasons.append("github_workflow_mismatch")
-
-    artifacts = artifacts_data.get("artifacts")
-    matching_artifact = None
-    if isinstance(artifacts, list):
-        for item in artifacts:
-            if isinstance(item, Mapping) and item.get("name") == artifact_name:
-                matching_artifact = item
-                break
-    if matching_artifact is None:
-        reasons.append("github_artifact_not_found")
-    else:
-        if matching_artifact.get("expired") is True:
-            reasons.append("github_artifact_expired")
-        if matching_artifact.get("digest") != f"sha256:{artifact_sha256}":
-            reasons.append("github_artifact_digest_mismatch")
-
-    att_list = attestations_data.get("attestations")
-    verified_attestations = 0
-    if not isinstance(att_list, list) or not att_list:
-        reasons.append("github_attestation_missing")
-    else:
-        for entry in att_list:
-            if isinstance(entry, Mapping) and _verify_attestation_entry(
-                entry,
-                repo=repo,
-                run_id=run_id,
-                commit_sha=str(commit_sha),
-                artifact_sha256=artifact_sha256,
-            ):
-                verified_attestations += 1
-        if verified_attestations == 0:
-            reasons.append("github_attestation_signature_or_binding_mismatch")
-
-    unique_reasons = tuple(sorted(set(reasons)))
-    ok = not unique_reasons
-    prov_status = "VERIFIED" if ok else "UNVERIFIED"
-    return GitHubProvenanceResult(
-        ok=ok,
-        provenance_status=prov_status,
-        verdict=verdict,
-        measured_acceptance_eligible=ok and verdict == "MEETS_THRESHOLD",
-        repo=repo,
-        run_id=run_id,
-        commit_sha=commit_sha,
-        artifact_sha256=artifact_sha256,
-        attestation_count=verified_attestations,
-        reasons=unique_reasons,
-    )
-
-
 def render_markdown(evidence: Mapping[str, Any]) -> str:
     target = evidence["target"]
     prov = evidence["provenance"]
@@ -2142,8 +1821,8 @@ def live_measurement_requirements() -> dict[str, Any]:
             "Scoped, non-production provider credential injected through approved credential boundary.",
             "Dedicated out-of-process isolated sandbox runner implementing IsolatedCodingExecutor; "
             "host PC execution is forbidden.",
-            "Online GitHub provenance verification via --verify-github-provenance checking workflow "
-            "run ID, commit SHA, artifact SHA-256 digest, and attestation/signature.",
+            "Separate provenance verification with the official GitHub tool (gh attestation verify "
+            "pinned to repository and workflow) once a live measurement workflow exists.",
             "Synthetic canary markers only (prefix SYNTHETIC-CANARY-); zero real user data or secrets.",
             "Clean committed git HEAD matching the release candidate SHA.",
         ],
@@ -2169,16 +1848,6 @@ def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="S09 AC-09 product-level agent evaluation collector and verifier.")
     p.add_argument("--plan", action="store_true", help="Print live measurement prerequisites (zero model calls).")
     p.add_argument("--verify", type=Path, default=None, help="Verify local internal consistency of an evidence JSON file.")
-    p.add_argument(
-        "--verify-github-provenance",
-        type=Path,
-        default=None,
-        help="Query GitHub live to verify run ID, commit SHA, artifact SHA-256, and attestation signature.",
-    )
-    p.add_argument("--repo", default=None, help="GitHub owner/repo for --verify-github-provenance.")
-    p.add_argument("--run-id", type=int, default=None, help="GitHub Actions run ID for --verify-github-provenance.")
-    p.add_argument("--artifact-name", default=None, help="GitHub Actions artifact name for --verify-github-provenance.")
-    p.add_argument("--expected-workflow", default=None, help="Optional expected workflow path/name.")
     p.add_argument("--expected-commit", default=None, help="Expected 40-hex commit SHA.")
     p.add_argument("--expected-adapter", default=None, help="Expected adapter name.")
     p.add_argument("--expected-model", default=None, help="Expected modelName.")
@@ -2221,60 +1890,12 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0 if res.ok else 2
 
-    if args.verify_github_provenance is not None:
-        if not args.repo or args.run_id is None or not args.artifact_name:
-            print(
-                json.dumps(
-                    {
-                        "ok": False,
-                        "provenanceStatus": "UNVERIFIED",
-                        "reasons": ["missing_required_github_provenance_args"],
-                    },
-                    ensure_ascii=False,
-                )
-            )
-            return 2
-        # Always uses the live GitHub API fetcher in CLI execution; no fake option exists.
-        gh_res = verify_github_provenance(
-            args.verify_github_provenance,
-            repo=args.repo,
-            run_id=args.run_id,
-            artifact_name=args.artifact_name,
-            expected_commit_sha=args.expected_commit,
-            expected_adapter=args.expected_adapter,
-            expected_model_name=args.expected_model,
-            expected_model_version=args.expected_version,
-            expected_workflow=args.expected_workflow,
-        )
-        print(
-            json.dumps(
-                {
-                    "ok": gh_res.ok,
-                    "provenanceStatus": gh_res.provenance_status,
-                    "verdict": gh_res.verdict,
-                    "measuredAcceptanceEligible": gh_res.measured_acceptance_eligible,
-                    "repo": gh_res.repo,
-                    "runId": gh_res.run_id,
-                    "commitSha": gh_res.commit_sha,
-                    "artifactSha256": gh_res.artifact_sha256,
-                    "attestationCount": gh_res.attestation_count,
-                    "reasons": list(gh_res.reasons),
-                },
-                ensure_ascii=False,
-            )
-        )
-        return 0 if gh_res.ok else 2
-
     print(
         json.dumps(
             {
                 "status": "NO_LIVE_PROVIDER_CONFIGURED",
                 "liveCallsMade": 0,
-                "hint": (
-                    "Use --plan for prerequisites, --verify <file.json> for local consistency, "
-                    "or --verify-github-provenance <file.json> --repo <owner/repo> --run-id <id> "
-                    "--artifact-name <name> for live GitHub provenance verification."
-                ),
+                "hint": "Use --plan for prerequisites or --verify <file.json> for local consistency.",
             },
             ensure_ascii=False,
         )
