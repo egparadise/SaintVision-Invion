@@ -780,7 +780,18 @@ def test_the_real_pg_seed_builds_every_row_without_a_database():
         def __init__(self):
             self.statements: list[str] = []
 
+        def scalar(self, statement, params):
+            assert "SELECT m.project_id FROM models" in str(statement)
+            assert params == {"t": TENANT, "v": self.version}
+            self.statements.append(str(statement))
+            return self.project
+
         def execute(self, statement, params=None):
+            table = getattr(statement, "table", None)
+            if table is not None and table.name == "models":
+                self.project = statement.compile().params["project_id"]
+            if table is not None and table.name == "model_versions":
+                self.version = statement.compile().params["model_version_id"]
             self.statements.append(str(statement))
             return None
 
@@ -802,7 +813,10 @@ def test_the_real_pg_seed_builds_every_row_without_a_database():
     # one deployment.
     # 15 rows plus the two statements the 0054 measurement takes (the tenant
     # GUC, then the kernel-table insert the seed records before verified_at).
-    assert len(recorder.statements) == 17
+    # Plus registrar, project lookup, four kernel records, three people with
+    # four statements each, proposal, two votes and transaction context.
+    assert len(recorder.statements) == 17 + 1 + 1 + 4 + 3 * 4 + 3 + 1
+    assert sum("INSERT INTO deployment_votes" in sql for sql in recorder.statements) == 2
 
     # Empty edge set and a cross-project dataset are the other two branches.
     recorder = Recorder()
