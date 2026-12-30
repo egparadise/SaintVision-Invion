@@ -396,8 +396,52 @@ def _observation(metric: str, value: int | float, zero_expected: bool) -> dict[s
     }
 
 
+def _observer_summary(
+    report: dict[str, Any],
+    observer_samples: str | Path | None,
+    started: datetime,
+    finished: datetime,
+) -> dict[str, Any]:
+    if observer_samples is None:
+        raise EvidenceImportError("external observer samples are required")
+    from tools.external_monotonic_observer import summarize
+
+    try:
+        summary = summarize(Path(observer_samples))
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        raise EvidenceImportError("external observer samples are invalid") from error
+    if not summary["publishable"] or "receipt" not in summary:
+        raise EvidenceImportError("external observer samples are not a publishable 24-hour window")
+    if (
+        summary["selfObserved"] is not False
+        or summary["selfObservedTargetAlias"] is not None
+        or summary["independentExternalObservation"] is not True
+    ):
+        raise EvidenceImportError("external observer samples are self-observed, not independent")
+    if (
+        _utc(summary["startedAt"], "observer startedAt") != started
+        or _utc(summary["finishedAt"], "observer finishedAt") != finished
+    ):
+        raise EvidenceImportError("external observer samples do not match the report window")
+    environment = report["environment"]
+    for environment_key, summary_key in (
+        ("registeredNodeCount", "registeredNodeCount"),
+        ("eligibleNodeCount", "cpIndependentWorkerHostCount"),
+        ("excludedNodeCount", "cpColocatedNodeCount"),
+        ("cpIndependentWorkerHostCount", "cpIndependentWorkerHostCount"),
+        ("cpColocatedNodeCount", "cpColocatedNodeCount"),
+    ):
+        if environment.get(environment_key) != summary[summary_key]:
+            raise EvidenceImportError("external observer samples do not match the report targets")
+    return summary
+
+
 def import_report(
-    report: dict[str, Any], storage: dict[str, Any], hosted: dict[str, Any], git: GitReader
+    report: dict[str, Any],
+    storage: dict[str, Any],
+    hosted: dict[str, Any],
+    git: GitReader,
+    observer_samples: str | Path | None = None,
 ) -> dict[str, Any]:
     if not isinstance(report, dict):
         raise EvidenceImportError("physical report must be an object")
@@ -475,13 +519,28 @@ def import_report(
     if seen != set(CASE_IDENTITIES):
         raise EvidenceImportError("physical case universe is incomplete")
     receipt = report["externalObserverReceipt"]
-    if not isinstance(receipt, dict) or set(receipt) != {"kind", "inventoryRevision", "coveragePpm", "redacted"}:
+    receipt_keys = {
+        "kind", "inventoryRevision", "coveragePpm", "redacted",
+        "selfObserved", "selfObservedTargetAlias", "independentExternalObservation",
+        "samplesSha256", "observerHostAlias",
+    }
+    if not isinstance(receipt, dict) or set(receipt) != receipt_keys:
         raise EvidenceImportError("external observer receipt is malformed")
-    if receipt != {
-        "kind": "external-monotonic-v1", "inventoryRevision": report["inventoryRevision"],
-        "coveragePpm": report["metrics"].get("externalObserverCoveragePpm"), "redacted": True,
-    }:
-        raise EvidenceImportError("external observer receipt is not bound to the report")
+    if (
+        receipt["selfObserved"] is not False
+        or receipt["selfObservedTargetAlias"] is not None
+        or receipt["independentExternalObservation"] is not True
+    ):
+        raise EvidenceImportError("external observer receipt must be independent, not self-observed")
+    observer_summary = _observer_summary(report, observer_samples, started, finished)
+    if receipt != observer_summary["receipt"]:
+        raise EvidenceImportError("external observer receipt does not match the original samples")
+    if (
+        observer_summary["inventoryRevision"] != report["inventoryRevision"]
+        or observer_summary["coveragePpm"]
+        != report["metrics"].get("externalObserverCoveragePpm")
+    ):
+        raise EvidenceImportError("external observer samples are not bound to the report")
     cleanup = report["cleanup"]
     if not isinstance(cleanup, dict) or set(cleanup) != {"residueCount"} or type(cleanup["residueCount"]) is not int or cleanup["residueCount"] < 0:
         raise EvidenceImportError("cleanup residue receipt is invalid")
@@ -535,13 +594,16 @@ def main() -> int:
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--storage-reference", type=Path, required=True)
     parser.add_argument("--hosted-reference", type=Path, required=True)
+    parser.add_argument("--observer-samples", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     try:
         report = json.loads(args.report.read_text(encoding="utf-8"))
         storage = json.loads(args.storage_reference.read_text(encoding="utf-8"))
         hosted = json.loads(args.hosted_reference.read_text(encoding="utf-8"))
-        output = import_report(report, storage, hosted, RepositoryGit())
+        output = import_report(
+            report, storage, hosted, RepositoryGit(), observer_samples=args.observer_samples
+        )
     except (OSError, json.JSONDecodeError, EvidenceImportError) as exc:
         print(f"INVALID_RUN: {exc}")
         return 2
