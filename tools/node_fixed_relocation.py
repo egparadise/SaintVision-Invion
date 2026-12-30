@@ -28,7 +28,9 @@ def snapshot(directory, owner=1000, *, startup=False, publication=None):
     def tree(fd, *, root=False):
         start = meta(os.fstat(fd))
         records = []
-        names = sorted(os.listdir(fd))
+        with os.scandir(fd) as entries:
+            inodes = {entry.name: entry.inode() for entry in entries}
+        names = sorted(inodes)
         if root and publication is not None:
             # Open the staging inode before inspecting the name it may replace.
             names.sort(key=lambda name: not name.startswith(".peer-policy-"))
@@ -45,12 +47,15 @@ def snapshot(directory, owner=1000, *, startup=False, publication=None):
                 try:
                     child = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
                 except FileNotFoundError:
-                    # A disappearing name alone cannot prove the identity of the renamed file.
+                    # getdents supplied the inode before rename. A fresh scan must
+                    # verify that exact inode, expected bytes, mode and owner at the final name.
+                    publication["seen"] = (name, start[0], inodes[name])
                     raise PolicyRenameDuringScan("unverified policy staging file") from None
                 with os.fdopen(child, "rb") as stream:
                     item = os.fstat(child)
                     require(stat.S_ISREG(item.st_mode) and item.st_nlink == 1 and item.st_uid == owner
-                            and stat.S_IMODE(item.st_mode) == 0o600, "unsafe policy staging file")
+                            and stat.S_IMODE(item.st_mode) == 0o600 and item.st_ino == inodes[name],
+                            "unsafe policy staging file")
                     payload = stream.read(len(publication["expected"]) + 1)
                     require(payload in (b"", publication["expected"]), "invalid staged policy bytes")
                     publication["seen"] = (name, item.st_dev, item.st_ino)
@@ -79,7 +84,7 @@ def snapshot(directory, owner=1000, *, startup=False, publication=None):
             if startup and root and name in (".lock", ".peer-policy"):
                 require(kind == "file", "invalid startup metadata")
                 if publication is not None and name == ".peer-policy":
-                    publication["floor"] = (item.st_dev, item.st_ino, value)
+                    publication["floor"] = (item.st_dev, item.st_ino, value, mode)
             else:
                 records.append([name, kind, mode, item.st_uid, item.st_gid, value])
         if root and publication is not None and meta(os.fstat(fd)) != start:
@@ -136,7 +141,7 @@ def preserved_after_start(directory, expected, floor_bytes, *, owner=1000):
         else:
             floor = publication["floor"]
             if pending:
-                require(floor == (*pending[1:], digest(floor_bytes)), "policy staging file did not become floor")
+                require(floor == (*pending[1:], digest(floor_bytes), 0o600), "policy staging file did not become floor")
             if clean is not None:
                 require(clean == floor, "policy floor changed between journal checks")
                 require(not pending or time.monotonic() <= deadline, "policy publication exceeded deadline")

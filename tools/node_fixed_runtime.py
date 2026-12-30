@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 import secrets
 import subprocess
+import time
+import stat
 
 from node_fixed_backup import signed_document
 from node_fixed_files import NAMES, read, publish, directory
@@ -85,6 +87,31 @@ def docker_action(action,cid):
     require(result.returncode==0,"fixed container action uncertain; inspect and resume")
 
 
+def journal_floor(binding):
+    from node_fixed_files import checked_file
+    with directory(binding, "state") as state:
+        journal = os.open("journal", os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW, dir_fd=state)
+        try:
+            owner = os.fstat(journal)
+            require(owner.st_uid == 1000 and stat.S_IMODE(owner.st_mode) == 0o700, "unsafe serving journal")
+            raw, info = checked_file(journal, ".peer-policy")
+            require(info.st_uid == 1000 and stat.S_IMODE(info.st_mode) == 0o600, "unsafe serving floor")
+            return raw
+        finally:
+            os.close(journal)
+
+
+def wait_for_published_floor(binding, previous, expected):
+    deadline = time.monotonic() + 2
+    while True:
+        actual = journal_floor(binding)
+        if actual == expected:
+            return
+        require(actual == previous, "unexpected journal floor during restart")
+        require(time.monotonic() < deadline, "replacement did not publish expected floor")
+        time.sleep(0.025)
+
+
 def restart(root, *, check=None):
     binding,entry=inspect_target(root)
     require(entry["running"] and not entry["restarting"],"use resume-publication for a stopped target")
@@ -94,12 +121,17 @@ def restart(root, *, check=None):
     checked,stopped=inspect_target(root)
     require(checked==binding and stopped["status"]=="exited" and not stopped["running"],
             "fixed target did not stop")
+    previous = journal_floor(binding)
+    policy = read(binding, "peer-policy.json")
+    expected = json.dumps({"Version": json.loads(policy)["version"], "Hash": digest(policy)},
+                          separators=(",", ":")).encode()
     if check is not None:
         check()
     docker_action("start",binding["container"])
     checked,running=inspect_target(root)
     require(checked==binding and running["running"] and not running["restarting"],
             "fixed target failed to start")
+    wait_for_published_floor(binding, previous, expected)
 
 
 def stopped_entries(root,expected):

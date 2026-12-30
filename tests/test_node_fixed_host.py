@@ -54,3 +54,21 @@ def test_signed_observation_compares_runtime_twice(tmp_path,monkeypatch):
     views.append((binding,running))
     with pytest.raises(ValueError,match="fixed floor observation failed"):
         host.observe(tmp_path,"e"*64)
+
+
+@pytest.mark.parametrize("observations, expected_error", [
+    ([b"old", b"new"], None), ([b"other"], "unexpected journal floor"),
+    ([b"old", b"old"], "did not publish expected floor"),
+])
+def test_restart_waits_only_for_exact_floor_publication(monkeypatch, observations, expected_error):
+    import node_fixed_runtime as runtime
+    values = iter(observations)
+    clock = iter([0.0, 0.1, 2.1])
+    monkeypatch.setattr(runtime, "journal_floor", lambda binding: next(values))
+    monkeypatch.setattr(runtime.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(runtime.time, "sleep", lambda duration: None)
+    if expected_error is None:
+        runtime.wait_for_published_floor({}, b"old", b"new")
+    else:
+        with pytest.raises(ValueError, match=expected_error):
+            runtime.wait_for_published_floor({}, b"old", b"new")
