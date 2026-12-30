@@ -17,6 +17,7 @@ from .outcomes import START_AUTHORITY_LOST, command_failure, decision, failure_i
 from .runs import RunStore, event
 from .sessions import (
     START_UNCONFIRMED,
+    RenewalNotConfigured,
     SessionStore,
     channel_expiry,
     reference,
@@ -78,7 +79,10 @@ RENEW_READY = "status IN ('online','draining')"
 
 
 def current_authority(db, conn, row, run, claim, *, starting):
-    """Raise unless everything that admitted this command still stands.  Run is locked."""
+    """Raise unless everything that admitted this command still stands.  Run is locked.
+
+    ``RenewalNotConfigured`` is not a withdrawal: another worker may be configured for it.
+    """
     approval = conn.execute(
         """SELECT a.* FROM inv.approval_requests a JOIN inv.approval_dispatches d
         ON (a.tenant_id,a.approval_id)=(d.tenant_id,d.approval_id)
@@ -120,7 +124,7 @@ def current_authority(db, conn, row, run, claim, *, starting):
             "can_request" if actor == requester else "can_approve",
         )
     model = conn.execute(
-        "SELECT workload FROM inv.model_runtime_inputs WHERE run_id=%s", (run["run_id"],)
+        "SELECT workload,snapshot FROM inv.model_runtime_inputs WHERE run_id=%s", (run["run_id"],)
     ).fetchone()
     if model and starting:
         from .model_runtime import approved_model
@@ -139,10 +143,20 @@ def current_authority(db, conn, row, run, claim, *, starting):
         # The approved bytes were frozen into the start permit.  Where they were read from
         # may move or rotate its certificate without revoking this execution.
         from .business_auth import permission
+        from .model_execution_registry import still_released
         from .model_runtime import require_model_reference
 
         require_model_reference(conn, run, model["workload"])
         permission(conn, row["project_id"], requester, "can_request", linked=True)
+        if not still_released(
+            conn,
+            db,
+            str(row["tenant_id"]),
+            row["project_id"],
+            bytes(model["snapshot"]),
+            model["workload"]["workspaceId"],
+        ):
+            raise RenewalNotConfigured
 
 
 #: Node answers to a start that cannot turn into an acceptance of the same bytes in time.
@@ -341,7 +355,8 @@ class DeliveryQueue:
 
     def _wait_for_slot(self, conn, row, claim, now):
         """Leave a renewable start queued.  Its admission deadline still ends the wait."""
-        ready = self.sessions.authority is not None
+        # Never start what this worker could not renew; one that can may still take it.
+        ready = self.sessions.authority is not None and self.sessions.authority.covers(claim)
         try:
             ready = ready and self.sessions.slot(
                 conn, row, require_long_run(conn, row["node_id"])

@@ -313,13 +313,10 @@ REVOCATIONS = {
 }
 
 
-@pytest.mark.parametrize("cause", [*REVOCATIONS, "profile"])
+@pytest.mark.parametrize("cause", list(REVOCATIONS))
 def test_lost_authority_stops_renewal_and_is_a_decision_not_a_result(long, cause):
     a = running(long)
-    if cause == "profile":
-        a.renewer.sessions.authority = replace(a.authority, profile_versions=frozenset({"other:1"}))
-    else:
-        assert own(a, REVOCATIONS[cause])
+    assert own(a, REVOCATIONS[cause])
     age(a, 11)
     assert sweep(a) == [] and a.fake.renewals == []
     ended = session(a)
@@ -334,6 +331,37 @@ def test_lost_authority_stops_renewal_and_is_a_decision_not_a_result(long, cause
         assert a.worker.once(a.e.tenant, control_only=True) == "stopped"
         assert fetch(a, "SELECT count(*) AS n FROM inv.resource_leases WHERE released_at IS NULL")["n"] == 0
     assert count(a, "execution_attempts") == 1
+
+
+def unconfigured(a, setting):
+    if setting == "key":
+        return replace(a.authority, signing_keys=(Ed25519PrivateKey.generate(),))
+    return replace(a.authority, **{setting: frozenset({"other:1"})})
+
+
+@pytest.mark.parametrize("setting", ["key", "policy_versions", "profile_versions"])
+def test_a_worker_with_other_settings_leaves_the_execution_to_one_that_covers_it(long, setting):
+    a = running(long)
+    stale = RenewalWorker(a.e.db, a.fake, a.delivery.channels, unconfigured(a, setting))
+    try:
+        age(a, 11)
+        before = session(a)
+        assert stale.sweep(a.e.tenant) == []
+        assert session(a) == before and state(a) == "running"
+        assert sweep(a) == [1]
+    finally:
+        stale.close()
+
+
+@pytest.mark.parametrize("setting", ["policy_versions", "profile_versions"])
+def test_a_worker_never_starts_what_it_could_not_renew(long, setting):
+    a = long
+    queued(a)
+    stale = DeliveryWorker(a.e.db, NodeDelivery(a.e.db, a.fake, authority=unconfigured(a, setting)))
+    assert stale.once(a.e.tenant) == "idle"
+    assert a.fake.starts == [] and delivery(a)["phase"] == "queued" and state(a) == "scheduled"
+    own(a, "UPDATE inv.execution_deliveries SET next_attempt_at=clock_timestamp()")
+    assert a.worker.once(a.e.tenant) == "progress" and len(a.fake.starts) == 1
 
 
 @pytest.mark.parametrize("change", [

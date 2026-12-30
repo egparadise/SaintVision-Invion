@@ -43,9 +43,16 @@ STOP_CAUSE_UNKNOWN = "during-execution.stop-cause-unknown"
 ACTOR = "execution-renewal:v1"
 
 
+class RenewalNotConfigured(Exception):
+    """This worker's own settings do not cover the execution.  Nobody withdrew anything."""
+
+
 @dataclass(frozen=True)
 class RenewalAuthority:
-    """The renewal-only keys and the exact configurations an operator still lets renew.
+    """The renewal-only keys and the exact configurations this worker renews.
+
+    These are settings of one process, so a worker that lacks one leaves the execution to
+    the others.  Only what the database records can withdraw it.
 
     The first key starts new executions.  The others only finish what they started: PID 1
     trusts exactly the key its execution began with.
@@ -339,20 +346,19 @@ class SessionStore:
                 # The containment reconciler closes this Run as cancelled by that decision.
                 self._postpone(conn, session, now + timedelta(seconds=1))
                 return command, None
-            if session["renewal_key_id"] not in self.authority.keys:
-                # Not revoked, only absent here: it ends by itself unless the key returns.
-                self._postpone(conn, session, now + timedelta(seconds=RENEW_SECONDS))
-                return command, None
             claim = conn.execute(
                 "SELECT * FROM inv.tool_claims WHERE command_id=%s", (command,)
             ).fetchone()
+            if session["renewal_key_id"] not in self.authority.keys or not self.authority.covers(claim):
+                # Still due, so a worker that is configured for it can take it at once.
+                return command, None
             try:
-                if not self.authority.covers(claim):
-                    raise DomainError("AUTH-0043", "Execution configuration may no longer renew", 403)
                 current_authority(self.db, conn, row, run, claim, starting=False)
                 renewal = self.issue(
                     conn, session, claim, channel_expiry(conn, row["node_id"], self.db.recovery_epoch)
                 )
+            except RenewalNotConfigured:
+                return command, None
             except DomainError as error:
                 if error.retryable:
                     raise

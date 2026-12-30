@@ -33,6 +33,7 @@ jobs:
           python -m pytest -q -o faulthandler_timeout=45
           tests/integration/test_long_run_sessions_real_pg.py
           tests/integration/test_long_runs_real_pg.py
+          tests/integration/test_long_run_model_real_pg.py
           tests/integration/test_slo_observations_real_pg.py
           tests/integration/test_dispatch_queue.py
           tests/core/test_terminal_ticket_authority.py
