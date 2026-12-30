@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from node_five_fleet_harness import Harness, STAGES
 
-CASES = ("write-before", "write-after", "stopped", "started", "db-before", "db-after", "response-lost", "issuer-two-hosts")
+CASES = ("write-before", "write-after", "stopped", "started", "db-before", "db-after", "response-lost", "issuer-two-hosts","overlap-publication")
 
 
 def prepare(request):
@@ -39,13 +39,23 @@ def prepare(request):
     authority = {arg: home / "authority" / filename for arg, filename in (
         ("ca-key", "issuer.key"), ("ca-key-password-file", "issuer.password"),
         ("ca-chain", "ca.pem"), ("revocations", "revocations.json"))}
-    cycle.prepare(csrs, authority, closure=(initial / "approval.json", initial / "approval.sig"))
+    if request.get("overlapPublicationTest"):
+        args = cycle.preparation_args(csrs,authority)
+        cycle.cp("prepare-authorized-batch","--bridge-kind","closure","--authorization",initial/"approval.json",
+                 "--authorization-signature",initial/"approval.sig",*args,"--overlap-seconds","720")
+    else:
+        cycle.prepare(csrs, authority, closure=(initial / "approval.json", initial / "approval.sig"))
     return cycle
 
 
 def stage(case):
     request = json.loads(Path(os.environ["NODE_FIVE_FLEET_INPUT"]).read_bytes())
     assert request["command"] == "three-renew" and request["stageIndex"] == 2
+    if case == "overlap-publication":
+        from fixed_overlap_publication import run
+        run(request)
+        publish_json(Path(os.environ["NODE_FIVE_FLEET_OUTPUT"]), {"case":case,"result":"PASS"})
+        return
     cycle = prepare(request)
     scenario = Scenario(request, "node2", cycle.bundle, cycle.output)
     assert scenario.channel_version() > 0

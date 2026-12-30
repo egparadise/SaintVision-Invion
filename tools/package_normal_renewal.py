@@ -18,7 +18,9 @@ HELPERS = ("node_transition_ledger.py","node_first_record_command.py","node_firs
            "node_transition_approval.py","node_transition_closure.py","node_preserved_registration.py")
 
 
-FIXED_HELPERS = ("node_fixed_relocation.py","node_created_start.py","node_fixed_host.py", "node_fixed_backup.py", "node_signed_layout.py",
+FIXED_HELPERS = ("node_overlap_worker.py","node_overlap_recovery.py","node_overlap_authorization.py",
+                 "node_requester_identity.py","node_overlap_command.py","node_overlap_receiver.py","node_overlap_attempt.py",
+                 "node_departure_receipt.py","node_withdrawal_membership.py","node_device_withdrawal.py","node_fixed_relocation.py","node_created_start.py","node_fixed_host.py", "node_fixed_backup.py", "node_signed_layout.py",
                  "node_transition_approval.py", "node_fixed_files.py", "node_fixed_runtime.py",
                  "node_finalization_release.py", "node_first_release_cli.py", "node_first_release_lineage.py")
 FIXED_MODULES = ("worker_leaf_rotation.py", "worker_plain_rotation.py")
@@ -54,6 +56,18 @@ def package(repository, output):
                                 b'        child.add_argument("--first-batch-manifest",type=Path)\n'
                                 b'    resume_parser.add_argument("--first-release", type=Path)\n'
                                 b'    resume_parser.add_argument("--first-release-signature", type=Path)\n' 
+                                b'    check = commands.add_parser("inspect-recovery-settlement")\n'
+                                b'    check.add_argument("--worker-root", required=True, type=Path)\n'
+                                b'    check.add_argument("--bundle", required=True, type=Path)\n'
+                                b'    for name in ("attempt-id", "grant-sha256", "nonce"):\n'
+                                b'        check.add_argument("--" + name, required=True)\n'
+                                b'    recover = commands.add_parser("recover-final-publication")\n'
+                                b'    for name in ("worker-root","bundle","commit-receipt","recovery-grant","recovery-signature"):\n'
+                                b'        recover.add_argument("--"+name,type=Path,required=True)\n'
+                                b'    for name in ("first-batch-manifest","first-release","first-release-signature"):\n'
+                                b'        recover.add_argument("--"+name,type=Path)\n'
+                                b'    recover.add_argument("--first-operation")\n'
+                                b'    recover.add_argument("--fence-only",action="store_true")\n'
                                 + parser_marker)
 
             marker = b'        if args.command == "runtime-preflight":'
@@ -62,6 +76,8 @@ def package(repository, output):
             blob = blob.replace(marker, b'        import node_fixed_host\n'
                                 b'        if getattr(args, "worker_root", None) and node_fixed_host.marked(args.worker_root):\n'
                                 b'            result = node_fixed_host.dispatch(args)\n'
+                                b'        elif args.command in ("inspect-recovery-settlement","recover-final-publication"):\n'
+                                b'            raise ValueError("signed fixed recovery target required")\n'
                                 b'        elif args.command == "runtime-preflight":')
         contents[name] = build(blob) if name == "tools/lan_pilot.py" else blob
     for name in HELPERS:
