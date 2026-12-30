@@ -15,6 +15,7 @@ from cryptography import x509
 import psycopg
 import peer_policy_phase as phase
 from node_first_release_cli import REVIEWED_PILOT, private_file, signing_key
+from node_overlap_authorization import host_state_sha256, attempt_record_sha256, verify_votes
 from node_overlap_authorization import MAX_AGE, PURPOSE, VOTE, authorized, check_time, public_key, utc, uuid_text, verify_host
 from node_overlap_recovery import canonical, committed_fleet, remaining_fleet, recovery_window
 from node_transition_approval import HEX, NODE, TRUST, digest, require, secure
@@ -76,7 +77,7 @@ def cp_lock(state):
         os.close(fd)
 
 
-def measure(conn, cfg, node):
+def measure(conn, cfg, node, *, settling=False):
     import lan_pilot as pilot
     require(digest(read(pilot.__file__)) == REVIEWED_PILOT, "unreviewed CP pilot")
     state_dir = secure(Path(cfg["state"]))
@@ -107,8 +108,8 @@ def measure(conn, cfg, node):
     raw, manifest, files = bundles[node]
     require(read(pilot.node_policy_path(state_dir,state,pilot.node_by_id(state,node))) == files["peer-policy-final.json"],
             "CP did not publish this final policy")
-    phase.validate_policy(files["peer-policy-final.json"], manifest, "final", before_write=True)
-    require(not conn.execute("""SELECT 1 FROM sv_transition.closed_node_steps c
+    phase.validate_policy(files["peer-policy-final.json"], manifest, "final", before_write=not settling)
+    require(settling or not conn.execute("""SELECT 1 FROM sv_transition.closed_node_steps c
         JOIN sv_transition.operations o USING(operation) WHERE o.scope=%s AND c.node_id=%s
         AND c.channel_version=%s AND c.certificate_sha256=%s""",
         (tenant+"/"+epoch,node,remaining[node],manifest["nextNodeCertificateSHA256"])).fetchone(),
@@ -116,7 +117,7 @@ def measure(conn, cfg, node):
     return origin, tip, raw, manifest, files, commits[node], control
 
 
-def remote(cfg, node, payload):
+def remote(cfg, node, payload, *, command="overlap-fixed"):
     site = cfg["hosts"][node]
     require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.:-]*",site["host"])
             and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]*",site["user"])
@@ -129,7 +130,7 @@ def remote(cfg, node, payload):
         "-o","IdentityAgent=none","-o","ClearAllForwardings=yes","-o","StrictHostKeyChecking=yes",
         "-o","UpdateHostKeys=no","-o","GlobalKnownHostsFile=/dev/null","-o","ConnectTimeout=10",
         "-o","HostKeyAlias="+alias,"-o","UserKnownHostsFile="+str(known),"-i",str(private_file(Path(site["identity"]))),
-        "-p",str(site["port"]),site["user"]+"@"+site["host"],"overlap-fixed"],input=canonical(payload),
+        "-p",str(site["port"]),site["user"]+"@"+site["host"],command],input=canonical(payload),
         stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=120,check=True)
     require(len(result.stdout) <= LIMIT, "oversized node response")
     return phase.strict(result.stdout)
@@ -143,29 +144,102 @@ def floor_at_node(cfg, node, manifest, files):
     return answer
 
 
+def lock_parent(conn, attempt, node, origin, tip, tenant, epoch):
+    row = conn.execute("""SELECT grant_bytes,signatures,archive_sha,superseded_by
+        FROM sv_transition.overlap_attempts WHERE attempt_id=%s AND tenant=%s AND epoch=%s
+        AND node_id=%s AND original_commit=%s AND tip IS NOT DISTINCT FROM %s FOR UPDATE NOWAIT""",
+        (attempt,tenant,epoch,node,origin,tip)).fetchone()
+    require(row and row[2:] == (None,None), "parent missing, settled or already superseded")
+    raw, sig = bytes(row[0]), bytes(row[1])
+    prior,_ = authorized(raw,sig,TRUST)
+    require(datetime.now(timezone.utc) >= utc(prior["expiresAt"]), "parent still valid")
+    return attempt_record_sha256(raw,sig)
+
+
+def settled(cfg, conn, grant, raw, sig, m, files, node):
+    key = grant["attemptId"]
+    row = conn.execute("""SELECT grant_bytes,signatures,archive_sha FROM sv_transition.overlap_attempts
+        WHERE attempt_id=%s AND superseded_by IS NULL FOR UPDATE NOWAIT""",(key,)).fetchone()
+    require(row and bytes(row[0])==raw and bytes(row[1])==sig,"settlement input differs")
+    nonce = secrets.token_hex(32)
+    result = remote(cfg,node,dict(action="settle",attemptId=key,grantSha256=digest(raw),nonce=nonce))
+    require(result.get("attemptId")==key and result.get("grantSha256")==digest(raw)
+            and HEX.fullmatch(result.get("archiveSHA256","")), "no matching host completion")
+    journal=result["journal"]
+    require(journal["phase"]=="finalized" and journal["proposalDigest"]==grant["proposalSha256"]
+            and digest(phase.canonical(journal["receipt"]))==grant["installationSha256"],"settled journal differs")
+    proof=result["floor"]
+    phase.verify_floor(proof,files["node-cert.pem"],m,nonce=nonce)
+    phase.match_floor(proof,m,"final")
+    for field in ("journalIdentitySHA256","servingExecutableSHA256"):
+        require(proof[field]==grant["approvalFloor"][field],"settled device differs")
+    archive=result["archiveSHA256"]
+    if row[2] is None:
+        conn.execute("UPDATE sv_transition.overlap_attempts SET archive_sha=%s WHERE attempt_id=%s",(archive,key))
+    else:
+        require(row[2]==archive,"different completed archive")
+    return dict(attemptId=key,archiveSHA256=archive)
+
+
 def cp_command(args):
     import lan_pilot as pilot
     cfg = phase.strict(read(TRUST/"overlap-cp.json"))
     require(digest(read(pilot.__file__)) == REVIEWED_PILOT, "unreviewed CP pilot")
     state = secure(Path(cfg["state"]))
     with cp_lock(state), psycopg.connect(pilot.load(state)["adminDSN"]) as conn:
-        node = args.node
+        if args.command=="confirm":
+            require(os.environ.get("SSH_ORIGINAL_COMMAND")=="overlap-confirm","restricted issuer query required")
+            req=sys.stdin.buffer.read(LIMIT+1)
+            require(len(req)<=LIMIT,"oversized confirmation")
+            request=phase.strict(req)
+            grant_raw=bytes.fromhex(request["grant"])
+            grant=phase.strict(grant_raw)
+            require(HEX.fullmatch(request["nonce"]) and grant["purpose"]==PURPOSE,"invalid confirmation")
+            node=grant["nodeId"]
+        else:
+            node=args.node
         conn.execute("SET LOCAL lock_timeout='2s'")
-        origin, tip, raw, m, files, commit, cp = measure(conn,cfg,node)
+        origin, tip, raw, m, files, commit, cp = measure(conn,cfg,node,settling=args.command=="settle")
+        if args.command=="confirm":
+            require((origin,tip,digest(raw),digest(commit))==(grant["originalCommitSha256"],grant["withdrawalTip"],
+                    grant["proposalSha256"],grant["commitSha256"]), "CP state changed since approval")
+            obs=floor_at_node(cfg,node,m,files)
+            require(digest(phase.canonical(obs["journal"]["receipt"]))==grant["installationSha256"],
+                    "installation changed since approval")
+            if grant["supersedes"]:
+                prior=grant["supersedes"]
+                require(lock_parent(conn,prior["attemptId"],node,origin,tip,m["tenantId"],m["recoveryEpoch"])==prior["recordSha256"]
+                        and host_state_sha256(obs["journal"],obs["floor"])==prior["hostStateSha256"],"superseded state changed")
+            else:
+                require(obs["journal"]["phase"]=="restarted","target no longer unfinalized")
+                phase.match_floor(obs["floor"],m,"overlap")
+            print(json.dumps(dict(nonce=request["nonce"],grantSha256=digest(grant_raw))))
+            return
         if args.command == "prepare":
             obs = floor_at_node(cfg,node,m,files)
-            require(obs["journal"]["phase"] == "restarted", "expected one unfinalized installed target")
-            phase.match_floor(obs["floor"],m,"overlap")
+            predecessor=None
+            if args.supersedes:
+                uuid_text(args.supersedes)
+                parent_hash=lock_parent(conn,args.supersedes,node,origin,tip,m["tenantId"],m["recoveryEpoch"])
+                require(obs["journal"]["phase"] in ("restarted","finalizing"),"settle completed work first")
+                observed_phase="overlap" if obs["floor"]["peerPolicyVersion"]==m["overlapPeerPolicyVersion"] else "final"
+                phase.match_floor(obs["floor"],m,observed_phase)
+                predecessor=dict(attemptId=args.supersedes,recordSha256=parent_hash,
+                                 hostStateSha256=host_state_sha256(obs["journal"],obs["floor"]))
+            else:
+                require(obs["journal"]["phase"] == "restarted", "expected one unfinalized installed target")
+                phase.match_floor(obs["floor"],m,"overlap")
             end = recovery_window(m,files["node-cert.pem"])
             now = datetime.now(timezone.utc)
             expiry = min(now + MAX_AGE, end-timedelta(seconds=630))
             require(now < expiry and uuid_text(args.requester), "no usable recovery window")
-            grant = dict(purpose=PURPOSE,attemptId=str(uuid4()),supersedes=None,tenant=m["tenantId"],
+            grant = dict(purpose=PURPOSE,attemptId=str(uuid4()),supersedes=predecessor,tenant=m["tenantId"],
                     epoch=m["recoveryEpoch"],nodeId=node,requester=args.requester,originalCommitSha256=origin,
                     withdrawalTip=tip,proposalSha256=digest(raw),commitSha256=digest(commit),
                     installationSha256=digest(phase.canonical(obs["journal"]["receipt"])),
                     finalPolicySha256=m["finalPeerPolicySHA256"],channelVersion=m["targetChannelVersion"],
                     certificateSha256=m["nextNodeCertificateSHA256"],certificateNotAfter=m["certificateNotAfter"],
+                    hostContextSha256=digest(phase.canonical(obs["journal"]["targetContext"])),
                     issuedAt=now.isoformat(),expiresAt=expiry.isoformat(),approvalFloor=obs["floor"])
             publish(args.out,canonical(grant))
             return
@@ -173,22 +247,34 @@ def cp_command(args):
         grant,_ = authorized(grant_raw,sig,TRUST)
         require((grant["nodeId"],grant["originalCommitSha256"],grant["withdrawalTip"]) == (node,origin,tip),
                 "target or current withdrawal lineage differs")
+        if args.command=="settle":
+            print(json.dumps(settled(cfg,conn,grant,grant_raw,sig,m,files,node)))
+            return
         def check():
             obs = floor_at_node(cfg,node,m,files)
             verify_host(grant_raw,sig,manifest_raw=raw,commit_raw=commit,journal=obs["journal"],
                 floor=obs["floor"],node_certificate=files["node-cert.pem"],control_certificate=cp)
+            return obs
         key = grant["attemptId"]
         if args.command == "apply":
-            check()
+            obs=check()
+            predecessor=grant["supersedes"]
+            parent_id=None
+            if predecessor is not None:
+                parent_id=predecessor["attemptId"]
+                require(lock_parent(conn,parent_id,node,origin,tip,m["tenantId"],m["recoveryEpoch"])==predecessor["recordSha256"]
+                        and host_state_sha256(obs["journal"],obs["floor"])==predecessor["hostStateSha256"],
+                        "parent outcome or measured host changed")
+                conn.execute("UPDATE sv_transition.overlap_attempts SET superseded_by=%s WHERE attempt_id=%s",(key,parent_id))
             conn.execute("""INSERT INTO sv_transition.overlap_attempts
-                (attempt_id,tenant,epoch,node_id,original_commit,tip,grant_sha,grant_bytes,signatures)
-                VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-                (key,grant["tenant"],grant["epoch"],node,origin,tip,digest(grant_raw),grant_raw,sig))
+                (attempt_id,tenant,epoch,node_id,original_commit,tip,grant_sha,grant_bytes,signatures,predecessor)
+                VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                (key,grant["tenant"],grant["epoch"],node,origin,tip,digest(grant_raw),grant_raw,sig,parent_id))
             conn.commit()  # A lost SSH or CP session must leave the withdrawal fence installed.
         origin2,tip2,*_ = measure(conn,cfg,node)
         require((origin2,tip2)==(origin,tip),"lineage changed")
         record = conn.execute("""SELECT grant_bytes,signatures,archive_sha FROM sv_transition.overlap_attempts
-            WHERE attempt_id=%s FOR UPDATE NOWAIT""",(key,)).fetchone()
+            WHERE attempt_id=%s AND superseded_by IS NULL FOR UPDATE NOWAIT""",(key,)).fetchone()
         require(record and bytes(record[0])==grant_raw and bytes(record[1])==sig and record[2] is None,
                 "no matching unfinished attempt")
         check_time(grant,utc(grant["certificateNotAfter"]),datetime.now(timezone.utc))
@@ -208,6 +294,8 @@ def main():
     p=sub.add_parser("prepare")
     p.add_argument("--node",required=True)
     p.add_argument("--requester",required=True)
+    p.add_argument("--supersedes")
+    sub.add_parser("confirm")
     p.add_argument("--out",required=True,type=Path)
     for cmd in ("approve","issue"):
         p=sub.add_parser(cmd)
@@ -217,7 +305,7 @@ def main():
         p.add_argument("--out",required=True,type=Path)
         if cmd=="approve": p.add_argument("--person",required=True)
         else: p.add_argument("--votes",required=True,nargs=2,type=Path)
-    for cmd in ("apply","resume"):
+    for cmd in ("apply","resume","settle"):
         p=sub.add_parser(cmd)
         p.add_argument("--node",required=True)
         p.add_argument("--grant",required=True,type=Path)
@@ -242,6 +330,12 @@ def main():
             item=phase.strict(read(path))
             require(len(item)==1 and not votes.keys() & item.keys(),"repeated recovery voter")
             votes.update(item)
+        verify_votes(grant,raw,votes,TRUST)
+        nonce=secrets.token_hex(32)
+        confirmation=remote(phase.strict(read(TRUST/"overlap-issuer.json")),"control",
+                            dict(nonce=nonce,grant=raw.hex()),command="overlap-confirm")
+        require(confirmation==dict(nonce=nonce,grantSha256=digest(raw)), "independent CP confirmation required")
+        check_time(grant,utc(grant["certificateNotAfter"]),datetime.now(timezone.utc))
         sig=canonical(dict(issuer=key.sign(PURPOSE.encode()+b"\0"+raw).hex(),approvals=votes))
         authorized(raw,sig,TRUST)
         publish(args.out,sig)

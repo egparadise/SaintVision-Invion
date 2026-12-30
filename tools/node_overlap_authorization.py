@@ -16,7 +16,7 @@ MAX_AGE = timedelta(minutes=5)
 FIELDS = {"purpose", "attemptId", "supersedes", "tenant", "epoch", "nodeId", "requester",
           "originalCommitSha256", "withdrawalTip", "proposalSha256", "commitSha256",
           "installationSha256", "finalPolicySha256", "channelVersion", "certificateSha256",
-          "certificateNotAfter", "issuedAt", "expiresAt", "approvalFloor"}
+          "hostContextSha256", "certificateNotAfter", "issuedAt", "expiresAt", "approvalFloor"}
 
 
 def utc(value):
@@ -47,17 +47,30 @@ def authorized(raw, signatures, trust):
             "unexpected recovery authorization")
     require(set(sig) == {"issuer", "approvals"} and isinstance(sig["approvals"], dict)
             and len(sig["approvals"]) == 2, "two independent approvals required")
-    require(uuid_text(grant["attemptId"]).version == 4 and grant["supersedes"] is None,
+    require(uuid_text(grant["attemptId"]).version == 4,
             "fresh recovery attempt required")
-    requester = uuid_text(grant["requester"])
+    prior = grant["supersedes"]
+    if prior is not None:
+        require(isinstance(prior, dict) and set(prior) == {"attemptId", "recordSha256", "hostStateSha256"}
+                and uuid_text(prior["attemptId"]).version == 4 and prior["attemptId"] != grant["attemptId"]
+                and all(HEX.fullmatch(prior[k]) for k in ("recordSha256", "hostStateSha256")),
+                "invalid supersession")
+    uuid_text(grant["requester"])
     for field in ("originalCommitSha256", "proposalSha256", "commitSha256", "installationSha256",
-                  "finalPolicySha256", "certificateSha256"):
+                  "finalPolicySha256", "certificateSha256", "hostContextSha256"):
         require(isinstance(grant[field], str) and HEX.fullmatch(grant[field]), "missing recovery digest")
     require(grant["withdrawalTip"] is None or HEX.fullmatch(grant["withdrawalTip"]), "invalid withdrawal tip")
     issuer, issuer_pin = public_key(trust, "operator.pub", "operator.spki-sha256")
     issuer.verify(bytes.fromhex(sig["issuer"]), PURPOSE.encode() + b"\0" + raw)
+    seen = verify_votes(grant, raw, sig["approvals"], trust)
+    return grant, seen | {issuer_pin}
+
+
+def verify_votes(grant, raw, votes, trust):
+    require(isinstance(votes,dict) and len(votes)==2,"two distinct votes required")
+    requester=uuid_text(grant["requester"])
     seen = set()
-    for person, signature in sig["approvals"].items():
+    for person, signature in votes.items():
         require(uuid_text(person) != requester, "requester cannot approve recovery")
         directory = trust / "overlap-approvers" / person
         key, pin = public_key(directory, "approver.pub", "approver.spki-sha256")
@@ -65,7 +78,7 @@ def authorized(raw, signatures, trust):
                 "distinct offline approvers required")
         key.verify(bytes.fromhex(signature), VOTE.encode() + b"\0" + raw)
         seen.add(pin)
-    return grant, seen | {issuer_pin}
+    return seen
 
 
 def check_time(grant, leaf_end, now):
@@ -95,7 +108,7 @@ def verify_host(grant_raw, signature_raw, *, manifest_raw, commit_raw, journal, 
     body = phase.commit_body(manifest, manifest_raw)
     require(phase.signed_shape(commit, body, "controlSignature"), "CP commitment body differs")
     cp.verify(bytes.fromhex(commit["controlSignature"]), phase.canonical(body) + b"\n")
-    expected = dict(tenant=manifest["tenantId"], epoch=manifest["recoveryEpoch"], nodeId=manifest["nodeId"],
+    expected = dict(hostContextSha256=digest(phase.canonical(journal["targetContext"])), tenant=manifest["tenantId"], epoch=manifest["recoveryEpoch"], nodeId=manifest["nodeId"],
                     proposalSha256=digest(manifest_raw), commitSha256=digest(commit_raw),
                     installationSha256=digest(phase.canonical(journal["receipt"])),
                     finalPolicySha256=manifest["finalPeerPolicySHA256"],
@@ -119,9 +132,13 @@ def verify_host(grant_raw, signature_raw, *, manifest_raw, commit_raw, journal, 
             and utc(install["installedAt"]) < utc(manifest["overlapExpiresAt"]), "invalid original installation receipt")
     leaf = x509.load_pem_x509_certificate(node_certificate)
     leaf.public_key().verify(bytes.fromhex(install["nodeSignature"]), phase.canonical(installed) + b"\n")
+    phase.verify_floor(install["postPeerFloor"],node_certificate,manifest,fresh=False)
+    phase.match_floor(install["postPeerFloor"],manifest,"overlap")
     at_issue = grant["approvalFloor"]
     phase.verify_floor(at_issue, node_certificate, manifest, nonce=at_issue["nonce"], now=utc(grant["issuedAt"]))
-    phase.match_floor(at_issue, manifest, "overlap")
+    issue_phase = "overlap" if at_issue["peerPolicyVersion"] == manifest["overlapPeerPolicyVersion"] else "final"
+    require(issue_phase == "overlap" or grant["supersedes"] is not None, "initial grant requires overlap floor")
+    phase.match_floor(at_issue, manifest, issue_phase)
     phase.verify_floor(floor, node_certificate, manifest)
     name = "overlap" if floor["peerPolicyVersion"] == manifest["overlapPeerPolicyVersion"] else "final"
     phase.match_floor(floor, manifest, name)
@@ -132,3 +149,18 @@ def verify_host(grant_raw, signature_raw, *, manifest_raw, commit_raw, journal, 
                 and all(item[k] == install["postPeerFloor"][k] for k in
                         ("journalIdentitySHA256","servingExecutableSHA256")), "serving process or journal differs")
     return grant
+
+
+def host_state_sha256(journal, floor):
+    """Stable between nonce challenges; the journal includes the signed target context and installation."""
+    fields = ("tenantId", "nodeId", "recoveryEpoch", "peerPolicyVersion", "peerPolicySHA256",
+              "floorSHA256", "journalIdentitySHA256", "journalUID", "certificateDER_SHA256",
+              "servingExecutableSHA256", "plainServingProcess")
+    return digest(canonical(dict(journalSha256=digest(phase.canonical(journal)),
+                                 floor={k:floor[k] for k in fields})))
+
+
+def attempt_record_sha256(raw, signature):
+    grant = phase.strict(raw)
+    return digest(canonical(dict(attemptId=grant["attemptId"], grantSha256=digest(raw),
+                                 signatureSha256=digest(signature), disposition="unsettled")))
