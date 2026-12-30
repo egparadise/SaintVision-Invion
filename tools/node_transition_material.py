@@ -51,7 +51,7 @@ def check_material(doc, batch_raw, batch, bundles, old_pem, signer, operator_pin
                    usage=ExtendedKeyUsageOID.CLIENT_AUTH,now=now)
         require(fingerprint(node)==row["after"] and fingerprint(cp)==doc["newControl"], "new leaf pin differs")
         for cert in (cp,node):
-            require(cert.not_valid_after_utc-cert.not_valid_before_utc <= timedelta(days=6)
+            require(cert.not_valid_after_utc-cert.not_valid_before_utc <= timedelta(hours=72)
                     and cert.not_valid_after_utc <= issuer.not_valid_after_utc, "leaf validity")
         require(digest(files["peer-policy-final.json"])==row["policy"],"policy digest differs")
         for filename, expiry_field in (("peer-policy-overlap.json","overlapExpiresAt"),

@@ -51,3 +51,31 @@ The other ten signing, trust and device roles retain their full pairwise key
 checks. The ceremony refuses to issue for the deferred identity. To issue its
 first leaf, obtain a fresh, fully bound approval and verify its SPKI is unique
 across all eleven roles. Obtain the subsequent serving approval after issuance.
+
+### First closure and recurring renewal
+
+The recovery owner (Chang I-won) schedules the first closure in the same
+maintenance window as the CA transition. Issue the initial control-plane and
+three replacement leaves with at most 72 hours of encoded validity, including
+clock skew. Keep work assignment closed until every initial device has a
+verified first closure on its six-day credential. A heartbeat proves TLS
+identity; it is insufficient evidence for reopening assignment.
+
+For each subsequent six-day cohort, the recovery owner checks the earliest
+node or control-plane expiration each day. Starting 72 hours before expiration,
+run the normal batch, confirm all final receipts and authenticated heartbeats,
+and record the next deadline. Finish before expiration. The expiry checker is
+an alert, and this procedure relies on an operator to execute renewal. If the
+window is missed, keep assignments closed for affected devices, preserve the
+current journals, establish which leaves and authorities expired, and use the
+separately authorized recovery path appropriate to that state. Never label an
+expired partial batch complete.
+
+Before the first closure, a full database restore is only eligible after
+checking for intervening work, leases, results and approval records. An unknown
+count stops restoration. Heartbeat time, probe start, observed clock skew and
+the online/offline state derived solely from those probes can be re-observed.
+For later membership additions retain the live fleet database and previous
+completed batches. Pause or supersede the pending addition and reconcile its
+signed reservations and actual channel state. Rewinding the fleet to a
+pre-addition dump would also discard results produced by existing nodes.

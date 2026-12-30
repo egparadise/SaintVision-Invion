@@ -107,13 +107,16 @@ def prepare(args):
     key=serialization.load_pem_private_key(args.issuer_key.read_bytes(),getpass.getpass("Issuer passphrase: ").encode())
     if key.public_key().public_bytes_raw()!=issuer.public_key().public_bytes_raw():
         raise ValueError("Issuing key mismatch")
-    leaf=issue(key,issuer,public,uri,address=ip,now=now,valid_for=timedelta(seconds=518100))
+    # Initial CP and replacement leaves must be eligible for normal renewal
+    # during this maintenance window. Include the issuer's five-minute backdate.
+    lifetime = timedelta(days=6) if fresh else timedelta(hours=72)
+    leaf=issue(key,issuer,public,uri,address=ip,now=now,valid_for=lifetime-timedelta(minutes=5))
     leaf.verify_directly_issued_by(issuer)
     eku=leaf.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
     if (ExtendedKeyUsageOID.CLIENT_AUTH if cp else ExtendedKeyUsageOID.SERVER_AUTH) not in eku:
         raise ValueError("Issued leaf usage differs")
-    if leaf.not_valid_after_utc-leaf.not_valid_before_utc>timedelta(days=6):
-        raise ValueError("Issued leaf lifetime exceeds six days")
+    if leaf.not_valid_after_utc-leaf.not_valid_before_utc > lifetime:
+        raise ValueError("Issued leaf exceeds its role's validity limit")
     save(args.output,pem(leaf)+pem(issuer))
     print(node_id,fingerprint(leaf),leaf.not_valid_after_utc.isoformat())
 

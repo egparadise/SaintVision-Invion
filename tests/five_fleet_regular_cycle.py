@@ -93,7 +93,7 @@ class RegularCycle:
         for name in ("ca-key", "ca-key-password-file", "ca-chain", "revocations"):
             args.extend(("--" + name, authority[name]))
         return [*args, "--output", self.bundle, "--peer-floor-observations", folder,
-                "--peer-floor-nonce", nonce, "--safety-window-hours", 72, "--leaf-valid-seconds", 172800]
+                "--peer-floor-nonce", nonce, "--safety-window-hours", 72, "--leaf-valid-seconds", 518100]
 
     def prepare(self, csrs, authority, *, closure=None, cpu_start=None):
         args = self.preparation_args(csrs, authority)
