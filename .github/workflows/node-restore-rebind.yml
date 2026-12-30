@@ -39,6 +39,11 @@ jobs:
           REBIND_FIXTURE_SECONDARY: postgresql://postgres:fixture@localhost:55432/postgres
         run: |
           set -eu
-          export PATH="/usr/lib/postgresql/16/bin:$PATH"
-          pg_dump --version | grep -E 'PostgreSQL\) 16\.'
+          mkdir "$RUNNER_TEMP/restore-clients"
+          for client in pg_dump pg_restore; do
+            printf '%s\n' '#!/bin/sh' 'exec docker run --rm -i --network host postgres:16 "$(basename "$0")" "$@"' > "$RUNNER_TEMP/restore-clients/$client"
+            chmod 0755 "$RUNNER_TEMP/restore-clients/$client"
+          done
+          export PATH="$RUNNER_TEMP/restore-clients:$PATH"
+          pg_dump --version
           python -m pytest --noconftest -q tests/pg_restore_rebind.py
