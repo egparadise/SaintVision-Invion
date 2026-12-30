@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { apiClient } from '@/shared/api/client';
 import {
   controlPath, isValidContainmentView, serverReason,
@@ -23,7 +23,11 @@ function stillApplies(operation: ContainmentOperation, view: ControlView): boole
 }
 
 /** Keeps "the server accepted it" apart from "no work is left". */
-export const ContainmentProgress: React.FC<{ result: ControlResult; targetName: string }> = ({ result, targetName }) => {
+export const ContainmentProgress: React.FC<{
+  result: ControlResult; targetName: string; onView: (view: ControlView) => void;
+}> = ({ result, targetName, onView }) => {
+  const notify = useRef(onView);
+  notify.current = onView;
   const [view, setView] = useState<ControlView>(result.control);
   const [error, setError] = useState<string | null>(null);
   const { operation } = result;
@@ -41,6 +45,7 @@ export const ContainmentProgress: React.FC<{ result: ControlResult; targetName: 
         if (!active) return;
         if (!isValidContainmentView(next) || next.nodeId !== nodeId) throw new Error('상태 응답 형식이 계약과 다릅니다.');
         setView(next);
+        notify.current(next);
         setError(null);
       } catch (cause) {
         if (active) setError(serverReason(cause));
