@@ -90,6 +90,12 @@ describe('VF-GM-03: inv:// File Explorer DOM Harness & Defensive Guarantees', ()
     vi.restoreAllMocks();
   });
 
+  // The bytes are digested off the main thread, so wait for the outcome instead of a fixed time.
+  const verificationEnds = () => vi.waitFor(async () => {
+    await act(async () => {});
+    expect(container.querySelector('[data-testid="integrity-badge"]')?.textContent).not.toContain('VERIFYING');
+  });
+
   // ---------------------------------------------------------------------------
   // 1. inv:// Namespace Exploration & Address Bar Navigation
   // ---------------------------------------------------------------------------
@@ -372,8 +378,8 @@ describe('VF-GM-03: inv:// File Explorer DOM Harness & Defensive Guarantees', ()
     const verifyBtn = container.querySelector<HTMLButtonElement>('[data-testid="verify-integrity-btn"]');
     await act(async () => {
       verifyBtn!.click();
-      await new Promise((r) => setTimeout(r, 20));
     });
+    await verificationEnds();
 
     const badge = container.querySelector('[data-testid="integrity-badge"]');
     expect(badge?.textContent).toContain('검증 통과 (VERIFIED)');
@@ -500,8 +506,8 @@ describe('VF-GM-03: inv:// File Explorer DOM Harness & Defensive Guarantees', ()
     const verifyBtnAfter = container.querySelector<HTMLButtonElement>('[data-testid="verify-integrity-btn"]');
     await act(async () => {
       verifyBtnAfter!.click();
-      await new Promise((r) => setTimeout(r, 20));
     });
+    await verificationEnds();
 
     // AFTER GUARANTEE: Genuine checkout byte equality transitions to VERIFIED
     expect(container.querySelector('[data-testid="integrity-badge"]')?.textContent).toContain('검증 통과 (VERIFIED)');
@@ -545,8 +551,8 @@ describe('VF-GM-03: inv:// File Explorer DOM Harness & Defensive Guarantees', ()
     const verifyBtn = container.querySelector<HTMLButtonElement>('[data-testid="verify-integrity-btn"]');
     await act(async () => {
       verifyBtn!.click();
-      await new Promise((r) => setTimeout(r, 20));
     });
+    await verificationEnds();
 
     // MUTATION DETECTED: Hashes differ -> MUST be mismatch / tampered, NEVER verified
     expect(container.querySelector('[data-testid="integrity-badge"]')?.textContent).toContain(
@@ -585,8 +591,8 @@ describe('VF-GM-03: inv:// File Explorer DOM Harness & Defensive Guarantees', ()
     const verifyBtn = container.querySelector<HTMLButtonElement>('[data-testid="verify-integrity-btn"]');
     await act(async () => {
       verifyBtn!.click();
-      await new Promise((r) => setTimeout(r, 20));
     });
+    await verificationEnds();
 
     expect(container.querySelector('[data-testid="integrity-badge"]')?.textContent).toContain(
       '검증 실패 (해시 불일치 / TAMPERED)'
@@ -648,8 +654,8 @@ describe('VF-GM-03: inv:// File Explorer DOM Harness & Defensive Guarantees', ()
     const verifyBtn = container.querySelector<HTMLButtonElement>('[data-testid="verify-integrity-btn"]');
     await act(async () => {
       verifyBtn!.click();
-      await new Promise((r) => setTimeout(r, 20));
     });
+    await verificationEnds();
 
     // Verification PASSES genuinely
     expect(container.querySelector('[data-testid="integrity-badge"]')?.textContent).toContain('검증 통과 (VERIFIED)');
@@ -698,8 +704,8 @@ describe('VF-GM-03: inv:// File Explorer DOM Harness & Defensive Guarantees', ()
     const verifyBtn = container.querySelector<HTMLButtonElement>('[data-testid="verify-integrity-btn"]');
     await act(async () => {
       verifyBtn!.click();
-      await new Promise((r) => setTimeout(r, 20));
     });
+    await verificationEnds();
 
     expect(container.querySelector('[data-testid="integrity-badge"]')?.textContent).toContain('검증 오류 (ERROR)');
     const errorBanner = container.querySelector('[data-testid="integrity-action-error"]');

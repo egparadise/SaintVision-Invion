@@ -208,8 +208,10 @@ describe('산출물 바이트 다운로드 X-Content-SHA256 무결성 검증 및
       await act(async () => {
         rawDownloadBtn.click();
       });
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 50));
+      // The bytes are digested off the main thread, so wait for the outcome instead of a fixed time.
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(container.querySelector('[data-testid="studio-action-notice"]')).not.toBeNull();
       });
 
       // role="status" 피드백 배너 검증
@@ -259,8 +261,10 @@ describe('산출물 바이트 다운로드 X-Content-SHA256 무결성 검증 및
       await act(async () => {
         rawDownloadBtn.click();
       });
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 50));
+      // The bytes are digested off the main thread, so wait for the outcome instead of a fixed time.
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(container.querySelector('[data-testid="studio-action-notice"]')).not.toBeNull();
       });
 
       // role="alert" 에러 배너 표출 검증
@@ -307,8 +311,10 @@ describe('산출물 바이트 다운로드 X-Content-SHA256 무결성 검증 및
       await act(async () => {
         rawDownloadBtn.click();
       });
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 50));
+      // The bytes are digested off the main thread, so wait for the outcome instead of a fixed time.
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(container.querySelector('[data-testid="studio-action-notice"]')).not.toBeNull();
       });
 
       // role="alert"로 계약 필수 헤더 누락 및 다운그레이드 방지 차단 고지
