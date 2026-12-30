@@ -3,12 +3,13 @@ import copy
 from contextlib import contextmanager
 from pathlib import Path
 import os
+import subprocess
 import sys
 from uuid import uuid4
 
 import psycopg
 from psycopg import sql
-from psycopg.conninfo import make_conninfo
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
@@ -110,6 +111,7 @@ def test_exact_backup_and_no_new_connections_at_handoff(cluster, backup):
     ("INSERT INTO result VALUES(9,'shown','new-private-fixture'); DELETE FROM result WHERE id=9",
      "INTERVENING_WAL", {}),
     ("SELECT nextval('receipt_seq')", "DATA_CHANGED", {"audit":{"changed":1}}),
+    ("CREATE TABLE information_schema.unanticipated (id int)", "RELATION_INVENTORY", {}),
     ("CREATE TABLE public.unanticipated (id int)", "RELATION_INVENTORY", {}),
     ("DROP TABLE public.certificate", "RELATION_INVENTORY", {}),
     ("ALTER SEQUENCE receipt_seq CACHE 5", "SEQUENCE_CACHE_UNOBSERVABLE", {}),
@@ -169,3 +171,42 @@ def test_other_database_refused(cluster, backup):
         with pytest.raises(guard.Refused, match="DATABASE_IDENTITY"):
             guard.handoff(other.reader, other.inventory, 1, cluster.key, evidence, backup,
                           lambda fd: pytest.fail("restore entered"))
+
+
+def test_real_pg_dump_in_single_slot_and_checkpoint_refusal(cluster, tmp_path):
+    # Make the CONNECT fence persistent before measuring any WAL.
+    dname, login = sql.Identifier(cluster.db), sql.Identifier(cluster.role)
+    cluster.admin.execute(sql.SQL("REVOKE CONNECT ON DATABASE {} FROM PUBLIC").format(dname))
+    cluster.admin.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(dname, login))
+    cluster.admin.execute(sql.SQL("ALTER DATABASE {} CONNECTION LIMIT 1").format(dname))
+    cluster.gate(True)
+    before = guard.begin(cluster.reader, cluster.inventory, 1, cluster.key)
+    dump = tmp_path / "control-db.dump"
+    credentials = conninfo_to_dict(cluster.reader.info.dsn)
+    # libpq deliberately omits the password from connection.info.dsn.
+    credentials["password"] = cluster.reader.info.password
+    env = {**os.environ, **{"PG"+k.upper():v for k,v in credentials.items()
+                            if k in {"host","port","user","password","dbname"} and k != "dbname"},
+           "PGDATABASE":cluster.db}
+    cluster.reader.close()
+    subprocess.run(["pg_dump","--no-password","--format=custom","--file",str(dump)],
+                   env=env, check=True, timeout=45, capture_output=True)
+    with psycopg.connect(make_conninfo(**credentials), autocommit=True) as reader, dump.open("rb") as stream:
+        sealed = guard.seal(reader, cluster.inventory, 1, cluster.key, before, stream)
+        def custody(fd):
+            with pytest.raises(psycopg.OperationalError):
+                psycopg.connect(make_conninfo(**credentials))
+            return fd.read(5)
+        assert guard.handoff(reader, cluster.inventory, 1, cluster.key, sealed, stream, custody) == b"PGDMP"
+        # No fence toggles or catalog writes here. A committed insert/delete
+        # returns identical final rows but still advances WAL.
+        with psycopg.connect(cluster.dsn, autocommit=True) as supervisor:
+            supervisor.execute("INSERT INTO result VALUES(17,'shown','synthetic'); DELETE FROM result WHERE id=17")
+        with pytest.raises(guard.Refused, match="INTERVENING_WAL"):
+            guard.handoff(reader, cluster.inventory, 1, cluster.key, sealed, stream, lambda fd: pytest.fail())
+        # Start a fresh control solely to isolate CHECKPOINT from the ABA.
+        before_checkpoint = guard.begin(reader, cluster.inventory, 1, cluster.key)
+        checkpoint_seal = guard.seal(reader, cluster.inventory, 1, cluster.key, before_checkpoint, stream)
+        cluster.admin.execute("CHECKPOINT")
+        with pytest.raises(guard.Refused, match="INTERVENING_WAL"):
+            guard.handoff(reader, cluster.inventory, 1, cluster.key, checkpoint_seal, stream, lambda fd: pytest.fail())

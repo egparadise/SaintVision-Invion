@@ -1,11 +1,19 @@
 """Read-only, conservative pre-restore interlock for an exclusively fenced PostgreSQL primary.
 
-The supervisor opens a dedicated autocommit reader first. From a maintenance DB
-it disables connections to the target, drains every other target backend and
-retains exclusive administrative custody until offline/side-by-side restore.
-Keep that fence and reader across begin -> backup -> seal -> handoff. Reopening
-and closing the database writes WAL and can require a new backup. Unrelated WAL,
-checkpoints, standby promotion and restarts can also refuse a safe restoration.
+The supervisor owns all privileged/background writers and either disables all
+target connections after opening this reader, or configures CONNECTION LIMIT 1
+before the backup window, revokes PUBLIC CONNECT and grants only the restricted
+reader login CONNECT among ordinary logins. Use this same reader for pg_dump.
+In single-slot mode capture begin(), disconnect the
+reader, run an ordinary single-connection pg_dump, reconnect the reader, and
+seal(). A writer or checkpoint during the gap conservatively invalidates the
+whole backup. Exclude superusers, replication and other bypass connections
+throughout the maintenance window. At handoff the reader retains the last slot
+and the CONNECT ACL stays closed to writers even if the reader disconnects.
+The supervisor must abort on a lost reader, keep the ACL closed and take the
+server offline before releasing custody. Never change the gate during comparison.
+Never use this procedure to discard legitimate post-backup activity, including
+channel changes or heartbeats. A different recovery design is needed then.
 
 Supply an independently reviewed exact relation-to-category inventory and a
 private 32-byte authentication key from outside the database/backup. Keep the
@@ -32,7 +40,7 @@ CATEGORIES = {"work", "lease", "result", "approval", "evidence", "audit",
 # These exclusions have no independent application rows. Large objects and
 # foreign/unlogged storage cannot be certified by this implementation.
 EXCLUSIONS = {
-    "pg_catalog/information_schema": "server catalogs; cluster WAL independently guards intervening writes",
+    "bootstrap catalog relations": "built-in pg_catalog/information_schema OIDs below FirstNormalObjectId",
     "pg_toast": "values are read through their owning columns",
     "indexes, views, composite types": "derived storage, queries or type definitions",
     "partition parents": "inventoried, with physical rows counted at the leaf",
@@ -80,7 +88,10 @@ def backup_hash(stream):
             return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
         before = identity()
         stream.seek(0)
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        hasher = hashlib.sha256()
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            hasher.update(chunk)
+        digest = hasher.hexdigest()
         stream.seek(0)
         require(before == identity(), "BACKUP_CHANGED")
         return digest
@@ -89,20 +100,27 @@ def backup_hash(stream):
 
 
 def fence(conn):
+    conn.execute("SELECT pg_stat_clear_snapshot()")
     # Database-local client sessions include idle and idle-in-transaction
     # writers. A prepared transaction survives the disappearance of its client.
     row = conn.execute("""
-        SELECT NOT d.datallowconn AND NOT pg_is_in_recovery()
+        SELECT (NOT d.datallowconn OR (
+                   d.datconnlimit=1
+                   AND NOT EXISTS (SELECT FROM aclexplode(coalesce(d.datacl,acldefault('d',d.datdba))) x
+                                   WHERE x.grantee=0 AND x.privilege_type='CONNECT')
+                   AND NOT EXISTS (SELECT FROM pg_roles r WHERE r.rolcanlogin AND NOT r.rolsuper
+                                   AND r.rolname<>current_user AND has_database_privilege(r.oid,d.oid,'CONNECT'))
+               )) AND NOT pg_is_in_recovery()
            AND NOT EXISTS (SELECT FROM pg_stat_activity a WHERE a.datid=d.oid AND a.pid<>pg_backend_pid())
            AND NOT EXISTS (SELECT FROM pg_prepared_xacts WHERE database=current_database())
            AND NOT EXISTS (SELECT FROM pg_subscription WHERE subdbid=d.oid AND subenabled),
            d.oid, (pg_control_system()).system_identifier::text,
-           (pg_control_checkpoint()).timeline_id, pg_postmaster_start_time()::text,
-           pg_current_wal_insert_lsn()::text
+           (pg_control_checkpoint()).timeline_id, extract(epoch FROM pg_postmaster_start_time())::text,
+           pg_current_wal_insert_lsn()::text, d.datallowconn
         FROM pg_database d WHERE d.datname=current_database()
     """).fetchone()
     require(row and row[0], "DATABASE_NOT_FENCED")
-    return list(row[1:5]), row[5]
+    return list(row[1:5]), row[5], row[6]
 
 
 def rows(conn, relation, oid, key):
@@ -141,8 +159,8 @@ def sample(conn, inventory, generation, key):
             conn.execute("SET LOCAL row_security = off")
             conn.execute("SET LOCAL timezone = 'UTC'")
             conn.execute("SET LOCAL lock_timeout = '3s'")
-            db, wal = fence(conn)
-            require(not conn.execute("SELECT rolsuper FROM pg_roles WHERE rolname=current_user").fetchone()[0],
+            db, wal, open_slot = fence(conn)
+            require(not conn.execute("SELECT rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication FROM pg_roles WHERE rolname=current_user").fetchone()[0],
                     "DEDICATED_READER")
             require(not conn.execute("SELECT EXISTS (SELECT FROM pg_largeobject_metadata)").fetchone()[0],
                     "LARGE_OBJECT_STORAGE")
@@ -152,7 +170,9 @@ def sample(conn, inventory, generation, key):
                          ELSE has_table_privilege(c.oid,'INSERT,UPDATE,DELETE,TRUNCATE') END
                 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
                 WHERE c.relkind IN ('r','p','S','m','f')
-                  AND n.nspname NOT IN ('pg_catalog','information_schema','pg_toast')
+                  AND NOT (n.nspname IN ('pg_catalog','information_schema') AND c.oid<16384)
+                  AND NOT (n.nspname='pg_toast' AND EXISTS
+                           (SELECT FROM pg_class parent WHERE parent.reltoastrelid=c.oid))
                 ORDER BY n.nspname,c.relname
             """).fetchall()
             require(all("." not in ns and "." not in name for ns,name,*_ in rels), "RELATION_NAME")
@@ -172,7 +192,7 @@ def sample(conn, inventory, generation, key):
                 else:
                     contents = rows(conn, relation, oid, key)
                 tables[ns+"."+name] = [inventory[ns+"."+name], oid, kind, contents]
-            require(fence(conn) == (db, wal), "DURING_SCAN_CHANGE")
+            require(fence(conn) == (db, wal, open_slot), "DURING_SCAN_CHANGE")
         return dict(db=db, wal=wal, generation=generation, tables=tables)
     except psycopg.Error:
         # Includes row_security=off rejecting a filtered scan and missing grants.
@@ -223,4 +243,13 @@ def handoff(conn, inventory, generation, key, sealed, backup, enter_offline_rest
     body = authentic(key, b"sealed", sealed)
     require(hmac.compare_digest(body["backup"], backup_hash(backup)), "BACKUP_MISMATCH")
     compare(body["state"], sample(conn, inventory, generation, key))
+    try:
+        with conn.transaction():
+            conn.execute("SET TRANSACTION READ ONLY")
+            conn.execute("SET LOCAL search_path = pg_catalog")
+            identity, wal, slot_open = fence(conn)
+            require(identity == body["state"]["db"] and wal == body["state"]["wal"], "HANDOFF_CHANGED")
+            require(fence(conn) == (identity, wal, slot_open), "HANDOFF_CHANGED")
+    except psycopg.Error:
+        raise Refused("FENCE_LOST") from None
     return enter_offline_restore(backup)
