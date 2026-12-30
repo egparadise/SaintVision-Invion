@@ -145,7 +145,7 @@ def main(argv=None):
     # The transition adapter's older copy cannot validate finalized archives.
     program = secure(Path(__file__).resolve().with_name("lan_pilot.py"))
     require(digest(program.read_bytes()) ==
-            "eded0f862a865cf468eba5b7cdcfa730cab51e77f7f9b43993e922ee0a790c24",
+            "390e64eeab5f57615117095fc3dfae6b15de7d3258a25bc3f5afc90cff9ed295",
             "installed normal renewal pilot revision differs")
     import lan_pilot as pilot
     raw = secure(args.approval).read_bytes()
