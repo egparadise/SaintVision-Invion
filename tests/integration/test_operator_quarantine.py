@@ -1,6 +1,7 @@
 """Real operator approvals and channel ledger, synthetic devices only."""
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
+from uuid import uuid4
 from datetime import timezone
 
 import psycopg
@@ -9,7 +10,7 @@ from inv.errors import DomainError
 from inv.node_channels import NodeChannels, node_uri, provision_channel, revoke_channel
 from inv.tooling import NodePrincipal
 from pki_support import authority, issue
-from test_containment import operators
+from test_containment import operators, change
 from test_approvals import approval
 
 pytestmark = pytest.mark.postgres
@@ -42,6 +43,9 @@ def test_quarantine_order_and_admission(approval, revoked):
     if revoked:
         before = a.ops.get(requester, a.e.node)
         assert before["channelDisabled"] and "operatorQuarantineReceipt" not in before
+    from inv.operator_quarantine import evidence as check_channel
+    with a.e.db.transaction(a.e.tenant) as conn, pytest.raises(DomainError):
+        check_channel(conn, a.e.tenant, a.e.node, evidence, uuid4())
     prop = a.control_approvals.propose(requester,data,"request")
     assert prop["quarantine"] == evidence
     aid = prop["approvalId"]
@@ -77,9 +81,19 @@ def test_quarantine_order_and_admission(approval, revoked):
     with pytest.raises(DomainError):
         NodeChannels(a.e.db).snapshot(node)
     with psycopg.connect(a.e.owner) as conn:
-        with pytest.raises(psycopg.Error):
-            with conn.transaction():
-                conn.execute("UPDATE inv.nodes SET status='online' WHERE tenant_id=%s AND node_id=%s",
-                             (a.e.tenant,a.e.node))
+        for target in ("online", "offline", "draining"):
+            with pytest.raises(psycopg.Error):
+                with conn.transaction():
+                    conn.execute("UPDATE inv.nodes SET status=%s WHERE tenant_id=%s AND node_id=%s",
+                                 (target,a.e.tenant,a.e.node))
         assert conn.execute("SELECT count(*) FROM inv.containment_requests WHERE tenant_id=%s AND operation='quarantine'",
                             (a.e.tenant,)).fetchone() == (1,)
+    if not revoked:
+        # Fresh authenticated observations are supplied by the transport suite.
+        # Here exercise only the approved DB release path with a current snapshot.
+        with psycopg.connect(a.e.owner) as conn:
+            conn.execute("UPDATE inv.nodes SET heartbeat_at=clock_timestamp() WHERE tenant_id=%s AND node_id=%s",
+                         (a.e.tenant,a.e.node))
+            conn.execute("INSERT INTO inv.node_resource_snapshots(tenant_id,node_id,recovery_epoch,channel_version,snapshot) "
+                         "VALUES(%s,%s,%s,1,'{}')",(a.e.tenant,a.e.node,a.e.epoch))
+        assert change(a,"resume",1)["control"]["nodeStatus"] == "online"
