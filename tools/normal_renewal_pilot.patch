@@ -1,0 +1,456 @@
+--- a/lan_pilot.py
++++ b/lan_pilot.py
+@@ -1872,6 +1872,146 @@
+     _current_finalized_batch(path, state, batch, bundles, conn)
+     return archive_raw
+ 
++
++def _current_addition_predecessor(path, state, batch, bundles, conn, grant):
++    """Bind retirement/successor validation to fresh exact current public authority."""
++    now = datetime.now(timezone.utc)
++    if (
++        batch["tenantId"] != state["tenantId"]
++        or batch["recoveryEpoch"] != state["epoch"]
++        or sorted(bundles) != grant["before"]
++        or grant["after"] != sorted([*grant["before"], grant["added"]])
++        or sorted(node["nodeId"] for node in active_configured_nodes(state)) != grant["after"]
++        or batch["caBundleSHA256"] != state.get("caBundleSHA256")
++    ):
++        raise ValueError("Finalized batch identity, CA or membership differs")
++    ca_raw = worker_rotation._regular(path / "ca.pem")
++    if _rotation_digest(ca_raw) != batch["caBundleSHA256"]:
++        raise ValueError("Finalized batch pinned CA differs")
++    chain = worker_rotation._certificates(ca_raw)
++    if len(chain) != 2:
++        raise ValueError("Finalized batch issuing chain differs")
++    intermediate, root = chain
++    worker_rotation._verify_signature(root, intermediate)
++    worker_rotation._verify_signature(root, root)
++    if (
++        intermediate.issuer != root.subject
++        or root.issuer != root.subject
++        or not intermediate.extensions.get_extension_for_class(x509.BasicConstraints).value.ca
++        or intermediate.extensions.get_extension_for_class(x509.BasicConstraints).value.path_length
++        != 0
++        or not root.extensions.get_extension_for_class(x509.BasicConstraints).value.ca
++        or root.extensions.get_extension_for_class(x509.BasicConstraints).value.path_length != 1
++        or not intermediate.not_valid_before_utc <= now < intermediate.not_valid_after_utc
++        or not root.not_valid_before_utc <= now < root.not_valid_after_utc
++    ):
++        raise ValueError("Finalized batch issuing authority is invalid or expired")
++    shared = next(iter(bundles.values()))[2]["control-cert.pem"]
++    if worker_rotation._regular(path / "control-cert.pem") != shared:
++        raise ValueError("Finalized batch current Control Plane leaf differs")
++    control = x509.load_pem_x509_certificate(shared)
++    _validate_current_control_leaf(control, intermediate, state=state, now=now)
++    control_key = serialization.load_pem_private_key(
++        worker_rotation._regular(path / "control-key.pem"), password=None
++    )
++    if (
++        not isinstance(control_key, Ed25519PrivateKey)
++        or control_key.public_key().public_bytes_raw() != control.public_key().public_bytes_raw()
++    ):
++        raise ValueError("Finalized batch Control Plane key differs")
++    conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (state["tenantId"],))
++    for node_id in sorted(bundles):
++        _raw, proposal, files = bundles[node_id]
++        node = node_by_id(state, node_id)
++        if node.get("credentialRevoked") or proposal["nodeIP"] != node["nodeIP"]:
++            raise ValueError("Finalized batch Node address or credential differs")
++        if (
++            files["ca.pem"] != ca_raw
++            or worker_rotation._regular(node_certificate_path(path, state, node))
++            != files["node-cert.pem"]
++            or worker_rotation._regular(node_policy_path(path, state, node))
++            != files["peer-policy-final.json"]
++        ):
++            raise ValueError("Finalized batch current Node leaf or final policy differs")
++        certificate = worker_rotation._leaf(
++            files["node-cert.pem"],
++            intermediate=intermediate,
++            uri=node_uri(NodePrincipal(state["tenantId"], node_id), state["epoch"]),
++            usage=ExtendedKeyUsageOID.SERVER_AUTH,
++            now=now,
++            address=node["nodeIP"],
++        )
++        worker_rotation._policy(
++            files["peer-policy-final.json"],
++            manifest=proposal,
++            fingerprints=[batch["nextControlCertificateSHA256"]],
++            expires=proposal["certificateNotAfter"],
++        )
++        row = _channel_row(conn, state, node, lock=True)
++        if tuple(row) != (
++            proposal["targetChannelVersion"],
++            proposal["nextNodeCertificateSHA256"],
++            certificate.not_valid_after_utc,
++            True,
++            f'https://{node["nodeIP"]}:{node["nodePort"]}',
++        ):
++            raise ValueError("Finalized batch current channel generation differs")
++    return control_key
++
++def _verify_addition_archive(path, state, journal, batch_raw, batch, bundles, conn, grant):
++    archive_path = _batch_archive_path(path, batch)
++    archive_raw = worker_rotation._history_bytes(archive_path, limit=1024 * 1024)
++    temporary = archive_path.with_name(archive_path.name + ".next")
++    if (temporary.exists() or temporary.is_symlink()) and worker_rotation._history_bytes(
++        temporary, limit=1024 * 1024
++    ) != archive_raw:
++        raise ValueError("Finalized batch archive staging collision")
++    archive = json.loads(archive_raw)
++    if (
++        not isinstance(archive, dict)
++        or set(archive)
++        != {
++            "schemaVersion",
++            "journalRaw",
++            "terminalJournalRaw",
++            "batchManifest",
++            "nodeFinalizations",
++            "controlSignature",
++        }
++        or archive["schemaVersion"] != ("saintvision-lan-finalized-batch:3" if batch["schemaVersion"] == peer_phase.BATCH_SCHEMA else "saintvision-lan-finalized-batch:1")
++    ):
++        raise ValueError("Finalized batch archive shape differs")
++    switched = json.loads(archive["journalRaw"])
++    terminal = json.loads(archive["terminalJournalRaw"])
++    if (
++        archive_raw != _canonical_json(archive)
++        or archive["terminalJournalRaw"].encode("utf-8")
++        != worker_rotation._regular(_batch_journal_path(path))
++        or archive["batchManifest"].encode("utf-8") != batch_raw
++        or switched.get("phase") != "switched"
++        or terminal != {**switched, "phase": "finalized"}
++        or journal != terminal
++        or set(switched) != BATCH_JOURNAL_KEYS
++        or set(switched["stagedNodeIds"]) != set(bundles)
++        or set(archive["nodeFinalizations"]) != set(bundles)
++    ):
++        raise ValueError("Finalized batch archive journal or member bindings differ")
++    _assert_batch_journal(
++        terminal, manifest_raw=batch_raw, manifest=batch, bundle=Path(terminal["bundlePath"])
++    )
++    for node_id, (raw, _proposal, files) in bundles.items():
++        worker_rotation.verify_finalized_attestation(
++            json.loads(archive["nodeFinalizations"][node_id]), raw, files
++        )
++    body = {key: value for key, value in archive.items() if key != "controlSignature"}
++    signature = archive["controlSignature"]
++    if not isinstance(signature, str) or not re.fullmatch(r"[a-f0-9]{128}", signature):
++        raise ValueError("Finalized batch archive signature differs")
++    x509.load_pem_x509_certificate(
++        next(iter(bundles.values()))[2]["control-cert.pem"]
++    ).public_key().verify(bytes.fromhex(signature), _canonical_json(body))
++    _current_addition_predecessor(path, state, batch, bundles, conn, grant)
++    return archive_raw
+ 
+ def _finalized_predecessor(path, state, journal, *, candidate=None):
+     if journal.get("phase") != "finalized":
+@@ -2994,12 +3134,275 @@
+     )
+ 
+ 
++def _validate_bridge_candidate(path,state,old,old_bundles,candidate,grant,kind,conn):
++    expected = grant["after"] if kind=="membership" else sorted(r["id"] for r in grant["nodes"].values())
++    _raw, new, new_bundles = candidate
++    if (
++        new["schemaVersion"] not in {BATCH_ROTATION_SCHEMA, peer_phase.BATCH_SCHEMA}
++        or new["batchId"] == old["batchId"]
++        or sorted(new_bundles) != expected
++        or any(new[key] != old[key] for key in ("tenantId", "recoveryEpoch", "caBundleSHA256"))
++        or new["currentControlCertificateSHA256"] != old["nextControlCertificateSHA256"]
++        or worker_rotation._utc(new["createdAt"]) <= worker_rotation._utc(old["createdAt"])
++        or _batch_archive_path(path, new).exists()
++        or _batch_archive_path(path, new).is_symlink()
++    ):
++        raise ValueError("Normal batch successor differs from finalized predecessor")
++    for node_id in new_bundles:
++        next_proposal = new_bundles[node_id][1]
++        if node_id in old_bundles:
++            previous, old_files = old_bundles[node_id][1:]
++        else:
++            if kind != "membership" or node_id != grant["added"]:
++                raise ValueError("unexpected successor member")
++            member = node_by_id(state,node_id)
++            channel = _channel_row(conn,state,member,lock=True)
++            raw = worker_rotation._regular(node_certificate_path(path,state,member))
++            if channel[0:2] != (1,grant["certificate"]) or fingerprint(x509.load_pem_x509_certificate(raw)) != grant["certificate"]:
++                raise ValueError("initial member channel differs")
++            previous = {"targetChannelVersion":1, "nextNodeCertificateSHA256":grant["certificate"]}
++            old_files = {"node-cert.pem":raw, "peer-policy-final.json":worker_rotation._regular(node_policy_path(path,state,member)),
++                         "control-cert.pem":worker_rotation._regular(path/"control-cert.pem"), "ca.pem":worker_rotation._regular(path/"ca.pem")}
++        if (
++            next_proposal["currentChannelVersion"] != previous["targetChannelVersion"]
++            or next_proposal["currentNodeCertificateSHA256"]
++            != previous["nextNodeCertificateSHA256"]
++        ):
++            raise ValueError("Normal batch successor channel differs")
++        files = new_bundles[node_id][2]
++        if new["schemaVersion"] == peer_phase.BATCH_SCHEMA:
++            prior_policy = peer_phase.strict(old_files["peer-policy-final.json"])
++            if (next_proposal["currentPeerPolicyVersion"] != prior_policy["version"]
++                    or next_proposal["currentPeerPolicySHA256"] != peer_phase.digest(old_files["peer-policy-final.json"])
++                    or files["previous-peer-policy.json"] != old_files["peer-policy-final.json"]
++                    or files["previous-node-cert.pem"] != old_files["node-cert.pem"]):
++                raise ValueError("Batch :1/:3 successor peer generation differs")
++        now = datetime.now(timezone.utc)
++        if files["ca.pem"] != old_files["ca.pem"] or not worker_rotation._utc(
++            new["createdAt"]
++        ) <= now < worker_rotation._utc(new["overlapExpiresAt"]) < worker_rotation._utc(
++            new["certificateNotAfter"]
++        ):
++            raise ValueError("Normal batch successor authority or overlap differs")
++        intermediate = worker_rotation._certificates(files["ca.pem"])[0]
++        certificate = worker_rotation._leaf(
++            files["node-cert.pem"],
++            intermediate=intermediate,
++            uri=node_uri(NodePrincipal(state["tenantId"], node_id), state["epoch"]),
++            usage=ExtendedKeyUsageOID.SERVER_AUTH,
++            now=now,
++            address=next_proposal["nodeIP"],
++        )
++        control = x509.load_pem_x509_certificate(files["control-cert.pem"])
++        _validate_current_control_leaf(control, intermediate, state=state, now=now)
++        if (
++            certificate.public_key().public_bytes_raw()
++            != x509.load_pem_x509_certificate(old_files["node-cert.pem"])
++            .public_key()
++            .public_bytes_raw()
++            or control.public_key().public_bytes_raw()
++            != x509.load_pem_x509_certificate(old_files["control-cert.pem"])
++            .public_key()
++            .public_bytes_raw()
++            or worker_rotation._utc(new["certificateNotAfter"])
++            != min(certificate.not_valid_after_utc, control.not_valid_after_utc)
++        ):
++            raise ValueError("Normal batch successor key or certificate lifetime differs")
++        worker_rotation._policy(
++            files["peer-policy-overlap.json"],
++            manifest=next_proposal,
++            fingerprints=[
++                new["currentControlCertificateSHA256"],
++                new["nextControlCertificateSHA256"],
++            ],
++            expires=new["overlapExpiresAt"],
++        )
++        worker_rotation._policy(
++            files["peer-policy-final.json"],
++            manifest=next_proposal,
++            fingerprints=[new["nextControlCertificateSHA256"]],
++            expires=new["certificateNotAfter"],
++        )
++
++def prepare_authorized_batch(args):
++    from node_batch_bridge import predecessor, prepare_receipt, finish
++    pilot = sys.modules[__name__]
++    """Issue one shared next CP leaf and exact per-Node public bundles."""
++    path, state = args.state, load(args.state)
++    active = sorted(active_configured_nodes(state), key=lambda item: item["nodeId"])
++    if len(active) < 2:
++        raise ValueError("A leaf rotation batch requires at least two active Nodes")
++    from node_work_preflight import before_regular_batch
++    before_regular_batch(state, [node["nodeId"] for node in active])
++    csrs = {}
++    for csr_path in args.csr:
++        raw = csr_path.read_bytes()
++        node = node_from_csr(state, raw)
++        if node["nodeId"] in csrs:
++            raise ValueError("Each active Node CSR must be supplied exactly once")
++        csrs[node["nodeId"]] = csr_path
++    if set(csrs) != {node["nodeId"] for node in active}:
++        raise ValueError("The rotation batch must include every active Node")
++    output = args.output.resolve()
++    with exclusive_file(path / "leaf-rotation.lock"):
++        # Every selected member must prove its actual floor matches CP-recorded
++        # exact bytes BEFORE any child bundle/publication/journal/CAS mutation.
++        observation_dir = getattr(args, "peer_floor_observations", None)
++        nonce = getattr(args, "peer_floor_nonce", None)
++        if observation_dir is None or not isinstance(nonce, str) or not peer_phase.HEX.fullmatch(nonce):
++            raise ValueError("Normal :3 batch requires all actual signed floor files and independent nonce")
++        observation_dir = Path(observation_dir)
++        if observation_dir.is_symlink() or not observation_dir.is_dir():
++            raise ValueError("Actual floor observation directory is unsafe")
++        if {p.name for p in observation_dir.iterdir()} != {node["nodeId"] + ".json" for node in active}:
++            raise ValueError("Actual floor observation cohort differs")
++        floor_observations = {node["nodeId"]: peer_phase.strict(worker_rotation._regular(observation_dir / (node["nodeId"] + ".json"))) for node in active}
++        preflight_now = datetime.now(timezone.utc)
++        with psycopg.connect(state["adminDSN"]) as conn:
++            conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (state["tenantId"],))
++            for node in active:
++                _plain_cp_floor(path, state, node, _channel_row(conn, state, node), floor_observations[node["nodeId"]], nonce, preflight_now)
++        journal = _load_batch_journal(path)
++        if not journal:
++            raise ValueError("a prior signed batch journal is required")
++        if output.exists():
++            raw, manifest, bundles = _batch_material(output)
++            if set(bundles) != set(csrs):
++                raise ValueError("Existing rotation batch is not an exact active-Node retry")
++            for node_id, csr_path in csrs.items():
++                public = csr_public_key(csr_path.read_bytes(), node_id)
++                next_node = x509.load_pem_x509_certificate(bundles[node_id][2]["node-cert.pem"])
++                if public.public_bytes_raw() != next_node.public_key().public_bytes_raw():
++                    raise ValueError("Existing rotation batch CSR binding differs")
++            if journal["batchId"] != manifest["batchId"]:
++                prepare_receipt(pilot,args,path,state,journal,output)
++                journal = _write_batch_journal(path,manifest_raw=raw,manifest=manifest,bundle=output,phase="prepared",staged=[])
++            finish(pilot,args,path,state,output)
++            print(
++                json.dumps(
++                    {
++                        "prepared": True,
++                        "idempotentReplay": True,
++                        "batchId": manifest["batchId"],
++                        "nodeCount": len(bundles),
++                        "batchDigest": journal["batchDigest"],
++                        "privateKeyTransferred": False,
++                    }
++                )
++            )
++            return
++        if journal:
++            predecessor(pilot,args,path,state,journal)
++        batch_id = uuid4().hex
++        batch_now = datetime.now(timezone.utc)
++        temporary = output.with_name(output.name + ".next")
++        temporary.mkdir(parents=True, exist_ok=False)
++        shared_control_raw = None
++        rows = []
++        try:
++            for node in active:
++                node_output = temporary / "nodes" / node["nodeId"]
++                child = argparse.Namespace(
++                    state=path,
++                    csr=csrs[node["nodeId"]],
++                    output=node_output,
++                    ca_key=args.ca_key,
++                    ca_key_password_file=args.ca_key_password_file,
++                    ca_chain=args.ca_chain,
++                    revocations=args.revocations,
++                    safety_window_hours=args.safety_window_hours,
++                    overlap_seconds=args.overlap_seconds,
++                    leaf_valid_seconds=args.leaf_valid_seconds,
++                    _batch_mode=True,
++                    _batch_lock_held=True,
++                    _batch_rotation_id=batch_id,
++                    _batch_next_control_raw=shared_control_raw,
++                    _batch_now=batch_now,
++                    _quiet=True,
++                    _peer_floor_observation=floor_observations[node["nodeId"]],
++                    peer_floor_nonce=nonce,
++                )
++                prepare_leaf_rotation(child)
++                proposal_raw, proposal, files = _rotation_material(node_output)
++                if shared_control_raw is None:
++                    shared_control_raw = files["control-cert.pem"]
++                rows.append(
++                    {
++                        "nodeId": node["nodeId"],
++                        "bundlePath": f"nodes/{node['nodeId']}",
++                        "proposalDigest": _rotation_digest(proposal_raw),
++                        "currentChannelVersion": proposal["currentChannelVersion"],
++                        "targetChannelVersion": proposal["targetChannelVersion"],
++                        "nextNodeCertificateSHA256": proposal["nextNodeCertificateSHA256"],
++                        **peer_phase.binding(proposal),
++                    }
++                )
++            proposals = [_rotation_material(temporary / row["bundlePath"])[1] for row in rows]
++            common = {
++                "overlapExpiresAt": {item["overlapExpiresAt"] for item in proposals},
++                "certificateNotAfter": {item["certificateNotAfter"] for item in proposals},
++                "currentControlCertificateSHA256": {
++                    item["currentControlCertificateSHA256"] for item in proposals
++                },
++                "nextControlCertificateSHA256": {
++                    item["nextControlCertificateSHA256"] for item in proposals
++                },
++                "caBundleSHA256": {item["caBundleSHA256"] for item in proposals},
++            }
++            if any(len(values) != 1 for values in common.values()):
++                raise ValueError("Leaf rotation batch shared authority differs across Nodes")
++            manifest = {
++                "schemaVersion": peer_phase.BATCH_SCHEMA,
++                "batchId": batch_id,
++                "tenantId": state["tenantId"],
++                "recoveryEpoch": state["epoch"],
++                "createdAt": min(item["createdAt"] for item in proposals),
++                **{key: next(iter(values)) for key, values in common.items()},
++                "nodes": rows,
++            }
++            manifest_raw = _canonical_json(manifest)
++            atomic_write(temporary / "batch.json", manifest_raw)
++            if journal:
++                predecessor(pilot,args,path,state,journal, candidate=_batch_material(temporary))
++            output.parent.mkdir(parents=True, exist_ok=True)
++            os.replace(temporary, output)
++            getattr(args, "_kill", lambda _point: None)("after-batch-publication")
++            prepare_receipt(pilot,args,path,state,journal,output)
++            journal = _write_batch_journal(
++                path,
++                manifest_raw=manifest_raw,
++                manifest=manifest,
++                bundle=output,
++                phase="prepared",
++                staged=[],
++            )
++            finish(pilot,args,path,state,output)
++        finally:
++            if temporary.exists():
++                shutil.rmtree(temporary)
++    print(
++        json.dumps(
++            {
++                "prepared": True,
++                "idempotentReplay": False,
++                "batchId": batch_id,
++                "nodeCount": len(rows),
++                "batchDigest": journal["batchDigest"],
++                "privateKeyTransferred": False,
++            }
++        )
++    )
++
++
++
+ def prepare_leaf_rotation_batch(args):
+     """Issue one shared next CP leaf and exact per-Node public bundles."""
+     path, state = args.state, load(args.state)
+     active = sorted(active_configured_nodes(state), key=lambda item: item["nodeId"])
+     if len(active) < 2:
+         raise ValueError("A leaf rotation batch requires at least two active Nodes")
++    from node_work_preflight import before_regular_batch
++    before_regular_batch(state, [node["nodeId"] for node in active])
+     csrs = {}
+     for csr_path in args.csr:
+         raw = csr_path.read_bytes()
+@@ -4182,6 +4585,30 @@
+     )
+     p.add_argument("--leaf-valid-seconds", type=int, choices=range(60, 518401), default=518400)
+     p = commands.add_parser(
++        "prepare-authorized-batch",
++        help="Issue one shared Control Plane leaf and exact bundles for every active Node",
++    )
++    p.add_argument("--peer-floor-observations", type=Path, required=True, help="Exact active-Node observation directory")
++    p.add_argument("--peer-floor-nonce", required=True)
++    p.add_argument("--csr", type=Path, action="append", required=True)
++    p.add_argument("--output", type=Path, required=True)
++    p.add_argument("--ca-key", type=Path, required=True)
++    p.add_argument("--ca-key-password-file", type=Path, required=True)
++    p.add_argument("--ca-chain", type=Path, required=True)
++    p.add_argument("--revocations", type=Path, required=True)
++    p.add_argument("--safety-window-hours", type=int, choices=range(1, 169), default=48)
++    p.add_argument(
++        "--overlap-seconds",
++        type=int,
++        choices=range(600, MAXIMUM_OVERLAP_SECONDS + 1),
++        default=DEFAULT_ROTATION_OVERLAP_SECONDS,
++    )
++    p.add_argument("--leaf-valid-seconds", type=int, choices=range(60, 518401), default=518400)
++    p.add_argument("--bridge-kind", choices=("closure","membership"), required=True)
++    p.add_argument("--authorization",type=Path,required=True)
++    p.add_argument("--authorization-signature",type=Path,required=True)
++    p.add_argument("--resume",action="store_true")
++    p = commands.add_parser(
+         "prepare-leaf-rotation-recovery-batch",
+         help="Supersede one expired partial batch with a fresh exact all-Node batch",
+     )

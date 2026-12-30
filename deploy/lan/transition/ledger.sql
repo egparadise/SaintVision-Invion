@@ -46,3 +46,31 @@ CREATE TABLE sv_transition.membership_additions (
     UNIQUE (tenant, epoch, previous_archive),
     UNIQUE (tenant, epoch, added_node)
 );
+
+CREATE TABLE sv_transition.transition_closures (
+    operation uuid PRIMARY KEY REFERENCES sv_transition.operations,
+    nonce text UNIQUE NOT NULL CHECK (nonce ~ '^[0-9a-f]{64}$'),
+    archive bytea,
+    digest text UNIQUE CHECK (digest ~ '^[0-9a-f]{64}$'),
+    CHECK ((archive IS NULL) = (digest IS NULL))
+);
+
+-- Written only by the verifier after checking the signed closing evidence for this node.
+CREATE TABLE sv_transition.closed_node_steps (
+    operation uuid NOT NULL REFERENCES sv_transition.operations,
+    node_id text NOT NULL,
+    certificate_sha256 text NOT NULL CHECK (certificate_sha256 ~ '^[0-9a-f]{64}$'),
+    channel_version bigint NOT NULL CHECK (channel_version > 0),
+    evidence_digest text NOT NULL CHECK (evidence_digest ~ '^[0-9a-f]{64}$'),
+    PRIMARY KEY (operation,node_id)
+);
+CREATE TABLE sv_transition.successor_batches (
+    kind text NOT NULL CHECK (kind IN ('closure','membership')),
+    authority_id uuid NOT NULL,
+    grant_digest text NOT NULL CHECK (grant_digest ~ '^[0-9a-f]{64}$'),
+    prior_digest text NOT NULL CHECK (prior_digest ~ '^[0-9a-f]{64}$'),
+    candidate_digest text NOT NULL UNIQUE CHECK (candidate_digest ~ '^[0-9a-f]{64}$'),
+    phase text NOT NULL CHECK (phase IN ('prepared','accepted')),
+    node_evidence bytea,
+    PRIMARY KEY(kind,authority_id)
+);

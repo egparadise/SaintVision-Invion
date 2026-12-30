@@ -127,6 +127,24 @@ def verify_baseline(conn, doc, state, files, bundles):
                     (doc["tenant"],identity,doc["epoch"]), "local preimage differs")
 
 
+def check_idle_nodes(conn, doc):
+    """At admission, check the three targets in the product scheduler's node-lock order."""
+    identities = {item["id"]: item for item in doc["nodes"].values()}
+    nodes = sorted(identities)
+    for node in nodes:
+        row = conn.execute(
+            "SELECT n.recovery_epoch::text,n.status,c.certificate_not_after <= clock_timestamp(),"
+            "c.certificate_sha256,c.version FROM inv.nodes n JOIN inv.node_channels c USING(tenant_id,node_id) "
+            "WHERE n.tenant_id=%s AND n.node_id=%s AND c.recovery_epoch=n.recovery_epoch FOR UPDATE OF n,c",
+            (doc["tenant"],node)).fetchone()
+        prior = identities[node]
+        require(row and row == (doc["epoch"], "offline", True, prior["before"], prior["nextVersion"]-1),
+                "initial node is not offline with its approved expired channel")
+    from node_work_preflight import check_pending_work
+    check_pending_work(conn, doc["tenant"], nodes)
+
+
+
 def enroll_reserved(conn, args, doc, issuer, state):
     row = doc["enrollments"][args.slot]
     require(row["csr"] is not None and row["leaf"] is not None, "enrollment awaits a signed credential binding")
@@ -154,6 +172,27 @@ def enroll_reserved(conn, args, doc, issuer, state):
                                 expected_version=0)
     data = cert.public_bytes(serialization.Encoding.PEM) + issuer.public_bytes(serialization.Encoding.PEM)
     return data
+
+
+def enroll_claimed(conn, args, doc, issuer, state):
+    """Coordinate this enrollment with its separate signed change of normal membership."""
+    from node_membership_approval import advance, verify
+    raw = secure(args.membership).read_bytes()
+    grant = verify(raw, secure(args.membership_signature).read_bytes(), TRUST)
+    approved = doc["enrollments"][args.slot]
+    require((grant["tenant"],grant["epoch"],grant["added"],grant["certificate"]) ==
+            (doc["tenant"],doc["epoch"],approved["id"],approved["leaf"]), "enrollment membership binding differs")
+    row = conn.execute("SELECT grant_digest,phase FROM sv_transition.membership_additions WHERE grant_id=%s "
+                       "FOR UPDATE",(grant["id"],)).fetchone()
+    require(row and row[0]==digest(raw) and row[1] in ("claimed","enrolled"),
+            "matching claimed membership receipt required")
+    conn.execute("LOCK TABLE inv.nodes IN SHARE ROW EXCLUSIVE MODE")
+    actual = sorted(r[0] for r in conn.execute("SELECT node_id FROM inv.nodes WHERE tenant_id=%s",(doc["tenant"],)))
+    require(actual == grant["before" if row[1]=="claimed" else "after"], "membership differs before enrollment")
+    leaf = enroll_reserved(conn, args, doc, issuer, state)
+    if row[1] == "claimed":
+        advance(conn,grant,"claimed","enrolled")
+    return leaf
 
 
 def publish_reserved(args,doc,data):
@@ -230,7 +269,7 @@ def verify_switched_approval(conn, doc, state, state_dir, files, old_ca, operato
 
 
 def execute(args):
-    public = secure(TRUST/"operator.pub")
+    secure(TRUST/"operator.pub")
     pin = secure(TRUST/"operator.spki-sha256").read_text("ascii").strip()
     login_ca = secure(TRUST/"login-ca.pem").read_bytes()
     raw = secure(args.approval).read_bytes()
@@ -245,7 +284,23 @@ def execute(args):
                                         TRUST/"device-views"),sort_keys=True))
         return
     signature = secure(args.signature).read_bytes()
-    doc = read_approval(raw,signature,trust=public.parent)
+    doc = read_approval(raw,signature,trust=TRUST)
+    from node_workspace_profile_digest import check_installed
+
+    baseline = check_installed(TRUST, doc["tenant"], doc["epoch"], protect=secure)
+
+    def verify_profile():
+        current = check_installed(TRUST, doc["tenant"], doc["epoch"], protect=secure)
+        require(current == baseline, "CP workspace profile changed during command; stop transition")
+        return current
+
+    try:
+        return _execute_authorized(args, doc, raw, signature, pin, login_ca, verify_profile)
+    finally:
+        verify_profile()
+
+
+def _execute_authorized(args, doc, raw, signature, pin, login_ca, verify_profile):
     for role, expected in doc["executables"].items():
         executable = secure(TRUST/"executables"/role)
         with executable.open("rb") as image:
@@ -262,6 +317,21 @@ def execute(args):
     require(digest(batch_raw)==doc["batch"],"supplied batch differs from signed digest")
     files = inventory(args.state,state)
     with psycopg.connect(state["adminDSN"],autocommit=True) as conn:
+        from node_writer_window import check_window
+        spec_path = TRUST / "writer-windows" / doc["tenant"] / doc["epoch"] / "stopped.json"
+        with secure(spec_path).open("rb") as stream:
+            evidence = stream.read(65537)
+        require(len(evidence) <= 65536, "oversized writer maintenance evidence")
+        from node_transition_approval import unique
+        window = json.loads(evidence, object_pairs_hook=unique)
+        from node_work_preflight import before_regular_batch
+        cohort = sorted(row["id"] for role in ("nodes", "enrollments") for row in doc[role].values())
+
+        def check_before_write():
+            check_window(conn, window)
+            before_regular_batch(state, cohort)
+            return verify_profile()
+        check_before_write()
         conn.execute("SET lock_timeout = '5s'")
         # Keep the scope fenced across the enrollment DB commit and file delivery.
         # PostgreSQL releases this session lock on connection loss, including a crash.
@@ -271,6 +341,7 @@ def execute(args):
         state = pilot.load(args.state)
         require((state["tenantId"],state["epoch"])==(doc["tenant"],doc["epoch"]), "scope differs")
         files = inventory(args.state,state)
+        check_before_write()
         if args.action == "supersede":
             require("succession" in doc, "new signed succession required")
             previous_id = doc["succession"]["operation"]
@@ -281,12 +352,14 @@ def execute(args):
                     transfer(conn,doc,raw,state,inventory(args.state,state),TRUST/"device-views")
                     previous = conn.execute("SELECT public_files FROM sv_transition.preimages WHERE operation=%s",
                                             (doc["operation"],)).fetchone()[0]
+                    require(previous.get("workspaceProfile") == verify_profile(), "CP profile differs from original transition")
                     if doc["succession"]["checkpoint"]["phase"]=="switched":
                         verify_switched_approval(conn,doc,state,args.state,files,base64.b64decode(previous["ca"]),pin,login_ca)
                     else:
                         check_material(doc,batch_raw,batch,bundles,base64.b64decode(previous["ca"]),
                                    (args.state/"signer.pub").read_bytes(),pin,login_ca)
-                    read_approval(raw,signature,trust=public.parent)
+                    read_approval(raw,signature,trust=TRUST)
+                    check_before_write()
             return
         with operation(conn,doc,raw,resume=args.action!="begin") as phase:
             conn.execute("SELECT set_config('inv.tenant_id',%s,true)",(doc["tenant"],))
@@ -295,9 +368,11 @@ def execute(args):
                     "reservation guard unavailable")
             if args.action=="begin":
                 previous = snapshot(files)
+                previous["workspaceProfile"] = check_before_write()
             else:
                 previous = conn.execute("SELECT public_files FROM sv_transition.preimages WHERE operation=%s",
                                         (doc["operation"],)).fetchone()[0]
+            require(previous.get("workspaceProfile") == verify_profile(), "CP profile differs from original transition")
             late = phase=="switched" and doc.get("succession",{}).get("checkpoint",{}).get("phase")=="switched"
             if late and args.action in ("enroll","complete"):
                 issuer = verify_switched_approval(conn,doc,state,args.state,files,base64.b64decode(previous["ca"]),pin,login_ca)
@@ -306,6 +381,8 @@ def execute(args):
                                     (args.state/"signer.pub").read_bytes(),pin,login_ca)
             if args.action=="begin":
                 verify_baseline(conn,doc,state,files,bundles)
+                check_idle_nodes(conn,doc)
+                check_before_write()
                 reserve(conn,doc)
                 conn.execute("INSERT INTO sv_transition.preimages VALUES(%s,%s)",(doc["operation"],Jsonb(previous)))
                 return
@@ -346,9 +423,11 @@ def execute(args):
                     if phase=="switched":
                         require(len(staged)==3,"switched channels differ")
                         status="switched"
+                    check_before_write()
                     pilot._write_batch_journal(args.state,manifest_raw=batch_raw,manifest=batch,bundle=bundle,
                                                phase=status,staged=staged)
                 if status=="staged":
+                    check_before_write()
                     conn.execute("UPDATE sv_transition.operations SET phase='staged' WHERE operation=%s",(doc["operation"],))
                 return
             if args.action=="prepare":
@@ -358,8 +437,10 @@ def execute(args):
                     if journal and journal["batchDigest"]==doc["batch"]:
                         pilot._assert_batch_journal(journal,manifest_raw=batch_raw,manifest=batch,bundle=bundle)
                         return
-                    require(snapshot(files)==previous, "old files shifted since claim")
+                    require(dict(snapshot(files), workspaceProfile=verify_profile()) == previous,
+                            "old files or workspace profile shifted since claim")
                     verify_baseline(conn,doc,state,files,bundles)
+                    check_before_write()
                     pilot._write_batch_journal(args.state,manifest_raw=batch_raw,manifest=batch,bundle=bundle,
                                                phase="prepared",staged=[])
                 return
@@ -387,6 +468,7 @@ def execute(args):
                             f'https://{node["nodeIP"]}:{node["nodePort"]}',proposal["nextNodeCertificateSHA256"])
                 pilot.atomic_write(receipt_path,receipt)
                 with installed_lock(doc["operation"]):
+                    check_before_write()
                     pilot.stage_leaf_rotation_batch(SimpleNamespace(**shared,node_receipt=receipt_path))
                 if pilot._load_batch_journal(args.state)["phase"]=="staged":
                     phase="staged"
@@ -394,6 +476,7 @@ def execute(args):
                 require(phase in ("staged","switched") and args.output, "all nodes must stage first")
                 require(digest(files["ca"].read_bytes()) in (doc["oldChain"],doc["newChain"]), "CA changed")
                 with installed_lock(doc["operation"]):
+                    check_before_write()
                     pilot.commit_leaf_rotation_batch(SimpleNamespace(**shared,output=args.output))
                 pilot.atomic_write(files["ca"],next(iter(bundles.values()))[2]["ca.pem"])
                 state["caBundleSHA256"]=doc["newChain"]
@@ -402,7 +485,21 @@ def execute(args):
             elif args.action=="enroll":
                 require(phase=="switched" and args.slot and args.csr and args.leaf and args.output,
                         "initial enrollment requires switched trust, CSR, leaf and delivery path")
-                delivery=enroll_reserved(conn,args,doc,issuer,state)
+                check_before_write()
+                if getattr(args,"membership",None) is not None:
+                    require(args.membership_signature, "missing signed membership proof")
+                    delivery=enroll_claimed(conn,args,doc,issuer,state)
+                else:
+                    # A legacy R3-only scope can enroll under its original signed plan.
+                    # As soon as the ordinary pilot enters closure, require both authorities,
+                    # including after a succession changes the active operation identifier.
+                    coordinated = conn.execute(
+                        "SELECT EXISTS (SELECT FROM sv_transition.membership_additions WHERE tenant=%s AND epoch=%s) "
+                        "OR EXISTS (SELECT FROM sv_transition.transition_closures c "
+                        "JOIN sv_transition.operations o USING(operation) WHERE o.scope=%s)",
+                        (doc["tenant"], doc["epoch"], scope)).fetchone()
+                    require(coordinated == (False,), "signed membership proof required for this cohort")
+                    delivery=enroll_reserved(conn,args,doc,issuer,state)
             elif args.action=="complete":
                 require(phase=="switched" and digest(files["ca"].read_bytes())==doc["newChain"],"trust switch incomplete")
                 expected = {r["id"]:(r["nextVersion"],r["after"]) for r in doc["nodes"].values()}
@@ -421,9 +518,12 @@ def execute(args):
                             (version,pin,doc["epoch"],True),"channel postimage differs")
                     verify_peer(client,doc,node_id,version,result[0],pin)
                 phase="complete"
+            check_before_write()
             conn.execute("UPDATE sv_transition.operations SET phase=%s WHERE operation=%s",(phase,doc["operation"]))
         if args.action=="enroll":
+            check_before_write()
             publish_reserved(args,doc,delivery)
+            check_before_write()
 
 
 
@@ -434,7 +534,7 @@ def main():
     parser.add_argument("action",choices=["checkpoint","supersede","adopt-batch","begin","prepare","stage","commit","enroll","complete"])
     for name in ("state","bundle","approval","signature"):
         parser.add_argument("--"+name,type=Path,required=True)
-    for name in ("node-receipt","csr","leaf","output"):
+    for name in ("node-receipt","csr","leaf","output","membership","membership-signature"):
         parser.add_argument("--"+name,type=Path)
     parser.add_argument("--predecessor")
     parser.add_argument("--slot",choices=["node1","node5"])

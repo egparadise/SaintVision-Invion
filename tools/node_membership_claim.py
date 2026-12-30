@@ -2,7 +2,21 @@
 from pathlib import Path
 
 from node_membership_approval import bind, claim, verify
-from node_transition_approval import require
+from node_transition_approval import digest, require
+
+
+def resumed_membership(grant, raw, receipt, registered, archived, resume):
+    """The enrollment receipt commits atomically with the one new database membership."""
+    if resume:
+        require(receipt and receipt[0] == digest(raw) and receipt[1] in ("claimed", "enrolled"),
+                "no matching incomplete membership receipt")
+    else:
+        require(receipt is None, "membership authorization already consumed")
+    enrolled = resume and receipt[1] == "enrolled"
+    expected = grant["after"] if enrolled else grant["before"]
+    require(registered == expected and archived == grant["before"],
+            "registered membership differs from signed handover")
+    return enrolled
 
 
 def claim_finalized_addition(pilot, conn, path, raw, signature, trust, *, resume=False):
@@ -16,14 +30,29 @@ def claim_finalized_addition(pilot, conn, path, raw, signature, trust, *, resume
     source = Path(journal["bundlePath"])
     batch_raw, batch, bundles = pilot._batch_material(source)
     pilot.worker_rotation._require_settled_archive(pilot._batch_archive_path(path, batch))
-    archive = pilot._verify_batch_archive(path, state, journal, batch_raw, batch, bundles, conn)
     conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (grant["tenant"],))
     conn.execute("LOCK TABLE inv.nodes IN SHARE ROW EXCLUSIVE MODE")
-    registered = conn.execute(
-        "SELECT node_id FROM inv.nodes WHERE tenant_id=%s ORDER BY node_id FOR SHARE",
-        (grant["tenant"],)).fetchall()
-    require(sorted(bundles) == sorted(row[0] for row in registered),
-            "registered membership differs from finalized archive")
+    registered = sorted(row[0] for row in conn.execute(
+        "SELECT node_id FROM inv.nodes WHERE tenant_id=%s ORDER BY node_id FOR SHARE", (grant["tenant"],)))
+    local = sorted(node["nodeId"] for node in pilot.active_configured_nodes(state))
+    prior = conn.execute("SELECT grant_digest,phase FROM sv_transition.membership_additions "
+                         "WHERE grant_id=%s FOR UPDATE",(grant["id"],)).fetchone()
+    enrolled = resumed_membership(grant, raw, prior, registered, sorted(bundles), resume)
+    if enrolled:
+        channel = conn.execute(
+            "SELECT version,certificate_sha256,recovery_epoch::text,enabled FROM inv.node_channels "
+            "WHERE tenant_id=%s AND node_id=%s FOR SHARE",(grant["tenant"],grant["added"])).fetchone()
+        require(channel == (1,grant["certificate"],grant["epoch"],True),
+                "resumed enrollment channel differs")
+    if local == grant["before"]:
+        archive = pilot._verify_batch_archive(path,state,journal,batch_raw,batch,bundles,conn)
+    else:
+        require(enrolled and local == grant["after"], "installed membership differs from signed handover")
+        archive = pilot._verify_addition_archive(path,state,journal,batch_raw,batch,bundles,conn,grant)
+        added = pilot.node_by_id(state,grant["added"])
+        leaf = pilot.worker_rotation._regular(pilot.node_certificate_path(path,state,added))
+        require(pilot.fingerprint(pilot.x509.load_pem_x509_certificate(leaf)) == grant["certificate"],
+                "installed addition leaf differs")
     reservation = conn.execute(
         "SELECT r.node_id,r.leaf_digest,r.slot FROM sv_transition.reservations r "
         "JOIN sv_transition.operations o ON (r.operation=o.operation AND r.scope=o.scope) "
@@ -52,11 +81,11 @@ def main(argv=None):
     parser.add_argument("--signature", required=True, type=Path)
     parser.add_argument("--resume", action="store_true")
     args = parser.parse_args(argv)
-    # This sidecar is installed beside the unchanged, reviewed PC3 normal pilot.
+    # This sidecar is installed beside the deterministic successor built from the reviewed normal pilot.
     # The transition adapter's older copy cannot validate finalized archives.
     program = secure(Path(__file__).resolve().with_name("lan_pilot.py"))
     require(digest(program.read_bytes()) ==
-            "2c626540f495499423b707b063a6cab6a53e1be3af8c324f46af88a94ac8f652",
+            "9fb0fc1f1b705612d75b993cca42b374cb1a971e3e3d0665310c8ffbd4dd6a56",
             "installed normal renewal pilot revision differs")
     import lan_pilot as pilot
     raw = secure(args.approval).read_bytes()

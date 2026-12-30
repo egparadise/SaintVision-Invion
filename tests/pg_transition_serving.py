@@ -107,6 +107,29 @@ def test_serving_transition(tmp_path,monkeypatch,request):
                                                                            serialization.PublicFormat.SubjectPublicKeyInfo))
     (trust/"operator.spki-sha256").write_text(spki(operator.public_key()))
     (trust/"login-ca.pem").write_bytes(pilot.pem(authority("other-role",90)[1]))
+    from node_workspace_profile_digest import fingerprint
+    scope = trust / "workspace-profiles" / tenant / epoch
+    scope.mkdir(parents=True)
+    profile = dict(version="synthetic", images=["sha256:" + "c"*64], executables=["/job"])
+    source = scope / "synthetic-config.json"
+    source.write_text(json.dumps({"workspace": {"profile": profile}}))
+    (scope / "source.path").write_text(str(source))
+    (scope / "baseline.sha256").write_text(fingerprint(dict(default=profile, destinations=[])))
+    # An actual disposable Docker process has exited. Pin daemon-owned lifecycle metadata.
+    from node_writer_window import inspect_stopped
+    fixture_writer = "fixture-writer-"+uuid4().hex
+    writer_login = "fixture_writer_"+uuid4().hex
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        conn.execute(psycopg.sql.SQL("CREATE ROLE {} LOGIN").format(psycopg.sql.Identifier(writer_login)))
+    subprocess.run(["docker","create","--name",fixture_writer,"--entrypoint","/bin/true","postgres:16"],
+                   capture_output=True,check=True)
+    request.addfinalizer(lambda: subprocess.run(["docker","rm","-f",fixture_writer],capture_output=True,check=True))
+    subprocess.run(["docker","start","--attach",fixture_writer],capture_output=True,check=True)
+    window_path = trust / "writer-windows" / tenant / epoch
+    window_path.mkdir(parents=True)
+    (window_path / "stopped.json").write_text(json.dumps(dict(
+        writers={fixture_writer:inspect_stopped(fixture_writer)}, logins=[writer_login])))
+
     roles=["cp"]+["node"+str(i) for i in range(1,6)]
     binary=Path(os.environ["TRANSITION_FIXTURE_BINARY"]).resolve()
     for role in roles: shutil.copyfile(binary,trust/"executables"/role)
@@ -123,7 +146,7 @@ def test_serving_transition(tmp_path,monkeypatch,request):
     receipts={}
     enrollments={}
     with psycopg.connect(dsn,autocommit=True) as conn:
-        for migration in sorted((ROOT/"services/control-plane/src/inv/migrations").glob("*.sql"))[:5]:
+        for migration in sorted((ROOT/"services/control-plane/src/inv/migrations").glob("*.sql"))[:7]:
             conn.execute(migration.read_text(encoding="utf-8-sig"))
         conn.execute((ROOT/"deploy/lan/transition/ledger.sql").read_text(encoding="utf-8-sig"))
         conn.execute((ROOT/"deploy/lan/transition/registration_guard.sql").read_text(encoding="utf-8-sig"))
@@ -188,6 +211,16 @@ def test_serving_transition(tmp_path,monkeypatch,request):
             conn.execute("ALTER SCHEMA sv_transition OWNER TO transition_owner")
             conn.execute("GRANT SELECT,INSERT,UPDATE ON ALL TABLES IN SCHEMA sv_transition TO transition_owner")
             conn.execute("GRANT USAGE ON SCHEMA inv TO transition_owner")
+            conn.execute("GRANT pg_read_all_stats TO transition_owner")
+            for table, columns in {
+                "resources": "tenant_id,resource_id,node_id",
+                "resource_leases": "tenant_id,resource_id,released_at",
+                "tool_claims": "tenant_id,project_id,run_id,node_id,command_id,claim_id",
+                "node_stop_receipts": "tenant_id,command_id,claim_id",
+                "execution_deliveries": "tenant_id,node_id,phase",
+                "runs": "tenant_id,project_id,run_id,state",
+            }.items():
+                conn.execute(f"GRANT SELECT ({columns}) ON inv.{table} TO transition_owner")
             conn.execute("GRANT SELECT,INSERT,UPDATE ON inv.nodes,inv.node_channels TO transition_owner")
             conn.execute("GRANT SELECT,UPDATE(singleton) ON inv.control_epoch TO transition_owner")
             conn.execute("GRANT INSERT ON inv.node_channel_audit TO transition_owner")
@@ -345,3 +378,32 @@ def test_serving_transition(tmp_path,monkeypatch,request):
     from transition_running_renewal import run_cycle
     run_cycle(tmp_path,pilot,Path(os.environ["TRANSITION_OLD_BINARY"]),binary,tenant,epoch,identity(2),
               signer,new_key(),cpkey,issuer,chain)
+
+def test_installed_workspace_profile_filters_and_stops_on_drift(tmp_path, capsys):
+    from node_workspace_profile_digest import check_installed, fingerprint
+    tenant, epoch = str(uuid4()), str(uuid4())
+    scope = tmp_path / "workspace-profiles" / tenant / epoch
+    scope.mkdir(parents=True)
+    profile = dict(version="synthetic", images=["sha256:" + "b"*64], executables=["/job"])
+    config = {"workspace": {"profile": profile, "destinations": [{"profile": dict(profile)}]},
+              "unrelated": "synthetic-projection-sentinel"}
+    source = tmp_path / "fixture.json"
+    source.write_text(json.dumps(config))
+    (scope / "source.path").write_text(str(source))
+    expected = fingerprint({"default": profile, "destinations": [profile]})
+    (scope / "baseline.sha256").write_text(expected)
+    def verify():
+        return check_installed(tmp_path, tenant, epoch, protect=lambda path: path)
+    assert verify() == expected
+    config["unrelated"] += "-changed"
+    source.write_text(json.dumps(config))
+    assert verify() == expected
+    config["workspace"]["destinations"][0]["profile"]["allow_terminal"] = True
+    source.write_text(json.dumps(config))
+    with pytest.raises(ValueError, match="stop transition"):
+        verify()
+    source.write_text("{")
+    with pytest.raises(ValueError, match="stop transition"):
+        verify()
+    output = capsys.readouterr()
+    assert "synthetic-projection-sentinel" not in output.out + output.err

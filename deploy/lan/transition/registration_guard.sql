@@ -19,6 +19,37 @@ BEGIN
               (CASE WHEN TG_OP <> 'INSERT' THEN OLD.tenant_id::text END,
                CASE WHEN TG_OP <> 'DELETE' THEN NEW.tenant_id::text END)
     LOOP
+        IF TG_OP = 'UPDATE' AND OLD.status IN ('draining','quarantined') AND NEW.status='online'
+           AND (to_jsonb(NEW)-'status') = (to_jsonb(OLD)-'status')
+           AND active.scope = OLD.tenant_id::text || '/' || OLD.recovery_epoch::text
+           AND EXISTS (
+               WITH RECURSIVE lineage AS (
+                   SELECT o.operation,o.predecessor FROM sv_transition.operations o
+                   WHERE o.operation=active.operation
+                   UNION ALL
+                   SELECT o.operation,o.predecessor FROM sv_transition.operations o
+                   JOIN lineage l ON l.predecessor=o.operation WHERE o.scope=active.scope
+               )
+               SELECT FROM lineage JOIN sv_transition.closed_node_steps USING(operation)
+               WHERE node_id=OLD.node_id
+           )
+        THEN
+            -- The ordinary containment path consumes both votes and the scoped request
+            -- in this very transaction, before updating inv.nodes. Never reuse a prior vote.
+            IF EXISTS (
+                SELECT FROM inv.containment_requests r
+                JOIN inv.containment_approvals a ON a.tenant_id=r.tenant_id AND a.consumed_request_id=r.request_id
+                JOIN inv.node_controls c ON c.tenant_id=r.tenant_id AND c.node_id=r.node_id
+                WHERE r.tenant_id=OLD.tenant_id AND r.node_id=OLD.node_id AND r.operation='resume'
+                  AND a.operation=r.operation AND a.node_id=r.node_id AND a.requester_id=r.subject_id
+                  AND a.reason_code=r.reason_code AND a.expected_version=c.version
+                  AND a.recovery_epoch=OLD.recovery_epoch AND a.status='consumed' AND r.response IS NULL
+                  AND a.xmin=pg_current_xact_id()::xid AND r.xmin=pg_current_xact_id()::xid
+                  AND (SELECT count(DISTINCT v.person_id) FROM inv.containment_votes v
+                       WHERE v.tenant_id=a.tenant_id AND v.approval_id=a.approval_id
+                         AND v.decision='approve' AND v.person_id <> a.requester_person_id)=2
+            ) THEN CONTINUE; END IF;
+        END IF;
         SELECT nspowner INTO STRICT owner_id FROM pg_namespace WHERE nspname='sv_transition';
         IF TG_OP = 'INSERT' AND pg_has_role(session_user,owner_id,'MEMBER')
            AND current_setting('sv.transition_operation',true) = active.operation::text

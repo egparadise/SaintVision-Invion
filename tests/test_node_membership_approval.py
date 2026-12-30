@@ -65,3 +65,35 @@ def test_signed_grant_must_match_measured_state(grant,field,override,error):
                   registered=doc["before"],reserved=doc["added"],leaf=doc["certificate"],generation=1)
     measured[field]=override
     with pytest.raises(ValueError,match=error): approvals.bind(verify(),**measured)
+
+
+@pytest.mark.parametrize("phase", ["claimed", "enrolled"])
+def test_resume_accepts_exact_database_phase_and_original_archive(grant, phase):
+    from node_membership_claim import resumed_membership
+    doc, _, _, _ = grant
+    raw = json.dumps(doc).encode()
+    enrolled = phase == "enrolled"
+    registered = doc["after"] if enrolled else doc["before"]
+    receipt = (approvals.digest(raw), phase)
+    assert resumed_membership(doc, raw, receipt, registered, doc["before"], True) is enrolled
+
+
+@pytest.mark.parametrize("difference", ["unknown-member", "wrong-receipt", "changed-archive", "completed"])
+def test_resume_rejects_unrelated_membership_or_receipt(grant, difference):
+    from node_membership_claim import resumed_membership
+    doc, _, _, _ = grant
+    raw = json.dumps(doc).encode()
+    registered = list(doc["after"])
+    archived = list(doc["before"])
+    receipt = (approvals.digest(raw), "enrolled")
+    if difference == "unknown-member":
+        registered[-1] = "nod_" + "8" * 26
+    elif difference == "changed-archive":
+        archived.pop()
+    elif difference == "wrong-receipt":
+        receipt = (approvals.digest(b"another authorization"), "enrolled")
+    else:
+        receipt = (receipt[0], "handed-over")
+    error = "membership differs" if difference in ("unknown-member", "changed-archive") else "incomplete membership receipt"
+    with pytest.raises(ValueError, match=error):
+        resumed_membership(doc, raw, receipt, registered, archived, True)

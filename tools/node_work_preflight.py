@@ -1,0 +1,40 @@
+"""Read-only CPU work checks shared by CA transition and ordinary batch renewal."""
+import psycopg
+
+
+class PendingWorkError(ValueError):
+    """A scoped database query found outstanding work on the requested cohort."""
+
+
+def check_pending_work(conn, tenant, nodes):
+    if not nodes or len(set(nodes)) != len(nodes):
+        raise ValueError("exact nonempty renewal cohort required")
+    if conn.execute(
+        "SELECT 1 FROM inv.resource_leases l JOIN inv.resources r USING(tenant_id,resource_id) "
+        "WHERE r.tenant_id=%s AND r.node_id=ANY(%s) AND l.released_at IS NULL LIMIT 1",
+        (tenant,nodes)).fetchone():
+        raise PendingWorkError("node has an active resource lease; stop renewal")
+    if conn.execute(
+        "SELECT 1 FROM inv.tool_claims c WHERE c.tenant_id=%s AND c.node_id=ANY(%s) "
+        "AND NOT EXISTS (SELECT FROM inv.node_stop_receipts r WHERE r.tenant_id=c.tenant_id "
+        "AND r.command_id=c.command_id AND r.claim_id=c.claim_id) LIMIT 1",
+        (tenant,nodes)).fetchone():
+        raise PendingWorkError("CPU work lacks a terminal receipt; stop renewal")
+    if conn.execute(
+        "SELECT 1 FROM inv.execution_deliveries WHERE tenant_id=%s AND node_id=ANY(%s) "
+        "AND phase<>'stopped' LIMIT 1", (tenant,nodes)).fetchone():
+        raise PendingWorkError("node has a pending execution delivery; stop renewal")
+    if conn.execute(
+        "SELECT 1 FROM inv.runs r JOIN inv.tool_claims c USING(tenant_id,project_id,run_id) "
+        "WHERE c.tenant_id=%s AND c.node_id=ANY(%s) "
+        "AND r.state NOT IN ('succeeded','failed','cancelled') LIMIT 1",
+        (tenant,nodes)).fetchone():
+        raise PendingWorkError("node has unsettled CPU work; stop renewal")
+
+
+def before_regular_batch(state, nodes):
+    with psycopg.connect(state["adminDSN"]) as conn:
+        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        conn.execute("SET LOCAL statement_timeout = '5s'")
+        conn.execute("SELECT set_config('inv.tenant_id',%s,true)",(state["tenantId"],))
+        check_pending_work(conn, state["tenantId"], nodes)

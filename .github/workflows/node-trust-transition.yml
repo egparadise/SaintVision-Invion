@@ -30,7 +30,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install ./services/control-plane pytest
-      - run: python tests/run_required_transition.py tests/pg_transition_postgres.py tests/pg_transition_membership.py tests/test_node_membership_approval.py tests/test_transition_approval.py tests/test_transition_profiles.py tests/test_offline_issuance_commands.py
+      - run: python tests/run_required_transition.py tests/pg_transition_postgres.py tests/pg_transition_membership.py tests/test_node_membership_approval.py tests/test_node_signed_layout.py tests/test_node_workspace_profile_digest.py tests/test_transition_approval.py tests/test_transition_profiles.py tests/test_offline_issuance_commands.py
         env:
           DISPOSABLE_ISSUANCE_RUNNER: "1"
           TRANSITION_FIXTURE_DSN: postgresql://postgres:fixture@localhost/postgres
@@ -55,6 +55,11 @@ jobs:
           ref: 1efea494f026e932360c35ae811b6423d874a2e7
           path: previous-node
           persist-credentials: false
+      - name: Verify packaged operator commands from the operating revision
+        run: python tests/run_required_transition.py tests/normal_renewal_package.py tests/five_fleet_image_layout_contract.py tests/five_fleet_runner_contract.py tests/five_fleet_tls_evidence.py tests/five_fleet_bootstrap_contract.py
+        env:
+          TRANSITION_OPERATING_CHECKOUT: previous-node
+          TRANSITION_FIXTURE_DSN: postgresql://postgres:fixture@localhost/serving_fixture
       - run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/previous-inv-node" ./cmd/inv-node
         working-directory: previous-node/services/node-agent
       - run: python tests/run_required_transition.py tests/pg_transition_serving.py
@@ -152,3 +157,17 @@ jobs:
           name: reviewed-node-linux-amd64
           path: ${{ runner.temp }}/package-1/
           retention-days: 14
+
+  image-approval-trust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/node-agent/go.mod
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install ./services/control-plane
+      - name: Verify the approval path in test and deployment images as UID 1000
+        run: sudo env "PATH=$PATH" "$(command -v python)" tests/five_fleet_image_trust.py "/var/lib/sv-fixture-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
