@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -38,6 +39,11 @@ func TestAtomicCheckpoint(t *testing.T) {
 	}
 	want(1, 200)
 	want(1, 200)
+	changed := strings.Replace(raw, "progress", "progress2", 1)
+	put("1.json", changed)
+	put("1.ready", fmt.Sprintf("%x", sha256.Sum256([]byte(changed))))
+	want(1, 409)
+	put("1.ready", fmt.Sprintf("%x", sha256.Sum256([]byte(raw))))
 	put("1.json", raw+" ")
 	want(1, 409)
 	put("1.json", raw)

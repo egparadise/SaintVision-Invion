@@ -41,3 +41,22 @@ func TestCheckpointLimitsAndMarker(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckpointEntryBounds(t *testing.T) {
+	const id = "wsp_01J00000000000000000000000"
+	dirs := []string{}
+	for i := 0; i < 128; i++ {
+		dirs = append(dirs, fmt.Sprintf("d%03d", i))
+		if i < 126 {
+			continue
+		}
+		body, _ := json.Marshal(dirs)
+		raw := []byte(fmt.Sprintf(`{"directories":%s,"files":[{"dataBase64":"MQ==","executable":false,"path":"value","sha256":"6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b","sizeBytes":1}],"format":"workspace-snapshot:1","workspaceId":"%s"}`, body, id))
+		if (Checkpoint(raw, id) == nil) != (len(dirs) == 127) {
+			t.Fatal(len(dirs))
+		}
+	}
+	if Checkpoint([]byte(`{"directories":[],"files":[],"format":"workspace-snapshot:1","workspaceId":"wsp_01J00000000000000000000000"}`), id) == nil {
+		t.Fatal("empty")
+	}
+}
