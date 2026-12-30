@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import base64
 import http.client
 import ipaddress
 import json
@@ -12,6 +13,10 @@ import ssl
 import time
 from typing import Any, Callable
 from urllib import error, parse, request
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 
 APPROVAL_SCHEMA = "five-node-live-load-approval:1"
@@ -120,7 +125,8 @@ class TokenSource:
 
 class ApprovedHttpAdapter:
     def __init__(self, *, base_url: str, project_id: str, tenant_id: str, source_sha: str,
-                 approval_path: Path, token_provider: Callable[[], str | dict[str, Any]],
+                 approval_path: Path, approval_public_key: Path,
+                 token_provider: Callable[[], str | dict[str, Any]],
                  timeout: float = 5.0, retry_delay: float = 0.05):
         self.base_url = _origin(base_url)
         self.project_id = project_id
@@ -129,22 +135,48 @@ class ApprovedHttpAdapter:
         self.timeout = timeout
         self.retry_delay = retry_delay
         self.tokens = TokenSource(token_provider)
-        self.approval = self._approval(approval_path)
+        self.approval = self._approval(approval_path, approval_public_key)
         self.stats = {"attempts": 0, "failures": 0, "lostResponses": 0, "retries": 0,
                       "tokenRefreshes": 0, "requestsByOperation": {}}
         self.run_keys: dict[str, str] = {}
         self.receipts: list[dict[str, Any]] = []
 
-    def _approval(self, path: Path) -> dict[str, Any]:
-        value = _json(Path(path))
-        if value.get("schemaVersion") != APPROVAL_SCHEMA or value.get("dataClass") != "synthetic":
+    def _approval(self, path: Path, public_key_path: Path) -> dict[str, Any]:
+        document = _json(Path(path))
+        try:
+            if set(document) != {"schemaVersion", "payload", "signature"}:
+                raise ApprovalError("signed approval envelope is required")
+            if document["schemaVersion"] != APPROVAL_SCHEMA:
+                raise ApprovalError("synthetic execution approval is required")
+            value = document["payload"]
+            if not isinstance(value, dict):
+                raise ApprovalError("approval payload must be an object")
+            required = {"dataClass", "sourceSha", "projectId", "tenantId", "approvedBy",
+                        "approvedAt", "expiresAt", "allowedBaseUrls"}
+            if set(value) != required:
+                raise ApprovalError("approval payload scope differs")
+            signature = base64.b64decode(document["signature"], validate=True)
+            raw = Path(public_key_path).read_bytes()
+            if len(raw) == 32:
+                public_key = Ed25519PublicKey.from_public_bytes(raw)
+            else:
+                public_key = serialization.load_pem_public_key(raw)
+                if not isinstance(public_key, Ed25519PublicKey):
+                    raise ApprovalError("approval public key must be Ed25519")
+            public_key.verify(signature, json.dumps(
+                value, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+            ).encode("utf-8"))
+        except (OSError, ValueError, TypeError, InvalidSignature) as error:
+            raise ApprovalError("approval signature or document is invalid") from error
+        if value.get("dataClass") != "synthetic":
             raise ApprovalError("synthetic execution approval is required")
         if value.get("sourceSha") != self.source_sha or value.get("projectId") != self.project_id:
             raise ApprovalError("approval source or project differs")
         if value.get("tenantId") != self.tenant_id or not isinstance(value.get("approvedBy"), str):
             raise ApprovalError("approval tenant or owner differs")
-        if _time(value.get("expiresAt")) <= datetime.now(timezone.utc):
-            raise ApprovalError("approval is expired")
+        now = datetime.now(timezone.utc)
+        if not _time(value.get("approvedAt")) <= now < _time(value.get("expiresAt")):
+            raise ApprovalError("approval is expired or not yet valid")
         allowed = value.get("allowedBaseUrls")
         if not isinstance(allowed, list) or not allowed:
             raise ApprovalError("approved endpoint allowlist is required")

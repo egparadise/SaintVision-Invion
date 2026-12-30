@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -9,6 +11,7 @@ import threading
 import time
 from uuid import uuid4
 
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import psycopg
 from psycopg.types.json import Jsonb
 import pytest
@@ -18,12 +21,14 @@ from inv.app import create_app
 from inv.ids import new_id
 from inv.leases import Allocation, lock_run
 from inv.node_execution import NodeReceiptStore
+from inv.results import ResultStore
 from inv.runs import RunStore
 from inv.tooling import ToolGateway
 from tools.collect_release_slo_denominators import collect
 from tools.five_node_http_adapter import ApprovedHttpAdapter, validate_gateway_record
 from test_approvals import approval, challenge, decide, dispatch, request  # noqa: F401
 from test_control_api import api  # noqa: F401
+from test_snapshots import published, storage  # noqa: F401
 from test_tool_admission import claim, gateway  # noqa: F401
 
 pytestmark = pytest.mark.postgres
@@ -71,22 +76,29 @@ def iso(value):
 
 
 def test_one_synthetic_run_reaches_gateway_cancel_evidence_trace_and_collector_input(
-    api, gateway, tmp_path
+    api, gateway, storage, tmp_path
 ):
     a = api
     live = LiveServer(create_app(a.e.db, a.jwt.auth, allowed_origins=["https://web.invalid"]))
     live.start()
     try:
-        approval = {"schemaVersion": "five-node-live-load-approval:1", "dataClass": "synthetic",
-                    "sourceSha": SOURCE, "projectId": a.e.project, "tenantId": a.e.tenant,
-                    "approvedBy": "github-synthetic", "expiresAt": "2099-01-01T00:00:00Z",
-                    "allowedBaseUrls": [live.origin]}
+        approval_payload = {"dataClass": "synthetic", "sourceSha": SOURCE,
+                            "projectId": a.e.project, "tenantId": a.e.tenant,
+                            "approvedBy": "github-synthetic", "approvedAt": "2020-01-01T00:00:00Z",
+                            "expiresAt": "2099-01-01T00:00:00Z", "allowedBaseUrls": [live.origin]}
+        approval_key = Ed25519PrivateKey.generate()
+        canonical_approval = json.dumps(approval_payload, ensure_ascii=False, sort_keys=True,
+                                        separators=(",", ":")).encode()
+        approval_document = {"schemaVersion": "five-node-live-load-approval:1", "payload": approval_payload,
+                             "signature": base64.b64encode(approval_key.sign(canonical_approval)).decode()}
         approval_path = tmp_path / "approval.json"
-        approval_path.write_text(json.dumps(approval), encoding="utf-8")
+        approval_public_key = tmp_path / "approval.pub"
+        approval_path.write_text(json.dumps(approval_document), encoding="utf-8")
+        approval_public_key.write_bytes(approval_key.public_key().public_bytes_raw())
         client = ApprovedHttpAdapter(
             base_url=live.origin, project_id=a.e.project, tenant_id=a.e.tenant, source_sha=SOURCE,
-            approval_path=approval_path, token_provider=lambda: a.jwt.token("requester"),
-            timeout=2, retry_delay=0.05,
+            approval_path=approval_path, approval_public_key=approval_public_key,
+            token_provider=lambda: a.jwt.token("requester"), timeout=2, retry_delay=0.05,
         )
         created_at_wall = datetime.now(timezone.utc)
         run = client.create_run(idempotency_key="github-create-once")
@@ -120,12 +132,26 @@ def test_one_synthetic_run_reaches_gateway_cancel_evidence_trace_and_collector_i
                 (a.e.tenant, a.e.project, a.run["runId"], a.e.node, a.command["commandId"],
                  a.run["attempt"], Jsonb(a.proofs)),
             )
-        cancelled = client.cancel(a.run["runId"], a.run["version"], idempotency_key="github-cancel-once")
-        assert cancelled["state"] == "cancelled" and cancelled["resourceReleasePending"] is True
-
         with a.e.db.transaction(a.e.tenant) as conn:
             claim_row = conn.execute("SELECT * FROM inv.tool_claims WHERE command_id=%s",
                                      (a.command["commandId"],)).fetchone()
+        output = b"synthetic cancelled output"
+        object_id = published(a.e, storage, output)
+        evidence_id = new_id("evd")
+        envelope = {"evidenceId": evidence_id, "tenantId": a.e.tenant, "runId": a.run["runId"],
+                    "traceId": "a" * 32, "result": "succeeded", "timestamp": iso(datetime.now(timezone.utc)),
+                    "actorId": "github-synthetic", "action": "synthetic.cancel",
+                    "policyDecisionId": str(claim_row["policy_decision_id"]),
+                    "inputSha256": claim_row["action_digest"],
+                    "outputSha256": hashlib.sha256(output).hexdigest()}
+        ResultStore(a.e.db, storage.provider).prepare(
+            a.e.tenant, a.e.project, a.run["runId"], a.command["commandId"], object_id, envelope,
+            proofs=a.proofs,
+        )
+        envelope["result"] = "failed"
+        cancelled = client.cancel(a.run["runId"], a.run["version"], idempotency_key="github-cancel-once")
+        assert cancelled["state"] == "cancelled" and cancelled["resourceReleasePending"] is True
+
         allocations = []
         for lease in a.leases:
             with a.e.db.transaction(a.e.tenant) as conn:
@@ -140,10 +166,6 @@ def test_one_synthetic_run_reaches_gateway_cancel_evidence_trace_and_collector_i
             "finishedAt": iso(datetime.now(timezone.utc)), "allocations": allocations,
         }
         NodeReceiptStore(a.e.db).record(a.node, receipt)
-        evidence_id = new_id("evd")
-        envelope = {"evidenceId": evidence_id, "tenantId": a.e.tenant, "runId": a.run["runId"],
-                    "result": "failed", "timestamp": iso(datetime.now(timezone.utc)),
-                    "actorId": "github-synthetic", "action": "synthetic.cancel"}
         with a.e.db.transaction(a.e.tenant) as conn:
             conn.execute("INSERT INTO inv.evidence(tenant_id,run_id,evidence_id,envelope) VALUES(%s,%s,%s,%s)",
                          (a.e.tenant, a.run["runId"], evidence_id, Jsonb(envelope)))
@@ -155,7 +177,7 @@ def test_one_synthetic_run_reaches_gateway_cancel_evidence_trace_and_collector_i
         assert attempts["attempts"][0]["nodeId"] == a.e.node
         assert client.result(a.run["runId"])["state"] == "cancelled"
         assert client.logs(a.run["runId"])["redacted"] is False
-        assert client.artifacts(a.run["runId"])["count"] == 0
+        assert client.artifacts(a.run["runId"])["count"] == 1
 
         live.stop()
         live.start()

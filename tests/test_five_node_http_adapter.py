@@ -2,10 +2,12 @@ from __future__ import annotations
 
 from copy import deepcopy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import base64
 import json
 from pathlib import Path
 import threading
 
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import pytest
 
 from tools.five_node_http_adapter import (
@@ -133,12 +135,17 @@ def server(state):
 
 
 def approval(tmp_path: Path, port: int, **changes) -> Path:
-    value = {"schemaVersion": "five-node-live-load-approval:1", "dataClass": "synthetic",
-             "sourceSha": "a" * 40, "projectId": "project", "tenantId": "tenant",
-             "approvedBy": "fake-owner", "expiresAt": "2099-01-01T00:00:00Z",
-             "allowedBaseUrls": [f"http://127.0.0.1:{port}"]} | changes
+    payload = {"dataClass": "synthetic", "sourceSha": "a" * 40, "projectId": "project", "tenantId": "tenant",
+               "approvedBy": "fake-owner", "approvedAt": "2020-01-01T00:00:00Z",
+               "expiresAt": "2099-01-01T00:00:00Z",
+               "allowedBaseUrls": [f"http://127.0.0.1:{port}"]} | changes
+    key = Ed25519PrivateKey.generate()
+    signed = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+    document = {"schemaVersion": "five-node-live-load-approval:1", "payload": payload,
+                "signature": base64.b64encode(key.sign(signed)).decode()}
     path = tmp_path / "approval.json"
-    path.write_text(json.dumps(value), encoding="utf-8")
+    path.write_text(json.dumps(document), encoding="utf-8")
+    (tmp_path / "approval.pub").write_bytes(key.public_key().public_bytes_raw())
     return path
 
 
@@ -150,7 +157,8 @@ def adapter(server, tmp_path, tokens=None):
 
     return ApprovedHttpAdapter(
         base_url=f"http://127.0.0.1:{server.port}", project_id="project", tenant_id="tenant",
-        source_sha="a" * 40, approval_path=approval(tmp_path, server.port), token_provider=token,
+        source_sha="a" * 40, approval_path=approval(tmp_path, server.port),
+        approval_public_key=tmp_path / "approval.pub", token_provider=token,
         timeout=0.2, retry_delay=0.02,
     )
 
@@ -159,11 +167,23 @@ def test_allowlist_and_synthetic_approval_are_mandatory(server, tmp_path):
     path = approval(tmp_path, server.port + 1)
     with pytest.raises(ApprovalError, match="allowlist"):
         ApprovedHttpAdapter(base_url=f"http://127.0.0.1:{server.port}", project_id="project", tenant_id="tenant",
-                            source_sha="a" * 40, approval_path=path, token_provider=lambda: "valid-token")
+                            source_sha="a" * 40, approval_path=path,
+                            approval_public_key=tmp_path / "approval.pub", token_provider=lambda: "valid-token")
     with pytest.raises(ApprovalError, match="loopback"):
         ApprovedHttpAdapter(base_url="http://192.0.2.1:80", project_id="project", tenant_id="tenant",
                             source_sha="a" * 40, approval_path=approval(tmp_path, server.port),
-                            token_provider=lambda: "valid-token")
+                            approval_public_key=tmp_path / "approval.pub", token_provider=lambda: "valid-token")
+
+
+def test_http_approval_payload_cannot_be_changed_after_signature(server, tmp_path):
+    path = approval(tmp_path, server.port)
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["payload"]["projectId"] = "other-project"
+    path.write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(ApprovalError, match="signature"):
+        ApprovedHttpAdapter(base_url=f"http://127.0.0.1:{server.port}", project_id="project", tenant_id="tenant",
+                            source_sha="a" * 40, approval_path=path,
+                            approval_public_key=tmp_path / "approval.pub", token_provider=lambda: "valid-token")
 
 
 def test_token_refresh_and_lost_response_reuse_the_same_create_key(server, state, tmp_path):
