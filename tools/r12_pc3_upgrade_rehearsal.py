@@ -175,11 +175,13 @@ def make_ca_and_leaf(tls_dir: Path, ca_path: Path, bundle_path: Path, hostname: 
     os.chmod(bundle_path, 0o644)
 
 
-def make_oidc_keypair():
+def make_oidc_keypair(issuer: str):
     private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     pub = private_key.public_key().public_numbers()
     kid = "rehearsal-key-1"
     jwks = {
+        "issuer": issuer,
+        "expiresAt": int(time.time()) + 86400,
         "keys": [
             {
                 "kty": "RSA",
@@ -189,7 +191,7 @@ def make_oidc_keypair():
                 "n": b64url_uint(pub.n),
                 "e": b64url_uint(pub.e),
             }
-        ]
+        ],
     }
     pem = private_key.private_bytes(
         serialization.Encoding.PEM,
@@ -442,7 +444,7 @@ def main() -> int:
             )
 
         # Populate OIDC JWKS and protected API / worker configuration volumes
-        kid, oidc_priv_pem, jwks = make_oidc_keypair()
+        kid, oidc_priv_pem, jwks = make_oidc_keypair(issuer)
         api_cfg = {
             "identity": {
                 "tenant_id": tenant_id,
@@ -835,6 +837,10 @@ def main() -> int:
         report["error"] = str(exc)
         report["completedAt"] = datetime.now(timezone.utc).isoformat()
         print(f"=== REHEARSAL FAIL: {exc} ===", file=sys.stderr)
+        for cname in ("saintvision-control-plane", "saintvision-worker"):
+            lg = subprocess.run(["docker", "logs", "--tail", "40", cname], capture_output=True, text=True)
+            if lg.stdout or lg.stderr:
+                print(f"--- docker logs {cname} ---\n{lg.stdout}\n{lg.stderr}", file=sys.stderr)
         return 1
     finally:
         REPORT_PATH.parent.mkdir(parents=True, exist_ok=True)
