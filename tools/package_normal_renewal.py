@@ -21,9 +21,19 @@ def package(repository, output):
     contents = {}
     for name in BASE_FILES:
         blob = subprocess.check_output(["git", "-C", str(repository), "show", REVISION+":"+name])
+        if name == "deploy/lan/worker_leaf_rotation.py":
+            marker = b'        if args.command == "runtime-preflight":'
+            if blob.count(marker) != 1:
+                raise ValueError("pinned worker dispatch entry differs")
+            blob = blob.replace(marker, b'        import node_fixed_host\n'
+                                b'        if getattr(args, "worker_root", None) and node_fixed_host.marked(args.worker_root):\n'
+                                b'            result = node_fixed_host.dispatch(args)\n'
+                                b'        elif args.command == "runtime-preflight":')
         contents[name] = build(blob) if name == "tools/lan_pilot.py" else blob
     for name in HELPERS:
         contents["tools/"+name] = Path(__file__).with_name(name).read_bytes().replace(b"\r\n", b"\n")
+    for name in ("node_fixed_host.py","node_fixed_backup.py","node_signed_layout.py","node_transition_approval.py"):
+        contents["deploy/lan/"+name] = Path(__file__).with_name(name).read_bytes().replace(b"\r\n", b"\n")
     inventory = {"operatingRevision": REVISION, "files":{
         name: hashlib.sha256(blob).hexdigest() for name,blob in sorted(contents.items())}}
     contents["manifest.json"] = json.dumps(inventory,sort_keys=True,indent=2).encode()+b"\n"

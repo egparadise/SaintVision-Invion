@@ -98,6 +98,8 @@ def install(request, slot, approval, *, enrollment=False):
     if (created["Image"] != image or created["Config"]["Image"] != request["images"]["current"]
             or created["Config"]["Entrypoint"] != ["/inv-node"] or created["State"]["Running"]):
         raise ValueError("created node differs from the approved replacement image")
+    from five_fleet_fixed_binding import install as install_fixed_binding
+    install_fixed_binding(request,slot,created["Id"])
     docker("start", created["Id"])
     if enrollment:
         return

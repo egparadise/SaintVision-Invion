@@ -124,7 +124,7 @@ def validate(raw, signature, trust, *, node, tenant, epoch, generation, containe
     return layout
 
 
-def inspect_installed(raw, signature, trust, *, node, tenant, epoch, generation, container_id):
+def inspect_projection(container_id):
     """Validate the local daemon's inspected object, including the effective exec arguments."""
     import os
     import stat
@@ -135,6 +135,8 @@ def inspect_installed(raw, signature, trust, *, node, tenant, epoch, generation,
     # Config.Env, labels and log-driver credentials must never enter an approval or diagnostic.
     fields = {
         "Id": ".Id", "Image": ".Image", "Path": ".Path", "Args": ".Args", "Mounts": ".Mounts",
+        "started": ".State.StartedAt", "running": ".State.Running", "restarting": ".State.Restarting",
+        "status": ".State.Status", "restartCount": ".RestartCount",
         "Config": {k: ".Config."+k for k in ("User", "Cmd", "Entrypoint", "WorkingDir")},
         "HostConfig": {k: ".HostConfig."+k for k in (
             "Privileged", "CapAdd", "CapDrop", "Devices", "DeviceRequests", "DeviceCgroupRules",
@@ -168,6 +170,11 @@ def inspect_installed(raw, signature, trust, *, node, tenant, epoch, generation,
         info = os.stat("/var/run/docker.sock", follow_symlinks=False)
         require(stat.S_ISSOCK(info.st_mode), "approved daemon source must be a local socket")
         socket_gid = info.st_gid
+    return entry, socket_gid
+
+
+def inspect_installed(raw, signature, trust, *, node, tenant, epoch, generation, container_id):
+    entry, socket_gid = inspect_projection(container_id)
     layout = validate(raw, signature, trust, node=node, tenant=tenant, epoch=epoch,
                       generation=generation, container=entry, socket_gid=socket_gid)
     verify_credential_directory(layout)

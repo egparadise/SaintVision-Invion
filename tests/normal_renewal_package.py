@@ -23,6 +23,8 @@ def test_packaged_operator_commands(tmp_path):
     installed = tmp_path / "installed"
     with tarfile.open(archive) as bundle:
         expected = set(BASE_FILES) | {"tools/" + name for name in HELPERS}
+        expected |= {"deploy/lan/"+name for name in
+                     ("node_fixed_host.py","node_fixed_backup.py","node_signed_layout.py","node_transition_approval.py")}
         assert set(bundle.getnames()) == expected | {"manifest.json"}
         bundle.extractall(installed, filter="data")
     manifest = json.loads((installed / "manifest.json").read_bytes())
