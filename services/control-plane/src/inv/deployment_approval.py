@@ -19,6 +19,14 @@ def _refuse():
     raise DomainError("GRAPH-0002", "Deployment decision is unavailable")
 
 
+def _stamp(conn, expires_at):
+    return conn.execute(
+        "SELECT t, t >= %s AS expired, GREATEST(0, EXTRACT(EPOCH FROM (%s - t))) AS remaining "
+        "FROM (SELECT clock_timestamp() AS t) stamp",
+        (expires_at, expires_at),
+    ).fetchone()
+
+
 class DeploymentDecisions(ApprovalStore):
     def decide(self, *, tenant, subject, user, project, model, version, version_id,
                content, environment, key=None, approval=None, expected=None):
@@ -33,7 +41,12 @@ class DeploymentDecisions(ApprovalStore):
             if key:
                 prior = self._ledger(conn, principal, project, operation, key, payload)
                 if prior is not None:
-                    return prior
+                    replayed = dict(prior)
+                    if "expiresAt" in replayed:
+                        clock = _stamp(conn, replayed["expiresAt"])
+                        replayed["serverTime"] = clock["t"].astimezone(timezone.utc).isoformat()
+                        replayed["remainingSeconds"] = int(clock["remaining"])
+                    return replayed
             snap = conn.execute(
                 "SELECT * FROM public.model_registry_snapshot(%s,%s,%s)",
                 (tenant, project, version_id),
@@ -82,10 +95,18 @@ class DeploymentDecisions(ApprovalStore):
                     (tenant, approval, subject),
                 )
                 voters.add(subject)
-            if conn.execute("SELECT clock_timestamp() >= %s AS expired",
-                            (row["expires_at"],)).fetchone()["expired"]:
+            clock = _stamp(conn, row["expires_at"])
+            if clock["expired"]:
                 _refuse()
-            result = dict(**scope, approvalDigest=fingerprint, voteCount=len(voters))
+            result = dict(
+                **scope,
+                approvalDigest=fingerprint,
+                voteCount=len(voters),
+                isRequester=(subject == row["requester"]),
+                hasVoted=(subject in voters),
+                serverTime=clock["t"].astimezone(timezone.utc).isoformat(),
+                remainingSeconds=int(clock["remaining"]),
+            )
             if key:
                 self._save(conn, project, operation, key, result)
             return result

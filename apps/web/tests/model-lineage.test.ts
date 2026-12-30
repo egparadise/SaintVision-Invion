@@ -238,10 +238,11 @@ describe('S10-FE: Model Lineage, Multi-Provider Conformance & Gated Deployment (
       expect(container.textContent).toContain('4. EVALUATION (모의 점수)');
       expect(container.textContent).toContain('Two-Person Rule (모의)');
 
-      // Strict Invariant 2: Deployed model MUST NEVER claim "Production Live"
+      // Strict Invariant 2: Deployed model MUST NEVER claim "Production Live" or mock deployment completion
       expect(container.textContent).not.toContain('Production Live');
-      expect(container.textContent).toContain('모의 배포 완료 (백엔드 digest 고정과 무관 · 실 환경 미배포)');
-      expect(container.textContent).toContain('6. DEPLOYMENT DIGEST (모의 시뮬레이션)');
+      expect(container.textContent).not.toContain('모의 배포 완료');
+      expect(container.textContent).toContain('6. DEPLOYMENT RECORD');
+      expect(container.textContent).toContain('서버 2인 승인 전용');
 
       // Strict Invariant 3: Reverse query prompt mentions dataset hash
       expect(container.textContent).toContain('데이터셋 해시(dset_sha256...)로 역추적');

@@ -684,9 +684,12 @@ describe('Final Release UI Gaps (Deliverables 1, 2, 3)', () => {
       const digest = 'a'.repeat(64);
       const approvalDigest = 'b'.repeat(64);
       const approvalId = 'apv_01JDEPLOY000000000000000';
-      const futureExpiry = new Date(Date.now() + 5 * 60 * 1000).toISOString();
+      const serverTime = '2026-12-30T14:00:00+00:00';
+      const futureExpiry = '2026-12-30T14:05:00+00:00';
       let voteCount = 0;
       let failRecordOnce = true;
+      let activeActor: 'requester' | 'approver1' | 'approver2' = 'requester';
+      const votedActors = new Set<string>();
 
       globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
@@ -709,6 +712,10 @@ describe('Final Release UI Gaps (Deliverables 1, 2, 3)', () => {
           expiresAt: futureExpiry,
           approvalDigest,
           voteCount,
+          isRequester: activeActor === 'requester',
+          hasVoted: votedActors.has(activeActor),
+          serverTime,
+          remainingSeconds: 295,
         });
 
         if (url.endsWith('/deployment-approvals') && method === 'POST') {
@@ -722,6 +729,7 @@ describe('Final Release UI Gaps (Deliverables 1, 2, 3)', () => {
         }
         if (url.endsWith(`/deployment-approvals/${approvalId}/votes`) && method === 'POST') {
           voteCount += 1;
+          votedActors.add(activeActor);
           return jsonResponse(makeApproval(), 201);
         }
         if (url.endsWith('/deployments') && method === 'POST') {
@@ -790,6 +798,7 @@ describe('Final Release UI Gaps (Deliverables 1, 2, 3)', () => {
       expect(container.querySelector('[data-testid="btn-vote-deployment-approval"]')).toBeNull();
 
       // 2. Approver 1 opens by ID and votes (0/2 -> 1/2), record button stays disabled at 1/2
+      activeActor = 'approver1';
       await act(async () => {
         root.render(
           <ModelLineageView
@@ -825,6 +834,7 @@ describe('Final Release UI Gaps (Deliverables 1, 2, 3)', () => {
       expect(container.querySelector<HTMLButtonElement>('[data-testid="btn-record-deployment"]')!.disabled).toBe(true);
 
       // 3. Approver 2 opens by ID, votes (1/2 -> 2/2), then records with 502 response loss + identical-key retry
+      activeActor = 'approver2';
       await act(async () => {
         root.render(
           <ModelLineageView
@@ -891,6 +901,142 @@ describe('Final Release UI Gaps (Deliverables 1, 2, 3)', () => {
         await Promise.resolve();
       });
       expect(container.querySelector('[data-testid="deploy-approval-error"]')?.textContent).toContain('만료');
+    });
+
+    it('uses server isRequester/hasVoted on fresh reload and monotonic server remainingSeconds under +2h/-2h PC clock skew', async () => {
+      const digest = 'c'.repeat(64);
+      const approvalDigest = 'd'.repeat(64);
+      const approvalId = 'apv_01JCLOCKSKEW00000000000';
+      const serverTime = '2026-12-30T14:00:00+00:00';
+      const expiresAt = '2026-12-30T14:05:00+00:00';
+      let mode: 'requester-reload' | 'voted-reload' | 'skew-ahead' | 'skew-behind' = 'requester-reload';
+      let voteCalls = 0;
+
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? 'GET';
+        if (url.endsWith(`/deployment-approvals/${approvalId}`) && method === 'GET') {
+          return jsonResponse(
+            {
+              purpose: 'model-deployment-v1',
+              tenantId: '00000000-0000-0000-0000-000000000001',
+              projectId: 'prj_01',
+              modelId: 'mdl_01JMODEL0000000000000000',
+              modelVersionId: 'mdv_01JNEW000000000000000000',
+              version: '1.0.0',
+              contentSha256: digest,
+              environment: 'staging',
+              approvalId,
+              recoveryEpoch: '00000000-0000-0000-0000-000000000099',
+              expiresAt,
+              approvalDigest,
+              voteCount: mode === 'voted-reload' ? 1 : 0,
+              isRequester: mode === 'requester-reload',
+              hasVoted: mode === 'voted-reload',
+              serverTime,
+              remainingSeconds: 290,
+            },
+            200
+          );
+        }
+        if (url.endsWith(`/deployment-approvals/${approvalId}/votes`) && method === 'POST') {
+          voteCalls += 1;
+          return jsonResponse(
+            {
+              purpose: 'model-deployment-v1',
+              tenantId: '00000000-0000-0000-0000-000000000001',
+              projectId: 'prj_01',
+              modelId: 'mdl_01JMODEL0000000000000000',
+              modelVersionId: 'mdv_01JNEW000000000000000000',
+              version: '1.0.0',
+              contentSha256: digest,
+              environment: 'staging',
+              approvalId,
+              recoveryEpoch: '00000000-0000-0000-0000-000000000099',
+              expiresAt,
+              approvalDigest,
+              voteCount: 1,
+              isRequester: false,
+              hasVoted: true,
+              serverTime,
+              remainingSeconds: 289,
+            },
+            201
+          );
+        }
+        return jsonResponse({ items: [], nextCursor: null });
+      }) as unknown as typeof globalThis.fetch;
+
+      const mountAndLoad = async (userId: string) => {
+        await act(async () => {
+          root.render(
+            <ModelLineageView
+              projectId="prj_01"
+              initialModelId="mdl_01JMODEL0000000000000000"
+              initialVersion="1.0.0"
+              currentUser={{ id: userId }}
+              canRequest={true}
+              canApprove={true}
+              allowDevSimulation={false}
+            />
+          );
+          await Promise.resolve();
+        });
+        await act(async () => {
+          container.querySelector<HTMLButtonElement>('[data-testid="tab-deploy"]')!.click();
+        });
+        const input = container.querySelector<HTMLInputElement>('[data-testid="input-deploy-approval-id"]')!;
+        const form = container.querySelector<HTMLFormElement>('[data-testid="deploy-step2-load-form"]')!;
+        await act(async () => {
+          setInputValue(input, approvalId);
+        });
+        await act(async () => {
+          form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+      };
+
+      // Case A: Requester with canApprove reloads fresh -> server isRequester=true hides vote button!
+      mode = 'requester-reload';
+      await mountAndLoad('oidc:requester-reload');
+      expect(container.querySelector('[data-testid="btn-vote-deployment-approval"]')).toBeNull();
+      expect(container.querySelector('[data-testid="deploy-approval-requester-self-notice"]')).not.toBeNull();
+
+      // Case B: Prior voter reloads fresh -> server hasVoted=true hides vote button!
+      mode = 'voted-reload';
+      await mountAndLoad('oidc:voter-reload');
+      expect(container.querySelector('[data-testid="btn-vote-deployment-approval"]')).toBeNull();
+      expect(container.querySelector('[data-testid="deploy-approval-voted-notice"]')).not.toBeNull();
+
+      // Case C: PC wall clock is +2 hours ahead of server -> display still shows ~4m50s and vote button works!
+      const dateSpy = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(serverTime) + 2 * 60 * 60 * 1000);
+      try {
+        mode = 'skew-ahead';
+        await mountAndLoad('oidc:skew-ahead');
+        expect(container.querySelector('[data-testid="deploy-approval-remaining-time"]')?.textContent).toContain('4분 50초');
+        expect(container.querySelector('[data-testid="deploy-approval-server-time"]')?.textContent).toBe(serverTime);
+        const btnAhead = container.querySelector<HTMLButtonElement>('[data-testid="btn-vote-deployment-approval"]')!;
+        expect(btnAhead).not.toBeNull();
+        expect(btnAhead.disabled).toBe(false);
+        await act(async () => {
+          btnAhead.click();
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+        expect(voteCalls).toBe(1);
+
+        // Case D: PC wall clock is -2 hours behind server -> display still shows ~4m50s (NOT 124m) and vote works!
+        dateSpy.mockReturnValue(Date.parse(serverTime) - 2 * 60 * 60 * 1000);
+        mode = 'skew-behind';
+        await mountAndLoad('oidc:skew-behind');
+        expect(container.querySelector('[data-testid="deploy-approval-remaining-time"]')?.textContent).toContain('4분 50초');
+        const btnBehind = container.querySelector<HTMLButtonElement>('[data-testid="btn-vote-deployment-approval"]')!;
+        expect(btnBehind).not.toBeNull();
+        expect(btnBehind.disabled).toBe(false);
+      } finally {
+        dateSpy.mockRestore();
+      }
     });
   });
 });

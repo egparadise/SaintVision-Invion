@@ -23,33 +23,35 @@ export interface ModelDeploymentApprovalPanelProps {
   onAnnounce?: (message: string) => void;
 }
 
-function formatRemainingTime(expiresAtIso: string, nowMs: number): {
-  expired: boolean;
+function monotonicNowMs(): number {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : 0;
+}
+
+function formatMonotonicRemaining(
+  serverRemainingSeconds: number,
+  elapsedSeconds: number,
+  expiresAtIso: string
+): {
+  nearOrPastExpiry: boolean;
   remainingSeconds: number;
   label: string;
 } {
-  const expiresMs = Date.parse(expiresAtIso);
-  if (Number.isNaN(expiresMs)) {
-    return {
-      expired: true,
-      remainingSeconds: 0,
-      label: '만료 시각 해석 불가',
-    };
-  }
-  const diffSec = Math.max(0, Math.floor((expiresMs - nowMs) / 1000));
+  const diffSec = Math.max(0, serverRemainingSeconds - Math.max(0, elapsedSeconds));
   if (diffSec <= 0) {
     return {
-      expired: true,
+      nearOrPastExpiry: true,
       remainingSeconds: 0,
-      label: '만료됨 (0분 00초 남음 — 새 배포 승인을 요청하세요)',
+      label: `0분 00초 남음 (만료 예정 · 최종 만료 판정은 서버 기준 · 만료 시각: ${expiresAtIso})`,
     };
   }
   const mins = Math.floor(diffSec / 60);
   const secs = String(diffSec % 60).padStart(2, '0');
   return {
-    expired: false,
+    nearOrPastExpiry: false,
     remainingSeconds: diffSec,
-    label: `${mins}분 ${secs}초 남음 (유효 5분 · 만료 시각: ${expiresAtIso})`,
+    label: `${mins}분 ${secs}초 남음 (서버 기준 · 유효 5분 · 만료 시각: ${expiresAtIso})`,
   };
 }
 
@@ -69,8 +71,8 @@ export const ModelDeploymentApprovalPanel: React.FC<ModelDeploymentApprovalPanel
   const [approvalIdInput, setApprovalIdInput] = useState('');
 
   const [activeApproval, setActiveApproval] = useState<ModelDeploymentApprovalResponse | null>(null);
-  const [requestedByMeIds, setRequestedByMeIds] = useState<Set<string>>(() => new Set());
-  const [votedByMeIds, setVotedByMeIds] = useState<Set<string>>(() => new Set());
+  const [receivedAtMonoMs, setReceivedAtMonoMs] = useState<number>(() => monotonicNowMs());
+  const [monoNowMs, setMonoNowMs] = useState<number>(() => monotonicNowMs());
 
   const [requestLoading, setRequestLoading] = useState(false);
   const [loadLoading, setLoadLoading] = useState(false);
@@ -79,7 +81,6 @@ export const ModelDeploymentApprovalPanel: React.FC<ModelDeploymentApprovalPanel
 
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
-  const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   const [requestKey, setRequestKey] = useState<string>(() => generateIdempotencyKey('dpa'));
   const [voteKey, setVoteKey] = useState<string>(() => generateIdempotencyKey('dpv'));
@@ -110,17 +111,12 @@ export const ModelDeploymentApprovalPanel: React.FC<ModelDeploymentApprovalPanel
     setRecordKey(generateIdempotencyKey('dpl'));
   }, [trimmedProject, trimmedModel, trimmedVersion, currentUserId]);
 
-  useEffect(() => {
-    setRequestedByMeIds(new Set());
-    setVotedByMeIds(new Set());
-  }, [currentUserId, trimmedProject]);
-
-  // Tick remaining time once per second while an approval is displayed
+  // Tick monotonic elapsed time once per second while an approval is displayed (immune to PC wall-clock skew)
   useEffect(() => {
     if (!activeApproval) return;
-    setNowMs(Date.now());
+    setMonoNowMs(monotonicNowMs());
     const timer = setInterval(() => {
-      setNowMs(Date.now());
+      setMonoNowMs(monotonicNowMs());
     }, 1000);
     return () => clearInterval(timer);
   }, [activeApproval]);
@@ -133,15 +129,16 @@ export const ModelDeploymentApprovalPanel: React.FC<ModelDeploymentApprovalPanel
 
   const remaining = useMemo(() => {
     if (!activeApproval) return null;
-    return formatRemainingTime(activeApproval.expiresAt, nowMs);
-  }, [activeApproval, nowMs]);
+    const elapsedSec = Math.floor(Math.max(0, monoNowMs - receivedAtMonoMs) / 1000);
+    return formatMonotonicRemaining(
+      activeApproval.remainingSeconds,
+      elapsedSec,
+      activeApproval.expiresAt
+    );
+  }, [activeApproval, monoNowMs, receivedAtMonoMs]);
 
-  const isCurrentUserRequester = Boolean(
-    activeApproval &&
-      (requestedByMeIds.has(activeApproval.approvalId) ||
-        (activeApproval.requester && currentUserId && activeApproval.requester === currentUserId))
-  );
-  const hasCurrentUserVoted = Boolean(activeApproval && votedByMeIds.has(activeApproval.approvalId));
+  const isCurrentUserRequester = Boolean(activeApproval?.isRequester);
+  const hasCurrentUserVoted = Boolean(activeApproval?.hasVoted);
 
   const targetMatchesApproval = Boolean(
     activeApproval &&
@@ -150,16 +147,15 @@ export const ModelDeploymentApprovalPanel: React.FC<ModelDeploymentApprovalPanel
       activeApproval.version === trimmedVersion
   );
 
-  // Requester NEVER sees the approve button; non-approvers NEVER see it either.
+  // Requester NEVER sees the approve button; non-approvers and prior voters NEVER see it either.
+  // Expiry is never enforced via PC wall clock — the server makes the authoritative expiry decision.
   const showVoteButton = Boolean(
     activeApproval &&
       targetMatchesApproval &&
       canApprove &&
       !isCurrentUserRequester &&
       !hasCurrentUserVoted &&
-      activeApproval.voteCount < 2 &&
-      remaining &&
-      !remaining.expired
+      activeApproval.voteCount < 2
   );
 
   const canRecordDeployment = Boolean(
@@ -167,8 +163,6 @@ export const ModelDeploymentApprovalPanel: React.FC<ModelDeploymentApprovalPanel
       targetMatchesApproval &&
       canApprove &&
       activeApproval.voteCount >= 2 &&
-      remaining &&
-      !remaining.expired &&
       !recordLoading
   );
 
@@ -225,14 +219,11 @@ export const ModelDeploymentApprovalPanel: React.FC<ModelDeploymentApprovalPanel
         { idempotencyKey: requestKey, signal: ctrl.signal }
       );
       if (generationRef.current !== gen || ctrl.signal.aborted) return;
+      const stampedMono = monotonicNowMs();
       setActiveApproval(res);
       setApprovalIdInput(res.approvalId);
-      setRequestedByMeIds((prev) => {
-        const next = new Set(prev);
-        next.add(res.approvalId);
-        return next;
-      });
-      setNowMs(Date.now());
+      setReceivedAtMonoMs(stampedMono);
+      setMonoNowMs(stampedMono);
       setRequestKey(generateIdempotencyKey('dpa'));
       const msg = `배포 승인 요청 생성 완료 (${res.approvalId}). 요청자는 직접 승인할 수 없으며 다른 승인자 2명에게 승인 번호를 전달하세요.`;
       setStatusMessage(msg);
@@ -281,9 +272,11 @@ export const ModelDeploymentApprovalPanel: React.FC<ModelDeploymentApprovalPanel
         { signal: ctrl.signal }
       );
       if (generationRef.current !== gen || ctrl.signal.aborted) return;
+      const stampedMono = monotonicNowMs();
       setActiveApproval(res);
       setEnvironment(res.environment);
-      setNowMs(Date.now());
+      setReceivedAtMonoMs(stampedMono);
+      setMonoNowMs(stampedMono);
       setVoteKey(generateIdempotencyKey('dpv'));
       setRecordKey(generateIdempotencyKey('dpl'));
       const msg = `승인 요청 [${res.approvalId}] 조회 완료 — 현재 모인 표 ${res.voteCount} / 2.`;
@@ -311,10 +304,6 @@ export const ModelDeploymentApprovalPanel: React.FC<ModelDeploymentApprovalPanel
       setErrorMessage('요청자 본인이거나 승인 권한(canApprove)이 없어 투표할 수 없습니다.');
       return;
     }
-    if (remaining?.expired) {
-      setErrorMessage('승인 유효 시간(5분)이 만료되었습니다. 새 배포 승인을 요청하세요.');
-      return;
-    }
 
     abortRef.current?.abort();
     const ctrl = new AbortController();
@@ -332,13 +321,10 @@ export const ModelDeploymentApprovalPanel: React.FC<ModelDeploymentApprovalPanel
         { idempotencyKey: voteKey, signal: ctrl.signal }
       );
       if (generationRef.current !== gen || ctrl.signal.aborted) return;
+      const stampedMono = monotonicNowMs();
       setActiveApproval(res);
-      setNowMs(Date.now());
-      setVotedByMeIds((prev) => {
-        const next = new Set(prev);
-        next.add(res.approvalId);
-        return next;
-      });
+      setReceivedAtMonoMs(stampedMono);
+      setMonoNowMs(stampedMono);
       setVoteKey(generateIdempotencyKey('dpv'));
       const msg =
         res.voteCount >= 2
@@ -371,10 +357,6 @@ export const ModelDeploymentApprovalPanel: React.FC<ModelDeploymentApprovalPanel
     }
     if (activeApproval.voteCount < 2) {
       setErrorMessage(`서로 다른 승인자 2명의 표가 필요합니다. (현재 모인 표: ${activeApproval.voteCount} / 2)`);
-      return;
-    }
-    if (remaining?.expired) {
-      setErrorMessage('승인 유효 시간(5분)이 만료되어 배포를 기록할 수 없습니다. 새 배포 승인을 요청하세요.');
       return;
     }
 
@@ -622,8 +604,8 @@ export const ModelDeploymentApprovalPanel: React.FC<ModelDeploymentApprovalPanel
                     fontSize: '11px',
                     fontWeight: 600,
                     backgroundColor: 'var(--color-bg-subtle)',
-                    border: remaining.expired ? '1px solid var(--color-status-offline)' : '1px solid var(--color-border-strong)',
-                    color: remaining.expired ? 'var(--color-status-offline)' : 'var(--color-text-secondary)',
+                    border: remaining.nearOrPastExpiry ? '1px solid var(--color-status-offline)' : '1px solid var(--color-border-strong)',
+                    color: remaining.nearOrPastExpiry ? 'var(--color-status-offline)' : 'var(--color-text-secondary)',
                   }}
                 >
                   남은 시간: {remaining.label}
@@ -638,6 +620,7 @@ export const ModelDeploymentApprovalPanel: React.FC<ModelDeploymentApprovalPanel
             <div>모델 / 버전: <code>{activeApproval.modelId}</code> / <strong>{activeApproval.version}</strong></div>
             <div>버전 ID: <code>{activeApproval.modelVersionId}</code></div>
             <div>세대 (recoveryEpoch): <code>{activeApproval.recoveryEpoch}</code></div>
+            <div>서버 시각 (serverTime): <code data-testid="deploy-approval-server-time">{activeApproval.serverTime}</code></div>
             <div>만료 시각 (expiresAt): <code data-testid="deploy-approval-expires-at">{activeApproval.expiresAt}</code></div>
             <div style={{ gridColumn: '1 / -1' }}>
               내용 해시 (contentSha256): <code style={{ wordBreak: 'break-all' }}>{activeApproval.contentSha256}</code>

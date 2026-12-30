@@ -212,6 +212,7 @@ def prod_bundle_page(
     config=None,
     drop_first_post_projects=False,
     drop_first_post_deployments=False,
+    clock_skew_ms=0,
 ):
     """Serve the actual Vite production build (import.meta.env.PROD === true) with /v1 proxy."""
     assert (DIST_DIR / 'index.html').is_file(), f'Production build missing at {DIST_DIR}'
@@ -322,9 +323,25 @@ def prod_bundle_page(
                 options['channel'] = 'msedge'
             browser = p.chromium.launch(**options)
             try:
-                page = browser.new_page(viewport={'width': 1600, 'height': 1000})
+                context = browser.new_context(viewport={'width': 1600, 'height': 1000})
                 if config:
-                    page.add_init_script('window.__SAINTVISION_CONFIG__ = ' + json.dumps(config))
+                    context.add_init_script('window.__SAINTVISION_CONFIG__ = ' + json.dumps(config))
+                if clock_skew_ms:
+                    context.add_init_script(
+                        f"""(() => {{
+                            const skew = {int(clock_skew_ms)};
+                            const RealDate = Date;
+                            class SkewedDate extends RealDate {{
+                                constructor(...args) {{
+                                    if (args.length === 0) super(RealDate.now() + skew);
+                                    else super(...args);
+                                }}
+                                static now() {{ return RealDate.now() + skew; }}
+                            }}
+                            window.Date = SkewedDate;
+                        }})();"""
+                    )
+                page = context.new_page()
                 page.goto(url)
                 yield page, state
             finally:
@@ -634,11 +651,31 @@ def _seed_released_model_version(a, *, name='e2e-classifier', version='1.0.0', s
 
 
 def test_three_account_model_deployment_approval_and_idempotent_record_in_postgres(studio_business, tmp_path):
-    """0083 full 3-person flow in real Chromium + real server + real PG16 with lost-response idempotency."""
+    """0083 full 3-person flow in real Chromium + real server + real PG16:
+    - requester ALSO has canApprove and reloads in a brand-new tab -> server isRequester hides vote button
+    - alice votes under +2h PC clock skew and reloads in a brand-new tab -> server hasVoted hides vote button
+    - bob votes under -2h PC clock skew and retries after 502 response loss -> 1 row in PostgreSQL
+    """
     from playwright.sync_api import expect
 
     a = studio_business
     model_id, version_id, content_sha = _seed_released_model_version(a)
+
+    # Grant requester BOTH can_request and can_approve so fresh-tab reload proves server isRequester hides the vote button.
+    req_subject = a.jwt.subject('requester')
+    with psycopg.connect(a.e.owner) as conn:
+        conn.execute(
+            "UPDATE public.project_members SET role_code='approver' "
+            "WHERE tenant_id=%s AND project_id=%s AND user_id=("
+            "  SELECT user_id FROM public.users WHERE tenant_id=%s AND external_subject=%s"
+            ")",
+            (a.e.tenant, a.e.project, a.e.tenant, req_subject),
+        )
+        conn.execute(
+            "UPDATE inv.project_grants SET can_approve=true "
+            "WHERE tenant_id=%s AND project_id=%s AND subject=%s",
+            (a.e.tenant, a.e.project, req_subject),
+        )
 
     ports = []
     for _ in range(3):
@@ -648,9 +685,10 @@ def test_three_account_model_deployment_approval_and_idempotent_record_in_postgr
     origins = [f'http://127.0.0.1:{p}' for p in ports]
     browser_errors = []
 
-    with running_business_server(a.e, tmp_path, a.jwt, allowed_origins=origins, with_workspace_storage=False) as server:
-        # 1. Account 1 (requester, canRequest=true, canApprove=false): requests deployment approval.
-        #    Must NOT see mock gate deploy button, and must NOT see approve button for their own request.
+    try:
+      with running_business_server(a.e, tmp_path, a.jwt, allowed_origins=origins, with_workspace_storage=False) as server:
+        # 1. Account 1 (requester, canRequest=true AND canApprove=true): requests deployment approval,
+        #    then opens a brand-new tab and loads the approval by ID -> server isRequester=true STILL hides vote button!
         with synthetic_idp_for(a.jwt, origins[0], actor='requester') as (config0, _obs0), \
              prod_bundle_page(server.base_url, ports[0], entry='/studio', config=config0) as (page, _proxy0):
             page.on('pageerror', lambda error: browser_errors.append(str(error)))
@@ -675,7 +713,11 @@ def test_three_account_model_deployment_approval_and_idempotent_record_in_postgr
             ) as req_resp:
                 page.get_by_test_id('btn-request-deployment-approval').click()
             assert req_resp.value.status == 201, req_resp.value.text()
-            approval_id = req_resp.value.json()['approvalId']
+            req_body = req_resp.value.json()
+            approval_id = req_body['approvalId']
+            assert req_body['isRequester'] is True
+            assert req_body['hasVoted'] is False
+            assert 240 <= req_body['remainingSeconds'] <= 300
 
             expect(page.get_by_test_id('deploy-approval-id-value')).to_have_text(approval_id)
             expect(page.get_by_test_id('deploy-approval-vote-count')).to_contain_text('0 / 2')
@@ -684,9 +726,33 @@ def test_three_account_model_deployment_approval_and_idempotent_record_in_postgr
             expect(page.get_by_test_id('btn-vote-deployment-approval')).to_have_count(0)
             expect(page.get_by_test_id('btn-record-deployment')).to_be_disabled()
 
-        # 2. Account 2 (alice, Approver 1, canApprove=true): opens request by ID and casts vote 1/2.
+            # Open a brand-new tab (fresh React state) as the same requester with canApprove=true
+            req_tab2 = page.context.new_page()
+            req_tab2.on('pageerror', lambda error: browser_errors.append(str(error)))
+            req_tab2.goto(f'http://127.0.0.1:{ports[0]}/studio')
+            with req_tab2.expect_response(lambda r: r.url.endswith('/v1/projects')):
+                req_tab2.get_by_role('button', name='조직 계정으로 로그인').click()
+            req_tab2.get_by_test_id('header-tab-mlops').click()
+            req_tab2.get_by_test_id('tab-deploy').click()
+            req_tab2.get_by_test_id('input-model-id').fill(model_id)
+            req_tab2.get_by_test_id('input-version').fill('1.0.0')
+            req_tab2.get_by_test_id('input-deploy-approval-id').fill(approval_id)
+            with req_tab2.expect_response(
+                lambda r: r.url.endswith(f'/deployment-approvals/{approval_id}') and r.request.method == 'GET'
+            ) as req_reload:
+                req_tab2.get_by_test_id('btn-load-deployment-approval').click()
+            assert req_reload.value.status == 200
+            assert req_reload.value.json()['isRequester'] is True
+            assert req_reload.value.json()['hasVoted'] is False
+            expect(req_tab2.get_by_test_id('deploy-approval-requester-self-notice')).to_be_visible()
+            expect(req_tab2.get_by_test_id('btn-vote-deployment-approval')).to_have_count(0)
+
+        # 2. Account 2 (alice, Approver 1) with PC clock skewed +2 HOURS AHEAD:
+        #    Must still see ~5m remaining (NOT expired), vote 1/2, and on brand-new tab reload see hasVoted=true & no vote button.
         with synthetic_idp_for(a.jwt, origins[1], actor='alice') as (config1, _obs1), \
-             prod_bundle_page(server.base_url, ports[1], entry='/studio', config=config1) as (page, _proxy1):
+             prod_bundle_page(
+                 server.base_url, ports[1], entry='/studio', config=config1, clock_skew_ms=2 * 60 * 60 * 1000
+             ) as (page, _proxy1):
             page.on('pageerror', lambda error: browser_errors.append(str(error)))
             with page.expect_response(lambda r: r.url.endswith('/v1/projects')):
                 page.get_by_role('button', name='조직 계정으로 로그인').click()
@@ -702,8 +768,12 @@ def test_three_account_model_deployment_approval_and_idempotent_record_in_postgr
             ) as load1:
                 page.get_by_test_id('btn-load-deployment-approval').click()
             assert load1.value.status == 200
+            load1_body = load1.value.json()
+            assert load1_body['isRequester'] is False
+            assert load1_body['hasVoted'] is False
             expect(page.get_by_test_id('deploy-approval-vote-count')).to_contain_text('0 / 2')
-            expect(page.get_by_test_id('deploy-approval-remaining-time')).to_contain_text('유효 5분')
+            expect(page.get_by_test_id('deploy-approval-remaining-time')).to_contain_text('서버 기준')
+            expect(page.get_by_test_id('deploy-approval-remaining-time')).not_to_contain_text('0분 00초')
 
             with page.expect_response(
                 lambda r: r.url.endswith(f'/deployment-approvals/{approval_id}/votes') and r.request.method == 'POST'
@@ -711,14 +781,40 @@ def test_three_account_model_deployment_approval_and_idempotent_record_in_postgr
                 page.get_by_test_id('btn-vote-deployment-approval').click()
             assert vote1.value.status == 201
             assert vote1.value.json()['voteCount'] == 1
+            assert vote1.value.json()['hasVoted'] is True
             expect(page.get_by_test_id('deploy-approval-vote-count')).to_contain_text('1 / 2')
             expect(page.get_by_test_id('btn-record-deployment')).to_be_disabled()
 
-        # 3. Account 3 (bob, Approver 2, canApprove=true): opens request, casts vote 2/2, then records
-        #    deployment with simulated 502 response loss -> retry sends SAME Idempotency-Key -> 1 row in PG!
+            # Brand-new tab for alice: server hasVoted=true hides vote button
+            alice_tab2 = page.context.new_page()
+            alice_tab2.on('pageerror', lambda error: browser_errors.append(str(error)))
+            alice_tab2.goto(f'http://127.0.0.1:{ports[1]}/studio')
+            with alice_tab2.expect_response(lambda r: r.url.endswith('/v1/projects')):
+                alice_tab2.get_by_role('button', name='조직 계정으로 로그인').click()
+            alice_tab2.get_by_test_id('header-tab-mlops').click()
+            alice_tab2.get_by_test_id('tab-deploy').click()
+            alice_tab2.get_by_test_id('input-model-id').fill(model_id)
+            alice_tab2.get_by_test_id('input-version').fill('1.0.0')
+            alice_tab2.get_by_test_id('input-deploy-approval-id').fill(approval_id)
+            with alice_tab2.expect_response(
+                lambda r: r.url.endswith(f'/deployment-approvals/{approval_id}') and r.request.method == 'GET'
+            ) as alice_reload:
+                alice_tab2.get_by_test_id('btn-load-deployment-approval').click()
+            assert alice_reload.value.status == 200
+            assert alice_reload.value.json()['hasVoted'] is True
+            expect(alice_tab2.get_by_test_id('deploy-approval-voted-notice')).to_be_visible()
+            expect(alice_tab2.get_by_test_id('btn-vote-deployment-approval')).to_have_count(0)
+
+        # 3. Account 3 (bob, Approver 2) with PC clock skewed -2 HOURS BEHIND:
+        #    Must still show ~5m remaining (NOT 125m), vote 2/2, then record deployment with 502 retry -> 1 row in PG!
         with synthetic_idp_for(a.jwt, origins[2], actor='bob') as (config2, _obs2), \
              prod_bundle_page(
-                 server.base_url, ports[2], entry='/studio', config=config2, drop_first_post_deployments=True
+                 server.base_url,
+                 ports[2],
+                 entry='/studio',
+                 config=config2,
+                 drop_first_post_deployments=True,
+                 clock_skew_ms=-2 * 60 * 60 * 1000,
              ) as (page, proxy2):
             page.on('pageerror', lambda error: browser_errors.append(str(error)))
             with page.expect_response(lambda r: r.url.endswith('/v1/projects')):
@@ -736,6 +832,8 @@ def test_three_account_model_deployment_approval_and_idempotent_record_in_postgr
                 page.get_by_test_id('btn-load-deployment-approval').click()
             assert load2.value.status == 200
             expect(page.get_by_test_id('deploy-approval-vote-count')).to_contain_text('1 / 2')
+            rem_text = page.get_by_test_id('deploy-approval-remaining-time').inner_text()
+            assert '124분' not in rem_text and '125분' not in rem_text and ('4분' in rem_text or '5분' in rem_text), rem_text
 
             with page.expect_response(
                 lambda r: r.url.endswith(f'/deployment-approvals/{approval_id}/votes') and r.request.method == 'POST'
@@ -767,6 +865,20 @@ def test_three_account_model_deployment_approval_and_idempotent_record_in_postgr
             assert proxy2['dropped_post_deployments'] == 1
             assert len(proxy2['post_deployment_keys']) == 2
             assert proxy2['post_deployment_keys'][0] == proxy2['post_deployment_keys'][1]
+    finally:
+        with psycopg.connect(a.e.owner) as conn:
+            conn.execute(
+                "UPDATE public.project_members SET role_code='operator' "
+                "WHERE tenant_id=%s AND project_id=%s AND user_id=("
+                "  SELECT user_id FROM public.users WHERE tenant_id=%s AND external_subject=%s"
+                ")",
+                (a.e.tenant, a.e.project, a.e.tenant, req_subject),
+            )
+            conn.execute(
+                "UPDATE inv.project_grants SET can_approve=false "
+                "WHERE tenant_id=%s AND project_id=%s AND subject=%s",
+                (a.e.tenant, a.e.project, req_subject),
+            )
 
     with psycopg.connect(a.e.owner) as conn:
         rows = conn.execute(

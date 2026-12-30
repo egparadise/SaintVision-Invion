@@ -2300,7 +2300,7 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
             {lineages.length} 개 모델 {lineages.length === 0 && <span style={{ fontSize: '14px', color: 'var(--color-status-degraded)' }}>(미노출)</span>}
           </div>
           <div style={{ fontSize: '12px', color: 'var(--color-text-muted)', marginTop: '4px' }}>
-            {lineages.filter((m) => m.status === 'deployed').length}개 Deployed, {lineages.filter((m) => m.status === 'staging').length}개 Staging
+            {lineages.filter((m) => m.status === 'staging').length}개 Staging (실제 배포 기록은 상단 서버 탭에서 관리)
           </div>
         </div>
       </div>
@@ -2491,14 +2491,14 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
                   </div>
                   <div style={{ fontSize: '11px', color: 'var(--color-text-muted)', marginTop: '4px' }}>Two-Person Rule (모의)</div>
                 </div>
-                {/* Node 6: Deployment Digest (Simulated) */}
+                {/* Node 6: Deployment Record Guidance (No Client-Side Mock Deployment) */}
                 <div style={{ backgroundColor: 'var(--color-bg-subtle)', border: '1px solid var(--color-border-subtle)', borderRadius: '6px', padding: '12px' }}>
-                  <div style={{ fontSize: '11px', color: 'var(--color-text-muted)', fontWeight: 600 }}>6. DEPLOYMENT DIGEST (모의 시뮬레이션)</div>
-                  <div style={{ fontSize: '12px', color: selectedModel.deploymentDigest ? 'var(--color-brand-primary)' : 'var(--color-text-muted)', fontFamily: 'var(--font-mono, monospace)', marginTop: '6px' }}>
-                    {selectedModel.deploymentDigest ? selectedModel.deploymentDigest.slice(0, 16) + '...' : 'Not deployed'}
+                  <div style={{ fontSize: '11px', color: 'var(--color-text-muted)', fontWeight: 600 }}>6. DEPLOYMENT RECORD</div>
+                  <div style={{ fontSize: '12px', color: 'var(--color-text-muted)', fontFamily: 'var(--font-mono, monospace)', marginTop: '6px' }}>
+                    서버 2인 승인 전용
                   </div>
-                  <div style={{ fontSize: '11px', color: selectedModel.deploymentDigest ? 'var(--color-status-degraded)' : 'var(--color-text-muted)', marginTop: '4px' }}>
-                    {selectedModel.deploymentDigest ? '모의 배포 완료 (백엔드 digest 고정과 무관 · 실 환경 미배포)' : 'Pending Gate'}
+                  <div style={{ fontSize: '11px', color: 'var(--color-text-muted)', marginTop: '4px' }}>
+                    상단 배포 기록 탭에서 요청·2인 승인 후 기록
                   </div>
                 </div>
               </div>

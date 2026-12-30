@@ -71,7 +71,10 @@ export interface ModelDeploymentApprovalResponse {
   expiresAt: string;
   approvalDigest: string;
   voteCount: number;
-  requester?: string;
+  isRequester: boolean;
+  hasVoted: boolean;
+  serverTime: string;
+  remainingSeconds: number;
 }
 
 import { isValidIsoDateTime } from '@/shared/utils/dateTime';
@@ -764,7 +767,10 @@ const MODEL_DEPLOYMENT_APPROVAL_KEYS = new Set([
   'expiresAt',
   'approvalDigest',
   'voteCount',
-  'requester',
+  'isRequester',
+  'hasVoted',
+  'serverTime',
+  'remainingSeconds',
 ]);
 
 export function isModelDeploymentApprovalResponse(
@@ -773,40 +779,44 @@ export function isModelDeploymentApprovalResponse(
   if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
   const r = data as Record<string, unknown>;
   const keys = Object.keys(r);
+  if (keys.length !== MODEL_DEPLOYMENT_APPROVAL_KEYS.size) return false;
   if (!keys.every((k) => MODEL_DEPLOYMENT_APPROVAL_KEYS.has(k))) return false;
   const validEnvs: ModelDeploymentEnvironment[] = ['lab', 'pilot', 'staging'];
-  if (
-    r.purpose !== 'model-deployment-v1' ||
-    typeof r.tenantId !== 'string' ||
-    r.tenantId.length === 0 ||
-    typeof r.projectId !== 'string' ||
-    r.projectId.length === 0 ||
-    typeof r.modelId !== 'string' ||
-    r.modelId.length === 0 ||
-    typeof r.modelVersionId !== 'string' ||
-    r.modelVersionId.length === 0 ||
-    typeof r.version !== 'string' ||
-    r.version.length === 0 ||
-    typeof r.contentSha256 !== 'string' ||
-    !HEX_64_REGEX.test(r.contentSha256) ||
-    typeof r.environment !== 'string' ||
-    !validEnvs.includes(r.environment as ModelDeploymentEnvironment) ||
-    typeof r.approvalId !== 'string' ||
-    r.approvalId.length === 0 ||
-    typeof r.recoveryEpoch !== 'string' ||
-    r.recoveryEpoch.length === 0 ||
-    !isValidIsoDateTime(r.expiresAt) ||
-    typeof r.approvalDigest !== 'string' ||
-    !HEX_64_REGEX.test(r.approvalDigest) ||
-    typeof r.voteCount !== 'number' ||
-    !Number.isInteger(r.voteCount) ||
-    r.voteCount < 0 ||
-    r.voteCount > 2
-  ) {
-    return false;
-  }
-  if (r.requester !== undefined && typeof r.requester !== 'string') return false;
-  return true;
+  return (
+    r.purpose === 'model-deployment-v1' &&
+    typeof r.tenantId === 'string' &&
+    r.tenantId.length > 0 &&
+    typeof r.projectId === 'string' &&
+    r.projectId.length > 0 &&
+    typeof r.modelId === 'string' &&
+    r.modelId.length > 0 &&
+    typeof r.modelVersionId === 'string' &&
+    r.modelVersionId.length > 0 &&
+    typeof r.version === 'string' &&
+    r.version.length > 0 &&
+    typeof r.contentSha256 === 'string' &&
+    HEX_64_REGEX.test(r.contentSha256) &&
+    typeof r.environment === 'string' &&
+    validEnvs.includes(r.environment as ModelDeploymentEnvironment) &&
+    typeof r.approvalId === 'string' &&
+    r.approvalId.length > 0 &&
+    typeof r.recoveryEpoch === 'string' &&
+    r.recoveryEpoch.length > 0 &&
+    isValidIsoDateTime(r.expiresAt) &&
+    typeof r.approvalDigest === 'string' &&
+    HEX_64_REGEX.test(r.approvalDigest) &&
+    typeof r.voteCount === 'number' &&
+    Number.isInteger(r.voteCount) &&
+    r.voteCount >= 0 &&
+    r.voteCount <= 2 &&
+    typeof r.isRequester === 'boolean' &&
+    typeof r.hasVoted === 'boolean' &&
+    isValidIsoDateTime(r.serverTime) &&
+    typeof r.remainingSeconds === 'number' &&
+    Number.isInteger(r.remainingSeconds) &&
+    r.remainingSeconds >= 0 &&
+    r.remainingSeconds <= 300
+  );
 }
 
 export async function requestModelDeploymentApproval(
