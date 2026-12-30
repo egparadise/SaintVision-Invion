@@ -107,19 +107,19 @@ def measure(conn, tenant, epoch, node, *, lock=True, columns=None, legacy=False,
         if legacy:
             parts.append(col)
         elif kind == "timestamptz":
-            parts.append(sql.SQL("encode(pg_catalog.timestamptz_send({}), 'hex')").format(col))
+            parts.append(sql.SQL("pg_catalog.encode(pg_catalog.timestamptz_send({}), 'hex')").format(col))
         elif kind == "bytea":
-            parts.append(sql.SQL("encode({}, 'hex')").format(col))
+            parts.append(sql.SQL("pg_catalog.encode({}, 'hex')").format(col))
         elif kind == "numeric":
-            parts.append(sql.SQL("trim_scale({})::text").format(col))
+            parts.append(sql.SQL("pg_catalog.trim_scale({})::text").format(col))
         else:
             parts.append(sql.SQL("{}::text").format(col))
     projection = sql.SQL(",").join(parts)
     if legacy:
-        projection = sql.SQL("(SELECT to_jsonb(old_row)::text FROM (SELECT {}) old_row)").format(projection)
+        projection = sql.SQL("(SELECT pg_catalog.to_jsonb(old_row)::text FROM (SELECT {}) old_row)").format(projection)
     row = conn.execute(sql.SQL(
         "SELECT {},n.status,n.recovery_epoch::text,"
-        " n.heartbeat_at < clock_timestamp()-interval '60 seconds' "
+        " n.heartbeat_at < pg_catalog.clock_timestamp()-interval '60 seconds' "
         "FROM inv.nodes n WHERE tenant_id=%s AND node_id=%s" + (" FOR UPDATE" if lock else "")).format(projection), (tenant,node)).fetchone()
     require(row and row[-3:] == ("offline",epoch,True), "registration scope, status or heartbeat changed")
     # Holding the node row prevents new child foreign-key references. Locks on the
@@ -198,37 +198,55 @@ def _admit(conn, raw, signatures, trust, tenant, epoch, identity_evidence):
     require(origin.get("node") == doc["node"] and origin.get("tenant") == tenant and origin.get("epoch") == epoch
             and origin.get("resolution") == "confirmed" and isinstance(origin.get("sourceDigest"),str)
             and HEX.fullmatch(origin["sourceDigest"]), "origin of the preserved registration is unconfirmed")
-    if doc["purpose"] == REBIND:
-        require(conn.execute("SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0))",
-                             (tenant+"/"+epoch,)).fetchone()[0], "handover in progress")
+    require(conn.execute("SELECT pg_catalog.pg_try_advisory_xact_lock(pg_catalog.hashtextextended(%s,0))",
+                         (tenant+"/"+epoch,)).fetchone()[0], "handover in progress")
     # Take relation locks in the same order before both measurements, including
     # tables whose writers do not acquire a foreign-key lock on inv.nodes.
     conn.execute("LOCK TABLE inv.nodes, inv.node_channels, inv.node_channel_audit, inv.resources, "
                  "inv.tool_claims, inv.execution_deliveries, inv.project_nodes, inv.node_resource_snapshots, "
                  "sv_transition.reservations, sv_transition.preserved_registrations IN SHARE ROW EXCLUSIVE MODE")
     protected = conn.execute(
-        "SELECT n.nspname||'.'||c.relname FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid "
-        "JOIN pg_namespace n ON n.oid=c.relnamespace WHERE t.tgname='preserve_unlinked_row' "
+        "SELECT n.nspname||'.'||c.relname FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid "
+        "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE t.tgname='preserve_unlinked_row' "
         "AND t.tgfoid='sv_transition.preserve_unlinked()'::regprocedure AND t.tgenabled IN ('O','A')").fetchall()
     required = {"inv."+t for t in ("nodes","node_channels","node_channel_audit","resources","tool_claims",
                 "execution_deliveries","project_nodes","node_resource_snapshots")} | {"sv_transition.reservations"}
     require(required == {r[0] for r in protected}, "persistent exclusion guards not installed")
+    audit_guards = conn.execute("""
+        SELECT t.tgname, n.nspname||'.'||c.relname, fns.nspname||'.'||f.proname, t.tgtype
+        FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid
+        JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+        JOIN pg_catalog.pg_proc f ON f.oid=t.tgfoid
+        JOIN pg_catalog.pg_namespace fns ON fns.oid=f.pronamespace
+        WHERE t.tgrelid IN ('inv.nodes'::regclass,'sv_transition.preserved_registrations'::regclass,
+                            'sv_transition.preservation_revisions'::regclass)
+          AND t.tgname IN ('preserve_unlinked_nodes_truncate','immutable_preservation_audit','immutable_revision_audit')
+          AND t.tgenabled IN ('O','A') AND NOT t.tgisinternal
+    """).fetchall()
+    # PostgreSQL pg_trigger flags: BEFORE=2, DELETE=8, UPDATE=16, TRUNCATE=32.
+    require(set(audit_guards) == {
+        ("preserve_unlinked_nodes_truncate","inv.nodes","sv_transition.preserve_unlinked",34),
+        ("immutable_preservation_audit","sv_transition.preserved_registrations",
+         "sv_transition.immutable_preservation_audit",58),
+        ("immutable_revision_audit","sv_transition.preservation_revisions",
+         "sv_transition.immutable_preservation_audit",58),
+    }, "persistent audit guards not installed")
     args = tenant,epoch,doc["node"]
     columns = BASE
+    conn.execute("LOCK TABLE sv_transition.operations, sv_transition.membership_additions, "
+                 "sv_transition.successor_batches, "
+                 "sv_transition.preservation_revisions IN SHARE ROW EXCLUSIVE MODE")
+    pending = conn.execute("""
+        SELECT EXISTS(SELECT FROM sv_transition.operations WHERE scope=%s AND phase NOT IN ('complete','superseded'))
+            OR EXISTS(SELECT FROM sv_transition.membership_additions WHERE tenant=%s AND epoch=%s AND phase NOT IN ('handed-over','cancelled'))
+            OR EXISTS(SELECT FROM sv_transition.successor_batches b
+                      LEFT JOIN sv_transition.operations o ON b.kind='closure' AND o.operation=b.authority_id
+                      LEFT JOIN sv_transition.membership_additions m ON b.kind='membership' AND m.grant_id=b.authority_id
+                      WHERE b.phase='prepared' AND (o.scope=%s OR (m.tenant=%s AND m.epoch=%s)
+                          OR (o.operation IS NULL AND m.grant_id IS NULL)))
+    """,(tenant+"/"+epoch,tenant,epoch,tenant+"/"+epoch,tenant,epoch)).fetchone()[0]
+    require(not pending, "handover in progress")
     if doc["purpose"] == REBIND:
-        conn.execute("LOCK TABLE sv_transition.operations, sv_transition.membership_additions, "
-                     "sv_transition.successor_batches, "
-                     "sv_transition.preservation_revisions IN SHARE ROW EXCLUSIVE MODE")
-        pending = conn.execute("""
-            SELECT EXISTS(SELECT FROM sv_transition.operations WHERE scope=%s AND phase NOT IN ('complete','superseded'))
-                OR EXISTS(SELECT FROM sv_transition.membership_additions WHERE tenant=%s AND epoch=%s AND phase<>'handed-over')
-                OR EXISTS(SELECT FROM sv_transition.successor_batches b
-                          LEFT JOIN sv_transition.operations o ON b.kind='closure' AND o.operation=b.authority_id
-                          LEFT JOIN sv_transition.membership_additions m ON b.kind='membership' AND m.grant_id=b.authority_id
-                          WHERE b.phase='prepared' AND (o.scope=%s OR (m.tenant=%s AND m.epoch=%s)
-                              OR (o.operation IS NULL AND m.grant_id IS NULL)))
-        """,(tenant+"/"+epoch,tenant,epoch,tenant+"/"+epoch,tenant,epoch)).fetchone()[0]
-        require(not pending, "handover in progress")
         root = conn.execute("SELECT node_id,row_digest,authorization_id::text,grant_digest,approval,signatures,recorded_at "
                             "FROM sv_transition.preserved_registrations WHERE tenant=%s AND epoch=%s AND node_id=%s",
                             args).fetchone()

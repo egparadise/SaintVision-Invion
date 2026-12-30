@@ -125,8 +125,22 @@ def test_additive_schema_rebind(database, grant, legacy):
                           json.dumps({p:v.hex() for p,v in votes.items()})))
         else:
             doc.update(preservation.proposal(conn,*scope,trust))
+            with pytest.raises(ValueError, match="handover in progress"):
+                with conn.transaction():
+                    conn.execute("INSERT INTO sv_transition.operations(operation,scope,batch,plan_digest,digest,phase) "
+                                 "VALUES(%s,%s,%s,'fixture',%s,'prepared')",
+                                 (str(uuid4()),tenant+"/"+epoch,"a"*64,"b"*64))
+                    preservation.preserve(conn,*sign(),trust,tenant,epoch,evidence)
+            with pytest.raises(ValueError, match="persistent audit guards not installed"):
+                with conn.transaction():
+                    conn.execute("ALTER TABLE sv_transition.preservation_revisions DISABLE TRIGGER immutable_revision_audit")
+                    preservation.preserve(conn,*sign(),trust,tenant,epoch,evidence)
             preservation.preserve(conn,*sign(),trust,tenant,epoch,evidence)
         assert preservation.check_inventory(conn,tenant,epoch,trust=trust) == [node]
+        with pytest.raises(ValueError, match="unsupported column codec: unsupported_field"):
+            with conn.transaction():
+                conn.execute("ALTER TABLE inv.nodes ADD COLUMN unsupported_field jsonb")
+                preservation.proposal(conn,*scope,trust)
         conn.execute("ALTER TABLE inv.nodes ADD COLUMN fixture_note text DEFAULT 'fixture'")
         with pytest.raises(ValueError,match="unapproved columns: fixture_note"):
             preservation.check_inventory(conn,tenant,epoch,trust=trust)

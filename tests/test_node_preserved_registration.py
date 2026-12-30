@@ -82,3 +82,38 @@ def test_rebind_requires_signed_predecessor_and_two_people(grant):
     with pytest.raises(ValueError, match="two detached"):
         preservation.verify(raw,votes,trust,doc["tenant"],doc["epoch"])
     assert preservation.verify(*sign(),trust,doc["tenant"],doc["epoch"]) == doc
+
+
+@pytest.mark.parametrize("change", ["rename", "drop", "type", "typmod"])
+def test_rebind_rejects_altered_existing_column(change):
+    columns = preservation.BASE.copy()
+    name = "clock_skew_seconds"
+    if change == "rename":
+        columns["renamed"] = columns.pop(name)
+    elif change == "drop":
+        del columns[name]
+    else:
+        columns[name] = "text:-1" if change == "type" else "numeric:655366"
+    with pytest.raises(ValueError, match="missing or changed columns: clock_skew_seconds"):
+        preservation.compare_columns(preservation.BASE, columns, allow_added=True)
+
+
+def test_duplicate_approver_key_is_rejected(grant):
+    doc, sign, trust = grant
+    raw, votes = sign()
+    first, second = votes
+    root = trust / "preserved-registration-approvers"
+    for name in ("approver.pub", "approver.spki-sha256"):
+        (root / second / name).write_bytes((root / first / name).read_bytes())
+    votes[second] = votes[first]
+    with pytest.raises(ValueError, match="distinct pinned approver keys"):
+        preservation.verify(raw, votes, trust, doc["tenant"], doc["epoch"])
+
+
+def test_repeated_signature_with_distinct_pins_is_rejected(grant):
+    doc, sign, trust = grant
+    raw, votes = sign()
+    first, second = votes
+    votes[second] = votes[first]
+    with pytest.raises(InvalidSignature):
+        preservation.verify(raw, votes, trust, doc["tenant"], doc["epoch"])
