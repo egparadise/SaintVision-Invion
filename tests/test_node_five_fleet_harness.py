@@ -701,3 +701,44 @@ def test_cpu_live_evidence(change, tmp_path, monkeypatch):
         assert "cpu-events unmeasured" in lines
     if change == "suffix":
         assert any("history=suffix" in line for line in lines)
+
+
+def test_fleet_build_diagnostics(tmp_path, monkeypatch):
+    import json
+    import subprocess
+    from types import SimpleNamespace
+    from tools import node_five_fleet_public_result as public
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "tools"))
+    import node_five_fleet_diagnostics as diagnostics
+
+    marker = tmp_path / "lines.json"
+    monkeypatch.setenv("HARNESS_FAILURE_LINES", str(marker))
+    calls = []
+
+    def failed(args, **kwargs):
+        calls.append(args)
+        return subprocess.CompletedProcess(
+            args, 17, "private-output\n" * 10,
+            "Authorization: Bearer synthetic-secret\nERROR: failed to solve: /private/context\n"
+            "https://private.example/a?token=secret 429 Too Many Requests",
+        )
+
+    monkeypatch.setattr(subprocess, "run", failed)
+    cls = diagnostics.harness.Harness
+    with pytest.raises(diagnostics.harness.HarnessError) as caught:
+        cls.docker(None, "build", "-q", "/private/context")
+    diagnostics.record_failure(SimpleNamespace(f_code=cls.result.__code__, f_locals={"error": caught.value}),
+                               "call", None)
+    raw = marker.read_text()
+    assert len(calls) == 1 and "private" not in raw and "secret" not in raw
+    data = json.loads(raw)
+    summary = {}
+    public.add_diagnostics(summary, data)
+    assert summary["harnessSourceLines"]
+    assert summary["dockerBuild"] == {"exitCode": 17, "tail": [
+        *([["[redacted]"]] * 6), ["error", "failed to solve"], ["429 too many requests"]]}
+    for item in (data["lines"], dict(data, tail=[["private"]]), dict(data, exitCode=True)):
+        other = {}
+        public.add_diagnostics(other, item)
+        assert other == {"harnessSourceLines": data["lines"]}
