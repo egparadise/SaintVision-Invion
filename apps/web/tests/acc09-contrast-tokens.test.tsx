@@ -32,8 +32,6 @@ import {
 } from '../src/features/agent/NaturalLanguageRunView';
 import {
   DesktopShell,
-  NOTIFICATION_LEVEL_CONFIG,
-  getNotificationLevelConfig,
   DESKTOP_SHORTCUTS,
 } from '../src/features/desktop/DesktopShell';
 import {
@@ -60,7 +58,6 @@ import {
 } from '../src/features/placement/PlacementSimulator';
 import type { PoolCapacityResponse } from '../src/contracts/pool-capacity-response';
 import type { NodeItem } from '../src/contracts/types';
-import type { DesktopNotification } from '../src/contracts/virtualFabric';
 import {
   ModelStudioView,
   REPLICA_STATUS_CONFIG,
@@ -1679,11 +1676,9 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
       await act(async () => {
         root.render(
           <InvFileExplorer
-            clusterNodes={testNodes}
             initialFiles={testFiles}
             initialNamespace="models"
             initialUri="inv://models"
-            initialRepairError="복구 실패: 생존 노드 부재"
           />
         );
       });
@@ -1791,33 +1786,6 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
       expect(getContrast(lightTokens[lookupBorderVar], lightTokens[lookupBgVar]), 'Disabled lookup btn light border contrast >= 3.0:1').toBeGreaterThanOrEqual(3.0);
       expect(getContrast(darkTokens[lookupBorderVar], darkTokens[lookupBgVar]), 'Disabled lookup btn dark border contrast >= 3.0:1').toBeGreaterThanOrEqual(3.0);
 
-      // 2.h) Disabled repair replicas button (InvFileExplorer)
-      const repairBtn = container.querySelector('[data-testid="repair-replicas-btn"]') as HTMLElement;
-      expect(repairBtn, 'Repair replicas btn must render').not.toBeNull();
-      expect(repairBtn.style.backgroundColor, 'Disabled repair btn bg must bind to var(--color-bg-subtle)').toBe('var(--color-bg-subtle)');
-      expect(repairBtn.style.color, 'Disabled repair btn text must bind to var(--color-text-muted)').toBe('var(--color-text-muted)');
-      expect(repairBtn.style.borderColor, 'Disabled repair btn border must bind to var(--color-border-subtle)').toBe('var(--color-border-subtle)');
-      const repairBgVar = helperExtractVar(repairBtn.style.backgroundColor);
-      const repairFgVar = helperExtractVar(repairBtn.style.color);
-      const repairBorderVar = helperExtractVar(repairBtn.style.borderColor);
-      expect(getContrast(lightTokens[repairFgVar], lightTokens[repairBgVar]), 'Disabled repair btn light text contrast >= 4.5:1').toBeGreaterThanOrEqual(4.5);
-      expect(getContrast(darkTokens[repairFgVar], darkTokens[repairBgVar]), 'Disabled repair btn dark text contrast >= 4.5:1').toBeGreaterThanOrEqual(4.5);
-      expect(getContrast(lightTokens[repairBorderVar], lightTokens[repairBgVar]), 'Disabled repair btn light border contrast >= 3.0:1').toBeGreaterThanOrEqual(3.0);
-      expect(getContrast(darkTokens[repairBorderVar], darkTokens[repairBgVar]), 'Disabled repair btn dark border contrast >= 3.0:1').toBeGreaterThanOrEqual(3.0);
-
-      // 2.i) Repair error banner (InvFileExplorer)
-      const repairErr = container.querySelector('[data-testid="repair-action-error"]') as HTMLElement;
-      expect(repairErr, 'Repair action error must render').not.toBeNull();
-      expect(repairErr.style.backgroundColor, 'Repair error bg must bind to var(--color-bg-surface)').toBe('var(--color-bg-surface)');
-      expect(repairErr.style.color, 'Repair error text must bind to var(--color-status-lost)').toBe('var(--color-status-lost)');
-      expect(repairErr.style.borderColor, 'Repair error border must bind to var(--color-status-lost)').toBe('var(--color-status-lost)');
-      const repErrBgVar = helperExtractVar(repairErr.style.backgroundColor);
-      const repErrFgVar = helperExtractVar(repairErr.style.color);
-      const repErrBorderVar = helperExtractVar(repairErr.style.borderColor);
-      expect(getContrast(lightTokens[repErrFgVar], lightTokens[repErrBgVar]), 'Repair error light text contrast >= 4.5:1').toBeGreaterThanOrEqual(4.5);
-      expect(getContrast(darkTokens[repErrFgVar], darkTokens[repErrBgVar]), 'Repair error dark text contrast >= 4.5:1').toBeGreaterThanOrEqual(4.5);
-      expect(getContrast(lightTokens[repErrBorderVar], lightTokens[repErrBgVar]), 'Repair error light border contrast >= 3.0:1').toBeGreaterThanOrEqual(3.0);
-      expect(getContrast(darkTokens[repErrBorderVar], darkTokens[repErrBgVar]), 'Repair error dark border contrast >= 3.0:1').toBeGreaterThanOrEqual(3.0);
     } finally {
       act(() => {
         root.unmount();
@@ -5436,35 +5404,6 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
       const unknownPlan = getPlanFeasibilityConfig(false);
       expect(unknownPlan.color).toBe('var(--color-status-offline)');
 
-      // 8. Re-render with repair alert states to test repair error/warning/success contrast
-      await act(async () => {
-        root.render(
-          <ModelStudioView
-            projectId="prj-test-studio"
-            clusterNodes={mockNodes}
-            initialModel={mockManifest as any}
-            onRepairShard={async () => ({ success: false, repairedReplicas: [], message: '강제 에러 시뮬레이션' })}
-          />
-        );
-      });
-
-      const repairBtn = container.querySelector('[data-testid="repair-shard-0-btn"]') as HTMLButtonElement;
-      expect(repairBtn, 'Repair shard button must be rendered for repairable degraded shard').not.toBeNull();
-      const computedRepair = window.getComputedStyle(repairBtn);
-      expect(computedRepair.outlineStyle || 'inherit', 'Repair button must not suppress focus ring with outline-style none').not.toBe('none');
-      expect(computedRepair.outlineWidth || 'inherit', 'Repair button must not suppress focus ring with outline-width 0').not.toMatch(/^(0px|0)$/);
-      expect(repairBtn.style.outline || 'inherit', 'Repair button must not have inline outline none/0').not.toMatch(/(none|0px|\b0\b)/);
-      expect(repairBtn.style.outlineWidth || 'inherit', 'Repair button must not have inline outline-width 0').not.toMatch(/^(0px|0)$/);
-      expect(repairBtn.style.outlineStyle || 'inherit', 'Repair button must not have inline outline-style none').not.toBe('none');
-
-      await act(async () => {
-        repairBtn.click();
-      });
-      const errAlert = container.querySelector('[data-testid="shard-repair-error"]') as HTMLElement;
-      expect(errAlert, 'Repair error alert must render on failed repair').not.toBeNull();
-      expect(errAlert.style.backgroundColor).toBe('var(--color-bg-subtle)');
-      expect(errAlert.style.borderColor).toBe('var(--color-status-offline)');
-      expect(errAlert.style.color).toBe('var(--color-status-offline)');
     } finally {
       act(() => {
         root.unmount();
@@ -5696,17 +5635,6 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
     document.body.appendChild(container);
     const root = createRoot(container);
 
-    const mockNotifications: DesktopNotification[] = [
-      { id: 'notif_1', title: '배포 성공', message: '카나리 배포가 성공적으로 완료되었습니다.', level: 'success', timestamp: '12:00', read: false },
-      { id: 'notif_2', title: '시스템 점검', message: '정기 점검 작업이 예정되어 있습니다.', level: 'info', timestamp: '12:01', read: true },
-      { id: 'notif_3', title: '자원 경고', message: 'VRAM 사용량이 85%를 초과했습니다.', level: 'warning', timestamp: '12:02', read: true },
-      { id: 'notif_4', title: '노드 장애', message: '노드 nod_03 응답 없음 상태입니다.', level: 'error', timestamp: '12:03', read: true },
-      { id: 'notif_5', title: '심각 장애', message: '계약외 critical 레벨 알림입니다.', level: 'critical' as any, timestamp: '12:04', read: true },
-      { id: 'notif_6', title: '대문자 에러', message: '대소문자 변형 ERROR 레벨 알림입니다.', level: 'ERROR' as any, timestamp: '12:05', read: true },
-      { id: 'notif_7', title: '대소문자 인포', message: '대소문자 변형 Info 레벨 알림입니다.', level: 'Info' as any, timestamp: '12:06', read: true },
-      { id: 'notif_8', title: '프로토타입 키', message: '프로토타입 toString 레벨 알림입니다.', level: 'toString' as any, timestamp: '12:07', read: true },
-    ];
-
     const mockShellProps = {
       projectId: 'prj_test_01',
       tenantId: 'tnt_test_01',
@@ -5740,7 +5668,6 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
       onSwitchToPortalView: vi.fn(),
       currentTheme: 'dark' as const,
       onToggleTheme: vi.fn(),
-      notifications: mockNotifications,
     };
 
     try {
@@ -5782,11 +5709,6 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
       expect(modeSwitcher.style.outline || 'inherit', 'Mode switcher must not set outline none on focus').not.toMatch(/(none|0px|\b0\b)/);
       expect(modeSwitcher.style.outlineStyle || 'inherit', 'Mode switcher must not set outline-style none on focus').not.toBe('none');
       expect(window.getComputedStyle(modeSwitcher).outlineStyle || 'inherit').not.toBe('none');
-
-      // Unread notification dot indicator
-      const unreadDot = container.querySelector('[data-testid="desktop-unread-notif-dot"]') as HTMLElement;
-      expect(unreadDot, 'Unread notification dot must render').not.toBeNull();
-      expect(unreadDot.style.backgroundColor).toBe('var(--color-status-offline)');
 
       // 3. Floating Dock Toolbar
       const taskbar = container.querySelector('[data-testid="desktop-taskbar"]') as HTMLElement;
@@ -5833,152 +5755,15 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
       expect(inactiveRunningDot.style.backgroundColor, 'Inactive running dot must not collapse to brand-hover').not.toBe('var(--color-brand-hover)'); // kills M07b
       expect(inactiveRunningDot.style.opacity || '1', 'Inactive running dot must not have degraded opacity').toBe('1'); // kills M04b
 
-      // 3:1 Non-text contrast verification for running dots and unread badge dot (WCAG 1.4.11)
+      // 3:1 Non-text contrast verification for running dots (WCAG 1.4.11)
       const activeDotToken = helperExtractVar(activeRunningDot.style.backgroundColor);
       const inactiveDotToken = helperExtractVar(inactiveRunningDot.style.backgroundColor);
-      const unreadDotToken = helperExtractVar(unreadDot.style.backgroundColor);
       expect(getContrast(lightTokens[activeDotToken], lightTokens['--color-bg-surface']), 'Active dot light contrast >= 3.0:1').toBeGreaterThanOrEqual(3.0);
       expect(getContrast(darkTokens[activeDotToken], darkTokens['--color-bg-surface']), 'Active dot dark contrast >= 3.0:1').toBeGreaterThanOrEqual(3.0);
       expect(getContrast(lightTokens[inactiveDotToken], lightTokens['--color-bg-surface']), 'Inactive dot light contrast >= 3.0:1').toBeGreaterThanOrEqual(3.0);
       expect(getContrast(darkTokens[inactiveDotToken], darkTokens['--color-bg-surface']), 'Inactive dot dark contrast >= 3.0:1').toBeGreaterThanOrEqual(3.0);
-      expect(getContrast(lightTokens[unreadDotToken], lightTokens['--color-bg-surface']), 'Unread dot light contrast >= 3.0:1').toBeGreaterThanOrEqual(3.0);
-      expect(getContrast(darkTokens[unreadDotToken], darkTokens['--color-bg-surface']), 'Unread dot dark contrast >= 3.0:1').toBeGreaterThanOrEqual(3.0);
 
-      // 4. Notification Center Drawer & Badges
-      const notifTrigger = container.querySelector('#desktop-notification-trigger') as HTMLButtonElement;
-      expect(notifTrigger, 'Notification trigger must render').not.toBeNull();
-      expect(notifTrigger.textContent, 'Notification trigger must render bell glyph 🔔').toContain('🔔'); // kills M08b
-
-      await act(async () => {
-        notifTrigger.click();
-      });
-
-      const notifDrawer = container.querySelector('#desktop-notification-drawer') as HTMLElement;
-      expect(notifDrawer, 'Notification drawer must open').not.toBeNull();
-      expect(notifDrawer.style.backgroundColor).toBe('var(--color-bg-surface)');
-      expect(notifDrawer.style.borderColor).toBe('var(--color-border-subtle)');
-      expect(notifDrawer.style.color).toBe('var(--color-text-primary)');
-
-      const notifItems = container.querySelectorAll('[data-testid="desktop-notification-item"]');
-      expect(notifItems.length).toBe(8);
-
-      const notifBadges = Array.from(container.querySelectorAll('[data-testid="desktop-notification-badge"]')) as HTMLElement[];
-      expect(notifBadges.length).toBe(8);
-
-      // Verify SUCCESS badge
-      const successBadge = notifBadges.find((b) => b.textContent === 'SUCCESS');
-      expect(successBadge).toBeDefined();
-      expect(successBadge!.style.backgroundColor).toBe('var(--color-bg-subtle)');
-      expect(successBadge!.style.color).toBe('var(--color-status-online)');
-      expect(successBadge!.style.borderColor).toBe('var(--color-status-online)');
-      expect(successBadge!.style.opacity || '1', 'Notification badge must not have degraded opacity').toBe('1');
-
-      // Verify INFO badge
-      const infoBadge = notifBadges.find((b) => b.textContent === 'INFO');
-      expect(infoBadge).toBeDefined();
-      expect(infoBadge!.style.backgroundColor).toBe('var(--color-bg-subtle)');
-      expect(infoBadge!.style.color).toBe('var(--color-brand-hover)');
-      expect(infoBadge!.style.borderColor).toBe('var(--color-brand-hover)');
-
-      // Verify WARNING badge
-      const warningBadge = notifBadges.find((b) => b.textContent === 'WARNING');
-      expect(warningBadge).toBeDefined();
-      expect(warningBadge!.style.backgroundColor).toBe('var(--color-bg-subtle)');
-      expect(warningBadge!.style.color).toBe('var(--color-status-degraded)');
-      expect(warningBadge!.style.borderColor).toBe('var(--color-status-degraded)');
-
-      // Verify ERROR badge
-      const errorBadge = notifBadges.find((b) => b.textContent === 'ERROR');
-      expect(errorBadge).toBeDefined();
-      expect(errorBadge!.style.backgroundColor).toBe('var(--color-bg-subtle)');
-      expect(errorBadge!.style.color).toBe('var(--color-status-offline)');
-      expect(errorBadge!.style.borderColor).toBe('var(--color-status-offline)');
-
-      // Verify out-of-contract critical level rendered in DOM (kills M11b & M13)
-      const criticalBadge = notifBadges.find((b) => b.textContent === 'UNKNOWN (critical)');
-      expect(criticalBadge, 'Out-of-contract critical badge must render in DOM with UNKNOWN (critical)').toBeDefined();
-      expect(criticalBadge!.style.backgroundColor).toBe('var(--color-bg-subtle)');
-      expect(criticalBadge!.style.color).toBe('var(--color-status-unknown)');
-      expect(criticalBadge!.style.borderColor).toBe('var(--color-status-unknown)');
-
-      // Verify case-variant ERROR level rendered in DOM (kills M14)
-      const caseErrorBadge = notifBadges.find((b) => b.textContent === 'UNKNOWN (ERROR)');
-      expect(caseErrorBadge, 'Case-variant ERROR badge must render in DOM with UNKNOWN (ERROR)').toBeDefined();
-      expect(caseErrorBadge!.style.backgroundColor).toBe('var(--color-bg-subtle)');
-      expect(caseErrorBadge!.style.color).toBe('var(--color-status-unknown)');
-      expect(caseErrorBadge!.style.borderColor).toBe('var(--color-status-unknown)');
-
-      // Verify case-variant Info level rendered in DOM (kills case-insensitive lookup to known info)
-      const caseInfoBadge = notifBadges.find((b) => b.textContent === 'UNKNOWN (Info)');
-      expect(caseInfoBadge, 'Case-variant Info badge must render in DOM with UNKNOWN (Info)').toBeDefined();
-      expect(caseInfoBadge!.style.backgroundColor).toBe('var(--color-bg-subtle)');
-      expect(caseInfoBadge!.style.color).toBe('var(--color-status-unknown)');
-      expect(caseInfoBadge!.style.borderColor).toBe('var(--color-status-unknown)');
-
-      // Verify prototype key toString level rendered in DOM (kills M12)
-      const protoBadge = notifBadges.find((b) => b.textContent === 'UNKNOWN (toString)');
-      expect(protoBadge, 'Prototype toString badge must render in DOM with UNKNOWN (toString)').toBeDefined();
-      expect(protoBadge!.style.backgroundColor).toBe('var(--color-bg-subtle)');
-      expect(protoBadge!.style.color).toBe('var(--color-status-unknown)');
-      expect(protoBadge!.style.borderColor).toBe('var(--color-status-unknown)');
-
-      // 5. Config table exact contract enum key set binding
-      const expectedContractLevels = ['error', 'info', 'success', 'warning'];
-      expect(Object.keys(NOTIFICATION_LEVEL_CONFIG).sort()).toEqual(expectedContractLevels);
-
-      // 6. Fail-closed out-of-contract rejection and prototype key defense
-      const corruptedCfg = getNotificationLevelConfig('corrupted_unknown' as any);
-      expect(corruptedCfg.color).toBe('var(--color-status-unknown)');
-      expect(corruptedCfg.border).toBe('var(--color-status-unknown)');
-      expect(corruptedCfg.bg).toBe('var(--color-bg-subtle)');
-      expect(corruptedCfg.label).toBe('UNKNOWN (corrupted_unknown)');
-
-      const bogusCfg = getNotificationLevelConfig('bogus' as any);
-      expect(bogusCfg.color).toBe('var(--color-status-unknown)');
-      expect(bogusCfg.label).toBe('UNKNOWN (bogus)');
-
-      const errorUpperCfg = getNotificationLevelConfig('ERROR' as any);
-      expect(errorUpperCfg.color).toBe('var(--color-status-unknown)');
-      expect(errorUpperCfg.label).toBe('UNKNOWN (ERROR)');
-
-      const infoCaseCfg = getNotificationLevelConfig('Info' as any);
-      expect(infoCaseCfg.color).toBe('var(--color-status-unknown)');
-      expect(infoCaseCfg.label).toBe('UNKNOWN (Info)');
-
-      const criticalCfg = getNotificationLevelConfig('critical' as any);
-      expect(criticalCfg.color).toBe('var(--color-status-unknown)');
-      expect(criticalCfg.label).toBe('UNKNOWN (critical)');
-
-      const debugCfg = getNotificationLevelConfig('debug' as any);
-      expect(debugCfg.color).toBe('var(--color-status-unknown)');
-      expect(debugCfg.label).toBe('UNKNOWN (debug)');
-
-      const nullCfg = getNotificationLevelConfig(null as any);
-      expect(nullCfg.color).toBe('var(--color-status-unknown)');
-      expect(nullCfg.label).toBe('UNKNOWN');
-
-      const emptyCfg = getNotificationLevelConfig('' as any);
-      expect(emptyCfg.color).toBe('var(--color-status-unknown)');
-      expect(emptyCfg.label).toBe('UNKNOWN');
-
-      const undefCfg = getNotificationLevelConfig(undefined as any);
-      expect(undefCfg.color).toBe('var(--color-status-unknown)');
-      expect(undefCfg.label).toBe('UNKNOWN');
-
-      // Prototype key hijack defense
-      const protoKeys = ['toString', 'constructor', '__proto__', 'valueOf', 'hasOwnProperty', 'isPrototypeOf'];
-      for (const pk of protoKeys) {
-        const protoCfg = getNotificationLevelConfig(pk as any);
-        expect(protoCfg.color, `Prototype key ${pk} must fall back to var(--color-status-unknown)`).toBe('var(--color-status-unknown)');
-        expect(protoCfg.label).toBe(`UNKNOWN (${pk})`);
-      }
-
-      // Close notification drawer
-      await act(async () => {
-        notifTrigger.click();
-      });
-
-      // 7. Open Start Menu and check dropdown
+      // 4. Open Start Menu and check dropdown
       await act(async () => {
         startMenuTrigger.click();
       });
@@ -5989,29 +5774,6 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
       expect(startMenuDropdown.style.borderColor).toBe('var(--color-border-subtle)');
       expect(startMenuDropdown.style.color).toBe('var(--color-text-primary)');
 
-      // 8. Dynamic contrast ratio verification for all 4 notification levels in Light and Dark
-      for (const level of expectedContractLevels as ('error' | 'info' | 'success' | 'warning')[]) {
-        const cfg = NOTIFICATION_LEVEL_CONFIG[level];
-        const lightFgHex = resolveTokenHex(helperExtractVar(cfg.color), lightTokens);
-        const lightBgHex = resolveTokenHex(helperExtractVar(cfg.bg), lightTokens);
-        const lightBorderHex = resolveTokenHex(helperExtractVar(cfg.border), lightTokens);
-
-        const darkFgHex = resolveTokenHex(helperExtractVar(cfg.color), darkTokens);
-        const darkBgHex = resolveTokenHex(helperExtractVar(cfg.bg), darkTokens);
-        const darkBorderHex = resolveTokenHex(helperExtractVar(cfg.border), darkTokens);
-
-        // Text contrast >= 4.5:1
-        const lightTextCr = getContrast(lightFgHex, lightBgHex);
-        const darkTextCr = getContrast(darkFgHex, darkBgHex);
-        expect(lightTextCr, `Notification ${level} light text >= 4.5:1`).toBeGreaterThanOrEqual(4.5);
-        expect(darkTextCr, `Notification ${level} dark text >= 4.5:1`).toBeGreaterThanOrEqual(4.5);
-
-        // Border contrast >= 3.0:1
-        const lightBorderCr = getContrast(lightBorderHex, lightBgHex);
-        const darkBorderCr = getContrast(darkBorderHex, darkBgHex);
-        expect(lightBorderCr, `Notification ${level} light border >= 3.0:1`).toBeGreaterThanOrEqual(3.0);
-        expect(darkBorderCr, `Notification ${level} dark border >= 3.0:1`).toBeGreaterThanOrEqual(3.0);
-      }
     } finally {
       act(() => {
         root.unmount();
@@ -9017,9 +8779,9 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
     expect(getTerminalShellConfig('').label).toBe('UNKNOWN');
     expect(getTerminalShellConfig('   ').label).toBe('UNKNOWN');
 
-    // 2. Fail-closed PTY_AUTH_STATUS_CONFIG verification (ticket_bound, awaiting_command)
-    expect(UI_PTY_AUTH_PROJECTION_STATUSES).toEqual(['ticket_bound', 'awaiting_command']);
-    expect(Object.keys(PTY_AUTH_STATUS_CONFIG).sort()).toEqual(['awaiting_command', 'ticket_bound']);
+    // 2. Fail-closed PTY_AUTH_STATUS_CONFIG verification (ticket_bound, awaiting_ticket, awaiting_command)
+    expect(UI_PTY_AUTH_PROJECTION_STATUSES).toEqual(['ticket_bound', 'awaiting_ticket', 'awaiting_command']);
+    expect(Object.keys(PTY_AUTH_STATUS_CONFIG).sort()).toEqual(['awaiting_command', 'awaiting_ticket', 'ticket_bound']);
     for (const st of UI_PTY_AUTH_PROJECTION_STATUSES) {
       expect(Object.hasOwn(PTY_AUTH_STATUS_CONFIG, st)).toBe(true);
       const cfg = getPtyAuthStatusConfig(st);
@@ -9027,7 +8789,9 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
       expect(cfg.color).toMatch(/^var\(--color-(status-degraded|text-muted)\)$/);
     }
 
-    expect(derivePtyAuthStatus('cmd-123')).toBe('ticket_bound');
+    expect(derivePtyAuthStatus('cmd-123')).toBe('awaiting_ticket');
+    expect(derivePtyAuthStatus('cmd-123', true)).toBe('ticket_bound');
+    expect(derivePtyAuthStatus('', true)).toBe('awaiting_command');
     expect(derivePtyAuthStatus(undefined)).toBe('awaiting_command');
     expect(derivePtyAuthStatus('')).toBe('awaiting_command');
     expect(derivePtyAuthStatus('   ')).toBe('awaiting_command');
@@ -10092,7 +9856,7 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
           }
         }
 
-        if (ts.isVariableDeclaration(node) && (node.name.getText(sf) === 'RUN_STATE_CONFIG' || node.name.getText(sf) === 'NODE_HEALTH_CONFIG' || node.name.getText(sf) === 'SLO_STATUS_CONFIG' || node.name.getText(sf) === 'AUDIT_STATUS_CONFIG' || node.name.getText(sf) === 'CANDIDATE_STATUS_CONFIG' || node.name.getText(sf) === 'REPLICA_STATUS_CONFIG' || node.name.getText(sf) === 'MODEL_AVAILABILITY_CONFIG' || node.name.getText(sf) === 'PLAN_FEASIBILITY_CONFIG' || node.name.getText(sf) === 'NODE_ELIGIBILITY_CONFIG' || node.name.getText(sf) === 'AGENT_RUN_STATUS_CONFIG' || node.name.getText(sf) === 'NOTIFICATION_LEVEL_CONFIG' || node.name.getText(sf) === 'DISCOVERY_CANDIDATE_STATE_CONFIG' || node.name.getText(sf) === 'APPROVAL_STATUS_CONFIG' || node.name.getText(sf) === 'NODE_STATUS_CONFIG' || node.name.getText(sf) === 'WORKSPACE_STATUS_CONFIG' || node.name.getText(sf) === 'RISK_CONFIG' || node.name.getText(sf) === 'EVIDENCE_INTEGRITY_CONFIG' || node.name.getText(sf) === 'WINDOW_CONTROL_CONFIG' || node.name.getText(sf) === 'TERMINAL_SHELL_CONFIG' || node.name.getText(sf) === 'PTY_AUTH_STATUS_CONFIG' || node.name.getText(sf) === 'DIFF_LINE_TYPE_CONFIG' || node.name.getText(sf) === 'CONFLICT_STATUS_CONFIG' || node.name.getText(sf) === 'CONFLICT_RESOLUTION_ACTION_CONFIG' || node.name.getText(sf) === 'GIT_FILE_STATUS_CONFIG' || node.name.getText(sf) === 'GIT_STAGE_STATE_CONFIG' || node.name.getText(sf) === 'WORKSPACE_TERMINAL_STATUS_CONFIG' || node.name.getText(sf) === 'WEB_TERMINAL_CONNECTION_STATUS_CONFIG') && node.initializer) {
+        if (ts.isVariableDeclaration(node) && (node.name.getText(sf) === 'RUN_STATE_CONFIG' || node.name.getText(sf) === 'NODE_HEALTH_CONFIG' || node.name.getText(sf) === 'SLO_STATUS_CONFIG' || node.name.getText(sf) === 'AUDIT_STATUS_CONFIG' || node.name.getText(sf) === 'CANDIDATE_STATUS_CONFIG' || node.name.getText(sf) === 'REPLICA_STATUS_CONFIG' || node.name.getText(sf) === 'MODEL_AVAILABILITY_CONFIG' || node.name.getText(sf) === 'PLAN_FEASIBILITY_CONFIG' || node.name.getText(sf) === 'NODE_ELIGIBILITY_CONFIG' || node.name.getText(sf) === 'AGENT_RUN_STATUS_CONFIG' || node.name.getText(sf) === 'DISCOVERY_CANDIDATE_STATE_CONFIG' || node.name.getText(sf) === 'APPROVAL_STATUS_CONFIG' || node.name.getText(sf) === 'NODE_STATUS_CONFIG' || node.name.getText(sf) === 'WORKSPACE_STATUS_CONFIG' || node.name.getText(sf) === 'RISK_CONFIG' || node.name.getText(sf) === 'EVIDENCE_INTEGRITY_CONFIG' || node.name.getText(sf) === 'WINDOW_CONTROL_CONFIG' || node.name.getText(sf) === 'TERMINAL_SHELL_CONFIG' || node.name.getText(sf) === 'PTY_AUTH_STATUS_CONFIG' || node.name.getText(sf) === 'DIFF_LINE_TYPE_CONFIG' || node.name.getText(sf) === 'CONFLICT_STATUS_CONFIG' || node.name.getText(sf) === 'CONFLICT_RESOLUTION_ACTION_CONFIG' || node.name.getText(sf) === 'GIT_FILE_STATUS_CONFIG' || node.name.getText(sf) === 'GIT_STAGE_STATE_CONFIG' || node.name.getText(sf) === 'WORKSPACE_TERMINAL_STATUS_CONFIG' || node.name.getText(sf) === 'WEB_TERMINAL_CONNECTION_STATUS_CONFIG') && node.initializer) {
           const varName = node.name.getText(sf);
           let init = node.initializer;
           while (ts.isAsExpression(init) || ts.isSatisfiesExpression(init) || ts.isParenthesizedExpression(init)) {
@@ -10190,13 +9954,13 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
     expect(releaseStats.violations, `ReleaseCandidateView violations:\n${releaseStats.violations.join('\n')}`).toEqual([]);
 
     const modelStudioStats = analyzeFile('features/desktop/ModelStudioView.tsx');
-    expect(modelStudioStats.totalStyleAttrs, 'Total style attributes in ModelStudioView must be exactly 83').toBe(83);
-    expect(modelStudioStats.checkedObjects, 'Explicit style objects in ModelStudioView must be exactly 21').toBe(21);
-    expect(modelStudioStats.checkedPairs, 'Evaluated pairs in ModelStudioView must be exactly 39').toBe(39);
-    expect(modelStudioStats.unboundColorObjects, 'Unbound color objects in ModelStudioView must be exactly 18').toBe(18);
-    expect(modelStudioStats.coveredColorObjects, 'Total covered color objects in ModelStudioView must be exactly 39').toBe(39);
-    expect(modelStudioStats.checkedBorderObjects, 'Border objects in ModelStudioView must be exactly 26').toBe(26);
-    expect(modelStudioStats.checkedBorderPairs, 'Border pairs in ModelStudioView must be exactly 26').toBe(26);
+    expect(modelStudioStats.totalStyleAttrs, 'Total style attributes in ModelStudioView must be exactly 75').toBe(75);
+    expect(modelStudioStats.checkedObjects, 'Explicit style objects in ModelStudioView must be exactly 17').toBe(17);
+    expect(modelStudioStats.checkedPairs, 'Evaluated pairs in ModelStudioView must be exactly 33').toBe(33);
+    expect(modelStudioStats.unboundColorObjects, 'Unbound color objects in ModelStudioView must be exactly 16').toBe(16);
+    expect(modelStudioStats.coveredColorObjects, 'Total covered color objects in ModelStudioView must be exactly 33').toBe(33);
+    expect(modelStudioStats.checkedBorderObjects, 'Border objects in ModelStudioView must be exactly 23').toBe(23);
+    expect(modelStudioStats.checkedBorderPairs, 'Border pairs in ModelStudioView must be exactly 23').toBe(23);
     expect(modelStudioStats.violations, `ModelStudioView violations:\n${modelStudioStats.violations.join('\n')}`).toEqual([]);
 
     const nlRunStats = analyzeFile('features/agent/NaturalLanguageRunView.tsx');
@@ -10210,13 +9974,13 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
     expect(nlRunStats.violations, `NaturalLanguageRunView violations:\n${nlRunStats.violations.join('\n')}`).toEqual([]);
 
     const desktopShellStats = analyzeFile('features/desktop/DesktopShell.tsx');
-    expect(desktopShellStats.totalStyleAttrs, 'Total style attributes in DesktopShell must be exactly 49').toBe(49);
-    expect(desktopShellStats.checkedObjects, 'Explicit style objects in DesktopShell must be exactly 8').toBe(8);
-    expect(desktopShellStats.checkedPairs, 'Evaluated pairs in DesktopShell must be exactly 22').toBe(22);
-    expect(desktopShellStats.unboundColorObjects, 'Unbound color objects in DesktopShell must be exactly 13').toBe(13);
-    expect(desktopShellStats.coveredColorObjects, 'Total covered color objects in DesktopShell must be exactly 21').toBe(21);
-    expect(desktopShellStats.checkedBorderObjects, 'Border objects in DesktopShell must be exactly 14').toBe(14);
-    expect(desktopShellStats.checkedBorderPairs, 'Border pairs in DesktopShell must be exactly 15').toBe(15);
+    expect(desktopShellStats.totalStyleAttrs, 'Total style attributes in DesktopShell must be exactly 34').toBe(34);
+    expect(desktopShellStats.checkedObjects, 'Explicit style objects in DesktopShell must be exactly 3').toBe(3);
+    expect(desktopShellStats.checkedPairs, 'Evaluated pairs in DesktopShell must be exactly 13').toBe(13);
+    expect(desktopShellStats.unboundColorObjects, 'Unbound color objects in DesktopShell must be exactly 9').toBe(9);
+    expect(desktopShellStats.coveredColorObjects, 'Total covered color objects in DesktopShell must be exactly 12').toBe(12);
+    expect(desktopShellStats.checkedBorderObjects, 'Border objects in DesktopShell must be exactly 8').toBe(8);
+    expect(desktopShellStats.checkedBorderPairs, 'Border pairs in DesktopShell must be exactly 9').toBe(9);
     expect(desktopShellStats.violations, `DesktopShell violations:\n${desktopShellStats.violations.join('\n')}`).toEqual([]);
 
     const placementStats = analyzeFile('features/placement/PlacementSimulator.tsx');
@@ -10398,11 +10162,11 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
 
     const terminalSessionStats = analyzeFile('features/desktop/TerminalSessionView.tsx');
     expect(terminalSessionStats.violations, `TerminalSessionView violations:\n${terminalSessionStats.violations.join('\n')}`).toEqual([]);
-    expect(terminalSessionStats.totalStyleAttrs, 'Total style attributes in TerminalSessionView must be exactly 34').toBe(34);
-    expect(terminalSessionStats.checkedObjects, 'Explicit style objects in TerminalSessionView must be exactly 15').toBe(15);
-    expect(terminalSessionStats.checkedPairs, 'Evaluated pairs in TerminalSessionView must be exactly 19').toBe(19);
+    expect(terminalSessionStats.totalStyleAttrs, 'Total style attributes in TerminalSessionView must be exactly 35').toBe(35);
+    expect(terminalSessionStats.checkedObjects, 'Explicit style objects in TerminalSessionView must be exactly 16').toBe(16);
+    expect(terminalSessionStats.checkedPairs, 'Evaluated pairs in TerminalSessionView must be exactly 20').toBe(20);
     expect(terminalSessionStats.unboundColorObjects, 'Unbound color objects in TerminalSessionView must be exactly 4').toBe(4);
-    expect(terminalSessionStats.coveredColorObjects, 'Total covered color objects in TerminalSessionView must be exactly 19').toBe(19);
+    expect(terminalSessionStats.coveredColorObjects, 'Total covered color objects in TerminalSessionView must be exactly 20').toBe(20);
     expect(terminalSessionStats.checkedBorderObjects, 'Border objects in TerminalSessionView must be exactly 9').toBe(9);
     expect(terminalSessionStats.checkedBorderPairs, 'Border pairs in TerminalSessionView must be exactly 9').toBe(9);
 
@@ -11348,8 +11112,8 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
     expect(getContrast('#64748b', lightTokens['--color-bg-subtle'])).toBeLessThan(4.5); // 4.34:1
   });
 
-  // 10. [F2 Fail-Closed Multiset Inventory & Ratchet] var(--color-border-subtle) exact 458/31 and exact per-file literal multisets strictly bounded
-  it('ACC-09 / F2 Fail-Closed Multiset Inventory & Ratchet: var(--color-border-subtle) exact 458/31 and exact per-file literal multisets strictly bounded', () => {
+  // 10. [F2 Fail-Closed Multiset Inventory & Ratchet] var(--color-border-subtle) exact count and exact per-file literal multisets strictly bounded
+  it('ACC-09 / F2 Fail-Closed Multiset Inventory & Ratchet: var(--color-border-subtle) exact count and exact per-file literal multisets strictly bounded', () => {
     const srcDir = path.resolve(__dirname, '../src');
     const allFiles = getAllSourceFiles(srcDir);
 
@@ -11431,7 +11195,7 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
     }
 
     // Exact count verification for var(--color-border-subtle)
-    expect(borderSubtleCount, 'var(--color-border-subtle) exact occurrence count in apps/web/src must be 478').toBe(478);
+    expect(borderSubtleCount, 'var(--color-border-subtle) exact occurrence count in apps/web/src must be 474').toBe(474);
     expect(borderSubtleFiles.size, 'var(--color-border-subtle) file count in apps/web/src must be 39').toBe(39);
 
     // Fail-closed check 3: Total files with color literals must not exceed baseline file count

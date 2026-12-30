@@ -25,7 +25,8 @@ import { RunList } from '@/features/runs/RunList';
 import { RunDetail } from '@/features/runs/RunDetail';
 import { EvidenceViewer } from '@/features/evidence/EvidenceViewer';
 import { ApprovalCenter } from '@/features/approvals/ApprovalCenter';
-import { WebTerminal } from '@/features/terminal/WebTerminal';
+import { RunTerminal } from '@/features/terminal/RunTerminal';
+import { clearDrafts } from '@/features/editor/editorDrafts';
 import { Login } from '@/features/auth/Login';
 import { clearSessionExpiration, onTokenExpired, performLogout } from '@/features/auth/session';
 import { DeveloperStudio } from '@/features/studio/DeveloperStudio';
@@ -115,6 +116,14 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
   const [actionError, setActionError] = useState<string | null>(null);
   const [nodeSimState, setNodeSimState] = useState<'normal' | 'loading' | 'empty' | 'error' | 'forbidden'>('normal');
   const [currentUser, setCurrentUser] = useState<{ id: string; name: string; role: string; tenantId?: string } | null>(null);
+  const editorOwner = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    if (!currentUser) return;
+    // Unsaved edits wait for the same person to log in again; another person never sees them.
+    const owner = JSON.stringify([currentUser.tenantId, currentUser.id]);
+    if (editorOwner.current && editorOwner.current !== owner) clearDrafts();
+    editorOwner.current = owner;
+  }, [currentUser]);
   const [authError, setAuthError] = useState<string | null>(null);
   const [certificateObservation, setCertificateObservation] = useState<ProjectNodeCertificateObservationResponse | null>(null);
   const [certificateClock, setCertificateClock] = useState(Date.now);
@@ -1320,7 +1329,7 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
         )}
 
         {activeTab === 'files' && (projectId
-          ? <InvFileExplorer key={projectId} projectId={projectId} runId={runs[0]?.id} clusterNodes={nodes} />
+          ? <InvFileExplorer key={projectId} projectId={projectId} runId={runs[0]?.id} />
           : <p role="status">프로젝트를 선택하면 파일을 볼 수 있습니다.</p>)}
 
         {/* Tab 2.5: Development Workspace Editor (S06-FE · hidden in prod until real editor integration) */}
@@ -1476,9 +1485,10 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
                       ))}
                     </select>
                   </div>
-                  <WebTerminal
+                  <RunTerminal
+                    projectId={projectId}
                     workspaceId={currentWorkspace.id}
-                    commandId={selectedRunId || null}
+                    runId={selectedRunId}
                   />
                 </>
               )}

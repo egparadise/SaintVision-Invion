@@ -29,6 +29,7 @@ export interface WebTerminalProps {
   onClose?: () => void;
   initialConnectionStatus?: WebTerminalConnectionStatus;
   disableAutoConnect?: boolean;
+  onStatusChange?: (status: WebTerminalConnectionStatus) => void;
 }
 
 
@@ -110,6 +111,7 @@ export const WebTerminal: React.FC<WebTerminalProps> = ({
   onClose,
   initialConnectionStatus,
   disableAutoConnect,
+  onStatusChange,
 }) => {
   const [activeSessionId, setActiveSessionId] = useState<string | null>(sessionId || null);
   const [terminalOutput, setTerminalOutput] = useState<string[]>([
@@ -126,6 +128,7 @@ export const WebTerminal: React.FC<WebTerminalProps> = ({
       setConnectionStatus(initialConnectionStatus);
     }
   }, [initialConnectionStatus]);
+  useEffect(() => { onStatusChange?.(connectionStatus); }, [connectionStatus, onStatusChange]);
   const [lastError, setLastError] = useState<string | null>(null);
   const [disconnectedCmdAlert, setDisconnectedCmdAlert] = useState<string | null>(null);
   const [ticketExpiresAt, setTicketExpiresAt] = useState<string | null>(null);
@@ -312,6 +315,10 @@ export const WebTerminal: React.FC<WebTerminalProps> = ({
           if (attemptSeqRef.current !== seq) return;
           setConnectionStatus(status);
           if (status === 'connected') {
+            // The ticket is spent. Its 30 seconds limit the connection attempt, not the open session.
+            clearTtlTimer();
+            setTicketExpiresAt(null);
+            setRemainingSeconds(null);
             setLastError(null);
             setDisconnectedCmdAlert(null);
             setCloseDetail(null);

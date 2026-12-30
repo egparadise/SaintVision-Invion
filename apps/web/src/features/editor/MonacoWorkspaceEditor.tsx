@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { EditorFile, FileDiffResult, WorkspaceEditView, TerminalSessionState } from '@/contracts/types';
+import { EditorFile, WorkspaceEditView, TerminalSessionState } from '@/contracts/types';
 import { Button } from '@/shared/ui/Button';
 import {
   fetchWorkspaceEditView,
@@ -9,7 +9,8 @@ import {
 import { computeSha256, computeDiff } from './diffEngine';
 import { SessionRecoveryManager, CommandLogEntry } from './sessionRecovery';
 import { DiffViewer } from './DiffViewer';
-import { ConflictResolutionModal } from './ConflictResolutionModal';
+import { draftScope, dropDraft, keepDraft, readDraft, withDrafts, type OpenFile } from './editorDrafts';
+import { ApiError } from '@/shared/api/client';
 import { GitCommitModal } from './GitCommitModal';
 import { proposeWorkspaceGit } from '@/shared/api/workspaceGit';
 import type { RemoteGitView } from '../../../../../packages/contracts-ts/src';
@@ -99,14 +100,12 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
   currentSha256 = '',
   initialView, onProposed, onSaveSuccess,
 }) => {
-  const [files, setFiles] = useState<EditorFile[]>([]);
+  const [files, setFiles] = useState<OpenFile[]>([]);
   const [activeFilePath, setActiveFilePath] = useState('');
   const [baseContents, setBaseContents] = useState<Record<string, string>>({});
 
   // Editor states
   const [viewMode, setViewMode] = useState<'editor' | 'diff' | 'frozen'>('editor');
-  const [showConflictModal, setShowConflictModal] = useState(false);
-  const [conflictDiff] = useState<FileDiffResult | null>(null);
 
   const [frozenSnapshot] = useState<{
     boundRunVersion: number;
@@ -141,7 +140,9 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
     duplicateExecutions: number;
   } | null>(null);
 
-  const activeFile = files.find((f) => f.path === activeFilePath) || files[0] || EMPTY_FILE;
+  const activeFile: OpenFile = files.find((f) => f.path === activeFilePath) || files[0] || EMPTY_FILE;
+  const scope = projectId && runId && checkoutId ? draftScope(projectId, runId, checkoutId) : null;
+  const openScope = useRef<string | null>(null);
   const terminalBottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -158,11 +159,16 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
 
   useEffect(() => {
     let active = true;
-    setFiles([]);
-    setActiveFilePath('');
-    setBaseContents({});
+    if (openScope.current !== scope) {
+      setFiles([]);
+      setActiveFilePath('');
+      setBaseContents({});
+    }
+    openScope.current = scope;
+    setSaveError(null);
+    setSaveNotice(null);
     setFileLoadError(null);
-    if (!projectId || !runId || !checkoutId) {
+    if (!scope || !projectId || !runId || !checkoutId) {
       setIsLoadingFiles(false);
       return () => { active = false; };
     }
@@ -185,8 +191,13 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
         etag: item.contentHash,
         isDirty: false,
       }));
-      setFiles(loaded);
-      setActiveFilePath(loaded[0]?.path || '');
+      const merged = withDrafts(scope, loaded);
+      setFiles(merged);
+      setActiveFilePath((path) => (merged.some((file) => file.path === path) ? path : merged[0]?.path || ''));
+      const unsaved = merged.filter((file) => file.isDirty).length;
+      if (unsaved > 0) {
+        setSaveNotice({ type: 'warning', message: `저장하지 않은 편집 ${unsaved}개를 그대로 두었습니다.` });
+      }
       setBaseContents(Object.fromEntries(loaded.map((file) => [file.path, file.content])));
       setRevision(view.revision);
       setServerSha256(view.sha256);
@@ -196,24 +207,38 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
       if (active) setIsLoadingFiles(false);
     });
     return () => { active = false; };
-  }, [projectId, runId, checkoutId]);
+  }, [projectId, runId, checkoutId, initialView]);
 
   // Handle File Content Change
   const handleContentChange = (newContent: string) => {
-    setFiles((prev) =>
-      prev.map((f) => {
-        if (f.path === activeFilePath) {
-          const isDirty = newContent !== baseContents[f.path];
-          return { ...f, content: newContent, isDirty };
-        }
-        return f;
-      })
-    );
+    const { path, etag } = activeFile;
+    const isDirty = newContent !== baseContents[path];
+    if (scope && path) {
+      // The first edit fixes which server bytes it started from; later edits keep that.
+      if (isDirty) keepDraft(scope, path, { content: newContent, baseSha256: readDraft(scope, path)?.baseSha256 ?? etag });
+      else dropDraft(scope, path);
+    }
+    setFiles((prev) => prev.map((f) => (f.path === path
+      ? { ...f, content: newContent, isDirty, conflict: isDirty ? f.conflict : undefined } : f)));
+  };
+
+  const continueOverServer = () => {
+    if (!scope) return;
+    keepDraft(scope, activeFile.path, { content: activeFile.content, baseSha256: activeFile.etag });
+    setFiles((prev) => prev.map((f) => (f.path === activeFile.path ? { ...f, conflict: undefined } : f)));
+  };
+
+  const discardEdit = () => {
+    if (!scope) return;
+    const { path, conflict } = activeFile;
+    dropDraft(scope, path);
+    setFiles((prev) => (conflict === 'deleted' ? prev.filter((f) => f.path !== path)
+      : prev.map((f) => (f.path === path ? { ...f, content: baseContents[path], isDirty: false, conflict: undefined } : f))));
   };
 
   // Handle File Save with ETag / Concurrency check & Backend wiring
   const handleSaveFile = async () => {
-    if (!activeFile.path) return;
+    if (!activeFile.path || activeFile.conflict) return;
     setSaveError(null);
     setSaveNotice(null);
     const currentContent = activeFile.content;
@@ -245,6 +270,11 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
         const newEtag = editResult.snapshot.files.find(file => file.path === activeFile.path)?.sha256;
         if (newEtag !== contentSha || editResult.snapshot.workspaceId !== source.current?.snapshot.workspaceId) throw new Error('저장 결과가 일치하지 않습니다.');
         source.current = editResult;
+        if (scope) {
+          const draft = readDraft(scope, activeFile.path);
+          if (draft && draft.content !== currentContent) keepDraft(scope, activeFile.path, { ...draft, baseSha256: contentSha });
+          else dropDraft(scope, activeFile.path);
+        }
         setBaseContents((prev) => ({ ...prev, [activeFile.path]: currentContent }));
         setFiles((prev) =>
           prev.map((f) =>
@@ -259,7 +289,9 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
         });
         onSaveSuccess?.(editResult);
       } catch (err: any) {
-        setSaveError(err?.message || '커널 체크아웃 저장에 실패했습니다.');
+        setSaveError(err instanceof ApiError && err.problem.status === 409
+          ? `서버의 체크아웃이 그사이 바뀌었습니다. 편집은 그대로 있습니다. 체크아웃을 다시 열어 바뀐 내용을 확인하세요. (${err.problem.code || 'HTTP 409'})`
+          : err?.message || '커널 체크아웃 저장에 실패했습니다.');
       } finally {
         setIsSaving(false);
       }
@@ -278,48 +310,6 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
       type: 'warning',
       message: '⚠️ 체크아웃 컨텍스트(runId/checkoutId)가 연결되지 않아 서버에 영속 저장되지 않았습니다. (로컬 브라우저 샌드박스 메모리에만 임시 보존됨)',
     });
-  };
-
-  // Conflict Resolution Handlers
-  const handleKeepMine = () => {
-    const newEtag = computeSha256(activeFile.content);
-    setBaseContents((prev) => ({ ...prev, [activeFile.path]: activeFile.content }));
-    setFiles((prev) =>
-      prev.map((f) =>
-        f.path === activeFile.path ? { ...f, etag: newEtag, isDirty: false } : f
-      )
-    );
-    setShowConflictModal(false);
-  };
-
-  const handleAcceptRemote = () => {
-    if (!conflictDiff) return;
-    // Base content becomes remote modified content
-    const remoteContent = baseContents[activeFile.path] + '\n// [Remote Conflict]: Modified by Codex background task\n';
-    setBaseContents((prev) => ({ ...prev, [activeFile.path]: remoteContent }));
-    setFiles((prev) =>
-      prev.map((f) =>
-        f.path === activeFile.path
-          ? { ...f, content: remoteContent, etag: computeSha256(remoteContent), isDirty: false }
-          : f
-      )
-    );
-    setShowConflictModal(false);
-  };
-
-  const handleMerge = () => {
-    const mergedContent =
-      activeFile.content + '\n// [Merged]: Concurrency conflict successfully resolved\n';
-    const newEtag = computeSha256(mergedContent);
-    setBaseContents((prev) => ({ ...prev, [activeFile.path]: mergedContent }));
-    setFiles((prev) =>
-      prev.map((f) =>
-        f.path === activeFile.path
-          ? { ...f, content: mergedContent, etag: newEtag, isDirty: false }
-          : f
-      )
-    );
-    setShowConflictModal(false);
   };
 
   // Terminal Execution
@@ -471,6 +461,24 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
         </div>
       )}
 
+      {activeFile.conflict && (
+        <div role="alert" data-testid="editor-conflict">
+          <p>
+            <code>{activeFile.path}</code> 충돌: {activeFile.conflict === 'deleted'
+              ? '서버의 체크아웃에 이 파일이 더 이상 없습니다.'
+              : '편집하는 동안 서버의 이 파일이 바뀌었습니다.'}{' '}
+            저장하지 않은 편집은 남겨 두었고, 아래에서 고르기 전에는 저장하지 않습니다.
+          </p>
+          {activeFile.conflict === 'changed' && <>
+            <Button size="sm" variant="secondary" onClick={() => setViewMode('diff')}>서버 내용과 비교</Button>{' '}
+            <Button size="sm" variant="secondary" data-testid="conflict-keep-mine" onClick={continueOverServer}>내 편집으로 저장할 수 있게 하기</Button>{' '}
+          </>}
+          <Button size="sm" variant="secondary" data-testid="conflict-discard" onClick={discardEdit}>
+            {activeFile.conflict === 'deleted' ? '내 편집 버리기' : '내 편집을 버리고 서버 내용 쓰기'}
+          </Button>
+        </div>
+      )}
+
       {/* Top Main Toolbar */}
       <div
         style={{
@@ -516,7 +524,7 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
             size="sm"
             variant="secondary"
             onClick={handleSaveFile}
-            disabled={!activeFile.path || !activeFile.isDirty || isSaving}
+            disabled={!activeFile.path || !activeFile.isDirty || Boolean(activeFile.conflict) || isSaving}
             title={
               projectId && runId && checkoutId
                 ? '커널 체크아웃 파일 저장 API(POST /v1/projects/.../files)로 전송합니다'
@@ -578,7 +586,7 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
                   color: file.path === activeFilePath ? 'var(--color-brand-hover)' : 'var(--color-text-primary)',
                 }}
               >
-                <span style={{ fontFamily: 'var(--font-mono, monospace)' }}>{file.name}</span>
+                <span style={{ fontFamily: 'var(--font-mono, monospace)' }}>{file.name}{file.conflict && ' (충돌)'}</span>
                 {file.isDirty && (
                   <span style={{ color: 'var(--color-brand-warning)', fontSize: '16px', lineHeight: 0 }}>●</span>
                 )}
@@ -929,18 +937,6 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
       </div>
 
       {gitNotice && <p role="status">{gitNotice}</p>}
-
-      {/* Concurrency Conflict Modal (412 Precondition Failed) */}
-      {showConflictModal && conflictDiff && (
-        <ConflictResolutionModal
-          filePath={activeFile.path}
-          diff={conflictDiff}
-          onKeepMine={handleKeepMine}
-          onAcceptRemote={handleAcceptRemote}
-          onMerge={handleMerge}
-          onCancel={() => setShowConflictModal(false)}
-        />
-      )}
 
       {/* Git Commit Modal */}
       {showCommitModal && (

@@ -85,13 +85,17 @@ def portal(a, tmp_path):
 
 
 def ask(page, operation, node=None):
+    from playwright.sync_api import expect
     page.get_by_test_id('containment-operation').select_option(operation)
     if node:
         page.get_by_test_id('containment-node').select_option(node)
     with page.expect_response(lambda r: r.url.endswith('/containment-approvals')) as response:
         page.get_by_test_id('containment-propose').click()
     assert response.value.status == 201, response.value.text()
-    return page.get_by_test_id('containment-approval-id').inner_text()
+    # The previous request stays on screen until the page has drawn the new one.
+    approval_id = response.value.json()['approvalId']
+    expect(page.get_by_test_id('containment-approval-id')).to_have_text(approval_id)
+    return approval_id
 
 
 def open_approval(page, approval_id):

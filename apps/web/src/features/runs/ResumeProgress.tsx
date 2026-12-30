@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { currentResumption, enqueueWorkspaceResume, fetchWorkspaceResume } from '@/shared/api/workspaceResume';
+import { workspaceProblem } from '@/shared/api/workspaceProblem';
 import type { WorkspaceResumptionView } from '../../../../../packages/contracts-ts/src';
 
 export function ResumeProgress({projectId, runId, resumeId, refresh}: {
@@ -29,8 +30,8 @@ export function ResumeProgress({projectId, runId, resumeId, refresh}: {
         setView(value);
         setError('');
         if (!['succeeded','failed','cancelled'].includes(value.run.state)) timer = setTimeout(update, 3000);
-      } catch {
-        if (alive) setError('재개 상태를 확인하지 못했습니다.');
+      } catch (reason) {
+        if (alive) setError(workspaceProblem(reason, '재개 상태를 확인하지 못했습니다.'));
       }
     }
     void update();
@@ -43,7 +44,7 @@ export function ResumeProgress({projectId, runId, resumeId, refresh}: {
       await enqueueWorkspaceResume(projectId, runId, view);
       setCounter(n => n+1);
       refresh?.();
-    } catch { setError('재개 요청 결과를 확인하지 못했습니다. 상태를 다시 조회하세요.'); }
+    } catch (reason) { setError(workspaceProblem(reason, '재개 요청 결과를 확인하지 못했습니다. 상태를 다시 조회하세요.')); }
     finally { setPending(false); }
   };
   if (!view && !error) return null;

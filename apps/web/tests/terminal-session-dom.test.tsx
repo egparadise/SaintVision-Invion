@@ -190,7 +190,8 @@ describe('VF-GM-05: Terminal & Virtual IDE Web Session UX DOM Harness', () => {
 
     // Ticket security badge
     const ticketBadge = container.querySelector('[data-testid="pty-ticket-badge"]');
-    expect(ticketBadge?.textContent).toContain('30초 암호학적 1회용 PTY 티켓');
+    await act(async () => { await new Promise((r) => setTimeout(r, 60)); });
+    expect(ticketBadge?.textContent).toBe('30초 1회용 티켓으로 연결됨');
 
     // Command ID input must reflect the provided authorized commandId
     const cmdInput = container.querySelector<HTMLInputElement>('[data-testid="terminal-command-id-input"]');
@@ -794,57 +795,54 @@ describe('VF-GM-05: Terminal & Virtual IDE Web Session UX DOM Harness', () => {
   // ---------------------------------------------------------------------------
   // 16. TerminalSessionView Run Selector & Ticket Binding
   // ---------------------------------------------------------------------------
-  it('[VF-GM-05-RUN-SELECTOR-WIRING] selects approved run from dropdown and triggers ticket request', async () => {
-    const apiSpy = vi.spyOn(client, 'apiClient');
-    const mockRuns: RunItem[] = [
-      {
-        id: '77777777-7777-4777-8777-777777777771',
-        projectId: 'prj_01',
-        state: 'scheduled',
-        step: 'build',
-        progress: 0,
-      },
-      {
-        id: '77777777-7777-4777-8777-777777777772',
-        projectId: 'prj_01',
-        state: 'verifying',
-        step: 'test',
-        progress: 50,
-      },
-    ];
+  it('[VF-GM-05-RUN-SELECTOR-WIRING] connects with the command the server names for the chosen run, never with the run number', async () => {
+    const waiting = '77777777-7777-4777-8777-777777777771';
+    const running = '77777777-7777-4777-8777-777777777772';
+    const command = '88888888-8888-4888-8888-888888888888';
+    const ticketsBefore = vi.fn();
+    const answer = vi.mocked(client.apiClient).getMockImplementation();
+    const apiSpy = vi.spyOn(client, 'apiClient').mockImplementation(async (path: string, init?: any) => {
+      if (path.endsWith('/result')) {
+        const runId = path.split('/').at(-2);
+        return { runId, state: runId === running ? 'running' : 'scheduled', commandId: runId === running ? command : null } as any;
+      }
+      ticketsBefore(path);
+      return answer!(path, init);
+    });
+    const run = (id: string, state: RunItem['state']): RunItem => ({ id, projectId: 'prj_01', state, step: 'build', progress: 0 });
 
     await act(async () => {
       root.render(
         <TerminalSessionView
           nodes={mockNodes}
-          runs={mockRuns}
+          projectId="prj_01"
+          runs={[run(waiting, 'scheduled'), run(running, 'verifying')]}
           defaultNodeId="nod_01"
           defaultWorkspaceId="wsp_0123456789ABCDEFGHJKMNPQRS"
         />
       );
     });
 
-    // Run selector rendered
-    const runSelect = container.querySelector<HTMLSelectElement>('[data-testid="terminal-run-select"]');
-    expect(runSelect).not.toBeNull();
-    expect(runSelect?.options.length).toBe(3); // default + 2 runs
-
-    // Select second run
-    await act(async () => {
-      runSelect!.value = '77777777-7777-4777-8777-777777777772';
-      runSelect!.dispatchEvent(new Event('change', { bubbles: true }));
-    });
-
-    await act(async () => {
+    const runSelect = container.querySelector<HTMLSelectElement>('[data-testid="terminal-run-select"]')!;
+    expect(runSelect.options.length).toBe(3); // default + 2 runs
+    const choose = (id: string) => act(async () => {
+      runSelect.value = id;
+      runSelect.dispatchEvent(new Event('change', { bubbles: true }));
       await new Promise((r) => setTimeout(r, 60));
     });
 
+    // A run that has not started has no command: say so, and ask for no ticket.
+    await choose(waiting);
+    expect(container.querySelector('[data-testid="terminal-run-command-status"]')?.textContent)
+      .toBe('실행이 기기에서 시작되면 터미널에 연결합니다.');
+    expect(ticketsBefore).not.toHaveBeenCalled();
+
+    await choose(running);
     expect(apiSpy).toHaveBeenCalledWith(
-      expect.stringContaining('/v1/workspaces/wsp_0123456789ABCDEFGHJKMNPQRS/terminal-tickets'),
-      expect.objectContaining({
-        method: 'POST',
-        body: JSON.stringify({ commandId: '77777777-7777-4777-8777-777777777772' }),
-      })
+      '/v1/workspaces/wsp_0123456789ABCDEFGHJKMNPQRS/terminal-tickets',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ commandId: command }) })
     );
+    expect(ticketsBefore).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[data-testid="pty-ticket-badge"]')?.textContent).toBe('30초 1회용 티켓으로 연결됨');
   });
 });

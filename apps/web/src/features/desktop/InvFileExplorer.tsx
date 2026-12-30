@@ -1,6 +1,5 @@
 import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react';
-import { InvFileItem, InvReplicaLocation, InvNamespace } from '@/contracts/virtualFabric';
-import { NodeItem } from '@/contracts/types';
+import { InvFileItem, InvNamespace } from '@/contracts/virtualFabric';
 import { fetchWorkspaceEditView, mapWorkspaceFilesToInvItems } from '@/shared/api/workspaceEditObservation';
 import {
   fabricObservation as api,
@@ -23,14 +22,8 @@ export interface InvFileExplorerProps {
   initialUri?: string;
   initialNamespace?: InvNamespace;
   initialFiles?: InvFileItem[];
-  clusterNodes?: NodeItem[];
   onOpenFile?: (file: InvFileItem) => void;
   onVerifyIntegrity?: (file: InvFileItem) => Promise<{ calculatedHash: string; matches: boolean }>;
-  onRepairReplicas?: (
-    fileUri: string,
-    targetNodeId: string
-  ) => Promise<{ success: boolean; repairedReplicas: InvReplicaLocation[]; message?: string }>;
-  initialRepairError?: string;
 }
 
 import { calculateSha256 } from '@/shared/utils/crypto';
@@ -43,17 +36,13 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
   initialUri = 'inv://models',
   initialNamespace = 'models',
   initialFiles = [],
-  clusterNodes = [],
-  initialRepairError,
   onOpenFile,
   onVerifyIntegrity,
-  onRepairReplicas,
 }) => {
   const [currentUri, setCurrentUri] = useState<string>(initialUri);
   const [activeNamespace, setActiveNamespace] = useState<InvNamespace>(initialNamespace);
   const [files, setFiles] = useState<InvFileItem[]>(initialFiles);
   const [selectedFile, setSelectedFile] = useState<InvFileItem | null>(initialFiles[0] || null);
-  const [targetNodeId, setTargetNodeId] = useState<string>('');
   const [checkoutLoading, setCheckoutLoading] = useState(false);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
   const [inputCheckoutId, setInputCheckoutId] = useState<string>(checkoutId || '');
@@ -370,19 +359,6 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
     integrityError: null,
   });
 
-  // ---------------------------------------------------------------------------
-  // Replica Repair State
-  // ---------------------------------------------------------------------------
-  const [repairState, setRepairState] = useState<{
-    isRepairing: boolean;
-    repairMessage: string | null;
-    repairError: string | null;
-  }>({
-    isRepairing: false,
-    repairMessage: null,
-    repairError: initialRepairError || null,
-  });
-
   const formatBytes = (bytes: number | null | undefined) => {
     if (bytes === null || bytes === undefined) return '0 B';
     if (bytes === 0) return '0 B';
@@ -414,11 +390,6 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
       calculatedHash: null,
       lastVerifiedAt: null,
       integrityError: null,
-    });
-    setRepairState({
-      isRepairing: false,
-      repairMessage: null,
-      repairError: null,
     });
   }, []);
 
@@ -551,7 +522,7 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
   };
 
   // ---------------------------------------------------------------------------
-  // Requirement 4: Surviving Nodes & Replica Repair Guard
+  // Requirement 4: replica degradation
   // ---------------------------------------------------------------------------
   const healthyReplicasCount = useMemo(() => {
     if (!selectedFile) return 0;
@@ -562,92 +533,6 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
     if (!selectedFile) return false;
     return healthyReplicasCount < selectedFile.requiredReplicas;
   }, [selectedFile, healthyReplicasCount]);
-
-  // Surviving nodes = online, not observationOnly, schedulable, not already hosting a healthy replica
-  const survivingNodes = useMemo(() => {
-    if (!selectedFile) return [];
-    return (clusterNodes || []).filter(
-      (n) =>
-        n.status === 'online' &&
-        !n.observationOnly &&
-        n.schedulable !== false &&
-        !selectedFile.replicas.some((r) => r.nodeId === n.id && r.status === 'healthy')
-    );
-  }, [clusterNodes, selectedFile]);
-
-  const handleRepairReplicas = async () => {
-    if (!selectedFile) return;
-
-    if (survivingNodes.length === 0) {
-      setRepairState({
-        isRepairing: false,
-        repairMessage: null,
-        repairError: '생존 가용 노드가 없어 복구를 진행할 수 없습니다.',
-      });
-      return;
-    }
-
-    setRepairState({
-      isRepairing: true,
-      repairMessage: null,
-      repairError: null,
-    });
-
-    try {
-      const targetId = targetNodeId || survivingNodes[0]?.id;
-      if (!onRepairReplicas) {
-        setRepairState({
-          isRepairing: false,
-          repairMessage: null,
-          repairError: '서버에 온디맨드 복구 실행 API가 부재하여 복구를 수행할 수 없습니다. (복구 불가 / 미수행) ℹ️ [제품 기능 미제공]: 파일 복제본 온디맨드 복구 API는 현재 백엔드 커널 사양에 구현되어 있지 않습니다. 일시적 시스템 장애가 아니므로 재시도해도 복구되지 않으며, 향후 커널 복구 기능 지원 시 제공될 예정입니다.',
-        });
-        return;
-      }
-
-      const repairResult = await onRepairReplicas(selectedFile.uri, targetId);
-
-      // Case A: Repair failed on server
-      if (!repairResult.success) {
-        setRepairState({
-          isRepairing: false,
-          repairMessage: null,
-          repairError: repairResult.message || '복구 작업이 서버에서 거절되었습니다.',
-        });
-        return;
-      }
-
-      // Update state
-      const newHealthyCount = repairResult.repairedReplicas.filter((r) => r.status === 'healthy').length;
-      const updatedFile = {
-        ...selectedFile,
-        replicas: repairResult.repairedReplicas,
-      };
-      setSelectedFile(updatedFile);
-      setFiles((prev) => prev.map((f) => (f.uri === selectedFile.uri ? updatedFile : f)));
-
-      // Case B: Succeeded but STILL degraded
-      if (newHealthyCount < updatedFile.requiredReplicas) {
-        setRepairState({
-          isRepairing: false,
-          repairMessage: `⚠️ 복구 부분 완료: ${newHealthyCount}/${updatedFile.requiredReplicas} 복제본 (여전히 저하 상태)`,
-          repairError: null,
-        });
-      } else {
-        // Case C: Succeeded and fully restored
-        setRepairState({
-          isRepairing: false,
-          repairMessage: `✔ 복제본 복구 완료 (${newHealthyCount}/${updatedFile.requiredReplicas} 정상)`,
-          repairError: null,
-        });
-      }
-    } catch (err: any) {
-      setRepairState({
-        isRepairing: false,
-        repairMessage: null,
-        repairError: err?.message || '복구 요청 중 네트워크 오류가 발생했습니다.',
-      });
-    }
-  };
 
   return (
     <section
@@ -1476,7 +1361,7 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
               </button>
             </div>
 
-            {/* Replicas & Repair Card (Requirement 4) */}
+            {/* Replicas Card (Requirement 4) */}
             <div
               data-testid="replica-pane"
               style={{ padding: '16px', backgroundColor: 'var(--color-bg-subtle)', borderRadius: '8px', border: '1px solid var(--color-border-subtle)' }}
@@ -1520,7 +1405,7 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
               </div>
 
               {/* Replicas List */}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '12px' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                 {selectedFile.replicas.map((rep) => (
                   <div
                     key={rep.nodeId}
@@ -1555,127 +1440,6 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
                   </div>
                 ))}
               </div>
-
-              {/* Repair Controls & Warnings */}
-              {repairState.repairError && (
-                <div
-                  role="alert"
-                  data-testid="repair-action-error"
-                  style={{
-                    padding: '8px 12px',
-                    borderRadius: '6px',
-                    backgroundColor: 'var(--color-bg-surface)',
-                    border: '1px solid var(--color-status-lost)',
-                    color: 'var(--color-status-lost)',
-                    fontSize: '0.75rem',
-                    marginBottom: '8px',
-                  }}
-                >
-                  ❌ 복구 실패: {repairState.repairError}
-                </div>
-              )}
-
-              {repairState.repairMessage && (
-                <div
-                  role={repairState.repairMessage.startsWith('⚠️') ? 'alert' : 'status'}
-                  aria-live={repairState.repairMessage.startsWith('⚠️') ? 'assertive' : 'polite'}
-                  data-testid={
-                    repairState.repairMessage.startsWith('⚠️') ? 'repair-action-warning' : 'repair-action-success'
-                  }
-                  style={{
-                    padding: '8px 12px',
-                    borderRadius: '6px',
-                    backgroundColor: 'var(--color-bg-subtle)',
-                    border: repairState.repairMessage.startsWith('⚠️') ? '1px solid var(--color-status-degraded)' : '1px solid var(--color-status-online)',
-                    color: repairState.repairMessage.startsWith('⚠️') ? 'var(--color-status-degraded)' : 'var(--color-status-online)',
-                    fontSize: '0.75rem',
-                    marginBottom: '8px',
-                  }}
-                >
-                  {repairState.repairMessage}
-                </div>
-              )}
-
-              {survivingNodes.length === 0 ? (
-                <div
-                  id="no-surviving-nodes-notice"
-                  role="alert"
-                  data-testid="no-surviving-nodes-notice"
-                  style={{
-                    padding: '8px 12px',
-                    borderRadius: '6px',
-                    backgroundColor: 'var(--color-bg-surface)',
-                    border: '1px solid var(--color-status-lost)',
-                    color: 'var(--color-status-offline)',
-                    fontSize: '0.75rem',
-                    lineHeight: '1.4',
-                  }}
-                >
-                  <div>⚠️ 생존 노드 없음 (복구 불가 - 복제본을 수용할 가용 노드가 없습니다)</div>
-                  <div style={{ marginTop: '4px', fontSize: '0.6875rem', color: 'var(--color-status-lost)' }}>
-                    🛠️ <strong>[운영자 조치 필요]</strong>: 복제본을 배치할 수 있는 정상 스케줄링 가능 노드가 없습니다. 인프라 운영자에게 추가 노드 투입 또는 오프라인 노드 복구를 요청하십시오.
-                  </div>
-                </div>
-              ) : (() => {
-                const activeTargetId = targetNodeId || survivingNodes[0]?.id || '';
-                const activeTargetNode = survivingNodes.find((n) => n.id === activeTargetId);
-                const activeTargetLabel = activeTargetNode ? `${activeTargetNode.hostname} (${activeTargetNode.id})` : '';
-                return (
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center', minWidth: 0, maxWidth: '100%' }}>
-                  <select
-                    className="sv-select-clipped"
-                    data-testid="repair-target-node-select"
-                    title={activeTargetLabel || undefined}
-                    value={activeTargetId}
-                    onChange={(e) => setTargetNodeId(e.target.value)}
-                    disabled={repairState.isRepairing}
-                    style={{
-                      padding: '6px 26px 6px 8px',
-                      borderRadius: '4px',
-                      backgroundColor: 'var(--color-bg-surface)',
-                      border: '1px solid var(--color-border-subtle)',
-                      color: 'var(--color-text-primary)',
-                      fontSize: '0.75rem',
-                      maxWidth: '100%',
-                      minWidth: 0,
-                      boxSizing: 'border-box',
-                    }}
-                  >
-                    {survivingNodes.map((n) => (
-                      <option key={n.id} value={n.id}>
-                        {n.hostname} ({n.id})
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    data-testid="repair-replicas-btn"
-                    onClick={handleRepairReplicas}
-                    disabled={!isDegraded || repairState.isRepairing}
-                    style={{
-                      padding: '6px 14px',
-                      fontSize: '0.75rem',
-                      fontWeight: 600,
-                      borderRadius: '6px',
-                      backgroundColor: isDegraded ? 'var(--color-brand-primary-bg)' : 'var(--color-bg-subtle)',
-                      color: isDegraded ? 'var(--color-brand-primary-fg)' : 'var(--color-text-muted)',
-                      border: isDegraded ? '1px solid transparent' : '1px solid var(--color-border-subtle)',
-                      cursor: isDegraded ? 'pointer' : 'not-allowed',
-                    }}
-                  >
-                    {repairState.isRepairing ? '복구 진행 중...' : '원클릭 복제본 복구'}
-                  </button>
-                  {activeTargetLabel && (
-                    <div
-                      data-testid="repair-target-node-selected-label"
-                      style={{ flexBasis: '100%', fontSize: '0.75rem', color: 'var(--color-text-secondary)', overflowWrap: 'anywhere', wordBreak: 'break-word', maxWidth: '100%' }}
-                    >
-                      복구 대상 노드: {activeTargetLabel}
-                    </div>
-                  )}
-                </div>
-                );
-              })()}
             </div>
           </div>
         )}

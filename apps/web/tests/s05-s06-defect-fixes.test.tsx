@@ -409,7 +409,7 @@ describe('S05-FE & S06-FE Product Defect Fixes Regression Suite', () => {
     });
 
     const activeBadge = container.querySelector('[data-testid="pty-ticket-badge"]');
-    expect(activeBadge?.textContent).toContain('30초 암호학적 1회용 PTY 티켓 인증 연동 (mTLS 격리)');
+    expect(activeBadge?.textContent).toBe('명령 선택됨 · 아직 연결되지 않음');
   });
 
   // ---------------------------------------------------------------------------

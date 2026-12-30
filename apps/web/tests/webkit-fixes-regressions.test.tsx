@@ -12,7 +12,6 @@ import { ProjectSelectorControl } from '../src/shared/ui/ProjectSelectorControl'
 import { ModelStudioFabricWorkbench } from '../src/features/desktop/ModelStudioFabricWorkbench';
 import { ResourceExplorer } from '../src/features/desktop/ResourceExplorer';
 import { InvCatalogueUploadPanel } from '../src/features/desktop/InvCatalogueUploadPanel';
-import { InvFileExplorer } from '../src/features/desktop/InvFileExplorer';
 import type { NodeItem, ProjectItem } from '../src/contracts/types';
 
 vi.mock('../src/shared/api/fabricObservation', () => ({
@@ -162,7 +161,7 @@ describe('WebKit & 390px accessibility / layout / state-sync regressions', () =>
     expect(storageReadout.style.overflowWrap).toBe('anywhere');
   });
 
-  it('exposes full selected contribution path in InvCatalogueUploadPanel and repair target node label in InvFileExplorer', async () => {
+  it('exposes full selected contribution path in InvCatalogueUploadPanel', async () => {
     await act(async () => {
       root.render(
         <InvCatalogueUploadPanel
@@ -181,71 +180,6 @@ describe('WebKit & 390px accessibility / layout / state-sync regressions', () =>
     const select = container.querySelector('[data-testid="inv-upload-contribution-select"]') as HTMLSelectElement;
     expect(select.classList.contains('sv-select-clipped')).toBe(true);
     expect(select.title).toBe(expected);
-
-    const existingReplicaNode: NodeItem = {
-      id: 'nod_01JVFGM03EXIST00000000001',
-      hostname: 'Node-01-ExistingReplicaHost',
-      osType: 'linux',
-      status: 'online',
-      cpuCores: 8,
-      memoryBytes: 32 * 1024 ** 3,
-      observationOnly: false,
-      schedulable: true,
-    } as NodeItem;
-    const longNode: NodeItem = {
-      id: 'nod_01JVFGM03REPAIR0000000001',
-      hostname: 'Node-03-LongRepairTargetRadiologyStorageHost',
-      osType: 'linux',
-      status: 'online',
-      cpuCores: 8,
-      memoryBytes: 32 * 1024 ** 3,
-      observationOnly: false,
-      schedulable: true,
-    } as NodeItem;
-    await act(async () => {
-      root.render(
-        <InvFileExplorer
-          projectId="prj_01JVFGM0300000000000000001"
-          initialNamespace="datasets"
-          clusterNodes={[existingReplicaNode, longNode]}
-          initialFiles={[
-            {
-              uri: 'inv://datasets/degraded-sample.bin',
-              name: 'degraded-sample.bin',
-              namespace: 'datasets',
-              sizeBytes: 16,
-              version: 1,
-              sha256: 'a'.repeat(64),
-              requiredReplicas: 2,
-              replicas: [
-                {
-                  nodeId: existingReplicaNode.id,
-                  status: 'healthy',
-                  verifiedAt: '2026-09-22T00:00:00Z',
-                },
-              ],
-            } as any,
-          ]}
-        />
-      );
-      await Promise.resolve();
-    });
-    const fileRow = container.querySelector('[data-testid="file-row-inv://datasets/degraded-sample.bin"]') as HTMLElement | null;
-    if (fileRow) {
-      await act(async () => {
-        fileRow.click();
-        await Promise.resolve();
-      });
-    }
-    const repairSelect = container.querySelector('[data-testid="repair-target-node-select"]') as HTMLSelectElement;
-    const expectedRepair = 'Node-03-LongRepairTargetRadiologyStorageHost (nod_01JVFGM03REPAIR0000000001)';
-    expect(repairSelect).not.toBeNull();
-    expect(repairSelect.classList.contains('sv-select-clipped')).toBe(true);
-    expect(repairSelect.title).toBe(expectedRepair);
-    const repairReadout = container.querySelector('[data-testid="repair-target-node-selected-label"]') as HTMLElement;
-    expect(repairReadout).not.toBeNull();
-    expect(repairReadout.textContent).toContain(expectedRepair);
-    expect(repairReadout.style.overflowWrap).toBe('anywhere');
   });
 
   it('synchronously propagates activeModelId and activeVersion via useLayoutEffect immediately on flushSync commit (fails under passive useEffect)', () => {

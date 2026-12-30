@@ -13,11 +13,6 @@ export interface ModelStudioViewProps {
   clusterNodes?: NodeItem[];
   initialModel?: ModelManifest | null;
   onQueryModel?: (projectId: string, modelId: string, version: string) => Promise<any>;
-  onRepairShard?: (
-    modelId: string,
-    shardIndex: number,
-    targetNodeId: string
-  ) => Promise<{ success: boolean; repairedReplicas: any[]; message?: string }>;
 }
 
 export const REPLICA_STATUS_CONFIG = {
@@ -125,7 +120,6 @@ export const ModelStudioView: React.FC<ModelStudioViewProps> = ({
   clusterNodes = [],
   initialModel = null,
   onQueryModel,
-  onRepairShard,
 }) => {
   const [modelId, setModelId] = useState('');
   const [version, setVersion] = useState('');
@@ -133,17 +127,6 @@ export const ModelStudioView: React.FC<ModelStudioViewProps> = ({
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const request = useRef<AbortController | null>(null);
-
-  // Shard Repair State
-  const [repairState, setRepairState] = useState<{
-    repairingShardIndex: number | null;
-    message: string | null;
-    error: string | null;
-  }>({
-    repairingShardIndex: null,
-    message: null,
-    error: null,
-  });
 
   // Execution Planner State
   const [selectedMode, setSelectedMode] = useState<ExecutionPlanMode>('single_node');
@@ -158,11 +141,6 @@ export const ModelStudioView: React.FC<ModelStudioViewProps> = ({
     setResult(initialModel);
     setError('');
     setLoading(false);
-    setRepairState({
-      repairingShardIndex: null,
-      message: null,
-      error: null,
-    });
   };
 
   useEffect(() => {
@@ -202,87 +180,6 @@ export const ModelStudioView: React.FC<ModelStudioViewProps> = ({
     }
     return null;
   }, [result]);
-
-  // Shard Repair Logic
-  const handleRepairShard = async (shardIndex: number) => {
-    if (!modelManifest) return;
-    const shard = modelManifest.shards.find((s) => s.shardIndex === shardIndex);
-    if (!shard) return;
-
-    // Filter surviving nodes (eligible, online, not observation-only, not already hosting healthy replica)
-    const surviving = clusterNodes.filter(
-      (n) =>
-        n.status === 'online' &&
-        !n.observationOnly &&
-        n.schedulable !== false &&
-        !shard.replicas.some((r) => r.nodeId === n.id && r.status === 'healthy')
-    );
-
-    if (surviving.length === 0) {
-      setRepairState({
-        repairingShardIndex: shardIndex,
-        message: null,
-        error: '생존 가용 노드가 없어 샤드 복구를 진행할 수 없습니다.',
-      });
-      return;
-    }
-
-    setRepairState({
-      repairingShardIndex: shardIndex,
-      message: null,
-      error: null,
-    });
-
-    try {
-      const targetNode = surviving[0];
-      if (!onRepairShard) {
-        setRepairState({
-          repairingShardIndex: shardIndex,
-          message: null,
-          error: '서버에 온디맨드 샤드 복구 API가 부재하여 복구를 수행할 수 없습니다. (복구 불가 / 미수행) ℹ️ [제품 기능 미제공]: 분산 샤드 온디맨드 복구 API는 현재 백엔드 제품 사양에 구현되어 있지 않습니다. 일시적 네트워크 장애가 아니므로 재시도해도 복구되지 않습니다.',
-        });
-        return;
-      }
-
-      const res = await onRepairShard(modelManifest.modelId, shardIndex, targetNode.id);
-
-      if (!res.success) {
-        setRepairState({
-          repairingShardIndex: shardIndex,
-          message: null,
-          error: res.message || '샤드 복구 요청이 거절되었습니다.',
-        });
-        return;
-      }
-
-      // Update shard in modelManifest
-      const healthyCount = res.repairedReplicas.filter((r) => r.status === 'healthy').length;
-      const updatedShards = modelManifest.shards.map((s) =>
-        s.shardIndex === shardIndex ? { ...s, replicas: res.repairedReplicas } : s
-      );
-      setResult({ ...modelManifest, shards: updatedShards });
-
-      if (healthyCount < 2) {
-        setRepairState({
-          repairingShardIndex: shardIndex,
-          message: `⚠️ 샤드 복구 부분 완료: ${healthyCount}/2 복제본 (여전히 저하 상태)`,
-          error: null,
-        });
-      } else {
-        setRepairState({
-          repairingShardIndex: shardIndex,
-          message: `✔ 샤드 복구 완료 (${healthyCount}/2 정상 복제본 확보)`,
-          error: null,
-        });
-      }
-    } catch (err: any) {
-      setRepairState({
-        repairingShardIndex: shardIndex,
-        message: null,
-        error: err?.message || '샤드 복구 중 통신 오류가 발생했습니다.',
-      });
-    }
-  };
 
   // Execution Plan Evaluation
   const executionPlan: ExecutionPlan | null = useMemo(() => {
@@ -551,58 +448,6 @@ export const ModelStudioView: React.FC<ModelStudioViewProps> = ({
             샤드 및 복제본 패브릭 매트릭스 (Shard & Replica Matrix)
           </h3>
 
-          {repairState.error && (
-            <div
-              data-testid="shard-repair-error"
-              role="alert"
-              style={{
-                padding: '8px 12px',
-                backgroundColor: 'var(--color-bg-subtle)',
-                border: '1px solid var(--color-status-offline)',
-                borderRadius: '6px',
-                color: 'var(--color-status-offline)',
-                fontSize: '0.8125rem',
-              }}
-            >
-              샤드 복구 실패: {repairState.error}
-            </div>
-          )}
-
-          {repairState.message && repairState.message.includes('⚠️') && (
-            <div
-              data-testid="shard-repair-warning"
-              role="alert"
-              style={{
-                padding: '8px 12px',
-                backgroundColor: 'var(--color-bg-subtle)',
-                border: '1px solid var(--color-status-degraded)',
-                borderRadius: '6px',
-                color: 'var(--color-status-degraded)',
-                fontSize: '0.8125rem',
-              }}
-            >
-              {repairState.message}
-            </div>
-          )}
-
-          {repairState.message && repairState.message.includes('✔') && (
-            <div
-              data-testid="shard-repair-success"
-              role="status"
-              aria-live="polite"
-              style={{
-                padding: '8px 12px',
-                backgroundColor: 'var(--color-bg-subtle)',
-                border: '1px solid var(--color-status-online)',
-                borderRadius: '6px',
-                color: 'var(--color-status-online)',
-                fontSize: '0.8125rem',
-              }}
-            >
-              {repairState.message}
-            </div>
-          )}
-
           <div style={{ overflowX: 'auto' }}>
             <table
               data-testid="shards-table"
@@ -620,21 +465,12 @@ export const ModelStudioView: React.FC<ModelStudioViewProps> = ({
                   <th style={{ padding: '8px' }}>레이어</th>
                   <th style={{ padding: '8px' }}>크기</th>
                   <th style={{ padding: '8px' }}>복제본 상태</th>
-                  <th style={{ padding: '8px' }}>복구 작업</th>
                 </tr>
               </thead>
               <tbody>
                 {modelManifest.shards.map((shard) => {
                   const healthyReplicas = shard.replicas.filter((r) => r.status === 'healthy').length;
                   const isDegraded = healthyReplicas < 2 || shard.replicas.some((r) => r.status !== 'healthy');
-                  const survivingNodes = clusterNodes.filter(
-                    (n) =>
-                      n.status === 'online' &&
-                      !n.observationOnly &&
-                      n.schedulable !== false &&
-                      !shard.replicas.some((r) => r.nodeId === n.id && r.status === 'healthy')
-                  );
-                  const canRepair = survivingNodes.length > 0;
 
                   return (
                     <tr
@@ -685,38 +521,6 @@ export const ModelStudioView: React.FC<ModelStudioViewProps> = ({
                             </span>
                           )}
                         </div>
-                      </td>
-                      <td style={{ padding: '8px' }}>
-                        {isDegraded ? (
-                          canRepair ? (
-                            <button
-                              type="button"
-                              data-testid={`repair-shard-${shard.shardIndex}-btn`}
-                              onClick={() => void handleRepairShard(shard.shardIndex)}
-                              style={{
-                                padding: '4px 8px',
-                                fontSize: '0.75rem',
-                                backgroundColor: 'var(--color-status-degraded)',
-                                color: 'var(--color-text-inverse)',
-                                border: 'none',
-                                borderRadius: '4px',
-                                cursor: 'pointer',
-                              }}
-                            >
-                              복제본 복구
-                            </button>
-                          ) : (
-                            <span
-                              data-testid={`no-surviving-nodes-${shard.shardIndex}`}
-                              role="alert"
-                              style={{ color: 'var(--color-status-offline)', fontSize: '0.75rem', fontWeight: 600 }}
-                            >
-                              생존 노드 없음 (복구 불가)
-                            </span>
-                          )
-                        ) : (
-                          <span style={{ color: 'var(--color-status-online)', fontSize: '0.75rem' }}>정상</span>
-                        )}
                       </td>
                     </tr>
                   );
