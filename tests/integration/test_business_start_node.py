@@ -32,7 +32,13 @@ def operated(first, monkeypatch, tmp_path):  # noqa: F811
     realm = tmp_path / "business"
     realm.mkdir()
     jwt = jwt_fixture(realm, f.e.tenant, issuer=f"https://synthetic-idp.invalid/{f.e.tenant}")
-    with linked_project(f.e, jwt, monkeypatch, WorkspaceAPI(f.e.db, f.working, f.runtime),
+    from inv.workspace_recovery import WorkspaceRecovery
+    from inv.workspace_files import RestoreGenerations
+    root = tmp_path / "restore"
+    root.mkdir(mode=0o700)
+    api = WorkspaceAPI(f.e.db, f.working, f.runtime)
+    api.recovery = WorkspaceRecovery(f.storage, RestoreGenerations(root))
+    with linked_project(f.e, jwt, monkeypatch, api,
                         object_stores=ObjectStoreRegistry([LocalObjectStore(f.storage.provider)])) as a:
         a.node, a.memory, a.run = f, f.memory, None
         yield a
@@ -72,42 +78,13 @@ def test_work_requested_with_shown_values_runs_on_the_node(operated):
 
 @pytest.mark.parametrize("env", ["empty_resources"], indirect=True)
 def test_screen_renewable_python_work(operated):
-    import json
-    import subprocess
     import time
-    from dataclasses import replace
-    import psycopg
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from inv.long_runs import RenewalWorker
-    from inv.node_channels import provision_channel
     from inv.node_transport import NodeDelivery
     from inv.sessions import RenewalAuthority
-    from test_node_delivery import start
 
     a, f = operated, operated.node
-    f.daemon.terminate()
-    f.daemon.communicate(timeout=12)
-    key = Ed25519PrivateKey.generate()
-    f.runtime.profile = replace(f.profile, renewable=True, max_timeout_seconds=90)
-    limits = f.path / "limits.json"
-    limits.write_text(json.dumps(dict(
-        protocols=[1, 2], maxConcurrent=1, totalCpuMillis=1000,
-        maxCpuMillisPerExecution=500, totalMemoryBytes=1024**3,
-        maxMemoryBytesPerExecution=64*1024**2, maxWallSeconds=600,
-        maxLeaseWindowSeconds=50, renewalPublicKeys=[dict(
-            state="active", publicKey=base64.b64encode(key.public_key().public_bytes_raw()).decode())])))
-    subprocess.run(["sudo", "chown", "root:root", str(limits)], check=True)
-    f.args.extend(["--limits", str(limits)])
-    start(f)
-    with psycopg.connect(a.e.owner) as conn:
-        provision_channel(conn, f.node, epoch=a.e.epoch, endpoint=f.endpoint,
-                          certificate_der=f.server_cert.der, expected_version=2)
-    f.runtime.observe()
-    assert "long_runs_unsupported" in readiness(a)["blockedBy"]
-    from node_provision_support import operate
-    operate(f, "--limits", str(limits))
-    view = readiness(a)
-    assert view["canPrepare"] and view["profile"]["renewable"]
+    key = renewable_node(a)
     program = b"import time\ntime.sleep(22)\nprint('renewal-continuity-complete')\n"
     run, body = new_request(a, files={"src/app.py": program})
     body["workload"]["command"].append("src/app.py")
@@ -159,3 +136,39 @@ def check_model_lineage(a, run):
     assert "approval" not in response.json()["missing"]
     assert response.json()["producedByRunId"] == run
     assert registered["modelVersionId"] == response.json()["modelVersionId"]
+
+
+def renewable_node(operated):
+    import json
+    import subprocess
+    from dataclasses import replace
+    import psycopg
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from inv.node_channels import provision_channel
+    from test_node_delivery import start
+
+    a, f = operated, operated.node
+    f.daemon.terminate()
+    f.daemon.communicate(timeout=12)
+    key = Ed25519PrivateKey.generate()
+    f.runtime.profile = replace(f.profile, renewable=True, max_timeout_seconds=90)
+    limits = f.path / "limits.json"
+    limits.write_text(json.dumps(dict(
+        protocols=[1, 2], maxConcurrent=1, totalCpuMillis=1000,
+        maxCpuMillisPerExecution=500, totalMemoryBytes=1024**3,
+        maxMemoryBytesPerExecution=64*1024**2, maxWallSeconds=600,
+        maxLeaseWindowSeconds=50, renewalPublicKeys=[dict(
+            state="active", publicKey=base64.b64encode(key.public_key().public_bytes_raw()).decode())])))
+    subprocess.run(["sudo", "chown", "root:root", str(limits)], check=True)
+    f.args.extend(["--limits", str(limits)])
+    start(f)
+    with psycopg.connect(a.e.owner) as conn:
+        provision_channel(conn, f.node, epoch=a.e.epoch, endpoint=f.endpoint,
+                          certificate_der=f.server_cert.der, expected_version=2)
+    f.runtime.observe()
+    assert "long_runs_unsupported" in readiness(a)["blockedBy"]
+    from node_provision_support import operate
+    operate(f, "--limits", str(limits))
+    view = readiness(a)
+    assert view["canPrepare"] and view["profile"]["renewable"]
+    return key

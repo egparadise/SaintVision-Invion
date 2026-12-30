@@ -15,13 +15,15 @@ type longRoute struct {
 }
 
 var longRoutes = map[string]longRoute{
-	"/v2/capabilities":       {"NodeProbeInput", "NodeCapabilitiesV2", 200},
-	"/v2/executions/start":   {"NodeStartRequestV2", "NodeExecutionStatusV2", 202},
-	"/v2/executions/cancel":  {"NodeCancelRequestV2", "NodeExecutionStatusV2", 202},
-	"/v2/executions/status":  {"NodeStatusRequestV2", "NodeStatusResultV2", 200},
-	"/v2/executions/renew":   {"NodeRenewRequestV2", "NodeRenewResultV2", 200},
-	"/v2/executions/receipt": {"ExecutionRef", "NodeStopReportV2", 200},
-	"/v2/terminals/frame":    {"NodeTerminalInputV2", "NodeTerminalResult", 200},
+	"/v2/executions/checkpoint":         {"NodeCheckpointRequestV2", "NodeCheckpointResultV2", 200},
+	"/v2/executions/checkpoint-support": {"NodeCheckpointSupportRequestV2", "NodeCheckpointSupportResultV2", 200},
+	"/v2/capabilities":                  {"NodeProbeInput", "NodeCapabilitiesV2", 200},
+	"/v2/executions/start":              {"NodeStartRequestV2", "NodeExecutionStatusV2", 202},
+	"/v2/executions/cancel":             {"NodeCancelRequestV2", "NodeExecutionStatusV2", 202},
+	"/v2/executions/status":             {"NodeStatusRequestV2", "NodeStatusResultV2", 200},
+	"/v2/executions/renew":              {"NodeRenewRequestV2", "NodeRenewResultV2", 200},
+	"/v2/executions/receipt":            {"ExecutionRef", "NodeStopReportV2", 200},
+	"/v2/terminals/frame":               {"NodeTerminalInputV2", "NodeTerminalResult", 200},
 }
 
 func (h *handler) longRequest(w http.ResponseWriter, r *http.Request, route longRoute) {

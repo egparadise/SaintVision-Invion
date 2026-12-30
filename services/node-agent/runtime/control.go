@@ -61,56 +61,9 @@ func (d *Docker) control(ctx context.Context, id string, item *contracts.SignedE
 	if len(data) > 16384 {
 		return zero, ErrEngineUnavailable
 	}
-	config := map[string]any{"AttachStdin": true, "AttachStdout": true, "AttachStderr": true, "Tty": false, "Privileged": false, "User": "65532:65532", "Cmd": []string{"/inv-supervisor", mode}}
-	var created struct{ ID string }
-	if err := d.request(ctx, "POST", "/containers/"+id+"/exec", config, &created); err != nil || !hexID.MatchString(created.ID) {
-		return zero, ErrEngineUnavailable
-	}
-	version, err := d.apiVersion(ctx)
-	if err != nil {
-		return zero, err
-	}
-	socket, err := (&net.Dialer{}).DialContext(ctx, "unix", d.socket)
-	if err != nil {
-		return zero, err
-	}
-	defer socket.Close()
-	deadline := time.Now().Add(2 * time.Second)
-	if t, ok := ctx.Deadline(); ok && t.Before(deadline) {
-		deadline = t
-	}
-	if socket.SetDeadline(deadline) != nil {
-		return zero, ErrEngineUnavailable
-	}
-	req, err := http.NewRequestWithContext(ctx, "POST", "http://docker/"+version+"/exec/"+created.ID+"/start", bytes.NewBufferString(`{"Detach":false,"Tty":false}`))
-	if err != nil {
-		return zero, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Connection", "Upgrade")
-	req.Header.Set("Upgrade", "tcp")
-	if req.Write(socket) != nil {
-		return zero, ErrEngineUnavailable
-	}
-	reader := bufio.NewReader(socket)
-	response, err := http.ReadResponse(reader, req)
-	if err != nil || response.StatusCode != 101 {
-		return zero, ErrEngineUnavailable
-	}
-	if _, err = socket.Write(data); err != nil || socket.(*net.UnixConn).CloseWrite() != nil {
-		return zero, ErrEngineUnavailable
-	}
-	raw, err := readStream(reader, 1, 16384)
+	raw, err := d.execSupervisor(ctx, id, mode, data, 16384)
 	var answer contracts.SupervisorControlResultV2
 	if err != nil || wire.Validate("SupervisorControlResultV2", raw) != nil || json.Unmarshal(raw, &answer) != nil || answer.Nonce != request.Nonce {
-		return zero, ErrEngineUnavailable
-	}
-	var info struct {
-		Running     bool
-		ExitCode    *int
-		ContainerID string
-	}
-	if d.request(ctx, "GET", "/exec/"+created.ID+"/json", nil, &info) != nil || info.Running || info.ExitCode == nil || *info.ExitCode != 0 || info.ContainerID != id {
 		return zero, ErrEngineUnavailable
 	}
 	return answer, nil
@@ -144,4 +97,62 @@ func (d *Docker) exitFrame(ctx context.Context, s State, ref contracts.Execution
 		return f.Cause, s.ExitCode
 	}
 	return "unknown", s.ExitCode
+}
+
+func (d *Docker) execSupervisor(ctx context.Context, id, mode string, data []byte, limit int) ([]byte, error) {
+	if !hexID.MatchString(id) {
+		return nil, ErrEngineUnavailable
+	}
+	config := map[string]any{"AttachStdin": true, "AttachStdout": true, "AttachStderr": true, "Tty": false, "Privileged": false, "User": "65532:65532", "Cmd": []string{"/inv-supervisor", mode}}
+	var created struct{ ID string }
+	if err := d.request(ctx, "POST", "/containers/"+id+"/exec", config, &created); err != nil || !hexID.MatchString(created.ID) {
+		return nil, ErrEngineUnavailable
+	}
+	version, err := d.apiVersion(ctx)
+	if err != nil {
+		return nil, err
+	}
+	socket, err := (&net.Dialer{}).DialContext(ctx, "unix", d.socket)
+	if err != nil {
+		return nil, err
+	}
+	defer socket.Close()
+	deadline := time.Now().Add(2 * time.Second)
+	if t, ok := ctx.Deadline(); ok && t.Before(deadline) {
+		deadline = t
+	}
+	if socket.SetDeadline(deadline) != nil {
+		return nil, ErrEngineUnavailable
+	}
+	req, err := http.NewRequestWithContext(ctx, "POST", "http://docker/"+version+"/exec/"+created.ID+"/start", bytes.NewBufferString(`{"Detach":false,"Tty":false}`))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", "tcp")
+	if req.Write(socket) != nil {
+		return nil, ErrEngineUnavailable
+	}
+	reader := bufio.NewReader(socket)
+	response, err := http.ReadResponse(reader, req)
+	if err != nil || response.StatusCode != 101 {
+		return nil, ErrEngineUnavailable
+	}
+	if _, err = socket.Write(data); err != nil || socket.(*net.UnixConn).CloseWrite() != nil {
+		return nil, ErrEngineUnavailable
+	}
+	raw, err := readStream(reader, 1, limit)
+	if err != nil {
+		return nil, err
+	}
+	var info struct {
+		Running     bool
+		ExitCode    *int
+		ContainerID string
+	}
+	if d.request(ctx, "GET", "/exec/"+created.ID+"/json", nil, &info) != nil || info.Running || info.ExitCode == nil || *info.ExitCode != 0 || info.ContainerID != id {
+		return nil, ErrEngineUnavailable
+	}
+	return raw, nil
 }

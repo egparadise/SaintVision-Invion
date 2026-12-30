@@ -4,12 +4,16 @@ Every Node answer is a claim about one instance and is checked against the row t
 committed before the call.  Only an authenticated receipt settles an execution.
 """
 
+import logging
+import re
 from concurrent.futures import ThreadPoolExecutor
 from time import monotonic, sleep
 
+from psycopg import Error as DatabaseError
+
 from .errors import DomainError
 from .node_transport import bound_receipt
-from .sessions import SessionStore
+from .sessions import RenewalNotConfigured, SessionStore
 from .tooling import NodePrincipal
 
 BATCH = 16
@@ -39,11 +43,22 @@ class LongRunDelivery:
             container_id=status["containerId"],
         )
 
-    def deliver(self, attempt):
+    def deliver(self, attempt, *, checkpoint_provider=None):
+        from .live_checkpoint import enabled, launch_for, poll
+
+        started = monotonic()
+        limit = None
         try:
+            launch = launch_for(attempt.envelope) if attempt.operation != "cancel" else {}
+            participating = enabled(launch)
             channel = self.channels.snapshot(
                 attempt.node, observation_only=attempt.operation != "execute"
             )
+            if participating and attempt.operation == "execute":
+                limit = started + min(START_RETRY_SECONDS, attempt.start_seconds - 1)
+                if checkpoint_provider is None:
+                    raise DomainError(REFUSED, "Checkpoint provider unavailable", 409)
+                self._support(channel, launch["imageDigest"], limit)
             renewal = (
                 self.sessions.authority.seal(attempt.renewal)
                 if attempt.operation == "execute"
@@ -54,7 +69,11 @@ class LongRunDelivery:
             error.not_sent = attempt.operation == "execute"
             raise
         if attempt.operation == "execute":
-            status = self._start(attempt, channel, {"permit": attempt.envelope, "renewal": renewal})
+            if limit is not None and monotonic() >= limit:
+                error = DomainError(UNCONFIRMED, "Checkpoint support deadline elapsed", 503)
+                error.not_sent = True
+                raise error
+            status = self._start(attempt, channel, {"permit": attempt.envelope, "renewal": renewal}, limit)
         elif attempt.operation == "cancel":
             status = self.client.long_cancel(channel, {"permit": attempt.envelope})
         else:
@@ -62,10 +81,39 @@ class LongRunDelivery:
         self._observe(attempt, status)
         if status["state"] == "stopped":
             self._collect(attempt, channel)
+        elif participating and status["state"] == "running" and checkpoint_provider is not None:
+            # The observation is already durable. A missed checkpoint never retries start.
+            try:
+                poll(self.sessions.db, checkpoint_provider, self.client, channel, attempt, launch)
+            except (DomainError, OSError, DatabaseError, ValueError, RenewalNotConfigured) as error:
+                # Only a bounded code, never the response, file name or exception detail.
+                code = "SYS-0001"
+                if isinstance(error, RenewalNotConfigured):
+                    code = "renewal_not_configured"
+                elif isinstance(error, DomainError) and re.fullmatch(r"[A-Z]{2,12}-[0-9]{4}", error.code):
+                    code = error.code
+                logging.getLogger(__name__).warning("checkpoint_poll_deferred %s", code)
 
-    def _start(self, attempt, channel, request):
+    def _support(self, channel, image, limit):
+        while True:
+            remaining = limit - monotonic()
+            if remaining <= 0:
+                raise DomainError(UNCONFIRMED, "Checkpoint support deadline elapsed", 503)
+            try:
+                result = self.client.checkpoint_support(channel, image, timeout=min(3, remaining))
+            except DomainError as error:
+                if error.code not in {BUSY, UNCONFIRMED} or monotonic() + 1 >= limit:
+                    raise
+                sleep(1)
+                continue
+            if result != {"imageDigest": image, "supported": True}:
+                raise DomainError(REFUSED, "Live Workspace checkpoints unavailable", 409)
+            return
+
+    def _start(self, attempt, channel, request, limit=None):
         """Repeat only identical bytes, only by the holder of the reservation."""
-        limit = monotonic() + min(START_RETRY_SECONDS, attempt.start_seconds - 1)
+        if limit is None:
+            limit = monotonic() + min(START_RETRY_SECONDS, attempt.start_seconds - 1)
         while True:
             try:
                 return self.client.long_start(channel, request)

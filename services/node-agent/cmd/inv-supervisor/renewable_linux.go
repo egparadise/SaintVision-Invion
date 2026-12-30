@@ -38,6 +38,7 @@ func bootTime() (time.Duration, error) {
 }
 
 type controller struct {
+	points  publications
 	mu      sync.Mutex
 	session *renewal.Session
 	permit  contracts.NodeStartPermitV2
@@ -101,6 +102,10 @@ func (c *controller) serve(conn *net.UnixConn) {
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(time.Second))
 	raw, err := readFrame(conn)
+	if err == nil && bytes.HasPrefix(raw, []byte("checkpoint:")) {
+		c.checkpoint(raw[len("checkpoint:"):], conn)
+		return
+	}
 	if err != nil || wire.Validate("SupervisorControlRequestV2", raw) != nil {
 		return
 	}
@@ -223,7 +228,9 @@ func controlClient(mode string) int {
 		return 125
 	}
 	var req contracts.SupervisorControlRequestV2
-	if json.Unmarshal(raw, &req) != nil || ((req.Operation == "renew") != (mode == "--renew")) {
+	if mode == "--checkpoint" {
+		raw = append([]byte("checkpoint:"), raw...)
+	} else if json.Unmarshal(raw, &req) != nil || ((req.Operation == "renew") != (mode == "--renew")) {
 		return 125
 	}
 	conn, err := net.DialTimeout("unix", controlAddress, time.Second)
@@ -246,6 +253,16 @@ func controlClient(mode string) int {
 	}
 	if _, err = sock.Write(raw); err != nil || sock.CloseWrite() != nil {
 		return 125
+	}
+	if mode == "--checkpoint" {
+		response, err := io.ReadAll(io.LimitReader(sock, 98305))
+		if err != nil || len(response) > 98304 || wire.StrictJSON(response) != nil {
+			return 125
+		}
+		if _, err = os.Stdout.Write(response); err != nil {
+			return 125
+		}
+		return 0
 	}
 	response, err := readFrame(sock)
 	if err != nil || wire.StrictJSON(response) != nil {

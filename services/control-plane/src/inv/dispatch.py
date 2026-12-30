@@ -522,7 +522,7 @@ class DeliveryWorker:
             if attempt.session is not None:
                 if self.long_runs is None:
                     raise DomainError("NODE-0070", "Renewable delivery is unavailable", 503)
-                self.long_runs.deliver(attempt)
+                self.long_runs.deliver(attempt, checkpoint_provider=self.outputs.provider)
             else:
                 self.delivery.deliver(
                     attempt.node,
