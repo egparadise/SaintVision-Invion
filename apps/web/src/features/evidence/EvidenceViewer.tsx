@@ -21,8 +21,12 @@ export const INTEGRITY_VERIFICATION_STATUSES = UI_INTEGRITY_PROJECTION_STATUSES;
 export function deriveIntegrityStatus(res: {
   output?: { verified?: boolean } | null;
   state?: string | null;
-  evidence?: { result?: string | null } | null;
+  evidence?: { result?: string | null; action?: string | null } | null;
 }): UiIntegrityProjectionStatus | string {
+  const action = res.evidence?.action || '';
+  const isBeforeExecution = action.startsWith('before-execution.');
+  const isContainment =
+    action === 'containment.kill-switch' || action === 'containment.node-drain';
   let integrityStatus: UiIntegrityProjectionStatus | string;
   if (res.output?.verified === true) {
     integrityStatus = 'PASS';
@@ -32,6 +36,9 @@ export function deriveIntegrityStatus(res: {
     // 다만 향후 계약이 boolean으로 확장되어 서버가 무결성 실패를 200 OK로 전달하거나,
     // 프록시/모의 환경에서 명시적 false가 주입될 경우를 대비한 선제적 방어 분기입니다.
     integrityStatus = 'FAIL';
+  } else if ((isBeforeExecution || isContainment) && res.state === 'cancelled') {
+    // [실행 전 종료 / 운영자 격리 중단]: 서버가 cancelled로 닫은 실행은 실행 실패로 오표기하지 않음
+    integrityStatus = 'UNVERIFIED';
   } else if (
     res.state === 'failed' ||
     res.evidence?.result === 'failed' ||
@@ -50,15 +57,39 @@ export function deriveIntegrityStatus(res: {
   return integrityStatus;
 }
 
-export type OutcomeRecordDigestKind = 'stop_receipt' | 'failure_record' | 'refusal_record';
+export type OutcomeRecordDigestKind =
+  | 'decision_record'
+  | 'stop_receipt'
+  | 'failure_record'
+  | 'refusal_record';
 
 export interface ResolvedEvidenceDigests {
-  /** Committed output artifact SHA-256. Strictly absent for failed/denied Runs. */
+  /** Committed output artifact SHA-256. Strictly absent for non-output outcomes. */
   manifestDigest?: string;
-  /** Non-output digest recorded in EvidenceEnvelope.outputSha256 for failed/denied Runs. */
+  /** Non-output digest recorded in EvidenceEnvelope.outputSha256. */
   outcomeRecordDigest?: string;
   /** Classification of outcomeRecordDigest so users never confuse it with an output artifact hash. */
   outcomeRecordDigestKind?: OutcomeRecordDigestKind;
+  /** Approved input spec SHA-256. Strictly absent when policyDecisionId === 'containment:v1'. */
+  specDigest?: string;
+  /** Closed-target identifier digest recorded in inputSha256 when policyDecisionId === 'containment:v1'. */
+  closedTargetDigest?: string;
+}
+
+const ZERO_TRACE_ID_REGEX = /^0{32}$/;
+
+export function resolveTraceId(traceId?: string | null): {
+  traceId?: string;
+  traceStatus?: '추적 없음';
+} {
+  if (!traceId || !traceId.trim()) {
+    return {};
+  }
+  const trimmed = traceId.trim();
+  if (ZERO_TRACE_ID_REGEX.test(trimmed)) {
+    return { traceId: undefined, traceStatus: '추적 없음' };
+  }
+  return { traceId: trimmed };
 }
 
 export function resolveEvidenceDigests(res: {
@@ -67,17 +98,49 @@ export function resolveEvidenceDigests(res: {
   stopReceipt?: object | null;
   evidence?: {
     result?: string | null;
+    action?: string | null;
+    policyDecisionId?: string | null;
+    inputSha256?: string | null;
     outputSha256?: string | null;
   } | null;
 }): ResolvedEvidenceDigests {
+  const action = res.evidence?.action || '';
+  const isBeforeExecution = action.startsWith('before-execution.');
+  const isContainment =
+    action === 'containment.kill-switch' || action === 'containment.node-drain';
   const evidenceResult = res.evidence?.result;
   const isDenied = evidenceResult === 'denied';
   const isFailed = res.state === 'failed' || evidenceResult === 'failed';
 
+  const isContainmentTargetOnly = res.evidence?.policyDecisionId === 'containment:v1';
+  const inputDigests: Pick<ResolvedEvidenceDigests, 'specDigest' | 'closedTargetDigest'> =
+    isContainmentTargetOnly
+      ? {
+          specDigest: undefined,
+          closedTargetDigest: res.evidence?.inputSha256 || undefined,
+        }
+      : {
+          specDigest: res.evidence?.inputSha256 || undefined,
+        };
+
+  if (isBeforeExecution || isContainment) {
+    const recordHash = res.evidence?.outputSha256 || undefined;
+    return {
+      ...inputDigests,
+      manifestDigest: undefined,
+      ...(recordHash
+        ? {
+            outcomeRecordDigest: recordHash,
+            outcomeRecordDigestKind: 'decision_record' as const,
+          }
+        : {}),
+    };
+  }
+
   if (isDenied || isFailed) {
     const recordHash = res.evidence?.outputSha256 || undefined;
     if (!recordHash) {
-      return {};
+      return { ...inputDigests };
     }
     const kind: OutcomeRecordDigestKind = isDenied
       ? 'refusal_record'
@@ -85,6 +148,7 @@ export function resolveEvidenceDigests(res: {
         ? 'stop_receipt'
         : 'failure_record';
     return {
+      ...inputDigests,
       manifestDigest: undefined,
       outcomeRecordDigest: recordHash,
       outcomeRecordDigestKind: kind,
@@ -95,6 +159,7 @@ export function resolveEvidenceDigests(res: {
     res.output?.sha256 ||
     (!evidenceResult || evidenceResult === 'succeeded' ? res.evidence?.outputSha256 || undefined : undefined);
   return {
+    ...inputDigests,
     manifestDigest: outputHash,
   };
 }
@@ -106,10 +171,43 @@ export interface RunFailureNoticeCopy {
   fallbackDetail: string;
 }
 
+const BEFORE_EXECUTION_REASONS: Record<string, string> = {
+  'before-execution.kill-switch': '킬 스위치 차단으로 노드에 보내기 전에 종료되어 출력 산출물이 생성되지 않았습니다.',
+  'before-execution.node-drain': '노드 드레인 차단으로 노드에 보내기 전에 종료되어 출력 산출물이 생성되지 않았습니다.',
+  'before-execution.admission-refused': '실행 승인 거절로 노드에 보내기 전에 종료되어 출력 산출물이 생성되지 않았습니다.',
+  'before-execution.transmission-refused': '전송 전 거절로 노드에 보내기 전에 종료되어 출력 산출물이 생성되지 않았습니다.',
+  'before-execution.start-authority-lost': '실행 시작 권한 상실로 노드에 보내기 전에 종료되어 출력 산출물이 생성되지 않았습니다.',
+  'before-execution.reservation-expired': '자원 예약 만료로 노드에 보내기 전에 종료되어 출력 산출물이 생성되지 않았습니다.',
+  'before-execution.admission-error': '실행 승인 처리 중 기술 문제로 노드에 보내기 전에 종료되어 출력 산출물이 생성되지 않았습니다.',
+  'before-execution.transmission-error': '전송 전 점검의 기술 문제로 노드에 보내기 전에 종료되어 출력 산출물이 생성되지 않았습니다.',
+};
+
 export function describeRunFailureNotice(res: {
   evidence?: { result?: string | null; action?: string | null } | null;
   stopReceipt?: { processStarted?: boolean; exitCode?: number } | null;
 }): RunFailureNoticeCopy {
+  const action = res.evidence?.action || '';
+  if (action.startsWith('before-execution.')) {
+    const summary =
+      BEFORE_EXECUTION_REASONS[action] ||
+      '노드에 보내기 전에 종료되어 출력 산출물이 생성되지 않았습니다.';
+    return {
+      headline: '실행 전 종료 · 출력 부재 (PRE_EXECUTION):',
+      summary,
+      detailPrefix: '노드에 보내기 전에 종료된 결정 기록이며',
+      fallbackDetail: summary,
+    };
+  }
+  if (action === 'containment.kill-switch' || action === 'containment.node-drain') {
+    const label = action === 'containment.kill-switch' ? '킬 스위치' : '노드 드레인';
+    const summary = `운영자 격리 조치(${label})로 중단되었습니다. 중단 시점에 실행이 이미 시작되었을 수 있으며 봉인된 출력 산출물은 없습니다.`;
+    return {
+      headline: '운영자 격리 중단 · 출력 부재 (CONTAINMENT):',
+      summary,
+      detailPrefix: '운영자 격리 중단에 대한 결정 기록이며',
+      fallbackDetail: summary,
+    };
+  }
   const evidenceResult = res.evidence?.result;
   if (evidenceResult === 'denied') {
     return {
@@ -138,7 +236,7 @@ export function describeRunFailureNotice(res: {
         fallbackDetail: `프로세스가 종료 코드 ${exitCode}로 종료되었습니다. 상세 원인은 실시간 SSE 로그 및 종료 영수증을 확인하십시오.`,
       };
     }
-    if (res.evidence?.action === 'aggregate-verified-shards') {
+    if (action === 'aggregate-verified-shards') {
       return {
         headline: '작업 실행 실패 · 출력 부재 (RUN_FAILED):',
         summary: '샤드 집계 단계에서 실패하여 봉인된 출력 산출물이 생성되지 않았습니다.',
@@ -231,7 +329,10 @@ export interface EvidenceData {
   outcomeRecordDigestKind?: OutcomeRecordDigestKind;
   evidenceResult?: string;
   evidenceAction?: string;
+  traceId?: string;
+  traceStatus?: '추적 없음';
   specDigest?: string;
+  closedTargetDigest?: string;
   policyVersion?: string;
   integrityVerification: IntegrityVerificationStatus | string;
   policySpecifications?: {
@@ -267,7 +368,17 @@ export const EvidenceViewer: React.FC<EvidenceViewerProps> = ({ runId, projectId
       const res = await apiClient<RunResultView>(`/v1/projects/${prjId}/runs/${runId}/result`);
       const integrityStatus = deriveIntegrityStatus(res);
       const digests = resolveEvidenceDigests(res);
-      setFailureNotice(integrityStatus === 'RUN_FAILED' ? describeRunFailureNotice(res) : null);
+      const trace = resolveTraceId(res.evidence?.traceId);
+      const action = res.evidence?.action || '';
+      const hasPreOrContainmentNotice =
+        action.startsWith('before-execution.') ||
+        action === 'containment.kill-switch' ||
+        action === 'containment.node-drain';
+      setFailureNotice(
+        integrityStatus === 'RUN_FAILED' || hasPreOrContainmentNotice
+          ? describeRunFailureNotice(res)
+          : null
+      );
 
       const data: EvidenceData = {
         evidenceId: res.evidence?.evidenceId || '미발급 (출력 미봉인)',
@@ -278,7 +389,10 @@ export const EvidenceViewer: React.FC<EvidenceViewerProps> = ({ runId, projectId
         outcomeRecordDigestKind: digests.outcomeRecordDigestKind,
         evidenceResult: res.evidence?.result || undefined,
         evidenceAction: res.evidence?.action || undefined,
-        specDigest: res.evidence?.inputSha256 || undefined,
+        traceId: trace.traceId,
+        traceStatus: trace.traceStatus,
+        specDigest: digests.specDigest,
+        closedTargetDigest: digests.closedTargetDigest,
         policyVersion: res.evidence ? 'immutable-envelope:v1alpha1' : undefined,
         state: res.state,
         allPhysicallyStopped: res.stopReceipt ? Boolean(res.stopReceipt.processStarted && res.stopReceipt.exitCode !== undefined) : undefined,
@@ -382,6 +496,13 @@ export const EvidenceViewer: React.FC<EvidenceViewerProps> = ({ runId, projectId
                 const testId = (typeof evidenceData.integrityVerification === 'string' && Object.hasOwn(testIdMap, evidenceData.integrityVerification))
                   ? testIdMap[evidenceData.integrityVerification as IntegrityVerificationStatus]
                   : 'evidence-status-unknown';
+                const badgeLabel =
+                  evidenceData.evidenceAction?.startsWith('before-execution.')
+                    ? '실행 전 종료 · 출력 부재 (PRE_EXECUTION)'
+                    : evidenceData.evidenceAction === 'containment.kill-switch' ||
+                        evidenceData.evidenceAction === 'containment.node-drain'
+                      ? '운영자 격리 중단 · 출력 부재 (CONTAINMENT)'
+                      : config.label;
                 return (
                   <span
                     data-testid={testId}
@@ -395,7 +516,7 @@ export const EvidenceViewer: React.FC<EvidenceViewerProps> = ({ runId, projectId
                       border: `1px solid ${config.borderVar}`,
                     }}
                   >
-                    {config.icon} {config.label}
+                    {config.icon} {badgeLabel}
                   </span>
                 );
               })()}
@@ -465,11 +586,13 @@ export const EvidenceViewer: React.FC<EvidenceViewerProps> = ({ runId, projectId
                       {failureNotice?.detailPrefix || '실패 증거가 기록되지 않아 원인을 여기서 확인할 수 없으며'}, 아래{' '}
                       <code>outcomeRecordDigest</code>는{' '}
                       <strong>
-                        {evidenceData.outcomeRecordDigestKind === 'refusal_record'
-                          ? '거절 결정 기록 해시'
-                          : evidenceData.outcomeRecordDigestKind === 'stop_receipt'
-                            ? '노드 정지 영수증 해시'
-                            : '실패 기록 해시'}
+                        {evidenceData.outcomeRecordDigestKind === 'decision_record'
+                          ? '결정 기록 해시'
+                          : evidenceData.outcomeRecordDigestKind === 'refusal_record'
+                            ? '거절 결정 기록 해시'
+                            : evidenceData.outcomeRecordDigestKind === 'stop_receipt'
+                              ? '노드 정지 영수증 해시'
+                              : '실패 기록 해시'}
                       </strong>
                       로서 <strong>출력 산출물 해시(manifestDigest)가 아닙니다</strong>:{' '}
                       <code data-testid="evidence-outcome-record-digest">{evidenceData.outcomeRecordDigest}</code>
@@ -538,7 +661,11 @@ export const EvidenceViewer: React.FC<EvidenceViewerProps> = ({ runId, projectId
               ) : (
                 <div>
                   <p style={{ margin: '0 0 6px 0' }}>
-                    {evidenceData.state === 'cancelled' ? (
+                    {failureNotice ? (
+                      <>
+                        ℹ️ <strong>{failureNotice.headline}</strong> {failureNotice.summary}
+                      </>
+                    ) : evidenceData.state === 'cancelled' ? (
                       <>
                         ⚠️ <strong>실행 취소 · 출력 부재 (CANCELLED):</strong> {evidenceData.outputAbsentReason ? `${evidenceData.outputAbsentReason} · ` : ''}실행이 취소로 끝나 출력 산출물이 없습니다.
                       </>
@@ -549,7 +676,19 @@ export const EvidenceViewer: React.FC<EvidenceViewerProps> = ({ runId, projectId
                     )}
                   </p>
                   <p style={{ margin: 0, fontSize: '0.75rem', opacity: 0.9 }}>
-                    {evidenceData.state === 'cancelled' ? (
+                    {failureNotice && evidenceData.outcomeRecordDigest ? (
+                      <>
+                        👉 <strong>기록 해시 안내 (출력·정지 영수증 해시 아님):</strong>{' '}
+                        {failureNotice.detailPrefix}, 아래 <code>outcomeRecordDigest</code>는{' '}
+                        <strong>결정 기록 해시</strong>로서{' '}
+                        <strong>출력 산출물 해시(manifestDigest)나 정지 영수증 해시가 아닙니다</strong>:{' '}
+                        <code data-testid="evidence-outcome-record-digest">{evidenceData.outcomeRecordDigest}</code>
+                      </>
+                    ) : failureNotice ? (
+                      <>
+                        👉 <strong>상태 안내:</strong> {failureNotice.fallbackDetail}
+                      </>
+                    ) : evidenceData.state === 'cancelled' ? (
                       <>
                         👉 <strong>상태 안내:</strong> 취소로 종료된 실행이므로 출력 산출물이나 완료 증거가 생성되지 않았습니다.
                       </>

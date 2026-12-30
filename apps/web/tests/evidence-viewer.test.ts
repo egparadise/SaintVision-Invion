@@ -5,6 +5,7 @@ import {
   describeRunFailureNotice,
   getEvidenceIntegrityConfig,
   resolveEvidenceDigests,
+  resolveTraceId,
 } from '../src/features/evidence/EvidenceViewer';
 
 describe('S01-FE / S04-FE EvidenceViewer & Canonical Evidence Resolution', () => {
@@ -319,5 +320,61 @@ describe('S01-FE / S04-FE EvidenceViewer & Canonical Evidence Resolution', () =>
 
     const noEvidenceCopy = describeRunFailureNotice({ evidence: null, stopReceipt: null });
     expect(noEvidenceCopy.fallbackDetail).toContain('실패 증거가 기록되지 않아 원인을 여기서 확인할 수 없습니다');
+
+    // 6. before-execution.*, containment.*, containment:v1 input, and zero traceId rules
+    const beforeExec = resolveEvidenceDigests({
+      state: 'cancelled',
+      output: null,
+      stopReceipt: { receiptId: 'rcp_x', processStarted: false, exitCode: 0 },
+      evidence: {
+        result: 'failed',
+        action: 'before-execution.admission-error',
+        policyDecisionId: 'containment:v1',
+        inputSha256: 'e'.repeat(64),
+        outputSha256: 'f'.repeat(64),
+      },
+    });
+    expect(beforeExec).toEqual({
+      manifestDigest: undefined,
+      outcomeRecordDigest: 'f'.repeat(64),
+      outcomeRecordDigestKind: 'decision_record',
+      specDigest: undefined,
+      closedTargetDigest: 'e'.repeat(64),
+    });
+    expect(
+      deriveIntegrityStatus({
+        state: 'cancelled',
+        output: null,
+        evidence: { result: 'failed', action: 'before-execution.admission-error' },
+      })
+    ).toBe('UNVERIFIED');
+
+    const containment = resolveEvidenceDigests({
+      state: 'cancelled',
+      output: null,
+      stopReceipt: { receiptId: 'rcp_y', processStarted: true, exitCode: 143 },
+      evidence: {
+        result: 'denied',
+        action: 'containment.node-drain',
+        policyDecisionId: 'containment:v1',
+        inputSha256: '1'.repeat(64),
+        outputSha256: '2'.repeat(64),
+      },
+    });
+    expect(containment).toEqual({
+      manifestDigest: undefined,
+      outcomeRecordDigest: '2'.repeat(64),
+      outcomeRecordDigestKind: 'decision_record',
+      specDigest: undefined,
+      closedTargetDigest: '1'.repeat(64),
+    });
+    const containmentCopy = describeRunFailureNotice({
+      evidence: { result: 'denied', action: 'containment.node-drain' },
+    });
+    expect(containmentCopy.summary).toContain('이미 시작되었을 수 있으며');
+    expect(containmentCopy.summary).not.toContain('실행되지 않았다');
+
+    expect(resolveTraceId('0'.repeat(32))).toEqual({ traceId: undefined, traceStatus: '추적 없음' });
+    expect(resolveTraceId('ab'.repeat(16))).toEqual({ traceId: 'ab'.repeat(16) });
   });
 });

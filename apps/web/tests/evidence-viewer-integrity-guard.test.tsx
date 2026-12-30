@@ -241,7 +241,7 @@ describe('EvidenceViewer Integrity Contract Guard (허위 PASS 차단 및 정직
         evidenceId: 'evd_succeeded_05',
         tenantId: 'ten_01',
         runId: 'run_test_succeeded_05',
-        traceId: '0'.repeat(32),
+        traceId: 'a1'.repeat(16),
         timestamp: '2026-12-30T10:00:00.000Z',
         actorId: 'node-output-verifier:v1',
         action: 'verify-process-output',
@@ -638,5 +638,140 @@ describe('EvidenceViewer Integrity Contract Guard (허위 PASS 차단 및 정직
     expect(noticeEl?.textContent).toContain('출력 검증');
     expect(noticeEl?.textContent).not.toContain('프로세스 비정상 종료');
     expect(noticeEl?.textContent).not.toContain('출력물 변조가 아니라');
+  });
+
+  it('before-execution.* (result=failed, state=cancelled, containment:v1, zero traceId)는 실행 실패로 표기하지 않고 결정 기록 해시·닫힌 대상·추적 없음으로 구분한다', async () => {
+    const decisionHash = '1a'.repeat(32);
+    const closedTargetHash = '2b'.repeat(32);
+    const zeroTrace = '0'.repeat(32);
+    const mockResult = {
+      runId: 'run_test_before_exec_12',
+      projectId: 'prj_test_pacs',
+      state: 'cancelled',
+      sealed: false,
+      output: null,
+      stopReceipt: {
+        receiptId: 'rcp_unused_12',
+        processStarted: false,
+        exitCode: 0,
+        reason: 'reservation_expired',
+        finishedAt: '2026-12-30T10:20:00.000Z',
+      },
+      evidence: {
+        evidenceId: 'evd_before_exec_12',
+        tenantId: 'ten_01',
+        runId: 'run_test_before_exec_12',
+        traceId: zeroTrace,
+        timestamp: '2026-12-30T10:20:00.000Z',
+        actorId: 'scheduler:v1',
+        action: 'before-execution.reservation-expired',
+        policyDecisionId: 'containment:v1',
+        inputSha256: closedTargetHash,
+        outputSha256: decisionHash,
+        result: 'failed',
+      },
+      completedAt: null,
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => mockResult,
+    }) as any);
+
+    await act(async () => {
+      root.render(
+        <EvidenceViewer
+          runId="run_test_before_exec_12"
+          projectId="prj_test_pacs"
+          onBack={() => {}}
+        />
+      );
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 50));
+    });
+
+    const renderedText = container.textContent || '';
+    expect(renderedText).toContain('실행 전 종료 · 출력 부재 (PRE_EXECUTION)');
+    expect(renderedText).toContain('자원 예약 만료');
+    expect(renderedText).not.toContain('실행 실패');
+    expect(renderedText).not.toContain(zeroTrace);
+
+    const renderedJson = JSON.parse(container.querySelector('pre')?.textContent || '{}');
+    expect(renderedJson.manifestDigest).toBeUndefined();
+    expect(renderedJson.outcomeRecordDigest).toBe(decisionHash);
+    expect(renderedJson.outcomeRecordDigestKind).toBe('decision_record');
+    expect(renderedJson.specDigest).toBeUndefined();
+    expect(renderedJson.closedTargetDigest).toBe(closedTargetHash);
+    expect(renderedJson.traceId).toBeUndefined();
+    expect(renderedJson.traceStatus).toBe('추적 없음');
+  });
+
+  it('containment.kill-switch(state=cancelled, result=denied, stopReceipt 동반)는 실행되지 않았다고 단정하지 않고 운영자 격리 중단과 결정 기록 해시로 표출한다', async () => {
+    const decisionHash = '3c'.repeat(32);
+    const closedTargetHash = '4d'.repeat(32);
+    const mockResult = {
+      runId: 'run_test_containment_13',
+      projectId: 'prj_test_pacs',
+      state: 'cancelled',
+      sealed: false,
+      output: null,
+      stopReceipt: {
+        receiptId: 'rcp_kill_13',
+        processStarted: true,
+        exitCode: 143,
+        reason: 'killed',
+        finishedAt: '2026-12-30T10:25:00.000Z',
+      },
+      evidence: {
+        evidenceId: 'evd_containment_13',
+        tenantId: 'ten_01',
+        runId: 'run_test_containment_13',
+        traceId: '0'.repeat(32),
+        timestamp: '2026-12-30T10:25:00.000Z',
+        actorId: 'usr_operator_01',
+        action: 'containment.kill-switch',
+        policyDecisionId: 'containment:v1',
+        inputSha256: closedTargetHash,
+        outputSha256: decisionHash,
+        result: 'denied',
+      },
+      completedAt: null,
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => mockResult,
+    }) as any);
+
+    await act(async () => {
+      root.render(
+        <EvidenceViewer
+          runId="run_test_containment_13"
+          projectId="prj_test_pacs"
+          onBack={() => {}}
+        />
+      );
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 50));
+    });
+
+    const renderedText = container.textContent || '';
+    expect(renderedText).toContain('운영자 격리 중단 · 출력 부재 (CONTAINMENT)');
+    expect(renderedText).toContain('실행이 이미 시작되었을 수 있으며');
+    expect(renderedText).not.toContain('실행되지 않았다');
+    expect(renderedText).not.toContain('실행되지 않아');
+
+    const renderedJson = JSON.parse(container.querySelector('pre')?.textContent || '{}');
+    expect(renderedJson.manifestDigest).toBeUndefined();
+    expect(renderedJson.outcomeRecordDigest).toBe(decisionHash);
+    expect(renderedJson.outcomeRecordDigestKind).toBe('decision_record');
+    expect(renderedJson.specDigest).toBeUndefined();
+    expect(renderedJson.closedTargetDigest).toBe(closedTargetHash);
+    expect(renderedJson.traceId).toBeUndefined();
+    expect(renderedJson.traceStatus).toBe('추적 없음');
   });
 });
