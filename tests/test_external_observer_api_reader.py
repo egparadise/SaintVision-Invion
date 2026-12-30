@@ -520,6 +520,55 @@ def test_secret_file_problems_after_start_are_fixed_codes(secret_file):
     assert services.calls == []
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+@pytest.mark.parametrize("mode", [0o640, 0o604, 0o660, 0o644])
+def test_posix_secret_file_loosened_during_the_window_is_refused_at_refresh(secret_file, mode):
+    reader, services, mono = _reader(secret_file)
+    assert _errors(reader.read(ALIASES)) == dict.fromkeys(ALIASES)
+    secret_file.chmod(mode)
+    mono.now += 300.0  # the next read needs a new token
+    calls = len(services.calls)
+    assert _errors(reader.read(ALIASES)) == dict.fromkeys(ALIASES, "client_secret_insecure")
+    assert services.calls[calls:] == []  # the loosened secret is never sent
+    secret_file.chmod(0o600)
+    assert _errors(reader.read(ALIASES)) == dict.fromkeys(ALIASES)
+
+
+def test_secret_file_rules_are_rechecked_at_every_refresh(secret_file, monkeypatch):
+    """Platform-independent: whatever rule applies here (POSIX mode or Windows profile) is
+    evaluated again before each token request, and a failure sends nothing."""
+    reader, services, mono = _reader(secret_file)
+    assert _errors(reader.read(ALIASES)) == dict.fromkeys(ALIASES)
+    checked = []
+    real = observer.check_secret_file
+
+    def loosened(path, **kwargs):
+        checked.append(path)
+        raise observer.ObserverInputError("clientSecretFile must be readable by its owner only")
+
+    monkeypatch.setattr(observer, "check_secret_file", loosened)
+    mono.now += 300.0
+    calls = len(services.calls)
+    assert _errors(reader.read(ALIASES)) == dict.fromkeys(ALIASES, "client_secret_insecure")
+    assert checked == [secret_file] and services.calls[calls:] == []
+    monkeypatch.setattr(observer, "check_secret_file", real)
+    assert _errors(reader.read(ALIASES)) == dict.fromkeys(ALIASES)
+
+
+def test_secret_file_moved_into_the_repository_is_refused_at_refresh(secret_file):
+    reader, services, mono = _reader(secret_file)
+    reader.read(ALIASES)
+    # The same path now resolves inside the guarded repository root.
+    reader._config = observer.ReaderConfig(
+        TOKEN_URL, API_BASE, PROJECT, CLIENT,
+        observer._REPO_ROOT / "pyproject.toml", None, reader._config.nodes,
+    )
+    mono.now += 300.0
+    calls = len(services.calls)
+    assert _errors(reader.read(ALIASES)) == dict.fromkeys(ALIASES, "client_secret_insecure")
+    assert services.calls[calls:] == []
+
+
 def test_every_call_gets_only_the_rest_of_one_read_budget(secret_file):
     mono = Mono()
     services = Services()

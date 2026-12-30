@@ -493,8 +493,18 @@ class ApiHeartbeatReader:
         """A fresh client-credentials token, or a fixed failure code in ``self._failure``."""
 
         self._drop_token()
+        path = self._config.client_secret_file
+        # Re-checked before every read, not only at start: a file loosened, replaced by a link or
+        # moved into the repository during a 24 h window is refused, never read.
         try:
-            raw = self._config.client_secret_file.read_bytes()
+            check_secret_file(path)
+        except ObserverInputError:
+            self._failure = (
+                "client_secret_insecure" if os.path.lexists(path) else "client_secret_unreadable"
+            )
+            return None
+        try:
+            raw = path.read_bytes()
         except OSError:
             self._failure = "client_secret_unreadable"
             return None
