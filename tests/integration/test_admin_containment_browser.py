@@ -224,6 +224,14 @@ def fill_quarantine(page, node, certificate, version):
     page.get_by_test_id('quarantine-channel-version').fill(str(version))
 
 
+def answered_heartbeat(a):
+    """A report the server counts as authenticated: written with the probe the Node answered."""
+    fresh_observation(a)
+    with psycopg.connect(a.e.owner) as conn:
+        conn.execute('UPDATE inv.nodes SET probe_started_at=heartbeat_at WHERE tenant_id=%s AND node_id=%s',
+                     (a.e.tenant, a.e.node))
+
+
 def test_people_quarantine_a_node_and_release_it(studio_business, tmp_path):  # noqa: F811
     from playwright.sync_api import expect
     from inv.node_channels import node_uri, provision_channel
@@ -239,10 +247,10 @@ def test_people_quarantine_a_node_and_release_it(studio_business, tmp_path):  # 
         requester, alice, bob = (sign_in(name) for name in ('requester', 'alice', 'bob'))
         # A fresh report under the pinned channel counts as a connection; nothing before it did.
         expect(requester.get_by_text('클러스터: 0/1 Node 가동 중')).to_be_visible(timeout=15_000)
-        fresh_observation(a)
+        answered_heartbeat(a)
         expect(requester.get_by_text('클러스터: 1/1 Node 가동 중')).to_be_visible(timeout=12_000)
         requester.get_by_role('button', name='Web Desktop').click()
-        fresh_observation(a)
+        answered_heartbeat(a)
         expect(requester.get_by_test_id('desktop-node-connection')).to_have_text('기기 1대 중 1대 연결됨', timeout=12_000)
         # It stops counting once the report is older than the kernel accepts.
         expect(requester.get_by_test_id('desktop-node-connection')).to_have_text('기기 1대 중 0대 연결됨', timeout=30_000)
