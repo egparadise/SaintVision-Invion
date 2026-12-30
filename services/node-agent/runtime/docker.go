@@ -23,6 +23,10 @@ import (
 	"time"
 )
 
+type engineRefusal int
+
+func (s engineRefusal) Error() string { return fmt.Sprintf("NODE-0022: engine status %d", s) }
+
 var ErrAbsent = errors.New("NODE-0020: container not found; execution remains uncertain")
 var ErrEngineUnavailable = errors.New("NODE-0022: engine unavailable")
 var hexID = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -42,6 +46,7 @@ type Engine interface {
 	Output(context.Context, string, Record) (*contracts.NodeOutput, error)
 }
 type Docker struct {
+	socket    string
 	client    *http.Client
 	versionMu sync.Mutex
 	version   string
@@ -108,7 +113,7 @@ func NewDocker(socket string) (*Docker, error) {
 	transport := &http.Transport{Proxy: nil, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
 	}}
-	return &Docker{client: &http.Client{Transport: transport, Timeout: 2 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error { return errors.New("redirect refused") }}}, nil
+	return &Docker{socket: socket, client: &http.Client{Transport: transport, Timeout: 2 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error { return errors.New("redirect refused") }}}, nil
 }
 func (d *Docker) request(ctx context.Context, method, path string, body any, out any) error {
 	version, err := d.apiVersion(ctx)
@@ -140,7 +145,7 @@ func (d *Docker) request(ctx context.Context, method, path string, body any, out
 		if response.StatusCode >= 500 {
 			return fmt.Errorf("%w: status %d", ErrEngineUnavailable, response.StatusCode)
 		}
-		return fmt.Errorf("NODE-0022: engine status %d", response.StatusCode)
+		return engineRefusal(response.StatusCode)
 	}
 	if out == nil {
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
@@ -178,6 +183,10 @@ func gpuRequests(plan contracts.SandboxLaunchSpec) []deviceRequest {
 }
 
 func (d *Docker) Create(ctx context.Context, r Record, p contracts.SandboxLaunchSpec) (string, error) {
+	return d.create(ctx, r, p, nil)
+}
+
+func (d *Docker) create(ctx context.Context, r Record, p contracts.SandboxLaunchSpec, phase func(string) error) (string, error) {
 	var image struct {
 		ID     string `json:"Id"`
 		Config struct {
@@ -219,12 +228,31 @@ func (d *Docker) Create(ctx context.Context, r Record, p contracts.SandboxLaunch
 		"IpcMode": "private", "CgroupnsMode": "private", "DeviceRequests": deviceRequests,
 		"RestartPolicy": map[string]any{"Name": "no"}, "LogConfig": map[string]any{"Type": "json-file", "Config": map[string]string{"max-size": "512k", "max-file": "1"}}}
 	command := append([]string{"--not-after", string(r.Claim.NotAfter), "--timeout", strconv.FormatInt(p.TimeoutSeconds, 10), "--"}, p.Argv...)
+	if r.V2 != nil {
+		if len(r.Bootstrap) == 0 || len(r.Bootstrap) > 120000 {
+			return "", errors.New("invalid supervisor bootstrap")
+		}
+		environment = append(environment, "INV_SUPERVISOR_V2="+string(r.Bootstrap))
+		command = []string{"--renewable"}
+	}
 	config := map[string]any{"Image": p.ImageDigest, "Entrypoint": []string{"/inv-supervisor"}, "Cmd": command, "User": "65532:65532", "WorkingDir": "/workspace", "Env": environment,
 		"Labels": labels(r), "NetworkDisabled": true, "AttachStdout": false, "AttachStderr": false, "OpenStdin": false, "Tty": false, "HostConfig": host}
 	var result struct {
 		ID string `json:"Id"`
 	}
+	if phase != nil {
+		if err := phase("create_unconfirmed"); err != nil {
+			return "", err
+		}
+	}
 	if err := d.request(ctx, "POST", "/containers/create?name="+url.QueryEscape(r.Name), config, &result); err != nil {
+		// Only an explicit refusal to this POST excludes delayed creation.
+		// Never infer refusal from a timeout, EOF, name collision or later GET.
+		if phase != nil && (err == engineRefusal(400) || err == engineRefusal(403) || err == ErrAbsent) {
+			if persist := phase("create_refused"); persist != nil {
+				return "", persist
+			}
+		}
 		return "", err
 	}
 	if !hexID.MatchString(result.ID) {
@@ -243,7 +271,7 @@ func (d *Docker) Create(ctx context.Context, r Record, p contracts.SandboxLaunch
 	// match exactly; duplicates or unexpected Workspace variables are rejected.
 	workspaceEnv := []string{}
 	for _, v := range actual.Config.Env {
-		if strings.HasPrefix(v, "INV_WORKSPACE_") || strings.HasPrefix(v, "INV_TERMINAL_") {
+		if strings.HasPrefix(v, "INV_WORKSPACE_") || strings.HasPrefix(v, "INV_TERMINAL_") || strings.HasPrefix(v, "INV_SUPERVISOR_") {
 			workspaceEnv = append(workspaceEnv, v)
 		}
 	}
@@ -302,8 +330,8 @@ type inspection struct {
 		ReadonlyRootfs, Privileged, AutoRemove  bool
 		Memory, MemorySwap, NanoCpus, PidsLimit int64
 		CapDrop, SecurityOpt, Binds             []string
-		Devices                                []any
-		DeviceRequests                         []deviceRequest
+		Devices                                 []any
+		DeviceRequests                          []deviceRequest
 		PortBindings                            map[string]any
 		Tmpfs                                   map[string]string
 		PidMode, IpcMode, UTSMode, CgroupnsMode string
@@ -348,6 +376,13 @@ func (d *Docker) Inspect(ctx context.Context, name string, r Record) (State, err
 	if err := owned(actual, r); err != nil {
 		return State{}, err
 	}
+	if r.V2 != nil {
+		var signed contracts.NodeStartPermitV2
+		raw, err := base64.StdEncoding.DecodeString(r.V2.Permit.Payload)
+		if err != nil || json.Unmarshal(raw, &signed) != nil || signed.Launch.ImageDigest != actual.Image {
+			return State{}, ErrEngineUnavailable
+		}
+	}
 	return State{ID: actual.ID, Running: actual.State.Running, Restarting: actual.State.Restarting, PID: actual.State.Pid, ExitCode: actual.State.ExitCode, StartedAt: actual.State.StartedAt, Status: actual.State.Status}, nil
 }
 func (d *Docker) Stop(ctx context.Context, id string) error {
@@ -379,7 +414,11 @@ func (d *Docker) Output(ctx context.Context, id string, r Record) (*contracts.No
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, "GET", "http://docker/"+version+"/containers/"+id+"/logs?stdout=true&stderr=true&follow=false", nil)
+	streams := "stdout=true&stderr=true"
+	if r.V2 != nil {
+		streams = "stdout=true&stderr=false"
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", "http://docker/"+version+"/containers/"+id+"/logs?"+streams+"&follow=false", nil)
 	if err != nil {
 		return nil, err
 	}

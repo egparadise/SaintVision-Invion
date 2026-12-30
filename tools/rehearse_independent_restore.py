@@ -127,7 +127,8 @@ def rehearse(directory, expected_hash, image):
                   originalCredentialsReused=False, offDeviceBackup=False, pointInTimeRecovery=False)
     inputs = [Path(__file__).resolve(), *[ROOT / 'tools' / path for path in (
         'rehearse_lan_upgrade.py', 'migration_graph.py', 'recovery_drill.py',
-        'check_definer_functions.py', 'definer-policy.json')],
+        'check_definer_functions.py', 'definer-policy.json',
+        'check_transition_definer_profile.py', 'definer-policy-transition.json')],
         *sorted((ROOT / 'migrations').rglob('*.py')),
         ROOT / 'src/saintvision/db/migration_guard.py',
         ROOT / 'src/saintvision/storage/readroot.py',

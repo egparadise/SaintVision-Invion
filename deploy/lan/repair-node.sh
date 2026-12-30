@@ -16,6 +16,12 @@ python3 worker_config.py identity "$worker_root/manifest.json" manifest.json
 docker inspect "$name" > "$worker_root/container-inspect.json"
 python3 worker_config.py repair-target manifest.json "$worker_root/container-inspect.json"
 [[ "$(docker volume inspect --format '{{index .Labels "ai.saintvision.node"}}' "$name-state")" == "$node_id" ]] || { echo 'Volume ownership differs'; exit 1; }
+proof=$(python3 worker_config.py adoption-check "$name" "$worker_root" existing)
 python3 worker_config.py install-files "$name" "$worker_root"
+[[ "$proof" == "$(python3 worker_config.py adoption-check "$name" "$worker_root" existing)" ]] || { echo 'Candidate changed before start'; exit 1; }
 docker start "$name"
 python3 worker_config.py check-running "$name"
+if ! actual=$(python3 worker_config.py adoption-check "$name" "$worker_root" after) || [[ "$proof" != "$actual" ]]; then
+    echo 'Adoption hash mismatch. Keep the node drained.' >&2
+    exit 1
+fi

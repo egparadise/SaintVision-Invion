@@ -49,8 +49,9 @@ def test_committed_chain_and_unknown_work():
         (folder / "requester.spki-sha256").write_text(receipt.digest(pub.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)))
     register_requester(requester, requester_key)
     def sign(raw, request_key=requester_key):
-        return {"requester":request_key.sign(request_message(receipt.PURPOSE, raw)).hex(),
-                "approvals":{p:k.sign(receipt.PURPOSE.encode()+b"\0"+raw).hex() for p,k in keys.items()}}
+        purpose = json.loads(raw)["purpose"]
+        return {"requester":request_key.sign(request_message(purpose, raw)).hex(),
+                "approvals":{p:k.sign(purpose.encode()+b"\0"+raw).hex() for p,k in keys.items()}}
     # Only fixtures and installation run as the database owner.
     runtime_pass=uuid4().hex
     operator_pass=uuid4().hex
@@ -63,11 +64,26 @@ def test_committed_chain_and_unknown_work():
         setup.execute("GRANT CREATE ON DATABASE postgres TO withdrawal_ledger")
         install(setup,"withdrawal_ledger")
         from psycopg import sql
+        from node_first_record import roles
+        _, reader, _ = roles(setup)
+        observed = setup.execute("""SELECT c.relkind,c.relname,
+            CASE WHEN c.relkind='S' THEN has_sequence_privilege(%s,c.oid,'SELECT')
+                 ELSE has_table_privilege(%s,c.oid,'SELECT') END,
+            CASE WHEN c.relkind='S' THEN has_sequence_privilege(%s,c.oid,'USAGE,UPDATE')
+                 ELSE has_table_privilege(%s,c.oid,'INSERT,UPDATE,DELETE,TRUNCATE') END
+            FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+            WHERE n.nspname='sv_transition' AND c.relkind IN ('S','r','p')""",(reader,)*4).fetchall()
+        assert {"overlap_attempts","overlap_clock_us","membership_withdrawals","overlap_withdrawal_closures",
+                "withdrawal_clock_us","withdrawal_releases"} <= {row[1] for row in observed}
+        assert all(can_read and not can_write for _,_,can_read,can_write in observed)
         for role,secret in (("withdrawal_fixture_runtime",runtime_pass),("withdrawal_fixture_operator",operator_pass)):
             setup.execute(sql.SQL("CREATE ROLE {} LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD {}").format(sql.Identifier(role),sql.Literal(secret)))
         setup.execute("GRANT inv_kernel TO withdrawal_fixture_runtime,withdrawal_fixture_operator")
         setup.execute("GRANT USAGE ON SCHEMA sv_transition TO withdrawal_fixture_operator")
         setup.execute("GRANT SELECT,INSERT ON sv_transition.membership_withdrawals,sv_transition.withdrawal_releases TO withdrawal_fixture_operator")
+        setup.execute("GRANT SELECT(withdrawal_id,grant_id,node_id,certificate) ON sv_transition.replacement_enrollments TO withdrawal_fixture_operator")
+        setup.execute("GRANT SELECT(grant_id,floor_sha) ON sv_transition.replacement_readiness TO withdrawal_fixture_operator")
+        setup.execute("GRANT SELECT ON sv_transition.overlap_withdrawal_closures TO withdrawal_fixture_operator")
         setup.execute("GRANT EXECUTE ON FUNCTION sv_transition.withdrawal_now() TO withdrawal_fixture_operator")
         setup.execute("GRANT INSERT, UPDATE ON inv.node_channels TO withdrawal_fixture_operator")
         setup.execute("GRANT INSERT ON inv.node_channel_audit TO withdrawal_fixture_operator")
@@ -191,6 +207,10 @@ def test_committed_chain_and_unknown_work():
         tool.apply(db,raw,signatures,**args)
         db.rollback()
         assert db.execute("SELECT count(*) FROM sv_transition.membership_withdrawals").fetchone()==(0,)
+        if os.environ.get("OVERLAP_ISOLATION_ONLY") == "1":
+            from pg_overlap_isolation import check_isolated_replacement
+            check_isolated_replacement(db, dsn, doc, raw, signatures, args, versions, sign)
+            return
         row=tool.apply(db,raw,signatures,**args)
         db.commit()
         assert tool.apply(db,raw,signatures,**args)==row

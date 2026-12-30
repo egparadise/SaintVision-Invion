@@ -556,7 +556,41 @@ class Harness:
         revisions = ScriptDirectory.from_config(config)
         self.alembic_migration_count = len(tuple(revisions.walk_revisions()))
         migrations = sorted((self.root / "services/control-plane/src/inv/migrations").glob("*.sql"))
-        require(len(migrations) == 27, "complete product database migrations are required")
+        expected = {
+            "0001_core.sql": "708cf74734471961a49d527d1d2b0d6e4441e00ddf6739795492dfcd8f4063e9",
+            "0002_approvals.sql": "394c6753fb5c3ea93c8c13db9c38c9d03f96b3f9786f2ec490e8e0591a9fb0de",
+            "0003_tool_claims.sql": "84884ea924b5481547c345722db1bcfe0086425cd86d2824a57c4d089268c131",
+            "0004_node_receipts.sql": "999f01ac897cfc772e419a30d4f1a32730864c3dc05e4ad0d8086a2b3efcd490",
+            "0005_node_channels.sql": "00aa94cb17201b2611da0b3aa177c7b18774637304b91d0a569a8397d6312ad8",
+            "0006_control_api.sql": "d9284d26f0e23ffe72fe591a132efc07b7384d459ac3ed988cb1326968df6609",
+            "0007_delivery_queue.sql": "edce4a49c83c40478921f86bff0cb6760639e4e03f8b45b8bb1f2989bcf2e2dd",
+            "0008_storage.sql": "9a7cfa35ba353fcdc7b03600724c75470220d165ada005648ed5ae30b6a306c4",
+            "0009_node_snapshots.sql": "799e8f36beeba9f18fd9d5f36d45472c95f8ffb002aa707ccc0cc6adb271d26a",
+            "0010_shards.sql": "88bd8f268a7c417b01e57dd25b686eed93de6012d7a2b9da55130b47f45b6623",
+            "0011_results.sql": "b9e5e4b49ae88810554a2d7897e9b611601ea85413932446890950c4511c49c3",
+            "0012_workspace_restore.sql": "d35d93a055246bdc307f94a9a1b00ad81e85bfc311c295a7a172b2e849df0066",
+            "0013_placement_limits.sql": "7f1e7699e742d751c8547bfead0777a5fe26da4768b9a9a0219d7cd09e2df71d",
+            "0014_reservation_aborts.sql": "4591b8b2e02754e7dc5dd9bb821fe7174ff3b021a775debbc064703b9f74470d",
+            "0015_output_ingestions.sql": "9d2cbba6e05db2e78ec88f6cc8968ea8c015986a7b83629ac6f0fdb0600d583e",
+            "0016_shard_parents.sql": "979fa577249fb86876405b775fd42948ca5f60af47c8b875b41776711144383d",
+            "0017_workspace_checkouts.sql": "94022f64274b3f6f8da1e4cc3a461d65c6d3be8fa6b0b231c27202b072d9e465",
+            "0018_workspace_resume.sql": "e7e42b113060001e052a96365c583c589499580e87d46861161ad7cf4e64c572",
+            "0019_runtime_role.sql": "7eb1d0b9c6608a8eb2e3d69ee7838dd99daa5124eefd53f8fa0ff0a7490be662",
+            "0020_shard_recovery.sql": "10fad974bb14b864950db9266b3634a9e314a52fc48d8214cbaabbabf07abc54",
+            "0021_business_kernel.sql": "494f1e0dc9ead74b964e78b97fae23fa0635b00e7cac238e7a53a43370031fed",
+            "0022_node_containment.sql": "eaee2ad2a2cac146acf2f4f823ad73e5fb34a0b831bdb6d647c5beafbfed6c22",
+            "0023_containment_approvals.sql": "0e8deef463f1bd3b77f0d0492031a40c19035d08e9bed22a022d2d443c63e92f",
+            "0024_workspace_bridge.sql": "553a87faa3a674790bc44551406df97f0d7e9446ce4b3f345a09dee71bf2517f",
+            "0025_workspace_start.sql": "14e0cde39c2492790c77e01557c202fa17fa03488bdcf853aea7dd8a5ae60fec",
+            "0026_object_store_locator.sql": "8f112732f95da989334b25bc2f23f09c6c93e97b7dd5510d3dfde1b9c6f9f080",
+            "0027_model_version_measurements.sql": "f68677f0baa96e54c265b615ea87a097f56025f2e6505d9b7ec91e4fd7a693a2",
+        }
+        require({m.name:hashlib.sha256(m.read_bytes()).hexdigest() for m in migrations} == expected,
+                "complete product database migration names and hashes are required")
+        # Revision 0076 now embeds its own DDL. There is no detached 0028 SQL.
+        fence = self.root / "migrations/versions/0076_node_renewal_fence.py"
+        require(hashlib.sha256(fence.read_bytes()).hexdigest() == "e73360dc61495db2a8dade608db0246a29e995befd6e6457296babe148e0950e",
+                "reviewed 0076 renewal fence migration required")
         self.migration_count = len(migrations)
         saved = {key: os.environ.get(key) for key in ("INV_MIGRATION_DSN", "INV_DATABASE_URL")}
         os.environ["INV_MIGRATION_DSN"] = self.dsn
@@ -577,6 +611,62 @@ class Harness:
         value = self.docker("port", container, target)
         require(value, f"container has no published {target}: {container}")
         return int(value.splitlines()[0].rsplit(":", 1)[1])
+
+    def expired_start(self, conn, slot):
+        import ssl
+        from cryptography import x509
+        from cryptography.x509.oid import ExtendedKeyUsageOID
+
+        config = self.work / "nodes" / slot / "config"
+        validate_fully_expired_chain((config / "node-cert.pem").read_bytes())
+        cert = x509.load_der_x509_certificate((config / "state/initial-node.der").read_bytes())
+        require(cert == x509.load_pem_x509_certificate((config / "node-cert.pem").read_bytes()),
+                "expired certificate binding differs")
+        uris = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+        expected = f"spiffe://saintvision.ai/tenant/{self.tenant}/node/{self.node_ids[slot]}/epoch/{self.epoch}"
+        require(uris.get_values_for_type(x509.UniformResourceIdentifier) == [expected]
+                and ExtendedKeyUsageOID.SERVER_AUTH in cert.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value,
+                "expired fixture has the wrong server identity")
+        control = self.work / "control/current"
+        ctx = ssl.create_default_context(cafile=str(control / "ca.pem"))
+        ctx.load_cert_chain(control / "cert.pem", control / "key.pem")
+        node = self.node_ids[slot]
+        def check_activity():
+            # The bootstrap creates this Node's DB registration only after exit.
+            activity = conn.execute(
+                """SELECT EXISTS(SELECT FROM inv.nodes WHERE tenant_id=%s AND node_id=%s)
+                       OR EXISTS(SELECT FROM inv.node_probes WHERE tenant_id=%s AND node_id=%s)
+                       OR EXISTS(SELECT FROM inv.node_resource_snapshots WHERE tenant_id=%s AND node_id=%s)""",
+                (self.tenant, node) * 3,
+            ).fetchone()[0]
+            require(not activity, "unexpected authenticated activity during expired startup")
+
+        check_activity()
+        container = self.containers[slot]
+        self.docker("start", container)
+        end = time.monotonic() + 12
+        address = self.node_addresses[slot]
+        while time.monotonic() < end:
+            try:
+                with socket.create_connection((address, self.node_ports[slot]), timeout=0.3) as tcp:
+                    with ctx.wrap_socket(tcp, server_hostname=address):
+                        raise HarnessError("expired Node established TLS")
+            except (ConnectionError, TimeoutError, ssl.SSLEOFError, ssl.SSLZeroReturnError):
+                pass
+            # Certificate validation failure also fails the test: a TLS server answered.
+            state = json.loads(self.docker("inspect", "-f", "{{json .State}}", container))
+            if state["Status"] == "exited":
+                require(state["ExitCode"] == 1 and not state["OOMKilled"] and not state["Error"],
+                        "expired Node exited for an unexpected reason")
+                logs = self.docker("logs", "--tail", "40", container, check=False)
+                # The pinned binary returns this error before net.Listen. A bind
+                # error, unreadable credential or invalid key has a different message.
+                require("NODE-0042: Node server identity rejected" in logs, "expired identity refusal missing")
+                check_activity()
+                return logs
+            require(state["Status"] == "running", "unexpected expired Node lifecycle state")
+            time.sleep(0.05)
+        raise HarnessError("expired Node failed to exit within 12 seconds")
 
     def setup_nodes(self) -> None:
         import psycopg
@@ -608,13 +698,7 @@ class Harness:
                          "VALUES(%s,%s,'offline',%s,now()-interval '30 days')",
                          (self.tenant,self.preserved_node,self.epoch))
             for slot in sorted(INITIAL_ACTIVE):
-                self.docker("start", self.containers[slot])
-                time.sleep(0.3)
-                require(self.docker("inspect", "-f", "{{.State.Running}}", self.containers[slot]) != "true",
-                        f"expired initial node unexpectedly serves: {slot}")
-                logs = self.docker("logs", "--tail", "40", self.containers[slot], check=False)
-                require("NODE-0042" in logs, f"expired node did not refuse its identity: {slot}")
-                self.expired_logs[slot] = logs
+                self.expired_logs[slot] = self.expired_start(conn, slot)
                 endpoint = self.endpoint(slot)
                 node_id = self.node_ids[slot]
                 cert_der = (self.work / "nodes" / slot / "config/state/initial-node.der").read_bytes()
@@ -932,6 +1016,7 @@ class Harness:
         *,
         expected_returncode: int = 0,
         require_output: bool = True,
+        timeout: int = 900,
     ) -> dict[str, Any]:
         require(key in self.commands, f"UNIMPLEMENTED command: {key}")
         directory = self.work / "commands" / key / f"{time.time_ns()}-{uuid4().hex[:8]}"
@@ -994,7 +1079,7 @@ class Harness:
             argv = [sys.executable, str(Path(__file__).with_name("node_five_fleet_diagnostics.py").resolve()),
                     "--fixture", *argv[1:]]
         env = os.environ.copy() | {"NODE_FIVE_FLEET_INPUT": str(input_path), "NODE_FIVE_FLEET_OUTPUT": str(output_path)}
-        result = subprocess.run(argv, cwd=self.root, env=env, text=True, capture_output=True, timeout=900)
+        result = subprocess.run(argv, cwd=self.root, env=env, text=True, capture_output=True, timeout=timeout)
         self.current_command = key
         (directory / "stdout.txt").write_text(result.stdout, encoding="utf-8")
         (directory / "stderr.txt").write_text(result.stderr, encoding="utf-8")

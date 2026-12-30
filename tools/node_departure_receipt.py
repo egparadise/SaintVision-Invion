@@ -11,6 +11,8 @@ from node_withdrawal_membership import members
 from node_requester_identity import verify_request
 
 PURPOSE = "saintvision/device-permanent-failure/v2"
+INTERRUPTED_PURPOSE = "saintvision/device-permanent-failure/v3"
+STOPPED_INTERVALS = {"after-policy-replacement-without-floor", "after-container-stop-without-floor"}
 FIELDS = {"purpose", "authorization", "tenant", "epoch", "requester", "clockAnchor", "expires", "receipt",
           "certificate", "channelVersion", "workDigest", "onsiteEvidence", "firstProbe",
           "secondProbe", "lastHeartbeat", "isolatedAt", "original", "previouslyRemoved"}
@@ -28,13 +30,44 @@ def stamp(value):
     return instant
 
 
+def verify_custodians(root, purpose, raw, requester, signatures):
+    """Check the registered requester and both named independent offline approvers."""
+    require(isinstance(signatures, dict) and set(signatures) == {"requester", "approvals"}
+            and isinstance(signatures["approvals"], dict) and len(signatures["approvals"]) == 2,
+            "requester and two independent approvals required")
+    requester_pin = verify_request(root, purpose, raw, requester, signatures["requester"])
+    seen = {requester_pin}
+    for person, encoded in signatures["approvals"].items():
+        require(str(UUID(person)) == person and person != requester, "independent approver required")
+        folder = root / "withdrawal-approvers" / person
+        key = serialization.load_pem_public_key(secure(folder/"approver.pub").read_bytes())
+        require(isinstance(key, Ed25519PublicKey), "unexpected approval key")
+        pin = digest(key.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo))
+        require(pin not in seen and secure(folder/"approver.spki-sha256").read_text("ascii").strip() == pin,
+                "distinct pinned approvers required")
+        # An independently installed custody statement binds this key to an offline holder.
+        require(secure(folder/"custody").read_text("ascii").strip() == "offline-independent",
+                "offline approval key custody required")
+        key.verify(bytes.fromhex(encoded), purpose.encode() + b"\0" + raw)
+        seen.add(pin)
+
+
 def receipt_for(raw, signatures, confirmed, *, trust=None):
     require(len(raw) <= 32768 and isinstance(signatures, dict)
             and set(signatures) == {"requester", "approvals"} and isinstance(signatures["approvals"], dict)
             and len(signatures["approvals"]) == 2,
             "withdrawal requires two detached approvals")
     doc = json.loads(raw, object_pairs_hook=unique)
-    require(set(doc) == FIELDS and doc["purpose"] == PURPOSE, "withdrawal approval fields differ")
+    purpose = doc["purpose"]
+    if purpose == INTERRUPTED_PURPOSE:
+        require(set(doc) == FIELDS | {"overlapTermination"}, "interrupted withdrawal fields differ")
+        stop = doc["overlapTermination"]
+        require(isinstance(stop, dict) and set(stop) == {"attemptId", "grantSha256", "stoppedInterval"}
+                and str(UUID(stop["attemptId"])) == stop["attemptId"]
+                and HEX.fullmatch(stop["grantSha256"]) and stop["stoppedInterval"] in STOPPED_INTERVALS,
+                "interrupted attempt evidence required")
+    else:
+        require(set(doc) == FIELDS and purpose == PURPOSE, "withdrawal approval fields differ")
     for k in ("authorization", "requester", "tenant", "epoch"):
         require(str(UUID(doc[k])) == doc[k], "noncanonical approval identity")
     require(UUID(doc["authorization"]).version == 4, "fresh authorization required")
@@ -66,21 +99,7 @@ def receipt_for(raw, signatures, confirmed, *, trust=None):
             and type(anchor["bootNs"]) is int and anchor["bootNs"] >= 0
             and stamp(anchor["utc"]) <= confirmed, "invalid withdrawal clock anchor")
     root = TRUST if trust is None else trust
-    requester_pin = verify_request(root, PURPOSE, raw, doc["requester"], signatures["requester"])
-    seen = {requester_pin}
-    for person, encoded in signatures["approvals"].items():
-        require(str(UUID(person)) == person and person != doc["requester"], "independent approver required")
-        folder = root / "withdrawal-approvers" / person
-        key = serialization.load_pem_public_key(secure(folder/"approver.pub").read_bytes())
-        require(isinstance(key, Ed25519PublicKey), "unexpected approval key")
-        pin = digest(key.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo))
-        require(pin not in seen and secure(folder/"approver.spki-sha256").read_text("ascii").strip() == pin,
-                "distinct pinned approvers required")
-        # An independently installed custody statement binds this key to an offline holder.
-        require(secure(folder/"custody").read_text("ascii").strip() == "offline-independent",
-                "offline approval key custody required")
-        key.verify(bytes.fromhex(encoded), PURPOSE.encode() + b"\0" + raw)
-        seen.add(pin)
+    verify_custodians(root, purpose, raw, doc["requester"], signatures)
     result = dict(r, approvalSha256=digest(raw))
     return doc, dict(result, receiptSha256=digest(canonical(result)))
 

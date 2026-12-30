@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from first_record_wal_diagnostics import WAL_LINE
 import tempfile
 from xml.etree import ElementTree
 
@@ -22,7 +23,7 @@ def main(tests):
         if admission_log.exists():
             import re
             for line in admission_log.read_text(encoding="ascii").splitlines():
-                if not re.fullmatch(r"first-record attempt=[123] outcome=(RECORDED|REFUSED_(baseline|seal|insert)_[A-Za-z_]+) seconds=[0-9]+\.[0-9]{2}", line):
+                if not WAL_LINE.fullmatch(line) and not re.fullmatch(r"first-record attempt=[123] outcome=(RECORDED|REFUSED_(baseline|seal|insert)_[A-Za-z_]+) seconds=[0-9]+\.[0-9]{2}", line):
                     raise ValueError("unexpected admission diagnostic")
                 print(line, flush=True)
         if not report.is_file():

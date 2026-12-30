@@ -18,6 +18,14 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 2 {
+		switch os.Args[1] {
+		case "--renew", "--control-status":
+			os.Exit(controlClient(os.Args[1]))
+		case "--renewable":
+			os.Exit(runRenewable())
+		}
+	}
 	if len(os.Args) == 2 && os.Args[1] == "--terminal-frame" {
 		os.Exit(terminalFrame())
 	}
@@ -51,6 +59,13 @@ func run() int {
 	// Covers input materialization and final capture as well as child execution.
 	watchdog := time.AfterFunc(time.Until(now.Add(remaining)), func() { os.Exit(124) })
 	defer watchdog.Stop()
+	timer := time.NewTimer(time.Until(now.Add(remaining)))
+	defer timer.Stop()
+	return workload(flag.Args(), timer.C, nil)
+}
+
+func workload(argv []string, expiry <-chan time.Time, childExit func(int)) int {
+	var err error
 	syscall.Umask(0077)
 	var input *contracts.WorkspaceInput
 	workspaceID := contracts.WorkspaceId(os.Getenv("INV_WORKSPACE_ID"))
@@ -65,7 +80,7 @@ func run() int {
 	}
 	os.Unsetenv("INV_WORKSPACE_INPUT")
 	os.Unsetenv("INV_WORKSPACE_ID")
-	child := exec.Command(flag.Args()[0], flag.Args()[1:]...)
+	child := exec.Command(argv[0], argv[1:]...)
 	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdout, stderr := &outputBuffer{}, &outputBuffer{}
 	child.Stdout, child.Stderr = stdout, stderr
@@ -95,13 +110,17 @@ func run() int {
 	}
 	completed := make(chan error, 1)
 	go func() { completed <- child.Wait() }()
-	timer := time.NewTimer(time.Until(now.Add(remaining)))
-	defer timer.Stop()
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT)
 	defer signal.Stop(signals)
 	select {
 	case err := <-completed:
+		exitCode := child.ProcessState.ExitCode()
+		if childExit != nil && exitCode < 0 {
+			if status, ok := child.ProcessState.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+				exitCode = 128 + int(status.Signal())
+			}
+		}
 		if terminal != nil && err != nil {
 			_ = syscall.Kill(-1, syscall.SIGKILL)
 			if terminal.finish() != nil {
@@ -133,16 +152,26 @@ func run() int {
 			if err != nil {
 				return 122
 			}
-			return emitWorkspaceOutput(stdout, stderr, input, snapshot)
+			code := emitWorkspaceOutput(stdout, stderr, input, snapshot)
+			if code == 0 && childExit != nil {
+				childExit(0)
+			}
+			return code
 		}
-		if err == nil {
-			return emitOutput(stdout, stderr, 0)
-		}
-		if exit, ok := err.(*exec.ExitError); ok && exit.ExitCode() >= 0 {
-			return emitOutput(stdout, stderr, exit.ExitCode())
+		_, exitedWithError := err.(*exec.ExitError)
+		if err == nil || (exitedWithError && exitCode >= 0) {
+			// For v2, only publish a child result once its output was captured.
+			if childExit != nil {
+				if code := emitOutput(stdout, stderr, 0); code != 0 {
+					return code
+				}
+				childExit(exitCode)
+				return exitCode
+			}
+			return emitOutput(stdout, stderr, exitCode)
 		}
 		return 127
-	case <-timer.C:
+	case <-expiry:
 		_ = syscall.Kill(-child.Process.Pid, syscall.SIGKILL)
 		return 124
 	case <-signals:

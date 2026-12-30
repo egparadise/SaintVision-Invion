@@ -277,7 +277,7 @@ def test_corrupt_backup_cannot_pass_or_leave_target(args, tmp_path):
             "definerFunctionsSafe",
         ),
         (
-            "CREATE FUNCTION public.recovery_unexpected() RETURNS SETOF uuid LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $$ SELECT tenant_id FROM public.tenants $$",
+            "CREATE FUNCTION public.recovery_unexpected() RETURNS SETOF uuid LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$ SELECT tenant_id FROM public.tenants $$",
             "definerFunctionsSafe",
         ),
     ],

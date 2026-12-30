@@ -11,8 +11,8 @@ from uuid import UUID
 from node_fixed_backup import signed_document
 from node_fixed_files import read
 from node_fixed_host import inspect_target, observe
-from node_fixed_relocation import snapshot
-from node_fixed_runtime import docker_action
+from node_fixed_relocation import preserved_after_start, snapshot
+from node_fixed_runtime import docker_action, expected_floor, journal_floor, wait_for_published_floor
 from node_signed_layout import inspect_projection
 from node_transition_approval import HEX, TRUST, digest, require, secure
 
@@ -84,9 +84,15 @@ def start(root, approval, signature):
                             and stat.S_IMODE(info.st_mode) == 0o700 and not any((state/"journal").iterdir()),
                             "new journal must be private and empty")
             else:
-                require(set(journal) == {"original", "preserved"} and
-                        snapshot(state, startup=True) == journal["preserved"],
-                        "predecessor identity or job files differ")
+                require(set(journal) == {"original", "preserved"}, "missing predecessor journal")
+                if target["running"] and target["status"] == "running":
+                    policy = read(binding, "peer-policy.json")
+                    floor = expected_floor(policy)
+                    require(digest(policy) == grant["material"]["peer-policy.json"], "replacement policy differs")
+                    preserved_after_start(state, journal["preserved"], floor, original=journal["original"])
+                else:
+                    require(snapshot(state, startup=True) == journal["preserved"],
+                            "predecessor identity or job files differ")
                 if target["status"] == "created":
                     require(snapshot(state) == journal["original"], "predecessor journal or floor differs")
             require({name:digest(read(binding,name)) for name in MATERIAL}==grant["material"],
@@ -104,9 +110,22 @@ def start(root, approval, signature):
         grant,target=measure()
         require(not os.path.lexists(root/"leaf-rotation.json"), "rotation journal owns subsequent starts")
         if target["status"] in ("created", "exited") and target["running"] is False:
+            binding, _ = inspect_target(root)
+            previous = None if grant["journal"] == {"new": True} and target["status"] == "created" else journal_floor(binding)
+            policy = read(binding, "peer-policy.json")
             docker_action("start",grant["container"])
+            wait_for_published_floor(binding, previous, expected_floor(policy))
         _,target=measure()
         require(target["status"]=="running" and target["running"] is True,"replacement start not confirmed")
+        if grant["journal"] == {"new": True}:
+            binding, _ = inspect_target(root)
+            policy = read(binding, "peer-policy.json")
+            require(digest(policy) == grant["material"]["peer-policy.json"], "replacement policy differs")
+            wanted = expected_floor(policy)
+            # A recovered response may arrive before first publication. A previously
+            # completed start must still have its durable floor.
+            previous = wanted if (root/"initial-created-start.done").exists() else None
+            wait_for_published_floor(binding, previous, wanted)
         proof = observe(root, secrets.token_hex(32))
         binding, _ = inspect_target(root)
         policy = json.loads(read(binding, "peer-policy.json"))

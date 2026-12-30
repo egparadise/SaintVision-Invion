@@ -9,12 +9,15 @@ import (
 	"errors"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"time"
 
 	node "github.com/egparadise/SaintVision-Invion/services/node-agent/runtime"
 )
 
 const PeerFloorDomain = "saintvision/node-peer-policy-floor/v2\x00"
+
+const PeerFloorInstanceDomain = "saintvision/node-peer-policy-floor/v3\x00"
 
 var peerFloorNonce = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
@@ -36,6 +39,11 @@ func ObservePeerPolicyFloor(config node.Config, state, policy, certPath, keyPath
 	floor, err := node.ReadPeerPolicyFloor(state, policy, config)
 	if err != nil {
 		return nil, err
+	}
+	base := "/proc/" + strconv.Itoa(servingPID)
+	instance, err := node.ProcessInstanceSHA256(base)
+	if err != nil {
+		return nil, rejected
 	}
 	processHash, err := node.PeerFloorServingProcess(servingPID, state, policy, config, floor.JournalUID)
 	if err != nil {
@@ -65,13 +73,17 @@ func ObservePeerPolicyFloor(config node.Config, state, policy, certPath, keyPath
 	if err != nil || lastExecutable != executableHash {
 		return nil, rejected
 	}
-	return SignObservedPeerFloor(config, nonce, servingPID, certRaw, keyRaw, floor, processHash, executableHash)
+	again, err := node.ProcessInstanceSHA256(base)
+	if err != nil || again != instance {
+		return nil, rejected
+	}
+	return SignObservedPeerFloor(config, nonce, servingPID, certRaw, keyRaw, floor, processHash, executableHash, instance)
 }
 
-// SignObservedPeerFloor emits the existing v2 wire contract after the selected observer validates its inputs.
-func SignObservedPeerFloor(config node.Config, nonce string, servingPID int, certRaw, keyRaw []byte, floor node.PeerPolicyFloorObservation, processHash, executableHash string) (map[string]any, error) {
+// SignObservedPeerFloor emits the instance-bound v3 wire contract after the selected observer validates its inputs.
+func SignObservedPeerFloor(config node.Config, nonce string, servingPID int, certRaw, keyRaw []byte, floor node.PeerPolicyFloorObservation, processHash, executableHash, instance string) (map[string]any, error) {
 	rejected := errors.New("NODE-0041: authenticated actual peer floor unavailable")
-	if !peerFloorNonce.MatchString(nonce) {
+	if !peerFloorNonce.MatchString(nonce) || !peerFloorNonce.MatchString(instance) {
 		return nil, rejected
 	}
 	pair, err := tls.X509KeyPair(certRaw, keyRaw)
@@ -85,11 +97,11 @@ func SignObservedPeerFloor(config node.Config, nonce string, servingPID int, cer
 		return nil, rejected
 	}
 	der := sha256.Sum256(cert.Raw)
-	body := map[string]any{"schemaVersion": "saintvision-node-peer-policy-floor:2", "tenantId": config.TenantID, "nodeId": config.NodeID, "recoveryEpoch": config.Epoch, "nonce": nonce, "observedAt": now.Unix(), "certificateDER_SHA256": hex.EncodeToString(der[:]), "peerPolicyVersion": floor.Version, "peerPolicySHA256": floor.Hash, "floorSHA256": floor.FloorSHA256, "journalIdentitySHA256": floor.JournalIdentitySHA256, "journalUID": floor.JournalUID, "servingPID": servingPID, "servingProcessSHA256": processHash, "servingExecutableSHA256": executableHash, "plainServingProcess": true}
+	body := map[string]any{"schemaVersion": "saintvision-node-peer-policy-floor:3", "servingInstanceSHA256": instance, "tenantId": config.TenantID, "nodeId": config.NodeID, "recoveryEpoch": config.Epoch, "nonce": nonce, "observedAt": now.Unix(), "certificateDER_SHA256": hex.EncodeToString(der[:]), "peerPolicyVersion": floor.Version, "peerPolicySHA256": floor.Hash, "floorSHA256": floor.FloorSHA256, "journalIdentitySHA256": floor.JournalIdentitySHA256, "journalUID": floor.JournalUID, "servingPID": servingPID, "servingProcessSHA256": processHash, "servingExecutableSHA256": executableHash, "plainServingProcess": true}
 	raw, err := CanonicalPeerFloorBody(body)
 	if err != nil {
 		return nil, rejected
 	}
-	body["nodeSignature"] = hex.EncodeToString(ed25519.Sign(key, append([]byte(PeerFloorDomain), raw...)))
+	body["nodeSignature"] = hex.EncodeToString(ed25519.Sign(key, append([]byte(PeerFloorInstanceDomain), raw...)))
 	return body, nil
 }

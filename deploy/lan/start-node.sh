@@ -38,11 +38,13 @@ if [[ $# -ne 0 ]]; then
     mapfile -d '' -t storage_mount < storage-mount.args
     storage_flags=(--storage-policy /state/storage-policy.json)
 fi
+mode=existing
 if docker volume inspect "$volume" >/dev/null 2>&1; then
     [[ "$(docker volume inspect --format '{{index .Labels "ai.saintvision.node"}}' "$volume")" == "$node_id" ]] || { echo 'Volume ownership differs'; exit 1; }
     [[ -z "$(docker ps -aq --filter "volume=$volume")" ]] || { echo 'Volume is used by another container'; exit 1; }
     echo 'Resuming with the existing owned volume; the Node validates its journal identity and epoch.'
 else
+    mode=initial
     docker volume create --label "ai.saintvision.node=$node_id" "$volume" >/dev/null
 fi
 docker create --name "$name" --label "ai.saintvision.node=$node_id" \
@@ -57,12 +59,18 @@ docker create --name "$name" --label "ai.saintvision.node=$node_id" \
     --state /state/journal --public-key /state/signer.pub \
     --tls-cert /state/node-cert.pem --tls-key /state/node-key.pem \
     --client-ca /state/ca.pem --peer-policy /state/peer-policy.json "${storage_flags[@]}" >/dev/null
+proof=$(python3 worker_config.py adoption-check "$name" . "$mode")
 python3 worker_config.py install-files "$name" .
 if [[ ${#storage_flags[@]} -ne 0 ]]; then
     python3 worker_storage.py install storage-plan.json "$name"
 fi
+[[ "$proof" == "$(python3 worker_config.py adoption-check "$name" . "$mode")" ]] || { echo 'Candidate changed before start'; exit 1; }
 docker start "$name"
 python3 worker_config.py check-running "$name"
+if ! actual=$(python3 worker_config.py adoption-check "$name" . after) || [[ "$proof" != "$actual" ]]; then
+    echo 'Adoption hash mismatch. Keep the node drained.' >&2
+    exit 1
+fi
 if [[ ${#storage_flags[@]} -ne 0 ]]; then
     python3 worker_storage.py receipt storage-plan.json "$name" > storage-ready.json
     echo 'Read-only storage configuration checked locally; server mTLS and Evidence verification remain required.'

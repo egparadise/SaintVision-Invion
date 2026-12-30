@@ -1,7 +1,12 @@
+diff --git a/lan_pilot.py b/lan_pilot.py
+index d8de953..9fb372c 100644
 --- a/lan_pilot.py
 +++ b/lan_pilot.py
-@@ -149,5 +149,56 @@
- @contextmanager
+@@ -146,8 +146,59 @@ def atomic_write(path, data):
+             temporary.unlink()
+ 
+ 
++@contextmanager
 +def leaf_writer(path):
 +    """The permanent OS lock serializes writers; the linked marker is visible to legacy readers."""
 +    import stat
@@ -48,7 +53,7 @@
 +        os.close(fd)
 +
 +
-+@contextmanager
+ @contextmanager
  def exclusive_file(path):
 +    if path.name == "leaf-rotation.lock":
 +        with leaf_writer(path):
@@ -57,20 +62,73 @@
      try:
          descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
      except FileExistsError:
-@@ -1859,7 +1859,8 @@
-         terminal, manifest_raw=batch_raw, manifest=batch, bundle=Path(terminal["bundlePath"])
-     )
-     for node_id, (raw, _proposal, files) in bundles.items():
--        worker_rotation.verify_finalized_attestation(
+@@ -1818,6 +1869,156 @@ def _current_finalized_batch(path, state, batch, bundles, conn):
+ 
+ 
+ def _verify_batch_archive(path, state, journal, batch_raw, batch, bundles, conn):
++    archive_path = _batch_archive_path(path, batch)
++    archive_raw = worker_rotation._history_bytes(archive_path, limit=1024 * 1024)
++    temporary = archive_path.with_name(archive_path.name + ".next")
++    if (temporary.exists() or temporary.is_symlink()) and worker_rotation._history_bytes(
++        temporary, limit=1024 * 1024
++    ) != archive_raw:
++        raise ValueError("Finalized batch archive staging collision")
++    archive = json.loads(archive_raw)
++    mixed = isinstance(archive, dict) and archive.get("schemaVersion") == "saintvision-lan-interrupted-batch:1"
++    if (
++        not isinstance(archive, dict)
++        or set(archive)
++        != {
++            "schemaVersion",
++            "journalRaw",
++            "terminalJournalRaw",
++            "batchManifest",
++            "nodeFinalizations",
++            "controlSignature",
++        } | ({"interruptedWithdrawal", "originalCommits"} if mixed else set())
++        or not mixed and archive["schemaVersion"] != ("saintvision-lan-finalized-batch:3" if batch["schemaVersion"] == peer_phase.BATCH_SCHEMA else "saintvision-lan-finalized-batch:1")
++    ):
++        raise ValueError("Finalized batch archive shape differs")
++    switched = json.loads(archive["journalRaw"])
++    terminal = json.loads(archive["terminalJournalRaw"])
++    if (
++        archive_raw != _canonical_json(archive)
++        or archive["terminalJournalRaw"].encode("utf-8")
++        != worker_rotation._regular(_batch_journal_path(path))
++        or archive["batchManifest"].encode("utf-8") != batch_raw
++        or switched.get("phase") != "switched"
++        or terminal != {**switched, "phase": "finalized"}
++        or journal != terminal
++        or set(switched) != BATCH_JOURNAL_KEYS
++        or set(switched["stagedNodeIds"]) != set(bundles)
++        or not mixed and set(archive["nodeFinalizations"]) != set(bundles)
++    ):
++        raise ValueError("Finalized batch archive journal or member bindings differ")
++    _assert_batch_journal(
++        terminal, manifest_raw=batch_raw, manifest=batch, bundle=Path(terminal["bundlePath"])
++    )
++    if mixed:
++        from node_transition_closure import verify_interrupted_retirement
++        commits = {node: raw.encode("utf-8") for node, raw in archive["originalCommits"].items()}
++        disposition = verify_interrupted_retirement(conn, state, batch_raw, bundles, commits, archive["nodeFinalizations"])
++        if disposition != archive["interruptedWithdrawal"]:
++            raise ValueError("Archived interruption evidence differs")
++        bundles = {node: bundles[node] for node in disposition["finalized"]}
++    for node_id, (raw, _proposal, files) in bundles.items():
 +        from node_transition_closure import verify_device_finalization
 +        verify_device_finalization(conn,state,
-             json.loads(archive["nodeFinalizations"][node_id]), raw, files
-         )
-     body = {key: value for key, value in archive.items() if key != "controlSignature"}
-@@ -1872,6 +1873,147 @@
-     _current_finalized_batch(path, state, batch, bundles, conn)
-     return archive_raw
- 
++            json.loads(archive["nodeFinalizations"][node_id]), raw, files
++        )
++    body = {key: value for key, value in archive.items() if key != "controlSignature"}
++    signature = archive["controlSignature"]
++    if not isinstance(signature, str) or not re.fullmatch(r"[a-f0-9]{128}", signature):
++        raise ValueError("Finalized batch archive signature differs")
++    x509.load_pem_x509_certificate(
++        next(iter(bundles.values()))[2]["control-cert.pem"]
++    ).public_key().verify(bytes.fromhex(signature), _canonical_json(body))
++    _current_finalized_batch(path, state, batch, bundles, conn)
++    return archive_raw
++
 +
 +def _current_addition_predecessor(path, state, batch, bundles, conn, grant):
 +    """Bind retirement/successor validation to fresh exact current public authority."""
@@ -158,64 +216,32 @@
 +    return control_key
 +
 +def _verify_addition_archive(path, state, journal, batch_raw, batch, bundles, conn, grant):
-+    archive_path = _batch_archive_path(path, batch)
-+    archive_raw = worker_rotation._history_bytes(archive_path, limit=1024 * 1024)
-+    temporary = archive_path.with_name(archive_path.name + ".next")
-+    if (temporary.exists() or temporary.is_symlink()) and worker_rotation._history_bytes(
-+        temporary, limit=1024 * 1024
-+    ) != archive_raw:
-+        raise ValueError("Finalized batch archive staging collision")
-+    archive = json.loads(archive_raw)
-+    if (
-+        not isinstance(archive, dict)
-+        or set(archive)
-+        != {
-+            "schemaVersion",
-+            "journalRaw",
-+            "terminalJournalRaw",
-+            "batchManifest",
-+            "nodeFinalizations",
-+            "controlSignature",
-+        }
-+        or archive["schemaVersion"] != ("saintvision-lan-finalized-batch:3" if batch["schemaVersion"] == peer_phase.BATCH_SCHEMA else "saintvision-lan-finalized-batch:1")
-+    ):
-+        raise ValueError("Finalized batch archive shape differs")
-+    switched = json.loads(archive["journalRaw"])
-+    terminal = json.loads(archive["terminalJournalRaw"])
-+    if (
-+        archive_raw != _canonical_json(archive)
-+        or archive["terminalJournalRaw"].encode("utf-8")
-+        != worker_rotation._regular(_batch_journal_path(path))
-+        or archive["batchManifest"].encode("utf-8") != batch_raw
-+        or switched.get("phase") != "switched"
-+        or terminal != {**switched, "phase": "finalized"}
-+        or journal != terminal
-+        or set(switched) != BATCH_JOURNAL_KEYS
-+        or set(switched["stagedNodeIds"]) != set(bundles)
-+        or set(archive["nodeFinalizations"]) != set(bundles)
-+    ):
-+        raise ValueError("Finalized batch archive journal or member bindings differ")
-+    _assert_batch_journal(
-+        terminal, manifest_raw=batch_raw, manifest=batch, bundle=Path(terminal["bundlePath"])
-+    )
-+    for node_id, (raw, _proposal, files) in bundles.items():
+     archive_path = _batch_archive_path(path, batch)
+     archive_raw = worker_rotation._history_bytes(archive_path, limit=1024 * 1024)
+     temporary = archive_path.with_name(archive_path.name + ".next")
+@@ -1859,7 +2060,8 @@ def _verify_batch_archive(path, state, journal, batch_raw, batch, bundles, conn)
+         terminal, manifest_raw=batch_raw, manifest=batch, bundle=Path(terminal["bundlePath"])
+     )
+     for node_id, (raw, _proposal, files) in bundles.items():
+-        worker_rotation.verify_finalized_attestation(
 +        from node_transition_closure import verify_device_finalization
 +        verify_device_finalization(conn,state,
-+            json.loads(archive["nodeFinalizations"][node_id]), raw, files
-+        )
-+    body = {key: value for key, value in archive.items() if key != "controlSignature"}
-+    signature = archive["controlSignature"]
-+    if not isinstance(signature, str) or not re.fullmatch(r"[a-f0-9]{128}", signature):
-+        raise ValueError("Finalized batch archive signature differs")
-+    x509.load_pem_x509_certificate(
-+        next(iter(bundles.values()))[2]["control-cert.pem"]
-+    ).public_key().verify(bytes.fromhex(signature), _canonical_json(body))
+             json.loads(archive["nodeFinalizations"][node_id]), raw, files
+         )
+     body = {key: value for key, value in archive.items() if key != "controlSignature"}
+@@ -1869,10 +2071,9 @@ def _verify_batch_archive(path, state, journal, batch_raw, batch, bundles, conn)
+     x509.load_pem_x509_certificate(
+         next(iter(bundles.values()))[2]["control-cert.pem"]
+     ).public_key().verify(bytes.fromhex(signature), _canonical_json(body))
+-    _current_finalized_batch(path, state, batch, bundles, conn)
 +    _current_addition_predecessor(path, state, batch, bundles, conn, grant)
-+    return archive_raw
+     return archive_raw
  
+-
  def _finalized_predecessor(path, state, journal, *, candidate=None):
      if journal.get("phase") != "finalized":
-@@ -1980,13 +2122,15 @@
+         raise ValueError("Another leaf rotation batch owns the pilot state")
+@@ -1980,14 +2181,26 @@ def retire_leaf_rotation_batch(args):
              node_id = value.get("nodeId")
              if node_id not in bundles or node_id in finalizations:
                  raise ValueError("Each finalized Node proof must be supplied exactly once")
@@ -225,29 +251,51 @@
 +            # All receipts are verified below, inside the retirement transaction.
 +
              finalizations[node_id] = raw.decode("utf-8")
-         if set(finalizations) != set(bundles):
+-        if set(finalizations) != set(bundles):
++        mixed = getattr(args, "interrupted_commit_directory", None)
++        if mixed is None and set(finalizations) != set(bundles):
              raise ValueError("Every active Node must supply a signed finalization proof")
          with psycopg.connect(state["adminDSN"]) as conn:
+-            control_key = _current_finalized_batch(path, state, batch, bundles, conn)
 +            from node_transition_closure import verify_device_finalization
 +            for node_id, receipt in finalizations.items():
 +                verify_device_finalization(conn,state,json.loads(receipt),bundles[node_id][0],bundles[node_id][2])
-             control_key = _current_finalized_batch(path, state, batch, bundles, conn)
++            disposition = None
++            current = bundles
++            if mixed is not None:
++                from node_transition_approval import secure
++                from node_transition_closure import verify_interrupted_retirement
++                directory = secure(mixed)
++                commits = {node: worker_rotation._regular(directory / (node+".json")) for node in bundles}
++                disposition = verify_interrupted_retirement(conn, state, batch_raw, bundles, commits, finalizations)
++                current = {node: bundles[node] for node in finalizations}
++            control_key = _current_finalized_batch(path, state, batch, current, conn)
              if journal["phase"] == "finalized":
                  archive_raw = _verify_batch_archive(
-@@ -2016,6 +2160,8 @@
+                     path, state, journal, batch_raw, batch, bundles, conn
+@@ -2008,6 +2221,9 @@ def retire_leaf_rotation_batch(args):
+                     "batchManifest": batch_raw.decode("utf-8"),
+                     "nodeFinalizations": finalizations,
+                 }
++                if disposition is not None:
++                    body.update(schemaVersion="saintvision-lan-interrupted-batch:1", interruptedWithdrawal=disposition,
++                                originalCommits={node: raw.decode("utf-8") for node, raw in commits.items()})
+                 archive_raw = _canonical_json(
+                     {**body, "controlSignature": control_key.sign(_canonical_json(body)).hex()}
+                 )
+@@ -2016,6 +2232,8 @@ def retire_leaf_rotation_batch(args):
                  )
                  getattr(args, "_kill", lambda _point: None)("after-retirement-archive")
                  atomic_write(_batch_journal_path(path), terminal_raw)
 +            from node_transition_closure import record_renewed_devices
-+            record_renewed_devices(conn, state, bundles, finalizations)
++            record_renewed_devices(conn, state, bundles, finalizations, disposition=disposition)
      print(
          json.dumps(
              {
-@@ -2994,12 +3140,106 @@
+@@ -2994,12 +3212,274 @@ def prepare_fully_expired_leaf_rotation_recovery_batch(args):
      )
  
  
--def prepare_leaf_rotation_batch(args):
 +def _validate_bridge_candidate(path,state,old,old_bundles,candidate,grant,kind,conn):
 +    expected = grant["after"] if kind=="membership" else sorted(r["id"] for r in grant["nodes"].values())
 +    _raw, new, new_bundles = candidate
@@ -341,20 +389,24 @@
 +def prepare_authorized_batch(args):
 +    from node_batch_bridge import predecessor, prepare_receipt, finish
 +    pilot = sys.modules[__name__]
-     """Issue one shared next CP leaf and exact per-Node public bundles."""
-     path, state = args.state, load(args.state)
-     active = sorted(active_configured_nodes(state), key=lambda item: item["nodeId"])
-     if len(active) < 2:
-         raise ValueError("A leaf rotation batch requires at least two active Nodes")
++    """Issue one shared next CP leaf and exact per-Node public bundles."""
++    path, state = args.state, load(args.state)
++    active = sorted(active_configured_nodes(state), key=lambda item: item["nodeId"])
++    if len(active) < 2:
++        raise ValueError("A leaf rotation batch requires at least two active Nodes")
 +    from node_work_preflight import before_regular_batch
 +    before_regular_batch(state, [node["nodeId"] for node in active], authorized_bridge=True, leaf_seconds=args.leaf_valid_seconds)
-     csrs = {}
-     for csr_path in args.csr:
-         raw = csr_path.read_bytes()
-@@ -3011,6 +3251,175 @@
-         raise ValueError("The rotation batch must include every active Node")
-     output = args.output.resolve()
-     with exclusive_file(path / "leaf-rotation.lock"):
++    csrs = {}
++    for csr_path in args.csr:
++        raw = csr_path.read_bytes()
++        node = node_from_csr(state, raw)
++        if node["nodeId"] in csrs:
++            raise ValueError("Each active Node CSR must be supplied exactly once")
++        csrs[node["nodeId"]] = csr_path
++    if set(csrs) != {node["nodeId"] for node in active}:
++        raise ValueError("The rotation batch must include every active Node")
++    output = args.output.resolve()
++    with exclusive_file(path / "leaf-rotation.lock"):
 +        # Every selected member must prove its actual floor matches CP-recorded
 +        # exact bytes BEFORE any child bundle/publication/journal/CAS mutation.
 +        observation_dir = getattr(args, "peer_floor_observations", None)
@@ -505,32 +557,29 @@
 +
 +
 +
-+def prepare_leaf_rotation_batch(args):
-+    """Issue one shared next CP leaf and exact per-Node public bundles."""
-+    path, state = args.state, load(args.state)
-+    active = sorted(active_configured_nodes(state), key=lambda item: item["nodeId"])
-+    if len(active) < 2:
-+        raise ValueError("A leaf rotation batch requires at least two active Nodes")
+ def prepare_leaf_rotation_batch(args):
+     """Issue one shared next CP leaf and exact per-Node public bundles."""
+     path, state = args.state, load(args.state)
+     active = sorted(active_configured_nodes(state), key=lambda item: item["nodeId"])
+     if len(active) < 2:
+         raise ValueError("A leaf rotation batch requires at least two active Nodes")
 +    from node_work_preflight import before_regular_batch
-+    csrs = {}
-+    for csr_path in args.csr:
-+        raw = csr_path.read_bytes()
-+        node = node_from_csr(state, raw)
-+        if node["nodeId"] in csrs:
-+            raise ValueError("Each active Node CSR must be supplied exactly once")
-+        csrs[node["nodeId"]] = csr_path
-+    if set(csrs) != {node["nodeId"] for node in active}:
-+        raise ValueError("The rotation batch must include every active Node")
-+    output = args.output.resolve()
-+    with exclusive_file(path / "leaf-rotation.lock"):
+     csrs = {}
+     for csr_path in args.csr:
+         raw = csr_path.read_bytes()
+@@ -3011,6 +3491,7 @@ def prepare_leaf_rotation_batch(args):
+         raise ValueError("The rotation batch must include every active Node")
+     output = args.output.resolve()
+     with exclusive_file(path / "leaf-rotation.lock"):
 +        before_regular_batch(state, [node["nodeId"] for node in active], leaf_seconds=args.leaf_valid_seconds)
          # Every selected member must prove its actual floor matches CP-recorded
          # exact bytes BEFORE any child bundle/publication/journal/CAS mutation.
          observation_dir = getattr(args, "peer_floor_observations", None)
-@@ -4182,6 +4591,30 @@
+@@ -4181,6 +4662,30 @@ def main():
+         default=DEFAULT_ROTATION_OVERLAP_SECONDS,
      )
      p.add_argument("--leaf-valid-seconds", type=int, choices=range(60, 518401), default=518400)
-     p = commands.add_parser(
++    p = commands.add_parser(
 +        "prepare-authorized-batch",
 +        help="Issue one shared Control Plane leaf and exact bundles for every active Node",
 +    )
@@ -554,7 +603,14 @@
 +    p.add_argument("--authorization",type=Path,required=True)
 +    p.add_argument("--authorization-signature",type=Path,required=True)
 +    p.add_argument("--resume",action="store_true")
-+    p = commands.add_parser(
+     p = commands.add_parser(
          "prepare-leaf-rotation-recovery-batch",
          help="Supersede one expired partial batch with a fresh exact all-Node batch",
+@@ -4241,6 +4746,7 @@ def main():
      )
+     p.add_argument("--bundle", type=Path, required=True)
+     p.add_argument("--finalized-receipt", type=Path, action="append", required=True)
++    p.add_argument("--interrupted-commit-directory", type=Path)
+     p = commands.add_parser(
+         "commit-leaf-rotation",
+         help="Commit an installed Node rotation with channel CAS and durable public material",

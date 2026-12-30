@@ -10,6 +10,7 @@ import sys
 sys.path.append(str(Path(__file__).resolve().parents[1] / "deploy/lan"))
 
 import psycopg
+from cryptography.exceptions import InvalidSignature
 
 import node_first_record as record
 from node_finalization_release import age_authenticator
@@ -39,10 +40,40 @@ def load(path):
     return json.loads(private(path).read_bytes(), object_pairs_hook=unique)
 
 
+def verify_prerequisite(args):
+    from uuid import UUID
+    from node_transition_approval import read_approval
+    raw = private(args.approval).read_bytes()
+    grant = read_approval(raw, private(args.signature).read_bytes())
+    operation = str(UUID(grant["operation"]))
+    report = private(args.restore_report).read_bytes()
+    pin = private(TRUST / "restore-verifications" / (operation + ".sha256"))
+    require(pin.read_text("ascii").strip() == hashlib.sha256(report).hexdigest(), "RESTORE_REPORT_PIN")
+    with private(args.independent_backup).open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        require(os.fstat(stream.fileno()).st_size > 0, "EMPTY_INDEPENDENT_BACKUP")
+    require(digest == args.backup_sha256, "INDEPENDENT_BACKUP_HASH")
+    doc = json.loads(report, object_pairs_hook=unique)
+    require(doc == dict(purpose="pc3-independent-restore/v1", operation=operation,
+                        approvalSHA256=hashlib.sha256(raw).hexdigest(), backupSHA256=digest,
+                        restoreResult="verified", databaseOid=doc["databaseOid"],
+                        systemIdentifier=doc["systemIdentifier"]), "RESTORE_REPORT")
+    return doc
+
+
 def run(args):
+    proof = verify_prerequisite(args)
     inventory = load(args.inventory)
     key = private(args.guard_key).read_bytes()
     with psycopg.connect("", autocommit=True) as conn:
+        with conn.transaction():
+            from psycopg import sql
+            names = record.roles(conn)
+            record.login_contract(conn, names)
+            conn.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(names[1])))
+            identity = conn.execute("SELECT oid,(pg_catalog.pg_control_system()).system_identifier::text "
+                                    "FROM pg_catalog.pg_database WHERE datname=current_database()").fetchone()
+            require(identity == (proof["databaseOid"],proof["systemIdentifier"]), "RESTORE_SOURCE")
         if args.action == "baseline":
             save(args.output, record.baseline(conn, inventory, args.generation, key))
             return
@@ -77,6 +108,9 @@ def main():
         sub.add_argument("--inventory", type=Path, required=True)
         sub.add_argument("--generation", type=int, required=True)
         sub.add_argument("--guard-key", type=Path, required=True)
+        for option in ("approval", "signature", "restore-report", "independent-backup"):
+            sub.add_argument("--" + option, type=Path, required=True)
+        sub.add_argument("--backup-sha256", required=True)
         if name != "insert":
             sub.add_argument("--output", type=Path, required=True)
         if name != "baseline":
@@ -84,13 +118,13 @@ def main():
         if name == "seal":
             sub.add_argument("--before", type=Path, required=True)
         if name == "insert":
-            for option in ("sealed", "approval", "signature", "attempts"):
+            for option in ("sealed", "attempts"):
                 sub.add_argument("--" + option, type=Path, required=True)
             sub.add_argument("--confirm", choices=[record.CONFIRM], required=True)
     args = parser.parse_args()
     try:
         run(args)
-    except (Refused, ValueError, KeyError, OSError, psycopg.Error) as error:
+    except (Refused, InvalidSignature, ValueError, KeyError, OSError, psycopg.Error) as error:
         code = error.code if isinstance(error, Refused) else type(error).__name__
         print("First-record admission refused (" + code + ").")
         return 1

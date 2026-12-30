@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import subprocess
@@ -13,9 +14,27 @@ from cryptography.hazmat.primitives import serialization
 
 
 def checked_json(program, *args):
-    result = subprocess.run([sys.executable, str(program), *map(str, args)], check=False,
+    argv = [sys.executable, str(program), *map(str, args)]
+    if Path(program).name == "worker_leaf_rotation.py" and args and args[0] == "finalize":
+        argv.insert(1, str(Path(__file__).with_name("renewal_worker_diagnostics.py")))
+    result = subprocess.run(argv, check=False,
                             capture_output=True, stdin=subprocess.DEVNULL, timeout=180)
     if result.returncode:
+        if program.name == "node_created_start.py":
+            from transition_failure_location import CHILD_ERRORS
+            sources = {p.name for p in (Path(__file__).resolve().parents[1] / "tools").glob("*.py")}
+            for line in result.stderr.decode("utf-8", errors="replace").splitlines():
+                frame = re.fullmatch(r' *File "([^"]+)", line ([0-9]{1,6}), in .+', line)
+                if frame and Path(frame[1]).parent == program.parent and Path(frame[1]).name in sources:
+                    print(f"worker-frame {Path(frame[1]).name}:{frame[2]}", file=sys.stderr)
+                kind = line.partition(":")[0].rsplit(".", 1)[-1]
+                if ":" in line and kind in CHILD_ERRORS:
+                    print(f"worker-error {kind}", file=sys.stderr)
+        for line in result.stderr.decode("ascii", errors="replace").splitlines():
+            if re.fullmatch(r"worker-observer (docker|arguments|floor|response|unknown)", line):
+                print(line, file=sys.stderr)
+            if re.fullmatch(r"worker-frame [a-z_][a-z_0-9]*\.py:[0-9]{1,5}", line):
+                print(line, file=sys.stderr)
         raise RuntimeError(f"{program.name} exited {result.returncode}")
     value = json.loads(result.stdout)
     if not isinstance(value, dict):
@@ -121,15 +140,26 @@ class RegularCycle:
             # Install the measured node first while its bounded workload is running.
             first = request["nodes"]["node2"]["nodeId"]
             workers.sort(key=lambda entry: entry[0] != first)
+        from five_fleet_stop import publication
         for identity, root in workers:
-            installed = checked_json(self.worker, "install", "--worker-root", root,
-                                     "--bundle", self.bundle / "nodes" / identity)
-            receipt = self.output / "installed" / (identity + ".json")
-            publish_json(receipt, installed)
-            self.cp("stage-leaf-rotation-batch", "--bundle", self.bundle, "--node-receipt", receipt)
+            def install(*extra):
+                return checked_json(self.worker, "install", "--worker-root", root,
+                                    "--bundle", self.bundle / "nodes" / identity,*extra)
+            def stage(installed):
+                receipt = self.output / "installed" / (identity + ".json")
+                publish_json(receipt, installed)
+                self.cp("stage-leaf-rotation-batch", "--bundle", self.bundle, "--node-receipt", receipt)
+            publication(self,request,identity,"install",install,stage)
         commits = self.output / "commits"
         retain_control_certificate(self.state, self.state.parent / "retired-control")
         self.cp("commit-leaf-rotation-batch", "--bundle", self.bundle, "--output", commits)
+        if request["command"] == "five-renew" and request.get("extra",{}).get("survivorProbe"):
+            if request["extra"].get("replacement"):
+                from five_fleet_replacement_sequence import run
+            else:
+                from five_fleet_survivor_probe import run
+            run(request,self,commits)
+            return
         receipts = []
         from contextlib import nullcontext
         from first_release_two_hosts import first_finalization_arguments
@@ -140,8 +170,10 @@ class RegularCycle:
         with permits as flags:
             for identity, root in self.workers.items():
                 node_bundle = self.bundle / "nodes" / identity
-                checked_json(self.worker, "finalize", "--worker-root", root, "--bundle", node_bundle,
-                             "--commit-receipt", commits / (identity + ".json"), *flags(identity))
+                def finalize(*extra):
+                    return checked_json(self.worker, "finalize", "--worker-root", root, "--bundle", node_bundle,
+                             "--commit-receipt", commits / (identity + ".json"), *flags(identity),*extra)
+                publication(self,request,identity,"finalize",finalize,lambda value:value)
                 proof = checked_json(self.worker, "attest-finalized", "--worker-root", root, "--bundle", node_bundle)
                 receipt = self.output / "settled" / (identity + ".json")
                 publish_json(receipt, proof)

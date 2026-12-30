@@ -2,6 +2,7 @@
 from pathlib import Path
 import os
 import stat
+import secrets
 import subprocess
 
 from node_fixed_backup import signed_document
@@ -47,7 +48,7 @@ def inspect_target(root, trust=TRUST):
     return binding, entry
 
 
-def observe(root, nonce, trust=TRUST):
+def _observe_once(root, nonce, trust):
     import peer_policy_phase as phase
 
     require(isinstance(nonce,str) and HEX.fullmatch(nonce), "fresh floor nonce required")
@@ -62,9 +63,18 @@ def observe(root, nonce, trust=TRUST):
             "--peer-policy","/state/peer-policy.json","--tls-cert","/config/node-cert.pem",
             "--tls-key","/config/node-key.pem","--peer-floor-nonce",nonce]
     result = subprocess.run(["/usr/bin/docker","--host","unix:///var/run/docker.sock",*args],
-                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             timeout=15, env={"PATH":"/usr/bin:/bin","HOME":"/nonexistent"})
-    require(result.returncode == 0 and 0 < len(result.stdout) <= 65536, "fixed floor observation failed")
+    if result.returncode != 0:
+        # Only enumerated categories leave custody. Unknown errors remain terminal.
+        error = (result.stderr or b"").strip()
+        category = "docker" if result.returncode in (125, 126, 127) else "unknown"
+        if error.startswith(b"NODE-0041:"):
+            category = "floor"
+        elif error.startswith(b"NODE-0005:"):
+            category = "arguments"
+        raise ValueError("fixed floor observation failed (" + category + ")")
+    require(0 < len(result.stdout) <= 65536, "fixed floor observation failed (response)")
     proof = phase.strict(result.stdout)
     scope = {"tenantId":binding["tenant"],"nodeId":binding["node"],"epoch":binding["epoch"]}
     phase.verify_floor(proof,cert,scope,nonce=nonce)
@@ -72,21 +82,134 @@ def observe(root, nonce, trust=TRUST):
             and proof["servingExecutableSHA256"] == binding["executable"], "fixed process evidence differs")
     require((binding,entry) == inspect_target(root,trust) and cert == secure(cert_path).read_bytes(),
             "fixed process or custody changed during observation")
-    return proof
+    stable = {k:v for k,v in proof.items() if k not in {"nonce", "observedAt", "nodeSignature"}}
+    return (binding, entry, stable), proof
+
+
+def observe(root, nonce, trust=TRUST):
+    from node_fixed_files import stable_read
+    require(isinstance(nonce,str) and HEX.fullmatch(nonce), "fresh floor nonce required")
+    challenges = iter((secrets.token_hex(32), nonce))
+    return stable_read(lambda: _observe_once(root, next(challenges), trust), timeout=30)
+
+
+def missing_recovery_floor(root):
+    """Stable operator codes only for verifiable interruption boundaries."""
+    import json
+    from node_fixed_files import read as read_bound
+    active = root/"overlap-recovery"/"active.json"
+    if not active.exists():
+        return None
+    key = json.loads(secure(active).read_bytes(),object_pairs_hook=unique)
+    journal = json.loads(secure(root/"leaf-rotation.json").read_bytes(),object_pairs_hook=unique)
+    if journal["proposalDigest"] != key["proposal"] or journal["phase"] != "finalizing":
+        return None
+    binding,entry = inspect_target(root)
+    if entry["status"] == "exited" and not entry["running"] and not entry["restarting"]:
+        return 43
+    from uuid import UUID
+    attempt = str(UUID(key["attemptId"]))
+    raw = secure(root/"overlap-recovery"/("ATTEMPT-"+attempt)/"grant.json").read_bytes()
+    grant = json.loads(raw,object_pairs_hook=unique)
+    if entry["running"] and digest(read_bound(binding,"peer-policy.json")) == grant["finalPolicySha256"]:
+        return 42
+    return None
+
+
+def inspect_recovery_settlement(args, worker, rotation, runtime):
+    import peer_policy_phase as phase
+    from uuid import UUID
+
+    attempt = UUID(args.attempt_id)
+    require(attempt.version == 4 and str(attempt) == args.attempt_id
+            and HEX.fullmatch(args.grant_sha256) and HEX.fullmatch(args.nonce),
+            "invalid recovery settlement query")
+    root = secure(args.worker_root)
+    from node_overlap_authorization import authorized, attempt_record_sha256
+    home = root/"overlap-recovery"
+    folder = home/("ATTEMPT-" + str(attempt))
+    with runtime.exclusive(root/"recovery-publication.lock", existing_only=True), runtime.exclusive(
+            root/"leaf-rotation.lock", existing_only=True):
+        proposal = worker._regular(args.bundle/"rotation.json")
+        proposal_hash = digest(proposal)
+        raw = worker._history_bytes(folder/"grant.json")
+        signature = worker._history_bytes(folder/"signature.json")
+        grant, _ = authorized(raw, signature, TRUST)
+        require(grant["attemptId"] == args.attempt_id and digest(raw) == args.grant_sha256
+                and grant["proposalSha256"] == proposal_hash, "different recovery settlement")
+        head = phase.strict(worker._history_bytes(home/(proposal_hash+".head")))
+        require(head == dict(attemptId=args.attempt_id, recordSha256=attempt_record_sha256(raw, signature))
+                and phase.strict(worker._history_bytes(home/"active.json")) ==
+                dict(attemptId=args.attempt_id, proposal=proposal_hash), "recovery attempt was superseded")
+        settled = rotation.verify_settled(root)
+        journal = phase.strict(worker._history_bytes(root/"leaf-rotation.json"))
+        require(journal["proposalDigest"] == proposal_hash and journal["phase"] == "finalized"
+                and digest(phase.canonical(journal["receipt"])) == grant["installationSha256"],
+                "settled recovery journal differs")
+        floor = observe(root, args.nonce)
+        phase.match_floor(floor, phase.strict(proposal), "final")
+        receipt = dict(attemptId=args.attempt_id, grantSha256=args.grant_sha256,
+                       archiveSHA256=settled["archiveSHA256"], proposalDigest=proposal_hash)
+        marker = folder/"completed.json"
+        if not os.path.lexists(marker):
+            # Only the owning publisher, after admission, can record this intent.
+            # Fence-only admission is insufficient to claim a pre-existing archive.
+            require(worker._history_bytes(folder/"applying.json") == phase.canonical(head),
+                    "no publication intent for this recovery attempt")
+        worker._immutable(marker, phase.canonical(receipt), publish=True)
+        return dict(attemptId=args.attempt_id, grantSha256=args.grant_sha256,
+                    archiveSHA256=receipt["archiveSHA256"], journal=journal, floor=floor)
 
 
 def dispatch(args):
     if args.command == "observe-floor":
         return observe(args.worker_root,args.nonce)
-    commands = {"install","resume-publication","verify-settled","finalize","attest-finalized"}
+    commands = {"install","resume-publication","verify-settled","finalize","attest-finalized","inspect-recovery-settlement","recover-final-publication"}
     require(args.command in commands,"unsupported signed fixed layout operation")
     import fixed_worker_leaf_rotation as worker
     import fixed_worker_plain_rotation as rotation
     import node_fixed_runtime as runtime
 
     root = args.worker_root
+    import peer_policy_phase as phase
     runtime.activate(root)
     worker.runtime_preflight()
+    if args.command == "inspect-recovery-settlement":
+        return inspect_recovery_settlement(args, worker, rotation, runtime)
+    with runtime.exclusive(root/"recovery-publication.lock"):
+        if args.command == "recover-final-publication":
+            from node_overlap_worker import PublicationFence
+            grant = PublicationFence(args,worker)
+            grant.accept(register=args.fence_only)
+            if args.fence_only:
+                return dict(attemptId=grant.grant["attemptId"],grantSha256=digest(grant.raw))
+            worker._immutable(grant.folder/"applying.json", phase.canonical(
+                dict(attemptId=grant.grant["attemptId"], recordSha256=grant.record)), publish=True)
+            result = guarded_final_publication(args,worker,rotation,runtime,recovery=grant)
+            return grant.complete(result["archiveSHA256"])
+        active = root/"overlap-recovery"/"active.json"
+        if active.exists():
+            import peer_policy_phase as phase
+            from uuid import UUID
+            key = phase.strict(worker._history_bytes(active))["attemptId"]
+            require(str(UUID(key)) == key and
+                    (active.parent/("ATTEMPT-"+key)/"completed.json").is_file(),
+                    "recovery is unfinished; keep assignments closed and use its signed attempt")
+        return ordinary_dispatch(args,worker,rotation,runtime)
+
+
+def ordinary_dispatch(args,worker,rotation,runtime):
+    root = args.worker_root
+    if args.command in ("install","finalize"):
+        marker=root/"first-fixed-finalized.json"
+        if os.path.lexists(marker):
+            require(args.renewal_attempt and args.renewal_batch and args.stop_exchange,
+                    "regular publication requires scoped CP stop exchange")
+            runtime.prepare_stop(args,worker)
+        elif (root/"leaf-rotation-finalized").exists() and any((root/"leaf-rotation-finalized").iterdir()):
+            require(args.command=="finalize" and args.first_release is not None,
+                    "prior publication without immutable first completion")
+
     if args.command == "install":
         from node_finalization_release import distinct_authorities
         distinct_authorities(worker._regular(args.bundle/"control-cert.pem"))
@@ -100,7 +223,7 @@ def dispatch(args):
     return guarded_final_publication(args,worker,rotation,runtime)
 
 
-def guarded_final_publication(args,worker,rotation,runtime):
+def guarded_final_publication(args,worker,rotation,runtime,*,recovery=None):
     import json
     import peer_policy_phase as phase
     from node_finalization_release import finish_once,verify_node
@@ -116,7 +239,9 @@ def guarded_final_publication(args,worker,rotation,runtime):
     def resume():
         return rotation.resume_publication(args.bundle,root,commit_receipt=args.commit_receipt)
     def finalize():
-        return rotation.finalize(args.bundle,root,args.commit_receipt,restart=runtime.restart)
+        if recovery is None:
+            return rotation.finalize(args.bundle,root,args.commit_receipt,restart=runtime.restart)
+        return rotation.finalize(args.bundle,root,args.commit_receipt,restart=runtime.restart,recovery=recovery)
 
     journal=phase.strict(worker._history_bytes(root/"leaf-rotation.json"))
     require(journal["proposalDigest"]==digest(manifest_raw) and journal["peerSchemaVersion"]==4,
@@ -130,6 +255,10 @@ def guarded_final_publication(args,worker,rotation,runtime):
                 (first["node"],first["tenant"],first["epoch"])==identity and HEX.fullmatch(first["result"]),
                 "first fixed completion differs")
         if manifest["targetChannelVersion"]>first["version"]:
+            if recovery is not None:
+                finalize()
+                with worker._exclusive(root/"leaf-rotation.lock"):
+                    return rotation.verify_settled(root)
             return resume() if args.command=="resume-publication" else finalize()
         require(manifest["targetChannelVersion"]==first["version"] and first["proposal"]==digest(manifest_raw),
                 "first fixed publication regressed")
@@ -157,6 +286,7 @@ def guarded_final_publication(args,worker,rotation,runtime):
     proof=dict(raw=worker._regular(args.first_release),signature=worker._regular(args.first_release_signature),
                scope=scope,commit=worker._regular(args.commit_receipt),expected_commit=phase.commit_body(manifest,manifest_raw),
                control_certificate=worker._regular(args.bundle/"control-cert.pem"))
+    proof["batch_nodes"] = [row["nodeId"] for row in batch["nodes"]]
     if args.command=="resume-publication":
         verify_node(**proof)
         return resume()
@@ -169,7 +299,11 @@ def guarded_final_publication(args,worker,rotation,runtime):
                     "fixed finalization was superseded before settlement")
             settled=rotation.verify_settled(root)
             return settled["archiveSHA256"]
+    if recovery is not None:
+        recovery.check()
     result=finish_once(root,apply=complete,**proof)
+    if recovery is not None:
+        recovery.check()
     body=dict(node=identity[0],tenant=identity[1],epoch=identity[2],version=manifest["targetChannelVersion"],
               proposal=digest(manifest_raw),result=result)
     worker._immutable(marker,phase.canonical(body),publish=True)

@@ -1,8 +1,9 @@
 name: Long run fixture
-# Fast real PostgreSQL feedback for this branch only.  Core and Backend remain the gate.
+
 on:
   push:
-    branches: [agent/claude/long-running-executions]
+    branches: [agent/claude/long-running-executions, agent/kimi/long-run-release-load]
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
@@ -21,6 +22,7 @@ jobs:
         options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
     env:
       INV_TEST_ADMIN_DSN: postgresql://postgres:fixture@127.0.0.1:5432/postgres
+      LONG_RUN_LOAD_REPORT: /tmp/long-run-load.json
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -29,6 +31,7 @@ jobs:
           cache: pip
           cache-dependency-path: requirements-test.txt
       - run: python -m pip install -q -r requirements-test.txt
+      - run: python -m pytest -q tests/test_long_run_load.py tests/test_run_five_node_release_load.py
       - run: >-
           python -m pytest -q -o faulthandler_timeout=45
           tests/integration/test_long_run_sessions_real_pg.py
@@ -39,3 +42,25 @@ jobs:
           tests/core/test_terminal_ticket_authority.py
           tests/core/test_long_run_contracts.py
       - run: python -m pytest -q -s -o faulthandler_timeout=150 tests/integration/test_long_run_load_real_pg.py
+      - name: Verify the measured scope remains non-operational
+        if: success()
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          paths = sorted(Path('/tmp').glob('long-run-load-*.json'))
+          assert len(paths) == 3, paths
+          for path in paths:
+              result = json.loads(path.read_text())
+              assert result['dataClass'] == 'synthetic'
+              assert result['measurementScope'] == 'CONTROL_PLANE_POSTGRES_WITH_NODE_DOUBLE'
+              assert result['realNode'] is False and result['fiveNodeLoadTest'] is False
+              assert result['operationalAcceptance'] is False
+          PY
+      - name: Publish raw control plane measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: long-run-control-plane-load
+          path: /tmp/long-run-load-*.json
+          if-no-files-found: error

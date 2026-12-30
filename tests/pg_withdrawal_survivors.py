@@ -202,3 +202,36 @@ def verify_clear(db, dsn, runtime_dsn, tenant, epoch, origin, withdrawal, expect
     from inv.errors import DomainError
     with pytest.raises(DomainError):
         Containment(runtime).change(owner,"clear",dict(args,approvalId=approval),str(uuid4()))
+    # A consumed restore attests a particular withdrawal generation and live roster.
+    # Revoking one survivor, or adding a channel nobody attested, invalidates it even
+    # when a fresh clear quorum agrees.
+    from inv.node_channels import revoke_channel
+    def revoke_survivor(setup):
+        device, channel_version, _ = expected[0]
+        revoke_channel(setup, NodePrincipal(tenant,device), expected_version=channel_version)
+    def add_channel(setup):
+        principal = NodePrincipal(tenant, "nod_" + "Z"*26)
+        setup.execute("INSERT INTO inv.nodes(tenant_id,node_id,status,recovery_epoch) VALUES(%s,%s,'offline',%s)",
+                      (tenant,principal.node_id,epoch))
+        leaf = issue(*ca_pair(), Ed25519PrivateKey.generate().public_key(), node_uri(principal,epoch), address="127.0.0.1")
+        provision_channel(setup, principal, epoch=epoch, endpoint="https://fixture.invalid",
+                          certificate_der=leaf.public_bytes(serialization.Encoding.DER), expected_version=0)
+    for change, refusal in ((revoke_survivor,"survivor membership changed"),
+                            (add_channel,"unrecognized active channel")):
+        with psycopg.connect(dsn) as setup:
+            setup.execute("SELECT set_config('inv.tenant_id',%s,true)", (tenant,))
+            current, = setup.execute("UPDATE inv.tenant_controls SET kill_switch=true,version=version+1 "
+                                     "WHERE tenant_id=%s RETURNING version", (tenant,)).fetchone()
+            change(setup)
+        new_args = dict(expectedVersion=current, reasonCode="maintenance")
+        new_approval = approvals.propose(owner, dict(operation="clear",nodeId=None,**new_args),
+                                        str(uuid4()))["approvalId"]
+        for name in ("voter1","voter2"):
+            voter=Principal(tenant,name)
+            challenge=approvals.challenge(voter,new_approval)
+            approvals.decide(voter,new_approval,dict(challenge,decision="approve"),str(uuid4()))
+        with pytest.raises(psycopg.errors.RaiseException,match=refusal):
+            Containment(runtime).change(owner,"clear",dict(new_args,approvalId=new_approval),str(uuid4()))
+        assert db.execute("SELECT kill_switch FROM inv.tenant_controls WHERE tenant_id=%s",(tenant,)).fetchone()==(True,)
+        assert db.execute("SELECT used_by::text FROM sv_transition.withdrawal_releases WHERE digest=%s",
+                          (release,)).fetchone()==(approval,)

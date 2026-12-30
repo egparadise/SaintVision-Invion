@@ -1,0 +1,41 @@
+"""Expose only packaged worker source coordinates when its CLI catches a denial."""
+import re
+import runpy
+import sys
+from pathlib import Path
+
+
+def main():
+    target = Path(sys.argv[1]).resolve(strict=True)
+    if target.name != "worker_leaf_rotation.py":
+        raise ValueError("unexpected diagnostic target")
+    sys.argv = [str(target), *sys.argv[2:]]
+    sys.path[0] = str(target.parent)
+    def trace(frame, event, arg):
+        if event == "exception":
+            reason = re.fullmatch(r"fixed floor observation failed [(](docker|arguments|floor|response|unknown)[)]", str(arg[1]))
+            if reason:
+                print("worker-observer " + reason[1], file=sys.stderr)
+            tb = arg[2]
+            while tb:
+                path = Path(tb.tb_frame.f_code.co_filename)
+                if path.parent == target.parent and re.fullmatch(r"[a-z_][a-z_0-9]*\.py", path.name):
+                    print(f"worker-frame {path.name}:{tb.tb_lineno}", file=sys.stderr)
+                tb = tb.tb_next
+        return trace
+
+    def select(frame, event, arg):
+        if frame.f_code.co_name == "main" and frame.f_code.co_filename == str(target):
+            return trace
+        return None
+
+    sys.settrace(select)
+    try:
+        runpy.run_path(str(target), run_name="__main__")
+    finally:
+        sys.settrace(None)
+
+
+if __name__ == "__main__":
+    main()
+

@@ -1,4 +1,4 @@
-﻿version: '3.8'
+version: '3.8'
 
 services:
   web:
@@ -156,7 +156,11 @@ volumes:
     external: true
     name: ${INV_WORKER_CONFIG_VOLUME:?Prepare a private worker configuration volume first}
   postgres_data:
+    external: true
+    name: ${INV_POSTGRES_VOLUME:?Set the existing PC3 PostgreSQL volume; creation is forbidden}
   minio_data:
+    external: true
+    name: ${INV_MINIO_VOLUME:?Set the existing PC3 object-store volume; creation is forbidden}
 
 networks:
   saintvision-net:

@@ -106,12 +106,12 @@ def test_setting_text_or_unused_lookup_does_not_prove_binding(postgres, body):
     [
         (
             f"ALTER FUNCTION {SUBJECT} SET search_path=public,pg_catalog",
-            f"ALTER FUNCTION {SUBJECT} SET search_path=pg_catalog",
+            f"ALTER FUNCTION {SUBJECT} SET search_path=pg_catalog,pg_temp",
             "definition_differs_from_policy",
         ),
         (
             f"ALTER FUNCTION {SUBJECT} RESET search_path",
-            f"ALTER FUNCTION {SUBJECT} SET search_path=pg_catalog",
+            f"ALTER FUNCTION {SUBJECT} SET search_path=pg_catalog,pg_temp",
             "definition_differs_from_policy",
         ),
         (
