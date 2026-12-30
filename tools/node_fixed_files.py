@@ -4,6 +4,7 @@ from pathlib import Path
 import os
 import secrets
 import stat
+import sys
 import time
 
 from node_transition_approval import require
@@ -55,6 +56,19 @@ def directory(binding,role):
         os.close(fd)
 
 
+class DisplacedFloor(ValueError):
+    """Only the publication waiter may compare the detached, previously pinned bytes."""
+
+    def __init__(self, prior, target):
+        super().__init__("journal floor identity changed")
+        self.prior = prior
+        self.target = target
+
+
+def floor_identity(info):
+    return info.st_dev, info.st_ino, info.st_ctime_ns, info.st_size
+
+
 def checked_file(fd,name):
     src=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC,dir_fd=fd)
     try:
@@ -67,6 +81,20 @@ def checked_file(fd,name):
         with os.fdopen(src,"rb",closefd=False) as stream:
             raw=stream.read(65537)
         bound=os.stat(name,dir_fd=fd,follow_symlinks=False)
+        if name == ".peer-policy":
+            after = os.fstat(src)
+            moved = not os.path.samestat(info, bound)
+            length = len(raw) != info.st_size or after.st_size != info.st_size
+            changed = info.st_ctime_ns != bound.st_ctime_ns or info.st_ctime_ns != after.st_ctime_ns
+            if moved or length or changed:
+                reason = "length" if length else "identity" if moved else "ctime"
+                print("worker-observer floor-" + reason, file=sys.stderr)
+                if (moved and not length and after.st_nlink == 0 and bound.st_dev == info.st_dev
+                        and all(stat.S_ISREG(s.st_mode) and s.st_uid == 1000
+                                and stat.S_IMODE(s.st_mode) == 0o600 for s in (info, after, bound))
+                        and bound.st_nlink == 1 and 0 < bound.st_size <= 65536):
+                    raise DisplacedFloor(raw, floor_identity(bound))
+                raise ValueError("fixed credential changed")
         require(info.st_dev==bound.st_dev and info.st_ino==bound.st_ino and
                 info.st_ctime_ns==bound.st_ctime_ns and len(raw)==info.st_size,"fixed credential changed")
         return raw,info
