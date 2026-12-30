@@ -1,7 +1,11 @@
 import { apiClient } from './client';
+import { rememberedOperation, submitBusinessResume } from './businessResume';
 import { fetchWorkspaceStart } from './workspaceStart';
 import type {
+  ApprovalView,
+  ControlRunView,
   WorkspaceCheckoutView,
+  WorkspaceLiveCheckpoint,
   WorkspaceEnqueueResult,
   WorkspacePrepareResult,
   WorkspaceRestoreView,
@@ -21,6 +25,21 @@ export interface WorkspaceResumeOperation {
   checkoutId: string;
   resumeId: string;
   prepareKey: string;
+  /** A business Run is resumed through its edit lock and execution binding. */
+  businessRun?: boolean;
+  /** The binding of the attempt that stopped; it may still hold the edit lock. */
+  previousBindingId?: string;
+  /** The checkout this attempt already has, for example from the editor. */
+  existingCheckout?: boolean;
+  liveCheckpoint?: WorkspaceLiveCheckpoint;
+  /** The server refused it and nothing is held; the next try must be a new request. */
+  abandoned?: boolean;
+}
+
+export interface PreparedResume {
+  resumeId: string;
+  run: ControlRunView;
+  approval: ApprovalView;
 }
 
 function uuid(): string {
@@ -38,19 +57,27 @@ export async function createWorkspaceResumeOperation(input: {
     throw new Error('복원할 실행 attempt가 없어 재개를 준비할 수 없습니다.');
   }
   const { projectId, runId, sourceAttempt } = input;
-  const source = sourceAttempt === 1
-    ? await fetchWorkspaceStart(projectId, runId)
-    : await sourceResumption(input);
-  const stepId = sourceAttempt === 1 ? source.workload.workspaceStart?.stepId : source.workload.workspaceResume?.stepId;
+  const unfinished = rememberedOperation(input);
+  if (unfinished) return unfinished;
+  const source = await fetchAttemptSource(input);
+  // The newest output the server collected before the stop, or what the stopped attempt started from.
+  const stepId = source.liveCheckpoint?.stepId ?? (sourceAttempt === 1 ? source.workload.workspaceStart?.stepId : source.workload.workspaceResume?.stepId);
   if (!stepId) throw new Error('현재 차수의 복원 단계를 확인하지 못했습니다.');
   const workload = { ...source.workload };
   delete workload.workspaceStart;
   delete workload.workspaceResume;
-  return {
+  const operation: WorkspaceResumeOperation = {
     ...input, stepId, nextStepId: `resume-${uuid()}`, workload,
     restoreId: uuid(), checkoutId: uuid(), resumeId: uuid(),
     prepareKey: `workspace-resume-prepare:${input.runId}:${uuid()}`,
+    ...(source.liveCheckpoint && { liveCheckpoint: source.liveCheckpoint }),
   };
+  if (source.businessRun) {
+    const opened = (await currentResumption(projectId, runId)).checkoutId;
+    Object.assign(operation, { businessRun: true, previousBindingId: 'bindingId' in source ? source.bindingId : undefined },
+      opened && { checkoutId: opened, existingCheckout: true });
+  }
+  return operation;
 }
 
 export async function restoreWorkspaceCheckout(operation: WorkspaceResumeOperation) {
@@ -71,7 +98,8 @@ export async function restoreWorkspaceCheckout(operation: WorkspaceResumeOperati
   });
 }
 
-export async function submitWorkspaceResume(operation: WorkspaceResumeOperation): Promise<WorkspacePrepareResult> {
+export async function submitWorkspaceResume(operation: WorkspaceResumeOperation): Promise<PreparedResume> {
+  if (operation.businessRun) return submitBusinessResume(operation, restoreWorkspaceCheckout);
   await restoreWorkspaceCheckout(operation);
   const base = `/v1/projects/${encodeURIComponent(operation.projectId)}/runs/${encodeURIComponent(operation.runId)}`;
   const prepared = await apiClient<WorkspacePrepareResult>(`${base}/resume/prepare`, {
@@ -100,8 +128,21 @@ export async function fetchWorkspaceResume(
 }
 
 export function currentResumption(projectId: string, runId: string) {
-  return apiClient<{runId: string; attempt: number; version: number; sourceResumeId: string | null; preparedResumeId: string | null}>(
+  return apiClient<{runId: string; attempt: number; version: number; sourceResumeId: string | null; preparedResumeId: string | null; checkoutId?: string | null}>(
     `/v1/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}/resumptions/current`);
+}
+
+/** Two buttons keep a request between clicks; it still fits only while the Run has not moved on. */
+export function isSameResume(
+  operation: WorkspaceResumeOperation | null, input: Parameters<typeof createWorkspaceResumeOperation>[0],
+): operation is WorkspaceResumeOperation {
+  return !!operation && !operation.abandoned && operation.projectId === input.projectId && operation.runId === input.runId &&
+    operation.runVersion === input.runVersion && operation.sourceAttempt === input.sourceAttempt;
+}
+
+/** What the current attempt was started from, with the last output collected before it stopped. */
+export function fetchAttemptSource(input: Parameters<typeof createWorkspaceResumeOperation>[0]) {
+  return input.sourceAttempt === 1 ? fetchWorkspaceStart(input.projectId, input.runId) : sourceResumption(input);
 }
 
 async function sourceResumption(input: Pick<WorkspaceResumeOperation, 'projectId'|'runId'|'sourceAttempt'|'runVersion'>) {

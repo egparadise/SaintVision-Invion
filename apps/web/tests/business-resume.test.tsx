@@ -1,0 +1,183 @@
+// @vitest-environment happy-dom
+// @ts-ignore
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ResumeProgress } from '@/features/runs/ResumeProgress';
+import { ResumeSource } from '@/features/runs/ResumeSource';
+import * as client from '@/shared/api/client';
+import { createWorkspaceResumeOperation, isSameResume, submitWorkspaceResume } from '@/shared/api/workspaceResume';
+
+const RUN = 'run_1';
+const input = { projectId: 'prj_1', runId: RUN, runVersion: 8, sourceAttempt: 2 };
+const checkpoint = { sequence: 3, stepId: 'live-3', sha256: 'a'.repeat(64), uncollectedExcluded: true };
+const refusal = (status: number, code: string) => new client.ApiError({
+  type: 'about:blank', title: 'refused', status, code, category: 'test', detail: 'server detail',
+  retryable: false, traceId: '0'.repeat(32), causeRef: null, evidenceId: null,
+} as any);
+
+/** Answers like the server for one stopped business attempt and records every request that writes. */
+let writes: { method: string; path: string; key?: string; body: any }[];
+let cursor: any;
+let previous: any;
+let answer: ((method: string, path: string) => unknown) | null;
+const source = () => ({
+  resumeId: 'res_1', run: { runId: RUN, state: 'recovering' }, businessRun: true, bindingId: 'bnd_1', liveCheckpoint: checkpoint,
+  approval: { approvalId: 'apr_1', status: 'dispatched' },
+  workload: { projectId: 'prj_1', workspaceId: 'wsp_1', command: ['x'], workspaceResume: { stepId: 'second', sourceAttempt: 1 } },
+});
+
+beforeEach(() => {
+  sessionStorage.clear();
+  writes = [];
+  answer = null;
+  cursor = { runId: RUN, version: 8, attempt: 2, sourceResumeId: 'res_1', preparedResumeId: null };
+  previous = { bindingId: 'bnd_1', projectId: 'prj_1', runId: RUN, resumeId: 'res_1', releasedAt: null, releaseAllowed: true, approval: { status: 'approved' } };
+  vi.spyOn(client, 'apiClient').mockImplementation(async (path: string, init: any = {}) => {
+    const method = init.method ?? 'GET';
+    const body = init.body ? JSON.parse(init.body) : undefined;
+    if (method !== 'GET') writes.push({ method, path, key: init.idempotencyKey, body });
+    const own = answer?.(method, path);
+    if (own !== undefined) return own as never;
+    if (path.endsWith('/resumptions/current')) return cursor;
+    if (path.endsWith('/resumptions/res_1')) return source() as never;
+    if (path.endsWith('/bindings/bnd_1/reconcile')) return (previous = { ...previous, releasedAt: '2026-12-31T00:00:00Z' });
+    if (path.endsWith('/bindings/bnd_1')) return previous;
+    if (path.endsWith('/edit-lock')) return { lockId: 'lck_1' } as never;
+    if (path.endsWith('/bindings')) return {
+      bindingId: 'bnd_2', runId: RUN, lockId: 'lck_1', resumeId: body.prepare.resumeId, approval: { approvalId: 'apr_2' }, run: { runId: RUN },
+    } as never;
+    return {} as never;
+  });
+});
+afterEach(() => vi.restoreAllMocks());
+const short = () => writes.map(({ method, path }) => `${method} ${path.replace(/[0-9a-f]{8}-[0-9a-f-]{27}/g, '*')}`);
+
+describe('resuming a business run', () => {
+  const steps = [
+    'POST /v1/bindings/bnd_1/reconcile',
+    'POST /v1/projects/prj_1/runs/run_1/restores/*',
+    'POST /v1/projects/prj_1/runs/run_1/restores/*/checkouts/*',
+    'POST /v1/workspaces/wsp_1/edit-lock',
+    'POST /v1/runs/run_1/bindings',
+  ];
+
+  it('releases the old lock, restores the collected checkpoint, locks and binds', async () => {
+    const operation = await createWorkspaceResumeOperation(input);
+    await submitWorkspaceResume(operation);
+    expect(short()).toEqual(steps);
+    expect(writes[1]!.body.stepId).toBe('live-3');
+    expect(writes[3]!.body).toEqual({ projectId: 'prj_1', runId: RUN, checkoutId: operation.checkoutId, expectedVersion: 8 });
+    expect(writes[4]!.body).toEqual({ projectId: 'prj_1', lockId: 'lck_1', prepare: {
+      checkoutId: operation.checkoutId, resumeId: operation.resumeId, stepId: operation.nextStepId, expectedVersion: 8,
+      workload: { projectId: 'prj_1', workspaceId: 'wsp_1', command: ['x'] },
+    } });
+    const keys = [writes[0], writes[3], writes[4]].map((w) => w!.key);
+    expect(new Set(keys).size).toBe(3);
+    expect(keys.every(Boolean)).toBe(true);
+    expect(sessionStorage.length).toBe(0);
+  });
+
+  it('uses the checkout the attempt already has and does not touch a released lock', async () => {
+    cursor.checkoutId = 'chk_open';
+    previous.releasedAt = '2026-12-31T00:00:00Z';
+    await submitWorkspaceResume(await createWorkspaceResumeOperation(input));
+    expect(short()).toEqual(steps.slice(3));
+    expect(writes[0]!.body.checkoutId).toBe('chk_open');
+  });
+
+  it('writes nothing while the previous execution has not settled', async () => {
+    previous.releaseAllowed = false;
+    await expect(submitWorkspaceResume(await createWorkspaceResumeOperation(input))).rejects.toThrow();
+    expect(writes).toEqual([]);
+  });
+
+  it('repeats the same request after a lost answer, also after a reload', async () => {
+    const operation = await createWorkspaceResumeOperation(input);
+    answer = (_method, path) => { if (path.endsWith('/bindings')) throw new TypeError('network'); };
+    await expect(submitWorkspaceResume(operation)).rejects.toThrow('network');
+    expect(writes.some((w) => w.method === 'DELETE')).toBe(false);
+    const first = writes.slice(1);
+    answer = null;
+    writes = [];
+    const again = await createWorkspaceResumeOperation(input);
+    expect(again).toEqual(operation);
+    await submitWorkspaceResume(again);
+    expect(writes).toEqual(first);
+  });
+
+  it('unlocks editing and starts over after a definite refusal', async () => {
+    const operation = await createWorkspaceResumeOperation(input);
+    answer = (_method, path) => { if (path.endsWith('/bindings')) throw refusal(403, 'AUTH-0045'); };
+    await expect(submitWorkspaceResume(operation)).rejects.toMatchObject({ problem: { code: 'AUTH-0045' } });
+    expect(short().at(-1)).toBe('DELETE /v1/edit-locks/lck_1');
+    expect(isSameResume(operation, input)).toBe(false);
+    expect((await createWorkspaceResumeOperation(input)).resumeId).not.toBe(operation.resumeId);
+  });
+
+  it('keeps the request when the lock could not be released', async () => {
+    const operation = await createWorkspaceResumeOperation(input);
+    answer = (method, path) => {
+      if (path.endsWith('/bindings')) throw refusal(409, 'GRAPH-0003');
+      if (method === 'DELETE') throw new TypeError('network');
+    };
+    await expect(submitWorkspaceResume(operation)).rejects.toMatchObject({ problem: { code: 'GRAPH-0003' } });
+    expect(isSameResume(operation, input)).toBe(true);
+    expect((await createWorkspaceResumeOperation(input)).resumeId).toBe(operation.resumeId);
+  });
+
+  it('leaves an ordinary run on its own route', async () => {
+    answer = (_method, path) => {
+      if (path.endsWith('/resumptions/res_1')) return { ...source(), businessRun: undefined, bindingId: undefined, liveCheckpoint: undefined };
+      if (path.endsWith('/resume/prepare')) return { resumeId: writes.at(-1)!.body.resumeId, run: { runId: RUN } };
+    };
+    await submitWorkspaceResume(await createWorkspaceResumeOperation(input));
+    expect(short()).toEqual([steps[1], steps[2], 'POST /v1/projects/prj_1/runs/run_1/resume/prepare']);
+    expect(writes[0]!.body.stepId).toBe('second');
+  });
+});
+
+describe('what the person sees', () => {
+  let box: HTMLDivElement;
+  let root: Root;
+  const at = (id: string) => box.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+  const show = (node: React.ReactNode) => act(async () => root.render(node));
+  beforeEach(() => { box = document.body.appendChild(document.createElement('div')); root = createRoot(box); });
+  afterEach(async () => { await act(async () => root.unmount()); box.remove(); });
+  const sourceOf = (state: string) => <ResumeSource projectId="prj_1" runId={RUN} state={state} attempt={2} version={8} />;
+
+  it('names the last collected checkpoint and what it leaves out', async () => {
+    await show(sourceOf('recovering'));
+    expect(at('resume-live-checkpoint')?.textContent).toContain('3번 저장점');
+    expect(at('resume-live-checkpoint')?.textContent).toContain('포함되지 않습니다');
+    await show(sourceOf('running'));
+    expect(box.textContent).toBe('');
+  });
+
+  it('says why a failed run without a checkpoint cannot go on, and claims nothing without an answer', async () => {
+    answer = (_method, path) => (path.endsWith('/resumptions/res_1') ? { ...source(), liveCheckpoint: undefined } : undefined);
+    await show(sourceOf('failed'));
+    expect(at('resume-unavailable')?.textContent).toContain('확정한 저장점이 없어');
+    answer = () => { throw refusal(404, 'RES-0004'); };
+    await show(<ResumeSource key="other" projectId="prj_1" runId={RUN} state="failed" attempt={2} version={8} />);
+    expect(at('resume-unavailable')).toBeNull();
+  });
+
+  it('starts the approved execution through its binding and releases the lock only when allowed', async () => {
+    cursor.preparedResumeId = 'res_1';
+    previous.releaseAllowed = false;
+    answer = (_method, path) => (path.endsWith('/resumptions/res_1')
+      ? { ...source(), run: { runId: RUN, state: 'succeeded' }, approval: { approvalId: 'apr_1', status: 'approved' } } : undefined);
+    await show(<ResumeProgress projectId="prj_1" runId={RUN} />);
+    expect(at('resume-edit-lock')?.textContent).toContain('반납되면');
+    expect(at('resume-release-lock')).toBeNull();
+    await act(async () => at('resume-enqueue')!.click());
+    expect(short()).toEqual(['POST /v1/bindings/bnd_1/enqueue']);
+    previous.releaseAllowed = true;
+    await act(async () => { [...box.querySelectorAll('button')].find((b) => b.textContent === '재개 상태 다시 확인')!.click(); });
+    await act(async () => at('resume-release-lock')!.click());
+    expect(short().at(-1)).toBe('POST /v1/bindings/bnd_1/reconcile');
+    expect(at('resume-edit-lock')).toBeNull();
+  });
+});

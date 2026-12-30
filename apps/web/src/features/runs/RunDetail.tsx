@@ -1,4 +1,6 @@
 import { ResumeProgress } from '@/features/runs/ResumeProgress';
+import { ResumeSource } from '@/features/runs/ResumeSource';
+import { workspaceProblem } from '@/shared/api/workspaceProblem';
 import React, { useState, useEffect, useRef } from 'react';
 import { RunItem, RunState, ShardExecutionItem, NodeStopReceiptView, RunResultView, RunLogView, RunArtifactList, RunAttemptList, ShardObservation, ModelRetryPrepareResult } from '@/contracts/types';
 import { Button } from '@/shared/ui/Button';
@@ -17,6 +19,7 @@ import { endedByTimeLimit, evaluateLongRunReconnect, isLongRunObservationComplet
 import {
   createWorkspaceResumeOperation,
   submitWorkspaceResume,
+  isSameResume,
   type WorkspaceResumeOperation,
 } from '@/shared/api/workspaceResume';
 
@@ -162,9 +165,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
         projectId: run.projectId, runId: run.id,
         runVersion: run.version!, sourceAttempt: run.attempt!,
       };
-      if (resumeOperationRef.current?.runVersion !== input.runVersion ||
-          resumeOperationRef.current?.sourceAttempt !== input.sourceAttempt ||
-          resumeOperationRef.current?.runId !== input.runId) {
+      if (!isSameResume(resumeOperationRef.current, input)) {
         resumeOperationRef.current = await createWorkspaceResumeOperation(input);
       }
       const prepared = await submitWorkspaceResume(resumeOperationRef.current);
@@ -174,7 +175,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
       onRefreshRun?.();
     } catch (err: any) {
       const msg = err?.problem?.detail || err?.detail || err?.message || '재개 준비 요청 실패';
-      setResumeNotice(`❌ 재개 준비 실패: ${msg}`);
+      setResumeNotice(`❌ 재개 준비 실패: ${workspaceProblem(err, msg)}`);
     } finally {
       setIsPreparingResume(false);
     }
@@ -1076,6 +1077,9 @@ export const RunDetail: React.FC<RunDetailProps> = ({
       )}
 
       {/* Resume Notice Banner */}
+      {run.projectId && run?.id && (run.attempt ?? 0)>0 && (
+        <ResumeSource projectId={run.projectId} runId={run.id} state={run.state} attempt={run.attempt} version={run.version} />
+      )}
       {run.projectId && run?.id && (run.attempt ?? 0)>0 && (
         <ResumeProgress key={run.projectId+run.id+(resumeOperationRef.current?.resumeId || '')}
           projectId={run.projectId} runId={run.id} refresh={onRefreshRun}

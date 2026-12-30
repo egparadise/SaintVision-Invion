@@ -1,4 +1,6 @@
 import { ResumeProgress } from '@/features/runs/ResumeProgress';
+import { ResumeSource } from '@/features/runs/ResumeSource';
+import { workspaceProblem } from '@/shared/api/workspaceProblem';
 import type { ReviewedAction } from '@/shared/api/approvalReview';
 import { fetchProjectWorkspaces, type ProjectWorkspace } from '@/shared/api/projectObservation';
 import React, { useState, useEffect, useRef } from 'react';
@@ -48,6 +50,7 @@ import type {
 import {
   createWorkspaceResumeOperation,
   submitWorkspaceResume,
+  isSameResume,
   type WorkspaceResumeOperation,
 } from '@/shared/api/workspaceResume';
 
@@ -864,9 +867,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
         projectId: selectedProjectId, runId: activeRunId,
         runVersion: currentRun.version!, sourceAttempt: currentRun.attempt!,
       };
-      if (resumeOperationRef.current?.runId !== input.runId ||
-          resumeOperationRef.current?.runVersion !== input.runVersion ||
-          resumeOperationRef.current?.sourceAttempt !== input.sourceAttempt) {
+      if (!isSameResume(resumeOperationRef.current, input)) {
         resumeOperationRef.current = await createWorkspaceResumeOperation(input);
       }
       const prepared = await submitWorkspaceResume(resumeOperationRef.current);
@@ -883,7 +884,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
     } catch (err: any) {
       setStudioActionNotice({
         type: 'error',
-        message: `재개 준비 실패: ${err.problem?.detail || err.message || '서버 오류'}`,
+        message: `재개 준비 실패: ${workspaceProblem(err, err.problem?.detail || err.message || '서버 오류')}`,
       });
     } finally {
       setIsExecuting(false);
@@ -1074,6 +1075,10 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
         </div>
       </div>
 
+      {selectedProjectId && currentRun?.id && (currentRun.attempt ?? 0)>0 && (
+        <ResumeSource projectId={selectedProjectId} runId={currentRun.id} state={currentRun.state}
+          attempt={currentRun.attempt} version={currentRun.version} />
+      )}
       {selectedProjectId && currentRun?.id && (currentRun.attempt ?? 0)>0 && (
         <ResumeProgress key={selectedProjectId+currentRun.id+(resumeOperationRef.current?.resumeId || '')}
           projectId={selectedProjectId} runId={currentRun.id} refresh={onRefreshRuns}
