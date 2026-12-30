@@ -10,6 +10,19 @@ import (
 	"time"
 )
 
+// The single launch goroutine holds e.mu across both durable barriers and
+// engine calls. Recovery never reissues Create or Start. An empty stage is
+// legacy state, not proof that no request was sent.
+func (e *execution) stage(r *Runner, phase, cleanup string) error {
+	next := e.record
+	next.Creation, next.CleanupID = phase, cleanup
+	if err := r.journal.createAtomic(e.path(r, "intent"), next); err != nil {
+		return err
+	}
+	e.record = next
+	return nil
+}
+
 func (r *Runner) track(e *execution, launch bool) {
 	l := r.long
 	if launch {
@@ -18,10 +31,10 @@ func (r *Runner) track(e *execution, launch bool) {
 			record := e.record
 			record.Bootstrap, _ = json.Marshal(map[string]any{"Permit": record.V2.Permit, "Renewal": record.V2.Renewal, "StartKey": []byte(r.config.PublicKey), "RenewalKey": l.keys[record.V2.Renewal.KeyId].PublicKey})
 			ctx, stop := context.WithTimeout(l.ctx, 4*time.Second)
-			id, err := l.docker.Create(ctx, record, e.permit.Launch)
+			id, err := l.docker.create(ctx, record, e.permit.Launch, func(stage string) error { return e.stage(r, stage, "") })
 			if err == nil {
 				e.status.ContainerId = &id
-				if r.journal.createAtomic(e.path(r, "progress"), e.status) == nil && e.authorized() {
+				if r.journal.createAtomic(e.path(r, "progress"), e.status) == nil && e.authorized() && e.stage(r, "start_possible", "") == nil {
 					err = l.docker.Start(ctx, id)
 				} else {
 					err = ErrEngineUnavailable
@@ -31,8 +44,6 @@ func (r *Runner) track(e *execution, launch bool) {
 				e.status.State = "unconfirmed"
 			}
 			stop()
-		} else {
-			e.record.NeverStarted = true
 		}
 		e.mu.Unlock()
 	}
@@ -68,6 +79,13 @@ func (r *Runner) refresh(ctx context.Context, e *execution) error {
 	}
 	if !os.IsNotExist(err) {
 		return err
+	}
+	switch e.record.Creation {
+	case "preflight", "create_refused", "cleanup", "create_unconfirmed":
+		return r.reconcileCreation(ctx, e)
+	case "", "start_possible":
+	default:
+		return ErrEngineUnavailable
 	}
 	if e.record.NeverStarted {
 		return r.prepare(ctx, e, State{ExitCode: -1}, "not_started")
@@ -192,4 +210,46 @@ func (r *Runner) complete(ctx context.Context, e *execution, report contracts.No
 	e.report = &report
 	e.status.State = "stopped"
 	return nil
+}
+
+func (r *Runner) reconcileCreation(ctx context.Context, e *execution) error {
+	d := r.long.docker
+	if e.record.Creation == "create_unconfirmed" {
+		// Even repeated 404s cannot settle an outstanding request. A delayed
+		// result must materialize under the exact name and ownership labels.
+		state, err := d.Inspect(ctx, e.record.Name, e.record)
+		if err != nil || !untouched(state) || (e.status.ContainerId != nil && *e.status.ContainerId != state.ID) {
+			return ErrEngineUnavailable
+		}
+		if err = e.stage(r, "cleanup", state.ID); err != nil {
+			return err
+		}
+	}
+	if e.record.Creation == "cleanup" {
+		id := e.record.CleanupID
+		if !hexID.MatchString(id) {
+			return ErrEngineUnavailable
+		}
+		state, err := d.Inspect(ctx, id, e.record)
+		if err == nil {
+			if state.ID != id || !untouched(state) {
+				return ErrEngineUnavailable
+			}
+			if err = d.Remove(ctx, id, e.record); err != nil {
+				return err
+			}
+		} else if !errors.Is(err, ErrAbsent) {
+			return err
+		}
+	}
+	if _, err := d.Inspect(ctx, e.record.Name, e.record); !errors.Is(err, ErrAbsent) || !d.commandAbsent(ctx, e.status.CommandId) {
+		return ErrEngineUnavailable
+	}
+	e.status.ContainerId = nil
+	return r.prepare(ctx, e, State{ExitCode: -1}, "not_started")
+}
+
+func untouched(s State) bool {
+	started, err := time.Parse(time.RFC3339Nano, s.StartedAt)
+	return stopped(s) && s.Status == "created" && err == nil && started.IsZero()
 }

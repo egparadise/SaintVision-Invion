@@ -23,6 +23,10 @@ import (
 	"time"
 )
 
+type engineRefusal int
+
+func (s engineRefusal) Error() string { return fmt.Sprintf("NODE-0022: engine status %d", s) }
+
 var ErrAbsent = errors.New("NODE-0020: container not found; execution remains uncertain")
 var ErrEngineUnavailable = errors.New("NODE-0022: engine unavailable")
 var hexID = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -141,7 +145,7 @@ func (d *Docker) request(ctx context.Context, method, path string, body any, out
 		if response.StatusCode >= 500 {
 			return fmt.Errorf("%w: status %d", ErrEngineUnavailable, response.StatusCode)
 		}
-		return fmt.Errorf("NODE-0022: engine status %d", response.StatusCode)
+		return engineRefusal(response.StatusCode)
 	}
 	if out == nil {
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
@@ -179,6 +183,10 @@ func gpuRequests(plan contracts.SandboxLaunchSpec) []deviceRequest {
 }
 
 func (d *Docker) Create(ctx context.Context, r Record, p contracts.SandboxLaunchSpec) (string, error) {
+	return d.create(ctx, r, p, nil)
+}
+
+func (d *Docker) create(ctx context.Context, r Record, p contracts.SandboxLaunchSpec, phase func(string) error) (string, error) {
 	var image struct {
 		ID     string `json:"Id"`
 		Config struct {
@@ -232,7 +240,19 @@ func (d *Docker) Create(ctx context.Context, r Record, p contracts.SandboxLaunch
 	var result struct {
 		ID string `json:"Id"`
 	}
+	if phase != nil {
+		if err := phase("create_unconfirmed"); err != nil {
+			return "", err
+		}
+	}
 	if err := d.request(ctx, "POST", "/containers/create?name="+url.QueryEscape(r.Name), config, &result); err != nil {
+		// Only an explicit refusal to this POST excludes delayed creation.
+		// Never infer refusal from a timeout, EOF, name collision or later GET.
+		if phase != nil && (err == engineRefusal(400) || err == engineRefusal(403) || err == ErrAbsent) {
+			if persist := phase("create_refused"); persist != nil {
+				return "", persist
+			}
+		}
 		return "", err
 	}
 	if !hexID.MatchString(result.ID) {

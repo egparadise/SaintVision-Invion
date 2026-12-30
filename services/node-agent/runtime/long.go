@@ -54,6 +54,10 @@ func timestamp() contracts.Timestamp {
 	return contracts.Timestamp(time.Now().UTC().Format(time.RFC3339Nano))
 }
 func (r *Runner) verifyLong(signed contracts.SignedNodeStartPermitV2) (contracts.NodeStartPermitV2, Permit, error) {
+	return r.checkLong(signed, false)
+}
+
+func (r *Runner) checkLong(signed contracts.SignedNodeStartPermitV2, completed bool) (contracts.NodeStartPermitV2, Permit, error) {
 	raw, _ := json.Marshal(signed)
 	start, digest, err := renewal.VerifyStart(raw, r.config.PublicKey)
 	if err != nil {
@@ -66,6 +70,15 @@ func (r *Runner) verifyLong(signed contracts.SignedNodeStartPermitV2) (contracts
 	config.MaxCPU = settings.MaxCpuMillisPerExecution
 	config.MaxMemory = settings.MaxMemoryBytesPerExecution
 	config.MaxTimeout = time.Duration(settings.MaxWallSeconds) * time.Second
+	if completed {
+		// Only for an existing, bound receipt. Validate the historical signed
+		// workload, not today's admission ceilings or replacement image.
+		if len(start.Launch.Argv) == 0 {
+			return start, Permit{}, ErrEngineUnavailable
+		}
+		config.Image, config.Executable, config.Profile = start.Launch.ImageDigest, start.Launch.Argv[0], start.Claim.ProfileVersion
+		config.MaxCPU, config.MaxMemory, config.MaxTimeout = start.Launch.CpuMillis, start.Launch.MemoryBytes, time.Duration(start.Launch.TimeoutSeconds)*time.Second
+	}
 	p, err = validatePlan(p, config, payload)
 	return start, p, err
 }
@@ -147,7 +160,7 @@ func (r *Runner) EnableLong(ctx context.Context, path string) error {
 			}
 			continue
 		}
-		start, p, err := r.verifyLong(record.V2.Permit)
+		start, p, err := r.checkLong(record.V2.Permit, receipt != nil)
 		if err != nil || record.Hash != p.Hash || !reflect.DeepEqual(record.Claim, start.Claim) || !reflect.DeepEqual(record.Allocations, start.Allocations) || record.Name != containerName(start.Claim) {
 			return errors.New("invalid v2 intent")
 		}
@@ -164,7 +177,7 @@ func (r *Runner) EnableLong(ctx context.Context, path string) error {
 			if err = readPrivate(e.path(r, "report"), &e.report); err != nil || e.report == nil || !reflect.DeepEqual(*receipt, e.report.Receipt) || e.report.InstanceId != start.InstanceId {
 				return errors.New("invalid stop report")
 			}
-			if record.NeverStarted {
+			if record.NeverStarted || receipt.Reason == "not_started" {
 				e.cause = "not_started"
 			} else if e.report.StopCause == "cancelled" || e.report.StopCause == "peer_revoked" {
 				e.cause = e.report.StopCause

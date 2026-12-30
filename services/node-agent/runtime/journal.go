@@ -15,6 +15,8 @@ import (
 )
 
 type Record struct {
+	Creation     string                        `json:"creation,omitempty"`
+	CleanupID    string                        `json:"cleanupId,omitempty"`
 	V2           *contracts.NodeStartRequestV2 `json:"v2,omitempty"`
 	Bootstrap    []byte                        `json:"-"`
 	Hash         string                        `json:"hash"`
@@ -177,6 +179,9 @@ func (j *Journal) begin(p Permit, name string, neverStarted bool) (*Record, erro
 }
 func (j *Journal) beginExecution(p Permit, name string, neverStarted bool, v2 *contracts.NodeStartRequestV2) (*Record, error) {
 	record := &Record{V2: v2, Hash: p.Hash, Claim: p.Data.Claim, Allocations: p.Data.Allocations, Name: name, NeverStarted: neverStarted}
+	if v2 != nil && !neverStarted {
+		record.Creation = "preflight"
+	}
 	for _, allocation := range record.Allocations {
 		lease := allocation.Lease
 		parts := strings.Split(lease.FencingToken, ":")
