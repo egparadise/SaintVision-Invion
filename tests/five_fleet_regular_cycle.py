@@ -20,7 +20,19 @@ def checked_json(program, *args):
     result = subprocess.run(argv, check=False,
                             capture_output=True, stdin=subprocess.DEVNULL, timeout=180)
     if result.returncode:
+        if program.name == "node_created_start.py":
+            from transition_failure_location import CHILD_ERRORS
+            sources = {p.name for p in (Path(__file__).resolve().parents[1] / "tools").glob("*.py")}
+            for line in result.stderr.decode("utf-8", errors="replace").splitlines():
+                frame = re.fullmatch(r' *File "([^"]+)", line ([0-9]{1,6}), in .+', line)
+                if frame and Path(frame[1]).parent == program.parent and Path(frame[1]).name in sources:
+                    print(f"worker-frame {Path(frame[1]).name}:{frame[2]}", file=sys.stderr)
+                kind = line.partition(":")[0].rsplit(".", 1)[-1]
+                if ":" in line and kind in CHILD_ERRORS:
+                    print(f"worker-error {kind}", file=sys.stderr)
         for line in result.stderr.decode("ascii", errors="replace").splitlines():
+            if re.fullmatch(r"worker-observer (docker|arguments|floor|response|unknown)", line):
+                print(line, file=sys.stderr)
             if re.fullmatch(r"worker-frame [a-z_][a-z_0-9]*\.py:[0-9]{1,5}", line):
                 print(line, file=sys.stderr)
         raise RuntimeError(f"{program.name} exited {result.returncode}")

@@ -11,6 +11,10 @@ on:
         type: boolean
         required: false
         default: false
+      repeat_fixed_pair:
+        description: Run five independent samples of each of the two intermittent boundaries
+        type: boolean
+        default: false
       correlation_id:
         description: Optional post-landing verification correlation ID
         required: false
@@ -20,7 +24,7 @@ permissions:
   contents: read
 jobs:
   transition-ledger:
-    if: ${{ !inputs.overlap_only }}
+    if: ${{ !inputs.overlap_only && !inputs.repeat_fixed_pair }}
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -57,11 +61,17 @@ jobs:
         env:
           TRANSITION_FIXTURE_DSN: postgresql://postgres:fixture@localhost/postgres
           TRANSITION_FIXTURE_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
-      - run: psql -c 'CREATE DATABASE serving_fixture'
-        env:
-          PGHOST: localhost
-          PGUSER: postgres
-          PGPASSWORD: fixture
+      - name: Start an isolated PostgreSQL server for the serving installation
+        run: |
+          cid=$(docker run -d -p 127.0.0.1::5432 -e POSTGRES_PASSWORD=fixture -e POSTGRES_DB=serving_fixture -e "POSTGRES_INITDB_ARGS=--auth-local=scram-sha-256 --auth-host=scram-sha-256" postgres:16)
+          port=$(docker port "$cid" 5432/tcp | cut -d: -f2)
+          for i in {1..30}; do
+            if PGPASSWORD=fixture psql -h localhost -p "$port" -U postgres -d serving_fixture -Atc 'select 1' >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          PGPASSWORD=fixture psql -h localhost -p "$port" -U postgres -d serving_fixture -Atc 'select 1'
+          echo "SERVING_FIXTURE_DSN=postgresql://postgres:fixture@localhost:$port/serving_fixture" >> "$GITHUB_ENV"
+          echo "SERVING_CONTAINER=$cid" >> "$GITHUB_ENV"
       - uses: actions/setup-go@v5
         with:
           go-version-file: services/node-agent/go.mod
@@ -77,35 +87,27 @@ jobs:
         run: python tests/run_required_transition.py tests/normal_renewal_package.py tests/five_fleet_image_layout_contract.py tests/five_fleet_runner_contract.py tests/five_fleet_tls_evidence.py tests/five_fleet_bootstrap_contract.py
         env:
           TRANSITION_OPERATING_CHECKOUT: previous-node
-          TRANSITION_FIXTURE_DSN: postgresql://postgres:fixture@localhost/serving_fixture
+          TRANSITION_FIXTURE_DSN: ${{ env.SERVING_FIXTURE_DSN }}
       - run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/previous-inv-node" ./cmd/inv-node
         working-directory: previous-node/services/node-agent
       - run: |
-          sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends age
+          sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends age
           root="/var/lib/sv-serving-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           sudo install -d -m 0700 "$root"
           sudo --preserve-env=PATH,TRANSITION_OLD_BINARY,TRANSITION_FIXTURE_DSN,TRANSITION_FIXTURE_BINARY,TRANSITION_FIXTURE_POSTGRES_CONTAINER,GITHUB_ACTIONS unshare --mount --propagation private "$(command -v python)" tests/run_required_transition.py tests/pg_transition_serving.py --basetemp="$root/pytest"
         env:
-          TRANSITION_FIXTURE_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+          TRANSITION_FIXTURE_POSTGRES_CONTAINER: ${{ env.SERVING_CONTAINER }}
           TRANSITION_OLD_BINARY: ${{ runner.temp }}/previous-inv-node
-          TRANSITION_FIXTURE_DSN: postgresql://postgres:fixture@localhost/serving_fixture
+          TRANSITION_FIXTURE_DSN: ${{ env.SERVING_FIXTURE_DSN }}
           TRANSITION_FIXTURE_BINARY: ${{ runner.temp }}/inv-node
 
   transition-interruption:
-    if: ${{ !inputs.overlap_only }}
+    if: ${{ !inputs.overlap_only && !inputs.repeat_fixed_pair }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         stage: [begin, prepare, stage2, stage3, stage4, commit, enroll1, enroll5, complete]
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_PASSWORD: fixture
-          POSTGRES_INITDB_ARGS: --auth-local=scram-sha-256 --auth-host=scram-sha-256
-        ports: ['5432:5432']
-        options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -126,24 +128,34 @@ jobs:
           TRANSITION_BREAK_STAGE: ${{ matrix.stage }}
           TRANSITION_FIXTURE_BINARY: ${{ runner.temp }}/inv-node
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends age
+          sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends age
           root="/var/lib/sv-serving-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           sudo install -d -m 0700 "$root"
-          export TRANSITION_FIXTURE_POSTGRES_CONTAINER="${{ job.services.postgres.id }}"
           for boundary in before database file; do
+            export TRANSITION_FIXTURE_POSTGRES_CONTAINER="sv-interruption-$boundary"
+            docker run --detach --name "$TRANSITION_FIXTURE_POSTGRES_CONTAINER" \
+              -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD=fixture \
+              -e 'POSTGRES_INITDB_ARGS=--auth-local=scram-sha-256 --auth-host=scram-sha-256' postgres:16
+            trap 'docker rm -fv "$TRANSITION_FIXTURE_POSTGRES_CONTAINER" >/dev/null' EXIT
+            for poll in {1..60}; do
+              if psql -d postgres -Atqc 'SELECT 1' >/dev/null 2>&1; then break; fi
+              sleep 1
+            done
             createdb "fixture_$boundary"
             export TRANSITION_BREAK_BOUNDARY="$boundary" TRANSITION_FIXTURE_DSN="postgresql://postgres:fixture@localhost/fixture_$boundary"
             sudo --preserve-env=PATH,TRANSITION_BREAK_STAGE,TRANSITION_BREAK_BOUNDARY,TRANSITION_FIXTURE_BINARY,TRANSITION_FIXTURE_DSN,TRANSITION_FIXTURE_POSTGRES_CONTAINER,GITHUB_ACTIONS unshare --mount --propagation private "$(command -v python)" tests/run_required_transition.py tests/pg_transition_serving.py --basetemp="$root/$boundary"
+            docker rm -fv "$TRANSITION_FIXTURE_POSTGRES_CONTAINER" >/dev/null
+            trap - EXIT
           done
 
   transition-container:
-    if: ${{ !inputs.overlap_only }}
+    if: ${{ !inputs.overlap_only && !inputs.repeat_fixed_pair }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - run: python3 tests/transition_container.py
   reviewed-node-image:
-    if: ${{ !inputs.overlap_only }}
+    if: ${{ !inputs.overlap_only && !inputs.repeat_fixed_pair }}
     runs-on: ubuntu-latest
     env:
       SOURCE_REVISION: ${{ github.sha }}
@@ -191,7 +203,7 @@ jobs:
           retention-days: 14
 
   image-approval-trust:
-    if: ${{ !inputs.overlap_only }}
+    if: ${{ !inputs.overlap_only && !inputs.repeat_fixed_pair }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -210,8 +222,7 @@ jobs:
     timeout-minutes: 40
     strategy:
       fail-fast: false
-      matrix:
-        boundary: ${{ fromJSON((inputs.overlap_only || github.ref == 'refs/heads/agent/codex/node-overlap-0074') && '["overlap-publication"]' || '["write-before","write-after","stopped","started","db-before","db-after","response-lost","issuer-two-hosts","overlap-publication"]') }}
+      matrix: ${{ fromJSON(inputs.repeat_fixed_pair && '{"boundary":["issuer-two-hosts","write-before"],"sample":[1,2,3,4,5]}' || (inputs.overlap_only || github.ref == 'refs/heads/agent/codex/node-overlap-0074') && '{"boundary":["overlap-publication"]}' || '{"boundary":["write-before","write-after","stopped","started","db-before","db-after","response-lost","issuer-two-hosts","overlap-publication"]}') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -226,8 +237,8 @@ jobs:
           cache-dependency-path: services/node-agent/go.sum
       - name: Prepare isolated package and binaries
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends age
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends age
           python -m pip install . ./services/control-plane pytest
           (cd services/node-agent && CGO_ENABLED=0 go build -o "$RUNNER_TEMP/current-node" ./cmd/inv-node)
           git worktree add --detach "$RUNNER_TEMP/previous" 1efea494f026e932360c35ae811b6423d874a2e7

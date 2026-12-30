@@ -24,9 +24,10 @@ def test_signed_observation_compares_runtime_twice(tmp_path,monkeypatch):
 
     phase=ModuleType("peer_policy_phase")
     phase.strict=json.loads
+    nonces = []
     def verify(proof,cert,scope,*,nonce):
         assert cert == b"synthetic certificate" and scope["nodeId"] == "synthetic"
-        assert nonce == "e"*64
+        nonces.append(nonce)
     phase.verify_floor=verify
     monkeypatch.setitem(sys.modules,"peer_policy_phase",phase)
     cert=tmp_path/"node-cert.pem"
@@ -45,8 +46,9 @@ def test_signed_observation_compares_runtime_twice(tmp_path,monkeypatch):
         assert args[args.index("--tls-key")+1]=="/config/node-key.pem"
         return subprocess.CompletedProcess(args,0,json.dumps(proof).encode())
     monkeypatch.setattr(host.subprocess,"run",exec_node)
-    views.extend([(binding,running)]*2)
+    views.extend([(binding,running)]*4)
     assert host.observe(tmp_path,"e"*64) == proof
+    assert len(nonces) == 2 and nonces[0] != nonces[1] and nonces[1] == "e"*64
     views.extend([(binding,running),(binding,dict(running,started="other"))])
     with pytest.raises(ValueError,match="changed during observation"):
         host.observe(tmp_path,"e"*64)
@@ -54,3 +56,118 @@ def test_signed_observation_compares_runtime_twice(tmp_path,monkeypatch):
     views.append((binding,running))
     with pytest.raises(ValueError,match="fixed floor observation failed"):
         host.observe(tmp_path,"e"*64)
+
+
+@pytest.mark.parametrize("observations, expected_error", [
+    ([b"old", b"new", b"new"], None), ([b"other"], "unexpected journal floor"),
+    ([b"old", b"old"], "did not publish expected floor"),
+])
+def test_restart_waits_only_for_exact_floor_publication(monkeypatch, observations, expected_error):
+    import node_fixed_runtime as runtime
+    values = iter(observations)
+    from node_fixed_files import time
+    clock = iter([0, 0.1, 0.2, 0.3] if expected_error is None else [0.0, 0.1, 2.1])
+    monkeypatch.setattr(runtime, "journal_floor", lambda binding: next(values))
+    monkeypatch.setattr(time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(time, "sleep", lambda duration: None)
+    if expected_error is None:
+        runtime.wait_for_published_floor({}, b"old", b"new")
+    else:
+        with pytest.raises(ValueError, match=expected_error):
+            runtime.wait_for_published_floor({}, b"old", b"new")
+
+
+@pytest.mark.parametrize("boundary", ["before-rename", "after-rename", "unknown", "node-exited"])
+def test_fixed_restart_observes_boundary_without_repeating_actions(monkeypatch, boundary):
+    import node_fixed_runtime as runtime
+    policy = b'{"version":4}'
+    old, new = b"pre-start floor", runtime.expected_floor(policy)
+    binding = {"container": "synthetic"}
+    states = iter(["running", "exited", "exited" if boundary == "node-exited" else "running"])
+    def inspect(root):
+        state = next(states)
+        return binding, {"status":state, "running":state=="running", "restarting":False}
+    monkeypatch.setattr(runtime,"inspect_target",inspect)
+    actions = []
+    monkeypatch.setattr(runtime,"docker_action",lambda action,cid: actions.append((action,cid)))
+    monkeypatch.setattr(runtime,"read",lambda b,n: policy)
+    values = [old]
+    if boundary == "before-rename":
+        values.append(old)
+    if boundary in ("before-rename","after-rename"):
+        values.extend([new,new])
+    if boundary == "unknown":
+        values.append(b"unexpected")
+    def floor(b):
+        return values.pop(0)
+    monkeypatch.setattr(runtime,"journal_floor",floor)
+    if boundary in ("unknown","node-exited"):
+        with pytest.raises(ValueError):
+            runtime.restart("fixture")
+    else:
+        runtime.restart("fixture")
+    assert not values and actions == [("stop","synthetic"),("start","synthetic")]
+
+
+@pytest.mark.parametrize("failure", [FileNotFoundError,PermissionError])
+def test_missing_mount_or_unknown_observer_errors_end_first_start(monkeypatch,failure):
+    import node_fixed_runtime as runtime
+    calls = []
+    def floor(binding):
+        calls.append(binding)
+        raise failure()
+    monkeypatch.setattr(runtime,"journal_floor",floor)
+    with pytest.raises(failure):
+        runtime.wait_for_published_floor({},None,b"expected")
+    assert len(calls)==1
+
+
+def test_first_floor_can_appear_only_after_approved_empty_journal(monkeypatch):
+    import node_fixed_runtime as runtime
+    samples = [runtime.MissingJournalFloor(), b"expected", b"expected"]
+    def floor(binding):
+        item = samples.pop(0)
+        if isinstance(item,Exception):
+            raise item
+        return item
+    monkeypatch.setattr(runtime,"journal_floor",floor)
+    runtime.wait_for_published_floor({},None,b"expected")
+    assert not samples
+    samples.append(runtime.MissingJournalFloor())
+    with pytest.raises(runtime.MissingJournalFloor):
+        runtime.wait_for_published_floor({},b"previous",b"expected")
+
+
+@pytest.mark.parametrize("kind", ["stopped","settled"])
+@pytest.mark.parametrize("phase", ["before-rename","after-rename","changing","missing"])
+def test_checked_credential_sets_need_two_matching_observations(monkeypatch,kind,phase):
+    import node_fixed_runtime as runtime
+    # Stopped and settled reads cannot attach an unexplained change to a restart.
+    versions = {"before-rename":[1,1],"after-rename":[2,2],"changing":[1,2],"missing":[None]}[phase]
+    reads = []
+    def sample():
+        value=versions[len(reads)]
+        reads.append(value)
+        if value is None:
+            raise FileNotFoundError
+        return value
+    if kind == "stopped":
+        def stopped(root,expected):
+            value=sample()
+            return value, {"policy":value}
+        monkeypatch.setattr(runtime,"_stopped_sample",stopped)
+        measure=lambda: runtime.stopped_entries("root","context")
+    else:
+        monkeypatch.setattr(runtime,"NAMES",("policy",))
+        monkeypatch.setattr(runtime,"inspect_target",lambda root: ({},{}))
+        monkeypatch.setattr(runtime,"read",lambda binding,name: sample())
+        measure=lambda: runtime.credential_archive("root")[1]
+    if phase == "changing":
+        with pytest.raises(ValueError,match="two consecutive reads differ"):
+            measure()
+    elif phase == "missing":
+        with pytest.raises(FileNotFoundError):
+            measure()
+    else:
+        assert measure()=={"policy":versions[-1]}
+    assert reads==versions

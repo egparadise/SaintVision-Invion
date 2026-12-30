@@ -13,6 +13,9 @@ def main():
     sys.path[0] = str(target.parent)
     def trace(frame, event, arg):
         if event == "exception":
+            reason = re.fullmatch(r"fixed floor observation failed [(](docker|arguments|floor|response|unknown)[)]", str(arg[1]))
+            if reason:
+                print("worker-observer " + reason[1], file=sys.stderr)
             tb = arg[2]
             while tb:
                 path = Path(tb.tb_frame.f_code.co_filename)

@@ -66,7 +66,7 @@ def check_window(conn, spec):
     # session_user is the actual login, unaffected by SET ROLE. Use the whole cluster:
     # a pooler in another database with the writer identity is also an unresolved path.
     row = conn.execute("SELECT session_user::text, pg_is_in_recovery(), "
-                       "pg_has_role(session_user,'pg_read_all_stats','MEMBER')").fetchone()
+                       "pg_has_role(current_user,'pg_read_all_stats','USAGE')").fetchone()
     require(row and row[0] not in logins and row[1] is False and row[2] is True,
             "independent primary database process visibility required")
     known = conn.execute("SELECT rolname::text FROM pg_roles WHERE rolcanlogin AND rolname::text=ANY(%s)",

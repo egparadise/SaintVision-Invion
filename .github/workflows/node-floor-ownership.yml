@@ -1,0 +1,30 @@
+name: Node floor ownership
+on:
+  push:
+    branches: [agent/codex/node-observer-layout]
+  pull_request:
+    paths:
+      - tools/node_plain_floor.py
+      - tools/node_fixed_host.py
+      - services/node-agent/cmd/inv-node/testdata/fixed_floor_host.py
+      - tests/test_offline_observer_scope.py
+permissions:
+  contents: read
+jobs:
+  packaged-floor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/node-agent/go.mod
+      - run: python -m pip install -r requirements-test.txt
+      - run: python -m pytest --noconftest -q tests/test_offline_observer_scope.py
+      - run: go test -count=1 -v -run '^TestFixedFloorPackagedHost$' ./cmd/inv-node
+        working-directory: services/node-agent

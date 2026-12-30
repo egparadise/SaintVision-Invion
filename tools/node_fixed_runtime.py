@@ -5,9 +5,10 @@ import os
 from pathlib import Path
 import secrets
 import subprocess
+import stat
 
 from node_fixed_backup import signed_document
-from node_fixed_files import NAMES, read, publish, directory
+from node_fixed_files import NAMES, read, publish, directory, PublicationPending, stable_read
 from node_fixed_host import PURPOSE, FIELDS, inspect_target, observe
 from node_signed_layout import PURPOSE as LAYOUT
 from node_transition_approval import TRUST, digest, require, secure, unique
@@ -85,6 +86,50 @@ def docker_action(action,cid):
     require(result.returncode==0,"fixed container action uncertain; inspect and resume")
 
 
+class MissingJournalFloor(FileNotFoundError):
+    """Only the final file inside an already verified journal was absent."""
+
+
+def journal_floor(binding):
+    from node_fixed_files import checked_file
+    with directory(binding, "state") as state:
+        journal = os.open("journal", os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW, dir_fd=state)
+        try:
+            owner = os.fstat(journal)
+            require(owner.st_uid == 1000 and stat.S_IMODE(owner.st_mode) == 0o700, "unsafe serving journal")
+            try:
+                raw, info = checked_file(journal, ".peer-policy")
+            except FileNotFoundError:
+                require(os.path.samestat(owner, os.stat("journal", dir_fd=state, follow_symlinks=False)),
+                        "journal was replaced")
+                raise MissingJournalFloor("journal floor missing") from None
+            require(info.st_uid == 1000 and stat.S_IMODE(info.st_mode) == 0o600, "unsafe serving floor")
+            return raw
+        finally:
+            os.close(journal)
+
+
+def expected_floor(policy):
+    return json.dumps({"Version": json.loads(policy)["version"], "Hash": digest(policy)},
+                      separators=(",", ":")).encode()
+
+
+def wait_for_published_floor(binding, previous, expected):
+    def sample():
+        try:
+            actual = journal_floor(binding)
+        except MissingJournalFloor:
+            if previous is not None:
+                raise
+            raise PublicationPending("initial journal floor not yet published") from None
+        if actual != expected:
+            require(actual == previous, "unexpected journal floor during restart")
+            raise PublicationPending("replacement did not publish expected floor")
+        return actual, actual
+
+    stable_read(sample)
+
+
 def restart(root, *, check=None):
     binding,entry=inspect_target(root)
     require(entry["running"] and not entry["restarting"],"use resume-publication for a stopped target")
@@ -94,15 +139,23 @@ def restart(root, *, check=None):
     checked,stopped=inspect_target(root)
     require(checked==binding and stopped["status"]=="exited" and not stopped["running"],
             "fixed target did not stop")
+    previous = journal_floor(binding)
+    policy = read(binding, "peer-policy.json")
+    expected = expected_floor(policy)
     if check is not None:
         check()
     docker_action("start",binding["container"])
     checked,running=inspect_target(root)
     require(checked==binding and running["running"] and not running["restarting"],
             "fixed target failed to start")
+    wait_for_published_floor(binding, previous, expected)
 
 
 def stopped_entries(root,expected):
+    return stable_read(lambda: _stopped_sample(root, expected), timeout=15)
+
+
+def _stopped_sample(root,expected):
     import stat
     from node_fixed_files import checked_file
     binding,entry=inspect_target(root)
@@ -121,12 +174,15 @@ def stopped_entries(root,expected):
                 values["journal/"+name]=raw
         finally:
             os.close(journal)
-    return values
+    return (binding, entry, values), values
 
 
 def credential_archive(root):
-    binding,_=inspect_target(root)
-    return None,{name:read(binding,name) for name in NAMES}
+    def sample():
+        binding,entry=inspect_target(root)
+        values = {name:read(binding,name) for name in NAMES}
+        return (binding, entry, values), values
+    return None,stable_read(sample, timeout=15)
 from contextlib import contextmanager
 
 @contextmanager

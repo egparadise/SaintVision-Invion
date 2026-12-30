@@ -121,8 +121,12 @@ def admit(request, initial):
     env = dict(os.environ, PGHOST=details["host"], PGPORT=details.get("port","5432"), PGUSER=login,
                PGDATABASE=details["dbname"], PGPASSWORD=password)
     common = ["--guard-key", str(state/"key"), "--inventory", str(state/"relations.json"), "--generation", "1"]
-    cli = [sys.executable, str(ROOT/"tools/node_first_record_command.py")]
+    cli = [sys.executable, str(Path(__file__).with_name("first_record_wal_diagnostics.py"))]
     def execute(action, *args):
+        if action == "baseline":
+            with psycopg.connect(request["database"]["dsn"], autocommit=True) as admin:
+                admin.execute("VACUUM (FREEZE)")
+                admin.execute("CHECKPOINT")
         result = subprocess.run([*cli, action, *common, *map(str, args)], env=env, capture_output=True)
         if result.returncode:
             safe = result.stdout.strip().decode("ascii", "replace")
@@ -130,15 +134,18 @@ def admit(request, initial):
             match = re.fullmatch(r"First-record admission refused \(([A-Za-z_]+)\)\.", safe)
             if not match:
                 raise ValueError("first-record command failed")
+            if match[1] in {"DURING_SCAN_CHANGE", "INTERVENING_WAL"}:
+                from first_record_wal_diagnostics import summarize
+                try:
+                    summarize(request["database"]["dsn"], action, result.stderr)
+                except psycopg.Error:
+                    print("WAL classification unavailable", file=sys.stderr)
             raise FixtureGuardRefusal(action, match[1])
     try:
-        with psycopg.connect(request["database"]["dsn"], autocommit=True) as admin:
-            admin.execute("VACUUM (FREEZE)")
-            admin.execute("CHECKPOINT")
         from node_transition_approval import TRUST
         capture_attempts(state, home, initial, TRUST, execute,
                          lambda: recovery_set(request, create=True, inspection=(login, reader, password)),
-                         3 if details["dbname"].startswith("fixture_") else 1)
+                         3)
     finally:
         with psycopg.connect(request["database"]["dsn"], autocommit=True) as admin:
             admin.execute(sql.SQL("ALTER ROLE {} NOLOGIN PASSWORD NULL").format(ident))
