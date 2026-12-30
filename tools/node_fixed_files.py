@@ -69,10 +69,61 @@ def floor_identity(info):
     return info.st_dev, info.st_ino, info.st_ctime_ns, info.st_size
 
 
+def floor_check(ok, reason):
+    if not ok:
+        print("worker-observer floor-" + reason, file=sys.stderr)
+        raise ValueError("fixed credential changed")
+
+
+def _floor_metadata(info):
+    floor_check(stat.S_ISREG(info.st_mode), "type")
+    floor_check(info.st_uid == 1000, "owner")
+    floor_check(stat.S_IMODE(info.st_mode) == 0o600, "mode")
+    floor_check(0 < info.st_size <= 65536, "length")
+
+
+def _read_floor(fd, name, src, info):
+    # The open descriptor pins the original inode even if Go already unlinked it.
+    _floor_metadata(info)
+    floor_check(info.st_nlink in (0, 1), "links")
+    with os.fdopen(src, "rb", closefd=False) as stream:
+        raw = stream.read(65537)
+    bound = os.stat(name, dir_fd=fd, follow_symlinks=False)
+    after = os.fstat(src)
+    _floor_metadata(after)
+    floor_check(len(raw) == info.st_size == after.st_size, "length")
+    if after.st_nlink == 0:
+        if os.path.samestat(info, bound):
+            # Rename between the name lookup and the closing fstat.
+            bound = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        _floor_metadata(bound)
+        floor_check(bound.st_nlink == 1, "links")
+        floor_check(info.st_dev == bound.st_dev and not os.path.samestat(info, bound), "identity")
+        floor_check(info.st_gid == after.st_gid == bound.st_gid, "owner")
+        if info.st_nlink == 0:
+            floor_check(info.st_ctime_ns == after.st_ctime_ns, "ctime")
+        raise DisplacedFloor(raw, floor_identity(bound))
+    floor_check(info.st_nlink == after.st_nlink == bound.st_nlink == 1, "links")
+    floor_check(os.path.samestat(info, bound), "identity")
+    floor_check(info.st_ctime_ns == bound.st_ctime_ns == after.st_ctime_ns, "ctime")
+    return raw, info
+
+
 def checked_file(fd,name):
-    src=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC,dir_fd=fd)
+    try:
+        src=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC,dir_fd=fd)
+    except OSError:
+        if name == ".peer-policy":
+            print("worker-observer floor-open", file=sys.stderr)
+        raise
     try:
         info=os.fstat(src)
+        if name == ".peer-policy":
+            try:
+                return _read_floor(fd, name, src, info)
+            except FileNotFoundError:
+                # Missing after open is never an empty initial journal.
+                floor_check(False, "missing")
         require(stat.S_ISREG(info.st_mode) and info.st_nlink==1 and 0<info.st_size<=65536
                 and info.st_uid in (0,1000) and not info.st_mode&0o022,"unsafe fixed credential")
         if name=="node-key.pem":
@@ -81,22 +132,10 @@ def checked_file(fd,name):
         with os.fdopen(src,"rb",closefd=False) as stream:
             raw=stream.read(65537)
         bound=os.stat(name,dir_fd=fd,follow_symlinks=False)
-        if name == ".peer-policy":
-            after = os.fstat(src)
-            moved = not os.path.samestat(info, bound)
-            length = len(raw) != info.st_size or after.st_size != info.st_size
-            changed = info.st_ctime_ns != bound.st_ctime_ns or info.st_ctime_ns != after.st_ctime_ns
-            if moved or length or changed:
-                reason = "length" if length else "identity" if moved else "ctime"
-                print("worker-observer floor-" + reason, file=sys.stderr)
-                if (moved and not length and after.st_nlink == 0 and bound.st_dev == info.st_dev
-                        and all(stat.S_ISREG(s.st_mode) and s.st_uid == 1000
-                                and stat.S_IMODE(s.st_mode) == 0o600 for s in (info, after, bound))
-                        and bound.st_nlink == 1 and 0 < bound.st_size <= 65536):
-                    raise DisplacedFloor(raw, floor_identity(bound))
-                raise ValueError("fixed credential changed")
-        require(info.st_dev==bound.st_dev and info.st_ino==bound.st_ino and
-                info.st_ctime_ns==bound.st_ctime_ns and len(raw)==info.st_size,"fixed credential changed")
+        after=os.fstat(src)
+        require(os.path.samestat(info,bound) and after.st_nlink==1 and
+                info.st_ctime_ns==bound.st_ctime_ns==after.st_ctime_ns and
+                len(raw)==info.st_size==after.st_size,"fixed credential changed")
         return raw,info
     finally:
         os.close(src)
