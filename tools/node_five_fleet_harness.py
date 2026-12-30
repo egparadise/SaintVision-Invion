@@ -330,8 +330,11 @@ class Harness:
             state = self.work / "nodes" / slot / "state"
             config.mkdir(parents=True)
             (state / "journal").mkdir(parents=True)
-            state.chmod(0o777)
-            (state / "journal").chmod(0o777)
+            state.chmod(0o755)
+            (state / "journal").chmod(0o700)
+            if os.name == "posix" and os.geteuid() == 0:
+                os.chown(state, 1000, 1000)
+                os.chown(state / "journal", 1000, 1000)
             key = Ed25519PrivateKey.generate()
             node_id = self.node_ids[slot]
             uri = f"spiffe://saintvision.ai/tenant/{self.tenant}/node/{node_id}/epoch/{self.epoch}"
