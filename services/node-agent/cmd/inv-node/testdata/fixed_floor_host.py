@@ -55,14 +55,20 @@ def main(repo, binary, package):
         config = directory(root / "config", 0o755)
         state = directory(config / "state", 0o755, 1000, 1000)
         directory(state / "journal", 0o700, 1000, 1000)
-        approval = directory(config / "transition-approval", 0o750, 0, 1000)
+        from install_node_approval_public import install as install_approval
         installed = directory(config / "transition-layout", 0o750, 0, 1000)
         operator = Ed25519PrivateKey.generate()
-        for dest, mode, gid in ((trust, 0o644, 0), (approval, 0o440, 1000)):
-            pub = operator.public_key()
-            write(dest / "operator.pub", pub.public_bytes(ser.Encoding.PEM, ser.PublicFormat.SubjectPublicKeyInfo), mode, gid=gid)
-            pin = sha256(pub.public_bytes(ser.Encoding.DER, ser.PublicFormat.SubjectPublicKeyInfo)).hexdigest()
-            write(dest / "operator.spki-sha256", pin.encode(), mode, gid=gid)
+        pub = operator.public_key()
+        pem = pub.public_bytes(ser.Encoding.PEM, ser.PublicFormat.SubjectPublicKeyInfo)
+        pin = sha256(pub.public_bytes(ser.Encoding.DER, ser.PublicFormat.SubjectPublicKeyInfo)).hexdigest()
+        write(trust / "operator.pub", pem, 0o644)
+        write(trust / "operator.spki-sha256", (pin + "\n").encode(), 0o644)
+        install_approval(config, pem, pin)
+        approval = config / "transition-approval"
+        for path, mode in ((approval, 0o750), (approval / "operator.pub", 0o440),
+                           (approval / "operator.spki-sha256", 0o440)):
+            info = path.lstat()
+            assert (info.st_uid, info.st_gid, info.st_mode & 0o7777) == (0, 1000, mode)
         now = datetime.now(timezone.utc)
         end = (now + timedelta(hours=1)).isoformat(timespec="seconds")
         tenant, epoch, node = str(uuid4()), str(uuid4()), "nod_" + "0" * 26
@@ -175,6 +181,12 @@ def main(repo, binary, package):
         install(doc)
         for i in range(3):
             observe(f"normal-{i}", True)
+        os.chown(approval, 0, 0)
+        try:
+            observe("replacement-wrong-trust-group", False)
+        finally:
+            os.chown(approval, 0, 1000)
+        observe("replacement-restored-trust-group", True)
         install(doc, corrupt=True)
         observe("altered-signature", False)
         install(doc, generation=2)

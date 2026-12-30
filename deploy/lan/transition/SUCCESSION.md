@@ -451,6 +451,23 @@ stopped interval. The CP commits withdrawal and the terminal link together.
 Re-enrollment requires the vacated slot and a fresh identity, key and certificate.
 Field rollout remains blocked pending the five-device replacement rehearsal.
 
+### Install approval trust before starting a replacement
+
+With the replacement stopped, run the reviewed installer as root. Obtain the
+public key separately and verify its SPKI SHA-256 through an independent channel.
+Copying an old directory can silently change its group.
+
+```sh
+python3 tools/install_node_approval_public.py --config "$NEW_CONFIG" \
+  --public-key "$APPROVAL_PUBLIC_KEY" --confirmed-spki-sha256 "$VERIFIED_SPKI"
+```
+
+The installer publishes `transition-approval` as 0:1000 mode 0750 and both
+`operator.pub` and `operator.spki-sha256` as 0:1000 mode 0440. It refuses an
+existing destination or a mismatched pin. On failure keep the device stopped
+and check the new configuration directory and the approved key. After startup
+require a successful `observe-floor` with a fresh nonce before handover.
+
 ### 교체 장비 첫 기동 중 정책 파일 게시
 
 실행 중인 노드가 새 정책 바닥을 게시할 때에는 저널의 `.peer-policy-<십진수>` 파일 한 개를
