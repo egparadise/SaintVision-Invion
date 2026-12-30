@@ -135,8 +135,14 @@ class NodeObservation:
                     ).fetchone()
                     if outcome and outcome["outcome"] != "linked":
                         logging.getLogger(__name__).warning("Node catalogue link pending: %s", outcome["outcome"])
-            except Exception:
-                logging.getLogger(__name__).warning("Node catalogue link failed; retry on next observation")
+            except Exception as error:
+                code = getattr(error, "sqlstate", None)
+                if not (isinstance(code, str) and len(code) == 5 and code.isascii() and code.isalnum()):
+                    code = "unknown"
+                logging.getLogger(__name__).warning(
+                    "Node catalogue link failed; retry on next observation (%s SQLSTATE=%s)",
+                    type(error).__name__, code,
+                )
         return result
 
     def poll(self, node):
