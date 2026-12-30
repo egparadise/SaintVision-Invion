@@ -2491,16 +2491,6 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
                   </div>
                   <div style={{ fontSize: '11px', color: 'var(--color-text-muted)', marginTop: '4px' }}>Two-Person Rule (모의)</div>
                 </div>
-                {/* Node 6: Deployment Digest (Simulated) */}
-                <div style={{ backgroundColor: 'var(--color-bg-subtle)', border: '1px solid var(--color-border-subtle)', borderRadius: '6px', padding: '12px' }}>
-                  <div style={{ fontSize: '11px', color: 'var(--color-text-muted)', fontWeight: 600 }}>6. DEPLOYMENT DIGEST (모의 시뮬레이션)</div>
-                  <div style={{ fontSize: '12px', color: selectedModel.deploymentDigest ? 'var(--color-brand-primary)' : 'var(--color-text-muted)', fontFamily: 'var(--font-mono, monospace)', marginTop: '6px' }}>
-                    {selectedModel.deploymentDigest ? selectedModel.deploymentDigest.slice(0, 16) + '...' : 'Not deployed'}
-                  </div>
-                  <div style={{ fontSize: '11px', color: selectedModel.deploymentDigest ? 'var(--color-status-degraded)' : 'var(--color-text-muted)', marginTop: '4px' }}>
-                    {selectedModel.deploymentDigest ? '모의 배포 완료 (백엔드 digest 고정과 무관 · 실 환경 미배포)' : 'Pending Gate'}
-                  </div>
-                </div>
               </div>
             </div>
           )}

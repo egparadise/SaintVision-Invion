@@ -649,7 +649,48 @@ def test_three_account_model_deployment_approval_and_idempotent_record_in_postgr
     browser_errors = []
 
     with running_business_server(a.e, tmp_path, a.jwt, allowed_origins=origins, with_workspace_storage=False) as server:
-        # 1. Account 1 (requester, canRequest=true, canApprove=false): requests deployment approval.
+        # A requester with voting rights must still be unable to vote on their own request.
+        with psycopg.connect(a.e.owner) as conn:
+            conn.execute(
+                "UPDATE public.project_members SET role_code='owner' WHERE tenant_id=%s AND project_id=%s "
+                "AND user_id=(SELECT user_id FROM public.users WHERE tenant_id=%s AND external_subject=%s)",
+                (a.e.tenant, a.e.project, a.e.tenant, a.jwt.subject('requester')),
+            )
+            conn.execute(
+                "UPDATE inv.project_grants SET can_approve=true WHERE tenant_id=%s AND project_id=%s AND subject_id=%s",
+                (a.e.tenant, a.e.project, a.jwt.subject('requester')),
+            )
+
+        def reopen(config, origin, requester, offset):
+            import re
+            tab = page.context.browser.new_page(viewport={'width': 1600, 'height': 1000})
+            try:
+                tab.add_init_script('window.__SAINTVISION_CONFIG__ = ' + json.dumps(config))
+                tab.goto(origin + '/studio')
+                with tab.expect_response(lambda r: r.url.endswith('/v1/projects')):
+                    tab.get_by_role('button', name='조직 계정으로 로그인').click()
+                tab.evaluate('offset => { const now = Date.now; Date.now = () => now() + offset }', offset)
+                tab.get_by_test_id('header-tab-mlops').click()
+                tab.get_by_test_id('tab-deploy').click()
+                tab.get_by_test_id('input-model-id').fill(model_id)
+                tab.get_by_test_id('input-version').fill('1.0.0')
+                tab.get_by_test_id('input-deploy-approval-id').fill(approval_id)
+                with tab.expect_response(lambda r: r.url.endswith('/deployment-approvals/' + approval_id)
+                                         and r.request.method == 'GET') as loaded:
+                    tab.get_by_test_id('btn-load-deployment-approval').click()
+                assert loaded.value.status == 200
+                state = loaded.value.json()
+                assert state['isRequester'] is requester and state['hasVoted'] is (not requester)
+                assert 'requester' not in state and state['serverTime'] and 0 < state['remainingMs'] <= 300000
+                notice = 'requester-self' if requester else 'voted'
+                expect(tab.get_by_test_id(f'deploy-approval-{notice}-notice')).to_be_visible()
+                expect(tab.get_by_test_id('btn-vote-deployment-approval')).to_have_count(0)
+                expect(tab.get_by_test_id('deploy-approval-remaining-time')).to_have_text(
+                    re.compile(r'^(?:[0-4]분 |5분 0+초).*유효 5분'))
+            finally:
+                tab.context.close()
+
+        # 1. Account 1 requests deployment approval.
         #    Must NOT see mock gate deploy button, and must NOT see approve button for their own request.
         with synthetic_idp_for(a.jwt, origins[0], actor='requester') as (config0, _obs0), \
              prod_bundle_page(server.base_url, ports[0], entry='/studio', config=config0) as (page, _proxy0):
@@ -683,6 +724,7 @@ def test_three_account_model_deployment_approval_and_idempotent_record_in_postgr
             expect(page.get_by_test_id('deploy-approval-requester-self-notice')).to_be_visible()
             expect(page.get_by_test_id('btn-vote-deployment-approval')).to_have_count(0)
             expect(page.get_by_test_id('btn-record-deployment')).to_be_disabled()
+            reopen(config0, origins[0], True, 600000)
 
         # 2. Account 2 (alice, Approver 1, canApprove=true): opens request by ID and casts vote 1/2.
         with synthetic_idp_for(a.jwt, origins[1], actor='alice') as (config1, _obs1), \
@@ -713,6 +755,7 @@ def test_three_account_model_deployment_approval_and_idempotent_record_in_postgr
             assert vote1.value.json()['voteCount'] == 1
             expect(page.get_by_test_id('deploy-approval-vote-count')).to_contain_text('1 / 2')
             expect(page.get_by_test_id('btn-record-deployment')).to_be_disabled()
+            reopen(config1, origins[1], False, -600000)
 
         # 3. Account 3 (bob, Approver 2, canApprove=true): opens request, casts vote 2/2, then records
         #    deployment with simulated 502 response loss -> retry sends SAME Idempotency-Key -> 1 row in PG!
@@ -730,6 +773,7 @@ def test_three_account_model_deployment_approval_and_idempotent_record_in_postgr
             page.get_by_test_id('input-version').fill('1.0.0')
             page.get_by_test_id('input-deploy-approval-id').fill(approval_id)
 
+            page.evaluate('() => { const now = Date.now; Date.now = () => now() + 600000 }')
             with page.expect_response(
                 lambda r: r.url.endswith(f'/deployment-approvals/{approval_id}') and r.request.method == 'GET'
             ) as load2:

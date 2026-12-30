@@ -707,6 +707,10 @@ describe('Final Release UI Gaps (Deliverables 1, 2, 3)', () => {
           approvalId,
           recoveryEpoch: '00000000-0000-0000-0000-000000000099',
           expiresAt: futureExpiry,
+          serverTime: new Date(Date.parse(futureExpiry) - 299000).toISOString(),
+          remainingMs: 299000,
+          isRequester: url.endsWith('/deployment-approvals') && method === 'POST',
+          hasVoted: url.endsWith('/votes') && method === 'POST',
           approvalDigest,
           voteCount,
         });

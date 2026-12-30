@@ -57,22 +57,8 @@ export interface ModelDeploymentApprovalRequestInput {
   contentSha256: string;
 }
 
-export interface ModelDeploymentApprovalResponse {
-  purpose: 'model-deployment-v1';
-  tenantId: string;
-  projectId: string;
-  modelId: string;
-  modelVersionId: string;
-  version: string;
-  contentSha256: string;
-  environment: ModelDeploymentEnvironment;
-  approvalId: string;
-  recoveryEpoch: string;
-  expiresAt: string;
-  approvalDigest: string;
-  voteCount: number;
-  requester?: string;
-}
+export type { ModelDeploymentApprovalResponse } from '@/contracts/model-deployment-approval-response';
+import type { ModelDeploymentApprovalResponse } from '@/contracts/model-deployment-approval-response';
 
 import { isValidIsoDateTime } from '@/shared/utils/dateTime';
 export { isValidIsoDateTime };
@@ -764,7 +750,7 @@ const MODEL_DEPLOYMENT_APPROVAL_KEYS = new Set([
   'expiresAt',
   'approvalDigest',
   'voteCount',
-  'requester',
+  'isRequester', 'hasVoted', 'serverTime', 'remainingMs',
 ]);
 
 export function isModelDeploymentApprovalResponse(
@@ -805,7 +791,10 @@ export function isModelDeploymentApprovalResponse(
   ) {
     return false;
   }
-  if (r.requester !== undefined && typeof r.requester !== 'string') return false;
+  if (typeof r.isRequester !== 'boolean' || typeof r.hasVoted !== 'boolean' ||
+      (r.isRequester && r.hasVoted) || !isValidIsoDateTime(r.serverTime) ||
+      typeof r.remainingMs !== 'number' || !Number.isInteger(r.remainingMs) ||
+      r.remainingMs < 0 || r.remainingMs > 300000) return false;
   return true;
 }
 

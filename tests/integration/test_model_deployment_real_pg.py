@@ -710,7 +710,12 @@ def test_purpose_self_vote_and_exact_scope(deployable, app_engine, owner_engine)
     vote_url = f"{d['path']}/{aid}/votes"
     body = {"approvalDigest": proposal["approvalDigest"]}
     assert requester.post(vote_url, json=body, headers={"Idempotency-Key": "self"}).status_code == 403
-    assert voter.post(vote_url, json=body, headers={"Idempotency-Key": "vote-1"}).json()["voteCount"] == 1
+    replay = voter.post(vote_url, json=body, headers={"Idempotency-Key": "vote-1"}).json()
+    assert replay["voteCount"] == 2 and replay["approvalId"] == aid
+    assert replay["hasVoted"] and not replay["isRequester"]
+    assert replay["remainingMs"] <= proposal["remainingMs"] and "requester" not in replay
+    own = requester.get(f"{d['path']}/{aid}").json()
+    assert own["isRequester"] and not own["hasVoted"] and own["voteCount"] == 2
     assert voter.post(vote_url, json=body, headers={"Idempotency-Key": "repeat"}).status_code == 409
     assert _deploy(voter, d, approval_id=d["execution_approval"], key="run").status_code == 409
     assert _deploy(voter, d, approval_id=aid, key="pilot", environment="pilot").status_code == 409

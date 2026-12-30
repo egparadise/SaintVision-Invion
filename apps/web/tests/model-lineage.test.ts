@@ -240,8 +240,8 @@ describe('S10-FE: Model Lineage, Multi-Provider Conformance & Gated Deployment (
 
       // Strict Invariant 2: Deployed model MUST NEVER claim "Production Live"
       expect(container.textContent).not.toContain('Production Live');
-      expect(container.textContent).toContain('모의 배포 완료 (백엔드 digest 고정과 무관 · 실 환경 미배포)');
-      expect(container.textContent).toContain('6. DEPLOYMENT DIGEST (모의 시뮬레이션)');
+      expect(container.textContent).not.toContain('모의 배포 완료 (백엔드 digest 고정과 무관 · 실 환경 미배포)');
+      expect(container.textContent).not.toContain('6. DEPLOYMENT DIGEST (모의 시뮬레이션)');
 
       // Strict Invariant 3: Reverse query prompt mentions dataset hash
       expect(container.textContent).toContain('데이터셋 해시(dset_sha256...)로 역추적');

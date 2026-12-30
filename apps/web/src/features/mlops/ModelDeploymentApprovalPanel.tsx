@@ -23,25 +23,19 @@ export interface ModelDeploymentApprovalPanelProps {
   onAnnounce?: (message: string) => void;
 }
 
-function formatRemainingTime(expiresAtIso: string, nowMs: number): {
+function formatRemainingTime(approval: ModelDeploymentApprovalResponse, elapsedMs: number): {
   expired: boolean;
   remainingSeconds: number;
   label: string;
 } {
-  const expiresMs = Date.parse(expiresAtIso);
-  if (Number.isNaN(expiresMs)) {
-    return {
-      expired: true,
-      remainingSeconds: 0,
-      label: '만료 시각 해석 불가',
-    };
-  }
-  const diffSec = Math.max(0, Math.floor((expiresMs - nowMs) / 1000));
+  const { expiresAt: expiresAtIso, serverTime, remainingMs } = approval;
+  const windowMs = Math.min(remainingMs, Date.parse(expiresAtIso) - Date.parse(serverTime));
+  const diffSec = Math.max(0, Math.ceil((windowMs - elapsedMs) / 1000));
   if (diffSec <= 0) {
     return {
       expired: true,
       remainingSeconds: 0,
-      label: '만료됨 (0분 00초 남음 — 새 배포 승인을 요청하세요)',
+      label: '예상 남은 시간 0초 · 서버에서 유효 여부를 확인하세요',
     };
   }
   const mins = Math.floor(diffSec / 60);
@@ -69,8 +63,6 @@ export const ModelDeploymentApprovalPanel: React.FC<ModelDeploymentApprovalPanel
   const [approvalIdInput, setApprovalIdInput] = useState('');
 
   const [activeApproval, setActiveApproval] = useState<ModelDeploymentApprovalResponse | null>(null);
-  const [requestedByMeIds, setRequestedByMeIds] = useState<Set<string>>(() => new Set());
-  const [votedByMeIds, setVotedByMeIds] = useState<Set<string>>(() => new Set());
 
   const [requestLoading, setRequestLoading] = useState(false);
   const [loadLoading, setLoadLoading] = useState(false);
@@ -79,7 +71,7 @@ export const ModelDeploymentApprovalPanel: React.FC<ModelDeploymentApprovalPanel
 
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
-  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [elapsedMs, setElapsedMs] = useState(0);
 
   const [requestKey, setRequestKey] = useState<string>(() => generateIdempotencyKey('dpa'));
   const [voteKey, setVoteKey] = useState<string>(() => generateIdempotencyKey('dpv'));
@@ -111,17 +103,9 @@ export const ModelDeploymentApprovalPanel: React.FC<ModelDeploymentApprovalPanel
   }, [trimmedProject, trimmedModel, trimmedVersion, currentUserId]);
 
   useEffect(() => {
-    setRequestedByMeIds(new Set());
-    setVotedByMeIds(new Set());
-  }, [currentUserId, trimmedProject]);
-
-  // Tick remaining time once per second while an approval is displayed
-  useEffect(() => {
     if (!activeApproval) return;
-    setNowMs(Date.now());
-    const timer = setInterval(() => {
-      setNowMs(Date.now());
-    }, 1000);
+    const start = performance.now();
+    const timer = setInterval(() => setElapsedMs(performance.now() - start), 1000);
     return () => clearInterval(timer);
   }, [activeApproval]);
 
@@ -133,15 +117,11 @@ export const ModelDeploymentApprovalPanel: React.FC<ModelDeploymentApprovalPanel
 
   const remaining = useMemo(() => {
     if (!activeApproval) return null;
-    return formatRemainingTime(activeApproval.expiresAt, nowMs);
-  }, [activeApproval, nowMs]);
+    return formatRemainingTime(activeApproval, elapsedMs);
+  }, [activeApproval, elapsedMs]);
 
-  const isCurrentUserRequester = Boolean(
-    activeApproval &&
-      (requestedByMeIds.has(activeApproval.approvalId) ||
-        (activeApproval.requester && currentUserId && activeApproval.requester === currentUserId))
-  );
-  const hasCurrentUserVoted = Boolean(activeApproval && votedByMeIds.has(activeApproval.approvalId));
+  const isCurrentUserRequester = activeApproval?.isRequester === true;
+  const hasCurrentUserVoted = activeApproval?.hasVoted === true;
 
   const targetMatchesApproval = Boolean(
     activeApproval &&
@@ -157,9 +137,7 @@ export const ModelDeploymentApprovalPanel: React.FC<ModelDeploymentApprovalPanel
       canApprove &&
       !isCurrentUserRequester &&
       !hasCurrentUserVoted &&
-      activeApproval.voteCount < 2 &&
-      remaining &&
-      !remaining.expired
+      activeApproval.voteCount < 2
   );
 
   const canRecordDeployment = Boolean(
@@ -167,8 +145,6 @@ export const ModelDeploymentApprovalPanel: React.FC<ModelDeploymentApprovalPanel
       targetMatchesApproval &&
       canApprove &&
       activeApproval.voteCount >= 2 &&
-      remaining &&
-      !remaining.expired &&
       !recordLoading
   );
 
@@ -227,12 +203,7 @@ export const ModelDeploymentApprovalPanel: React.FC<ModelDeploymentApprovalPanel
       if (generationRef.current !== gen || ctrl.signal.aborted) return;
       setActiveApproval(res);
       setApprovalIdInput(res.approvalId);
-      setRequestedByMeIds((prev) => {
-        const next = new Set(prev);
-        next.add(res.approvalId);
-        return next;
-      });
-      setNowMs(Date.now());
+      setElapsedMs(0);
       setRequestKey(generateIdempotencyKey('dpa'));
       const msg = `배포 승인 요청 생성 완료 (${res.approvalId}). 요청자는 직접 승인할 수 없으며 다른 승인자 2명에게 승인 번호를 전달하세요.`;
       setStatusMessage(msg);
@@ -283,7 +254,7 @@ export const ModelDeploymentApprovalPanel: React.FC<ModelDeploymentApprovalPanel
       if (generationRef.current !== gen || ctrl.signal.aborted) return;
       setActiveApproval(res);
       setEnvironment(res.environment);
-      setNowMs(Date.now());
+      setElapsedMs(0);
       setVoteKey(generateIdempotencyKey('dpv'));
       setRecordKey(generateIdempotencyKey('dpl'));
       const msg = `승인 요청 [${res.approvalId}] 조회 완료 — 현재 모인 표 ${res.voteCount} / 2.`;
@@ -307,12 +278,8 @@ export const ModelDeploymentApprovalPanel: React.FC<ModelDeploymentApprovalPanel
       setErrorMessage('먼저 승인 번호로 요청을 열어 검토하세요.');
       return;
     }
-    if (!canApprove || isCurrentUserRequester) {
+    if (!canApprove || isCurrentUserRequester || hasCurrentUserVoted) {
       setErrorMessage('요청자 본인이거나 승인 권한(canApprove)이 없어 투표할 수 없습니다.');
-      return;
-    }
-    if (remaining?.expired) {
-      setErrorMessage('승인 유효 시간(5분)이 만료되었습니다. 새 배포 승인을 요청하세요.');
       return;
     }
 
@@ -333,12 +300,7 @@ export const ModelDeploymentApprovalPanel: React.FC<ModelDeploymentApprovalPanel
       );
       if (generationRef.current !== gen || ctrl.signal.aborted) return;
       setActiveApproval(res);
-      setNowMs(Date.now());
-      setVotedByMeIds((prev) => {
-        const next = new Set(prev);
-        next.add(res.approvalId);
-        return next;
-      });
+      setElapsedMs(0);
       setVoteKey(generateIdempotencyKey('dpv'));
       const msg =
         res.voteCount >= 2
@@ -371,10 +333,6 @@ export const ModelDeploymentApprovalPanel: React.FC<ModelDeploymentApprovalPanel
     }
     if (activeApproval.voteCount < 2) {
       setErrorMessage(`서로 다른 승인자 2명의 표가 필요합니다. (현재 모인 표: ${activeApproval.voteCount} / 2)`);
-      return;
-    }
-    if (remaining?.expired) {
-      setErrorMessage('승인 유효 시간(5분)이 만료되어 배포를 기록할 수 없습니다. 새 배포 승인을 요청하세요.');
       return;
     }
 
