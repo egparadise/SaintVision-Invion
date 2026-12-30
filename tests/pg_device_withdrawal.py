@@ -90,6 +90,8 @@ def test_committed_chain_and_unknown_work():
         resource="res_"+"1"*26
         lease="lse_"+"1"*26
         setup.execute("INSERT INTO inv.projects VALUES(%s,%s)",(tenant,project))
+        setup.execute("INSERT INTO inv.project_nodes(tenant_id,project_id,node_id) VALUES(%s,%s,%s)",
+                      (tenant,project,fleet["node2"]))
         setup.execute("INSERT INTO inv.runs(tenant_id,project_id,run_id) VALUES(%s,%s,%s)",(tenant,project,run))
         setup.execute("INSERT INTO inv.resources VALUES(%s,%s,%s,'cpu',2,2)",(tenant,resource,fleet["node2"]))
         setup.execute("""INSERT INTO inv.resource_leases(tenant_id,project_id,run_id,resource_id,lease_id,amount,expires_at,recovery_epoch)
@@ -201,6 +203,11 @@ def test_committed_chain_and_unknown_work():
             receipt.read_chain(db, tenant=tenant, epoch=epoch,
                                original_commit_sha256=checkpoint["batchSha256"])
         assert db.execute("SELECT state FROM inv.runs WHERE run_id=%s",(run,)).fetchone()==("failed",)
+        removed_project_link=db.execute("SELECT enabled FROM inv.project_nodes WHERE project_id=%s AND node_id=%s",
+                                        (project,node)).fetchone()[0]
+        failure_events=db.execute("SELECT count(*) FROM inv.outbox WHERE run_id=%s AND event_type='inv.run.state_changed' AND payload->>'state'='failed'",
+                                  (run,)).fetchone()[0]
+        assert (removed_project_link,failure_events)==(False,1)
         assert db.execute("SELECT stop_receipt,released_at IS NOT NULL FROM inv.resource_leases WHERE lease_id=%s",(lease,)).fetchone()==(None,True)
         assert db.execute("SELECT envelope->>'reason' FROM inv.evidence WHERE run_id=%s",(run,)).fetchone()==("device_withdrawn_outcome_unknown",)
         db.commit()
