@@ -26,7 +26,8 @@ def run_matrix_case(adapter, pilot, run, doc, tmp, state_dir, trust, bundle, rec
     # One partly installed fleet: one peer still has the old files when the
     # other two already have their new TLS config. Its replacement claim must
     # follow the pre-install branch, not the installed-node receipt branch.
-    old_slot = "node4" if target=="prepare" and boundary=="before" else None
+    new_batch = target=="stage3" and boundary=="database"
+    old_slot = "node4" if new_batch or (target=="prepare" and boundary=="before") else None
     if old_slot:
         identity=doc["nodes"][old_slot]["id"]
         baseline=adapter.inventory(state_dir,pilot.load(state_dir))
@@ -96,6 +97,26 @@ def run_matrix_case(adapter, pilot, run, doc, tmp, state_dir, trust, bundle, rec
             with psycopg.connect(dsn) as conn:
                 successor["succession"] = checkpoint(conn,doc,doc["operation"],state,
                                                       adapter.inventory(state_dir,state),trust/"device-views")
+            if new_batch:
+                from node_transition_pack import pack
+                import time
+                deadline=datetime.fromisoformat(json.loads((bundle/"batch.json").read_bytes())["overlapExpiresAt"])
+                time.sleep(max(0,(deadline-datetime.now(timezone.utc)).total_seconds()+0.1))
+                sign(successor)
+                with pytest.raises(ValueError,match="policy lifetime"):
+                    run("supersede")
+                draft=tmp/"replacement-draft"
+                draft.write_bytes(pilot._canonical_json(successor))
+                replacement=tmp/"replacement-batch"
+                pack(state_dir,tmp/"approved-public-material",draft,replacement)
+                successor=json.loads((replacement/"unsigned-approval.json").read_bytes())
+                for slot,row in doc["nodes"].items():
+                    old_mount=str(bundle/"nodes"/row["id"])+":/proposal:ro"
+                    commands[slot][commands[slot].index(old_mount)]=str(replacement/"nodes"/row["id"])+":/proposal:ro"
+                bundle=replacement
+                old_run=run
+                def run(action,**kwargs):
+                    return old_run(action,bundle_override=replacement,**kwargs)
             sign(successor)
             drift = tmp/"active-node2"/"peer-policy.json"
             saved = drift.read_bytes()
@@ -114,6 +135,9 @@ def run_matrix_case(adapter, pilot, run, doc, tmp, state_dir, trust, bundle, rec
                 patch.setattr(adapter,"read_approval",read_approval)
                 with pytest.raises(ValueError,match="matching"): run("prepare")
             sign(successor)
+            if new_batch:
+                run("adopt-batch")
+                run("adopt-batch")
         else:
             assert target=="begin" and boundary=="before"
             # No previous operation was established. Fresh ordinary approval.
@@ -133,7 +157,7 @@ def run_matrix_case(adapter, pilot, run, doc, tmp, state_dir, trust, bundle, rec
                 for name,source in (("ca.pem","ca.pem"),("node-cert.pem","node-cert.pem"),("peer-policy.json","peer-policy-final.json")):
                     (active/name).write_bytes((deployment/source).read_bytes())
             receipts[slot].write_bytes(subprocess.check_output(commands[slot]+["--transition-receipt","/proposal"]))
-        restart=index
+        restart=index+1 if new_batch else index
         if action=="begin" and prev:
             restart+=1
         for _,next_action,next_options in steps[restart:]:

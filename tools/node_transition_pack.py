@@ -1,4 +1,4 @@
-﻿"""Assemble a public batch and unsigned approval draft on a private operator host.
+"""Assemble a public batch and unsigned approval draft on a private operator host.
 
 Input draft uses the detached approval fields. Each input node contains the
 measured before/version/floor and approved after pin/nextPolicy. ca.pem,
@@ -22,12 +22,15 @@ def pack(state_dir,material,draft,out):
     state=pilot.load(state_dir)
     doc=json.loads(draft.read_bytes())
     nodes={n["nodeId"]:n for n in pilot.active_configured_nodes(state)}
+    if "succession" in doc:
+        for item in doc["enrollments"].values():
+            nodes.pop(item["id"],None)
     require({r["id"] for r in doc["nodes"].values()}==set(nodes) and len(nodes)==3,"rotation set differs")
     require(not out.exists() and not out.is_symlink(),"output already exists")
     require((state["tenantId"],state["epoch"])==(doc["tenant"],doc["epoch"]),"scope differs")
     chain=(material/"ca.pem").read_bytes()
     control=(material/"control-cert.pem").read_bytes()
-    require(digest(chain)==doc["newChain"] and digest((state_dir/"ca.pem").read_bytes())==doc["oldChain"],
+    require(digest(chain)==doc["newChain"] and digest((state_dir/"ca.pem").read_bytes()) in ({doc["oldChain"],doc["newChain"]} if "succession" in doc else {doc["oldChain"]}),
             "authority input differs")
     require(pilot.fingerprint(x509.load_pem_x509_certificate(control))==doc["newControl"],"control pin differs")
     leaves={nid:(material/(nid+".pem")).read_bytes() for nid in nodes}

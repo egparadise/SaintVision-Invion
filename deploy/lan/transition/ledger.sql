@@ -4,6 +4,7 @@ REVOKE ALL ON SCHEMA sv_transition FROM PUBLIC;
 CREATE TABLE sv_transition.operations (
     operation uuid PRIMARY KEY,
     scope text NOT NULL,
+    batch text NOT NULL CHECK (batch ~ '^[0-9a-f]{64}$'),
     plan_digest text NOT NULL,
     predecessor uuid UNIQUE REFERENCES sv_transition.operations(operation),
     digest text NOT NULL CHECK (digest ~ '^[0-9a-f]{64}$'),

@@ -1,4 +1,4 @@
-﻿"""Bind a complete public rotation bundle to the independent operator approval."""
+"""Bind a complete public rotation bundle to the independent operator approval."""
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -32,6 +32,9 @@ def check_material(doc, batch_raw, batch, bundles, old_pem, signer, operator_pin
             (doc["batch"],doc["tenant"],doc["epoch"],doc["oldChain"],doc["newChain"],
              doc["oldControl"],doc["newControl"]), "batch differs from approved transition")
     require({r["id"] for r in doc["nodes"].values()} == set(bundles), "batch node set")
+    start=datetime.fromisoformat(batch["createdAt"].replace("Z","+00:00"))
+    end=datetime.fromisoformat(batch["overlapExpiresAt"].replace("Z","+00:00"))
+    require(start<=now and timedelta(0)<end-start<=timedelta(hours=4),"batch overlap window")
     old_chain = x509.load_pem_x509_certificates(old_pem)
     require(any(c.not_valid_after_utc <= now for c in old_chain), "old authority still valid")
     old_keys = {spki(c.public_key()) for c in old_chain}

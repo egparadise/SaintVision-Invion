@@ -273,6 +273,40 @@ def execute(args):
                         require(current==old or (args.action=="commit" and current==material[name]),
                                 "local credential changed after preparation")
             shared = dict(state=args.state,bundle=bundle)
+            if args.action=="adopt-batch":
+                bound = doc["succession"]["checkpoint"]
+                require(doc["batch"]!=bound["batch"],"replacement batch required")
+                with transition_lock(args.state/"leaf-rotation.lock",operation_id=doc["operation"]):
+                    journal = pilot._load_batch_journal(args.state)
+                    if journal and journal["batchDigest"]==doc["batch"]:
+                        pilot._assert_batch_journal(journal,manifest_raw=batch_raw,manifest=batch,bundle=bundle)
+                    from node_transition_succession import file_pin
+                    require((journal and journal["batchDigest"]==doc["batch"]) or file_pin(files["journal"])==bound["publicFiles"]["journal"],
+                            "prior batch journal changed")
+                    staged=[]
+                    for role,row in doc["nodes"].items():
+                        nid=row["id"]
+                        node=pilot.node_by_id(state,nid)
+                        current=pilot._channel_row(conn,state,node,lock=True)
+                        require([current[0],current[1],current[4],current[3],doc["epoch"]]
+                                ==bound["devices"][role]["channel"],"channel changed since succession")
+                        if (current[0],current[1])==(row["nextVersion"],row["after"]):
+                            source=bundle/"nodes"/nid
+                            client=pilot.NodeTLSClient(ca_file=source/"ca.pem",certificate_file=source/"control-cert.pem",
+                                                       key_file=args.state/"control-key.pem",timeout=5)
+                            verify_peer(client,doc,nid,current[0],current[4],current[1])
+                            staged.append(nid)
+                        else:
+                            require((current[0],current[1])==(row["version"],row["before"]),"unexpected channel")
+                    status="staged" if len(staged)==3 else "staging" if staged else "prepared"
+                    if phase=="switched":
+                        require(len(staged)==3,"switched channels differ")
+                        status="switched"
+                    pilot._write_batch_journal(args.state,manifest_raw=batch_raw,manifest=batch,bundle=bundle,
+                                               phase=status,staged=staged)
+                if status=="staged":
+                    conn.execute("UPDATE sv_transition.operations SET phase='staged' WHERE operation=%s",(doc["operation"],))
+                return
             if args.action=="prepare":
                 require(phase=="prepared","preparation phase closed")
                 with transition_lock(args.state/"leaf-rotation.lock",operation_id=doc["operation"]):
@@ -349,7 +383,7 @@ def execute(args):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action",choices=["checkpoint","supersede","begin","prepare","stage","commit","enroll","complete"])
+    parser.add_argument("action",choices=["checkpoint","supersede","adopt-batch","begin","prepare","stage","commit","enroll","complete"])
     for name in ("state","bundle","approval","signature"):
         parser.add_argument("--"+name,type=Path,required=True)
     for name in ("node-receipt","csr","leaf","output"):

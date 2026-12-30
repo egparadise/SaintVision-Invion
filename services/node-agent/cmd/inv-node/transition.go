@@ -9,7 +9,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
-	"fmt"
+
 	"io"
 	"os"
 	"path/filepath"
@@ -200,16 +200,32 @@ func verifyNodeTransition(root, role, id, tenant, epoch, journal, oldCA, oldLeaf
 	if err = os.MkdirAll(journal, 0700); err != nil {
 		return err
 	}
-	claim, err := os.OpenFile(filepath.Join(journal, "transition-"+intent.Operation), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	tmp, err := os.CreateTemp(journal, ".claim-")
 	if err != nil {
 		return err
 	}
-	defer claim.Close()
-	if _, err = fmt.Fprintln(claim, hashBytes(vals[0])); err != nil {
+	defer os.Remove(tmp.Name())
+	wanted := hashBytes(vals[0]) + "\n"
+	_, err = tmp.WriteString(wanted)
+	if err == nil {
+		err = tmp.Sync()
+	}
+	closeErr := tmp.Close()
+	if err != nil {
 		return err
 	}
-	if err = claim.Sync(); err != nil {
-		return err
+	if closeErr != nil {
+		return closeErr
+	}
+	target := filepath.Join(journal, "transition-"+intent.Operation)
+	if err = os.Link(tmp.Name(), target); err != nil {
+		if !os.IsExist(err) {
+			return err
+		}
+		actual, readErr := os.ReadFile(target)
+		if readErr != nil || string(actual) != wanted {
+			return errors.New("conflicting node claim")
+		}
 	}
 	dir, err := os.Open(journal)
 	if err != nil {

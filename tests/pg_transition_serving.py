@@ -184,7 +184,17 @@ def test_serving_transition(tmp_path,monkeypatch,request):
     draft=tmp_path/"draft"
     draft.write_bytes(rawjson(doc))
     bundle=tmp_path/"assembled"
-    pack(state_path,material,draft,bundle)
+    if os.getenv("TRANSITION_BREAK_STAGE")=="stage3" and os.getenv("TRANSITION_BREAK_BOUNDARY")=="database":
+        import node_transition_pack
+        class EarlyPreparation(datetime):
+            @classmethod
+            def now(cls,tz):
+                return datetime.now(tz)-timedelta(hours=4)+timedelta(seconds=45)
+        with monkeypatch.context() as patch:
+            patch.setattr(node_transition_pack,"datetime",EarlyPreparation)
+            pack(state_path,material,draft,bundle)
+    else:
+        pack(state_path,material,draft,bundle)
     doc=json.loads((bundle/"unsigned-approval.json").read_bytes())
     approval=tmp_path/"approval"
     signature=tmp_path/"signature"
@@ -204,7 +214,7 @@ def test_serving_transition(tmp_path,monkeypatch,request):
                  "--tls-key","/config/node-key.pem","--peer-policy","/config/peer-policy.json"]
         commands[role]=command
         subprocess.run(command+["--verify-transition","/proposal"],check=True)
-        assert subprocess.run(command+["--verify-transition","/proposal"],capture_output=True).returncode!=0
+        subprocess.run(command+["--verify-transition","/proposal"],check=True)  # exact claim replay
         for dest,src in (("ca.pem","ca.pem"),("node-cert.pem","node-cert.pem"),("peer-policy.json","peer-policy-final.json")):
             shutil.copyfile(deployment/src,active/dest)
         receipt=tmp_path/(role+".receipt")
@@ -213,8 +223,8 @@ def test_serving_transition(tmp_path,monkeypatch,request):
     # Only filesystem ownership is injected. Signature, material, CAS, receipts and DB access are real.
     monkeypatch.setattr(adapter,"secure",lambda path:path)
     monkeypatch.setattr(adapter,"TRUST",trust)
-    def run(action,**options):
-        adapter.execute(SimpleNamespace(state=state_path,bundle=bundle,approval=approval,signature=signature,
+    def run(action,bundle_override=None,**options):
+        adapter.execute(SimpleNamespace(state=state_path,bundle=bundle_override or bundle,approval=approval,signature=signature,
                                         action=action,**options))
     if os.getenv("TRANSITION_BREAK_STAGE"):
         from transition_interruptions import run_matrix_case

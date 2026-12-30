@@ -31,7 +31,7 @@ def device_view(mount):
 
 def checkpoint(conn, doc, predecessor, state, files, devices):
     scope = doc["tenant"] + "/" + doc["epoch"]
-    row = conn.execute("SELECT digest,phase,plan_digest FROM sv_transition.operations "
+    row = conn.execute("SELECT digest,phase,plan_digest,batch FROM sv_transition.operations "
                        "WHERE operation=%s AND scope=%s", (predecessor,scope)).fetchone()
     require(row and row[1] not in ("superseded","complete") and row[2] == plan_digest(doc),
             "predecessor scope, plan or phase differs")
@@ -51,7 +51,7 @@ def checkpoint(conn, doc, predecessor, state, files, devices):
     expected = sorted((k,v["id"],v["csr"],v["leaf"]) for k,v in doc["enrollments"].items())
     require(reservations == expected, "predecessor reservations differ")
     return dict(operation=str(predecessor),approval=row[0],checkpoint=dict(
-        phase=row[1], devices=observations, reservations=list(map(list,reservations)),
+        phase=row[1],batch=row[3], devices=observations, reservations=list(map(list,reservations)),
         publicFiles={k:file_pin(path) for k,path in sorted(files.items())},
         configuredNodes=sorted(n["nodeId"] for n in state["nodes"]),
         stateChain=state["caBundleSHA256"]))
@@ -67,9 +67,9 @@ def transfer(conn, doc, raw, state, files, devices):
     require(checkpoint(conn,doc,predecessor,state,files,devices)==bound,
             "signed predecessor checkpoint differs from current state")
     conn.execute("UPDATE sv_transition.operations SET phase='superseded' WHERE operation=%s",(predecessor,))
-    conn.execute("INSERT INTO sv_transition.operations(operation,scope,digest,plan_digest,phase,predecessor) "
-                 "VALUES(%s,%s,%s,%s,%s,%s)",(doc["operation"],scope,hashlib.sha256(raw).hexdigest(),
-                 plan_digest(doc),bound["checkpoint"]["phase"],predecessor))
+    conn.execute("INSERT INTO sv_transition.operations(operation,scope,digest,plan_digest,batch,phase,predecessor) "
+                 "VALUES(%s,%s,%s,%s,%s,%s,%s)",(doc["operation"],scope,hashlib.sha256(raw).hexdigest(),
+                 plan_digest(doc),doc["batch"],bound["checkpoint"]["phase"],predecessor))
     conn.execute("UPDATE sv_transition.reservations SET operation=%s WHERE operation=%s",
                  (doc["operation"],predecessor))
     conn.execute("INSERT INTO sv_transition.preimages SELECT %s,public_files FROM sv_transition.preimages "

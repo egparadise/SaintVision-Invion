@@ -5,7 +5,7 @@ import json
 
 
 def plan_digest(doc):
-    fixed = {k: v for k, v in doc.items() if k not in {"expires", "operation", "succession"}}
+    fixed = {k: v for k, v in doc.items() if k not in {"expires", "operation", "succession", "batch"}}
     return sha256(json.dumps(fixed, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -29,8 +29,8 @@ def operation(connection, doc, raw, *, resume):
                 raise ValueError("successor requires explicit supersede")
             if row:
                 raise ValueError("operation already consumed")
-            connection.execute("INSERT INTO sv_transition.operations(operation,scope,digest,plan_digest,phase) VALUES(%s,%s,%s,%s,'prepared')",
-                               (doc["operation"],scope,checksum,plan_digest(doc)))
+            connection.execute("INSERT INTO sv_transition.operations(operation,scope,digest,plan_digest,batch,phase) VALUES(%s,%s,%s,%s,%s,'prepared')",
+                               (doc["operation"],scope,checksum,plan_digest(doc),doc["batch"]))
         yield row[1] if row else "prepared"
 def reserve(connection, doc):
     """Reserve the complete enrollment set as part of the initial claim transaction."""
