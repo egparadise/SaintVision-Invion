@@ -63,11 +63,11 @@ func (c *controller) finish(cause string, code int, child *int64) {
 // pipe must never keep the namespace alive while the exit frame is written.
 func exitNamespace(frame contracts.SupervisorExitV2, code int) {
 	if os.Getpid() != 1 {
-		os.Exit(125)
+		os.Exit(66)
 	}
 	time.AfterFunc(100*time.Millisecond, func() { os.Exit(code) })
 	if err := syscall.Kill(-1, syscall.SIGKILL); err != nil && err != syscall.ESRCH {
-		os.Exit(125)
+		os.Exit(70)
 	}
 	raw, err := json.Marshal(frame)
 	if err == nil && len(raw)+1 <= 1024 {
@@ -80,7 +80,7 @@ func (c *controller) watchdog() {
 		c.mu.Lock()
 		boot, err := bootTime()
 		if err != nil {
-			c.finish("supervisor_error", 125, nil)
+			c.finish("supervisor_error", 83, nil)
 		}
 		if cause, code := c.expiry(time.Now(), boot); cause != "" {
 			c.finish(cause, code, nil)
@@ -111,7 +111,7 @@ func (c *controller) serve(conn *net.UnixConn) {
 	c.mu.Lock()
 	boot, err := bootTime()
 	if err != nil {
-		c.finish("supervisor_error", 125, nil)
+		c.finish("supervisor_error", 114, nil)
 	}
 	now := time.Now()
 	if cause, code := c.expiry(now, boot); cause != "" {
@@ -143,37 +143,48 @@ func (c *controller) listen(l *net.UnixListener) {
 	}
 }
 func runRenewable() int {
-	if os.Getpid() != 1 || os.Geteuid() != 65532 {
-		return 125
-	}
+if os.Getpid() != 1 {return 201}
+if os.Geteuid() != 65532 {return 202}
+
+
 	if _, _, err := syscall.Syscall6(syscall.SYS_PRCTL, 4, 0, 0, 0, 0, 0); err != 0 {
-		return 125
+		return 150
 	}
 	var init supervisorBootstrap
-	if json.Unmarshal([]byte(os.Getenv("INV_SUPERVISOR_V2")), &init) != nil || bytes.Equal(init.StartKey, init.RenewalKey) {
-		return 125
-	}
+if json.Unmarshal([]byte(os.Getenv("INV_SUPERVISOR_V2")), &init) != nil {return 204}
+if bytes.Equal(init.StartKey, init.RenewalKey) {return 205}
+
+
 	os.Unsetenv("INV_SUPERVISOR_V2")
 	start, digest, err := renewal.VerifyStart(init.Permit, ed25519.PublicKey(init.StartKey))
-	if err != nil || len(start.Launch.Argv) == 0 || start.Launch.TimeoutSeconds > 93600 {
-		return 125
-	}
+if err != nil {return 207}
+if len(start.Launch.Argv) == 0 {return 208}
+if start.Launch.TimeoutSeconds > 93600 {return 209}
+
+
 	session, err := renewal.New(start, digest, init.RenewalKey)
 	if err != nil {
-		return 125
+		return 163
 	}
 	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: controlAddress, Net: "unix"})
 	if err != nil {
-		return 125
+		return 167
 	}
 	defer l.Close()
 	boot, err := bootTime()
 	now := time.Now()
 	limit, errLimit := time.Parse(time.RFC3339Nano, string(start.Claim.NotAfter))
 	issued, errIssued := time.Parse(time.RFC3339Nano, string(start.IssuedAt))
-	if err != nil || errLimit != nil || errIssued != nil || !limit.After(issued) || limit.Sub(issued) > 30*time.Second || issued.After(now.Add(5*time.Second)) || !limit.Add(-5*time.Second).After(now) || session.Decide(init.Renewal, now, boot) != "accepted" {
-		return 125
-	}
+if err != nil {return 212}
+if errLimit != nil {return 213}
+if errIssued != nil {return 214}
+if !limit.After(issued) {return 215}
+if limit.Sub(issued) > 30*time.Second {return 216}
+if issued.After(now.Add(5*time.Second)) {return 217}
+if !limit.Add(-5*time.Second).After(now) {return 218}
+switch session.Decide(init.Renewal, now, boot) {case "accepted": case "stale": return 231; case "terminal": return 232; default: return 233}
+
+
 	c := controller{session: session, permit: start}
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT)
@@ -196,7 +207,7 @@ func runRenewable() int {
 	defer c.mu.Unlock()
 	boot, err = bootTime()
 	if err != nil {
-		c.finish("supervisor_error", 125, nil)
+		c.finish("supervisor_error", 199, nil)
 	}
 	if cause, ec := c.expiry(time.Now(), boot); cause != "" {
 		c.finish(cause, ec, nil)
@@ -210,7 +221,7 @@ func runRenewable() int {
 	if code == 143 && childCode == nil {
 		c.finish("cancelled", 143, nil)
 	}
-	c.finish("supervisor_error", 125, nil)
+	c.finish("supervisor_error", code, nil)
 	return 125
 }
 func controlClient(mode string) int {
