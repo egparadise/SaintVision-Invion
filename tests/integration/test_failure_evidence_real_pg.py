@@ -10,6 +10,7 @@ from psycopg import errors
 from psycopg.types.json import Jsonb
 import pytest
 
+from db_integrity import suspended_triggers
 from inv.contracts import validate_contract
 from inv.containment import ContainmentReconciler
 from inv.db import Database
@@ -17,7 +18,7 @@ from inv.dispatch import DeliveryQueue
 from inv.errors import DomainError
 from inv.node_execution import NodeReceiptStore
 from inv.outcomes import (
-    NO_APPROVED_INPUT, NO_TRACE, Failure, failure_id, record_digest, recorded_failure, require_known_trace,
+    NO_APPROVED_INPUT, NO_TRACE, Failure, failure_id, record_digest, recorded_failure, require_success_envelope,
 )
 from inv.output_ingestion import OutputIngestion
 from inv.tracing import bound_trace
@@ -255,9 +256,9 @@ def test_evidence_carries_the_stored_trace_or_says_there_is_none(env, trace):
         assert envelope["traceId"] == (trace or NO_TRACE)
         if trace:
             with pytest.raises(DomainError, match="VERIFY-0002"):
-                require_known_trace(conn, run["runId"], {**envelope, "traceId": NO_TRACE})
+                require_success_envelope(conn, run["runId"], {**envelope, "traceId": NO_TRACE})
         else:
-            require_known_trace(conn, run["runId"], envelope)
+            require_success_envelope(conn, run["runId"], envelope)
     # The SLO reader sees the Run's own column: absent stays NULL and never becomes a trace.
     with reader_login(env, env.tenant) as dsn:
         assert read(dsn, "SELECT trace_id FROM inv.slo_runs WHERE run_id=%s", tenant=env.tenant,
@@ -429,9 +430,7 @@ def test_upgrade_stops_on_duplicate_links_and_keeps_every_row(gateway):  # noqa:
             assert conn.execute("SELECT version_num FROM public.alembic_version").fetchone() == ("0072_slo_reader",)
         assert len(rows(a, a.run["runId"])) == 2
     finally:                                                               # only this test's synthetic duplicate
-        with psycopg.connect(a.e.owner) as conn:
-            conn.execute("ALTER TABLE inv.evidence DISABLE TRIGGER evidence_immutable")
+        with psycopg.connect(a.e.owner) as conn, suspended_triggers(conn, "inv.evidence", "evidence_immutable"):
             conn.execute("DELETE FROM inv.evidence WHERE tenant_id=%s AND evidence_id=%s", (a.e.tenant, other))
-            conn.execute("ALTER TABLE inv.evidence ENABLE TRIGGER evidence_immutable")
         alembic(a.e, "upgrade", "head")
     one(a, "failed", command=command)

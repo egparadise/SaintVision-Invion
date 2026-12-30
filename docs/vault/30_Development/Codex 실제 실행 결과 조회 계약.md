@@ -51,7 +51,7 @@ JSON Schema 정본 `contracts/v1alpha1/core.schema.json`의 RunResultView/RunArt
 | 이미 시작됐을 수 있는 Run을 kill switch나 노드 비우기로 닫음 | `cancelled` | `denied` | `containment.kill-switch`, `containment.node-drain` |
 
 - 오류 코드가 `AUTH-`나 `SEC-`로 시작하면 권한에 의한 거절, 그 밖은 기술적인 이유로 적는다. 정확한 코드는 같은 트랜잭션의 이벤트(`errorCode`)에 있다.
-- 샤드 묶음은 한 번의 판단으로 모두 닫힌다. Run마다 증거가 있고, 오류의 `evidenceId`는 그중 번호가 가장 앞선 Run의 것이다.
+- 샤드 묶음은 한 번의 판단으로 모두 닫힌다. Run마다 증거가 있고, 오류의 `evidenceId`는 그중 번호가 가장 앞선 Run의 것이다. 예상하지 못한 오류(`SYS-0001`)도 저장된 결정이 있으면 `evidenceId`를 싣고, 오류 문장은 싣지 않는다. 결정이 함께 되돌려졌으면 `null`이다. 샤드 복구의 실행 등록은 바깥 트랜잭션에서 돌아서 거절되면 결정까지 모두 되돌려지고 Run도 이전 상태로 남으므로 여기에 해당한다.
 - 빌드 준비 내용이 바뀐 경우와 실제 시간 만료는 `inv.build.preparation_terminalized`의 `errorCode`로 구별한다.
 - 증거에는 식별자, 시각, 해시만 있다. 로그, 오류 문장, 명령줄, 입력 원문은 넣지 않는다.
 
@@ -59,8 +59,8 @@ JSON Schema 정본 `contracts/v1alpha1/core.schema.json`의 RunResultView/RunArt
 
 `EvidenceEnvelope`는 바꾸지 않았다. 모든 필드가 필수라서 아래처럼 정한다. 값은 모두 `inv/outcomes.py` 한 곳에 있다.
 
-1. **추적 번호가 없는 Run.** `traceId`에 0을 32개 적는다. W3C가 무효로 정한 값이며 "추적 없음"이라는 뜻이다. 추적 번호로 표시하거나 연결됐다고 세면 안 된다. Run에 저장된 번호가 있으면 그 번호를 쓰고, 이때 0을 넣은 증거는 거절한다.
-2. **실행 전에 끝난 Run.** `action`이 `before-execution.`으로 시작한다. 이 접두사가 있으면 `result`가 `failed`여도 실행 실패가 아니라 그 준비 단계가 실패했다는 뜻이다. 목록에 없는 값이나 목록과 다른 `result`는 거절한다. `containment.`은 실행이 이미 시작됐을 수 있는 Run을 닫은 결정이며, 역시 실행의 결과가 아니다.
+1. **추적 번호가 없는 Run.** `traceId`에 0을 32개 적는다. W3C가 무효로 정한 값이며 "추적 없음"이라는 뜻이다. 추적 번호로 표시하거나 연결됐다고 세면 안 된다. Run에 저장된 번호가 있으면 그 번호를 쓴다. 새로 쓰는 성공 증거의 `traceId`가 이 값과 다르면 거절한다. 예외는 이전 버전이 이미 봉인한 결과뿐이다. 봉인은 바꿀 수 없으므로 자체 번호를 가진 채 완료되지만, 번호가 있는 Run에 0을 적은 봉인은 완료되지 않는다.
+2. **실행 전에 끝난 Run.** `action`이 `before-execution.`으로 시작한다. 이 접두사가 있으면 `result`가 `failed`여도 실행 실패가 아니라 그 준비 단계가 실패했다는 뜻이다. 목록에 없는 값이나 목록과 다른 `result`는 거절하고, 성공 증거에는 두 접두사를 모두 거절한다. `containment.`은 실행이 이미 시작됐을 수 있는 Run을 닫은 결정이며, 역시 실행의 결과가 아니다.
 3. **승인된 입력이 없던 Run.** `policyDecisionId`가 `containment:v1`이면 승인 요청 전에 닫힌 Run이다. 이때 `inputSha256`은 닫은 대상(Run 번호, 상태, 버전)에 용도 문자열을 더해 만든 식별값이다. 입력 해시라고 부르거나 표시하지 않는다. 승인 요청이 하나라도 있었으면 실제 입력 해시와 실제 결정 번호를 쓴다.
 
 `outputSha256`은 성공에서만 출력의 해시다. 실패에서는 정지 영수증의 해시이고, 영수증이 없는 실패와 모든 거절·결정에서는 결정 기록의 해시다.

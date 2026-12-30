@@ -43,7 +43,7 @@ class ShardRuntime:
 
     @contextmanager
     def _admission_transaction(self, tenant, project, plan_id, shards):
-        failure = None
+        failure = evidence_id = None
         with self.db.transaction(tenant) as conn:
             conn.execute(
                 "SELECT plan_id FROM inv.shard_plans WHERE project_id=%s AND plan_id=%s FOR UPDATE",
@@ -104,8 +104,7 @@ class ShardRuntime:
                         ),
                     )
                     # One refusal closes the whole group; the error names its first Run.
-                    if isinstance(error, DomainError) and error.evidence_id is None:
-                        error.evidence_id = failure_id(row["run_id"])
+                    evidence_id = evidence_id or failure_id(row["run_id"])
                     event(
                         conn,
                         tenant,
@@ -126,6 +125,14 @@ class ShardRuntime:
                         proofs=s.proofs,
                     )
         if failure is not None:
+            # Only a committed decision can be named.  Inside a caller's transaction this
+            # error rolls the decision back, so there is nothing to point at.
+            if (
+                evidence_id
+                and not isinstance(self.db, BoundDatabase)
+                and getattr(failure, "evidence_id", None) is None
+            ):
+                failure.evidence_id = evidence_id
             raise failure
 
     def enqueue(

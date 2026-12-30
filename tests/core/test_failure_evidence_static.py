@@ -1,16 +1,20 @@
 """No product code may end a Run as failed without its Evidence."""
 
 import ast
+import asyncio
+import json
 from pathlib import Path
 import re
 
 import pytest
 
+from inv.app import Boundary
+from inv.build_governance import BUILD_ACTION
 from inv.contracts import validate_contract
 from inv.errors import DomainError
 from inv.outcomes import (
-    AFTER_START, BEFORE_EXECUTION, CLOSING, DECISIONS, NO_TRACE, Failure, approval_refusal, failure_id,
-    record_failure, refused,
+    AFTER_START, BEFORE_EXECUTION, CLOSING, DECISIONS, NO_TRACE, RESERVED, Failure, approval_refusal, failure_id,
+    record_failure, refused, require_success_envelope,
 )
 
 SOURCES = sorted((Path(__file__).resolve().parents[2] / "services/control-plane/src/inv").rglob("*.py"))
@@ -19,8 +23,8 @@ TENANT = "00000000-0000-4000-8000-000000000001"
 
 
 class Connection:
-    def __init__(self):
-        self.calls = []
+    def __init__(self, trace=None):
+        self.calls, self.trace = [], trace
 
     def execute(self, query, params=()):
         self.calls.append((query, params))
@@ -28,7 +32,7 @@ class Connection:
 
     def fetchone(self):
         from datetime import datetime, timezone
-        return {"now": datetime(2026, 12, 30, tzinfo=timezone.utc), "trace_id": None}
+        return {"now": datetime(2026, 12, 30, tzinfo=timezone.utc), "trace_id": self.trace}
 
 
 def test_one_place_changes_run_state_and_every_failed_transition_names_its_failure():
@@ -78,6 +82,53 @@ def test_every_decision_is_listed_and_the_prefix_alone_tells_it_from_an_executio
     for action in ("before-execution.invented", "before-execution.", "containment.invented"):
         with pytest.raises(DomainError, match="VERIFY-0002"):
             record_failure(Connection(), TENANT, RUN, Failure("denied", action, "x", "x", "a" * 64, "b" * 64))
+
+
+@pytest.mark.parametrize("stored,given,new,sealed", [
+    (None, NO_TRACE, True, True), (None, "2" * 32, False, True),
+    ("1" * 32, "1" * 32, True, True), ("1" * 32, "2" * 32, False, True), ("1" * 32, NO_TRACE, False, False)])
+def test_a_success_carries_its_own_trace_and_only_an_old_seal_may_differ(stored, given, new, sealed):
+    for expected, kwargs in ((new, {}), (sealed, {"sealed": True})):
+        check = lambda: require_success_envelope(  # noqa: E731
+            Connection(stored), RUN, {"traceId": given, "action": "verify-process-output"}, **kwargs)
+        if expected:
+            check()
+        else:
+            with pytest.raises(DomainError, match="VERIFY-0002"):
+                check()
+
+
+def test_a_reserved_action_is_never_a_success():
+    assert all(action.startswith(RESERVED) for action in DECISIONS) and not BUILD_ACTION.startswith(RESERVED)
+    for action in [*DECISIONS, "before-execution.invented", "containment.invented"]:
+        for sealed in (False, True):
+            with pytest.raises(DomainError, match="VERIFY-0002"):
+                require_success_envelope(
+                    Connection(), RUN, {"traceId": NO_TRACE, "action": action}, sealed=sealed)
+
+
+@pytest.mark.parametrize("evidence_id", [failure_id(RUN), None])
+def test_an_unexpected_error_answers_with_its_stored_decision_and_no_text(evidence_id):
+    async def broken(_scope, _receive, _send):
+        error = RuntimeError("synthetic-private-diagnostic")
+        if evidence_id:
+            error.evidence_id = evidence_id
+        raise error
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {"type": "http", "method": "GET", "path": "/v1/x", "query_string": b"", "headers": []}
+    asyncio.run(Boundary(broken, [])(scope, receive, send))
+    body = json.loads(b"".join(m.get("body", b"") for m in sent))
+    validate_contract("ProblemDetails", body)
+    assert (sent[0]["status"], body["code"], body["evidenceId"]) == (503, "SYS-0001", evidence_id)
+    assert "private" not in str(sent)
 
 
 def test_only_an_authority_code_is_called_a_refusal():

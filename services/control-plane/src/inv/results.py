@@ -15,7 +15,7 @@ from .approvals import digest
 from .contracts import validate_contract
 from .errors import DomainError
 from .leases import assert_fences, lock_run
-from .outcomes import require_known_trace
+from .outcomes import require_success_envelope
 from .runs import RunStore, event, public
 from .object_store import object_store_session, require_object_provider
 from .snapshots import SnapshotStore, identity
@@ -126,6 +126,7 @@ class ResultStore:
             if obj["state"] != "ready" or evidence["outputSha256"] != obj["content_hash"]:
                 raise DomainError("VERIFY-0010", "Result object is not verified and ready", 422)
             files.get(obj["locator"], obj["content_hash"], obj["size_bytes"])
+            require_success_envelope(conn, run_id, evidence)
             conn.execute(
                 """INSERT INTO inv.result_commitments
                 (tenant_id,project_id,run_id,attempt,command_id,object_id,evidence_id,envelope,content_hash)
@@ -217,7 +218,7 @@ class ResultStore:
             from .workspace_resume import commit_workspace_output
 
             commit_workspace_output(conn, files, tenant, project, run, command_id, receipt, data)
-            require_known_trace(conn, run_id, result["envelope"])
+            require_success_envelope(conn, run_id, result["envelope"], sealed=True)
             conn.execute(
                 """INSERT INTO inv.evidence(tenant_id,run_id,evidence_id,envelope,command_id)
                 VALUES(%s,%s,%s,%s,%s)""",

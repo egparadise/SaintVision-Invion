@@ -119,6 +119,8 @@ def test_a_result_sealed_by_an_earlier_release_still_completes(remote, storage, 
 
     with monkeypatch.context() as patch:
         patch.setattr("inv.output_ingestion.NO_TRACE", "c" * 32)
+        # That release sealed any trace; this one refuses to seal a wrong one.
+        patch.setattr("inv.results.require_success_envelope", lambda *_args, **_kwargs: None)
         patch.setattr(ResultStore, "complete", crash)
         assert worker.once(a.e.tenant) == "stopped"
     assert count(a, "result_commitments") == 1 and count(a, "result_completions") == 0

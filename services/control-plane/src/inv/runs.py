@@ -9,7 +9,7 @@ from .db import Database
 from .errors import DomainError
 from .ids import new_id
 from .leases import lock_run, lock_resources, assert_fences
-from .outcomes import CLOSING, record_failure, require_known_trace, with_failure_evidence
+from .outcomes import CLOSING, record_failure, require_success_envelope, with_failure_evidence
 from .state import check_transition
 from .storage import verify_content
 
@@ -195,7 +195,7 @@ class RunStore:
                     "GRAPH-0003", "Completion requires the current verifying version"
                 )
             assert_fences(conn, run_id, proofs)
-            require_known_trace(conn, run_id, evidence)
+            require_success_envelope(conn, run_id, evidence)
             conn.execute(
                 "INSERT INTO inv.evidence(tenant_id,run_id,evidence_id,envelope) VALUES (%s,%s,%s,%s)",
                 (tenant_id, run_id, evidence["evidenceId"], Jsonb(evidence)),

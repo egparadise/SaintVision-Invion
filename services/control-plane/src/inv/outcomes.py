@@ -51,6 +51,8 @@ AFTER_START = {"containment.kill-switch": "denied", "containment.node-drain": "d
 DECISIONS = {**BEFORE_EXECUTION, **AFTER_START}
 #: The decisions that end a Run as ``cancelled``.
 CLOSING = frozenset(DECISIONS) - {START_AUTHORITY_LOST}
+#: Action prefixes that only a decision may carry.
+RESERVED = ("before-execution.", "containment.")
 
 
 def derived_id(seed):
@@ -145,9 +147,18 @@ def evidence_trace(conn, run_id):
     return (row and row["trace_id"]) or NO_TRACE
 
 
-def require_known_trace(conn, run_id, envelope):
-    if envelope["traceId"] == NO_TRACE and evidence_trace(conn, run_id) != NO_TRACE:
-        raise DomainError("VERIFY-0002", "Evidence hides the recorded trace of its Run", 422)
+def require_success_envelope(conn, run_id, envelope, *, sealed=False):
+    """A success is the outcome of an execution and names the trace of its own Run.
+
+    ``sealed`` is for completing a result whose envelope was already stored.  An earlier
+    release sealed a trace of its own making; that immutable value may still complete, but
+    it can never claim that a traced Run has no trace.
+    """
+    if envelope["action"].startswith(RESERVED):
+        raise DomainError("VERIFY-0002", "A decision cannot be recorded as a success", 422)
+    known = evidence_trace(conn, run_id)
+    if envelope["traceId"] != known and (not sealed or envelope["traceId"] == NO_TRACE):
+        raise DomainError("VERIFY-0002", "Evidence trace differs from its Run", 422)
 
 
 def command_failure(conn, command_id, reason, *, actor_id, action, result="failed"):
@@ -188,7 +199,7 @@ def approval_refusal(row, actor_id):
 
 def record_failure(conn, tenant_id, run_id, failure):
     """Insert the one failure or decision envelope of this Run in the caller's transaction."""
-    if failure.action.startswith(("before-execution.", "containment.")) and (
+    if failure.action.startswith(RESERVED) and (
         DECISIONS.get(failure.action) != failure.result
     ):
         raise DomainError("VERIFY-0002", "Unlisted decision cannot become Evidence", 422)

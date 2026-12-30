@@ -4,6 +4,7 @@ from dataclasses import replace
 from uuid import uuid4
 import pytest
 from inv.outcomes import recorded_failure
+from inv.db import BoundDatabase
 from inv.dispatch import DeliveryWorker
 from inv.dispatch import DeliveryQueue
 from inv.approvals import Principal
@@ -118,6 +119,61 @@ def test_second_shard_failure_rolls_back_first_permit_and_plan(remote):
     assert {e["result"] for e in kept.values()} == {"denied" if kind == "refused" else "failed"}
     assert refusal.value.evidence_id == kept[min(kept)]["evidenceId"]
     assert all(a.e.runs.get(a.e.tenant, s.command["runId"])["state"] == "cancelled" for s in shards)
+
+
+def submit(a, shards, database=None):
+    return ShardRuntime(database or a.e.db, a.profile).enqueue(
+        a.e.tenant, a.e.project, "closed-plan", shards, signing_key=a.key, splittable=True)
+
+
+def crash(*_args, **_kwargs):
+    raise RuntimeError("synthetic-private-diagnostic")
+
+
+def test_an_unexpected_admission_error_names_the_decision_it_left(remote, monkeypatch):
+    a = remote
+    shards = admissions(a)
+    monkeypatch.setattr("inv.shards.ToolGateway.claim", crash)
+    with pytest.raises(RuntimeError) as failure:
+        submit(a, shards)
+    with a.e.db.transaction(a.e.tenant) as conn:
+        kept = {s.command["runId"]: recorded_failure(conn, s.command["runId"]) for s in shards}
+    assert {(e["action"], e["result"]) for e in kept.values()} == {("before-execution.admission-error", "failed")}
+    assert failure.value.evidence_id == kept[min(kept)]["evidenceId"]
+    assert "private" not in str(kept)
+
+
+def test_no_decision_is_named_when_it_could_not_be_stored(remote, monkeypatch):
+    import inv.runs as runs
+
+    a = remote
+    shards = admissions(a)
+    original, calls = runs.record_failure, []
+
+    def second_fails(*args):
+        calls.append(args)
+        return original(*args) if len(calls) == 1 else crash()
+
+    monkeypatch.setattr("inv.shards.ToolGateway.claim", crash)
+    monkeypatch.setattr(runs, "record_failure", second_fails)
+    with pytest.raises(RuntimeError) as failure:
+        submit(a, shards)
+    assert len(calls) == 2 and getattr(failure.value, "evidence_id", None) is None
+    assert count(a, "evidence") == count(a, "reservation_aborts") == 0 and active(a) == 4
+
+
+def test_a_decision_undone_by_the_callers_transaction_is_not_named(remote):
+    a = remote
+    shards = admissions(a)
+    bad = deepcopy(shards[1].workload)
+    bad["command"].append("changed-after-approval")
+    shards[1] = replace(shards[1], workload=bad)
+    states = [a.e.runs.get(a.e.tenant, s.command["runId"]) for s in shards]
+    with pytest.raises(DomainError) as refusal:
+        with a.e.db.transaction(a.e.tenant) as conn:
+            submit(a, shards, BoundDatabase(a.e.db, a.e.tenant, conn))
+    assert refusal.value.evidence_id is None and count(a, "evidence") == 0
+    assert [a.e.runs.get(a.e.tenant, s.command["runId"]) for s in shards] == states
 
 
 def test_conflicting_plan_replay_cannot_reclaim_committed_claims(remote):
