@@ -101,7 +101,11 @@ jobs:
               'test_browser_real_catalogue_owner_scope_and_revocation',
               'test_browser_real_committed_model_and_current_permission',
               'test_full_studio_login_project_approval_and_logout',
-              'test_prod_bundle_hides_simulation_screens_and_wires_real_ui_gaps',
+              'test_prod_bundle_hides_simulation_tabs_and_routes',
+              'test_idempotent_project_create_after_lost_response',
+              'test_workspace_storage_failure_and_recovery_to_ready',
+              'test_unauthorized_user_sees_auth_project_scope_korean_and_disabled_model_deploy',
+              'test_approver_records_model_deployment_persisted_in_postgres',
           }
           assert journeys == expected, f'browser journey set drifted: {journeys ^ expected}'
           PY

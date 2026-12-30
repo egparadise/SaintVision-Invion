@@ -304,7 +304,7 @@ def prod_bundle_page(api_url, port, *, entry='/agent', config=None, drop_first_p
         thread.join(timeout=5)
 
 
-def test_prod_bundle_hides_simulations_and_idempotent_project_create_and_storage_recovery(studio_business, tmp_path):
+def test_prod_bundle_hides_simulation_tabs_and_routes(studio_business, tmp_path):
     from playwright.sync_api import expect
 
     a = studio_business
@@ -313,13 +313,10 @@ def test_prod_bundle_hides_simulations_and_idempotent_project_create_and_storage
         port = sock.getsockname()[1]
     origin = f'http://127.0.0.1:{port}'
     browser_errors = []
-    project_code = 'e2e-proj-' + secrets.token_hex(4)
-    project_name = 'Real E2E Project'
 
-    # Phase 1: Server WITHOUT workspace storage configured -> provisioning + 503 SYS-0003 on ready retry
     with synthetic_idp_for(a.jwt, origin, actor='alice') as (config, observations), \
          running_business_server(a.e, tmp_path, a.jwt, allowed_origins=[origin], with_workspace_storage=False) as server, \
-         prod_bundle_page(server.base_url, port, entry='/agent', config=config, drop_first_post_projects=True) as (page, proxy_state):
+         prod_bundle_page(server.base_url, port, entry='/agent', config=config) as (page, _proxy):
         page.on('pageerror', lambda error: browser_errors.append(str(error)))
         expect(page.get_by_role('heading', name='SaintVision 로그인')).to_be_visible()
         with page.expect_response(lambda r: r.url.endswith('/v1/session')) as session, \
@@ -330,7 +327,7 @@ def test_prod_bundle_hides_simulations_and_idempotent_project_create_and_storage
         assert session.value.status == 200
         assert projects.value.status == 200
 
-        # 1. Production bundle MUST hide recovery/agent/release/editor tabs and block direct simulation entry.
+        # Production bundle MUST hide recovery/agent/release/editor tabs and block direct simulation entry.
         expect(page.get_by_test_id('header-tab-agent')).to_have_count(0)
         expect(page.get_by_test_id('header-tab-recovery')).to_have_count(0)
         expect(page.get_by_test_id('header-tab-release')).to_have_count(0)
@@ -359,7 +356,28 @@ def test_prod_bundle_hides_simulations_and_idempotent_project_create_and_storage
         expect(page.get_by_test_id('deployment-simulation-manifest-section')).to_have_count(0)
         expect(page.get_by_text('202개 검증 항목')).to_have_count(0)
 
-        # 2. Project creation with lost response after commit -> retry sends SAME Idempotency-Key -> 1 row in PG!
+    assert not browser_errors
+
+
+def test_idempotent_project_create_after_lost_response(studio_business, tmp_path):
+    from playwright.sync_api import expect
+
+    a = studio_business
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        port = sock.getsockname()[1]
+    origin = f'http://127.0.0.1:{port}'
+    browser_errors = []
+    project_code = 'e2e-proj-' + secrets.token_hex(4)
+    project_name = 'Real E2E Project'
+
+    with synthetic_idp_for(a.jwt, origin, actor='alice') as (config, _obs), \
+         running_business_server(a.e, tmp_path, a.jwt, allowed_origins=[origin], with_workspace_storage=False) as server, \
+         prod_bundle_page(server.base_url, port, entry='/studio', config=config, drop_first_post_projects=True) as (page, proxy_state):
+        page.on('pageerror', lambda error: browser_errors.append(str(error)))
+        with page.expect_response(lambda r: r.url.endswith('/v1/projects')):
+            page.get_by_role('button', name='조직 계정으로 로그인').click()
+
         page.get_by_test_id('open-create-project-btn').click()
         expect(page.get_by_test_id('project-create-modal')).to_be_visible()
         page.get_by_test_id('project-code-input').fill('INVALID CODE')
@@ -389,7 +407,38 @@ def test_prod_bundle_hides_simulations_and_idempotent_project_create_and_storage
             ).fetchall()
             assert rows == [(created_project_id,)]
 
-        # 3. Create workspace without storage configured -> provisioning -> ready retry shows 503 SYS-0003 reason
+    assert not browser_errors
+
+
+def test_workspace_storage_failure_and_recovery_to_ready(studio_business, tmp_path):
+    from playwright.sync_api import expect
+
+    a = studio_business
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        port = sock.getsockname()[1]
+    origin = f'http://127.0.0.1:{port}'
+    browser_errors = []
+    project_code = 'e2e-wsp-' + secrets.token_hex(4)
+    project_name = 'Workspace Storage E2E Project'
+
+    # Phase 1: Server WITHOUT workspace storage configured -> provisioning + 503 SYS-0003 on ready retry
+    with synthetic_idp_for(a.jwt, origin, actor='alice') as (config, _obs), \
+         running_business_server(a.e, tmp_path, a.jwt, allowed_origins=[origin], with_workspace_storage=False) as server, \
+         prod_bundle_page(server.base_url, port, entry='/studio', config=config) as (page, _proxy):
+        page.on('pageerror', lambda error: browser_errors.append(str(error)))
+        with page.expect_response(lambda r: r.url.endswith('/v1/projects')):
+            page.get_by_role('button', name='조직 계정으로 로그인').click()
+
+        page.get_by_test_id('open-create-project-btn').click()
+        page.get_by_test_id('project-code-input').fill(project_code)
+        page.get_by_test_id('project-display-name-input').fill(project_name)
+        with page.expect_response(lambda r: r.url.endswith('/v1/projects') and r.request.method == 'POST') as proj_post:
+            page.get_by_test_id('project-submit-btn').click()
+        assert proj_post.value.status == 201
+        created_project_id = proj_post.value.json()['projectId']
+        expect(page.get_by_test_id('project-create-modal')).to_have_count(0)
+
         page.get_by_test_id('header-tab-workspaces').click()
         page.get_by_test_id('workspace-create-open-btn').click()
         page.get_by_test_id('workspace-name-input').fill('e2e-storage-wsp')
