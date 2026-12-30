@@ -59,4 +59,22 @@ func TestAtomicCheckpoint(t *testing.T) {
 	want(1, 409)
 	must(syscall.Mkfifo(filepath.Join(dir, "2.ready"), 0600))
 	want(2, 409)
+	must(os.Remove(filepath.Join(dir, "2.ready")))
+	link := filepath.Join(t.TempDir(), "points")
+	must(os.Symlink(dir, link))
+	if _, _, status := p.read(link, 2, id); status != 409 {
+		t.Fatal("directory link")
+	}
+	put("2.json", strings.Repeat("x", 65537))
+	put("2.ready", fmt.Sprintf("%x", sha256.Sum256([]byte(raw))))
+	want(2, 409)
+	for n := int64(2); n <= 16; n++ {
+		put(fmt.Sprintf("%d.json", n), raw)
+		put(fmt.Sprintf("%d.ready", n), fmt.Sprintf("%x", sha256.Sum256([]byte(raw))))
+		want(n, 200)
+	}
+	want(17, 409)
+	want(16, 200)
+	must(os.Remove(filepath.Join(dir, "16.ready")))
+	want(16, 409)
 }
