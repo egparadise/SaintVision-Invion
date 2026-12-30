@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import psycopg
+from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 import pytest
 import uvicorn
@@ -188,6 +189,8 @@ def test_one_synthetic_run_reaches_gateway_cancel_evidence_trace_and_collector_i
         with a.e.db.transaction(a.e.tenant) as conn:
             assert conn.execute("SELECT count(*) AS n FROM inv.outbox WHERE run_id=%s "
                                 "AND event_type='inv.run.cancel_requested'", (a.run["runId"],)).fetchone()["n"] == 1
+        with psycopg.connect(a.e.owner, row_factory=dict_row) as conn:
+            conn.execute("SELECT set_config('inv.tenant_id', %s, true)", (a.e.tenant,))
             views = {}
             for name in ("slo_runs", "slo_run_events", "slo_executions", "slo_cancellations"):
                 views[name] = [dict(row) for row in conn.execute(f"SELECT * FROM inv.{name} WHERE run_id=%s",
