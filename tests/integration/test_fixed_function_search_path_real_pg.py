@@ -29,7 +29,12 @@ pytestmark = [pytest.mark.postgres,
               pytest.mark.skipif(not ADMIN, reason="requires disposable INV_TEST_ADMIN_DSN")]
 BEFORE, HEAD = "0078_renewal_stop_proof", "0079_fixed_function_search_path"
 # Functions that later revisions add; they are created with the fixed path.
-LATER = {"inv.record_business_start(text, text, text, text, jsonb, text)"}
+LATER = {
+    "inv.guard_part_progress()",
+    "inv.record_business_start(text, text, text, text, jsonb, text)",
+    "public.create_linked_project(uuid, text, text, text, text)",
+    "public.hold_contribution_identity()",
+}
 FIXED = "search_path=pg_catalog, pg_temp"
 PROBLEM = "search_path_not_fixed"
 

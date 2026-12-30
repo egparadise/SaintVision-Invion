@@ -7,6 +7,7 @@ is a row that reports; its real execution is in test_business_start_node.py.
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+import sys
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -21,9 +22,11 @@ from inv.approvals import digest
 from inv.ids import new_id
 from inv.sandbox import SandboxProfile
 from inv.workspace_api import RestrictedWorkspaceRuntime, WorkspaceAPI
+from inv.workspace_files import WorkingGenerations
 from jwt_support import jwt_fixture
 
-pytestmark = pytest.mark.postgres
+pytestmark = [pytest.mark.postgres,
+              pytest.mark.skipif(sys.platform != "linux", reason="A Workspace becomes ready only on Linux storage")]
 IMAGE, PROGRAM = "sha256:" + "a" * 64, "/usr/local/bin/python3"
 OWNER = "inv_business_start_owner"
 CALL = "SELECT inv.record_business_start(%s,%s,%s,%s,%s,%s)"
@@ -37,8 +40,10 @@ def linked(env, tmp_path, monkeypatch):
         env.db, profile=profile, node=SimpleNamespace(node_id=env.node, tenant_id=env.tenant),
         resources={"cpu": env.resource, "memory": new_id("res")}, signing_key=None,
         policy_version="start:1", client=None)
+    working = tmp_path / "working"
+    working.mkdir(mode=0o700)
     with linked_project(env, jwt_fixture(tmp_path, env.tenant), monkeypatch,
-                        WorkspaceAPI(env.db, None, runtime)) as a:
+                        WorkspaceAPI(env.db, WorkingGenerations(working), runtime)) as a:
         a.profile, a.runtime = profile, runtime
         yield a
 
