@@ -666,6 +666,8 @@ def test_the_limits_are_the_ones_a_claim_applies(long):
         api.execution_limits(a.people["alice"], a.e.project)
 
 
+# Its own database: this answer covers every tenant.
+@pytest.mark.parametrize("postgres", ["head"], indirect=True, scope="session")
 def test_a_release_check_sees_every_tenant_or_refuses(long):
     a, gate = running(long), LongRunGate(long.e.db)
 
