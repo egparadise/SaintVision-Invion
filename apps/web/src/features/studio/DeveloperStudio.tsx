@@ -438,6 +438,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
 
   // Live run takes precedence over the asynchronously refreshed runs prop.
   const currentRun = (liveRun && liveRun.id === activeRunId ? liveRun : runs.find((r) => r.id === activeRunId)) || runs[0];
+  const canPrepareResume = !!activeRunId && currentRun?.id === activeRunId && currentRun.state === 'recovering';
   const boundNode = nodes.find((n) => n.id === (currentRun?.nodeId || selectedNodeId));
   const matchedApproval = approvals.find((a) => a.runId === (currentRun?.id || activeRunId));
   const currentPreparedStart = preparedStart?.run?.runId === (currentRun?.id || activeRunId) ? preparedStart : null;
@@ -2120,13 +2121,19 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                 </Button>
                 <Button
                   variant="secondary"
+                  data-testid="studio-resume-prepare"
                   onClick={handlePrepareResume}
-                  disabled={isExecuting}
-                  title="실패 또는 취소된 작업의 재개를 준비합니다"
+                  disabled={isExecuting || !canPrepareResume}
+                  aria-describedby={canPrepareResume ? undefined : 'studio-resume-unsupported'}
                 >
                   🔄 복구 Step 준비
                 </Button>
               </div>
+              {!canPrepareResume && (
+                <p id="studio-resume-unsupported" data-testid="studio-resume-unsupported">
+                  이번 판에서는 실행 재개를 지원하지 않습니다. 멈추거나 실패하거나 취소된 작업은 새 실행으로 다시 요청하세요.
+                </p>
+              )}
             </div>
 
             {dispatchError && (

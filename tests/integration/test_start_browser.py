@@ -248,6 +248,10 @@ def test_the_button_two_approvals_a_real_node_and_the_result(screen):
     assert files["outputs/result.txt"] == b"started from the screen"
     assert files["scripts/pipeline.py"].decode() == PROGRAM
     assert set(files) == {"scripts/pipeline.py", "outputs/result.txt"}
+    # A finished Run cannot be resumed, and the screen says so instead of offering it.
+    step(a, 3)
+    expect(page.get_by_test_id("studio-resume-prepare")).to_be_disabled()
+    expect(page.get_by_test_id("studio-resume-unsupported")).to_contain_text("실행 재개를 지원하지 않습니다")
 
 
 def test_the_screen_offers_only_sizes_the_server_allows(screen):
