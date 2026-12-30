@@ -1,10 +1,15 @@
 """The recovery caller authenticates every member of the originally committed fleet."""
 import hashlib
 import json
+from pathlib import Path
+import sys
 
 import pytest
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "deploy/lan")]
 
 import node_overlap_recovery as recovery
 import peer_policy_phase as phase
