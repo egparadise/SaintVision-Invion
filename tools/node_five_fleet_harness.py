@@ -380,7 +380,7 @@ class Harness:
             if os.name == "posix" and os.geteuid() == 0:
                 os.chown(config / "node-key.pem", 1000, 1000)
             (config / "launch-signer.pub").write_bytes(signer.public_key().public_bytes_raw())
-            expiry = min(cert.not_valid_after_utc, control.not_valid_after_utc)
+            expiry = control.not_valid_after_utc
             policy = {"tenantId": self.tenant, "nodeId": node_id, "recoveryEpoch": self.epoch,
                       "version": 1, "expiresAt": expiry.isoformat().replace("+00:00", "Z"),
                       "clientFingerprints": [digest(control.public_bytes(serialization.Encoding.DER))]}

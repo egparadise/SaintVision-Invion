@@ -276,6 +276,8 @@ def test_synthetic_certificate_uses_short_cn_and_full_san_identity(tmp_path: Pat
     for slot in harness.INITIAL_ACTIVE:
         leaf = x509.load_pem_x509_certificate((value.work / f"nodes/{slot}/config/node-cert.pem").read_bytes())
         assert leaf.not_valid_after_utc <= now
+        policy = json.loads((value.work / f"nodes/{slot}/config/state/peer-policy.json").read_text())
+        assert datetime.fromisoformat(policy["expiresAt"].replace("Z", "+00:00")) > now
     for slot in ("node1", "node5"):
         leaf = x509.load_pem_x509_certificate((value.work / f"nodes/{slot}/config/node-cert.pem").read_bytes())
         assert leaf.not_valid_after_utc > now
