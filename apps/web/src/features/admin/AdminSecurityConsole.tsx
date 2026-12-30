@@ -5,6 +5,8 @@ import { useModalA11y } from '@/shared/ui/useModalA11y';
 import { apiClient } from '@/shared/api/client';
 import { SecurityControlManager } from './securityEngine';
 import { LongRunGatePanel } from './LongRunGatePanel';
+import { ContainmentApprovalControl } from './ContainmentApprovalControl';
+import type { ContainmentApprovalView } from '../../../../../packages/contracts-ts/src';
 
 export const RFC4122_UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -150,7 +152,9 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
   const [auditLogs, setAuditLogs] = useState(secManager.getAuditLogs());
   const [drainError, setDrainError] = useState<string | null>(null);
   const [drainReasonCode, setDrainReasonCode] = useState<'maintenance' | 'incident' | 'operator_request'>('maintenance');
-  const [drainApprovalId, setDrainApprovalId] = useState<string>('');
+  const [drainApprovals, setDrainApprovals] = useState<Record<string, ContainmentApprovalView | null>>({});
+  const [legacyDrainApprovalId, setLegacyDrainApprovalId] = useState('');
+  const [showContainmentPanels, setShowContainmentPanels] = useState(false);
   type BackendKillSwitchState =
     | { status: 'loading' }
     | { status: 'active'; version: number }
@@ -230,17 +234,18 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
       setDrainError('인증된 관리자 세션이 없습니다. 노드 격리(Drain) 명령은 로그인된 관리자 식별자(actor)가 필수입니다.');
       return;
     }
-    if (!isValidUuid(drainApprovalId)) {
-      setDrainError('유효한 Containment 승인 UUID(approvalId)가 필요합니다. 합성 UUID는 거부됩니다.');
-      return;
-    }
-    setDrainError(null);
-
-    // 1. Determine targetAction strictly from UI's displayed intent
     const isNodeCurrentlyDrained = currentlyDrained !== undefined
       ? currentlyDrained
       : (nodeControlStatuses[nodeId]?.nodeStatus === 'draining' || nodeControlStatuses[nodeId]?.nodeStatus === 'quarantined' || secManager.isNodeDrained(nodeId));
     const targetAction: 'drain' | 'resume' = isNodeCurrentlyDrained ? 'resume' : 'drain';
+    const approval = drainApprovals[nodeId];
+    const drainApprovalId = approval?.status === 'approved' && approval.operation === targetAction &&
+      approval.nodeId === nodeId && approval.reasonCode === drainReasonCode ? approval.approvalId : legacyDrainApprovalId;
+    if (!isValidUuid(drainApprovalId)) {
+      setDrainError('이 노드·작업·사유에 대한 두 사람 승인을 먼저 완료해 주세요.');
+      return;
+    }
+    setDrainError(null);
 
     const opKey = `${nodeId}:${targetAction}:${drainReasonCode}:${drainApprovalId}`;
     let idempotencyKey: string;
@@ -311,7 +316,7 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
         method: 'POST',
         idempotencyKey,
         body: JSON.stringify(payload),
-        expectedStatus: 200,
+        expectedStatus: targetAction === 'drain' ? 202 : 200,
       });
 
       // Invariant: Successful response MUST be validated by strict isValidContainmentResult. Do NOT trust blindly or synthesize!
@@ -801,26 +806,21 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
               </select>
             </label>
             <label style={{ fontSize: '11px', color: 'var(--color-text-secondary)', display: 'flex', alignItems: 'center', gap: '4px' }}>
-              승인ID:
+              기존 승인ID:
               <input
                 data-testid="input-kill-switch-approval-id"
                 type="text"
                 value={killSwitchApprovalId}
-                onChange={(e) => {
-                  setKillSwitchApprovalId(e.target.value);
+                onChange={(event) => {
+                  setKillSwitchApprovalId(event.target.value);
                   setKillSwitchError(null);
                   setKillSwitchIdempotencyKey(generateIdempotencyKey('killswitch'));
                 }}
-                placeholder="UUIDv4"
+                placeholder="서버 발급 UUID"
                 style={{
-                  width: '180px',
-                  padding: '3px 6px',
-                  backgroundColor: 'var(--color-bg-subtle)',
-                  border: '1px solid var(--color-border-subtle)',
-                  borderRadius: '4px',
-                  color: 'var(--color-text-primary)',
-                  fontSize: '11px',
-                  fontFamily: 'monospace',
+                  width: '180px', padding: '3px 6px', backgroundColor: 'var(--color-bg-subtle)',
+                  border: '1px solid var(--color-border-subtle)', borderRadius: '4px',
+                  color: 'var(--color-text-primary)', fontSize: '11px', fontFamily: 'monospace',
                 }}
               />
             </label>
@@ -847,6 +847,19 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
                 : `⚠️ ${backendKillSwitch.message}`
             } (GET /v1/operations/kill-switch)
           </div>
+          {(backendKillSwitch.status === 'active' || backendKillSwitch.status === 'inactive') && (
+            <ContainmentApprovalControl
+              key={`${backendKillSwitch.status}:${backendKillSwitch.version}:${killSwitchReasonCode}`}
+              operation={backendKillSwitch.status === 'active' ? 'clear' : 'kill'}
+              nodeId={null}
+              expectedVersion={backendKillSwitch.version}
+              reasonCode={killSwitchReasonCode}
+              onApproval={(value) => {
+                if (value?.status === 'approved') setKillSwitchApprovalId(value.approvalId);
+                setKillSwitchError(null);
+              }}
+            />
+          )}
         </div>
       </div>
 
@@ -1301,37 +1314,30 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
               </label>
 
               <label style={{ fontSize: '12px', color: 'var(--color-text-secondary)', flex: 1, minWidth: '320px', display: 'flex', alignItems: 'center' }}>
-                <span>승인 식별자 (Approval ID):</span>
+                <span>기존 승인 식별자 (Approval ID):</span>
                 <input
                   type="text"
                   data-testid="drain-approval-id-input"
-                  value={drainApprovalId}
-                  onChange={(e) => setDrainApprovalId(e.target.value)}
-                  placeholder="UUIDv4 (예: 550e8400-e29b-41d4-a716-446655440000)"
+                  value={legacyDrainApprovalId}
+                  onChange={(event) => setLegacyDrainApprovalId(event.target.value)}
+                  placeholder="서버에서 발급된 UUID"
                   style={{
-                    marginLeft: '8px',
-                    flex: 1,
-                    padding: '6px 10px',
-                    backgroundColor: 'var(--color-bg-surface)',
-                    border: `1px solid ${isValidUuid(drainApprovalId) ? 'var(--color-status-online)' : 'var(--color-status-offline)'}`,
-                    borderRadius: '4px',
-                    color: 'var(--color-text-primary)',
-                    fontSize: '12px',
-                    fontFamily: 'var(--font-mono, monospace)',
+                    marginLeft: '8px', flex: 1, padding: '6px 10px', backgroundColor: 'var(--color-bg-surface)',
+                    border: '1px solid var(--color-border-subtle)', borderRadius: '4px',
+                    color: 'var(--color-text-primary)', fontSize: '12px', fontFamily: 'var(--font-mono, monospace)',
                   }}
                 />
               </label>
+              <span style={{ fontSize: '12px', color: 'var(--color-text-secondary)' }}>
+                각 노드 아래에서 operation·node·version·사유에 고정된 두 사람 승인을 만듭니다.
+              </span>
             </div>
-
-            {!isValidUuid(drainApprovalId) && (
-              <div
-                role="alert"
-                data-testid="drain-approval-required-notice"
-                style={{ fontSize: '12px', color: 'var(--color-status-offline)' }}
-              >
-                ⚠️ 유효한 Containment 승인 UUID(UUIDv4) 입력이 필수입니다. 합성 UUID는 거부되며, 입력되지 않으면 노드 Drain/Resume 실행이 비활성화됩니다.
-              </div>
-            )}
+            <p role="status" data-testid="drain-approval-required-notice" style={{ fontSize: '12px', color: 'var(--color-text-secondary)' }}>
+              유효한 Containment 승인 UUID(UUIDv4) 입력이 필수입니다. 기존 UUID를 입력하거나 각 노드의 두 사람 승인 panel을 사용합니다.
+            </p>
+            <Button size="sm" variant="secondary" onClick={() => setShowContainmentPanels((value) => !value)} data-testid="toggle-containment-panels">
+              {showContainmentPanels ? '두 사람 승인 panel 닫기' : '두 사람 승인 panel 열기'}
+            </Button>
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
@@ -1340,6 +1346,10 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
               const isDrained = serverStatus
                 ? (serverStatus === 'draining' || serverStatus === 'quarantined')
                 : (n.status === 'draining' || secManager.isNodeDrained(n.id));
+              const targetAction: 'drain' | 'resume' = isDrained ? 'resume' : 'drain';
+              const approval = drainApprovals[n.id];
+              const approved = (approval?.status === 'approved' && approval.operation === targetAction &&
+                approval.nodeId === n.id && approval.reasonCode === drainReasonCode) || isValidUuid(legacyDrainApprovalId);
               return (
                 <div
                   key={n.id}
@@ -1384,22 +1394,48 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
                     </div>
                   </div>
 
-                  <Button
-                    size="sm"
-                    variant={isDrained ? 'primary' : 'danger'}
-                    onClick={() => handleToggleDrain(n.id, isDrained)}
-                    disabled={!actor || !isValidUuid(drainApprovalId)}
-                    title={
-                      !actor
-                        ? '관리자 세션 식별자(actor)가 필요합니다.'
-                        : !isValidUuid(drainApprovalId)
-                        ? '유효한 승인 UUID(approvalId)가 필요합니다.'
-                        : undefined
-                    }
-                    data-testid={`drain-node-btn-${n.id}`}
-                  >
-                    {isDrained ? '✔ Drain 해제 (Schedulable)' : '🚨 Node Drain'}
-                  </Button>
+                  <div>
+                    {showContainmentPanels && (
+                      <>
+                        <ContainmentApprovalControl
+                          key={`${targetAction}:${drainReasonCode}:${nodeControlStatuses[n.id]?.version ?? 'loading'}`}
+                          operation={targetAction}
+                          nodeId={n.id}
+                          expectedVersion={nodeControlStatuses[n.id]?.version}
+                          reasonCode={drainReasonCode}
+                          onApproval={(value) => setDrainApprovals((previous) => ({ ...previous, [n.id]: value }))}
+                        />
+                        <ContainmentApprovalControl
+                          operation="quarantine"
+                          nodeId={n.id}
+                          expectedVersion={nodeControlStatuses[n.id]?.version}
+                          reasonCode={drainReasonCode}
+                          autoExecute
+                          onExecuted={(result) => {
+                            if (actor && result.control.nodeId && result.control.nodeStatus) {
+                              setNodeControlStatuses((previous) => ({
+                                ...previous,
+                                [n.id]: { nodeStatus: result.control.nodeStatus!, version: result.control.version },
+                              }));
+                              secManager.drainNode(n.id, actor, `quarantine approval: ${result.approvalId}`);
+                              refreshState();
+                              onRefreshNodes?.();
+                            }
+                          }}
+                        />
+                      </>
+                    )}
+                    <Button
+                      size="sm"
+                      variant={isDrained ? 'primary' : 'danger'}
+                      onClick={() => handleToggleDrain(n.id, isDrained)}
+                      disabled={!actor || !approved}
+                      title={!approved ? '이 노드·작업·사유에 대한 두 사람 승인이 필요합니다.' : undefined}
+                      data-testid={`drain-node-btn-${n.id}`}
+                    >
+                      {isDrained ? '✔ Drain 해제 (Schedulable)' : '🚨 Node Drain'}
+                    </Button>
+                  </div>
                 </div>
               );
             })}

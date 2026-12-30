@@ -2528,13 +2528,13 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
     traverseJsx(sf, []);
 
     // Exact ratchet assertions covering 100% of AdminSecurityConsole style declarations
-    expect(totalStyleAttrs, 'Total style attributes in AdminSecurityConsole must be exactly 142').toBe(142);
+    expect(totalStyleAttrs, 'Total style attributes in AdminSecurityConsole must be exactly 143').toBe(143);
     expect(checkedObjects, 'Style objects with explicit background and foreground must be exactly 21').toBe(21);
-    expect(checkedPairs, 'Evaluated foreground-background pairs across conditional branches must be exactly 98').toBe(98);
-    expect(unboundColorObjects, 'Elements with foreground color inheriting container background must be exactly 71').toBe(71);
-    expect(checkedObjects + unboundColorObjects, 'Total covered color style objects must be exactly 92').toBe(92);
+    expect(checkedPairs, 'Evaluated foreground-background pairs across conditional branches must be exactly 99').toBe(99);
+    expect(unboundColorObjects, 'Elements with foreground color inheriting container background must be exactly 72').toBe(72);
+    expect(checkedObjects + unboundColorObjects, 'Total covered color style objects must be exactly 93').toBe(93);
     expect(checkedBorderObjects, 'Style objects with explicit border token declarations must be exactly 42').toBe(42);
-    expect(checkedBorderPairs, 'Evaluated border-background pairs across conditional and container branches must be exactly 48').toBe(48);
+    expect(checkedBorderPairs, 'Evaluated border-background pairs across conditional and container branches must be exactly 47').toBe(47);
     expect(violations, `Expected 0 style-pair contrast/collision violations in AdminSecurityConsole, got:\n${violations.join('\n')}`).toEqual([]);
   });
 
@@ -11428,7 +11428,7 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
     }
 
     // Exact count verification for var(--color-border-subtle)
-    expect(borderSubtleCount, 'var(--color-border-subtle) exact occurrence count in apps/web/src must be 487').toBe(487);
+    expect(borderSubtleCount, 'var(--color-border-subtle) exact occurrence count in apps/web/src must be 488').toBe(488);
     expect(borderSubtleFiles.size, 'var(--color-border-subtle) file count in apps/web/src must be 36').toBe(36);
 
     // Fail-closed check 3: Total files with color literals must not exceed baseline file count

@@ -241,18 +241,32 @@ describe('브라우저 alert() 18개소 전소 및 3분류(오류·성공·미�
 
   it('DeveloperStudio: ADR-044 복구 Step 준비 성공 시 role="status" 완료 배너가 표출된다', async () => {
     const recoveringRun: RunItem = {
-      id: 'run_rec_02',
-      projectId: 'prj_live',
-      state: 'recovering',
-      objective: 'Recover task',
-      createdAt: '2026-09-22T00:00:00Z',
+      id: 'run_rec_02', projectId: 'prj_live', state: 'recovering', objective: 'Recover task',
+      createdAt: '2026-09-22T00:00:00Z', version: 7, attempt: 1,
     };
-
-    vi.spyOn(clientModule, 'apiClient').mockImplementation(async (path: string) => {
+    const workload: any = {
+      apiVersion: 'inv.saintvision.ai/v1alpha1', kind: 'Workload', workloadId: 'wld_0123456789ABCDEFGHJKMNPQRS',
+      tenantId: '123e4567-e89b-42d3-a456-426614174000', projectId: 'prj_live',
+      workspaceId: 'wsp_0123456789ABCDEFGHJKMNPQRS',
+      resources: { cpuMillis: 1, memoryBytes: 1, gpuCount: 0, minVramBytes: 0 },
+      imageDigest: 'sha256:' + 'a'.repeat(64), command: ['/probe'], timeoutSeconds: 30,
+      workspaceStart: { startId: crypto.randomUUID(), stepId: 'first' },
+    };
+    vi.spyOn(clientModule, 'apiClient').mockImplementation(async (path: string, options: any = {}) => {
+      if (path.endsWith('/start')) return { workload } as any;
+      if (path.includes('/restores/') || path.includes('/checkouts/')) return {} as any;
       if (path.includes('/resume/prepare')) {
-        return { status: 'prepared' };
+        const body = JSON.parse(options.body);
+        return {
+          resumeId: body.resumeId, workload,
+          approval: { approvalId: 'apr_0123456789ABCDEFGHJKMNPQRS' },
+          run: {
+            runId: recoveringRun.id, tenantId: workload.tenantId, projectId: recoveringRun.projectId,
+            state: 'awaiting_approval', version: 8, attempt: 1,
+          },
+        } as any;
       }
-      return {};
+      return {} as any;
     });
 
     await act(async () => {
@@ -266,25 +280,19 @@ describe('브라우저 alert() 18개소 전소 및 3분류(오류·성공·미�
         />
       );
     });
-
-    // Look for prepare resume button
-    const resumeBtns = Array.from(container.querySelectorAll('button')).filter((b) =>
-      b.textContent?.includes('복구 Step 준비')
+    const resumeBtns = Array.from(container.querySelectorAll('button')).filter((button) =>
+      button.textContent?.includes('복구 Step 준비')
     );
     expect(resumeBtns.length).toBeGreaterThan(0);
-
     await act(async () => {
       resumeBtns[0].dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      await Promise.resolve();
     });
-
-    // alert() not called
     expect(alertSpy).not.toHaveBeenCalled();
-
-    // Notice banner rendered with status role
     const notice = container.querySelector('[data-testid="studio-action-notice"]');
     expect(notice).not.toBeNull();
     expect(notice?.getAttribute('role')).toBe('status');
-    expect(notice?.textContent).toContain('ADR-044 Frozen Input Hash 고정 및 복구 단계가 준비되었습니다');
+    expect(notice?.textContent).toContain('복원 입력이 고정되어 승인 요청이 만들어졌습니다');
   });
 
   it('App: 로그인 세션 주입 후 전역 승인 반려 실패 시 alert() 대신 role="alert" 인라인 배너가 표출된다', async () => {

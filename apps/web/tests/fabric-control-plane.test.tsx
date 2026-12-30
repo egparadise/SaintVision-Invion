@@ -390,10 +390,11 @@ describe('CX-01 Fabric Control Plane API Client & ResourceExplorer Tests', () =>
       expect(markup).toContain('분산 배치 계획 수립 (POST /v1/pools/');
     });
 
-    it('renders Nodes tab with diagnostic detail and heartbeat controls', () => {
+    it('renders Nodes tab with diagnostic detail and authenticated heartbeat observations', () => {
       const markup = renderToStaticMarkup(<ResourceExplorer nodes={sampleNodes} initialTab="nodes" />);
       expect(markup).toContain('검사 노드:');
-      expect(markup).toContain('하트비트 시퀀스 전송 (POST /v1/nodes/');
+      expect(markup).toContain('마지막 인증 하트비트:');
+      expect(markup).not.toContain('하트비트 시퀀스 전송 (POST /v1/nodes/');
     });
 
     it('renders Discovery tab in idle state showing idle notice without admission controls', () => {
