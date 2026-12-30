@@ -43,16 +43,18 @@ def node_status(a):
 
 
 @contextmanager
-def portal(a, tmp_path):
+def portal(a, tmp_path, *, provisioned=False):
     """Yield ``sign_in(actor)``; every call is a new browser context and a full login."""
     from playwright.sync_api import expect
-    operators(a)
+    if not provisioned:
+        operators(a)
+        with psycopg.connect(a.e.owner) as conn:
+            # The requester may also approve, so a refusal of their own vote is about identity.
+            conn.execute('UPDATE inv.operator_grants SET can_contain=true,can_resume=true,can_approve=true'
+                         ' WHERE tenant_id=%s AND subject_id=%s', (a.e.tenant, a.people['requester'].subject_id))
+            conn.execute('UPDATE inv.operator_grants SET can_approve=true WHERE tenant_id=%s AND subject_id=%s',
+                         (a.e.tenant, a.people['bob'].subject_id))
     with psycopg.connect(a.e.owner) as conn:
-        # The requester may also approve, so a refusal of their own vote is about identity.
-        conn.execute('UPDATE inv.operator_grants SET can_contain=true,can_resume=true,can_approve=true'
-                     ' WHERE tenant_id=%s AND subject_id=%s', (a.e.tenant, a.people['requester'].subject_id))
-        conn.execute('UPDATE inv.operator_grants SET can_approve=true WHERE tenant_id=%s AND subject_id=%s',
-                     (a.e.tenant, a.people['bob'].subject_id))
         # The portal lists only Nodes assigned to the project.
         conn.execute('INSERT INTO inv.project_nodes(tenant_id,project_id,node_id) VALUES(%s,%s,%s)'
                      ' ON CONFLICT DO NOTHING', (a.e.tenant, a.e.project, a.e.node))
@@ -80,6 +82,7 @@ def portal(a, tmp_path):
             expect(page.get_by_test_id('containment-approval-panel')).to_be_visible()
             return page
 
+        sign_in.base_url = str(server.base_url).rstrip("/")
         yield sign_in
         assert not errors
 
@@ -311,3 +314,30 @@ def test_people_quarantine_a_node_and_release_it(studio_business, tmp_path):  # 
                          ' WHERE tenant_id=%s AND node_id=%s', (a.e.tenant, a.e.node))
         execute(requester, '/resume', 200)
         assert node_status(a) == 'online'
+
+
+def test_installer_authority_in_portal(studio_business, tmp_path):  # noqa: F811
+    from uuid import uuid4
+    from playwright.sync_api import expect
+    from test_operator_grants import cli
+
+    a = studio_business
+    cli(a, "requester", "can_contain", person=uuid4())
+    cli(a, "requester", "resources.manage")
+    for actor in ("alice", "bob"):
+        cli(a, actor, "can_approve", person=uuid4())
+    with portal(a, tmp_path, provisioned=True) as sign_in:
+        requester, alice, bob = (sign_in(name) for name in ("requester", "alice", "bob"))
+        discovery = sign_in.base_url + "/v1/discovery/candidates"
+        assert requester.request.get(discovery, headers=a.headers()).status == 200
+        cli(a, "requester", "resources.manage", revoke=True)
+        assert requester.request.get(discovery, headers=a.headers()).status == 403
+        drain = ask(requester, "drain", a.e.node)
+        vote(alice, drain)
+        vote(bob, drain)
+        assert approval_status(a, drain) == "approved"
+        cli(a, "alice", "can_approve", revoke=True)
+        execute(requester, "/drain", 403)
+        expect(requester.get_by_test_id("containment-error")).to_contain_text("AUTH-0062")
+        assert approval_status(a, drain) == "approved" and node_status(a) == "online"
+        assert row(a, "SELECT count(*) FROM inv.containment_votes WHERE approval_id=%s", drain)[0] == 2

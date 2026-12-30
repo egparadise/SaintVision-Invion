@@ -639,7 +639,7 @@
    "jobs": [
     {
      "name": "operator-console-browser",
-     "minimumPassed": 3
+     "minimumPassed": 4
     },
     {
      "name": "user-files-browser",
@@ -665,7 +665,7 @@
    "junit": [
     {
      "file": "operator-console-browser\\.xml",
-     "minimumPassed": 3
+     "minimumPassed": 4
     },
     {
      "file": "user-files-browser\\.xml",

@@ -27,6 +27,7 @@ jobs:
       INV_TEST_ADMIN_DSN: postgresql://postgres:fixture@127.0.0.1:5432/postgres
       INV_BROWSER_TEST: '1'
       EXPECTED: >-
+          test_installer_authority_in_portal
           test_people_request_approve_and_execute_every_control
           test_rejected_or_outdated_approval_cannot_be_used
           test_people_quarantine_a_node_and_release_it
@@ -48,7 +49,7 @@ jobs:
         run: >-
           python -m pytest -q -ra --strict-markers -o faulthandler_timeout=300
           tests/integration/test_admin_containment_browser.py --junitxml=.work/operator-console-browser.xml
-      - name: Require exactly these 3 journeys, none skipped
+      - name: Require exactly these 4 journeys, none skipped
         run: python tools/browser_checks/require_journeys.py .work/operator-console-browser.xml $EXPECTED
       - uses: actions/upload-artifact@v4
         if: always()
