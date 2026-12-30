@@ -45,20 +45,26 @@ def execute(dsn, statement):
 def dump_and_restore(admin, source, target):
     container = os.environ.get("TRANSITION_FIXTURE_POSTGRES_CONTAINER")
     params = conninfo_to_dict(admin)
+    env = dict(os.environ)
+    if params.get("password"):
+        env["PGPASSWORD"] = str(params["password"])
     if container:
-        user = params.get("user") or "postgres"
-        dump = ["docker", "exec", "-i", container, "pg_dump", "-U", user, "--format=custom", "-d", source]
-        restore = ["docker", "exec", "-i", container, "pg_restore", "-U", user, "--exit-on-error", "-d", target]
-        env = None
+        # The hosted server asks for the password on its local socket too.
+        run_in = ["docker", "exec", "-i", "-e", "PGPASSWORD", container]
+        login = ["-U", str(params.get("user") or "postgres")]
     else:
-        dump = ["pg_dump", "--format=custom", "--dbname", source]
-        restore = ["pg_restore", "--exit-on-error", "--dbname", target]
-        env = dict(os.environ, PGHOST=str(params.get("host") or "localhost"), PGPORT=str(params.get("port") or 5432),
+        run_in = login = []
+        env.update(PGHOST=str(params.get("host") or "localhost"), PGPORT=str(params.get("port") or 5432),
                    PGUSER=str(params.get("user") or "postgres"))
-        if params.get("password"):
-            env["PGPASSWORD"] = str(params["password"])
-    archive = subprocess.run(dump, check=True, capture_output=True, timeout=180, env=env).stdout
-    subprocess.run(restore, input=archive, check=True, capture_output=True, timeout=180, env=env)
+
+    def call(program, *arguments, data=None):
+        result = subprocess.run([*run_in, program, *login, *arguments], input=data, capture_output=True,
+                                timeout=180, env=env)
+        assert result.returncode == 0, f"{program}: {result.stderr.decode(errors='replace')[-2000:]}"
+        return result.stdout
+
+    call("pg_restore", "--exit-on-error", "--dbname", target,
+         data=call("pg_dump", "--format=custom", "--dbname", source))
 
 
 @pytest.fixture(scope="module")
@@ -82,7 +88,8 @@ def cluster():
             with psycopg.connect(dsn["after"], autocommit=True) as conn:
                 install(conn, ledger_owner)
             oid = scalar(admin, "SELECT oid FROM pg_database WHERE datname=%s", (names["after"],))
-            kill_roles += [f"sv_kill_proof_{oid}", f"sv_overlap_operator_{oid}"]
+            kill_roles += [f"sv_kill_proof_{oid}", f"sv_overlap_operator_{oid}",
+                           *(f"sv_overlap_{kind}_{oid}" for kind in ("clock","fence","fleet"))]
             # The verification role may own objects in one database only, so the partial state is
             # a copy of the installed database with the withdrawal routines removed, and the
             # restored state is a pg_dump/pg_restore copy; neither runs the installer again.
@@ -169,15 +176,19 @@ def test_3_partly_installed_databases_fail_under_either_declaration(cluster):
 
 def test_4_restored_copy_keeps_the_source_database_named_roles(cluster):
     restored, operator = cluster["dsn"]["restored"], cluster["operator"]
-    # The installer names the approved_kill owner and the overlap recovery login after the
+    # The installer names the approved_kill and overlap owners and recovery login after the
     # installing database's OID, so a restored copy keeps the source database's roles. The
     # profile pins the roles of the database being checked and therefore refuses the copy
     # (owner, EXECUTE entries, missing roles); every other pin still holds.
     assert detail(restored, "transition", operator) == {
         "sv_transition.approved_kill(uuid, uuid)": ["transition_owner_differs", "execute_grants_differ_from_policy"],
         "<transition function owner killProof>": ["transition_owner_role_missing"],
-        "sv_transition.overlap_now()": ["execute_grants_differ_from_policy"],
-        "sv_transition.overlap_lock_fleet(uuid, uuid)": ["execute_grants_differ_from_policy"],
+        "sv_transition.overlap_now()": ["transition_owner_differs", "execute_grants_differ_from_policy"],
+        "sv_transition.overlap_lock_fleet(uuid, uuid)": ["transition_owner_differs", "execute_grants_differ_from_policy"],
+        "sv_transition.overlap_attempt_fence()": ["transition_owner_differs", "execute_grants_differ_from_policy"],
+        "<transition function owner overlapClock>": ["transition_owner_role_missing"],
+        "<transition function owner overlapFence>": ["transition_owner_role_missing"],
+        "<transition function owner overlapFleet>": ["transition_owner_role_missing"],
         "<transition access role overlapOperator>": ["transition_owner_role_missing"],
     }
     assert scalar(restored, "SELECT pg_get_userbyid(proowner) FROM pg_proc "
@@ -187,6 +198,8 @@ def test_4_restored_copy_keeps_the_source_database_named_roles(cluster):
     assert set(verdict["functions"]) == {
         "sv_transition.approved_kill(uuid, uuid)", "<transition function owner killProof>",
         "sv_transition.overlap_now()", "sv_transition.overlap_lock_fleet(uuid, uuid)",
+        "sv_transition.overlap_attempt_fence()", "<transition function owner overlapClock>",
+        "<transition function owner overlapFence>", "<transition function owner overlapFleet>",
         "<transition access role overlapOperator>"}
     assert detail(restored, "base")["<definer profile base>"] == [MISMATCH]
     assert _definer_verdict(restored)["status"] == "requires_review"
