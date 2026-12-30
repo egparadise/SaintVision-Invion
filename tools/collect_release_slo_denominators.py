@@ -702,6 +702,7 @@ def collect(registration: dict[str, Any], observations: dict[str, Any]) -> dict[
     five_node_load_test = (
         synthetic and ledgers["device"] is not None and len(registered_devices) == 5
         and len(registered["loadDeviceIds"]) == 4 and len(registered["excludedDeviceIds"]) == 1
+        and set(registered["excludedDeviceReasons"].values()) == {"control-plane-colocated"}
         and observed_devices == registered_devices and every_load_device_observed
     )
     statuses = [metrics[name]["status"] for name in registered["judgedMetrics"]]

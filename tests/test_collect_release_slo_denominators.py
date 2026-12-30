@@ -747,6 +747,15 @@ def test_every_excluded_device_requires_a_reason() -> None:
         collector.collect(registered, observations())
 
 
+def test_only_control_plane_colocation_can_exempt_the_fifth_device() -> None:
+    registered = registration()
+    observed = observations()
+    registered["excludedDeviceReasons"] = observed["excludedDeviceReasons"] = {"pc5": "observer-only"}
+    result = collector.collect(registered, observed)
+    assert result["status"] == "UNMEASURED"
+    assert result["measurement"]["loadTest"]["fiveNodeLoadTest"] is False
+
+
 def split_window(kind: str) -> dict:
     registered = registration()
     observed = observations()
