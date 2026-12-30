@@ -21,7 +21,7 @@ from test_approvals import approval, challenge, count, decide, dispatch, request
 from test_dispatch_queue import queued
 from test_long_runs_real_pg import Node, long, own, prolong  # noqa: F401
 from test_tool_admission import gateway  # noqa: F401
-from tools.long_run_load import renewal_summary
+from tools.long_run_load import cancellation_summary, renewal_summary
 
 pytestmark = pytest.mark.postgres
 TOTAL, NODES, LATENCY, STOP = 50, 4, 0.02, 1.0
@@ -174,13 +174,16 @@ def test_thirteen_concurrent_renewals_on_one_node(long):  # noqa: F811
             if accepted_at is not None:
                 previous_acceptance[ack["commandId"]] = accepted_at
     after = database_metrics(a)
-    measured = renewal_summary(samples)
+    measured = renewal_summary(samples, expected_rounds=3)
     publish({
         "status": measured["status"], "controlLanes": 8, "executions": 13, "nodes": 1, "renewalRounds": 3,
+        "renewalSchedule": "FORCED_DUE_BACK_TO_BACK_NOT_10_SECOND_CADENCE",
         "renewalCommitSeconds": committed_rounds, "renewalConfirmedSeconds": confirmed_rounds,
         "renewalsConfirmed": sum(confirmed_counts), "maxRenewalRoundTripSeconds": measured["maxRoundTripSeconds"],
         "p95RenewalRoundTripSeconds": measured["p95RoundTripSeconds"],
-        "maxRenewalIntervalSeconds": measured["maxRenewalIntervalSeconds"],
+        "maxBackToBackRenewalProcessingIntervalSeconds": measured["maxRenewalIntervalSeconds"],
+        "intervalBasis": "PREVIOUS_ACCEPT_OR_REQUEST_START_FOR_FIRST_FORCED_ROUND",
+        "missingSampleCount": measured["missingSampleCount"],
         "databaseBefore": before, "databaseAfter": after,
     }, "renewal-13")
     assert confirmed_counts == [13, 13, 13] and len(jobs) == 13
@@ -241,24 +244,34 @@ def test_fifty_renewals_and_fifty_cancellations(long, lanes):  # noqa: F811
             JOIN inv.tool_claims c ON c.command_id=r.command_id"""
         ).fetchall()
     after = database_metrics(a)
-    waits = [(r["t"] - accepted[r["run_id"]]).total_seconds() for r in rows if r["run_id"] in accepted]
+    releases = {
+        r["run_id"]: (r["t"] - accepted[r["run_id"]]).total_seconds()
+        for r in rows if r["run_id"] in accepted
+    }
     stops = {
         r["run_id"]: (datetime.fromisoformat(r["t"]) - accepted[r["run_id"]]).total_seconds()
         for r in receipt_rows if r["run_id"] in accepted
     }
     stop_waits = list(stops.values())
-    complete = len(waits) == TOTAL and len(stop_waits) == TOTAL
-    all_within = complete and max(stop_waits) <= 10 and max(waits) <= 10
+    waits = list(releases.values())
+    samples = [{
+        "commandId": job.command["commandId"], "acceptedAt": 0,
+        "stoppedAt": stops.get(job.run["runId"]), "leaseReleasedAt": releases.get(job.run["runId"]),
+    } for job in jobs]
+    measured = cancellation_summary(samples)
     publish({
-        "status": "MEETS_TARGET" if all_within else "BELOW_TARGET", "controlLanes": lanes,
+        "status": measured["status"], "controlLanes": lanes,
         "executions": TOTAL, "nodes": NODES, "renewalCommitSeconds": committed,
         "renewalConfirmedSeconds": renewed, "renewalsConfirmed": confirmed,
-        "cancelToStopP50": percentile(stop_waits, 0.5), "cancelToStopP95": percentile(stop_waits, 0.95),
-        "cancelToStopMax": percentile(stop_waits, 1), "stopsNotReceived": TOTAL - len(stop_waits),
-        "cancelToLeaseReturnP50": percentile(waits, 0.5), "cancelToLeaseReturnP95": percentile(waits, 0.95),
-        "cancelToLeaseReturnMax": percentile(waits, 1), "leasesNotReturned": TOTAL - len(waits),
-        "allWithin10Seconds": all_within, "nodeStopSeconds": STOP,
+        "acceptanceTimestampBasis": "POST_COMMIT_READ_UNTIL_CP_TRANSACTION_TIMESTAMP_FIX",
+        "cancelToStopP50": percentile(stop_waits, 0.5), "cancelToStopP95": measured["p95StopSeconds"],
+        "cancelToStopMax": measured["maxStopSeconds"], "stopsNotReceived": measured["missingStopCount"],
+        "cancelToLeaseReturnP50": percentile(waits, 0.5),
+        "cancelToLeaseReturnP95": measured["p95LeaseReleaseSeconds"],
+        "cancelToLeaseReturnMax": measured["maxLeaseReleaseSeconds"],
+        "leasesNotReturned": measured["missingLeaseReleaseCount"],
+        "allWithin10Seconds": measured["allWithinLimit"], "nodeStopSeconds": STOP,
         "databaseBefore": before, "databaseAfter": after,
     }, f"cancel-50-lanes-{lanes}")
-    assert confirmed == TOTAL and len(waits) == TOTAL and len(stop_waits) == TOTAL
+    assert confirmed == TOTAL and measured["complete"] and len(stop_waits) == TOTAL
     assert len(a.fake.starts) == count(a, "execution_attempts") == count(a, "node_stop_receipts") == TOTAL

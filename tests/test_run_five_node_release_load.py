@@ -575,7 +575,7 @@ class LifecycleAdapter:
         self.execution = {
             "runId": "run-long", "commandId": "command-long", "claimId": "claim-long",
             "instanceId": "instance-long", "state": "running", "startedAt": "2026-01-01T00:00:00Z",
-            "connectionState": "connected", "createdNewExecution": False,
+            "connectionState": "connected", "createdNewExecution": False, "attemptCount": 1,
         }
 
     def long_run_start(self, launch):
@@ -595,11 +595,20 @@ class LifecycleAdapter:
         return {"runId": reference["runId"], "state": self.result_state, "attemptCount": self.attempt_count}
 
 
+def lifecycle(adapter, **changes):
+    return runner.long_run_lifecycle(
+        adapter, {"dataClass": "synthetic"}, disconnected_at=10, reconnected_at=20, **changes,
+    )
+
+
 def test_long_run_adapter_supports_start_status_reconnect_and_result_without_duplicate():
     adapter = LifecycleAdapter()
-    result = runner.long_run_lifecycle(adapter, {"dataClass": "synthetic", "timeoutSeconds": 120})
+    result = runner.long_run_lifecycle(
+        adapter, {"dataClass": "synthetic", "timeoutSeconds": 120}, disconnected_at=10, reconnected_at=20,
+    )
     assert result["status"] == "MEETS_TARGET"
     assert result["reconnectCounted"] is True and result["duplicateExecutionCount"] == 0
+    assert result["reconnectSeconds"] == 10
     assert [call[0] for call in adapter.calls] == ["start", "status", "reconnect", "result"]
     assert result["operationalAcceptance"] is False
 
@@ -607,7 +616,7 @@ def test_long_run_adapter_supports_start_status_reconnect_and_result_without_dup
 def test_reconnect_with_new_instance_is_not_counted_as_reconnect():
     adapter = LifecycleAdapter()
     adapter.change_on_reconnect = {"instanceId": "new-instance", "createdNewExecution": True}
-    result = runner.long_run_lifecycle(adapter, {"dataClass": "synthetic"})
+    result = lifecycle(adapter)
     assert result["status"] == "BELOW_TARGET"
     assert result["reason"] == "RECONNECT_CHANGED_EXECUTION_IDENTITY"
     assert result["reconnectCounted"] is False and result["duplicateExecutionCount"] == 1
@@ -626,7 +635,53 @@ def test_control_plane_node_disconnect_cannot_create_or_count_reconnected_work()
 def test_result_collection_does_not_hide_duplicate_attempts():
     adapter = LifecycleAdapter()
     adapter.attempt_count = 2
-    result = runner.long_run_lifecycle(adapter, {"dataClass": "synthetic"})
+    adapter.execution["attemptCount"] = 1
+    result = lifecycle(adapter)
     assert result["status"] == "BELOW_TARGET"
     assert result["duplicateExecutionCount"] == 1
     assert result["reason"] == "LONG_RUN_RESULT_INCOMPLETE_OR_DUPLICATED"
+
+
+def test_reconnect_without_external_disconnect_and_return_times_is_unmeasured():
+    adapter = LifecycleAdapter()
+    result = runner.long_run_lifecycle(adapter, {"dataClass": "synthetic"})
+    assert result["status"] == "UNMEASURED"
+    assert result["reason"] == "USER_RECONNECT_TIMING_REQUIRED"
+    assert adapter.calls == []
+
+
+def test_same_instance_with_lost_cp_node_connection_is_not_a_duplicate():
+    adapter = LifecycleAdapter()
+    adapter.change_on_reconnect = {"connectionState": "lost"}
+    result = lifecycle(adapter)
+    assert result["status"] == "BELOW_TARGET"
+    assert result["reason"] == "LONG_RUN_CONNECTION_LOST"
+    assert result["duplicateExecutionCount"] == 0
+
+
+def test_execution_that_ended_during_user_disconnect_is_not_a_duplicate_or_reconnect():
+    adapter = LifecycleAdapter()
+    adapter.change_on_reconnect = {"state": "succeeded", "connectionState": "ended"}
+    result = lifecycle(adapter)
+    assert result["status"] == "UNMEASURED"
+    assert result["reason"] == "EXECUTION_ENDED_BEFORE_RECONNECT"
+    assert result["duplicateExecutionCount"] == 0 and result["resultState"] == "succeeded"
+
+
+def test_same_execution_reconnected_after_sixty_seconds_is_below_target():
+    adapter = LifecycleAdapter()
+    result = runner.long_run_lifecycle(
+        adapter, {"dataClass": "synthetic"}, disconnected_at=10, reconnected_at=71,
+    )
+    assert result["status"] == "BELOW_TARGET"
+    assert result["reason"] == "USER_RECONNECT_LIMIT_EXCEEDED"
+    assert result["reconnectSeconds"] == 61 and result["duplicateExecutionCount"] == 0
+
+
+def test_second_attempt_after_reconnect_is_duplicate_even_with_same_instance():
+    adapter = LifecycleAdapter()
+    adapter.change_on_reconnect = {"attemptCount": 2}
+    result = lifecycle(adapter)
+    assert result["status"] == "BELOW_TARGET"
+    assert result["reason"] == "RECONNECT_ATTEMPT_COUNT_DIFFERS"
+    assert result["duplicateExecutionCount"] == 1

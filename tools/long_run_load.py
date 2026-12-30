@@ -36,9 +36,12 @@ def nearest_rank(values: list[float], percentile: float) -> float | None:
     return ordered[math.ceil(percentile * len(ordered)) - 1]
 
 
-def renewal_summary(samples: list[dict[str, Any]], *, expected_per_round: int = 13) -> dict[str, Any]:
+def renewal_summary(samples: list[dict[str, Any]], *, expected_per_round: int = 13,
+                    expected_rounds: int | None = None) -> dict[str, Any]:
     _require(type(expected_per_round) is int and expected_per_round > 0,
              "expected_per_round must be positive")
+    if expected_rounds is not None:
+        _require(type(expected_rounds) is int and expected_rounds > 0, "expected_rounds must be positive")
     _require(isinstance(samples, list) and samples, "renewal samples are required")
     round_trips = []
     intervals = []
@@ -75,11 +78,25 @@ def renewal_summary(samples: list[dict[str, Any]], *, expected_per_round: int = 
             previous = accepted_at
             previous_sequence = sequence
     commands = {sample["commandId"] for sample in samples}
-    complete = failures == 0 and len(commands) == expected_per_round
+    rounds = expected_rounds or max(sample["sequence"] for sample in samples)
+    expected_sequences = set(range(1, rounds + 1))
+    round_sample_counts = {
+        str(sequence): sum(sample["sequence"] == sequence for sample in samples)
+        for sequence in range(1, rounds + 1)
+    }
+    missing_samples = max(0, rounds * expected_per_round - len(samples))
+    complete = (
+        failures == 0 and missing_samples == 0 and len(commands) == expected_per_round
+        and all(count == expected_per_round for count in round_sample_counts.values())
+        and all({sequence for command, sequence in seen if command == command_id} == expected_sequences
+                for command_id in commands)
+    )
     return {
         "status": "MEASURED" if complete else "UNMEASURED",
-        "expectedPerRound": expected_per_round, "commandCount": len(commands),
-        "sampleCount": len(samples), "acceptedCount": len(round_trips), "failureCount": failures,
+        "expectedPerRound": expected_per_round, "expectedRoundCount": rounds,
+        "commandCount": len(commands), "sampleCount": len(samples),
+        "missingSampleCount": missing_samples, "roundSampleCounts": round_sample_counts,
+        "acceptedCount": len(round_trips), "failureCount": failures,
         "maxRoundTripSeconds": max(round_trips, default=None),
         "p95RoundTripSeconds": nearest_rank(round_trips, 0.95),
         "maxRenewalIntervalSeconds": max(intervals, default=None),
@@ -147,6 +164,5 @@ def reconnect_matches(before: dict[str, Any], after: dict[str, Any]) -> bool:
     return (
         before.get("state") in {"accepted", "running"}
         and after.get("state") in {"accepted", "running"}
-        and after.get("connectionState") == "connected"
-        and after.get("createdNewExecution") is False
+        and after.get("attemptCount") == 1
     )

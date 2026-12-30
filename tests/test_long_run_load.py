@@ -92,15 +92,42 @@ def test_lease_release_cannot_precede_physical_stop() -> None:
 def execution(run: str = "run-1", command: str = "command-1", instance: str = "instance-1") -> dict:
     return {
         "runId": run, "commandId": command, "claimId": "claim-1", "instanceId": instance,
-        "state": "running", "startedAt": "2026-01-01T00:00:00Z",
+        "state": "running", "startedAt": "2026-01-01T00:00:00Z", "attemptCount": 1,
         "connectionState": "connected", "createdNewExecution": False,
     }
 
 
-def test_reconnect_requires_same_execution_and_no_new_work() -> None:
+def test_reconnect_requires_same_execution_and_one_attempt() -> None:
     before = execution()
     assert load.reconnect_matches(before, execution()) is True
     assert load.reconnect_matches(before, execution(instance="new-instance")) is False
     assert load.reconnect_matches(before, execution(command="new-command")) is False
-    assert load.reconnect_matches(before, execution() | {"createdNewExecution": True}) is False
+    assert load.reconnect_matches(before, execution() | {"createdNewExecution": True}) is True
+    assert load.reconnect_matches(before, execution() | {"connectionState": "lost"}) is True
+    assert load.reconnect_matches(before, execution() | {"attemptCount": 2}) is False
     assert load.reconnect_matches(before, execution() | {"startedAt": "2026-01-01T00:00:01Z"}) is False
+
+
+def test_missing_renewal_rows_are_counted_and_make_result_unmeasured() -> None:
+    samples = [
+        renewal(f"command-{index}", sequence, 0.0, sequence * 10.0, sequence * 10.0 + 0.1)
+        for index in range(13) for sequence in (1, 2, 3)
+    ]
+    samples = [sample for sample in samples if (sample["commandId"], sample["sequence"]) not in {
+        ("command-1", 2), ("command-4", 3),
+    }]
+    result = load.renewal_summary(samples, expected_rounds=3)
+    assert result["status"] == "UNMEASURED"
+    assert result["sampleCount"] == 37 and result["missingSampleCount"] == 2
+    assert result["roundSampleCounts"] == {"1": 13, "2": 12, "3": 12}
+
+
+def test_renewal_sequence_gap_is_not_treated_as_complete_rounds() -> None:
+    samples = [
+        renewal(f"command-{index}", sequence, 0.0, sequence * 10.0, sequence * 10.0 + 0.1)
+        for index in range(13) for sequence in (1, 3)
+    ]
+    result = load.renewal_summary(samples)
+    assert result["status"] == "UNMEASURED"
+    assert result["missingSampleCount"] == 13
+    assert result["roundSampleCounts"]["2"] == 0
