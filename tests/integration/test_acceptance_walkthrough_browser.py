@@ -806,11 +806,22 @@ def test_acceptance_doc_05_full_walkthrough(first, monkeypatch, tmp_path):  # no
                         if dl_btn.count() > 0:
                             with req_page.expect_download(timeout=20_000) as dl_rd:
                                 dl_btn.first.click()
-                            assert b"synthetic-e2e-walkthrough-ok" in dl_rd.value.path().read_bytes()
-                            rec.add_step("08_run_detail", "8. 결과 확인 및 산출물 받기 (Runs 실행)", "PASS", screenshot=shot_rd)
+                            failure_reason = dl_rd.value.failure()
+                            if failure_reason:
+                                rec.add_finding(
+                                    "08_run_detail",
+                                    "UI_BUG",
+                                    "Runs 실행 > 3. 산출물 탭의 '📥 다운로드'가 인증 헤더 없는 <a href> 링크라 401로 브라우저 다운로드가 취소됨",
+                                    f"RunDetail.tsx:1509-1518이 메모리 토큰(Authorization: Bearer)을 붙이지 않는 <a href download>를 사용해 서버 401 거절 -> Playwright download failure={failure_reason}. Studio의 downloadAndVerifyArtifact(fetch+Bearer+SHA-256 검증)로 통일 필요.",
+                                )
+                                rec.add_step("08_run_detail", "8. 결과 확인 및 산출물 받기 (Runs 실행)", "FAIL_UI_BUG",
+                                             screenshot=shot_rd, notes=f"목록 표시는 정상이나 📥 다운로드 클릭 시 401 취소({failure_reason})")
+                            else:
+                                assert b"synthetic-e2e-walkthrough-ok" in dl_rd.value.path().read_bytes()
+                                rec.add_step("08_run_detail", "8. 결과 확인 및 산출물 받기 (Runs 실행)", "PASS", screenshot=shot_rd)
                         else:
                             rec.add_finding("08_run_detail", "UI_BUG", "RunDetail 3. 산출물 탭에서 다운로드 버튼 미표시", "Studio에서는 산출물 다운로드 성공했으나 RunDetail 3. 산출물 탭에 📥 다운로드 버튼이 보이지 않음.")
-                            rec.add_step("08_run_detail", "8. 결과 확인 및 산출물 받기 (Runs 실행)", "FAIL", screenshot=shot_rd)
+                            rec.add_step("08_run_detail", "8. 결과 확인 및 산출물 받기 (Runs 실행)", "FAIL_UI_BUG", screenshot=shot_rd)
                     except Exception as exc:
                         rec.add_finding("08_run_detail", "UI_BUG", "Runs 실행 상세 또는 산출물 다운로드 실패", str(exc))
                         rec.add_step("08_run_detail", "8. 결과 확인 및 산출물 받기", "FAIL", screenshot=rec.shot(req_page, "08_run_detail_fail.png"), notes=str(exc))
@@ -850,6 +861,8 @@ def test_acceptance_doc_05_full_walkthrough(first, monkeypatch, tmp_path):  # no
                         with req_page.expect_response(lambda r: "/start-readiness" in r.url):
                             req_page.get_by_role("button", name="워크스페이스 work-e2e-01 선택").click()
                         req_page.get_by_role("button", name="다음: 자원 배치 & 노드 검토 →").click()
+                        req_page.get_by_test_id("studio-cpu-size").select_option("0.5")
+                        req_page.get_by_test_id("studio-memory-size").select_option("0.125")
                         req_page.get_by_role("button", name="다음: 코드 편집 & 실행 설정 →").click()
                         # Remove previous file if present or add new terminal file
                         if req_page.get_by_test_id("studio-remove-file").count() > 0:
@@ -1002,6 +1015,8 @@ def test_acceptance_doc_05_full_walkthrough(first, monkeypatch, tmp_path):  # no
                         with req_page.expect_response(lambda r: "/start-readiness" in r.url):
                             req_page.get_by_role("button", name="워크스페이스 work-e2e-01 선택").click()
                         req_page.get_by_role("button", name="다음: 자원 배치 & 노드 검토 →").click()
+                        req_page.get_by_test_id("studio-cpu-size").select_option("0.5")
+                        req_page.get_by_test_id("studio-memory-size").select_option("0.125")
                         req_page.get_by_role("button", name="다음: 코드 편집 & 실행 설정 →").click()
                         if req_page.get_by_test_id("studio-remove-file").count() > 0:
                             req_page.get_by_test_id("studio-remove-file").click()
