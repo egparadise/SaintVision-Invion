@@ -28,4 +28,22 @@ jobs:
           trap 'docker stop s11-probe >/dev/null' EXIT
           docker exec s11-probe minio --version
           curl --retry-all-errors --retry 30 --retry-delay 1 -fsS http://127.0.0.1:9000/minio/health/live
+          python3 - <<'PY'
+          import os, json, subprocess, secrets
+          def mc(*args, data=None):
+              p=subprocess.run(['docker','exec','-i','s11-probe','sh','-ec',
+                'export MC_HOST_local=http://"$MINIO_ROOT_USER":"$MINIO_ROOT_PASSWORD"@127.0.0.1:9000; exec mc --json "$@"','sh',*args],
+                input=data, capture_output=True)
+              def shape(d):
+                  if isinstance(d,dict): return {k:shape(v) for k,v in d.items() if len(k)<18}
+                  if isinstance(d,list): return [shape(v) for v in d[:2]]
+                  if d in ('success','enabled','Enabled','Suspended','Unversioned','unversioned','off','none','NoSuchBucketPolicy'): return d
+                  return type(d).__name__
+              print(args[:3],p.returncode, [shape(json.loads(x)) for x in p.stdout.splitlines() if x.startswith(b'{')])
+              return p.returncode
+          mc('mb','local/saintvision-objects')
+          mc('admin','user','add','local',data=(secrets.token_hex(10)+'\n'+secrets.token_hex(20)+'\n').encode())
+          for command in ['admin user list local','admin group list local','admin accesskey ls local --all','admin policy info local readwrite','admin policy entities local','anonymous get-json local/saintvision-objects','version info local/saintvision-objects','admin config get local identity_openid','admin config get local identity_ldap']:
+              mc(*command.split())
+          PY
           python3 tests/s11_minio_contract.py
