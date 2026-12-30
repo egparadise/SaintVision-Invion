@@ -173,9 +173,7 @@ def test_a_stopped_business_run_continues_from_its_last_savepoint(portal, tmp_pa
         assert accepted.value.status == 202, accepted.value.text()
 
     assert until(a, env, path, "succeeded", 45)["attempt"] == 2
-    files = result(a, run, 2, own(a, """SELECT envelope->'workload'->'workspaceResume'->>'stepId'
-        FROM inv.execution_deliveries d JOIN inv.execution_attempts t USING(tenant_id,command_id)
-        WHERE t.run_id=%s AND t.attempt=2""", (run,))[0][0])
+    files = result(a, run, 2, bound.value.request.post_data_json["prepare"]["stepId"])
     # It went on after step 40, the second savepoint, and reached the sum of 1..100 squared.
     assert files["started-at"] == b"40" and files["result"] == b"338350"
     assert files["corrected"] == b"yes"
