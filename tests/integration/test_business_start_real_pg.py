@@ -42,7 +42,7 @@ def linked(env, tmp_path, monkeypatch):
         policy_version="start:1", client=None)
     working = tmp_path / "working"
     working.mkdir(mode=0o700)
-    with linked_project(env, jwt_fixture(tmp_path, env.tenant), monkeypatch,
+    with linked_project(env, jwt_fixture(tmp_path, env.tenant, issuer=f"https://synthetic-idp.invalid/{env.tenant}"), monkeypatch,
                         WorkspaceAPI(env.db, WorkingGenerations(working), runtime)) as a:
         a.profile, a.runtime = profile, runtime
         yield a
