@@ -1,5 +1,6 @@
 /* Generated from contracts/contribution-page-response.schema.json. Do not edit by hand. */
 
+export type Availabilityreason = string | null;
 export type Availablebytes = number | null;
 export type Capacitybytes = number | null;
 export type Contributionid = string;
@@ -20,6 +21,7 @@ export interface ContributionPageResponse {
   nextCursor: Nextcursor;
 }
 export interface ContributionResponse {
+  availabilityReason?: Availabilityreason;
   availableBytes?: Availablebytes;
   capacityBytes?: Capacitybytes;
   contributionId: Contributionid;
