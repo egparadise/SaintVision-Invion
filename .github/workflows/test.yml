@@ -1,0 +1,10 @@
+name: Synthetic release evidence
+on: push
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -B -m unittest -v test_release_gate
