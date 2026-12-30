@@ -254,6 +254,7 @@ def test_protected_tree_requires_root_and_no_group_or_other_writes() -> None:
 
 def test_synthetic_certificate_uses_short_cn_and_full_san_identity(tmp_path: Path) -> None:
     from datetime import datetime, timezone
+    import ipaddress
     from cryptography import x509
     from cryptography.x509.oid import ExtensionOID, NameOID
 
@@ -267,6 +268,9 @@ def test_synthetic_certificate_uses_short_cn_and_full_san_identity(tmp_path: Pat
     san = cert.extensions.get_extension_for_oid(ExtensionOID.SUBJECT_ALTERNATIVE_NAME).value
     uris = san.get_values_for_type(x509.UniformResourceIdentifier)
     assert uris == [f"spiffe://saintvision.ai/tenant/{value.tenant}/node/{value.node_ids['node2']}/epoch/{value.epoch}"]
+    assert san.get_values_for_type(x509.IPAddress) == [ipaddress.ip_address("127.0.0.3")]
+    assert list(value.node_addresses.values()) == ["127.0.0.2", "127.0.0.3", "127.0.0.4", "127.0.0.5", "127.0.0.6"]
+    assert len(set(value.node_addresses.values())) == 5
     assert len(x509.load_pem_x509_certificates(value.ca_chain)) == 2
     now = datetime.now(timezone.utc)
     for slot in harness.INITIAL_ACTIVE:
@@ -304,6 +308,14 @@ def test_node_arguments_use_container_config_and_inv_node(tmp_path: Path) -> Non
         ("--peer-policy", "/state/peer-policy.json"),
     ):
         assert arguments[arguments.index(flag) + 1] == expected
+
+
+def test_product_node_address_validation_still_rejects_duplicates(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "tools"))
+    from tools import lan_pilot
+
+    with pytest.raises(ValueError, match="specified once"):
+        lan_pilot.validate_node_ips("192.168.45.74", ["192.168.45.81", "192.168.45.81"])
 
 
 def test_cpu_start_contract_is_nested_before_renewal_restart(tmp_path: Path) -> None:

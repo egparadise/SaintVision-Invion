@@ -222,6 +222,7 @@ class Harness:
         self.tenant = str(uuid4())
         self.epoch = str(uuid4())
         self.node_ids = {slot: "nod_" + "23456"[index] * 26 for index, slot in enumerate(SLOTS)}
+        self.node_addresses = {slot: f"127.0.0.{index + 2}" for index, slot in enumerate(SLOTS)}
         self.containers = {slot: self.prefix + "-" + slot for slot in SLOTS}
         self.node_ports: dict[str, int] = {}
         self.socket_gids = self.parse_socket_gids(args.socket_gids)
@@ -371,7 +372,7 @@ class Harness:
             key = Ed25519PrivateKey.generate()
             node_id = self.node_ids[slot]
             uri = f"spiffe://saintvision.ai/tenant/{self.tenant}/node/{node_id}/epoch/{self.epoch}"
-            cert = leaf(key, uri, "127.0.0.1", True, expired=slot in INITIAL_ACTIVE)
+            cert = leaf(key, uri, self.node_addresses[slot], True, expired=slot in INITIAL_ACTIVE)
             (config / "client-ca.pem").write_bytes(self.ca_chain)
             (config / "node-cert.pem").write_bytes(public(cert) + self.ca_chain)
             (config / "node-key.pem").write_bytes(private(key))
@@ -397,6 +398,9 @@ class Harness:
             "--executable", "/inv-node", "--socket", "/var/run/docker.sock",
             "--listen", "0.0.0.0:8443",
         ]
+
+    def endpoint(self, slot: str) -> str:
+        return f"https://{self.node_addresses[slot]}:{self.node_ports[slot]}"
 
     def setup_postgres(self) -> None:
         import psycopg
@@ -440,8 +444,9 @@ class Harness:
         for slot in SLOTS:
             config = self.work / "nodes" / slot / "config"
             state = config / "state"
+            address = self.node_addresses[slot]
             with socket.socket() as reservation:
-                reservation.bind(("127.0.0.1", 0))
+                reservation.bind((address, 0))
                 self.node_ports[slot] = reservation.getsockname()[1]
             requested_group = self.socket_gids.get(slot, host_socket_gid)
             argv = ["create", "--name", self.containers[slot], "--hostname", "synthetic-" + slot,
@@ -450,7 +455,7 @@ class Harness:
                     "--mount", f"type=bind,src={config},dst=/config,readonly",
                     "--mount", f"type=bind,src={state},dst=/state",
                     "--mount", "type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock",
-                    "-p", f"127.0.0.1:{self.node_ports[slot]}:8443", self.old_image,
+                    "-p", f"{address}:{self.node_ports[slot]}:8443", self.old_image,
                     *self.node_arguments(slot)]
             self.docker(*argv)
         with psycopg.connect(self.dsn, autocommit=True) as conn:
@@ -462,7 +467,7 @@ class Harness:
                 logs = self.docker("logs", "--tail", "40", self.containers[slot], check=False)
                 require("NODE-0042" in logs, f"expired node did not refuse its identity: {slot}")
                 self.expired_logs[slot] = logs
-                endpoint = f"https://127.0.0.1:{self.node_ports[slot]}"
+                endpoint = self.endpoint(slot)
                 node_id = self.node_ids[slot]
                 cert_der = (self.work / "nodes" / slot / "config/state/initial-node.der").read_bytes()
                 cert = x509.load_der_x509_certificate(cert_der)
@@ -573,7 +578,7 @@ class Harness:
                 require(row and row[0] == "offline" and row[1] <= datetime.now(timezone.utc),
                         f"expired node is not offline in DB: {slot}")
                 proof = ChannelProof(self.tenant, self.node_ids[slot], self.epoch, 1,
-                                     f"https://127.0.0.1:{self.node_ports[slot]}", digest(cert_der))
+                                     self.endpoint(slot), digest(cert_der))
                 try:
                     self.client(self.work / "control/current").probe(
                         proof, {"nonce": uuid4().hex + uuid4().hex}
@@ -585,11 +590,15 @@ class Harness:
                 require("NODE-0042" in self.expired_logs[slot], f"expired refusal log missing: {slot}")
                 expired_nodes.append(slot)
         require(len(expired_nodes) == 3 and len(standby_nodes) == 2, "initial expired-three-plus-two layout differs")
+        require(len(set(self.node_addresses.values())) == len(SLOTS)
+                and all(__import__("ipaddress").ip_address(value).is_loopback for value in self.node_addresses.values()),
+                "node addresses must be unique synthetic loopback values")
         self.bootstrap_result = {
             "expiredCertificateNodes": expired_nodes,
             "offlineNodes": expired_nodes,
             "oldImageNodes": expired_nodes,
             "standbyNodes": standby_nodes,
+            "nodeAddresses": self.node_addresses,
             "heartbeatAccepted": False,
             "socketGroups": groups,
             "configReadOnly": True,
@@ -662,8 +671,7 @@ class Harness:
                                       (self.tenant, self.node_ids[slot])).fetchone()
                 require(actual and actual[0] == row["channelVersion"] and actual[1] == row["certificateSha256"]
                         and actual[3] is True and actual[4] == self.epoch, f"channel evidence differs: {slot}")
-                port = self.node_ports[slot]
-                require(actual[2] == f"https://127.0.0.1:{port}", f"endpoint does not select the same container: {slot}")
+                require(actual[2] == self.endpoint(slot), f"endpoint does not select the same container: {slot}")
                 if self.docker("inspect", "-f", "{{.State.Running}}", self.containers[slot]) != "true":
                     state = self.docker("inspect", "-f", "{{json .State}}", self.containers[slot])
                     logs = self.docker("logs", "--tail", "40", self.containers[slot], check=False)
@@ -760,10 +768,11 @@ class Harness:
             "nodes": {
                 slot: {
                     "nodeId": self.node_ids[slot], "container": self.containers[slot],
+                    "address": self.node_addresses[slot],
                     "config": str(self.work / "nodes" / slot / "config"),
                     "state": str(self.work / "nodes" / slot / "config/state"),
                     "hostPort": self.node_ports[slot],
-                    "endpoint": f"https://127.0.0.1:{self.node_ports[slot]}",
+                    "endpoint": self.endpoint(slot),
                     "socketGroup": self.socket_gids.get(slot, Path("/var/run/docker.sock").stat().st_gid),
                     "active": self.previous_nodes[slot]["active"],
                 } for slot in SLOTS
