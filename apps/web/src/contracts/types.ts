@@ -51,6 +51,7 @@ export type NodeStatus =
   | 'draining'
   | 'enrolling'
   | 'retired'
+  | 'quarantined'
   | 'lost'
   | 'active'
   | 'unknown';

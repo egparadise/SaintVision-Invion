@@ -5,13 +5,14 @@ from pathlib import Path
 import shutil
 import stat
 import subprocess
+import fleet_child
 import tempfile
 
 from five_fleet_regular_cycle import publish_json
 
 
 def docker(*args):
-    run = subprocess.run(["docker", "--host=unix:///var/run/docker.sock", *map(str, args)],
+    run = fleet_child.run("docker", ["docker", "--host=unix:///var/run/docker.sock", *map(str, args)],
                          capture_output=True, stdin=subprocess.DEVNULL, timeout=90)
     if run.returncode:
         raise RuntimeError("disposable node container command failed")

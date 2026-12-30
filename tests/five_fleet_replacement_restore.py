@@ -4,6 +4,7 @@ import io
 import os
 from pathlib import Path
 import subprocess
+import fleet_child
 import tarfile
 import tempfile
 
@@ -38,17 +39,17 @@ def restore(request,s,folder,identity):
     pg=["docker","exec","-i","-e","PGPASSWORD","sv5h-"+request["runId"]+"-pg"]
     env=dict(os.environ,PGPASSWORD=conninfo_to_dict(s.dsn)["password"])
     def run_pg(cmd,db,data=None,*options):
-        return subprocess.check_output([*pg,cmd,"-U","postgres",*options,db],input=data,env=env,
+        return fleet_child.output("backup" if cmd == "pg_dump" else "restore", [*pg,cmd,"-U","postgres",*options,db],input=data,env=env,
                                        stderr=subprocess.DEVNULL,timeout=150)
-    recipient=subprocess.check_output(["age-keygen","-y",identity]).decode().strip()
+    recipient=fleet_child.output("recipient", ["age-keygen","-y",identity]).decode().strip()
     inventory={}
     def roundtrip(name,data):
-        raw=subprocess.check_output(["age","-r",recipient],input=data,timeout=90)
+        raw=fleet_child.output("encrypt", ["age","-r",recipient],input=data,timeout=90)
         path=folder/name
         path.write_bytes(raw)
         path.chmod(0o600)
         inventory[name]=digest(raw)
-        actual=subprocess.check_output(["age","-d","-i",identity,path],timeout=90)
+        actual=fleet_child.output("decrypt", ["age","-d","-i",identity,path],timeout=90)
         assert actual==data
         return actual
     dump=roundtrip("control-db.dump.age",run_pg("pg_dump","postgres",None,"-Fc"))

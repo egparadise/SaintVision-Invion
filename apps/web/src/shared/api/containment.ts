@@ -55,7 +55,15 @@ export interface ContainmentApproval extends ContainmentProposal {
   status: 'pending' | 'approved' | 'rejected' | 'consumed';
   expiresAt: string;
   requiredApprovals: 2;
+  /** Reads carry these two; the answers to a request or a vote do not. */
+  requestedBy?: string;
+  currentApprovals?: number;
 }
+
+export interface PendingApprovals { items: ContainmentApproval[]; truncated: boolean }
+
+/** What the server has on record for a Node's connection; a quarantine request must repeat it. */
+export type QuarantineSource = Omit<QuarantineEvidence, 'stoppedInterval'>;
 
 export const CONTAINMENT_SUCCESS_STATUS: Record<ContainmentOperation, number> = {
   kill: 202, clear: 200, drain: 202, resume: 200, quarantine: 202,
@@ -247,7 +255,8 @@ export function isValidContainmentResult(
 
 export function isContainmentApproval(value: unknown): value is ContainmentApproval {
   if (!isObject(value) || !hasKeys(value, ['approvalId', 'operation', 'nodeId', 'expectedVersion', 'gateVersion',
-    'reasonCode', 'contentDigest', 'status', 'expiresAt', 'requiredApprovals'], ['quarantine'])) return false;
+    'reasonCode', 'contentDigest', 'status', 'expiresAt', 'requiredApprovals'],
+  ['quarantine', 'requestedBy', 'currentApprovals'])) return false;
   const operation = value.operation as ContainmentOperation;
   return isValidUuid(value.approvalId) && OPERATIONS.includes(operation) &&
     (isGlobalOperation(operation) ? value.nodeId === null : isValidNodeId(value.nodeId)) &&
@@ -255,6 +264,8 @@ export function isContainmentApproval(value: unknown): value is ContainmentAppro
     REASONS.includes(value.reasonCode as string) && isSha256(value.contentDigest) &&
     APPROVAL_STATES.includes(value.status as string) && isInstant(value.expiresAt) &&
     value.requiredApprovals === 2 &&
+    (!('requestedBy' in value) || (typeof value.requestedBy === 'string' && value.requestedBy !== '')) &&
+    (!('currentApprovals' in value) || (isCount(value.currentApprovals) && value.currentApprovals <= 2)) &&
     (operation === 'quarantine' ? isQuarantineEvidence(value.quarantine) : !('quarantine' in value));
 }
 
@@ -341,6 +352,28 @@ export async function fetchContainmentApproval(approvalId: string): Promise<Cont
     throw new Error('조회한 번호와 다른 승인이 돌아왔습니다.');
   }
   return approval;
+}
+
+/** Requests still waiting for a decision. The server shows them only to people who may approve. */
+export async function fetchPendingApprovals(): Promise<PendingApprovals> {
+  const value = await apiClient<unknown>(APPROVALS, { expectedStatus: 200 });
+  if (!isObject(value) || !hasKeys(value, ['items', 'truncated']) || typeof value.truncated !== 'boolean' ||
+      !Array.isArray(value.items) || !value.items.every((item) => isContainmentApproval(item) &&
+        item.status === 'pending' && item.requestedBy !== undefined && item.currentApprovals !== undefined)) {
+    throw new Error('대기 중인 승인 목록의 형식이 계약과 다릅니다.');
+  }
+  return { items: value.items as ContainmentApproval[], truncated: value.truncated };
+}
+
+export async function fetchQuarantineSource(nodeId: string): Promise<QuarantineSource> {
+  const value = await apiClient<unknown>(`/v1/nodes/${encodeURIComponent(nodeId)}/quarantine-source`, { expectedStatus: 200 });
+  if (isObject(value) && value.nodeId === nodeId) {
+    const { nodeId: _node, ...facts } = value;
+    if (!('stoppedInterval' in facts) && isQuarantineEvidence({ ...facts, stoppedInterval: INTERVALS[0] })) {
+      return facts as unknown as QuarantineSource;
+    }
+  }
+  throw new Error('기기 연결 기록의 형식이 계약과 다릅니다.');
 }
 
 /** Server-side single-use nonce, valid for 60 seconds, bound to the content shown. */

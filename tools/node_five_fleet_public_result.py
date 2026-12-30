@@ -118,8 +118,11 @@ def failure_location(raw, work, product):
         r"owner-policy|restore-required|unexpected-channel|replacement-readiness|replacement-roster|"
         r"membership-changed|survivor-readiness|restore-consumption|overlap-unsettled|"
         r"not-running|docker|arguments|floor|response|unknown)$", text)
+    import runpy
+    allowed = runpy.run_path(str(Path(__file__).resolve().parents[1] / "tests/fleet_child.py"))["public_child"]
+    children = [line.split(" ")[1:] for line in text.splitlines() if allowed(line)]
     safe = dict(zip(("stage", "exception", "code"), denial[-1])) if denial else None
-    return {"renewalRefusal": safe, "observerRefusal": observer[-1] if observer else None, "command": command, "frames": frames[-6:], "issuerFrames": issuer[-12:], "workerFrames": worker[-12:], "admissionRefusal": admission_code,
+    return {"childFailures": children[-8:], "renewalRefusal": safe, "observerRefusal": observer[-1] if observer else None, "command": command, "frames": frames[-6:], "issuerFrames": issuer[-12:], "workerFrames": worker[-12:], "admissionRefusal": admission_code,
             "stageOutputPresent": (logs[-1].parent / "output.json").is_file(),
             "milestones": [marker for marker in markers if (work / marker).exists()],
             "stderrPresent": bool(text.strip()),

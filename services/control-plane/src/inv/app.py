@@ -479,6 +479,12 @@ def create_app(
             key(request),
         )
 
+    @api.get("/v1/operations/containment-approvals")
+    def pending_containment_approvals(identity=Depends(authenticated)):
+        from .containment_approvals import ControlApprovals
+
+        return ControlApprovals(database).pending(identity.principal)
+
     @api.get("/v1/operations/containment-approvals/{approval_id}")
     def containment_approval(approval_id: str, identity=Depends(authenticated)):
         from .containment_approvals import ControlApprovals
@@ -558,6 +564,12 @@ def create_app(
             key(request),
             node_id,
         )
+
+    @api.get("/v1/nodes/{node_id}/quarantine-source")
+    def quarantine_source(node_id: str, identity=Depends(authenticated)):
+        from .operator_quarantine import source
+
+        return source(database, identity.principal, node_id)
 
     @api.post("/v1/nodes/{node_id}/quarantine", status_code=202)
     async def quarantine_node(node_id: str, request: Request, identity=Depends(authenticated)):

@@ -2,6 +2,7 @@
 import re
 import sys
 from first_record_wal_diagnostics import WAL_LINE
+from fleet_child import public_child
 from pathlib import Path
 
 
@@ -75,6 +76,10 @@ def report_refusal(exc, stage):
               code if isinstance(code, str) and code in REFUSALS else "unknown", file=sys.stderr)
 
 
+PACKAGED = {"fixed_worker_plain_rotation.py", "fixed_worker_leaf_rotation.py",
+            "worker_leaf_rotation.py", "peer_policy_phase.py"}
+
+
 def child_location(command, path, root):
     """Return bounded, public fields from the last child traceback."""
     if command not in ("three-transition", "three-renew", "four-renew", "five-renew", "add-pc1", "add-pc5"):
@@ -88,6 +93,8 @@ def child_location(command, path, root):
         for prefix, reason in PRESERVATION.items():
             if line.startswith("ValueError: " + prefix):
                 print("preservation-refused", reason, file=sys.stderr)
+        if public_child(line):
+            print(line, file=sys.stderr)
         if public_refusal(line):
             kind = line.split(" ")[2]
             print(line, file=sys.stderr)
@@ -99,7 +106,7 @@ def child_location(command, path, root):
         if issuer and (root / "tools" / issuer[2]).is_file():
             nested.append((issuer[2], issuer[3]))
         worker = re.fullmatch(r"worker-frame ([a-z_][a-z_0-9]*[.]py):([0-9]{1,6})", line)
-        if worker and (root / "tools" / worker[1]).is_file():
+        if worker and (worker[1] in PACKAGED or (root / "tools" / worker[1]).is_file()):
             nested.append((worker[1], worker[2]))
         worker_error = re.fullmatch(r"worker-error ([A-Za-z]+)", line)
         if worker_error and worker_error[1] in CHILD_ERRORS:
@@ -121,7 +128,7 @@ def child_location(command, path, root):
 def locations(stream, root):
     sys.path.insert(0, str(root / "tools"))
     from fleet_cpu_events import PUBLIC
-    sources = {p.name for parent in ("tools", "tests") for p in (root / parent).glob("*.py")}
+    sources = PACKAGED | {p.name for parent in ("tools", "tests") for p in (root / parent).glob("*.py")}
     frame = re.compile(r'^ *File "([^"]+)", line ([0-9]{1,6}), in ')
     error = re.compile(r"^(?:[A-Za-z_]+[.])*(ValueError|AssertionError|KeyError|"
                        r"FileNotFoundError|ImportError|RuntimeError|CalledProcessError|"
@@ -134,7 +141,7 @@ def locations(stream, root):
             print(line.rstrip())
         if line.rstrip() in {"preservation-refused " + reason for reason in PRESERVATION.values()}:
             print(line.rstrip())
-        if public_refusal(line.rstrip()):
+        if public_child(line.rstrip()) or public_refusal(line.rstrip()):
             print(line.rstrip())
         if child and child[2] in CHILD_ERRORS:
             print(child[0])

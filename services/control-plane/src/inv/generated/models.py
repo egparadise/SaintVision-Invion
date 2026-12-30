@@ -1428,6 +1428,17 @@ class ContainmentDecisionInput(BaseModel):
     nonce: constr(pattern=r'^[0-9a-f]{64}$')
 
 
+class OperatorQuarantineSource(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    nodeId: NodeId
+    mode: Mode
+    certificate: constr(pattern=r'^[0-9a-f]{64}$')
+    channelVersion: conint(ge=1, le=9007199254740991)
+    revokedAt: AwareDatetime | None = None
+
+
 class Status4(StrEnum):
     pending = 'pending'
     approved = 'approved'
@@ -1450,6 +1461,8 @@ class ContainmentApprovalView(BaseModel):
     expiresAt: AwareDatetime
     requiredApprovals: Literal[2]
     quarantine: OperatorQuarantineEvidence | None = None
+    requestedBy: constr(min_length=1, max_length=200) | None = None
+    currentApprovals: conint(ge=0, le=2) | None = None
 
 
 class WorkspaceStartRef(BaseModel):
@@ -1897,7 +1910,7 @@ class TerminalTicketResult(BaseModel):
     )
 
 
-class Mode1(StrEnum):
+class Mode2(StrEnum):
     pull = 'pull'
     push = 'push'
 
@@ -1907,7 +1920,7 @@ class RemoteGitProposalInput(BaseModel):
         extra='forbid',
     )
     alias: constr(pattern=r'^[a-z][a-z0-9-]{0,63}$')
-    mode: Mode1
+    mode: Mode2
     commit: constr(pattern=r'^[0-9a-f]{40}$')
     expectedRevision: conint(ge=0, le=9007199254740991)
     expectedSha256: constr(pattern=r'^[0-9a-f]{64}$')
@@ -1949,7 +1962,7 @@ class RemoteGitProposal(BaseModel):
         extra='forbid',
     )
     alias: constr(pattern=r'^[a-z][a-z0-9-]{0,63}$')
-    mode: Mode1
+    mode: Mode2
     commit: constr(pattern=r'^[0-9a-f]{40}$')
     expectedRevision: conint(ge=0, le=9007199254740991)
     expectedSha256: constr(pattern=r'^[0-9a-f]{64}$')
@@ -2232,7 +2245,7 @@ class ModelReplica(BaseModel):
     state: State1
 
 
-class Mode3(StrEnum):
+class Mode4(StrEnum):
     single_node = 'single-node'
     request_routing = 'request-routing'
     data_parallel = 'data-parallel'
@@ -2247,7 +2260,7 @@ class ModelRuntimeCompatibility(BaseModel):
     )
     adapter: constr(min_length=1, max_length=80)
     version: constr(min_length=1, max_length=80)
-    modes: list[Mode3] = Field(..., max_length=6, min_length=1)
+    modes: list[Mode4] = Field(..., max_length=6, min_length=1)
 
 
 class Classification(StrEnum):
@@ -2937,6 +2950,14 @@ class ContainmentResult(BaseModel):
     control: ContainmentView
     approvalId: UUID
     quarantineReceipt: OperatorQuarantineReceipt | None = None
+
+
+class ContainmentApprovalList(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    items: list[ContainmentApprovalView] = Field(..., max_length=200)
+    truncated: bool
 
 
 class WorkspaceStartPrepareInput(BaseModel):

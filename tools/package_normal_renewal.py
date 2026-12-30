@@ -14,11 +14,11 @@ REVISION = "1efea494f026e932360c35ae811b6423d874a2e7"
 BASE_FILES = ("tools/lan_pilot.py","tools/lan_pki.py","deploy/lan/peer_policy_phase.py",
               "deploy/lan/worker_config.py","deploy/lan/worker_leaf_rotation.py",
               "deploy/lan/worker_peer_floor.py","deploy/lan/worker_plain_rotation.py")
-HELPERS = ("node_replacement_registration.py","node_replacement_key.py","node_transition_ledger.py","node_first_record_command.py","node_first_record.py","node_restore_guard.py","node_work_preflight.py", "node_batch_bridge.py","node_fleet_handover.py", "node_membership_claim.py","node_membership_cancel.py","node_membership_approval.py",
+HELPERS = ("node_fleet_preflight.py","node_replacement_registration.py","node_replacement_key.py","node_transition_ledger.py","node_first_record_command.py","node_first_record.py","node_restore_guard.py","node_work_preflight.py", "node_batch_bridge.py","node_fleet_handover.py", "node_membership_claim.py","node_membership_cancel.py","node_membership_approval.py",
            "node_transition_approval.py","node_transition_closure.py","node_preserved_registration.py")
 
 
-FIXED_HELPERS = ("node_renewal_stop.py","node_overlap_worker.py","node_overlap_recovery.py","node_overlap_authorization.py",
+FIXED_HELPERS = ("node_fleet_preflight.py","node_renewal_stop.py","node_overlap_worker.py","node_overlap_recovery.py","node_overlap_authorization.py",
                  "node_requester_identity.py","node_overlap_command.py","node_overlap_receiver.py","node_overlap_attempt.py",
                  "node_departure_receipt.py","node_withdrawal_membership.py","node_device_withdrawal.py","node_fixed_relocation.py","node_created_start.py","node_fixed_host.py", "node_fixed_backup.py", "node_signed_layout.py",
                  "node_transition_approval.py", "node_fixed_files.py", "node_fixed_runtime.py",
@@ -75,6 +75,14 @@ def package(repository, output):
                                 b'        child.add_argument("--renewal-attempt")\n'
                                 b'        child.add_argument("--renewal-batch",type=Path)\n'
                                 b'        child.add_argument("--stop-exchange",type=Path)\n'
+                                b'    install_parser.add_argument("--fleet-check",type=Path,required=True)\n'
+                                b'    source = commands.add_parser("inspect-source")\n'
+                                b'    source.add_argument("--worker-root",type=Path,required=True)\n'
+                                b'    source.add_argument("--nonce",required=True)\n'
+                                b'    fleet = commands.add_parser("inspect-install")\n'
+                                b'    fleet.add_argument("--worker-root",type=Path,required=True)\n'
+                                b'    fleet.add_argument("--bundle",type=Path,required=True)\n'
+                                b'    fleet.add_argument("--nonce",required=True)\n'
                                 + parser_marker)
 
             marker = b'        if args.command == "runtime-preflight":'

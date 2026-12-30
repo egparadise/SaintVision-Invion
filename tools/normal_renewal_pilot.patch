@@ -315,7 +315,7 @@ index d8de953..801df9e 100644
      print(
          json.dumps(
              {
-@@ -2994,12 +3228,274 @@ def prepare_fully_expired_leaf_rotation_recovery_batch(args):
+@@ -2994,12 +3228,280 @@ def prepare_fully_expired_leaf_rotation_recovery_batch(args):
      )
  
  
@@ -417,6 +417,9 @@ index d8de953..801df9e 100644
 +    active = sorted(active_configured_nodes(state), key=lambda item: item["nodeId"])
 +    if len(active) < 2:
 +        raise ValueError("A leaf rotation batch requires at least two active Nodes")
++    from node_fleet_preflight import before_prepare, check_sources
++    before_prepare(args, len(active))
++    check_sources(sys.modules[__name__], args, state, active)
 +    from node_work_preflight import before_regular_batch
 +    before_regular_batch(state, [node["nodeId"] for node in active], authorized_bridge=True, leaf_seconds=args.leaf_valid_seconds)
 +    csrs = {}
@@ -586,11 +589,14 @@ index d8de953..801df9e 100644
      active = sorted(active_configured_nodes(state), key=lambda item: item["nodeId"])
      if len(active) < 2:
          raise ValueError("A leaf rotation batch requires at least two active Nodes")
++    from node_fleet_preflight import before_prepare, check_sources
++    before_prepare(args, len(active))
++    check_sources(sys.modules[__name__], args, state, active)
 +    from node_work_preflight import before_regular_batch
      csrs = {}
      for csr_path in args.csr:
          raw = csr_path.read_bytes()
-@@ -3011,6 +3507,7 @@ def prepare_leaf_rotation_batch(args):
+@@ -3011,6 +3513,7 @@ def prepare_leaf_rotation_batch(args):
          raise ValueError("The rotation batch must include every active Node")
      output = args.output.resolve()
      with exclusive_file(path / "leaf-rotation.lock"):
@@ -598,17 +604,17 @@ index d8de953..801df9e 100644
          # Every selected member must prove its actual floor matches CP-recorded
          # exact bytes BEFORE any child bundle/publication/journal/CAS mutation.
          observation_dir = getattr(args, "peer_floor_observations", None)
-@@ -3566,3 +4063,3 @@
+@@ -3566,3 +4069,3 @@
              conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (state["tenantId"],))
 -            row = _channel_row(conn, state, node, lock=True)
 +            row = _provision_row(conn, state, node)
              version, certificate_sha256, _not_after, enabled, endpoint = row
-@@ -3726,3 +4223,3 @@
+@@ -3726,3 +4229,3 @@
              conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (state["tenantId"],))
 -            row = _channel_row(conn, state, node, lock=True)
 +            row = _provision_row(conn, state, node)
              version, certificate_sha256, _not_after, enabled, endpoint = row
-@@ -4181,6 +4678,30 @@ def main():
+@@ -4181,6 +4684,30 @@ def main():
          default=DEFAULT_ROTATION_OVERLAP_SECONDS,
      )
      p.add_argument("--leaf-valid-seconds", type=int, choices=range(60, 518401), default=518400)
@@ -639,7 +645,7 @@ index d8de953..801df9e 100644
      p = commands.add_parser(
          "prepare-leaf-rotation-recovery-batch",
          help="Supersede one expired partial batch with a fresh exact all-Node batch",
-@@ -4241,6 +4762,7 @@ def main():
+@@ -4241,6 +4768,7 @@ def main():
      )
      p.add_argument("--bundle", type=Path, required=True)
      p.add_argument("--finalized-receipt", type=Path, action="append", required=True)

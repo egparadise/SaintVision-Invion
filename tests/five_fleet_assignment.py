@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import fleet_child
 import sys
 from datetime import timedelta
 
@@ -124,7 +125,7 @@ def run(request):
         db = database(request)
         vote_gate(db, request["tenant"], "clear")
         container_id = spec["writers"][name][0]
-        subprocess.run(["docker", "start", "-a", container_id], check=True, stdout=subprocess.DEVNULL,
+        fleet_child.run("admission", ["docker", "start", "-a", container_id], check=True, stdout=subprocess.DEVNULL,
                        stderr=subprocess.DEVNULL, timeout=30)
         with db.transaction(request["tenant"]) as conn:
             count = conn.execute("SELECT count(*) AS total FROM public.fixture_writer_sample WHERE login=%s",

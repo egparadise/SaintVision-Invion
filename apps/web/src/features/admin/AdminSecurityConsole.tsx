@@ -97,7 +97,7 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
     const controlStatus = nodeControlStatuses[node.id]?.nodeStatus;
     return controlStatus
       ? controlStatus === 'draining' || controlStatus === 'quarantined'
-      : node.status === 'draining' || node.isDraining === true;
+      : node.status === 'draining' || node.status === 'quarantined' || node.isDraining === true;
   };
 
   const knownMismatch = (approvalId: string, operation: ContainmentOperation, nodeId: string | null,
@@ -747,7 +747,7 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
             {nodes.map((n) => {
               const control = nodeControlStatuses[n.id];
               const isDrained = isDrainedNode(n);
-              const isQuarantined = control?.nodeStatus === 'quarantined';
+              const isQuarantined = (control?.nodeStatus ?? n.status) === 'quarantined';
               const isAvailable = control ? control.nodeStatus === 'online' : n.status === 'online' || n.status === 'active';
               const stateLabel = isQuarantined
                 ? '격리됨 (새 작업 차단)'

@@ -1182,6 +1182,8 @@ describe('AdminSecurityConsole Emergency Kill Switch Real Backend Wiring Tests (
       if (url === '/v1/operations/kill-switch') {
         return { status: 200, body: VALID_INACTIVE_VIEW };
       }
+      // The panel lists waiting requests on its own; that read is not caused by this input.
+      if (url === '/v1/operations/containment-approvals') return { status: 200, body: { items: [], truncated: false } };
       fetchCallCount++;
       return { status: 200, body: {} };
     });

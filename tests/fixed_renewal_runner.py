@@ -46,6 +46,7 @@ def prepare(request):
                  "--authorization-signature",initial/"approval.sig",*args,"--overlap-seconds","720")
     else:
         cycle.prepare(csrs, authority, closure=(initial / "approval.json", initial / "approval.sig"))
+    cycle.preflight()
     return cycle
 
 
@@ -59,6 +60,7 @@ def stage(case):
         return
     cycle = prepare(request)
     scenario = Scenario(request, "node2", cycle.bundle, cycle.output)
+    cycle.install_check(scenario.identity)
     assert scenario.channel_version() > 0
     # First observe/verify a real serving node and access the real DB; then
     # demonstrate all five failures with the actual older operator package.

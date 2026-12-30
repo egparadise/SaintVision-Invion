@@ -34,6 +34,14 @@ def test_quarantine_order_and_admission(approval, revoked):
                     channelVersion=version)
     if revoked:
         evidence["revokedAt"] = stamp.astimezone(timezone.utc).isoformat()
+    # The operator who may quarantine reads exactly these values; reading grants nothing to others.
+    from inv.approvals import Principal
+    from inv.operator_quarantine import source
+    facts = {key: value for key, value in evidence.items() if key != "stoppedInterval"}
+    assert source(a.e.db, a.people["requester"], a.e.node) == {"nodeId": a.e.node, **facts}
+    for reader in (a.people["alice"], a.people["bob"], Principal(a.e.other, a.people["requester"].subject_id)):
+        with pytest.raises(DomainError, match="AUTH-0062"):
+            source(a.e.db, reader, a.e.node)
     data = dict(nodeId=a.e.node, operation="quarantine", expectedVersion=0, reasonCode="incident",
                 quarantine=evidence)
     requester = a.people["requester"]
@@ -97,3 +105,28 @@ def test_quarantine_order_and_admission(approval, revoked):
             conn.execute("INSERT INTO inv.node_resource_snapshots(tenant_id,node_id,recovery_epoch,channel_version,snapshot) "
                          "VALUES(%s,%s,%s,1,'{}')",(a.e.tenant,a.e.node,a.e.epoch))
         assert change(a,"resume",1)["control"]["nodeStatus"] == "online"
+
+
+def test_quarantine_source_needs_a_channel_with_an_unbroken_history(approval):
+    from inv.approvals import Principal
+    from inv.operator_quarantine import source
+    a = operators(approval)
+    requester = a.people["requester"]
+    with pytest.raises(DomainError, match="RES-0004"):
+        source(a.e.db, requester, a.e.node)
+    node = NodePrincipal(a.e.tenant, a.e.node)
+    cert = issue(authority(), node_uri(node, a.e.epoch), server=True)
+    with psycopg.connect(a.e.owner) as conn:
+        provision_channel(conn, node, epoch=a.e.epoch, endpoint="https://127.0.0.1:8443",
+                          certificate_der=cert.der, expected_version=0)
+        # The same subject may quarantine in another tenant, and still finds no Node there.
+        conn.execute("INSERT INTO inv.operator_grants(tenant_id,subject_id,person_id,can_contain) VALUES(%s,%s,%s,true)",
+                     (a.e.other, requester.subject_id, uuid4()))
+    with pytest.raises(DomainError, match="RES-0004"):
+        source(a.e.db, Principal(a.e.other, requester.subject_id), a.e.node)
+    assert source(a.e.db, requester, a.e.node)["channelVersion"] == 1
+    with psycopg.connect(a.e.owner) as conn:
+        # A channel that moved without an audit record is not evidence.
+        conn.execute("UPDATE inv.node_channels SET version=2 WHERE tenant_id=%s AND node_id=%s", (a.e.tenant, a.e.node))
+    with pytest.raises(DomainError, match="AUTH-0063"):
+        source(a.e.db, requester, a.e.node)

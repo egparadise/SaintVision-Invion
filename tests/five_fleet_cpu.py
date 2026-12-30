@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import stat
 import subprocess
+import fleet_child
 import sys
 import time
 
@@ -20,7 +21,7 @@ from five_fleet_regular_cycle import publish_json
 
 def docker(*args):
     cmd = ["/usr/bin/docker","--host=unix:///var/run/docker.sock",*args]
-    proc = subprocess.run(cmd,stdin=subprocess.DEVNULL,capture_output=True,timeout=12)
+    proc = fleet_child.run("cpu", cmd,stdin=subprocess.DEVNULL,capture_output=True,timeout=12)
     if proc.returncode:
         raise ValueError("disposable Docker evidence unavailable")
     return proc.stdout.decode().strip()
