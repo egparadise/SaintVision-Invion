@@ -107,20 +107,38 @@ def inspect_recovery_settlement(args, worker, rotation, runtime):
             and HEX.fullmatch(args.grant_sha256) and HEX.fullmatch(args.nonce),
             "invalid recovery settlement query")
     root = secure(args.worker_root)
-    with runtime.exclusive(root/"leaf-rotation.lock", existing_only=True):
-        completed = secure(root/"overlap-recovery"/("ATTEMPT-" + str(attempt))/"completed.json")
-        receipt = phase.strict(worker._history_bytes(completed))
-        require(set(receipt) == {"attemptId", "grantSha256", "archiveSHA256", "proposalDigest"}
-                and receipt["attemptId"] == args.attempt_id and receipt["grantSha256"] == args.grant_sha256,
-                "different recovery settlement")
+    from node_overlap_authorization import authorized, attempt_record_sha256
+    home = root/"overlap-recovery"
+    folder = home/("ATTEMPT-" + str(attempt))
+    with runtime.exclusive(root/"recovery-publication.lock", existing_only=True), runtime.exclusive(
+            root/"leaf-rotation.lock", existing_only=True):
         proposal = worker._regular(args.bundle/"rotation.json")
-        require(receipt["proposalDigest"] == digest(proposal), "settled recovery proposal differs")
+        proposal_hash = digest(proposal)
+        raw = worker._history_bytes(folder/"grant.json")
+        signature = worker._history_bytes(folder/"signature.json")
+        grant, _ = authorized(raw, signature, TRUST)
+        require(grant["attemptId"] == args.attempt_id and digest(raw) == args.grant_sha256
+                and grant["proposalSha256"] == proposal_hash, "different recovery settlement")
+        head = phase.strict(worker._history_bytes(home/(proposal_hash+".head")))
+        require(head == dict(attemptId=args.attempt_id, recordSha256=attempt_record_sha256(raw, signature))
+                and phase.strict(worker._history_bytes(home/"active.json")) ==
+                dict(attemptId=args.attempt_id, proposal=proposal_hash), "recovery attempt was superseded")
         settled = rotation.verify_settled(root)
         journal = phase.strict(worker._history_bytes(root/"leaf-rotation.json"))
-        require(journal["proposalDigest"] == receipt["proposalDigest"] and journal["phase"] == "finalized"
-                and settled["archiveSHA256"] == receipt["archiveSHA256"], "settled recovery archive differs")
+        require(journal["proposalDigest"] == proposal_hash and journal["phase"] == "finalized"
+                and digest(phase.canonical(journal["receipt"])) == grant["installationSha256"],
+                "settled recovery journal differs")
         floor = observe(root, args.nonce)
         phase.match_floor(floor, phase.strict(proposal), "final")
+        receipt = dict(attemptId=args.attempt_id, grantSha256=args.grant_sha256,
+                       archiveSHA256=settled["archiveSHA256"], proposalDigest=proposal_hash)
+        marker = folder/"completed.json"
+        if not os.path.lexists(marker):
+            # Only the owning publisher, after admission, can record this intent.
+            # Fence-only admission is insufficient to claim a pre-existing archive.
+            require(worker._history_bytes(folder/"applying.json") == phase.canonical(head),
+                    "no publication intent for this recovery attempt")
+        worker._immutable(marker, phase.canonical(receipt), publish=True)
         return dict(attemptId=args.attempt_id, grantSha256=args.grant_sha256,
                     archiveSHA256=receipt["archiveSHA256"], journal=journal, floor=floor)
 
@@ -135,6 +153,7 @@ def dispatch(args):
     import node_fixed_runtime as runtime
 
     root = args.worker_root
+    import peer_policy_phase as phase
     runtime.activate(root)
     worker.runtime_preflight()
     if args.command == "inspect-recovery-settlement":
@@ -146,6 +165,8 @@ def dispatch(args):
             grant.accept(register=args.fence_only)
             if args.fence_only:
                 return dict(attemptId=grant.grant["attemptId"],grantSha256=digest(grant.raw))
+            worker._immutable(grant.folder/"applying.json", phase.canonical(
+                dict(attemptId=grant.grant["attemptId"], recordSha256=grant.record)), publish=True)
             result = guarded_final_publication(args,worker,rotation,runtime,recovery=grant)
             return grant.complete(result["archiveSHA256"])
         active = root/"overlap-recovery"/"active.json"

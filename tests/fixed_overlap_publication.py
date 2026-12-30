@@ -96,11 +96,20 @@ def run(request):
         call(s,child,"--fence-only")
         call(s,first,reject=True)
         flags = issue_for_node(hosts,cycle,"node2")
-        result = call(s,child,*flags)
+        call(s,child,*flags,case="archive-before-completed")
+        child_raw = child[0].read_bytes()
+        result = dict(attemptId=phase.strict(child_raw)["attemptId"], grantSha256=digest(child_raw))
+        marker = s.root/"overlap-recovery"/("ATTEMPT-"+result["attemptId"])/"completed.json"
+        assert not marker.exists()
+        journal = (s.root/"leaf-rotation.json").read_bytes()
+        assert phase.strict(journal)["phase"] == "finalized"
+        end = datetime.fromisoformat(phase.strict(child_raw)["expiresAt"])
+        time.sleep(max(0,(end-datetime.now(timezone.utc)).total_seconds())+0.2)
         nonce = secrets.token_hex(32)
         status = s.worker_call("inspect-recovery-settlement","--attempt-id",result["attemptId"],
                                "--grant-sha256",result["grantSha256"],"--nonce",nonce)
-        assert status["archiveSHA256"]==result["archiveSHA256"] and status["floor"]["nonce"]==nonce
+        assert status["archiveSHA256"]==phase.strict(marker.read_bytes())["archiveSHA256"] and status["floor"]["nonce"]==nonce
+        assert (s.root/"leaf-rotation.json").read_bytes() == journal
         assert s.floor()["peerPolicyVersion"]==m["finalPeerPolicyVersion"]
         s.verify_preserved()
 
