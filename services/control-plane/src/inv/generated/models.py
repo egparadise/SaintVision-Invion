@@ -1505,10 +1505,101 @@ class ResultStopReceipt(BaseModel):
     finishedAt: Timestamp
 
 
+class LongRunGateNode(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    nodeId: NodeId
+    active: conint(ge=0, le=9007199254740991)
+
+
+class LongRunGateView(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    closed: bool
+    version: conint(ge=0, le=9007199254740991)
+    confirmed: conint(ge=0, le=9007199254740991) | None = Field(
+        ..., description='How many executions an operator accepted may end; null when nobody did.'
+    )
+    active: conint(ge=0, le=9007199254740991)
+    lostContact: conint(ge=0, le=9007199254740991) = Field(
+        ..., description='Active executions whose last renewal ended without a stop receipt.'
+    )
+    latestTotalNotAfter: Timestamp | None
+    nodes: list[LongRunGateNode]
+    observedAt: Timestamp
+
+
+class ExecutionNodeLimits(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    nodeId: NodeId
+    maxTimeoutSeconds: conint(ge=1, le=93600) = Field(
+        ...,
+        description='Ceiling of WorkloadSpec.timeoutSeconds. A larger value is refused, never shortened.',
+    )
+    renewable: bool = Field(
+        ...,
+        description='The execution is renewed while it runs. The operator profile decides it, not the request.',
+    )
+
+
+class ExecutionLimitsView(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    projectId: ProjectId
+    longRunsClosed: bool = Field(..., description='New renewable executions wait for a redeploy.')
+    nodes: list[ExecutionNodeLimits]
+    observedAt: Timestamp
+
+
+class ConnectionState(StrEnum):
+    starting = 'starting'
+    connected = 'connected'
+    lost = 'lost'
+    ended = 'ended'
+
+
+class StopCause(StrEnum):
+    exited = 'exited'
+    total_limit = 'total_limit'
+    renewal_expired = 'renewal_expired'
+    cancelled = 'cancelled'
+    peer_revoked = 'peer_revoked'
+    recovered = 'recovered'
+    not_started = 'not_started'
+    unknown = 'unknown'
+
+
+class RunLongExecution(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    instanceId: UUID = Field(
+        ...,
+        description='Unchanged across Control Plane and Node restarts; a different value is a different execution.',
+    )
+    connectionState: ConnectionState = Field(
+        ...,
+        description='Control Plane to Node only, never the browser connection. lost: no renewal is valid and no stop receipt arrived; the outcome is unknown.',
+    )
+    lastConfirmedAt: Timestamp | None
+    totalNotAfter: Timestamp | None
+    observedAt: Timestamp = Field(
+        ...,
+        description='Database time of this reading. Subtract it, not the browser clock, from totalNotAfter.',
+    )
+    stopCause: StopCause | None
+
+
 class RunResultView(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
     )
+    longRun: RunLongExecution | None = None
     source: Literal['execution-kernel']
     runId: RunId
     projectId: ProjectId
@@ -2372,17 +2463,6 @@ class NodeRenewResultV2(BaseModel):
         extra='forbid',
     )
     items: list[RenewalAck] = Field(..., max_length=16, min_length=1)
-
-
-class StopCause(StrEnum):
-    exited = 'exited'
-    total_limit = 'total_limit'
-    renewal_expired = 'renewal_expired'
-    cancelled = 'cancelled'
-    peer_revoked = 'peer_revoked'
-    recovered = 'recovered'
-    not_started = 'not_started'
-    unknown = 'unknown'
 
 
 class NodeExecutionLimitsV2(BaseModel):

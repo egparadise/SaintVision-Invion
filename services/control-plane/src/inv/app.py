@@ -488,6 +488,12 @@ def create_app(
             key(request),
         )
 
+    @api.get("/v1/operations/long-run-gate")
+    def long_run_gate(identity=Depends(authenticated)):
+        from .long_run_gate import LongRunGate
+
+        return LongRunGate(database).get(identity.principal)
+
     @api.post("/v1/operations/kill-switch", status_code=202)
     async def kill_switch(request: Request, identity=Depends(authenticated)):
         from .containment import Containment
@@ -879,6 +885,10 @@ def create_app(
         if workspace is None:
             raise DomainError("SYS-0001", "Workspace admission is not configured", 503)
         return workspace
+
+    @api.get("/v1/projects/{project}/execution-limits")
+    def execution_limits(project: str, identity=Depends(authenticated)):
+        return workspace_service().execution_limits(identity.principal, project)
 
     terminal_slots = BoundedSemaphore(32)
 

@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createContext, runInContext, SourceTextModule } from 'node:vm';
 import ts from 'typescript';
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { checkedNodeCertificateObservation } from '../src/shared/api/nodeCertificateObservation';
 
 const webRoot = fileURLToPath(new URL('..', import.meta.url));
@@ -99,34 +99,69 @@ describe('CR-CSP-01 canonical standalone validator', () => {
     expect(() => checkedNodeCertificateObservation(value, value.projectId, now)).toThrow();
   });
 
-  it('generates deterministic canonical output and detects missing/tampered output and manifest drift', () => {
+});
+
+// Each generator run starts esbuild and takes most of a second, so the six runs this
+// needs are split over four tests (at most two runs each) under the default timeout.
+// One --write in beforeAll is the reference; every test works on its own copy of it.
+describe('CR-CSP-01 generated validator drift detection', () => {
+  const validatorName = 'node-certificate-validator.mjs';
+  const manifestName = 'node-certificate-validator.manifest.json';
+  const directories: string[] = [];
+  let reference = '';
+  let first: Buffer;
+  let manifest = '';
+  const fresh = () => {
     const directory = mkdtempSync(join(tmpdir(), 'sv-validator-drift-'));
-    const run = (mode: string) => spawnSync(process.execPath,
-      ['scripts/node-certificate-validator.mjs', mode, directory], { cwd: webRoot, encoding: 'utf8' });
-    try {
-      expect(run('--check').status).toBe(1);
-      expect(run('--write').status).toBe(0);
-      const path = join(directory, 'node-certificate-validator.mjs');
-      const manifestPath = join(directory, 'node-certificate-validator.manifest.json');
-      const first = readFileSync(path);
-      const manifest = readFileSync(manifestPath, 'utf8');
-      expect(first.equals(readFileSync(generated))).toBe(true);
-      const metadata = JSON.parse(manifest);
-      expect(metadata.format).toBe('esm');
-      expect(metadata.selfContained).toBe(true);
-      const schemaBytes = readFileSync(new URL('../../../contracts/v1alpha1/core.schema.json', import.meta.url));
-      expect(metadata.schemaSHA256).toBe(createHash('sha256').update(schemaBytes).digest('hex'));
-      expect(run('--check').status).toBe(0);
-      writeFileSync(path, first + '\n// stale');
-      expect(run('--check').status).toBe(1);
-      writeFileSync(path, first);
-      writeFileSync(manifestPath, manifest + '\n');
-      expect(run('--check').status).toBe(1);
-      expect(run('--write').status).toBe(0);
-      expect(readFileSync(path).equals(first)).toBe(true);
-      expect(readFileSync(manifestPath, 'utf8')).toBe(manifest);
-    } finally {
-      rmSync(directory, { recursive: true, force: true });
-    }
+    directories.push(directory);
+    return directory;
+  };
+  const copy = () => {
+    const directory = fresh();
+    cpSync(reference, directory, { recursive: true });
+    return directory;
+  };
+  const run = (mode: string, directory: string) => spawnSync(process.execPath,
+    ['scripts/node-certificate-validator.mjs', mode, directory], { cwd: webRoot, encoding: 'utf8' });
+
+  beforeAll(() => {
+    reference = fresh();
+    const written = run('--write', reference);
+    expect(written.status, written.stderr).toBe(0);
+    first = readFileSync(join(reference, validatorName));
+    manifest = readFileSync(join(reference, manifestName), 'utf8');
+  });
+
+  afterAll(() => {
+    for (const directory of directories) rmSync(directory, { recursive: true, force: true });
+  });
+
+  it('generates deterministic canonical output that its own check accepts', () => {
+    expect(first.equals(readFileSync(generated))).toBe(true);
+    const metadata = JSON.parse(manifest);
+    expect(metadata.format).toBe('esm');
+    expect(metadata.selfContained).toBe(true);
+    const schemaBytes = readFileSync(new URL('../../../contracts/v1alpha1/core.schema.json', import.meta.url));
+    expect(metadata.schemaSHA256).toBe(createHash('sha256').update(schemaBytes).digest('hex'));
+    expect(run('--check', copy()).status).toBe(0);
+  });
+
+  it('detects missing output', () => {
+    expect(run('--check', fresh()).status).toBe(1);
+  });
+
+  it('detects tampered output', () => {
+    const directory = copy();
+    writeFileSync(join(directory, validatorName), first + '\n// stale');
+    expect(run('--check', directory).status).toBe(1);
+  });
+
+  it('detects manifest drift and rewrites the same bytes over it', () => {
+    const directory = copy();
+    writeFileSync(join(directory, manifestName), manifest + '\n');
+    expect(run('--check', directory).status).toBe(1);
+    expect(run('--write', directory).status).toBe(0);
+    expect(readFileSync(join(directory, validatorName)).equals(first)).toBe(true);
+    expect(readFileSync(join(directory, manifestName), 'utf8')).toBe(manifest);
   });
 });

@@ -8,6 +8,7 @@ import sys
 from uuid import uuid4
 import psycopg
 import pytest
+from db_integrity import suspended_triggers
 from inv.db import Database
 from inv.dispatch import DeliveryQueue
 from inv.errors import DomainError
@@ -212,7 +213,8 @@ def test_cancel_and_recovery_revoke_prepared_completion(result, state):
 @pytest.mark.parametrize("stored", [None, "1" * 32])
 def test_a_success_names_the_trace_of_its_run_and_never_a_decision(result, stored):
     a = result
-    with psycopg.connect(a.e.owner) as conn:
+    # A Run admitted under this trace; the column itself never changes in service.
+    with psycopg.connect(a.e.owner) as conn, suspended_triggers(conn, "inv.runs", "trace_id_immutable"):
         conn.execute("UPDATE inv.runs SET trace_id=%s WHERE run_id=%s", (stored, a.run["runId"]))
     right = {**a.evidence, "traceId": stored or NO_TRACE}
     wrong = [{"traceId": "2" * 32}, {"action": "before-execution.kill-switch"},

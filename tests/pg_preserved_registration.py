@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 from uuid import uuid4
 
+from db_integrity import suspended_triggers
 import psycopg
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
@@ -144,8 +145,8 @@ def test_additive_schema_rebind(database, grant, legacy):
                     preservation.preserve(conn,*sign(),trust,tenant,epoch,evidence)
             with pytest.raises(ValueError, match="persistent audit guards not installed"):
                 with conn.transaction():
-                    conn.execute("ALTER TABLE sv_transition.preservation_revisions DISABLE TRIGGER immutable_revision_audit")
-                    preservation.preserve(conn,*sign(),trust,tenant,epoch,evidence)
+                    with suspended_triggers(conn, "sv_transition.preservation_revisions", "immutable_revision_audit"):
+                        preservation.preserve(conn,*sign(),trust,tenant,epoch,evidence)
             preservation.preserve(conn,*sign(),trust,tenant,epoch,evidence)
         assert preservation.check_inventory(conn,tenant,epoch,trust=trust) == [node]
         with pytest.raises(ValueError, match="unsupported column codec: unsupported_field"):
@@ -184,16 +185,14 @@ def test_additive_schema_rebind(database, grant, legacy):
         for assignment in ("heartbeat_at=heartbeat_at+interval '1 second'", "clock_skew_seconds=7", "status='online'"):
             with pytest.raises(ValueError,match="changed"):
                 with conn.transaction():
-                    conn.execute("ALTER TABLE inv.nodes DISABLE TRIGGER preserve_unlinked_row")
-                    conn.execute("UPDATE inv.nodes SET "+assignment+" WHERE tenant_id=%s",(tenant,))
-                    conn.execute("ALTER TABLE inv.nodes ENABLE TRIGGER preserve_unlinked_row")
+                    with suspended_triggers(conn, "inv.nodes", "preserve_unlinked_row"):
+                        conn.execute("UPDATE inv.nodes SET "+assignment+" WHERE tenant_id=%s",(tenant,))
                     install()
         with pytest.raises(ValueError,match="acquired an association"):
             with conn.transaction():
-                conn.execute("ALTER TABLE inv.node_channels DISABLE TRIGGER preserve_unlinked_row")
-                conn.execute("INSERT INTO inv.node_channels VALUES(%s,%s,%s,1,%s,%s,now(),false,true)",
-                             (tenant,node,epoch,"https://localhost","3"*64))
-                conn.execute("ALTER TABLE inv.node_channels ENABLE TRIGGER preserve_unlinked_row")
+                with suspended_triggers(conn, "inv.node_channels", "preserve_unlinked_row"):
+                    conn.execute("INSERT INTO inv.node_channels VALUES(%s,%s,%s,1,%s,%s,now(),false,true)",
+                                 (tenant,node,epoch,"https://localhost","3"*64))
                 install()
         # A same-transaction DDL hook changes the projection immediately before the final measurement.
         with conn.transaction():

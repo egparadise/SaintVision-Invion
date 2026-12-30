@@ -17,7 +17,7 @@ from common import Hold, SCHEMA
 
 pytestmark=pytest.mark.postgres
 
-FOREIGN_REVISIONS=("0068_first_workspace_intent","0067_audit_reader_revoke","0073_failure_evidence_x")
+FOREIGN_REVISIONS=("0068_first_workspace_intent","0067_audit_reader_revoke","0075_long_running_executions_x")
 
 
 @pytest.fixture
@@ -76,7 +76,7 @@ def set_revision(env,rows):
 
 def test_fixture_database_is_the_pinned_unified_head(reader):
     _,_,revision=reader
-    assert SCHEMA=="0073_failure_evidence"
+    assert SCHEMA=="0075_long_running_executions"
     assert revision==[(SCHEMA,)]
 
 
