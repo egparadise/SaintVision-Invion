@@ -16,6 +16,8 @@ func (r *Runner) LongRequest(ctx context.Context, kind string, raw []byte, autho
 		return nil, 404
 	}
 	switch kind {
+	case "NodeCheckpointRequestV2", "NodeCheckpointSupportRequestV2":
+		return r.checkpoint(ctx, kind, raw, authorized)
 	case "NodeProbeInput":
 		var q contracts.NodeProbeInput
 		json.Unmarshal(raw, &q)
