@@ -89,8 +89,17 @@ def test_a_reviewed_statement_counts_only_in_its_own_revision(script):
     assert subject.unreadable(header.format(revision) + statement) == []
     assert subject.unreadable(header.format("0099_other") + statement) == [("0099_other", statement)]
     # Every entry is still needed.
-    everything = " ".join(script.split())
-    assert all(text in everything for _, text in subject.REVIEWED)
+    assert all(text in script for _, text in subject.REVIEWED)
+
+
+@pytest.mark.parametrize(("revision", "statement"), sorted(subject.REVIEWED))
+def test_a_reviewed_statement_is_compared_character_by_character(revision, statement):
+    header = f"-- Running upgrade 0078_x -> {revision}\n"
+    spaces = [at for at, letter in enumerate(statement) if letter == " "]
+    assert any(statement[:at].count("'") == 1 for at in spaces)
+    for at in spaces:
+        for other in (statement[:at] + " " + statement[at:], statement[:at] + "\n" + statement[at + 1:]):
+            assert subject.unreadable(header + other) == [(revision, other)]
 
 
 def test_every_upgrade_tool_calls_the_check():

@@ -46,6 +46,7 @@ READABLE = re.compile(
     r"(?P<arguments>(?:\s*,\s*[\w.]+(?:\(\))?)*)\s*\)\s*;", re.I)
 NOT_A_ROLE = re.compile(r"\s*(?:(?:CREATE|ALTER|DROP)\s+(?:TABLE|POLICY|TRIGGER)\s|(?:GRANT|REVOKE)\s[^%]*\sON\s)", re.I)
 #: Statements whose text alone does not say what they change, read by a person in this revision.
+#: Compared character by character: a space inside a quoted name can be another object.
 REVIEWED = {
     # 0079 lends an existing function owner to the migrating login and takes it back.
     ("0079_fixed_function_search_path", "EXECUTE pg_catalog.format('GRANT %I TO CURRENT_USER', f.owner);"),
@@ -99,7 +100,7 @@ def unreadable(script: str) -> list[tuple[str, str]]:
             if body and NOT_A_ROLE.match(body) and not re.search(r"%(?!I)", body):
                 continue
             end = text.find(";", start.start())
-            statement = " ".join(text[start.start():end + 1 if end >= 0 else None].split())
+            statement = text[start.start():end + 1 if end >= 0 else None]
             if (revision, statement) not in REVIEWED:
                 found.append((revision, statement))
     return found
