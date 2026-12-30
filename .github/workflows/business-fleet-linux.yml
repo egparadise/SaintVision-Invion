@@ -1,6 +1,8 @@
 name: Business fleet Linux
 on:
   workflow_dispatch:
+  push:
+    branches: [agent/claude/final-release]
 permissions:
   contents: read
 jobs:
