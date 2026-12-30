@@ -97,8 +97,10 @@ def test_offline_issuance_entrypoints_reject_invalid_inputs(tmp_path,case):
         reject("ceremony.py",["sign-issuer",tmp_path,issuer_request,sha(issuer_request.read_bytes()),
                               sha(root.public_bytes(serialization.Encoding.DER)),tmp_path/"issued.pem"],
                "Unexpected CA profile or lifetime")
-    plan_path=R3/"plan.json"
-    plan=json.loads(plan_path.read_bytes())
+    # Use an isolated authorized fixture so each rejection reaches its intended check.
+    plan=json.loads((R3/"plan.json").read_bytes())
+    plan.update(state="APPROVED", activation="AUTHORIZED", deferredEnrollment=[])
+    plan_path=public_file("synthetic-plan.json",json.dumps(plan).encode())
     rows=[]
     for item in plan["enrollment"]:
         slot=item["pc"]
