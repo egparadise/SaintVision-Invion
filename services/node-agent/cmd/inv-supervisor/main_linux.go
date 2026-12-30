@@ -65,16 +65,26 @@ func run() int {
 }
 
 func workload(argv []string, expiry <-chan time.Time, childExit func(int)) int {
+	var stage string
+	return workloadStage(argv, expiry, &stage, childExit)
+}
+func workloadStage(argv []string, expiry <-chan time.Time, stage *string, childExit func(int)) int {
 	var err error
 	syscall.Umask(0077)
 	var input *contracts.WorkspaceInput
 	workspaceID := contracts.WorkspaceId(os.Getenv("INV_WORKSPACE_ID"))
 	if raw := os.Getenv("INV_WORKSPACE_INPUT"); raw != "" {
 		if json.Unmarshal([]byte(raw), &input) != nil || input == nil {
+			*stage = "input"
 			return 125
 		}
 		snapshot, err := workspace.Input(input, workspaceID)
-		if err != nil || workspace.Seed("/workspace", snapshot) != nil {
+		if err != nil {
+			*stage = "manifest"
+			return 125
+		}
+		if workspace.Seed("/workspace", snapshot) != nil {
+			*stage = "seed"
 			return 125
 		}
 	}
@@ -92,10 +102,12 @@ func workload(argv []string, expiry <-chan time.Time, childExit func(int)) int {
 		command := contracts.CommandId(os.Getenv("INV_TERMINAL_COMMAND"))
 		encoded, _ := json.Marshal(command)
 		if input == nil || wire.Validate("TerminalSpec", []byte(raw)) != nil || wire.Validate("CommandId", encoded) != nil || json.Unmarshal([]byte(raw), &spec) != nil {
+			*stage = "terminal_spec"
 			return 125
 		}
 		terminal, err = openTerminal(spec, command, child)
 		if err != nil {
+			*stage = "terminal_open"
 			return 125
 		}
 		defer terminal.close()
@@ -103,6 +115,7 @@ func workload(argv []string, expiry <-chan time.Time, childExit func(int)) int {
 	os.Unsetenv("INV_TERMINAL_SPEC")
 	os.Unsetenv("INV_TERMINAL_COMMAND")
 	if err := child.Start(); err != nil {
+		*stage = "child_start"
 		return 126
 	}
 	if terminal != nil {
@@ -124,34 +137,25 @@ func workload(argv []string, expiry <-chan time.Time, childExit func(int)) int {
 		if terminal != nil && err != nil {
 			_ = syscall.Kill(-1, syscall.SIGKILL)
 			if terminal.finish() != nil {
+				*stage = "terminal_failed"
 				return 122
 			}
 		}
 		if input != nil && err == nil {
-			// Private PID namespace: no descendant may mutate files during capture.
-			if err := syscall.Kill(-1, syscall.SIGKILL); err != nil && err != syscall.ESRCH {
+			if failure := quiesceWorkspace(); failure != "" {
+				*stage = failure
 				return 125
 			}
-			for {
-				var status syscall.WaitStatus
-				_, err := syscall.Wait4(-1, &status, 0, nil)
-				if err == syscall.ECHILD {
-					break
-				}
-				if err == syscall.EINTR {
-					continue
-				}
-				if err != nil {
-					return 125
-				}
-			}
 			if terminal != nil && terminal.finish() != nil {
+				*stage = "terminal_finish"
 				return 122
 			}
 			snapshot, err := workspace.Capture("/workspace", workspaceID)
 			if err != nil {
+				*stage = "capture"
 				return 122
 			}
+			*stage = "workspace_output"
 			code := emitWorkspaceOutput(stdout, stderr, input, snapshot)
 			if code == 0 && childExit != nil {
 				childExit(0)
@@ -162,6 +166,7 @@ func workload(argv []string, expiry <-chan time.Time, childExit func(int)) int {
 		if err == nil || (exitedWithError && exitCode >= 0) {
 			// For v2, only publish a child result once its output was captured.
 			if childExit != nil {
+				*stage = "output"
 				if code := emitOutput(stdout, stderr, 0); code != 0 {
 					return code
 				}
@@ -170,6 +175,7 @@ func workload(argv []string, expiry <-chan time.Time, childExit func(int)) int {
 			}
 			return emitOutput(stdout, stderr, exitCode)
 		}
+		*stage = "child_wait"
 		return 127
 	case <-expiry:
 		_ = syscall.Kill(-child.Process.Pid, syscall.SIGKILL)

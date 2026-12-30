@@ -23,6 +23,23 @@ jobs:
       - run: go test -c -o "$RUNNER_TEMP/supervisor.test" ./cmd/inv-supervisor
       - name: Verify signal exit, detached descendants and blocked stderr in a private PID namespace
         run: sudo env INV_TEST_EXIT_PIDNS=1 "$RUNNER_TEMP/supervisor.test" -test.v -test.timeout=30s -test.run='^Test(WorkloadSignalExit|ExitWithFullStderrAndDetachedChild)$'
+      - name: Check Workspace capture with detached children and a busy external process
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/supervisor.test" -test.v -test.run '^TestReapingPrecedesExternalGrace$'
+          docker pull -q python:3.12-slim
+          image=$(docker image inspect --format '{{.Id}}' python:3.12-slim)
+          opts=(--read-only --tmpfs /tmp --user 65532:65532 --cap-drop ALL --network none
+                --pids-limit 48 --memory 768m --memory-swap 768m --cpus 0.5
+                --mount "type=bind,src=$RUNNER_TEMP/supervisor.test,dst=/barrier,readonly"
+                -e INV_TEST_WORKSPACE_PID1=1 --entrypoint /barrier)
+          docker run --rm "${opts[@]}" -e INV_TEST_HEAVY_CHILD=1 "$image" -test.v -test.timeout=30s -test.run '^TestWorkspaceNamespaceBarrier$'
+          docker run -d --name barrier "${opts[@]}" -e INV_TEST_BUSY_EXEC=1 "$image" -test.v -test.timeout=30s -test.run '^TestWorkspaceNamespaceBarrier$' >/dev/null
+          trap 'docker rm -f barrier >/dev/null' EXIT
+          docker exec -d barrier sh -c 'touch /tmp/exec-started && exec sleep 4'
+          result=$(docker wait barrier)
+          docker logs barrier
+          test "$result" = 0
   docker:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
