@@ -271,6 +271,46 @@ def enqueue(a):
     )
 
 
+def test_current_resumption_scope_and_attempts(workspace_http):
+    from inv.ids import new_id
+
+    a = workspace_http
+    url = a.url + "/resumptions/current"
+
+    def check(attempt, source=None, prepared=None):
+        response = a.http.get(url, headers=a.headers())
+        assert response.status_code == 200, response.text
+        run = a.http.get(a.url, headers=a.headers()).json()
+        assert response.json() == {
+            "runId": a.run["runId"], "attempt": attempt, "version": run["version"],
+            "sourceResumeId": source, "preparedResumeId": prepared,
+        }
+
+    check(1)
+    prepare(a)
+    first = a.prepared["resumeId"]
+    check(1, prepared=first)
+    other = new_id("prj")
+    with psycopg.connect(a.e.owner) as conn:
+        conn.execute("INSERT INTO inv.projects(tenant_id,project_id) VALUES(%s,%s)", (a.e.tenant, other))
+        conn.execute(
+            "INSERT INTO inv.project_grants(tenant_id,project_id,subject_id,can_request,can_approve) "
+            "VALUES(%s,%s,%s,true,false)", (a.e.tenant, other, a.jwt.subject("outside")),
+        )
+    refused = a.http.get(url, headers=a.headers("outside"))
+    assert refused.status_code == 403 and first not in refused.text
+    approve(a)
+    assert enqueue(a).status_code == 202
+    worker = DeliveryWorker(a.e.db, a.delivery, output_provider=a.storage.provider)
+    assert worker.once(a.e.tenant) == "stopped"
+    check(2, source=first)
+    epoch = str(uuid4())
+    with psycopg.connect(a.e.owner) as conn:
+        conn.execute("UPDATE inv.control_epoch SET epoch=%s WHERE singleton", (epoch,))
+    a.e.db.recovery_epoch = epoch
+    check(2)
+
+
 def test_public_resume_executes_and_replays_after_node_offline(workspace_http):
     a = workspace_http
     with ThreadPoolExecutor(max_workers=3) as pool:
