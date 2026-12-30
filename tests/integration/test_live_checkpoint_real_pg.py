@@ -125,6 +125,14 @@ def test_receipt_gates_recovery(live, mode):
     a.fake.stop(command, cause, reason="timeout", code=123)
     assert poll(a) == "stopped"
     assert state(a) == {"normal": "recovering", "cancel": "cancelled"}.get(mode, "failed")
+    if state(a) == "failed":
+        with a.e.db.transaction(a.e.tenant) as conn:
+            run = conn.execute("SELECT * FROM inv.runs WHERE run_id=%s", (a.run["runId"],)).fetchone()
+            result = {}
+            checkpoint_recovery.describe(conn, run, result)
+            assert result["resumeUnavailable"] == {
+                "not_published": "no_checkpoint", "changed": "checkpoint_unusable",
+            }.get(mode, "unknown")
     assert not fetch(a, "SELECT 1 FROM inv.resource_leases WHERE released_at IS NULL")
     assert len(a.fake.starts) == 1
     assert a.worker.outputs.once(a.e.tenant) == "idle"

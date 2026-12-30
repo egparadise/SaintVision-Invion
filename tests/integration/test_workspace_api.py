@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from threading import Event
 from uuid import uuid4
+from inv.ids import new_id
 import sys
 
 import psycopg
@@ -57,6 +58,7 @@ def workspace_http(remote, storage, tmp_path):
         client=a.client,
     )
     a.service = WorkspaceAPI(a.e.db, a.working, a.runtime)
+    a.service.recovery = a.recovery
     a.http = TestClient(
         create_app(a.e.db, a.jwt.auth, workspace=a.service), raise_server_exceptions=False
     )
@@ -122,6 +124,30 @@ def test_editor_revision_cas_and_frozen_step_use_same_bytes(workspace_http):
     assert (
         a.http.post(url, json=edit, headers=a.headers(key="edit-after-freeze")).status_code == 409
     )
+    review = f"/v1/projects/{a.e.project}/approvals/{prepared['approval']['approvalId']}/changes"
+    response = a.http.get(review, headers=a.headers("alice"))
+    assert response.status_code == 200, response.text
+    assert response.headers["Cache-Control"] == "no-store"
+    comparison = response.json()
+    assert comparison["inputSha256"] == first.json()["sha256"]
+    assert comparison["actionDigest"] == prepared["approval"]["actionDigest"]
+    assert comparison["comparable"] and len(comparison["files"]) == 1
+    change = comparison["files"][0]
+    assert change["path"] == "src/main.py" and change["change"] == "modified"
+    assert change["before"]["sha256"] == file["sha256"]
+    assert change["after"]["dataBase64"] == edit["changes"][0]["dataBase64"]
+    assert "-print('checkpoint')" in change["textDiff"]
+    assert "+print('edited before approval')" in change["textDiff"]
+    assert a.http.get(review, headers=a.headers()).status_code == 404
+    assert a.http.get(review.replace(a.e.project, new_id("prj")), headers=a.headers("alice")).status_code == 404
+    from unittest.mock import patch
+    for options, reason in [({"side_effect": OSError()}, "source_unavailable"),
+                            ({"return_value": b"other"}, "source_mismatch")]:
+        with patch.object(a.storage, "restore", **options):
+            unavailable = a.http.get(review, headers=a.headers("bob")).json()
+            assert not unavailable["comparable"] and unavailable["reason"] == reason
+            assert "files" not in unavailable
+    assert a.http.get(review, headers=a.headers("alice")).json() == comparison
     approve(a)
     response = enqueue(a)
     assert response.status_code == 202, response.text
@@ -272,7 +298,6 @@ def enqueue(a):
 
 
 def test_current_resumption_scope_and_attempts(workspace_http):
-    from inv.ids import new_id
 
     a = workspace_http
     url = a.url + "/resumptions/current"
