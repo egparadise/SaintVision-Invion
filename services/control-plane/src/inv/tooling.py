@@ -319,6 +319,12 @@ class ToolGateway:
                 gpu_allocation=gpu_allocation,
                 now=now,
             )
+            if self.profile.renewable:
+                from .sessions import require_long_run
+
+                if queue_signing_key is None:
+                    raise DomainError("AUTH-0044", "Renewable execution requires durable delivery", 403)
+                require_long_run(conn, node.node_id)
             deadline = min(
                 approval["expires_at"],
                 expires,
@@ -363,7 +369,14 @@ class ToolGateway:
                     }
                     for r in allocations
                 ]
-                persist_delivery(conn, admitted, allocations, queue_signing_key, now=now)
+                persist_delivery(
+                    conn,
+                    admitted,
+                    allocations,
+                    queue_signing_key,
+                    now=now,
+                    renewable=self.profile.renewable,
+                )
                 # Only the durable queue may start this command. Do not also grant
                 # the caller a transient, separately sealable launch permission.
                 return ClaimResult(False, result, None)

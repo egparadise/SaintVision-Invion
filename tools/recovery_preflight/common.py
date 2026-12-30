@@ -15,7 +15,10 @@ API_SOURCE = "96afd799d49717fd40e4ddabd538d82accbe1958"
 # policies; the queries name their columns, and the policy check covers every policy that
 # can apply to the collecting login.
 # 0073_failure_evidence adds two nullable columns to inv.evidence and re-creates one view.
-SCHEMA = "0073_failure_evidence"
+# 0074_device_withdrawal changes only the delivery guard, its index and its phase check.
+# 0075_long_running_executions adds two tables no query reads and gate columns on
+# inv.tenant_controls; the queries name their columns.
+SCHEMA = "0075_long_running_executions"
 
 
 class Hold(ValueError):

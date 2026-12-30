@@ -75,7 +75,7 @@ class NodeReceiptStore:
     def __init__(self, database: Database):
         self.db = database
 
-    def record(self, node: NodePrincipal, receipt, *, channel=None):
+    def record(self, node: NodePrincipal, receipt, *, channel=None, stop_cause=None):
         receipt = deepcopy(receipt)
         validate_contract("NodeStopReceipt", receipt)
         if (
@@ -183,6 +183,9 @@ class NodeReceiptStore:
                 "UPDATE inv.resource_leases SET released_at=clock_timestamp(),stop_receipt=%s WHERE lease_id=ANY(%s)",
                 (receipt["receiptId"], sorted(reported)),
             )
+            from .sessions import settle_session
+
+            settle_session(conn, receipt["commandId"], stop_cause)
             event(conn, node.tenant_id, run["run_id"], "inv.execution.stopped", receipt)
             # Exit 0 is process termination, not verified application success.
             return receipt
