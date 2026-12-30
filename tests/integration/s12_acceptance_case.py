@@ -340,7 +340,9 @@ def recover_to_a_time(a, backup):
 def judge_like_the_site(a, shots, began, target_time):
     """The judge of on-site evidence reads this real recovery and refuses it only for what CI lacks."""
     site, name, ended = on_site_evidence.Site(a.e.owner, str(a.e.tenant)), on_site_evidence.RECOVERY, source_clock(a)
-    assert site.nodes() == {a.e.node} and site.active_user(a.users["requester"])
+    # The Node has been silent since the source had to hold still, so it is not a connected one now.
+    wait("the silent Node leaving", lambda: site.nodes() == set(), 30)
+    assert site.active_user(a.users["requester"])
     assert site.deployment("none") is None and site.retried("none", "none") is False and site.backup("none") is None
     ran = [site.run(run) for (run,) in own(a, "SELECT run_id FROM inv.runs WHERE tenant_id=%s AND state='succeeded'", (a.e.tenant,))]
     assert ran and all(row["nodes"] == [a.e.node] and row["completed"] for row in ran)
@@ -421,5 +423,7 @@ def test_the_deployment_is_prepared_recovered_and_measured(deployment, tmp_path)
     record_backup_and_drill(a, backup, measured, fencing, facts)
     with heartbeats(a):
         assert admission(a)["observedGatesOpen"] is True
+        assert on_site_evidence.Site(a.e.owner, str(a.e.tenant)).nodes() == {a.e.node}
+        assert on_site_evidence.Site(a.e.owner, str(uuid4())).nodes() == set()
         assert collect(a) in (0, 1, 3)
     (OUT / "recovery-drill.txt").write_text(json.dumps(facts, indent=1, sort_keys=True) + "\n", encoding="utf-8")

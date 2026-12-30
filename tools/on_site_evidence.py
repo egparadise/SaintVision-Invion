@@ -31,7 +31,7 @@ import os
 from pathlib import Path
 import re
 import sys
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlsplit
 
 TOOLS = Path(__file__).resolve().parent
@@ -140,16 +140,19 @@ class Site:
     def __init__(self, dsn: str, tenant: str):
         self.dsn, self.tenant = dsn, tenant
 
-    def rows(self, query: str, values: tuple = ()) -> list[tuple]:
+    def read(self, question: Callable[[Any], Any]) -> Any:
         import psycopg
         try:
             with psycopg.connect(self.dsn, connect_timeout=5) as conn:
                 conn.execute("SET TRANSACTION READ ONLY")
                 conn.execute("SET LOCAL statement_timeout='30s'")
                 conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (self.tenant,))
-                return conn.execute(query, values).fetchall()
+                return question(conn)
         except psycopg.Error:
             raise Refused("운영 DB의 기록을 읽을 수 없음") from None
+
+    def rows(self, query: str, values: tuple = ()) -> list[tuple]:
+        return self.read(lambda conn: conn.execute(query, values).fetchall())
 
     def identity(self) -> dict:
         system, timeline, recovering, name = self.rows(IDENTITY)[0]
@@ -165,9 +168,13 @@ class Site:
             "SELECT schemaname, tablename FROM pg_catalog.pg_tables WHERE schemaname IN ('public', 'inv')")}
 
     def nodes(self) -> set[str]:
-        return {row[0] for row in self.rows("""SELECT n.node_id FROM inv.nodes n JOIN public.nodes p USING(tenant_id,node_id)
-            WHERE n.tenant_id=%s AND n.status IN ('online','draining')
-              AND n.recovery_epoch=(SELECT epoch FROM inv.control_epoch WHERE singleton)""", (self.tenant,))}
+        """The Nodes connected right now. The inventory's own state is decided where the kernel decides it."""
+        from inv.business_auth import catalogued
+        alive = """SELECT node_id FROM inv.nodes WHERE tenant_id=%s AND status='online'
+            AND heartbeat_at BETWEEN clock_timestamp()-interval '15 seconds' AND clock_timestamp()
+            AND recovery_epoch=(SELECT epoch FROM inv.control_epoch WHERE singleton)"""
+        return self.read(lambda conn: {node for (node,) in conn.execute(alive, (self.tenant,)).fetchall()
+                                       if catalogued(conn, self.tenant, node, lock=False)})
 
     def active_user(self, user: str) -> bool:
         return bool(self.rows("SELECT 1 FROM public.users WHERE tenant_id=%s AND user_id=%s AND status='active'", (self.tenant, user)))
@@ -281,7 +288,7 @@ def browser(evidence: Evidence, site: Site, database: dict) -> dict:
     expected, details = nodes.get("expectedNodes"), nodes.get("details")
     need(isinstance(expected, list) and all(isinstance(node, str) for node in expected) and len(set(expected)) == len(expected) == 5,
          "서로 다른 노드 다섯 대의 기록이 아님")
-    need(set(expected) <= site.nodes(), "운영 DB에 연결되지 않은 노드가 있음")
+    need(set(expected) <= site.nodes(), "지금 연결되어 있지 않은 노드가 있음")
     results = details.get("nodeResources") if isinstance(details, dict) else None
     need(isinstance(results, dict) and set(results) == set(expected), "노드별 결과가 다섯 개가 아님")
     for row in results.values():
@@ -314,7 +321,7 @@ def journey(evidence: Evidence, site: Site, database: dict) -> dict:
     need(isinstance(runs, list) and len(runs) == 5 and all(isinstance(row, dict) and set(row) == {"node", "run"}
          and all(isinstance(value, str) for value in row.values()) for row in runs), "노드별 실행이 다섯 개가 아님")
     need(len({row["node"] for row in runs}) == len({row["run"] for row in runs}) == 5, "노드나 실행이 겹침")
-    need({row["node"] for row in runs} <= known, "운영 DB에 연결되지 않은 노드가 있음")
+    need({row["node"] for row in runs} <= known, "지금 연결되어 있지 않은 노드가 있음")
 
     def finished(run: Any, node: str | None = None) -> dict:
         found = site.run(run) if isinstance(run, str) else None
