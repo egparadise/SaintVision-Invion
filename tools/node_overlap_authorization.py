@@ -63,6 +63,7 @@ def authorized(raw, signatures, trust):
     issuer, issuer_pin = public_key(trust, "operator.pub", "operator.spki-sha256")
     issuer.verify(bytes.fromhex(sig["issuer"]), PURPOSE.encode() + b"\0" + raw)
     seen = verify_votes(grant, raw, sig["approvals"], trust)
+    require(issuer_pin not in seen, "issuer must be independent of both voters")
     return grant, seen | {issuer_pin}
 
 
@@ -153,9 +154,7 @@ def verify_host(grant_raw, signature_raw, *, manifest_raw, commit_raw, journal, 
 
 def host_state_sha256(journal, floor):
     """Stable between nonce challenges; the journal includes the signed target context and installation."""
-    fields = ("tenantId", "nodeId", "recoveryEpoch", "peerPolicyVersion", "peerPolicySHA256",
-              "floorSHA256", "journalIdentitySHA256", "journalUID", "certificateDER_SHA256",
-              "servingExecutableSHA256", "plainServingProcess")
+    fields = phase.FLOOR_KEYS - {"nonce", "observedAt", "nodeSignature"}
     return digest(canonical(dict(journalSha256=digest(phase.canonical(journal)),
                                  floor={k:floor[k] for k in fields})))
 

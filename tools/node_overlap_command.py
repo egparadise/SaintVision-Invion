@@ -15,6 +15,7 @@ from cryptography import x509
 import psycopg
 import peer_policy_phase as phase
 from node_first_release_cli import REVIEWED_PILOT, private_file, signing_key
+from node_overlap_attempt import admit
 from node_overlap_authorization import host_state_sha256, attempt_record_sha256, verify_votes
 from node_overlap_authorization import MAX_AGE, PURPOSE, VOTE, authorized, check_time, public_key, utc, uuid_text, verify_host
 from node_overlap_recovery import canonical, committed_fleet, remaining_fleet, recovery_window
@@ -114,7 +115,7 @@ def measure(conn, cfg, node, *, settling=False):
         AND c.channel_version=%s AND c.certificate_sha256=%s""",
         (tenant+"/"+epoch,node,remaining[node],manifest["nextNodeCertificateSHA256"])).fetchone(),
         "device already closed")
-    return origin, tip, raw, manifest, files, commits[node], control
+    return origin, tip, raw, manifest, files, commits[node], control, remaining
 
 
 def remote(cfg, node, payload, *, command="overlap-fixed"):
@@ -167,7 +168,8 @@ def settled(cfg, conn, grant, raw, sig, m, files, node):
             and HEX.fullmatch(result.get("archiveSHA256","")), "no matching host completion")
     journal=result["journal"]
     require(journal["phase"]=="finalized" and journal["proposalDigest"]==grant["proposalSha256"]
-            and digest(phase.canonical(journal["receipt"]))==grant["installationSha256"],"settled journal differs")
+            and digest(phase.canonical(journal["receipt"]))==grant["installationSha256"]
+            and digest(phase.canonical(journal["targetContext"]))==grant["hostContextSha256"],"settled journal differs")
     proof=result["floor"]
     phase.verify_floor(proof,files["node-cert.pem"],m,nonce=nonce)
     phase.match_floor(proof,m,"final")
@@ -199,7 +201,7 @@ def cp_command(args):
         else:
             node=args.node
         conn.execute("SET LOCAL lock_timeout='2s'")
-        origin, tip, raw, m, files, commit, cp = measure(conn,cfg,node,settling=args.command=="settle")
+        origin, tip, raw, m, files, commit, cp, members = measure(conn,cfg,node,settling=args.command=="settle")
         if args.command=="confirm":
             require((origin,tip,digest(raw),digest(commit))==(grant["originalCommitSha256"],grant["withdrawalTip"],
                     grant["proposalSha256"],grant["commitSha256"]), "CP state changed since approval")
@@ -248,7 +250,9 @@ def cp_command(args):
         require((grant["nodeId"],grant["originalCommitSha256"],grant["withdrawalTip"]) == (node,origin,tip),
                 "target or current withdrawal lineage differs")
         if args.command=="settle":
-            print(json.dumps(settled(cfg,conn,grant,grant_raw,sig,m,files,node)))
+            result = settled(cfg,conn,grant,grant_raw,sig,m,files,node)
+            conn.commit()
+            print(json.dumps(result))
             return
         def check():
             obs = floor_at_node(cfg,node,m,files)
@@ -258,18 +262,8 @@ def cp_command(args):
         key = grant["attemptId"]
         if args.command == "apply":
             obs=check()
-            predecessor=grant["supersedes"]
-            parent_id=None
-            if predecessor is not None:
-                parent_id=predecessor["attemptId"]
-                require(lock_parent(conn,parent_id,node,origin,tip,m["tenantId"],m["recoveryEpoch"])==predecessor["recordSha256"]
-                        and host_state_sha256(obs["journal"],obs["floor"])==predecessor["hostStateSha256"],
-                        "parent outcome or measured host changed")
-                conn.execute("UPDATE sv_transition.overlap_attempts SET superseded_by=%s WHERE attempt_id=%s",(key,parent_id))
-            conn.execute("""INSERT INTO sv_transition.overlap_attempts
-                (attempt_id,tenant,epoch,node_id,original_commit,tip,grant_sha,grant_bytes,signatures,predecessor)
-                VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-                (key,grant["tenant"],grant["epoch"],node,origin,tip,digest(grant_raw),grant_raw,sig,parent_id))
+            admit(conn,grant_raw,sig,TRUST,node=node,tenant=m["tenantId"],epoch=m["recoveryEpoch"],
+                  origin=origin,tip=tip,members=members,observed_state=host_state_sha256(obs["journal"],obs["floor"]))
             conn.commit()  # A lost SSH or CP session must leave the withdrawal fence installed.
         origin2,tip2,*_ = measure(conn,cfg,node)
         require((origin2,tip2)==(origin,tip),"lineage changed")
@@ -283,9 +277,10 @@ def cp_command(args):
         result = remote(cfg,node,dict(action=args.command,grant=grant_raw.hex(),signature=sig.hex()))
         require(result.get("attemptId")==key and HEX.fullmatch(result.get("archiveSHA256","")),
                 "host has not settled the exact attempt")
-        conn.execute("UPDATE sv_transition.overlap_attempts SET archive_sha=%s WHERE attempt_id=%s",
-                     (result["archiveSHA256"],key))
-        print(json.dumps({"attemptId":key,"archiveSHA256":result["archiveSHA256"]}))
+        proof = settled(cfg,conn,grant,grant_raw,sig,m,files,node)
+        require(proof["archiveSHA256"] == result["archiveSHA256"], "reobserved archive differs")
+        conn.commit()
+        print(json.dumps(proof))
 
 
 def main():
