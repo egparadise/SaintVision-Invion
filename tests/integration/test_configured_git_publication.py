@@ -16,8 +16,11 @@ pytestmark = [pytest.mark.postgres, pytest.mark.skipif(
     os.getenv("INV_SYNTHETIC_PUBLICATION") != "1", reason="requires isolated synthetic publication job")]
 
 
-def test_approved_publication(workspace_http, tmp_path, monkeypatch, business_login, record_property):
-    a = workspace_http
+from test_workspace_start import first
+
+
+def test_approved_publication(first, tmp_path, monkeypatch, business_login, record_property):
+    a = first
     run, attempt = os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"]
     assert run.isdecimal() and attempt.isdecimal()
     branch = f"synthetic-workspace-{run}-{attempt}"
@@ -36,6 +39,8 @@ def test_approved_publication(workspace_http, tmp_path, monkeypatch, business_lo
                        " VALUES(%s,%s,%s,%s,%s)", (a.e.tenant, a.jwt.subject(actor), uuid4(),
                                                     actor == "requester", actor != "requester"))
     with configured(a, tmp_path, monkeypatch, business_login, record_property, [repo]) as http:
+        from live_workspace_browser import publication_checkout
+        publication_checkout(a,tmp_path)
         checkout = a.url + "/checkouts/" + a.checkout_id
         for attempt_no in range(2):
             view = http.get(checkout+"/files", headers=a.headers()).json()
@@ -68,3 +73,4 @@ def test_approved_publication(workspace_http, tmp_path, monkeypatch, business_lo
                 assert http.post(url+"/apply", headers=a.headers(), json={}).status_code == 409
                 assert provider.head() == seed
                 continue
+
