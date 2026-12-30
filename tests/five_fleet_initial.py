@@ -95,8 +95,8 @@ def run(request):
         preserve_fixture(request, conn)
     from five_fleet_containment import change_gate
     change_gate(request["database"]["dsn"],request["tenant"],request["epoch"],"kill")
-    from five_fleet_backup import recovery_set
-    recovery_set(request, create=True)
+    from five_fleet_first_record import admit
+    admit(request, initial)
     tar = home/"normal.tar"
     package(Path(os.environ["TRANSITION_OPERATING_CHECKOUT"]),tar)
     with tarfile.open(tar) as src:

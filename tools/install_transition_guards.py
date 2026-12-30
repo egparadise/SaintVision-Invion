@@ -13,8 +13,8 @@ PINS = {
     "ledger.sql": "af318d5a95233e7df34bc7a37a99e09382feab909980277d698fcaf262addc1d",
     "registration_guard.sql": "77899b50c234b2ccadb657f09af9ab2fd12ad850d35550998b91633f4352ea06",
     "device_resume_binding.sql": "a34d7d02f151dca4a79987caff12ec1e94209e0a49704b63e07596ffccd4bf0e",
-    "preserve_registration.sql": "4e987678ffac032f7a380a3b3edc96d4908e3ca5a097f10218c1e0a3e0c14766",
-    "resume_guard_privileges.sql": "295d587b102c55ce0187f15932c1d993e76ba65021a7e7b79dbabdc768bf0138",
+    "preserve_registration.sql": "790fcbfdd8f9ec15c0ea09eb89ee420af93aa78d66f2a65b705b8efd13245f75",
+    "resume_guard_privileges.sql": "c25ab0caea759f23414279fc8d34bfc78f72da52d6c83f6e94076add14079c5a",
 }
 READER = "sv_transition_registration_reader"
 TABLES = (

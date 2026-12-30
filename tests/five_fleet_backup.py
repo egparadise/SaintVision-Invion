@@ -12,7 +12,7 @@ from node_fixed_backup import CONFIRM, PURPOSE, check_cutover
 from node_finalization_release import age_authenticator
 
 
-def recovery_set(request, *, create=False):
+def recovery_set(request, *, create=False, inspection=None):
     root = Path(request["workspace"])
     if os.environ.get("GITHUB_ACTIONS") != "true" or os.geteuid() != 0:
         raise ValueError("isolated hosted recovery set required")
@@ -45,8 +45,13 @@ def recovery_set(request, *, create=False):
                 artifacts[name] = hashlib.file_digest(stream, "sha256").hexdigest()
         def database(stream):
             name = "sv5h-" + request["runId"] + "-pg"
-            subprocess.run(["docker", "exec", name, "pg_dump", "-U", "postgres", "-Fc", "postgres"],
-                           check=True, stdout=stream, stderr=subprocess.DEVNULL)
+            if inspection is None:
+                raise ValueError("database backup requires the fenced inspection login")
+            login, reader, password = inspection
+            subprocess.run(["docker", "exec", "-e", "PGPASSWORD", name, "pg_dump", "-h", "127.0.0.1",
+                            "-U", login, "--role", reader, "--no-password", "-Fc", "postgres"],
+                           env=dict(os.environ, PGPASSWORD=password), check=True, stdout=stream,
+                           stderr=subprocess.DEVNULL)
         store("control-db.dump", database)
         for slot, dev in request["nodes"].items():
             base = root/"nodes"/slot/"config"

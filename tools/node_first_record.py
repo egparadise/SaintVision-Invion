@@ -31,6 +31,14 @@ def login_contract(conn, names):
           FROM pg_catalog.pg_roles r WHERE r.rolname=%s
     """,(login,)).fetchone()
     guard.require(row==(True,True,True,True,True),"MAINTENANCE_LOGIN")
+    guard.require(conn.execute("SELECT system_user = 'scram-sha-256:' || session_user::text").fetchone()
+                  == (True,), "SCRAM_SESSION_REQUIRED")
+    expected_settings = {"statement_timeout": "120000", "idle_in_transaction_session_timeout": "15000",
+                         "idle_session_timeout": "30000", "client_connection_check_interval": "1000",
+                         "tcp_keepalives_idle": "10", "tcp_keepalives_interval": "3", "tcp_keepalives_count": "3"}
+    observed = dict(conn.execute("SELECT name, setting FROM pg_catalog.pg_settings WHERE name = ANY(%s)",
+                                 (list(expected_settings),)))
+    guard.require(observed == expected_settings, "MAINTENANCE_SESSION_LIMITS")
     memberships=conn.execute("""
         SELECT r.rolname::text,m.set_option,m.inherit_option,m.admin_option FROM pg_catalog.pg_auth_members m
           JOIN pg_catalog.pg_roles r ON r.oid=m.roleid

@@ -505,6 +505,12 @@ class Harness:
             (state / "peer-policy.json").write_text(json.dumps(policy, sort_keys=True, separators=(",", ":")),
                                                     encoding="utf-8")
             (state / "initial-node.der").write_bytes(cert.public_bytes(serialization.Encoding.DER))
+            # Bind source traversal and public inputs must also work under a private host umask.
+            config.chmod(0o755)
+            for public_file in (config / "client-ca.pem", config / "node-cert.pem", config / "launch-signer.pub",
+                                trust / "operator.pub", trust / "operator.spki-sha256", state / "peer-policy.json"):
+                public_file.chmod(0o644)
+
 
     def node_arguments(self, slot: str) -> list[str]:
         require(self.cpu_image_id is not None, "synthetic CPU image must be built before node startup")
@@ -527,6 +533,7 @@ class Harness:
         password = uuid4().hex
         self.docker("run", "-d", "--name", self.pg, "--network", self.network,
                     "--mount", f"type=volume,src={self.pg_volume},dst=/var/lib/postgresql/data",
+                    "-e", "POSTGRES_INITDB_ARGS=--auth-local=scram-sha-256 --auth-host=scram-sha-256",
                     "-e", "POSTGRES_PASSWORD=" + password, "-p", "127.0.0.1::5432", "postgres:16")
         port = self.host_port(self.pg, "5432/tcp")
         self.dsn = f"postgresql://postgres:{password}@127.0.0.1:{port}/postgres"

@@ -45,10 +45,11 @@ END $$;
 CREATE OR REPLACE TRIGGER preserve_unlinked_nodes_truncate BEFORE TRUNCATE ON inv.nodes
 FOR EACH STATEMENT EXECUTE FUNCTION sv_transition.preserve_unlinked();
 
-CREATE OR REPLACE FUNCTION sv_transition.immutable_preservation_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE OR REPLACE FUNCTION sv_transition.immutable_preservation_audit() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $$
 BEGIN
     RAISE EXCEPTION 'preservation approval is immutable';
 END $$;
+REVOKE ALL ON FUNCTION sv_transition.immutable_preservation_audit() FROM PUBLIC;
 CREATE OR REPLACE TRIGGER immutable_preservation_audit BEFORE UPDATE OR DELETE OR TRUNCATE ON sv_transition.preserved_registrations
 FOR EACH STATEMENT EXECUTE FUNCTION sv_transition.immutable_preservation_audit();
 -- Reapply this file atomically to upgrade an existing guarded ledger.
