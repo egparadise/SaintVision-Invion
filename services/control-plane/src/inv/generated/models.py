@@ -1268,6 +1268,12 @@ class WorkspaceLiveCheckpoint(BaseModel):
     uncollectedExcluded: Literal[True]
 
 
+class ResumeUnavailable(StrEnum):
+    no_checkpoint = 'no_checkpoint'
+    checkpoint_unusable = 'checkpoint_unusable'
+    unknown = 'unknown'
+
+
 class WorkspaceEnqueueResult(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -2732,6 +2738,65 @@ class SupervisorExitV2(BaseModel):
     childExitCode: conint(ge=0, le=255) | None
 
 
+class ResumeChangeFile(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    sha256: constr(pattern=r'^[0-9a-f]{64}$')
+    sizeBytes: conint(ge=0)
+    executable: bool
+    binary: bool
+    truncated: bool
+    dataBase64: constr(max_length=10924) | None = None
+
+
+class Change(StrEnum):
+    added = 'added'
+    modified = 'modified'
+    removed = 'removed'
+
+
+class ResumeFileChange(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    path: constr(min_length=1)
+    change: Change
+    before: ResumeChangeFile | None
+    after: ResumeChangeFile | None
+    truncated: bool
+    textDiff: constr(max_length=16384) | None = None
+
+
+class ResumeChangeSource(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    attempt: conint(ge=1)
+    stepId: constr(min_length=1, max_length=200)
+    sha256: constr(pattern=r'^[0-9a-f]{64}$')
+
+
+class Reason1(StrEnum):
+    source_unavailable = 'source_unavailable'
+    source_mismatch = 'source_mismatch'
+
+
+class ResumeApprovalChanges(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    approvalId: ApprovalId
+    actionDigest: constr(pattern=r'^[0-9a-f]{64}$')
+    resumeId: UUID
+    inputSha256: constr(pattern=r'^[0-9a-f]{64}$')
+    inputSizeBytes: conint(ge=1, le=65536)
+    comparable: bool
+    source: ResumeChangeSource | None = None
+    files: list[ResumeFileChange] | None = None
+    reason: Reason1 | None = None
+
+
 class WorkloadSpec(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -2898,6 +2963,7 @@ class WorkspaceResumptionView(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
     )
+    resumeUnavailable: ResumeUnavailable | None = None
     businessRun: bool | None = None
     liveCheckpoint: WorkspaceLiveCheckpoint | None = None
     bindingId: UUID | None = None
@@ -3049,6 +3115,7 @@ class WorkspaceStartView(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
     )
+    resumeUnavailable: ResumeUnavailable | None = None
     businessRun: bool | None = None
     liveCheckpoint: WorkspaceLiveCheckpoint | None = None
     workload: WorkloadSpec
