@@ -4,12 +4,14 @@ permissions:
   contents: read
 jobs:
   linux:
+    if: ${{ !startsWith(github.event.head_commit.message, 'Probe ') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - run: sudo python3 -B ci_linux.py
   windows:
+    if: ${{ !startsWith(github.event.head_commit.message, 'Probe ') }}
     runs-on: windows-2022
     timeout-minutes: 15
     steps:

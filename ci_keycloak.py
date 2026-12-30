@@ -52,6 +52,7 @@ with tempfile.TemporaryDirectory() as d:
                         for k in ("protocol","enabled","publicClient","bearerOnly","serviceAccountsEnabled","standardFlowEnabled","directAccessGrantsEnabled","implicitFlowEnabled","fullScopeAllowed","clientAuthenticatorType","redirectUris","webOrigins","defaultClientScopes","optionalClientScopes"):
                             print("FIXTURE_SETTING",k,obj.get(k))
                         print("FIXTURE_ATTRIBUTE_KEYS",sorted(obj.get("attributes",{})))
+                        for m in obj.get("protocolMappers",[]): print("FIXTURE_MAPPER", {k:v for k,v in m.items() if k!="id"})
                     return obj
             except error.HTTPError as e:
                 raise ValueError("fixture Admin API returned "+str(e.code)) from None
