@@ -1,4 +1,4 @@
-﻿import hashlib
+import hashlib
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -14,6 +14,24 @@ sys.path.insert(0,str(R3))
 import ceremony
 import expiry
 from prepare_leaf import reservation_set
+
+
+def test_repository_plan_contains_only_reproducible_synthetic_fleet_values():
+    plan = json.loads((R3 / "plan.json").read_text())
+    assert (plan["state"], plan["activation"]) == ("HOLD", "NOT_AUTHORIZED")
+    assert plan["tenant"] == "00000000-0000-4000-8000-000000000001"
+    assert plan["epoch"] == "00000000-0000-4000-8000-000000000002"
+    assert plan["unmappedRow"] == "nod_" + "9" * 26
+    for node in plan["rotation"] + plan["enrollment"]:
+        slot = node["pc"]
+        assert node["ip"] == f"192.0.2.{slot}"
+        if slot in (2, 3, 4):
+            assert node["id"] == "nod_" + str(slot) * 26
+            assert node["pin"] == hashlib.sha256(f"synthetic-r3-fixture/node-{slot}".encode()).hexdigest()
+        else:
+            assert node["id"] is None
+    assert plan["previousControl"] == hashlib.sha256(b"synthetic-r3-fixture/control").hexdigest()
+    assert plan["newAuthorityPin"] is None
 
 
 @pytest.mark.parametrize("sign,days,valid", [(True,365,True),(False,365,False),(True,366,False)])

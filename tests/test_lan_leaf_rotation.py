@@ -23,7 +23,7 @@ import worker_leaf_rotation as rotation
 NODE_ID = "nod_01HZZZZZZZZZZZZZZZZZZZZZZZ"
 TENANT_ID = "22222222-2222-4222-8222-222222222222"
 EPOCH = "11111111-1111-4111-8111-111111111111"
-NODE_IP = "10.203.17.81"
+NODE_IP = "192.0.2.81"
 
 
 def _ca(now):
@@ -516,7 +516,7 @@ def _prepare_inputs(tmp_path, monkeypatch, *, now=None, current_valid_for=timede
         "nodeId": NODE_ID,
         "nodeIP": NODE_IP,
         "nodePort": 18443,
-        "serverIP": "10.203.17.74",
+        "serverIP": "192.0.2.74",
         "downloadPort": 18081,
         "baseSHA": "a" * 40,
         "serverNodeColocationAllowed": False,
@@ -730,7 +730,7 @@ def test_cp_commit_requires_exact_node_receipt_and_channel_cas(tmp_path, monkeyp
 
 
 NODE_ID_2 = "nod_01HYYYYYYYYYYYYYYYYYYYYYYY"
-NODE_IP_2 = "10.203.17.82"
+NODE_IP_2 = "192.0.2.82"
 
 
 class _BatchConnection:

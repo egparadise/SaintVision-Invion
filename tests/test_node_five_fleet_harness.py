@@ -427,7 +427,7 @@ def test_product_node_address_validation_still_rejects_duplicates(monkeypatch: p
     from tools import lan_pilot
 
     with pytest.raises(ValueError, match="specified once"):
-        lan_pilot.validate_node_ips("10.203.17.74", ["10.203.17.81", "10.203.17.81"])
+        lan_pilot.validate_node_ips("192.0.2.74", ["192.0.2.81", "192.0.2.81"])
 
 
 def test_cpu_start_contract_is_nested_before_renewal_restart(tmp_path: Path) -> None:

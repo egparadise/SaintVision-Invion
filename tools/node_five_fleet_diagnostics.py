@@ -25,7 +25,7 @@ def run_fixture(program, args):
     """Retain code locations when the renewal CLI maps an exception to exit 2."""
     target = Path(program).resolve(strict=True)
     allowed = {"five_fleet_initial.py", "five_fleet_renew_stage.py", "five_fleet_add_stage.py",
-               "five_fleet_assignment.py", "five_fleet_busy.py", "five_fleet_cpu.py", "five_fleet_retirement.py"}
+               "five_fleet_retire_proof_stage.py", "five_fleet_assignment.py", "five_fleet_busy.py", "five_fleet_cpu.py", "five_fleet_retirement.py"}
     if target.parent != Path.cwd() / "tests" or target.name not in allowed:
         raise ValueError("unexpected stage program")
 

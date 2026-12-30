@@ -33,6 +33,10 @@ def check_pending_work(conn, tenant, nodes):
 
 
 def before_regular_batch(state, nodes, *, pending_enrollments=(), authorized_bridge=False, leaf_seconds=None):
+    if not pending_enrollments and any(entry.get("credentialRevoked") is True
+                                       for entry in state.get("nodes", [])):
+        raise ValueError("renewal stopped: certificate revoked; the previous batch still requires "
+                         "every signed member; no authorized departure handoff exists")
     with psycopg.connect(state["adminDSN"]) as conn:
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         conn.execute("SET LOCAL statement_timeout = '5s'")

@@ -30,7 +30,11 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install . ./services/control-plane pytest
-      - run: python tests/run_required_transition.py tests/pg_transition_postgres.py tests/pg_transition_membership.py tests/pg_preserved_registration.py tests/pg_membership_succession.py tests/pg_cancel_membership.py tests/pg_closed_device_resume.py tests/pg_restore_guard.py tests/pg_first_record.py tests/test_node_first_release_cli.py tests/test_node_first_release_lineage.py tests/test_node_preserved_registration.py tests/test_node_membership_approval.py tests/test_node_signed_layout.py tests/test_node_fixed_host.py tests/test_node_workspace_profile_digest.py tests/test_transition_approval.py tests/test_transition_profiles.py tests/test_offline_issuance_commands.py
+      - name: Run the offline ceremony and synthetic TLS rehearsal
+        run: |
+          python contracts/proposed/fleet5-node-ca-r3/test_ceremony.py
+          python contracts/proposed/fleet5-node-ca-r3/rehearse.py
+      - run: python tests/run_required_transition.py tests/pg_transition_postgres.py tests/pg_transition_membership.py tests/pg_preserved_registration.py tests/pg_membership_succession.py tests/pg_cancel_membership.py tests/pg_closed_device_resume.py tests/pg_restore_guard.py tests/pg_first_record.py tests/test_node_first_release_cli.py tests/test_node_first_release_lineage.py tests/test_node_preserved_registration.py tests/test_node_membership_approval.py tests/test_node_signed_layout.py tests/test_node_fixed_host.py tests/test_node_workspace_profile_digest.py tests/test_transition_approval.py tests/test_transition_profiles.py tests/test_offline_issuance_commands.py tests/test_enrollment_validity.py tests/test_first_release_signed_chain.py tests/test_lan_leaf_rotation.py tests/test_node_finalization_release.py tests/test_node_fixed_backup.py tests/test_node_fixed_relocation.py tests/test_node_six_day_tls.py tests/test_node_writer_window.py tests/test_retirement_proof_layout.py
         env:
           DISPOSABLE_ISSUANCE_RUNNER: "1"
           TRANSITION_FIXTURE_DSN: postgresql://postgres:fixture@localhost/postgres
@@ -212,4 +216,8 @@ jobs:
           sudo install -d -m 0755 "$parent/harness"
           sudo install -m 0644 "$RUNNER_TEMP/fleet-harness.py" "$parent/harness/node_five_fleet_harness.py"
           umask 077
-          sudo --preserve-env=PATH unshare --mount --propagation private env GITHUB_ACTIONS=true TRANSITION_HARNESS_DIR="$parent/harness" TRANSITION_OPERATING_CHECKOUT="$parent/previous" "$(command -v python)" "$parent/product/tests/fixed_renewal_runner.py" --case "$BOUNDARY" --work "$parent/work" --node-binary "$RUNNER_TEMP/current-node" --old-node-binary "$RUNNER_TEMP/old-node" > "$RUNNER_TEMP/private-interruption.log" 2>&1
+          sudo --preserve-env=PATH unshare --mount --propagation private env GITHUB_ACTIONS=true TRANSITION_HARNESS_DIR="$parent/harness" TRANSITION_OPERATING_CHECKOUT="$parent/previous" "$(command -v python)" "$parent/product/tests/fixed_renewal_runner.py" --case "$BOUNDARY" --work "$parent/work" --node-binary "$RUNNER_TEMP/current-node" --old-node-binary "$RUNNER_TEMP/old-node" > "$RUNNER_TEMP/private-interruption.log" 2>&1 || {
+            result=$?
+            python tests/transition_failure_location.py "$RUNNER_TEMP/private-interruption.log"
+            exit "$result"
+          }

@@ -43,7 +43,7 @@ def source(name):
     raw = (SQL_DIR / name).read_bytes()
     if hashlib.sha256(raw).hexdigest() != PINS[name]:
         raise ValueError("installation source digest mismatch: " + name)
-    text = raw.decode("utf-8")
+    text = raw.decode("utf-8-sig")
     if name == "ledger.sql" and ROLE_CONTROL.search(text):
         raise ValueError("role or transaction control in limited-owner SQL")
     if name == "preserve_registration.sql":
