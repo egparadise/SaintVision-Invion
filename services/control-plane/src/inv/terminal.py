@@ -2,6 +2,9 @@
 
 Tickets and connection leases are durable. Each frame rechecks current authority
 before and after mTLS. Disconnect cannot restart a command or extend its deadline.
+A renewable execution (ADR-101) is judged by its renewed deadline instead, its attachment
+lasts as long as the login, and a new ticket of the same requester replaces the attachment
+at once: after a network loss the old socket may look alive for minutes.
 Raw input/output and bearer tickets are never added to events or exception text.
 """
 
@@ -79,6 +82,16 @@ class TerminalService:
             or str(node["recovery_epoch"]) != self.db.recovery_epoch
         ):
             raise DomainError("AUTH-0070", "Terminal Node is unavailable", 403)
+        session = conn.execute(
+            """SELECT last_not_after,acked_sequence>0 AND ended_reason IS NULL
+            AND node_state IN ('accepted','running') AS attached
+            FROM inv.execution_sessions WHERE command_id=%s""",
+            (row["command_id"],),
+        ).fetchone()
+        if session:
+            if not session["attached"]:
+                raise DomainError("AUTH-0070", "Renewable execution is not running", 403)
+            row = {**row, "not_after": session["last_not_after"], "renewable": True}
         now = conn.execute("SELECT clock_timestamp() AS now").fetchone()["now"]
         if row["not_after"] <= now + timedelta(seconds=5):
             raise DomainError("AUTH-0070", "Terminal execution deadline reached", 403)
@@ -111,18 +124,17 @@ class TerminalService:
             row, launch, now = self._current(conn, principal, data["commandId"])
             if launch["workspaceId"] != workspace_id:
                 raise DomainError("AUTH-0011", "Terminal Workspace differs", 403)
+            login = datetime.fromtimestamp(authenticated.expires_at, timezone.utc)
             expiry = min(
-                now + timedelta(seconds=30),
-                row["not_after"] - timedelta(seconds=5),
-                datetime.fromtimestamp(authenticated.expires_at, timezone.utc),
+                now + timedelta(seconds=30), row["not_after"] - timedelta(seconds=5), login
             )
             if expiry <= now:
                 raise DomainError("AUTH-0070", "Terminal identity expired", 403)
             token = secrets.token_hex(32)
             session = launch["terminal"]["sessionId"]
             conn.execute(
-                """INSERT INTO inv.terminal_tickets(tenant_id,ticket_hash,project_id,run_id,command_id,session_id,subject_id,origin,recovery_epoch,expires_at,created_at)
-                VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                """INSERT INTO inv.terminal_tickets(tenant_id,ticket_hash,project_id,run_id,command_id,session_id,subject_id,origin,recovery_epoch,expires_at,created_at,attachment_not_after)
+                VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                 (
                     principal.tenant_id,
                     hashlib.sha256(token.encode()).hexdigest(),
@@ -135,6 +147,7 @@ class TerminalService:
                     self.db.recovery_epoch,
                     expiry,
                     now,
+                    login if row.get("renewable") else None,
                 ),
             )
             result = {
@@ -181,7 +194,11 @@ class TerminalService:
                 "SELECT * FROM inv.terminal_connections WHERE command_id=%s FOR UPDATE",
                 (row["command_id"],),
             ).fetchone()
-            if current["connection_id"] is not None and current["expires_at"] > now:
+            if (
+                current["connection_id"] is not None
+                and current["expires_at"] > now
+                and not row.get("renewable")
+            ):
                 raise DomainError("RES-0007", "A terminal attachment is already active", 409)
             used = conn.execute(
                 "UPDATE inv.terminal_tickets SET consumed_at=clock_timestamp() WHERE ticket_hash=%s AND consumed_at IS NULL RETURNING ticket_hash",
@@ -190,9 +207,10 @@ class TerminalService:
             if not used:
                 raise DomainError("AUTH-0070", "Terminal ticket already used", 403)
             connection_id = str(uuid4())
+            until = ticket["attachment_not_after"] or ticket["expires_at"]
             conn.execute(
                 "UPDATE inv.terminal_connections SET connection_id=%s,expires_at=least(%s,clock_timestamp()+interval '5 seconds') WHERE command_id=%s",
-                (connection_id, ticket["expires_at"], row["command_id"]),
+                (connection_id, until, row["command_id"]),
             )
             event(conn, tenant, row["run_id"], "inv.terminal.attached", {"sessionId": session_id})
             return Attachment(
@@ -200,7 +218,7 @@ class TerminalService:
                 str(row["command_id"]),
                 session_id,
                 connection_id,
-                ticket["expires_at"],
+                until,
                 workspace_id,
             )
 
@@ -274,7 +292,12 @@ class TerminalService:
         # denied by _current and its durable cancellation proceeds independently.
         channel = NodeChannels(self.db).snapshot(node, observation_only=True)
         runtime = self.workspace.runtime.for_workload({"targetNodeId": node.node_id})
-        result = runtime.client.terminal_frame(channel, {"permit": row["envelope"], "frame": data})
+        send = (
+            runtime.client.long_terminal_frame
+            if row.get("renewable")
+            else runtime.client.terminal_frame
+        )
+        result = send(channel, {"permit": row["envelope"], "frame": data})
         if (
             result["commandId"] != attachment.command_id
             or result["sessionId"] != attachment.session_id
@@ -284,8 +307,14 @@ class TerminalService:
             raise DomainError("AUTH-0070", "Terminal response scope differs", 403)
         with self.db.transaction(principal.tenant_id) as conn:
             row, _, now = self._current(conn, principal, attachment.command_id)
-            self._connection(conn, attachment, now)
             assert_channel(conn, channel)
+            # The Node took this input even if another attachment replaced ours meanwhile.
+            # Record that first, or the new one could never send the next sequence.
+            superseded = None
+            try:
+                self._connection(conn, attachment, now)
+            except DomainError as error:
+                superseded = error
             if data["operation"] != "poll":
                 inserted = conn.execute(
                     "INSERT INTO inv.terminal_frame_audit(tenant_id,command_id,sequence,frame_digest) VALUES(%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING sequence",
@@ -309,6 +338,8 @@ class TerminalService:
                             "operation": data["operation"],
                         },
                     )
+        if superseded:
+            raise superseded
         return result
 
     def release(self, attachment):

@@ -28,8 +28,10 @@ class ResultStore:
     @staticmethod
     def _execution(conn, run, command):
         row = conn.execute(
-            """SELECT a.*,c.recovery_epoch,c.not_after,c.action_digest,c.policy_decision_id
+            """SELECT a.*,c.recovery_epoch,c.action_digest,c.policy_decision_id,
+            coalesce(s.last_not_after,c.not_after) AS not_after
             FROM inv.execution_attempts a JOIN inv.tool_claims c USING(tenant_id,command_id)
+            LEFT JOIN inv.execution_sessions s USING(tenant_id,command_id)
             WHERE a.command_id=%s AND a.run_id=%s AND a.attempt=%s""",
             (command, run["run_id"], run["attempt"]),
         ).fetchone()

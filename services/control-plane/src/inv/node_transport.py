@@ -48,6 +48,39 @@ def private_key(path):
     return str(p)
 
 
+def bound_receipt(receipt, permit):
+    """Refuse a stop receipt that is not for exactly this signed admission."""
+    payload = strict_json(base64.b64decode(permit["payload"], validate=True))
+    claim = payload["claim"]
+    if (
+        any(
+            receipt[k] != claim[k]
+            for k in (
+                "claimId",
+                "commandId",
+                "tenantId",
+                "nodeId",
+                "projectId",
+                "runId",
+                "recoveryEpoch",
+                "planDigest",
+            )
+        )
+        or receipt["allocations"] != payload["allocations"]
+    ):
+        raise DomainError("NODE-0035", "Node response is not bound to the requested permit", 502)
+
+
+#: Protocol 2 answers that say why a request was not taken.  None proves a stop.
+LONG_RUN_REFUSALS = {
+    429: ("NODE-0073", "Node execution capacity reached", 503),
+    **{
+        status: ("NODE-0074", "Node refused the renewable execution request", 409)
+        for status in (400, 403, 404, 409, 410)
+    },
+}
+
+
 class OneConnection(http.client.HTTPSConnection):
     _connected_once = False
 
@@ -137,6 +170,71 @@ class NodeTLSClient:
             timeout=3,
         )
 
+    def _long(
+        self, channel, path, request, contract, response_contract, *, status=200, timeout=5
+    ):
+        validate_contract(contract, request)
+        result = self._request(
+            channel,
+            request,
+            "/v2/" + path,
+            response_contract,
+            timeout=timeout,
+            expected_status=status,
+            refusals=LONG_RUN_REFUSALS,
+        )
+        if "items" in result and len(result["items"]) != len(request["items"]):
+            raise DomainError("NODE-0035", "Node answered a different batch", 502)
+        return result
+
+    def capabilities(self, channel, nonce):
+        return self._long(
+            channel, "capabilities", {"nonce": nonce}, "NodeProbeInput", "NodeCapabilitiesV2"
+        )
+
+    def long_start(self, channel, request):
+        return self._long(
+            channel,
+            "executions/start",
+            request,
+            "NodeStartRequestV2",
+            "NodeExecutionStatusV2",
+            status=202,
+        )
+
+    def long_cancel(self, channel, request):
+        return self._long(
+            channel,
+            "executions/cancel",
+            request,
+            "NodeCancelRequestV2",
+            "NodeExecutionStatusV2",
+            status=202,
+        )
+
+    def long_renew(self, channel, items):
+        return self._long(
+            channel, "executions/renew", {"items": items}, "NodeRenewRequestV2", "NodeRenewResultV2"
+        )
+
+    def long_status(self, channel, items):
+        return self._long(
+            channel, "executions/status", {"items": items}, "NodeStatusRequestV2", "NodeStatusResultV2"
+        )
+
+    def long_receipt(self, channel, reference):
+        return self._long(channel, "executions/receipt", reference, "ExecutionRef", "NodeStopReportV2")
+
+    def long_terminal_frame(self, channel, request):
+        return self._long(
+            channel,
+            "terminals/frame",
+            request,
+            "NodeTerminalInputV2",
+            "NodeTerminalResult",
+            timeout=3,
+        )
+
     def _request(
         self,
         channel,
@@ -146,6 +244,8 @@ class NodeTLSClient:
         *,
         timeout=None,
         include_peer_certificate=False,
+        expected_status=200,
+        refusals=None,
     ):
         body = json.dumps(permit, separators=(",", ":"), allow_nan=False).encode()
         if len(body) > 2 * 1024 * 1024:
@@ -198,8 +298,10 @@ class NodeTLSClient:
                 raise DomainError(
                     "NODE-0050", "Node observation capacity reached", 503, retryable=True
                 )
+            if refusals and response.status in refusals:
+                raise DomainError(*refusals[response.status])
             if (
-                response.status != 200
+                response.status != expected_status
                 or response.getheader("Content-Type", "").split(";")[0] != "application/json"
             ):
                 raise DomainError(
@@ -225,11 +327,16 @@ class NodeTLSClient:
 
 
 class NodeDelivery:
-    def __init__(self, database, client):
+    def __init__(self, database, client, *, authority=None):
+        from .long_runs import LongRunDelivery
+
         self.db = database
         self.client = client
         self.channels = NodeChannels(database)
         self.receipts = NodeReceiptStore(database)
+        self.long_runs = LongRunDelivery(
+            database, client, self.channels, self.receipts, authority=authority
+        )
 
     def _quarantine_gpu_node(self, node, claim, allocation, error):
         """Retain every lease and quarantine the Node after uncertain GPU cleanup."""
@@ -293,25 +400,7 @@ class NodeDelivery:
                 **({"cancel_only": True} if cancel_only else {}),
             )
             receipt = result["receipt"]
-            if (
-                any(
-                    receipt[k] != claim[k]
-                    for k in [
-                        "claimId",
-                        "commandId",
-                        "tenantId",
-                        "nodeId",
-                        "projectId",
-                        "runId",
-                        "recoveryEpoch",
-                        "planDigest",
-                    ]
-                )
-                or receipt["allocations"] != payload["allocations"]
-            ):
-                raise DomainError(
-                    "NODE-0035", "Node response is not bound to the requested permit", 502
-                )
+            bound_receipt(receipt, permit)
             self.receipts.record(node, receipt, channel=channel)
             return result
         except Exception as error:

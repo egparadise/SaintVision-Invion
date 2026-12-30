@@ -1505,10 +1505,46 @@ class ResultStopReceipt(BaseModel):
     finishedAt: Timestamp
 
 
+class ConnectionState(StrEnum):
+    starting = 'starting'
+    connected = 'connected'
+    lost = 'lost'
+    ended = 'ended'
+
+
+class StopCause(StrEnum):
+    exited = 'exited'
+    total_limit = 'total_limit'
+    renewal_expired = 'renewal_expired'
+    cancelled = 'cancelled'
+    peer_revoked = 'peer_revoked'
+    recovered = 'recovered'
+    not_started = 'not_started'
+    unknown = 'unknown'
+
+
+class RunLongExecution(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    instanceId: UUID = Field(
+        ...,
+        description='Unchanged across Control Plane and Node restarts; a different value is a different execution.',
+    )
+    connectionState: ConnectionState = Field(
+        ...,
+        description='Control Plane to Node only, never the browser connection. lost: no renewal is valid and no stop receipt arrived; the outcome is unknown.',
+    )
+    lastConfirmedAt: Timestamp | None
+    totalNotAfter: Timestamp | None
+    stopCause: StopCause | None
+
+
 class RunResultView(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
     )
+    longRun: RunLongExecution | None = None
     source: Literal['execution-kernel']
     runId: RunId
     projectId: ProjectId
@@ -2243,6 +2279,261 @@ class ProjectNodeCertificateObservationResponse(BaseModel):
     trust: NodeCertificateTrustSummary
 
 
+class SignedNodeStartPermitV2(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    payload: constr(min_length=1, max_length=1400000)
+    signature: constr(min_length=88, max_length=88)
+
+
+class ExecutionRenewal(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    tenantId: TenantId
+    nodeId: NodeId
+    recoveryEpoch: UUID
+    runId: RunId
+    commandId: CommandId
+    claimId: ClaimId
+    instanceId: UUID
+    permitDigest: constr(pattern=r'^[0-9a-f]{64}$')
+    sequence: conint(ge=1, le=9007199254740991)
+    issuedAt: Timestamp
+    notAfter: Timestamp
+    totalNotAfter: Timestamp
+
+
+class SignedExecutionRenewal(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    keyId: constr(pattern=r'^[0-9a-f]{16}$')
+    payload: constr(min_length=1, max_length=4096)
+    signature: constr(min_length=88, max_length=88)
+
+
+class ExecutionRef(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    commandId: CommandId
+    claimId: ClaimId
+    instanceId: UUID
+
+
+class NodeStartRequestV2(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    permit: SignedNodeStartPermitV2
+    renewal: SignedExecutionRenewal
+
+
+class NodeRenewRequestV2(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    items: list[SignedExecutionRenewal] = Field(..., max_length=16, min_length=1)
+
+
+class NodeStatusRequestV2(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    items: list[ExecutionRef] = Field(..., max_length=16, min_length=1)
+
+
+class NodeCancelRequestV2(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    permit: SignedNodeStartPermitV2
+
+
+class State3(StrEnum):
+    unknown = 'unknown'
+    accepted = 'accepted'
+    running = 'running'
+    stopping = 'stopping'
+    unconfirmed = 'unconfirmed'
+    stopped = 'stopped'
+
+
+class NodeExecutionStatusV2(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    commandId: CommandId
+    claimId: ClaimId
+    instanceId: UUID
+    state: State3
+    containerId: constr(pattern=r'^[0-9a-f]{64}$') | None
+    acceptedSequence: conint(ge=0, le=9007199254740991)
+    notAfter: Timestamp | None
+    observedAt: Timestamp
+
+
+class NodeStatusResultV2(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    items: list[NodeExecutionStatusV2] = Field(..., max_length=16, min_length=1)
+
+
+class Result1(StrEnum):
+    accepted = 'accepted'
+    duplicate = 'duplicate'
+    stale = 'stale'
+    rejected = 'rejected'
+    terminal = 'terminal'
+    unavailable = 'unavailable'
+
+
+class RenewalAck(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    commandId: CommandId
+    instanceId: UUID
+    sequence: conint(ge=1, le=9007199254740991)
+    result: Result1
+    state: State3
+    notAfter: Timestamp | None
+
+
+class NodeRenewResultV2(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    items: list[RenewalAck] = Field(..., max_length=16, min_length=1)
+
+
+class NodeExecutionLimitsV2(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    maxConcurrent: conint(ge=1, le=64)
+    maxCpuMillisPerExecution: conint(ge=1, le=9007199254740991)
+    totalCpuMillis: conint(ge=1, le=9007199254740991)
+    maxMemoryBytesPerExecution: conint(ge=1, le=9007199254740991)
+    totalMemoryBytes: conint(ge=1, le=9007199254740991)
+    maxWallSeconds: conint(ge=1, le=93600)
+    maxLeaseWindowSeconds: conint(ge=20, le=50)
+
+
+class NodeExecutionLoadV2(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    executions: conint(ge=0, le=64)
+    cpuMillis: conint(ge=0, le=9007199254740991)
+    memoryBytes: conint(ge=0, le=9007199254740991)
+
+
+class State5(StrEnum):
+    active = 'active'
+    retiring = 'retiring'
+
+
+class NodeRenewalKeyV2(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    keyId: constr(pattern=r'^[0-9a-f]{16}$')
+    state: State5
+
+
+class Protocol(RootModel[conint(ge=1, le=2)]):
+    root: conint(ge=1, le=2)
+
+
+class NodeCapabilitiesV2(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    nonce: constr(pattern=r'^[0-9a-f]{64}$')
+    tenantId: TenantId
+    nodeId: NodeId
+    recoveryEpoch: UUID
+    profileVersion: constr(min_length=1, max_length=200)
+    observedAt: Timestamp
+    protocols: list[Protocol] = Field(..., max_length=2, min_length=1)
+    renewalKeys: list[NodeRenewalKeyV2] = Field(..., max_length=2, min_length=0)
+    limits: NodeExecutionLimitsV2
+    active: NodeExecutionLoadV2
+
+
+class NodeTerminalInputV2(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    permit: SignedNodeStartPermitV2
+    frame: TerminalFrameInput
+
+
+class Operation4(StrEnum):
+    renew = 'renew'
+    status = 'status'
+
+
+class SupervisorControlRequestV2(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    nonce: constr(pattern=r'^[0-9a-f]{64}$')
+    operation: Operation4
+    renewal: SignedExecutionRenewal | None
+
+
+class State6(StrEnum):
+    running = 'running'
+    terminal = 'terminal'
+
+
+class Result2(StrEnum):
+    ok = 'ok'
+    accepted = 'accepted'
+    duplicate = 'duplicate'
+    stale = 'stale'
+    rejected = 'rejected'
+    terminal = 'terminal'
+
+
+class SupervisorControlResultV2(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    nonce: constr(pattern=r'^[0-9a-f]{64}$')
+    instanceId: UUID
+    sequence: conint(ge=0, le=9007199254740991)
+    notAfter: Timestamp | None
+    state: State6
+    result: Result2
+
+
+class Cause(StrEnum):
+    exited = 'exited'
+    total_limit = 'total_limit'
+    renewal_expired = 'renewal_expired'
+    cancelled = 'cancelled'
+    supervisor_error = 'supervisor_error'
+
+
+class SupervisorExitV2(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    version: Literal[2]
+    commandId: CommandId
+    instanceId: UUID
+    sequence: conint(ge=0, le=9007199254740991)
+    notAfter: Timestamp | None
+    cause: Cause
+    childExitCode: conint(ge=0, le=255) | None
+
+
 class WorkloadSpec(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -2524,6 +2815,28 @@ class ApprovalReviewView(BaseModel):
     workload: WorkloadSpec | BuildApprovalReviewSummary
     riskLevel: RiskLevel1
     policyDigest: ActionDigest
+
+
+class NodeStartPermitV2(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    protocol: Literal[2]
+    claim: ExecutionClaim
+    launch: SandboxLaunchSpec
+    allocations: list[NodeAllocation] = Field(..., max_length=128, min_length=1)
+    instanceId: UUID
+    leaseWindowSeconds: conint(ge=20, le=50)
+    issuedAt: Timestamp
+
+
+class NodeStopReportV2(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    receipt: NodeStopReceipt
+    instanceId: UUID
+    stopCause: StopCause
 
 
 class INVCore(
