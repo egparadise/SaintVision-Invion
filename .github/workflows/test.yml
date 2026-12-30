@@ -9,3 +9,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: sudo python3 -B ci_linux.py
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -B -m unittest test_release_gate test_review_gates.ReviewCases
+      - run: python -B ci_mutations.py
+      - shell: powershell
+        run: .\ci_windows.ps1

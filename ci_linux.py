@@ -59,6 +59,8 @@ approval=root/"approval.json"
 write(approval,dict(window_start=(now-dt.timedelta(hours=1)).isoformat(),window_end=(now+dt.timedelta(hours=2)).isoformat(),operator="fixture",cipher_medium="a",key_medium="b",key_custodian="fixture",public_key_home=str(pub),primary_fpr=fps()[0],enc_fpr=fps()[1],ca="fixture",api_ready="https://example.invalid",api_container="fixture",api_jwks_path="/fixture",backup_dir=str(out),offline_drill_record="fixture",startup_reserve_evidence="fixture"))
 timer="cutover-fixture-alarm.timer"
 conf=dict(state_dir=str(root),transaction=tx,abort_utc=time.time()+3200,warning_seconds=30,source=source,archive=archive,active=source["containers"][0],site=dict(database_file="fixture.db",jwks="/fixture",endpoints=[["example.invalid",443]]),target_machine="target",target_probe=command("target"),candidate_probe=command("candidate"),return_probe=command("login"),notify_owner=command("notify"),alarm_timer=timer,approval=str(approval))
+from cutover import tool_digest
+conf["accepted_tool"]=tool_digest()
 write(cfg,conf)
 Path("/etc/systemd/system/"+timer).write_text("[Timer]\nOnCalendar=minutely\nPersistent=yes\n[Install]\nWantedBy=timers.target\n")
 Path("/etc/systemd/system/"+timer.replace(".timer",".service")).write_text("[Service]\nType=oneshot\nExecStart="+sys.executable+" "+str(here/"cutover.py")+" alarm "+str(cfg)+"\n")
@@ -91,7 +93,16 @@ reset();assert_run("prepare");shell("systemctl","restart","docker")
 assert shell("docker","inspect","-f","{{.State.Status}}",src)=="exited"
 (root/"fail-candidate").touch();assert_run("grant",False);(root/"fail-candidate").unlink()
 (root/"published").touch();assert_run("return",False);(root/"published").unlink()
-assert_run("grant");assert_run("return",False)
+assert_run("grant");(root/"fail-target").touch();assert_run("return",False);(root/"fail-target").unlink()
+def attempt(data):
+    return sp.run([sys.executable,str(here/"cutover.py"),"attempt",str(cfg)],input=data,text=True).returncode
+assert attempt("aggregate-v7")!=0
+binding=" ".join([tx,tool_digest(),readstate()["cipher"]])
+shell("docker","start",archive["containers"][0]);assert attempt(binding)!=0
+shell("docker","stop",archive["containers"][0]);assert attempt(binding)==0
+assert_run("return",False);assert_run("success");assert_run("watch")
+shell("docker","start",src);assert_run("watch",False)
+shell("docker","stop",src)
 reset()
 p=sp.Popen(["unshare","--mount","--propagation","private",sys.executable,str(here/"cutover.py"),"prepare",str(cfg)])
 for _ in range(300):

@@ -128,6 +128,7 @@ def execute(action,c,path):
         check(call(["systemctl","is-enabled",c["alarm_timer"]])=="enabled" and
               call(["systemctl","is-active",c["alarm_timer"]])=="active","persistent alarm")
         host_check(c,("running",{"no","unless-stopped","always"}))
+        check(c.get("accepted_tool")==tool_digest(),"tool not independently approved")
         record("preparing")
         try:
             call(["docker","update","--restart=no",c["active"]])
@@ -153,7 +154,7 @@ def execute(action,c,path):
         receipt=json.loads(call(c["candidate_probe"]))
         check(receipt=={"transaction":c["transaction"],"cipher":state["cipher"],"verified":True}
               and receipt["verified"] is True,"candidate")
-        host_check(c,CLOSED)
+        host_check(c,CLOSED,target=False)
         check(time_left(c)>0,"abort deadline")
         record("target_granted")
     elif action in ("attempt","success","failure","watch"):
@@ -166,14 +167,14 @@ def execute(action,c,path):
             check(state["purpose"]=="final-cutover" and state["revision"]==1 and state["tool"]==tool_digest(),"backup provenance")
             check(c["accepted_tool"]==state["tool"],"unapproved tool")
             # Requested hashes come from the authenticated target, same grant and backup.
-            check(sys.stdin.readline().strip()==state["cipher"],"foreign backup")
+            check(sys.stdin.readline().strip().split()==[c["transaction"],state["tool"],state["cipher"]],"foreign backup")
             host_check(c,CLOSED,target=False)
             record("attempting")
         else:
             check(phase=="attempting","attempt not pending")
             record("published" if action=="success" else "publish_failed")
     elif action=="return":
-        check(phase in ("preparing","backup_failed","backed_up","returning"),"return forbidden")
+        check(phase in ("preparing","backup_failed","backed_up","target_granted","returning"),"return forbidden")
         # Record before start. Recovery is exclusively human-invoked and serialised.
         current=engine.inventory(c["source"])["containers"][c["active"]]
         check(current[0] in ("exited","running"),"source uncertain")
