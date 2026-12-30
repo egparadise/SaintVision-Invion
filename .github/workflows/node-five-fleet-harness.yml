@@ -43,10 +43,28 @@ jobs:
       - run: python -m pip install -e . ./services/control-plane pytest
       - run: python -m pytest -q tests/test_node_five_fleet_harness.py
   disposable-fleet:
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.run_fleet)
+    if: github.ref == 'refs/heads/agent/kimi/node-five-fleet-harness' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.run_fleet))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Read immutable product revision
+        id: product
+        shell: bash
+        run: |
+          revision=$(cat tools/node_five_fleet_product.sha)
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.product.outputs.revision }}
+          path: product
+          persist-credentials: false
+      - name: Verify product checkout
+        env:
+          EXPECTED: ${{ steps.product.outputs.revision }}
+        run: test "$(git -C product rev-parse HEAD)" = "$EXPECTED"
       - uses: actions/checkout@v4
         with:
           ref: 1efea494f026e932360c35ae811b6423d874a2e7
@@ -59,13 +77,19 @@ jobs:
         with:
           go-version-file: services/node-agent/go.mod
           cache-dependency-path: services/node-agent/go.sum
-      - run: python -m pip install -e . ./services/control-plane pytest
+      - run: python -m pip install -e ./product ./product/services/control-plane pytest
       - run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/inv-node" ./cmd/inv-node
-        working-directory: services/node-agent
+        working-directory: product/services/node-agent
       - run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/previous-inv-node" ./cmd/inv-node
         working-directory: previous-node/services/node-agent
       - name: Create the root-owned protected harness parent
-        run: sudo install -d -o root -g root -m 0755 "/var/lib/sv-five-fleet-${GITHUB_RUN_ID}"
+        run: |
+          parent="/var/lib/sv-five-fleet-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          sudo install -d -o root -g root -m 0755 "$parent"
+          sudo cp -R product "$parent/product"
+          sudo chown -R root:root "$parent/product"
+          sudo chmod -R go-w "$parent/product"
+          test "$(sudo git -C "$parent/product" rev-parse HEAD)" = "$(cat tools/node_five_fleet_product.sha)"
       - name: Require commands for full stages
         if: github.event_name == 'workflow_dispatch' && inputs.bootstrap_only == false
         env:
@@ -75,12 +99,13 @@ jobs:
           test -f "$GITHUB_WORKSPACE/tools/node_five_fleet_commands.json"
       - name: Run bootstrap-only or all eight stages
         env:
-          BOOTSTRAP_ONLY: ${{ github.event_name == 'push' || inputs.bootstrap_only }}
+          BOOTSTRAP_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.bootstrap_only }}
         run: |
           PYTHON_BIN=$(command -v python)
           args=(
-            --work "/var/lib/sv-five-fleet-${GITHUB_RUN_ID}/work"
-            --output "$RUNNER_TEMP/five-fleet-result.json"
+            --root "/var/lib/sv-five-fleet-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}/product"
+            --work "/var/lib/sv-five-fleet-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}/work"
+            --output "$RUNNER_TEMP/private-fleet-result.json"
             --old-node-binary "$RUNNER_TEMP/previous-inv-node"
             --node-binary "$RUNNER_TEMP/inv-node"
           )
@@ -89,14 +114,19 @@ jobs:
           else
             args+=(--commands "$GITHUB_WORKSPACE/tools/node_five_fleet_commands.json")
           fi
-          sudo --preserve-env=PATH "$PYTHON_BIN" tools/node_five_fleet_harness.py "${args[@]}"
+          sudo --preserve-env=PATH env GITHUB_ACTIONS=true "TRANSITION_OPERATING_CHECKOUT=$GITHUB_WORKSPACE/previous-node" "$PYTHON_BIN" tools/node_five_fleet_harness.py "${args[@]}" > "$RUNNER_TEMP/private-harness-output" 2>&1
+      - name: Export public stage outcomes
+        if: always()
+        run: |
+          python tools/node_five_fleet_public_result.py "$RUNNER_TEMP/private-fleet-result.json" tools/node_five_fleet_product.sha \
+            "$RUNNER_TEMP/five-fleet-result.json" "$RUNNER_TEMP/work/public-results/stage-summary.json" "$RUNNER_TEMP/work/public-results/cpu-result.json"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: node-five-fleet-result-${{ github.run_id }}
           path: |
             ${{ runner.temp }}/five-fleet-result.json
-            /var/lib/sv-five-fleet-${{ github.run_id }}/work/public-results/stage-summary.json
-            /var/lib/sv-five-fleet-${{ github.run_id }}/work/public-results/cpu-result.json
+            ${{ runner.temp }}/work/public-results/stage-summary.json
+            ${{ runner.temp }}/work/public-results/cpu-result.json
           if-no-files-found: error
           retention-days: 14
