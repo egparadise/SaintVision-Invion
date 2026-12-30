@@ -253,3 +253,84 @@ def test_project_quota_includes_user_reservations(env, api):
     with env.db.transaction(env.other) as conn:
         for table in ("user_uploads", "user_upload_limits", "user_upload_parts"):
             assert not conn.execute(f"SELECT * FROM inv.{table}").fetchall()
+
+
+def test_uncertain_part_is_retryable_but_different_bytes_conflict(api):
+    url = api.root + "/uploads/" + begin(api).json()["uploadId"]
+    api.service.provider.client.mode = "timeout"
+    assert put(api, url).status_code == 503
+    retry = put(api, url)
+    assert retry.status_code == 503 and retry.json()["retryable"]
+    assert 30 <= int(retry.headers["retry-after"]) <= 120
+    assert put(api, url, b"xyz").status_code == 409
+
+
+def test_verification_survives_transient_outage(env, api, monkeypatch):
+    from inv.user_upload_maintenance import maintain
+    uid = begin(api).json()["uploadId"]
+    url = api.root + "/uploads/" + uid
+    assert put(api,url).status_code == 200
+    def outage(*args):
+        raise files.unavailable()
+    with monkeypatch.context() as m:
+        m.setattr(api.service.provider,"get",outage)
+        assert api.client.post(url+"/complete",json={}).status_code == 202
+    assert api.client.get(url).json()["state"] == "verifying"
+    with psycopg.connect(env.owner) as conn:
+        conn.execute("UPDATE inv.user_uploads SET lease_until=clock_timestamp() WHERE upload_id=%s",(uid,))
+    assert not any(maintain(api.service,env.tenant).values())
+    assert api.client.get(url).json()["state"] == "ready"
+
+
+def test_revocation_during_upload_and_verification(env, api):
+    uid = begin(api).json()["uploadId"]
+    url = api.root + "/uploads/" + uid
+    def grant(enabled):
+        with psycopg.connect(env.owner) as conn:
+            conn.execute("UPDATE inv.project_grants SET enabled=%s WHERE tenant_id=%s",(enabled,env.tenant))
+    grant(False)
+    assert put(api,url).status_code == 403
+    assert api.client.post(url+"/complete",json={}).status_code == 403
+    grant(True)
+    assert put(api,url).status_code == 200
+    api.service.transition(api.user,env.project,uid)
+    grant(False)
+    api.service.verify(api.user,env.project,uid)
+    assert api.client.get(url).status_code == 403
+    grant(True)
+    assert api.client.get(url).json()["state"] == "failed"
+    assert not api.client.get(api.root+"/files").json()["items"]
+
+
+@pytest.mark.parametrize("other_tenant", [False, True])
+def test_foreign_http_identity(env, api, tmp_path, other_tenant):
+    url = api.root + "/uploads/" + begin(api).json()["uploadId"]
+    tenant = env.other if other_tenant else env.tenant
+    home=tmp_path/"other"
+    home.mkdir()
+    jwt=jwt_fixture(home,tenant)
+    with psycopg.connect(env.owner) as conn:
+        if other_tenant:
+            conn.execute("INSERT INTO inv.projects VALUES(%s,%s)",(tenant,env.project))
+        conn.execute("""INSERT INTO inv.project_grants(tenant_id,project_id,subject_id,can_request,can_approve)
+            VALUES(%s,%s,%s,true,false)""",(tenant,env.project,jwt.subject("second")))
+    client=TestClient(create_app(env.db,jwt.auth,object_stores=api.stores,upload_provider=api.service.provider))
+    client.headers["Authorization"]="Bearer "+jwt.token("second")
+    assert client.get(url).status_code==404
+    assert client.delete(url).status_code==404
+    assert api.client.get(url).json()["state"]=="uploading"
+
+
+def test_deployment_requires_recent_worker_and_writer(env,api,monkeypatch):
+    from inv import part_authority
+    from inv.user_upload_maintenance import check_deployment, run_scheduled
+    provider=api.service.provider
+    with monkeypatch.context() as m:
+        m.setattr(part_authority,"require_exclusive_writer",lambda _:None)
+        with pytest.raises(DomainError):
+            check_deployment(env.db,env.tenant,provider)
+        assert not any(run_scheduled(api.service,env.tenant).values())
+        check_deployment(env.db,env.tenant,provider)
+    monkeypatch.delenv("INV_PART_WRITER_PROOF",raising=False)
+    with pytest.raises(DomainError):
+        check_deployment(env.db,env.tenant,provider)
