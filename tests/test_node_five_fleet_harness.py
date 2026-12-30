@@ -1,0 +1,441 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from tools import node_five_fleet_harness as harness
+
+
+def stage_value(stage: harness.Stage, generation: int = 1) -> dict:
+    nodes = {}
+    for index, slot in enumerate(harness.SLOTS):
+        active = slot in stage.active
+        nodes[slot] = {
+            "active": active,
+            "certificateSha256": f"{index + 1:064x}" if active else None,
+            "generation": generation if active else None,
+            "channelVersion": generation if active else None,
+        }
+    return {"schemaVersion": harness.SCHEMA_OUTPUT, "stage": stage.name, "status": "PASS", "nodes": nodes}
+
+
+def make_harness(tmp_path: Path) -> harness.Harness:
+    args = SimpleNamespace(
+        root=tmp_path,
+        work=tmp_path / "work",
+        output=tmp_path / "result.json",
+        old_node_binary=tmp_path / "old",
+        node_binary=tmp_path / "new",
+        commands=None,
+        socket_gids=None,
+    )
+    return harness.Harness(args)
+
+
+def test_stage_order_is_the_required_eight_steps() -> None:
+    assert [stage.name for stage in harness.STAGES] == [
+        "three-transition", "three-renew", "add-pc1", "four-renew",
+        "add-pc5", "five-renew", "five-rerenew", "reject-old-certificates",
+    ]
+    assert harness.COMMAND_KEYS[-2:] == ("cpu-start", "cpu-verify")
+
+
+def test_default_commands_are_unimplemented_and_fail_closed() -> None:
+    with pytest.raises(harness.HarnessError, match="UNIMPLEMENTED command: three-transition"):
+        harness.validate_commands({})
+
+
+def test_default_cli_returns_failure_without_creating_the_fleet(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    monkeypatch.setattr(harness.Harness, "require_docker", lambda self: None)
+    monkeypatch.setattr(
+        harness.Harness, "setup", lambda self: pytest.fail("setup must not run with unimplemented commands")
+    )
+    output = tmp_path / "default-result.json"
+    assert harness.main([
+        "--work", str(tmp_path / "unused-work"), "--output", str(output),
+        "--old-node-binary", str(tmp_path / "old"), "--node-binary", str(tmp_path / "new"),
+    ]) == 1
+    result = json.loads(output.read_text(encoding="utf-8"))
+    assert result["status"] == "FAIL" and result["executedStages"] == 0
+    assert result["failure"]["name"] == "HarnessError"
+    assert result["failure"]["code"] == "UNIMPLEMENTED_COMMAND"
+    assert "error" not in result
+    assert json.loads(capsys.readouterr().out)["status"] == "FAIL"
+
+
+def test_all_external_commands_can_be_supplied_without_shell() -> None:
+    commands = {key: ["python", "stage.py", "{input}", "{output}"] for key in harness.COMMAND_KEYS}
+    harness.validate_commands(commands)
+    argv = harness.render_argv(
+        ["stage.py", "{input}", "{output}", "literal;not-a-shell"],
+        {"input": "in.json", "output": "out.json", "workspace": "work", "python": "python",
+         "oldBinary": "old", "nodeBinary": "new"},
+    )
+    assert argv == ["stage.py", "in.json", "out.json", "literal;not-a-shell"]
+
+
+def test_stage_output_rejects_a_skipped_addition() -> None:
+    stage = harness.STAGES[2]
+    value = stage_value(stage)
+    value["nodes"]["node1"] = {"active": False, "certificateSha256": None, "generation": None, "channelVersion": None}
+    with pytest.raises(harness.HarnessError, match="active node set differs"):
+        harness.validate_stage_document(value, stage)
+
+
+def test_stage_output_requires_every_device_and_real_types() -> None:
+    stage = harness.STAGES[0]
+    value = stage_value(stage)
+    del value["nodes"]["node5"]
+    with pytest.raises(harness.HarnessError, match="all five"):
+        harness.validate_stage_document(value, stage)
+    value = stage_value(stage)
+    value["nodes"]["node2"]["generation"] = True
+    with pytest.raises(harness.HarnessError, match="generation"):
+        harness.validate_stage_document(value, stage)
+
+
+def test_stage_output_rejects_credentials_on_an_inactive_device() -> None:
+    stage = harness.STAGES[0]
+    value = stage_value(stage)
+    value["nodes"]["node1"].update(active=False, certificateSha256="a" * 64, generation=1, channelVersion=1)
+    with pytest.raises(harness.HarnessError):
+        harness.validate_stage_document(value, stage)
+
+
+def cpu_events() -> list[dict]:
+    return [
+        {"jobId": "job-fixture", "event": "started", "attempt": 1},
+        {"jobId": "job-fixture", "event": "recovered", "attempt": 2},
+        {"jobId": "job-fixture", "event": "completed", "attempt": 2, "resultSha256": "a" * 64},
+    ]
+
+
+def test_cpu_proof_accepts_one_recovered_result() -> None:
+    harness.validate_cpu_events(cpu_events(), "job-fixture", "recovered")
+
+
+def test_cpu_proof_accepts_continuation_without_a_second_start() -> None:
+    events = cpu_events()
+    events[1]["event"] = "resumed"
+    harness.validate_cpu_events(events, "job-fixture", "continued")
+
+
+@pytest.mark.parametrize(
+    "mutation, message",
+    [
+        (lambda events: events.insert(1, dict(events[0])), "started more than once"),
+        (lambda events: events.append(dict(events[-1])), "lost or duplicated"),
+        (lambda events: events.pop(), "lost or duplicated"),
+        (lambda events: events.pop(1), "did not continue or recover"),
+        (lambda events: events[1].update(attempt=0), "positive"),
+        (lambda events: events[1].update(jobId="other"), "identity differs"),
+    ],
+)
+def test_cpu_proof_rejects_loss_duplication_and_reexecution(mutation, message: str) -> None:
+    events = cpu_events()
+    mutation(events)
+    with pytest.raises(harness.HarnessError, match=message):
+        harness.validate_cpu_events(events, "job-fixture", "recovered")
+
+
+def test_result_records_zero_executed_stages_on_failure(tmp_path: Path) -> None:
+    value = make_harness(tmp_path)
+    result = value.result("FAIL", harness.HarnessError("UNIMPLEMENTED"))
+    assert result["executedStages"] == 0
+    assert json.loads((tmp_path / "result.json").read_text(encoding="utf-8"))["status"] == "FAIL"
+
+
+def test_node_ids_and_socket_groups_are_synthetic_and_device_specific(tmp_path: Path) -> None:
+    value = make_harness(tmp_path)
+    assert len(set(value.node_ids.values())) == 5
+    assert all(node_id.startswith("nod_") and len(node_id) == 30 for node_id in value.node_ids.values())
+    groups = value.parse_socket_gids("1001,1002,1003,1004,1005")
+    assert list(groups.values()) == [1001, 1002, 1003, 1004, 1005]
+
+
+def test_docker_is_mandatory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(harness.shutil, "which", lambda name: None)
+    with pytest.raises(harness.HarnessError, match="Docker is required"):
+        make_harness(tmp_path).require_docker()
+
+
+def test_workflow_builds_old_and_current_binaries_and_keeps_full_run_manual() -> None:
+    root = Path(__file__).resolve().parents[1]
+    workflow = (root / ".github/workflows/node-five-fleet-harness.yml").read_text(encoding="utf-8")
+    assert "1efea494f026e932360c35ae811b6423d874a2e7" in workflow
+    assert "workflow_dispatch" in workflow
+    assert "bootstrap_only" in workflow
+    assert "/var/lib/sv-five-fleet-" in workflow
+    assert "sudo --preserve-env=PATH" in workflow
+    assert "node_five_fleet_harness.py" in workflow
+    assert "tests/test_node_five_fleet_harness.py" in workflow
+    assert "permissions:\n  contents: read" in workflow
+    assert 'COMMANDS_PATH: ${{ inputs.commands }}' in workflow
+    assert 'test "$COMMANDS_PATH" = "tools/node_five_fleet_commands.json"' in workflow
+    assert "runner.temp }}/five-fleet-result.json" in workflow
+    assert "/work/public-results/stage-summary.json" in workflow
+    assert "/work/public-results/cpu-result.json" in workflow
+    for private_path in ("/work/commands/", "/work/cpu/", "/work/identities.json"):
+        assert private_path not in workflow
+
+
+@pytest.mark.skipif(harness.os.name != "posix", reason="workflow shell contract runs on Linux")
+def test_commands_path_comparison_rejects_every_other_value() -> None:
+    comparison = 'COMMANDS_PATH="$1"; test "$COMMANDS_PATH" = "tools/node_five_fleet_commands.json"'
+    for supplied, expected in (
+        ("tools/node_five_fleet_commands.json", 0),
+        ("", 1),
+        ("tools/other.json", 1),
+        ("/tmp/node_five_fleet_commands.json", 1),
+        ("tools/node_five_fleet_commands.json.extra", 1),
+    ):
+        result = harness.subprocess.run(["bash", "-c", comparison, "bash", supplied])
+        assert result.returncode == expected
+
+
+def test_busy_cpu_proof_requires_one_uninterrupted_result() -> None:
+    harness.validate_busy_events([
+        {"jobId": "busy-fixture", "event": "started", "attempt": 1},
+        {"jobId": "busy-fixture", "event": "completed", "attempt": 1, "resultSha256": "b" * 64},
+    ], "busy-fixture")
+    with pytest.raises(harness.HarnessError, match="unexpectedly restarted"):
+        harness.validate_busy_events([
+            {"jobId": "busy-fixture", "event": "started", "attempt": 1},
+            {"jobId": "busy-fixture", "event": "recovered", "attempt": 2},
+        ], "busy-fixture")
+
+
+def test_busy_cpu_and_preflight_commands_are_mandatory_for_full_stages() -> None:
+    assert "cpu-busy-start" in harness.COMMAND_KEYS
+    assert "cpu-busy-resolve" in harness.COMMAND_KEYS
+    assert "five-rerenew-preflight" in harness.COMMAND_KEYS
+
+
+def test_bootstrap_result_is_not_a_fleet_stage_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(harness.Harness, "run", lambda self: self.result("BOOTSTRAP_VERIFIED"))
+    output = tmp_path / "bootstrap.json"
+    assert harness.main([
+        "--work", str(tmp_path / "work"), "--output", str(output),
+        "--old-node-binary", str(tmp_path / "old"), "--node-binary", str(tmp_path / "new"),
+        "--bootstrap-only",
+    ]) == 0
+    result = json.loads(output.read_text(encoding="utf-8"))
+    assert result["status"] == "BOOTSTRAP_VERIFIED"
+    assert result["mode"] == "bootstrap-only"
+    assert result["executedStages"] == 0 and result["completedStages"] == []
+    assert result["status"] != "PASS"
+
+
+def test_protected_tree_requires_root_and_no_group_or_other_writes() -> None:
+    class FakePath:
+        def __init__(self, uid: int, mode: int):
+            self.uid, self.mode = uid, mode
+            self.parents = []
+
+        def lstat(self):
+            return SimpleNamespace(st_uid=self.uid, st_mode=self.mode)
+
+        def __str__(self):
+            return "synthetic-path"
+
+    harness.require_protected_tree(FakePath(0, 0o40755))
+    with pytest.raises(harness.HarnessError, match="root-owned"):
+        harness.require_protected_tree(FakePath(1000, 0o40755))
+    with pytest.raises(harness.HarnessError, match="root-owned"):
+        harness.require_protected_tree(FakePath(0, 0o40777))
+
+
+def test_synthetic_certificate_uses_short_cn_and_full_san_identity(tmp_path: Path) -> None:
+    from datetime import datetime, timezone
+    import ipaddress
+    from cryptography import x509
+    from cryptography.x509.oid import ExtensionOID, NameOID
+
+    value = make_harness(tmp_path)
+    value.work.mkdir()
+    value.setup_pki()
+    raw = (value.work / "nodes/node2/config/node-cert.pem").read_bytes()
+    cert = x509.load_pem_x509_certificate(raw)
+    common = cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value
+    assert len(common) <= 64
+    san = cert.extensions.get_extension_for_oid(ExtensionOID.SUBJECT_ALTERNATIVE_NAME).value
+    uris = san.get_values_for_type(x509.UniformResourceIdentifier)
+    assert uris == [f"spiffe://saintvision.ai/tenant/{value.tenant}/node/{value.node_ids['node2']}/epoch/{value.epoch}"]
+    assert san.get_values_for_type(x509.IPAddress) == [ipaddress.ip_address("127.0.0.3")]
+    assert list(value.node_addresses.values()) == ["127.0.0.2", "127.0.0.3", "127.0.0.4", "127.0.0.5", "127.0.0.6"]
+    assert len(set(value.node_addresses.values())) == 5
+    assert len(x509.load_pem_x509_certificates(value.ca_chain)) == 2
+    now = datetime.now(timezone.utc)
+    for slot in harness.INITIAL_ACTIVE:
+        leaf = x509.load_pem_x509_certificate((value.work / f"nodes/{slot}/config/node-cert.pem").read_bytes())
+        assert leaf.not_valid_after_utc <= now
+        policy = json.loads((value.work / f"nodes/{slot}/config/state/peer-policy.json").read_text())
+        assert datetime.fromisoformat(policy["expiresAt"].replace("Z", "+00:00")) > now
+    for slot in ("node1", "node5"):
+        leaf = x509.load_pem_x509_certificate((value.work / f"nodes/{slot}/config/node-cert.pem").read_bytes())
+        assert leaf.not_valid_after_utc > now
+
+
+def test_policy_signing_key_matches_every_node_public_key(tmp_path: Path) -> None:
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.serialization import load_pem_private_key, load_pem_public_key
+
+    value = make_harness(tmp_path)
+    value.work.mkdir()
+    value.setup_pki()
+    key = load_pem_private_key(value.policy_signing_key.read_bytes(), password=None)
+    public = key.public_key().public_bytes_raw()
+    transition = load_pem_private_key(value.transition_signing_key.read_bytes(), password=None)
+    transition_public = transition.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+    assert value.policy_signing_key.parent == value.work / "policy-signing"
+    for slot in harness.SLOTS:
+        assert (value.work / f"nodes/{slot}/config/launch-signer.pub").read_bytes() == public
+        trust = value.work / f"nodes/{slot}/config/transition-approval"
+        assert (trust / "operator.pub").read_bytes() == transition_public
+        installed = load_pem_public_key((trust / "operator.pub").read_bytes())
+        spki = installed.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+        assert (trust / "operator.spki-sha256").read_text("ascii").strip() == harness.digest(spki)
+        if harness.os.name == "posix":
+            key_info = (value.work / f"nodes/{slot}/config/node-key.pem").stat()
+            assert key_info.st_mode & 0o077 == 0
+
+
+def test_node_arguments_use_container_config_and_cpu_execution(tmp_path: Path) -> None:
+    value = make_harness(tmp_path)
+    value.cpu_image_id = "sha256:" + "b" * 64
+    arguments = value.node_arguments("node2")
+    for flag, expected in (
+        ("--client-ca", "/config/client-ca.pem"),
+        ("--public-key", "/config/launch-signer.pub"),
+        ("--profile", "lan-test-v1"),
+        ("--image", value.cpu_image_id),
+        ("--executable", "/probe"),
+        ("--state", "/state/journal"),
+        ("--peer-policy", "/state/peer-policy.json"),
+    ):
+        assert arguments[arguments.index(flag) + 1] == expected
+
+
+def test_setup_uses_product_dockerfiles_and_real_cpu_image_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    value = make_harness(tmp_path)
+    for name in ("old", "new"):
+        (tmp_path / name).write_bytes(b"synthetic-binary")
+    dockerfiles = tmp_path / "deploy/lan"
+    dockerfiles.mkdir(parents=True)
+    (dockerfiles / "Dockerfile.node").write_text("FROM scratch\nCOPY inv-node /inv-node\n")
+    (dockerfiles / "Dockerfile.probe").write_text("FROM scratch\nCOPY probe /probe\nCOPY inv-supervisor /inv-supervisor\n")
+    monkeypatch.setattr(harness, "require_protected_tree", lambda path: None)
+    monkeypatch.setattr(harness.shutil, "which", lambda name: "/usr/bin/go")
+    monkeypatch.setattr(harness.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=0))
+    for name in ("setup_pki", "setup_postgres", "setup_nodes"):
+        monkeypatch.setattr(value, name, lambda: None)
+    monkeypatch.setattr(value, "capture_identities", lambda: {})
+    monkeypatch.setattr(value, "initial_node_contract", lambda: {})
+    image_id = "sha256:" + "c" * 64
+
+    def fake_docker(*args: str, check: bool = True) -> str:
+        if args[:2] == ("image", "inspect"):
+            return image_id
+        return ""
+
+    monkeypatch.setattr(value, "docker", fake_docker)
+    monkeypatch.setattr(value, "install_transition_link", lambda context: None)
+    value.setup()
+    assert (value.work / "bin/current/Dockerfile").read_bytes() == (dockerfiles / "Dockerfile.node").read_bytes()
+    assert (value.work / "bin/cpu/Dockerfile").read_bytes() == (dockerfiles / "Dockerfile.probe").read_bytes()
+    assert value.cpu_image_id == image_id
+
+
+def approved_mounts() -> dict[str, dict[str, bool]]:
+    return {"/config": {"RW": False}, "/state": {"RW": True}, "/var/run/docker.sock": {"RW": True}}
+
+
+def test_mount_policy_requires_exactly_the_three_approved_paths() -> None:
+    mounts = approved_mounts()
+    harness.validate_mount_policy(mounts)
+    with pytest.raises(harness.HarnessError, match="exactly three"):
+        harness.validate_mount_policy(mounts | {"/etc/saintvision/node-transition-approval": {"RW": False}})
+    wrong = dict(mounts)
+    del wrong["/state"]
+    wrong["/other"] = {"RW": False}
+    with pytest.raises(harness.HarnessError, match="exactly three"):
+        harness.validate_mount_policy(wrong)
+
+
+def transition_link_archive(target: str) -> bytes:
+    import io
+    import tarfile
+
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w:") as archive:
+        member = tarfile.TarInfo("etc/saintvision/node-transition-approval")
+        member.type = tarfile.SYMTYPE
+        member.linkname = target
+        archive.addfile(member)
+    return raw.getvalue()
+
+
+def test_transition_approval_must_be_an_image_symlink_to_config() -> None:
+    harness.validate_transition_link_archive(transition_link_archive("/config/transition-approval"))
+    with pytest.raises(harness.HarnessError, match="image link differs"):
+        harness.validate_transition_link_archive(transition_link_archive("/other"))
+
+
+def test_product_node_address_validation_still_rejects_duplicates(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "tools"))
+    from tools import lan_pilot
+
+    with pytest.raises(ValueError, match="specified once"):
+        lan_pilot.validate_node_ips("192.168.45.74", ["192.168.45.81", "192.168.45.81"])
+
+
+def test_cpu_start_contract_is_nested_before_renewal_restart(tmp_path: Path) -> None:
+    value = make_harness(tmp_path)
+    value.work.mkdir()
+    value.cpu_image_id = "sha256:" + "b" * 64
+    value.policy_signing_key = value.work / "policy-signing/cpu-policy-key.pem"
+    value.commands["cpu-start"] = ["python", "stage.py", "{input}", "{output}"]
+    contract = value.cpu_start_contract()
+    assert contract["callAfter"] == "five-rerenew-preflight"
+    assert contract["callBefore"] == "any node restart"
+    assert contract["argv"] == value.commands["cpu-start"]
+    start_input = json.loads(Path(contract["inputPath"]).read_text(encoding="utf-8"))
+    assert set(start_input) == {
+        "schemaVersion", "command", "runId", "nodeSlot", "nodeId", "container", "profileVersion",
+        "imageDigest", "executable", "proofPath", "policySigningKeyPath", "preflightCompleted", "renewalStage",
+    }
+    assert start_input["schemaVersion"] == harness.SCHEMA_CPU_INPUT
+    assert start_input["command"] == "cpu-start"
+    assert start_input["policySigningKeyPath"] == str(value.policy_signing_key)
+    assert start_input["profileVersion"] == "lan-test-v1"
+    assert start_input["imageDigest"] == value.cpu_image_id
+    assert start_input["executable"] == "/probe"
+    assert start_input["preflightCompleted"] is True
+    assert start_input["renewalStage"] == "five-rerenew"
+    assert Path(contract["outputPath"]).parent.name == "cpu"
+    assert Path(contract["outputPath"]).name == "start-output.json"
+
+
+def test_public_results_exclude_dsn_and_raw_errors(tmp_path: Path) -> None:
+    value = make_harness(tmp_path)
+    secret = "postgresql://postgres:synthetic-password@127.0.0.1:5432/postgres"
+    value.dsn = secret
+    result = value.result("FAIL", harness.HarnessError("raw failure " + secret))
+    assert set(result["failure"]) == {"name", "code", "stageIndex", "command"}
+    public = "".join((tmp_path / path).read_text(encoding="utf-8") for path in (
+        "result.json", "work/public-results/stage-summary.json", "work/public-results/cpu-result.json",
+    ))
+    assert secret not in public
+    assert "raw failure" not in public
+    assert json.loads((tmp_path / "work/public-results/cpu-result.json").read_text())["restart"] is None

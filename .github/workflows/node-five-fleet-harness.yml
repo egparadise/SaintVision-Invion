@@ -1,0 +1,102 @@
+name: Node Five Fleet Harness
+run-name: ${{ inputs.correlation_id || github.workflow }}
+on:
+  push:
+    branches: [agent/kimi/node-five-fleet-harness]
+  pull_request:
+    paths:
+      - '.github/workflows/node-five-fleet-harness.yml'
+      - 'tools/node_five_fleet_harness.py'
+      - 'tests/test_node_five_fleet_harness.py'
+  workflow_dispatch:
+    inputs:
+      correlation_id:
+        description: Optional evidence correlation ID
+        required: false
+        type: string
+        default: ''
+      commands:
+        description: Repository-relative JSON argv contract required for full stages, not bootstrap-only
+        required: false
+        type: string
+        default: ''
+      run_fleet:
+        description: Run disposable PostgreSQL and five real Node containers
+        required: true
+        type: boolean
+        default: false
+      bootstrap_only:
+        description: Verify only bootstrap and report zero executed stages
+        required: true
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -e . ./services/control-plane pytest
+      - run: python -m pytest -q tests/test_node_five_fleet_harness.py
+  disposable-fleet:
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.run_fleet)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: 1efea494f026e932360c35ae811b6423d874a2e7
+          path: previous-node
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/node-agent/go.mod
+          cache-dependency-path: services/node-agent/go.sum
+      - run: python -m pip install -e . ./services/control-plane pytest
+      - run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/inv-node" ./cmd/inv-node
+        working-directory: services/node-agent
+      - run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/previous-inv-node" ./cmd/inv-node
+        working-directory: previous-node/services/node-agent
+      - name: Create the root-owned protected harness parent
+        run: sudo install -d -o root -g root -m 0755 "/var/lib/sv-five-fleet-${GITHUB_RUN_ID}"
+      - name: Require commands for full stages
+        if: github.event_name == 'workflow_dispatch' && inputs.bootstrap_only == false
+        env:
+          COMMANDS_PATH: ${{ inputs.commands }}
+        run: |
+          test "$COMMANDS_PATH" = "tools/node_five_fleet_commands.json"
+          test -f "$GITHUB_WORKSPACE/tools/node_five_fleet_commands.json"
+      - name: Run bootstrap-only or all eight stages
+        env:
+          BOOTSTRAP_ONLY: ${{ github.event_name == 'push' || inputs.bootstrap_only }}
+        run: |
+          PYTHON_BIN=$(command -v python)
+          args=(
+            --work "/var/lib/sv-five-fleet-${GITHUB_RUN_ID}/work"
+            --output "$RUNNER_TEMP/five-fleet-result.json"
+            --old-node-binary "$RUNNER_TEMP/previous-inv-node"
+            --node-binary "$RUNNER_TEMP/inv-node"
+          )
+          if [ "$BOOTSTRAP_ONLY" = "true" ]; then
+            args+=(--bootstrap-only)
+          else
+            args+=(--commands "$GITHUB_WORKSPACE/tools/node_five_fleet_commands.json")
+          fi
+          sudo --preserve-env=PATH "$PYTHON_BIN" tools/node_five_fleet_harness.py "${args[@]}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: node-five-fleet-result-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/five-fleet-result.json
+            /var/lib/sv-five-fleet-${{ github.run_id }}/work/public-results/stage-summary.json
+            /var/lib/sv-five-fleet-${{ github.run_id }}/work/public-results/cpu-result.json
+          if-no-files-found: error
+          retention-days: 14
