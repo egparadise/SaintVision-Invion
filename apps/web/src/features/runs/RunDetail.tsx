@@ -1684,7 +1684,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
           >
             <span style={{ fontSize: '1.25rem' }}>⚠️</span>
             <div>
-              <strong>ADR-028 / ADR-041 정지 영수증 대조 원칙:</strong> exitCode 0은 컨테이너 물리 정지 영수증(NodeStopReceipt)일 뿐이며, 비즈니스 애플리케이션 결과 검증(verified) 합격을 뜻하지 않습니다. 물리 정지와 결과 검증은 분리 대조됩니다.
+              <strong>ADR-028 / ADR-041 정지 영수증 대조 원칙:</strong> 정지 영수증(NodeStopReceipt)과 종료 코드는 프로세스가 멈췄다는 기록일 뿐이며, 비즈니스 애플리케이션 결과 검증(verified) 합격을 뜻하지 않습니다. 물리 정지와 결과 검증은 분리 대조됩니다.
             </div>
           </div>
 
