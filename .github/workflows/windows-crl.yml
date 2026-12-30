@@ -1,10 +1,18 @@
 name: Windows CRL Check
+# The id is echoed into the run name only, so tools/post_landing_verify.py can find its own run.
+run-name: ${{ inputs.correlation_id || github.workflow }}
 # Backend Build and Core Build run on Linux, where the Schannel and Windows file-sharing
 # cases of tests/test_intranet_pki_crl.py are declared skips. This is where they execute.
 on:
   workflow_dispatch:
+    inputs:
+      correlation_id:
+        description: 'Opaque id for a tool to bind this exact run; leave empty for a normal manual run'
+        required: false
+        default: ''
   # Not on the integration push: a path-filtered run is often absent there, and
   # tools/post_landing_verify.py requires a run of every workflow which that push starts.
+  # That tool dispatches this one on the landed commit instead.
   push:
     branches:
       - 'agent/**'
@@ -19,7 +27,8 @@ on:
     paths: *paths
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # A run dispatched on the landed commit is evidence, so a later one must not cancel it.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/integration/all-agents-unified' }}
 permissions:
   contents: read
 jobs:
@@ -79,10 +88,14 @@ jobs:
           families = {name.split("[")[0] for name in required}
           unlisted = sorted(n for n in results if n.split("[")[0] in families and n not in required)
           assert not unlisted, f"Windows-only cases not in the required list: {unlisted}"
+          # Nothing in this file may skip here, so a case under any other name is noticed too.
+          skipped = sorted(name for name, seen in results.items() if "skipped" in seen)
+          assert not skipped, f"Skipped cases: {skipped}"
       - name: Clear the test CRLs and require unchanged certificate stores
         if: always()
-        # Windows keeps downloaded CRLs in the user's cache. Certificates must not stay anywhere;
-        # AuthRoot is excluded because Windows fills it from Microsoft's root list by itself.
+        # Windows keeps downloaded CRLs in the user's cache. Certificates must not stay anywhere.
+        # LocalMachine\AuthRoot is left out of the comparison: Windows itself adds Microsoft's
+        # public roots there while it checks certificates, so a new one is not left by a test.
         run: |
           function Get-TestCrl {
             certutil -urlcache crl | Where-Object { $_ -match '^http://127\.0\.0\.[12]:\d+/\S+$' }

@@ -994,7 +994,11 @@ def test_the_run_name_keeps_the_workflow_name_when_no_id_is_given():
 #: Lanes whose workflow does not run on the landing push and is therefore always
 #: dispatched by the tool. Adding one here is a deliberate statement that the landing
 #: push produces no run for it.
-DISPATCH_ONLY_WORKFLOWS = {"ac11-security-scan.yml", "ac11-accessibility-e2e.yml"}
+DISPATCH_ONLY_WORKFLOWS = {
+    "ac11-security-scan.yml",
+    "ac11-accessibility-e2e.yml",
+    "windows-crl.yml",
+}
 
 
 class UnsupportedTrigger(AssertionError):
@@ -1200,6 +1204,23 @@ def test_the_accessibility_lane_names_the_job_the_workflow_defines():
     assert set(lane["jobs"]) <= set(document["jobs"])
     # It is dispatched, never adopted: no push trigger at all.
     assert "push" not in document["on"]
+
+
+def test_the_windows_crl_lane_names_the_job_and_can_bind_its_dispatch():
+    """Dispatched on the landed commit: its push trigger covers agent branches only."""
+    import yaml
+
+    document = yaml.load(
+        (WORKFLOW_DIR / "windows-crl.yml").read_text(encoding="utf-8"),
+        Loader=yaml.BaseLoader,
+    )
+    lane = next(item for item in LANES if item["workflow"] == "windows-crl.yml")
+    assert lane["jobs"] == {"windows-crl": 1}
+    assert set(document["jobs"]) == {"windows-crl"}
+    assert "if" not in document["jobs"]["windows-crl"]
+    assert document["on"]["push"]["branches"] == ["agent/**"]
+    assert "correlation_id" in document["on"]["workflow_dispatch"]["inputs"]
+    assert document["run-name"] == "${{ inputs.correlation_id || github.workflow }}"
 
 
 def test_an_axis_lane_criterion_separates_job_success_from_the_axis_verdict():
