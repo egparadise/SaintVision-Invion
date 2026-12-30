@@ -1,8 +1,8 @@
 {
   "schemaVersion": "1.0.0",
-  "verifiedAt": "2026-12-31T04:03:32+09:00",
+  "verifiedAt": "2026-12-31T06:13:19+09:00",
   "definerReview": {
-    "policyRevision": "0088_account_only",
+    "policyRevision": "0089_project_authority",
     "reviewDocument": "docs/vault/30_Development/S11_AC11_SEC_DEF_001_allowlist_보안검토_Codex.md",
     "signatures": [
       "inv.operator_quarantine_now()",
@@ -25,6 +25,7 @@
       "public.project_kernel_link(uuid, text)",
       "public.record_auth_denial(text, text, text, text, text, text, text, text, jsonb, text, text)",
       "public.record_kernel_run_cancel(text, text, text, text, text)",
+      "public.reduce_project_authority()",
       "public.run_committed_outputs(uuid, text)",
       "public.subject_kernel_link(uuid, character)",
       "public.workspace_input_state(uuid, text)"
@@ -54,7 +55,7 @@
       },
       {
         "path": "tests/integration/test_studio_browser.py",
-        "blob": "433d7fc9ed6ef9f34d9aacf54a01e5cf5f5e1bfa"
+        "blob": "c9352fae4a9176d84b88b9e577b94ec4bb9cc9b8"
       }
     ],
     "requiredNodeIds": [
