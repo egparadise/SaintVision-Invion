@@ -179,9 +179,48 @@ After the first committed transition record the expired predecessor certificates
 
 ## Backup retry limit before the first database record
 
-Stop ordinary writers and fence admission before the backup. On PC3, the PostgreSQL 16 installation DBA completes `VACUUM (FREEZE)` outside a transaction, then `CHECKPOINT`, and closes the preparation connection before capturing the first baseline. Keep cluster autovacuum settings unchanged. Take a new baseline and a new protected backup, validate the backup and compare the complete inventory, rows, sequences and WAL position. Keep the ordinary writer fence in place throughout.
+Complete the independent PC3 backup and verify its restore first. Only after that check succeeds, and before writing the first transition record, stop ordinary writers and fence admission for the admission backup. On PC3, the PostgreSQL 16 installation DBA completes `VACUUM (FREEZE)` outside a transaction, then `CHECKPOINT`, and closes the preparation connection before capturing the first baseline. Keep cluster autovacuum settings unchanged. Take a new baseline and a new protected backup, validate the backup and compare the complete inventory, rows, sequences and WAL position. Keep the ordinary writer fence in place throughout.
+
+Before opening the inspection login, restore the independent archive to an isolated
+target and compare the restored inventory, schema and recovery identity. The DBA
+retains the original archive and records the successful rehearsal in a private
+JSON report. The exact fields are `purpose` (`pc3-independent-restore/v1`),
+`operation` (the approved UUID), `approvalSHA256` (approval file bytes),
+`backupSHA256` (independent archive bytes), `restoreResult` (`verified`),
+`databaseOid` (source integer) and `systemIdentifier` (source decimal string).
+After checking the evidence separately, the installation administrator pins the
+exact report bytes by writing their SHA-256 in ASCII to
+`/etc/saintvision/node-transition-approval/restore-verifications/<operation>.sha256`.
+Keep these input files root-owned with mode 0600 or 0400. Supply
+`--independent-backup`, `--backup-sha256`, `--restore-report`, `--approval`
+and `--signature` to baseline, seal and insert. Each call checks the pin,
+archive and original signed approval before measurement. A new operation
+requires a new verified record. The inspection dump remains separate.
+
+Stop immediately on `DURING_SCAN_CHANGE`, even if a WAL write is suspected.
+Only `INTERVENING_WAL` follows a complete equal inventory and data comparison.
+The hosted expired fleet proves refusal to clear. Original service readiness,
+successful authenticated heartbeats and the subsequent approved clear require
+separate field evidence.
 
 Allow one initial attempt and at most two fresh attempts in the same maintenance window. Retry only a confirmed WAL-only refusal before any transition record was written. For each retry repeat the DBA preparation, discard the failed baseline as authorization, take a new backup in a new private location and repeat all checks. Never relabel an older dump with a fresh baseline. On a row or inventory difference, loss of the fence, an unknown first-write outcome, insufficient remaining window or the third refusal, stop with assignment closed. Keep the backups and report the refusal code and elapsed time for each attempt. Reconcile uncertain commits against the operation ledger before any further action.
+
+### Return to the original service after three refused captures
+
+Keep assignment closed. Confirm from a fresh DBA session that the original
+operation has no first record, succession, operation or reservation and that
+the admission host has no insert-intent marker. Reconcile any uncertain result
+before proceeding. Retain all three refusal reports, backups and pins. Close
+the inspection login, clear its password, terminate its sessions and verify
+zero remaining sessions. Restore the recorded database CONNECT grants and
+connection limit. Check the original CP and node configuration, channel versions
+and journal identities against the pre-window inventory. Start the original
+services under the saved configuration and verify their original health and
+authenticated heartbeats. If they were already offline or any check fails,
+keep the affected assignments closed. Only after verification use the normal
+two-person clear procedure for the maintenance hold created in this window.
+Preserve earlier administrative blocks and quarantines. A committed first
+record requires forward recovery and excludes this return procedure.
 
 ## Approvals during the maintenance window
 
