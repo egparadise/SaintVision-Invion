@@ -75,8 +75,7 @@ function Test-PublicationGuard($site){
         if($last.state -ne 'published'){Enter-PublicationFence $site;return}
         try{$result=Invoke-Witness $site 'watch'}catch{$result='unknown'}
         if($result -eq 'active'){
-            Write-PublicationEvent $site.journal 'fencing' $site.generation
-            Enter-PublicationFence $site
+            try{Write-PublicationEvent $site.journal 'fencing' $site.generation}finally{Enter-PublicationFence $site}
             Write-PublicationEvent $site.journal 'guard-fenced' $site.generation
             Send-GuardAlert $site 'WRITER_CONFIRMED'
             return

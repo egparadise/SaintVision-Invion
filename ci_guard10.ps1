@@ -22,8 +22,11 @@ if(@(Get-Content "$d\alerts").Count -ne 6 -or (Get-Service $s.gateway).Status -n
 $global:wstate='closed';Test-PublicationGuard $s
 $global:wstate='active';Test-PublicationGuard $s
 if((Get-Service $s.gateway).Status -ne 'Stopped'){throw 'Conflict not fenced'}
-. "$PSScriptRoot\publication.ps1"
-$global:wstate='closed';Test-PublicationGuard $s
+$s|ConvertTo-Json|Set-Content "$d\state.json"
+'param($module,$state);. $module;function ssh.exe{$global:LASTEXITCODE=0;"CUTOVER_WATCH closed"};Test-PublicationGuard (Get-Content -Raw $state|ConvertFrom-Json)'|Set-Content "$d\restart.ps1"
+& powershell.exe -NoProfile -NonInteractive -File "$d\restart.ps1" "$PSScriptRoot\publication.ps1" "$d\state.json"
+if($LASTEXITCODE){throw 'New guard process failed'}
+$global:wstate="closed"
 if((Get-Service $s.gateway).Status -ne 'Stopped'){throw 'Lost durable fence'}
 New-Item "$d\dirty"|Out-Null
 try{Resume-Publication $s;throw 'Bad reopen'}catch{if($_.Exception.Message -eq 'Bad reopen'){throw}}

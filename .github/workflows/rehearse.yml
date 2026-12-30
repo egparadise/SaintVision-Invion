@@ -72,3 +72,15 @@ jobs:
       - uses: actions/setup-java@v4
         with: {distribution: temurin, java-version: '21'}
       - run: python3 -B ci_keycloak.py
+
+  scm:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - shell: powershell
+        run: .\ci_windows.ps1
+  cold:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo python3 -B cutover-backup/ci_linux.py
