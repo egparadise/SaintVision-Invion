@@ -840,10 +840,12 @@ def test_expired_and_denied_model_deployment_approvals_show_korean_reasons(studi
             assert ok_req.value.status == 201
             approval_id = ok_req.value.json()['approvalId']
 
-        # Force expiration in PostgreSQL -> Approver opening expired approval gets 409 + Korean expiry reason
+        # Force expiration in PostgreSQL (respecting 0083 CHECK: expires_at > created_at AND <= created_at + 5m)
         with psycopg.connect(a.e.owner) as conn:
             conn.execute(
-                "UPDATE public.deployment_approvals SET expires_at = clock_timestamp() - interval '5 seconds' "
+                "UPDATE public.deployment_approvals "
+                "SET created_at = now() - interval '6 minutes', "
+                "    expires_at = now() - interval '2 minutes' "
                 "WHERE tenant_id=%s AND approval_id=%s",
                 (a.e.tenant, approval_id),
             )
