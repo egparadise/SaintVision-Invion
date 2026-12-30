@@ -167,5 +167,62 @@ def test_workflow_builds_old_and_current_binaries_and_keeps_full_run_manual() ->
     workflow = (root / ".github/workflows/node-five-fleet-harness.yml").read_text(encoding="utf-8")
     assert "1efea494f026e932360c35ae811b6423d874a2e7" in workflow
     assert "workflow_dispatch" in workflow
+    assert "bootstrap_only" in workflow
+    assert "/opt/sv-five-fleet-" in workflow
+    assert "sudo --preserve-env=PATH" in workflow
     assert "node_five_fleet_harness.py" in workflow
     assert "tests/test_node_five_fleet_harness.py" in workflow
+
+
+def test_busy_cpu_proof_requires_one_uninterrupted_result() -> None:
+    harness.validate_busy_events([
+        {"jobId": "busy-fixture", "event": "started", "attempt": 1},
+        {"jobId": "busy-fixture", "event": "completed", "attempt": 1, "resultSha256": "b" * 64},
+    ], "busy-fixture")
+    with pytest.raises(harness.HarnessError, match="unexpectedly restarted"):
+        harness.validate_busy_events([
+            {"jobId": "busy-fixture", "event": "started", "attempt": 1},
+            {"jobId": "busy-fixture", "event": "recovered", "attempt": 2},
+        ], "busy-fixture")
+
+
+def test_busy_cpu_and_preflight_commands_are_mandatory_for_full_stages() -> None:
+    assert "cpu-busy-start" in harness.COMMAND_KEYS
+    assert "cpu-busy-resolve" in harness.COMMAND_KEYS
+    assert "five-rerenew-preflight" in harness.COMMAND_KEYS
+
+
+def test_bootstrap_result_is_not_a_fleet_stage_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(harness.Harness, "run", lambda self: self.result("BOOTSTRAP_VERIFIED"))
+    output = tmp_path / "bootstrap.json"
+    assert harness.main([
+        "--work", str(tmp_path / "work"), "--output", str(output),
+        "--old-node-binary", str(tmp_path / "old"), "--node-binary", str(tmp_path / "new"),
+        "--bootstrap-only",
+    ]) == 0
+    result = json.loads(output.read_text(encoding="utf-8"))
+    assert result["status"] == "BOOTSTRAP_VERIFIED"
+    assert result["mode"] == "bootstrap-only"
+    assert result["executedStages"] == 0 and result["completedStages"] == []
+    assert result["status"] != "PASS"
+
+
+def test_protected_tree_requires_root_and_no_group_or_other_writes() -> None:
+    class FakePath:
+        def __init__(self, uid: int, mode: int):
+            self.uid, self.mode = uid, mode
+            self.parents = []
+
+        def lstat(self):
+            return SimpleNamespace(st_uid=self.uid, st_mode=self.mode)
+
+        def __str__(self):
+            return "synthetic-path"
+
+    harness.require_protected_tree(FakePath(0, 0o40755))
+    with pytest.raises(harness.HarnessError, match="root-owned"):
+        harness.require_protected_tree(FakePath(1000, 0o40755))
+    with pytest.raises(harness.HarnessError, match="root-owned"):
+        harness.require_protected_tree(FakePath(0, 0o40777))

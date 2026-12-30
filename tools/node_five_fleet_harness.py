@@ -50,7 +50,13 @@ STAGES = (
     Stage("five-rerenew", ALL_ACTIVE, renew=True),
     Stage("reject-old-certificates", ALL_ACTIVE),
 )
-COMMAND_KEYS = tuple(stage.name for stage in STAGES) + ("cpu-start", "cpu-verify")
+COMMAND_KEYS = tuple(stage.name for stage in STAGES) + (
+    "five-rerenew-preflight",
+    "cpu-busy-start",
+    "cpu-busy-resolve",
+    "cpu-start",
+    "cpu-verify",
+)
 
 
 class HarnessError(RuntimeError):
@@ -110,6 +116,15 @@ def path_identity(path: Path) -> dict[str, Any]:
     return {"device": info.st_dev, "inode": info.st_ino, "path": str(path)}
 
 
+def require_protected_tree(path: Path) -> None:
+    import stat
+
+    for item in (path, *path.parents):
+        info = item.lstat()
+        require(info.st_uid == 0 and not stat.S_ISLNK(info.st_mode) and not info.st_mode & 0o022,
+                f"secure harness path must be root-owned and not group/other writable: {item}")
+
+
 def validate_cpu_events(events: list[dict[str, Any]], job_id: str, outcome: str) -> None:
     require(events, "CPU proof is empty")
     require(outcome in {"continued", "recovered"}, "CPU outcome must be continued or recovered")
@@ -139,6 +154,26 @@ def validate_cpu_events(events: list[dict[str, Any]], job_id: str, outcome: str)
     require(started == 1, "CPU job started more than once or disappeared")
     require(recovery >= 1, "CPU job did not continue or recover after restart")
     require(completed == 1 and len(results) == 1, "CPU result was lost or duplicated")
+
+
+def validate_busy_events(events: list[dict[str, Any]], job_id: str) -> None:
+    require(events, "busy CPU proof is empty")
+    started = completed = 0
+    results = set()
+    for event in events:
+        require(isinstance(event, dict) and event.get("jobId") == job_id, "busy CPU job identity differs")
+        require(type(event.get("attempt")) is int and event["attempt"] > 0, "busy CPU attempt must be positive")
+        if event.get("event") == "started":
+            started += 1
+        elif event.get("event") == "completed":
+            completed += 1
+            require(isinstance(event.get("resultSha256"), str) and HEX.fullmatch(event["resultSha256"]),
+                    "busy CPU completion requires a result digest")
+            results.add(event["resultSha256"])
+        else:
+            raise HarnessError("busy CPU job unexpectedly restarted or emitted an unknown event")
+    require(started == 1 and completed == 1 and len(results) == 1,
+            "busy CPU result was lost, duplicated or restarted")
 
 
 def validate_stage_document(value: Any, stage: Stage) -> dict[str, dict[str, Any]]:
@@ -190,6 +225,9 @@ class Harness:
         self.completed: list[str] = []
         self.attempted = 0
         self.cpu_result: dict[str, Any] | None = None
+        self.busy_result: dict[str, Any] | None = None
+        self.bootstrap_result: dict[str, Any] | None = None
+        self.bootstrap_only = getattr(args, "bootstrap_only", False)
         self.dsn = ""
         self.setup_done = False
 
@@ -216,6 +254,7 @@ class Harness:
         require(not self.work.exists(), "work directory must be new")
         require(self.old_binary_source.is_file() and self.node_binary_source.is_file(), "node binaries are required")
         self.work.mkdir(parents=True)
+        require_protected_tree(self.work)
         for name in ("old", "current"):
             target = self.work / "bin" / name / "inv-node"
             target.parent.mkdir(parents=True)
@@ -428,6 +467,49 @@ class Harness:
         current = self.capture_identities()
         require(current == self.identities, "database, container, network or /state identity was replaced")
 
+    def verify_bootstrap(self) -> None:
+        self.assert_identities()
+        self.verify_nodes(self.previous_nodes, INITIAL_ACTIVE)
+        old_nodes = []
+        standby_nodes = []
+        groups = {}
+        for slot in SLOTS:
+            container = self.containers[slot]
+            require(self.docker("exec", container, "id", "-u") == "1000", f"container UID differs: {slot}")
+            require(self.docker("exec", container, "id", "-g") == "1000", f"container GID differs: {slot}")
+            actual_groups = {int(value) for value in self.docker("exec", container, "id", "-G").split()}
+            requested = self.socket_gids.get(slot, Path("/var/run/docker.sock").stat().st_gid)
+            require(requested in actual_groups, f"requested Docker socket group missing: {slot}")
+            self.docker("exec", container, "test", "-S", "/var/run/docker.sock")
+            denied = subprocess.run(
+                ["docker", "exec", container, "/bin/sh", "-c", "touch /config/.sv5h-write"],
+                capture_output=True,
+            )
+            require(denied.returncode != 0, f"/config is writable: {slot}")
+            require(not (self.work / "nodes" / slot / "config/.sv5h-write").exists(),
+                    "read-only config probe reached the host")
+            self.docker("exec", container, "/bin/sh", "-c",
+                        "touch /state/.sv5h-write && rm /state/.sv5h-write")
+            running = self.docker("inspect", "-f", "{{.State.Running}}", container) == "true"
+            if slot in INITIAL_ACTIVE:
+                require(running, f"initial active node is stopped: {slot}")
+                require("/opt/old/inv-node" in self.docker("top", container), f"old binary is not serving: {slot}")
+                old_nodes.append(slot)
+            else:
+                require(not running, f"standby node unexpectedly started: {slot}")
+                standby_nodes.append(slot)
+            groups[slot] = requested
+        require(len(old_nodes) == 3 and len(standby_nodes) == 2, "initial three-plus-two layout differs")
+        self.bootstrap_result = {
+            "heartbeatNodes": old_nodes,
+            "oldBinaryNodes": old_nodes,
+            "standbyNodes": standby_nodes,
+            "socketGroups": groups,
+            "configReadOnly": True,
+            "stateWritable": True,
+            "identitiesStable": True,
+        }
+
     def control_credentials(self) -> dict[str, Any]:
         from cryptography import x509
         from cryptography.hazmat.primitives import serialization
@@ -498,10 +580,17 @@ class Harness:
                     continue
                 raise HarnessError(f"retired control certificate was accepted by {slot}")
 
-    def run_external(self, key: str, extra: dict[str, Any] | None = None) -> dict[str, Any]:
+    def run_external(
+        self,
+        key: str,
+        extra: dict[str, Any] | None = None,
+        *,
+        expected_returncode: int = 0,
+        require_output: bool = True,
+    ) -> dict[str, Any]:
         require(key in self.commands, f"UNIMPLEMENTED command: {key}")
-        directory = self.work / "commands" / key
-        directory.mkdir(parents=True, exist_ok=True)
+        directory = self.work / "commands" / key / f"{time.time_ns()}-{uuid4().hex[:8]}"
+        directory.mkdir(parents=True)
         input_path = directory / "input.json"
         output_path = directory / "output.json"
         value = {
@@ -516,6 +605,14 @@ class Harness:
             "database": {"dsn": self.dsn},
             "binaries": {"old": str(self.work / "bin/old/inv-node"), "current": str(self.work / "bin/current/inv-node")},
             "network": self.network,
+            "commandForms": {
+                "transition": "tools/node_transition.py ACTION --state DIR --bundle DIR --approval FILE --signature FILE",
+                "closure": "tools/node_transition_closure.py challenge|close --state DIR --approval FILE --signature FILE [--observations DIR]",
+                "firstRenewal": "lan_pilot.py --state DIR prepare-authorized-batch --bridge-kind closure --authorization FILE --authorization-signature FILE",
+                "renewal": "lan_pilot.py --state DIR prepare-leaf-rotation-batch",
+                "handover": "tools/node_fleet_handover.py --state DIR --adapter FILE --membership FILE --membership-signature FILE --approval FILE --signature FILE --bundle DIR --slot node1|node5 --csr FILE --leaf FILE --delivery FILE [--resume] --until enrolled|handed-over",
+            },
+            "securePathRequirements": "root-owned through every parent; no group/other write permission",
             "nodes": {
                 slot: {
                     "nodeId": self.node_ids[slot], "container": self.containers[slot],
@@ -537,14 +634,18 @@ class Harness:
         result = subprocess.run(argv, cwd=self.root, env=env, text=True, capture_output=True, timeout=900)
         (directory / "stdout.txt").write_text(result.stdout, encoding="utf-8")
         (directory / "stderr.txt").write_text(result.stderr, encoding="utf-8")
-        require(result.returncode == 0, f"external command failed: {key} (exit {result.returncode})")
-        require(output_path.is_file(), f"external command wrote no output: {key}")
-        return read_json(output_path)
+        require(result.returncode == expected_returncode,
+                f"external command returned {result.returncode}, expected {expected_returncode}: {key}")
+        if result.returncode != 0:
+            return {"returncode": result.returncode}
+        require(not require_output or output_path.is_file(), f"external command wrote no output: {key}")
+        return read_json(output_path) if require_output else {"returncode": 0}
 
     def run_stage(self, stage: Stage) -> None:
         self.attempted += 1
         before_control = self.control_credentials()
-        output = self.run_external(stage.name)
+        extra = {"preflightCompleted": True, "cpuRestart": self.cpu_result} if stage.name == "five-rerenew" else None
+        output = self.run_external(stage.name, extra)
         nodes = validate_stage_document(output, stage)
         self.assert_identities()
         for slot in SLOTS:
@@ -577,10 +678,45 @@ class Harness:
         self.previous_nodes = nodes
         self.completed.append(stage.name)
 
-    def cpu_check(self) -> None:
-        proof = self.work / "cpu/proof.jsonl"
+    def cpu_busy_refusal(self) -> None:
+        proof = self.work / "cpu/busy-proof.jsonl"
         proof.parent.mkdir(parents=True, exist_ok=True)
-        started = self.run_external("cpu-start", {"nodeSlot": "node2", "proofPath": str(proof)})
+        started = self.run_external("cpu-busy-start", {"nodeSlot": "node2", "proofPath": str(proof)})
+        require(started.get("schemaVersion") == SCHEMA_CPU and started.get("status") == "STARTED",
+                "busy CPU start receipt is invalid")
+        job_id = started.get("jobId")
+        require(isinstance(job_id, str) and job_id and started.get("proofPath") == str(proof),
+                "busy CPU start does not bind its proof")
+        identity = path_identity(proof)
+        prefix = proof.read_bytes()
+        refused = self.run_external(
+            "five-rerenew",
+            {"negativeCpuBusy": True, "cpuBusyJobId": job_id, "proofPath": str(proof)},
+            expected_returncode=1,
+            require_output=False,
+        )
+        require(refused["returncode"] == 1, "busy renewal was not refused before execution")
+        self.assert_identities()
+        self.verify_nodes(self.previous_nodes, ALL_ACTIVE)
+        resolved = self.run_external("cpu-busy-resolve", {"nodeSlot": "node2", "jobId": job_id,
+                                                          "proofPath": str(proof)})
+        require(resolved.get("schemaVersion") == SCHEMA_CPU and resolved.get("status") == "PASS"
+                and resolved.get("jobId") == job_id, "busy CPU completion receipt is invalid")
+        require(path_identity(proof) == identity and proof.read_bytes().startswith(prefix),
+                "busy CPU proof was replaced or truncated")
+        events = [json.loads(line) for line in proof.read_text(encoding="utf-8").splitlines()]
+        validate_busy_events(events, job_id)
+        self.busy_result = {"jobId": job_id, "renewalRefusalExit": 1, "completedResults": 1}
+
+    def cpu_check(self) -> None:
+        preflight = self.run_external("five-rerenew-preflight", {"nodeSlot": "node2"})
+        require(preflight.get("schemaVersion") == SCHEMA_CPU and preflight.get("status") == "PREFLIGHT_OK",
+                "renewal preflight did not complete before CPU assignment")
+        self.assert_identities()
+        self.verify_nodes(self.previous_nodes, ALL_ACTIVE)
+        proof = self.work / "cpu/restart-proof.jsonl"
+        started = self.run_external("cpu-start", {"nodeSlot": "node2", "proofPath": str(proof),
+                                                 "preflightCompleted": True})
         require(started.get("schemaVersion") == SCHEMA_CPU and started.get("status") == "STARTED",
                 "CPU start receipt is invalid")
         job_id = started.get("jobId")
@@ -594,7 +730,7 @@ class Harness:
         self.assert_identities()
         self.verify_nodes(self.previous_nodes, ALL_ACTIVE)
         finished = self.run_external("cpu-verify", {"nodeSlot": "node2", "jobId": job_id, "proofPath": str(proof),
-                                                    "restartContainer": container})
+                                                    "restartContainer": container, "preflightCompleted": True})
         require(finished.get("schemaVersion") == SCHEMA_CPU and finished.get("status") == "PASS"
                 and finished.get("jobId") == job_id, "CPU completion receipt is invalid")
         outcome = finished.get("outcome")
@@ -603,7 +739,8 @@ class Harness:
         require(raw.startswith(prefix), "CPU proof history was removed")
         events = [json.loads(line) for line in raw.decode("utf-8").splitlines()]
         validate_cpu_events(events, job_id, outcome)
-        self.cpu_result = {"jobId": job_id, "outcome": outcome, "completedResults": 1, "restartedNode": "node2"}
+        self.cpu_result = {"jobId": job_id, "outcome": outcome, "completedResults": 1,
+                           "restartedNode": "node2", "preflightCompleted": True}
 
     def cleanup(self) -> None:
         if not self.work.exists():
@@ -615,11 +752,16 @@ class Harness:
 
     def run(self) -> dict[str, Any]:
         self.require_docker()
-        validate_commands(self.commands)
+        if not self.bootstrap_only:
+            validate_commands(self.commands)
         try:
             self.setup()
+            self.verify_bootstrap()
+            if self.bootstrap_only:
+                return self.result("BOOTSTRAP_VERIFIED")
             for stage in STAGES:
                 if stage.name == "five-rerenew":
+                    self.cpu_busy_refusal()
                     self.cpu_check()
                 self.run_stage(stage)
             require(self.completed == [stage.name for stage in STAGES], "not all stages executed")
@@ -631,8 +773,10 @@ class Harness:
 
     def result(self, status: str, error: Exception | None = None) -> dict[str, Any]:
         value = {"schemaVersion": "node-five-fleet-result:1", "status": status,
+                 "mode": "bootstrap-only" if self.bootstrap_only else "fleet-stages",
                  "executedStages": len(self.completed), "attemptedStages": self.attempted,
-                 "completedStages": self.completed, "cpu": self.cpu_result}
+                 "completedStages": self.completed, "bootstrap": self.bootstrap_result,
+                 "cpuBusyRefusal": self.busy_result, "cpuRestart": self.cpu_result}
         if error is not None:
             value["error"] = f"{type(error).__name__}: {error}"
         write_json(self.output, value)
@@ -648,16 +792,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--node-binary", required=True)
     parser.add_argument("--commands", type=Path)
     parser.add_argument("--socket-gids", help="five comma-separated per-device supplementary socket groups")
+    parser.add_argument("--bootstrap-only", action="store_true",
+                        help="verify only PostgreSQL, three old Nodes, two standby Nodes and persistent identities")
     args = parser.parse_args(argv)
     try:
         result = Harness(args).run()
     except Exception as error:
-        result = {"schemaVersion": "node-five-fleet-result:1", "status": "FAIL", "executedStages": 0,
-                  "attemptedStages": 0, "completedStages": [], "cpu": None,
+        result = {"schemaVersion": "node-five-fleet-result:1", "status": "FAIL",
+                  "mode": "bootstrap-only" if args.bootstrap_only else "fleet-stages", "executedStages": 0,
+                  "attemptedStages": 0, "completedStages": [], "bootstrap": None,
+                  "cpuBusyRefusal": None, "cpuRestart": None,
                   "error": f"{type(error).__name__}: {error}"}
         write_json(Path(args.output).resolve(), result)
     print(json.dumps(result, sort_keys=True))
-    return 0 if result["status"] == "PASS" and result["executedStages"] == len(STAGES) else 1
+    bootstrap_ok = result["status"] == "BOOTSTRAP_VERIFIED" and result["executedStages"] == 0
+    fleet_ok = result["status"] == "PASS" and result["executedStages"] == len(STAGES)
+    return 0 if bootstrap_ok or fleet_ok else 1
 
 
 if __name__ == "__main__":

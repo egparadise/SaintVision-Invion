@@ -14,11 +14,17 @@ on:
         type: string
         default: ''
       commands:
-        description: Repository-relative JSON argv contract supplied by the transition implementer
-        required: true
+        description: Repository-relative JSON argv contract required for full stages, not bootstrap-only
+        required: false
         type: string
+        default: ''
       run_fleet:
         description: Run disposable PostgreSQL and five real Node containers
+        required: true
+        type: boolean
+        default: false
+      bootstrap_only:
+        description: Verify only bootstrap and report zero executed stages
         required: true
         type: boolean
         default: false
@@ -56,23 +62,39 @@ jobs:
         working-directory: services/node-agent
       - run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/previous-inv-node" ./cmd/inv-node
         working-directory: previous-node/services/node-agent
-      - name: Require an explicit stage implementation
-        run: test -f "$GITHUB_WORKSPACE/${{ inputs.commands }}"
-      - name: Run all eight stages without replacing database, containers or state
+      - name: Create the root-owned protected harness parent
+        run: sudo install -d -o root -g root -m 0755 "/opt/sv-five-fleet-${GITHUB_RUN_ID}"
+      - name: Require commands for full stages
+        if: inputs.bootstrap_only == false
+        env:
+          COMMANDS_PATH: ${{ inputs.commands }}
+        run: test -f "$GITHUB_WORKSPACE/$COMMANDS_PATH"
+      - name: Run bootstrap-only or all eight stages
+        env:
+          BOOTSTRAP_ONLY: ${{ inputs.bootstrap_only }}
+          COMMANDS_PATH: ${{ inputs.commands }}
         run: |
-          python tools/node_five_fleet_harness.py \
-            --work "$RUNNER_TEMP/five-fleet-work" \
-            --output "$RUNNER_TEMP/five-fleet-result.json" \
-            --old-node-binary "$RUNNER_TEMP/previous-inv-node" \
-            --node-binary "$RUNNER_TEMP/inv-node" \
-            --commands "$GITHUB_WORKSPACE/${{ inputs.commands }}"
+          PYTHON_BIN=$(command -v python)
+          args=(
+            --work "/opt/sv-five-fleet-${GITHUB_RUN_ID}/work"
+            --output "$RUNNER_TEMP/five-fleet-result.json"
+            --old-node-binary "$RUNNER_TEMP/previous-inv-node"
+            --node-binary "$RUNNER_TEMP/inv-node"
+          )
+          if [ "$BOOTSTRAP_ONLY" = "true" ]; then
+            args+=(--bootstrap-only)
+          else
+            args+=(--commands "$GITHUB_WORKSPACE/$COMMANDS_PATH")
+          fi
+          sudo --preserve-env=PATH "$PYTHON_BIN" tools/node_five_fleet_harness.py "${args[@]}"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: node-five-fleet-result-${{ github.run_id }}
           path: |
             ${{ runner.temp }}/five-fleet-result.json
-            ${{ runner.temp }}/five-fleet-work/commands/
-            ${{ runner.temp }}/five-fleet-work/cpu/
+            /opt/sv-five-fleet-${{ github.run_id }}/work/commands/
+            /opt/sv-five-fleet-${{ github.run_id }}/work/cpu/
+            /opt/sv-five-fleet-${{ github.run_id }}/work/identities.json
           if-no-files-found: error
           retention-days: 14
