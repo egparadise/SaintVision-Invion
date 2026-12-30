@@ -5,6 +5,7 @@ on:
       - agent/codex/long-run-node
       - agent/codex/long-run-candidate2
       - agent/codex/candidate2-renewal-r2
+      - ci/codex/node-final-r3
 permissions:
   contents: read
 jobs:
