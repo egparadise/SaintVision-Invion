@@ -27,7 +27,7 @@ def assert_core_cx01_lifecycle(text):
     """Bind the CX01 lifecycle to the parsed core job, not to raw YAML substrings.
 
     A substring search accepted a commented-out ``name:`` and a suffixed artifact
-    name (PR 412 independent review). Parse ``jobs.core.steps`` instead and require
+    name (PR 412 independent review). Parse the producer and collector steps instead and require
     exactly one upload step whose ``with.name`` equals the core evidence artifact.
     """
     jobs, steps = _core_steps(text)
@@ -45,9 +45,14 @@ def assert_core_cx01_lifecycle(text):
     ]
     assert len(owners) == 1, f"core evidence artifact owners: {owners}"
     owner_job, upload = owners[0]
-    assert owner_job == "core"
+    assert owner_job == "core-evidence"
+    evidence = jobs[owner_job]
+    assert set(evidence["needs"]) == {"core", "core-body"}
+    assert "always()" in evidence["if"]
+    assert all("needs." + job + ".result" in evidence["steps"][0]["run"] for job in evidence["needs"])
+    assert jobs["core-body"]["steps"].count(steps[_named_step(steps, "Cleanup disposable CX01 PostgreSQL")]) == 1
 
-    upload_step = steps[upload]
+    upload_step = evidence["steps"][upload]
     assert upload_step.get("uses") == UPLOAD_ACTION
     assert upload_step.get("if") == "always()"
     assert upload_step["with"].get("path") == "dist/"
@@ -55,7 +60,9 @@ def assert_core_cx01_lifecycle(text):
     create = _named_step(steps, "Create disposable CX01 PostgreSQL")
     migrations = _named_step(steps, "Upgrade each published migration head")
     cleanup = _named_step(steps, "Cleanup disposable CX01 PostgreSQL")
-    assert create < migrations < cleanup < upload
+    assert create < migrations < cleanup
+    assert steps[cleanup + 1]["with"]["name"] == "core-preflight"
+    assert _named_step(evidence["steps"], "Require executed evidence and declared platform skips") < upload
 
     create_step = steps[create]["run"]
     assert 'cx01_owner="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"' in create_step
@@ -143,7 +150,7 @@ def test_cx01_guard_rejects_lost_core_evidence_identity(mutation):
 
 def test_cx01_guard_rejects_upload_moved_before_cleanup():
     text = WORKFLOW.read_text(encoding="utf-8")
-    cleanup = text.index("      - name: Cleanup disposable CX01 PostgreSQL" + _NL)
+    cleanup = text.index("      - &cleanup" + _NL)
     assert cleanup < text.index(_EVIDENCE_UPLOAD_BLOCK)
     removed = _mutate(text, _EVIDENCE_UPLOAD_BLOCK, "")
     mutated = removed[:cleanup] + _EVIDENCE_UPLOAD_BLOCK + removed[cleanup:]
@@ -156,7 +163,7 @@ def test_core_skip_ratchet_no_longer_accepts_unset_cx01_identity():
     text = WORKFLOW.read_text(encoding="utf-8")
     ratchet = text[
         text.index("name: Require executed evidence and declared platform skips") :
-        text.index("name: Cleanup disposable CX01 PostgreSQL")
+        text.index("name: Collect fixed-SHA S08 build acceptance observations")
     ]
 
     assert (
