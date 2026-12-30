@@ -136,6 +136,15 @@ def test_additive_schema_rebind(database, grant, legacy):
         assert doc["rowDigest"] == preservation.measure(conn,*scope,columns=doc["columns"])
         def install():
             preservation.preserve(conn,*sign(),trust,tenant,epoch,evidence)
+        original_node = doc["node"]
+        other = "nod_"+"Y"*26
+        doc["node"] = other
+        other_evidence = json.dumps(dict(node=other,tenant=tenant,epoch=epoch,resolution="confirmed",
+                                         sourceDigest="1"*64)).encode()
+        doc["identityEvidence"] = preservation.digest(other_evidence)
+        with pytest.raises(ValueError,match="previous preservation for this row required"):
+            preservation.preserve(conn,*sign(),trust,tenant,epoch,other_evidence)
+        doc.update(node=original_node, identityEvidence=preservation.digest(evidence))
         previous = doc["previousGrant"]
         doc["previousGrant"]="f"*64
         with pytest.raises(ValueError,match="previous approval differs"):
@@ -162,15 +171,18 @@ def test_additive_schema_rebind(database, grant, legacy):
                 conn.execute("ALTER TABLE inv.node_channels ENABLE TRIGGER preserve_unlinked_row")
                 install()
         # A same-transaction DDL hook changes the projection immediately before the final measurement.
-        with pytest.raises(ValueError,match="unapproved columns: late_field"):
-            with conn.transaction():
-                conn.execute("""
-                    CREATE FUNCTION pg_temp.late_schema() RETURNS trigger LANGUAGE plpgsql AS $$
-                    BEGIN ALTER TABLE inv.nodes ADD COLUMN late_field text; RETURN NEW; END $$;
-                    CREATE TRIGGER late_schema AFTER INSERT ON sv_transition.preservation_revisions
-                    FOR EACH ROW EXECUTE FUNCTION pg_temp.late_schema()
-                """)
+        with conn.transaction():
+            conn.execute("""
+                CREATE FUNCTION pg_temp.late_schema() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN ALTER TABLE inv.nodes ADD COLUMN late_field text; RETURN NEW; END $$;
+                CREATE TRIGGER late_schema AFTER INSERT ON sv_transition.preservation_revisions
+                FOR EACH ROW EXECUTE FUNCTION pg_temp.late_schema()
+            """)
+            with pytest.raises(ValueError,match="unapproved columns: late_field"):
                 install()
+            assert conn.execute("SELECT count(*) FROM sv_transition.preservation_revisions WHERE previous_digest=%s",
+                                (previous,)).fetchone() == (0,)
+            conn.execute("DROP TRIGGER late_schema ON sv_transition.preservation_revisions")
         install()
         assert preservation.check_inventory(conn,tenant,epoch,trust=trust) == [node]
         assert conn.execute("SELECT count(*) FROM sv_transition.preservation_revisions WHERE previous_digest=%s",

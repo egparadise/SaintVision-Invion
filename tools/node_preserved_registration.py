@@ -182,6 +182,14 @@ def check_inventory(conn, tenant, epoch, *, lock=True, trust=TRUST):
 def preserve(conn, raw, signatures, trust, tenant, epoch, identity_evidence):
     require(not conn.autocommit, "preservation requires an explicit transaction")
     require(conn.execute("SHOW transaction_isolation").fetchone()[0] == "read committed", "read committed required")
+    # SHOW opened the caller's transaction even on an idle connection. The
+    # nested transaction is a savepoint: a rejected final measurement cannot
+    # leave an approval behind if a caller catches the exception and commits.
+    with conn.transaction():
+        _admit(conn, raw, signatures, trust, tenant, epoch, identity_evidence)
+
+
+def _admit(conn, raw, signatures, trust, tenant, epoch, identity_evidence):
     doc = verify(raw,signatures,trust,tenant,epoch)
     require(doc["purpose"] != LEGACY, "legacy approvals are read-only")
     require(0 < len(identity_evidence) <= 65536 and digest(identity_evidence) == doc["identityEvidence"],
