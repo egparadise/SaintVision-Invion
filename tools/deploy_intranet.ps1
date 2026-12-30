@@ -1,5 +1,5 @@
 ﻿# SaintVision-Invion Intranet Automated Deployment Preflight & Validation Script
-# Note: Validates TLS certificate files, unit tests, fresh production build, API contract smoke process, and compose config.
+# Note: Validates TLS certificate files, unit tests, fresh production build, a running portal before login (when one is named), and compose config.
 # Physical multi-node container deployment requires on-prem hardware launch and operator acceptance.
 # Usage: powershell -ExecutionPolicy Bypass -File tools/deploy_intranet.ps1
 
@@ -103,11 +103,22 @@ try {
     }
     Write-Host "✔ Fresh production build succeeded (dist/index.html verified, $($distHtmlItem.Length) bytes)!" -ForegroundColor Green
 
-    # Step 4: Run API Contract Smoke Suite
-    Write-Host "`n[4/5] Running API Contract Smoke Suite (tools/run_browser_smoke.mjs)..." -ForegroundColor Yellow
-    node tools/run_browser_smoke.mjs
-    if ($LASTEXITCODE -ne 0) { throw "API contract smoke suite failed with exit code $LASTEXITCODE" }
-    Write-Host "✔ API contract smoke process exited with code 0!" -ForegroundColor Green
+    # Step 4: Look at the running portal before login (read-only)
+    # Before the first launch there is no server to ask. Then the step reports NOT RUN, never a pass.
+    # SAINTVISION_PORTAL_CA names the authority of the portal certificate; TLS is always verified.
+    Write-Host "`n[4/5] Checking the Running Portal Before Login (read-only)..." -ForegroundColor Yellow
+    $portalChecked = $false
+    if ([string]::IsNullOrWhiteSpace($env:SAINTVISION_PORTAL_URL)) {
+        Write-Host "ℹ SAINTVISION_PORTAL_URL is not set; no running portal was checked." -ForegroundColor Yellow
+    } else {
+        $portalArgs = @("--url", $env:SAINTVISION_PORTAL_URL)
+        if (-not [string]::IsNullOrWhiteSpace($env:SAINTVISION_PORTAL_CA)) { $portalArgs += @("--ca", $env:SAINTVISION_PORTAL_CA) }
+        & $pythonCmd tools/check_portal_before_login.py @portalArgs
+        if ($LASTEXITCODE -ne 0) { throw "The running portal did not pass the checks before login (exit code $LASTEXITCODE)" }
+        $portalChecked = $true
+        Write-Host "✔ The portal serves its page, is ready, and refuses a caller without a login." -ForegroundColor Green
+    }
+    Write-Host "  After login: follow the acceptance procedure in deploy/intranet/portal/IDP-CUTOVER.md" -ForegroundColor DarkGray
 
     # Step 5: Docker Compose Production Config Validation & Live Gateway Probe
     Write-Host "`n[5/5] Docker Compose Intranet Deployment Orchestration & Preflight..." -ForegroundColor Yellow
@@ -174,12 +185,16 @@ try {
     Write-Host "  (Subject to on-premise operator hardware acceptance and remote PC enrollment)" -ForegroundColor DarkGray
 
     Write-Host "`n================================================================" -ForegroundColor Cyan
-    Write-Host " [API Contract Smoke Suite / Local Preflight Pipeline Summary]" -ForegroundColor Cyan
+    Write-Host " [Local Preflight Pipeline Summary]" -ForegroundColor Cyan
     Write-Host "================================================================" -ForegroundColor Cyan
     Write-Host " [1/5] TLS Certificate Files:       PRESENT & NON-EMPTY ($($certFile): $($certItem.Length)B, $($keyFile): $($keyItem.Length)B; cryptographic validity & TLS negotiation unverified)" -ForegroundColor Green
     Write-Host " [2/5] Frontend & Protocol Tests:    VERIFIED (apps/web unit/protocol tests passed)" -ForegroundColor Green
     Write-Host " [3/5] Production Asset Build:       FRESH DIST GENERATED (apps/web/dist/index.html rebuilt cleanly, $($distHtmlItem.Length)B)" -ForegroundColor Green
-    Write-Host " [4/5] API Contract Smoke Suite:    PROCESS EXITED 0 (browser/physical-node acceptance unverified)" -ForegroundColor Green
+    if ($portalChecked) {
+        Write-Host " [4/5] Running Portal Before Login:  PASSED (page, readiness, refusal without login; after login unverified)" -ForegroundColor Green
+    } else {
+        Write-Host " [4/5] Running Portal Before Login:  NOT RUN (SAINTVISION_PORTAL_URL is not set)" -ForegroundColor Yellow
+    }
     if ($dockerValidated) {
         Write-Host " [5/5] Compose Production Graph:     SYNTAX & GRAPH VALIDATED (docker-compose.prod.yml valid; services not started)" -ForegroundColor Green
     } elseif ($dockerSkipped) {
@@ -198,7 +213,7 @@ try {
     Write-Host "  - [1/5] Confirms cert/key files exist and are non-empty; cryptographic validity, SAN, and TLS 1.3 handshake unverified." -ForegroundColor DarkGray
     Write-Host "  - [2/5] Runs apps/web Vitest suite; verifies client-side component logic and mock contracts." -ForegroundColor DarkGray
     Write-Host "  - [3/5] Cleans prior dist/ and verifies fresh apps/web/dist/index.html generation; does not verify CDN/proxy serving." -ForegroundColor DarkGray
-    Write-Host "  - [4/5] Confirms node tools/run_browser_smoke.mjs process exited 0; does not constitute browser/physical-node acceptance." -ForegroundColor DarkGray
+    Write-Host "  - [4/5] Reads the named portal without a login; what a person sees after login belongs to the acceptance procedure." -ForegroundColor DarkGray
     Write-Host "  - [5/5] Validates docker-compose.prod.yml syntax and service graph only; containers not started." -ForegroundColor DarkGray
     Write-Host "  - [OPT] Live Gateway probe is an optional non-fatal dev convenience check on :8080." -ForegroundColor DarkGray
     Write-Host "  - Overall: This is a local developer/CI preflight check, NOT physical 5-node hardware acceptance or bare-metal deployment." -ForegroundColor DarkGray

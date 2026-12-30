@@ -1404,8 +1404,8 @@ def test_the_shipped_pair_derives_the_card_whose_workflow_names_its_own_tools():
     """The shipped assertion, read rather than assumed.
 
     ``VF-CL-04`` is the one card rule 7 asserts, and the chain is literal: the workflow
-    runs this card's collector and then the gate over what it produced, and the collector
-    is where the two named observations come from. The other cards state ``null`` and say
+    runs the case that runs this card's collector, then the gate over what it produced, and
+    the collector is where the two named observations come from. The other cards state ``null`` and say
     why -- a lane that runs a whole directory cannot distinguish them.
     """
     manifest_document = json.loads(checker.DEFAULT_MANIFEST.read_text(encoding="utf-8"))
@@ -1421,7 +1421,13 @@ def test_the_shipped_pair_derives_the_card_whose_workflow_names_its_own_tools():
     }
     texts = [check.get("text") or check["path"]
              for check in cards["VF-CL-04"]["ciVerifiedChecks"]]
-    assert "python tools/collect_s12_acceptance_evidence.py" in texts
+    # The workflow runs the case, and the case runs the collector while its Node still reports.
+    assert {
+        (".github/workflows/s12-acceptance-evidence.yml",
+         '--junitxml="$OUT_DIR/s12-acceptance-case.xml" tests/integration/s12_acceptance_case.py'),
+        ("tests/integration/s12_acceptance_case.py",
+         '[sys.executable, "tools/collect_s12_acceptance_evidence.py"'),
+    } <= {(check["path"], check.get("text")) for check in cards["VF-CL-04"]["ciVerifiedChecks"]}
     assert "python tools/check_s12_acceptance_shape.py" in texts
     assert "uses: actions/attest@v4" in texts
     assert "python tools/verify_vf_cl_ci_attestation.py" in texts

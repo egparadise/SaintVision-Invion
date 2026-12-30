@@ -4,12 +4,11 @@ Validates:
 1. VB-LAUNCH-01 negative control: native Python cert generator nonzero exit (23) halts immediately
    at Step 1 with exit 1 and never proceeds to Step 2 (Vitest).
 2. 0-byte or missing certificate files after generation halt at Step 1 with exit 1.
-3. Missing apps/web/dist/index.html halts at Step 3 with exit 1 and never proceeds to Step 4 (Smoke).
+3. Missing apps/web/dist/index.html halts at Step 3 with exit 1 and never proceeds to Step 4 (portal check).
 4. Prior dist/ output is cleaned before npm run build to guarantee freshness of generated artifacts.
 5. Non-empty certificates without TLS handshake verification report 'PRESENT & NON-EMPTY' with
    explicit disclaimer that cryptographic validity & TLS negotiation are unverified.
-6. Smoke exit 0 reports 'PROCESS EXITED 0' with disclaimer that browser/physical-node acceptance
-   is unverified, without emitting unverified hardcoded check constants (e.g. 202).
+6. Step 4 passes only when the named portal passes; without a named portal it says NOT RUN.
 7. Missing Docker CLI reports Compose Production Graph SKIPPED honestly.
 8. Failed/offline gateway probe reports OFFLINE / NOT RUNNING as an optional dev probe without failing.
 9. Overall preflight summary table format and Scope Assurance Boundary.
@@ -269,9 +268,6 @@ def test_external_certificate_directory_summary_reporting(tmp_path: Path) -> Non
         "npm run build",
         "New-Item -ItemType Directory -Force dist | Out-Null; Set-Content -Path dist/index.html -Value '<html>fresh</html>'; $global:LASTEXITCODE = 0",
     ).replace(
-        "node tools/run_browser_smoke.mjs",
-        "Write-Host 'mock smoke pass'; $global:LASTEXITCODE = 0",
-    ).replace(
         "docker compose -f docker-compose.prod.yml config --quiet",
         f"if ($env:SAINTVISION_DEV_CERT_DIR -ne '{str(certs_dir).replace(chr(39), chr(39) + chr(39))}') {{ throw 'resolved certificate directory was not exported to Compose' }}; Write-Host 'mock docker pass'; $global:LASTEXITCODE = 0",
     )
@@ -362,8 +358,8 @@ def test_missing_build_dist_index_halts_at_step3(tmp_path: Path) -> None:
         "npm run build",
         "Write-Host 'mock build pass without dist'; $global:LASTEXITCODE = 0",
     ).replace(
-        "[4/5] Running API Contract Smoke Suite",
-        f"New-Item -ItemType File -Force '{step4_marker.as_posix()}'; [4/5] Running API Contract Smoke Suite",
+        "[4/5] Checking the Running Portal Before Login",
+        f"New-Item -ItemType File -Force '{step4_marker.as_posix()}'; [4/5] Checking the Running Portal Before Login",
     )
 
     res = run_ps1_in_dir(stubbed_content, tmp_path)
@@ -371,7 +367,7 @@ def test_missing_build_dist_index_halts_at_step3(tmp_path: Path) -> None:
     assert res.returncode == 1
     assert "Production build artifact 'apps/web/dist/index.html' does not exist" in res.stdout
     assert not step4_marker.exists(), "Step 4 executed despite missing dist/index.html!"
-    assert "[4/5] Running API Contract Smoke Suite" not in res.stdout
+    assert "[4/5] Checking the Running Portal Before Login" not in res.stdout
 
 
 def test_build_cleans_prior_dist_for_freshness(tmp_path: Path) -> None:
@@ -398,9 +394,6 @@ def test_build_cleans_prior_dist_for_freshness(tmp_path: Path) -> None:
     ).replace(
         "npm run build",
         "New-Item -ItemType Directory -Force dist | Out-Null; Set-Content -Path dist/index.html -Value '<html>fresh</html>'; $global:LASTEXITCODE = 0",
-    ).replace(
-        "node tools/run_browser_smoke.mjs",
-        "Write-Host 'mock smoke pass'; $global:LASTEXITCODE = 0",
     ).replace(
         "docker compose -f docker-compose.prod.yml config --quiet",
         "Write-Host 'mock docker pass'; $global:LASTEXITCODE = 0",
@@ -437,9 +430,6 @@ def test_invalid_nonempty_cert_scope_label(tmp_path: Path) -> None:
         "npm run build",
         "New-Item -ItemType Directory -Force dist | Out-Null; Set-Content -Path dist/index.html -Value '<html>fresh</html>'; $global:LASTEXITCODE = 0",
     ).replace(
-        "node tools/run_browser_smoke.mjs",
-        "Write-Host 'mock smoke pass'; $global:LASTEXITCODE = 0",
-    ).replace(
         "docker compose -f docker-compose.prod.yml config --quiet",
         "Write-Host 'mock docker pass'; $global:LASTEXITCODE = 0",
     )
@@ -454,41 +444,25 @@ def test_invalid_nonempty_cert_scope_label(tmp_path: Path) -> None:
     assert "TLS 1.3 Certificates:        VERIFIED" not in res.stdout
 
 
-def test_smoke_exit_zero_summary_label_without_hardcoded_count(tmp_path: Path) -> None:
-    """Honest smoke scope: child exit 0 reports PROCESS EXITED 0 without hardcoded check count."""
-    tools_dir = tmp_path / "tools"
-    certs_dir = tmp_path / "deploy" / "certs"
-    dist_dir = tmp_path / "apps" / "web" / "dist"
-    certs_dir.mkdir(parents=True, exist_ok=True)
-    tools_dir.mkdir(parents=True, exist_ok=True)
-    dist_dir.mkdir(parents=True, exist_ok=True)
-
-    (certs_dir / "saintvision.crt").write_bytes(b"cert")
-    (certs_dir / "saintvision.key").write_bytes(b"key")
-    (dist_dir / "index.html").write_bytes(b"<html>index</html>")
-
-    orig_content = DEPLOY_SCRIPT.read_text(encoding="utf-8-sig")
-
-    stubbed_content = orig_content.replace(
-        "npm test -- --run",
-        "Write-Host 'mock vitest pass'; $global:LASTEXITCODE = 0",
-    ).replace(
-        "npm run build",
-        "New-Item -ItemType Directory -Force dist | Out-Null; Set-Content -Path dist/index.html -Value '<html>fresh</html>'; $global:LASTEXITCODE = 0",
-    ).replace(
-        "node tools/run_browser_smoke.mjs",
-        "Write-Host 'mock smoke pass'; $global:LASTEXITCODE = 0",
-    ).replace(
-        "docker compose -f docker-compose.prod.yml config --quiet",
-        "Write-Host 'mock docker pass'; $global:LASTEXITCODE = 0",
-    )
-
-    res = run_ps1_in_dir(stubbed_content, tmp_path)
-
-    assert res.returncode == 0
-    assert "[4/5] API Contract Smoke Suite:    PROCESS EXITED 0 (browser/physical-node acceptance unverified)" in res.stdout
-    assert "202 checks passed" not in res.stdout
-    assert "E2E Browser Smoke Suite:      VERIFIED" not in res.stdout
+@pytest.mark.parametrize("exit_code,label", [(0, "PASSED"), (1, None), (2, None), (None, "NOT RUN")])
+def test_step_four_reports_what_the_portal_check_said(tmp_path: Path, exit_code, label) -> None:
+    """The step passes on the check's exit 0 alone, and a portal nobody named is never a pass."""
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "tools" / "check_portal_before_login.py").write_text(
+        "import sys\nprint('CHECK-RAN', *sys.argv[1:])\nraise SystemExit(%s)\n" % exit_code, encoding="utf-8")
+    portal = {"SAINTVISION_PORTAL_URL": "", "SAINTVISION_PORTAL_CA": ""}
+    if exit_code is not None:
+        portal = {"SAINTVISION_PORTAL_URL": "https://portal.example", "SAINTVISION_PORTAL_CA": "site-ca.pem"}
+    res = run_preflight_then(tmp_path, "", compose="$global:LASTEXITCODE = 0", env=portal)
+    assert ("CHECK-RAN --url https://portal.example --ca site-ca.pem" in res.stdout) is (exit_code is not None)
+    assert ("PREFLIGHT-FAILED=False" in res.stdout) is (label is not None), res.stdout + res.stderr
+    if label is None:
+        assert f"checks before login (exit code {exit_code})" in res.stdout
+        assert "[5/5]" not in res.stdout
+    else:
+        assert f"[4/5] Running Portal Before Login:  {label}" in res.stdout
+        assert "IDP-CUTOVER.md" in res.stdout
+    assert "run_browser_smoke" not in DEPLOY_SCRIPT.read_text(encoding="utf-8-sig")
 
 
 def test_docker_absent_summary_label(tmp_path: Path) -> None:
@@ -515,9 +489,6 @@ def test_docker_absent_summary_label(tmp_path: Path) -> None:
         ).replace(
             "npm run build",
             "New-Item -ItemType Directory -Force dist | Out-Null; Set-Content -Path dist/index.html -Value '<html>fresh</html>'; $global:LASTEXITCODE = 0",
-        ).replace(
-            "node tools/run_browser_smoke.mjs",
-            "Write-Host 'mock smoke pass'; $global:LASTEXITCODE = 0",
         )
     )
 
@@ -553,9 +524,6 @@ def test_gateway_offline_summary_label(tmp_path: Path) -> None:
             "npm run build",
             "New-Item -ItemType Directory -Force dist | Out-Null; Set-Content -Path dist/index.html -Value '<html>fresh</html>'; $global:LASTEXITCODE = 0",
         ).replace(
-            "node tools/run_browser_smoke.mjs",
-            "Write-Host 'mock smoke pass'; $global:LASTEXITCODE = 0",
-        ).replace(
             "docker compose -f docker-compose.prod.yml config --quiet",
             "Write-Host 'mock docker pass'; $global:LASTEXITCODE = 0",
         )
@@ -590,9 +558,6 @@ def test_honest_summary_table_format(tmp_path: Path) -> None:
         "npm run build",
         "New-Item -ItemType Directory -Force dist | Out-Null; Set-Content -Path dist/index.html -Value '<html>fresh</html>'; $global:LASTEXITCODE = 0",
     ).replace(
-        "node tools/run_browser_smoke.mjs",
-        "Write-Host 'mock smoke pass'; $global:LASTEXITCODE = 0",
-    ).replace(
         "docker compose -f docker-compose.prod.yml config --quiet",
         "Write-Host 'mock docker pass'; $global:LASTEXITCODE = 0",
     )
@@ -603,7 +568,7 @@ def test_honest_summary_table_format(tmp_path: Path) -> None:
     assert "[1/5] TLS Certificate Files:       PRESENT & NON-EMPTY" in res.stdout
     assert "[2/5] Frontend & Protocol Tests:    VERIFIED" in res.stdout
     assert "[3/5] Production Asset Build:       FRESH DIST GENERATED" in res.stdout
-    assert "[4/5] API Contract Smoke Suite:    PROCESS EXITED 0" in res.stdout
+    assert "[4/5] Running Portal Before Login:  NOT RUN" in res.stdout
     assert "[5/5] Compose Production Graph:" in res.stdout
     assert "[OPT] Live Gateway Probe:" in res.stdout
     assert "Scope Assurance Boundary:" in res.stdout
@@ -620,7 +585,7 @@ PLACEHOLDER_INPUTS = (
 )
 
 
-def run_preflight_then(tmp_path: Path, after: str, *, compose: str = COMPOSE_CONFIG):
+def run_preflight_then(tmp_path: Path, after: str, *, compose: str = COMPOSE_CONFIG, env: dict[str, str] | None = None):
     """Run the shipped script in a session without operator settings, then ``after`` in the same one."""
     certs = tmp_path / "deploy" / "certs"
     certs.mkdir(parents=True)
@@ -633,7 +598,6 @@ def run_preflight_then(tmp_path: Path, after: str, *, compose: str = COMPOSE_CON
         ("npm test -- --run", "$global:LASTEXITCODE = 0"),
         ("npm run build", "New-Item -ItemType Directory -Force dist | Out-Null; "
                           "Set-Content -Path dist/index.html -Value 'fresh'; $global:LASTEXITCODE = 0"),
-        ("node tools/run_browser_smoke.mjs", "$global:LASTEXITCODE = 0"),
         (COMPOSE_CONFIG, compose),
     ):
         assert command in script
@@ -644,7 +608,7 @@ def run_preflight_then(tmp_path: Path, after: str, *, compose: str = COMPOSE_CON
         f"{clear}\n$env:INV_CONFIG_VOLUME = 'operator-own'\n$failed = $false\n"
         "try { & ./preflight.ps1 } catch { $failed = $true }\n"
         "Write-Host \"PREFLIGHT-FAILED=$failed\"\n" + after,
-        tmp_path, timeout=90,
+        tmp_path, timeout=90, env=env,
     )
 
 
