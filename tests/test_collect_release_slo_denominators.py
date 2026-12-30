@@ -1090,3 +1090,58 @@ def test_github_summary_exposes_orphan_rows_without_changing_verdict(tmp_path, m
     assert result["sampleCounts"]["traces"] == 1
     assert "1 unregistered invalid trace ledger row" in summary_path.read_text(encoding="utf-8")
     assert "denominator are unchanged" in summary_path.read_text(encoding="utf-8")
+
+
+def test_github_summary_failure_does_not_change_result_or_exit_code(tmp_path, monkeypatch, capsys) -> None:
+    observed = observations()
+    observed["ledgers"]["trace"]["records"].append(
+        {"traceId": "not-a-trace", "spanId": "orphan", "segment": "accepted"}
+    )
+    registration_path = tmp_path / "registration.json"
+    observations_path = tmp_path / "observations.json"
+    output_path = tmp_path / "result.json"
+    summary_path = tmp_path / "summary-directory"
+    summary_path.mkdir()
+    registration_path.write_text(json.dumps(registration()), encoding="utf-8")
+    observations_path.write_text(json.dumps(observed), encoding="utf-8")
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary_path))
+    assert collector.main(["--registration", str(registration_path), "--observations", str(observations_path),
+                           "--output", str(output_path)]) == 5
+    assert json.loads(output_path.read_text(encoding="utf-8"))["status"] == "MEETS_TARGET"
+    assert "could not write GitHub step summary" in capsys.readouterr().err
+
+
+def test_combination_uses_metric_anomaly_counts_for_older_window_results() -> None:
+    evidence = split_window("evidence")
+    cancellation = later_cancellation(split_window("cancellation"))
+    evidence["metrics"]["trace"]["unregisteredInvalidTraceRowCount"] = 2
+    del evidence["observationAnomalies"]
+    cancellation["metrics"]["trace"]["unregisteredInvalidTraceRowCount"] = 3
+    cancellation["observationAnomalies"]["unregisteredInvalidTraceRows"] = 3
+    result = collector.combine_window_results([evidence, cancellation])
+    assert result["observationAnomalies"]["unregisteredInvalidTraceRows"] == 5
+
+
+def test_combination_rejects_missing_trace_anomaly_count() -> None:
+    evidence = split_window("evidence")
+    cancellation = later_cancellation(split_window("cancellation"))
+    del evidence["metrics"]["trace"]["unregisteredInvalidTraceRowCount"]
+    with pytest.raises(collector.InputError, match="trace anomaly count must be a nonnegative integer"):
+        collector.combine_window_results([evidence, cancellation])
+
+
+@pytest.mark.parametrize("value", [None, True, -1, "1"])
+def test_combination_rejects_invalid_trace_anomaly_count(value) -> None:
+    evidence = split_window("evidence")
+    cancellation = later_cancellation(split_window("cancellation"))
+    evidence["metrics"]["trace"]["unregisteredInvalidTraceRowCount"] = value
+    with pytest.raises(collector.InputError, match="trace anomaly count must be a nonnegative integer"):
+        collector.combine_window_results([evidence, cancellation])
+
+
+def test_combination_rejects_mismatched_trace_anomaly_counts() -> None:
+    evidence = split_window("evidence")
+    cancellation = later_cancellation(split_window("cancellation"))
+    evidence["observationAnomalies"]["unregisteredInvalidTraceRows"] = 1
+    with pytest.raises(collector.InputError, match="trace anomaly counts differ"):
+        collector.combine_window_results([evidence, cancellation])
