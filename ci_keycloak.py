@@ -60,7 +60,7 @@ with tempfile.TemporaryDirectory() as d:
         subprocess.run(["docker","stop",name],check=True,stdout=subprocess.DEVNULL)
         assert digest(name,path,"after",dbpass)==original
         print("HUMAN_CREDENTIAL_AND_PROFILE_DIGEST_UNCHANGED")
-        print("KEYCLOAK_26_4_7_CREATE_AND_RECOMPARE_PASS")
+        print("KEYCLOAK_26_4_7_CREATE_AND_FOREIGN_REFUSAL_PASS")
     finally:
         subprocess.run(["docker","rm","-f",name],check=True,stdout=subprocess.DEVNULL)
 

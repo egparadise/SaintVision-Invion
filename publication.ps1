@@ -23,7 +23,7 @@ function Invoke-Witness($site,[string]$Action){
     # Pinned known_hosts, restricted SSH alias and command mapping held by administrators.
     $response=("$($site.generation) $($site.tool) $($site.cipher)") | & ssh.exe -T -o ConnectTimeout=5 -o ServerAliveInterval=3 -o ServerAliveCountMax=2 -o BatchMode=yes -o StrictHostKeyChecking=yes -F $site.ssh_config $site.alias $Action
     if($Action -eq 'watch'){
-        if($LASTEXITCODE -eq 0 -and $response -cmatch '^CUTOVER_WATCH (closed|active|unknown)$'){return $Matches[1]}
+        if($LASTEXITCODE -eq 0 -and @($response).Count -eq 1 -and ([string]$response) -cmatch '^CUTOVER_WATCH (closed|active|unknown)$'){return $Matches[1]}
         return 'unknown'
     }
     if($LASTEXITCODE -ne 0){throw 'Independent witness unavailable'}
@@ -81,7 +81,7 @@ function Test-PublicationGuard($site){
             Send-GuardAlert $site 'WRITER_CONFIRMED'
             return
         }
-        if($result -ne 'closed'){Send-GuardAlert $site 'SOURCE_STATUS_UNKNOWN'}
+        if($result -ne 'closed'){try{Send-GuardAlert $site 'SOURCE_STATUS_UNKNOWN'}catch{Write-Warning 'Owner notification failed; retry next guard tick'}}
         foreach($n in $site.backend,$site.gateway){
             $svc=Get-Service $n -ErrorAction Stop
             if($svc.Status -eq 'Stopped'){Start-Service $n -ErrorAction Stop}

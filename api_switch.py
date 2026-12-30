@@ -32,6 +32,20 @@ def plans(c):
         result[side]=digest(json.dumps(raw,sort_keys=True,separators=(",",":")).encode())
         svc=raw["services"][c["service"]]
         svc["volumes"]=[v for v in svc["volumes"] if v["target"]!=c[side]["target"]]
+        spec=c[side].get("config_bind")
+        if spec:
+            matching=[v for v in svc["volumes"] if v["target"]==spec["target"]]
+            require(len(matching)==1 and matching[0]["type"]=="bind" and matching[0]["source"]==spec["source"] and matching[0].get("read_only") is True)
+            rawfile=Path(spec["source"]).read_bytes()
+            require(digest(rawfile)==spec["sha256"] and spec["target"]==c["old"]["config_bind"]["target"] and spec["json_path"]==c["old"]["config_bind"]["json_path"] and bool(spec["json_path"]))
+            document=json.loads(rawfile)
+            node=document
+            for part in spec["json_path"][:-1]:node=node[part]
+            key=spec["json_path"][-1]
+            require(node[key]==c[side]["bundle"])
+            node[key]="<verified bundle>"
+            matching[0]["source"]="<approved config>"
+            svc["verified_config_value"]=document
         key=c.get("path_env")
         if key:
             require(svc["environment"].pop(key)==c[side]["bundle"])
@@ -47,7 +61,11 @@ def verify(c,side):
     require(labels["com.docker.compose.project"]==c["project"] and labels["com.docker.compose.service"]==c["service"])
     mounts=[m for m in json.loads(inspect("{{json .Mounts}}")) if m["Destination"]==c[side]["target"]]
     require(len(mounts)==1 and mounts[0]["Type"]=="bind" and mounts[0]["RW"] is False and mounts[0]["Source"]==c[side]["source"])
-    raw=run("docker","exec",cid,"cat",c[side]["bundle"])
+    def mounted_bytes(path):
+        return subprocess.check_output(["docker","exec",cid,"cat",path],timeout=15,stderr=subprocess.DEVNULL)
+    spec=c[side].get("config_bind")
+    if spec:require(digest(mounted_bytes(spec["target"]))==spec["sha256"])
+    raw=mounted_bytes(c[side]["bundle"])
     require(digest(raw)==c["bundle_sha256"])
     # Site command must perform the protected request and return only this receipt.
     receipt=json.loads(run(*c[side]["probe"],timeout=12))

@@ -31,3 +31,22 @@ Remove-Item -LiteralPath "$d\dirty"
 Resume-Publication $s
 if((Get-Service $s.gateway).Status -ne 'Running' -or (Get-Content $s.journal -Tail 1|ConvertFrom-Json).state -ne 'published'){throw 'Failed reopen'}
 'TRANSIENT_LONG_LOSS_RESTART_FENCE_AND_AUDITED_REOPEN_PASS'
+
+. "$PSScriptRoot\normal-stage.ps1"
+$root="$env:ProgramFiles\SaintVisionIdPGateway"
+New-Item -ItemType Directory -Force $root|Out-Null
+$s.active_config="$root\Caddyfile"
+$s.normal_candidate="$d\normal"
+$s.caddy="$d\validate.ps1"
+$s.normal_probe="$d\daily.ps1"
+'freeze'|Set-Content $s.active_config
+'normal'|Set-Content $s.normal_candidate
+'exit 0'|Set-Content $s.caddy
+'param($generation,$nonce,[switch]$VerifyListening);@{generation=$generation;nonce=$nonce;step12Closed=$true;latestRestoreVerified=$true;ownerAcceptedLoss=$true;normalRouteReviewed=$true;clockVerified=$true;healthy=$true}|ConvertTo-Json -Compress;exit 0'|Set-Content $s.normal_probe
+foreach($k in 'active_config','normal_candidate','normal_probe','caddy'){$s[$k+'_hash']=(Get-FileHash $s[$k]).Hash}
+try{Open-NormalWrites $s;throw 'Early open'}catch{if($_.Exception.Message -eq 'Early open'){throw}}
+$s.journal="$d\normal-journal"
+@{generation=$s.generation;state='published';utc=[datetime]::UtcNow.AddDays(-2).ToString('o')}|ConvertTo-Json -Compress|Set-Content $s.journal
+Open-NormalWrites $s
+if((Get-FileHash $s.active_config).Hash -ne $s.normal_candidate_hash){throw 'Normal config not activated'}
+'TIME_GATE_AND_NORMAL_SWITCH_PASS'

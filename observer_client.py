@@ -11,7 +11,7 @@ import ssl
 import subprocess
 import sys
 import uuid
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 
 def need(value):
@@ -109,8 +109,22 @@ def main():
     dest=Path(a.output).resolve()
     subprocess.run(["powershell.exe","-NoProfile","-File",str(Path(__file__).with_name("secret-dir.ps1")),str(dest.parent),a.reader_sid],check=True)
     need(not dest.exists())
-    auth=getpass.getpass("Isolated administrator access token: ")
     tls=ssl.create_default_context(cafile=a.ca)
+    # Only the administrator of this isolated copy. No shell, cache, redirect or transcript.
+    username=input("Isolated copy administrator: ")
+    password=getpass.getpass("Isolated copy password: ")
+    conn=Loopback(a.hostname,9443,timeout=8,context=tls)
+    try:
+        conn.request("POST","/realms/"+a.realm+"/protocol/openid-connect/token",
+                     urlencode(dict(grant_type="password",client_id="admin-cli",username=username,password=password)),
+                     {"Content-Type":"application/x-www-form-urlencoded"})
+        response=conn.getresponse()
+        need(response.status==200)
+        auth=json.loads(response.read())["access_token"]
+        need(isinstance(auth,str) and auth)
+    finally:
+        del password
+        conn.close()
     def api(method,path,payload=None):
         conn=Loopback(a.hostname,9443,timeout=8,context=tls)
         try:

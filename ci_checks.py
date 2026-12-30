@@ -49,6 +49,9 @@ for side in ("old","new"):
     src=root/side/"keys.json" if file else root/side
     target="/etc/old.json" if file else "/run/fixture"
     compose={"services":{"api":{"image":"python:3.12-alpine","command":["python","-c",server],"ports":["127.0.0.1:18081:8080"],"volumes":[dict(type="bind",source=str(src),target=target,read_only=True)]},"sentinel":{"image":"python:3.12-alpine","command":["sleep","900"]}}}
+    clientconfig=root/(side+"-settings.json")
+    write(clientconfig,{"stable":True,"auth":{"jwks":target if file else target+"/keys.json"}})
+    compose["services"]["api"]["volumes"].append(dict(type="bind",target="/fixture-settings.json",source=str(clientconfig),read_only=True))
     write(side+".json",compose)
 base=["docker","compose","--project-directory",str(root),"-p","fieldtrial","-f",str(root/"old.json")]
 run(*base,"up","-d")
@@ -61,6 +64,8 @@ for side,target in (("old","/etc/old.json"),("new","/run/fixture")):
     probe_config=root/(side+"-probe.json")
     write(probe_config,probe)
     config[side]=dict(compose=str(root/(side+".json")),source=str(root/side/"keys.json" if side=="old" else root/side),target=target,bundle=target if side=="old" else target+"/keys.json",probe=[sys.executable,str(here/"api_probe.py"),str(probe_config),side])
+    clientconfig=root/(side+"-settings.json")
+    config[side]["config_bind"]=dict(source=str(clientconfig),target="/fixture-settings.json",sha256=sha(clientconfig),json_path=["auth","jwks"])
 write("api.json",config)
 config["plans"]=json.loads(py("api_switch.py","plan","api.json"));write("api.json",config)
 def switch(mode,ok=True):return py("api_switch.py",mode,"api.json","--approved-config-sha256",sha("api.json"),ok=ok)
@@ -82,3 +87,9 @@ clock("return","login",False)
 assert json.loads(Path("ledger").read_text().splitlines()[-1])["elapsed_seconds"]>0
 print("SINGLE_CLOCK_FOUR_INTERVALS_AND_RETURN_PASS",flush=True)
 
+
+Path("hosts").write_text("127.0.0.1 localhost\n")
+py("hosts_candidate.py","hosts","candidate","fixture.example.invalid","127.0.0.2","absent",sha("hosts"))
+assert "127.0.0.2" in Path("candidate").read_text() and "fixture" not in Path("hosts").read_text()
+Path("hosts").write_text("127.0.0.3 fixture.example.invalid alias\n")
+py("hosts_candidate.py","hosts","another","fixture.example.invalid","127.0.0.2","127.0.0.3",sha("hosts"),ok=False)

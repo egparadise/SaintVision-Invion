@@ -47,6 +47,14 @@ class ObserverTests(unittest.TestCase):
         self.api.writes.clear()
         with self.assertRaises(ValueError):self.apply()
         self.assertFalse(self.api.writes)
+    def test_uuid_swapped_after_create(self):
+        def replaced(method,path,data=None):
+            result=self.api(method,path,data)
+            if method=="POST" and path=="clients":self.api.client["id"]="replacement"
+            return result
+        with self.assertRaises(ValueError):provision(replaced,"fixture","allowed","aud","realm")
+        self.assertEqual(self.api.writes,[("POST","clients")])
+
     def test_foreign_role_denied(self):
         self.apply()
         self.api.bind["users/u/role-mappings/clients/c"]=[{"id":"foreign"}]

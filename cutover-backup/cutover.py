@@ -215,7 +215,7 @@ def execute(action,c,path):
         current=engine.inventory(c["source"])["containers"][c["active"]]
         check(current[0] in ("exited","running"),"source uncertain")
         prior=None
-        if c.get("archive_offline_approval") and state.get("archive_closed"):
+        if phase not in ("published","attempting") and c.get("archive_offline_approval") and state.get("archive_closed"):
             a=Path(c["archive_offline_approval"])
             st=a.stat()
             check(st.st_uid==0 and st.st_mode&0o077==0 and not a.is_symlink(),"approval access")
