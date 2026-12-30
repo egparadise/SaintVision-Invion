@@ -355,7 +355,10 @@ def test_expiry_rejects_bad_authority_or_policy(f,case,error,capsys):
     assert error in capsys.readouterr().err
     assert not f.output.exists()
 
-@pytest.mark.skipif(sys.platform!="linux" or os.environ.get("DISPOSABLE_ISSUANCE_RUNNER")!="1",
+@pytest.mark.skipif(sys.platform != "linux" or not (
+                    os.environ.get("DISPOSABLE_ISSUANCE_RUNNER") == "1" or
+                    (os.environ.get("GITHUB_ACTIONS") == "true" and
+                     os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted")),
                     reason="requires a disposable Linux runner for protected-file ownership")
 def test_command_rejects_nonroot_trust_file(f):
     import os
