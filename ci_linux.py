@@ -28,6 +28,12 @@ def main():
     command("docker","exec",cid,"sh","-c","mkdir -p /fixture-data/h2; echo example >/fixture-data/h2/keycloakdb.mv.db; echo '{}' >/fixture-jwks.json")
     site=dict(id=cid,old="example-old",volume=vol,issuer="https://issuer.example.invalid/realms/demo",container="example-current",tls_mount="/fixture-tls",cert_file="cert.pem",key_file="key.pem",jwks="/fixture-jwks.json",endpoints=[["127.0.0.1",18443],["127.0.0.1",19443]],portal="http://127.0.0.1:18080/config",seconds=22,realm="demo",lock=str(r/"fixture.lock"),prefix="example-cold-",database_file="h2/keycloakdb.mv.db")
     (pkg/"site.json").write_text(json.dumps(site))
+    baseline=r/"earlier";baseline.mkdir()
+    for filename in ("backup.py","watch.py","restore.py"):
+        (baseline/filename).write_bytes(sp.check_output(["git","-c","safe.directory="+str(pkg),"-C",str(pkg),"show","809bd069:"+filename]))
+    (baseline/"site.json").write_text(json.dumps(site))
+    for revision,directory in (("old",baseline),("new",pkg)):
+        sp.run(["python3","-B",str(pkg/"compare_revisions.py"),str(directory),revision],check=True)
     secret=r/"synthetic-key";pub=r/"public";secret.mkdir(mode=0o700);pub.mkdir(mode=0o700)
     g=["gpg","--homedir",str(secret),"--batch","--pinentry-mode","loopback","--passphrase",""]
     command(*g,"--quick-gen-key","fixture-user","rsa2048","cert","3d")
@@ -104,7 +110,7 @@ def main():
             last_good=None;gap=False
             for begin,end,ok in samples:
                 if ok:
-                    if gap:unavailable.append(end-last_good)
+                    if gap and last_good is not None:unavailable.append(end-last_good)
                     last_good=begin;gap=False
                 else:gap=True
             assert unavailable

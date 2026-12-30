@@ -10,9 +10,18 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Prepare disposable Linux host
         run: |
           sudo swapoff -a
           command -v tmux && command -v lsof || { sudo apt-get update -qq && sudo apt-get install -y tmux lsof; }
+      - name: Compare privilege entry points
+        run: |
+          result=$(mktemp)
+          tmux new-session -d -s user-check "sudo -n sh -c 'test -z \"\$TMUX\"' && echo old-rejected > $result"
+          for i in {1..20}; do test -s "$result" && break; sleep .2; done
+          grep -Fx old-rejected "$result"
+          sudo -i tmux new-session -d -s cold-backup "sleep 2"
+          sudo -i tmux has-session -t cold-backup
       - name: Exercise recovery and tmpfs
         run: sudo env GITHUB_ACTIONS=true python3 -B ci_linux.py
