@@ -235,8 +235,8 @@ describe('화면 결함 5대 부류 치유 트랙 5차: 고위험 쓰기 동작 
   // =========================================================================
   // 3. AdminSecurityConsole: 세션 부재 시 위조 actor 합성 차단 & Kill Switch 모의 고지
   // =========================================================================
-  describe('Priority 9: AdminSecurityConsole 식별자 합성 방지 및 Kill Switch 모의 고지', () => {
-    it('currentUser 부재 시 승인 우회 검증에서 가짜 actor를 합성하지 않고 즉시 차단한다', async () => {
+  describe('Priority 9: AdminSecurityConsole 식별자 합성 방지 및 Kill Switch 서버 상태 고지', () => {
+    it('currentUser 부재 시 가짜 actor를 합성하지 않고 승인 요청·조회·비상 정지를 모두 막는다', async () => {
       await act(async () => {
         root.render(
           <AdminSecurityConsole
@@ -256,30 +256,18 @@ describe('화면 결함 5대 부류 치유 트랙 5차: 고위험 쓰기 동작 
       expect(killSwitchBtn).not.toBeNull();
       expect(killSwitchBtn.disabled).toBe(true);
 
-      // 3. 소켓/승인 격리 탭으로 전환
-      const tabs = container.querySelectorAll('button');
-      const isolationTab = Array.from(tabs).find((b) => b.textContent?.includes('소켓·승인 격리 검증'));
-      expect(isolationTab).not.toBeUndefined();
-
-      await act(async () => {
-        isolationTab?.click();
-      });
-
-      // 4. 승인 우회 테스트 버튼 클릭
-      const bypassBtn = container.querySelector('[data-testid="test-bypass-btn"]') as HTMLButtonElement;
-      expect(bypassBtn).not.toBeNull();
-
-      await act(async () => {
-        bypassBtn.click();
-      });
-
-      // 가짜 usr_bypass_tester 합성 없이 즉시 차단 메시지 확인
-      const bypassResult = container.querySelector('[data-testid="bypass-test-result"]');
-      expect(bypassResult).not.toBeNull();
-      expect(bypassResult?.textContent).toContain('🛑 BYPASS BLOCKED: 인증된 관리자 세션 식별자(actor)가 없어 승인 우회 검증을 수행할 수 없습니다.');
+      // 3. 승인 요청과 불러오기도 막히고, 눌러도 쓰기 요청이 없어야 함
+      const mockApiClient = vi.mocked(client.apiClient);
+      for (const id of ['containment-propose', 'containment-lookup']) {
+        const button = container.querySelector(`[data-testid="${id}"]`) as HTMLButtonElement;
+        expect(button, id).not.toBeNull();
+        expect(button.disabled, id).toBe(true);
+        await act(async () => { button.click(); });
+      }
+      expect(mockApiClient.mock.calls.filter((call) => call[1]?.method === 'POST')).toHaveLength(0);
     });
 
-    it('관리자 로그인 시 Kill Switch 모달에 [모의 시뮬레이션] 고지가 명시되고 활성화 시 모의 배너가 표출된다', async () => {
+    it('Kill Switch 모달은 서버에 바로 반영됨과 접수·완료 차이를 알리고, 활성화되면 서버 상태 배너를 표시한다', async () => {
       const mockApiClient = vi.mocked(client.apiClient);
       mockApiClient.mockImplementation(async (endpoint: string, options?: any) => {
         if (endpoint === '/v1/operations/kill-switch' && (!options || options.method === 'GET')) {
@@ -332,7 +320,7 @@ describe('화면 결함 5대 부류 치유 트랙 5차: 고위험 쓰기 동작 
         killSwitchBtn.click();
       });
 
-      // 모달 및 모의 고지 확인
+      // 모달 및 안내 확인
       const modal = container.querySelector('[data-testid="kill-switch-modal"]');
       expect(modal).not.toBeNull();
       expect(modal?.getAttribute('role')).toBe('dialog');
@@ -349,12 +337,13 @@ describe('화면 결함 5대 부류 치유 트랙 5차: 고위험 쓰기 동작 
         approvalInput.dispatchEvent(new Event('change', { bubbles: true }));
       });
 
-      const mockNotice = container.querySelector('[data-testid="kill-switch-mock-notice"]');
-      expect(mockNotice).not.toBeNull();
-      expect(mockNotice?.getAttribute('role')).toBe('status');
-      expect(mockNotice?.textContent).toContain('모의 시뮬레이션 고지');
-      expect(mockNotice?.textContent).toContain('백엔드 제어 평면에 비상 정지 API(GET/POST /v1/operations/kill-switch)가 존재합니다');
-      expect(mockNotice?.textContent).toContain('노드 격리(Drain/Resume) 제어는 비상 정지 상태에서도 안전한 장애 격리를 위해 계속 허용됩니다');
+      const scopeNotice = container.querySelector('[data-testid="kill-switch-scope-notice"]');
+      expect(scopeNotice).not.toBeNull();
+      expect(scopeNotice?.getAttribute('role')).toBe('status');
+      expect(scopeNotice?.textContent).toContain('서버에 바로 반영됩니다');
+      expect(scopeNotice?.textContent).toContain('남은 작업이 정리될 때까지');
+      expect(scopeNotice?.textContent).toContain('기기 비우기와 격리는 할 수 있지만, 재개는 해제한 뒤에만');
+      expect(modal?.textContent).not.toContain('모의');
 
       // 비상 정지 확정 실행
       const confirmBtn = container.querySelector('[data-testid="kill-switch-confirm-btn"]') as HTMLButtonElement;
@@ -362,25 +351,13 @@ describe('화면 결함 5대 부류 치유 트랙 5차: 고위험 쓰기 동작 
         confirmBtn.click();
       });
 
-      // 상단 활성 배너에 모의 시뮬레이션 명시 확인
+      // 상단 활성 배너는 서버 상태를 말한다
       const activeBanner = container.querySelector('[data-testid="kill-switch-active-banner"]');
       expect(activeBanner).not.toBeNull();
       expect(activeBanner?.getAttribute('role')).toBe('alert');
-      expect(activeBanner?.textContent).toContain('[모의 시뮬레이션] EMERGENCY KILL SWITCH ACTIVE');
-      expect(activeBanner?.textContent).toContain('백엔드 제어 평면 비상 정지 API(GET/POST /v1/operations/kill-switch)가 존재하며');
-
-      // Kill Switch 활성화 상태에서 모의 액션 차단(Interception) 검증
-      const tabs = container.querySelectorAll('button');
-      const isolationTab = Array.from(tabs).find((b) => b.textContent?.includes('소켓·승인 격리 검증'));
-      await act(async () => {
-        isolationTab?.click();
-      });
-      const bypassBtn = container.querySelector('[data-testid="test-bypass-btn"]') as HTMLButtonElement;
-      await act(async () => {
-        bypassBtn.click();
-      });
-      const bypassResult = container.querySelector('[data-testid="bypass-test-result"]');
-      expect(bypassResult?.textContent).toContain('🛑 KILL SWITCH BLOCKED: 긴급 비상 정지(Kill Switch) 상태로 인해 승인 우회 검증 요청이 차단되었습니다.');
+      expect(activeBanner?.textContent).toContain('비상 정지가 켜져 있습니다');
+      expect(activeBanner?.textContent).not.toContain('모의');
+      expect(container.querySelector('[data-testid="containment-progress"]')?.getAttribute('data-state')).toBe('done');
     });
   });
 
