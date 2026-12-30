@@ -1,24 +1,18 @@
 """Node-local admission ordering shared by regular renewal and execution.
 
 Readers enter only on an admission path. Receipt ingestion and cancellation never
-wait on a renewal decision. PostgreSQL releases the advisory lock on transaction end.
+wait on a renewal decision. PostgreSQL releases the locks on transaction end.
 """
 
 from .errors import DomainError
 
 
-def lock_node(conn, tenant, node):
-    # A separate READ COMMITTED statement sees a fence committed while waiting.
-    # Renewal takes this same lock and never locks a Run.
-    if conn.execute(
-        "SELECT 1 FROM inv.nodes WHERE tenant_id=%s AND node_id=%s FOR UPDATE",
-        (tenant, node),
-    ).fetchone() is None:
-        raise DomainError("RES-0004", "Node not found", 404)
-
-
 def admission_closed(conn, tenant, node):
-    lock_node(conn, tenant, node)
+    # The trigger adding a fence takes the exclusive side before it can commit.
+    conn.execute(
+        "SELECT pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtextextended(%s,0))",
+        (f"inv.node-renewal:{tenant}:{node}",),
+    )
     return conn.execute(
         "SELECT 1 FROM inv.node_renewal_fences WHERE tenant_id=%s AND node_id=%s "
         "AND phase IN ('waiting','restarting')", (tenant, node),
