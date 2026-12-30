@@ -301,6 +301,11 @@ jobs:
               'Set INV_MLFLOW_LIVE_URI (the run-mlflow lane starts the server)': 3,
               # S02-FE Card 162: Intranet CA NSS DB live browser test runs in dedicated portal-login-harness job
               'Intranet CA NSS DB live browser test requires Linux, certutil (libnss3-tools), and Playwright': 1,
+              # Real browser journeys run in product-browser.yml. The other browser files need the Node
+              # runtime and are left to Core, so fewer are declared here.
+              'Explicit browser acceptance lane required': 3,
+              'Explicit browser test opt-in required': 7,
+              'Browser lane with a disposable object store required': 4,
           })
           actual_skips = Counter(
               (skipped.get('message') or '').strip()

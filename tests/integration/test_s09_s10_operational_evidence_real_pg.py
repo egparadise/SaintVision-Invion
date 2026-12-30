@@ -258,7 +258,7 @@ def test_the_expected_grantee_is_read_from_the_migration(owner_engine, database_
 # -------------------------------------------------------------------------- O14
 
 
-def test_o14_statement_resolves_and_an_empty_database_is_not_a_pass(owner_engine, database_url):
+def test_o14_statement_resolves_and_an_empty_database_is_not_a_pass(clean_tables, database_url):
     with _conn(database_url) as conn:
         summary = collector.read_measurement_freshness(conn, max_age_seconds=86_400)
     assert summary == {
@@ -282,7 +282,7 @@ def test_o14_records_the_bound_it_was_given(owner_engine, database_url):
 # ---------------------------------------------------------------------- O2 / O6
 
 
-def test_o2_and_o6_statements_resolve_and_report_nothing_measured(owner_engine, database_url):
+def test_o2_and_o6_statements_resolve_and_report_nothing_measured(clean_tables, database_url):
     """The O2 and O6 reads run on one connection; empty is NOT_OBSERVED."""
     engine = _engine(database_url)
     try:
@@ -303,7 +303,7 @@ def test_o2_and_o6_statements_resolve_and_report_nothing_measured(owner_engine, 
     assert collector.evaluate_reverse_lookup(reverse)["status"] == "NOT_OBSERVED"
 
 
-def test_the_o2_sample_order_is_the_seeded_digest(owner_engine, database_url):
+def test_the_o2_sample_order_is_the_seeded_digest(clean_tables, database_url):
     """The ordering expression must be accepted by PostgreSQL, not only by a fake."""
     with _conn(database_url) as conn:
         rows = conn.execute(
