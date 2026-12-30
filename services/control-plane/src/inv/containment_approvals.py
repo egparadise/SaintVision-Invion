@@ -34,6 +34,8 @@ def view(row):
         "expiresAt": row["expires_at"].isoformat(),
         "requiredApprovals": 2,
     }
+    if row.get("quarantine_evidence") is not None:
+        result["quarantine"] = row["quarantine_evidence"]
     validate_contract("ContainmentApprovalView", result)
     return result
 
@@ -75,6 +77,8 @@ class ControlApprovals:
         key_valid(key)
         if (data["nodeId"] is None) != (data["operation"] in {"kill", "clear"}):
             raise DomainError("VAL-0003", "Containment proposal scope differs", 422)
+        if ("quarantine" in data) != (data["operation"] == "quarantine"):
+            raise DomainError("VAL-0003", "Invalid quarantine proposal", 422)
         request_hash = digest({"actor": principal.subject_id, **data})
         with self.db.transaction(principal.tenant_id) as conn:
             requester = operator(
@@ -90,6 +94,9 @@ class ControlApprovals:
                 if prior["request_hash"] != request_hash:
                     raise DomainError("IDEM-0001", "Proposal key has different content")
                 return view(prior)
+            if data["operation"] == "quarantine":
+                from .operator_quarantine import evidence
+                evidence(conn, principal.tenant_id, data["nodeId"], data["quarantine"])
             current = Containment(self.db)._view(conn, data["nodeId"])
             if current["version"] != data["expectedVersion"]:
                 raise DomainError("GRAPH-0003", "Control version changed; reload before approval")
@@ -105,8 +112,8 @@ class ControlApprovals:
                 }
             )
             row = conn.execute(
-                """INSERT INTO inv.containment_approvals(tenant_id,approval_id,key,requester_id,requester_person_id,operation,node_id,expected_version,gate_version,recovery_epoch,reason_code,content_digest,request_hash,created_at,expires_at)
-                VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,statement_timestamp(),statement_timestamp()+interval '5 minutes')
+                """INSERT INTO inv.containment_approvals(tenant_id,approval_id,key,requester_id,requester_person_id,operation,node_id,expected_version,gate_version,recovery_epoch,reason_code,content_digest,request_hash,quarantine_evidence,created_at,expires_at)
+                VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,statement_timestamp(),statement_timestamp()+interval '5 minutes')
                 ON CONFLICT DO NOTHING RETURNING *""",
                 (
                     principal.tenant_id,
@@ -122,6 +129,7 @@ class ControlApprovals:
                     data["reasonCode"],
                     content,
                     request_hash,
+                    Jsonb(data["quarantine"]) if "quarantine" in data else None,
                 ),
             ).fetchone()
             if not row:
@@ -237,6 +245,7 @@ class ControlApprovals:
             or row["operation"] != operation
             or row["node_id"] != node_id
             or row["expected_version"] != data["expectedVersion"]
+            or row.get("quarantine_evidence") != data.get("quarantine")
             or row["reason_code"] != data["reasonCode"]
         ):
             raise DomainError("AUTH-0063", "Matching current L2 approval required", 403)
@@ -260,3 +269,4 @@ class ControlApprovals:
             "UPDATE inv.containment_approvals SET status='consumed',consumed_request_id=%s WHERE approval_id=%s",
             (request_id, row["approval_id"]),
         )
+        return row
