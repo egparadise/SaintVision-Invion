@@ -859,9 +859,9 @@ def test_real_clock_short_window_against_a_live_listener(tmp_path):
     assert all(row["reachable"] == 3 for row in summary["targets"].values())
 
 
-def _run_with_progress(tmp_path):
-    plan = observer.load_plan(_payload(), duration_seconds=1_200)
-    fake = FakeClock()
+def _run_with_progress(tmp_path, *, duration=1_200, stalls=None):
+    plan = observer.load_plan(_payload(), duration_seconds=duration)
+    fake = FakeClock(stalls)
     samples = tmp_path / "progress.samples.jsonl"
     log = tmp_path / "progress.jsonl"
     with log.open("x", encoding="utf-8") as handle:
@@ -883,13 +883,22 @@ def test_progress_receipts_cover_600_and_1200_second_prefixes(tmp_path):
     records = _records(log)
 
     assert [record["monoOffsetNs"] for record in records] == [600 * NS, 1_200 * NS]
+    assert [record["intervalEndMonoOffsetNs"] for record in records] == [600 * NS, 1_200 * NS]
+    assert [record["timing"] for record in records] == ["on-time", "on-time"]
     assert [record["sampleCount"] for record in records] == [60, 120]
     assert records[0]["bytes"] < records[1]["bytes"] < samples.stat().st_size
     result = observer.verify_progress(samples, log)
     assert result["verified"] is True
+    assert result["status"] == "OK"
     assert result["progressRecords"] == 2
+    assert result["expectedIntervals"] == 2
+    assert result["verifiedIntervals"] == 2
+    assert result["missingIntervals"] == []
+    assert result["lastVerifiedContiguousIntervalEndOffsetSeconds"] == 1_200
     assert result["sampleCount"] == 120
     current = observer.progress(samples)
+    assert current["timing"] == "ad-hoc"
+    assert current["intervalEndMonoOffsetNs"] == 1_200 * NS
     assert current["bytes"] == samples.stat().st_size
     assert current["sampleCount"] == 120
     assert current["sha256"] == observer.summarize(samples)["samplesSha256"]
@@ -907,6 +916,107 @@ def test_progress_prefix_byte_hash_and_count_tampering_is_refused(tmp_path, fiel
 
     with pytest.raises(observer.ObserverInputError, match="progress"):
         observer.verify_progress(samples, log)
+
+
+@pytest.mark.parametrize(
+    "drop_index, missing_seconds, contiguous_seconds",
+    [(0, 600, 0), (1, 1_200, 600)],
+)
+def test_first_or_last_missing_interval_is_incomplete_with_utc_gap(
+    tmp_path, drop_index, missing_seconds, contiguous_seconds
+):
+    samples, log = _run_with_progress(tmp_path)
+    records = _records(log)
+    records.pop(drop_index)
+    _write(log, records)
+
+    result = observer.verify_progress(samples, log)
+    assert result["verified"] is False
+    assert result["status"] == "INCOMPLETE"
+    assert [row["endOffsetSeconds"] for row in result["missingIntervals"]] == [missing_seconds]
+    assert result["missingIntervals"][0]["startUtc"].endswith("Z")
+    assert result["missingIntervals"][0]["endUtc"].endswith("Z")
+    assert result["lastVerifiedContiguousIntervalEndOffsetSeconds"] == contiguous_seconds
+
+
+def test_middle_missing_interval_stops_the_contiguous_prefix(tmp_path):
+    samples, log = _run_with_progress(tmp_path, duration=1_800)
+    records = _records(log)
+    records.pop(1)
+    _write(log, records)
+
+    result = observer.verify_progress(samples, log)
+    assert result["verified"] is False
+    assert [row["endOffsetSeconds"] for row in result["missingIntervals"]] == [1_200]
+    assert result["verifiedIntervals"] == 2
+    assert result["lastVerifiedContiguousInterval"]["endOffsetSeconds"] == 600
+
+
+def test_duplicate_progress_interval_is_refused(tmp_path):
+    samples, log = _run_with_progress(tmp_path)
+    records = _records(log)
+    records.insert(1, copy.deepcopy(records[0]))
+    _write(log, records)
+
+    with pytest.raises(observer.ObserverInputError, match="duplicated"):
+        observer.verify_progress(samples, log)
+
+
+def test_reordered_progress_intervals_are_refused(tmp_path):
+    samples, log = _run_with_progress(tmp_path)
+    _write(log, list(reversed(_records(log))))
+
+    with pytest.raises(observer.ObserverInputError, match="strictly increase"):
+        observer.verify_progress(samples, log)
+
+
+def test_late_record_is_verified_but_cannot_close_its_interval(tmp_path):
+    samples, log = _run_with_progress(tmp_path, stalls={60: 5})
+    records = _records(log)
+    assert records[0]["timing"] == "late"
+    assert records[0]["intervalEndMonoOffsetNs"] == 600 * NS
+    assert records[0]["monoOffsetNs"] == 605 * NS
+    assert records[1]["timing"] == "on-time"
+
+    result = observer.verify_progress(samples, log)
+    assert result["verified"] is False
+    assert result["verifiedIntervals"] == 1
+    assert [row["endOffsetSeconds"] for row in result["lateIntervals"]] == [600]
+    assert [row["endOffsetSeconds"] for row in result["missingIntervals"]] == [600]
+    assert result["lastVerifiedContiguousInterval"] is None
+
+
+def test_unclosed_current_interval_is_not_missing_while_running(tmp_path):
+    samples, log = _run_with_progress(tmp_path)
+    running = tmp_path / "running.samples.jsonl"
+    lines = samples.read_bytes().splitlines()
+    running.write_bytes(b"\n".join(lines[:66]) + b"\n")
+    running_log = tmp_path / "running-progress.jsonl"
+    _write(running_log, [_records(log)[0]])
+
+    result = observer.verify_progress(running, running_log)
+    assert result["verified"] is True
+    assert result["status"] == "IN_PROGRESS"
+    assert result["expectedIntervals"] == 1
+    assert result["missingIntervals"] == []
+    assert result["lastVerifiedContiguousIntervalEndOffsetSeconds"] == 600
+
+
+def test_cli_missing_interval_prints_gap_and_returns_incomplete(tmp_path, capsys):
+    samples, log = _run_with_progress(tmp_path)
+    _write(log, [_records(log)[0]])
+
+    assert observer.main(
+        [
+            "verify-progress",
+            "--samples", str(samples),
+            "--progress-log", str(log),
+        ]
+    ) == 3
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "INCOMPLETE"
+    assert [row["endOffsetSeconds"] for row in result["missingIntervals"]] == [1_200]
+    assert result["lastVerifiedContiguousIntervalEndOffsetSeconds"] == 600
 
 
 def test_cli_progress_log_is_separate_from_summary_and_verifies(

@@ -95,7 +95,7 @@ _HEADER_KEYS = frozenset(
 _HEADER_TARGET_KEYS = frozenset({"alias", "measurementEligible", "coLocatedWithControlPlane"})
 _SAMPLE_KEYS = frozenset({"seq", "monoOffsetNs", "utc", "wallMinusMonoNs", "probes"})
 _END_KEYS = frozenset({"monoOffsetNs", "utc"})
-PROGRESS_SCHEMA_VERSION = "external-monotonic-progress:1"
+PROGRESS_SCHEMA_VERSION = "external-monotonic-progress:2"
 PROGRESS_INTERVAL_NS = 600 * _NS
 _PROGRESS_KEYS = frozenset(
     {
@@ -103,7 +103,9 @@ _PROGRESS_KEYS = frozenset(
         "kind",
         "inventoryRevision",
         "observerHostAlias",
+        "intervalEndMonoOffsetNs",
         "monoOffsetNs",
+        "timing",
         "bytes",
         "sha256",
         "sampleCount",
@@ -504,7 +506,9 @@ class Observer:
                             "kind": KIND,
                             "inventoryRevision": plan.inventory_revision,
                             "observerHostAlias": plan.observer_alias,
+                            "intervalEndMonoOffsetNs": next_progress_ns,
                             "monoOffsetNs": elapsed_ns,
+                            "timing": "on-time" if elapsed_ns == next_progress_ns else "late",
                             "bytes": bytes_written,
                             "sha256": prefix_hash.hexdigest(),
                             "sampleCount": seq,
@@ -787,7 +791,7 @@ def summarize(path: Path) -> dict[str, Any]:
 
 
 def progress(path: Path) -> dict[str, Any]:
-    """Return the current exact byte-prefix receipt for a running or completed samples file."""
+    """Return an ad-hoc exact byte-prefix receipt that cannot close a scheduled interval."""
 
     header, samples, end, digest, _, byte_count = _read_samples(path)
     if end is not None:
@@ -796,12 +800,15 @@ def progress(path: Path) -> dict[str, Any]:
         offset = samples[-1]["monoOffsetNs"]
     else:
         offset = 0
+    interval_end = (offset // PROGRESS_INTERVAL_NS) * PROGRESS_INTERVAL_NS
     return {
         "schemaVersion": PROGRESS_SCHEMA_VERSION,
         "kind": KIND,
         "inventoryRevision": header["inventoryRevision"],
         "observerHostAlias": header["observerHostAlias"],
+        "intervalEndMonoOffsetNs": interval_end or None,
         "monoOffsetNs": offset,
+        "timing": "ad-hoc",
         "bytes": byte_count,
         "sha256": digest,
         "sampleCount": len(samples),
@@ -809,22 +816,45 @@ def progress(path: Path) -> dict[str, Any]:
 
 
 def verify_progress(samples_path: Path, progress_log: Path) -> dict[str, Any]:
-    """Check every progress receipt against the corresponding prefix of the original samples."""
+    """Verify prefixes and require an on-time receipt for every elapsed 600-second interval."""
 
     summary = summarize(samples_path)
     raw = samples_path.read_bytes()
     if hashlib.sha256(raw).hexdigest() != summary["samplesSha256"]:
         raise ObserverInputError("samples changed during progress verification")
+    header, samples, end, _, _, _ = _parse_samples(raw)
+    if end is not None:
+        observed_offset = end["monoOffsetNs"]
+    elif samples:
+        observed_offset = samples[-1]["monoOffsetNs"]
+    else:
+        observed_offset = 0
+    expected_count = observed_offset // PROGRESS_INTERVAL_NS
+    started_at = _parse_utc(header["startedAt"], "header startedAt")
+
+    def interval_description(boundary: int) -> dict[str, Any]:
+        start = boundary - PROGRESS_INTERVAL_NS
+        return {
+            "interval": boundary // PROGRESS_INTERVAL_NS,
+            "startOffsetSeconds": start // _NS,
+            "endOffsetSeconds": boundary // _NS,
+            "startUtc": _utc(started_at.timestamp() + start / _NS),
+            "endUtc": _utc(started_at.timestamp() + boundary / _NS),
+        }
+
     try:
         lines = progress_log.read_text(encoding="utf-8").splitlines()
         records = [json.loads(line) for line in lines]
     except json.JSONDecodeError:
         raise ObserverInputError("progress log has a malformed record") from None
-    if not records:
-        raise ObserverInputError("progress log is empty")
     previous_bytes = 0
     previous_offset = 0
     previous_count = 0
+    previous_interval = 0
+    seen_intervals: set[int] = set()
+    on_time_intervals: set[int] = set()
+    late_intervals: set[int] = set()
+    ad_hoc_intervals: set[int] = set()
     for record in records:
         if not isinstance(record, dict) or set(record) != _PROGRESS_KEYS:
             raise ObserverInputError("progress record does not have the exact key set")
@@ -840,6 +870,36 @@ def verify_progress(samples_path: Path, progress_log: Path) -> dict[str, Any]:
             for key in ("monoOffsetNs", "bytes", "sampleCount")
         ):
             raise ObserverInputError("progress offsets, bytes and sample count must be nonnegative integers")
+        interval_end = record["intervalEndMonoOffsetNs"]
+        timing = record["timing"]
+        if timing not in {"on-time", "late", "ad-hoc"}:
+            raise ObserverInputError("progress timing must be on-time, late or ad-hoc")
+        if interval_end is not None and (
+            not _is_int(interval_end)
+            or interval_end <= 0
+            or interval_end % PROGRESS_INTERVAL_NS
+        ):
+            raise ObserverInputError("progress interval end must be a positive 600-second boundary")
+        if timing in {"on-time", "late"} and interval_end is None:
+            raise ObserverInputError("scheduled progress record requires an interval end")
+        if timing == "on-time" and record["monoOffsetNs"] != interval_end:
+            raise ObserverInputError("on-time progress record must match its interval boundary")
+        if timing == "late" and record["monoOffsetNs"] <= interval_end:
+            raise ObserverInputError("late progress record must follow its interval boundary")
+        expected_ad_hoc_end = (
+            record["monoOffsetNs"] // PROGRESS_INTERVAL_NS
+        ) * PROGRESS_INTERVAL_NS
+        if timing == "ad-hoc" and interval_end != (expected_ad_hoc_end or None):
+            raise ObserverInputError("ad-hoc progress record has an inconsistent interval end")
+        if interval_end is not None:
+            if interval_end in seen_intervals:
+                raise ObserverInputError("progress interval is duplicated")
+            if interval_end <= previous_interval:
+                raise ObserverInputError("progress intervals must strictly increase")
+            if interval_end > observed_offset:
+                raise ObserverInputError("progress interval exceeds the observed window")
+            seen_intervals.add(interval_end)
+            previous_interval = interval_end
         if not isinstance(record["sha256"], str) or not re.fullmatch(
             r"[0-9a-f]{64}", record["sha256"]
         ):
@@ -854,15 +914,55 @@ def verify_progress(samples_path: Path, progress_log: Path) -> dict[str, Any]:
         prefix = raw[:byte_count]
         if hashlib.sha256(prefix).hexdigest() != record["sha256"]:
             raise ObserverInputError("progress hash does not match the original sample prefix")
-        _, prefix_samples, _, _, _, _ = _parse_samples(prefix)
+        _, prefix_samples, prefix_end, _, _, _ = _parse_samples(prefix)
         if len(prefix_samples) != record["sampleCount"]:
             raise ObserverInputError("progress sample count does not match the original sample prefix")
+        if prefix_end is not None:
+            prefix_offset = prefix_end["monoOffsetNs"]
+        elif prefix_samples:
+            prefix_offset = prefix_samples[-1]["monoOffsetNs"]
+        else:
+            prefix_offset = 0
+        if prefix_offset != record["monoOffsetNs"]:
+            raise ObserverInputError("progress offset does not match the original sample prefix")
+        if timing == "on-time":
+            on_time_intervals.add(interval_end)
+        elif timing == "late":
+            late_intervals.add(interval_end)
+        elif interval_end is not None:
+            ad_hoc_intervals.add(interval_end)
         previous_bytes = byte_count
         previous_offset = record["monoOffsetNs"]
         previous_count = record["sampleCount"]
+
+    expected = [
+        index * PROGRESS_INTERVAL_NS
+        for index in range(1, expected_count + 1)
+    ]
+    missing = [boundary for boundary in expected if boundary not in on_time_intervals]
+    last_contiguous = 0
+    for boundary in expected:
+        if boundary != last_contiguous + PROGRESS_INTERVAL_NS or boundary not in on_time_intervals:
+            break
+        last_contiguous = boundary
     return {
-        "verified": True,
+        "verified": not missing,
+        "status": "INCOMPLETE" if missing else ("IN_PROGRESS" if end is None else "OK"),
         "progressRecords": len(records),
+        "expectedIntervals": expected_count,
+        "verifiedIntervals": len(on_time_intervals),
+        "missingIntervals": [interval_description(boundary) for boundary in missing],
+        "lateIntervals": [interval_description(boundary) for boundary in sorted(late_intervals)],
+        "adHocIntervals": [
+            interval_description(boundary) for boundary in sorted(ad_hoc_intervals)
+        ],
+        "lastVerifiedContiguousInterval": (
+            interval_description(last_contiguous) if last_contiguous else None
+        ),
+        "lastVerifiedContiguousIntervalEndOffsetSeconds": last_contiguous // _NS,
+        "lastVerifiedContiguousIntervalEndUtc": (
+            _utc(started_at.timestamp() + last_contiguous / _NS) if last_contiguous else None
+        ),
         "sampleCount": summary["sampleCount"],
         "samplesSha256": summary["samplesSha256"],
     }
@@ -934,7 +1034,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "verify-progress":
             result = verify_progress(args.samples, args.progress_log)
             print(json.dumps(result, sort_keys=True, separators=(",", ":")))
-            return 0
+            return 0 if result["verified"] else 3
         if args.command == "summarize":
             summary = summarize(args.samples)
             if args.out:

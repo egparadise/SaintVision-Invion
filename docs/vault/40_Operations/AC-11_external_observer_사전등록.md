@@ -1,12 +1,12 @@
 ---
 doc_id: "PREREG-AC11-EXTERNAL-OBSERVER-V1"
 title: "AC-11 외부 monotonic 관측자 24시간 창 사전 등록 (external-monotonic-v1, 비파괴)"
-version: "1.0.0"
+version: "1.1.0"
 status: "proposed"
 author: "Kimi"
 reviewer: "독립 검토 대기"
 audience: "agent"
-updated: "2026-12-30T11:27:51+09:00"
+updated: "2026-12-30T11:55:17+09:00"
 timezone: "Asia/Seoul"
 source_of_truth: "Git"
 base_sha: "7098e53ac89b9dcc7a51a6db82828caa09291de6"
@@ -76,16 +76,16 @@ tags: ["ac11", "long-soak", "external-observer", "preregistration", "adr-100"]
 
 - `<label>.samples.jsonl`(header, 표본, end)과, **게시 가능한 창일 때만** `<label>.summary.json`(공개 요약과 receipt)을 쓴다. 게시 불가 창은 receipt 없는 `<label>.diagnostic.json`만 쓴다. 모두 alias만 쓴다.
 - 게시 가능 = end 기록이 있고 계획 길이를 채움 + header 값이 §2와 정확히 같음 + monotonic 창 ≥ 86400초 + UTC 창 ≥ 86400초다. 아니면 `notPublishableReasons`에 이유를 남긴다.
-- `run --progress-log <S01-progress.jsonl>`은 최종 summary와 섞지 않고 별도 JSONL에 진행 기록을 남긴다. monotonic 600초 경계 이후 첫 표본을 기록한 직후, 그때까지의 **정확한 samples byte 수·SHA-256·표본 수·monotonic offset**을 한 줄로 기록한다. 24시간·10초 창에서는 정상적으로 600초와 1200초 등 매 경계에 기록이 생긴다. stall이 있으면 기록 시각도 늦어지고 gap은 숨기지 않는다.
-- 실행 중인 원본의 현재 진행 기록은 `python tools/external_monotonic_observer.py progress --samples <samples.jsonl>`로 계산한다. S01 운영자는 이 한 줄을 창 밖의 보존 영역에 그 시점 기록으로 남긴다.
-- 최종 원본이 있으면 `python tools/external_monotonic_observer.py verify-progress --samples <final-samples.jsonl> --progress-log <S01-progress.jsonl>`를 실행한다. 각 기록의 byte 수가 증가하는지, monotonic offset이 증가하는지, 최종 원본의 해당 byte prefix SHA-256과 표본 수가 정확한지 다시 계산한다. 동시에 `summarize`로 최종 samples 전체의 header·표본·시간·topology를 다시 검증한다.
+- `run --progress-log <S01-progress.jsonl>`은 최종 summary와 섞지 않고 별도 JSONL에 `external-monotonic-progress:2` 진행 기록을 남긴다. monotonic 600초 경계 이후 첫 표본을 기록한 직후, 그때까지의 **정확한 samples byte 수·SHA-256·표본 수·실제 monotonic offset**과 예정 `intervalEndMonoOffsetNs`·`timing`을 한 줄로 기록한다. 예정 경계와 실제 offset이 같을 때만 `on-time`이고, 늦으면 `late`다. 24시간·10초 창에서는 600초와 1200초 등 매 경계가 필요하다. stall이 있으면 기록도 늦어지고 gap은 숨기지 않는다.
+- 실행 중인 원본의 현재 진행 기록은 `python tools/external_monotonic_observer.py progress --samples <samples.jsonl>`로 계산한다. 이 수동 기록은 `timing=ad-hoc`이므로 예정 구간을 닫는 증거로 사용할 수 없다. S01 운영자는 예정 기록을 창 밖의 보존 영역에 그 시점 기록으로 남긴다.
+- `python tools/external_monotonic_observer.py verify-progress --samples <samples.jsonl> --progress-log <S01-progress.jsonl>`은 시작 시각부터 마지막으로 관측된 offset까지 이미 끝난 600초 구간을 모두 계산하고, 각 구간에 정확히 한 개의 `on-time` 기록이 있는지 검사한다. 실행 중 아직 끝나지 않은 현재 구간은 누락으로 세지 않는다. 각 기록의 byte·monotonic offset·구간 순서와 중복, 최종 원본의 해당 byte prefix SHA-256·표본 수·실제 offset도 다시 계산하고 `summarize`로 samples 전체를 검증한다. `late`나 `ad-hoc` 기록은 prefix가 맞아도 빠진 구간을 정상으로 바꾸지 못한다. 하나라도 빠지면 `verified=false`, `status=INCOMPLETE`, 종료 코드 3과 함께 누락 구간의 offset·UTC 목록과 `lastVerifiedContiguousInterval`을 출력한다. 중복·순서 위반·변조는 종료 코드 2로 거부한다.
 - **신뢰 한계:** S01이 창 당시 외부 보존 영역에 남긴 진행 로그와 최종 원본을 대조하면 초기 표본의 사후 변경을 탐지할 수 있다. 그러나 로그와 원본을 모두 같은 보안 영역에서 사후 조작하는 경우까지 막는 서명 시스템은 아니다. 진행 로그 자체의 독립 보존과 시점 증거는 S01 운영 책임이다.
 - `summarize`는 header와 모든 표본의 type을 다시 검증하고 하나라도 어긋나면 거부한다(exit 2). 잘린 마지막 줄은 미완료(exit 3)다. samples 전체의 SHA-256이 요약의 `samplesSha256`이다.
 - receipt는 `{kind: external-monotonic-v1, inventoryRevision, coveragePpm, redacted: true, selfObserved, selfObservedTargetAlias, independentExternalObservation, samplesSha256, observerHostAlias}` 모양이다.
 - physical importer는 `--observer-samples <원본 samples.jsonl>`을 요구하고 원본에서 summary를 다시 계산한다. receipt의 모든 필드와 `samplesSha256`, 자기 관측 표시, 5+4+1 target topology, report 시작·종료 시각, inventory revision, coverage가 원본과 다르거나 원본이 없거나 게시 불가 창이면 거부한다.
 - importer는 `selfObserved=false`, `selfObservedTargetAlias=null`, `independentExternalObservation=true`인 원본과 receipt만 독립 외부 관측으로 수용한다. 손으로 독립 외부 값으로 바꾼 receipt도 원본이 자기 관측이면 거부한다.
 - 저 coverage는 importer 입력 형식 오류가 아니라 기존 criterion대로 `MEASURED_FAIL`이다. reference-only dry-run은 physical samples 없이 `NOT_OBSERVED`를 유지한다.
-- exit: 0 게시 가능+기준 충족, 1 게시 가능+기준 미달, 2 입력 거부, 3 미완료·조기 종료, 4 완료했지만 게시 불가다. 자기 관측의 exit 0은 자기 관측 창의 continuity 기준 충족만 뜻하며 독립 외부 관측이나 AC-11 수용이 아니다.
+- 관측·요약 exit: 0 게시 가능+기준 충족, 1 게시 가능+기준 미달, 2 입력 거부, 3 미완료·조기 종료, 4 완료했지만 게시 불가다. `verify-progress`는 0 모든 경과 구간 검증, 2 잘못된 입력, 3 구간 누락·불완전이다. 자기 관측의 exit 0은 자기 관측 창의 continuity 기준 충족만 뜻하며 독립 외부 관측이나 AC-11 수용이 아니다.
 
 ## 8. 하지 않는 것
 
