@@ -883,7 +883,17 @@ export interface WorkspacePrepareResult {
   run: ControlRunView;
 }
 
+export interface WorkspaceLiveCheckpoint {
+  sequence: number;
+  stepId: string;
+  sha256: string;
+  uncollectedExcluded: true;
+}
+
 export interface WorkspaceResumptionView {
+  businessRun?: boolean;
+  liveCheckpoint?: WorkspaceLiveCheckpoint;
+  bindingId?: string;
   resumeId: string;
   workload: WorkloadSpec;
   run: ControlRunView;
@@ -1111,6 +1121,8 @@ export interface WorkspaceStartPrepareResult {
 }
 
 export interface WorkspaceStartView {
+  businessRun?: boolean;
+  liveCheckpoint?: WorkspaceLiveCheckpoint;
   workload: WorkloadSpec;
   run: ControlRunView;
   approval: (ApprovalView | null);

@@ -885,7 +885,17 @@ type WorkspacePrepareResult struct {
     Run ControlRunView `json:"run"`
 }
 
+type WorkspaceLiveCheckpoint struct {
+    Sequence int64 `json:"sequence"`
+    StepId string `json:"stepId"`
+    Sha256 string `json:"sha256"`
+    UncollectedExcluded bool `json:"uncollectedExcluded"`
+}
+
 type WorkspaceResumptionView struct {
+    BusinessRun *bool `json:"businessRun,omitempty"`
+    LiveCheckpoint *WorkspaceLiveCheckpoint `json:"liveCheckpoint,omitempty"`
+    BindingId *string `json:"bindingId,omitempty"`
     ResumeId string `json:"resumeId"`
     Workload WorkloadSpec `json:"workload"`
     Run ControlRunView `json:"run"`
@@ -1113,6 +1123,8 @@ type WorkspaceStartPrepareResult struct {
 }
 
 type WorkspaceStartView struct {
+    BusinessRun *bool `json:"businessRun,omitempty"`
+    LiveCheckpoint *WorkspaceLiveCheckpoint `json:"liveCheckpoint,omitempty"`
     Workload WorkloadSpec `json:"workload"`
     Run ControlRunView `json:"run"`
     Approval *ApprovalView `json:"approval"`

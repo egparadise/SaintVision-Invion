@@ -3966,10 +3966,50 @@
         "run"
       ]
     },
+    "WorkspaceLiveCheckpoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sequence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16
+        },
+        "stepId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "uncollectedExcluded": {
+          "type": "boolean",
+          "const": true
+        }
+      },
+      "required": [
+        "sequence",
+        "stepId",
+        "sha256",
+        "uncollectedExcluded"
+      ]
+    },
     "WorkspaceResumptionView": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "businessRun": {
+          "type": "boolean"
+        },
+        "liveCheckpoint": {
+          "$ref": "#/$defs/WorkspaceLiveCheckpoint"
+        },
+        "bindingId": {
+          "type": "string",
+          "format": "uuid"
+        },
         "resumeId": {
           "type": "string",
           "format": "uuid"
@@ -5032,6 +5072,12 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "businessRun": {
+          "type": "boolean"
+        },
+        "liveCheckpoint": {
+          "$ref": "#/$defs/WorkspaceLiveCheckpoint"
+        },
         "workload": {
           "$ref": "#/$defs/WorkloadSpec"
         },

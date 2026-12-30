@@ -1258,6 +1258,16 @@ class WorkspaceFrozenFile(BaseModel):
     sha256: ActionDigest
 
 
+class WorkspaceLiveCheckpoint(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    sequence: conint(ge=1, le=16)
+    stepId: constr(min_length=1, max_length=200)
+    sha256: constr(pattern=r'^[0-9a-f]{64}$')
+    uncollectedExcluded: Literal[True]
+
+
 class WorkspaceEnqueueResult(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -2888,6 +2898,9 @@ class WorkspaceResumptionView(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
     )
+    businessRun: bool | None = None
+    liveCheckpoint: WorkspaceLiveCheckpoint | None = None
+    bindingId: UUID | None = None
     resumeId: UUID
     workload: WorkloadSpec
     run: ControlRunView
@@ -3036,6 +3049,8 @@ class WorkspaceStartView(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
     )
+    businessRun: bool | None = None
+    liveCheckpoint: WorkspaceLiveCheckpoint | None = None
     workload: WorkloadSpec
     run: ControlRunView
     approval: ApprovalView | None
