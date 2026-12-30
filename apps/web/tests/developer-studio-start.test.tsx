@@ -22,6 +22,20 @@ function button(testId: string): HTMLButtonElement {
   return document.querySelector(`[data-testid="${testId}"]`) as HTMLButtonElement;
 }
 
+async function provideWork() {
+  const type = (selector: string, value: string) => act(async () => {
+    const element = document.querySelector(selector) as HTMLInputElement;
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), 'value')!.set!.call(element, value);
+    element.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await type('[data-testid="studio-new-file-path"]', 'main.py');
+  await act(async () => { (document.querySelector('[data-testid="studio-new-file"]') as HTMLButtonElement).click(); });
+  await type('textarea', 'print(1)\n');
+  if (!(document.querySelector('[data-testid="studio-run-objective-input"]') as HTMLInputElement).disabled) {
+    await type('[data-testid="studio-run-objective-input"]', '입력 확인');
+  }
+}
+
 describe('DeveloperStudio actual start API sequence', () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -89,6 +103,8 @@ describe('DeveloperStudio actual start API sequence', () => {
       await Promise.resolve();
       await Promise.resolve();
     });
+    expect(button('studio-run-prepare-button').disabled).toBe(true);
+    await provideWork();
     expect(button('studio-run-prepare-button').disabled).toBe(false);
     expect(button('studio-start-approval-notice').textContent).toContain('이 값은 실행 승인이 아닙니다');
     const timeout = document.querySelector('[data-testid="long-run-timeout-input"]') as HTMLInputElement;
@@ -110,7 +126,7 @@ describe('DeveloperStudio actual start API sequence', () => {
     expect(create?.options.body).toBe('{}');
     const prepareBody = JSON.parse(prepare?.options.body);
     expect(prepareBody).toMatchObject({
-      targetNodeId: nodeId, expectedVersion: 1, objective: 'SaintVision PACS Core 빌드 및 가속 추론 벤치마크',
+      targetNodeId: nodeId, expectedVersion: 1, objective: '입력 확인',
       workload: { timeoutSeconds: 60, imageDigest: profile.imageDigests[0] },
     });
     expect(prepareBody.workload).not.toHaveProperty('objective');
@@ -165,6 +181,7 @@ describe('DeveloperStudio actual start API sequence', () => {
 
   it('shows the real maximum of a short profile and does not prepare a longer run', async () => {
     await open({});
+    await provideWork();
     expect(button('run-time-limit').textContent).toContain('15초');
     expect(button('run-time-limit').textContent).toContain('긴 작업을 할 수 없는 설정');
     const type = (value: string) => act(async () => {

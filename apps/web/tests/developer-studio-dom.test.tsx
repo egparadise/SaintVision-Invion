@@ -1150,6 +1150,7 @@ describe('handleDownloadArtifact route-404 fallback and non-route error guards (
       if (endpoint.endsWith('/result')) {
         return result200 as any;
       }
+      if (endpoint.endsWith('/artifacts')) return { ...runArtifactListFixture, count: 1, artifacts: runArtifactListFixture.artifacts.slice(0, 1) } as any;
       if (endpoint.includes('/workspaces')) {
         return { projectId: sampleProject.id, workspaces: [] } as any;
       }

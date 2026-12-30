@@ -71,9 +71,54 @@ async function open(account = 'oidc:' + 'a'.repeat(64), step: 2 | 3 = 3) {
     await settle();
   });
 }
-const reload = async (account?: string) => { act(() => root.unmount()); await open(account); };
+const reload = async (account?: string) => { act(() => root.unmount()); await openWritten(account); };
+const type = (element: HTMLInputElement | HTMLTextAreaElement, value: string) => {
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), 'value')!.set!.call(element, value);
+  element.dispatchEvent(new Event('input', { bubbles: true }));
+};
+// The Studio starts empty, so every test provides its own file the way a person would.
+async function write(path: string, content: string) {
+  await act(async () => { type(at('studio-new-file-path'), path); });
+  await act(async () => { at('studio-new-file').click(); });
+  await act(async () => { type(document.querySelector('textarea')!, content); });
+}
+async function openWritten(account?: string) {
+  await open(account);
+  await write('scripts/pipeline.py', 'print("actual")\n');
+  await act(async () => { type(at('studio-run-objective-input'), '입력 확인'); });
+}
 const press = (id: string) => act(async () => { at(id).click(); await settle(); });
 afterEach(() => { act(() => root?.unmount()); container.remove(); vi.restoreAllMocks(); });
+
+it('starts with no file, sends only what the person wrote or opened, and cannot start without one', async () => {
+  await open();
+  expect(at('studio-no-files')).not.toBeNull();
+  expect(document.querySelector('textarea')).toBeNull();
+  expect(at('studio-run-prepare-button').disabled).toBe(true);
+  await act(async () => { type(at('studio-new-file-path'), '../outside.py'); });
+  await act(async () => { at('studio-new-file').click(); });
+  expect(at('studio-file-error').textContent).toContain('유효하지 않은');
+  await write('main.py', 'print(1)\n');
+  await act(async () => { type(at('studio-run-objective-input'), '입력 확인'); });
+  const chosen = at('studio-open-file');
+  const choose = async (file: File) => {
+    Object.defineProperty(chosen, 'files', { configurable: true, value: [file] });
+    await act(async () => { chosen.dispatchEvent(new Event('change', { bubbles: true })); await settle(); });
+  };
+  await choose(new File([new Uint8Array([0xff, 0xfe, 0x00])], 'image.bin'));
+  expect(at('studio-file-error').textContent).toContain('image.bin');
+  await choose(new File(['{"rows": 3}'], 'data.json'));
+  expect(at('studio-file-error')).toBeNull();
+  await choose(new File(['other'], 'main.py'));
+  expect(at('studio-file-error').textContent).toContain('이미 있습니다');
+  const main = [...document.querySelectorAll('button')].find((item) => item.textContent === '📄 main.py')!;
+  await act(async () => { main.click(); });
+  await press('studio-run-prepare-button');
+  const { snapshotBase64, workload } = posts[1].body;
+  const sent = JSON.parse(atob(snapshotBase64)).files.map((file: any) => [file.path, atob(file.dataBase64)]);
+  expect(sent).toEqual([['data.json', '{"rows": 3}'], ['main.py', 'print(1)\n']]);
+  expect(workload.command.at(-1)).toBe('main.py');
+});
 
 it('offers and sends only sizes the server profile accepts', async () => {
   await open(undefined, 2);
@@ -82,14 +127,14 @@ it('offers and sends only sizes the server profile accepts', async () => {
   expect(values('studio-memory-size')).toEqual([0.125, 0.25, 0.5]);
   expect([at('studio-cpu-size').value, at('studio-memory-size').value]).toEqual(['1', '0.5']);
   act(() => root.unmount());
-  await open();
+  await openWritten();
   await press('studio-run-prepare-button');
   expect(posts[1].body.workload.resources).toMatchObject({ cpuMillis: 1000, memoryBytes: 512 * 1024 ** 2 });
   expect(startSizes({ ...profile, maxCpuMillis: 100 } as any).cores).toEqual([0.1]);
 });
 
-it('leaves the Node decision to the server and starts with a runnable file', async () => {
-  await open();
+it('leaves the Node decision to the server and runs the file the person wrote', async () => {
+  await openWritten();
   await press('studio-run-prepare-button');
   expect(posts.map((post) => post.url.split('/').pop())).toEqual(['runs', 'prepare']);
   expect(posts[1].body.workload.command).toEqual(['/usr/local/bin/python3', 'scripts/pipeline.py']);
@@ -97,9 +142,8 @@ it('leaves the Node decision to the server and starts with a runnable file', asy
 });
 
 it('warns before the request when no allowed program can run the chosen file', async () => {
-  await open();
-  const tab = [...document.querySelectorAll('button')].find((item) => item.textContent === '📄 server.ts')!;
-  await act(async () => { tab.click(); });
+  await openWritten();
+  await write('src/server.ts', 'console.log(1)\n');
   expect(at('studio-start-program-missing').textContent).toContain('python3');
   expect(at('studio-run-prepare-button').disabled).toBe(true);
   expect(programFor(['/bin/custom-tool'], 'a.bin')).toBe('/bin/custom-tool');
@@ -108,13 +152,13 @@ it('warns before the request when no allowed program can run the chosen file', a
 
 it('repeats a lost request after a reload, and stores only IDs and a hash', async () => {
   refuse = (url) => url.endsWith('/start/prepare') && new TypeError('connection lost');
-  await open();
+  await openWritten();
   await press('studio-run-prepare-button');
   const [name] = stored();
   const record = JSON.parse(sessionStorage.getItem(name)!);
   expect(Object.keys(record).sort()).toEqual(['createKey', 'inputHash', 'prepareKey', 'startId', 'workloadId']);
   expect(record.inputHash).toMatch(/^[0-9a-f]{64}$/);
-  expect(sessionStorage.getItem(name)).not.toMatch(/PACS|pipeline|import/);
+  expect(sessionStorage.getItem(name)).not.toMatch(/pipeline|actual/);
   refuse = undefined;
   await reload();
   await press('studio-run-prepare-button');
@@ -125,7 +169,7 @@ it('repeats a lost request after a reload, and stores only IDs and a hash', asyn
 
 it('does not reuse the IDs for another account or a changed input, and logout removes them', async () => {
   refuse = () => new TypeError('connection lost');
-  await open();
+  await openWritten();
   await press('studio-run-prepare-button');
   await reload('oidc:' + 'b'.repeat(64));
   await press('studio-run-prepare-button');
@@ -147,7 +191,7 @@ it('does not reuse the IDs for another account or a changed input, and logout re
 
 it('reads the readiness again on request and after a refusal, and names the operator command', async () => {
   answer = { canPrepare: false, blockedBy: ['node_not_in_project'], operatorCommand: 'provision_project_execution' };
-  await open();
+  await openWritten();
   expect(at('studio-start-operator-command').textContent).toContain('provision_project_execution');
   expect(at('studio-run-prepare-button').disabled).toBe(true);
   answer = {};
@@ -170,7 +214,7 @@ it('shows the server sentence when a project has no resource ceiling', () => {
 
 it('only enables a PTY with a renewable server grant and repeats the same terminal after a reload', async () => {
   answer = { profile: { ...profile, terminalAvailable: false, terminalBlockedBy: ['renewable_required'] } };
-  await open();
+  await openWritten();
   expect(at('studio-start-terminal').disabled).toBe(true);
   expect(at('studio-terminal-reason').textContent).toContain('갱신');
   answer = { profile: { ...profile, renewable: true, terminalAvailable: true, terminalBlockedBy: [] } };

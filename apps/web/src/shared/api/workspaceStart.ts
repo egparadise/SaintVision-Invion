@@ -119,7 +119,7 @@ export function startSizes(profile?: WorkspaceStartReadiness['profile']): { core
   };
 }
 
-function validateFilePath(path: string): void {
+export function validateFilePath(path: string): void {
   if (!path || path.length > 1024 || path.startsWith('/') || path.includes('\\') || path.includes('\0') ||
       path.split('/').some((part) => !part || part === '.' || part === '..')) {
     throw new Error(`유효하지 않은 Workspace 파일 경로입니다: ${path || '(빈 경로)'}`);

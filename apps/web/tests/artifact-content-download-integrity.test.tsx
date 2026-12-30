@@ -153,6 +153,7 @@ describe('산출물 바이트 다운로드 X-Content-SHA256 무결성 검증 및
         if (endpoint.endsWith('/result')) {
           return sampleResult as any;
         }
+        if (endpoint.endsWith('/artifacts')) return { ...runArtifactListFixture, count: 1, artifacts: runArtifactListFixture.artifacts.slice(0, 1) } as any;
         if (endpoint.includes('/workspaces')) {
           return { projectId: sampleProject.id, workspaces: [] } as any;
         }

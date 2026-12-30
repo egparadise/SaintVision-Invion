@@ -24,7 +24,7 @@ import { apiClient, getAuthToken, isRouteNotFoundError } from '@/shared/api/clie
 import { cancelKernelRun } from '@/shared/api/kernelMutations';
 import { evaluatePlacement } from '@/features/placement/placementEngine';
 import { computeDiff } from '@/features/editor/diffEngine';
-import { downloadAndVerifyArtifact } from '@/shared/api/runArtifactObservation';
+import { downloadAndVerifyArtifact, fetchRunArtifacts } from '@/shared/api/runArtifactObservation';
 import { LongRunTimeoutField } from './LongRunTimeoutField';
 import { RunTerminal } from '../terminal/RunTerminal';
 import { StartBlockReasons } from './StartBlockReasons';
@@ -37,6 +37,7 @@ import {
   programFor,
   startSizes,
   terminalSupport,
+  validateFilePath,
   submitWorkspaceStart,
 } from '@/shared/api/workspaceStart';
 import { forgetStartIds, recallStartIds, rememberStartIds } from '@/shared/api/startRequestIds';
@@ -66,28 +67,7 @@ export interface DeveloperStudioProps {
   onReject?: (approvalId: string, reason: string) => Promise<void>;
 }
 
-const INITIAL_CODE_FILES = [
-  {
-    path: 'src/server.ts',
-    name: 'server.ts',
-    content: `import express from 'express';\nimport { traceparentMiddleware } from './middleware';\n\nconst app = express();\nconst PORT = process.env.PORT || 8080;\n\napp.use(traceparentMiddleware);\n\napp.get('/health', (req, res) => {\n  res.json({ status: 'healthy', timestamp: new Date().toISOString() });\n});\n\napp.listen(PORT, () => {\n  console.log(\`Server listening on port \${PORT}\`);\n});\n`,
-  },
-  {
-    path: 'contracts/governance.yaml',
-    name: 'governance.yaml',
-    content: `version: "1.0.0"\npolicy:\n  name: "Two-Person Rule"\n  maxAllowedBudgetKrw: 500000\n  requireDiffForHighRisk: true\n  blastRadiusIsolation: "workspace_isolated"\n`,
-  },
-  {
-    path: 'scripts/pipeline.py',
-    name: 'pipeline.py',
-    content: `import os\nimport time\n\nprint("[INIT] Loading SaintVision DICOM tensor pipeline...")\ntime.sleep(0.5)\nprint("[CUDA] Initialized NVIDIA RTX/A-series backend (16-bit FP mixed precision)")\nprint("[EXEC] Running PACS inference validation: 100/100 slices processed.")\nprint("[DONE] Verification completed with exitCode: 0")\n`,
-  },
-  {
-    path: 'README.md',
-    name: 'README.md',
-    content: `# SaintVision Developer Studio\n\n통합 작업 흐름: 프로젝트 선택 → 자원 배치 및 노드 검토 → 코드 편집 & 실행 → 실시간 결과 & 영수증 확인\n`,
-  },
-];
+interface StudioFile { path: string; name: string; content: string }
 
 export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
   project,
@@ -125,17 +105,14 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
   const [fencedNodes] = useState<Set<string>>(new Set());
 
   // Step 3: Code Editor & Execution
-  const [files, setFiles] = useState(INITIAL_CODE_FILES);
+  const [files, setFiles] = useState<StudioFile[]>([]);
   const [activeFilePath, setActiveFilePath] = useState<string | null>(null);
-  const [baseContents] = useState<Record<string, string>>(() => {
-    const map: Record<string, string> = {};
-    INITIAL_CODE_FILES.forEach((f) => {
-      map[f.path] = f.content;
-    });
-    return map;
-  });
+  const [baseContents, setBaseContents] = useState<Record<string, string>>({});
+  const [outputFiles, setOutputFiles] = useState<{ runId: string; paths: string[] } | null>(null);
+  const [newFilePath, setNewFilePath] = useState('');
+  const [fileError, setFileError] = useState<string | null>(null);
   const [editorMode, setEditorMode] = useState<'edit' | 'diff'>('edit');
-  const [runObjective, setRunObjective] = useState('SaintVision PACS Core 빌드 및 가속 추론 벤치마크');
+  const [runObjective, setRunObjective] = useState('');
   const [longRunTimeout, setLongRunTimeout] = useState('');
   const [timeLimitRunId, setTimeLimitRunId] = useState<string | null>(null);
   const [startReadiness, setStartReadiness] = useState<WorkspaceStartReadiness | null>(null);
@@ -424,11 +401,37 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
 
   // Active file for Step 3
   const allowedPrograms = startReadiness?.profile.commands;
-  const activeFile = files.find((f) => f.path === activeFilePath)
+  const activeFile: StudioFile | undefined = files.find((f) => f.path === activeFilePath)
     || (allowedPrograms && files.find((f) => programFor(allowedPrograms, f.path)))
     || files[0];
-  const programMissing = Boolean(allowedPrograms && !programFor(allowedPrograms, activeFile.path));
-  const activeDiff = computeDiff(activeFile.path, baseContents[activeFile.path] || '', activeFile.content);
+  const programMissing = Boolean(activeFile && allowedPrograms && !programFor(allowedPrograms, activeFile.path));
+  const activeDiff = computeDiff(activeFile?.path ?? '', activeFile ? baseContents[activeFile.path] : '', activeFile?.content ?? '');
+
+  const addFile = (path: string, content: string) => {
+    try {
+      validateFilePath(path);
+    } catch (error: any) {
+      setFileError(error.message);
+      return false;
+    }
+    if (files.some((file) => file.path === path)) {
+      setFileError(`${path} 파일이 이미 있습니다. 먼저 빼거나 다른 경로를 쓰세요.`);
+      return false;
+    }
+    setFiles((previous) => [...previous, { path, name: path.split('/').pop()!, content }]);
+    setBaseContents((previous) => ({ ...previous, [path]: content }));
+    setActiveFilePath(path);
+    setFileError(null);
+    return true;
+  };
+
+  const openLocalFile = async (file: File) => {
+    try {
+      addFile(file.name, new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer()));
+    } catch {
+      setFileError(`${file.name} 파일을 UTF-8 글자로 읽지 못했습니다. 이 화면에서는 텍스트 파일만 보낼 수 있습니다.`);
+    }
+  };
 
   // Live run takes precedence over the asynchronously refreshed runs prop.
   const currentRun = (liveRun && liveRun.id === activeRunId ? liveRun : runs.find((r) => r.id === activeRunId)) || runs[0];
@@ -512,6 +515,10 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
     }
     // Whether the Node may execute is the server's answer (canPrepare, then start/prepare), not this node list's.
 
+    if (!activeFile) {
+      setDispatchError('실행할 파일을 먼저 만들거나 여세요.');
+      return;
+    }
     const owner = { tenantId: currentUser.tenantId, accountId: currentUser.id, projectId: selectedProjectId, workspaceId: selectedWorkspaceId };
     setIsExecuting(true);
     setLogs((previous) => [...previous, {
@@ -678,8 +685,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
         workspaceId: selectedWorkspaceId,
         exportedAt: effectivePayload.exportedAt || null,
         manifest: {
-          entrypoint: effectivePayload.entrypoint || activeFile.path,
-          filesCount: files.length,
+          entrypoint: effectivePayload.entrypoint || null,
           outputDigest: effectivePayload.outputHash,
           outputSizeBytes: effectivePayload.outputSizeBytes ?? 0,
           verifiedEvidenceId: effectivePayload.verifiedEvidenceId || null,
@@ -719,9 +725,6 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
   // Raw Output Artifact File Bytes Download handler (GM-01) with X-Content-SHA256 integrity verification
   const handleDownloadRawFile = async (targetPath?: string) => {
     if (!activeRunId) return;
-    const filePath = targetPath || artifactData?.entrypoint || activeFile.path;
-    const initialFileName = filePath.split('/').pop() || 'artifact.txt';
-
     if (currentRun?.state === 'running') {
       setStudioActionNotice({
         type: 'info',
@@ -740,6 +743,18 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
 
     setIsDownloadingArtifact(true);
     try {
+      let filePath = targetPath;
+      if (!filePath) {
+        // Only the server knows which files the run left; the edited input is not one of them.
+        const { artifacts } = await fetchRunArtifacts(selectedProjectId, activeRunId);
+        if (artifacts.length === 0) throw new Error('서버에 이 실행의 산출물 파일이 없습니다.');
+        if (artifacts.length > 1) {
+          setOutputFiles({ runId: activeRunId, paths: artifacts.map((artifact) => artifact.path) });
+          return;
+        }
+        filePath = artifacts[0].path;
+      }
+      const initialFileName = filePath.split('/').pop() || 'artifact.txt';
       const token = getAuthToken();
       const verification = await downloadAndVerifyArtifact(
         selectedProjectId,
@@ -1795,10 +1810,12 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
             {(() => {
               const selectedNode = nodes.find((n) => n.id === selectedNodeId);
               const canProceed = Boolean(
-                selectedNode &&
+                // The server chose this Node for the start; otherwise judge by what the list reports.
+                (startReadiness?.canPrepare && startReadiness.profile.nodeId === selectedNodeId) ||
+                (selectedNode &&
                 !selectedNode.observationOnly &&
                 selectedNode.schedulable !== false &&
-                selectedNode.allocatableCores !== undefined
+                selectedNode.allocatableCores !== undefined)
               );
               return (
                 <Button
@@ -1852,10 +1869,40 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
               </div>
             </div>
 
+            <form
+              style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center', marginBottom: '12px' }}
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (addFile(newFilePath.trim(), '')) setNewFilePath('');
+              }}
+            >
+              <label>새 파일 경로 <input data-testid="studio-new-file-path" placeholder="예: scripts/main.py" value={newFilePath}
+                onChange={(event) => setNewFilePath(event.target.value)} /></label>
+              <Button type="submit" size="sm" variant="secondary" data-testid="studio-new-file" disabled={!newFilePath.trim()}>파일 만들기</Button>
+              <label>내 PC에서 열기 <input type="file" data-testid="studio-open-file"
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  if (file) void openLocalFile(file);
+                  event.target.value = '';
+                }} /></label>
+              {activeFile && (
+                <Button type="button" size="sm" variant="secondary" data-testid="studio-remove-file"
+                  onClick={() => { setFiles((previous) => previous.filter((file) => file.path !== activeFile.path)); setActiveFilePath(null); }}>
+                  {activeFile.name} 빼기
+                </Button>
+              )}
+            </form>
+            {fileError && <p role="alert" data-testid="studio-file-error">{fileError}</p>}
+            {files.length === 0 && (
+              <p role="status" data-testid="studio-no-files">
+                실행할 파일이 없습니다. 새 파일을 만들거나 내 PC의 파일을 여세요. 여기 있는 파일이 모두 서버로 보내집니다.
+              </p>
+            )}
+
             {/* File Tabs */}
             <div style={{ display: 'flex', gap: '4px', borderBottom: '1px solid var(--color-border-subtle)', marginBottom: '12px' }}>
               {files.map((file) => {
-                const isCurrent = file.path === activeFile.path;
+                const isCurrent = file.path === activeFile?.path;
                 return (
                   <button
                     key={file.path}
@@ -1882,9 +1929,10 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
             </div>
 
             {/* Editor Area */}
-            {editorMode === 'edit' && (
+            {activeFile && editorMode === 'edit' && (
               <div style={{ marginBottom: '20px' }}>
                 <textarea
+                  aria-label={activeFile.path}
                   value={activeFile.content}
                   onChange={(e) => {
                     const newText = e.target.value;
@@ -1910,7 +1958,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
               </div>
             )}
 
-            {editorMode === 'diff' && (
+            {activeFile && editorMode === 'diff' && (
               <div
                 style={{
                   marginBottom: '20px',
@@ -1975,7 +2023,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                   value={runObjective}
                   onChange={(event) => setRunObjective(event.target.value)}
                   disabled={!startReadiness?.objectiveRequired}
-                  placeholder="예: SaintVision PACS Core 빌드 및 가속 추론 벤치마크"
+                  placeholder="예: 입력 데이터 전처리 결과 확인"
                   style={{
                     width: '100%', padding: '8px 12px', borderRadius: 'var(--radius-md)',
                     border: '1px solid var(--color-border-strong)', backgroundColor: 'var(--color-bg-subtle)',
@@ -2029,7 +2077,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                   )}
                 </div>
               ) : null}
-              {programMissing && (
+              {activeFile && programMissing && (
                 <p role="alert" data-testid="studio-start-program-missing">
                   {activeFile.path} 파일은 서버가 허용한 프로그램({allowedPrograms?.map((command) => command.split('/').pop()).join(', ')})으로
                   실행할 수 없습니다. 실행할 수 있는 파일을 선택하세요.
@@ -2044,7 +2092,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                   variant="primary"
                   data-testid="studio-run-prepare-button"
                   onClick={handleDispatchRun}
-                  disabled={isExecuting || !startReadiness?.canPrepare || !currentUser?.tenantId || longRunTimeoutInvalid || programMissing}
+                  disabled={isExecuting || !startReadiness?.canPrepare || !currentUser?.tenantId || longRunTimeoutInvalid || programMissing || !activeFile}
                   style={{ padding: '8px 20px', fontWeight: 600 }}
                 >
                   {isExecuting
@@ -2179,10 +2227,10 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                         }}
                       />
                     )}
-                    {(currentRun?.state || 'RUNNING').toUpperCase()}
+                    {currentRun?.state ? currentRun.state.toUpperCase() : '상태 미관측'}
                   </span>
                   <span style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>
-                    Attempt #{currentRun?.attempt || 1}/3
+                    Attempt {currentRun?.attempt !== undefined ? `#${currentRun.attempt}` : '미관측'}
                   </span>
                   {currentRun?.version && (
                     <span style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', fontFamily: 'monospace' }}>
@@ -2191,7 +2239,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                   )}
                 </div>
                 <div style={{ fontSize: '0.875rem', color: 'var(--color-text-secondary)', marginTop: '4px' }}>
-                  목표: <strong>{currentRun?.objective || runObjective}</strong>
+                  목표: <strong>{currentRun?.objective || '미관측'}</strong>
                 </div>
                 {timeLimitRunId !== null && timeLimitRunId === activeRunId && (
                   <TimeLimitNotice testId="studio-time-limit-notice" />
@@ -2199,7 +2247,6 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                 {/* Node binding & Schedulable capacity note */}
                 <div style={{ display: 'flex', gap: '12px', marginTop: '6px', fontSize: '0.75rem', color: 'var(--color-text-muted)', flexWrap: 'wrap' }}>
                   <span>🖥️ 바인딩 노드: <strong>{currentRun?.nodeId || selectedNodeId || '(미정)'}</strong> ({boundNode?.hostname || '미확인'})</span>
-                  <span>📦 파일: <code>{activeFile.path}</code></span>
                   <span>🔒 격리 세부사항: 미관측</span>
                   {(currentRun?.stateUpdatedAt || artifactData?.stateUpdatedAt) && (
                     <span data-testid="studio-run-state-updated-at" style={{ color: 'var(--color-brand-hover)' }}>
@@ -2493,6 +2540,12 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                 >
                   {isDownloadingArtifact ? '⏳ 다운로드 중...' : '📥 결과 파일 다운로드 (Bytes)'}
                 </Button>
+                {outputFiles?.runId === activeRunId && outputFiles.paths.map((path) => (
+                  <Button key={path} variant="secondary" size="sm" data-testid={`studio-output-${path}`}
+                    disabled={isDownloadingArtifact} onClick={() => handleDownloadRawFile(path)}>
+                    {path}
+                  </Button>
+                ))}
                 <Button
                   variant="secondary"
                   size="sm"
@@ -2580,7 +2633,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                   )}
                 </div>
                 <div style={{ fontSize: '0.6875rem', color: 'var(--color-text-muted)', marginTop: '2px' }}>
-                  엔트리포인트: <code>{artifactData?.entrypoint || activeFile.path}</code>
+                  엔트리포인트: <code>{artifactData?.entrypoint || '미관측'}</code>
                 </div>
               </div>
 
@@ -2662,8 +2715,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                       completedAt: artifactData?.completedAt || null,
                       exportedAt: artifactData?.exportedAt || null,
                       manifest: artifactData ? {
-                        entrypoint: artifactData.entrypoint || activeFile.path,
-                        filesCount: files.length,
+                        entrypoint: artifactData.entrypoint || null,
                         outputDigest: artifactData.outputHash || null,
                         outputSizeBytes: artifactData.outputSizeBytes ?? null,
                         verifiedEvidenceId: artifactData.verifiedEvidenceId || null,
