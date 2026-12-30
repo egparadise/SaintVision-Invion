@@ -10,6 +10,7 @@ import sys
 from threading import Event, Thread
 import time
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 import uvicorn
@@ -195,6 +196,32 @@ def approve(a, name):
     assert decision.value.status == 200, decision.value.text()
 
 
+def refused_starts(a, run):
+    """The server really answers 503, 409 and 403; each is explained beside the button and starts nothing."""
+    from playwright.sync_api import expect
+    from inv.errors import DomainError
+    from inv.workspace_start import WorkspaceStart
+
+    button, problem = a.page.get_by_test_id("studio-start-enqueue-button"), a.page.get_by_test_id("studio-start-error")
+    keys = []
+    for error, advice in (
+        (DomainError("NODE-0050", "Node observation capacity reached", 503, retryable=True), "잠시 뒤"),
+        (DomainError("GRAPH-0003", "Run version differs", 409), "승인 상태 다시 확인"),
+        (DomainError("AUTH-0030", "Current project grant required", 403), "권한이 없습니다"),
+    ):
+        with patch.object(WorkspaceStart, "enqueue", side_effect=error), \
+                a.page.expect_response(lambda r: r.url.endswith("/start/enqueue")) as refused:
+            button.click()
+        assert refused.value.status == error.status, refused.value.text()
+        keys.append(refused.value.request.headers["idempotency-key"])
+        expect(problem).to_have_attribute("role", "alert")
+        expect(problem).to_contain_text(advice)
+        expect(problem).to_contain_text(f"[{error.status} {error.code}]")
+        expect(button).to_be_enabled()
+    assert len(set(keys)) == 1 and rows(a) == (1, 1, 1)
+    assert own(a, "SELECT count(*) FROM inv.execution_deliveries WHERE run_id=%s", (run,)) == [(0,)]
+
+
 def start_approved(screen):
     from playwright.sync_api import expect
     a, page = screen, screen.page
@@ -228,9 +255,12 @@ def start_approved(screen):
     page.get_by_test_id("studio-start-approval-refresh").click()
     expect(page.get_by_test_id("studio-start-approval-status")).to_contain_text("approved")
     assert own(a, "SELECT count(*) FROM inv.execution_deliveries WHERE run_id=%s", (run,)) == [(0,)]
+    refused_starts(a, run)
     with page.expect_response(lambda r: r.url.endswith("/start/enqueue")) as accepted:
         page.get_by_test_id("studio-start-enqueue-button").click()
     assert accepted.value.status == 202, accepted.value.text()
+    expect(page.get_by_test_id("studio-start-error")).to_have_count(0)
+    assert own(a, "SELECT count(*) FROM inv.execution_deliveries WHERE run_id=%s", (run,)) == [(1,)]
     return run, accepted.value.json()["commandId"]
 
 
