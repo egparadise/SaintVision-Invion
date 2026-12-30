@@ -113,3 +113,69 @@ def test_approval_lifecycle(studio_business, actor):
     with pytest.raises(DomainError, match="AUTH-0030"):
         dispatch(a, row)
     assert count(a, "approval_votes") == 2 and count(a, "approval_dispatches") == 0
+
+
+@pytest.mark.parametrize("phase", ["approval", "start", "dispatch"])
+def test_project_parallel_changes(studio_business, phase):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from test_approvals import approved, request, challenge, decide, dispatch
+    a = studio_business
+    who = "requester" if phase == "start" else "alice"
+    member = uid(a, who)
+    if phase == "approval":
+        row = request(a)
+        nonce = challenge(a, row)
+    elif phase == "dispatch":
+        row = approved(a)
+    gate = Barrier(2, timeout=10)
+
+    def act():
+        gate.wait()
+        try:
+            if phase == "approval":
+                decide(a, row, who, nonce)
+            elif phase == "dispatch":
+                dispatch(a, row)
+            else:
+                a.control.create(a.people[who], a.e.project, "parallel-start")
+        except DomainError as error:
+            assert error.status == 403
+
+    def remove():
+        with psycopg.connect(a.e.owner) as db:
+            gate.wait()
+            try:
+                db.execute("DELETE FROM public.project_members WHERE user_id=%s", (member,))
+            except psycopg.errors.LockNotAvailable:
+                db.rollback()
+                return False
+            return True
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        change, action = pool.submit(remove), pool.submit(act)
+        action.result(timeout=15)
+        if not change.result(timeout=15):
+            with psycopg.connect(a.e.owner) as db:
+                db.execute("DELETE FROM public.project_members WHERE user_id=%s", (member,))
+    with pytest.raises(DomainError, match="AUTH-0030"), a.e.db.transaction(a.e.tenant) as c:
+        a.control.grant(c, a.people[who], a.e.project)
+
+
+def test_project_scope(studio_business):
+    from saintvision.ids import new_id
+    a = studio_business
+    other = new_id("project")
+    user = uid(a, "alice")
+    with psycopg.connect(a.e.owner) as db:
+        db.execute("INSERT INTO public.projects(tenant_id,project_id,code,display_name) VALUES(%s,%s,'other','Other')",
+                   (a.e.tenant, other))
+        db.execute("INSERT INTO inv.projects(tenant_id,project_id) VALUES(%s,%s)", (a.e.tenant,other))
+        db.execute("INSERT INTO inv.business_projects(tenant_id,project_id) VALUES(%s,%s)", (a.e.tenant,other))
+        db.execute("INSERT INTO public.project_members(tenant_id,project_id,user_id,role_code) VALUES(%s,%s,%s,'approver')",
+                   (a.e.tenant,other,user))
+        db.execute("INSERT INTO inv.project_grants(tenant_id,project_id,subject_id,can_approve) VALUES(%s,%s,%s,true)",
+                   (a.e.tenant,other,a.jwt.subject("alice")))
+        db.execute("DELETE FROM public.project_members WHERE user_id=%s AND project_id=%s", (user,a.e.project))
+        assert db.execute("SELECT enabled,can_approve FROM inv.project_grants WHERE tenant_id=%s AND project_id=%s",
+                          (a.e.tenant,other)).fetchone() == (True,True)

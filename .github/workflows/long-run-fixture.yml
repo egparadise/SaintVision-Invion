@@ -68,5 +68,5 @@ jobs:
           echo "INV_STORAGE_AGENT_IMAGE=$image_id" >> "$GITHUB_ENV"
           echo "INV_STORAGE_SOURCE_ROOT=$GITHUB_WORKSPACE/.work/storage-source" >> "$GITHUB_ENV"
       - run: |
-          python -m pytest -q --tb=short -ra tests/integration/test_project_authority.py tests/integration/test_business_start_real_pg.py::test_project_member_role_lifecycle tests/integration/test_workspace_api.py::test_project_checkout_lifecycle tests/integration/test_workspace_terminal.py::test_project_terminal_lifecycle tests/integration/test_long_runs_real_pg.py::test_lost_authority_stops_renewal_and_is_a_decision_not_a_result --junitxml=authority.xml
-          python -c 'import xml.etree.ElementTree as et; rows=list(et.parse("authority.xml").iter("testcase")); assert len(rows)>=13 and all(r.find("skipped") is None for r in rows)'
+          python -m pytest -q --tb=short -ra tests/integration/test_project_authority.py tests/integration/test_business_start_real_pg.py::test_project_member_role_lifecycle tests/integration/test_workspace_api.py::test_project_checkout_lifecycle tests/integration/test_workspace_terminal.py::test_project_terminal_lifecycle tests/integration/test_workspace_terminal.py::test_membership_during_renewal tests/integration/test_long_runs_real_pg.py::test_lost_authority_stops_renewal_and_is_a_decision_not_a_result --junitxml=authority.xml
+          python -c 'import xml.etree.ElementTree as et; rows=list(et.parse("authority.xml").iter("testcase")); assert len(rows)==26 and all(r.find("skipped") is None for r in rows)'
