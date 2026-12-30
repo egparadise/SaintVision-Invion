@@ -1,5 +1,6 @@
 """Rebind per-database role names in a closed, restored PostgreSQL database."""
 
+from contextlib import contextmanager
 import hashlib
 import json
 from pathlib import Path
@@ -196,6 +197,22 @@ def existing_roles(conn, names):
     ]
 
 
+@contextmanager
+def recording(created):
+    """Forget the roles of a transaction whose body failed: it rolled back and made none.
+
+    A failed COMMIT is raised outside this block and keeps them, because the outcome is unknown.
+    """
+    before = dict(created or {})
+    try:
+        yield
+    except BaseException:
+        if created is not None:
+            created.clear()
+            created.update(before)
+        raise
+
+
 def prepare_archive_roles(conn, source_oid, *, overlap=None, reuse_abandoned=True, created=None):
     """Create inert grantees for pg_restore on a separately provisioned cluster.
 
@@ -207,7 +224,7 @@ def prepare_archive_roles(conn, source_oid, *, overlap=None, reuse_abandoned=Tru
     """
     require(type(source_oid) is int and 0 < source_oid <= 4294967295, "invalid source database OID")
     names = role_names(source_oid)
-    with conn.transaction():
+    with conn.transaction(), recording(created):
         conn.execute("SET LOCAL search_path=pg_catalog")
         conn.execute("SET LOCAL lock_timeout='5s'")
         conn.execute(
@@ -410,7 +427,7 @@ def rebind_filling_new_tables(conn, operator, confirmed):
 
 def _rebind(conn, operator, *, confirmed=None, preview=False, created=None):
     require(conn.info.transaction_status == TransactionStatus.IDLE, "fresh DBA connection required")
-    with conn.transaction() as outer:
+    with conn.transaction() as outer, recording(created):
         conn.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
         conn.execute("SET LOCAL search_path=pg_catalog")
         conn.execute("SET LOCAL lock_timeout='5s'")
