@@ -20,13 +20,20 @@ def run(args, renewal):
     secure(TRUST/"operator.pub")
     secure(TRUST/"operator.spki-sha256")
     raw = secure(args.membership).read_bytes()
-    grant = verify(raw,secure(args.membership_signature).read_bytes(),TRUST)
     state_dir = secure(args.state)
     state = pilot.load(state_dir)
-    require((state["tenantId"],state["epoch"]) == (grant["tenant"],grant["epoch"]), "enrollment scope differs")
     normal = secure(Path(__file__).resolve().with_name("lan_pilot.py"))
     require(digest(normal.read_bytes()) == "0e6b482b7612d0b84bceca379259a1710a766e21444a2ffca3565d77969fdd00",
             "installed normal pilot differs")
+    signature = secure(args.membership_signature).read_bytes()
+    if getattr(args, "possession", None):
+        import json
+        from node_replacement_registration import register
+        require(not renewal, "unexpected batch arguments during slot replacement")
+        print(json.dumps(register(args, pilot, raw, signature), sort_keys=True))
+        return
+    grant = verify(raw,signature,TRUST)
+    require((state["tenantId"],state["epoch"]) == (grant["tenant"],grant["epoch"]), "enrollment scope differs")
     # Protected deployment manifest pins the separate transition adapter's entry point.
     adapter = secure(args.adapter)
     require(digest(adapter.read_bytes()) == secure(TRUST/"enrollment-adapter.sha256").read_text("ascii").strip(),
@@ -91,6 +98,15 @@ def main():
         parser.add_argument("--nonce", required=True)
         args = parser.parse_args()
         generate(args.generate_replacement_csr, args.node_id, args.nonce)
+        return
+    if "--possession" in sys.argv[1:]:
+        for name in ("state","membership","membership-signature","csr","leaf","possession","delivery"):
+            parser.add_argument("--"+name,type=Path,required=True)
+        parser.add_argument("--slot",required=True)
+        parser.add_argument("--floor",type=Path)
+        parser.add_argument("--until",required=True,choices=("enrolled","handed-over"))
+        parser.add_argument("--resume",action="store_true")
+        run(parser.parse_args(), [])
         return
     for name in ("state","adapter","membership","membership-signature","approval","signature","bundle","csr","leaf","delivery"):
         parser.add_argument("--"+name,type=Path,required=True)

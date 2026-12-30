@@ -53,6 +53,31 @@ ALTER TABLE inv.execution_deliveries ADD FOREIGN KEY(tenant_id,node_id,withdrawa
 ALTER TABLE inv.execution_deliveries DROP CONSTRAINT withdrawal_install_required;
 ALTER TABLE inv.execution_deliveries ADD CHECK ((phase='withdrawn')=(withdrawal_authorization IS NOT NULL));
 
+CREATE TABLE sv_transition.replacement_enrollments (
+    withdrawal_id uuid PRIMARY KEY REFERENCES sv_transition.membership_withdrawals,
+    grant_id uuid UNIQUE NOT NULL,
+    nonce text UNIQUE NOT NULL CHECK(nonce ~ '^[0-9a-f]{64}$'),
+    node_id text UNIQUE NOT NULL,
+    certificate text UNIQUE NOT NULL CHECK(certificate ~ '^[0-9a-f]{64}$'),
+    approval bytea NOT NULL,
+    signatures jsonb NOT NULL,
+    unchecked integer NOT NULL CHECK(unchecked>=0),
+    retired_config jsonb NOT NULL,
+    policy bytea NOT NULL,
+    registered_at timestamptz NOT NULL
+);
+CREATE TABLE sv_transition.replacement_readiness (
+    grant_id uuid PRIMARY KEY REFERENCES sv_transition.replacement_enrollments(grant_id),
+    signed_floor bytea NOT NULL,
+    floor_sha text NOT NULL CHECK(floor_sha ~ '^[0-9a-f]{64}$'),
+    authenticated_at timestamptz NOT NULL
+);
+REVOKE ALL ON sv_transition.replacement_enrollments, sv_transition.replacement_readiness FROM PUBLIC;
+CREATE TRIGGER immutable BEFORE UPDATE OR DELETE ON sv_transition.replacement_enrollments
+FOR EACH ROW EXECUTE FUNCTION inv.immutable_record();
+CREATE TRIGGER immutable BEFORE UPDATE OR DELETE ON sv_transition.replacement_readiness
+FOR EACH ROW EXECUTE FUNCTION inv.immutable_record();
+
 -- Recorded after survivor renewal and an authenticated isolated restore. Its
 -- single consumption happens in the ordinary two-person clear transaction.
 CREATE TABLE sv_transition.withdrawal_releases (
@@ -91,6 +116,9 @@ CREATE FUNCTION sv_transition.check_withdrawal_clear(p_tenant uuid,p_previous bi
 RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE w sv_transition.membership_withdrawals; proof sv_transition.withdrawal_releases;
         approval_id uuid; n integer;
+        added sv_transition.replacement_enrollments;
+        evidence sv_transition.replacement_readiness;
+        original_members jsonb;
 BEGIN
  SELECT * INTO w FROM sv_transition.membership_withdrawals
  WHERE tenant=p_tenant AND epoch=(SELECT epoch FROM inv.control_epoch WHERE singleton)
@@ -122,10 +150,33 @@ BEGIN
  IF EXISTS(SELECT FROM inv.node_channels c WHERE c.tenant_id=p_tenant AND c.enabled AND NOT EXISTS(
      SELECT FROM jsonb_array_elements(proof.members) m WHERE c.node_id=m->>'nodeId'))
  THEN RAISE EXCEPTION 'unrecognized active channel'; END IF;
- IF proof.used_by IS NOT NULL THEN
-   IF jsonb_array_length(proof.members)<>jsonb_array_length(w.receipt->'remaining')
-      OR EXISTS (
+ original_members := proof.members;
+ SELECT * INTO added FROM sv_transition.replacement_enrollments WHERE withdrawal_id=w.authorization_id;
+ IF FOUND THEN
+   SELECT * INTO evidence FROM sv_transition.replacement_readiness WHERE grant_id=added.grant_id;
+   IF NOT FOUND OR jsonb_array_length(proof.members)<>5 OR evidence.authenticated_at<=added.registered_at
+      OR NOT EXISTS (
         SELECT FROM jsonb_array_elements(proof.members) m
+        JOIN inv.node_channels c ON c.tenant_id=p_tenant AND c.node_id=m->>'nodeId'
+        JOIN inv.nodes d USING(tenant_id,node_id)
+        JOIN inv.node_resource_snapshots s USING(tenant_id,node_id)
+        WHERE c.node_id=added.node_id AND c.enabled AND c.version=1 AND c.certificate_sha256=added.certificate
+          AND c.recovery_epoch=w.epoch AND d.recovery_epoch=w.epoch AND s.recovery_epoch=w.epoch
+          AND c.certificate_not_after>clock_timestamp() AND d.status='online' AND s.channel_version=1
+          AND abs(d.clock_skew_seconds)<=5 AND d.heartbeat_at>=evidence.authenticated_at
+          AND d.heartbeat_at BETWEEN clock_timestamp()-interval '15 seconds' AND clock_timestamp()
+          AND s.received_at BETWEEN clock_timestamp()-interval '15 seconds' AND clock_timestamp()
+          AND m->>'operation'=added.grant_id::text AND m->>'closeEvidence'=evidence.floor_sha
+          AND m->>'channelVersion'='1' AND m->>'certificate'=added.certificate)
+   THEN RAISE EXCEPTION 'replacement requires fresh readiness and new restore evidence'; END IF;
+   SELECT jsonb_agg(m) INTO original_members FROM jsonb_array_elements(proof.members) m
+       WHERE m->>'nodeId'<>added.node_id;
+   IF jsonb_array_length(original_members) IS DISTINCT FROM 4 THEN RAISE EXCEPTION 'replacement roster differs'; END IF;
+ END IF;
+ IF proof.used_by IS NOT NULL THEN
+   IF jsonb_array_length(original_members)<>jsonb_array_length(w.receipt->'remaining')
+      OR EXISTS (
+        SELECT FROM jsonb_array_elements(original_members) m
         WHERE NOT EXISTS (SELECT FROM jsonb_array_elements(w.receipt->'remaining') member
                           WHERE member->>'nodeId'=m->>'nodeId')
            OR NOT EXISTS (SELECT FROM inv.node_channels c WHERE c.tenant_id=p_tenant
@@ -135,7 +186,7 @@ BEGIN
    THEN RAISE EXCEPTION 'previously verified survivor membership changed'; END IF;
    RETURN;
  END IF;
- SELECT count(*) INTO n FROM jsonb_array_elements(proof.members) m
+ SELECT count(*) INTO n FROM jsonb_array_elements(original_members) m
  JOIN jsonb_array_elements(w.receipt->'remaining') survivor ON survivor->>'nodeId'=m->>'nodeId'
  JOIN inv.node_channels c ON c.tenant_id=p_tenant AND c.node_id=m->>'nodeId'
  JOIN inv.nodes d USING(tenant_id,node_id)
@@ -144,14 +195,16 @@ BEGIN
     AND cs.channel_version=c.version AND cs.certificate_sha256=c.certificate_sha256
  JOIN sv_transition.operations o ON o.operation=cs.operation AND o.scope=p_tenant::text||'/'||w.epoch::text
  WHERE c.recovery_epoch=w.epoch AND d.recovery_epoch=w.epoch AND s.recovery_epoch=w.epoch
- AND o.phase='complete' AND c.version>(survivor->>'channelVersion')::bigint
+ AND o.phase='complete' AND (c.version>(survivor->>'channelVersion')::bigint
+      OR (added.grant_id IS NOT NULL AND c.version=(survivor->>'channelVersion')::bigint
+          AND convert_from(added.approval,'UTF8')::jsonb->'disposition'->'finalized'->>c.node_id=cs.evidence_digest))
  AND c.enabled AND c.version=(m->>'channelVersion')::bigint AND c.certificate_sha256=m->>'certificate'
  AND c.certificate_not_after>clock_timestamp() AND cs.evidence_digest=m->>'closeEvidence'
  AND d.status='online' AND abs(d.clock_skew_seconds)<=5 AND s.channel_version=c.version
  AND d.heartbeat_at>w.confirmed_at AND s.received_at>w.confirmed_at
  AND d.heartbeat_at BETWEEN clock_timestamp()-interval '15 seconds' AND clock_timestamp()
  AND s.received_at BETWEEN clock_timestamp()-interval '15 seconds' AND clock_timestamp();
- IF n<>jsonb_array_length(proof.members) OR n<3 THEN RAISE EXCEPTION 'survivor closure, fresh channel or heartbeat changed'; END IF;
+ IF n<>jsonb_array_length(original_members) OR n<3 THEN RAISE EXCEPTION 'survivor closure, fresh channel or heartbeat changed'; END IF;
  UPDATE sv_transition.withdrawal_releases SET used_by=approval_id WHERE digest=proof.digest;
 END $$;
 REVOKE ALL ON FUNCTION sv_transition.check_withdrawal_clear(uuid,bigint) FROM PUBLIC;
