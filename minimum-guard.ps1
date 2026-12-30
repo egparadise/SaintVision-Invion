@@ -2,6 +2,11 @@
 function Notify-Minimum($c,[string]$reason){
     $manual='Check both source hosts: sudo python3 -B /opt/idp-cutover/writer_probe.py /etc/idp-cutover/writer.json'
     & eventcreate.exe /T WARNING /ID 913 /L APPLICATION /D "$reason. $manual" | Out-Null
+    try{
+        if((Get-FileHash -LiteralPath $c.owner_alert).Hash -ne $c.owner_alert_hash){throw 'Notifier identity'}
+        & $c.owner_alert $c.generation $reason | Out-Null
+        if($LASTEXITCODE){throw 'Notification delivery'}
+    }catch{Write-Warning 'Independent remote alert unavailable; PC4 heartbeat check required'}
     & msg.exe '*' /TIME:30 "$reason. $manual" | Out-Null
 }
 function Minimum-Read($c){

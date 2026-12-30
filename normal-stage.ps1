@@ -38,7 +38,7 @@ function Open-NormalWrites($site){
         }catch{
             Enter-PublicationFence $site
             if((Test-Path $backup) -and (Get-FileHash $backup).Hash -eq $site.active_config_hash){
-                [IO.File]::Replace($backup,$site.active_config,$null)
+                [IO.File]::Replace($backup,$site.active_config,($site.active_config+'.rejected.'+[guid]::NewGuid().ToString()))
             }
             Write-PublicationEvent $site.journal normal-failed $site.generation
             throw 'Normal configuration failed; target closed, inspect latest target data'

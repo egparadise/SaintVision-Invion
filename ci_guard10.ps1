@@ -50,6 +50,16 @@ foreach($k in 'active_config','normal_candidate','normal_probe','caddy'){$s[$k+'
 try{Open-NormalWrites $s;throw 'Early open'}catch{if($_.Exception.Message -eq 'Early open'){throw}}
 $s.journal="$d\normal-journal"
 @{generation=$s.generation;state='published';utc=[datetime]::UtcNow.AddDays(-2).ToString('o')}|ConvertTo-Json -Compress|Set-Content $s.journal
+$okScript=[IO.File]::ReadAllBytes($s.normal_probe)
+$badScript=[IO.File]::ReadAllText($s.normal_probe).Replace('healthy=$true','healthy=$false')
+[IO.File]::WriteAllText($s.normal_probe,$badScript)
+$s.normal_probe_hash=(Get-FileHash $s.normal_probe).Hash
+try{Open-NormalWrites $s;throw 'Unsafe normal open'}catch{if($_.Exception.Message -eq 'Unsafe normal open'){throw}}
+if((Get-Content $s.journal -Tail 1|ConvertFrom-Json).state -ne 'normal-failed' -or (Get-Service $s.gateway).Status -ne 'Stopped'){throw 'Failed normal transition not fenced'}
+Resume-Publication $s
+if((Get-Service $s.gateway).Status -ne 'Running' -or (Get-FileHash $s.active_config).Hash -ne $s.active_config_hash){throw 'Frozen reopen failed'}
+[IO.File]::WriteAllBytes($s.normal_probe,$okScript)
+$s.normal_probe_hash=(Get-FileHash $s.normal_probe).Hash
 Open-NormalWrites $s
 if((Get-FileHash $s.active_config).Hash -ne $s.normal_candidate_hash){throw 'Normal config not activated'}
 'TIME_GATE_AND_NORMAL_SWITCH_PASS'

@@ -96,17 +96,30 @@ function Send-GuardAlert($site,[string]$reason){
 function Resume-Publication($site){
     $lock=[IO.File]::Open($site.lock,'OpenOrCreate','ReadWrite','None')
     try{
-        $last=Get-Content $site.journal -Tail 1 | ConvertFrom-Json
+        try{$last=Get-Content $site.journal -Tail 1 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop}catch{$last=$null}
         $latched=$site.minimum_latch -and (Test-Path -LiteralPath $site.minimum_latch) -and ([IO.File]::ReadAllText($site.minimum_latch) -ceq $site.generation)
-        if($last.generation -cne $site.generation -or (!$latched -and $last.state -notin 'fencing','guard-fenced','reopening','normal-failed','normal-changing')){throw 'No confirmed conflict fence'}
+        if(!$latched -and ($last.generation -cne $site.generation -or $last.state -notin 'fencing','guard-fenced','reopening','normal-failed','normal-changing')){throw 'No confirmed conflict fence'}
         Enter-PublicationFence $site
         if((Invoke-Witness $site 'watch') -ne 'closed'){throw 'Source closure unverified'}
+        if($last.state -in 'normal-changing','normal-failed'){
+            $backup=$site.active_config+'.freeze.'+$site.generation
+            if((Get-FileHash $site.active_config).Hash -ne $site.active_config_hash){
+                if((Get-FileHash $backup).Hash -ne $site.active_config_hash){throw 'Approved freeze copy missing'}
+                $saved=$site.active_config+'.interrupted.'+[guid]::NewGuid().ToString()
+                [IO.File]::Replace($backup,$site.active_config,$saved)
+            }
+        }
         if((Get-FileHash -LiteralPath $site.recovery_probe).Hash -ne $site.recovery_probe_hash){throw 'Recovery audit verifier hash'}
         $nonce=[guid]::NewGuid().ToString()
         $e=& $site.recovery_probe $site.generation $nonce | ConvertFrom-Json
         if($LASTEXITCODE -ne 0 -or $e.generation -cne $site.generation -or $e.nonce -cne $nonce){throw 'Recovery audit unavailable'}
         foreach($k in 'completeSincePublication','allThreeAccountLedgersUnchanged','freezeConfigurationVerified','ownerApproved'){
             if($e.$k -isnot [bool] -or !$e.$k){throw 'Owner data decision required'}
+        }
+        if($last.state -in 'normal-changing','normal-failed'){
+            foreach($path in @($backup,($site.active_config+'.next.'+$site.generation))){
+                if(Test-Path -LiteralPath $path){[IO.File]::Move($path,($path+'.reviewed.'+[guid]::NewGuid().ToString()))}
+            }
         }
         Write-PublicationEvent $site.journal 'reopening' $site.generation
         try{

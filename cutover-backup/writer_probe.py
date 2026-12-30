@@ -44,9 +44,9 @@ def inspect_host(c):
         def match():
             template='{{json .State.Pid}}\n{{json .State.Running}}\n{{json .Config.Image}}\n{{json .Image}}\n{{json .Mounts}}\n{{json .NetworkSettings.Ports}}'
             pid,running,ref,img,mounts,ports=map(json.loads,run("docker","inspect","-f",template,cid).splitlines())
-            return running and (listening(pid) or img in c["images"] or ref in c["images"] or repository(ref) in {repository(s) for s in c["images"]} or
+            return running and (img in c["images"] or ref in c["images"] or repository(ref) in {repository(s) for s in c["images"]} or
                 any(m.get("Name") in c["volumes"] or any(overlap(m["Source"],r) for r in roots) for m in mounts if m.get("Source")) or
-                any(int(b["HostPort"]) in c["ports"] for binds in (ports or {}).values() for b in binds or []))
+                any(int(b["HostPort"]) in c["ports"] for binds in (ports or {}).values() for b in binds or []) or listening(pid))
         if consider(match):return "active"
     for proc in Path("/proc").iterdir():
         if not proc.name.isdigit():continue
@@ -65,5 +65,7 @@ def inspect_host(c):
 if __name__=="__main__":
     try:
         cfg=json.loads(Path(sys.argv[1]).read_text())
-        print(json.dumps(dict(machine=cfg["machine"],writer=inspect_host(cfg))))
+        machine=Path("/etc/machine-id").read_text().strip()
+        if cfg["machine"]!=machine:raise ValueError()
+        print(json.dumps(dict(machine=machine,writer=inspect_host(cfg))))
     except Exception:sys.exit("WRITER_PROBE_UNAVAILABLE")

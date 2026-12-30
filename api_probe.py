@@ -1,5 +1,5 @@
 """Readiness, negative control and a protected GET; print only the transaction receipt."""
-import hashlib,json,ssl,subprocess,sys
+import hashlib,json,os,ssl,stat,subprocess,sys
 from pathlib import Path
 from urllib import error,request,parse
 
@@ -21,7 +21,20 @@ def probe(c,side):
     except error.HTTPError as e:
         if e.code not in (401,403):raise ValueError()
     else:raise ValueError()
-    token=subprocess.check_output(c["approved_token_command"],stderr=subprocess.DEVNULL,timeout=4).decode().strip()
+    if "token_provider" in c:
+        provider=c["token_provider"]
+        endpoint=provider["token_url"]
+        if origin(endpoint)!=origin(provider["issuer"]) or origin(endpoint)[0]!="https" or endpoint!=provider["issuer"].rstrip("/")+"/protocol/openid-connect/token":raise ValueError()
+        if os.name!="posix":raise ValueError()
+        with os.fdopen(os.open(provider["secret_file"],os.O_RDONLY|os.O_NOFOLLOW),"rb") as secret:
+            meta=os.fstat(secret.fileno())
+            if not stat.S_ISREG(meta.st_mode) or meta.st_uid!=os.geteuid() or meta.st_mode&0o077 or meta.st_nlink!=1:raise ValueError()
+            value=secret.read(16385)
+            if not value or len(value)>16384:raise ValueError()
+        data=parse.urlencode(dict(grant_type="client_credentials",client_id=provider["client_id"],client_secret=value.decode().strip())).encode()
+        with client.open(request.Request(endpoint,data=data),timeout=4) as r:token=json.load(r)["access_token"]
+    else:
+        token=subprocess.check_output(c["approved_token_command"],stderr=subprocess.DEVNULL,timeout=4).decode().strip()
     if not token or any(x.isspace() for x in token):raise ValueError()
     with client.open(request.Request(c["protected"],headers={"Authorization":"Bearer "+token}),timeout=4) as r:
         if r.status!=200:raise ValueError()
