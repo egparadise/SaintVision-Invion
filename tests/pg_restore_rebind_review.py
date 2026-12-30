@@ -222,14 +222,17 @@ def test_a_failure_at_each_stage_rolls_everything_back(restored, monkeypatch, po
 
 @pytest.mark.parametrize("later", ["migration table", "monthly partition"])
 def test_a_source_that_gained_tables_after_installation_can_still_be_rebound(source, later):
-    copy = fresh(A, closed=False)
+    copy = fresh(A)
     restore(copy, dump(source))
+    rebind(copy)  # An installed database in its own right.
     if later == "monthly partition":
         parent = run(copy, "SELECT inhparent::regclass::text FROM pg_inherits i JOIN pg_class c ON c.oid=inhparent "
                            "WHERE c.relkind='p' LIMIT 1")[0][0]
         run(copy, f"CREATE TABLE review_partition PARTITION OF {parent} FOR VALUES FROM ('2031-01-01') TO ('2031-02-01')")
     else:
         run(copy, "CREATE TABLE inv.review_later(id int)")
+    from recovery_drill import _definer_verdict
+    print("definer verdict of the live source:", _definer_verdict(copy, "transition", OPERATOR)["status"])
     target = fresh(A)
     restore(target, dump(copy))
     rebind(target)
@@ -268,6 +271,7 @@ def test_the_rehearsal_leaves_no_roles_behind(source):
     report = drill.rehearse(args)
     print({k: report.get(k) for k in ("restoreExitCode", "transitionRebound", "transitionRebindError",
                                       "definerFunctionsSafe", "serviceResumed", "integrityVerified")})
+    print("roles left by one rehearsal:", sorted(scoped(A) - before))
     assert report["transitionRebound"] is True
     assert report["integrityVerified"] is True
     assert scoped(A) == before

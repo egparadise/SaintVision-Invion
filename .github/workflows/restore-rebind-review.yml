@@ -34,7 +34,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/pg16"
           for t in pg_dump pg_restore; do
-            printf '#!/bin/sh\nexec docker run --rm -i --network host postgres:16 %s "$@"\n' "$t" > "$RUNNER_TEMP/pg16/$t"
+            printf '#!/bin/sh\nexec docker run --rm -i -e PGPASSWORD --network host postgres:16 %s "$@"\n' "$t" > "$RUNNER_TEMP/pg16/$t"
             chmod +x "$RUNNER_TEMP/pg16/$t"
           done
           echo "$RUNNER_TEMP/pg16" >> "$GITHUB_PATH"
