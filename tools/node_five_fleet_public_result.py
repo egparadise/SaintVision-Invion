@@ -3,6 +3,7 @@ import argparse
 import json
 from pathlib import Path
 import re
+import subprocess
 
 STAGES = ("three-transition", "three-renew", "add-pc1", "four-renew", "add-pc5", "five-renew",
           "five-rerenew", "reject-old-certificates")
@@ -31,12 +32,36 @@ def export(raw, revision):
                  busyRefusalObserved=busy.get("renewalRefusalExit") == 1))
 
 
+def failure_location(raw, work, product):
+    failure = raw.get("failure") or {}
+    command = failure.get("command")
+    if command not in {*STAGES,"cpu-start","cpu-verify","cpu-busy-start","cpu-busy-resolve","five-rerenew-preflight"}:
+        return None
+    logs = sorted((work/"commands"/command).glob("*/stderr.txt"))
+    if not logs:
+        return None
+    # Only line coordinates from tracked product files are exportable. Exclude
+    # message strings, source lines, local paths and generated fixture data.
+    paths = subprocess.check_output(["git","-c","safe.directory="+str(product),"-C",product,
+                                     "ls-files","*.py"],text=True).splitlines()
+    names = {str(product/path):path for path in paths}
+    frames = []
+    for entry in logs[-1].read_text(encoding="utf-8",errors="replace").splitlines():
+        match = re.fullmatch(r'  File "([^"]+)", line ([0-9]+), in [^\r\n]+',entry)
+        if match and match[1] in names:
+            frames.append({"source":names[match[1]],"line":int(match[2])})
+    return {"command":command,"frames":frames[-6:]}
+
+
 if __name__ == "__main__":
     args = argparse.ArgumentParser()
-    for name in ("private", "revision", "summary", "stages", "cpu"):
+    for name in ("private", "revision", "summary", "stages", "cpu", "work", "product"):
         args.add_argument(name, type=Path)
     files = args.parse_args()
-    values = export(json.loads(files.private.read_bytes()), files.revision.read_text().strip())
+    raw = json.loads(files.private.read_bytes())
+    values = export(raw, files.revision.read_text().strip())
+    if raw["status"] == "FAIL":
+        values[0]["failureLocation"] = failure_location(raw, files.work, files.product)
     for path, result in zip((files.summary, files.stages, files.cpu), values, strict=True):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")

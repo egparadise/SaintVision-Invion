@@ -118,8 +118,9 @@ jobs:
       - name: Export public stage outcomes
         if: always()
         run: |
-          python tools/node_five_fleet_public_result.py "$RUNNER_TEMP/private-fleet-result.json" tools/node_five_fleet_product.sha \
-            "$RUNNER_TEMP/five-fleet-result.json" "$RUNNER_TEMP/work/public-results/stage-summary.json" "$RUNNER_TEMP/work/public-results/cpu-result.json"
+          sudo "$(command -v python)" tools/node_five_fleet_public_result.py "$RUNNER_TEMP/private-fleet-result.json" tools/node_five_fleet_product.sha \
+            "$RUNNER_TEMP/five-fleet-result.json" "$RUNNER_TEMP/work/public-results/stage-summary.json" "$RUNNER_TEMP/work/public-results/cpu-result.json" \
+            "/var/lib/sv-five-fleet-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}/work" "/var/lib/sv-five-fleet-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}/product"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
