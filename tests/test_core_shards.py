@@ -1,5 +1,8 @@
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 import xml.etree.ElementTree as ET
 
 import pytest
@@ -58,3 +61,19 @@ def test_exact_collection_join(tmp_path, mutation):
     combine(tmp_path, tmp_path)
     cases = ET.parse(tmp_path / "core-tests.xml").findall(".//testcase")
     assert [(c.get("classname"), c.get("name")) for c in cases] == list(map(identity, ids))
+
+
+@pytest.mark.parametrize("value, stable", [("'fixed'", True), ("str(uuid4())", False),
+                                           ("pytest.param(str(uuid4()), id='other')", True), ("*{'a', 'b', 'c', 'd', 'e', 'f'}", False)])
+def test_a_name_that_changes_stops_the_collection(tmp_path, value, stable):
+    (tmp_path / "dist").mkdir()
+    (tmp_path / "test_sample.py").write_text(
+        f"import pytest\nfrom uuid import uuid4\n@pytest.mark.parametrize('v', [{value}])\ndef test_one(v): pass\n")
+    (tmp_path / "pytest.ini").write_text("[pytest]\n")
+    env = {**os.environ, "PYTHONPATH": str(Path.cwd()), "PYTHONHASHSEED": "7"}
+    done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "tools.core_shards", "--core-shard=0"],
+                          cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)
+    assert (done.returncode == 0) is stable, done.stdout + done.stderr
+    assert (tmp_path / "dist/collection.json").is_file() is stable
+    said = "the order" if value.startswith("*") else "test_sample.py::test_one"
+    assert stable or "give the parameter a fixed id: " + said in done.stdout + done.stderr

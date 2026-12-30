@@ -428,11 +428,11 @@ def test_lost_first_response_restart_cancel_and_revocation_never_regrant(gateway
 @pytest.mark.parametrize(
     "field,value",
     [
-        ("commandId", str(uuid4())),
+        pytest.param("commandId", str(uuid4()), id="commandId-other"),
         ("actionDigest", "b" * 64),
         ("policyVersion", "changed"),
-        ("recoveryEpoch", str(uuid4())),
-        ("approvalId", new_id("apr")),
+        pytest.param("recoveryEpoch", str(uuid4()), id="recoveryEpoch-other"),
+        pytest.param("approvalId", new_id("apr"), id="approvalId-other"),
     ],
 )
 def test_forged_outbox_content_has_no_execution_effect(gateway, field, value):

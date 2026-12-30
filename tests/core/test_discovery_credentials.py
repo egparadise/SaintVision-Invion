@@ -40,7 +40,7 @@ def _grant(**changes):
 @pytest.mark.parametrize(
     ("changes", "tenant", "installation", "now", "reason"),
     [
-        ({}, str(uuid.uuid4()), INSTALLATION, NOW, "tenant_mismatch"),
+        pytest.param({}, str(uuid.uuid4()), INSTALLATION, NOW, "tenant_mismatch", id="tenant_mismatch"),
         ({}, str(TENANT), "other-installation", NOW, "installation_mismatch"),
         ({"expires_at": NOW}, str(TENANT), INSTALLATION, NOW, "expired"),
         ({"revoked_at": NOW}, str(TENANT), INSTALLATION, NOW, "revoked"),
