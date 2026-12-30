@@ -1180,6 +1180,7 @@ type WorkspaceStartReadiness struct {
     CanPrepare bool `json:"canPrepare"`
     Scope string `json:"scope"`
     BlockedBy []string `json:"blockedBy"`
+    OperatorCommand *string `json:"operatorCommand,omitempty"`
     RequiredApprovals int64 `json:"requiredApprovals"`
     ObjectiveRequired bool `json:"objectiveRequired"`
     Profile WorkspaceStartProfile `json:"profile"`

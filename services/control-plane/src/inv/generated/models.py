@@ -1616,6 +1616,10 @@ class WorkspaceStartReadiness(BaseModel):
     )
     scope: Literal['prepare-request-only-not-execution-approval']
     blockedBy: list[BlockedByEnum]
+    operatorCommand: Literal['provision_project_execution'] | None = Field(
+        None,
+        description='Present when an operator must first assign the Node or set the result storage with this command.',
+    )
     requiredApprovals: Literal[2]
     objectiveRequired: bool = Field(
         ..., description='start/prepare needs an objective, which the business Workload stores.'

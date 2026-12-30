@@ -5362,6 +5362,11 @@
             ]
           }
         },
+        "operatorCommand": {
+          "type": "string",
+          "const": "provision_project_execution",
+          "description": "Present when an operator must first assign the Node or set the result storage with this command."
+        },
         "requiredApprovals": {
           "type": "integer",
           "const": 2

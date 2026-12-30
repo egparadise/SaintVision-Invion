@@ -340,6 +340,8 @@ class WorkspaceStart:
             },
             "observedAt": row["now"].isoformat(),
         }
+        if {"node_not_in_project", "result_storage_unavailable"} & set(blocked):
+            result["operatorCommand"] = "provision_project_execution"
         validate_contract("WorkspaceStartReadiness", result)
         return result
 
