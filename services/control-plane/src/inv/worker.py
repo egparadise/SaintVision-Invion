@@ -108,6 +108,24 @@ def _output_provider(config):
     return remote or local
 
 
+def _registry_policy():
+    """The operator's model policy, from the document the API reads and by its parser.
+
+    An absent policy stays absent, so a registered model is still refused. A policy
+    that is present but invalid stops the worker, as it stops the API.
+    """
+
+    api_config_path = os.environ.get("INV_API_CONFIG")
+    if not api_config_path:
+        return None
+    settings = strict_object(trusted_file(api_config_path))
+    if "modelRegistryPolicy" not in settings:
+        return None
+    from .model_registry_config import configured_registry_policy
+
+    return configured_registry_policy(settings["modelRegistryPolicy"])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--once", action="store_true")
@@ -118,6 +136,7 @@ def main():
         db = Database(
             os.environ["INV_RUNTIME_DSN"],
             recovery_epoch=os.environ["INV_RECOVERY_EPOCH"],
+            registry_binding_policy=_registry_policy(),
         )
         delivery = NodeDelivery(db, NodeTLSClient(**config["tls"]))
         output_provider = _output_provider(config)
