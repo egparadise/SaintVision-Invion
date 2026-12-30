@@ -751,7 +751,7 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleCancelRun = async (runId: string, _reason: string) => {
+  const handleCancelRun = async (runId: string) => {
     const currentSession = sessionRef.current;
     const currentScope = scopeRef.current;
     try {

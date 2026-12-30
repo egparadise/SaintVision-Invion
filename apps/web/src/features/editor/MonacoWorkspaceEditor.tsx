@@ -1,13 +1,20 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { EditorFile, GitCommitRecord, FileDiffResult, WorkspaceEditView, TerminalSessionState } from '@/contracts/types';
 import { Button } from '@/shared/ui/Button';
-import { apiClient } from '@/shared/api/client';
 import { saveWorkspaceEditView } from '@/shared/api/workspaceEditObservation';
 import { computeSha256, computeDiff } from './diffEngine';
 import { SessionRecoveryManager, CommandLogEntry } from './sessionRecovery';
 import { DiffViewer } from './DiffViewer';
 import { ConflictResolutionModal } from './ConflictResolutionModal';
 import { GitCommitModal } from './GitCommitModal';
+import {
+  applyWorkspaceGit,
+  fetchWorkspaceGit,
+  proposeWorkspaceGit,
+  reconcileWorkspaceGit,
+  voteWorkspaceGit,
+} from '@/shared/api/workspaceGit';
+import type { RemoteGitView } from '../../../../../packages/contracts-ts/src';
 
 const INITIAL_FILES: EditorFile[] = [
   {
@@ -156,6 +163,10 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
       treeHash: 'e9b2c1d3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9',
     },
   ]);
+  const [gitOperation, setGitOperation] = useState<RemoteGitView | null>(null);
+  const [gitNotice, setGitNotice] = useState<string | null>(null);
+  const [gitError, setGitError] = useState<string | null>(null);
+  const [isGitBusy, setIsGitBusy] = useState(false);
 
   // Terminal & Session Recovery states
   const [sessionManager] = useState<SessionRecoveryManager>(() => new SessionRecoveryManager(workspaceId));
@@ -357,6 +368,42 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
       checkpointHash: result.checkpointHash,
       duplicateExecutions: sessionManager.getState().duplicateExecutions,
     });
+  };
+
+  const handleGitAction = async (
+    action: () => Promise<RemoteGitView>,
+    message: string,
+  ) => {
+    setIsGitBusy(true);
+    setGitError(null);
+    try {
+      const result = await action();
+      setGitOperation(result);
+      setGitNotice(message);
+    } catch (error: any) {
+      setGitError(error?.problem?.detail || error?.message || 'Git 작업 상태를 변경하지 못했습니다.');
+    } finally {
+      setIsGitBusy(false);
+    }
+  };
+
+  const handleProposeGit = async (newCommit: GitCommitRecord, alias: string) => {
+    setGitError(null);
+    if (!projectId || !runId || !checkoutId || revision < 1 || !serverSha256) {
+      throw new Error('서버 checkout의 project·Run·checkout·revision·SHA-256을 확인하지 못했습니다.');
+    }
+    if (files.some((file) => file.isDirty)) {
+      throw new Error('모든 변경을 서버 checkout에 저장한 뒤 Git 제안을 등록해 주세요.');
+    }
+    const operation = await proposeWorkspaceGit({
+      projectId, runId, checkoutId, alias, commit: newCommit.commitId,
+      expectedRevision: revision, expectedSha256: serverSha256,
+    });
+    setCommits((previous) => [newCommit, ...previous]);
+    setFiles((previous) => previous.map((file) => ({ ...file, isDirty: false })));
+    setGitOperation(operation);
+    setGitNotice(`Git 제안 ${operation.operationId}이 등록됐습니다. 두 사람의 승인 전에는 원격에 적용되지 않습니다.`);
+    setShowCommitModal(false);
   };
 
   const activeDiff = computeDiff(activeFile.path, baseContents[activeFile.path] || '', activeFile.content);
@@ -918,6 +965,49 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
         </div>
       </div>
 
+      {(gitOperation || gitNotice || gitError) && (
+        <section data-testid="workspace-git-operation" aria-label="원격 Git 작업 상태">
+          {gitError && <p role="alert" data-testid="workspace-git-error">{gitError}</p>}
+          {gitNotice && <p role="status">{gitNotice}</p>}
+          {gitOperation && (
+            <div>
+              <span>Operation: <code>{gitOperation.operationId}</code></span>
+              <span data-testid="workspace-git-phase"> · 상태: {gitOperation.phase}</span>
+              <span> · 승인 {gitOperation.votes.filter((vote) => vote.decision === 'approve').length}/{gitOperation.requiredApprovals}</span>
+              <div>
+                <Button size="sm" disabled={isGitBusy} onClick={() => handleGitAction(
+                  () => fetchWorkspaceGit(projectId, gitOperation.operationId), '서버 Git 상태를 다시 확인했습니다.',
+                )}>Git 상태 다시 확인</Button>
+                {gitOperation.phase === 'pending' && (
+                  <>
+                    <Button size="sm" disabled={isGitBusy} onClick={() => handleGitAction(
+                      () => voteWorkspaceGit(projectId, gitOperation.operationId, gitOperation.contentDigest, 'approve'),
+                      'Git 승인 투표를 기록했습니다. 두 사람의 승인과 요청자의 apply가 필요합니다.',
+                    )}>승인자 전용 Git 승인</Button>
+                    <Button size="sm" variant="secondary" disabled={isGitBusy} onClick={() => handleGitAction(
+                      () => voteWorkspaceGit(projectId, gitOperation.operationId, gitOperation.contentDigest, 'reject'),
+                      'Git 거절 투표를 기록했습니다.',
+                    )}>승인자 전용 Git 거절</Button>
+                    {gitOperation.votes.filter((vote) => vote.decision === 'approve').length >= gitOperation.requiredApprovals && (
+                      <Button size="sm" variant="primary" disabled={isGitBusy} onClick={() => handleGitAction(
+                        () => applyWorkspaceGit(projectId, gitOperation.operationId),
+                        '승인된 Git apply가 접수됐습니다. 원격 결과는 reconcile로 확인합니다.',
+                      )}>요청자 전용 Git apply</Button>
+                    )}
+                  </>
+                )}
+                {gitOperation.phase === 'dispatched' && (
+                  <Button size="sm" variant="primary" disabled={isGitBusy} onClick={() => handleGitAction(
+                    () => reconcileWorkspaceGit(projectId, gitOperation.operationId),
+                    '원격 Git 결과를 확인했습니다.',
+                  )}>원격 Git 결과 확인</Button>
+                )}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
       {/* Concurrency Conflict Modal (412 Precondition Failed) */}
       {showConflictModal && conflictDiff && (
         <ConflictResolutionModal
@@ -935,30 +1025,7 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
         <GitCommitModal
           files={files}
           parentCommit={commits[0] || null}
-          onCommit={async (newCommit) => {
-            setCommits([newCommit, ...commits]);
-            // Clear dirty flags for committed files
-            setFiles((prev) =>
-              prev.map((f) =>
-                newCommit.stagedFiles.includes(f.path) ? { ...f, isDirty: false } : f
-              )
-            );
-            if (projectId && projectId.trim()) {
-              try {
-                await apiClient(`/v1/projects/${projectId.trim()}/runs`, {
-                  method: 'POST',
-                  body: JSON.stringify({
-                    objective: `Git Commit [${newCommit.commitId.slice(0, 7)}]: ${newCommit.message}`,
-                    stagedFiles: newCommit.stagedFiles,
-                    treeHash: newCommit.treeHash,
-                  }),
-                });
-              } catch (err) {
-                console.warn('Backend run trigger fallback on Git commit:', err);
-              }
-            }
-            setShowCommitModal(false);
-          }}
+          onCommit={handleProposeGit}
           onCancel={() => setShowCommitModal(false)}
         />
       )}

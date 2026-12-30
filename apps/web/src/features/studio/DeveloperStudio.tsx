@@ -37,6 +37,11 @@ import type {
   WorkspaceStartReadiness,
   WorkspaceStartView,
 } from '../../../../../packages/contracts-ts/src';
+import {
+  createWorkspaceResumeOperation,
+  submitWorkspaceResume,
+  type WorkspaceResumeOperation,
+} from '@/shared/api/workspaceResume';
 
 export interface DeveloperStudioProps {
   project: ProjectItem;
@@ -131,6 +136,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
   const [isEnqueueingStart, setIsEnqueueingStart] = useState(false);
   const startOperationRef = useRef<WorkspaceStartOperation | null>(null);
   const startOperationInputRef = useRef<string | null>(null);
+  const resumeOperationRef = useRef<WorkspaceResumeOperation | null>(null);
   const [isExecuting, setIsExecuting] = useState(false);
   const [dispatchError, setDispatchError] = useState<string | null>(null);
   const [isDownloadingArtifact, setIsDownloadingArtifact] = useState(false);
@@ -163,7 +169,6 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
   ]);
   const [autoScroll, setAutoScroll] = useState(true);
   const [showCancelModal, setShowCancelModal] = useState(false);
-  const [cancelReason, setCancelReason] = useState('user_requested');
   const [isCancelling, setIsCancelling] = useState(false);
   const [receiptModalOpen, setReceiptModalOpen] = useState(false);
   const [selectedReceipt, setSelectedReceipt] = useState<NodeStopReceiptView | null>(null);
@@ -805,23 +810,33 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
     }
   };
 
-  // Prepare Resume (ADR-044)
   const handlePrepareResume = async () => {
-    if (!activeRunId) return;
-    const idempotencyKey = `idmp_resume_prep_${activeRunId}`;
+    if (!activeRunId || !currentRun || currentRun.id !== activeRunId ||
+        !Number.isSafeInteger(currentRun.version) || !Number.isSafeInteger(currentRun.attempt) ||
+        (currentRun.attempt ?? 0) < 1) {
+      setStudioActionNotice({ type: 'error', message: '재개할 Run·version·복원 attempt를 확인하지 못했습니다.' });
+      return;
+    }
+    setIsExecuting(true);
     try {
-      // Canonical kernel endpoint: /v1/projects/{project}/runs/{runId}/resume/prepare
-      await apiClient(`/v1/projects/${selectedProjectId}/runs/${activeRunId}/resume/prepare`, {
-        method: 'POST',
-        idempotencyKey,
-      });
-      setLogs((prev) => [
-        ...prev,
-        { timestamp: new Date().toLocaleTimeString(), level: 'SUCCESS', message: `[Resume Prepared] ADR-044 Frozen Input Hash locked. Approval step created (Attempt bound: 1..3).` },
-      ]);
+      const input = {
+        projectId: selectedProjectId, runId: activeRunId,
+        runVersion: currentRun.version!, sourceAttempt: currentRun.attempt!,
+      };
+      if (resumeOperationRef.current?.runId !== input.runId ||
+          resumeOperationRef.current?.runVersion !== input.runVersion ||
+          resumeOperationRef.current?.sourceAttempt !== input.sourceAttempt) {
+        resumeOperationRef.current = await createWorkspaceResumeOperation(input);
+      }
+      const prepared = await submitWorkspaceResume(resumeOperationRef.current);
+      setLiveRun(observedRun(prepared.run));
+      setLogs((previous) => [...previous, {
+        timestamp: new Date().toLocaleTimeString(), level: 'SUCCESS',
+        message: `[Resume Prepared] restore·checkout·prepare 완료. 승인 ${prepared.approval.approvalId}.`,
+      }]);
       setStudioActionNotice({
         type: 'status',
-        message: 'ADR-044 Frozen Input Hash 고정 및 복구 단계가 준비되었습니다.',
+        message: '복원 입력이 고정되어 승인 요청이 만들어졌습니다. 두 사람의 승인과 resume/enqueue가 남아 있습니다.',
       });
       onRefreshRuns?.();
     } catch (err: any) {
@@ -829,6 +844,8 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
         type: 'error',
         message: `재개 준비 실패: ${err.problem?.detail || err.message || '서버 오류'}`,
       });
+    } finally {
+      setIsExecuting(false);
     }
   };
 
@@ -2022,6 +2039,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                 <Button
                   variant="secondary"
                   onClick={handlePrepareResume}
+                  disabled={isExecuting}
                   title="실패 또는 취소된 작업의 재개를 준비합니다"
                 >
                   🔄 복구 Step 준비
@@ -2794,30 +2812,11 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
               ⏹️ 실행 취소 확인
             </h3>
             <p style={{ fontSize: '0.875rem', color: 'var(--color-text-secondary)', marginBottom: '16px' }}>
-              Run <code>{activeRunId}</code>에 취소 명령을 즉시 발행합니다. Outbox 큐를 통해 분산 노드에 안전하게 전송되며 Lease 자원이 회수됩니다.
+              Run <code>{activeRunId}</code>의 취소를 요청합니다. 실제 장비 정지와 Lease 회수는 실행 결과에서 확인합니다.
             </p>
-
-            <label style={{ display: 'block', fontSize: '0.8125rem', color: 'var(--color-text-muted)', marginBottom: '4px' }}>
-              취소 사유 선택:
-            </label>
-            <select
-              value={cancelReason}
-              onChange={(e) => setCancelReason(e.target.value)}
-              style={{
-                width: '100%',
-                padding: '8px 12px',
-                borderRadius: 'var(--radius-md)',
-                border: '1px solid var(--color-border-strong)',
-                backgroundColor: 'var(--color-bg-subtle)',
-                color: 'var(--color-text-primary)',
-                marginBottom: '20px',
-              }}
-            >
-              <option value="user_requested">사용자 직접 중단 (User Requested)</option>
-              <option value="resource_constraint">자원 부족 또는 성능 저하 우려</option>
-              <option value="parameter_error">코드/하이퍼파라미터 설정 오류</option>
-              <option value="emergency_stop">긴급 안전 중단 (Security Incident)</option>
-            </select>
+            <p style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', marginBottom: '20px' }}>
+              서버는 취소 사유를 받지 않으며 현재 Run version과 멱등 키로 요청을 고정합니다.
+            </p>
 
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
               <Button variant="secondary" onClick={() => setShowCancelModal(false)} disabled={isCancelling}>

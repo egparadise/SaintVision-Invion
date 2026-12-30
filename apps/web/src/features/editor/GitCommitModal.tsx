@@ -67,7 +67,7 @@ export function getGitStageStateConfig(state: string): GitStageStateConfigItem {
 interface GitCommitModalProps {
   files: Array<{ path: string; content: string; isDirty?: boolean }>;
   parentCommit: GitCommitRecord | null;
-  onCommit: (commit: GitCommitRecord) => void;
+  onCommit: (commit: GitCommitRecord, alias: string) => Promise<void>;
   onCancel: () => void;
 }
 
@@ -82,6 +82,9 @@ export const GitCommitModal: React.FC<GitCommitModalProps> = ({
   );
   const [commitMessage, setCommitMessage] = useState('');
   const [author, setAuthor] = useState('Gemini Developer <gemini@saintvision.internal>');
+  const [alias, setAlias] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const { containerRef, handleKeyDown } = useModalA11y({
     isOpen: true,
@@ -102,15 +105,13 @@ export const GitCommitModal: React.FC<GitCommitModalProps> = ({
     setStagedFiles([]);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!commitMessage.trim() || stagedFiles.length === 0) return;
-
+    if (!commitMessage.trim() || stagedFiles.length === 0 || !alias.trim()) return;
     const fileMap: Record<string, string> = {};
     files.forEach((f) => {
       fileMap[f.path] = f.content;
     });
-
     const newCommit = createGitCommit({
       author,
       message: commitMessage.trim(),
@@ -118,8 +119,15 @@ export const GitCommitModal: React.FC<GitCommitModalProps> = ({
       stagedFiles,
       fileContents: fileMap,
     });
-
-    onCommit(newCommit);
+    setIsSubmitting(true);
+    setError(null);
+    try {
+      await onCommit(newCommit, alias.trim());
+    } catch (reason: any) {
+      setError(reason?.problem?.detail || reason?.message || 'Git 제안을 서버에 등록하지 못했습니다.');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -182,6 +190,18 @@ export const GitCommitModal: React.FC<GitCommitModalProps> = ({
 
         {/* Form Body */}
         <form onSubmit={handleSubmit} style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          <div>
+            <label htmlFor="git-remote-alias">
+              서버에 등록된 원격 저장소 alias *
+            </label>
+            <input
+              id="git-remote-alias"
+              data-testid="git-remote-alias-input"
+              required
+              value={alias}
+              onChange={(event) => setAlias(event.target.value)}
+            />
+          </div>
           {/* Author */}
           <div>
             <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: '6px' }}>
@@ -305,6 +325,7 @@ export const GitCommitModal: React.FC<GitCommitModalProps> = ({
             </div>
           </div>
 
+          {error && <p role="alert" data-testid="git-commit-error">{error}</p>}
           {/* Footer Actions */}
           <div
             style={{
@@ -316,16 +337,16 @@ export const GitCommitModal: React.FC<GitCommitModalProps> = ({
               paddingTop: '16px',
             }}
           >
-            <Button type="button" variant="secondary" onClick={onCancel}>
+            <Button type="button" variant="secondary" onClick={onCancel} disabled={isSubmitting}>
               Cancel
             </Button>
             <Button
               type="submit"
               variant="primary"
               data-testid="commit-submit-btn"
-              disabled={stagedFiles.length === 0 || !commitMessage.trim()}
+              disabled={isSubmitting || stagedFiles.length === 0 || !commitMessage.trim() || !alias.trim()}
             >
-              Commit & Sign ({stagedFiles.length})
+              {isSubmitting ? '서버 Git 제안 등록 중…' : `서버 Git 제안 등록 (${stagedFiles.length})`}
             </Button>
           </div>
         </form>
