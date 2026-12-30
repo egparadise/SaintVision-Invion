@@ -112,21 +112,15 @@ def main(repo, binary, package):
                 time.sleep(0.1)
             raise RuntimeError("node listener did not start")
         original = start()
-        try:
-            entry, _ = layout.inspect_projection(original)
-        except ValueError as error:
-            # Only this synthetic container may emit the original CLI diagnostic.
-            trace = error.__traceback__
-            while trace is not None:
-                frame = trace.tb_frame
-                if frame.f_code is layout.inspect_projection.__code__ and "process" in frame.f_locals:
-                    failed = frame.f_locals["process"]
-                    diagnostic = subprocess.run(failed.args, capture_output=True, timeout=10,
-                                                env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent"})
-                    print("synthetic inspect:", diagnostic.returncode, diagnostic.stderr.decode()[:500], flush=True)
-                    break
-                trace = trace.tb_next
-            raise
+        entry, _ = layout.inspect_projection(original)
+        for _ in range(64):
+            sample, _ = layout.inspect_projection(original)
+            if sample != entry:
+                changes = sorted(key for key in entry if sample[key] != entry[key])
+                mounts_reordered = (changes == ["Mounts"] and
+                                    sorted(sample["Mounts"], key=lambda item: item["Destination"]) ==
+                                    sorted(entry["Mounts"], key=lambda item: item["Destination"]))
+                raise AssertionError(f"healthy container projection changed: {changes}, mounts reordered={mounts_reordered}")
         spec = dict(image=entry["Image"], config=entry["Config"], host=entry["HostConfig"],
                     mounts=sorted(entry["Mounts"], key=lambda item: item["Destination"]))
         common = dict(node=node, tenant=tenant, epoch=epoch, generation=1, expires=end,
@@ -149,29 +143,8 @@ def main(repo, binary, package):
             write(root / "fixed-host.json", signed, 0o600)
             write(root / "fixed-host.sig", operator.sign(host.PURPOSE.encode() + b"\0" + signed), 0o600)
         def observe(case, accept):
-            # Preserve the packaged command's own exit and stdout. Record the first
-            # redacted verifier rejection in this synthetic run for CI diagnosis.
-            wrapper = """
-import os, runpy, sys
-args = sys.argv[1:]
-sys.path.insert(0, os.path.dirname(args[0]))
-sys.argv = args
-errors = []
-def trace(frame, event, arg):
-    if event == "exception" and frame.f_code.co_name in {"require", "verify_floor", "observe"}:
-        error = arg[1]
-        errors.append(f"{frame.f_code.co_name}:{frame.f_lineno}: {error}")
-    return trace
-sys.settrace(trace)
-try:
-    runpy.run_path(args[0], run_name="__main__")
-except SystemExit:
-    if errors:
-        print(errors[0], file=sys.stderr)
-    raise
-"""
             nonce = secrets.token_hex(32)
-            result = subprocess.run([sys.executable, "-B", "-c", wrapper, str(cli), "observe-floor", "--worker-root",
+            result = subprocess.run([sys.executable, "-B", str(cli), "observe-floor", "--worker-root",
                                      str(root), "--nonce", nonce], capture_output=True, timeout=30)
             if accept:
                 if result.returncode:
