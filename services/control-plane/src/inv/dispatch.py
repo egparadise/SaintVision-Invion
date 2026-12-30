@@ -136,7 +136,7 @@ class DeliveryQueue:
             run = conn.execute(
                 """SELECT r.*,q.command_id AS selected_command_id FROM inv.runs r JOIN inv.execution_deliveries q
                 ON (r.tenant_id,r.run_id)=(q.tenant_id,q.run_id)
-                WHERE q.phase<>'stopped' AND (%s::uuid IS NULL OR q.command_id=%s::uuid)
+                WHERE q.phase IN ('queued','uncertain') AND (%s::uuid IS NULL OR q.command_id=%s::uuid)
                 AND (NOT %s OR r.state IN ('cancelled','failed') OR q.operation='cancel')
                 AND ((q.next_attempt_at<=clock_timestamp() AND (q.lease_until IS NULL OR q.lease_until<=clock_timestamp()))
                  OR (r.state='cancelled' AND q.operation='execute'))
@@ -146,7 +146,7 @@ class DeliveryQueue:
             if not run:
                 return None
             row = conn.execute(
-                "SELECT * FROM inv.execution_deliveries WHERE command_id=%s AND phase<>'stopped' FOR UPDATE",
+                "SELECT * FROM inv.execution_deliveries WHERE command_id=%s AND phase IN ('queued','uncertain') FOR UPDATE",
                 (run["selected_command_id"],),
             ).fetchone()
             if not row or (command_id is not None and str(row["command_id"]) != command_id):
@@ -290,6 +290,8 @@ class DeliveryQueue:
                 "SELECT * FROM inv.execution_deliveries WHERE command_id=%s FOR UPDATE",
                 (attempt.command_id,),
             ).fetchone()
+            if row and row["phase"] == "withdrawn":
+                return "withdrawn"
             if not row or row["phase"] == "stopped":
                 return "stopped" if row else "unknown"
             if str(row["worker_token"]) != attempt.token:
