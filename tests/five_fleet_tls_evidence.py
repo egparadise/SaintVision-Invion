@@ -47,7 +47,9 @@ def test_live_peer_refuses_retired_issuer_and_accepts_current_issuer(tmp_path):
     def key():
         return ec.generate_private_key(ec.SECP256R1())
     def save_key(k, path):
-        path.write_bytes(k.private_bytes(pem,serialization.PrivateFormat.PKCS8,serialization.NoEncryption()))
+        import os
+        with os.fdopen(os.open(path,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600), 'wb') as stream:
+            stream.write(k.private_bytes(pem,serialization.PrivateFormat.PKCS8,serialization.NoEncryption()))
     ca, retired, client, server_key = key(), key(), key(), key()
     root, prior = issue(ca,"fixture-current"), issue(retired,"fixture-retired")
     current = tmp_path / "control" / "current"
