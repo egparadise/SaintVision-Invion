@@ -142,6 +142,18 @@ def publication(cycle, request, node, action, run, stage):
 
     if r.verify(observe, (bundle / "node-cert.pem").read_bytes(), client) != "verified":
         raise ValueError("missing signed restart proof")
+    # verify() accepted a fresh heartbeat for the newly installed channel.
+    # Earlier, staging alone does not establish the new observation.
+    with r.db.transaction(r.node.tenant_id) as conn:
+        observed = conn.execute(
+            """SELECT n.*,c.version AS expected_version,c.certificate_sha256 AS expected_certificate
+               FROM inv.nodes n JOIN inv.node_channels c USING(tenant_id,node_id)
+               WHERE n.node_id=%s AND c.enabled""", (r.node.node_id,)
+        ).fetchone()
+        if not observed or (observed["observed_version"], observed["observed_certificate"], observed["link_guard"]) != (
+            observed["expected_version"], observed["expected_certificate"], True
+        ):
+            raise ValueError("authenticated renewal observation differs")
     if check:
         check()
     return result

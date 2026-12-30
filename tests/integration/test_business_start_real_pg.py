@@ -42,7 +42,7 @@ def linked(env, tmp_path, monkeypatch):
         policy_version="start:1", client=None)
     working = tmp_path / "working"
     working.mkdir(mode=0o700)
-    with linked_project(env, jwt_fixture(tmp_path, env.tenant), monkeypatch,
+    with linked_project(env, jwt_fixture(tmp_path, env.tenant, issuer=f"https://synthetic-idp.invalid/{env.tenant}"), monkeypatch,
                         WorkspaceAPI(env.db, WorkingGenerations(working), runtime)) as a:
         a.profile, a.runtime = profile, runtime
         yield a
@@ -64,6 +64,7 @@ def test_a_person_requests_and_two_others_approve_without_prepared_rows(linked):
     assert view["profile"] == {
         "name": "restricted:start:1", "nodeId": a.e.node, "imageDigests": [IMAGE], "commands": [PROGRAM],
         "maxCpuMillis": 1000, "maxMemoryBytes": 536870912, "maxTimeoutSeconds": 15, "renewable": False,
+        "terminalAvailable": False, "terminalBlockedBy": ["terminal_disabled", "renewable_required"],
         "maxSnapshotBytes": 65536, "maxContentBytes": 32768}
     assert records(a) == NOTHING
     run, body = new_request(a)
@@ -280,24 +281,6 @@ def test_the_reading_names_what_would_refuse_and_who_may_see_it(linked):
         own(a, "UPDATE inv.tenant_controls SET kill_switch=false WHERE tenant_id=%s", (a.e.tenant,))
 
 
-def test_a_node_that_only_reports_is_never_started(linked):
-    """The screen does not judge this; both the reading and the request refuse it, and nothing is recorded."""
-    a, other = linked, new_id("nod")
-    # Online and reporting now, but not one of the project's execution Nodes.
-    own(a, "INSERT INTO inv.nodes SELECT (jsonb_populate_record(n,jsonb_build_object("
-           "'node_id',%s::text,'heartbeat_at',clock_timestamp()))).* FROM inv.nodes n WHERE node_id=%s", (other, a.e.node))
-    run, body = new_request(a, targetNodeId=other)
-    assert prepare(a, run, body, status=403).json()["code"] == "AUTH-0011"
-    own(a, "UPDATE inv.project_nodes SET enabled=false WHERE node_id=%s", (a.e.node,))
-    view = readiness(a)
-    assert view["canPrepare"] is False and view["blockedBy"] == ["node_not_in_project"]
-    run, body = new_request(a)
-    assert prepare(a, run, body, status=403).json()["code"] == "AUTH-0030"
-    assert records(a) == NOTHING
-    assert own(a, "SELECT count(*) FROM inv.approval_requests r JOIN inv.runs USING(tenant_id,run_id)"
-                  " WHERE project_id=%s", (a.project,)) == [(0,)]
-
-
 def test_short_start_limit_before_approval(linked):
     a = linked
     for maximum, requested in ((30, 10), (15, 16), (15, 22)):
@@ -323,3 +306,40 @@ def test_a_renewable_profile_also_waits_for_the_node_and_the_gate(linked):
     own(a, "UPDATE inv.tenant_controls SET long_run_closed=true WHERE tenant_id=%s", (a.e.tenant,))
     assert readiness(a)["blockedBy"] == ["long_runs_closed"]
     own(a, "UPDATE inv.tenant_controls SET long_run_closed=false WHERE tenant_id=%s", (a.e.tenant,))
+
+@pytest.mark.parametrize("allowed,renewable,reason", [
+    (True, False, "renewable_required"), (False, True, "terminal_disabled"),
+])
+def test_terminal_profile_is_checked_before_approval(linked, allowed, renewable, reason):
+    a = linked
+    a.runtime.profile = replace(a.profile, allow_terminal=allowed, renewable=renewable)
+    profile = readiness(a)["profile"]
+    assert not profile["terminalAvailable"] and profile["terminalBlockedBy"] == [reason]
+    run, body = new_request(a)
+    body["workload"]["terminal"] = dict(
+        sessionId=str(uuid4()), rows=24, columns=80, maxInputBytes=4096, maxOutputBytes=8192
+    )
+    response = prepare(a, run, body, status=403)
+    assert "SANDBOX-0002" in response.text
+    assert records(a) == NOTHING
+    assert own(a, "SELECT count(*) FROM inv.approval_requests WHERE run_id=%s", (run,)) == [(0,)]
+    a.runtime.profile = replace(a.profile, allow_terminal=True, renewable=True)
+    profile = readiness(a)["profile"]
+    assert profile["terminalAvailable"] and not profile["terminalBlockedBy"]
+
+def test_a_node_that_only_reports_is_never_started(linked):
+    """The screen does not judge this; both the reading and the request refuse it, and nothing is recorded."""
+    a, other = linked, new_id("nod")
+    # Online and reporting now, but not one of the project's execution Nodes.
+    own(a, "INSERT INTO inv.nodes SELECT (jsonb_populate_record(n,jsonb_build_object("
+           "'node_id',%s::text,'heartbeat_at',clock_timestamp()))).* FROM inv.nodes n WHERE node_id=%s", (other, a.e.node))
+    run, body = new_request(a, targetNodeId=other)
+    assert prepare(a, run, body, status=403).json()["code"] == "AUTH-0011"
+    own(a, "UPDATE inv.project_nodes SET enabled=false WHERE node_id=%s", (a.e.node,))
+    view = readiness(a)
+    assert view["canPrepare"] is False and view["blockedBy"] == ["node_not_in_project"]
+    run, body = new_request(a)
+    assert prepare(a, run, body, status=403).json()["code"] == "AUTH-0030"
+    assert records(a) == NOTHING
+    assert own(a, "SELECT count(*) FROM inv.approval_requests r JOIN inv.runs USING(tenant_id,run_id)"
+                  " WHERE project_id=%s", (a.project,)) == [(0,)]

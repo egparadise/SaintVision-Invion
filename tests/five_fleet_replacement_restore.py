@@ -131,7 +131,12 @@ def open_and_execute(request,cycle,s,withdrawal,observer):
         assert db.execute("SELECT kill_switch FROM inv.tenant_controls WHERE tenant_id=%s",
                           (s.tenant,)).fetchone()["kill_switch"] is True
     record("missing-fresh-clear-quorum-refused")
-    vote_gate(runtime,s.tenant,"clear")
+    try:
+        vote_gate(runtime,s.tenant,"clear")
+    except Exception as exc:
+        from transition_failure_location import report_refusal
+        report_refusal(exc, "clear")
+        raise
     result=run(dict(request,command="assignment-job",extra={"nodeSlot":"node2"}))
     assert result["status"]=="PASS"
     record("restored-and-short-job-succeeded")

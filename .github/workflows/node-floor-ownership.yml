@@ -1,7 +1,7 @@
 name: Node floor ownership
 on:
   push:
-    branches: [agent/codex/node-observer-layout, agent/claude/final-candidate-dec31]
+    branches: [agent/claude/final-release, agent/codex/node-observer-layout, agent/claude/final-candidate-dec31]
   pull_request:
     paths:
       - tools/node_plain_floor.py

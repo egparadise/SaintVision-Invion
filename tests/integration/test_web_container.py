@@ -116,6 +116,16 @@ def test_studio_callback_and_mounted_auth_config_have_security_headers(web):
     assert result.status_code == 200 and 'immutable' in result.headers['cache-control']; secure(result)
 
 
+def test_install_manifest_and_service_worker_are_served_as_files(web):
+    """A missing file would answer 200 with the page itself, so the content decides."""
+    manifest = web.client.get('/manifest.json')
+    assert manifest.status_code == 200; secure(manifest)
+    assert manifest.json() == json.loads((ROOT/'apps/web/public/manifest.json').read_text(encoding='utf-8'))
+    worker = web.client.get('/sw.js')
+    assert worker.status_code == 200 and 'javascript' in worker.headers['content-type']; secure(worker)
+    assert worker.text.replace('\r\n', '\n') == (ROOT/'apps/web/public/sw.js').read_text(encoding='utf-8').replace('\r\n', '\n')
+
+
 def test_unknown_ca_is_rejected_and_tls_is_negotiated(web):
     with pytest.raises(httpx.ConnectError):
         httpx.get(web.https + '/studio', trust_env=False)

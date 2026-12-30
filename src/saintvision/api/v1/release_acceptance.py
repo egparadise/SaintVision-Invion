@@ -211,7 +211,7 @@ async def discover_acceptance_evidence(
     limit: int = Query(default=100, ge=1, le=resolver_service.DISCOVERY_PAGE_MAX),
     cursor: str | None = Query(default=None, min_length=1, max_length=256),
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
     now: dt.datetime = Depends(get_now),
 ) -> schemas.ReleaseAcceptanceEvidenceDiscoveryPageResponse:
     """List only server-bound Evidence identities for one release criterion.
@@ -265,7 +265,7 @@ async def decide(
     response: Response,
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_write_session),
+    session: Session = Depends(get_write_session, scope="function"),
     settings: Settings = Depends(get_settings),
     now: dt.datetime = Depends(get_now),
 ):
@@ -369,7 +369,7 @@ async def list_pending(
     limit: int = Query(default=20, ge=1, le=service.PENDING_PAGE_MAX),
     cursor: str | None = Query(default=None),
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
     settings: Settings = Depends(get_settings),
     now: dt.datetime = Depends(get_now),
 ) -> schemas.ReleaseAcceptanceProposalReviewPageResponse:
@@ -410,7 +410,7 @@ async def read_pending(
     release_id: str,
     proposal_id: str,
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
     settings: Settings = Depends(get_settings),
     now: dt.datetime = Depends(get_now),
 ) -> schemas.ReleaseAcceptanceProposalReviewResponse:
@@ -438,7 +438,7 @@ async def confirm(
     response: Response,
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_write_session),
+    session: Session = Depends(get_write_session, scope="function"),
     settings: Settings = Depends(get_settings),
     now: dt.datetime = Depends(get_now),
 ):
@@ -569,7 +569,7 @@ async def withdraw(
     response: Response,
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_write_session),
+    session: Session = Depends(get_write_session, scope="function"),
     settings: Settings = Depends(get_settings),
     now: dt.datetime = Depends(get_now),
 ):

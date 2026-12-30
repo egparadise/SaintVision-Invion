@@ -312,6 +312,15 @@ def test_integrated_plan_and_seal(live_catalogue):
     c.refresh()
     preview = c.client.get(base+"/capacity",headers=headers)
     assert preview.is_success and preview.json()["activeMemberCount"] == 1, preview.text
+    shown = c.client.get(base+"/placement-preview",headers=headers,params={"cpuMillicores":1})
+    assert shown.status_code == 200, shown.text
+    assert [one["nodeId"] for one in shown.json()["candidates"]] == [item["node"]]
+    assert shown.json()["candidateCount"] == 1 and shown.json()["poolId"] == pool.json()["poolId"]
+    # Asking for more than the node offers names no node, and a person without a login sees nothing.
+    offered = shown.json()["candidates"][0]["spare"]["cpuMillicores"]
+    more = c.client.get(base+"/placement-preview",headers=headers,params={"cpuMillicores":offered+1})
+    assert more.status_code == 200 and more.json()["candidates"] == [], more.text
+    assert c.client.get(base+"/placement-preview").status_code == 401
     planned = c.client.post(base+"/plans",headers=headers,json={
         "strategy":"single_node","runId":run_id,"shardCpuMillicores":1})
     assert planned.status_code == 201, planned.text

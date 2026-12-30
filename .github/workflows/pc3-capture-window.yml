@@ -1,7 +1,9 @@
 name: PC3 first record window
 on:
   push:
-    branches: [agent/codex/first-record-pc3-window]
+    branches: [agent/claude/final-release, agent/codex/first-record-pc3-window]
+  # No other lane runs pc3_capture_window.py; a release candidate runs this one.
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

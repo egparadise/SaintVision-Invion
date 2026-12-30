@@ -174,7 +174,7 @@ async def read_model_lineage(
     version: str,
     request: Request,
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ) -> Any:
     """The forward traceback for one model version.
 
@@ -224,7 +224,7 @@ async def read_model_versions_by_dataset_digest(
     content_sha256: str,
     request: Request,
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ) -> Any:
     """Model versions built from the bytes with this digest.
 

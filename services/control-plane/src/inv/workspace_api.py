@@ -271,24 +271,6 @@ class WorkspaceAPI:
             raise DomainError("STORE-0022", "Workspace resumption unavailable", 404)
         return row
 
-    def current_resumption(self, principal, project, run_id):
-        """Locate an approved attempt and its frozen successor in the current epoch."""
-        with self.db.transaction(principal.tenant_id) as conn:
-            run = lock_run(conn, run_id, project)
-            self.control.grant(conn, principal, project)
-            attempt = run["attempt"]
-            rows = conn.execute(
-                """SELECT resume_id,source_attempt FROM inv.workspace_resumptions
-                   WHERE project_id=%s AND run_id=%s AND recovery_epoch=%s
-                     AND source_attempt IN (%s,%s)""",
-                (project, run_id, self.db.recovery_epoch, attempt-1, attempt),
-            ).fetchall()
-            ids = {row["source_attempt"]:str(row["resume_id"]) for row in rows}
-            if len(ids) != len(rows):
-                raise DomainError("GRAPH-0003", "Ambiguous resumption history")
-            return {"runId":run_id, "attempt":attempt, "version":run["version"],
-                    "sourceResumeId":ids.get(attempt-1), "preparedResumeId":ids.get(attempt)}
-
     def get(self, principal, project, run_id, resume_id):
         with self.db.transaction(principal.tenant_id) as conn:
             run = lock_run(conn, run_id, project)

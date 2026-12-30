@@ -10,10 +10,10 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from inv.identity import AccessTokens, public_subject
 
 
-def jwt_fixture(path, tenant):
+def jwt_fixture(path, tenant, *, issuer="https://synthetic-idp.invalid/realm"):
     a = SimpleNamespace(
         tenant=tenant,
-        issuer="https://synthetic-idp.invalid/realm",
+        issuer=issuer,
         audience="saintvision-api",
         path=Path(path) / "jwks.json",
     )

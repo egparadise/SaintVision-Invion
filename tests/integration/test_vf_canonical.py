@@ -45,7 +45,8 @@ def test_factory_route_measurement_is_not_fixture_union(env, tmp_path, monkeypat
     monkeypatch.setenv('INV_API_CONFIG', str(config))
     monkeypatch.setenv('INV_RUNTIME_DSN', env.runtime)
     monkeypatch.setenv('INV_RECOVERY_EPOCH', env.epoch)
-    served = configured_routes()
+    operations = configured_routes()
+    served = {path for _, path in operations}
     assert '/v1/projects' in served
     assert '/v1/auth/token' not in served
     assert '/v1/session' in served

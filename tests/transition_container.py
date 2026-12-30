@@ -90,3 +90,4 @@ def test_mounts(path):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as scratch:
         test_mounts(Path(scratch))
+    print("PASSED tests/transition_container.py::test_mounts")  # The release verdict reads this line.

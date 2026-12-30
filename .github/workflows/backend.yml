@@ -355,4 +355,4 @@ jobs:
             sleep 1
           done
       - name: Live tracking-sink conformance against the real server
-        run: python -m pytest -q -p no:randomly tests/integration/test_mlflow_live_conformance.py
+        run: python -m pytest -q -rfEp -p no:randomly tests/integration/test_mlflow_live_conformance.py

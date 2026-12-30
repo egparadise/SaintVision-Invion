@@ -89,6 +89,8 @@ class Row:
         self.tenant_id = tenant_id
         self.model_id = MODEL
         self.version = VERSION
+        self.verified_measurement_id = "fixture-measurement" if verified else None
+        self.stored_measurement_id = None
         self.stage = stage
         self.content_sha256 = SHA
         self.verified_at = dt.datetime(2026, 9, 1, tzinfo=dt.timezone.utc) if verified else None
@@ -140,17 +142,22 @@ class Factory:
         world.setdefault("depth", 0)
         world.setdefault("spans", 0)
 
-    def __call__(self):
+    def __call__(self, *, inspection=False):
         world = self.world
 
         @contextlib.contextmanager
         def session_cm():
             session = Session(world)
+            if inspection:
+                assert world["depth"] == 0 and world["spans"] == 2
+                session.world = {"parent": world["parent"], "row": world["row"]}
+                world["inspection"] = session.world
 
             @contextlib.contextmanager
             def begin():
                 world["depth"] += 1
-                world["spans"] += 1
+                if not inspection:
+                    world["spans"] += 1
                 try:
                     yield
                 finally:
@@ -181,6 +188,17 @@ def build(monkeypatch, world, *, kernel_base_url="http://kernel.invalid"):
     world.setdefault("clock_reads", [])
     factory = Factory(world)
     monkeypatch.setattr(model_release, "make_session_factory", lambda _engine: factory)
+
+    from saintvision.api.v1 import stored_models
+
+    def inspection_permission(session, **kwargs):
+        assert world["depth"] == 1
+        session.world.setdefault("log", []).append("permission")
+        return world["permission"]
+
+    monkeypatch.setattr(stored_models, "make_session_factory", lambda engine: lambda: factory(inspection=True))
+    monkeypatch.setattr(stored_models, "tenant_scope", lambda s, t: contextlib.nullcontext())
+    monkeypatch.setattr(stored_models, "_require_approval", inspection_permission)
 
     def serialise_idempotent_write(_session, **kwargs):
         world["log"].append("advisory-lock")
@@ -236,7 +254,8 @@ def build(monkeypatch, world, *, kernel_base_url="http://kernel.invalid"):
         lambda _session, **_kwargs: {"missing": list(world["missing"])},
     )
 
-    def release(_session, *, tenant_id, model_version_id, now):
+    def release(_session, *, tenant_id, model_version_id, now, stored_evidence):
+        assert stored_evidence is None
         world["log"].append("service")
         row = world["row"]
         row.stage = "released"
@@ -564,6 +583,7 @@ def test_08_no_business_transaction_is_open_while_the_kernel_is_called(monkeypat
     client = build(monkeypatch, world)
     assert post(client).status_code == 200
     assert [fetch["depth"] for fetch in world["fetches"]] == [0]
+    assert world["inspection"]["log"] == ["permission", "parent-get", "version-lock"]
     assert world["spans"] == 3, "preflight, ledger lookup, and one atomic span"
     assert world["depth"] == 0
 
@@ -1151,6 +1171,7 @@ def test_the_real_pg_seed_builds_every_row_without_a_database():
         "project_id",
         "model_id",
         "version_id",
+        "run_id",
         "subjects",
     }
     # The edge kinds, keyed to the subject rows that make the version traceable.
@@ -1164,7 +1185,11 @@ def test_the_real_pg_seed_builds_every_row_without_a_database():
     # stops being seeded is noticed here rather than as a refusal on hosted CI.
     # 18 rows plus the two statements the 0054 measurement takes (the tenant
     # GUC, then the kernel-table insert the seed records before verified_at).
-    assert len(recorder.statements) == 20
+    start = next(i for i, sql in enumerate(recorder.statements) if "INSERT INTO inv.tenants " in sql)
+    end = next(i for i, sql in enumerate(recorder.statements) if "UPDATE inv.runs SET state=:state" in sql)
+    business = recorder.statements[:start] + recorder.statements[end+1:]
+    assert len(business) == 20
+    assert any("INSERT INTO inv.result_completions" in sql for sql in recorder.statements)
 
     # Counting statements was not enough: the first version of this fixture wrote
     # four edges whose subject rows did not exist, and trace_model resolves an

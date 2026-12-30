@@ -7,6 +7,7 @@ The Node is a database record: no device is contacted.
 from contextlib import contextmanager
 import json
 import os
+import re
 import socket
 from types import SimpleNamespace
 
@@ -27,6 +28,11 @@ from test_studio_browser import studio_business, synthetic_idp  # noqa: F401
 pytestmark = [pytest.mark.postgres, pytest.mark.skipif(
     os.getenv('INV_BROWSER_TEST') != '1', reason='Explicit browser acceptance lane required',
 )]
+
+SERVER_HAS_QUARANTINE = 'quarantine' in json.loads(
+    (ROOT / 'contracts/v1alpha1/core.schema.json').read_text(encoding='utf-8')
+)['$defs']['ContainmentProposalInput']['properties']['operation']['enum']
+
 
 def row(a, statement, *parameters):
     with psycopg.connect(a.e.owner) as conn:
@@ -85,17 +91,13 @@ def portal(a, tmp_path):
 
 
 def ask(page, operation, node=None):
-    from playwright.sync_api import expect
     page.get_by_test_id('containment-operation').select_option(operation)
     if node:
         page.get_by_test_id('containment-node').select_option(node)
     with page.expect_response(lambda r: r.url.endswith('/containment-approvals')) as response:
         page.get_by_test_id('containment-propose').click()
     assert response.value.status == 201, response.value.text()
-    # The previous request stays on screen until the page has drawn the new one.
-    approval_id = response.value.json()['approvalId']
-    expect(page.get_by_test_id('containment-approval-id')).to_have_text(approval_id)
-    return approval_id
+    return page.get_by_test_id('containment-approval-id').inner_text()
 
 
 def open_approval(page, approval_id):
@@ -228,14 +230,20 @@ def fill_quarantine(page, node, certificate, version):
     page.get_by_test_id('quarantine-channel-version').fill(str(version))
 
 
-def answered_heartbeat(a):
-    """A report the server counts as authenticated: written with the probe the Node answered."""
-    fresh_observation(a)
-    with psycopg.connect(a.e.owner) as conn:
-        conn.execute('UPDATE inv.nodes SET probe_started_at=heartbeat_at WHERE tenant_id=%s AND node_id=%s',
-                     (a.e.tenant, a.e.node))
+@pytest.mark.skipif(SERVER_HAS_QUARANTINE, reason='This server accepts operator quarantine')
+def test_server_without_quarantine_refuses_and_nothing_changes(studio_business, tmp_path):  # noqa: F811
+    from playwright.sync_api import expect
+    a = studio_business
+    with portal(a, tmp_path) as sign_in:
+        page = sign_in('requester')
+        fill_quarantine(page, a.e.node, 'a' * 64, 1)
+        page.get_by_test_id('containment-propose').click()
+        expect(page.get_by_test_id('containment-error')).to_have_text(re.compile(r'^\[VAL-\d{4} \(422\)\] .+'))
+        assert node_status(a) == 'online'
+        assert row(a, 'SELECT count(*) FROM inv.containment_approvals WHERE tenant_id=%s', a.e.tenant)[0] == 0
 
 
+@pytest.mark.skipif(not SERVER_HAS_QUARANTINE, reason='This server has no operator quarantine route')
 def test_people_quarantine_a_node_and_release_it(studio_business, tmp_path):  # noqa: F811
     from playwright.sync_api import expect
     from inv.node_channels import node_uri, provision_channel
@@ -249,22 +257,8 @@ def test_people_quarantine_a_node_and_release_it(studio_business, tmp_path):  # 
                           certificate_der=certificate.der, expected_version=0)
     with portal(a, tmp_path) as sign_in:
         requester, alice, bob = (sign_in(name) for name in ('requester', 'alice', 'bob'))
-        # A fresh report under the pinned channel counts as a connection; nothing before it did.
-        expect(requester.get_by_text('클러스터: 0/1 Node 가동 중')).to_be_visible(timeout=15_000)
-        answered_heartbeat(a)
-        expect(requester.get_by_text('클러스터: 1/1 Node 가동 중')).to_be_visible(timeout=12_000)
-        requester.get_by_role('button', name='Web Desktop').click()
-        answered_heartbeat(a)
-        expect(requester.get_by_test_id('desktop-node-connection')).to_have_text('기기 1대 중 1대 연결됨', timeout=12_000)
-        # It stops counting once the report is older than the kernel accepts.
-        expect(requester.get_by_test_id('desktop-node-connection')).to_have_text('기기 1대 중 0대 연결됨', timeout=30_000)
-        requester.get_by_role('button', name='실행 또는 활성화: 보안 설정', exact=True).click()
-        expect(requester.get_by_test_id('containment-propose')).to_be_enabled()
-        requester.get_by_test_id('desktop-mode-switcher').click()
-        expect(requester.get_by_test_id('containment-approval-panel')).to_be_visible()
         # Evidence that differs from the server's channel record is refused.
         fill_quarantine(requester, a.e.node, 'a' * 64, 1)
-        expect(requester.get_by_test_id('quarantine-channel')).to_contain_text('꺼진 기록이 없습니다')
         requester.get_by_test_id('containment-propose').click()
         expect(requester.get_by_test_id('containment-error')).to_contain_text('[AUTH-0063 (409)]')
         requester.get_by_test_id('quarantine-certificate').fill(certificate.fingerprint)

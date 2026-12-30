@@ -64,7 +64,7 @@ def _audit(session, request, principal, action, detail, now):
 def read_my_permission(
     project_id: str,
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ) -> dict:
     """What the caller may do here.
 
@@ -86,7 +86,7 @@ def read_my_permission(
 def list_members(
     project_id: str,
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ) -> dict:
     from ...services.projects import require_project_access
 
@@ -115,7 +115,7 @@ def set_member_role(
     payload: schemas.MemberRoleRequest,
     request: Request,
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
     settings: Settings = Depends(get_settings),
     now: dt.datetime = Depends(get_now),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
@@ -169,7 +169,7 @@ def remove_member(
     user_id: str,
     request: Request,
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
     settings: Settings = Depends(get_settings),
     now: dt.datetime = Depends(get_now),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
@@ -218,7 +218,7 @@ def set_user_status(
     payload: schemas.UserStatusRequest,
     request: Request,
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
     settings: Settings = Depends(get_settings),
     now: dt.datetime = Depends(get_now),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
@@ -267,7 +267,7 @@ def set_project_status(
     payload: schemas.ProjectStatusRequest,
     request: Request,
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
     settings: Settings = Depends(get_settings),
     now: dt.datetime = Depends(get_now),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
@@ -316,7 +316,7 @@ def set_workspace_status(
     payload: schemas.WorkspaceStatusRequest,
     request: Request,
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
     settings: Settings = Depends(get_settings),
     now: dt.datetime = Depends(get_now),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
@@ -380,7 +380,7 @@ def set_workspace_status(
 def read_node_offers(
     node_id: str,
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
     now: dt.datetime = Depends(get_now),
 ) -> dict:
     """Everything this machine offers, beside everything it has."""
@@ -402,7 +402,7 @@ def set_resource_offer(
     payload: schemas.ResourceOfferRequest,
     request: Request,
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
     settings: Settings = Depends(get_settings),
     now: dt.datetime = Depends(get_now),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),

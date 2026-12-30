@@ -377,7 +377,7 @@ def announce(
 @router.get("/discovery/candidates", response_model=schemas.DiscoveryCandidatesResponse)
 def list_candidates(
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
     now: dt.datetime = Depends(get_now),
     include_stale: bool = Query(default=False, alias="includeStale"),
 ) -> schemas.DiscoveryCandidatesResponse:
@@ -409,7 +409,7 @@ def admit(
     request: Request,
     announcement_id: str,
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_write_session),
+    session: Session = Depends(get_write_session, scope="function"),
     settings: Settings = Depends(get_settings),
     now: dt.datetime = Depends(get_now),
 ) -> dict:
@@ -456,7 +456,7 @@ def admit(
 def decline(
     announcement_id: str,
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_write_session),
+    session: Session = Depends(get_write_session, scope="function"),
     now: dt.datetime = Depends(get_now),
     reason: str | None = Query(default=None),
 ) -> dict:
@@ -494,7 +494,7 @@ def _require_visible_pool(session, principal, pool_id):
 @router.get("/pools", response_model=schemas.PoolListResponse)
 def list_pools(
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ) -> dict:
     """List tenant pools; capacity remains a separate time-sensitive read."""
     visible = _visible_pools(session, principal) if session.info.get("integrated") else None
@@ -506,7 +506,7 @@ def create_pool(
     payload: schemas.PoolRequest,
     response: Response,
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_write_session),
+    session: Session = Depends(get_write_session, scope="function"),
     now: dt.datetime = Depends(get_now),
 ) -> dict:
     # Read now, not from the credential: a project created a moment ago
@@ -546,7 +546,7 @@ def add_member(
     pool_id: str,
     node_id: str,
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_write_session),
+    session: Session = Depends(get_write_session, scope="function"),
     now: dt.datetime = Depends(get_now),
 ) -> dict:
     _require_pool_write_access(
@@ -589,7 +589,7 @@ def remove_member(
     pool_id: str,
     node_id: str,
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_write_session),
+    session: Session = Depends(get_write_session, scope="function"),
 ) -> dict:
     _require_pool_write_access(
         session,
@@ -607,7 +607,7 @@ def remove_member(
 def pool_capacity(
     pool_id: str,
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
     now: dt.datetime = Depends(get_now),
 ) -> dict:
     """Aggregate capacity — three figures, never one.
@@ -630,7 +630,7 @@ def pool_capacity(
 def placement_preview(
     pool_id: str,
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
     now: dt.datetime = Depends(get_now),
     cpu_millicores: int = Query(default=0, ge=0, alias="cpuMillicores"),
     ram_bytes: int = Query(default=0, ge=0, alias="ramBytes"),
@@ -666,7 +666,7 @@ def create_plan(
     pool_id: str,
     payload: schemas.DistributedPlanRequest,
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_write_session),
+    session: Session = Depends(get_write_session, scope="function"),
     now: dt.datetime = Depends(get_now),
 ) -> dict:
     """Spread one Run over the idlest nodes that fit.

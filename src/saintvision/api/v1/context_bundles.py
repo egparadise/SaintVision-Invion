@@ -123,7 +123,7 @@ async def read_context_bundle(
     run_id: str,
     request: Request,
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ) -> schemas.ContextBundleResponse:
     """The run's bundle: metadata, item summaries and whether its hash still holds."""
     _membership(session, principal=principal, project_id=project_id)

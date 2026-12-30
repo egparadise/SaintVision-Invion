@@ -223,6 +223,11 @@ def test_current_authority_and_catalog_changes_reject_without_partial_records(sa
     a = sample
     _, envelope = prepare(a)
     with psycopg.connect(a.e.owner) as c:
+        if "normalized_path" in change:
+            with pytest.raises(psycopg.errors.CheckViolation, match="immutable contribution identity"), c.transaction():
+                c.execute(change + " WHERE tenant_id=%s", (a.e.tenant,))
+            # A different base directory must be registered separately. Retire the old grant.
+            change = "UPDATE public.storage_contributions SET status='revoked',revoked_at=now()"
         c.execute(change + " WHERE tenant_id=%s", (a.e.tenant,))
     with pytest.raises(DomainError):
         accept(a, envelope)
@@ -297,19 +302,30 @@ def test_request_id_cannot_change_sample_limit(sample):
         )
 
 
+def reassign_requester(a):
+    """A replacement account can request work but does not own the original directory."""
+    other = new_id("usr")
+    subject = a.jwt.subject("other") if hasattr(a, "jwt") else "oidc:" + hashlib.sha256(uuid4().bytes).hexdigest()
+    with psycopg.connect(a.e.owner) as c:
+        c.execute("INSERT INTO public.users(tenant_id,user_id,external_subject,display_name) "
+                  "VALUES(%s,%s,%s,'other')", (a.e.tenant, other, subject))
+        c.execute("INSERT INTO public.project_members(tenant_id,project_id,user_id,role_code) "
+                  "VALUES(%s,%s,%s,'owner')", (a.e.tenant, a.e.project, other))
+        c.execute("INSERT INTO inv.business_subjects(tenant_id,subject_id,user_id) VALUES(%s,%s,%s)",
+                  (a.e.tenant, subject, other))
+        c.execute("INSERT INTO inv.project_grants(tenant_id,project_id,subject_id,can_request) VALUES(%s,%s,%s,true)",
+                  (a.e.tenant, a.e.project, subject))
+        a.principal = Principal(a.e.tenant, subject)
+        if hasattr(a, "jwt"):
+            a.headers = {"Authorization": "Bearer " + a.jwt.token("other")}
+        assert c.execute("SELECT registered_by_user_id FROM public.storage_contributions WHERE contribution_id=%s",
+                         (a.contribution,)).fetchone() == (a.user,)
+
+
 def test_current_project_requester_is_not_automatically_folder_owner(sample):
     a = sample
     _, envelope = prepare(a)
-    with psycopg.connect(a.e.owner) as c:
-        other = new_id("usr")
-        c.execute(
-            "INSERT INTO public.users(tenant_id,user_id,external_subject,display_name) VALUES(%s,%s,%s,'other')",
-            (a.e.tenant, other, "other:" + uuid4().hex),
-        )
-        c.execute(
-            "UPDATE public.storage_contributions SET registered_by_user_id=%s WHERE tenant_id=%s",
-            (other, a.e.tenant),
-        )
+    reassign_requester(a)
     with pytest.raises(DomainError):
         accept(a, envelope)
     assert counts(a) == (0, 0, 0)

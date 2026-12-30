@@ -250,6 +250,9 @@ def test_event_stream_closes_on_token_expiry_and_can_reconnect(api):
         and "event: inv.event" in r.text
         and "inv.stream.closed" in r.text
     )
+    # A proxy or a browser that buffered or stored this answer would show old progress.
+    assert r.headers["content-type"].split(";")[0] == "text/event-stream"
+    assert r.headers["cache-control"] == "no-store" and r.headers["x-accel-buffering"] == "no"
     ids = [line[4:] for line in r.text.splitlines() if line.startswith("id: ")]
     assert len(ids) == 3
     # Reconnect with same exact cursor emits no duplicate; short token closes stream.
