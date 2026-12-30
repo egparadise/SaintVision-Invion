@@ -939,3 +939,12 @@ def test_combine_cli_returns_zero_only_for_complete_acceptance(tmp_path) -> None
                            "--output", str(output_path)]) == 0
     result = json.loads(output_path.read_text(encoding="utf-8"))
     assert result["releaseAcceptanceStatus"] == "MEETS_TARGET"
+
+
+def test_combination_preserves_unmeasured_missing_inputs() -> None:
+    evidence = split_window("evidence")
+    cancellation = later_cancellation(split_window("cancellation"))
+    evidence["status"] = "UNMEASURED"
+    evidence["missingInputs"] = ["actual occurrence independent read-only ledger"]
+    result = collector.combine_window_results([evidence, cancellation])
+    assert result["status"] == "UNMEASURED"

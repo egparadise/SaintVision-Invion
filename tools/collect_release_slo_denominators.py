@@ -923,16 +923,18 @@ def combine_window_results(results: list[dict[str, Any]]) -> dict[str, Any]:
     ]
     for result, judged, five_node in zip(results, judged_lists, five_node_values):
         statuses = [result["metrics"][name]["status"] for name in judged]
-        expected = "UNMEASURED" if not five_node or "UNMEASURED" in statuses else (
-            "BELOW_TARGET" if "BELOW_TARGET" in statuses else "MEETS_TARGET"
-        )
+        expected = "UNMEASURED" if (
+            not five_node or bool(result.get("missingInputs")) or "UNMEASURED" in statuses
+        ) else ("BELOW_TARGET" if "BELOW_TARGET" in statuses else "MEETS_TARGET")
         _require(result.get("status") == expected, "window result status is inconsistent with its metrics")
     judged_statuses = [
         result["metrics"][name]["status"]
         for result, judged in zip(results, judged_lists) for name in judged
     ]
     five_node = all(five_node_values)
-    if not five_node or "UNMEASURED" in judged_statuses:
+    if not five_node or "UNMEASURED" in judged_statuses or any(
+        result.get("status") == "UNMEASURED" for result in results
+    ):
         verdict = "UNMEASURED"
     elif "BELOW_TARGET" in judged_statuses:
         verdict = "BELOW_TARGET"
