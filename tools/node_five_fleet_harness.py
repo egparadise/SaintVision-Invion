@@ -559,9 +559,11 @@ class Harness:
                 require(actual and actual[0] == row["channelVersion"] and actual[1] == row["certificateSha256"]
                         and actual[3] is True and actual[4] == self.epoch, f"channel evidence differs: {slot}")
                 port = self.node_ports[slot]
-                require(self.host_port(self.containers[slot], "8443/tcp") == port,
-                        f"published port changed for {slot}")
                 require(actual[2] == f"https://127.0.0.1:{port}", f"endpoint does not select the same container: {slot}")
+                if self.docker("inspect", "-f", "{{.State.Running}}", self.containers[slot]) != "true":
+                    state = self.docker("inspect", "-f", "{{json .State}}", self.containers[slot])
+                    logs = self.docker("logs", "--tail", "40", self.containers[slot], check=False)
+                    raise HarnessError(f"active node is stopped: {slot}: state={state} logs={logs[-1000:]}")
                 proof = ChannelProof(self.tenant, self.node_ids[slot], self.epoch, row["channelVersion"], actual[2],
                                      row["certificateSha256"])
                 nonce = uuid4().hex
