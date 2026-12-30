@@ -30,7 +30,7 @@ jobs:
       INV_ENV: test
       INV_TEST_DATABASE_URL: postgresql+psycopg://invowner:ci_local_only@localhost:5432/invdev
       INV_TEST_ADMIN_DSN: postgresql://invowner:ci_local_only@localhost:5432/invdev
-      FIVE_NODE_SMOKE_REPORT: ${{ runner.temp }}/five-node-smoke.json
+      FIVE_NODE_SMOKE_REPORT: /tmp/five-node-smoke.json
     steps:
       - name: Check out the reviewed synthetic product
         uses: actions/checkout@v4
@@ -76,5 +76,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: five-node-synthetic-smoke
-          path: ${{ runner.temp }}/five-node-smoke.json
+          path: /tmp/five-node-smoke.json
           if-no-files-found: error
