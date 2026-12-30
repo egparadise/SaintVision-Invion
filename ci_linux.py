@@ -101,7 +101,10 @@ def attempt(data):
 assert attempt("aggregate-v7")!=0
 binding=" ".join([tx,tool_digest(),readstate()["cipher"]])
 shell("docker","start",archive["containers"][0]);assert attempt(binding)!=0
-shell("docker","stop",archive["containers"][0]);assert attempt(binding)==0
+shell("docker","stop",archive["containers"][0]);assert attempt(binding)!=0
+# Restarted-and-stopped legacy changes its identity; abandon and create a fresh generation.
+assert_run("return");reset();assert_run("prepare");assert_run("grant")
+binding=" ".join([tx,tool_digest(),readstate()["cipher"]]);assert attempt(binding)==0
 assert_run("return",False);assert_run("success");assert_run("watch")
 shell("docker","start",src);assert_run("watch",False);assert_run("alarm",False);assert (root/"owner-notified").exists();(root/"owner-notified").unlink()
 shell("docker","stop",src)

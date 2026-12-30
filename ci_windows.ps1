@@ -56,13 +56,15 @@ $approval=& python -B -c "from test_release_gate import GateTests; import shutil
 if($LASTEXITCODE){throw 'fixture evidence'}
 $python=(Get-Command python.exe).Source
 $guard='fixture-test-witness'
-$ga=New-ScheduledTaskAction -Execute 'cmd.exe' -Argument '/c exit 0'
-Register-ScheduledTask -TaskName $guard -Action $ga -Trigger (New-ScheduledTaskTrigger -AtStartup) -User SYSTEM | Out-Null
+Copy-Item "$dir\guard-entry.ps1" "$b\guard-entry.ps1"
+$ga=New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Argument ('-NoProfile -NonInteractive -File "'+$b+'\guard-entry.ps1"')
+$gt=@((New-ScheduledTaskTrigger -AtStartup),(New-ScheduledTaskTrigger -Once -At ([datetime]::Now.AddMinutes(10)) -RepetitionInterval (New-TimeSpan -Minutes 1)))
+Register-ScheduledTask -TaskName $guard -Action $ga -Trigger $gt -User SYSTEM | Out-Null
 $xml="$review\guard.xml"
 [IO.File]::WriteAllText($xml,(Export-ScheduledTask -TaskName $guard))
 $ssh="$review\ssh.conf"
 [IO.File]::WriteAllText($ssh,'fixture')
-$site=@{purpose='final-cutover';revision=1;generation='fixture';tool=('a'*64);cipher=(Get-Content "$review\approval.json" -Raw | ConvertFrom-Json).backup;release_gate=(Hash "$dir\release_gate.py");publication_script=(Hash "$dir\publication.ps1");backend=$backend;gateway=$gateway;allow='SaintVisionIdP-LAN443';isolation='SaintVisionIdP-Isolation';lock="$review\publisher.lock";journal=$journal;ssh_config=$ssh;ssh_hash=(Hash $ssh);alias='fixture';guard_task=$guard;guard_xml=$xml;guard_xml_hash=(Hash $xml)}
+$site=@{purpose='final-cutover';revision=1;generation='fixture';tool=('a'*64);cipher=(Get-Content "$review\approval.json" -Raw | ConvertFrom-Json).backup;release_gate=(Hash "$dir\release_gate.py");publication_script=(Hash "$dir\publication.ps1");backend=$backend;gateway=$gateway;allow='SaintVisionIdP-LAN443';isolation='SaintVisionIdP-Isolation';lock="$review\publisher.lock";journal=$journal;ssh_config=$ssh;ssh_hash=(Hash $ssh);alias='fixture';guard_entry_hash=(Hash "$b\guard-entry.ps1");guard_task=$guard;guard_xml=$xml;guard_xml_hash=(Hash $xml)}
 $site | ConvertTo-Json | Set-Content "$review\publication.json" -Encoding ascii
 $values=@{ApprovedWrapperSHA256=(Hash "$b\$backend.exe");ApprovedDatabaseSHA256=(Hash $db);ApprovedGatewayConfigSHA256=(Hash "$g\Caddyfile");ReleaseApprovalSHA256=$approval;VerifierPython=$python;VerifierPythonSHA256=(Hash $python);SiteSHA256=(Hash "$review\publication.json")}
 # Network boundaries use deterministic fixtures. Native service/firewall cmdlets are real.

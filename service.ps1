@@ -104,6 +104,14 @@ if ($Action -in 'StartIsolated','Publish') {
         if($LASTEXITCODE -ne 0 -or (($doc -join '') | ConvertFrom-Json).issuer -ne 'https://fixture.example.invalid/realms/fixture'){throw 'Isolated discovery failed'}
         $guard=Get-ScheduledTask -TaskName $site.guard_task -ErrorAction Stop
         if($guard.State -notin 'Ready','Running' -or (Get-FileHash $site.guard_xml).Hash -ne $site.guard_xml_hash){throw 'Continuous guard missing'}
+        if((Get-FileHash "$base\guard-entry.ps1").Hash -ne $site.guard_entry_hash){throw 'Guard entry digest mismatch'}
+        $acts=@($guard.Actions)
+        $triggers=@($guard.Triggers)
+        if($guard.Principal.UserId -notin 'SYSTEM','S-1-5-18' -or $acts.Count -ne 1 -or
+           $acts[0].Execute -ne "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -or
+           $acts[0].Arguments -ne ('-NoProfile -NonInteractive -File "'+$base+'\guard-entry.ps1"') -or
+           !@($triggers|Where-Object {$_.Enabled -and $_.CimClass.CimClassName -eq 'MSFT_TaskBootTrigger'}).Count -or
+           !@($triggers|Where-Object {$_.Enabled -and $_.Repetition.Interval -eq 'PT1M' -and !$_.Repetition.Duration}).Count){throw 'Boot and minute guard required'}
         $taskXml=Export-ScheduledTask -TaskName $site.guard_task
         if($taskXml.Trim() -cne ([IO.File]::ReadAllText($site.guard_xml)).Trim()){throw 'Installed guard differs'}
         Invoke-Publication $site

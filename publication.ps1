@@ -21,7 +21,7 @@ function Enter-PublicationFence($site) {
 function Invoke-Witness($site,[string]$Action){
     if($Action -notin 'attempt','success','failure','watch'){throw 'Witness operation'}
     # Pinned known_hosts, restricted SSH alias and command mapping held by administrators.
-    $response=("$($site.generation) $($site.tool) $($site.cipher)") | & ssh.exe -T -o BatchMode=yes -o StrictHostKeyChecking=yes -F $site.ssh_config $site.alias $Action
+    $response=("$($site.generation) $($site.tool) $($site.cipher)") | & ssh.exe -T -o ConnectTimeout=5 -o ServerAliveInterval=3 -o ServerAliveCountMax=2 -o BatchMode=yes -o StrictHostKeyChecking=yes -F $site.ssh_config $site.alias $Action
     if($LASTEXITCODE -ne 0){throw 'Independent witness unavailable'}
     $expected=@{attempt='attempting';success='published';failure='publish_failed';watch='published'}[$Action]
     if(($response -join '').Trim() -cne "CUTOVER_PHASE $expected"){throw 'Witness phase differs'}
@@ -51,7 +51,14 @@ function Invoke-Publication($site){
 }
 function Test-PublicationGuard($site){
     $ErrorActionPreference='Stop'
-    if(!(Test-Path -LiteralPath $site.journal)){return}
+    if(!(Test-Path -LiteralPath $site.journal)){
+        $rule=Get-NetFirewallRule -PolicyStore ActiveStore -Name $site.isolation -ErrorAction Stop
+        if($rule.Enabled -ne 'True' -or $rule.Action -ne 'Block'){
+            Enter-PublicationFence $site
+            throw 'Missing publication journal; target fenced'
+        }
+        return
+    }
     $lock=[IO.File]::Open($site.lock,'OpenOrCreate','ReadWrite','None')
     try{
         try{

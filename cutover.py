@@ -45,6 +45,7 @@ def persist(path, value):
 
 def host_check(c, states, target=True):
     # Explicit Docker metadata on both source hosts, even when the HTTP port is closed.
+    identities={}
     for role in ("archive","source"):
         cfg=c[role]
         result=engine.inventory(cfg) if role=="source" else json.loads(call(cfg["probe"]))
@@ -59,13 +60,15 @@ def host_check(c, states, target=True):
             check(int(facts[1])>0 if state=="running" else facts[1]=="0",role+" pid")
             if state=="exited":
                 check(facts[3] in ("0","143"),role+" abnormal exit")
+        identities[role]=hashlib.sha256(json.dumps(result,sort_keys=True,separators=(",",":")).encode()).hexdigest()
         guard=json.loads(call(cfg["launcher_probe"]))
         check(guard=={"machine":cfg["machine"],"transaction":c["transaction"],"fenced":True}
               and guard["fenced"] is True,role+" launchers")
-    if not target:return
+    if not target:return identities
     proof=json.loads(call(c["target_probe"]))
     check(proof=={"machine":c["target_machine"],"transaction":c["transaction"],"closed":True}
           and proof["closed"] is True,"target not fenced")
+    return identities
 
 
 CLOSED=("exited",{"no"})
@@ -135,16 +138,16 @@ def execute(action,c,path):
             host_check(c,("running",{"no"}))
             check(time_left(c)>0,"abort deadline")
             call(["docker","stop","--time","20",c["active"]],30)
-            host_check(c,CLOSED)
+            identities=host_check(c,CLOSED)
             stage=Path(tempfile.mkdtemp(prefix="cutover-",dir=out))
             evidence=cold_copy(c,approval,stage)
-            check(time_left(c)>0,"abort deadline")
+            check(time_left(c)>0 and host_check(c,CLOSED)==identities,"abort deadline or source identity changed")
             (stage/"data.gpg.partial").rename(stage/"data.tar.gpg")
             (stage/"plain.sha256.partial").rename(stage/"plain.sha256")
             (stage/"cipher.sha256").write_text(evidence["cipher"]+"  data.tar.gpg\n")
             receipt=dict(purpose="final-cutover",revision=1,tool=tool_digest(),transaction=c["transaction"],**evidence)
             persist(stage/"backup-receipt.json",receipt)
-            record("backed_up",stage=stage.name,**{k:v for k,v in receipt.items() if k!="transaction"})
+            record("backed_up",stage=stage.name,identities=identities,**{k:v for k,v in receipt.items() if k!="transaction"})
         except BaseException:
             record("backup_failed")
             raise
@@ -160,13 +163,13 @@ def execute(action,c,path):
         receipt=json.loads(call(c["candidate_probe"]))
         check(receipt=={"transaction":c["transaction"],"cipher":state["cipher"],"verified":True}
               and receipt["verified"] is True,"candidate")
-        host_check(c,CLOSED,target=False)
+        check(host_check(c,CLOSED,target=False)==state["identities"],"source changed after backup")
         check(time_left(c)>0,"abort deadline")
         record("target_granted")
     elif action in ("attempt","success","failure","watch"):
         if action=="watch":
             check(phase in ("published","attempting","publish_failed"),"watch phase")
-            host_check(c,CLOSED,target=False)
+            check(host_check(c,CLOSED,target=False)==state["identities"],"source changed after grant")
             return
         if action=="attempt":
             check(phase=="target_granted" and time_left(c)>0,"attempt refused")
@@ -174,7 +177,7 @@ def execute(action,c,path):
             check(c["accepted_tool"]==state["tool"],"unapproved tool")
             # Requested hashes come from the authenticated target, same grant and backup.
             check(sys.stdin.readline().strip().split()==[c["transaction"],state["tool"],state["cipher"]],"foreign backup")
-            host_check(c,CLOSED,target=False)
+            check(host_check(c,CLOSED,target=False)==state["identities"],"source changed before publish")
             record("attempting")
         else:
             check(phase=="attempting","attempt not pending")
@@ -228,7 +231,7 @@ def main():
     path=directory/"ownership.json"
     if a.action=="alarm":
         if path.exists() and load(path)["phase"] in ("attempting","published","publish_failed"):
-            try:host_check(c,CLOSED,target=False)
+            try:check(host_check(c,CLOSED,target=False)==load(path)["identities"],"source fence changed")
             except Exception:
                 persist(directory/"operator-alert.json",{"transaction":c["transaction"],"phase":"source-fence-lost"})
                 call(c["notify_owner"])
