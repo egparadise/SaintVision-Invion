@@ -49,6 +49,7 @@ function Invoke-Publication($site){
             Set-Service $site.gateway -StartupType Manual
             Enable-NetFirewallRule -Name $site.allow | Out-Null
             Set-Service $site.backend -StartupType Manual
+            Assert-PublicationMemory
             Write-PublicationEvent $site.journal 'opening' $site.generation
             Disable-NetFirewallRule -Name $site.isolation | Out-Null
             Invoke-Witness $site 'success'
@@ -196,6 +197,7 @@ function Resume-Publication($site){
         try{
             foreach($n in $site.backend,$site.gateway){Set-Service $n -StartupType Manual;Start-Service $n}
             if((Invoke-Witness $site 'watch') -ne 'closed'){throw 'Source closure changed'}
+            Assert-PublicationMemory
             Enable-NetFirewallRule -Name $site.allow | Out-Null
             Disable-NetFirewallRule -Name $site.isolation | Out-Null
             Write-PublicationEvent $site.journal 'published' $site.generation

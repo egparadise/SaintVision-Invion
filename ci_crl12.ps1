@@ -32,4 +32,14 @@ foreach($case in 'approved','config','port','hash'){
  elseif($LASTEXITCODE -ne 2){throw "Unexpected acceptance $case"}
  Write-Output "R12_CRL $case PASS"
 }
+# Boundary of the automatic gate; no host memory is allocated by this check.
+. "$PSScriptRoot/publication.ps1"
+function Get-CimInstance{[pscustomobject]@{FreePhysicalMemory=$availableKiB}}
+foreach($amount in 3327,3328){
+ $availableKiB=$amount*1024
+ $accepted=$true
+ try{Assert-PublicationMemory}catch{$accepted=$false}
+ if($accepted -ne ($amount -ge 3328)){throw 'Unexpected memory decision'}
+}
+'R12_MEMORY_BOUNDARY_PASS'
 exit 0
