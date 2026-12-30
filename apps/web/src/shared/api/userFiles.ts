@@ -278,8 +278,10 @@ const pause = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, r
   else signal.addEventListener('abort', stop, { once: true });
 });
 
-// The server frees a failed attempt after two 2-minute steps, so waiting covers a little over that.
+// A failed attempt is freed by a maintenance job after two 2-minute steps. The server answers 503
+// STORE-0001 with Retry-After of at least 30 seconds meanwhile, so waiting covers about 7 minutes.
 const RETRY_SECONDS = [2, 5, 10, 20, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30];
+const SETTLING_SECONDS = 30;
 const VERIFY_LEASE_MS = 130_000;
 const MAX_POLL_FAILURES = 30;
 
@@ -312,13 +314,26 @@ export async function runUpload(options: UploadOptions): Promise<UploadProgress>
     return { bytes, sha256: await calculateSha256(bytes) };
   };
 
+  // Starting is safe to repeat: the same key always names the same upload.
+  const begin = async (key: string) => {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await beginUpload(projectId, file.name, file.size, key, signal);
+      } catch (error) {
+        if (signal.aborted || !isTransient(error) || attempt >= 4) throw error;
+        report({ note: `${userFileProblem(error)} 잠시 뒤 자동으로 다시 시작합니다.` });
+        await sleep(RETRY_SECONDS[attempt] * 1000, signal);
+      }
+    }
+  };
+
   let status: UploadStatus | null = null;
   if (progress.uploadId) {
     status = await fetchUpload(projectId, progress.uploadId, signal);
   } else {
     const identity = await calculateSha256(JSON.stringify([projectId, file.name, file.size, file.lastModified]));
     for (let turn = 0; !status; turn += 1) {
-      const started = await beginUpload(projectId, file.name, file.size, `web-${identity}-${turn}`, signal);
+      const started = await begin(`web-${identity}-${turn}`);
       const found = await fetchUpload(projectId, started.uploadId, signal);
       if (found.state === 'uploading' || found.state === 'verifying') status = found;
       else if (found.state === 'ready') {
@@ -353,14 +368,16 @@ export async function runUpload(options: UploadOptions): Promise<UploadProgress>
         if (current && current.state !== 'uploading') return current;
         const stored = current?.parts.find((p) => p.index === index);
         if (stored?.sha256 === part.sha256) return null;
-        if (stored) throw new UploadContentChangedError();
+        // An unsettled attempt with the same bytes answers 503; a repeated 409 means other bytes.
+        if (stored || (conflict && attempt > 0)) throw new UploadContentChangedError();
+        const settling = error instanceof ApiError && error.problem.code === 'STORE-0001';
         report({
           phase: 'waiting',
-          note: conflict
-            ? '서버가 이 조각의 이전 저장 시도를 정리하는 중입니다. 몇 분 걸릴 수 있으며 자동으로 다시 보냅니다.'
+          note: settling
+            ? '저장소가 아직 이 조각을 받지 못합니다. 이전 저장 시도를 정리하는 중이면 몇 분 걸릴 수 있으며 자동으로 다시 보냅니다.'
             : `${userFileProblem(error)} 잠시 뒤 자동으로 다시 보냅니다.`,
         });
-        await sleep(RETRY_SECONDS[attempt] * 1000, signal);
+        await sleep(Math.max(RETRY_SECONDS[attempt], settling ? SETTLING_SECONDS : 0) * 1000, signal);
       }
     }
   };

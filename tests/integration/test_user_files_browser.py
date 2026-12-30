@@ -45,6 +45,19 @@ def uploads(a):
     return rows(a, 'SELECT state,size_bytes,content_hash FROM inv.user_uploads WHERE tenant_id=%s', a.e.tenant)
 
 
+def maintain(a, tmp_path):
+    """The product's own scheduled job; the server refuses to start uploads without a recent run."""
+    store = tmp_path / 'store.json'
+    store.write_text(os.environ['INV_TEST_OBJECT_STORE'], encoding='utf-8')
+    done = subprocess.run(
+        [sys.executable, 'tools/maintain_user_uploads.py', '--tenant', str(a.e.tenant),
+         '--epoch', str(a.e.epoch), '--object-store', str(store)],
+        cwd=ROOT, capture_output=True, text=True, timeout=60,
+        env={**os.environ, 'INV_DATABASE_URL': a.e.runtime,
+             'PYTHONPATH': os.pathsep.join(str(ROOT / p) for p in ('src', 'services/control-plane/src'))})
+    assert done.stdout and json.loads(done.stdout)['errors'] == 0, done.stderr
+
+
 @contextmanager
 def configured_server(a, tmp_path, origin):
     """The production factory with its real object-store settings."""
@@ -53,6 +66,7 @@ def configured_server(a, tmp_path, origin):
         'identity': {'tenant_id': a.e.tenant, 'issuer': a.jwt.issuer, 'audience': a.jwt.audience,
                      'client_ids': ['synthetic-web'], 'jwks_file': str(a.jwt.path)},
         'allowedOrigins': [origin], 'business': True,
+        'userUploads': True,
         'configurationReadiness': {'objectStore': json.loads(os.environ['INV_TEST_OBJECT_STORE'])},
     }), encoding='utf-8')
     config.chmod(0o600)
@@ -90,6 +104,7 @@ def explorer(a, tmp_path, *, max_bytes, max_active=1):
     from playwright.sync_api import expect
     rows(a, 'INSERT INTO inv.storage_budgets VALUES(%s,%s,%s)', a.e.tenant, a.e.project, max_bytes)
     rows(a, 'INSERT INTO inv.user_upload_limits VALUES(%s,%s,%s)', a.e.tenant, max_active, max_bytes)
+    maintain(a, tmp_path)
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]
@@ -102,6 +117,7 @@ def explorer(a, tmp_path, *, max_bytes, max_active=1):
 
         def open_files(actor):
             who['actor'] = actor
+            maintain(a, tmp_path)
             page = browser.new_context(viewport={'width': 1600, 'height': 1200}).new_page()
             page.on('pageerror', lambda error: errors.append(str(error)))
             page.add_init_script('window.__SAINTVISION_CONFIG__ = ' + json.dumps(config))
@@ -129,19 +145,14 @@ def sent_parts(seen):
     return [int(call.rsplit('/', 1)[1]) for call in seen if call.startswith('PUT ')]
 
 
-def slow_line(page):
-    """Loopback finishes before anyone could press stop; requests stay real, only slower."""
-    cdp = page.context.new_cdp_session(page)
-    cdp.send('Network.enable')
-    cdp.send('Network.emulateNetworkConditions', {
-        'offline': False, 'latency': 0, 'downloadThroughput': -1, 'uploadThroughput': 8 * 1024 * 1024})
-
-
 def stop_after_first_part(page, path):
-    with page.expect_response(re.compile(r'/parts/0$')) as first:
-        page.get_by_test_id('user-file-input').set_input_files(path)
-    assert first.value.status == 200
-    page.get_by_test_id('user-upload-stop').click()
+    """Press the screen's own stop button the moment part 0 is answered; loopback is that fast."""
+    page.evaluate("""() => new PerformanceObserver((list, observer) => {
+      if (!list.getEntries().some((entry) => entry.name.endsWith('/parts/0'))) return;
+      observer.disconnect();
+      document.querySelector('[data-testid="user-upload-stop"]').click();
+    }).observe({ entryTypes: ['resource'] })""")
+    page.get_by_test_id('user-file-input').set_input_files(path)
     page.get_by_test_id('user-upload-resume').wait_for()
 
 
@@ -155,7 +166,6 @@ def test_file_is_uploaded_resumed_after_a_new_login_listed_and_downloaded(studio
     with explorer(a, tmp_path, max_bytes=size + 100) as open_files:
         page = open_files('requester')
         expect(page.get_by_test_id('user-files-empty')).to_be_visible()
-        slow_line(page)
         stop_after_first_part(page, path)
         page.close()
         time.sleep(1)  # A PUT that was already received may still be stored.
@@ -217,7 +227,6 @@ def test_cancel_and_lost_permission_end_an_unfinished_upload(studio_business, tm
     path.write_bytes(os.urandom(PART * 7))
     with explorer(a, tmp_path, max_bytes=PART * 20, max_active=2) as open_files:
         page = open_files('requester')
-        slow_line(page)
         stop_after_first_part(page, path)
         page.get_by_test_id('user-upload-cancel').click()
         expect(page.get_by_test_id('user-upload')).to_have_attribute('data-phase', 'cancelled')

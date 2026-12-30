@@ -192,7 +192,7 @@ describe('runUpload', () => {
     let blocked = 2;
     let lost = true;
     server.before = async (call) => {
-      if (call.endsWith('/parts/0') && blocked-- > 0) return problem(409, 'IDEM-0001', 'Upload state or content conflicts');
+      if (call.endsWith('/parts/0') && blocked-- > 0) return problem(503, 'STORE-0001', 'Previous part publication is still settling');
       if (call.endsWith('/parts/1') && lost) {
         lost = false;
         const bytes = new TextEncoder().encode('efgh');
@@ -203,9 +203,25 @@ describe('runUpload', () => {
     };
     const { seen, sleep, result } = run(makeFile('abcdefghij'));
     expect((await result).phase).toBe('ready');
-    expect(sleep).toHaveBeenCalledTimes(2);
+    expect(sleep.mock.calls.map(([ms]) => ms)).toEqual([30_000, 30_000]);
     expect(seen.find((p) => p.phase === 'waiting')?.note).toContain('이전 저장 시도를 정리하는 중');
     expect(server.puts()).toEqual([0, 0, 0, 1, 2]);
+  });
+
+  it('treats a repeated conflict as different contents instead of waiting for minutes', async () => {
+    server.before = (call) => (call.startsWith('PUT') ? problem(409, 'IDEM-0001', 'Upload state or content conflicts') : null);
+    const { sleep, result } = run(makeFile('abcd'));
+    await expect(result).rejects.toThrow('내용이 다릅니다');
+    expect(sleep).toHaveBeenCalledTimes(1);
+  });
+
+  it('repeats a start the server could not take yet with the same key', async () => {
+    let refused = 1;
+    server.before = (call) => (call === 'POST /uploads' && refused-- > 0 ? problem(503, 'STORE-0001', 'File storage unavailable') : null);
+    const { result } = run(makeFile('abcd'));
+    expect((await result).phase).toBe('ready');
+    expect(server.calls.filter((c) => c === 'POST /uploads')).toHaveLength(2);
+    expect(server.uploads).toHaveLength(1);
   });
 
   it.each(['failed', 'expired', 'cancelled'])('ends as %s when the server says so', async (state) => {
