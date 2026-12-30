@@ -11,12 +11,13 @@ So this binds a run to the landed SHA for each lane, waits, and writes down what
 It records; it does not promote. No score moves because this ran.
 
 **It adopts the landing's own push run rather than dispatching a second one.** Six of the
-seven workflows trigger on `push` to `integration/all-agents-unified`, so the landing already
+nine workflows trigger on `push` to `integration/all-agents-unified`, so the landing already
 started them at exactly this SHA. Those workflows also set `cancel-in-progress: false` for
 that ref, so a dispatch does not replace the push run -- it **queues behind it**, spending a
 second runner and roughly doubling the wall-clock to learn the same thing. The tool therefore
-dispatches a lane only when no run exists at the landed SHA, which in practice is AC-11, the
-one lane with no push trigger. `--always-dispatch` restores the unconditional behaviour.
+dispatches a lane only when no run exists at the landed SHA, which in practice is the two
+AC-11 lanes and the Windows CRL lane, which have no push trigger on that ref. If GitHub
+refuses the dispatch, the lane is recorded as failed, never as passed. `--always-dispatch` restores the unconditional behaviour.
 
 Four things it refuses to do, because each would make the record untrue:
 
@@ -123,6 +124,12 @@ LANES: tuple[dict[str, Any], ...] = (
         "workflow": "ac11-accessibility-e2e.yml",
         "jobs": {"accessibility-e2e": 1},
         "axisEvidence": "s11-ac11-accessibility-e2e.json",
+    },
+    {
+        # Path-filtered, so it has no integration push run; dispatched like the two above.
+        "key": "windowsCrl",
+        "workflow": "windows-crl.yml",
+        "jobs": {"windows-crl": 1},
     },
 )
 
