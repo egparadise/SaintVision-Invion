@@ -193,6 +193,53 @@ describe('unsaved edits in the workspace editor', () => {
     expect(leaves()).toBe(false);
   });
 
+  it('opens the checkout the current attempt already has instead of making another', async () => {
+    const asked: string[] = [];
+    respond = (path) => {
+      asked.push(path);
+      return path.endsWith('/resumptions/current')
+        ? { runId: RUN, attempt: 2, version: 3, sourceResumeId: null, preparedResumeId: null, checkoutId: CHECKOUT } : undefined;
+    };
+    await mount();
+    await open('');
+    expect(text()).toBe('a1');
+    expect(find('workspace-origin')?.textContent).toContain('실행 2차');
+    expect(asked.some((path) => path.includes('/restores/'))).toBe(false);
+    // The number stays in the form; opening it again is still the same attempt.
+    await open(CHECKOUT);
+    expect(find('workspace-origin')?.textContent).toContain('실행 2차');
+  });
+
+  it('opens the other person’s checkout when both open the attempt at once', async () => {
+    let taken: string | null = null;
+    let restores = 0;
+    respond = (path) => {
+      if (path.endsWith('/resumptions/current')) {
+        return { runId: RUN, attempt: 1, version: 3, sourceResumeId: null, preparedResumeId: null, checkoutId: taken };
+      }
+      if (path.includes('/checkouts/') && path.includes('/restores/')) { taken = CHECKOUT; throw problem(409, 'GRAPH-0003'); }
+      if (path.includes('/restores/')) { restores += 1; return {}; }
+      if (path.includes('/start')) return { run: { runId: RUN }, workload: { workspaceId: 'wsp_1', workspaceStart: { stepId: 's1' } } };
+      return undefined;
+    };
+    await mount();
+    await open('');
+    expect(find('workspace-open-error')?.textContent).toBeUndefined();
+    expect(text()).toBe('a1');
+    expect(restores).toBe(1);
+
+    // A refusal with no checkout to share stays a refusal.
+    taken = null;
+    respond = (path) => {
+      if (path.endsWith('/resumptions/current')) return { runId: RUN, attempt: 1, version: 3, preparedResumeId: null, checkoutId: null };
+      if (path.includes('/start')) return { run: { runId: RUN }, workload: { workspaceId: 'wsp_1', workspaceStart: { stepId: 's1' } } };
+      if (path.includes('/restores/')) throw problem(409, 'GRAPH-0003');
+      return undefined;
+    };
+    await open('');
+    expect(find('workspace-open-error')?.textContent).toContain('(GRAPH-0003)');
+  });
+
   it('says why a checkout did not open', async () => {
     await mount();
     respond = () => { throw problem(403, 'AUTH-0030'); };

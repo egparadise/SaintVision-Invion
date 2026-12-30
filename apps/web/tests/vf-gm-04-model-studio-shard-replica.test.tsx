@@ -573,6 +573,8 @@ describe('VF-GM-04 Model Studio Shard/Replica & Import/Repair/Run Workbench', ()
     expect(container.querySelector('[data-testid="registry-workflow-notice"]')?.textContent).toContain('중복 POST를 차단');
 
     // Step B: Verify
+    expect(container.querySelector('[data-testid="node-verification-unsupported"]')?.textContent)
+      .toContain('이번 판에서는 노드 측정 검증을 지원하지 않습니다');
     await act(async () => {
       setInputValue(
         container.querySelector<HTMLInputElement>('[data-testid="verify-measurement-id-input"]')!,
