@@ -30,8 +30,6 @@ def test_restricted_install_and_restore(tmp_path):
         conn.execute("CREATE ROLE guard_owner LOGIN NOINHERIT PASSWORD 'fixture' NOSUPERUSER NOCREATEDB NOCREATEROLE")
         conn.execute("CREATE ROLE guard_runtime LOGIN PASSWORD 'fixture' NOSUPERUSER NOCREATEDB NOCREATEROLE")
         conn.execute("GRANT CREATE ON DATABASE guard_fixture TO guard_owner")
-        for migration in sorted((ROOT/"services/control-plane/src/inv/migrations").glob("*.sql")):
-            conn.execute(migration.read_text(encoding="utf-8-sig"))
         conn.execute("GRANT USAGE ON SCHEMA inv TO guard_owner,guard_runtime")
         conn.execute("GRANT SELECT,INSERT,UPDATE,DELETE ON inv.nodes TO guard_runtime")
     installer = [sys.executable, str(ROOT/"tools/install_transition_guards.py"), "--ledger-owner", "guard_owner"]
