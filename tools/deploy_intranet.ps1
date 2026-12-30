@@ -116,20 +116,33 @@ try {
 
     if (Get-Command docker -ErrorAction SilentlyContinue) {
         $authConfigPath = if (Test-Path "README.md") { ((Resolve-Path "README.md").Path -replace '\\', '/') } else { "README.md" }
-        if (-not $env:INV_WEB_AUTH_CONFIG) { $env:INV_WEB_AUTH_CONFIG = $authConfigPath }
-        if (-not $env:INV_CONFIG_VOLUME) { $env:INV_CONFIG_VOLUME = "saintvision-config-preflight" }
-        if (-not $env:INV_WORKER_CONFIG_VOLUME) { $env:INV_WORKER_CONFIG_VOLUME = "saintvision-worker-config-preflight" }
-        # DSN values below are placeholders for docker compose config --quiet; this script does not connect to PostgreSQL.
-        if (-not $env:INV_BUSINESS_DSN) { $env:INV_BUSINESS_DSN = "postgresql+psycopg://preflight:***@postgres/saintvision" }
-        if (-not $env:INV_RUNTIME_DSN) { $env:INV_RUNTIME_DSN = "postgresql+psycopg://preflight:***@postgres/saintvision" }
-        if (-not $env:INV_RECOVERY_EPOCH) { $env:INV_RECOVERY_EPOCH = "11111111-1111-4111-8111-111111111111" }
-        if (-not $env:POSTGRES_PASSWORD) { $env:POSTGRES_PASSWORD = "preflight-postgres-password" }
-        if (-not $env:MINIO_ROOT_USER) { $env:MINIO_ROOT_USER = "preflight-minio-user" }
-        if (-not $env:MINIO_ROOT_PASSWORD) { $env:MINIO_ROOT_PASSWORD = "preflight-minio-password" }
-
-        docker compose -f docker-compose.prod.yml config --quiet
-        if ($LASTEXITCODE -ne 0) {
-            throw "Docker compose production configuration validation failed with exit code $LASTEXITCODE"
+        # Placeholders let `config` check the file on a PC without operator settings. They fill
+        # only values that are missing, only for that one command, and are removed even if it
+        # fails: a later real start must still refuse a missing volume or credential.
+        # The DSN values are never used to connect to PostgreSQL.
+        $placeholders = [ordered]@{
+            INV_WEB_AUTH_CONFIG = $authConfigPath
+            INV_CONFIG_VOLUME = "saintvision-config-preflight"
+            INV_WORKER_CONFIG_VOLUME = "saintvision-worker-config-preflight"
+            INV_POSTGRES_VOLUME = "saintvision-postgres-preflight"
+            INV_MINIO_VOLUME = "saintvision-minio-preflight"
+            INV_BUSINESS_DSN = "postgresql+psycopg://preflight:***@postgres/saintvision"
+            INV_RUNTIME_DSN = "postgresql+psycopg://preflight:***@postgres/saintvision"
+            INV_RECOVERY_EPOCH = "11111111-1111-4111-8111-111111111111"
+            POSTGRES_PASSWORD = "preflight-postgres-password"
+            MINIO_ROOT_USER = "preflight-minio-user"
+            MINIO_ROOT_PASSWORD = "preflight-minio-password"
+        }
+        $filled = @($placeholders.Keys | Where-Object { -not [Environment]::GetEnvironmentVariable($_) })
+        try {
+            foreach ($name in $filled) { Set-Item -LiteralPath "Env:$name" -Value $placeholders[$name] }
+            docker compose -f docker-compose.prod.yml config --quiet
+            $composeExit = $LASTEXITCODE
+        } finally {
+            foreach ($name in $filled) { Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue }
+        }
+        if ($composeExit -ne 0) {
+            throw "Docker compose production configuration validation failed with exit code $composeExit"
         }
         $dockerValidated = $true
         Write-Host "✔ docker-compose.prod.yml syntax and service graph validated successfully!" -ForegroundColor Green

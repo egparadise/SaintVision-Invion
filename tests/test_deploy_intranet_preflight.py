@@ -590,3 +590,88 @@ def test_honest_summary_table_format(tmp_path: Path) -> None:
     assert "Overall: This is a local developer/CI preflight check, NOT physical 5-node hardware acceptance or bare-metal deployment." in res.stdout
     assert "ZERO Errors (All Exit Codes 0)!" not in res.stdout
     assert "202 checks passed" not in res.stdout
+
+
+COMPOSE_CONFIG = "docker compose -f docker-compose.prod.yml config --quiet"
+PLACEHOLDER_INPUTS = (
+    "INV_WEB_AUTH_CONFIG", "INV_CONFIG_VOLUME", "INV_WORKER_CONFIG_VOLUME", "INV_POSTGRES_VOLUME",
+    "INV_MINIO_VOLUME", "INV_BUSINESS_DSN", "INV_RUNTIME_DSN", "INV_RECOVERY_EPOCH",
+    "POSTGRES_PASSWORD", "MINIO_ROOT_USER", "MINIO_ROOT_PASSWORD",
+)
+
+
+def run_preflight_then(tmp_path: Path, after: str, *, compose: str = COMPOSE_CONFIG):
+    """Run the shipped script in a session without operator settings, then ``after`` in the same one."""
+    certs = tmp_path / "deploy" / "certs"
+    certs.mkdir(parents=True)
+    (certs / "saintvision.crt").write_bytes(b"cert")
+    (certs / "saintvision.key").write_bytes(b"key")
+    (tmp_path / "apps" / "web").mkdir(parents=True)
+    (tmp_path / "docker-compose.prod.yml").write_bytes((REPO_ROOT / "docker-compose.prod.yml").read_bytes())
+    script = DEPLOY_SCRIPT.read_text(encoding="utf-8-sig")
+    for command, stub in (
+        ("npm test -- --run", "$global:LASTEXITCODE = 0"),
+        ("npm run build", "New-Item -ItemType Directory -Force dist | Out-Null; "
+                          "Set-Content -Path dist/index.html -Value 'fresh'; $global:LASTEXITCODE = 0"),
+        ("node tools/run_browser_smoke.mjs", "$global:LASTEXITCODE = 0"),
+        (COMPOSE_CONFIG, compose),
+    ):
+        assert command in script
+        script = script.replace(command, stub)
+    (tmp_path / "preflight.ps1").write_text(script, encoding="utf-8-sig")
+    clear = "; ".join(f"Remove-Item Env:{name} -ErrorAction SilentlyContinue" for name in PLACEHOLDER_INPUTS)
+    return run_ps1_in_dir(
+        f"{clear}\n$env:INV_CONFIG_VOLUME = 'operator-own'\n$failed = $false\n"
+        "try { & ./preflight.ps1 } catch { $failed = $true }\n"
+        "Write-Host \"PREFLIGHT-FAILED=$failed\"\n" + after,
+        tmp_path, timeout=90,
+    )
+
+
+REMAINING = (
+    "foreach ($n in " + ",".join(f"'{name}'" for name in PLACEHOLDER_INPUTS) + ") {"
+    " $v = [Environment]::GetEnvironmentVariable($n); if ($v) { Write-Host \"LEFT $n=$v\" } }\n"
+)
+
+
+@pytest.fixture
+def real_compose():
+    if not shutil.which("docker") or subprocess.run(
+        ["docker", "compose", "version"], capture_output=True, timeout=30
+    ).returncode:
+        pytest.skip("Docker Compose is required to validate the real production file")
+
+
+def test_step_five_validates_the_real_compose_file_without_operator_settings(tmp_path, real_compose):
+    res = run_preflight_then(tmp_path, REMAINING)
+    assert "PREFLIGHT-FAILED=False" in res.stdout, res.stdout + res.stderr
+    assert "SYNTAX & GRAPH VALIDATED" in res.stdout
+    assert [line for line in res.stdout.splitlines() if line.startswith("LEFT ")] == [
+        "LEFT INV_CONFIG_VOLUME=operator-own"
+    ]
+
+
+@pytest.mark.parametrize("volume", ["INV_POSTGRES_VOLUME", "INV_MINIO_VOLUME"])
+def test_a_start_after_the_preflight_still_refuses_a_missing_volume(tmp_path, real_compose, volume):
+    others = "\n".join(f"$env:{name} = 'operator'" for name in PLACEHOLDER_INPUTS if name != volume)
+    # `config` resolves the file exactly as `up` does, without starting anything.
+    res = run_preflight_then(
+        tmp_path,
+        f"{others}\n$ErrorActionPreference = 'Continue'\n{COMPOSE_CONFIG}\nWrite-Host \"START-EXIT=$LASTEXITCODE\"",
+    )
+    assert "PREFLIGHT-FAILED=False" in res.stdout, res.stdout + res.stderr
+    assert "START-EXIT=" in res.stdout and "START-EXIT=0" not in res.stdout
+    assert f"required variable {volume} is missing a value" in res.stderr
+
+
+@pytest.mark.parametrize("compose", ["$global:LASTEXITCODE = 7", "throw 'compose broke'"])
+def test_placeholders_are_removed_when_the_compose_check_fails(tmp_path, compose):
+    seen = "Write-Host \"DURING=$env:INV_POSTGRES_VOLUME|$env:INV_MINIO_VOLUME|$env:INV_CONFIG_VOLUME\"; "
+    if shutil.which("docker") is None:
+        pytest.skip("Step 5 runs only where the Docker CLI exists")
+    res = run_preflight_then(tmp_path, REMAINING, compose=seen + compose)
+    assert "DURING=saintvision-postgres-preflight|saintvision-minio-preflight|operator-own" in res.stdout
+    assert "PREFLIGHT-FAILED=True" in res.stdout
+    assert [line for line in res.stdout.splitlines() if line.startswith("LEFT ")] == [
+        "LEFT INV_CONFIG_VOLUME=operator-own"
+    ]
