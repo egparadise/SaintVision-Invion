@@ -32,6 +32,12 @@ def check(versioned):
     initial = client.get(key)
     assert initial.status == 200 and initial.body == data
     etag = initial.headers["etag"]
+    alternate = b"second attempt must never win"
+    second = client.put(key, alternate, hashlib.sha256(alternate).hexdigest())
+    unchanged = client.get(key)
+    print("versioned", versioned, "If-None-Match replay", second.status,
+          "original intact", unchanged.body == data, flush=True)
+    assert second.status == 412 and unchanged.body == data and unchanged.headers["etag"] == etag
 
     class Conditional(UrlLibTransport):
         def request(self, method, url, headers, body):
