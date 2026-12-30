@@ -936,8 +936,15 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                             req_page.get_by_role("button", name="Workspaces (S03)", exact=True).click()
                             time.sleep(0.3)
                             req_page.get_by_role("button", name="🚀 개발 Studio (통합)", exact=True).click()
+                            time.sleep(0.3)
+                            ws_pick_btn = req_page.get_by_role("button", name="워크스페이스 work-journey-01 선택")
+                            if ws_pick_btn.count() == 0:
+                                step1_btn = req_page.get_by_role("button", name=re.compile(r"1\.\s*프로젝트"))
+                                if step1_btn.count() > 0:
+                                    step1_btn.first.click()
+                                    time.sleep(0.3)
                             with req_page.expect_response(lambda r: "/start-readiness" in r.url) as sr:
-                                req_page.get_by_role("button", name="워크스페이스 work-journey-01 선택").click()
+                                ws_pick_btn.click()
                             assert sr.value.status == 200 and sr.value.json()["canPrepare"] is True, sr.value.text()
                             req_page.get_by_role("button", name="다음: 자원 배치 & 노드 검토 →").click()
                             req_page.get_by_test_id("studio-cpu-size").select_option("0.5")
@@ -1499,13 +1506,21 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                                 app1_page.get_by_test_id("tab-register").click()
                                 expect(app1_page.get_by_test_id("select-register-run")).to_be_visible(timeout=10_000)
 
-                            # Register version 1.0.0 in UI (tab-register) selecting producing run1_id & datasetVersionId
+                            # Register version 1.0.0 in UI (tab-register):
+                            # First verify Run-less registration requires explicit confirmation checkbox!
                             app1_page.get_by_test_id("input-model-id").fill(model_id)
                             app1_page.get_by_test_id("input-register-version").fill("1.0.0")
                             app1_page.get_by_test_id("input-register-sha256").fill(uploaded_sha)
                             app1_page.get_by_test_id("input-register-bytesize").fill(str(uploaded_size))
+                            without_run_cb_visible = app1_page.get_by_test_id("register-without-run").is_visible()
+                            without_run_btn_disabled = app1_page.get_by_test_id("btn-register-version").is_disabled()
+                            assert without_run_cb_visible and without_run_btn_disabled, (
+                                f"Expected register-without-run guard: cb={without_run_cb_visible}, disabled={without_run_btn_disabled}"
+                            )
+                            # Now select producing run1_id & datasetVersionId -> submit button becomes enabled!
                             app1_page.get_by_test_id("select-register-run").select_option(run1_id)
                             app1_page.get_by_test_id("input-register-dataset-version").fill(dataset_version_id)
+                            expect(app1_page.get_by_test_id("btn-register-version")).to_be_enabled(timeout=5_000)
                             register_run_note_text = app1_page.get_by_test_id("register-run-note").inner_text()
                             shot_mod_create = take_shot(app1_page, "08b_model_created_panel.png")
                             with app1_page.expect_response(lambda r: r.url.endswith("/versions") and r.request.method == "POST") as mv_r:
@@ -1568,7 +1583,25 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                             eval_ui_reason = eval_problem_el.first.inner_text() if eval_problem_el.count() > 0 else ""
                             shot_eval = take_shot(app1_page, "08e_model_eval_reason.png")
 
-                            # Verify Release tab (tab-release) shows exact honest reason (cannot release without evaluation)!
+                            # Verify Release tab (tab-release) BEFORE and AFTER W4 Retention Pin (tab-pin)!
+                            app1_page.get_by_test_id("tab-release").click()
+                            app1_page.get_by_test_id("input-release-license").fill("Apache-2.0")
+                            with app1_page.expect_response(lambda r: r.url.endswith("/release") and r.request.method == "POST") as rel_pre_r:
+                                app1_page.get_by_test_id("btn-release-model").click()
+                            rel_pre_http = rel_pre_r.value.status
+                            time.sleep(0.5)
+                            rel_pre_ui_reason = (
+                                app1_page.get_by_test_id("problem-detail").first.inner_text()
+                                if app1_page.get_by_test_id("problem-detail").count() > 0 else ""
+                            )
+
+                            # Apply W4 Retention Pin (tab-pin) -> then retry Release to observe next exact prerequisite reason!
+                            app1_page.get_by_test_id("tab-pin").click()
+                            app1_page.get_by_test_id("input-pin-until").fill("2027-12-31T23:59:59Z")
+                            with app1_page.expect_response(lambda r: r.url.endswith("/retention-pin") and r.request.method == "POST") as pin_r:
+                                app1_page.get_by_test_id("btn-pin-retention").click()
+                            pin_http = pin_r.value.status
+
                             app1_page.get_by_test_id("tab-release").click()
                             app1_page.get_by_test_id("input-release-license").fill("Apache-2.0")
                             with app1_page.expect_response(lambda r: r.url.endswith("/release") and r.request.method == "POST") as rel_r:
@@ -1645,6 +1678,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                                 "datasetId": ds_id,
                                 "datasetVersionId": dataset_version_id,
                                 "requesterModelCreateDisabled": req_model_btn_disabled,
+                                "withoutRunCheckboxRequired": without_run_cb_visible and without_run_btn_disabled,
                                 "selectRunAutoPopulated": select_run_auto_populated,
                                 "neededRunsTabRefresh": needed_runs_tab_refresh,
                                 "registerRunNote": register_run_note_text,
@@ -1659,6 +1693,9 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                                 "evalRunHttp": eval_http,
                                 "evalUiReason": eval_ui_reason,
                                 "evalResponseBody": eval_resp_body,
+                                "releasePrePinHttp": rel_pre_http,
+                                "releasePrePinUiReason": rel_pre_ui_reason,
+                                "retentionPinHttp": pin_http,
                                 "releaseHttp": rel_http,
                                 "releaseUiReason": rel_ui_reason,
                                 "releaseResponseBody": rel_resp_body,
