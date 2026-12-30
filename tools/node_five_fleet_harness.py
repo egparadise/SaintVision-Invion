@@ -997,9 +997,26 @@ class Harness:
         failure = None
         if error is not None:
             text = str(error)
-            code = ("UNIMPLEMENTED_COMMAND" if "UNIMPLEMENTED" in text
-                    else "DOCKER_UNAVAILABLE" if "Docker is required" in text
-                    else "HARNESS_VERIFICATION_FAILED")
+            known = (
+                ("UNIMPLEMENTED", "UNIMPLEMENTED_COMMAND"),
+                ("Docker is required", "DOCKER_UNAVAILABLE"),
+                ("docker build failed", "NODE_IMAGE_BUILD_FAILED"),
+                ("docker create failed", "NODE_CONTAINER_CREATE_FAILED"),
+                ("docker start failed", "NODE_CONTAINER_START_FAILED"),
+                ("expired initial node unexpectedly serves", "EXPIRED_NODE_RUNNING"),
+                ("expired node did not refuse its identity", "EXPIRED_NODE_REFUSAL_MISSING"),
+                ("initial image differs", "INITIAL_IMAGE_DIFFERS"),
+                ("container mount policy differs", "CONTAINER_MOUNT_POLICY_DIFFERS"),
+                ("unexpected supplementary groups", "CONTAINER_GROUPS_DIFFER"),
+                ("initial container unexpectedly running", "INITIAL_CONTAINER_RUNNING"),
+                ("initial certificate is valid", "INITIAL_CERTIFICATE_VALID"),
+                ("expired node is not offline in DB", "EXPIRED_NODE_NOT_OFFLINE"),
+                ("expired node accepted a heartbeat", "EXPIRED_HEARTBEAT_ACCEPTED"),
+                ("two-tier CA chain required", "TWO_TIER_CA_REQUIRED"),
+                ("persistent database or network identity changed", "PERSISTENT_IDENTITY_CHANGED"),
+                ("/state identity was replaced", "STATE_IDENTITY_CHANGED"),
+            )
+            code = next((value for marker, value in known if marker in text), "HARNESS_VERIFICATION_FAILED")
             failure = {"name": type(error).__name__, "code": code,
                        "stageIndex": None if self.bootstrap_only else min(len(self.completed) + 1, len(STAGES)),
                        "command": self.current_command}
