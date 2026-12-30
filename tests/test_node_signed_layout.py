@@ -1,0 +1,136 @@
+"""Signature and isolation requirements for the single non-root deployment."""
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import sys
+from uuid import uuid4
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import node_signed_layout as layout
+
+
+@pytest.fixture
+def sample(tmp_path, monkeypatch):
+    # Host ownership is exercised by the Linux integration test.
+    monkeypatch.setattr(layout, "secure", lambda path: path)
+    signer = Ed25519PrivateKey.generate()
+    public = signer.public_key()
+    fmt = serialization.PublicFormat.SubjectPublicKeyInfo
+    (tmp_path / "operator.pub").write_bytes(public.public_bytes(serialization.Encoding.PEM, fmt))
+    (tmp_path / "operator.spki-sha256").write_text(layout.digest(public.public_bytes(serialization.Encoding.DER, fmt)))
+    device = "nod_" + "A" * 26
+    tenant, epoch = str(uuid4()), str(uuid4())
+    host = dict(Privileged=False, CapAdd=[], CapDrop=["ALL"], GroupAdd=[], Devices=[], DeviceRequests=[],
+                DeviceCgroupRules=[], VolumesFrom=[], Tmpfs={}, Sysctls={}, NetworkMode="bridge", PidMode="",
+                UTSMode="", IpcMode="private", UsernsMode="", CgroupnsMode="private", ReadonlyRootfs=True,
+                SecurityOpt=["no-new-privileges=true"])
+    mounts = [dict(Type="bind", Source="/srv/synthetic/config" + ("/state" if target == "/state" else ""), Destination=target,
+                   RW=writable, Propagation="rprivate") for target, writable in (("/config", False), ("/state", True))]
+    container = dict(Image="sha256:" + "b" * 64, Config={"User": "1000:1000", "Cmd": ["--profile", "fixture", "--image", "fixture-image", "--executable", "/job"]}, HostConfig=host, Mounts=mounts)
+    grant = dict(purpose=layout.PURPOSE, node=device, tenant=tenant, epoch=epoch, generation=1,
+                 expires=(datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
+                 cpuArgs={"profile": "fixture", "image": "fixture-image", "executable": "/job"}, socket=None,
+                 image=container["Image"], configSource=mounts[0]["Source"], stateSource=mounts[1]["Source"])
+    def sign(domain=layout.DOMAIN):
+        measured = dict(image=container["Image"], config=container["Config"], host=host,
+                        mounts=sorted(mounts, key=lambda item: item["Destination"]))
+        raw = layout.canonical(dict(grant, containerSpec=layout.digest(layout.canonical(measured))))
+        return raw, signer.sign(domain + raw)
+    def verify(proof, socket_gid=None):
+        return layout.validate(*proof, tmp_path, node=device, tenant=tenant, epoch=epoch,
+                               generation=1, container=container, socket_gid=socket_gid)
+    return grant, container, sign, verify
+
+
+def test_exact_signed_layout(sample):
+    grant, _, sign, verify = sample
+    assert verify(sign())["node"] == grant["node"]
+
+
+@pytest.mark.parametrize("field,bad", [("Privileged", True), ("NetworkMode", "host"), ("PidMode", "host"),
+    ("CapAdd", ["SYS_ADMIN"]), ("SecurityOpt", ["seccomp=unconfined"])])
+def test_signed_forbidden_privilege(sample, field, bad):
+    _, container, sign, verify = sample
+    container["HostConfig"][field] = bad
+    with pytest.raises(ValueError, match="unsafe node isolation"):
+        verify(sign())
+
+
+def test_signed_extra_socket_mount(sample):
+    _, container, sign, verify = sample
+    container["Mounts"].append(dict(Type="bind", Source="/var/run/docker.sock", Destination="/var/run/docker.sock",
+                                    RW=False, Propagation="rprivate"))
+    with pytest.raises(ValueError, match="exact signed mount set"):
+        verify(sign())
+
+
+def test_signed_writable_config(sample):
+    _, container, sign, verify = sample
+    container["Mounts"][0]["RW"] = True
+    with pytest.raises(ValueError, match="signed bind mount differs"):
+        verify(sign())
+
+
+def test_membership_signature_cannot_authorize_layout(sample):
+    from node_membership_approval import DOMAIN
+    _, _, sign, verify = sample
+    with pytest.raises(InvalidSignature):
+        verify(sign(DOMAIN))
+
+
+@pytest.mark.parametrize("field,value,error", [("image", "sha256:" + "a"*64, "image digest"),
+    ("generation", 2, "generation"), ("node", "nod_" + "B"*26, "identity"),
+    ("configSource", "/srv/other/config", "state bind"), ("expires", "2001-01-01T00:00:00Z", "expired")])
+def test_signed_layout_scope_mismatch(sample, field, value, error):
+    grant, _, sign, verify = sample
+    grant[field] = value
+    with pytest.raises(ValueError, match=error):
+        verify(sign())
+
+
+def test_exact_host_spec_after_signing(sample):
+    _, container, sign, verify = sample
+    proof = sign()
+    container["HostConfig"]["Memory"] = 123456
+    with pytest.raises(ValueError, match="configuration differs"):
+        verify(proof)
+
+@pytest.mark.parametrize("change", ["none", "wrong-group", "extra-group", "profile", "readonly", "target"])
+def test_existing_cpu_daemon_binding(sample, change):
+    grant, container, sign, verify = sample
+    daemon = "/var/run/docker.sock"
+    grant["socket"] = dict(source=daemon, target=daemon, writable=True, group=18765)
+    container["Mounts"].append(dict(Type="bind", Source=daemon, Destination=daemon, RW=True, Propagation="rprivate"))
+    container["HostConfig"]["GroupAdd"] = ["18765"]
+    if change == "none":
+        assert verify(sign(), 18765)["socket"] == grant["socket"]
+        return
+    if change == "extra-group":
+        container["HostConfig"]["GroupAdd"].append("22")
+    elif change == "profile":
+        container["Config"]["Cmd"][1] = "unapproved"
+    elif change == "readonly":
+        container["Mounts"][-1]["RW"] = False
+    elif change == "target":
+        grant["socket"]["target"] = "/srv/other/socket"
+    with pytest.raises(ValueError):
+        verify(sign(), 18766 if change == "wrong-group" else 18765)
+
+@pytest.mark.parametrize("flag", ["profile", "image", "executable"])
+@pytest.mark.parametrize("edit", ["value", "duplicate", "alias"])
+def test_signed_cpu_arguments_are_exactly_one_literal_pair(sample, flag, edit):
+    grant, container, sign, verify = sample
+    argv = container["Config"]["Cmd"]
+    pos = argv.index("--" + flag)
+    if edit == "value":
+        argv[pos+1] += "-different"
+    elif edit == "duplicate":
+        argv += ["--"+flag, grant["cpuArgs"][flag]]
+    else:
+        argv[pos:pos+2] = ["-"+flag+"="+grant["cpuArgs"][flag]]
+    with pytest.raises(ValueError, match="CPU execution arguments differ"):
+        verify(sign())

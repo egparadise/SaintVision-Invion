@@ -1,0 +1,193 @@
+"""Admit the single signed non-root bind layout for node credential maintenance."""
+from datetime import datetime, timezone
+import json
+from pathlib import PurePosixPath
+from uuid import UUID
+
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+from node_transition_approval import HEX, NODE, digest, require, secure, unique
+
+PURPOSE = "saintvision/node-nonroot-bind-layout/v1"
+DOMAIN = PURPOSE.encode("ascii") + b"\0"
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+
+
+def source_path(text):
+    path = PurePosixPath(text)
+    require(path.is_absolute() and len(path.parts) >= 3 and str(path) == text
+            and ".." not in path.parts and not text.startswith("//"),
+            "invalid signed bind source")
+    return path
+
+
+def validate(raw, signature, trust, *, node, tenant, epoch, generation, container, socket_gid=None):
+    require(len(raw) <= 16384, "oversized signed layout")
+    key = serialization.load_pem_public_key(secure(trust / "operator.pub").read_bytes())
+    spki = key.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+    require(isinstance(key, Ed25519PublicKey)
+            and secure(trust / "operator.spki-sha256").read_text("ascii").strip() == digest(spki),
+            "installed layout approval key differs")
+    key.verify(signature, DOMAIN + raw)
+    layout = json.loads(raw, object_pairs_hook=unique)
+    required = {"purpose", "tenant", "epoch", "node", "generation", "expires", "image",
+                "configSource", "stateSource", "containerSpec", "socket", "cpuArgs"}
+    require(isinstance(layout, dict) and set(layout) == required and layout["purpose"] == PURPOSE,
+            "layout purpose or fields differ")
+    require((layout["tenant"], layout["epoch"], layout["node"]) == (tenant, epoch, node)
+            and str(UUID(tenant)) == tenant and str(UUID(epoch)) == epoch and NODE.fullmatch(node),
+            "signed layout identity differs")
+    require(type(generation) is int and type(layout["generation"]) is int
+            and generation == layout["generation"] > 0, "signed layout generation differs")
+    end = datetime.fromisoformat(layout["expires"].replace("Z", "+00:00"))
+    require(end.tzinfo == timezone.utc and datetime.now(timezone.utc) < end, "signed layout expired")
+    config_source = source_path(layout["configSource"])
+    state_source = source_path(layout["stateSource"])
+    require(state_source == config_source / "state", "state bind must be the approved child directory")
+    image = layout["image"]
+    require(image.startswith("sha256:") and HEX.fullmatch(image[7:])
+            and container["Image"] == image, "signed image digest differs")
+    config = container["Config"]
+    host = container["HostConfig"]
+    cpu = layout["cpuArgs"]
+    require(isinstance(cpu, dict) and set(cpu) == {"profile", "image", "executable"}
+            and all(isinstance(v, str) and v for v in cpu.values()), "invalid signed CPU arguments")
+    argv = config["Cmd"]
+    for name, expected in cpu.items():
+        matches = [i for i, arg in enumerate(argv) if arg.lstrip("-").partition("=")[0] == name]
+        require(len(matches) == 1 and argv[matches[0]:matches[0] + 2] == ["--" + name, expected],
+                "CPU execution arguments differ")
+    require(config["User"] == "1000:1000" and host["ReadonlyRootfs"] is True,
+            "non-root user and read-only root required")
+    require(host["Privileged"] is False and not host["CapAdd"] and host["CapDrop"] == ["ALL"]
+            and not host["Devices"] and not host["DeviceRequests"]
+            and not host["DeviceCgroupRules"] and not host["VolumesFrom"] and not host.get("Tmpfs")
+            and not host.get("Sysctls") and host["NetworkMode"] == "bridge"
+            and host["PidMode"] == "" and host["UTSMode"] == "" and host["IpcMode"] == "private"
+            and host["UsernsMode"] == "" and host["CgroupnsMode"] == "private"
+            and host.get("Runtime") in (None, "", "runc") and not host.get("Links")
+            and host["SecurityOpt"] in (["no-new-privileges"], ["no-new-privileges=true"]),
+            "unsafe node isolation or permissions")
+    mounts = container["Mounts"]
+    wanted = {"/config": (str(config_source), False), "/state": (str(state_source), True)}
+    socket = layout["socket"]
+    if socket is None:
+        require(not host["GroupAdd"], "extra groups require an approved socket")
+    else:
+        require(isinstance(socket, dict) and set(socket) == {"source", "target", "writable", "group"}
+                and socket["source"] == socket["target"] == "/var/run/docker.sock"
+                and socket["writable"] is True and type(socket["group"]) is int
+                and 0 < socket["group"] < 2**32 - 1 and socket_gid == socket["group"]
+                and host["GroupAdd"] == [str(socket_gid)], "signed Docker socket group or binding differs")
+        wanted[socket["target"]] = (socket["source"], True)
+    require(len(mounts) == len(wanted) and {m["Destination"] for m in mounts} == set(wanted),
+            "exact signed mount set required")
+    for mount in mounts:
+        name = mount["Destination"]
+        source, writable = wanted[name]
+        require(mount["Type"] == "bind" and mount["Source"] == source and mount["RW"] is writable
+                and mount["Propagation"] == "rprivate", "signed bind mount differs")
+    # Only its digest leaves the operator's protected approval directory.
+    measured = {"image": container["Image"], "config": config, "host": host,
+                "mounts": sorted(mounts, key=lambda item: item["Destination"])}
+    require(HEX.fullmatch(layout["containerSpec"]) and digest(canonical(measured)) == layout["containerSpec"],
+            "container configuration differs from signed layout")
+    return layout
+
+
+def inspect_installed(raw, signature, trust, *, node, tenant, epoch, generation, container_id):
+    """Validate the local daemon's inspected object, including the effective exec arguments."""
+    import os
+    import stat
+    import subprocess
+
+    require(HEX.fullmatch(container_id), "immutable inspected container ID required")
+    # Project only container identity, process, mount and resource/isolation fields at the daemon.
+    # Config.Env, labels and log-driver credentials must never enter an approval or diagnostic.
+    fields = {
+        "Id": ".Id", "Image": ".Image", "Path": ".Path", "Args": ".Args", "Mounts": ".Mounts",
+        "Config": {k: ".Config."+k for k in ("User", "Cmd", "Entrypoint", "WorkingDir")},
+        "HostConfig": {k: ".HostConfig."+k for k in (
+            "Privileged", "CapAdd", "CapDrop", "Devices", "DeviceRequests", "DeviceCgroupRules",
+            "VolumesFrom", "Tmpfs", "Sysctls", "NetworkMode", "PidMode", "UTSMode", "IpcMode",
+            "UsernsMode", "CgroupnsMode", "Runtime", "Links", "SecurityOpt", "GroupAdd", "ReadonlyRootfs",
+            "MaskedPaths", "ReadonlyPaths", "PortBindings", "PublishAllPorts", "CgroupParent",
+            "Memory", "NanoCpus", "PidsLimit", "RestartPolicy", "Binds", "Mounts")},
+    }
+
+    def template(value):
+        if isinstance(value, str):
+            return "{{json " + value + "}}"
+        return "{" + ",".join(json.dumps(key) + ":" + template(item) for key, item in value.items()) + "}"
+
+    process = subprocess.run(
+        ["/usr/bin/docker", "--host", "unix:///var/run/docker.sock", "container", "inspect",
+         "--format", template(fields), container_id],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        timeout=10, check=False, env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent"})
+    require(process.returncode == 0 and len(process.stdout) <= 1048576, "local container inspection failed")
+    entry = json.loads(process.stdout, object_pairs_hook=unique)
+    require(entry["Id"] == container_id, "inspected container differs")
+    require(entry["Path"] == "/inv-node" and entry["Args"] == entry["Config"]["Cmd"],
+            "effective node command differs")
+    socket_gid = None
+    if any(m["Destination"] == "/var/run/docker.sock" for m in entry["Mounts"]):
+        info = os.stat("/var/run/docker.sock", follow_symlinks=False)
+        require(stat.S_ISSOCK(info.st_mode), "approved daemon source must be a local socket")
+        socket_gid = info.st_gid
+    layout = validate(raw, signature, trust, node=node, tenant=tenant, epoch=epoch,
+                      generation=generation, container=entry, socket_gid=socket_gid)
+    verify_credential_directory(layout)
+    return layout
+
+
+def verify_credential_directory(layout):
+    """Inspect inode metadata without opening the private key for reading."""
+    from contextlib import ExitStack
+    import os
+    import stat
+
+    source = source_path(layout["configSource"])
+    flags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_RDONLY
+    with ExitStack() as stack:
+        fd = os.open("/", flags)
+        stack.callback(os.close, fd)
+        for component in source.parts[1:]:
+            fd = os.open(component, flags, dir_fd=fd)
+            stack.callback(os.close, fd)
+            directory = os.fstat(fd)
+            require(directory.st_uid == 0 and not directory.st_mode & 0o022,
+                    "credential directory must be controlled by the host owner")
+        key = os.open("node-key.pem", os.O_NOFOLLOW | os.O_PATH | os.O_CLOEXEC, dir_fd=fd)
+        stack.callback(os.close, key)
+        item = os.fstat(key)
+        require(stat.S_ISREG(item.st_mode) and item.st_uid == 1000 and item.st_nlink == 1
+                and stat.S_IMODE(item.st_mode) in (0o400, 0o600),
+                "private key must be a single regular file accessible only to UID 1000")
+
+def main():
+    import argparse
+    from pathlib import Path
+    from node_transition_approval import TRUST
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("node", "tenant", "epoch", "container-id"):
+        parser.add_argument("--" + name, required=True)
+    parser.add_argument("--generation", type=int, required=True)
+    parser.add_argument("--approval", type=Path, required=True)
+    parser.add_argument("--signature", type=Path, required=True)
+    args = parser.parse_args()
+    inspect_installed(secure(args.approval).read_bytes(), secure(args.signature).read_bytes(), TRUST,
+                      node=args.node, tenant=args.tenant, epoch=args.epoch,
+                      generation=args.generation, container_id=args.container_id)
+    print("Signed container layout verified.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as error:
+        raise SystemExit(f"Container layout verification failed ({type(error).__name__}).") from None
