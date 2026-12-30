@@ -111,7 +111,7 @@ def run(revision, directory):
                 "failed",
                 exc.report["failedStage"],
                 exc.report["errorType"],
-                exc.report.get("unknownRoles"),
+                exc.report.get("unknownRoleCount"),
                 flush=True,
             )
             raise
@@ -146,7 +146,12 @@ def run(revision, directory):
             rehearse(other, hashlib.sha256(dump.stdout).hexdigest(), target)
         except RehearsalFailure as exc:
             assert exc.report["failedStage"] == "inspect-archive-roles"
-            assert exc.report["unknownRoles"] == ["Policy Reader", "Unlisted Reader"]
+            assert exc.unknown_roles == ["Policy Reader", "Unlisted Reader"]
+            assert exc.report["unknownRoleCount"] == 2
+            assert exc.report["unknownRoleNameSha256"] == [
+                hashlib.sha256(name.encode()).hexdigest() for name in exc.unknown_roles
+            ]
+            assert all(name not in str(exc.report) for name in exc.unknown_roles)
             assert exc.report["disposableClusterRemoved"]
         else:
             raise AssertionError("unlisted roles accepted")

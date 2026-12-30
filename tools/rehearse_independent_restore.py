@@ -34,7 +34,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class RehearsalFailure(Exception):
-    def __init__(self, report):
+    def __init__(self, report, unknown_roles=()):
+        self.unknown_roles = unknown_roles
         self.report = report
 
 
@@ -126,6 +127,7 @@ def rehearse(directory, expected_hash, image):
                   archiveSha256=expected_hash, archiveBytes=len(archive),
                   postgresImage=resolved_image, bootstrapRoles=[],
                   operationalAcceptanceAssessed=False, sourceDatabaseContacted=False,
+                  roleMembershipsCompared=False, sourceRoleAttributesCompared=False,
                   originalCredentialsReused=False, offDeviceBackup=False, pointInTimeRecovery=False)
     inputs = [Path(__file__).resolve(), *[ROOT / 'tools' / path for path in (
         'rehearse_lan_upgrade.py', 'restore_roles.py', 'migration_graph.py', 'recovery_drill.py',
@@ -163,7 +165,9 @@ def rehearse(directory, expected_hash, image):
         try:
             roles = policy(manifest['sourceHeads'], required)
         except UnknownRoles as error:
-            report['unknownRoles'] = error.names
+            report['unknownRoleCount'] = len(error.names)
+            report['unknownRoleNameSha256'] = [hashlib.sha256(name.encode()).hexdigest()
+                                               for name in error.names]
             raise
         report['bootstrapRoles'] = list(roles)
         stage = 'bootstrap-no-login-roles'
@@ -244,7 +248,7 @@ def rehearse(directory, expected_hash, image):
         return report
     except Exception as error:
         report.update(status='failed', failedStage=stage, errorType=type(error).__name__)
-        raise RehearsalFailure(report) from None
+        raise RehearsalFailure(report, error.names if isinstance(error, UnknownRoles) else ()) from None
     finally:
         _cleanup_owned(name, report)
         report['disposableClusterRemoved'] = report.get('cleanup', {}).get('status') == 'confirmed-removed'
@@ -265,8 +269,8 @@ def main():
         with args.output.open('x', encoding='utf-8') as stream:
             json.dump(error.report, stream, indent=2)
             stream.write('\n')
-        if error.report.get('unknownRoles'):
-            print('Unlisted archive roles: ' + json.dumps(error.report['unknownRoles']), file=sys.stderr)
+        if error.unknown_roles:
+            print('Unlisted archive roles: ' + json.dumps(error.unknown_roles), file=sys.stderr)
         print('Independent restore failed; sanitized stage and cleanup evidence recorded.', file=sys.stderr)
         return 2
     except Exception:
