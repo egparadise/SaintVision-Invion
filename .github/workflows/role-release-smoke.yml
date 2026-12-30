@@ -4,6 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches:
+      - agent/claude/final-release
       - agent/kimi/role-release-deploy
 
 permissions:
