@@ -17,6 +17,8 @@ elif role=="target":
     facts=engine.inventory(d)["containers"]
     closed=all(f[0]=="exited" and f[1]=="0" and f[4]=="no" for f in facts.values())
     value=dict(machine="target",transaction=tx,phase="unattempted",journalHash="0"*64,closed=closed and not (root/"published").exists())
+    if (root/"unopened-failed").exists():
+        value.update(phase="failed-before-opening",journalHash="a"*64)
 elif role=="candidate":
     state=json.loads((root/"ownership.json").read_text())
     value=dict(transaction=tx,cipher=state["cipher"],verified=True)

@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Config)
+param([Parameter(Mandatory)][string]$Config,[switch]$CurrentOnly)
 $ErrorActionPreference='Stop'
 try{
     $c=Get-Content -Raw -LiteralPath $Config | ConvertFrom-Json
@@ -9,7 +9,7 @@ try{
     $journals=@(Get-ChildItem -LiteralPath $dir.FullName -Force -ErrorAction Stop | Where-Object Name -eq "publication-$($c.transaction).jsonl")
     $phase="unattempted"
     $journalHash=("0"*64)
-    if($journals.Count){
+    if($journals.Count -and !$CurrentOnly){
         $rows=@(Get-Content -LiteralPath $journals[0].FullName | ForEach-Object {$_ | ConvertFrom-Json})
         if($rows.Count -ne 2 -or $rows[0].state -cne 'attempting' -or $rows[1].state -cne 'failed' -or
             @($rows|Where-Object {$_.generation -cne $c.transaction}).Count){throw 'Exposure possible'}
@@ -40,6 +40,10 @@ try{
     if($rule.Enabled -ne 'True' -or $rule.Action -ne 'Block' -or $rule.Direction -ne 'Inbound' -or
        $ports.Protocol -notin 'TCP','Any' -or $addresses.RemoteAddress -ne 'Any' -or
        $addresses.LocalAddress -notcontains $c.publicAddress -or $ports.LocalPort -notcontains '443'){throw 'Ingress scope'}
+    if($CurrentOnly){
+        @{transaction=$c.transaction;currentIngressBlocked=$true;currentLaunchersFenced=$true;currentContainersFenced=$true}|ConvertTo-Json -Compress
+        return
+    }
     @{transaction=$c.transaction;ingressBlocked=$true;launchersFenced=$true;containersFenced=$true;neverPublished=$true;phase=$phase;journalHash=$journalHash} | ConvertTo-Json -Compress
 }catch{[Console]::Error.WriteLine('INDEPENDENT_TARGET_STATE_UNKNOWN');exit 2}
 

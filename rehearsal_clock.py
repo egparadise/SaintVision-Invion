@@ -26,7 +26,7 @@ def mark(config,ledger,route,stage,pin):
         now=lambda:time.clock_gettime_ns(time.CLOCK_BOOTTIME)
         start=now()
         receipt=json.loads(subprocess.check_output(c["probes"][stage],timeout=c["probe_seconds"],stderr=subprocess.DEVNULL))
-        if receipt!={"generation":c["generation"],"stage":stage,"verified":True} or receipt["verified"] is not True:raise ValueError()
+        if receipt.get("generation")!=c["generation"] or receipt.get("stage")!=stage or receipt["verified"] is not True:raise ValueError()
         tick=start if not prior else now()
         row=dict(route=route,stage=stage,boot=boot,pin=pin,tick=tick)
         if prior:

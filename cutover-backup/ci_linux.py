@@ -109,7 +109,17 @@ shell("docker","stop",archive["containers"][0]);assert attempt(binding)!=0
 # Restarted-and-stopped legacy changes its identity; abandon and create a fresh generation.
 assert_run("return");reset();assert_run("prepare");assert_run("grant")
 binding=" ".join([tx,tool_digest(),readstate()["cipher"]]);assert attempt(binding)==0
-assert_run("return",False);assert_run("success")
+def bound(action):
+    return sp.run([sys.executable,str(here/"cutover.py"),action,str(cfg)],input=binding,text=True).returncode
+assert bound("abandon")!=0
+(root/"unopened-failed").touch()
+assert bound("abandon")==0;assert_run("return")
+(root/"unopened-failed").unlink()
+reset();assert_run("prepare");assert_run("grant")
+binding=" ".join([tx,tool_digest(),readstate()["cipher"]]);assert attempt(binding)==0
+assert_run("failure");assert bound("reconcile")==0
+assert_run("return",False)
+print("R12_PREOPEN_ABORT_AND_POSTOPEN_RECONCILE_PASS",flush=True)
 def reconcile(arg):
     return sp.run([sys.executable,str(here/"cutover.py"),"reconcile",str(cfg)],input=arg,text=True).returncode
 assert reconcile("wrong")!=0

@@ -12,6 +12,12 @@ foreach($k in 'backend','gateway'){$n=$s[$k];New-Service -Name $n -BinaryPathNam
 foreach($k in 'isolation','allow'){$act=if($k -eq 'allow'){'Allow'}else{'Block'};New-NetFirewallRule -Name $s[$k] -DisplayName $s[$k] -Direction Inbound -Action $act -LocalPort 45500 -Protocol TCP|Out-Null}
 'param($generation,$reason);Add-Content "$PSScriptRoot\alerts" $reason;exit 0'|Set-Content $s.owner_alert
 'param($generation,$nonce);@{generation=$generation;nonce=$nonce;allThreeAccountLedgersUnchanged=!(Test-Path "$PSScriptRoot\dirty");completeSincePublication=$true;freezeConfigurationVerified=$true;ownerApproved=$true}|ConvertTo-Json -Compress;exit 0'|Set-Content $s.recovery_probe
+$s.target_inventory_probe="$d/current.ps1"
+$s.target_inventory_config="$d/current.json"
+'{}'|Set-Content $s.target_inventory_config
+'param($Config,[switch]$CurrentOnly);@{transaction="demo";currentIngressBlocked=$true;currentLaunchersFenced=$true;currentContainersFenced=$true}|ConvertTo-Json -Compress;exit 0'|Set-Content $s.target_inventory_probe
+$s.target_inventory_probe_hash=(Get-FileHash $s.target_inventory_probe).Hash
+$s.target_inventory_config_hash=(Get-FileHash $s.target_inventory_config).Hash
 $s.owner_alert_hash=(Get-FileHash $s.owner_alert).Hash
 $s.recovery_probe_hash=(Get-FileHash $s.recovery_probe).Hash
 function ssh.exe{if($args[-1] -eq "reconcile" -and $global:wstate -eq "closed"){$global:LASTEXITCODE=0;"CUTOVER_PHASE published";return};if($global:wstate -eq 'unknown'){$global:LASTEXITCODE=255;return};$global:LASTEXITCODE=0;"CUTOVER_WATCH $global:wstate"}

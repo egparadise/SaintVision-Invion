@@ -1,6 +1,6 @@
 #Requires -RunAsAdministrator
 [CmdletBinding()]
-param([Parameter(Mandatory)][ValidateSet('Install','VerifyRestore','StartIsolated','Publish','Guard','Reopen','Normal','Freeze','Remove')][string]$Action,
+param([Parameter(Mandatory)][ValidateSet('Install','VerifyRestore','StartIsolated','Publish','Guard','AbortUnopened','Reopen','Normal','Freeze','Remove')][string]$Action,
       [Parameter(Mandatory)][string]$ApprovedWrapperSHA256, [string]$ApprovedDatabaseSHA256, [string]$ApprovedGatewayConfigSHA256,
       [string]$ReleaseApprovalSHA256, [string]$VerifierPython, [string]$VerifierPythonSHA256,[string]$SiteSHA256)
 $ErrorActionPreference='Stop'
@@ -40,7 +40,7 @@ $db="$root\data\h2\keycloakdb.mv.db"
 . "$PSScriptRoot\acl.ps1"
 $review="$base\release-review"
 $receipt="$review\isolated-start.json"
-if($Action -in 'Normal','Reopen','Guard','Publish','StartIsolated','VerifyRestore'){
+if($Action -in 'Normal','AbortUnopened','Reopen','Guard','Publish','StartIsolated','VerifyRestore'){
     $siteFile="$review\publication.json"
     if($SiteSHA256 -notmatch '^[a-fA-F0-9]{64}$' -or (Get-FileHash $siteFile).Hash -ne $SiteSHA256){throw 'Site approval missing'}
     $site=Get-Content -Raw -LiteralPath $siteFile | ConvertFrom-Json
@@ -60,6 +60,7 @@ if($Action -in 'Normal','Reopen','Guard','Publish','StartIsolated','VerifyRestor
         Open-NormalWrites $site
         return
     }
+    if($Action -eq 'AbortUnopened'){Stop-UnopenedPublication $site;return}
     if($Action -eq 'Reopen'){Resume-Publication $site;return}
     if($Action -eq 'Guard'){Test-PublicationGuard $site;return}
     if((Get-FileHash "$review\approval.json").Hash -ne $ReleaseApprovalSHA256 -or

@@ -131,6 +131,15 @@ function Read-RecoveryEvent($site) {
     return $last
 }
 function Assert-RecoveryFence($site){
+    if((Get-FileHash -LiteralPath $site.target_inventory_probe).Hash -ne $site.target_inventory_probe_hash -or
+       (Get-FileHash -LiteralPath $site.target_inventory_config).Hash -ne $site.target_inventory_config_hash){throw 'Unapproved target inventory'}
+    $q=& $site.target_inventory_probe -Config $site.target_inventory_config -CurrentOnly|ConvertFrom-Json
+    if(!$? -or $LASTEXITCODE -notin 0,$null -or $q.transaction -cne $site.generation){throw 'Target inventory unavailable'}
+    foreach($k in 'currentIngressBlocked','currentLaunchersFenced','currentContainersFenced'){
+        if($q.$k -isnot [bool] -or !$q.$k){throw 'Target inventory not closed'}
+    }
+    if(@(Get-NetUDPEndpoint -ErrorAction Stop|Where-Object {$_.LocalPort -in 443,9443}).Count){throw 'Login UDP listener active'}
+
     foreach($n in $site.backend,$site.gateway){
         $s=@(Get-CimInstance Win32_Service -Filter "Name='$n'")
         if($s.Count -ne 1 -or $s[0].State -ne 'Stopped' -or $s[0].StartMode -ne 'Disabled' -or $s[0].ProcessId -ne 0){throw 'Target service closure unverified'}
