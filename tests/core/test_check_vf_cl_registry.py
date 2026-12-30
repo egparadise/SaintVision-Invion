@@ -1049,7 +1049,7 @@ def test_recorded_attestation_must_copy_the_artifact_expiry(tmp_path, monkeypatc
     assert any("evidenceArtifact.expiresAt differs" in finding for finding in findings)
 
 
-@pytest.mark.parametrize("field", checker.ATTESTATION_EXPECTATION_KEYS)
+@pytest.mark.parametrize("field", sorted(checker.ATTESTATION_EXPECTATION_KEYS))
 def test_a_true_claim_requires_every_attestation_expectation_field(tmp_path, field):
     manifest_document = ci_asserting(manifest(), implies=True)
     manifest_document["cards"]["VF-CL-0X"].pop("ciVerifiedReceipt", None)
