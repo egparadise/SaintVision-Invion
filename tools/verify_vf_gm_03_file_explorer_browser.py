@@ -54,6 +54,19 @@ from referencing import Registry, Resource
 if TYPE_CHECKING:
     from playwright.sync_api import Browser, Page, Route
 
+if __package__:
+    from .vf_browser_vite import start_vite, stop_vite
+    from .vf_gm_gateway_healthz import (
+        _assert_no_unexpected_gateway_healthz_requests,
+        _install_local_gateway_healthz_route,
+    )
+else:
+    from vf_browser_vite import start_vite, stop_vite
+    from vf_gm_gateway_healthz import (
+        _assert_no_unexpected_gateway_healthz_requests,
+        _install_local_gateway_healthz_route,
+    )
+
 ROOT = Path(__file__).resolve().parent.parent
 SRC_DIR = ROOT / "src"
 if str(SRC_DIR) not in sys.path:
@@ -341,69 +354,6 @@ def _build_fixtures(now_utc: datetime.datetime, registry: Registry) -> tuple[dic
     return fixtures, sorted(set(validated))
 
 
-def _is_gateway_healthz_url(url: str) -> bool:
-    parsed = urllib.parse.urlsplit(url)
-    return parsed.path == "/gateway-healthz" or parsed.path.startswith("/gateway-healthz/")
-
-
-def _assert_no_unexpected_gateway_healthz_requests(violations: list[dict[str, Any]]) -> None:
-    assert len(violations) == 0, f"Unexpected gateway-healthz requests: {violations}"
-
-
-def _install_local_gateway_healthz_route(
-    page: Page, base_url: str, violations: list[dict[str, Any]]
-) -> None:
-    """Fulfill only exact local-origin GET /gateway-healthz; record and reject mismatches."""
-    expected_url = f"{base_url.rstrip('/')}/gateway-healthz"
-    expected = urllib.parse.urlsplit(expected_url)
-
-    def handle_gateway_healthz(route: Route) -> None:
-        raw_url = route.request.url
-        parsed = urllib.parse.urlsplit(raw_url)
-        has_query = bool(parsed.query) or ("?" in raw_url.split("#", 1)[0])
-        reasons: list[str] = []
-        if route.request.method != "GET":
-            reasons.append("method")
-        if (
-            parsed.scheme.lower() != expected.scheme.lower()
-            or (parsed.hostname or "").lower() != (expected.hostname or "").lower()
-            or parsed.port != expected.port
-            or parsed.username is not None
-            or parsed.password is not None
-        ):
-            reasons.append("origin")
-        if parsed.path != expected.path:
-            reasons.append("path")
-        if has_query:
-            reasons.append("query")
-        if not reasons:
-            route.fulfill(
-                status=200,
-                content_type="application/json",
-                headers={"Cache-Control": "no-store"},
-                body=json.dumps({"status": "ok"}),
-            )
-            return
-        host = (parsed.hostname or "").lower()
-        if ":" in host:
-            host = f"[{host}]"
-        port_suffix = f":{parsed.port}" if parsed.port is not None else ""
-        redacted_origin = f"{parsed.scheme.lower()}://{host}{port_suffix}" if parsed.scheme else host
-        violations.append(
-            {
-                "method": route.request.method,
-                "origin": redacted_origin,
-                "pathCategory": "exact" if parsed.path == expected.path else "subpath",
-                "hasQuery": has_query,
-                "hasCredentials": parsed.username is not None or parsed.password is not None,
-                "reasons": reasons,
-            }
-        )
-        route.abort("blockedbyclient")
-
-    page.route(_is_gateway_healthz_url, handle_gateway_healthz)
-
-
 def _authenticate_and_open_file_explorer(page: Page, base_url: str) -> None:
     cfg = {
         "clientId": "saintvision-vfgm03-check",
@@ -558,14 +508,7 @@ def run_verification(
 
     port = _free_port()
     base_url = f"http://127.0.0.1:{port}"
-    npm_cmd = "npm.cmd" if os.name == "nt" else "npm"
-    vite_proc = subprocess.Popen(
-        [npm_cmd, "run", "dev", "--", "--host", "127.0.0.1", "--port", str(port), "--strictPort"],
-        cwd=str(WEB_DIR),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
+    vite_proc = start_vite(WEB_DIR, port)
 
     unexpected_console_errors: list[str] = []
     injected_http_error_console_count = 0
@@ -1006,11 +949,7 @@ def run_verification(
             context.close()
             browser.close()
     finally:
-        vite_proc.terminate()
-        try:
-            vite_proc.wait(timeout=5)
-        except Exception:  # noqa: BLE001
-            vite_proc.kill()
+        stop_vite(vite_proc)
 
     _assert_no_unexpected_gateway_healthz_requests(unexpected_healthz_requests)
     assert len(unexpected_console_errors) == 0, f"Unexpected console errors: {unexpected_console_errors}"

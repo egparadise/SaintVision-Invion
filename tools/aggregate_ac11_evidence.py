@@ -34,18 +34,21 @@ except ModuleNotFoundError:  # direct ``python tools/aggregate_ac11_evidence.py`
 
 ROOT = Path(__file__).resolve().parents[1]
 HISTORICAL_ALLOWLIST_REPO_PATH = "docs/vault/30_Development/Evidence/s11-security-allowlist-v0.json"
-ALLOWLIST_REPO_PATH = "docs/vault/30_Development/Evidence/s11-security-allowlist-v1.json"
+V1_ALLOWLIST_REPO_PATH = "docs/vault/30_Development/Evidence/s11-security-allowlist-v1.json"
+ALLOWLIST_REPO_PATH = "docs/vault/30_Development/Evidence/s11-security-allowlist-v2.json"
 DEFAULT_ALLOWLIST = (
     ROOT / ALLOWLIST_REPO_PATH
 )
 TARGET_REGISTRY_PATH = "docs/vault/30_Development/Evidence/s11-ac11-target-registry-v0.json"
 TARGET_REGISTRY_BLOB = "d53b11f8b0e32e70911f30c6c73c24d7ed4e104c"
-ALLOWLIST_BLOB = "273a1a876880e928a5a9fd3761e1805378fe3ece"
-ALLOWLIST_CANONICAL_SHA256 = "dcea5226c7a3057c93666a3b54b7eacf702121735244c8c5405b7570888ab888"
+V1_ALLOWLIST_BLOB = "273a1a876880e928a5a9fd3761e1805378fe3ece"
+ALLOWLIST_BLOB = "cad3a525d22739c1c78fc6321d2c494071e0799e"
+ALLOWLIST_CANONICAL_SHA256 = "fa173acda71624f14ab4c098f8c59d6c9d39b4ca9160734d958819b545ed908b"
 # Each source policy pins exactly one Desktop Browser workflow. Keep historical
 # policies independently reproducible when a release includes older receipts.
 REVIEWED_POLICY_DIGESTS = {
     ALLOWLIST_BLOB: ALLOWLIST_CANONICAL_SHA256,
+    V1_ALLOWLIST_BLOB: "dcea5226c7a3057c93666a3b54b7eacf702121735244c8c5405b7570888ab888",
     "f55d49e3d95a3e60252297edc79dc9744ab2bbe9": "35e89ed2df22cc237bccfe0a9312d626f21694ff76b4e30290718602826226f5",
 }
 SCAN_ALLOWLIST_REPO_PATH = (
@@ -1869,6 +1872,9 @@ def _security_observations(
         policy_path = HISTORICAL_ALLOWLIST_REPO_PATH
         policy_blob = "f55d49e3d95a3e60252297edc79dc9744ab2bbe9"
     elif workflow_blob == "e4735bc6f9d36c4e3b1985a543d9c5761e13c550":
+        policy_path = V1_ALLOWLIST_REPO_PATH
+        policy_blob = V1_ALLOWLIST_BLOB
+    elif workflow_blob == "c233e90dd7739374768e5ed8d20c27affd9b1356":
         policy_path = ALLOWLIST_REPO_PATH
         policy_blob = ALLOWLIST_BLOB
     else:

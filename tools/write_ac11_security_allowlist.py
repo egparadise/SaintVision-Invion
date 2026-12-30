@@ -24,12 +24,12 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SOURCE = (
     ROOT
     / "docs/vault/30_Development/Evidence/"
-    "s11-security-allowlist-reviewed-source-v1.json"
+    "s11-security-allowlist-reviewed-source-v2.json"
 )
 DEFAULT_POLICY = ROOT / "tools/definer-policy.json"
 DEFAULT_BASELINE = ROOT / "tools/rls-boundary-baseline.json"
 DEFAULT_OUTPUT = (
-    ROOT / "docs/vault/30_Development/Evidence/s11-security-allowlist-v1.json"
+    ROOT / "docs/vault/30_Development/Evidence/s11-security-allowlist-v2.json"
 )
 
 
