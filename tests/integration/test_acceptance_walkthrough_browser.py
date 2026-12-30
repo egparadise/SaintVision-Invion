@@ -775,11 +775,13 @@ def test_acceptance_doc_05_full_walkthrough(first, monkeypatch, tmp_path):  # no
                             time.sleep(1.5)
                         expect(req_page.get_by_test_id("studio-execution-status-badge")).to_contain_text("SUCCEEDED", timeout=15_000)
                         expect(req_page.get_by_text("✓ 산출물 검증 완료 (Output Verified)")).to_be_visible()
+                        # Test Studio Step 4 server artifact list download (42d1ffab: >1 files shows per-path buttons!)
+                        req_page.get_by_role("button", name="📥 결과 파일 다운로드 (Bytes)").click()
+                        out_btn = req_page.get_by_test_id("studio-output-outputs/result.txt")
+                        expect(out_btn).to_be_visible(timeout=15_000)
                         shot_done = rec.shot(req_page, "07_run_succeeded_studio.png")
-
-                        # Test Studio Step 4 server artifact list download (42d1ffab)
                         with req_page.expect_download(timeout=20_000) as dl_studio:
-                            req_page.get_by_role("button", name="📥 결과 파일 다운로드 (Bytes)").click()
+                            out_btn.click()
                         dl_bytes = dl_studio.value.path().read_bytes()
                         assert b"synthetic-e2e-walkthrough-ok" in dl_bytes, f"Unexpected artifact bytes: {dl_bytes!r}"
 
