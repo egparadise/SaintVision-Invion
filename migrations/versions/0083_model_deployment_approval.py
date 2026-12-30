@@ -31,7 +31,9 @@ def upgrade():
           (rolcanlogin OR rolsuper OR rolbypassrls OR rolinherit OR rolcreaterole OR rolcreatedb OR rolreplication))
          OR EXISTS (SELECT FROM pg_catalog.pg_auth_members WHERE '{OWNER}'::regrole IN (roleid,member))
          OR EXISTS (SELECT FROM pg_catalog.pg_shdepend WHERE refclassid='pg_authid'::regclass
-                    AND refobjid='{OWNER}'::regrole)
+                    AND refobjid='{OWNER}'::regrole
+                    AND (dbid IN (0,(SELECT oid FROM pg_catalog.pg_database WHERE datname=current_database()))
+                         OR (deptype=$$o$$ AND classid<>$$pg_catalog.pg_proc$$::pg_catalog.regclass)))
          OR EXISTS (SELECT FROM pg_catalog.pg_db_role_setting WHERE setrole='{OWNER}'::regrole) THEN
         RAISE EXCEPTION 'unsafe deployment guard owner';
       END IF;
