@@ -82,7 +82,7 @@ jobs:
         env:
           VF_BROWSER_TEST: '1'
           VF_EVIDENCE_PREFIX: vf-desktop-browser-ci
-        run: python tools/run_vf_security_tests.py tests/integration/test_desktop_browser.py tests/integration/test_approval_browser.py tests/integration/test_studio_browser.py tests/integration/test_long_run_browser.py
+        run: python tools/run_vf_security_tests.py tests/integration/test_desktop_browser.py tests/integration/test_approval_browser.py tests/integration/test_studio_browser.py
       - name: Require every canonical browser journey to execute
         run: |
           python - <<'PY'
@@ -102,7 +102,6 @@ jobs:
               'test_browser_real_catalogue_owner_scope_and_revocation',
               'test_browser_real_committed_model_and_current_permission',
               'test_full_studio_login_project_approval_and_logout',
-              'test_actual_browser_long_run_status_gate_timeout_and_reconnect',
           }
           assert journeys == expected, f'browser journey set drifted: {journeys ^ expected}'
           PY
@@ -118,3 +117,32 @@ jobs:
             .work/web-container-tests.xml
             .work/web-container-studio.png
           retention-days: 14
+
+  long-run-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: fixture
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
+    env:
+      INV_TEST_ADMIN_DSN: postgresql://postgres:fixture@127.0.0.1:5432/postgres
+      INV_BROWSER_TEST: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - run: python -m pip install -r requirements-backend.txt playwright==1.62.0
+      - run: python -m playwright install --with-deps chromium
+      - run: npm ci --ignore-scripts
+        working-directory: apps/web
+      - run: python -m pytest -q -s --strict-markers tests/integration/test_long_run_browser.py
