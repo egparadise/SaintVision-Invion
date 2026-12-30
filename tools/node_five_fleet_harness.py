@@ -556,7 +556,38 @@ class Harness:
         revisions = ScriptDirectory.from_config(config)
         self.alembic_migration_count = len(tuple(revisions.walk_revisions()))
         migrations = sorted((self.root / "services/control-plane/src/inv/migrations").glob("*.sql"))
-        require(len(migrations) == 27, "complete product database migrations are required")
+        expected = {
+            "0001_core.sql": "708cf74734471961a49d527d1d2b0d6e4441e00ddf6739795492dfcd8f4063e9",
+            "0002_approvals.sql": "394c6753fb5c3ea93c8c13db9c38c9d03f96b3f9786f2ec490e8e0591a9fb0de",
+            "0003_tool_claims.sql": "84884ea924b5481547c345722db1bcfe0086425cd86d2824a57c4d089268c131",
+            "0004_node_receipts.sql": "999f01ac897cfc772e419a30d4f1a32730864c3dc05e4ad0d8086a2b3efcd490",
+            "0005_node_channels.sql": "00aa94cb17201b2611da0b3aa177c7b18774637304b91d0a569a8397d6312ad8",
+            "0006_control_api.sql": "d9284d26f0e23ffe72fe591a132efc07b7384d459ac3ed988cb1326968df6609",
+            "0007_delivery_queue.sql": "edce4a49c83c40478921f86bff0cb6760639e4e03f8b45b8bb1f2989bcf2e2dd",
+            "0008_storage.sql": "9a7cfa35ba353fcdc7b03600724c75470220d165ada005648ed5ae30b6a306c4",
+            "0009_node_snapshots.sql": "799e8f36beeba9f18fd9d5f36d45472c95f8ffb002aa707ccc0cc6adb271d26a",
+            "0010_shards.sql": "88bd8f268a7c417b01e57dd25b686eed93de6012d7a2b9da55130b47f45b6623",
+            "0011_results.sql": "b9e5e4b49ae88810554a2d7897e9b611601ea85413932446890950c4511c49c3",
+            "0012_workspace_restore.sql": "d35d93a055246bdc307f94a9a1b00ad81e85bfc311c295a7a172b2e849df0066",
+            "0013_placement_limits.sql": "7f1e7699e742d751c8547bfead0777a5fe26da4768b9a9a0219d7cd09e2df71d",
+            "0014_reservation_aborts.sql": "4591b8b2e02754e7dc5dd9bb821fe7174ff3b021a775debbc064703b9f74470d",
+            "0015_output_ingestions.sql": "9d2cbba6e05db2e78ec88f6cc8968ea8c015986a7b83629ac6f0fdb0600d583e",
+            "0016_shard_parents.sql": "979fa577249fb86876405b775fd42948ca5f60af47c8b875b41776711144383d",
+            "0017_workspace_checkouts.sql": "94022f64274b3f6f8da1e4cc3a461d65c6d3be8fa6b0b231c27202b072d9e465",
+            "0018_workspace_resume.sql": "e7e42b113060001e052a96365c583c589499580e87d46861161ad7cf4e64c572",
+            "0019_runtime_role.sql": "7eb1d0b9c6608a8eb2e3d69ee7838dd99daa5124eefd53f8fa0ff0a7490be662",
+            "0020_shard_recovery.sql": "10fad974bb14b864950db9266b3634a9e314a52fc48d8214cbaabbabf07abc54",
+            "0021_business_kernel.sql": "494f1e0dc9ead74b964e78b97fae23fa0635b00e7cac238e7a53a43370031fed",
+            "0022_node_containment.sql": "eaee2ad2a2cac146acf2f4f823ad73e5fb34a0b831bdb6d647c5beafbfed6c22",
+            "0023_containment_approvals.sql": "0e8deef463f1bd3b77f0d0492031a40c19035d08e9bed22a022d2d443c63e92f",
+            "0024_workspace_bridge.sql": "553a87faa3a674790bc44551406df97f0d7e9446ce4b3f345a09dee71bf2517f",
+            "0025_workspace_start.sql": "14e0cde39c2492790c77e01557c202fa17fa03488bdcf853aea7dd8a5ae60fec",
+            "0026_object_store_locator.sql": "8f112732f95da989334b25bc2f23f09c6c93e97b7dd5510d3dfde1b9c6f9f080",
+            "0027_model_version_measurements.sql": "f68677f0baa96e54c265b615ea87a097f56025f2e6505d9b7ec91e4fd7a693a2",
+            "0028_node_renewal_fences.sql": "32b45a967b2906ad8d01bf0e54064694e62042a762923cfe9d58c8483d33ad93",
+        }
+        require({m.name:hashlib.sha256(m.read_bytes()).hexdigest() for m in migrations} == expected,
+                "complete product database migration names and hashes are required")
         self.migration_count = len(migrations)
         saved = {key: os.environ.get(key) for key in ("INV_MIGRATION_DSN", "INV_DATABASE_URL")}
         os.environ["INV_MIGRATION_DSN"] = self.dsn

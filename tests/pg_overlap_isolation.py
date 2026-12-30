@@ -113,6 +113,16 @@ def check_isolated_replacement(operator, admin_dsn, document, raw, signatures, a
         assert recovery.execute("SELECT channel_before,channel_after,channel_certificate FROM "
                                 "sv_transition.overlap_withdrawal_closures").fetchall()==[
                                     (members[node],members[node]+1,document["certificate"])]
+        with psycopg.connect(admin_dsn,autocommit=True) as owner:
+            for action in ("UPDATE sv_transition.overlap_withdrawal_closures SET channel_after=channel_after+1",
+                           "UPDATE sv_transition.overlap_withdrawal_closures SET channel_certificate=repeat('b',64)",
+                           "DELETE FROM sv_transition.overlap_withdrawal_closures",
+                           "TRUNCATE sv_transition.overlap_withdrawal_closures"):
+                with pytest.raises(psycopg.errors.RaiseException, match="immutable"):
+                    owner.execute(action)
+            assert owner.execute("SELECT channel_before,channel_after,channel_certificate FROM "
+                                 "sv_transition.overlap_withdrawal_closures").fetchall()==[
+                                     (members[node],members[node]+1,document["certificate"])]
         assert snapshot()[2] == before[2]
         with pytest.raises(ValueError,match="unfinished"):
             resume_live(recovery,parent,grant,sig)

@@ -34,6 +34,10 @@ CREATE TABLE sv_transition.overlap_withdrawal_closures (
 );
 REVOKE ALL ON sv_transition.overlap_withdrawal_closures FROM PUBLIC;
 
+CREATE TRIGGER immutable_withdrawal_audit BEFORE UPDATE OR DELETE OR TRUNCATE
+ON sv_transition.overlap_withdrawal_closures FOR EACH STATEMENT
+EXECUTE FUNCTION sv_transition.immutable_preservation_audit();
+
 -- A refused transaction must not roll back the fact that expiry was observed.
 CREATE SEQUENCE sv_transition.overlap_clock_us CACHE 1;
 REVOKE ALL ON sv_transition.overlap_clock_us FROM PUBLIC;
