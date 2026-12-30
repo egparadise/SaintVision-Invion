@@ -6,8 +6,10 @@ import io
 import json
 from pathlib import Path
 import sys
+import xml.etree.ElementTree as ET
 import zipfile
 
+from _pytest.junitxml import bin_xml_escape, mangle_test_address
 import pytest
 import yaml
 
@@ -340,6 +342,101 @@ def test_each_skip_needs_the_same_test_to_have_passed(saved):
 def test_a_skipped_go_subtest_is_read(saved):
     saved.log(2, LIVE + "--- PASS: TestExample (0.01s)\n    --- SKIP: TestExample/sub_test#01 (0.00s)\n")
     assert saved.problems() == [("test", "go::TestExample/sub_test#01")]
+
+
+# ---- a suite in several parts
+
+SPLIT = {"part": "body-", "parts": 2, "junit": "core.xml", "collection": "collection.json", "joined": "joined"}
+NODES = ["tests/a.py::one", "tests/a.py::Group::two[x::y/z.py]", "tests/b.py::three", "tests/b.py::four\x00[\x1b]"]
+
+
+def suite(nodes, skipped=()):
+    root = ET.Element("testsuite")
+    for node in nodes:
+        classname, name = verdict.identity(node).split("::", 1)
+        case = ET.SubElement(root, "testcase", classname=classname, name=name)
+        if node in skipped:
+            ET.SubElement(case, "skipped", message="needs a server")
+    return ET.tostring(root, encoding="unicode")
+
+
+@pytest.fixture
+def split(tmp_path):
+    def judge(change=None):
+        content = {("body-0", "collection.json"): json.dumps(NODES), ("body-1", "collection.json"): json.dumps(NODES),
+                   ("body-0", "core.xml"): suite(NODES[:2]), ("body-1", "core.xml"): suite(NODES[2:], NODES[3:]),
+                   ("joined", "core.xml"): suite(NODES, NODES[3:]), ("before", "early.xml"): suite(["tests/c.py::five"]),
+                   ("joined", "early.xml"): suite(["tests/c.py::five"]), ("joined", "own.xml"): suite(["tests/d.py::six"])}
+        content.update(change or {})
+        files = []
+        for (artifact, name), text in content.items():
+            if text is not None:
+                path = tmp_path / artifact / name
+                path.parent.mkdir(exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+                files.append((artifact, path))
+        problems, copies = verdict.split_problems(SPLIT, files)
+        return problems, {path.name for path in copies}
+    return judge
+
+
+def test_a_split_suite_is_whole_and_its_joined_files_are_copies(split):
+    assert split() == ([], {"core.xml", "early.xml"})
+
+
+@pytest.mark.parametrize("node", [*NODES, "tests/core/test_x.py::T::test_y[a-\ud55c\uae00]"])
+def test_the_name_of_a_collected_test_is_the_one_pytest_writes(node):
+    *parts, name = mangle_test_address(node)
+    assert verdict.identity(node) == f"{bin_xml_escape('.'.join(parts))}::{bin_xml_escape(name)}"
+
+
+@pytest.mark.parametrize("change, said", [
+    ({("body-1", "core.xml"): None}, "body-1: 1 collections and 0 JUnit"),
+    ({("body-1", "collection.json"): None}, "body-1: 0 collections"),
+    ({("body-0", "core.xml"): suite(NODES[:1])}, "1 tests ran in no part"),
+    ({("body-0", "core.xml"): suite(NODES[:3])}, "1 tests ran more than once"),
+    ({("body-0", "core.xml"): suite([*NODES[:2], NODES[0]])}, "1 tests ran more than once"),
+    ({("body-0", "core.xml"): suite([*NODES[:2], "tests/z.py::new"])}, "1 tests ran without being collected"),
+    ({("body-0", "core.xml"): suite([])}, "body-0: no test ran"),
+    ({("body-1", "collection.json"): json.dumps(NODES[:3])}, "the parts collected different tests"),
+    ({("body-0", "collection.json"): json.dumps([*NODES, NODES[0]]),
+      ("body-1", "collection.json"): json.dumps([*NODES, NODES[0]])}, "1 tests collected more than once"),
+    ({("body-2", "core.xml"): suite(NODES[:1])}, "unknown parts: body-2"),
+    ({("joined", "core.xml"): None}, "is not the sum of the parts"),
+    ({("joined", "core.xml"): suite(NODES[:3])}, "is not the sum of the parts"),
+    ({("joined", "core.xml"): suite(NODES)}, "is not the sum of the parts"),  # a skip that became a pass
+])
+def test_a_part_that_is_missing_or_overlaps_fails(split, change, said):
+    assert any(said in problem for problem in split(change)[0])
+
+
+def test_the_verdict_uses_the_parts_and_counts_their_skips_once(saved):
+    policy = saved.policy["runs"][0]
+    policy["split"] = {**SPLIT, "part": "evidence-", "parts": 1, "junit": "suite.xml"}
+    skipped = suite(["tests/a.py::one", "tests/live.py::two"], ["tests/live.py::two"])
+    for folder in ("evidence-0", "joined"):
+        path = saved.folder / "artifacts/1" / folder / "suite.xml"
+        path.parent.mkdir()
+        path.write_text(skipped, encoding="utf-8")
+    (saved.folder / "artifacts/1/evidence/suite.xml").unlink()
+    listed = saved.folder / "artifacts/1/evidence-0/collection.json"
+    listed.write_text(json.dumps(["tests/a.py::one", "tests/live.py::two"]), encoding="utf-8")
+    assert saved.problems() == []
+    listed.write_text(json.dumps(["tests/a.py::one"]), encoding="utf-8")
+    assert saved.problems() == [("split", "suite.yml / evidence-*")]
+
+
+def test_the_policy_names_the_jobs_and_parts_of_the_core_workflow():
+    policy = json.loads(verdict.POLICY.read_text(encoding="utf-8"))
+    entry, = [entry for entry in policy["runs"] if entry["workflow"] == "core.yml"]
+    jobs = yaml.safe_load((ROOT / ".github/workflows/core.yml").read_text(encoding="utf-8"))["jobs"]
+    numbers = jobs["core-body"]["strategy"]["matrix"]["shard"]
+    assert numbers == list(range(entry["split"]["parts"]))
+    names = [name for job in jobs for name in ([f"{job} ({n})" for n in numbers] if job == "core-body" else [job])]
+    assert sorted(names) == sorted(job["name"] for job in entry["jobs"])
+    uploads = {job: [step["with"]["name"] for step in body["steps"] if "upload-artifact" in step.get("uses", "")] for job, body in jobs.items()}
+    assert uploads["core-body"] == [entry["split"]["part"] + "${{ matrix.shard }}"]
+    assert entry["split"]["joined"] in uploads["core-evidence"]
 
 
 def test_fetch_binds_every_file_to_the_archive_that_github_names(tmp_path, monkeypatch):

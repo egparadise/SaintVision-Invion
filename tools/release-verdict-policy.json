@@ -24,6 +24,21 @@
      "name": "core"
     },
     {
+     "name": "core-body (0)"
+    },
+    {
+     "name": "core-body (1)"
+    },
+    {
+     "name": "core-body (2)"
+    },
+    {
+     "name": "core-body (3)"
+    },
+    {
+     "name": "core-evidence"
+    },
+    {
      "name": "s01-storage-roundtrip",
      "minimumPassed": 5
     }
@@ -64,7 +79,8 @@
    "junit": [
     {
      "file": "core-tests\\.xml",
-     "minimumPassed": 10512
+     "minimumPassed": 10512,
+     "artifact": "saintvision-core-evidence"
     },
     {
      "file": "cx01-recovery-tests\\.xml",
@@ -106,7 +122,14 @@
      "file": "verifier-tests\\.xml",
      "minimumPassed": 47
     }
-   ]
+   ],
+   "split": {
+    "part": "core-body-",
+    "parts": 4,
+    "junit": "core-tests.xml",
+    "collection": "collection.json",
+    "joined": "saintvision-core-evidence"
+   }
   },
   {
    "title": "Backend",
@@ -629,6 +652,10 @@
     {
      "name": "production-bundle-browser",
      "minimumPassed": 6
+    },
+    {
+     "name": "workspace-resume-browser",
+     "minimumPassed": 1
     }
    ],
    "junit": [
@@ -647,6 +674,10 @@
     {
      "file": "production-bundle-browser\\.xml",
      "minimumPassed": 6
+    },
+    {
+     "file": "workspace-resume-browser\\.xml",
+     "minimumPassed": 1
     }
    ]
   },

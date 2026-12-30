@@ -269,7 +269,6 @@ jobs:
               # isolation case run with INV_TEST_CONFIG_IMAGE in hosted Core.
               'Explicit pinned local candidate image required': 3,
               'Actual Windows PowerShell launcher': 10,
-              'Explicit browser smoke integration lane required (INV_BROWSER_SMOKE_INTEGRATION=1)': 1,
               # G-02: the two live archiver cases now run here (docker exec probe,
               # image from INV_TEST_ARCHIVER_IMAGE); the other 17 still need CX01.
               'CX01_CONTAINER is unset; container identity/ownership cannot be verified': 17,
