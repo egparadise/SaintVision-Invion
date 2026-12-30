@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import subprocess
@@ -13,9 +14,15 @@ from cryptography.hazmat.primitives import serialization
 
 
 def checked_json(program, *args):
-    result = subprocess.run([sys.executable, str(program), *map(str, args)], check=False,
+    argv = [sys.executable, str(program), *map(str, args)]
+    if Path(program).name == "worker_leaf_rotation.py" and args and args[0] == "finalize":
+        argv.insert(1, str(Path(__file__).with_name("renewal_worker_diagnostics.py")))
+    result = subprocess.run(argv, check=False,
                             capture_output=True, stdin=subprocess.DEVNULL, timeout=180)
     if result.returncode:
+        for line in result.stderr.decode("ascii", errors="replace").splitlines():
+            if re.fullmatch(r"worker-frame [a-z_][a-z_0-9]*\.py:[0-9]{1,5}", line):
+                print(line, file=sys.stderr)
         raise RuntimeError(f"{program.name} exited {result.returncode}")
     value = json.loads(result.stdout)
     if not isinstance(value, dict):

@@ -179,8 +179,9 @@ def test_object_store_locator_revision_is_irreversible_and_the_chain_has_one_hea
     assert eval_scope.down_revision == "0052_model_version_digest_scope"   # W5 (G-04·G-05 §5-1), above 0052
     measurements = next(r for r in revisions if r.revision == "0054_model_version_measurements")
     assert measurements.down_revision == "0053_eval_suite_project_scope"   # W3 seam (#209 v1.1), above 0053
-    assert head.revision == "0074_device_withdrawal"
-    assert head.down_revision == "0072_slo_reader"
+    withdrawal = next(r for r in revisions if r.revision == "0074_device_withdrawal")
+    assert withdrawal.down_revision == "0073_failure_evidence"
+    assert head.down_revision == revisions[-2].revision
 
 
 def test_definer_policy_tracks_object_store_locator_head_without_catalog_drift():

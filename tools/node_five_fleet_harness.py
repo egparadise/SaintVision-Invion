@@ -578,6 +578,62 @@ class Harness:
         require(value, f"container has no published {target}: {container}")
         return int(value.splitlines()[0].rsplit(":", 1)[1])
 
+    def expired_start(self, conn, slot):
+        import ssl
+        from cryptography import x509
+        from cryptography.x509.oid import ExtendedKeyUsageOID
+
+        config = self.work / "nodes" / slot / "config"
+        validate_fully_expired_chain((config / "node-cert.pem").read_bytes())
+        cert = x509.load_der_x509_certificate((config / "state/initial-node.der").read_bytes())
+        require(cert == x509.load_pem_x509_certificate((config / "node-cert.pem").read_bytes()),
+                "expired certificate binding differs")
+        uris = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+        expected = f"spiffe://saintvision.ai/tenant/{self.tenant}/node/{self.node_ids[slot]}/epoch/{self.epoch}"
+        require(uris.get_values_for_type(x509.UniformResourceIdentifier) == [expected]
+                and ExtendedKeyUsageOID.SERVER_AUTH in cert.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value,
+                "expired fixture has the wrong server identity")
+        control = self.work / "control/current"
+        ctx = ssl.create_default_context(cafile=str(control / "ca.pem"))
+        ctx.load_cert_chain(control / "cert.pem", control / "key.pem")
+        node = self.node_ids[slot]
+        def check_activity():
+            # The bootstrap creates this Node's DB registration only after exit.
+            activity = conn.execute(
+                """SELECT EXISTS(SELECT FROM inv.nodes WHERE tenant_id=%s AND node_id=%s)
+                       OR EXISTS(SELECT FROM inv.node_probes WHERE tenant_id=%s AND node_id=%s)
+                       OR EXISTS(SELECT FROM inv.node_resource_snapshots WHERE tenant_id=%s AND node_id=%s)""",
+                (self.tenant, node) * 3,
+            ).fetchone()[0]
+            require(not activity, "unexpected authenticated activity during expired startup")
+
+        check_activity()
+        container = self.containers[slot]
+        self.docker("start", container)
+        end = time.monotonic() + 12
+        address = self.node_addresses[slot]
+        while time.monotonic() < end:
+            try:
+                with socket.create_connection((address, self.node_ports[slot]), timeout=0.3) as tcp:
+                    with ctx.wrap_socket(tcp, server_hostname=address):
+                        raise HarnessError("expired Node established TLS")
+            except (ConnectionError, TimeoutError, ssl.SSLEOFError, ssl.SSLZeroReturnError):
+                pass
+            # Certificate validation failure also fails the test: a TLS server answered.
+            state = json.loads(self.docker("inspect", "-f", "{{json .State}}", container))
+            if state["Status"] == "exited":
+                require(state["ExitCode"] == 1 and not state["OOMKilled"] and not state["Error"],
+                        "expired Node exited for an unexpected reason")
+                logs = self.docker("logs", "--tail", "40", container, check=False)
+                # The pinned binary returns this error before net.Listen. A bind
+                # error, unreadable credential or invalid key has a different message.
+                require("NODE-0042: Node server identity rejected" in logs, "expired identity refusal missing")
+                check_activity()
+                return logs
+            require(state["Status"] == "running", "unexpected expired Node lifecycle state")
+            time.sleep(0.05)
+        raise HarnessError("expired Node failed to exit within 12 seconds")
+
     def setup_nodes(self) -> None:
         import psycopg
         from cryptography import x509
@@ -608,13 +664,7 @@ class Harness:
                          "VALUES(%s,%s,'offline',%s,now()-interval '30 days')",
                          (self.tenant,self.preserved_node,self.epoch))
             for slot in sorted(INITIAL_ACTIVE):
-                self.docker("start", self.containers[slot])
-                time.sleep(0.3)
-                require(self.docker("inspect", "-f", "{{.State.Running}}", self.containers[slot]) != "true",
-                        f"expired initial node unexpectedly serves: {slot}")
-                logs = self.docker("logs", "--tail", "40", self.containers[slot], check=False)
-                require("NODE-0042" in logs, f"expired node did not refuse its identity: {slot}")
-                self.expired_logs[slot] = logs
+                self.expired_logs[slot] = self.expired_start(conn, slot)
                 endpoint = self.endpoint(slot)
                 node_id = self.node_ids[slot]
                 cert_der = (self.work / "nodes" / slot / "config/state/initial-node.der").read_bytes()
