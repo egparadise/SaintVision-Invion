@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+"fmt"
 	"sync"
 	"time"
 )
@@ -148,6 +149,12 @@ func (d *Docker) exitFrameWithLog(ctx context.Context, s State, ref contracts.Ex
 	}
 	defer response.Body.Close()
 	raw, err := readStream(response.Body, 2, 1024)
+ if bytes.HasPrefix(raw,[]byte("kill-observed ")) {
+    var number int
+    var empty bool
+    if n,_:=fmt.Sscanf(string(raw),"kill-observed %d %t",&number,&empty);n==2 && number>0 && number<4096 {println("kill-class",number,empty)}
+    }
+    println("local-frame",s.ExitCode,response.StatusCode,len(raw),err==nil)
 	if response.StatusCode == 200 && err == nil && s.ExitCode == 125 {
 		if stage := supervisorStage(raw); stage != "" {
 			select {
