@@ -111,7 +111,7 @@ jobs:
 
       - name: Measure complete HTTP file round trip
         env:
-          MEASURE_MIB: '256'
+          MEASURE_MIB: '1024'
         run: |
           set -eu
           python -u - <<'PY' &

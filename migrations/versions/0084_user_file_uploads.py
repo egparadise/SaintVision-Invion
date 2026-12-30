@@ -65,7 +65,7 @@ def upgrade():
               AND parent_state IN ('failed','cancelled','expired'))
           OR (OLD.phase='failed' AND NEW.phase='recheck')
           OR (OLD.phase='recheck' AND NEW.phase IN ('recheck','closed') AND OLD.due_at<=clock_timestamp())
-          OR (OLD.phase='closed' AND NEW.phase='closed') THEN
+          OR (OLD.phase=NEW.phase AND NEW.due_at>OLD.due_at) THEN
           RETURN NEW;
         END IF;
       END IF;

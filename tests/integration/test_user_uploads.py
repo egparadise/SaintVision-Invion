@@ -15,86 +15,197 @@ from inv.s3_object_store import S3Objects
 from jwt_support import jwt_fixture
 from test_storage_part_intents import Bucket
 
-pytestmark=pytest.mark.postgres
+pytestmark = pytest.mark.postgres
 
 
 def configure(env, tmp_path, provider, size):
-    jwt=jwt_fixture(tmp_path,env.tenant)
+    jwt = jwt_fixture(tmp_path, env.tenant)
     with psycopg.connect(env.owner) as conn:
-        conn.execute("INSERT INTO inv.storage_budgets VALUES(%s,%s,%s)",(env.tenant,env.project,size))
-        conn.execute("INSERT INTO inv.user_upload_limits VALUES(%s,1,%s)",(env.tenant,size))
-        conn.execute("""INSERT INTO inv.project_grants(tenant_id,project_id,subject_id,can_request,can_approve)
-            VALUES(%s,%s,%s,true,false)""",(env.tenant,env.project,jwt.subject("requester")))
-    stores=ObjectStoreRegistry([provider])
-    client=TestClient(create_app(env.db,jwt.auth,object_stores=stores,upload_provider=provider))
-    token=jwt.token("requester")
-    client.headers["Authorization"]="Bearer "+token
-    return SimpleNamespace(client=client,root=f"/v1/projects/{env.project}/storage",stores=stores,
-        user=jwt.auth.verify(token).principal,service=files.Uploads(Control(env.db),provider,stores),jwt=jwt)
+        conn.execute(
+            "INSERT INTO inv.storage_budgets VALUES(%s,%s,%s)", (env.tenant, env.project, size)
+        )
+        conn.execute("INSERT INTO inv.user_upload_limits VALUES(%s,1,%s)", (env.tenant, size))
+        conn.execute(
+            """INSERT INTO inv.project_grants(tenant_id,project_id,subject_id,can_request,can_approve)
+            VALUES(%s,%s,%s,true,false)""",
+            (env.tenant, env.project, jwt.subject("requester")),
+        )
+    stores = ObjectStoreRegistry([provider])
+    client = TestClient(
+        create_app(env.db, jwt.auth, object_stores=stores, upload_provider=provider)
+    )
+    token = jwt.token("requester")
+    client.headers["Authorization"] = "Bearer " + token
+    return SimpleNamespace(
+        client=client,
+        root=f"/v1/projects/{env.project}/storage",
+        stores=stores,
+        user=jwt.auth.verify(token).principal,
+        service=files.Uploads(Control(env.db), provider, stores),
+        jwt=jwt,
+    )
 
 
 @pytest.fixture
-def api(env,tmp_path,monkeypatch):
-    monkeypatch.setattr(files,"RELEASE_BYTES",256*1024**2)
-    return configure(env,tmp_path,S3Objects("test","fixture",Bucket()),100)
+def api(env, tmp_path, monkeypatch):
+    monkeypatch.setattr(files, "RELEASE_BYTES", 256 * 1024**2)
+    return configure(env, tmp_path, S3Objects("test", "fixture", Bucket()), 100)
 
 
-def begin(a,size=3,key="file1",name="file.html"):
-    return a.client.post(a.root+"/uploads",headers={"Idempotency-Key":key},json=dict(name=name,sizeBytes=size))
+def begin(a, size=3, key="file1", name="file.html"):
+    return a.client.post(
+        a.root + "/uploads", headers={"Idempotency-Key": key}, json=dict(name=name, sizeBytes=size)
+    )
 
 
-def put(a,url,body=b"abc",index=0):
-    return a.client.put(url+f"/parts/{index}",content=body,headers={"Content-Type":"application/octet-stream"})
+def put(a, url, body=b"abc", index=0):
+    return a.client.put(
+        url + f"/parts/{index}", content=body, headers={"Content-Type": "application/octet-stream"}
+    )
 
 
-def test_roundtrip(env,api):
-    a=api
-    start=begin(a)
-    assert start.status_code==201,start.text
-    assert begin(a).json()==start.json()
-    assert begin(a,4).status_code==409
-    assert begin(a,key="more").status_code==409
-    url=a.root+"/uploads/"+start.json()["uploadId"]
-    assert a.client.post(url+"/complete",json={}).status_code==409
-    part=put(a,url)
-    assert part.status_code==200,part.text
-    assert put(a,url).json()==part.json()
-    assert put(a,url,b"bad").status_code==409
-    assert a.client.get(url).json()["parts"]==[part.json()]
-    assert a.client.get(a.root+"/files").json()["items"]==[]
-    assert a.client.post(url+"/complete",json={}).status_code==202
-    status=a.client.get(url).json()
-    assert status["state"]=="ready",status
-    assert a.client.post(url+"/complete",json={}).status_code==200
-    assert a.client.delete(url).status_code==409
-    f=status["file"]
-    assert a.client.get(a.root+"/files").json()["items"]==[f]
-    assert a.client.get(a.root+"/files/resolve",params={"uri":f["uri"]}).json()==f
-    assert a.client.get(a.root+"/files/resolve",params={"uri":f["uri"]+"/a"}).status_code==422
-    path=a.root+"/files/"+f["objectId"]+"/versions/"+f["versionId"]+"/content"
-    r=a.client.get(path)
-    assert r.content==b"abc" and r.headers["x-content-type-options"]=="nosniff"
+def test_roundtrip(env, api):
+    a = api
+    start = begin(a)
+    assert start.status_code == 201, start.text
+    assert begin(a).json() == start.json()
+    assert begin(a, 4).status_code == 409
+    assert begin(a, key="more").status_code == 409
+    url = a.root + "/uploads/" + start.json()["uploadId"]
+    assert a.client.post(url + "/complete", json={}).status_code == 409
+    part = put(a, url)
+    assert part.status_code == 200, part.text
+    assert put(a, url).json() == part.json()
+    assert put(a, url, b"bad").status_code == 409
+    assert a.client.get(url).json()["parts"] == [part.json()]
+    assert a.client.get(a.root + "/files").json()["items"] == []
+    assert a.client.post(url + "/complete", json={}).status_code == 202
+    status = a.client.get(url).json()
+    assert status["state"] == "ready", status
+    assert a.client.post(url + "/complete", json={}).status_code == 200
+    assert a.client.delete(url).status_code == 409
+    f = status["file"]
+    assert a.client.get(a.root + "/files").json()["items"] == [f]
+    assert a.client.get(a.root + "/files/resolve", params={"uri": f["uri"]}).json() == f
+    assert (
+        a.client.get(a.root + "/files/resolve", params={"uri": f["uri"] + "/a"}).status_code == 422
+    )
+    path = a.root + "/files/" + f["objectId"] + "/versions/" + f["versionId"] + "/content"
+    r = a.client.get(path)
+    assert r.content == b"abc" and r.headers["x-content-type-options"] == "nosniff"
     assert r.headers["content-disposition"].startswith("attachment")
-    assert f["sha256"]==sha256(b"abc").hexdigest()
-    kw=dict(tenant_id=env.tenant,project_id=env.project,object_id=f["objectId"],version_id=f["versionId"],
-            content_hash=f["sha256"],size_bytes=3)
+    assert f["sha256"] == sha256(b"abc").hexdigest()
+    kw = dict(
+        tenant_id=env.tenant,
+        project_id=env.project,
+        object_id=f["objectId"],
+        version_id=f["versionId"],
+        content_hash=f["sha256"],
+        size_bytes=3,
+    )
     with env.db.transaction(env.tenant) as conn:
-        assert list(files.iter_verified_bytes(conn,a.stores,**kw))==[b"abc"]
-        for k,v in (("version_id",uuid4()),("size_bytes",2),("content_hash","0"*64),("project_id","other")):
+        assert list(files.iter_verified_bytes(conn, a.stores, **kw)) == [b"abc"]
+        for k, v in (
+            ("version_id", uuid4()),
+            ("size_bytes", 2),
+            ("content_hash", "0" * 64),
+            ("project_id", "other"),
+        ):
             with pytest.raises(DomainError):
-                list(files.iter_verified_bytes(conn,a.stores,**{**kw,k:v}))
+                list(files.iter_verified_bytes(conn, a.stores, **{**kw, k: v}))
     with env.db.transaction(env.other) as conn:
         assert not conn.execute("SELECT * FROM inv.user_upload_parts").fetchall()
         with pytest.raises(DomainError):
-            list(files.iter_verified_bytes(conn,a.stores,**kw))
-    a.client.headers["Authorization"]="Bearer "+a.jwt.token("alice")
-    assert a.client.get(path).status_code==403
+            list(files.iter_verified_bytes(conn, a.stores, **kw))
+    a.client.headers["Authorization"] = "Bearer " + a.jwt.token("alice")
+    assert a.client.get(path).status_code == 403
 
 
 def test_validation(api):
-    assert begin(api,0).status_code==422
-    assert begin(api,256*1024**2+1).status_code==413
-    assert begin(api,101).status_code==409
-    for name in ("../file","a\rb","", "a:b"):
-        assert begin(api,name=name).status_code==422
-    assert api.client.get(api.root+"/uploads/limits").json()["availableBytes"]==100
+    assert begin(api, 0).status_code == 422
+    assert begin(api, 256 * 1024**2 + 1).status_code == 413
+    assert begin(api, 101).status_code == 409
+    for name in ("../file", "a\rb", "", "a:b"):
+        assert begin(api, name=name).status_code == 422
+    assert api.client.get(api.root + "/uploads/limits").json()["availableBytes"] == 100
+
+
+def test_cancel_while_verifying(env, api, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from inv import part_authority
+    from inv.user_upload_maintenance import maintain
+    from db_integrity import suspended_triggers
+
+    uid = begin(api).json()["uploadId"]
+    url = api.root + "/uploads/" + uid
+    assert put(api, url).status_code == 200
+    service = api.service
+    args = api.user, env.project, uid
+    assert service.transition(*args) == "verifying"
+    assert service.transition(*args) == "verifying"
+    entered, release = Event(), Event()
+    get = service.provider.get
+
+    def pause(*params):
+        entered.set()
+        assert release.wait(10)
+        return get(*params)
+
+    monkeypatch.setattr(service.provider, "get", pause)
+    with ThreadPoolExecutor(1) as pool:
+        task = pool.submit(service.verify, *args)
+        try:
+            assert entered.wait(5)
+            assert api.client.delete(url).status_code == 200
+        finally:
+            release.set()
+        task.result()
+    assert api.client.get(url).json()["state"] == "cancelled"
+    assert api.client.get(api.root + "/files").json()["items"] == []
+    bucket = service.provider.client
+    saved = bucket.data.copy()
+
+    def due():
+        with psycopg.connect(env.owner) as conn:
+            with suspended_triggers(conn, "inv.user_upload_parts"):
+                conn.execute(
+                    "UPDATE inv.user_upload_parts SET due_at=clock_timestamp() WHERE upload_id=%s",
+                    (uid,),
+                )
+
+    due()
+    monkeypatch.setattr(
+        part_authority, "require_exclusive_writer", lambda _: (_ for _ in ()).throw(ValueError())
+    )
+    assert maintain(service, env.tenant)["errors"] == 1 and bucket.data == saved
+    assert api.client.get(api.root + "/uploads/limits").json()["availableBytes"] == 97
+    monkeypatch.setattr(part_authority, "require_exclusive_writer", lambda _: None)
+    due()
+    assert maintain(service, env.tenant)["pending"] == 1 and not bucket.data
+    due()
+    assert maintain(service, env.tenant)["pending"] == 0
+    bucket.data.update(saved)
+    due()
+    assert not any(maintain(service, env.tenant).values()) and not bucket.data
+
+
+def test_restart_and_expiry(env, api):
+    from db_integrity import suspended_triggers
+    from inv.user_upload_maintenance import maintain
+
+    uid = begin(api).json()["uploadId"]
+    url = api.root + "/uploads/" + uid
+    assert put(api, url).status_code == 200
+    api.service.transition(api.user, env.project, uid)
+    assert not any(maintain(api.service, env.tenant).values())
+    assert api.client.get(url).json()["state"] == "ready"
+    uid = begin(api, key="next").json()["uploadId"]
+    with psycopg.connect(env.owner) as conn, suspended_triggers(conn, "inv.user_uploads", "file_state"):
+        conn.execute(
+            "UPDATE inv.user_uploads SET expires_at=clock_timestamp() WHERE upload_id=%s",
+            (uid,),
+        )
+    assert not any(maintain(api.service, env.tenant).values())
+    assert api.client.get(api.root + "/uploads/" + uid).json()["state"] == "expired"
+    assert len(api.service.provider.client.data) == 1
