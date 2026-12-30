@@ -1,0 +1,19 @@
+﻿{
+  "version": "3.0.0", "docId": "FLEET5-NODE-CA-R3", "task": "task_bd688fd3d2c7",
+  "state": "HOLD", "activation": "NOT_AUTHORIZED", "review": "PENDING_CLAUDE",
+  "predecessor": "37660421c34e4bea43171cd5a0ac77c7559f52a7",
+  "predecessorInstance": "contracts/proposed/fleet5-authority-replacement-r2/instances/fleet5-nov18-ca-terminal-hold-r2.json",
+  "recoveryOwner": "창이원", "tenant": "97968b42-68aa-40ce-af5e-3a33e2fc2205",
+  "epoch": "bcd581be-31b4-4aca-86e6-3ca31b69ed09",
+  "rotation": [
+    {"pc":2,"ip":"192.168.45.143","id":"nod_01M6TGQZ8S3DAFS7TYE8TY1PX2","version":1,"pin":"ec4b6be14dd8be8ec3eaecbf4b58a27cb567449931cf2e3668422f647eaaf415"},
+    {"pc":3,"ip":"192.168.45.222","id":"nod_01M6TAWG25JTA3F7J7S1EE4N2W","version":1,"pin":"f146cb95a863afbaa7e809616e745dec97dca947de56420ed70cd2f8d6c7f644"},
+    {"pc":4,"ip":"192.168.45.210","id":"nod_01M6TGSXV1J7XWC5D5H7N6EW1D","version":1,"pin":"bc5a3763c7a34f3a5e51315209b0a388ccab5f99b76337ecca3cfe18a6b4c686"}
+  ],
+  "enrollment":[{"pc":1,"ip":"192.168.45.13","id":null},{"pc":5,"ip":"192.168.45.74","id":null}],
+  "enrollmentDispatch":"ctx_ea0d97118313", "unmappedRow":"nod_01M6NC3HEDGYP9ZE6DMPBJM2M9",
+  "caDays":365,"caWarningDays":45,"successorLeadDays":30,"leafMaxSeconds":518400,
+  "renewLeafBeforeHours":72,"policyHours":48,"renewPolicyBeforeHours":24,
+  "custodyOptions":["offline-encrypted-usb","offline-encrypted-vault"],
+  "newAuthorityPin":null,"approvalRef":null,"servingAdapterEvidence":null
+}
