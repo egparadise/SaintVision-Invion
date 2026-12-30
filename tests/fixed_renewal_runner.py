@@ -110,11 +110,12 @@ def main():
             raise AssertionError("missing interruption proof")
         print(f"{args.case} passed on real PostgreSQL and Docker")
     except Exception:
-        from node_five_fleet_public_result import failure_location
+        from transition_failure_location import child_location
         command = getattr(fleet, "current_command", None)
-        diagnostic = failure_location({"failure": {"command": command}}, args.work, ROOT) or {}
-        for frame in diagnostic.get("frames", []):
-            print(f'  File "{frame["source"]}", line {frame["line"]}, in stage', file=sys.stderr)
+        if command in ("three-transition", "three-renew"):
+            logs = sorted((args.work / "commands" / command).glob("*/stderr.txt"))
+            if logs:
+                child_location(command, logs[-1], ROOT)
         trace = Path(os.environ["TRANSITION_ADMISSION_LOG"])
         if trace.is_file():
             import re
