@@ -23,7 +23,11 @@ import { RiskBadge } from '@/shared/ui/RiskBadge';
 import { apiClient, getAuthToken, isRouteNotFoundError } from '@/shared/api/client';
 import { cancelKernelRun } from '@/shared/api/kernelMutations';
 import { evaluatePlacement } from '@/features/placement/placementEngine';
-import { computeDiff, computeSha256 } from '@/features/editor/diffEngine';
+import { computeDiff } from '@/features/editor/diffEngine';
+import {
+  fetchWorkspaceEditView,
+  mapWorkspaceFilesToInvItems,
+} from '@/shared/api/workspaceEditObservation';
 import { downloadAndVerifyArtifact } from '@/shared/api/runArtifactObservation';
 import { LongRunTimeoutField } from './LongRunTimeoutField';
 import { LongRunTimeoutLimits, parseLongRunTimeout } from '../runs/longRunObservation';
@@ -60,28 +64,13 @@ export interface DeveloperStudioProps {
   onReject?: (approvalId: string, reason: string) => Promise<void>;
 }
 
-const INITIAL_CODE_FILES = [
-  {
-    path: 'src/server.ts',
-    name: 'server.ts',
-    content: `import express from 'express';\nimport { traceparentMiddleware } from './middleware';\n\nconst app = express();\nconst PORT = process.env.PORT || 8080;\n\napp.use(traceparentMiddleware);\n\napp.get('/health', (req, res) => {\n  res.json({ status: 'healthy', timestamp: new Date().toISOString() });\n});\n\napp.listen(PORT, () => {\n  console.log(\`Server listening on port \${PORT}\`);\n});\n`,
-  },
-  {
-    path: 'contracts/governance.yaml',
-    name: 'governance.yaml',
-    content: `version: "1.0.0"\npolicy:\n  name: "Two-Person Rule"\n  maxAllowedBudgetKrw: 500000\n  requireDiffForHighRisk: true\n  blastRadiusIsolation: "workspace_isolated"\n`,
-  },
-  {
-    path: 'scripts/pipeline.py',
-    name: 'pipeline.py',
-    content: `import os\nimport time\n\nprint("[INIT] Loading SaintVision DICOM tensor pipeline...")\ntime.sleep(0.5)\nprint("[CUDA] Initialized NVIDIA RTX/A-series backend (16-bit FP mixed precision)")\nprint("[EXEC] Running PACS inference validation: 100/100 slices processed.")\nprint("[DONE] Verification completed with exitCode: 0")\n`,
-  },
-  {
-    path: 'README.md',
-    name: 'README.md',
-    content: `# SaintVision Developer Studio\n\n통합 작업 흐름: 프로젝트 선택 → 자원 배치 및 노드 검토 → 코드 편집 & 실행 → 실시간 결과 & 영수증 확인\n`,
-  },
-];
+interface StudioCodeFile {
+  path: string;
+  name: string;
+  content: string;
+}
+
+const EMPTY_ACTIVE_FILE: StudioCodeFile = { path: '', name: '', content: '' };
 
 export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
   project,
@@ -119,17 +108,13 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
   const [fencedNodes] = useState<Set<string>>(new Set());
 
   // Step 3: Code Editor & Execution
-  const [files, setFiles] = useState(INITIAL_CODE_FILES);
-  const [activeFilePath, setActiveFilePath] = useState('src/server.ts');
-  const [baseContents] = useState<Record<string, string>>(() => {
-    const map: Record<string, string> = {};
-    INITIAL_CODE_FILES.forEach((f) => {
-      map[f.path] = f.content;
-    });
-    return map;
-  });
-  const [editorMode, setEditorMode] = useState<'edit' | 'diff' | 'frozen'>('edit');
-  const [runObjective, setRunObjective] = useState('SaintVision PACS Core 빌드 및 가속 추론 벤치마크');
+  const [files, setFiles] = useState<StudioCodeFile[]>([]);
+  const [activeFilePath, setActiveFilePath] = useState('');
+  const [baseContents, setBaseContents] = useState<Record<string, string>>({});
+  const [editorMode, setEditorMode] = useState<'edit' | 'diff'>('edit');
+  const [runObjective, setRunObjective] = useState('');
+  const [workspaceFilesError, setWorkspaceFilesError] = useState<string | null>(null);
+  const [isLoadingWorkspaceFiles, setIsLoadingWorkspaceFiles] = useState(false);
   const [longRunTimeout, setLongRunTimeout] = useState('');
   const [startReadiness, setStartReadiness] = useState<WorkspaceStartReadiness | null>(null);
   const [startReadinessError, setStartReadinessError] = useState<string | null>(null);
@@ -191,6 +176,48 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
     message: string;
   } | null>(null);
   const logContainerRef = useRef<HTMLDivElement>(null);
+  const activeCheckoutId = preparedStart?.workload?.workspaceResume?.checkoutId ||
+    (resumeOperationRef.current?.runId === activeRunId ? resumeOperationRef.current.checkoutId : undefined);
+
+  useEffect(() => {
+    let mounted = true;
+    setFiles([]);
+    setActiveFilePath('');
+    setBaseContents({});
+    setWorkspaceFilesError(null);
+    if (!activeRunId || !activeCheckoutId) {
+      setIsLoadingWorkspaceFiles(false);
+      return () => { mounted = false; };
+    }
+    setIsLoadingWorkspaceFiles(true);
+    fetchWorkspaceEditView(selectedProjectId, activeRunId, activeCheckoutId).then((view) => {
+      if (!mounted) return;
+      if (selectedWorkspaceId && view.snapshot.workspaceId !== selectedWorkspaceId) {
+        throw new Error('서버 checkout이 선택한 작업공간과 다릅니다.');
+      }
+      const items = mapWorkspaceFilesToInvItems(view);
+      if (items.some((item) => item.decodeError || typeof item.content !== 'string')) {
+        throw new Error('작업공간 파일을 텍스트로 확인하지 못했습니다.');
+      }
+      const loaded = items.map((item) => ({
+        path: item.relativePath,
+        name: item.name,
+        content: typeof item.content === 'string' ? item.content : '',
+      }));
+      setFiles(loaded);
+      setActiveFilePath(loaded[0]?.path || '');
+      setBaseContents(Object.fromEntries(loaded.map((file) => [file.path, file.content])));
+    }).catch((error) => {
+      if (!mounted) return;
+      setFiles([]);
+      setActiveFilePath('');
+      setBaseContents({});
+      setWorkspaceFilesError(error?.message || '실제 작업공간 파일을 읽지 못했습니다.');
+    }).finally(() => {
+      if (mounted) setIsLoadingWorkspaceFiles(false);
+    });
+    return () => { mounted = false; };
+  }, [selectedProjectId, selectedWorkspaceId, activeRunId, activeCheckoutId]);
 
   // Load Projects and Workspaces from API
   useEffect(() => {
@@ -408,7 +435,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
   const placementResult = evaluatePlacement(nodes, placementReq, fencedNodes);
 
   // Active file for Step 3
-  const activeFile = files.find((f) => f.path === activeFilePath) || files[0];
+  const activeFile = files.find((f) => f.path === activeFilePath) || files[0] || EMPTY_ACTIVE_FILE;
   const activeDiff = computeDiff(activeFile.path, baseContents[activeFile.path] || '', activeFile.content);
 
   // Live run takes precedence over the asynchronously refreshed runs prop.
@@ -441,12 +468,12 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
   useEffect(() => {
     let mounted = true;
     setPreparedStart(null);
-    if (!activeRunId || currentStep !== 4) return () => { mounted = false; };
+    if (!activeRunId) return () => { mounted = false; };
     fetchWorkspaceStart(selectedProjectId, activeRunId)
       .then((value) => { if (mounted) setPreparedStart(value); })
       .catch(() => { if (mounted) setPreparedStart(null); });
     return () => { mounted = false; };
-  }, [selectedProjectId, activeRunId, currentStep]);
+  }, [selectedProjectId, activeRunId]);
 
   const refreshPreparedStart = async () => {
     if (!activeRunId) return null;
@@ -469,6 +496,10 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
     }
     if (!currentUser?.tenantId) {
       setDispatchError('인증 세션의 테넌트를 확인하지 못해 실행을 요청할 수 없습니다.');
+      return;
+    }
+    if (isLoadingWorkspaceFiles || files.length === 0 || !activeFile.path || files.some((file) => !file.path)) {
+      setDispatchError('실제 작업공간 파일과 실행 파일 경로를 확인하지 못했습니다. 예시 파일이나 빈 경로는 서버로 보내지 않습니다.');
       return;
     }
     const timeout = longRunTimeout.trim() === ''
@@ -796,7 +827,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
       await cancelKernelRun(selectedProjectId, activeRunId);
       setLogs((prev) => [
         ...prev,
-        { timestamp: new Date().toLocaleTimeString(), level: 'WARN', message: `[Cancel] Run '${activeRunId}' cancelled. Outbox holds command until NodeStopReceipt verified.` },
+        { timestamp: new Date().toLocaleTimeString(), level: 'WARN', message: `[Cancel Requested] Run '${activeRunId}' 취소 요청을 접수했습니다. NodeStopReceipt와 자원 회수는 별도로 확인합니다.` },
       ]);
       setReclaimNotice('⚡ 취소 명령이 발행되었습니다. NodeStopReceipt 수신 시까지 Outbox에 보류됩니다.');
       setShowCancelModal(false);
@@ -872,7 +903,9 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
       if (receipt) {
         setSelectedReceipt(receipt);
         setReceiptModalOpen(true);
-        setReclaimNotice('✓ 분산 노드로부터 NodeStopReceipt 수신을 확인하고 Lease 자원을 회수하였습니다. (ADR-040/041)');
+        setReclaimNotice(receipt.resourceReclaimed
+          ? '✓ NodeStopReceipt와 서버의 Lease 자원 회수 완료 상태를 확인했습니다.'
+          : '✓ NodeStopReceipt 수신을 확인했습니다. Lease 자원 회수는 아직 확인되지 않았습니다.');
         setStudioActionNotice({
           type: 'status',
           message: '✓ 분산 노드로부터 NodeStopReceipt 수신을 확인하였습니다.',
@@ -1826,15 +1859,16 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                 >
                   🔍 Myers Diff 변경점 ({activeDiff.additionsCount > 0 || activeDiff.deletionsCount > 0 ? `+${activeDiff.additionsCount} -${activeDiff.deletionsCount}` : 'Clean'})
                 </Button>
-                <Button
-                  variant={editorMode === 'frozen' ? 'primary' : 'secondary'}
-                  size="sm"
-                  onClick={() => setEditorMode('frozen')}
-                >
-                  🔒 ADR-044 Frozen Input 보기
-                </Button>
               </div>
             </div>
+
+            {isLoadingWorkspaceFiles && <p role="status">실제 작업공간 파일을 불러오는 중입니다.</p>}
+            {workspaceFilesError && <p role="alert" data-testid="studio-workspace-files-error">{workspaceFilesError}</p>}
+            {!isLoadingWorkspaceFiles && files.length === 0 && (
+              <p role="status" data-testid="studio-workspace-files-empty">
+                실제 작업공간 파일을 확인하지 못해 빈 편집 상태입니다. 예시 코드는 표시하거나 서버로 보내지 않습니다.
+              </p>
+            )}
 
             {/* File Tabs */}
             <div style={{ display: 'flex', gap: '4px', borderBottom: '1px solid var(--color-border-subtle)', marginBottom: '12px' }}>
@@ -1870,6 +1904,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
               <div style={{ marginBottom: '20px' }}>
                 <textarea
                   value={activeFile.content}
+                  disabled={files.length === 0 || isLoadingWorkspaceFiles}
                   onChange={(e) => {
                     const newText = e.target.value;
                     setFiles((prev) =>
@@ -1933,28 +1968,6 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                     {l.content}
                   </div>
                 ))}
-              </div>
-            )}
-
-            {editorMode === 'frozen' && (
-              <div
-                style={{
-                  marginBottom: '20px',
-                  padding: '16px',
-                  backgroundColor: 'var(--color-bg-subtle)',
-                  borderRadius: 'var(--radius-md)',
-                  border: '1px solid var(--color-border-subtle)',
-                  fontSize: '0.8125rem',
-                }}
-              >
-                <div style={{ fontWeight: 600, color: 'var(--color-brand-hover)', marginBottom: '6px' }}>
-                  🔒 ADR-044/045 불변 동결 스냅샷 (Frozen Input Snapshot)
-                </div>
-                <div>스냅샷 해시: <code>sha256:{computeSha256(activeFile.content)}</code></div>
-                <div>격리 파일 모드: <code>0600 (-rw-------) 소유자 전용</code></div>
-                <div style={{ color: 'var(--color-text-muted)', marginTop: '4px' }}>
-                  재시도 및 복구 실행 시 1회차의 입력 상태와 동일한 트리가 고정되어 검증 무결성을 보장합니다.
-                </div>
               </div>
             )}
 
@@ -2029,7 +2042,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                   variant="primary"
                   data-testid="studio-run-prepare-button"
                   onClick={handleDispatchRun}
-                  disabled={isExecuting || !startReadiness?.canPrepare || !currentUser?.tenantId}
+                  disabled={isExecuting || isLoadingWorkspaceFiles || files.length === 0 || !activeFile.path || !startReadiness?.canPrepare || !currentUser?.tenantId}
                   style={{ padding: '8px 20px', fontWeight: 600 }}
                 >
                   {isExecuting
@@ -2170,8 +2183,8 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                 {/* Node binding & Schedulable capacity note */}
                 <div style={{ display: 'flex', gap: '12px', marginTop: '6px', fontSize: '0.75rem', color: 'var(--color-text-muted)', flexWrap: 'wrap' }}>
                   <span>🖥️ 바인딩 노드: <strong>{currentRun?.nodeId || selectedNodeId || '(미정)'}</strong> ({boundNode?.hostname || '미확인'})</span>
-                  <span>📦 파일: <code>{activeFile.path}</code></span>
-                  <span>🔒 격리: <code>0600 sandbox</code></span>
+                  <span>📦 파일: <code>{activeFile.path || '미관측'}</code></span>
+                  <span>🔒 격리 세부사항: 미관측</span>
                   {(currentRun?.stateUpdatedAt || artifactData?.stateUpdatedAt) && (
                     <span data-testid="studio-run-state-updated-at" style={{ color: 'var(--color-brand-hover)' }}>
                       실행 상태 갱신: {new Date(currentRun?.stateUpdatedAt || artifactData?.stateUpdatedAt || '').toLocaleString('ko-KR')}
@@ -2731,46 +2744,12 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
             </div>
           </div>
 
-          {/* ADR-044 Recovery & MLOps Conformance Card */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '16px' }}>
-            <div
-              style={{
-                padding: '20px',
-                backgroundColor: 'var(--color-bg-surface)',
-                borderRadius: 'var(--radius-lg)',
-                border: '1px solid var(--color-border-subtle)',
-              }}
-            >
-              <h3 style={{ fontSize: '0.9375rem', fontWeight: 600, marginBottom: '8px' }}>
-                🛡️ 격리 무결성 & 3-Attempt 경계 (ADR-044/045)
-              </h3>
-              <div style={{ fontSize: '0.8125rem', color: 'var(--color-text-secondary)', display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                <div>• 파일 권한: <code>0600 (-rw-------)</code> 디렉터리 외부 격리 검증 완료</div>
-                <div>• 동결 스냅샷: <code>sha256:72f9a95f9eb3...</code> (불변 잠금)</div>
-                <div>• 재시도 상한: 최대 3회 (무한 루프 폭주 방지 가드레일)</div>
-                <div>• 물리 자원 반환: Node 정지 영수증(NodeStopReceipt) 수신 시 원자적 회수</div>
-              </div>
-            </div>
-
-            <div
-              style={{
-                padding: '20px',
-                backgroundColor: 'var(--color-bg-surface)',
-                borderRadius: 'var(--radius-lg)',
-                border: '1px solid var(--color-border-subtle)',
-              }}
-            >
-              <h3 style={{ fontSize: '0.9375rem', fontWeight: 600, marginBottom: '8px' }}>
-                📊 MLOps 모델 계보 및 적합성 결과
-              </h3>
-              <div style={{ fontSize: '0.8125rem', color: 'var(--color-text-secondary)', display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                <div>• 추론 레이턴시: <strong>4.2ms</strong> (배치 슬라이스당)</div>
-                <div>• GPU 메모리 대역폭: <strong>984 GB/s</strong> (PCIe Gen4)</div>
-                <div>• 다중 LLM 적합성 점수: <strong style={{ color: 'var(--color-status-online)' }}>100% (4/4 모델 통과)</strong></div>
-                <div>• 모델 계보 다이제스트: <code>sha256:d8a4f02b...</code></div>
-              </div>
-            </div>
-          </div>
+          <section data-testid="studio-result-details-unobserved" role="status" style={{ padding: '16px 20px', backgroundColor: 'var(--color-bg-surface)', borderRadius: 'var(--radius-lg)', border: '1px solid var(--color-border-subtle)' }}>
+            <h3 style={{ fontSize: '0.9375rem', fontWeight: 600, marginBottom: '8px' }}>격리·동결·모델 성능 관측</h3>
+            <p style={{ fontSize: '0.8125rem', color: 'var(--color-text-secondary)', margin: 0 }}>
+              서버가 파일 권한, 동결 스냅샷, 재시도 상한, 추론 성능, 모델 적합성 점수나 계보 다이제스트를 제공하지 않았습니다. 확인되지 않은 수치와 검증 완료 상태는 표시하지 않습니다.
+            </p>
+          </section>
 
           <div style={{ display: 'flex', justifyContent: 'flex-start', borderTop: '1px solid var(--color-border-subtle)', paddingTop: '16px' }}>
             <Button variant="secondary" onClick={() => setCurrentStep(3)}>

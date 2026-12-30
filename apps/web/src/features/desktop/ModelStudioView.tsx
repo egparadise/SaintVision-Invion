@@ -3,8 +3,6 @@ import { fabricObservation as api } from '@/shared/api/fabricObservation';
 import { NodeItem } from '@/contracts/types';
 import {
   ModelManifest,
-  ExecutionPlanMode,
-  ExecutionPlan,
 } from '@/contracts/virtualFabric';
 import { ModelStudioFabricWorkbench } from './ModelStudioFabricWorkbench';
 
@@ -145,14 +143,6 @@ export const ModelStudioView: React.FC<ModelStudioViewProps> = ({
     error: null,
   });
 
-  // Execution Planner State
-  const [selectedMode, setSelectedMode] = useState<ExecutionPlanMode>('single_node');
-  const [selectedNodeIds, setSelectedNodeIds] = useState<string[]>(() => {
-    // Default to first eligible node with GPU if available
-    const eligible = clusterNodes.filter((n) => !n.observationOnly && n.schedulable !== false && n.status === 'online');
-    return eligible.length > 0 ? [eligible[0].id] : [];
-  });
-
   const clear = () => {
     request.current?.abort();
     setResult(initialModel);
@@ -283,55 +273,6 @@ export const ModelStudioView: React.FC<ModelStudioViewProps> = ({
       });
     }
   };
-
-  // Execution Plan Evaluation
-  const executionPlan: ExecutionPlan | null = useMemo(() => {
-    if (!modelManifest) return null;
-
-    // Filter assigned nodes
-    const assigned = (clusterNodes || []).map((node) => {
-      const isSelected = selectedNodeIds.includes(node.id);
-      const isEligible = !node.observationOnly && node.schedulable !== false && node.status === 'online';
-      return {
-        nodeId: node.id,
-        nodeHostname: node.hostname,
-        role: isSelected ? 'worker' : 'idle',
-        vramRequiredBytes: isSelected ? Math.floor(modelManifest.totalBytes / Math.max(1, selectedNodeIds.length)) : 0,
-        assignedShards: isSelected ? modelManifest.shards.map((s) => s.shardIndex) : [],
-        isEligible,
-      };
-    });
-
-    const activeEligibleAssignments = assigned.filter((a) => selectedNodeIds.includes(a.nodeId) && a.isEligible);
-    const totalAllocatedVram = activeEligibleAssignments.reduce((acc, a) => {
-      const node = clusterNodes.find((n) => n.id === a.nodeId);
-      const avail = node?.gpuVramTotalBytes ? node.gpuVramTotalBytes - (node.gpuVramUsedBytes || 0) : 0;
-      return acc + avail;
-    }, 0);
-
-    const isFeasible = selectedMode === 'cpu_gpu_offload' || totalAllocatedVram >= modelManifest.totalBytes;
-    let rejectionReason: string | undefined;
-    if (!isFeasible) {
-      rejectionReason = `가용 VRAM 부족 (요구: ${formatBytes(modelManifest.totalBytes)}, 가용: ${formatBytes(totalAllocatedVram)})`;
-    }
-
-    return {
-      modelId: modelManifest.modelId,
-      modelVersion: modelManifest.version,
-      mode: selectedMode,
-      assignedNodes: assigned,
-      interconnectMinGbps: 1,
-      localityScore: selectedMode === 'single_node' ? 95 : 60,
-      explain: `${selectedMode} 모드로 ${activeEligibleAssignments.length}개 노드에 배치 평가 완료.`,
-      isFeasible,
-      rejectionReason,
-    };
-  }, [modelManifest, selectedMode, selectedNodeIds, clusterNodes]);
-
-  // ADR-041: Cross-node tensor parallel warning
-  const showTensorLanWarning = useMemo(() => {
-    return selectedMode === 'tensor_pipeline_parallel' && selectedNodeIds.length > 1;
-  }, [selectedMode, selectedNodeIds]);
 
   return (
     <section
@@ -727,191 +668,6 @@ export const ModelStudioView: React.FC<ModelStudioViewProps> = ({
         </section>
       )}
 
-      {/* Locality & Capability Aware Execution Planner */}
-      {modelManifest && executionPlan && (
-        <section
-          data-testid="execution-planner-section"
-          style={{
-            padding: '16px',
-            backgroundColor: 'var(--color-bg-surface)',
-            borderRadius: '8px',
-            border: '1px solid var(--color-border-subtle)',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '12px',
-            boxSizing: 'border-box',
-            maxWidth: '100%',
-            minWidth: 0,
-          }}
-        >
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-            <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: 600 }}>
-              분산 실행 계획기 (Execution Planner - ADR-028/041)
-            </h3>
-            {(() => {
-              const planCfg = getPlanFeasibilityConfig(executionPlan.isFeasible);
-              return (
-                <span
-                  data-testid={executionPlan.isFeasible ? 'plan-feasible-badge' : 'plan-infeasible-badge'}
-                  role={executionPlan.isFeasible ? undefined : 'alert'}
-                  style={{
-                    padding: '4px 8px',
-                    backgroundColor: planCfg.bg,
-                    border: `1px solid ${planCfg.border}`,
-                    color: planCfg.color,
-                    borderRadius: '4px',
-                    fontSize: '0.75rem',
-                    fontWeight: 600,
-                  }}
-                >
-                  {executionPlan.isFeasible
-                    ? `${planCfg.label} · 점수 ${executionPlan.localityScore}점`
-                    : planCfg.label}
-                </span>
-              );
-            })()}
-          </div>
-
-          {/* ADR-041 LAN Constraint Warning */}
-          {showTensorLanWarning && (
-            <div
-              data-testid="tensor-parallel-lan-warning"
-              role="alert"
-              style={{
-                padding: '10px 14px',
-                backgroundColor: 'var(--color-bg-subtle)',
-                border: '1px solid var(--color-status-degraded)',
-                borderRadius: '6px',
-                color: 'var(--color-status-degraded)',
-                fontSize: '0.8125rem',
-                lineHeight: 1.5,
-              }}
-            >
-              ⚠️ <strong>네트워크 제약 경고 (ADR-041)</strong>: 1Gbps 이더넷 환경에서 교차 노드 텐서 병렬 처리는 심각한 통신 대기시간(All-Reduce Latency) 병목을 유발합니다. 단일 노드(Single-Node) 또는 파이프라인 병렬/오프로드 배치를 권장합니다.
-            </div>
-          )}
-
-          {/* Feasibility Alert on Failure */}
-          {!executionPlan.isFeasible && (
-            <div
-              data-testid="plan-infeasible-alert"
-              role="alert"
-              style={{
-                padding: '10px 14px',
-                backgroundColor: 'var(--color-bg-subtle)',
-                border: '1px solid var(--color-status-offline)',
-                borderRadius: '6px',
-                color: 'var(--color-status-offline)',
-                fontSize: '0.8125rem',
-              }}
-            >
-              배치 불가: {executionPlan.rejectionReason}
-            </div>
-          )}
-
-          {/* Mode Selector */}
-          <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
-            <label style={{ fontSize: '0.8125rem', color: 'var(--color-text-secondary)' }}>실행 모드:</label>
-            <select
-              data-testid="execution-mode-select"
-              value={selectedMode}
-              onChange={(e) => setSelectedMode(e.target.value as ExecutionPlanMode)}
-              style={{
-                padding: '6px 10px',
-                backgroundColor: 'var(--color-bg-subtle)',
-                color: 'var(--color-text-primary)',
-                border: '1px solid var(--color-border-subtle)',
-                borderRadius: '4px',
-                fontSize: '0.8125rem',
-                maxWidth: '100%',
-                boxSizing: 'border-box',
-              }}
-            >
-              <option value="single_node">단일 노드 (Single-Node Co-located)</option>
-              <option value="request_routing">요청 라우팅 (Request Routing)</option>
-              <option value="data_parallel">데이터 병렬 (Data Parallel)</option>
-              <option value="tensor_pipeline_parallel">텐서/파이프라인 병렬 (Tensor/Pipeline Parallel)</option>
-              <option value="cpu_gpu_offload">CPU/GPU 오프로드 (Host Memory Offload)</option>
-            </select>
-          </div>
-
-          {/* Node Assignment & Observation Guard Table */}
-          <div style={{ overflowX: 'auto', marginTop: '6px' }}>
-            <table
-              data-testid="node-assignment-table"
-              style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8125rem' }}
-            >
-              <thead>
-                <tr style={{ borderBottom: '1px solid var(--color-border-subtle)', color: 'var(--color-text-secondary)' }}>
-                  <th style={{ padding: '6px 8px' }}>선택</th>
-                  <th style={{ padding: '6px 8px' }}>노드</th>
-                  <th style={{ padding: '6px 8px' }}>GPU / VRAM</th>
-                  <th style={{ padding: '6px 8px' }}>가용 코어</th>
-                  <th style={{ padding: '6px 8px' }}>할당 자격 (Eligibility)</th>
-                </tr>
-              </thead>
-              <tbody>
-                {clusterNodes.map((node) => {
-                  const isObservation = node.observationOnly || node.schedulable === false;
-                  const isChecked = selectedNodeIds.includes(node.id);
-                  const eligCfg = getNodeEligibilityConfig(isObservation);
-
-                  return (
-                    <tr
-                      key={node.id}
-                      data-testid={`node-row-${node.id}`}
-                      style={{ borderBottom: '1px solid var(--color-border-subtle)' }}
-                    >
-                      <td style={{ padding: '6px 8px' }}>
-                        <input
-                          type="checkbox"
-                          data-testid={`node-select-${node.id}`}
-                          disabled={isObservation}
-                          checked={isChecked}
-                          onChange={(e) => {
-                            if (e.target.checked) {
-                              setSelectedNodeIds((prev) => [...prev, node.id]);
-                            } else {
-                              setSelectedNodeIds((prev) => prev.filter((id) => id !== node.id));
-                            }
-                          }}
-                        />
-                      </td>
-                      <td style={{ padding: '6px 8px', fontWeight: 600 }}>{node.hostname}</td>
-                      <td style={{ padding: '6px 8px' }}>
-                        {node.gpuName || 'GPU 없음'}{' '}
-                        {node.gpuVramTotalBytes ? `(${formatBytes(node.gpuVramTotalBytes)})` : ''}
-                      </td>
-                      <td style={{ padding: '6px 8px' }}>{node.allocatableCores ?? node.cpuCores}C</td>
-                      <td style={{ padding: '6px 8px' }}>
-                        {isObservation ? (
-                          <span
-                            data-testid="node-ineligible-badge"
-                            role="alert"
-                            style={{
-                              padding: '2px 6px',
-                              borderRadius: '4px',
-                              fontSize: '0.6875rem',
-                              backgroundColor: eligCfg.bg,
-                              border: `1px solid ${eligCfg.border}`,
-                              color: eligCfg.color,
-                              fontWeight: 600,
-                            }}
-                          >
-                            {eligCfg.label}
-                          </span>
-                        ) : (
-                          <span style={{ color: eligCfg.color, fontSize: '0.75rem' }}>{eligCfg.label}</span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      )}
       <ModelStudioFabricWorkbench
         projectId={projectId}
         clusterNodes={clusterNodes}

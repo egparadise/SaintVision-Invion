@@ -64,7 +64,6 @@ export const WorkspaceList: React.FC<WorkspaceListProps> = ({
   isLoading = false,
   errorMessage,
   onCreateWorkspace,
-  onSelectWorkspace,
   onOpenStudio,
 }) => {
   const getNodeHostname = (nodeId: string | null) => {
@@ -78,7 +77,7 @@ export const WorkspaceList: React.FC<WorkspaceListProps> = ({
         <div>
           <h2 style={{ fontSize: '1.25rem', fontWeight: 600 }}>격리 Workspace 관리 (S03-FE)</h2>
           <p style={{ fontSize: '0.875rem', color: 'var(--color-text-muted)', marginTop: '4px' }}>
-            5개 물리 노드에 배치된 격리 작업공간 인벤토리 및 실행 결과 원장
+            프로젝트 작업공간 인벤토리 및 저장소 준비 상태
           </p>
         </div>
         <Button variant="primary" size="md" onClick={onCreateWorkspace}>
@@ -153,36 +152,13 @@ export const WorkspaceList: React.FC<WorkspaceListProps> = ({
             return (
               <div
                 key={wsp.id}
-                role="button"
-                tabIndex={0}
-                aria-label={`작업공간 ${wsp.name} 선택`}
-                onClick={(e) => {
-                  if (e.target !== e.currentTarget && (e.target as HTMLElement).closest('button')) return;
-                  onSelectWorkspace(wsp.id);
-                }}
-                onKeyDown={(e) => {
-                  if (e.target !== e.currentTarget) return;
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    onSelectWorkspace(wsp.id);
-                  }
-                }}
+                data-testid={`workspace-card-${wsp.id}`}
                 style={{
                   padding: '20px',
                   backgroundColor: 'var(--color-bg-surface)',
                   borderRadius: 'var(--radius-lg)',
                   border: '1px solid var(--color-border-subtle)',
                   boxShadow: 'var(--shadow-sm)',
-                  cursor: 'pointer',
-                  transition: 'border-color 0.2s, transform 0.15s',
-                }}
-                onMouseEnter={(e) => {
-                  e.currentTarget.style.borderColor = 'var(--color-brand-primary)';
-                  e.currentTarget.style.transform = 'translateY(-2px)';
-                }}
-                onMouseLeave={(e) => {
-                  e.currentTarget.style.borderColor = 'var(--color-border-subtle)';
-                  e.currentTarget.style.transform = 'translateY(0)';
                 }}
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '12px' }}>
@@ -205,6 +181,12 @@ export const WorkspaceList: React.FC<WorkspaceListProps> = ({
                     {cfg.label}
                   </span>
                 </div>
+
+                {wsp.status === 'ready' && (
+                  <p data-testid={`wsp-readiness-note-${wsp.id}`} style={{ margin: '0 0 12px', fontSize: '0.75rem', color: 'var(--color-text-secondary)' }}>
+                    서버 저장소 준비 상태가 ready입니다. 실행 권한·노드·입력 준비와 파일 작업 권한은 별도 서버 검사가 필요합니다.
+                  </p>
+                )}
 
                 <div style={{ fontSize: '0.8125rem', display: 'flex', flexDirection: 'column', gap: '6px' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between' }}>
@@ -229,23 +211,11 @@ export const WorkspaceList: React.FC<WorkspaceListProps> = ({
                   </div>
                 </div>
 
-                <div style={{ marginTop: '16px', paddingTop: '12px', borderTop: '1px solid var(--color-border-subtle)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span style={{ fontSize: '0.75rem', color: 'var(--color-brand-primary)', fontWeight: 600 }}>
-                    실행 결과 및 증거 보기 →
-                  </span>
-                  {onOpenStudio && (
+                {onOpenStudio && (
+                  <div style={{ marginTop: '16px', paddingTop: '12px', borderTop: '1px solid var(--color-border-subtle)', display: 'flex', justifyContent: 'flex-end', alignItems: 'center' }}>
                     <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onOpenStudio(wsp.id);
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.stopPropagation();
-                          e.preventDefault();
-                          onOpenStudio(wsp.id);
-                        }
-                      }}
+                      type="button"
+                      onClick={() => onOpenStudio(wsp.id)}
                       style={{
                         padding: '4px 8px',
                         fontSize: '0.75rem',
@@ -259,8 +229,8 @@ export const WorkspaceList: React.FC<WorkspaceListProps> = ({
                     >
                       ⚡ Studio에서 열기
                     </button>
-                  )}
-                </div>
+                  </div>
+                )}
               </div>
             );
           })}

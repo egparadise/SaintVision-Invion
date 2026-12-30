@@ -748,64 +748,19 @@ describe('VF-GM-02: My Computer / Resource Explorer Fabric & Topology Harness', 
     expect(container.textContent).toContain('AMD');
   });
 
-  describe('Discovery Tenant Boundary Enforcement & Zero-Call Invariant', () => {
-    it('suppresses discovery announcement (0 network calls) and disables broadcast button when tenantId is missing', async () => {
-      const broadcastSpy = vi.spyOn(fabricApi, 'broadcastAnnouncement').mockResolvedValue({
-        state: 'announced',
-        announcementId: 'ann_dummy_01',
-      } as any);
-
-      // Render with NO tenantId
-      await act(async () => {
-        root.render(<ResourceExplorer nodes={sampleNodes} initialTab="discovery" />);
-      });
-
-      // 1. Honest notice MUST be rendered
-      const notice = container.querySelector('[data-testid="discovery-tenant-required-notice"]');
-      expect(notice).not.toBeNull();
-      expect(notice?.textContent).toContain('인증된 세션 테넌트 식별자(tenantId)가 없어');
-
-      // 2. Broadcast button MUST be disabled
-      const broadcastBtn = container.querySelector<HTMLButtonElement>('[data-testid="broadcast-announcement-btn"]');
-      expect(broadcastBtn).not.toBeNull();
-      expect(broadcastBtn?.disabled).toBe(true);
-
-      // 3. Attempting to click disabled button MUST produce exactly 0 network calls
-      await act(async () => {
-        broadcastBtn!.click();
-        await Promise.resolve();
-      });
-
+  describe('Discovery hardware announcement removal', () => {
+    it('never exposes browser-generated announcements or calls the API with or without tenantId', async () => {
+      const broadcastSpy = vi.spyOn(fabricApi, 'broadcastAnnouncement');
+      for (const tenant of [undefined, 'ten_authenticated_corp']) {
+        await act(async () => {
+          root.render(<ResourceExplorer nodes={sampleNodes} initialTab="discovery" tenantId={tenant} />);
+        });
+        expect(container.querySelector('[data-testid="discovery-tenant-required-notice"]')).toBeNull();
+        expect(container.querySelector('[data-testid="broadcast-announcement-btn"]')).toBeNull();
+        expect(container.textContent).not.toContain('Node-07-Candidate');
+        expect(container.textContent).not.toContain('미등록 머신 안내 방송 전송');
+      }
       expect(broadcastSpy).toHaveBeenCalledTimes(0);
-    });
-
-    it('enables broadcast button and passes authenticated tenantId in announcement when provided', async () => {
-      const broadcastSpy = vi.spyOn(fabricApi, 'broadcastAnnouncement').mockResolvedValue({
-        state: 'announced',
-        announcementId: 'ann_live_123',
-      } as any);
-
-      // Render with authenticated tenantId
-      await act(async () => {
-        root.render(<ResourceExplorer nodes={sampleNodes} initialTab="discovery" tenantId="ten_authenticated_corp" />);
-      });
-
-      // 1. Notice MUST NOT be rendered
-      expect(container.querySelector('[data-testid="discovery-tenant-required-notice"]')).toBeNull();
-
-      // 2. Broadcast button MUST be enabled
-      const broadcastBtn = container.querySelector<HTMLButtonElement>('[data-testid="broadcast-announcement-btn"]');
-      expect(broadcastBtn).not.toBeNull();
-      expect(broadcastBtn?.disabled).toBe(false);
-
-      // 3. Clicking button calls broadcastAnnouncement with the exact authenticated tenantId
-      await act(async () => {
-        broadcastBtn!.click();
-        await Promise.resolve();
-      });
-
-      expect(broadcastSpy).toHaveBeenCalledTimes(1);
-      expect(broadcastSpy).toHaveBeenCalledWith(expect.any(Object), 'ten_authenticated_corp');
     });
 
     it('proves planRunId defaults to empty string and gates create-plan-btn', async () => {
@@ -1020,37 +975,17 @@ describe('VF-GM-02: My Computer / Resource Explorer Fabric & Topology Harness', 
       expect(container.textContent).not.toContain('승인 & 토큰 발급');
     });
 
-    it('State 3 (Session Tenant Missing): renders discovery-tenant-required-notice, disables broadcast button, and enforces 0 network calls', async () => {
+    it('State 3 (Session Tenant Missing): still exposes no announcement controls or network mutation', async () => {
       const broadcastSpy = vi.spyOn(fabricApi, 'broadcastAnnouncement');
 
       await act(async () => {
-        root.render(
-          <ResourceExplorer
-            nodes={sampleNodes}
-            initialTab="discovery"
-            // tenantId is omitted
-          />
-        );
+        root.render(<ResourceExplorer nodes={sampleNodes} initialTab="discovery" />);
       });
 
-      // 1. Tenant required barrier notice MUST appear
-      const tenantNotice = container.querySelector('[data-testid="discovery-tenant-required-notice"]');
-      expect(tenantNotice).not.toBeNull();
-      expect(tenantNotice?.textContent).toContain('인증된 세션 테넌트 식별자(tenantId)가 없어');
-      expect(tenantNotice?.textContent).toContain('위조 테넌트 합성 및 후보 한도 소진 방지');
-      expect(tenantNotice?.textContent).toContain('[사용자 조치 필요]');
-
-      // 2. Broadcast button MUST be disabled
-      const broadcastBtn = container.querySelector<HTMLButtonElement>('[data-testid="broadcast-announcement-btn"]');
-      expect(broadcastBtn).not.toBeNull();
-      expect(broadcastBtn?.disabled).toBe(true);
-
-      // 3. Attempting to click disabled button MUST produce exactly 0 network calls (zero-call guard)
-      await act(async () => {
-        broadcastBtn!.click();
-        await Promise.resolve();
-      });
-
+      expect(container.querySelector('[data-testid="discovery-tenant-required-notice"]')).toBeNull();
+      expect(container.querySelector('[data-testid="broadcast-announcement-btn"]')).toBeNull();
+      expect(container.querySelector('[data-testid="discovery-tab-top-refresh-btn"]')).not.toBeNull();
+      expect(container.textContent).not.toContain('Node-07-Candidate');
       expect(broadcastSpy).toHaveBeenCalledTimes(0);
     });
 

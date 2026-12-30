@@ -241,18 +241,25 @@ describe('브라우저 alert() 18개소 전소 및 3분류(오류·성공·미�
 
   it('DeveloperStudio: ADR-044 복구 Step 준비 성공 시 role="status" 완료 배너가 표출된다', async () => {
     const recoveringRun: RunItem = {
-      id: 'run_rec_02',
-      projectId: 'prj_live',
-      state: 'recovering',
-      objective: 'Recover task',
-      createdAt: '2026-09-22T00:00:00Z',
+      id: 'run_rec_02', projectId: 'prj_live', state: 'recovering', objective: 'Recover task',
+      createdAt: '2026-09-22T00:00:00Z', version: 2, attempt: 1,
     };
 
-    vi.spyOn(clientModule, 'apiClient').mockImplementation(async (path: string) => {
+    vi.spyOn(clientModule, 'apiClient').mockImplementation(async (path: string, options: any = {}) => {
+      if (path.endsWith('/start')) return {
+        workload: { workspaceId: 'wsp_live', workspaceStart: { stepId: 'first' } },
+      } as any;
       if (path.includes('/resume/prepare')) {
-        return { status: 'prepared' };
+        const body = JSON.parse(options.body);
+        return {
+          resumeId: body.resumeId,
+          run: { runId: recoveringRun.id, projectId: recoveringRun.projectId, state: 'recovering', version: 3, attempt: 1 },
+          approval: { approvalId: 'apr_resume', status: 'pending', actionDigest: 'a'.repeat(64) },
+        } as any;
       }
-      return {};
+      if (path.includes('/restores/') || path.includes('/checkouts/')) return {} as any;
+      if (path.includes('/workspaces')) return { projectId: 'prj_live', workspaces: [] } as any;
+      return {} as any;
     });
 
     await act(async () => {
@@ -267,24 +274,22 @@ describe('브라우저 alert() 18개소 전소 및 3분류(오류·성공·미�
       );
     });
 
-    // Look for prepare resume button
-    const resumeBtns = Array.from(container.querySelectorAll('button')).filter((b) =>
-      b.textContent?.includes('복구 Step 준비')
+    const resumeBtns = Array.from(container.querySelectorAll('button')).filter((button) =>
+      button.textContent?.includes('복구 Step 준비')
     );
     expect(resumeBtns.length).toBeGreaterThan(0);
 
     await act(async () => {
       resumeBtns[0].dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      await Promise.resolve();
+      await Promise.resolve();
     });
 
-    // alert() not called
     expect(alertSpy).not.toHaveBeenCalled();
-
-    // Notice banner rendered with status role
     const notice = container.querySelector('[data-testid="studio-action-notice"]');
     expect(notice).not.toBeNull();
     expect(notice?.getAttribute('role')).toBe('status');
-    expect(notice?.textContent).toContain('ADR-044 Frozen Input Hash 고정 및 복구 단계가 준비되었습니다');
+    expect(notice?.textContent).toContain('복원 입력이 고정되어 승인 요청이 만들어졌습니다');
   });
 
   it('App: 로그인 세션 주입 후 전역 승인 반려 실패 시 alert() 대신 role="alert" 인라인 배너가 표출된다', async () => {

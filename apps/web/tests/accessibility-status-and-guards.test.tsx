@@ -77,22 +77,15 @@ describe('Accessibility Status Roles, Screen Reader Guards & Disabled Button Des
   // 1. ResourceExplorer Accessibility Guards
   // ===========================================================================
   describe('ResourceExplorer Accessibility', () => {
-    it('Discovery Tab: missing tenant renders role="alert", broadcast button has aria-disabled and aria-describedby', async () => {
+    it('Discovery Tab: no hardware announcement form is exposed with or without a tenant', async () => {
       await act(async () => {
         root.render(<ResourceExplorer initialTab="discovery" nodes={mockNodes} tenantId="" />);
       });
 
-      const notice = container.querySelector('[data-testid="discovery-tenant-required-notice"]');
-      expect(notice).not.toBeNull();
-      expect(notice?.getAttribute('role')).toBe('alert');
-      expect(notice?.getAttribute('id')).toBe('discovery-tenant-required-notice');
-
-      const broadcastBtn = container.querySelector('[data-testid="broadcast-announcement-btn"]') as HTMLButtonElement;
-      expect(broadcastBtn).not.toBeNull();
-      expect(broadcastBtn.disabled).toBe(true);
-      expect(broadcastBtn.getAttribute('aria-disabled')).toBe('true');
-      expect(broadcastBtn.getAttribute('aria-describedby')).toBe('discovery-tenant-required-notice');
-      expect(broadcastBtn.getAttribute('title')).toContain('테넌트');
+      expect(container.querySelector('[data-testid="discovery-tenant-required-notice"]')).toBeNull();
+      expect(container.querySelector('[data-testid="broadcast-announcement-btn"]')).toBeNull();
+      expect(container.textContent).not.toContain('Node-07-Candidate');
+      expect(container.querySelector('[data-testid="discovery-tab-top-refresh-btn"]')).not.toBeNull();
     });
 
     it('Discovery Tab: empty candidates list has role="status" and aria-live="polite"', async () => {

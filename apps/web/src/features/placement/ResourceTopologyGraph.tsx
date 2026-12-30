@@ -1,19 +1,16 @@
 import React from 'react';
 import { NodeItem } from '@/contracts/types';
-import { Button } from '@/shared/ui/Button';
 
 export interface ResourceTopologyGraphProps {
   nodes: NodeItem[];
   fencedNodeIds: Set<string>;
   selectedNodeId: string | null;
-  onToggleFence: (nodeId: string) => void;
 }
 
 export const ResourceTopologyGraph: React.FC<ResourceTopologyGraphProps> = ({
   nodes,
   fencedNodeIds,
   selectedNodeId,
-  onToggleFence,
 }) => {
   return (
     <div
@@ -28,7 +25,7 @@ export const ResourceTopologyGraph: React.FC<ResourceTopologyGraphProps> = ({
     >
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
         <div>
-          <h3 style={{ fontSize: '1.125rem', fontWeight: 600 }}>5개 노드 자원 토폴로지 (S05-FE)</h3>
+          <h3 style={{ fontSize: '1.125rem', fontWeight: 600 }}>노드 자원 토폴로지 (S05-FE)</h3>
           <p style={{ fontSize: '0.8125rem', color: 'var(--color-text-muted)', marginTop: '2px' }}>
             물리 노드 가용 자원 및 Fencing 잠금 상태 (초과 예약 방지 및 설명 가능한 배치)
           </p>
@@ -126,16 +123,6 @@ export const ResourceTopologyGraph: React.FC<ResourceTopologyGraphProps> = ({
                 </div>
               </div>
 
-              <div style={{ marginTop: 'auto', paddingTop: '8px' }}>
-                <Button
-                  variant={isFenced ? 'secondary' : 'danger'}
-                  size="sm"
-                  onClick={() => onToggleFence(node.id)}
-                  style={{ width: '100%', fontSize: '0.6875rem', padding: '4px 6px' }}
-                >
-                  {isFenced ? '격리 해제 (Unfence)' : '노드 Fencing 격리'}
-                </Button>
-              </div>
             </div>
           );
         })}

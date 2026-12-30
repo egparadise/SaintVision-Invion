@@ -390,15 +390,17 @@ describe('CX-01 Fabric Control Plane API Client & ResourceExplorer Tests', () =>
       expect(markup).toContain('분산 배치 계획 수립 (POST /v1/pools/');
     });
 
-    it('renders Nodes tab with diagnostic detail and heartbeat controls', () => {
+    it('renders Nodes tab with diagnostic detail and read-only authenticated heartbeat', () => {
       const markup = renderToStaticMarkup(<ResourceExplorer nodes={sampleNodes} initialTab="nodes" />);
       expect(markup).toContain('검사 노드:');
-      expect(markup).toContain('하트비트 시퀀스 전송 (POST /v1/nodes/');
+      expect(markup).toContain('기기 상태는 인증서로 확인된 하트비트만 사용합니다');
+      expect(markup).not.toContain('하트비트 시퀀스 전송');
     });
 
-    it('renders Discovery tab in idle state showing idle notice without admission controls', () => {
+    it('renders Discovery candidates without browser-generated hardware announcements', () => {
       const markup = renderToStaticMarkup(<ResourceExplorer nodes={sampleNodes} initialTab="discovery" />);
-      expect(markup).toContain('미등록 머신 안내 방송 전송 (POST /v1/discovery/announcements)');
+      expect(markup).not.toContain('미등록 머신 안내 방송 전송');
+      expect(markup).not.toContain('broadcast-announcement-btn');
       expect(markup).toContain('승인 대기 중인 디스커버리 후보');
       expect(markup).toContain('디스커버리 후보 조회가 대기 상태입니다');
       expect(markup).not.toContain('승인 &amp; 토큰 발급');

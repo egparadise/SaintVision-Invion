@@ -108,7 +108,7 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
   const [regFileName, setRegFileName] = useState<string | null>(null);
 
   const [verifyMeasurementId, setVerifyMeasurementId] = useState('');
-  const [pinUntil, setPinUntil] = useState('2027-06-30T23:59:59Z');
+  const [pinUntil, setPinUntil] = useState('');
   const [releaseLicensePolicy, setReleaseLicensePolicy] = useState('internal-medical-v1');
   const [releaseClassification, setReleaseClassification] = useState<'public' | 'internal' | 'restricted'>('restricted');
 
