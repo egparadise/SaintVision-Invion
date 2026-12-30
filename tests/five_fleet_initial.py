@@ -56,7 +56,7 @@ def prepare_services(request, home, binaries):
         conn.execute(sql.SQL("GRANT INSERT ON public.fixture_writer_sample TO {}").format(sql.Identifier(login)))
         from install_transition_guards import install as install_guards
         owner = "fixture_ledger_" + request["runId"]
-        conn.execute(sql.SQL("CREATE ROLE {} NOLOGIN").format(sql.Identifier(owner)))
+        conn.execute(sql.SQL("CREATE ROLE {} NOLOGIN NOINHERIT").format(sql.Identifier(owner)))
         dbname = conn.execute("SELECT current_database()").fetchone()[0]
         conn.execute(sql.SQL("GRANT CREATE ON DATABASE {} TO {}").format(sql.Identifier(dbname),sql.Identifier(owner)))
         install_guards(conn,owner)

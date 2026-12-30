@@ -69,7 +69,7 @@ def preflight(conn, owner):
             "event trigger present; installation refused")
     role = conn.execute("""
         SELECT r.oid FROM pg_catalog.pg_roles r WHERE rolname=%s
-        AND NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls)
+        AND NOT (rolsuper OR rolinherit OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls)
         AND NOT EXISTS (SELECT FROM pg_catalog.pg_auth_members m WHERE m.member=r.oid)
         AND NOT EXISTS (SELECT FROM pg_catalog.pg_default_acl d WHERE d.defaclrole=r.oid)
         AND pg_catalog.has_database_privilege(r.oid,current_database(),'CREATE')
@@ -137,6 +137,11 @@ def install(conn, owner):
             sql.Identifier(owner)))
         from node_first_record_install import install as install_first_record
         install_first_record(conn, owner)
+        database = conn.execute("SELECT pg_catalog.current_database()").fetchone()[0]
+        conn.execute(sql.SQL("REVOKE CREATE ON DATABASE {} FROM {}").format(
+            sql.Identifier(database), sql.Identifier(owner)))
+        require(conn.execute("SELECT NOT pg_catalog.has_database_privilege(%s, current_database(), 'CREATE')",
+                             (owner,)).fetchone() == (True,), "ledger owner retains database CREATE")
 
 
 

@@ -25,7 +25,7 @@ def test_restricted_install_and_restore(tmp_path):
     call("createdb","guard_restored")
     dsn="postgresql://postgres:fixture@localhost/guard_fixture"
     with psycopg.connect(dsn,autocommit=True) as conn:
-        conn.execute("CREATE ROLE guard_owner LOGIN PASSWORD 'fixture' NOSUPERUSER NOCREATEDB NOCREATEROLE")
+        conn.execute("CREATE ROLE guard_owner LOGIN NOINHERIT PASSWORD 'fixture' NOSUPERUSER NOCREATEDB NOCREATEROLE")
         conn.execute("CREATE ROLE guard_runtime LOGIN PASSWORD 'fixture' NOSUPERUSER NOCREATEDB NOCREATEROLE")
         conn.execute("GRANT CREATE ON DATABASE guard_fixture TO guard_owner")
         for migration in sorted((ROOT/"services/control-plane/src/inv/migrations").glob("*.sql")):
@@ -85,6 +85,8 @@ def test_restricted_install_and_restore(tmp_path):
         assert conn.execute("SELECT to_regnamespace('sv_transition')").fetchone()==(None,)
         conn.execute("ALTER TABLE inv.containment_approvals DROP COLUMN r3_device_close")
     call(*installer)
+    with psycopg.connect(dsn) as conn:
+        assert conn.execute("SELECT has_database_privilege('guard_owner',current_database(),'CREATE')").fetchone() == (False,)
     call(*installer,ok=False)
     for role in ("guard_owner","guard_runtime"):
         for action in (

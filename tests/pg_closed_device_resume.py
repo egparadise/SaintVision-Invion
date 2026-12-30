@@ -50,7 +50,7 @@ def cluster():
             upgrade(owner)
             with psycopg.connect(owner) as conn:
                 conn.execute(sql.SQL("GRANT inv_kernel TO {}").format(sql.Identifier(login)))
-            provision.execute(sql.SQL("CREATE ROLE {} NOLOGIN").format(sql.Identifier(ledger_owner)))
+            provision.execute(sql.SQL("CREATE ROLE {} NOLOGIN NOINHERIT").format(sql.Identifier(ledger_owner)))
             provision.execute(sql.SQL("GRANT CREATE ON DATABASE {} TO {}").format(
                 sql.Identifier(name),sql.Identifier(ledger_owner)))
             from install_transition_guards import install
