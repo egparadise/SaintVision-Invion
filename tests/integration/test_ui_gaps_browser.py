@@ -335,13 +335,21 @@ def test_prod_bundle_hides_simulations_and_idempotent_project_create_and_storage
         expect(page.get_by_test_id('header-tab-recovery')).to_have_count(0)
         expect(page.get_by_test_id('header-tab-release')).to_have_count(0)
         expect(page.get_by_test_id('header-tab-editor')).to_have_count(0)
-        expect(page.get_by_test_id('simulation-route-blocked-notice')).to_be_visible()
         expect(page.get_by_text('자연어 에이전트 실행 및 골든 평가 제어기')).to_have_count(0)
+
+        for target_path, target_code in (('/agent', 'agent'), ('/recovery', 'recovery'), ('/release', 'release')):
+            page.evaluate(
+                "(p) => { window.history.pushState({}, '', p); window.dispatchEvent(new PopStateEvent('popstate')); }",
+                target_path,
+            )
+            expect(page.get_by_test_id('simulation-route-blocked-notice')).to_be_visible()
+            expect(page.get_by_test_id('simulation-route-blocked-notice')).to_contain_text(target_code)
 
         page.evaluate("window.location.hash = '#editor'")
         expect(page.get_by_test_id('header-tab-editor')).to_have_count(0)
         expect(page.get_by_text('Simulate 412 Conflict')).to_have_count(0)
         expect(page.get_by_test_id('simulation-route-blocked-notice')).to_be_visible()
+        expect(page.get_by_test_id('simulation-route-blocked-notice')).to_contain_text('editor')
 
         page.get_by_test_id('header-tab-nodes').click()
         expect(page.get_by_test_id('node-state-simulation-controls')).to_have_count(0)
@@ -404,9 +412,13 @@ def test_prod_bundle_hides_simulations_and_idempotent_project_create_and_storage
             ).fetchone() == ('provisioning',)
 
     # Phase 2: Server WITH real workspace working storage configured -> ready retry recovers to ready in UI + PG!
-    with synthetic_idp_for(a.jwt, origin, actor='alice') as (config, _obs), \
-         running_business_server(a.e, tmp_path, a.jwt, allowed_origins=[origin], with_workspace_storage=True) as server, \
-         prod_bundle_page(server.base_url, port, entry='/studio', config=config) as (page, _proxy):
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        port2 = sock.getsockname()[1]
+    origin2 = f'http://127.0.0.1:{port2}'
+    with synthetic_idp_for(a.jwt, origin2, actor='alice') as (config, _obs), \
+         running_business_server(a.e, tmp_path, a.jwt, allowed_origins=[origin2], with_workspace_storage=True) as server, \
+         prod_bundle_page(server.base_url, port2, entry='/studio', config=config) as (page, _proxy):
         page.on('pageerror', lambda error: browser_errors.append(str(error)))
         with page.expect_response(lambda r: r.url.endswith('/v1/projects')):
             page.get_by_role('button', name='조직 계정으로 로그인').click()
