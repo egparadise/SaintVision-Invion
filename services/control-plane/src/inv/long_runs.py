@@ -4,6 +4,8 @@ Every Node answer is a claim about one instance and is checked against the row t
 committed before the call.  Only an authenticated receipt settles an execution.
 """
 
+import logging
+import re
 from concurrent.futures import ThreadPoolExecutor
 from time import monotonic, sleep
 
@@ -11,7 +13,7 @@ from psycopg import Error as DatabaseError
 
 from .errors import DomainError
 from .node_transport import bound_receipt
-from .sessions import SessionStore
+from .sessions import RenewalNotConfigured, SessionStore
 from .tooling import NodePrincipal
 
 BATCH = 16
@@ -83,9 +85,14 @@ class LongRunDelivery:
             # The observation is already durable. A missed checkpoint never retries start.
             try:
                 poll(self.sessions.db, checkpoint_provider, self.client, channel, attempt, launch)
-            except (DomainError, OSError, DatabaseError, ValueError):
-                # The next observation starts from the last committed sequence.
-                return
+            except (DomainError, OSError, DatabaseError, ValueError, RenewalNotConfigured) as error:
+                # Only a bounded code, never the response, file name or exception detail.
+                code = "SYS-0001"
+                if isinstance(error, RenewalNotConfigured):
+                    code = "renewal_not_configured"
+                elif isinstance(error, DomainError) and re.fullmatch(r"[A-Z]{2,12}-[0-9]{4}", error.code):
+                    code = error.code
+                logging.getLogger(__name__).warning("checkpoint_poll_deferred %s", code)
 
     def _support(self, channel, image, limit):
         while True:

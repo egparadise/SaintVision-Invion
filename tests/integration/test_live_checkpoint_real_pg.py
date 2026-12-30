@@ -205,8 +205,10 @@ def test_an_old_poll_cannot_publish_after_the_receipt(live):
     assert fetch(a, "SELECT count(*) AS n FROM inv.checkpoints")["n"] == 2
 
 
-@pytest.mark.parametrize("code", ["NODE-0073", "NODE-0074"])
-def test_checkpoint_refusal_preserves_running_start(live, code):
+@pytest.mark.parametrize("code", ["NODE-0073", "NODE-0074", "renewal_not_configured"])
+def test_checkpoint_refusal_preserves_running_start(live, code, caplog):
+    from inv.sessions import RenewalNotConfigured
+
     a = live
     start = a.fake.long_start
 
@@ -218,11 +220,15 @@ def test_checkpoint_refusal_preserves_running_start(live, code):
 
     def refuse(channel, request):
         a.requests.append(request)
-        raise DomainError(code, "Checkpoint unavailable")
+        if code == "renewal_not_configured":
+            raise RenewalNotConfigured("synthetic private detail")
+        raise DomainError(code, "synthetic private detail")
 
     a.fake.long_start = running
     a.fake.long_checkpoint = refuse
     assert a.worker.once(a.e.tenant) == "progress"
+    assert f"checkpoint_poll_deferred {code}" in caplog.text
+    assert "synthetic private detail" not in caplog.text
     assert len(a.requests) == len(a.fake.starts) == 1
     assert state(a) == "running"
     assert fetch(a, "SELECT acked_sequence FROM inv.execution_sessions")["acked_sequence"] == 1
