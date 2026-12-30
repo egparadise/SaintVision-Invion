@@ -192,6 +192,7 @@ def test_a_succeeded_run_is_downloaded_edited_and_published_by_three_people(
     repository = dict(alias="sample", projectId=a.e.project, repository=real or "owner/repo",
                       branch=branch, tokenFile=str(token))
     edited = "print('edited after success')\n"
+    (tmp_path / "restores").mkdir(mode=0o700)
 
     with configured(a, tmp_path, monkeypatch, business_login, record_property, repos=[repository]):
         with psycopg.connect(a.e.owner) as conn:
