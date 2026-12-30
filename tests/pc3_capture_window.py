@@ -36,6 +36,34 @@ def stage(case):
     outcomes = []
     log = admission.note_attempt
 
+    def exercise_proof(*args):
+        from node_first_record_command import verify_prerequisite
+        from node_restore_guard import Refused
+        from types import SimpleNamespace
+
+        independent(*args)
+        d = workspace / "operator/independent"
+        a = SimpleNamespace(
+            approval=args[1] / "approval.json",
+            signature=args[1] / "approval.sig",
+            independent_backup=d / "baseline.dump",
+            backup_sha256=(d / "backup.sha256").read_text(),
+            restore_report=d / "verified.json",
+        )
+        verify_prerequisite(a)
+        for field, value in [
+            ("restore_report", d / "absent"),
+            ("backup_sha256", "0" * 64),
+            ("restore_report", d / "backup.sha256"),
+        ]:
+            try:
+                verify_prerequisite(SimpleNamespace(**(vars(a) | {field: value})))
+            except (Refused, OSError):
+                continue
+            raise AssertionError("missing or mismatched independent restore proof accepted")
+
+    independent = admission.independent_restore
+
     def report(number, outcome, start):
         outcomes.append((number, outcome))
         log(number, outcome, start)
@@ -203,6 +231,7 @@ def stage(case):
 
     with (
         patch.object(admission, "admit", check),
+        patch.object(admission, "independent_restore", exercise_proof),
         patch.object(admission, "note_attempt", report),
         patch.object(admission, "recovery_set", capture),
     ):
