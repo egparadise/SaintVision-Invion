@@ -717,20 +717,12 @@ def apply_deployment(
     An existing active deployment of this version in this environment is marked
     superseded in the same transaction, so "what is live" is never ambiguous.
 
-    This records registry metadata at the trusted caller's timezone-aware
-    ``now``; it does not perform deployment or issue a kernel execution permit.
+    Sample the database clock once after locking the version and approval.
+    Request arrival order need not match the order of registry writes.
     """
     version = authority.version
     tenant_id = version.tenant_id
-    session.execute(
-        update(Deployment).where(
-            Deployment.tenant_id == tenant_id,
-            Deployment.model_version_id == version.model_version_id,
-            Deployment.environment == authority.environment,
-            Deployment.status == "active",
-        ).values(status="superseded", superseded_at=now)
-    )
-
+    now = session.execute(select(func.clock_timestamp())).scalar_one()
     deployment = Deployment(
         deployment_id=new_id("deployment"),
         tenant_id=tenant_id,
@@ -748,8 +740,16 @@ def apply_deployment(
     from sqlalchemy.exc import IntegrityError
 
     with actor_scope(session, deployed_by_user_id):
-        session.add(deployment)
         try:
+            session.execute(
+                update(Deployment).where(
+                    Deployment.tenant_id == tenant_id,
+                    Deployment.model_version_id == version.model_version_id,
+                    Deployment.environment == authority.environment,
+                    Deployment.status == "active",
+                ).values(status="superseded", superseded_at=now)
+            )
+            session.add(deployment)
             session.flush()
         except IntegrityError as exc:
             if getattr(exc.orig, "sqlstate", None) != "23514":
