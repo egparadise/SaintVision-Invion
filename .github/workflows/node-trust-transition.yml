@@ -2,7 +2,7 @@
 run-name: ${{ inputs.correlation_id || github.workflow }}
 on:
   push:
-    branches: [agent/codex/node-trust-r3-clean, agent/codex/node-transition-succession, integration/all-agents-unified, main]
+    branches: [agent/codex/node-overlap-0074, agent/codex/node-trust-r3-clean, agent/codex/node-transition-succession, integration/all-agents-unified, main]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -194,7 +194,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        boundary: [write-before, write-after, stopped, started, db-before, db-after, response-lost, issuer-two-hosts]
+        boundary: ${{ fromJSON(github.ref == 'refs/heads/agent/codex/node-overlap-0074' && '["overlap-publication"]' || '["write-before","write-after","stopped","started","db-before","db-after","response-lost","issuer-two-hosts","overlap-publication"]') }}
     steps:
       - uses: actions/checkout@v4
         with:

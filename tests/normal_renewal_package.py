@@ -76,6 +76,21 @@ def test_fixed_worker_package_interface(tmp_path):
         if action in ("resume-publication","finalize"):
             assert "--first-release-signature" in result.stdout
 
+def test_packaged_overlap_recovery_commands(tmp_path):
+    repo = Path(os.getenv("TRANSITION_OPERATING_CHECKOUT", ROOT)).resolve()
+    archive = tmp_path/"recovery.tar"
+    package(repo,archive)
+    with tarfile.open(archive) as bundle:
+        bundle.extractall(tmp_path/"installed",filter="data")
+    lan = tmp_path/"installed"/"deploy"/"lan"
+    for action,option in (("recover-final-publication","--recovery-signature"),
+                          ("inspect-recovery-settlement","--attempt-id")):
+        proc = subprocess.run([sys.executable,str(lan/"worker_leaf_rotation.py"),action,"--help"],
+                              check=True,capture_output=True,text=True,cwd=lan)
+        assert option in proc.stdout
+    assert (lan/"node_overlap_worker.py").is_file() and (lan/"node_requester_identity.py").is_file()
+
+
 def test_packaged_first_release_authorities(tmp_path):
     repo = Path(os.getenv("TRANSITION_OPERATING_CHECKOUT", ROOT)).resolve()
     archive = tmp_path / "issuer.tar"

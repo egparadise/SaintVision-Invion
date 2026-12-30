@@ -186,3 +186,15 @@ sides of an idle restart, and a separate cancelled job during an active restart.
 The 22-second uninterrupted-job acceptance is pending long-job support. Run the
 distinct workflow dispatch with `run_fleet`, `long_cpu_acceptance` and the
 repository command manifest to collect its own result.
+
+### Interrupted post-overlap publication
+
+A freshly signed floor from the serving device is required before resuming the
+same authority or approving its single successor. If the process dies after
+replacing the policy or after stopping the fixed container, retain the disk,
+journal, container ID and CP attempt. Keep assignment closed. A stopped device
+cannot produce that floor. Isolate it and obtain the signed interrupted-device
+withdrawal after expiry. The three signers bind the attempt ID, grant digest and
+stopped interval. The CP commits withdrawal and the terminal link together.
+Re-enrollment requires the vacated slot and a fresh identity, key and certificate.
+Field rollout remains blocked pending the five-device replacement rehearsal.
