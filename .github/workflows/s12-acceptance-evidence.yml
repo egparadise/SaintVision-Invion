@@ -188,6 +188,7 @@ jobs:
           INV_S12_REACHABLE_REF: origin/${{ github.event.pull_request.head.ref || github.ref_name }}
           INV_S12_WEB_SMOKE_SHA: ${{ needs.web-smoke-proof.outputs.sha }}
           INV_S12_WEB_SMOKE_PROOF: .work/s12/web/vf-desktop-browser-ci.json
+          PYTHONPATH: tools:services/control-plane/src:src
         run: |
           python -m pytest -q -s -rs --strict-markers -o faulthandler_timeout=120 \
             --junitxml="$OUT_DIR/s12-acceptance-case.xml" tests/integration/s12_acceptance_case.py
