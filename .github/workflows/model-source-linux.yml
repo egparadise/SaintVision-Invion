@@ -29,11 +29,14 @@ jobs:
           cache: pip
           cache-dependency-path: requirements-test.txt
       - run: python -m pip install -q -r requirements-test.txt
-      - run: >-
+      - run: python -m pytest -q --tb=short tests/integration/test_definer_audit.py
+      - if: always()
+        run: python -m pytest -q --tb=short tests/integration/test_business_start_real_pg.py
+      - if: always()
+        run: >-
           python -m pytest -q --tb=short
           tests/integration/test_model_release_real_pg.py tests/integration/test_model_deployment_real_pg.py
           tests/integration/test_stored_models.py tests/integration/test_model_retention_pin_real_pg.py
-          tests/integration/test_lineage_query_real_pg.py tests/integration/test_business_start_real_pg.py
-          tests/test_model_registry.py tests/test_lineage.py tests/test_tracking_mirror.py
-          tests/integration/test_definer_audit.py tests/integration/test_lock_wait_real_pg.py
+          tests/integration/test_lineage_query_real_pg.py tests/integration/test_lock_wait_real_pg.py
           tests/integration/test_canonical_denial_audit_real_pg.py
+          tests/test_model_registry.py tests/test_lineage.py tests/test_tracking_mirror.py
