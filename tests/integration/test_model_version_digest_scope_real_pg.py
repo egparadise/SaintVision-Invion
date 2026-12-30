@@ -33,7 +33,7 @@ from saintvision.ids import new_id
 
 pytestmark = pytest.mark.postgres
 
-CURRENT_HEAD = "0076_node_renewal_fence"
+CURRENT_HEAD = "0077_operator_quarantine"
 
 OLD = "uq_model_versions_tenant_id_content_sha256"
 NEW = "uq_model_versions_model_id_content_sha256"

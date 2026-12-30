@@ -1,4 +1,4 @@
-"""The read-only collector observes only the exact unified Alembic head (0076).
+"""The read-only collector observes only the exact unified Alembic head (0077).
 
 Every other database revision, including 0068_first_workspace_intent, fails closed
 with DATABASE_REVISION_UNKNOWN before any membership, channel or resource row is read.
@@ -17,7 +17,7 @@ from common import Hold, SCHEMA
 
 pytestmark=pytest.mark.postgres
 
-FOREIGN_REVISIONS=("0068_first_workspace_intent","0067_audit_reader_revoke","0073_failure_evidence_x","0074_device_withdrawal","0075_long_running_executions","0075_long_running_executions_x","0076_node_renewal_fence_x")
+FOREIGN_REVISIONS=("0068_first_workspace_intent","0067_audit_reader_revoke","0073_failure_evidence_x","0074_device_withdrawal","0075_long_running_executions","0075_long_running_executions_x","0076_node_renewal_fence","0076_node_renewal_fence_x","0077_operator_quarantine_x")
 
 
 @pytest.fixture
@@ -76,7 +76,7 @@ def set_revision(env,rows):
 
 def test_fixture_database_is_the_pinned_unified_head(reader):
     _,_,revision=reader
-    assert SCHEMA=="0076_node_renewal_fence"
+    assert SCHEMA=="0077_operator_quarantine"
     assert revision==[(SCHEMA,)]
 
 

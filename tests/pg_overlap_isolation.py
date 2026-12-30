@@ -26,11 +26,22 @@ def check_isolated_replacement(operator, admin_dsn, document, raw, signatures, a
     # the DB prerequisite for replacement, not the preceding host transition.
     with psycopg.connect(admin_dsn,autocommit=True) as setup:
         oid = setup.execute("SELECT oid FROM pg_database WHERE datname=current_database()").fetchone()[0]
+        for kind in ("fence","fleet"):
+            owner_role = f"sv_overlap_{kind}_{oid}"
+            assert setup.execute("""SELECT attname FROM pg_attribute
+                WHERE attrelid='inv.node_channels'::regclass AND attnum>0 AND NOT attisdropped
+                  AND has_column_privilege(%s,attrelid,attnum,'UPDATE')""",
+                (owner_role,)).fetchall()==[("lock_sentinel",)]
         login = "sv_overlap_operator_" + str(oid)
         password = uuid4().hex
         setup.execute(sql.SQL("ALTER ROLE {} PASSWORD {}").format(sql.Identifier(login),sql.Literal(password)))
     with TemporaryDirectory(dir="/var/lib") as home, psycopg.connect(
             make_conninfo(admin_dsn,user=login,password=password)) as recovery:
+        recovery.execute("SELECT set_config('inv.tenant_id',%s,true)",(tenant,))
+        active = recovery.execute("SELECT node_id,version FROM sv_transition.overlap_lock_fleet(%s,%s)",
+                                  (tenant,epoch)).fetchall()
+        assert dict(active)=={n:v for n,v in members.items() if n!=node}
+        recovery.commit()
         trust = Path(home)
         keys = setup_keys(trust)
         scope = (tenant,epoch,origin,None)
@@ -96,6 +107,12 @@ def check_isolated_replacement(operator, admin_dsn, document, raw, signatures, a
         operator.rollback()
         recovery.rollback()
         assert operator.execute("SELECT count(*) FROM sv_transition.overlap_withdrawal_closures").fetchone()==(0,)
+        # Force the deferred check immediately at INSERT, before the channel
+        # update. A later unrelated increment must not be usable as evidence.
+        operator.execute("SET CONSTRAINTS sv_transition.interrupted_channel_fenced IMMEDIATE")
+        with pytest.raises(psycopg.errors.RaiseException,match="not fenced in this transaction"):
+            withdraw(stop)
+        operator.rollback()
         withdraw(stop)
         with pytest.raises(psycopg.errors.LockNotAvailable):
             succeed()
@@ -104,6 +121,24 @@ def check_isolated_replacement(operator, admin_dsn, document, raw, signatures, a
         assert recovery.execute("SELECT attempt_id::text,withdrawal_id::text,grant_sha FROM "
                                 "sv_transition.overlap_withdrawal_closures").fetchall()==[
                                     (parent["attemptId"],document["authorization"],digest(grant))]
+        assert recovery.execute("SELECT channel_before,channel_after,channel_certificate FROM "
+                                "sv_transition.overlap_withdrawal_closures").fetchall()==[
+                                    (members[node],members[node]+1,document["certificate"])]
+        # TRUNCATE needs ACCESS EXCLUSIVE before its statement trigger runs.
+        # Release the verifier's ACCESS SHARE, and fail on a lock timeout
+        # instead of mistaking contention for an immutable-audit refusal.
+        recovery.commit()
+        with psycopg.connect(admin_dsn,autocommit=True) as owner:
+            owner.execute("SET lock_timeout = '3s'")
+            for action in ("UPDATE sv_transition.overlap_withdrawal_closures SET channel_after=channel_after+1",
+                           "UPDATE sv_transition.overlap_withdrawal_closures SET channel_certificate=repeat('b',64)",
+                           "DELETE FROM sv_transition.overlap_withdrawal_closures",
+                           "TRUNCATE sv_transition.overlap_withdrawal_closures"):
+                with pytest.raises(psycopg.errors.RaiseException, match="immutable"):
+                    owner.execute(action)
+            assert owner.execute("SELECT channel_before,channel_after,channel_certificate FROM "
+                                 "sv_transition.overlap_withdrawal_closures").fetchall()==[
+                                     (members[node],members[node]+1,document["certificate"])]
         assert snapshot()[2] == before[2]
         with pytest.raises(ValueError,match="unfinished"):
             resume_live(recovery,parent,grant,sig)
