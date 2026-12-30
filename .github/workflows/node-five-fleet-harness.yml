@@ -118,7 +118,7 @@ jobs:
           else
             args+=(--commands "$GITHUB_WORKSPACE/tools/node_five_fleet_commands.json")
           fi
-          sudo --preserve-env=PATH env GITHUB_ACTIONS=true "TRANSITION_OPERATING_CHECKOUT=/var/lib/sv-five-fleet-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}/previous-node" "$PYTHON_BIN" tools/node_five_fleet_harness.py "${args[@]}" > "$RUNNER_TEMP/private-harness-output" 2>&1
+          sudo --preserve-env=PATH env GITHUB_ACTIONS=true "HARNESS_FAILURE_LINES=$RUNNER_TEMP/harness-failure-lines.json" "TRANSITION_OPERATING_CHECKOUT=/var/lib/sv-five-fleet-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}/previous-node" "$PYTHON_BIN" tools/node_five_fleet_diagnostics.py "${args[@]}" > "$RUNNER_TEMP/private-harness-output" 2>&1
       - name: Export public stage outcomes
         if: always()
         run: |

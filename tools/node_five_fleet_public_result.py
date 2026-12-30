@@ -81,6 +81,11 @@ if __name__ == "__main__":
     values = export(raw, files.revision.read_text().strip())
     if raw["status"] == "FAIL":
         values[0]["failureLocation"] = failure_location(raw, files.work, files.product)
+        marker = files.private.with_name("harness-failure-lines.json")
+        if marker.is_file():
+            lines = json.loads(marker.read_bytes())
+            if isinstance(lines, list) and all(type(i) is int and 0 < i < 10000 for i in lines):
+                values[0]["harnessSourceLines"] = lines[-8:]
     for path, result in zip((files.summary, files.stages, files.cpu), values, strict=True):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
