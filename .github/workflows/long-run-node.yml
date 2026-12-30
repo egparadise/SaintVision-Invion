@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - agent/codex/long-run-node
+      - agent/codex/long-run-candidate2
 permissions:
   contents: read
 jobs:
