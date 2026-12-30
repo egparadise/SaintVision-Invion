@@ -29,6 +29,7 @@ import { LongRunTimeoutField } from './LongRunTimeoutField';
 import { RunTerminal } from '../terminal/RunTerminal';
 import { StartBlockReasons } from './StartBlockReasons';
 import { TimeLimitNotice } from '../runs/TimeLimitNotice';
+import { START_ALREADY_ACCEPTED, startAccepted, startRefusal, type StartRefusal } from './startRefusal';
 import { receiptOfResult, stopReceiptText } from '../runs/stopReceipt';
 import { endedByTimeLimit, LongRunTimeoutLimits, parseLongRunTimeout } from '../runs/longRunObservation';
 import {
@@ -127,6 +128,8 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
   const resumeOperationRef = useRef<WorkspaceResumeOperation | null>(null);
   const [isExecuting, setIsExecuting] = useState(false);
   const [dispatchError, setDispatchError] = useState<string | null>(null);
+  // Shown beside the start button of step 4; dispatchError belongs to the prepare button of step 3.
+  const [startError, setStartError] = useState<StartRefusal | null>(null);
   const [isDownloadingArtifact, setIsDownloadingArtifact] = useState(false);
 
   // Step 4: Active Run, Live Logs, Cancellation, Receipts & Artifacts
@@ -394,6 +397,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
 
   // A receipt opened or read for one Run never describes the next one.
   useEffect(() => {
+    setStartError(null);
     setRunResult(null);
     setSelectedReceipt(null);
     setReceiptModalOpen(false);
@@ -588,10 +592,16 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
   const handleEnqueueStart = async () => {
     if (!activeRunId) return;
     setIsEnqueueingStart(true);
-    setDispatchError(null);
+    setStartError(null);
     try {
       const current = await refreshPreparedStart();
       if (!current) throw new Error('준비된 실행을 찾지 못했습니다.');
+      // An earlier request whose answer was lost may have been accepted; it is not sent again.
+      if (startAccepted(current.run.state)) {
+        setStudioActionNotice({ type: 'status', message: START_ALREADY_ACCEPTED });
+        onRefreshRuns?.();
+        return;
+      }
       const accepted = await enqueueWorkspaceStart(selectedProjectId, activeRunId, current);
       const run = await apiClient<ControlRunDetail>(
         `/v1/projects/${encodeURIComponent(selectedProjectId)}/runs/${encodeURIComponent(activeRunId)}`);
@@ -602,7 +612,17 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
       });
       onRefreshRuns?.();
     } catch (error: any) {
-      setDispatchError(error?.problem?.detail || error?.message || '승인 상태 또는 시작 접수를 확인하지 못했습니다.');
+      const refusal = startRefusal(error);
+      if (refusal.outcomeUnknown) {
+        // Ask the server what became of the request before telling the user anything.
+        const current = await refreshPreparedStart().catch(() => null);
+        if (current && startAccepted(current.run.state)) {
+          setStudioActionNotice({ type: 'status', message: START_ALREADY_ACCEPTED });
+          onRefreshRuns?.();
+          return;
+        }
+      }
+      setStartError(refusal);
     } finally {
       setIsEnqueueingStart(false);
     }
@@ -2382,6 +2402,13 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
           </div>
 
           {/* Governance Approval Attention & Action Card */}
+          {startError && (
+            <div role="alert" data-testid="studio-start-error" className="studio-start-error">
+              <strong>{startError.title}</strong>
+              <p>{startError.advice}</p>
+              <p>서버 응답: {startError.detail}</p>
+            </div>
+          )}
           {currentRun?.state === 'awaiting_approval' && (
             <div
               style={{
@@ -2420,8 +2447,9 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                   <Button
                     data-testid="studio-start-approval-refresh"
                     onClick={async () => {
+                      setStartError(null);
                       try { await refreshPreparedStart(); }
-                      catch (error: any) { setDispatchError(error?.problem?.detail || error?.message || '승인 상태를 확인하지 못했습니다.'); }
+                      catch (error) { setStartError({ ...startRefusal(error), title: '승인 상태를 확인하지 못했습니다' }); }
                     }}
                   >
                     승인 상태 다시 확인

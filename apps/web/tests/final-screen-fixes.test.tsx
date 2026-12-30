@@ -330,3 +330,80 @@ it('names the terminal refusal by the reason the server gave', () => {
   expect(refused('Current terminal requester required')).toContain('요청한 사람만');
   expect(refused('Something new')).toBe('[AUTH-0070 터미널 열기 거부]: Something new');
 });
+
+describe('the start of an approved Run is not accepted', () => {
+  const RUN = 'run_0123456789ABCDEFGHJKMNPQRS';
+  const PROJECT = 'prj_0123456789ABCDEFGHJKMNPQRS';
+  const refusal = (status: number, code: string, detail: string, retryable: boolean) => new client.ApiError({ type: 'about:blank',
+    title: 'x', status, code, category: code.split('-')[0], detail, retryable, traceId: '0'.repeat(32), causeRef: null, evidenceId: null } as any);
+  let state: string;
+  let posts: { key: string; body: string }[];
+  let answer: () => unknown;
+  const open = async () => {
+    state = 'awaiting_approval';
+    posts = [];
+    const run = () => ({ runId: RUN, projectId: PROJECT, state, version: state === 'awaiting_approval' ? 4 : 5, attempt: 0 });
+    vi.spyOn(client, 'apiClient').mockImplementation(async (path: string, init: any = {}) => {
+      if (path.endsWith('/start/enqueue')) {
+        posts.push({ key: init.idempotencyKey, body: init.body });
+        return answer() as never;
+      }
+      if (path.endsWith('/start')) return { startId: 'st_1', run: run(), workload: { workspaceId: 'wsp_1' }, frozenFiles: [],
+        approval: { approvalId: 'apr_1', status: state === 'awaiting_approval' ? 'approved' : 'dispatched' } } as never;
+      if (path.endsWith(`/runs/${RUN}`)) return run() as never;
+      if (path.endsWith('/result')) return {} as never;
+      return { shards: [], items: [] } as never;
+    });
+    await show(<DeveloperStudio project={{ id: PROJECT, name: 'P', createdAt: '2026-12-31T00:00:00Z' }} nodes={[]}
+      runs={[{ id: RUN, projectId: PROJECT, state: 'awaiting_approval', version: 4, attempt: 0 } as any]}
+      currentUser={{ id: 'u', name: 'U', role: 'requester', tenantId: 't' }} initialStep={4} initialRunId={RUN} />);
+    await click('studio-start-approval-refresh');
+  };
+  const press = () => click('studio-start-enqueue-button');
+  const error = () => at('studio-start-error');
+
+  it('says that a busy server may be asked again, and asks with the same request', async () => {
+    await open();
+    answer = () => { throw refusal(503, 'NODE-0050', 'Node observation capacity reached', true); };
+    await press();
+    expect(error()!.getAttribute('role')).toBe('alert');
+    expect(error()!.textContent).toContain('실행 시작이 접수되지 않았습니다');
+    expect(error()!.textContent).toContain('잠시 뒤');
+    expect(error()!.textContent).toContain('[503 NODE-0050] Node observation capacity reached');
+    answer = () => { state = 'scheduled'; return { startId: 'st_1', runId: RUN, commandId: 'cmd_1', accepted: true }; };
+    await press();
+    expect(error()).toBeNull();
+    expect(posts).toHaveLength(2);
+    expect(posts[1]).toEqual(posts[0]);
+    expect(host.textContent).toContain('서버가 시작 요청을 접수했습니다');
+  });
+
+  it.each([
+    [403, 'AUTH-0030', '권한이 없습니다'], [409, 'GRAPH-0003', '승인 상태 다시 확인'],
+  ])('does not suggest pressing again after a final refusal (%i)', async (status, code, text) => {
+    await open();
+    answer = () => { throw refusal(status, code, 'server reason', false); };
+    await press();
+    expect(error()!.textContent).toContain('실행 시작이 거절됐습니다');
+    expect(error()!.textContent).toContain(text);
+    expect(error()!.textContent).toContain('server reason');
+    expect(error()!.textContent).not.toContain('잠시 뒤');
+  });
+
+  it('finds a request that was accepted although its answer was lost', async () => {
+    await open();
+    answer = () => { state = 'scheduled'; throw new TypeError('Failed to fetch'); };
+    await press();
+    expect(error()).toBeNull();
+    expect(posts).toHaveLength(1);
+    expect(host.textContent).toContain('시작을 이미 접수했습니다');
+  });
+
+  it('says that it does not know when nothing was accepted and no answer came', async () => {
+    await open();
+    answer = () => { throw new TypeError('Failed to fetch'); };
+    await press();
+    expect(error()!.textContent).toContain('접수됐는지 확인하지 못했습니다');
+    expect(error()!.textContent).toContain('실행이 하나 더 만들어지지 않습니다');
+  });
+});
