@@ -270,8 +270,6 @@ def main():
         print('Independent restore failed; sanitized stage and cleanup evidence recorded.', file=sys.stderr)
         return 2
     except Exception:
-        if error.report.get('unknownRoles'):
-            print('Unlisted archive roles: ' + json.dumps(error.report['unknownRoles']), file=sys.stderr)
         print('Independent restore failed; operating database was not contacted.', file=sys.stderr)
         return 2
     with args.output.open('x', encoding='utf-8') as stream:
