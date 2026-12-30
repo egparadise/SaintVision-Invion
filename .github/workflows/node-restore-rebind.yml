@@ -5,6 +5,9 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
+      - tools/restore_roles.py
+      - tools/rehearse_independent_restore.py
+      - tests/pg_independent_restore_roles.py
       - tools/node_restore_rebind.py
       - tools/node_first_record_install.py
       - tools/install_transition_guards.py
@@ -85,3 +88,27 @@ jobs:
           python tests/run_required_transition.py tests/pg_restore_guard.py tests/pg_first_record.py tests/pg_admission_succession.py
           python tests/run_required_transition.py tests/pg_transition_definer_profile.py tests/pg_definer_profile_selection.py
           python tests/run_required_transition.py tests/pg_transition_install.py
+
+  independent-restore:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        revision: [0074_device_withdrawal, 0089_project_authority]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements-test.txt
+      - run: python -m pip install -q -r requirements-test.txt
+      - run: docker pull -q postgres:16
+      - run: python tests/pg_independent_restore_roles.py ${{ matrix.revision }}
+        env:
+          PYTHONPATH: src:services/control-plane/src:tools
+
+      - run: python -m pytest -q tests/test_independent_restore.py
+        env:
+          PYTHONPATH: src:services/control-plane/src:tools
