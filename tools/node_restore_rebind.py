@@ -35,24 +35,22 @@ OVERLAP_FUNCTION_OWNERS = {
 READER_BASELINE = Path(__file__).with_name("transition-reader-baseline.json")
 PLACEHOLDER = "sv_restore placeholder role {role} for source {source} target {target}"
 ACL_QUERY = """
-WITH objects(kind, schema, object, field, grants) AS (
- SELECT 'SCHEMA', NULL, nspname, NULL, nspacl FROM pg_namespace
+WITH objects(kind, schema, object, field, grants, routine_owner) AS (
+ SELECT 'SCHEMA', NULL, nspname, NULL, nspacl, 0::oid FROM pg_namespace
  UNION ALL SELECT CASE WHEN c.relkind='S' THEN 'SEQUENCE' ELSE 'TABLE' END,
-   n.nspname,c.relname,NULL,c.relacl FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
- UNION ALL SELECT 'COLUMN',n.nspname,c.relname,a.attname,a.attacl FROM pg_attribute a
+   n.nspname,c.relname,NULL,c.relacl,0 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+ UNION ALL SELECT 'COLUMN',n.nspname,c.relname,a.attname,a.attacl,0 FROM pg_attribute a
    JOIN pg_class c ON c.oid=a.attrelid JOIN pg_namespace n ON n.oid=c.relnamespace
- UNION ALL SELECT 'FUNCTION',n.nspname,p.proname,oidvectortypes(p.proargtypes),p.proacl
+ UNION ALL SELECT 'FUNCTION',n.nspname,p.proname,oidvectortypes(p.proargtypes),p.proacl,p.proowner
    FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
- UNION ALL SELECT 'DEFAULT',n.nspname,d.defaclobjtype::text,pg_get_userbyid(d.defaclrole),d.defaclacl
+ UNION ALL SELECT 'DEFAULT',n.nspname,d.defaclobjtype::text,pg_get_userbyid(d.defaclrole),d.defaclacl,0
    FROM pg_default_acl d LEFT JOIN pg_namespace n ON n.oid=d.defaclnamespace
 )
 SELECT kind,schema,object,field,a.privilege_type,a.is_grantable,pg_get_userbyid(a.grantor)
 FROM objects CROSS JOIN LATERAL aclexplode(grants) a
 WHERE a.grantee=(SELECT oid FROM pg_roles WHERE rolname=%s)
   -- An owner's own entry follows ALTER FUNCTION OWNER; the pinned profile checks it.
-  AND NOT (kind='FUNCTION' AND EXISTS (SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
-           WHERE n.nspname=schema AND p.proname=object AND oidvectortypes(p.proargtypes)=field
-             AND p.proowner=a.grantee))
+  AND a.grantee<>routine_owner
 """
 SYSTEM_ACLS = {
     ("FUNCTION", "pg_catalog", "pg_control_system", ""),

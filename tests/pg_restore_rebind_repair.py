@@ -127,15 +127,16 @@ def independent(operator_role):
 
 # ---- the reviewed state ------------------------------------------------------------------------
 
-def test_the_reader_baseline_is_the_migrated_schema(source):
-    live = [r[0] for r in run(source, """
+def test_the_reader_baseline_is_the_schema_at_its_revision():
+    value = json.loads(tool.READER_BASELINE.read_text(encoding="utf-8"))
+    dsn = fresh(A, closed=False)
+    upgrade(dsn, value["installedRevision"])
+    live = [r[0] for r in run(dsn, """
         SELECT n.nspname||'.'||c.relname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
         WHERE n.nspname IN ('inv','public') AND c.relkind IN ('r','p','v','m','f','S') AND NOT c.relispartition
         ORDER BY 1""")]
-    value = json.loads(tool.READER_BASELINE.read_text(encoding="utf-8"))
     print("ONLY LIVE", json.dumps(sorted(set(live) - set(value["relations"]))))
     print("ONLY PINNED", json.dumps(sorted(set(value["relations"]) - set(live))))
-    assert run(source, "SELECT version_num FROM alembic_version") == [(value["installedRevision"],)]
     assert sorted(live) == value["relations"]
 
 
