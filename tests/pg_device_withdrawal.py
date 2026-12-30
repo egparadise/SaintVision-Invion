@@ -25,7 +25,7 @@ def test_committed_chain_and_unknown_work():
     assert os.environ.get("WITHDRAWAL_DISPOSABLE")=="1"
     dsn=os.environ["TRANSITION_FIXTURE_DSN"]
     tenant,epoch,requester=[str(uuid4()) for _ in range(3)]
-    fleet={"node"+str(i):"nod_"+str(i)*26 for i in range(1,6)}
+    fleet={"node"+str(i):"nod_"+str(i)*26 for i in range(1, int(os.environ["WITHDRAWAL_FLEET_SIZE"]) + 1)}
     keys={}
     for _ in range(2):
         person=str(uuid4())
@@ -53,11 +53,15 @@ def test_committed_chain_and_unknown_work():
         setup.execute("GRANT inv_kernel TO withdrawal_fixture_runtime,withdrawal_fixture_operator")
         setup.execute("GRANT USAGE ON SCHEMA sv_transition TO withdrawal_fixture_operator")
         setup.execute("GRANT SELECT,INSERT,UPDATE ON sv_transition.membership_withdrawals TO withdrawal_fixture_operator")
-        setup.execute("GRANT UPDATE ON inv.node_channels TO withdrawal_fixture_operator")
+        setup.execute("GRANT INSERT, UPDATE ON inv.node_channels TO withdrawal_fixture_operator")
+        setup.execute("GRANT INSERT ON inv.node_channel_audit TO withdrawal_fixture_operator")
         setup.execute("INSERT INTO inv.control_epoch VALUES(true,%s)",(epoch,))
         setup.execute("INSERT INTO inv.tenants VALUES(%s,'fixture')",(tenant,))
         setup.execute("UPDATE inv.tenant_controls SET kill_switch=true WHERE tenant_id=%s",(tenant,))
         now=datetime.now(timezone.utc)
+        for person in ("owner", "voter1", "voter2"):
+            setup.execute("INSERT INTO inv.operator_grants(tenant_id,subject_id,person_id,can_resume,can_approve) VALUES(%s,%s,%s,%s,%s)",
+                          (tenant,person,uuid4(),person=="owner",person!="owner"))
         beat=now-timedelta(hours=4)
         for slot,node in fleet.items():
             setup.execute("INSERT INTO inv.nodes(tenant_id,node_id,status,heartbeat_at,recovery_epoch) VALUES(%s,%s,%s,%s,%s)",
@@ -163,3 +167,5 @@ def test_committed_chain_and_unknown_work():
         current=db.execute("SELECT phase,attempts,withdrawal_authorization FROM inv.execution_deliveries WHERE command_id=%s",(command,)).fetchone()
         assert current==("withdrawn",1,UUID(doc["authorization"]))
         assert db.execute("SELECT count(*) FROM inv.node_stop_receipts WHERE command_id=%s",(command,)).fetchone()==(0,)
+        from pg_withdrawal_survivors import verify_survivors
+        verify_survivors(db, dsn, runtime_dsn, tenant, epoch, origin, versions, row)

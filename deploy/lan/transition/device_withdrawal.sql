@@ -76,7 +76,11 @@ DECLARE w sv_transition.membership_withdrawals; proof sv_transition.withdrawal_r
 BEGIN
  SELECT * INTO w FROM sv_transition.membership_withdrawals
  WHERE tenant=p_tenant ORDER BY confirmed_at DESC, generation DESC LIMIT 1;
- IF NOT FOUND OR EXISTS(SELECT FROM sv_transition.withdrawal_releases WHERE authorization_id=w.authorization_id AND used_by IS NOT NULL)
+ IF NOT FOUND THEN RETURN; END IF;
+ IF jsonb_array_length(w.receipt->'remaining')=2 THEN
+   RAISE EXCEPTION 'two survivors: assignment requires an owner policy decision';
+ END IF;
+ IF EXISTS(SELECT FROM sv_transition.withdrawal_releases WHERE authorization_id=w.authorization_id AND used_by IS NOT NULL)
  THEN RETURN; END IF;
  SELECT * INTO proof FROM sv_transition.withdrawal_releases WHERE authorization_id=w.authorization_id
  AND gate_version=p_previous AND expires_at>clock_timestamp() AND used_by IS NULL
