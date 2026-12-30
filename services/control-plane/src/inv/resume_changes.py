@@ -58,7 +58,12 @@ def changes(before, after):
                 item.update(textDiff=diff, truncated=False)
                 remaining -= size
         result.append(item)
-    return result
+    prior_dirs, current_dirs = set(old["directories"]), set(new["directories"])
+    directories = [
+        dict(path=path, change="added" if path in current_dirs else "removed")
+        for path in sorted(prior_dirs ^ current_dirs)
+    ]
+    return dict(files=result, directories=directories)
 
 
 def _frozen(store, principal, project, approval):
@@ -122,7 +127,7 @@ def review_changes(store, principal, project, approval, snapshots):
     result, run, workspace, ref, source, raw = binding
     attempt, step = ref["checkpointAttempt"], ref["sourceStepId"]
     reason = "source_unavailable"
-    files = None
+    compared = None
     if snapshots is not None and source and source["state"] == "ready":
         if (
             source["object_hash"] != source["content_hash"]
@@ -145,17 +150,17 @@ def review_changes(store, principal, project, approval, snapshots):
                     except DomainError:
                         pass
                     else:
-                        files = changes(original, decode_snapshot(raw, workspace))
+                        compared = changes(original, decode_snapshot(raw, workspace))
     # Storage I/O and diff generation run without DB locks. Recheck grants, epoch,
     # approval version and the exact bindings before returning any file data.
     if _frozen(store, principal, project, approval) != binding:
         raise DomainError("AUTH-0032", "Approval binding changed", 409)
-    if files is None:
+    if compared is None:
         result.update(comparable=False, reason=reason)
     else:
         result.update(
             comparable=True,
-            files=files,
+            **compared,
             source=dict(attempt=attempt, stepId=step, sha256=source["content_hash"]),
         )
     validate_contract("ResumeApprovalChanges", result)
