@@ -5,7 +5,8 @@ wd=$(mktemp -d)
 cd "$wd"
 sudo apt-get -qq update
 sudo apt-get -qq install -y --no-install-recommends qemu-system-x86 qemu-utils busybox-static
-curl --retry 2 --fail --silent --show-error https://stable.release.flatcar-linux.net/amd64-usr/current/flatcar_production_qemu_image.img.bz2 -o disk.bz2
+curl --location --retry 2 --fail --silent --show-error https://stable.release.flatcar-linux.net/amd64-usr/4757.2.6/flatcar_production_qemu_image.img.bz2 -o disk.bz2
+echo '31535162f50238dc5bfa9399dc84795cd94077173bcc53385d5d7aa5e1ac5c536044e85eccb0b053fb6200c74f5f66d8eb80a2da960650ceb406fb0337c0a922  disk.bz2' | sha512sum -c -
 bzip2 -df disk.bz2
 ssh-keygen -q -t ed25519 -N '' -f key
 python3 - <<'PY'
