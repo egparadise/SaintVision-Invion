@@ -1004,3 +1004,27 @@ def test_0072_absence_is_explicit_and_invalid_decision_is_rejected() -> None:
     observed["ledgers"]["evidence"]["records"][0]["evidenceDecision"] = []
     with pytest.raises(collector.InputError, match="evidenceDecision"):
         collector.collect(registration(), observed)
+
+
+@pytest.mark.parametrize("invalid", ["0" * 32, "short"])
+def test_invalid_trace_ids_remain_individual_missing_samples(invalid) -> None:
+    registered = registration()
+    second = deepcopy(registered["targets"]["traces"][0])
+    registered["targets"]["traces"][0]["traceId"] = invalid
+    second["traceId"] = invalid
+    registered["targets"]["traces"].append(second)
+    registered["priorWindows"]["traceIds"] = [invalid]
+    observed = observations()
+    observed["ledgers"]["occurrence"]["records"] = occurrence_rows(registered)
+    observed["ledgers"]["trace"]["records"] = []
+    metric = collector.collect(registered, observed)["metrics"]["trace"]
+    assert metric["counts"]["denominator"] == 2
+    assert metric["counts"]["missing"] == 2
+    assert metric["counts"]["completed"] == 0
+
+
+def test_valid_trace_id_duplicates_are_still_rejected() -> None:
+    registered = registration()
+    registered["targets"]["traces"].append(deepcopy(registered["targets"]["traces"][0]))
+    with pytest.raises(collector.InputError, match="duplicate preregistered traceId"):
+        collector.collect(registered, observations())

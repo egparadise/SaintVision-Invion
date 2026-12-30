@@ -67,6 +67,10 @@ def _text(value: Any, name: str) -> str:
     return value
 
 
+def _valid_trace_id(value: Any) -> bool:
+    return isinstance(value, str) and TRACE_ID.fullmatch(value) is not None and value != "0" * 32
+
+
 def _timestamp(value: Any, name: str) -> ExactTime:
     text = _text(value, name)
     match = TIMESTAMP.fullmatch(text)
@@ -240,9 +244,10 @@ def _validate_registration(registration: dict[str, Any]) -> dict[str, Any]:
     for index, raw in enumerate(raw_targets["traces"]):
         target = _object(raw, f"trace target {index}")
         trace_id = _text(target.get("traceId"), "trace traceId")
-        _require(trace_id not in trace_ids, "duplicate preregistered traceId")
-        _require(trace_id not in prior_ids["traceIds"], "traceId occurs in a prior window")
-        trace_ids.add(trace_id)
+        if _valid_trace_id(trace_id):
+            _require(trace_id not in trace_ids, "duplicate preregistered traceId")
+            _require(trace_id not in prior_ids["traceIds"], "traceId occurs in a prior window")
+            trace_ids.add(trace_id)
         _scope(target, "trace", set(tenants), set(routes))
         started = _timestamp(target.get("startedAt"), "trace startedAt")
         _within(started, start, end, "trace startedAt")
@@ -667,11 +672,14 @@ def _trace_metric(targets: list[dict[str, Any]], records: list[dict[str, Any]] |
     counts = _counts(denominator)
     if records is not None:
         grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
-        by_id = {target["traceId"]: target for target in targets}
-        expected_pairs = {(target["traceId"], segment) for target in targets
+        valid_targets = [target for target in targets if _valid_trace_id(target["traceId"])]
+        by_id = {target["traceId"]: target for target in valid_targets}
+        expected_pairs = {(target["traceId"], segment) for target in valid_targets
                           for segment in target["requiredSegments"]}
         for record in records:
             trace_id = _text(record.get("traceId"), "trace ledger traceId")
+            if not _valid_trace_id(trace_id):
+                continue
             _text(record.get("spanId"), "trace ledger spanId")
             _require(isinstance(record.get("segment"), str), "trace ledger segment must be text")
             pair = (trace_id, record["segment"])
@@ -681,7 +689,7 @@ def _trace_metric(targets: list[dict[str, Any]], records: list[dict[str, Any]] |
         for target in targets:
             problems = set()
             trace_id = target["traceId"]
-            if TRACE_ID.fullmatch(trace_id) is None or trace_id == "0" * 32:
+            if not _valid_trace_id(trace_id):
                 counts["missing"] += 1
                 continue
             if not target["requiredSegments"] or any(
