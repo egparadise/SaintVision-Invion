@@ -1,6 +1,7 @@
 """Opt-in disposable Docker + systemd + NodeTLSClient + PostgreSQL acceptance."""
 import base64
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 import json
 import os
 import socket
@@ -13,6 +14,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from inv.dispatch import DeliveryWorker
+from inv.long_runs import RenewalWorker
 from inv.node_channels import node_uri, provision_channel
 from inv.node_transport import NodeTLSClient, NodeDelivery
 from inv.sessions import RenewalAuthority
@@ -60,10 +62,12 @@ def launch_service(a, ca, client_cert, renewal_key, concurrent=1):
         address = sock.getsockname()
     listen = f"127.0.0.1:{address[1]}"
     a.unit = f"inv-ci-{uuid4().hex}.service"
+    a.ca, a.endpoint = ca, "https://" + listen
+    a.service_args = [*a.args, "--serve", "--listen", listen,
+                      "--tls-cert", files["certificate_file"], "--tls-key", files["key_file"],
+                      "--client-ca", files["ca_file"], "--peer-policy", a.peer_policy, "--limits", limits]
     command("sudo", "systemd-run", "--unit="+a.unit, "--uid="+str(os.getuid()),
-            "--property=SupplementaryGroups=docker", *a.args, "--serve", "--listen", listen,
-            "--tls-cert", files["certificate_file"], "--tls-key", files["key_file"],
-            "--client-ca", files["ca_file"], "--peer-policy", a.peer_policy, "--limits", limits)
+            "--property=SupplementaryGroups=docker", *a.service_args)
 
     def ready():
         with socket.socket() as s:
@@ -183,13 +187,14 @@ def engine_barrier(node_runtime):
     from threading import Thread, Event
     from types import SimpleNamespace
 
-    b = SimpleNamespace(reached=Event(), release=Event(), creates=0, starts=0, mode="")
+    b = SimpleNamespace(reached=Event(), release=Event(), requests=0, creates=0, starts=0, mode="")
 
     class Proxy(http.server.BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass
 
         def relay(self):
+            b.requests += 1
             create = "/containers/create?" in self.path
             if self.path.endswith("/start"):
                 b.starts += 1
@@ -235,6 +240,72 @@ def engine_barrier(node_runtime):
                 b.release.set()
                 server.shutdown()
                 thread.join()
+
+
+def test_authenticated_adoption(engine_barrier, live, storage):
+    a, b = live, engine_barrier
+    a.workload.update(command=["/probe", "renewal-continuity"], timeoutSeconds=90)
+    prepare_queue(a)
+    assert a.worker.once(a.e.tenant) == "progress"
+
+    def running():
+        poll(a)
+        row = session(a)
+        return row["node_state"] == "running" and row["acked_sequence"] == 1
+
+    wait_until(running)
+    before = identity(a)
+    command("sudo", "systemctl", "stop", a.unit)
+    root = a.path / "state"
+
+    def records():
+        return {p.relative_to(root): (p.stat().st_mtime_ns, p.read_bytes())
+                for p in root.rglob("*") if p.is_file()}
+
+    baseline, calls = records(), b.requests
+    assert calls > 0 and any(p.suffix == ".intent" for p in baseline)
+
+    def rejected(code):
+        result = subprocess.run(a.service_args, capture_output=True, timeout=5)
+        assert result.returncode == 1 and code in result.stderr and not result.stdout
+        assert b.requests == calls and identity(a) == before
+        assert records() == baseline
+
+    peer = issue(a.ca, f"spiffe://saintvision.ai/tenant/{a.e.tenant}/control-plane/epoch/{a.e.epoch}")
+    policy(a, 2, [peer.fingerprint], expiry=datetime.now(timezone.utc) - timedelta(minutes=1))
+    rejected(b"NODE-0041")
+    policy(a, 2, [peer.fingerprint])
+    credentials(a.path, a.ca, issue(a.ca, node_uri(a.node, a.e.epoch), server=True, expired=True),
+                prefix="server")
+    rejected(b"NODE-0042")
+    server = issue(a.ca, node_uri(a.node, a.e.epoch), server=True)
+    credentials(a.path, a.ca, server, prefix="server")
+    policy(a, 1, [peer.fingerprint])
+    rejected(b"NODE-0041")
+    policy(a, 2, [peer.fingerprint])
+    with psycopg.connect(a.e.owner) as conn:
+        assert provision_channel(conn, a.node, epoch=a.e.epoch, endpoint=a.endpoint,
+                                 certificate_der=server.der, expected_version=1) == 2
+    a.client = NodeTLSClient(**credentials(a.path, a.ca, peer, prefix="replacement"))
+    a.delivery = NodeDelivery(a.e.db, a.client, authority=a.authority)
+    a.worker = DeliveryWorker(a.e.db, a.delivery, output_provider=storage.provider)
+    command("sudo", "systemctl", "restart", a.unit)
+    wait_until(a.ready)
+    wait_until(running)
+    assert identity(a) == before
+    renewer = RenewalWorker(a.e.db, a.client, a.delivery.channels, a.authority)
+    try:
+        own(a, "UPDATE inv.nodes SET heartbeat_at=clock_timestamp()")
+        own(a, "UPDATE inv.execution_sessions SET next_renew_at=clock_timestamp()")
+        assert sum(f.result(timeout=5) for f in renewer.sweep(a.e.tenant)) == 1
+        assert session(a)["acked_sequence"] == 2 and identity(a) == before
+    finally:
+        renewer.close()
+    wait_until(lambda: poll(a) == "stopped", 35)
+    assert state(a) == "succeeded" and active(a) == 0 and container(a) is None
+    assert b.creates == b.starts == 1 and a.worker.once(a.e.tenant) == "idle"
+    for table in ("execution_attempts", "node_stop_receipts", "result_completions"):
+        assert count(a, table) == 1
 
 
 @pytest.mark.parametrize("boundary", ["before", "after", "late", "reject"])

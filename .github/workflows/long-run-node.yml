@@ -3,10 +3,12 @@ on:
   push:
     branches:
       - agent/codex/long-run-node
+      - agent/codex/long-run-auth-before-adoption
 permissions:
   contents: read
 jobs:
   supervisor:
+    if: github.ref_name == 'agent/codex/long-run-node'
     runs-on: ubuntu-latest
     timeout-minutes: 8
     defaults:
@@ -63,7 +65,7 @@ jobs:
       - name: Check short execution and live renewal across service restarts
         run: python -m pytest -v -s tests/integration/test_live_renewal.py tests/integration/test_dispatch_node.py::test_queued_execution_commits_one_physical_receipt_and_closes_once
       - name: Verify the packaged read-only preflight and post-start identity
-        if: ${{ !cancelled() && env.INV_NODE_BINARY != '' }}
+        if: ${{ github.ref_name == 'agent/codex/long-run-node' && !cancelled() && env.INV_NODE_BINARY != '' }}
         run: |
           mkdir -p "$RUNNER_TEMP/lan-data" "$RUNNER_TEMP/agent"
           cp "$RUNNER_TEMP/inv-node" "$RUNNER_TEMP/agent/"
@@ -73,5 +75,5 @@ jobs:
           export INV_STORAGE_SOURCE_ROOT="$RUNNER_TEMP/lan-data"
           python -m pytest -q tests/integration/test_lan_storage_install.py -k "real_bundle_mounts or repair_checks_adoption"
       - name: Measure 13 renewals and 50 cancellations with four mTLS daemons
-        if: ${{ !cancelled() && env.INV_NODE_BINARY != '' }}
+        if: ${{ github.ref_name == 'agent/codex/long-run-node' && !cancelled() && env.INV_NODE_BINARY != '' }}
         run: python -m pytest -v -s tests/integration/test_live_renewal_load.py
