@@ -381,9 +381,9 @@ def main() -> int:
         run_cmd([sys.executable, "-m", "alembic", "upgrade", "0074_device_withdrawal"], env=alembic_env)
 
         with psycopg.connect(primary_admin_dsn, autocommit=True) as conn:
-            conn.execute(sql.SQL("CREATE ROLE inv_runtime_login LOGIN PASSWORD %s IN ROLE inv_kernel"), (runtime_password,))
-            conn.execute(sql.SQL("CREATE ROLE inv_business_login LOGIN PASSWORD %s IN ROLE inv_app"), (business_password,))
-            conn.execute(sql.SQL("CREATE ROLE sv_transition_op LOGIN NOINHERIT PASSWORD %s"), (op_password,))
+            conn.execute(sql.SQL("CREATE ROLE inv_runtime_login LOGIN PASSWORD {} IN ROLE inv_kernel").format(sql.Literal(runtime_password)))
+            conn.execute(sql.SQL("CREATE ROLE inv_business_login LOGIN PASSWORD {} IN ROLE inv_app").format(sql.Literal(business_password)))
+            conn.execute(sql.SQL("CREATE ROLE sv_transition_op LOGIN NOINHERIT PASSWORD {}").format(sql.Literal(op_password)))
             conn.execute("GRANT CREATE ON DATABASE saintvision TO sv_transition_op")
             conn.execute(
                 "INSERT INTO inv.control_epoch(singleton,epoch) VALUES(true,%s) "
