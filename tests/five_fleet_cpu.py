@@ -107,7 +107,8 @@ def start(request,root):
     argv=json.loads(docker("inspect","--format","{{json .Config.Cmd}}",node["container"]))
     image = run["execution"]["imageDigest"]
     verify_profile(request, run, argv, docker("image", "inspect", "--format", "{{.Id}}", image))
-    job,envelope=enqueue(run,"node2",database(run),client(root),key,"renewal-continuity")
+    mode = "short-restart" if run["scenario"] == "cpu-short-restart" else "renewal-continuity"
+    job,envelope=enqueue(run,"node2",database(run),client(root),key,mode)
     publish_json(root/"cpu"/"command.json",job)
     publish_json(root/"cpu"/"permit.json",envelope)
     since=int(time.time())-1
@@ -155,10 +156,22 @@ def verify(request,root):
     state=dict(tenantId=run["tenant"],epoch=run["epoch"],nodeId=node["nodeId"])
     outcome=verify_result(state,envelope,second)
     receipt=outcome["receipt"]
+    expected = "short-restart" if run["scenario"] == "cpu-short-restart" else "renewal-continuity"
     if (receipt["containerId"],receipt["exitCode"],outcome["stdout"],outcome["stderr"])!=(
-            cid,0,"renewal-continuity-complete\n",""):
+            cid,0,expected+"-complete\n",""):
         raise ValueError("CPU result lost, interrupted or changed during ordinary rotation")
-    require_completed(run, job, receipt)
+    # A restart can close the first TLS connection before its reply arrives.
+    # The queue allows only observation once the start reservation was consumed.
+    until = time.monotonic() + 55
+    while True:
+        deliver(run, job, receiver)
+        try:
+            require_completed(run, job, receipt)
+            break
+        except ValueError:
+            if time.monotonic() >= until:
+                raise
+            time.sleep(1)
     if docker("inspect","--format","{{.Id}}",node["container"])!=ledger["node"]:
         raise ValueError("unexpected replacement of CPU node during ordinary rotation")
     job_events=events(ledger["since"],"type=container","label=ai.saintvision.command="+job)

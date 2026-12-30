@@ -39,15 +39,16 @@ def export(raw, revision):
         raise ValueError("invalid post-opening evidence")
     if status == "PASS" and mode == "rollout" and len(slots) != 5:
         raise ValueError("five successful jobs required")
-    if status == "PASS" and mode == "cpu-continuity" and (
+    if status == "PASS" and mode in ("cpu-short-restart","cpu-continuity") and (
             cpu.get("outcome") not in {"continued","recovered"} or cpu.get("completedResults") != 1
             or busy.get("renewalRefusalExit") != 1):
         raise ValueError("CPU restart and busy-refusal evidence required")
-    if mode not in ("rollout","cpu-continuity","bootstrap-only",None,"fleet-stages"):
+    if mode not in ("rollout","cpu-short-restart","cpu-continuity","bootstrap-only",None,"fleet-stages"):
         raise ValueError("unexpected run scenario")
     return (dict(productRevision=revision, status=status, scenario=mode, stages=stages, retiredCredentialChecks=checks),
             dict(completedStages=completed, executedStages=len(completed)),
-            dict(scenario=mode, postOpenJobs=slots, outcome=cpu["outcome"] if cpu.get("outcome") in {"continued","recovered"} else None,
+            dict(scenario=mode, postOpenJobs=slots,
+                 longCpuAcceptance=(status if mode == "cpu-continuity" else "INCOMPLETE"), outcome=cpu["outcome"] if cpu.get("outcome") in {"continued","recovered"} else None,
                  oneCompletedResult=cpu.get("completedResults") == 1,
                  busyRefusalObserved=busy.get("renewalRefusalExit") == 1))
 

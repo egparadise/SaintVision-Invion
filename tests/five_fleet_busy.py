@@ -40,7 +40,7 @@ def run_cpu(request, action, db):
         image = request["execution"]["imageDigest"]
         args = json.loads(docker("inspect","--format","{{json .Config.Cmd}}",node["container"]))
         verify_profile(request["execution"],request,args,docker("image","inspect","--format","{{.Id}}",image))
-        work, msg = enqueue(request, slot, db, client(root), signer, "renewal-continuity")
+        work, msg = enqueue(request, slot, db, client(root), signer, "short-restart")
         publish_json(origin/"envelope.json",msg)
         publish_json(origin/"admission.json",dict(command=work))
         subprocess.Popen([sys.executable,__file__,"send"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
@@ -73,7 +73,7 @@ def run_cpu(request, action, db):
     again=observe(request,slot,envelope,client(root))
     checked=verify_result(state,envelope,again)
     receipt=checked["receipt"]
-    if (first["outcome"]!="stopped" or receipt["exitCode"]!=0 or checked["stdout"]!="renewal-continuity-complete\n"
+    if (first["outcome"]!="stopped" or receipt["exitCode"]!=0 or checked["stdout"]!="short-restart-complete\n"
             or receipt["containerId"]!=json.loads((origin/"container.json").read_bytes())):
         raise ValueError("physical CPU result differs")
     require_completed(request,saved["command"],receipt)

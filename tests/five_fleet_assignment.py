@@ -113,7 +113,7 @@ def run(request):
         return {"status":"CLOSED"}
     if action == "assignment-open":
         cohort = request["extra"]["cohort"]
-        if cohort != {"cpu-continuity":"short-cohort", "rollout":"six-day-cohort"}[request["scenario"]]:
+        if cohort != {"cpu-short-restart":"short-cohort", "cpu-continuity":"short-cohort", "rollout":"six-day-cohort"}[request["scenario"]]:
             raise ValueError("unknown cohort")
         spec = closed_window(request)
         check_ready(request, cohort)

@@ -1,4 +1,5 @@
 """Product admission and durable delivery for the disposable fleet's CPU probe."""
+import base64
 import json
 from pathlib import Path
 from uuid import uuid4
@@ -9,6 +10,7 @@ from inv.dispatch import DeliveryWorker
 from inv.ids import new_id
 from inv.leases import LeaseStore
 from inv.node_channels import NodeChannels
+from inv.node_execution import DOMAIN
 from inv.node_transport import NodeDelivery
 from inv.object_store import LocalObjects
 from inv.runs import RunStore
@@ -22,8 +24,22 @@ def database(request):
     return Database(credentials.read_text(), recovery_epoch=request["epoch"])
 
 
+def verify_queued(key, envelope, command, workload, leases):
+    payload = base64.b64decode(envelope["payload"], validate=True)
+    key.public_key().verify(base64.b64decode(envelope["signature"], validate=True), DOMAIN + payload)
+    data = json.loads(payload)
+    launch = data["launch"]
+    wanted = {item["leaseId"]: item for item in leases}
+    actual = {item["lease"]["leaseId"]: item["lease"] for item in data["allocations"]}
+    if (data["claim"]["commandId"] != command or launch["argv"] != workload["command"]
+            or launch["imageDigest"] != workload["imageDigest"] or launch["timeoutSeconds"] != workload["timeoutSeconds"]
+            or len(data["allocations"]) != len(leases) or actual != wanted
+            or {item["kind"] for item in data["allocations"]} != {"cpu","memory"}):
+        raise ValueError("queued command, launch or allocation differs")
+
+
 def enqueue(request, slot, db, transport, key, mode):
-    if mode not in {"output", "renewal-continuity"}:
+    if mode not in {"output", "short-restart", "renewal-continuity"}:
         raise ValueError("unexpected workload mode")
     inventory = json.loads(Path(request["workspace"], "operator", "workload.json").read_bytes())
     tenant = request["tenant"]
@@ -61,6 +77,7 @@ def enqueue(request, slot, db, transport, key, mode):
     with db.transaction(tenant) as conn:
         row = conn.execute("SELECT envelope FROM inv.execution_deliveries WHERE command_id=%s AND phase='queued'",
                            (command["commandId"],)).fetchone()
+    verify_queued(key, row["envelope"], command["commandId"], workload, leases)
     return command["commandId"], row["envelope"]
 
 

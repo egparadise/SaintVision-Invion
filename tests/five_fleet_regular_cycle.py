@@ -116,7 +116,12 @@ class RegularCycle:
 
     def settle(self, request):
         # Each command below verifies the previous signed receipt in the real pilot or worker.
-        for identity, root in self.workers.items():
+        workers = list(self.workers.items())
+        if request.get("scenario") == "cpu-short-restart" and (request.get("extra") or {}).get("cpuStart"):
+            # Install the measured node first while its bounded workload is running.
+            first = request["nodes"]["node2"]["nodeId"]
+            workers.sort(key=lambda entry: entry[0] != first)
+        for identity, root in workers:
             installed = checked_json(self.worker, "install", "--worker-root", root,
                                      "--bundle", self.bundle / "nodes" / identity)
             receipt = self.output / "installed" / (identity + ".json")

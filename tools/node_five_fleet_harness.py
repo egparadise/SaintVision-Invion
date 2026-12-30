@@ -1008,7 +1008,7 @@ class Harness:
     def run_stage(self, stage: Stage) -> None:
         self.attempted += 1
         before_control = self.snapshot_control(stage.name, self.control_credentials())
-        continuity = getattr(self.args, "scenario", "rollout") == "cpu-continuity" and stage.name == "five-rerenew"
+        continuity = getattr(self.args, "scenario", "rollout") in ("cpu-short-restart", "cpu-continuity") and stage.name == "five-rerenew"
         extra = {"preflightCompleted": True, "cpuStart": self.cpu_start_contract()} if continuity else None
         output = self.run_external(stage.name, extra)
         nodes = validate_stage_document(output, stage)
@@ -1172,7 +1172,7 @@ class Harness:
             self.verify_bootstrap()
             if self.bootstrap_only:
                 return self.result("BOOTSTRAP_VERIFIED")
-            continuity = self.args.scenario == "cpu-continuity"
+            continuity = self.args.scenario in ("cpu-short-restart", "cpu-continuity")
             for stage in STAGES:
                 if not continuity and self.completed and stage.name != "reject-old-certificates":
                     receipt = self.run_external("assignment-closed", {"nextStage":stage.name})
@@ -1258,7 +1258,7 @@ class Harness:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--scenario", choices=("rollout","cpu-continuity"), default="rollout")
+    parser.add_argument("--scenario", choices=("rollout","cpu-short-restart","cpu-continuity"), default="rollout")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)

@@ -642,7 +642,7 @@ def test_real_tls_refuses_unexpired_foreign_client_and_detects_swap(tmp_path):
             service.shutdown()
             thread.join(5)
 
-@pytest.mark.parametrize("scenario", ["rollout", "cpu-continuity"])
+@pytest.mark.parametrize("scenario", ["rollout", "cpu-short-restart", "cpu-continuity"])
 def test_independent_public_proof_requires_its_own_completion(scenario):
     from tools import node_five_fleet_public_result as public
 
@@ -657,3 +657,4 @@ def test_independent_public_proof_requires_its_own_completion(scenario):
                      cpuBusyRefusal=dict(renewalRefusalExit=1))
     summary, _, cpu = public.export(proof, "a"*40)
     assert summary["scenario"] == cpu["scenario"] == scenario
+    assert cpu["longCpuAcceptance"] == ("PASS" if scenario == "cpu-continuity" else "INCOMPLETE")

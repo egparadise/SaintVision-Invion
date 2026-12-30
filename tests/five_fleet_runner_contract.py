@@ -94,25 +94,26 @@ def test_cpu_hook_runs_only_after_successful_preflight(tmp_path, denied, monkeyp
 
 
 def test_cpu_permit_binds_the_probe_and_only_fixture_allocations():
-    import base64
     from pathlib import Path
     from uuid import uuid4
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"services/control-plane/src"))
-    from five_fleet_cpu import make_permit
-    from inv.node_execution import DOMAIN
+    from five_fleet_workload import verify_queued
+    from inv.node_execution import seal_permit
+    from lan_execution import permit
     key = Ed25519PrivateKey.generate()
     state=dict(nodeId="nod_"+"2"*26,tenantId=str(uuid4()),epoch=str(uuid4()))
     image="sha256:"+"a"*64
-    ident,envelope=make_permit(state,image,key)
-    payload=base64.b64decode(envelope["payload"],validate=True)
-    key.public_key().verify(base64.b64decode(envelope["signature"],validate=True), DOMAIN+payload)
-    data=json.loads(payload)
-    assert data["claim"]["commandId"] == ident
-    assert data["launch"]["argv"] == ["/probe","renewal-continuity"]
-    assert data["launch"]["imageDigest"] == image
-    assert data["launch"]["timeoutSeconds"] == 30
-    assert {a["kind"] for a in data["allocations"]} == {"cpu","memory"}
+    claim, allocations = permit(state,image,"renewal-continuity")
+    envelope = seal_permit(claim, allocations, key)
+    command = claim.claim["commandId"]
+    workload = dict(command=["/probe","renewal-continuity"],imageDigest=image,timeoutSeconds=claim.launch["timeoutSeconds"])
+    leases = [entry["lease"] for entry in allocations]
+    verify_queued(key,envelope,command,workload,leases)
+    with pytest.raises(ValueError, match="queued command"):
+        verify_queued(key,envelope,command,dict(workload,command=["/probe","short-restart"]),leases)
+    with pytest.raises(ValueError, match="allocation"):
+        verify_queued(key,envelope,command,workload,leases[:1])
 
 @pytest.mark.parametrize(("failure", "expected"), [
     ("pending", 1), ("scope", 2), ("other", 2), ("none", 2),
