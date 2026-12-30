@@ -13,7 +13,7 @@ function describe(file: ResumeFileChange): string {
 function omitted(file: ResumeFileChange): string {
   return file.before?.binary || file.after?.binary
     ? '글자로 된 파일이 아니라 내용 차이를 표시하지 않습니다. 파일이 바뀐 것은 확인되었습니다.'
-    : '파일이 커서 내용 차이를 모두 표시하지 못했습니다. 파일이 바뀐 것은 확인되었습니다.';
+    : '미리보기 한도를 넘어 내용 차이를 모두 표시하지 못했습니다. 파일이 바뀐 것은 확인되었습니다.';
 }
 
 /** What the approver allows to run: the stopped files compared by the server with the frozen ones. */
