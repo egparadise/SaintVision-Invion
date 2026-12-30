@@ -7,6 +7,7 @@ import sys
 import psycopg
 
 from node_membership_approval import verify
+from node_preserved_registration import check_inventory, effective_members
 from node_transition_approval import TRUST, digest, require, secure
 
 
@@ -46,7 +47,9 @@ def run(args, renewal):
             members = [item[0] for item in conn.execute(
                 "SELECT node_id FROM inv.nodes WHERE tenant_id=%s ORDER BY node_id", (grant["tenant"],))]
             installed = sorted(node["nodeId"] for node in pilot.active_configured_nodes(state))
-            require(members == installed == grant["after"], "completed membership differs from signed handover")
+            preserved = check_inventory(conn,grant["tenant"],grant["epoch"],lock=False)
+            require(effective_members(members,preserved) == installed == grant["after"],
+                    "completed membership differs from signed handover")
             print("handed-over")
             return
     if not claim:

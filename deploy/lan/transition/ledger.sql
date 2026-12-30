@@ -74,3 +74,18 @@ CREATE TABLE sv_transition.successor_batches (
     node_evidence bytea,
     PRIMARY KEY(kind,authority_id)
 );
+
+-- Permanent preservation applies to the one named identity, even after transition closure.
+CREATE TABLE sv_transition.preserved_registrations (
+    authorization uuid PRIMARY KEY,
+    tenant uuid NOT NULL,
+    epoch uuid NOT NULL,
+    node_id text NOT NULL,
+    row_digest text NOT NULL CHECK (row_digest ~ '^[0-9a-f]{64}$'),
+    grant_digest text NOT NULL CHECK (grant_digest ~ '^[0-9a-f]{64}$'),
+    approval bytea NOT NULL,
+    signatures jsonb NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    UNIQUE(tenant, node_id)
+);
+REVOKE ALL ON sv_transition.preserved_registrations FROM PUBLIC;

@@ -79,6 +79,12 @@ def run(request):
     initial = prepare_hosted(request,binaries)
     continuity(request,home/"state")
     prepare_services(request,home,binaries)
+    from five_fleet_preservation import preserve_fixture
+    with psycopg.connect(request["database"]["dsn"]) as conn:
+        phase_sql = (ROOT/"deploy/lan/transition/preserve_registration.sql").read_text(encoding="utf-8-sig")
+        with psycopg.connect(request["database"]["dsn"], autocommit=True) as setup:
+            setup.execute(phase_sql)
+        preserve_fixture(request, conn)
     from five_fleet_backup import recovery_set
     recovery_set(request, create=True)
     tar = home/"normal.tar"

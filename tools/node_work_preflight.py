@@ -37,4 +37,11 @@ def before_regular_batch(state, nodes):
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         conn.execute("SET LOCAL statement_timeout = '5s'")
         conn.execute("SELECT set_config('inv.tenant_id',%s,true)",(state["tenantId"],))
+        if conn.execute("SELECT to_regclass('sv_transition.preserved_registrations') IS NOT NULL").fetchone()[0]:
+            from node_preserved_registration import check_inventory, effective_members
+            preserved = check_inventory(conn,state["tenantId"],state["epoch"],lock=False)
+            registered = [row[0] for row in conn.execute(
+                "SELECT node_id FROM inv.nodes WHERE tenant_id=%s ORDER BY node_id",(state["tenantId"],))]
+            if effective_members(registered,preserved) != sorted(nodes):
+                raise ValueError("live renewal cohort differs from the preserved registration inventory")
         check_pending_work(conn, state["tenantId"], nodes)

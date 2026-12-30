@@ -99,3 +99,33 @@ For later membership additions retain the live fleet database and previous
 completed batches. Pause or supersede the pending addition and reconcile its
 signed reservations and actual channel state. Rewinding the fleet to a
 pre-addition dump would also discard results produced by existing nodes.
+
+### Preserve an identified registration without admitting it
+
+All operations below require an independently confirmed origin. Keep the origin
+report and both people's approval keys outside the repository. Install each
+reviewed public key and independently checked SPKI pin in the root-owned
+approval trust directory under its verified person UUID. The requester cannot
+approve. Both people sign the same private payload under the separate
+`saintvision/node-preserved-registration/v1` purpose. Each authorization covers
+one exact tenant, epoch, offline node, absent channel, full row digest, source
+evidence digest, reason and expiry. The evidence document records the confirmed
+node, tenant, epoch and source digest. The operator checks its source record.
+
+Install `deploy/lan/transition/preserve_registration.sql` after the ledger.
+The install account needs trigger privileges on the listed relations, and the
+verifier needs tenant-scoped SELECT, row/table locks and INSERT on the preservation
+ledger. Grant no application writes to that ledger. Before the first membership
+claim run the installed `node_preserved_registration.py --state STATE --approval
+PAYLOAD --signatures SIGNATURE_MAP --identity-evidence EVIDENCE`. The signature
+map binds each verified person UUID to the hex encoding of their detached
+signature. The command takes its trust directory from the installation.
+
+The command measures, verifies and remeasures the same locked row in one
+transaction. After commit, the immutable ledger and guards continue across
+the four- and five-device batches and ordinary renewals without reusing either
+signature for another row. Approval expiry bounds the admission transaction.
+A changed identity, epoch, or proposed reactivation needs a separate reviewed
+procedure. Leave the preserved row and its guards in place on rollback. An
+unexpected additional registration, new association, missing origin evidence
+or missing second approver stops the operation.

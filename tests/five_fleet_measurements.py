@@ -59,9 +59,17 @@ def measure(request):
             "c.certificate_sha256,c.endpoint FROM inv.nodes n LEFT JOIN inv.node_channels c "
             "USING(tenant_id,node_id) WHERE n.tenant_id=%s ORDER BY n.node_id",
             (request["tenant"],)).fetchall()
+        from node_preserved_registration import check_inventory
+        preserved = check_inventory(conn,request["tenant"],request["epoch"],lock=False)
+        if preserved != [request["preservedNode"]]:
+            raise ValueError("fixture requires exactly its signed preserved registration")
     channels = {}
     evidence = {}
     for identity, node_epoch, channel_epoch, enabled, version, pin, endpoint in rows:
+        if identity in preserved:
+            if (node_epoch,channel_epoch,enabled,version,pin,endpoint) != (request["epoch"],None,None,None,None,None):
+                raise ValueError("preserved fixture unexpectedly has a channel")
+            continue
         if (node_epoch, channel_epoch, enabled) != (request["epoch"], request["epoch"], True):
             raise ValueError("channel epoch or enabled status differs")
         slot = ids[identity]

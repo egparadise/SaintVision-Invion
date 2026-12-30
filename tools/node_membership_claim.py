@@ -2,6 +2,7 @@
 from pathlib import Path
 
 from node_membership_approval import bind, claim, verify
+from node_preserved_registration import check_inventory, effective_members
 from node_transition_approval import digest, require
 
 
@@ -34,6 +35,9 @@ def claim_finalized_addition(pilot, conn, path, raw, signature, trust, *, resume
     conn.execute("LOCK TABLE inv.nodes IN SHARE ROW EXCLUSIVE MODE")
     registered = sorted(row[0] for row in conn.execute(
         "SELECT node_id FROM inv.nodes WHERE tenant_id=%s ORDER BY node_id FOR SHARE", (grant["tenant"],)))
+    preserved = check_inventory(conn,grant["tenant"],grant["epoch"])
+    require(not set(preserved).intersection(grant["after"]), "preserved identity cannot enter the fleet")
+    registered = effective_members(registered,preserved)
     local = sorted(node["nodeId"] for node in pilot.active_configured_nodes(state))
     prior = conn.execute("SELECT grant_digest,phase FROM sv_transition.membership_additions "
                          "WHERE grant_id=%s FOR UPDATE",(grant["id"],)).fetchone()

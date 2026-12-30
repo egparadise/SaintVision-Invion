@@ -14,7 +14,7 @@ BASE_FILES = ("tools/lan_pilot.py","tools/lan_pki.py","deploy/lan/peer_policy_ph
               "deploy/lan/worker_config.py","deploy/lan/worker_leaf_rotation.py",
               "deploy/lan/worker_peer_floor.py","deploy/lan/worker_plain_rotation.py")
 HELPERS = ("node_work_preflight.py", "node_batch_bridge.py","node_fleet_handover.py", "node_membership_claim.py","node_membership_approval.py",
-           "node_transition_approval.py","node_transition_closure.py")
+           "node_transition_approval.py","node_transition_closure.py","node_preserved_registration.py")
 
 
 def package(repository, output):

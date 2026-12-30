@@ -1,0 +1,67 @@
+import json
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
+
+import pytest
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+import node_preserved_registration as preservation
+
+
+@pytest.fixture
+def grant(tmp_path, monkeypatch):
+    monkeypatch.setattr(preservation, "secure", lambda path: path)
+    doc = dict(authorization=str(uuid4()), purpose=preservation.PURPOSE, tenant=str(uuid4()), epoch=str(uuid4()),
+               node="nod_"+"Z"*26, status="offline", channelAbsent=True, rowDigest="a"*64, reason="identified fixture",
+               identityEvidence="b"*64, requester=str(uuid4()), expires=(datetime.now(timezone.utc)+timedelta(hours=1)).isoformat())
+    keys = {}
+    for _ in range(2):
+        person = str(uuid4())
+        key = Ed25519PrivateKey.generate()
+        keys[person] = key
+        directory = tmp_path/"preserved-registration-approvers"/person
+        directory.mkdir(parents=True)
+        fmt = serialization.PublicFormat.SubjectPublicKeyInfo
+        directory.joinpath("approver.pub").write_bytes(key.public_key().public_bytes(serialization.Encoding.PEM,fmt))
+        directory.joinpath("approver.spki-sha256").write_text(preservation.digest(key.public_key().public_bytes(serialization.Encoding.DER,fmt)))
+    def sign():
+        raw=json.dumps(doc).encode()
+        return raw,{p:k.sign(preservation.PURPOSE.encode()+b"\0"+raw) for p,k in keys.items()}
+    return doc,sign,tmp_path
+
+
+def test_two_people_exclude_one_named_row(grant):
+    doc,sign,trust=grant
+    assert preservation.verify(*sign(),trust,doc["tenant"],doc["epoch"]) == doc
+    members=["a","b","c"]
+    assert preservation.effective_members(members,[]) == members
+    assert preservation.effective_members(members+[doc["node"]],[]) != members
+    assert preservation.effective_members(members+[doc["node"]],[doc["node"]]) == members
+    assert preservation.effective_members(members+[doc["node"],"unknown"],[doc["node"]]) != members
+
+
+def test_different_tenant_or_row_rejected(grant):
+    doc,sign,trust=grant
+    raw,sigs=sign()
+    with pytest.raises(ValueError,match="scope"):
+        preservation.verify(raw,sigs,trust,str(uuid4()),doc["epoch"])
+    doc["node"]="nod_"+"Y"*26
+    with pytest.raises(InvalidSignature):
+        preservation.verify(json.dumps(doc).encode(),sigs,trust,doc["tenant"],doc["epoch"])
+
+
+def test_one_signer_is_insufficient(grant):
+    doc,sign,trust=grant
+    raw,sigs=sign()
+    sigs.popitem()
+    with pytest.raises(ValueError,match="two detached approvals"):
+        preservation.verify(raw,sigs,trust,doc["tenant"],doc["epoch"])
+
+
+def test_requester_cannot_vote(grant):
+    doc,sign,trust=grant
+    doc["requester"]=next(iter(sign()[1]))
+    with pytest.raises(ValueError,match="independent approver"):
+        preservation.verify(*sign(),trust,doc["tenant"],doc["epoch"])
