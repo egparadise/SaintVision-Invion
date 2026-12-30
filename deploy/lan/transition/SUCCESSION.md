@@ -9,6 +9,23 @@ expire can take all devices offline. The current R3 authority change requires it
 original three rotation slots and two enrollment slots. It cannot recover an arbitrary
 surviving subset. A separately reviewed departure procedure is required before rollout.
 
+Before the first record, stop writers and establish the restricted connection window.
+On the control database, the PostgreSQL 16 installation DBA runs `VACUUM (FREEZE)`
+outside a transaction, then `CHECKPOINT`, and disconnects before baseline, dump,
+seal and insert. This uses the DBA's existing privileges to vacuum all relations
+and issue a checkpoint. Keep application grants and server autovacuum settings intact.
+The first scan coincided with page-pruning WAL in the synthetic fleet. Its source
+has not been established.
+
+On a preparation error, keep writers stopped. From a separate DBA session, commit
+`ALTER ROLE … NOLOGIN PASSWORD NULL` for the temporary login, terminate its sessions
+with `pg_terminate_backend(pid, 5000)`, and check `pg_stat_activity` again for other
+sessions in the target database. Coordinate their closure with the maintenance owner.
+Check NOLOGIN and zero sessions before restoring the saved connection permissions and
+connection limit. Reconcile a lost insert response first. If there is no first record,
+restart at preparation with a new credential, baseline and backup. A committed first
+record requires forward recovery. See [the restore guard procedure](../node-restore-guard.md).
+
 Use a reviewed verifier on the control host and on each node. Keep the existing
 operator public key installation independent of every proposal. This ledger
 schema is for a fresh, independently reviewed installation. An older installed

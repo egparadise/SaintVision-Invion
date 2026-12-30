@@ -68,9 +68,6 @@ def admit(request, initial):
             admin.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(db,ident))
             admin.execute(sql.SQL("ALTER ROLE {} LOGIN PASSWORD {} VALID UNTIL {}").format(
                 ident, sql.Literal(verifier), sql.Literal(expiry.isoformat())))
-        # Settle the freshly installed full schema before starting the guarded interval.
-        admin.execute("VACUUM (FREEZE)")
-        admin.execute("CHECKPOINT")
     env = dict(os.environ, PGHOST=details["host"], PGPORT=details.get("port","5432"), PGUSER=login,
                PGDATABASE=details["dbname"], PGPASSWORD=password)
     common = ["--guard-key", str(state/"key"), "--inventory", str(state/"relations.json"), "--generation", "1"]
@@ -84,6 +81,9 @@ def admit(request, initial):
                 safe = "first-record command failed"
             raise ValueError(safe)
     try:
+        with psycopg.connect(request["database"]["dsn"], autocommit=True) as admin:
+            admin.execute("VACUUM (FREEZE)")
+            admin.execute("CHECKPOINT")
         execute("baseline", "--output", state/"before")
         recovery_set(request, create=True, inspection=(login, reader, password))
         execute("seal", "--before", state/"before", "--output", state/"sealed", "--recovery", home/"recovery")
