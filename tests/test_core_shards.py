@@ -68,7 +68,7 @@ def test_exact_collection_join(tmp_path, mutation):
 def test_a_name_that_changes_stops_the_collection(tmp_path, value, stable):
     (tmp_path / "dist").mkdir()
     (tmp_path / "test_sample.py").write_text(
-        f"import pytest\nfrom uuid import uuid4\n@pytest.mark.parametrize('v', [{value}])\ndef test_one(v): pass\n")
+        f"import pytest\nfrom uuid import uuid4\ndef body(v): pass\ntest_one = pytest.mark.parametrize('v', [{value}])(body)\n")
     (tmp_path / "pytest.ini").write_text("[pytest]\n")
     env = {**os.environ, "PYTHONPATH": str(Path.cwd()), "PYTHONHASHSEED": "7"}
     done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "tools.core_shards", "--core-shard=0"],
