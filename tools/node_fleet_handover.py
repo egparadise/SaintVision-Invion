@@ -25,7 +25,7 @@ def run(args, renewal):
     state = pilot.load(state_dir)
     require((state["tenantId"],state["epoch"]) == (grant["tenant"],grant["epoch"]), "enrollment scope differs")
     normal = secure(Path(__file__).resolve().with_name("lan_pilot.py"))
-    require(digest(normal.read_bytes()) == "390e64eeab5f57615117095fc3dfae6b15de7d3258a25bc3f5afc90cff9ed295",
+    require(digest(normal.read_bytes()) == "0e6b482b7612d0b84bceca379259a1710a766e21444a2ffca3565d77969fdd00",
             "installed normal pilot differs")
     # Protected deployment manifest pins the separate transition adapter's entry point.
     adapter = secure(args.adapter)

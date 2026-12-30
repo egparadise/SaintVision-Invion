@@ -107,7 +107,56 @@ def verify_device_finalization(conn,state,value,manifest,files):
     return worker_leaf_rotation.verify_finalized_attestation(value,manifest,files)
 
 
-def record_renewed_devices(conn, state, bundles, finalizations):
+def verify_interrupted_retirement(conn, state, batch_raw, bundles, commits, finalizations):
+    """Verify the complete five-device disposition under the membership writer lock."""
+    from node_departure_receipt import INTERRUPTED_PURPOSE
+    from node_overlap_recovery import committed_fleet, remaining_fleet
+    from node_transition_approval import unique
+
+    tenant, epoch = state["tenantId"], state["epoch"]
+    require(len(bundles) == 5 and len(finalizations) == 4, "exactly one interrupted device required")
+    control = next(iter(bundles.values()))[2]["control-cert.pem"]
+    origin, versions = committed_fleet(batch_raw, bundles, commits, control)
+    remaining, receipt_sha = remaining_fleet(conn, tenant, epoch, origin, versions)
+    require(receipt_sha is not None and set(remaining) == set(finalizations) and len(remaining) == 4,
+            "four signed finalizations must cover every surviving device")
+    removed, = set(bundles) - set(remaining)
+    row = conn.execute("""
+        SELECT w.approval, w.receipt, c.attempt_id::text, c.grant_sha, a.grant_bytes
+        FROM sv_transition.membership_withdrawals w
+        JOIN sv_transition.overlap_withdrawal_closures c ON c.withdrawal_id=w.authorization_id
+        JOIN sv_transition.overlap_attempts a ON a.attempt_id=c.attempt_id
+        WHERE w.tenant=%s AND w.epoch=%s AND w.original_commit=%s AND w.removed_node=%s
+          AND a.tenant=w.tenant AND a.epoch=w.epoch AND a.node_id=w.removed_node
+          AND a.original_commit=w.original_commit AND a.grant_sha=c.grant_sha
+          AND a.superseded_by IS NULL AND a.archive_sha IS NULL
+        """, (tenant, epoch, origin, removed)).fetchone()
+    require(row is not None, "interrupted-attempt withdrawal closure required")
+    approval = json.loads(bytes(row[0]), object_pairs_hook=unique)
+    receipt, attempt, grant = row[1:4]
+    stop = approval.get("overlapTermination")
+    require(approval["purpose"] == INTERRUPTED_PURPOSE and receipt["receiptSha256"] == receipt_sha
+            and receipt["approvalSha256"] == digest(bytes(row[0])) and stop
+            and (stop["attemptId"], stop["grantSha256"]) == (attempt, grant)
+            and digest(bytes(row[4])) == grant, "interrupted withdrawal evidence differs")
+    isolated = conn.execute("""
+        SELECT n.status, c.enabled, c.version, c.certificate_sha256
+        FROM inv.nodes n JOIN inv.node_channels c USING (tenant_id, node_id)
+        WHERE n.tenant_id=%s AND n.node_id=%s AND n.recovery_epoch=%s AND c.recovery_epoch=n.recovery_epoch
+        FOR SHARE OF n,c
+        """, (tenant, removed, epoch)).fetchone()
+    require(isolated == ("quarantined",False,approval["channelVersion"],approval["certificate"]),
+            "withdrawn device isolation or revoked credential differs")
+    for node, archive in finalizations.items():
+        verify_device_finalization(conn, state, json.loads(archive, object_pairs_hook=unique),
+                                   bundles[node][0], bundles[node][2])
+    return dict(originalCommitSha256=origin, removedNodeId=removed, withdrawalReceiptSha256=receipt_sha,
+                withdrawalApprovalSha256=receipt["approvalSha256"], termination=stop,
+                finalized={n:digest(finalizations[n].encode("utf-8")) for n in sorted(remaining)})
+
+
+
+def record_renewed_devices(conn, state, bundles, finalizations, *, disposition=None):
     """Persist verified per-device close receipts before releasing the retirement lock."""
     table = conn.execute("SELECT to_regclass('sv_transition.closed_node_steps')").fetchone()[0]
     if table is None:
@@ -121,8 +170,16 @@ def record_renewed_devices(conn, state, bundles, finalizations):
     """, (scope,)).fetchall()
     if not rows:
         return
-    require(set(bundles) == set(finalizations) == {r[0] for r in rows},
-            "managed retirement requires the whole closed device set")
+    recorded = {r[0] for r in rows}
+    require(set(bundles) == recorded, "registered device set differs from the retired batch")
+    if disposition is not None:
+        removed = disposition["removedNodeId"]
+        require(removed in recorded and len(recorded) == 5 and set(finalizations) == recorded - {removed}
+                and disposition["finalized"] == {n:digest(s.encode("utf-8")) for n,s in finalizations.items()},
+                "interrupted retirement differs from verified device dispositions")
+        rows = [row for row in rows if row[0] != removed]
+    else:
+        require(set(finalizations) == recorded, "managed retirement requires the whole closed device set")
     for node, operation, previous in rows:
         manifest = bundles[node][1]
         version, pin = manifest["targetChannelVersion"], manifest["nextNodeCertificateSHA256"]
@@ -159,7 +216,7 @@ def main():
             "only close requires a directory of returned signed observations")
     program = secure(Path(__file__).resolve().with_name("lan_pilot.py"))
     require(digest(program.read_bytes()) ==
-            "390e64eeab5f57615117095fc3dfae6b15de7d3258a25bc3f5afc90cff9ed295",
+            "0e6b482b7612d0b84bceca379259a1710a766e21444a2ffca3565d77969fdd00",
             "installed normal renewal pilot revision differs")
     import lan_pilot as pilot
 
