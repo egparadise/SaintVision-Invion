@@ -186,7 +186,12 @@
     {
      "kind": "references",
      "path": ".github/workflows/s12-acceptance-evidence.yml",
-     "text": "python tools/collect_s12_acceptance_evidence.py"
+     "text": "--junitxml=\"$OUT_DIR/s12-acceptance-case.xml\" tests/integration/s12_acceptance_case.py"
+    },
+    {
+     "kind": "references",
+     "path": "tests/integration/s12_acceptance_case.py",
+     "text": "[sys.executable, \"tools/collect_s12_acceptance_evidence.py\""
     },
     {
      "kind": "references",
