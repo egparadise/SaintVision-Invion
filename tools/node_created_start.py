@@ -11,7 +11,7 @@ from uuid import UUID
 from node_fixed_backup import signed_document
 from node_fixed_files import read
 from node_fixed_host import inspect_target, observe
-from node_fixed_relocation import snapshot
+from node_fixed_relocation import preserved_after_start, snapshot
 from node_fixed_runtime import docker_action
 from node_signed_layout import inspect_projection
 from node_transition_approval import HEX, TRUST, digest, require, secure
@@ -84,9 +84,15 @@ def start(root, approval, signature):
                             and stat.S_IMODE(info.st_mode) == 0o700 and not any((state/"journal").iterdir()),
                             "new journal must be private and empty")
             else:
-                require(set(journal) == {"original", "preserved"} and
-                        snapshot(state, startup=True) == journal["preserved"],
-                        "predecessor identity or job files differ")
+                require(set(journal) == {"original", "preserved"}, "missing predecessor journal")
+                if target["running"] and target["status"] == "running":
+                    policy = read(binding, "peer-policy.json")
+                    floor = json.dumps({"Version": json.loads(policy)["version"], "Hash": digest(policy)},
+                                       separators=(",", ":")).encode()
+                    preserved_after_start(state, journal["preserved"], floor)
+                else:
+                    require(snapshot(state, startup=True) == journal["preserved"],
+                            "predecessor identity or job files differ")
                 if target["status"] == "created":
                     require(snapshot(state) == journal["original"], "predecessor journal or floor differs")
             require({name:digest(read(binding,name)) for name in MATERIAL}==grant["material"],

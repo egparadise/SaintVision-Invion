@@ -1,5 +1,6 @@
 """One changed input per relocation refusal; checkpoints are independently trusted."""
 import json
+import sys
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
@@ -69,3 +70,78 @@ def test_backup_authorization_cannot_rebind_inode(rebind):
     _, _, verify = rebind
     with pytest.raises(InvalidSignature):
         verify(domain=node_fixed_backup.PURPOSE)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="uses Linux descriptor-relative journal checks")
+@pytest.mark.parametrize("case", ["rename", "killed", "changed", "removed", "unrelated", "bad-bytes", "two-files"])
+def test_created_journal_publication_boundary(tmp_path, monkeypatch, case):
+    import multiprocessing
+    import os
+
+    journal = tmp_path / "journal"
+    journal.mkdir(mode=0o700)
+    floor = journal / ".peer-policy"
+    job = journal / "job.json"
+    def write(path, raw):
+        with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as out:
+            out.write(raw)
+            out.flush()
+            os.fsync(out.fileno())
+
+    write(journal / "identity.json", b"synthetic")
+    write(job, b"job")
+    write(floor, b"old")
+    owner = os.getuid()
+    expected = relocation.snapshot(tmp_path, owner, startup=True)
+    incoming = b'{"Version":2,"Hash":"synthetic"}'
+    staging = journal / ".peer-policy-123"
+    ctx = multiprocessing.get_context("fork")
+    before, release, after, finish = [ctx.Event() for _ in range(4)]
+
+    def publish():
+        write(staging, b"changed" if case == "bad-bytes" else incoming)
+        before.set()
+        if release.wait(10):
+            os.replace(staging, floor)
+            after.set()
+            finish.wait(10)
+
+    worker = ctx.Process(target=publish)
+    worker.start()
+    try:
+        assert before.wait(5)
+        if case == "killed":
+            worker.kill()
+            worker.join(5)
+        elif case == "changed":
+            job.write_bytes(b"changed")
+        elif case == "removed":
+            job.unlink()
+        elif case == "unrelated":
+            write(journal / "unexpected", b"")
+        elif case == "two-files":
+            write(journal / ".peer-policy-456", incoming)
+        real_snapshot = relocation.snapshot
+        scans = []
+        def scan(*args, **kwargs):
+            result = real_snapshot(*args, **kwargs)
+            staged = kwargs["publication"].get("seen") is not None
+            scans.append(staged)
+            if case == "rename" and staged:
+                release.set()
+                assert after.wait(5)
+            return result
+        monkeypatch.setattr(relocation, "snapshot", scan)
+        if case == "rename":
+            relocation.preserved_after_start(tmp_path, expected, incoming, owner=owner)
+            assert scans == [True, False, False]
+            assert floor.read_bytes() == incoming and job.read_bytes() == b"job"
+        else:
+            with pytest.raises(ValueError):
+                relocation.preserved_after_start(tmp_path, expected, incoming, owner=owner)
+            assert staging.exists() and floor.read_bytes() == b"old"
+    finally:
+        finish.set()
+        if worker.is_alive():
+            worker.kill()
+        worker.join(5)

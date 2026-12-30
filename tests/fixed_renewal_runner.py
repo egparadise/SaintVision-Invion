@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import sys
+from first_record_wal_diagnostics import WAL_LINE
 
 from fixed_renewal_interruptions import Scenario
 from fixed_renewal_baseline import prove
@@ -121,7 +122,7 @@ def main():
         if trace.is_file():
             import re
             for line in trace.read_text(encoding="ascii").splitlines():
-                if re.fullmatch(r"first-record attempt=[123] outcome=(?:RECORDED|REFUSED_(?:baseline|seal|insert)_[A-Z_]{1,50}) seconds=[0-9]+\.[0-9]{2}", line):
+                if WAL_LINE.fullmatch(line) or re.fullmatch(r"first-record attempt=[123] outcome=(?:RECORDED|REFUSED_(?:baseline|seal|insert)_[A-Z_]{1,50}) seconds=[0-9]+\.[0-9]{2}", line):
                     print(line, file=sys.stderr)
         raise
     finally:
