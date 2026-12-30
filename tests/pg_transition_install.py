@@ -6,6 +6,7 @@ import sys
 
 import pytest
 
+from db_integrity import suspended_triggers
 import psycopg
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -89,11 +90,15 @@ def test_restricted_install_and_restore(tmp_path):
         assert conn.execute("SELECT has_database_privilege('guard_owner',current_database(),'CREATE')").fetchone() == (False,)
     call(*installer,ok=False)
     for role in ("guard_owner","guard_runtime"):
+        with psycopg.connect(psycopg.conninfo.make_conninfo(dsn, user=role), autocommit=True) as limited:
+            for table, trigger in (("inv.containment_approvals", "bind_resume_request"),
+                                   ("sv_transition.closed_node_steps", "immutable_signed_close")):
+                with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                    with suspended_triggers(limited, table, trigger):
+                        pass
         for action in (
-            "ALTER TABLE inv.containment_approvals DISABLE TRIGGER bind_resume_request",
             "ALTER TABLE inv.containment_approvals DROP COLUMN r3_device_close",
             "ALTER FUNCTION sv_transition.guard_registration() RENAME TO fixture_changed",
-            "ALTER TABLE sv_transition.closed_node_steps DISABLE TRIGGER immutable_signed_close",
             "DROP SCHEMA sv_transition CASCADE",
         ):
             call("psql","-X","-v","ON_ERROR_STOP=1","-c",action,user=role,ok=False)

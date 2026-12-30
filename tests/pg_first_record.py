@@ -4,6 +4,8 @@ from pathlib import Path
 import sys
 from uuid import uuid4
 
+import pytest
+from db_integrity import suspended_triggers
 import psycopg
 from psycopg import sql
 
@@ -47,9 +49,11 @@ def test_target_install_preserves_existing_roles_and_limits_first_writer():
                                      "AND set_option AND NOT inherit_option AND NOT admin_option",
                                      (login,)).fetchone()==(2,)
                 setup.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(first)))
+                with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                    with suspended_triggers(setup, "public.approval", "ALL"):
+                        pass
                 for cmd in ("SELECT * FROM public.approval","DELETE FROM public.approval",
                             "UPDATE public.approval SET payload=NULL","DELETE FROM sv_transition.first_records",
-                            "ALTER TABLE public.approval DISABLE TRIGGER ALL",
                             "CREATE FUNCTION sv_transition.extra() RETURNS int LANGUAGE SQL AS 'SELECT 1'"):
                     try:
                         setup.execute(cmd)
