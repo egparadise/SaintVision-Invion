@@ -30,7 +30,7 @@ def archive(name, data):
         return out.getvalue()
 
 
-def verify_survivors(db, dsn, runtime_dsn, tenant, epoch, origin, versions, withdrawal):
+def verify_survivors(db, dsn, operator_dsn, runtime_dsn, tenant, epoch, origin, versions, withdrawal):
     from node_overlap_recovery import remaining_fleet
 
     fleet, tip = remaining_fleet(db, tenant, epoch, origin, versions)
@@ -92,6 +92,23 @@ def verify_survivors(db, dsn, runtime_dsn, tenant, epoch, origin, versions, with
                                     "WHERE tenant=%s", (tenant,)).fetchone() == (tip,)
             assert restored.execute("SELECT kill_switch FROM inv.tenant_controls WHERE tenant_id=%s",
                                     (tenant,)).fetchone() == (True,)
+        restored_login = make_conninfo(runtime_dsn, dbname=restored_db)
+        with psycopg.connect(restored_login) as app:
+            app.execute("SELECT set_config('inv.tenant_id',%s,false)", (tenant,))
+            assert app.execute("SELECT has_table_privilege(current_user,'sv_transition.membership_withdrawals','DELETE')").fetchone() == (False,)
+            with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                with app.transaction():
+                    app.execute("DELETE FROM sv_transition.membership_withdrawals WHERE tenant=%s", (tenant,))
+        # The role owns no tables but has the normal node-channel write grant.
+        operator = make_conninfo(operator_dsn, dbname=restored_db)
+        with psycopg.connect(operator) as app:
+            app.execute("SELECT set_config('inv.tenant_id',%s,false)", (tenant,))
+            with pytest.raises(psycopg.errors.CheckViolation, match="permanently withdrawn"):
+                with app.transaction():
+                    app.execute("UPDATE inv.node_channels SET enabled=true,version=version+1 WHERE tenant_id=%s AND node_id=%s",
+                                (tenant, withdrawal["removedNodeId"]))
+            assert app.execute("SELECT enabled FROM inv.node_channels WHERE node_id=%s",
+                               (withdrawal["removedNodeId"],)).fetchone() == (False,)
     reason = "two survivors" if len(fleet) == 2 else "verified restore required"
     from inv.approvals import Principal
     from inv.containment import Containment

@@ -41,7 +41,7 @@ def pending(conn, node_id=None):
         (node_id, node_id),
     ).fetchone()["n"]
     deliveries = conn.execute(
-        "SELECT count(*) AS n FROM inv.execution_deliveries WHERE phase<>'stopped' AND (%s::text IS NULL OR node_id=%s)",
+        "SELECT count(*) AS n FROM inv.execution_deliveries WHERE phase IN ('queued','uncertain') AND (%s::text IS NULL OR node_id=%s)",
         (node_id, node_id),
     ).fetchone()["n"]
     runs = conn.execute(

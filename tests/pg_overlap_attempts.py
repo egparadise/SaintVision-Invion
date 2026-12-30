@@ -26,7 +26,7 @@ from psycopg.conninfo import make_conninfo
 from psycopg import sql
 
 ADMIN = os.environ["TRANSITION_FIXTURE_DSN"]
-FULL = make_conninfo(ADMIN, dbname="overlap_full")
+FULL = ADMIN
 def runtime_dsn():
     # Only the fixture installer uses the DBA login.
     return Path(os.environ["OVERLAP_LOGIN_FILE"]).read_text()
@@ -81,38 +81,16 @@ def envelope(keys, node, scope, *, ttl=120, supersedes=None, fields=None):
 @pytest.fixture(scope="module")
 def scope():
     assert os.environ["WITHDRAWAL_DISPOSABLE"] == "1"
-    from pg_full_schema import upgrade
-    from install_transition_guards import install
-    with psycopg.connect(ADMIN,autocommit=True) as source:
-        source.execute("CREATE DATABASE overlap_full")
-        upgrade(FULL)
-        row, = source.execute("SELECT tenant::text,epoch::text,original_commit,receipt,removed_node "
-                              "FROM sv_transition.membership_withdrawals").fetchall()
-        with psycopg.connect(FULL,autocommit=True) as setup:
-            setup.execute("CREATE ROLE overlap_setup LOGIN NOINHERIT")
-            setup.execute("GRANT CREATE ON DATABASE overlap_full TO overlap_setup")
-            # Copy only disposable, signed fixture records. The transition installer
-            # sees the same pre-existing registrations that an installed CP would see.
-            tenant,epoch = row[:2]
-            setup.execute("INSERT INTO inv.tenants VALUES (%s,'synthetic')",(tenant,))
-            setup.execute("INSERT INTO inv.control_epoch VALUES (true,%s)",(epoch,))
-            for rel in ("inv.nodes","inv.node_channels"):
-                with source.cursor().copy("COPY "+rel+" TO STDOUT") as src:
-                    with setup.cursor().copy("COPY "+rel+" FROM STDIN") as dest:
-                        for chunk in src:
-                            dest.write(chunk)
-            install(setup,"overlap_setup")
-            with source.cursor().copy("COPY sv_transition.membership_withdrawals TO STDOUT") as src:
-                with setup.cursor().copy("COPY sv_transition.membership_withdrawals FROM STDIN") as dest:
-                    for chunk in src:
-                        dest.write(chunk)
-            oid = setup.execute("SELECT oid FROM pg_database WHERE datname=current_database()").fetchone()[0]
-            role = "sv_overlap_operator_" + str(oid)
-            secret = uuid4().hex
-            setup.execute(sql.SQL("ALTER ROLE {} PASSWORD {}").format(sql.Identifier(role),sql.Literal(secret)))
-            path = Path(os.environ["OVERLAP_LOGIN_FILE"])
-            with open(path,"x",opener=lambda name, flags: os.open(name,flags,0o600)) as stream:
-                stream.write(make_conninfo(FULL,user=role,password=secret))
+    with psycopg.connect(ADMIN,autocommit=True) as setup:
+        row, = setup.execute("SELECT tenant::text,epoch::text,original_commit,receipt,removed_node "
+                             "FROM sv_transition.membership_withdrawals").fetchall()
+        oid = setup.execute("SELECT oid FROM pg_database WHERE datname=current_database()").fetchone()[0]
+        role = "sv_overlap_operator_" + str(oid)
+        secret = uuid4().hex
+        setup.execute(sql.SQL("ALTER ROLE {} PASSWORD {}").format(sql.Identifier(role),sql.Literal(secret)))
+        path = Path(os.environ["OVERLAP_LOGIN_FILE"])
+        with open(path,"x",opener=lambda name, flags: os.open(name,flags,0o600)) as stream:
+            stream.write(make_conninfo(FULL,user=role,password=secret))
     with psycopg.connect(runtime_dsn()) as conn:
         assert conn.execute("""SELECT NOT rolsuper AND NOT rolbypassrls AND NOT rolinherit AND
             NOT has_table_privilege(current_user,'sv_transition.overlap_attempts','DELETE') AND
