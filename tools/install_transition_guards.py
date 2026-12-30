@@ -10,7 +10,7 @@ from psycopg import sql
 
 SQL_DIR = Path(__file__).resolve().parents[1] / "deploy/lan/transition"
 PINS = {
-    "ledger.sql": "70e32d1c24950a5119ed51dfae3a5cc024d60fe43b5ab91b44c7046967429372",
+    "ledger.sql": "af318d5a95233e7df34bc7a37a99e09382feab909980277d698fcaf262addc1d",
     "registration_guard.sql": "77899b50c234b2ccadb657f09af9ab2fd12ad850d35550998b91633f4352ea06",
     "device_resume_binding.sql": "a34d7d02f151dca4a79987caff12ec1e94209e0a49704b63e07596ffccd4bf0e",
     "preserve_registration.sql": "4e987678ffac032f7a380a3b3edc96d4908e3ca5a097f10218c1e0a3e0c14766",

@@ -150,8 +150,8 @@ def test_serving_transition(tmp_path,monkeypatch,request):
     receipts={}
     enrollments={}
     with psycopg.connect(dsn,autocommit=True) as conn:
-        for migration in sorted((ROOT/"services/control-plane/src/inv/migrations").glob("*.sql")):
-            conn.execute(migration.read_text(encoding="utf-8-sig"))
+        from pg_full_schema import upgrade
+        upgrade(dsn)
         conn.execute((ROOT/"deploy/lan/transition/ledger.sql").read_text(encoding="utf-8-sig"))
         conn.execute((ROOT/"deploy/lan/transition/registration_guard.sql").read_text(encoding="utf-8-sig"))
         conn.execute("INSERT INTO inv.tenants VALUES(%s,'fixture')",(tenant,))

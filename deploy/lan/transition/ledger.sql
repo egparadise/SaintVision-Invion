@@ -65,7 +65,7 @@ CREATE TABLE sv_transition.membership_additions (
 -- Cancelled credentials and their custody trail survive subsequent attempts.
 CREATE TABLE sv_transition.membership_cancellations (
     grant_id uuid PRIMARY KEY REFERENCES sv_transition.membership_additions,
-    authorization uuid NOT NULL UNIQUE,
+    authorization_id uuid NOT NULL UNIQUE,
     operation uuid NOT NULL,
     slot text NOT NULL,
     csr_spki text NOT NULL CHECK (csr_spki ~ '^[0-9a-f]{64}$'),
