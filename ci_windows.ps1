@@ -69,7 +69,7 @@ $values=@{ApprovedWrapperSHA256=(Hash "$b\$backend.exe");ApprovedDatabaseSHA256=
 function curl.exe { $global:LASTEXITCODE=0; '{"issuer":"https://fixture.example.invalid/realms/fixture"}' }
 function ssh.exe {
     $op=$args[-1]
-    if($op -eq $script:failure){$global:LASTEXITCODE=1;return}
+    if($op -eq $global:fixtureWitnessFailure){$global:LASTEXITCODE=1;return}
     $global:LASTEXITCODE=0
     'CUTOVER_PHASE '+@{attempt='attempting';success='published';watch='published';failure='publish_failed'}[$op]
 }
@@ -85,15 +85,15 @@ function Assert-Disabled {
 Run-Step 'StartIsolated'
 Start-Sleep -Seconds 1
 Run-Step 'Publish'
-Restart-Service $backend
-Restart-Service $gateway
+Stop-Service $gateway
+Stop-Service $backend
 Run-Step 'Guard'
-$script:failure='watch'
+$global:fixtureWitnessFailure='watch'
 try{Run-Step 'Guard';throw 'unexpected'}catch{if($_.Exception.Message -eq 'unexpected'){throw}}
 Assert-Disabled
 # New fixture generation: restore original candidate, retain previous journal as evidence.
 Move-Item $journal "$review\completed-fixture.jsonl"
-$script:failure='success'
+$global:fixtureWitnessFailure='success'
 Run-Step 'StartIsolated'
 Start-Sleep -Seconds 1
 try{Run-Step 'Publish';throw 'unexpected'}catch{if($_.Exception.Message -eq 'unexpected'){throw}}
