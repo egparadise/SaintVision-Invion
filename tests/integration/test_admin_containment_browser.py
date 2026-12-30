@@ -89,7 +89,7 @@ def ask(page, operation, node=None):
     page.get_by_test_id('containment-operation').select_option(operation)
     if node:
         page.get_by_test_id('containment-node').select_option(node)
-    with page.expect_response(lambda r: r.url.endswith('/containment-approvals')) as response:
+    with page.expect_response(lambda r: r.request.method == 'POST' and r.url.endswith('/containment-approvals')) as response:
         page.get_by_test_id('containment-propose').click()
     assert response.value.status == 201, response.value.text()
     # The previous request stays on screen until the page has drawn the new one.
@@ -103,8 +103,13 @@ def open_approval(page, approval_id):
     page.get_by_test_id('containment-lookup').click()
 
 
+def pick(page, approval_id):
+    """An approver finds the request in the server's list; nobody passes a number along."""
+    page.get_by_test_id(f'containment-open-{approval_id}').click(timeout=15_000)
+
+
 def vote(page, approval_id, decision='approve'):
-    open_approval(page, approval_id)
+    pick(page, approval_id)
     page.get_by_test_id('containment-challenge').click()
     with page.expect_response(lambda r: r.url.endswith('/decision')) as response:
         page.get_by_test_id(f'containment-{decision}').click()
@@ -135,26 +140,34 @@ def test_people_request_approve_and_execute_every_control(studio_business, tmp_p
         drain = ask(requester, 'drain', a.e.node)
         expect(requester.get_by_test_id('containment-own-request')).to_be_visible()
 
-        # The same person in a fresh login is refused by the server, in the server's words.
+        # A fresh login of the same person knows whose request it is and offers no vote,
+        # and the server refuses one that is sent anyway.
         again = sign_in('requester')
-        open_approval(again, drain)
-        with again.expect_response(lambda r: r.url.endswith('/challenge')) as refused:
-            again.get_by_test_id('containment-challenge').click()
-        assert refused.value.status == 403
-        expect(again.get_by_test_id('containment-error')).to_have_text(
-            f"[AUTH-0063 (403)] {refused.value.json()['detail']}")
-        expect(again.get_by_test_id('containment-approve')).to_have_count(0)
+        pick(again, drain)
+        expect(again.get_by_test_id('containment-requester')).to_have_text('나')
+        expect(again.get_by_test_id('containment-own-request')).to_be_visible()
+        expect(again.get_by_test_id('containment-challenge')).to_have_count(0)
+        refused = again.request.post(
+            again.url.split('/studio')[0] + f'/v1/operations/containment-approvals/{drain}/challenge',
+            data={}, headers=a.headers('requester'))
+        assert refused.status == 403 and refused.json()['code'] == 'AUTH-0063'
         again.close()
 
+        # Opening it by number still works.
         open_approval(alice, drain)
+        expect(alice.get_by_test_id('containment-requester')).to_contain_text('사용자 (')
+        expect(alice.get_by_test_id('containment-status')).to_contain_text('승인 0/2명')
         expect(alice.get_by_test_id('containment-target')).to_contain_text(a.e.node)
         expect(alice.get_by_test_id('containment-current-work')).to_contain_text('자원 점유 1건')
         expect(alice.get_by_test_id('containment-expiry')).to_contain_text('남음')
         vote(alice, drain)
         assert approval_status(a, drain) == 'pending'
         expect(alice.get_by_test_id('containment-decided')).to_be_visible()
+        expect(requester.get_by_test_id('containment-status')).to_contain_text('승인 1/2명', timeout=15_000)
+        expect(bob.get_by_test_id(f'containment-waiting-{drain}')).to_contain_text('승인 1/2명', timeout=15_000)
         vote(bob, drain)
         assert approval_status(a, drain) == 'approved' and node_status(a) == 'online'
+        expect(bob.get_by_test_id(f'containment-waiting-{drain}')).to_have_count(0, timeout=15_000)
 
         execute(requester, '/drain', 202)
         expect(requester.get_by_test_id('admin-drain-error-banner')).to_have_count(0)
@@ -221,13 +234,6 @@ def test_rejected_or_outdated_approval_cannot_be_used(studio_business, tmp_path)
         assert not posts and approval_status(a, outdated) == 'approved'
 
 
-def fill_quarantine(page, node, certificate, version):
-    page.get_by_role('button', name='노드 Drain 통제 (ADR-054)', exact=True).click()
-    page.get_by_test_id(f'request-quarantine-btn-{node}').click()
-    page.get_by_test_id('quarantine-certificate').fill(certificate)
-    page.get_by_test_id('quarantine-channel-version').fill(str(version))
-
-
 def answered_heartbeat(a):
     """A report the server counts as authenticated: written with the probe the Node answered."""
     fresh_observation(a)
@@ -262,16 +268,24 @@ def test_people_quarantine_a_node_and_release_it(studio_business, tmp_path):  # 
         expect(requester.get_by_test_id('containment-propose')).to_be_enabled()
         requester.get_by_test_id('desktop-mode-switcher').click()
         expect(requester.get_by_test_id('containment-approval-panel')).to_be_visible()
-        # Evidence that differs from the server's channel record is refused.
-        fill_quarantine(requester, a.e.node, 'a' * 64, 1)
-        expect(requester.get_by_test_id('quarantine-channel')).to_contain_text('꺼진 기록이 없습니다')
+        # The server fills the evidence in; nobody copies a fingerprint.
+        requester.get_by_role('button', name='노드 Drain 통제 (ADR-054)', exact=True).click()
+        requester.get_by_test_id(f'request-quarantine-btn-{a.e.node}').click()
+        expect(requester.get_by_test_id('quarantine-certificate')).to_have_text(certificate.fingerprint)
+        expect(requester.get_by_test_id('quarantine-channel-version')).to_have_text('1')
+        # The certificate is replaced while the page is open: the old evidence is refused, then reread.
+        certificate = issue(authority(), node_uri(node, a.e.epoch), server=True)
+        with psycopg.connect(a.e.owner) as conn:
+            provision_channel(conn, node, epoch=a.e.epoch, endpoint='https://127.0.0.1:8443',
+                              certificate_der=certificate.der, expected_version=1)
         requester.get_by_test_id('containment-propose').click()
         expect(requester.get_by_test_id('containment-error')).to_contain_text('[AUTH-0063 (409)]')
         assert node_status(a) == 'online'
         assert row(a, 'SELECT count(*) FROM inv.containment_approvals WHERE tenant_id=%s', a.e.tenant)[0] == 0
-        requester.get_by_test_id('quarantine-certificate').fill(certificate.fingerprint)
+        expect(requester.get_by_test_id('quarantine-certificate')).to_have_text(certificate.fingerprint)
+        expect(requester.get_by_test_id('quarantine-channel-version')).to_have_text('2')
         quarantine = ask(requester, 'quarantine', a.e.node)
-        open_approval(alice, quarantine)
+        pick(alice, quarantine)
         expect(alice.get_by_test_id('containment-review')).to_contain_text(certificate.fingerprint)
         vote(alice, quarantine)
         vote(bob, quarantine)
@@ -279,6 +293,10 @@ def test_people_quarantine_a_node_and_release_it(studio_business, tmp_path):  # 
         expect(requester.get_by_test_id('quarantine-receipt')).to_be_visible()
         progress(requester, 'done')
         assert node_status(a) == 'quarantined'
+        # Someone who has not opened this Node's control still sees that it is quarantined.
+        alice.get_by_role('button', name='노드 Drain 통제 (ADR-054)', exact=True).click()
+        expect(alice.get_by_test_id(f'node-control-state-{a.e.node}')).to_contain_text('격리됨', timeout=15_000)
+        alice.get_by_role('button', name='승인 요청·결정', exact=True).click()
 
         resume = ask(requester, 'resume', a.e.node)
         vote(alice, resume)

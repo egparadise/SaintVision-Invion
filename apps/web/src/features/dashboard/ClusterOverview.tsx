@@ -36,6 +36,10 @@ export const NODE_STATUS_CONFIG = {
     color: 'var(--color-status-offline)',
     label: 'RETIRED',
   },
+  quarantined: {
+    color: 'var(--color-status-offline)',
+    label: 'QUARANTINED (격리)',
+  },
   unknown: {
     color: 'var(--color-status-unknown)',
     label: 'UNKNOWN (미확인)',

@@ -336,6 +336,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
         node.status !== 'offline' &&
         node.status !== 'lost' &&
         node.status !== 'retired' &&
+        node.status !== 'quarantined' &&
         node.status !== 'unknown';
       if (node.status === 'online' || node.status === 'active' || node.status === 'draining') {
         onlineNodeCount++;
@@ -1251,6 +1252,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
                     node.status !== 'offline' &&
                     node.status !== 'lost' &&
                     node.status !== 'retired' &&
+                    node.status !== 'quarantined' &&
                     node.status !== 'unknown';
                   const hasKnownNodeAllocatable =
                     typeof node.allocatableCores === 'number' && Number.isFinite(node.allocatableCores);
@@ -1340,7 +1342,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
                                   : 'var(--color-status-offline)',
                             }}
                           >
-                            {node.status === 'lost' ? 'LOST (단절)' : node.status === 'unknown' ? 'UNKNOWN (미확인)' : node.status.toUpperCase()}
+                            {node.status === 'lost' ? 'LOST (단절)' : node.status === 'unknown' ? 'UNKNOWN (미확인)' : node.status === 'quarantined' ? 'QUARANTINED (격리)' : node.status.toUpperCase()}
                           </span>
                         </div>
                       </div>

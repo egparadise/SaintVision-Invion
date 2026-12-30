@@ -1052,6 +1052,19 @@ export interface ContainmentDecisionInput {
   nonce: string;
 }
 
+export interface ContainmentApprovalList {
+  items: Array<ContainmentApprovalView>;
+  truncated: boolean;
+}
+
+export interface OperatorQuarantineSource {
+  nodeId: NodeId;
+  mode: "quarantine-before-revoke" | "already-revoked";
+  certificate: string;
+  channelVersion: number;
+  revokedAt?: string;
+}
+
 export interface ContainmentApprovalView {
   approvalId: string;
   operation: "kill" | "clear" | "drain" | "resume" | "quarantine";
@@ -1064,6 +1077,8 @@ export interface ContainmentApprovalView {
   expiresAt: string;
   requiredApprovals: 2;
   quarantine?: OperatorQuarantineEvidence;
+  requestedBy?: string;
+  currentApprovals?: number;
 }
 
 export interface WorkspaceStartRef {
