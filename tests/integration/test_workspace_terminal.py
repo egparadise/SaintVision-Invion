@@ -190,7 +190,11 @@ def test_actual_terminal_input_replay_reconnect_and_cancel(terminal):
     attached = redeem(a, value)
     with pytest.raises(DomainError):
         redeem(a, value)
-    time.sleep(31)
+    # Like the browser, refresh the five-second attachment while the execution renews.
+    until = time.monotonic() + 31
+    while time.monotonic() < until:
+        a.terminal.frame(attached, frame())
+        time.sleep(.5)
     with a.e.db.transaction(a.e.tenant) as conn:
         assert conn.execute("SELECT acked_sequence FROM inv.execution_sessions WHERE command_id=%s",
                             (a.command["commandId"],)).fetchone()["acked_sequence"] >= 2
@@ -248,9 +252,12 @@ def test_terminal_ticket_scope_expiry_and_current_grant(terminal):
     value = ticket(a).json()
     attached = redeem(a, value)
     second = ticket(a).json()
-    with pytest.raises(DomainError) as busy:
-        redeem(a, second)
-    assert busy.value.status == 409
+    # Renewable sessions hand over to the new requester connection atomically.
+    previous, attached = attached, redeem(a, second)
+    with pytest.raises(DomainError) as superseded:
+        a.terminal.frame(previous, frame())
+    assert superseded.value.status == 403
+    a.terminal.frame(attached, frame())
     with psycopg.connect(a.e.owner) as conn:
         conn.execute(
             "UPDATE inv.project_grants SET enabled=false WHERE tenant_id=%s AND subject_id=%s",
@@ -299,7 +306,7 @@ def test_terminal_intent_survives_uncertain_dispatch_and_pins_replay(terminal, m
     a = terminal
     attached = redeem(a, ticket(a).json())
     request = frame("input", sequence=1, text="intent-once\n")
-    original = a.runtime.client.terminal_frame
+    original = a.runtime.client.long_terminal_frame
     calls = []
 
     def uncertain(channel, payload):
@@ -314,7 +321,7 @@ def test_terminal_intent_survives_uncertain_dispatch_and_pins_replay(terminal, m
             raise TimeoutError("test response lost after Node accepted input")
         return {**result, "nonce": "0" * 64}
 
-    monkeypatch.setattr(a.runtime.client, "terminal_frame", uncertain)
+    monkeypatch.setattr(a.runtime.client, "long_terminal_frame", uncertain)
     with pytest.raises((TimeoutError, DomainError)):
         a.terminal.frame(attached, request)
     assert count(a, "terminal_frame_intents") == 1
@@ -328,7 +335,7 @@ def test_terminal_intent_survives_uncertain_dispatch_and_pins_replay(terminal, m
         with pytest.raises(DomainError):
             service.frame(attached, invalid)
     assert len(calls) == 1  # Rejections occur before contacting the Node.
-    monkeypatch.setattr(a.runtime.client, "terminal_frame", original)
+    monkeypatch.setattr(a.runtime.client, "long_terminal_frame", original)
     service.frame(attached, frame())  # Reading alone is not completion evidence.
     assert count(a, "terminal_frame_audit") == 0
     service.frame(attached, request)
@@ -377,7 +384,7 @@ def test_terminal_failed_intent_transaction_never_dispatches(terminal, monkeypat
         return original_event(conn, tenant, run_id, event_type, payload)
 
     monkeypatch.setattr(module, "event", fail_event)
-    monkeypatch.setattr(a.runtime.client, "terminal_frame", lambda *args: calls.append(args))
+    monkeypatch.setattr(a.runtime.client, "long_terminal_frame", lambda *args: calls.append(args))
     with pytest.raises(RuntimeError, match="intent transaction failure"):
         a.terminal.frame(attached, frame("input", sequence=1, text="not-dispatched\n"))
     assert calls == []
