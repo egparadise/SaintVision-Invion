@@ -1,5 +1,7 @@
 """The delivery worker holds a renewal-only key and fixed limits, or stays on protocol 1."""
 
+import json
+
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
 import pytest
@@ -13,8 +15,12 @@ BASE = {"tenantId": "00000000-0000-4000-8000-000000000001", "tls": TLS}
 RENEWAL = {"keyFiles": ["a"], "policyVersions": ["p:1"], "profileVersions": ["f:1"]}
 
 
+def configured(**extra):
+    return validated_worker_configuration(json.dumps({**BASE, **extra}))
+
+
 def test_without_a_renewal_section_the_worker_has_no_renewal_authority():
-    assert renewal_authority(validated_worker_configuration(dict(BASE))) is None
+    assert renewal_authority(configured()) is None
 
 
 @pytest.mark.parametrize("extra", [
@@ -26,8 +32,8 @@ def test_without_a_renewal_section_the_worker_has_no_renewal_authority():
     {"lanes": {"control": 0}}, {"lanes": {"control": 33}}, {"lanes": {"control": True}}, {"lanes": {"other": 1}},
 ])
 def test_a_wrong_setting_stops_the_worker_instead_of_being_adjusted(extra):
-    with pytest.raises(ValueError):
-        validated_worker_configuration({**BASE, **extra})
+    with pytest.raises(ValueError, match="Exact renewal configuration|lanes out of range"):
+        configured(**extra)
 
 
 def test_the_first_key_starts_and_the_second_only_finishes(tmp_path):
@@ -38,7 +44,7 @@ def test_the_first_key_starts_and_the_second_only_finishes(tmp_path):
             Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()))
         path.chmod(0o600)
         names.append(str(path))
-    config = validated_worker_configuration({**BASE, "renewal": {**RENEWAL, "keyFiles": names}})
+    config = configured(renewal={**RENEWAL, "keyFiles": names})
     authority = renewal_authority(config)
     assert len(authority.keys) == 2 and authority.key_id == next(iter(authority.keys))
     assert "PrivateKey" not in repr(authority)
