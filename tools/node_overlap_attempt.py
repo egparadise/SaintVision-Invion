@@ -42,3 +42,12 @@ def admit(conn, raw, signature, trust, *, node, tenant, epoch, origin, tip, memb
         VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
         (key,tenant,epoch,node,origin,tip,digest(raw),raw,signature,parent))
 
+
+
+def resume_live(conn, grant, raw, signature):
+    """Reacquire the unchanged attempt without issuing another grant or extending its life."""
+    row = conn.execute("""SELECT grant_bytes,signatures,archive_sha FROM sv_transition.overlap_attempts
+        WHERE attempt_id=%s AND superseded_by IS NULL FOR UPDATE NOWAIT""",(grant["attemptId"],)).fetchone()
+    require(row and bytes(row[0]) == raw and bytes(row[1]) == signature and row[2] is None,
+            "no matching unfinished attempt")
+    check_time(grant,utc(grant["certificateNotAfter"]),datetime.now(timezone.utc))

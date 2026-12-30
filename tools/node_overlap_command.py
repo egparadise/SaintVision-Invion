@@ -15,7 +15,7 @@ from cryptography import x509
 import psycopg
 import peer_policy_phase as phase
 from node_first_release_cli import REVIEWED_PILOT, private_file, signing_key
-from node_overlap_attempt import admit, require_unfinished
+from node_overlap_attempt import admit, require_unfinished, resume_live
 from node_overlap_authorization import host_state_sha256, attempt_record_sha256, verify_votes
 from node_overlap_authorization import MAX_AGE, PURPOSE, VOTE, authorized, check_time, public_key, utc, uuid_text, verify_host
 from node_overlap_recovery import canonical, committed_fleet, remaining_fleet, recovery_window
@@ -269,11 +269,7 @@ def cp_command(args):
             conn.commit()  # A lost SSH or CP session must leave the withdrawal fence installed.
         origin2,tip2,*_ = measure(conn,cfg,node)
         require((origin2,tip2)==(origin,tip),"lineage changed")
-        record = conn.execute("""SELECT grant_bytes,signatures,archive_sha FROM sv_transition.overlap_attempts
-            WHERE attempt_id=%s AND superseded_by IS NULL FOR UPDATE NOWAIT""",(key,)).fetchone()
-        require(record and bytes(record[0])==grant_raw and bytes(record[1])==sig and record[2] is None,
-                "no matching unfinished attempt")
-        check_time(grant,utc(grant["certificateNotAfter"]),datetime.now(timezone.utc))
+        resume_live(conn,grant,grant_raw,sig)
         # Resume may encounter the exact stopped container after an interrupted restart.
         # The fixed worker validates its retained floor and local target before any start.
         result = remote(cfg,node,dict(action=args.command,grant=grant_raw.hex(),signature=sig.hex()))

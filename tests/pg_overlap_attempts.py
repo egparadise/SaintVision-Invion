@@ -16,7 +16,7 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from node_overlap_attempt import admit
+from node_overlap_attempt import admit, resume_live
 from node_overlap_authorization import PURPOSE, VOTE, attempt_record_sha256
 from node_overlap_recovery import canonical, remaining_fleet
 from node_transition_approval import digest
@@ -146,7 +146,7 @@ def test_killed_owner_and_concurrent_successor(scope):
     with tempfile.TemporaryDirectory(dir="/var/lib") as home:
         trust = Path(home)
         keys = setup_keys(trust)
-        before = envelope(keys,node,identity,ttl=3)
+        before = envelope(keys,node,identity,ttl=8)
         parent = json.loads(before[0])["attemptId"]
         public_input = dict(scope=identity,versions=versions,node=node,
                             grant=[r.hex() for r in before],trust=home)
@@ -155,15 +155,28 @@ def test_killed_owner_and_concurrent_successor(scope):
         try:
             child.stdin.write(json.dumps(public_input)+"\n")
             child.stdin.flush()
-            assert child.stdout.readline().strip() == "RECORDED"
+            signal, pid = child.stdout.readline().split()
+            assert signal == "RECORDED" and pid.isdecimal()
             child.kill()
             assert child.wait(timeout=15) != 0
         finally:
             if child.poll() is None:
                 child.kill()
                 child.wait()
+        with psycopg.connect(DSN,autocommit=True) as observer:
+            deadline = time.monotonic() + 5
+            while observer.execute("SELECT 1 FROM pg_stat_activity WHERE pid=%s",(int(pid),)).fetchone():
+                assert time.monotonic() < deadline, "killed DB session still holds admission"
+                time.sleep(0.05)
+        with psycopg.connect(DSN) as conn:
+            resume_live(conn,json.loads(before[0]),*before)
+            with pytest.raises(ValueError), conn.transaction():
+                resume_live(conn,json.loads(before[0]),before[0],b"other signature")
         expires = datetime.fromisoformat(json.loads(before[0])["expiresAt"])
         time.sleep(max(0,(expires-datetime.now(timezone.utc)).total_seconds()) + 0.05)
+        with psycopg.connect(DSN) as conn:
+            with pytest.raises(ValueError,match="expired"), conn.transaction():
+                resume_live(conn,json.loads(before[0]),*before)
         link = dict(attemptId=parent,recordSha256=attempt_record_sha256(*before),hostStateSha256=OBSERVED)
         with psycopg.connect(DSN) as conn:
             with pytest.raises(ValueError), conn.transaction():
@@ -255,6 +268,8 @@ if __name__ == "__main__" and sys.argv[1:] == ["holder"]:
         apply(conn,[bytes.fromhex(x) for x in args["grant"]],Path(args["trust"]),
               args["scope"],args["versions"],args["node"])
         conn.commit()
-        print("RECORDED",flush=True)
+        raw,sig = [bytes.fromhex(x) for x in args["grant"]]
+        resume_live(conn,json.loads(raw),raw,sig)
+        print("RECORDED",conn.info.backend_pid,flush=True)
         sys.stdin.readline()
 
