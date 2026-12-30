@@ -117,26 +117,43 @@ def run(request):
             raise ValueError("unknown cohort")
         spec = closed_window(request)
         check_ready(request, cohort)
-        from five_fleet_containment import change_gate
-        change_gate(request["database"]["dsn"],request["tenant"],request["epoch"],"clear")
+        from five_fleet_workload_setup import provision
+        from five_fleet_workload import database
+        from five_fleet_containment import vote_gate
+        provision(request)
+        db = database(request)
+        vote_gate(db, request["tenant"], "clear")
         container_id = spec["writers"][name][0]
         subprocess.run(["docker", "start", "-a", container_id], check=True, stdout=subprocess.DEVNULL,
                        stderr=subprocess.DEVNULL, timeout=30)
-        with psycopg.connect(request["database"]["dsn"]) as conn:
-            count = conn.execute("SELECT count(*) FROM public.fixture_writer_sample WHERE login=%s",
-                                 (spec["logins"][0],)).fetchone()[0]
+        with db.transaction(request["tenant"]) as conn:
+            count = conn.execute("SELECT count(*) AS total FROM public.fixture_writer_sample WHERE login=%s",
+                                 (spec["logins"][0],)).fetchone()["total"]
             if count != 2:
                 raise ValueError("writer did not perform exactly one newly admitted transaction")
         return {"status":"OPEN","cohort":cohort}
     if action != "assignment-job":
         raise ValueError("unknown assignment action")
     slot = request["extra"]["nodeSlot"]
-    from five_fleet_busy import run as busy
-    start = busy(request, "cpu-busy-start")
-    result = busy(request, "cpu-busy-resolve")
-    if result["jobId"] != start["jobId"]:
-        raise ValueError("assignment receipt differs")
-    return {**result, "nodeSlot":slot}
+    from five_fleet_cpu import client, docker, fixture_signer, verify_profile
+    from five_fleet_workload import database, deliver, enqueue, observe, require_completed
+    from lan_execution import verify_result
+    node = request["nodes"][slot]
+    profile = request["execution"]
+    argv = json.loads(docker("inspect","--format","{{json .Config.Cmd}}",node["container"]))
+    verify_profile(profile, request, argv, docker("image","inspect","--format","{{.Id}}",profile["imageDigest"]))
+    signer = fixture_signer(root/"policy-signing"/"cpu-policy-key.pem", node)
+    transport = client(root)
+    command, envelope = enqueue(request, slot, database(request), transport, signer, "output")
+    if deliver(request, command, transport) != "stopped":
+        raise ValueError("post-opening execution did not stop with a recorded receipt")
+    result = verify_result(request, envelope, observe(request, slot, envelope, transport))
+    receipt = result["receipt"]
+    if (receipt["exitCode"], result["stdout"], result["stderr"]) != (0,"actual-node-output\n","actual-node-stderr\n"):
+        raise ValueError("post-opening probe output differs")
+    require_completed(request, command, receipt)
+    return {"status":"PASS", "jobId":command, "nodeSlot":slot}
+
 
 
 if __name__ == "__main__":

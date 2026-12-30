@@ -1,5 +1,4 @@
 """Run the fixed synthetic CPU probe once and collect actual Docker and node receipts."""
-from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -13,12 +12,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"services/control-plane/src"))
 sys.path.insert(0,str(ROOT/"tools"))
 from cryptography.hazmat.primitives import serialization
-from inv.approvals import digest
-from inv.node_execution import seal_permit
 from inv.node_transport import NodeTLSClient
-from inv.tooling import ClaimResult
-from lan_execution import permit, verify_result
-from five_fleet_measurements import measure
+from lan_execution import verify_result
+from five_fleet_workload import database, deliver, enqueue, observe, require_completed
 from five_fleet_regular_cycle import publish_json
 
 
@@ -56,22 +52,11 @@ def client(root):
                          key_file=folder/"key.pem",timeout=35)
 
 
-def make_permit(state, image, key):
-    admitted,allocations=permit(state,image,"renewal-continuity")
-    launch=dict(admitted.launch,timeoutSeconds=30)
-    end=(datetime.now(timezone.utc)+timedelta(seconds=50)).isoformat()
-    claim=dict(admitted.claim,planDigest=digest(launch),notAfter=end)
-    for item in allocations:
-        item["lease"]["expiresAt"]=end
-    return claim["commandId"],seal_permit(ClaimResult(True,claim,launch),allocations,key)
-
-
 def execute_once(request, root):
-    run,_=scoped(request,root)
-    channel=measure(run)[0]["node2"]
-    envelope=json.loads((root/"cpu"/"permit.json").read_bytes())
-    result=client(root).exchange(channel,envelope)
-    publish_json(root/"cpu"/"first-result.json",result)
+    run, _ = scoped(request, root)
+    command = json.loads((root/"cpu"/"command.json").read_bytes())
+    outcome = deliver(run, command, client(root))
+    publish_json(root/"cpu"/"delivery.json", {"outcome": outcome})
 
 
 def verify_profile(request, run, argv, image_id):
@@ -122,8 +107,8 @@ def start(request,root):
     argv=json.loads(docker("inspect","--format","{{json .Config.Cmd}}",node["container"]))
     image = run["execution"]["imageDigest"]
     verify_profile(request, run, argv, docker("image", "inspect", "--format", "{{.Id}}", image))
-    state=dict(tenantId=run["tenant"],epoch=run["epoch"],nodeId=node["nodeId"])
-    job,envelope=make_permit(state,image,key)
+    job,envelope=enqueue(run,"node2",database(run),client(root),key,"renewal-continuity")
+    publish_json(root/"cpu"/"command.json",job)
     publish_json(root/"cpu"/"permit.json",envelope)
     since=int(time.time())-1
     subprocess.Popen([sys.executable,str(Path(__file__).resolve()),"transmit-once"],stdin=subprocess.DEVNULL,
@@ -161,11 +146,10 @@ def verify(request,root):
     if (extra["jobId"],extra["restartContainer"],extra["nodeSlot"],extra["preflightCompleted"],
         extra["renewalCompleted"])!=(job,node["container"],"node2",True,True):
         raise ValueError("CPU verification scope differs")
-    channel=measure(run)[0]["node2"]
     envelope=json.loads((root/"cpu"/"permit.json").read_bytes())
     receiver=client(root)
-    first=receiver.exchange(channel,envelope,observation_only=True)
-    second=receiver.exchange(channel,envelope,observation_only=True)
+    first=observe(run,"node2",envelope,receiver)
+    second=observe(run,"node2",envelope,receiver)
     if first["receipt"]!=second["receipt"]:
         raise ValueError("observing the same CPU command did not return one durable receipt")
     state=dict(tenantId=run["tenant"],epoch=run["epoch"],nodeId=node["nodeId"])
@@ -174,6 +158,7 @@ def verify(request,root):
     if (receipt["containerId"],receipt["exitCode"],outcome["stdout"],outcome["stderr"])!=(
             cid,0,"renewal-continuity-complete\n",""):
         raise ValueError("CPU result lost, interrupted or changed during ordinary rotation")
+    require_completed(run, job, receipt)
     if docker("inspect","--format","{{.Id}}",node["container"])!=ledger["node"]:
         raise ValueError("unexpected replacement of CPU node during ordinary rotation")
     job_events=events(ledger["since"],"type=container","label=ai.saintvision.command="+job)

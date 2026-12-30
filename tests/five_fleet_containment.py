@@ -25,16 +25,22 @@ def change_gate(dsn, tenant, epoch, action):
                     setup.execute("INSERT INTO inv.operator_grants(tenant_id,subject_id,person_id,"
                                   "can_contain,can_resume,can_approve) VALUES(%s,%s,%s,%s,%s,%s)",
                                   (tenant,person.subject_id,uuid4(),index==0,index==0,index>0))
-            version = setup.execute("SELECT version FROM inv.tenant_controls WHERE tenant_id=%s",(tenant,)).fetchone()[0]
             db = Database(make_conninfo(dsn,user=login,password=password),recovery_epoch=epoch)
-            approvals = ControlApprovals(db)
-            body = dict(expectedVersion=version, reasonCode="maintenance")
-            approval = approvals.propose(people[0], dict(body,operation=action,nodeId=None), str(uuid4()))["approvalId"]
-            for voter, expected in zip(people[1:], ("pending","approved"), strict=True):
-                challenge = approvals.challenge(voter,approval)
-                assert approvals.decide(voter,approval,dict(challenge,decision="approve"),str(uuid4()))["status"] == expected
-            result = Containment(db).change(people[0],action,dict(body,approvalId=approval),str(uuid4()))
-            assert result["control"]["killSwitchActive"] is (action=="kill")
-            return result["requestId"]
+            return vote_gate(db, tenant, action)
         finally:
             setup.execute(sql.SQL("DROP ROLE {}").format(role))
+
+
+def vote_gate(db, tenant, action):
+    people = [Principal(tenant, "fixture-gate-" + part) for part in ("requester","one","two")]
+    with db.transaction(tenant) as conn:
+        version = conn.execute("SELECT version FROM inv.tenant_controls WHERE tenant_id=%s",(tenant,)).fetchone()["version"]
+    approvals = ControlApprovals(db)
+    body = dict(expectedVersion=version, reasonCode="maintenance")
+    approval = approvals.propose(people[0], dict(body,operation=action,nodeId=None), str(uuid4()))["approvalId"]
+    for voter, expected in zip(people[1:], ("pending","approved"), strict=True):
+        challenge = approvals.challenge(voter,approval)
+        assert approvals.decide(voter,approval,dict(challenge,decision="approve"),str(uuid4()))["status"] == expected
+    result = Containment(db).change(people[0],action,dict(body,approvalId=approval),str(uuid4()))
+    assert result["control"]["killSwitchActive"] is (action=="kill")
+    return result["requestId"]
