@@ -44,7 +44,7 @@ def inspect_target(root, trust=TRUST):
                       epoch=binding["epoch"], generation=binding["generation"], container=entry, socket_gid=gid)
     require(layout["configSource"] == str(config) and layout["stateSource"] == str(state),
             "signed mount sources differ from the host binding")
-    verify_credential_directory(layout)
+    verify_credential_directory(layout, entry["Config"]["Cmd"])
     return binding, entry
 
 
