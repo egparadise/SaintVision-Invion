@@ -126,13 +126,14 @@ def credential_archive(root):
 from contextlib import contextmanager
 
 @contextmanager
-def exclusive(path):
+def exclusive(path, *, existing_only=False):
     """Use a crash-released lock without taking over a legacy writer's intent."""
     import fcntl
     import stat
     require(not os.path.lexists(path),"unreconciled predecessor node lock")
     lock=path.with_name(path.name+".v4")
-    fd=os.open(lock,os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW|os.O_CLOEXEC,0o600)
+    access = os.O_RDONLY if existing_only else os.O_RDWR | os.O_CREAT
+    fd=os.open(lock,access | os.O_NOFOLLOW | os.O_CLOEXEC,0o600)
     try:
         info=os.fstat(fd)
         require(stat.S_ISREG(info.st_mode) and info.st_uid==os.geteuid() and info.st_nlink==1

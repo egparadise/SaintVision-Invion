@@ -54,6 +54,11 @@ def package(repository, output):
                                 b'        child.add_argument("--first-batch-manifest",type=Path)\n'
                                 b'    resume_parser.add_argument("--first-release", type=Path)\n'
                                 b'    resume_parser.add_argument("--first-release-signature", type=Path)\n' 
+                                b'    check = commands.add_parser("inspect-recovery-settlement")\n'
+                                b'    check.add_argument("--worker-root", required=True, type=Path)\n'
+                                b'    check.add_argument("--bundle", required=True, type=Path)\n'
+                                b'    for name in ("attempt-id", "grant-sha256", "nonce"):\n'
+                                b'        check.add_argument("--" + name, required=True)\n'
                                 + parser_marker)
 
             marker = b'        if args.command == "runtime-preflight":'
@@ -62,6 +67,8 @@ def package(repository, output):
             blob = blob.replace(marker, b'        import node_fixed_host\n'
                                 b'        if getattr(args, "worker_root", None) and node_fixed_host.marked(args.worker_root):\n'
                                 b'            result = node_fixed_host.dispatch(args)\n'
+                                b'        elif args.command == "inspect-recovery-settlement":\n'
+                                b'            raise ValueError("signed fixed recovery target required")\n'
                                 b'        elif args.command == "runtime-preflight":')
         contents[name] = build(blob) if name == "tools/lan_pilot.py" else blob
     for name in HELPERS:
