@@ -182,10 +182,12 @@ def test_object_store_locator_revision_is_irreversible_and_the_chain_has_one_hea
     withdrawal = next(r for r in revisions if r.revision == "0074_device_withdrawal")
     assert withdrawal.down_revision == "0073_failure_evidence"
     assert head.down_revision == revisions[-2].revision
+    assert head.revision == "0075_long_running_executions"
+    assert head.down_revision == "0074_device_withdrawal"
 
 
 def test_definer_policy_tracks_object_store_locator_head_without_catalog_drift():
     policy = json.loads(
         (ROOT / "tools/definer-policy.json").read_text(encoding="utf-8")
     )
-    assert policy["revision"] == chain()[-1].revision == "0074_device_withdrawal"
+    assert policy["revision"] == chain()[-1].revision == "0075_long_running_executions"

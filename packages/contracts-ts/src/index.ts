@@ -1105,7 +1105,46 @@ export interface ResultStopReceipt {
   finishedAt: Timestamp;
 }
 
+export interface LongRunGateNode {
+  nodeId: NodeId;
+  active: number;
+}
+
+export interface LongRunGateView {
+  closed: boolean;
+  version: number;
+  confirmed: (number | null);
+  active: number;
+  lostContact: number;
+  latestTotalNotAfter: (Timestamp | null);
+  nodes: Array<LongRunGateNode>;
+  observedAt: Timestamp;
+}
+
+export interface ExecutionNodeLimits {
+  nodeId: NodeId;
+  maxTimeoutSeconds: number;
+  renewable: boolean;
+}
+
+export interface ExecutionLimitsView {
+  projectId: ProjectId;
+  longRunsClosed: boolean;
+  nodes: Array<ExecutionNodeLimits>;
+  observedAt: Timestamp;
+}
+
+export interface RunLongExecution {
+  instanceId: string;
+  connectionState: "starting" | "connected" | "lost" | "ended";
+  lastConfirmedAt: (Timestamp | null);
+  totalNotAfter: (Timestamp | null);
+  observedAt: Timestamp;
+  stopCause: ("exited" | "total_limit" | "renewal_expired" | "cancelled" | "peer_revoked" | "recovered" | "not_started" | "unknown" | null);
+}
+
 export interface RunResultView {
+  longRun?: RunLongExecution;
   source: "execution-kernel";
   runId: RunId;
   projectId: ProjectId;
@@ -1596,4 +1635,161 @@ export interface ProjectNodeCertificateObservationResponse {
   complete: boolean;
   items: Array<NodeCertificateObservation>;
   trust: NodeCertificateTrustSummary;
+}
+
+export interface NodeStartPermitV2 {
+  protocol: 2;
+  claim: ExecutionClaim;
+  launch: SandboxLaunchSpec;
+  allocations: Array<NodeAllocation>;
+  instanceId: string;
+  leaseWindowSeconds: number;
+  issuedAt: Timestamp;
+}
+
+export interface SignedNodeStartPermitV2 {
+  payload: string;
+  signature: string;
+}
+
+export interface ExecutionRenewal {
+  tenantId: TenantId;
+  nodeId: NodeId;
+  recoveryEpoch: string;
+  runId: RunId;
+  commandId: CommandId;
+  claimId: ClaimId;
+  instanceId: string;
+  permitDigest: string;
+  sequence: number;
+  issuedAt: Timestamp;
+  notAfter: Timestamp;
+  totalNotAfter: Timestamp;
+}
+
+export interface SignedExecutionRenewal {
+  keyId: string;
+  payload: string;
+  signature: string;
+}
+
+export interface ExecutionRef {
+  commandId: CommandId;
+  claimId: ClaimId;
+  instanceId: string;
+}
+
+export interface NodeStartRequestV2 {
+  permit: SignedNodeStartPermitV2;
+  renewal: SignedExecutionRenewal;
+}
+
+export interface NodeRenewRequestV2 {
+  items: Array<SignedExecutionRenewal>;
+}
+
+export interface NodeStatusRequestV2 {
+  items: Array<ExecutionRef>;
+}
+
+export interface NodeCancelRequestV2 {
+  permit: SignedNodeStartPermitV2;
+}
+
+export interface NodeExecutionStatusV2 {
+  commandId: CommandId;
+  claimId: ClaimId;
+  instanceId: string;
+  state: "unknown" | "accepted" | "running" | "stopping" | "unconfirmed" | "stopped";
+  containerId: (string | null);
+  acceptedSequence: number;
+  notAfter: (Timestamp | null);
+  observedAt: Timestamp;
+}
+
+export interface NodeStatusResultV2 {
+  items: Array<NodeExecutionStatusV2>;
+}
+
+export interface RenewalAck {
+  commandId: CommandId;
+  instanceId: string;
+  sequence: number;
+  result: "accepted" | "duplicate" | "stale" | "rejected" | "terminal" | "unavailable";
+  state: "unknown" | "accepted" | "running" | "stopping" | "unconfirmed" | "stopped";
+  notAfter: (Timestamp | null);
+}
+
+export interface NodeRenewResultV2 {
+  items: Array<RenewalAck>;
+}
+
+export interface NodeStopReportV2 {
+  receipt: NodeStopReceipt;
+  instanceId: string;
+  stopCause: "exited" | "total_limit" | "renewal_expired" | "cancelled" | "peer_revoked" | "recovered" | "not_started" | "unknown";
+}
+
+export interface NodeExecutionLimitsV2 {
+  maxConcurrent: number;
+  maxCpuMillisPerExecution: number;
+  totalCpuMillis: number;
+  maxMemoryBytesPerExecution: number;
+  totalMemoryBytes: number;
+  maxWallSeconds: number;
+  maxLeaseWindowSeconds: number;
+}
+
+export interface NodeExecutionLoadV2 {
+  executions: number;
+  cpuMillis: number;
+  memoryBytes: number;
+}
+
+export interface NodeRenewalKeyV2 {
+  keyId: string;
+  state: "active" | "retiring";
+}
+
+export interface NodeCapabilitiesV2 {
+  nonce: string;
+  tenantId: TenantId;
+  nodeId: NodeId;
+  recoveryEpoch: string;
+  profileVersion: string;
+  observedAt: Timestamp;
+  protocols: Array<number>;
+  renewalKeys: Array<NodeRenewalKeyV2>;
+  limits: NodeExecutionLimitsV2;
+  active: NodeExecutionLoadV2;
+}
+
+export interface NodeTerminalInputV2 {
+  permit: SignedNodeStartPermitV2;
+  frame: TerminalFrameInput;
+}
+
+export interface SupervisorControlRequestV2 {
+  nonce: string;
+  operation: "renew" | "status";
+  renewal: (SignedExecutionRenewal | null);
+}
+
+export interface SupervisorControlResultV2 {
+  nonce: string;
+  instanceId: string;
+  sequence: number;
+  notAfter: (Timestamp | null);
+  state: "running" | "terminal";
+  result: "ok" | "accepted" | "duplicate" | "stale" | "rejected" | "terminal";
+}
+
+export interface SupervisorExitV2 {
+  version: 2;
+  commandId: CommandId;
+  instanceId: string;
+  sequence: number;
+  notAfter: (Timestamp | null);
+  cause: "exited" | "total_limit" | "renewal_expired" | "cancelled" | "supervisor_error";
+  childExitCode: (number | null);
 }

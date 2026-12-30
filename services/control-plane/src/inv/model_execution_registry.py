@@ -36,3 +36,27 @@ def frozen_registry(conn, database, principal, binding, raw, workspace_id):
     if current is None or encoded != canonical(current):
         rejected()
     return current
+
+
+def still_released(conn, database, tenant, project, raw, workspace_id):
+    """For work that already started: raise once the registry withdrew the model.
+
+    Its bytes were frozen at the start, so a moved location or an ended retention pin is no
+    withdrawal.  False means only that this process is not configured to allow the model.
+    """
+    encoded = decode_snapshot(raw, workspace_id)[1].get(REGISTRY_FILE)
+    if encoded is None:
+        return True  # It started without registry approval; there is none to withdraw.
+    saved = json.loads(encoded)
+    registry = conn.execute(
+        "SELECT * FROM public.model_registry_snapshot(%s,%s,%s)",
+        (tenant, project, saved["registryVersionId"]),
+    ).fetchone()
+    if (
+        not registry
+        or registry["stage"] != "released"
+        or registry["content_hash"] != saved["contentHash"]
+    ):
+        rejected()
+    policy = getattr(database, "registry_binding_policy", None)
+    return policy is not None and (saved["licensePolicy"], saved["classification"]) in policy.allowed

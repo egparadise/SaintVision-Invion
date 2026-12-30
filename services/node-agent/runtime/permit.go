@@ -55,6 +55,9 @@ func Verify(envelope []byte, config Config) (Permit, error) {
 	if err := json.Unmarshal(raw, &permit.Data); err != nil {
 		return permit, errors.New("NODE-0003: invalid typed payload")
 	}
+	return validatePlan(permit, config, raw)
+}
+func validatePlan(permit Permit, config Config, raw []byte) (Permit, error) {
 	var fields map[string]json.RawMessage
 	_ = json.Unmarshal(raw, &fields)
 	planHash := sha256.Sum256(fields["launch"])

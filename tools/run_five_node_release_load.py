@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -22,6 +23,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from tools import placement_benchmark
+from tools.long_run_load import reconnect_matches
 
 
 MANIFEST_SCHEMA = "five-node-release-load-manifest:1"
@@ -30,6 +32,7 @@ REGISTRATION_SCHEMA = "release-slo-registration:2"
 OBSERVATIONS_SCHEMA = "release-slo-observations:2"
 GATEWAY_SCHEMA = "portal-gateway-access:1"
 RESULT_SCHEMA = "five-node-release-load-result:1"
+LONG_RUN_RESULT_SCHEMA = "long-run-lifecycle-result:1"
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 DEVICE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
 REQUIRED_VIEWS = ("slo_runs", "slo_run_events", "slo_executions", "slo_cancellations")
@@ -101,6 +104,14 @@ class LoadAdapter(Protocol):
     def export_collector_input(self, window_kind: str) -> dict[str, Any]: ...
 
     def cleanup(self) -> dict[str, Any]: ...
+
+    def long_run_start(self, launch: dict[str, Any]) -> dict[str, Any]: ...
+
+    def long_run_status(self, reference: dict[str, Any]) -> dict[str, Any]: ...
+
+    def long_run_reconnect(self, reference: dict[str, Any]) -> dict[str, Any]: ...
+
+    def long_run_result(self, reference: dict[str, Any]) -> dict[str, Any]: ...
 
 
 def _require(condition: Any, message: str) -> None:
@@ -302,6 +313,83 @@ def _unmeasured(topology: Topology, reason: str, **extra: Any) -> dict[str, Any]
 def plan(value: dict[str, Any]) -> dict[str, Any]:
     _, topology = validate_manifest(value)
     return _unmeasured(topology, "PLAN_ONLY", planStatus="READY" if topology.ready else "BLOCKED")
+
+
+def _long_execution(value: Any, name: str) -> dict[str, Any]:
+    value = _object(value, name)
+    for key in ("runId", "commandId", "claimId", "instanceId", "startedAt"):
+        _require(isinstance(value.get(key), str) and value[key].strip(), f"{name} {key} is required")
+    _require(value.get("state") in {"accepted", "running"}, f"{name} is not active")
+    return value
+
+
+def long_run_lifecycle(adapter: LoadAdapter | None, launch: dict[str, Any], *,
+                       disconnect_scope: str = "user-control-plane",
+                       disconnected_at: float | None = None,
+                       reconnected_at: float | None = None) -> dict[str, Any]:
+    base = {
+        "schemaVersion": LONG_RUN_RESULT_SCHEMA, "dataClass": "synthetic",
+        "fiveNodeLoadTest": False, "operationalAcceptance": False,
+        "duplicateExecutionCount": 0,
+    }
+    if disconnect_scope != "user-control-plane":
+        return {**base, "status": "UNMEASURED", "reason": "RECONNECT_NOT_VALID_FOR_NODE_DISCONNECT",
+                "reconnectCounted": False}
+    if adapter is None:
+        return {**base, "status": "UNMEASURED", "reason": "LONG_RUN_ADAPTER_UNAVAILABLE",
+                "reconnectCounted": False}
+    if any(type(value) not in {int, float} or not math.isfinite(value) or value < 0
+           for value in (disconnected_at, reconnected_at)) or reconnected_at < disconnected_at:
+        return {**base, "status": "UNMEASURED", "reason": "USER_RECONNECT_TIMING_REQUIRED",
+                "reconnectCounted": False}
+    reconnect_seconds = reconnected_at - disconnected_at
+    try:
+        launch = _object(launch, "long-run launch")
+        _require(launch.get("dataClass") == "synthetic", "long-run launch must be synthetic")
+        started = _long_execution(adapter.long_run_start(launch), "started execution")
+        reference = {key: started[key] for key in ("runId", "commandId", "claimId", "instanceId")}
+        before = _long_execution(adapter.long_run_status(reference), "status before reconnect")
+        for key, value in reference.items():
+            _require(before[key] == value, "status identity differs from start")
+        after = _object(adapter.long_run_reconnect(reference), "reconnected execution")
+        for key in ("runId", "commandId", "claimId", "instanceId", "startedAt"):
+            _require(isinstance(after.get(key), str) and after[key].strip(), f"reconnected execution {key} is required")
+        if any(after[key] != before[key] for key in ("runId", "commandId", "claimId", "instanceId", "startedAt")):
+            return {**base, "status": "BELOW_TARGET", "reason": "RECONNECT_CHANGED_EXECUTION_IDENTITY",
+                    "reconnectCounted": False, "duplicateExecutionCount": 1,
+                    "reconnectSeconds": reconnect_seconds}
+        if after.get("state") in {"succeeded", "failed", "cancelled", "stopped"}:
+            return {**base, "status": "UNMEASURED", "reason": "EXECUTION_ENDED_BEFORE_RECONNECT",
+                    "reconnectCounted": False, "resultState": after["state"],
+                    "reconnectSeconds": reconnect_seconds}
+        _long_execution(after, "reconnected execution")
+        if after.get("connectionState") == "lost":
+            return {**base, "status": "BELOW_TARGET", "reason": "LONG_RUN_CONNECTION_LOST",
+                    "reconnectCounted": False, "reconnectSeconds": reconnect_seconds}
+        if not reconnect_matches(before, after):
+            attempts = after.get("attemptCount")
+            return {**base, "status": "BELOW_TARGET", "reason": "RECONNECT_ATTEMPT_COUNT_DIFFERS",
+                    "reconnectCounted": False,
+                    "duplicateExecutionCount": max(0, attempts - 1) if type(attempts) is int else 0,
+                    "reconnectSeconds": reconnect_seconds}
+        if reconnect_seconds > 60:
+            return {**base, "status": "BELOW_TARGET", "reason": "USER_RECONNECT_LIMIT_EXCEEDED",
+                    "reconnectCounted": False, "reconnectSeconds": reconnect_seconds}
+        result = _object(adapter.long_run_result(reference), "long-run result")
+        _require(result.get("runId") == reference["runId"], "result runId differs")
+        _require(type(result.get("attemptCount")) is int and result["attemptCount"] >= 0,
+                 "result attemptCount differs")
+        if result.get("state") != "succeeded" or result["attemptCount"] != 1:
+            return {**base, "status": "BELOW_TARGET", "reason": "LONG_RUN_RESULT_INCOMPLETE_OR_DUPLICATED",
+                    "reconnectCounted": True, "duplicateExecutionCount": max(0, result["attemptCount"] - 1),
+                    "resultState": result.get("state"), "reconnectSeconds": reconnect_seconds}
+        return {**base, "status": "MEETS_TARGET", "reason": "SYNTHETIC_LONG_RUN_LIFECYCLE_COMPLETE",
+                "reconnectCounted": True, "resultState": result["state"],
+                "reconnectSeconds": reconnect_seconds, "execution": reference}
+    except (ManifestError, AttributeError, KeyError, TypeError) as error:
+        return {**base, "status": "UNMEASURED", "reason": "LONG_RUN_LIFECYCLE_INCOMPLETE",
+                "failureClass": type(error).__name__, "reconnectCounted": False,
+                "reconnectSeconds": reconnect_seconds}
 
 
 def _validate_adapter_contract(contract: dict[str, Any]) -> None:

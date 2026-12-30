@@ -197,7 +197,7 @@ def _run_process_once(monkeypatch, *, enabled):
     monkeypatch.setattr(worker_module, "strict_object", lambda value: value)
     monkeypatch.setattr(worker_module, "trusted_file", lambda _path: config)
     monkeypatch.setattr(worker_module, "NodeTLSClient", lambda **_kwargs: object())
-    monkeypatch.setattr(worker_module, "NodeDelivery", lambda *_args: object())
+    monkeypatch.setattr(worker_module, "NodeDelivery", lambda *_args, **_kwargs: object())
     monkeypatch.setattr(worker_module, "_output_provider", lambda _config: object())
     monkeypatch.setattr(worker_module, "DeliveryWorker", lambda *_args, **_kwargs: Delivery())
     monkeypatch.setattr("sys.argv", ["worker", "--once"])

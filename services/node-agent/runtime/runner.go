@@ -20,6 +20,7 @@ type Result struct {
 	CleanupPending bool                       `json:"cleanupPending"`
 }
 type Runner struct {
+	long            *longRuntime
 	config          Config
 	journal         *Journal
 	engine          Engine
@@ -96,7 +97,21 @@ func (r *Runner) Execute(ctx context.Context, envelope []byte) (Result, error) {
 	if err = ctx.Err(); err != nil {
 		return Result{}, errors.New("NODE-0016: caller cancelled before start")
 	}
+	if r.long != nil {
+		l := r.long
+		l.mu.Lock()
+		plan := permit.Data.Launch
+		if l.entries[permit.Data.Claim.CommandId] != nil || l.active.Executions >= l.settings.MaxConcurrent || l.active.CpuMillis+plan.CpuMillis > l.settings.TotalCpuMillis || l.active.MemoryBytes+plan.MemoryBytes > l.settings.TotalMemoryBytes {
+			l.mu.Unlock()
+			return Result{}, errors.New("execution capacity unavailable")
+		}
+		l.account(contracts.NodeStartPermitV2{Launch: plan}, 1)
+		defer func() { l.mu.Lock(); l.account(contracts.NodeStartPermitV2{Launch: plan}, -1); l.mu.Unlock() }()
+	}
 	record, err := r.journal.Begin(permit, containerName(permit.Data.Claim))
+	if r.long != nil {
+		r.long.mu.Unlock()
+	}
 	if err != nil {
 		return Result{}, err
 	}
@@ -153,6 +168,13 @@ func (r *Runner) Cancel(ctx context.Context, envelope []byte) (Result, error) {
 				return Result{}, err
 			}
 			if prior == nil {
+				if r.long != nil {
+					r.long.mu.Lock()
+					defer r.long.mu.Unlock()
+					if r.long.entries[permit.Data.Claim.CommandId] != nil {
+						return Result{}, errors.New("command conflict")
+					}
+				}
 				prior, err = r.journal.Reject(permit)
 				if err != nil {
 					return Result{}, err
@@ -222,6 +244,9 @@ func (r *Runner) observeCleanup(ctx context.Context, identity string, record Rec
 }
 
 func (r *Runner) reconcile(record Record, why string) (Result, error) {
+	if record.V2 != nil && !record.NeverStarted {
+		return Result{}, errors.New("v2 reconciliation required")
+	}
 	if record.NeverStarted {
 		claim := record.Claim
 		receipt := contracts.NodeStopReceipt{ReceiptId: uuid(), ClaimId: claim.ClaimId, CommandId: claim.CommandId,
