@@ -218,6 +218,9 @@ describe('G-05 W3 Verify & W5 Eval Run Business Routes (Card 101)', () => {
         setInputValue(measurementInput, 'mvm_01JABCDEF1234567890ABCDEFG');
       });
 
+      expect(container.querySelector('[data-testid="node-verification-unsupported"]')?.textContent)
+        .toContain('이번 판에서는 노드 측정 검증을 지원하지 않습니다');
+
       // Submit W3 Verify form
       const submitBtn = Array.from(container.querySelectorAll('button')).find((b) =>
         b.textContent?.includes('W3 커널 측정 검증 제출')
@@ -795,7 +798,7 @@ describe('G-05 W3 Verify & W5 Eval Run Business Routes (Card 101)', () => {
 
       // Verification result must NOT be shown
       expect(container.querySelector('[data-testid="registry-verify-success"]')).toBeNull();
-      expect(container.querySelector('[data-testid="badge-w3-verify-seam"]')?.textContent).toBe('W3 검증: 미검증 (커널 계측 검증 대기)');
+      expect(container.querySelector('[data-testid="badge-w3-verify-seam"]')?.textContent).toBe('W3 검증: 미검증 (이번 판 미지원)');
       expect(unlockedBtn?.disabled).toBe(false);
     });
 
@@ -1022,7 +1025,7 @@ describe('G-05 W3 Verify & W5 Eval Run Business Routes (Card 101)', () => {
       });
 
       // Must be reset to unverified!
-      expect(container.querySelector('[data-testid="badge-w3-verify-seam"]')?.textContent).toBe('W3 검증: 미검증 (커널 계측 검증 대기)');
+      expect(container.querySelector('[data-testid="badge-w3-verify-seam"]')?.textContent).toBe('W3 검증: 미검증 (이번 판 미지원)');
       expect(container.querySelector('[data-testid="registry-verify-success"]')).toBeNull();
 
       // Now change modelId input to different model
@@ -1030,7 +1033,7 @@ describe('G-05 W3 Verify & W5 Eval Run Business Routes (Card 101)', () => {
       await act(async () => {
         setInputValue(modelInput, 'mdl_DIFFERENT');
       });
-      expect(container.querySelector('[data-testid="badge-w3-verify-seam"]')?.textContent).toBe('W3 검증: 미검증 (커널 계측 검증 대기)');
+      expect(container.querySelector('[data-testid="badge-w3-verify-seam"]')?.textContent).toBe('W3 검증: 미검증 (이번 판 미지원)');
       expect(container.querySelector('[data-testid="registry-verify-success"]')).toBeNull();
     });
 

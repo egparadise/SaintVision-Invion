@@ -767,6 +767,11 @@ export const IntranetDeploymentView: React.FC<IntranetDeploymentViewProps> = ({
           </div>
         </div>
 
+        <p role="note" data-testid="deployment-acceptance-unsupported">
+          이번 판에서는 앱에서 배포 인수를 진행하지 않습니다. 배포는 r12 배포 절차로, 인수는 사용자 인수 문서로 진행하세요.
+          이 화면은 서버에 남은 기록을 보여 주기만 합니다. 모델 배포 승인 투표는 이와 별개이며 그대로 쓸 수 있습니다.
+        </p>
+
         {/* Loading State for List */}
         {isLoadingServerManifests && (
           <div
@@ -1009,7 +1014,7 @@ export const IntranetDeploymentView: React.FC<IntranetDeploymentViewProps> = ({
                     운영자 인수 수락 재인증 (Step-Up Re-Authentication)
                   </h4>
                   <p style={{ margin: '4px 0 0 0', fontSize: '12px', color: 'var(--color-text-muted)' }}>
-                    릴리스 수락을 위해서는 300초 이내의 신선한 상호작용 인증(prompt=login, max_age=300, amr: pwd+otp)이 필요합니다.
+                    재인증해도 이번 판에서는 앱에서 릴리스를 수락할 수 없습니다. 재인증은 300초 이내의 신선한 상호작용 인증(prompt=login, max_age=300, amr: pwd+otp)을 요구합니다.
                   </p>
                 </div>
                 <div
@@ -1024,7 +1029,7 @@ export const IntranetDeploymentView: React.FC<IntranetDeploymentViewProps> = ({
                     color: 'var(--color-status-unknown)',
                   }}
                 >
-                  릴리스 수락 전 재인증 필요 (Step-Up Required)
+                  앱 내 릴리스 수락 미지원 (Step-Up Required)
                 </div>
               </div>
 

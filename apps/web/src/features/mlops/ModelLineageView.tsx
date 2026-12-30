@@ -1083,7 +1083,7 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
             verifyResult.modelId === modelId.trim() &&
             verifyResult.version === version.trim()
               ? `W3 검증: 검증 완료 (측정: ${verifyResult.verifiedMeasurementId})`
-              : 'W3 검증: 미검증 (커널 계측 검증 대기)'}
+              : 'W3 검증: 미검증 (이번 판 미지원)'}
           </span>
         </div>
         {/* Global Resource Binding Inputs */}
@@ -1553,6 +1553,10 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
         {/* Tab Content: 5. W3 Verify */}
         {activeTab === 'verify' && (
           <form noValidate onSubmit={handleVerifyVersion} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            <p role="note" data-testid="node-verification-unsupported">
+              이번 판에서는 노드 측정 검증을 지원하지 않습니다. 여기에 넣을 측정 ID를 만드는 기능이 없으니 이 단계는 건너뛰세요.
+              저장소 실측과 확정은 그대로 쓸 수 있습니다.
+            </p>
             <div style={{ fontSize: '12px', color: 'var(--color-text-muted)' }}>
               ℹ️ W3 커널 측정 검증: 서버 신뢰 워커(trusted-worker)의 계측 기록(measurementId)을 모델 버전에 결속합니다. 측정값(digest, size 등)은 화면이 조작/생성할 수 없으며 오직 커널 기록된 측정 ID만 전송합니다 (정직성 원칙).
             </div>
