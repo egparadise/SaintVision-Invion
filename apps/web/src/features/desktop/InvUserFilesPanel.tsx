@@ -3,7 +3,7 @@ import { Button } from '@/shared/ui/Button';
 import {
   cancelUpload,
   canSaveDirectly,
-  chooseSaveTarget,
+  chooseSaveFolder,
   downloadUserFile,
   fetchUserFiles,
   formatFileSize,
@@ -79,11 +79,12 @@ export const UserFileRow: React.FC<{ projectId: string; file: UserFile }> = ({ p
     setMessage(null);
     setReceived(0);
     try {
-      const target = await chooseSaveTarget(file.name);
-      if (target === 'cancelled') return;
-      if (target) await saveUserFile(projectId, file, target, setReceived, controller.signal);
+      const folder = await chooseSaveFolder();
+      if (folder === 'cancelled') return;
+      let saved = '';
+      if (folder) saved = `고른 폴더에 "${await saveUserFile(projectId, file, folder, setReceived, controller.signal)}" 이름으로 저장했습니다. `;
       else saveBlob(await downloadUserFile(projectId, file, setReceived, controller.signal), file.name);
-      setMessage({ ok: true, text: '내려받은 내용의 크기와 SHA-256이 등록된 값과 같습니다.' });
+      setMessage({ ok: true, text: `${saved}내려받은 내용의 크기와 SHA-256이 등록된 값과 같습니다.` });
     } catch (error) {
       setMessage({
         ok: false,
@@ -101,7 +102,8 @@ export const UserFileRow: React.FC<{ projectId: string; file: UserFile }> = ({ p
         <strong>{file.name}</strong>
         <span style={{ color: 'var(--color-text-muted)' }}>{formatFileSize(file.sizeBytes)}</span>
         {received === null ? (
-          <Button size="sm" variant="secondary" data-testid={`user-file-download-${file.objectId}`} onClick={() => void download()}>
+          <Button size="sm" variant="secondary" data-testid={`user-file-download-${file.objectId}`} onClick={() => void download()}
+            title={canSaveDirectly() ? '저장할 폴더를 고릅니다. 같은 이름의 파일이 있으면 새 이름으로 저장하고 기존 파일은 바꾸지 않습니다.' : undefined}>
             내려받기
           </Button>
         ) : (

@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { InvFileExplorer } from '../src/features/desktop/InvFileExplorer';
 import { InvUserFilesPanel } from '../src/features/desktop/InvUserFilesPanel';
 import { fabricObservation } from '../src/shared/api/fabricObservation';
-import { downloadUserFile, runUpload, saveUserFile, type SaveTarget, type UploadProgress } from '../src/shared/api/userFiles';
+import { downloadUserFile, runUpload, saveUserFile, type SaveFolder, type UploadProgress } from '../src/shared/api/userFiles';
 import { calculateSha256 } from '../src/shared/utils/crypto';
 import { Sha256Stream } from '../src/shared/utils/sha256Stream';
 
@@ -238,22 +238,28 @@ describe('runUpload', () => {
   });
 });
 
-/** A chosen file: bytes appear in it only at close, as in the File System Access API. */
-function saveTarget() {
-  const state = { content: '', removed: false, target: null as unknown as SaveTarget };
-  state.target = {
-    getFile: async () => ({ size: state.content.length }),
-    remove: async () => { state.removed = true; },
-    createWritable: async () => {
-      let pending = '';
+/** A chosen folder: bytes appear in a file only at close, as in the File System Access API. */
+function saveFolder(files: Record<string, string> = {}) {
+  const folder: SaveFolder = {
+    getFileHandle: async (name, options) => {
+      if (!(name in files)) {
+        if (!options?.create) throw new DOMException('missing', 'NotFoundError');
+        files[name] = '';
+      }
       return {
-        write: async (bytes) => { pending += new TextDecoder().decode(bytes); },
-        close: async () => { state.content = pending; },
-        abort: async () => { pending = ''; },
+        createWritable: async () => {
+          let pending = '';
+          return {
+            write: async (bytes) => { pending += new TextDecoder().decode(bytes); },
+            close: async () => { files[name] = pending; },
+            abort: async () => { pending = ''; },
+          };
+        },
       };
     },
+    removeEntry: async (name) => { delete files[name]; },
   };
-  return state;
+  return { files, folder };
 }
 
 describe('download', () => {
@@ -265,21 +271,33 @@ describe('download', () => {
     await expect(downloadUserFile(PROJECT, end.file!, () => undefined)).rejects.toThrow('저장하지 않았습니다');
   });
 
-  it('writes straight to the chosen file and leaves nothing when it is stopped or altered', async () => {
+  it('writes straight to a new file and never touches one that was there', async () => {
     const end = await runUpload({ projectId: PROJECT, file: makeFile('abcdefghij'), signal: new AbortController().signal, onProgress: () => undefined });
-    const good = saveTarget();
-    await saveUserFile(PROJECT, end.file!, good.target, () => undefined);
-    expect(good).toMatchObject({ content: 'abcdefghij', removed: false });
+    const file = { ...end.file!, name: 'scan.bin' };
+    const good = saveFolder();
+    expect(await saveUserFile(PROJECT, file, good.folder, () => undefined)).toBe('scan.bin');
+    expect(good.files).toEqual({ 'scan.bin': 'abcdefghij' });
 
-    const stopped = saveTarget();
+    const mine = { 'scan.bin': 'my own file', 'scan (1).bin': '' };
+    const again = saveFolder({ ...mine });
+    expect(await saveUserFile(PROJECT, file, again.folder, () => undefined)).toBe('scan (2).bin');
+    expect(again.files).toEqual({ ...mine, 'scan (2).bin': 'abcdefghij' });
+
+    const stopped = saveFolder({ ...mine });
     const stop = new AbortController();
-    await expect(saveUserFile(PROJECT, end.file!, stopped.target, () => stop.abort(), stop.signal)).rejects.toThrow();
-    expect(stopped).toMatchObject({ content: '', removed: true });
+    await expect(saveUserFile(PROJECT, file, stopped.folder, () => stop.abort(), stop.signal)).rejects.toThrow();
+    expect(stopped.files).toEqual(mine);
 
     server.corruptDownload = true;
-    const altered = saveTarget();
-    await expect(saveUserFile(PROJECT, end.file!, altered.target, () => undefined)).rejects.toThrow('저장하지 않았습니다');
-    expect(altered).toMatchObject({ content: '', removed: true });
+    const altered = saveFolder({ ...mine });
+    await expect(saveUserFile(PROJECT, file, altered.folder, () => undefined)).rejects.toThrow('저장하지 않았습니다');
+    expect(altered.files).toEqual(mine);
+  });
+
+  it('replaces characters a file system refuses in the saved name', async () => {
+    const end = await runUpload({ projectId: PROJECT, file: makeFile('abcdefghij'), signal: new AbortController().signal, onProgress: () => undefined });
+    const place = saveFolder();
+    expect(await saveUserFile(PROJECT, { ...end.file!, name: '흉부 <1>: a/b.' }, place.folder, () => undefined)).toBe('흉부 _1__ a_b');
   });
 
   it('hashes a stream exactly like WebCrypto at every block boundary', async () => {
@@ -400,9 +418,9 @@ describe('screen', () => {
     await act(async () => { root.render(<UserFileRow projectId={PROJECT} file={big} />); });
     expect(container.textContent).toContain('메모리를 약 200 MiB');
 
-    const chosen = saveTarget();
-    const picker = vi.fn().mockRejectedValueOnce(new DOMException('closed', 'AbortError')).mockResolvedValue(chosen.target);
-    vi.stubGlobal('showSaveFilePicker', picker);
+    const chosen = saveFolder();
+    const picker = vi.fn().mockRejectedValueOnce(new DOMException('closed', 'AbortError')).mockResolvedValue(chosen.folder);
+    vi.stubGlobal('showDirectoryPicker', picker);
     try {
       const small = { ...big, name: 'a.bin', sizeBytes: 10 };
       await act(async () => { root.render(<UserFileRow projectId={PROJECT} file={small} />); });
@@ -416,8 +434,9 @@ describe('screen', () => {
       expect(server.calls).toEqual([]);
       expect(container.querySelector('[role="alert"]')).toBeNull();
       await press();
-      expect(picker).toHaveBeenLastCalledWith({ suggestedName: 'a.bin' });
-      expect(chosen.content).toBe('abcdefghij');
+      expect(picker).toHaveBeenLastCalledWith({ mode: 'readwrite' });
+      expect(chosen.files).toEqual({ 'a.bin': 'abcdefghij' });
+      expect(container.querySelector('[role="status"]')!.textContent).toContain('"a.bin" 이름으로 저장');
     } finally {
       vi.unstubAllGlobals();
     }

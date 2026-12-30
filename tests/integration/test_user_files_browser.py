@@ -148,10 +148,18 @@ def sent_parts(seen):
     return [int(call.rsplit('/', 1)[1]) for call in seen if call.startswith('PUT ')]
 
 
-def answer_save_dialog(page):
-    """The native dialog cannot be driven; the file it returns is a real one in the browser's own disk."""
-    page.evaluate("""() => { window.showSaveFilePicker = async ({ suggestedName }) =>
-      (await navigator.storage.getDirectory()).getFileHandle(suggestedName, { create: true }) }""")
+def answer_folder_dialog(page):
+    """The native dialog cannot be driven; the folder it returns is a real one on the browser's own disk."""
+    page.evaluate("() => { window.showDirectoryPicker = () => navigator.storage.getDirectory() }")
+
+
+def put_own_file(page, name):
+    page.evaluate("""async (name) => {
+      const root = await navigator.storage.getDirectory();
+      const output = await (await root.getFileHandle(name, { create: true })).createWritable();
+      await output.write('my own file');
+      await output.close();
+    }""", name)
 
 
 def saved_files(page):
@@ -212,26 +220,28 @@ def test_file_is_uploaded_resumed_after_a_new_login_listed_and_downloaded(studio
         expect(listed).to_contain_text(digest)
         expect(listed.get_by_test_id('storage-origin-server')).to_be_visible()
         # Without the save dialog the browser keeps the file in memory, and the screen says so.
-        page.evaluate('delete Window.prototype.showSaveFilePicker; delete window.showSaveFilePicker')
+        page.evaluate('delete Window.prototype.showDirectoryPicker; delete window.showDirectoryPicker')
         page.get_by_test_id('user-files-refresh').click()
         expect(listed).to_contain_text('메모리를 약 112 MiB')
         with page.expect_download(timeout=120_000) as download:
             listed.get_by_role('button', name='내려받기').click()
         assert sha256(download.value.path().read_bytes()).hexdigest() == digest
-        # With it the bytes go straight to the chosen file.
-        answer_save_dialog(page)
+        # With it the bytes go straight to a new file in the chosen folder.
+        answer_folder_dialog(page)
         page.get_by_test_id('user-files-refresh').click()
         expect(listed).not_to_contain_text('메모리를')
-        listed.get_by_role('button', name='내려받기').click()
-        expect(listed).to_contain_text('등록된 값과 같습니다', timeout=120_000)
-        assert saved_files(page) == {path.name: digest}
-        # Stopped halfway: the chosen name does not stay behind.
-        page.evaluate("""async () => (await navigator.storage.getDirectory()).removeEntry(
-          (await (await navigator.storage.getDirectory()).keys().next()).value)""")
+        # The person already has a file of that name: a stopped download leaves it as it was.
+        shown = re.sub(r'[<>]', '_', path.name)
+        put_own_file(page, shown)
+        own = {shown: sha256(b'my own file').hexdigest()}
         listed.get_by_role('button', name='내려받기').click()
         listed.get_by_role('button', name='중단').click()
         expect(listed).to_contain_text('내려받기를 중단했습니다')
-        assert saved_files(page) == {}
+        assert saved_files(page) == own
+        # So does a finished one, which gets a name of its own.
+        listed.get_by_role('button', name='내려받기').click()
+        expect(listed).to_contain_text('등록된 값과 같습니다', timeout=120_000)
+        assert saved_files(page) == {**own, shown.replace('.bin', ' (1).bin'): digest}
         uri = re.search(r'inv://files/\S{36}/\S{36}', listed.inner_text())[0]
         page.get_by_label('파일 URI', exact=True).fill(uri)
         page.get_by_role('button', name='조회', exact=True).click()

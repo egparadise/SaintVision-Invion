@@ -179,7 +179,7 @@ async function receiveUserFile(
   }
 }
 
-/** Keeps the whole file in memory; only for browsers that cannot write to a chosen file. */
+/** Keeps the whole file in memory; only for browsers that cannot write to a chosen folder. */
 export async function downloadUserFile(
   projectId: string, file: UserFile, onProgress: (bytes: number) => void, signal?: AbortSignal,
 ): Promise<Blob> {
@@ -188,46 +188,75 @@ export async function downloadUserFile(
   return new Blob(pieces, { type: 'application/octet-stream' });
 }
 
-/** The part of FileSystemFileHandle used here; `remove` is missing from older browsers. */
-export interface SaveTarget {
-  getFile(): Promise<{ size: number }>;
+interface FileHandle {
   createWritable(): Promise<{ write(bytes: Uint8Array): Promise<void>; close(): Promise<void>; abort(): Promise<void> }>;
-  remove?(): Promise<void>;
 }
-type SavePicker = (options: { suggestedName: string }) => Promise<SaveTarget>;
-const savePicker = () => (window as unknown as { showSaveFilePicker?: SavePicker }).showSaveFilePicker;
+/** The part of FileSystemDirectoryHandle used here. */
+export interface SaveFolder {
+  getFileHandle(name: string, options?: { create?: boolean }): Promise<FileHandle>;
+  removeEntry(name: string): Promise<void>;
+}
+type FolderPicker = (options: { mode: 'readwrite' }) => Promise<SaveFolder>;
+const folderPicker = () => (window as unknown as { showDirectoryPicker?: FolderPicker }).showDirectoryPicker;
 
-export const canSaveDirectly = (): boolean => typeof savePicker() === 'function';
+export const canSaveDirectly = (): boolean => typeof folderPicker() === 'function';
 
-/** Must run directly in the click. `cancelled`: the person closed the dialog. Null: use memory instead. */
-export async function chooseSaveTarget(name: string): Promise<SaveTarget | 'cancelled' | null> {
+/**
+ * Must run directly in the click. `cancelled`: the person closed the dialog. Null: use memory instead.
+ *
+ * A folder and not a file is asked for: showSaveFilePicker empties an existing file as soon as it is
+ * chosen, so a download that fails afterwards would have destroyed it.
+ */
+export async function chooseSaveFolder(): Promise<SaveFolder | 'cancelled' | null> {
   try {
-    return await savePicker()?.call(window, { suggestedName: name }) ?? null;
+    return await folderPicker()?.call(window, { mode: 'readwrite' }) ?? null;
   } catch (error) {
     return error instanceof DOMException && error.name === 'AbortError' ? 'cancelled' : null;
   }
 }
 
+const MAX_NAME_TRIES = 1000;
+
+/** The file's own name, or `name (1).ext` and so on: a name that exists is never opened for writing. */
+async function unusedName(folder: SaveFolder, wanted: string): Promise<string> {
+  // eslint-disable-next-line no-control-regex
+  const name = wanted.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').replace(/[. ]+$/, '') || 'download';
+  const dot = name.lastIndexOf('.');
+  const [stem, extension] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ''];
+  for (let n = 0; n < MAX_NAME_TRIES; n += 1) {
+    const candidate = n === 0 ? name : `${stem} (${n})${extension}`;
+    try {
+      await folder.getFileHandle(candidate);
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'NotFoundError') return candidate;
+      // A folder of that name is taken as well; anything else is a real failure.
+      if (!(error instanceof DOMException && error.name === 'TypeMismatchError')) throw error;
+    }
+  }
+  throw new Error('같은 이름의 파일이 너무 많습니다. 다른 폴더를 고르세요.');
+}
+
 /**
- * Writes straight to the chosen file. The browser keeps the bytes in a temporary file until
- * `close`, so a stopped, short or altered download never appears under the chosen name.
+ * Writes straight to a new file in the chosen folder and returns its name. The browser keeps the
+ * bytes in a temporary file until `close`, so a stopped, short or altered download leaves nothing.
  */
 export async function saveUserFile(
-  projectId: string, file: UserFile, target: SaveTarget, onProgress: (bytes: number) => void, signal?: AbortSignal,
-): Promise<void> {
-  let writable: Awaited<ReturnType<SaveTarget['createWritable']>> | null = null;
+  projectId: string, file: UserFile, folder: SaveFolder, onProgress: (bytes: number) => void, signal?: AbortSignal,
+): Promise<string> {
+  const name = await unusedName(folder, file.name);
+  const target = await folder.getFileHandle(name, { create: true });
+  let writable: Awaited<ReturnType<FileHandle['createWritable']>> | null = null;
   try {
     writable = await target.createWritable();
     const output = writable;
     await receiveUserFile(projectId, file, (bytes) => output.write(bytes), onProgress, signal);
     signal?.throwIfAborted();
     await writable.close();
+    return name;
   } catch (error) {
     await writable?.abort().catch(() => undefined);
-    // Choosing a name already created an empty file.
-    if (await target.getFile().then((left) => left.size === 0, () => false)) {
-      await target.remove?.().catch(() => undefined);
-    }
+    // Only the empty file created above; no existing file was opened.
+    await folder.removeEntry(name).catch(() => undefined);
     throw error;
   }
 }
