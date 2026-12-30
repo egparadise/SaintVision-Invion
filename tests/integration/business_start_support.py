@@ -63,6 +63,7 @@ def linked_project(env, jwt, monkeypatch, workspace, **app):
     from inv.deployment_approval import DeploymentDecisions
     business.state.deployment_decision = DeploymentDecisions(env.db).decide
     business.state.working = workspace.working
+    a.business = business
     a.app = create_app(env.db, jwt.auth, business=business, workspace=workspace, **app)
     a.http = TestClient(a.app, raise_server_exceptions=False)
     try:
