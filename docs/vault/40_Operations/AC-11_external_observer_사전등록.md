@@ -1,12 +1,12 @@
 ---
 doc_id: "PREREG-AC11-EXTERNAL-OBSERVER-V1"
 title: "AC-11 외부 monotonic 관측자 24시간 창 사전 등록 (external-monotonic-v1, 비파괴)"
-version: "1.4.0"
+version: "1.5.0"
 status: "proposed"
 author: "Kimi"
 reviewer: "독립 검토 대기"
 audience: "agent"
-updated: "2026-12-30T15:20:00+09:00"
+updated: "2026-12-30T13:52:00+09:00"
 timezone: "Asia/Seoul"
 source_of_truth: "Git"
 base_sha: "7098e53ac89b9dcc7a51a6db82828caa09291de6"
@@ -23,7 +23,9 @@ tags: ["ac11", "long-soak", "external-observer", "preregistration", "adr-100"]
 - 대상: [[AC-11_long-soak_사내망_실행_절차]]의 `observer: external-monotonic-v1`과 criterion `externalObserverCoveragePpm >= 990000`.
 - **비파괴만 한다.** TCP connect 후 즉시 close 한 번이 표본당 Node별 유일한 접촉이다. Node에는 session·TLS·인증·요청 byte가 없고 fault injection(`controlled-v1`, G-24)은 이 등록의 범위가 아니다.
 - 10분 기록마다 서비스 이름 하나(targets 파일의 `service`)에 DNS 조회 한 번과 인증서·호스트 이름을 검증하는 TLS handshake 한 번을 한다. handshake가 끝나면 응용 데이터 없이 닫는다.
-- 하트비트는 표본마다 읽기 전용 조회기로 읽는다. 조회기는 쓰기를 하지 않으며 이 도구는 자격 증명을 만들지 않는다. **현재 저장소에는 무인 인증 조회기가 없다.** CLI는 `unconfigured` 조회기만 가지므로 모든 하트비트가 `UNVERIFIED`이고 최종 판정은 통과하지 않는다.
+- 하트비트는 표본마다 읽기 전용 조회기로 읽는다. 조회기는 쓰기를 하지 않으며 이 도구는 자격 증명을 만들지 않는다. `run --heartbeat-reader <private 파일>`을 주면 `api-service-account` 조회기를 쓴다. 관측 전용 IdP client 하나의 서비스 계정이 client-credentials 토큰을 받고, API는 그 주체에게 **한 프로젝트의 `GET /v1/projects/{project}/nodes` 하나만** 허용한다. 응답의 `heartbeatAuthenticated`가 참인 Node만 `authenticated=true`가 되고, `observedAt`(같은 조회의 DB 현재 시각)이 `sourceNow`가 된다. 옵션이 없으면 `unconfigured` 조회기라 모든 하트비트가 `UNVERIFIED`이고 최종 판정은 통과하지 않는다.
+- `heartbeatAuthenticated`는 `observation.accept`만 쓰는 `probe_started_at`과 짝을 이룬 하트비트(0–10초), 현재 복구 epoch, 활성·미만료·같은 epoch 채널, 현재 채널 버전의 `provision` 감사 시각 이후라는 조건을 모두 만족할 때만 참이다. 등록 기본값, 짝 없이 다시 쓴 값, 재등록·인증서 전환·폐기 전의 하트비트는 참이 되지 않는다.
+- 조회기 private 파일은 `tokenUrl`, `apiBaseUrl`(https만), `projectId`, `clientId`, `clientSecretFile`, `caFile`, `nodes`(5 alias → `nodeId`)만 가진다. client secret은 저장소 밖, 소유자만 읽는 파일(POSIX `0600`·본인 소유, Windows는 본인 프로필 아래)에서 토큰을 받을 때마다 읽고 보관하지 않는다. 토큰은 메모리에만 두며 표본·10분 기록·stdout·stderr에는 고정 오류 코드만 남는다. 토큰 갱신 실패·폐기·로그인 서버 재시작은 그 표본을 `UNVERIFIED`(`token_*`, `api_unauthorized` 등)로 남기고 다음 표본에서 다시 시도한다. API가 토큰을 오프라인으로 검증하므로 폐기된 토큰은 만료(최대 300초)까지 유효할 수 있다.
 - 이 창 하나로 long-soak 축이 PASS가 되지 않는다. 열·전원·switch·WAN 고장 case, WS, storage/hosted reference가 별도로 필요하다. 이 창의 산출물은 `externalObserverReceipt`, 그 coverage와 10분 기록이다. 지금 physical importer는 report 하나에 14개 고장 case와 이 관측 창을 같은 시작·종료 시각으로 묶는다. 그래서 그런 report는 아래 규칙과 충돌하고 `MEASURED_PASS`가 될 수 없다(§7). 고장 case를 별도 창으로 등록하는 방식은 소유자 결정 뒤 새 revision으로 정한다.
 - **이 24시간 관측 창에는 계획된 고장(전원·switch·NTP·WAN 등)을 넣지 않는다.** 장비가 60초 이상 끊기거나 한 10분 구간에 비정상 표본이 3개를 넘으면 그 구간은 `UNHEALTHY`이고, 창 전체의 비정상 표본이 1%를 넘어도 창은 통과하지 않는다. 고장 구간을 판정에서 빼는 기능은 없다. 물리 고장 case를 이 창과 분리할지는 소유자 결정 대기이며, 같은 창에 넣기로 정해지면 시작 전 등록 방식으로 다시 정한다.
 - 자기 관측 receipt는 진단 근거로 보존할 수 있지만 importer가 독립 외부 관측 evidence로 수용하지 않는다.
@@ -77,7 +79,7 @@ tags: ["ac11", "long-soak", "external-observer", "preregistration", "adr-100"]
 | S3 | 독립 외부 관측 호스트와 장애 영역이 확인되거나, 자기 관측이면 별도 소유자 승인과 한계 기록이 있음 | **미확인. 운영 입력 대기** |
 | S4 | 생산자 commit이 독립 검토를 통과함 | **독립 검토 대기. 검토 전 관측 시작 금지** |
 | S5 | 검토된 그 commit의 clean checkout에서 실행 | 시작 시 확인 |
-| S6 | 인증된 하트비트만 `authenticated=true`로 돌려주는 읽기 전용 무인 조회기가 독립 검토를 받아 연결됨. 5 alias와 S1 `nodeId`의 대응은 조회기의 private 설정에 둔다 | **없음.** 지금 시작한 창은 모든 하트비트가 `UNVERIFIED`라 통과할 수 없다 |
+| S6 | 인증된 하트비트만 `authenticated=true`로 돌려주는 읽기 전용 무인 조회기가 독립 검토를 받아 연결됨. 5 alias와 S1 `nodeId`의 대응은 조회기의 private 설정에 둔다 | **구현됨(`api-service-account`), 독립 검토·실제 적용 전.** 관측 client 생성, API 설정, private 파일, 짧은 dry run이 끝나기 전에는 시작하지 않는다 |
 | S7 | targets 파일의 `service`가 DNS 이름이고, 사설 CA면 `caFile`이 확인됨 | **미확인. 운영 입력 대기** |
 
 조건 하나라도 거짓이면 시작하지 않는다. 시작 직전 S1·S2를 다시 확인하고 그 시각을 KST로 남긴다. 이 문서와 합성 시험 통과는 운영 수용이 아니다.

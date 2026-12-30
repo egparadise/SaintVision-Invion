@@ -1578,6 +1578,18 @@ type NodeCertificateTrustSummary struct {
     SecondsUntilEarliestExpiry *int64 `json:"secondsUntilEarliestExpiry"`
 }
 
+type ProjectNodeObservation struct {
+    NodeId NodeId `json:"nodeId"`
+    Status string `json:"status"`
+    LastHeartbeatAt Timestamp `json:"lastHeartbeatAt"`
+    HeartbeatAuthenticated bool `json:"heartbeatAuthenticated"`
+}
+
+type ProjectNodeListResponse struct {
+    Items []ProjectNodeObservation `json:"items"`
+    ObservedAt Timestamp `json:"observedAt"`
+}
+
 type ProjectNodeCertificateObservationResponse struct {
     Source string `json:"source"`
     Scope string `json:"scope"`

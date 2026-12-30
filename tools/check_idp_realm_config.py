@@ -37,6 +37,13 @@ without it, or because a browser client without it is exploitable:
   network, which is why native-app flows are allowed to use it; a plaintext origin on
   a real hostname is a credential path over the LAN.
 
+With ``--observer-client`` the one confidential node-observer client is judged too
+(``inv.identity.AccessTokens.verify_service``): confidential, service account only, no
+login flow, no refresh token, RFC 9068 tokens with the API audience, a hard-coded
+``client_id``, its own role as ``inv_service_roles``, the ``inv.api`` scope and not
+``roles``, no person-login mappers, and a service account that holds exactly that role
+and no realm role beyond Keycloak's defaults.
+
 Input: one JSON object, ``--config FILE`` or stdin, of the shape
 ``deploy/intranet/idp-realm.sh`` assembles. Exit 0 when the realm matches, 1 on drift
 (every failing rule is listed), 2 when the input itself is unusable.
@@ -111,7 +118,106 @@ def _mappers(client: dict[str, Any]) -> dict[str, dict[str, Any]]:
     }
 
 
-def drift(config: Any, *, realm: str, api_client: str, portal_client: str, scope: str) -> list[str]:
+SERVICE_ROLE_CLAIM = "inv_service_roles"  # inv.identity.SERVICE_ROLE_CLAIM
+PERSON_LOGIN_MAPPERS = ("oidc-amr-mapper", "oidc-usersessionmodel-note-mapper")
+
+
+def observer_drift(
+    config: Any, *, realm: str, api_client: str, scope: str, observer_client: str, role: str
+) -> list[str]:
+    """The node observer client, judged on its own; the other clients are judged elsewhere."""
+    if observer_client in (api_client,):
+        raise ConfigUnusable("the observer client must be its own client")
+    client = _client(config, observer_client)
+    name = observer_client
+    findings: list[str] = []
+    if client.get("enabled") is not True:
+        findings.append(f"{name} is disabled")
+    if client.get("publicClient") is not False or client.get("bearerOnly") is True:
+        findings.append(f"{name} is not a confidential client")
+    if client.get("clientAuthenticatorType") != "client-secret":
+        findings.append(f"{name} does not authenticate with its client secret")
+    if client.get("serviceAccountsEnabled") is not True:
+        findings.append(f"{name} has no service account")
+    for flag in ("standardFlowEnabled", "directAccessGrantsEnabled", "implicitFlowEnabled"):
+        if client.get(flag) is not False:
+            findings.append(f"{name} has {flag} enabled; nobody may log in through it")
+    for field in ("redirectUris", "webOrigins"):
+        if client.get(field):
+            findings.append(f"{name} has {field}; it has no browser use")
+    attributes = client.get("attributes")
+    if not isinstance(attributes, dict):
+        findings.append(f"{name} has no attributes")
+        attributes = {}
+    if str(attributes.get(RFC9068_ATTRIBUTE)).lower() != "true":
+        findings.append(f"{name} does not emit RFC 9068 access tokens (typ=at+jwt)")
+    if str(attributes.get("client_credentials.use_refresh_token")).lower() == "true":
+        findings.append(f"{name} issues refresh tokens for client credentials")
+    scopes = client.get("defaultClientScopes")
+    if not isinstance(scopes, list):
+        findings.append(f"{name} has no defaultClientScopes")
+        scopes = []
+    if scope not in scopes:
+        findings.append(f"{name} is missing the {scope} default scope")
+    for forbidden in FORBIDDEN_SCOPES:
+        if forbidden in scopes:
+            findings.append(f"{name} still has the {forbidden} scope, which makes aud a list")
+
+    mappers = list(_mappers(client).values())
+    if not any(
+        entry.get("protocolMapper") == "oidc-audience-mapper"
+        and (entry.get("config") or {}).get("included.client.audience") == api_client
+        and str((entry.get("config") or {}).get("access.token.claim")).lower() == "true"
+        for entry in mappers
+    ):
+        findings.append(f"{name} has no access-token audience mapper naming {api_client}")
+    client_ids = [
+        entry for entry in mappers if (entry.get("config") or {}).get("claim.name") == "client_id"
+    ]
+    if len(client_ids) != 1 or (client_ids[0].get("config") or {}).get("claim.value") != name:
+        findings.append(f"{name} does not emit exactly client_id={name}")
+    roles = [
+        entry
+        for entry in mappers
+        if (entry.get("config") or {}).get("claim.name") == SERVICE_ROLE_CLAIM
+    ]
+    role_config = (roles[0].get("config") or {}) if len(roles) == 1 else {}
+    if (
+        len(roles) != 1
+        or roles[0].get("protocolMapper") != "oidc-usermodel-client-role-mapper"
+        or role_config.get("usermodel.clientRoleMapping.clientId") != name
+        or str(role_config.get("multivalued")).lower() != "true"
+        or str(role_config.get("access.token.claim")).lower() != "true"
+    ):
+        findings.append(f"{name} does not emit its own client role as {SERVICE_ROLE_CLAIM}")
+    if any(entry.get("protocolMapper") in PERSON_LOGIN_MAPPERS for entry in mappers):
+        findings.append(f"{name} carries a person-login mapper (auth_time or AMR)")
+
+    assigned = client.get("serviceAccountClientRoles")
+    if not isinstance(assigned, list):
+        raise ConfigUnusable(f"config.clients[{name}].serviceAccountClientRoles is missing")
+    if assigned != [role]:
+        findings.append(f"{name} service account roles are {assigned}, not exactly [{role}]")
+    realm_roles = client.get("serviceAccountRealmRoles")
+    if not isinstance(realm_roles, list):
+        raise ConfigUnusable(f"config.clients[{name}].serviceAccountRealmRoles is missing")
+    allowed = {f"default-roles-{realm}", "offline_access", "uma_authorization"}
+    extra = sorted(set(realm_roles) - allowed)
+    if extra:
+        findings.append(f"{name} service account holds realm roles beyond the defaults: {extra}")
+    return findings
+
+
+def drift(
+    config: Any,
+    *,
+    realm: str,
+    api_client: str,
+    portal_client: str,
+    scope: str,
+    observer_client: str | None = None,
+    observer_role: str = "inv-node-observer",
+) -> list[str]:
     """Every way this realm departs from the contract, in one list."""
     if not isinstance(config, dict):
         raise ConfigUnusable("config must be an object")
@@ -291,6 +397,17 @@ def drift(config: Any, *, realm: str, api_client: str, portal_client: str, scope
             elif value == "*" or insecure_url(value):
                 findings.append(f"{portal_client}.{field} allows plaintext or wildcard: {value}")
 
+    if observer_client is not None:
+        if observer_client == portal_client:
+            raise ConfigUnusable("the observer client must be its own client")
+        findings += observer_drift(
+            config,
+            realm=realm,
+            api_client=api_client,
+            scope=scope,
+            observer_client=observer_client,
+            role=observer_role,
+        )
     return findings
 
 
@@ -301,6 +418,8 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--api-client", default="sv-api")
     result.add_argument("--portal-client", default="sv-portal")
     result.add_argument("--scope", default="inv.api")
+    result.add_argument("--observer-client", help="also judge the node-observer client")
+    result.add_argument("--observer-role", default="inv-node-observer")
     return result
 
 
@@ -315,6 +434,8 @@ def main(argv: list[str] | None = None) -> int:
             api_client=args.api_client,
             portal_client=args.portal_client,
             scope=args.scope,
+            observer_client=args.observer_client,
+            observer_role=args.observer_role,
         )
     except ConfigUnusable as error:
         print(f"unusable: {error}", file=sys.stderr)
@@ -333,6 +454,7 @@ def main(argv: list[str] | None = None) -> int:
                 "portalClient": args.portal_client,
                 "audience": args.api_client,
                 "scope": args.scope,
+                "observerClient": args.observer_client,
                 "status": "matches the verifier's token contract",
             },
             ensure_ascii=False,

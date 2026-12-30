@@ -132,7 +132,9 @@ def test_public_identity_scope_and_body_cannot_supply_authority(api):
 
 def test_grant_revocation_applies_to_replays_and_inventory_is_explicit(api):
     a = api
-    assert a.client.get(a.url + "/nodes", headers=a.headers()).json() == {"items": []}
+    empty = a.client.get(a.url + "/nodes", headers=a.headers()).json()
+    assert empty["items"] == [] and set(empty) == {"items", "observedAt"}
+    assert datetime.fromisoformat(empty["observedAt"]).utcoffset() is not None
     with psycopg.connect(a.e.owner) as conn:
         conn.execute(
             "INSERT INTO inv.project_nodes(tenant_id,project_id,node_id) VALUES(%s,%s,%s)",

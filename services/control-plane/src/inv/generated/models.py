@@ -2205,6 +2205,31 @@ class NodeCertificateTrustSummary(BaseModel):
     secondsUntilEarliestExpiry: int | None
 
 
+class Status6(StrEnum):
+    online = 'online'
+    offline = 'offline'
+    draining = 'draining'
+    quarantined = 'quarantined'
+
+
+class ProjectNodeObservation(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    nodeId: NodeId
+    status: Status6
+    lastHeartbeatAt: Timestamp
+    heartbeatAuthenticated: bool
+
+
+class ProjectNodeListResponse(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    items: list[ProjectNodeObservation] = Field(..., max_length=200)
+    observedAt: Timestamp
+
+
 class ProjectNodeCertificateObservationResponse(BaseModel):
     model_config = ConfigDict(
         extra='forbid',

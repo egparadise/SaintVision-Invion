@@ -7413,6 +7413,58 @@
         }
       }
     },
+    "ProjectNodeObservation": {
+      "description": "One project-enabled Node as the kernel last recorded it. heartbeatAuthenticated is true only when lastHeartbeatAt was written by an accepted nonce-challenged mTLS heartbeat in the current recovery epoch, under the Node's enabled, unexpired channel that was provisioned before that heartbeat; a registration default, a heartbeat from an earlier channel or epoch, or a heartbeat time not paired with its probe is false.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "nodeId",
+        "status",
+        "lastHeartbeatAt",
+        "heartbeatAuthenticated"
+      ],
+      "properties": {
+        "nodeId": {
+          "$ref": "#/$defs/NodeId"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "online",
+            "offline",
+            "draining",
+            "quarantined"
+          ]
+        },
+        "lastHeartbeatAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "heartbeatAuthenticated": {
+          "type": "boolean"
+        }
+      }
+    },
+    "ProjectNodeListResponse": {
+      "description": "Project-scoped Node list. observedAt is the database clock_timestamp() read by the same statement as the rows, so a reader measures heartbeat age against the source clock, not its own.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "items",
+        "observedAt"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "$ref": "#/$defs/ProjectNodeObservation"
+          }
+        },
+        "observedAt": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      }
+    },
     "ProjectNodeCertificateObservationResponse": {
       "description": "Authenticated project-scoped read model over current-epoch Node channels. Missing, disabled, or truncated observations produce unknown. observedAt is the database observation clock.",
       "type": "object",

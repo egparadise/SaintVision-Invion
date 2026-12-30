@@ -242,23 +242,89 @@ class Control:
             validate_contract("ControlRunDetail", result)
             return self.approvals._save(conn, project, "api.run.cancel", key, result)
 
+    # One statement: the DB clock is read once (a materialised CTE) and returned with the rows,
+    # so a reader measures heartbeat age on the source clock, not its own. The LEFT JOIN keeps
+    # that clock row when the project has no enabled Node.
+    #
+    # heartbeat_at alone cannot say who wrote it: inv.nodes defaults it to clock_timestamp() at
+    # registration. Only observation.accept writes probe_started_at, in the same UPDATE as
+    # heartbeat_at, after the nonce (issued at most 10 s earlier) was answered over the Node's
+    # mTLS channel. So a heartbeat counts as authenticated only when
+    #   * it is paired with that probe (0 <= heartbeat_at - probe_started_at <= 10 s), so a later
+    #     write of heartbeat_at by anything else breaks the pair;
+    #   * the Node is in this control plane's recovery epoch;
+    #   * its channel is enabled, unexpired, in the same epoch, and its current version was
+    #     provisioned before that heartbeat -- a heartbeat accepted under an earlier certificate
+    #     does not survive a rotation, a re-provisioning or a revocation.
+    # A re-registered Node row starts with probe_started_at NULL and is unauthenticated until
+    # its first accepted heartbeat.
+    _NODE_LIST = """
+        WITH clock AS MATERIALIZED (SELECT clock_timestamp() AS observed_at)
+        SELECT clock.observed_at, listed.node_id, listed.status, listed.heartbeat_at,
+               COALESCE(listed.authenticated, false) AS heartbeat_authenticated
+        FROM clock LEFT JOIN (
+            SELECT n.node_id, n.status, n.heartbeat_at,
+                   (n.probe_started_at IS NOT NULL
+                    AND n.heartbeat_at >= n.probe_started_at
+                    AND n.heartbeat_at <= n.probe_started_at + interval '10 seconds'
+                    AND n.recovery_epoch = %s::uuid
+                    AND c.enabled
+                    AND c.recovery_epoch = n.recovery_epoch
+                    AND c.certificate_not_after > clock_timestamp()
+                    AND n.heartbeat_at > (
+                        SELECT a.recorded_at FROM inv.node_channel_audit a
+                        WHERE a.tenant_id = c.tenant_id AND a.node_id = c.node_id
+                          AND a.version = c.version AND a.action = 'provision'
+                    )) AS authenticated
+            FROM inv.nodes n
+            JOIN inv.project_nodes p USING(tenant_id, node_id)
+            LEFT JOIN inv.node_channels c USING(tenant_id, node_id)
+            WHERE p.project_id = %s AND p.enabled
+            ORDER BY n.node_id LIMIT 200
+        ) listed ON true
+        ORDER BY listed.node_id
+    """
+
+    def _node_list(self, conn, project):
+        rows = conn.execute(self._NODE_LIST, (self.db.recovery_epoch, project)).fetchall()
+        result = {
+            "items": [
+                {
+                    "nodeId": r["node_id"],
+                    "status": r["status"],
+                    "lastHeartbeatAt": r["heartbeat_at"].isoformat(),
+                    "heartbeatAuthenticated": r["heartbeat_authenticated"] is True,
+                }
+                for r in rows
+                if r["node_id"] is not None
+            ],
+            "observedAt": rows[0]["observed_at"].isoformat(),
+        }
+        validate_contract("ProjectNodeListResponse", result)
+        return result
+
     def nodes(self, principal, project):
         with self.db.transaction(principal.tenant_id) as conn:
             self.grant(conn, principal, project)
-            rows = conn.execute(
-                "SELECT n.node_id,n.status,n.heartbeat_at FROM inv.nodes n JOIN inv.project_nodes p USING(tenant_id,node_id) WHERE p.project_id=%s AND p.enabled ORDER BY n.node_id LIMIT 200",
-                (project,),
-            ).fetchall()
-            return {
-                "items": [
-                    {
-                        "nodeId": r["node_id"],
-                        "status": r["status"],
-                        "lastHeartbeatAt": r["heartbeat_at"].isoformat(),
-                    }
-                    for r in rows
-                ]
-            }
+            return self._node_list(conn, project)
+
+    def observed_nodes(self, service, project):
+        """The node observer's read: its one configured project, nothing else, no grant row.
+
+        The service principal is not a project member and never becomes one; the project is fixed
+        in the operator's identity configuration and checked again here.
+        """
+        validate_contract("ProjectId", project)
+        if project != service.project_id:
+            raise DomainError(
+                "AUTH-0064", "This service principal may only read its project's node list", 403
+            )
+        with self.db.transaction(service.tenant_id) as conn:
+            if not conn.execute(
+                "SELECT 1 FROM inv.projects WHERE project_id=%s", (project,)
+            ).fetchone():
+                raise DomainError("RES-0004", "Project not found", 404)
+            return self._node_list(conn, project)
 
     def capacity(self, principal, project):
         from .capacity import project_capacity
