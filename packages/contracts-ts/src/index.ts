@@ -1167,6 +1167,8 @@ export interface WorkspaceStartProfile {
   maxCpuMillis: number;
   maxMemoryBytes: number;
   maxTimeoutSeconds: number;
+  terminalAvailable: boolean;
+  terminalBlockedBy: Array<"terminal_disabled" | "renewable_required">;
   renewable: boolean;
   maxSnapshotBytes: number;
   maxContentBytes: number;

@@ -390,6 +390,16 @@ installation made on 0074 by an earlier release holds the earlier overlap functi
 replaces them yet, so the profile check and a rebind refuse such a database. A rebind also refuses
 any restored schema older than 0075, before it changes an owner, a right or a role.
 
+For a fresh deployment, migrate to the approved head before installing the guards.
+Before upgrading an existing installation across 0087, finish any transition and
+check the installed transition profile against the target package. Stop if the
+registration guard or its reader grants differ. An older guard cannot record
+authenticated channel changes during a transition. A migration does not replace
+that guard. Keep the original backup and require a reviewed guard upgrade before
+proceeding. On 0075 through 0086 the current guard accepts the original heartbeat
+columns. From 0087 it also checks the active channel and the probe consumed in
+the heartbeat transaction. The registration reader cannot read probe nonces.
+
 ### Functions that keep a superuser owner
 
 Migration 0079 fixes the name lookup path of every definer function. It does not change who

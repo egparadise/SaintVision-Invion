@@ -86,7 +86,7 @@ def register_contribution(
     request: Request,
     payload: schemas.ContributionRequest,
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
     settings: Settings = Depends(get_settings),
     now: dt.datetime = Depends(get_now),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
@@ -187,7 +187,7 @@ def register_contribution(
 def activate_contribution(
     contribution_id: str,
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_write_session),
+    session: Session = Depends(get_write_session, scope="function"),
 ) -> dict:
     if session.info.get("integrated"):
         storage_service.require_manager(session, principal.tenant_id, principal.user_id)
@@ -208,7 +208,7 @@ def revoke_contribution(
     request: Request,
     contribution_id: str,
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_write_session),
+    session: Session = Depends(get_write_session, scope="function"),
     now: dt.datetime = Depends(get_now),
 ) -> dict:
     """Withdraw a contribution. The user's files are left alone."""
@@ -229,7 +229,7 @@ def revoke_contribution(
 @router.get("/storage/contributions", response_model=schemas.ContributionPageResponse)
 def list_contributions(
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
     settings: Settings = Depends(get_settings),
     node_id: str | None = Query(default=None, alias="nodeId"),
     limit: int | None = Query(default=None, ge=1),
@@ -256,7 +256,7 @@ def list_contributions(
 @router.get("/storage/locations", response_model=schemas.DataLocationPageResponse)
 def list_locations(
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
     settings: Settings = Depends(get_settings),
     contribution_id: str | None = Query(default=None, alias="contributionId"),
     kind: str | None = Query(default=None),
@@ -283,7 +283,7 @@ def list_locations(
 def resolve_uri(
     uri: str = Query(min_length=1, max_length=2048),
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ) -> dict:
     """Resolve owned active catalogue metadata; does not grant byte access."""
     try:
@@ -307,7 +307,7 @@ def resolve_uri(
 def replica_status(
     uri: str = Query(min_length=1, max_length=2048),
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ) -> dict:
     """Recorded states for an owned location; current byte availability is unknown."""
     try:

@@ -168,6 +168,8 @@ def structure(env):
         ).fetchone()
 
 
+# Its own database: later revisions refuse to downgrade over other tests' rows.
+@pytest.mark.parametrize("postgres", ["head"], indirect=True, scope="session")
 def test_downgrade_removes_only_empty_structures_and_refuses_over_a_session(session):
     a = session
     whole = structure(a.e)

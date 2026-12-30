@@ -159,6 +159,17 @@ case "${1:-}" in
     ;;
   inspect)
     container="${!#}"
+    if [[ "$*" == *'{{.Image}}'* ]]; then
+      case "$container" in
+        postgres) n=1 ;;
+        control-plane) n=3 ;;
+        worker) n=4 ;;
+        *) n=2 ;;
+      esac
+      if [[ "$FAKE_DOCKER_MODE" == wrong-image ]]; then n=5; fi
+      printf 'sha256:%064d\n' 0 | tr 0 "$n"
+      exit 0
+    fi
     if [[ "$container" == "saintvision-postgres" ]]; then
       [[ "${FAKE_DOCKER_MODE:-}" != "wrong-volume" ]] || { echo other-volume; exit 0; }
       echo pg-existing
@@ -173,13 +184,19 @@ case "${1:-}" in
       *) echo 'saintvision|1|1' ;;
     esac
     ;;
-  image|tag)
+  image)
+    if [[ "$*" == *'{{.Id}}'* ]]; then
+      [[ "$FAKE_DOCKER_MODE" != missing-server ]] || exit 1
+      printf 'sha256:%064d\n' 0 | tr 0 2
+    elif [[ "$FAKE_DOCKER_MODE" == missing-mc ]]; then exit 1
+    fi
     ;;
   compose)
-    if [[ "$*" == *"config --format json"* ]]; then
-      cat <<'JSON'
-{"services":{"postgres":{"image":"postgres:test"},"minio":{"image":"minio:test"},"control-plane":{"image":"cp:test"},"worker":{"image":"worker:test"}}}
-JSON
+    if [[ "$*" == *"ps -q "* ]]; then echo "${!#}"; fi
+    if [[ "$*" == *" up "* && "$*" == *" -f "*" -f "* ]]; then
+      for arg in "$@"; do
+        if [[ -f "$arg" && "$arg" != *.yml ]]; then cat "$arg" >> "$FAKE_DOCKER_LOG"; fi
+      done
     fi
     ;;
 esac
@@ -199,6 +216,7 @@ def pc3_environment(tmp_path: Path, docker_dir: Path, log: Path, mode: str = "")
         "PATH": bash_path(docker_dir) + os.pathsep + os.environ["PATH"],
         "FAKE_DOCKER_LOG": bash_path(log), "FAKE_DOCKER_MODE": mode,
         "INV_RELEASE_COMPOSE_PROJECT": "synthetic", "INV_POSTGRES_VOLUME": "pg-existing",
+        "INV_MINIO_IMAGE": "fixture/server@sha256:" + "d" * 64,
         "INV_MINIO_VOLUME": "minio-existing", "INV_CONFIG_VOLUME": "config-existing",
         "INV_WORKER_CONFIG_VOLUME": "worker-config-existing", "INV_RELEASE_EXECUTE": "1",
         "INV_RELEASE_SOURCE_SHA": SOURCE_SHA, "INV_RELEASE_APPROVED_SHA": SOURCE_SHA,
@@ -233,7 +251,8 @@ def test_pc3_up_from_different_directory_uses_fixed_project_existing_volumes_and
     assert "up -d --no-build --pull=never postgres minio control-plane worker" in log
 
 
-@pytest.mark.parametrize("mode", ["missing-volume", "wrong-volume", "empty-db", "wrong-db"])
+@pytest.mark.parametrize("mode", ["missing-volume", "wrong-volume", "empty-db", "wrong-db",
+                                   "missing-server", "wrong-image", "missing-mc"])
 def test_pc3_up_rejects_missing_or_unexpected_storage_before_starting(tmp_path: Path, mode: str) -> None:
     result, log = run_pc3(tmp_path, mode=mode)
     assert result.returncode != 0
@@ -259,8 +278,27 @@ def test_pc3_full_rollback_pins_all_previous_images_without_build_or_pull(tmp_pa
     )
     assert result.returncode == 0, result.stderr
     log = log_path.read_text(encoding="utf-8")
-    assert log.count("tag sha256:") == 4
+    assert "tag sha256:" not in log
+    for name, service in services.items():
+        assert f'{name}:\n    image: "{service["imageId"]}"' in log
     assert "up -d --no-build --pull=never" in log
+
+
+@pytest.mark.parametrize("image", ["", "fixture/server:latest", "fixture/server@sha256:abcd",
+                                   "fixture/server:tag@sha256:" + "a" * 64])
+def test_pc3_server_requires_digest(tmp_path, image):
+    directory, log = fake_docker(tmp_path)
+    env = pc3_environment(tmp_path, directory, log)
+    env["INV_MINIO_IMAGE"] = image
+    result = subprocess.run([BASH, pc3_script(), "up"], env=env, capture_output=True, timeout=30)
+    assert result.returncode == 2 and b"INV_MINIO_IMAGE" in result.stderr
+    assert not log.exists()
+
+
+def test_mc_preflight_uses_audit_pin():
+    from tools.attest_part_writer import IMAGE
+    source = (ROOT / "deploy/release/pc3-services.sh").read_text(encoding="utf-8")
+    assert f"readonly MC_IMAGE='{IMAGE}'" in source
 
 
 def test_pc3_and_compose_lock_storage_and_never_migrate_or_destroy() -> None:

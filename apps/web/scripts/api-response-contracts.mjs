@@ -54,6 +54,7 @@ const contracts = [
   { schema: 'run-record-artifact-page-response', output: 'run-record-artifact-page-response' },
   { schema: 'artifact-pin-verification-response', output: 'artifact-pin-verification-response' },
   { schema: 'context-bundle-response', output: 'context-bundle-response' },
+  { schema: 'model-deployment-approval-response', output: 'model-deployment-approval-response' },
   { schema: 'model-version-register-request', output: 'model-version-register-request' },
   { schema: 'model-version-response', output: 'model-version-response' },
   { schema: 'retention-pin-request', output: 'retention-pin-request' },

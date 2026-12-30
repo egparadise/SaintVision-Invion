@@ -5,6 +5,7 @@ import logging
 import secrets
 from psycopg.types.json import Jsonb
 from .contracts import validate_contract
+from .db import BoundDatabase
 from .errors import DomainError
 from .node_channels import NodeChannels, assert_channel
 
@@ -122,7 +123,9 @@ class NodeObservation:
                 "profileVersion": response["profileVersion"],
             }
 
-        if integrated and row["status"] == "online":
+        # Linking needs its own transaction and timeouts. During renewal the
+        # heartbeat and hold must commit together. Defer linking to the next poll.
+        if integrated and row["status"] == "online" and not isinstance(self.db, BoundDatabase):
             try:
                 with self.db.transaction(node.tenant_id) as conn:
                     conn.execute("SET LOCAL lock_timeout = '50ms'")

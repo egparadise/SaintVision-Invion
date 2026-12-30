@@ -1,5 +1,7 @@
 # 내부 TLS로 파일 업로드 켜기
 
+먼저 [서버 이미지 확인과 복귀 절차](../../release/README.md)에 따라 current.env와 previous.env에 동일한 `INV_MINIO_IMAGE`를 지정한다. 감사용 mc 이미지를 별도 적재한 뒤 각 구성으로 `bash deploy/release/pc3-services.sh preflight`를 실행한다. 현재 서버와 이미지 ID가 다르거나 감사 클라이언트가 없으면 전환을 중단한다.
+
 기존 Linux 제어 서버와 같은 호스트에 MinIO가 있는 환경용이다. [업로드 준비와 정리](../user-file-uploads.md)를 함께 적용한다. 기존 저장소와 데이터 볼륨은 유지한다. 기존 HTTP 접속을 다른 주소로 확장하지 않는다.
 
 1. 운영자는 기존 Compose 프로젝트와 네트워크, 승인된 MinIO 이미지, API와 worker가 읽는 설정 볼륨, 버킷·prefix·providerId·리전, 복구 epoch를 대조한다. 네트워크에서 minio 이름이 승인된 인스턴스 하나만 가리키고 외부에 공개되지 않았는지 확인한다. 전용 쓰기 계정과 정책은 tools/attest_part_writer.py로 검사한다. 제품 버킷은 버전 관리를 한 번도 켠 적이 없어야 한다. 별도 PITR 버킷은 버전 관리를 유지한다. 기존 설정과 볼륨 참조를 보호된 장소에 보존한다.

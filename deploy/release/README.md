@@ -23,6 +23,17 @@
 - `INV_CONFIG_VOLUME`
 - `INV_WORKER_CONFIG_VOLUME`
 
+기존 저장소 서버를 교체하지 않는다. 운영자는 변경 전에 보호된 셸에서 다음 두 결과를 대조한다. 출력은 비공개 작업 기록에만 보관한다.
+
+```bash
+docker inspect --type container --format '{{.Image}}' saintvision-minio
+docker image inspect --format '{{.Id}} {{json .RepoDigests}}' "$(docker inspect --type container --format '{{.Image}}' saintvision-minio)"
+```
+
+현재 서버의 RepoDigests 중 승인된 `저장소@sha256:소문자16진수64자리`를 `INV_MINIO_IMAGE`에 지정한다. current.env와 previous.env에 같은 값을 넣는다. 태그, 로컬 이미지 ID만 있는 경우, 확인할 수 없는 볼륨은 중단 사유다. 서버 이미지 변경은 별도 백업과 승인이 필요하다. 구성 검사만 하는 `config`와 실제 대조를 하는 `preflight`를 구분한다. Compose를 직접 기동하면 이 대조가 실행되지 않으므로 아래 스크립트로만 배포한다.
+
+감사용 mc는 서버와 별개로 `docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629`를 미리 적재한다. `preflight`는 두 이미지의 로컬 존재와 서버 ID를 검사한다. 누락 시 설치를 중단한다. 업로드를 켜기 전에는 [내부 TLS 절차](../intranet/storage/upload-tls.md)에 따라 감사 명령이 현재 서버에서 실제로 성공하는지도 확인한다.
+
 `up`과 `rollback`은 Compose 기동 전에 두 볼륨의 존재, 실행 중인 기존 PostgreSQL·MinIO 컨테이너의 volume binding, `saintvision` DB와 `inv` 스키마를 확인한다. 다른 폴더 실행, 볼륨 부재·불일치, 빈 DB, 다른 DB는 아무 서비스도 띄우지 않고 거절한다. 별도 호스트 DB나 컨테이너를 추정해 새 PostgreSQL을 띄우지 않는다.
 
 `up`, `rollback`, `stop`은 다음 승인 입력이 필요하다.
@@ -33,6 +44,7 @@
 
 ```bash
 bash deploy/release/pc3-services.sh config
+bash deploy/release/pc3-services.sh preflight
 bash deploy/release/pc3-services.sh ps
 bash deploy/release/pc3-services.sh up
 ```
@@ -55,7 +67,7 @@ TCP 80은 `Caddyfile.crl`의 `/crl/sv-https-root-g2.crl`, `/crl/sv-https-issuing
 - portal은 TLS 1.2/1.3, HSTS, hostname별 CSP를 사용한다. `/assets`와 `/auth-config.js`에도 보안 헤더를 반복해 Nginx `add_header` 상속 덮어쓰기를 방지한다.
 - HTTPS upstream은 `proxy_ssl_verify on`과 CA bundle을 사용한다. SSE는 24h, terminal WebSocket은 3600s이며 `/v1/`에 `traceparent`를 전달한다.
 - `tools/role_gateway_apply.py apply`는 candidate와 CP·Node mTLS digest를 검사하고 실패 시 portal만 원복한다. 성공 후에는 같은 backup으로 `tools/role_gateway_apply.py rollback`을 실행해 화면만 되돌린다. 자산은 복사 완료 후 directory swap으로 교체한다.
-- `INV_RELEASE_ROLLBACK_MANIFEST`를 지정한 `pc3-services.sh rollback`은 이전 manifest의 네 서비스 `sha256:` image ID가 로컬에 있는지 확인하고 Compose image reference에 고정한 뒤 전체 backend를 되돌린다. pull·build·migration·DB 복원은 하지 않는다.
+- 이전 설정 볼륨을 지정한 previous.env에서 `INV_RELEASE_ROLLBACK_MANIFEST`를 설정하고 `pc3-services.sh preflight`, `pc3-services.sh rollback` 순서로 실행한다. 네 서비스의 이전 이미지 ID가 로컬에 있고 저장소 서버 ID가 현재와 같아야 한다. 임시 Compose 파일로 ID를 직접 지정하고 기동 후 네 컨테이너의 실제 ID를 대조한다. 태그는 바뀌지 않으므로 이후 일반 up은 다시 현재 태그를 사용한다. 대조 실패 시 배정 개방을 중단한다. pull·build·migration·DB 복원은 하지 않는다.
 - DB 새 쓰기 이후에는 image 복귀와 DB 복원을 분리한다. DB 복원은 별도 승인과 복구 절차 없이는 실행하지 않는다.
 
 ## 실행 중 release 식별

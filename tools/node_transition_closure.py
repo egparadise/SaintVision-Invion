@@ -170,6 +170,39 @@ def verify_interrupted_retirement(conn, state, batch_raw, bundles, commits, fina
 
 
 
+def _renewal_operation(conn, scope, node, operation, previous, *, allow_initial_switch=False):
+    """Follow only the signed plan that owned this device's last close.
+
+    The caller holds the membership lock. Initial three/four-device batches
+    still close under switched trust, before late enrollment. A succession,
+    however, must reach its unique completed owner before we write a new row.
+    """
+    root = conn.execute("""
+        SELECT o.batch,o.plan_digest,o.phase,o.predecessor
+        FROM sv_transition.operations o JOIN sv_transition.closed_node_steps s USING(operation)
+        WHERE o.scope=%s AND o.operation=%s AND s.node_id=%s AND s.channel_version=%s
+        FOR SHARE OF o
+    """, (scope, operation, node, previous)).fetchone()
+    require(root is not None, "missing previous device closure")
+    batch, plan, phase, parent = root
+    seen = set()
+    while True:
+        require(operation not in seen, "cyclic renewal succession")
+        seen.add(operation)
+        successors = conn.execute("""
+            SELECT operation,scope,batch,plan_digest,phase FROM sv_transition.operations
+            WHERE predecessor=%s FOR SHARE
+        """, (operation,)).fetchall()
+        if phase != "superseded":
+            initial = allow_initial_switch and parent is None and len(seen) == 1 and phase == "switched"
+            require(not successors and (phase == "complete" or initial),
+                    "incomplete renewal succession")
+            return operation
+        require(len(successors) == 1 and successors[0][1:4] == (scope, batch, plan),
+                "broken or mismatched renewal succession")
+        operation, phase = successors[0][0], successors[0][4]
+
+
 def record_renewed_devices(conn, state, bundles, finalizations, *, disposition=None):
     """Persist verified per-device close receipts before releasing the retirement lock."""
     table = conn.execute("SELECT to_regclass('sv_transition.closed_node_steps')").fetchone()[0]
@@ -203,6 +236,14 @@ def record_renewed_devices(conn, state, bundles, finalizations, *, disposition=N
             AND version=%s AND certificate_sha256=%s AND enabled AND certificate_not_after>clock_timestamp()
             FOR UPDATE
         """, (tenant, epoch, node, version, pin)).fetchone() is not None, "renewal channel is no longer current")
+        # Never duplicate or rewrite a historical close on replay. For a
+        # new version only, bind the receipt to the current plan owner.
+        owner = _renewal_operation(conn, scope, node, operation, previous,
+                                   allow_initial_switch=disposition is None)
+        if previous == version:
+            require(owner == operation, "historical closure needs a fresh channel version")
+        else:
+            operation = owner
         receipt = digest(finalizations[node].encode("utf-8"))
         conn.execute("""
             INSERT INTO sv_transition.closed_node_steps(operation,node_id,certificate_sha256,channel_version,evidence_digest)

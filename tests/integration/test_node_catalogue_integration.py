@@ -222,7 +222,7 @@ def test_verified_renewal_allows_new_binding_after_rotation(env):
     renewal, proof = scope(env, prior_version=1)
     observe(env,n)
     assert not current(env,n)["linked"]
-    assert renewal.publish(lambda *_: None) == "restarting"
+    assert renewal.publish(lambda *_: None, client=proof[2]) == "restarting"
     assert current(env,n)["reason"] == "transition-pending"
     stop_window(renewal, proof)
     assert renewal.verify(*proof) == "verified"

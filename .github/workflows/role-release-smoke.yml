@@ -51,6 +51,7 @@ jobs:
           INV_RELEASE_COMPOSE_PROJECT: synthetic-role-release
           INV_POSTGRES_VOLUME: synthetic-existing-postgres
           INV_MINIO_VOLUME: synthetic-existing-minio
+          INV_MINIO_IMAGE: docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629
           INV_CONFIG_VOLUME: synthetic-existing-config
           INV_WORKER_CONFIG_VOLUME: synthetic-existing-worker-config
           SAINTVISION_DEV_CERT_DIR: /tmp

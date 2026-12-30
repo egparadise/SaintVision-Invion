@@ -21,6 +21,7 @@ def compose_env():
         'INV_WEB_AUTH_CONFIG': str(ROOT / 'README.md'), 'INV_CONFIG_VOLUME': 'vf-synthetic-only',
         'INV_WORKER_CONFIG_VOLUME': 'vf-worker-synthetic-only',
         'INV_POSTGRES_VOLUME': 'vf-postgres-synthetic-only', 'INV_MINIO_VOLUME': 'vf-minio-synthetic-only',
+        'INV_MINIO_IMAGE': 'docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629',
         'SAINTVISION_DEV_CERT_DIR': 'C:/SaintVision/secrets/synthetic-only',
         'INV_BUSINESS_DSN': 'postgresql+psycopg://synthetic:synthetic@postgres/test',
         'INV_RUNTIME_DSN': 'postgresql://synthetic:synthetic@postgres/test',

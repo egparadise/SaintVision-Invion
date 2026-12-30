@@ -126,6 +126,7 @@ try {
             INV_WORKER_CONFIG_VOLUME = "saintvision-worker-config-preflight"
             INV_POSTGRES_VOLUME = "saintvision-postgres-preflight"
             INV_MINIO_VOLUME = "saintvision-minio-preflight"
+            INV_MINIO_IMAGE = "docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629"
             INV_BUSINESS_DSN = "postgresql+psycopg://preflight:***@postgres/saintvision"
             INV_RUNTIME_DSN = "postgresql+psycopg://preflight:***@postgres/saintvision"
             INV_RECOVERY_EPOCH = "11111111-1111-4111-8111-111111111111"
@@ -169,7 +170,7 @@ try {
     Write-Host "  - Database (PostgreSQL 16 RLS):    localhost:5432" -ForegroundColor White
     Write-Host "  - Storage (MinIO S3 Compatible):   http://localhost:9000/ (Console: :9001)" -ForegroundColor White
     Write-Host "`nPhysical Multi-Machine Production Launch:" -ForegroundColor Cyan
-    Write-Host "  docker compose -f docker-compose.prod.yml up -d --build" -ForegroundColor Green
+    Write-Host "  bash deploy/release/pc3-services.sh preflight" -ForegroundColor Green
     Write-Host "  (Subject to on-premise operator hardware acceptance and remote PC enrollment)" -ForegroundColor DarkGray
 
     Write-Host "`n================================================================" -ForegroundColor Cyan

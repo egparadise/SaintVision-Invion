@@ -14,6 +14,12 @@ esac
 SERVICES=(postgres minio control-plane worker)
 POSTGRES_CONTAINER=saintvision-postgres
 MINIO_CONTAINER=saintvision-minio
+# Independent of the server version. Keep in sync with attest_part_writer.py.
+readonly MC_IMAGE='docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629'
+[[ "${INV_MINIO_IMAGE:-}" =~ ^[a-z0-9][a-z0-9._:/-]*@sha256:[0-9a-f]{64}$ &&
+   "${INV_MINIO_IMAGE##*/}" != *:*@* ]] ||
+  { echo "INV_MINIO_IMAGE requires repository@sha256:<64 lowercase hex>" >&2; exit 2; }
+
 
 require_execution_approval() {
   [[ "${INV_RELEASE_EXECUTE:-}" == "1" ]] || { echo "INV_RELEASE_EXECUTE=1 is required" >&2; exit 2; }
@@ -56,14 +62,31 @@ require_existing_environment() {
   [[ "$identity" == "saintvision|1|1" ]] || { echo "existing volume is empty or is not the approved SaintVision database" >&2; exit 2; }
 }
 
-compose_image() {
-  "${COMPOSE[@]}" config --format json | python -c 'import json,sys; print(json.load(sys.stdin)["services"][sys.argv[1]]["image"])' "$1"
+require_local_images() {
+  local running
+  MINIO_ID="$(docker image inspect --format '{{.Id}}' "$INV_MINIO_IMAGE" 2>/dev/null)" &&
+    [[ "$MINIO_ID" =~ ^sha256:[0-9a-f]{64}$ ]] ||
+    { echo "approved MinIO digest is missing locally" >&2; exit 2; }
+  running="$(docker inspect --type container --format '{{.Image}}' "$MINIO_CONTAINER")"
+  [[ "$running" == "$MINIO_ID" ]] ||
+    { echo "MinIO server image differs; server replacement is outside this release" >&2; exit 2; }
+  docker image inspect "$MC_IMAGE" >/dev/null 2>&1 ||
+    { echo "pinned mc audit image is missing locally: $MC_IMAGE" >&2; exit 2; }
 }
 
+verify_rollback() {
+  local service image container actual
+  while IFS='|' read -r service image; do
+    container="$("${COMPOSE[@]}" ps -q "$service")"
+    [[ -n "$container" ]] || { echo "rollback service not running: $service" >&2; exit 2; }
+    actual="$(docker inspect --type container --format '{{.Image}}' "$container")"
+    [[ "$actual" == "$image" ]] || { echo "rollback image differs: $service" >&2; exit 2; }
+  done <<< "$ROLLBACK_ROWS"
+}
 rollback_images() {
-  local manifest="${INV_RELEASE_ROLLBACK_MANIFEST:-}" rows service image reference
+  local manifest="${INV_RELEASE_ROLLBACK_MANIFEST:-}" service image
   [[ -s "$manifest" ]] || { echo "previous release manifest is required" >&2; exit 2; }
-  rows="$(python - "$manifest" "$PROJECT" <<'PY'
+  ROLLBACK_ROWS="$(python - "$manifest" "$PROJECT" <<'PY'
 import json
 from pathlib import Path
 import re
@@ -80,20 +103,36 @@ for name, service in services.items():
     image = service.get("imageId", "") if isinstance(service, dict) else ""
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
         raise SystemExit("rollback image ID differs")
-    print(f"{name}|{image}")
+    sys.stdout.buffer.write(f"{name}|{image}\n".encode("ascii"))
 PY
 )"
   while IFS='|' read -r service image; do
     [[ -n "$service" ]] || continue
     docker image inspect "$image" >/dev/null 2>&1 || { echo "previous image is missing locally" >&2; exit 2; }
-    reference="$(compose_image "$service")"
-    docker tag "$image" "$reference"
-  done <<< "$rows"
+    [[ "$service" != minio || "$image" == "$MINIO_ID" ]] ||
+      { echo "rollback would change MinIO server image" >&2; exit 2; }
+  done <<< "$ROLLBACK_ROWS"
+  # Compose reads only the previously validated IDs, never mutable tags.
+  ROLLBACK_FILE="$(mktemp)"
+  trap 'rm -f -- "$ROLLBACK_FILE"' EXIT
+  {
+    printf 'services:\n'
+    while IFS='|' read -r service image; do
+      printf '  %s:\n    image: "%s"\n' "$service" "$image"
+    done <<< "$ROLLBACK_ROWS"
+  } > "$ROLLBACK_FILE"
+  COMPOSE+=(-f "$ROLLBACK_FILE")
+  "${COMPOSE[@]}" config --quiet
 }
 
 case "$ACTION" in
   config)
     "${COMPOSE[@]}" config --quiet
+    ;;
+  preflight)
+    "${COMPOSE[@]}" config --quiet
+    require_existing_environment
+    require_local_images
     ;;
   ps)
     "${COMPOSE[@]}" ps "${SERVICES[@]}"
@@ -101,22 +140,25 @@ case "$ACTION" in
   up)
     require_execution_approval
     require_existing_environment
+    require_local_images
     "${COMPOSE[@]}" config --quiet
     "${COMPOSE[@]}" up -d --no-build --pull=never "${SERVICES[@]}"
     ;;
   rollback)
     require_execution_approval
     require_existing_environment
+    require_local_images
     "${COMPOSE[@]}" config --quiet
     rollback_images
     "${COMPOSE[@]}" up -d --no-build --pull=never "${SERVICES[@]}"
+    verify_rollback
     ;;
   stop)
     require_execution_approval
     "${COMPOSE[@]}" stop "${SERVICES[@]}"
     ;;
   *)
-    echo "usage: $0 {config|ps|up|rollback|stop}" >&2
+    echo "usage: $0 {config|preflight|ps|up|rollback|stop}" >&2
     exit 2
     ;;
 esac
