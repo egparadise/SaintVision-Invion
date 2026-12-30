@@ -22,7 +22,7 @@ from inv.runs import RunStore
 from inv.tooling import ToolGateway
 from tools.collect_release_slo_denominators import collect
 from tools.five_node_http_adapter import ApprovedHttpAdapter, validate_gateway_record
-from test_approvals import approval, approved, dispatch  # noqa: F401
+from test_approvals import approval, challenge, decide, dispatch, request  # noqa: F401
 from test_control_api import api  # noqa: F401
 from test_tool_admission import gateway  # noqa: F401
 
@@ -95,7 +95,10 @@ def test_one_synthetic_run_reaches_gateway_cancel_evidence_trace_and_collector_i
         for state in ("validated", "planned"):
             a.run = a.e.runs.transition(a.e.tenant, a.run["runId"], state,
                                         expected_version=a.run["version"])
-        a.row = approved(a)
+        a.row = request(a, key="github-approval-request")
+        for actor in ("alice", "bob"):
+            a.row = decide(a, a.row, actor, challenge(a, a.row, actor),
+                           key=f"github-decision:{actor}")
         a.command = dispatch(a, a.row, key="github-dispatch")
         a.run = a.e.runs.get(a.e.tenant, a.run["runId"])
         a.leases = a.e.leases.reserve(
