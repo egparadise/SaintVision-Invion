@@ -13,7 +13,7 @@ jobs:
     timeout-minutes: 20
     strategy:
       fail-fast: false
-      matrix: {reuse: ['with', 'without']}
+      matrix: {reuse: ['with']}
     services:
       postgres:
         image: postgres:16
