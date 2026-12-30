@@ -68,6 +68,7 @@ def get_session(
     """
     factory = make_session_factory(request.app.state.engine)
     with factory() as session:
+        session.info["integrated"] = getattr(request.app.state, "integrated", False)
         with session.begin():
             with tenant_scope(session, principal.tenant_id):
                 yield session
@@ -86,6 +87,7 @@ def get_write_session(
 
     factory = make_session_factory(request.app.state.engine)
     with factory() as session:
+        session.info["integrated"] = getattr(request.app.state, "integrated", False)
         with session.begin():
             with (
                 tenant_scope(session, principal.tenant_id),

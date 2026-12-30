@@ -31,8 +31,8 @@ def alembic_heads():
 
 
 def test_collector_pin_is_the_single_unified_head():
-    assert alembic_heads()==["0080_business_start_records"]
-    assert common.SCHEMA=="0080_business_start_records"
+    assert alembic_heads()==["0082_project_kernel_link"]
+    assert common.SCHEMA=="0082_project_kernel_link"
     assert cp.SCHEMA is common.SCHEMA
 
 

@@ -1399,6 +1399,7 @@ def create_configured_app():
             from .business_surface import configured_business
 
             business = configured_business(database, identity)
+            business.state.working = workspace.working if workspace is not None else None
             denial_engine = getattr(business.state, "denial_engine", None)
         model_retry = None
         if "modelVerifier" in settings:

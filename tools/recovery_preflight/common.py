@@ -21,7 +21,8 @@ API_SOURCE = "96afd799d49717fd40e4ddabd538d82accbe1958"
 # 0076 adds three renewal tables without changing the preflight projections.
 # 0077 to 0079 retain the columns read by preflight: operator quarantine, stop proof, fixed function paths.
 # 0080 adds one insert-only role with its own policies; the reading login must not hold it.
-SCHEMA = "0080_business_start_records"
+# 0081 adds one table no query reads; 0082 changes no column these queries read.
+SCHEMA = "0082_project_kernel_link"
 
 
 class Hold(ValueError):

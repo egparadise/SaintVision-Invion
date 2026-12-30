@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "revision": "0080_business_start_records",
+  "revision": "0082_project_kernel_link",
   "referenceSource": "1e8baf045c5a554209aaef601ae4883b64da50a7",
   "scope": "Exact catalogue definitions and execute grants; runtime authorization tests remain required",
   "functions": {
@@ -119,6 +119,13 @@
     },
     "public.workspace_input_state(uuid, text)": {
       "definitionSHA256": "868115f2f4bad58d3be1cee23f6d71b79c4af9c03589968da663cb868896b872",
+      "executeRoles": [
+        "inv_app"
+      ],
+      "kind": "tenant-bound"
+    },
+    "public.create_linked_project(uuid, text, text, text, text)": {
+      "definitionSHA256": "b6b71a8ece628d9ab9a7e32129bccf327a6872156f54dc1ae5c787723f65491e",
       "executeRoles": [
         "inv_app"
       ],

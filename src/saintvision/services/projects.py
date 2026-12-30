@@ -17,13 +17,8 @@ project with no members is one nobody can administer, including the person who
 just made it, and the failure appears one request later as a permission error
 that looks like a bug in authorisation rather than a missing step in creation.
 
-**A created project cannot execute yet, and says so.** The kernel acts only on
-projects linked in ``inv.business_projects``, which is operator-owned on
-purpose: creating a project must not also grant the right to run code on
-someone's machine. Without that state being reported, a screen shows a project,
-a workspace and a run button, and the run fails with an authorisation error
-about something the user cannot fix. ``kernelLinked`` turns that into a sentence
-an operator can act on.
+The integrated server links a new project only for an operator-provisioned
+identity. No node assignment or approval authority is granted.
 """
 
 from __future__ import annotations
@@ -112,6 +107,18 @@ def create_project(
             "a project with this code already exists",
             extra={"code": code},
         )
+
+    if session.info.get("integrated"):
+        from ..db.session import actor_scope
+        if not session.scalar(text("SELECT public.subject_kernel_link(:tenant,:actor)"),
+                              {"tenant":tenant_id,"actor":created_by_user_id}):
+            raise InvError(AUTH_PROJECT_SCOPE, "active account link required", status=403)
+        project_id = new_id("project")
+        with actor_scope(session, created_by_user_id):
+            session.execute(text("SELECT public.create_linked_project(:tenant,:actor,:project,:code,:name)"),
+                            dict(tenant=tenant_id, actor=created_by_user_id, project=project_id,
+                                 code=code, name=display_name.strip()))
+        return project_body(session, session.get(Project, project_id), tenant_id=tenant_id)
 
     project = Project(
         project_id=new_id("project"),

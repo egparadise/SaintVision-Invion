@@ -165,6 +165,14 @@
     {
       "revision": "0080_business_start_records",
       "expected": "PRESERVED"
+    },
+    {
+      "revision": "0081_storage_part_intents",
+      "expected": "PRESERVED"
+    },
+    {
+      "revision": "0082_project_kernel_link",
+      "expected": "PRESERVED"
     }
   ]
 }

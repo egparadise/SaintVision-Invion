@@ -1113,7 +1113,8 @@ def withdraw(
             AcceptanceRecord.release_id == release_id,
             AcceptanceRecord.acceptance_id == acceptance_id,
         )
-        .with_for_update()
+        # The release row above serializes withdrawals and confirmations.
+        # Acceptance records are append-only and inv_app cannot update them.
     ).one_or_none()
     if decision is None:
         raise InvError(RES_RELEASE_NOT_FOUND, "release acceptance not found")
@@ -1161,6 +1162,9 @@ def withdraw(
             withdrawn_at=now,
         )
     )
+    # The slot guard must see the receipt in this same transaction. Textual
+    # SQL does not autoflush pending ORM inserts.
+    session.flush()
     session.execute(
         text(
             "UPDATE release_acceptance_slots SET active_acceptance_id=NULL, updated_at=:now "
