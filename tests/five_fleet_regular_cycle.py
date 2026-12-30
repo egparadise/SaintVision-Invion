@@ -14,15 +14,23 @@ from cryptography.hazmat.primitives import serialization
 
 
 def checked_json(program, *args):
+    import fleet_child
     argv = [sys.executable, str(program), *map(str, args)]
-    if Path(program).name == "worker_leaf_rotation.py" and args and args[0] in ("finalize", "observe-floor"):
+    stage = "handover"
+    if Path(program).name == "worker_leaf_rotation.py":
+        stage = args[0] if args[0] in fleet_child.STAGES else "worker"
+    elif Path(program).name == "lan_pilot.py":
+        stage = args[2] if len(args) > 2 and args[2] in fleet_child.STAGES else "control"
+    elif Path(program).name == "five_fleet_cpu_boundary.py":
+        stage = "cpu"
+    if Path(program).name == "worker_leaf_rotation.py" and args and args[0] in ("install", "finalize", "observe-floor", "attest-finalized"):
         argv.insert(1, str(Path(__file__).with_name("renewal_worker_diagnostics.py")))
-    result = subprocess.run(argv, check=False,
+    result = fleet_child.run(stage, argv, check=False,
                             capture_output=True, stdin=subprocess.DEVNULL, timeout=180)
     if result.returncode:
         from transition_failure_location import public_refusal
         for line in result.stderr.decode("ascii", errors="replace").splitlines():
-            if public_refusal(line):
+            if fleet_child.public_child(line) or public_refusal(line):
                 print(line, file=sys.stderr)
         if program.name == "node_created_start.py":
             from transition_failure_location import CHILD_ERRORS
@@ -40,8 +48,13 @@ def checked_json(program, *args):
             if re.fullmatch(r"worker-frame [a-z_][a-z_0-9]*\.py:[0-9]{1,5}", line):
                 print(line, file=sys.stderr)
         raise RuntimeError(f"{program.name} exited {result.returncode}")
-    value = json.loads(result.stdout)
+    try:
+        value = json.loads(result.stdout)
+    except (ValueError, UnicodeError):
+        fleet_child.report(stage, "invalid-output")
+        raise
     if not isinstance(value, dict):
+        fleet_child.report(stage, "invalid-output")
         raise ValueError("operator command returned an invalid result")
     return value
 

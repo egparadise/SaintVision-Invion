@@ -6,6 +6,7 @@ from pathlib import Path
 import secrets
 import shutil
 import subprocess
+import fleet_child
 import sys
 import time
 from uuid import uuid4
@@ -37,7 +38,7 @@ def replace(request,cycle,s,archive,withdrawal,keys,person,observer):
     dest=s.home/"replacement"
     dest.mkdir(mode=0o700)
     keys_dir=dest/"local"
-    subprocess.run([sys.executable,handover,"--generate-replacement-csr",keys_dir,"--node-id",node,
+    fleet_child.run("csr", [sys.executable,handover,"--generate-replacement-csr",keys_dir,"--node-id",node,
                     "--nonce",nonce],check=True,stdin=subprocess.DEVNULL,timeout=30)
     csr=(keys_dir/"node.csr").read_bytes()
     ca=s.home/"authority"
@@ -68,7 +69,7 @@ def replace(request,cycle,s,archive,withdrawal,keys,person,observer):
     receipt=checked_json(handover,*args,"--until","enrolled")
     assert receipt["nodeId"]==node and receipt["uncheckedFingerprints"]==len(history-known)
     assert checked_json(handover,*args,"--until","enrolled","--resume")==receipt
-    replay=subprocess.run([sys.executable,handover,*args,"--until","enrolled"],capture_output=True,timeout=30)
+    replay=fleet_child.run("replay", [sys.executable,handover,*args,"--until","enrolled"],expected=1,capture_output=True,timeout=30)
     assert replay.returncode==1
     record("new-key-and-registered-slot")
     root=s.work
@@ -127,7 +128,7 @@ def replace(request,cycle,s,archive,withdrawal,keys,person,observer):
         command=[sys.executable,handover,*args,"--resume","--until","handed-over"]
         proof=["--floor",dest/"floor.json"]
         def denied(label,*extra):
-            refused=subprocess.run([*command,*extra],capture_output=True,timeout=30)
+            refused=fleet_child.run("readiness", [*command,*extra],expected=1,capture_output=True,timeout=30)
             assert refused.returncode==1 and b"Fleet handover failed (ValueError)" in refused.stderr
             with psycopg.connect(s.dsn) as db:
                 assert db.execute("SELECT kill_switch FROM inv.tenant_controls WHERE tenant_id=%s",

@@ -126,6 +126,8 @@ def trace_refusal(program,args):
 
 
 def command(program, args, *, case=None, output=None, reject=False, coordinates=False):
+    import fleet_child
+    stage = args[0] if args[0] in fleet_child.STAGES else "rotation"
     argv = [sys.executable, "-B", str(program), *map(str, args)]
     if case is not None:
         marker = output / (case + "-" + secrets.token_hex(8))
@@ -134,7 +136,7 @@ def command(program, args, *, case=None, output=None, reject=False, coordinates=
         assert case is None and not reject and args[0]=="recover-final-publication"
         argv=[sys.executable,"-B",str(Path(__file__).resolve()),"_locations",*argv[2:]]
     try:
-        result = subprocess.run(argv, capture_output=True, stdin=subprocess.DEVNULL, timeout=180)
+        result = fleet_child.run(stage, argv, expected=-signal.SIGKILL if case else int(reject), capture_output=True, stdin=subprocess.DEVNULL, timeout=180)
     except subprocess.TimeoutExpired as exc:
         if case in {"db-before", "db-after"}:
             from transition_failure_location import DB_SAMPLE

@@ -6,6 +6,7 @@ from pathlib import Path
 import secrets
 import shutil
 import subprocess
+import fleet_child
 import sys
 import time
 from uuid import uuid4
@@ -206,7 +207,7 @@ def run(request, cycle, commits):
     withdrawal=withdraw(request,s,origin,versions,stopped,person,keys,first,last,heartbeat)
     args=["retire-leaf-rotation-batch","--bundle",cycle.bundle,*receipts]
     before=(cycle.state/"leaf-rotation-batch.json").read_bytes()
-    denied=subprocess.run([sys.executable,cycle.pilot,"--state",cycle.state,*args],capture_output=True,timeout=90)
+    denied=fleet_child.run("retire-leaf-rotation-batch", [sys.executable,cycle.pilot,"--state",cycle.state,*args],expected=1,capture_output=True,timeout=90)
     assert denied.returncode!=0 and (cycle.state/"leaf-rotation-batch.json").read_bytes()==before
     cycle.cp(*args,"--interrupted-commit-directory",commits)
     archive=cycle.state/"leaf-rotation-finalized"/(json.loads(batch)["batchId"]+".json")

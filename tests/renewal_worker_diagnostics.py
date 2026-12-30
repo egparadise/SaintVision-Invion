@@ -11,6 +11,7 @@ def main():
         raise ValueError("unexpected diagnostic target")
     sys.argv = [str(target), *sys.argv[2:]]
     from transition_failure_location import CHILD_ERRORS
+    from fleet_child import report
     sys.path[0] = str(target.parent)
     def trace(frame, event, arg):
         if event == "exception":
@@ -24,6 +25,21 @@ def main():
                       kind if kind in CHILD_ERRORS else "UnknownFailure", code, file=sys.stderr)
             if reason:
                 print("worker-observer " + reason[1], file=sys.stderr)
+            category = {
+                "fixed target did not stop": "not-stopped",
+                "fixed target failed to start": "not-started",
+                "adoption check refused": "adoption",
+                "unexpected journal floor during restart": "floor-change",
+                "unexpected replacement floor": "floor-change",
+                "unexpected displaced floor": "floor-change",
+                "stable read deadline exceeded": "floor-pending",
+                "signed mount sources differ from the host binding": "host-layout",
+            }.get(str(arg[1]))
+            if not category:
+                category = {"PublicationPending":"floor-pending", "FileNotFoundError":"missing",
+                            "PermissionError":"permission", "TimeoutExpired":"timeout"}.get(
+                                type(arg[1]).__name__, "invalid")
+            report(sys.argv[1], category)
             tb = arg[2]
             while tb:
                 path = Path(tb.tb_frame.f_code.co_filename)

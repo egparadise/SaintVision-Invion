@@ -2,6 +2,7 @@
 import re
 import sys
 from first_record_wal_diagnostics import WAL_LINE
+from fleet_child import public_child
 from pathlib import Path
 
 
@@ -88,6 +89,8 @@ def child_location(command, path, root):
         for prefix, reason in PRESERVATION.items():
             if line.startswith("ValueError: " + prefix):
                 print("preservation-refused", reason, file=sys.stderr)
+        if public_child(line):
+            print(line, file=sys.stderr)
         if public_refusal(line):
             kind = line.split(" ")[2]
             print(line, file=sys.stderr)
@@ -134,7 +137,7 @@ def locations(stream, root):
             print(line.rstrip())
         if line.rstrip() in {"preservation-refused " + reason for reason in PRESERVATION.values()}:
             print(line.rstrip())
-        if public_refusal(line.rstrip()):
+        if public_child(line.rstrip()) or public_refusal(line.rstrip()):
             print(line.rstrip())
         if child and child[2] in CHILD_ERRORS:
             print(child[0])
