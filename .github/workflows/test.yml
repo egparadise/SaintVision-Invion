@@ -29,3 +29,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python3 -B ci_keycloak.py
+  guest-boot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash ci_guest_boot.sh
