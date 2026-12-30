@@ -168,12 +168,14 @@ class Site:
             "SELECT schemaname, tablename FROM pg_catalog.pg_tables WHERE schemaname IN ('public', 'inv')")}
 
     def nodes(self) -> set[str]:
-        """The Nodes connected right now. The inventory's own state is decided where the kernel decides it."""
+        """The Nodes connected right now, as the kernel decides it for a linked Node.
+
+        ``catalogued`` alone accepts a Node enrolled before links existed on its stored status, so the same state
+        (current certificate, channel and epoch, a heartbeat within 15 seconds, not isolated) is asked of every Node."""
         from inv.business_auth import catalogued
-        alive = """SELECT node_id FROM inv.nodes WHERE tenant_id=%s AND status='online'
-            AND heartbeat_at BETWEEN clock_timestamp()-interval '15 seconds' AND clock_timestamp()
-            AND recovery_epoch=(SELECT epoch FROM inv.control_epoch WHERE singleton)"""
-        return self.read(lambda conn: {node for (node,) in conn.execute(alive, (self.tenant,)).fetchall()
+        ready = """SELECT node_id FROM inv.nodes WHERE tenant_id=%s
+            AND public.business_node_state(tenant_id,node_id,NULL,false)->>'reason'='ready'"""
+        return self.read(lambda conn: {node for (node,) in conn.execute(ready, (self.tenant,)).fetchall()
                                        if catalogued(conn, self.tenant, node, lock=False)})
 
     def active_user(self, user: str) -> bool:
