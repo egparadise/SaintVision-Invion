@@ -967,6 +967,11 @@ class Harness:
                   "python": sys.executable, "oldBinary": str(self.work / "bin/old/inv-node"),
                   "nodeBinary": str(self.work / "bin/current/inv-node")}
         argv = render_argv(self.commands[key], values)
+        if argv == [sys.executable, "tests/five_fleet_renew_stage.py"]:
+            # The fixed renewal command redacts exceptions; retain source coordinates
+            # without changing its return code, evidence or input.
+            argv = [sys.executable, str(Path(__file__).with_name("node_five_fleet_diagnostics.py").resolve()),
+                    "--renewal", argv[1]]
         env = os.environ.copy() | {"NODE_FIVE_FLEET_INPUT": str(input_path), "NODE_FIVE_FLEET_OUTPUT": str(output_path)}
         result = subprocess.run(argv, cwd=self.root, env=env, text=True, capture_output=True, timeout=900)
         self.current_command = key
