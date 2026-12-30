@@ -1169,6 +1169,8 @@ type WorkspaceStartProfile struct {
     MaxCpuMillis int64 `json:"maxCpuMillis"`
     MaxMemoryBytes int64 `json:"maxMemoryBytes"`
     MaxTimeoutSeconds int64 `json:"maxTimeoutSeconds"`
+    TerminalAvailable bool `json:"terminalAvailable"`
+    TerminalBlockedBy []string `json:"terminalBlockedBy"`
     Renewable bool `json:"renewable"`
     MaxSnapshotBytes int64 `json:"maxSnapshotBytes"`
     MaxContentBytes int64 `json:"maxContentBytes"`
