@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 )
@@ -33,6 +34,8 @@ func run() error {
 	var observePeerFloor bool
 	var peerFloorNonce string
 	var peerFloorServingPID int
+	var fixedGeneration string
+	flag.StringVar(&fixedGeneration, "fixed-layout-generation", "", "observe only the signed fixed layout at this generation")
 	flag.StringVar(&config.TenantID, "tenant", "", "verified tenant")
 	flag.StringVar(&config.NodeID, "node", "", "registered Node")
 	flag.StringVar(&config.Epoch, "epoch", "", "operator-provisioned epoch")
@@ -60,9 +63,29 @@ func run() error {
 	flag.StringVar(&transition, "verify-transition", "", "verify and consume a staged operator approval")
 	flag.StringVar(&role, "transition-role", "", "installed deployment role")
 	flag.Parse()
+	fixedRequested := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "fixed-layout-generation" {
+			fixedRequested = true
+		}
+	})
+	if fixedRequested && !observePeerFloor {
+		return fmt.Errorf("fixed layout requires peer floor observation")
+	}
 	if observePeerFloor {
 		if !strictPeerFloorArguments(os.Args[1:]) || serve || recoverOnly || permit != "" || storagePolicy != "" || state == "" || config.TenantID == "" || config.NodeID == "" || config.Epoch == "" {
 			return fmt.Errorf("NODE-0005: exclusive explicit peer floor observation required")
+		}
+		if fixedRequested {
+			generation, err := strconv.ParseInt(fixedGeneration, 10, 64)
+			if err != nil || generation <= 0 || strconv.FormatInt(generation, 10) != fixedGeneration {
+				return fmt.Errorf("invalid fixed layout generation")
+			}
+			result, err := observeFixedFloor(config, state, peerPolicy, tlsCert, tlsKey, peerFloorNonce, peerFloorServingPID, generation)
+			if err != nil {
+				return err
+			}
+			return json.NewEncoder(os.Stdout).Encode(result)
 		}
 		result, err := transport.ObservePeerPolicyFloor(config, state, peerPolicy, tlsCert, tlsKey, peerFloorNonce, peerFloorServingPID)
 		if err != nil {
@@ -194,7 +217,7 @@ func strictPeerFloorArguments(args []string) bool {
 		if arg == "--observe-peer-policy-floor" {
 			continue
 		}
-		if !required[arg] && arg != "--peer-floor-serving-pid" {
+		if !required[arg] && arg != "--peer-floor-serving-pid" && arg != "--fixed-layout-generation" {
 			return false
 		}
 		i++
