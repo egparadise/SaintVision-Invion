@@ -113,10 +113,14 @@ def _plan(conn, t, *, lock=False):
     blockers = []
     if not one("SELECT pg_has_role(current_user,'inv_app','SET')")[0]:
         blockers.append(("AUDIT_ROLE_MISSING", "접속한 DB 계정이 감사 기록에 쓰는 inv_app 역할로 바꿀 수 없습니다."))
+    # Forced row security hides these rows without an error; an unseen row must not read as absent.
+    if any(one("SELECT row_security_active('public.projects'),row_security_active('public.nodes')")):
+        blockers.append(("ACCOUNT_CANNOT_SEE", "접속한 DB 계정에 업무 프로젝트와 노드의 행이 가려져 있어 종료나 탈퇴 여부를 확인할 수 없습니다."))
     status = one("SELECT status FROM public.projects WHERE tenant_id=%s AND project_id=%s", (tenant, project), share)
     link = one("SELECT enabled FROM inv.business_projects WHERE tenant_id=%s AND project_id=%s", (tenant, project), share)
     # Taking a Node away from a closed project stays possible.
-    if (t["assigned"] or t["quota"] is not None or t["cpu"] is not None) and ((status and status[0] != "active") or (link and not link[0])):
+    if (t["assigned"] or t["quota"] is not None or t["cpu"] is not None) and (
+            (status and status[0] != "active") or (link and not (status and link[0]))):
         blockers.append(("PROJECT_CLOSED", "사용 중인 프로젝트가 아닙니다."))
     before, after, work = {}, {}, {}
     # Reservations lock the ceiling before the Node.

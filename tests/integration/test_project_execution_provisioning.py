@@ -216,8 +216,12 @@ def test_an_account_that_cannot_write_the_audit_record_is_refused_before_any_cha
     try:
         with psycopg.connect(a.e.owner, autocommit=True) as conn:
             conn.execute(f"SET ROLE {role}")
-            assert [b["code"] for b in tool.inspect(conn, t)["blockers"]] == ["AUDIT_ROLE_MISSING"]
-            assert refused(tool.apply, conn, t, reason=REASON) == ["AUDIT_ROLE_MISSING"]
+            assert [b["code"] for b in tool.inspect(conn, t)["blockers"]] == ["AUDIT_ROLE_MISSING", "ACCOUNT_CANNOT_SEE"]
+            assert refused(tool.apply, conn, t, reason=REASON) == ["AUDIT_ROLE_MISSING", "ACCOUNT_CANNOT_SEE"]
+            # The audit right alone is not enough: closed projects and withdrawn Nodes stay hidden.
+            conn.execute(f"RESET ROLE; GRANT inv_app TO {role}; SET ROLE {role}")
+            assert [b["code"] for b in tool.inspect(conn, t)["blockers"]] == ["ACCOUNT_CANNOT_SEE"]
+            assert refused(tool.apply, conn, t, reason=REASON) == ["ACCOUNT_CANNOT_SEE"]
         assert state(a) == ([], [], 0)
     finally:
         own(a, f"DROP OWNED BY {role}; DROP ROLE {role}")

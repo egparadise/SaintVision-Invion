@@ -6,14 +6,16 @@ read-only view of the business tables: this revision gives it one function, owne
 role that can do nothing but insert these three rows and read what it must check first
 (ADR-105).
 
-The function trusts no argument.  It takes the tenant from the transaction, derives the
-business user from the authenticated subject, and requires the current grant, project,
-membership, a ready Workspace and an unstarted Run.  A row that is absent or not visible
-is a refusal.  It never changes an existing mapping.
+The function checks who may ask and for what: it takes the tenant from the transaction,
+derives the business user from the subject the kernel authenticated, and requires the
+current grant, project, membership, a ready Workspace and an unstarted Run.  A row that is
+absent or not visible is a refusal.  It never changes an existing mapping.  It does not
+compare the rest of the submitted spec with its digest; the kernel, its only caller, does.
 
 Downgrade removes the function and the rights.  Recorded rows are ordinary business
 records and stay.  The NOLOGIN role is shared by the cluster and stays without rights.
-Upgrade reuses it only when its comment, attributes and memberships are exactly as made.
+Upgrade reuses it only when its comment, attributes and memberships are exactly as made
+and it owns or may use nothing here, nor owns anything but functions in another database.
 
 Revision ID: 0080_business_start_records
 Revises: 0079_fixed_function_search_path
@@ -80,7 +82,7 @@ BEGIN
   -- The messages name the rule only: an objective never reaches a log through here.
   IF p_objective IS NULL
      OR pg_catalog.char_length(p_objective) NOT BETWEEN 1 AND 500
-     OR p_objective ~ '[\u0001-\u001f\u007f-\u009f]'
+     OR p_objective ~ '[\u0001-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]'
      OR p_objective ~ '^\s|\s$' THEN
     RAISE EXCEPTION 'objective is not one plain line' USING ERRCODE = '22023';
   END IF;
@@ -141,20 +143,25 @@ $fn$;
 def upgrade() -> None:
     op.execute(f"""
     DO $$
-    DECLARE found record;
+    DECLARE owner_row record;
     BEGIN
-      SELECT r.*, pg_catalog.shobj_description(r.oid, 'pg_authid') AS note INTO found
+      SELECT r.*, pg_catalog.shobj_description(r.oid, 'pg_authid') AS note INTO owner_row
         FROM pg_catalog.pg_roles r WHERE r.rolname = '{OWNER}';
       IF NOT FOUND THEN
         CREATE ROLE {OWNER} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;
         COMMENT ON ROLE {OWNER} IS '{MARK}';
       -- Another database of this cluster, or an earlier downgrade, may have left the role.
       -- Anything else under this name belongs to somebody: refuse it and change nothing.
-      ELSIF found.note IS DISTINCT FROM '{MARK}'
-         OR found.rolcanlogin OR found.rolsuper OR found.rolcreatedb OR found.rolcreaterole
-         OR found.rolinherit OR found.rolreplication OR found.rolbypassrls
-         OR found.rolconnlimit <> -1 OR found.rolvaliduntil IS NOT NULL OR found.rolconfig IS NOT NULL
-         OR EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE found.oid IN (m.roleid, m.member)) THEN
+      ELSIF owner_row.note IS DISTINCT FROM '{MARK}'
+         OR owner_row.rolcanlogin OR owner_row.rolsuper OR owner_row.rolcreatedb OR owner_row.rolcreaterole
+         OR owner_row.rolinherit OR owner_row.rolreplication OR owner_row.rolbypassrls
+         OR owner_row.rolconnlimit <> -1 OR owner_row.rolvaliduntil IS NOT NULL OR owner_row.rolconfig IS NOT NULL
+         OR EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE owner_row.oid IN (m.roleid, m.member))
+         OR EXISTS (SELECT 1 FROM pg_catalog.pg_shdepend d
+                     WHERE d.refclassid = 'pg_catalog.pg_authid'::pg_catalog.regclass AND d.refobjid = owner_row.oid
+                       AND (d.dbid IN (0, (SELECT b.oid FROM pg_catalog.pg_database b
+                                            WHERE b.datname = pg_catalog.current_database()))
+                            OR d.deptype = 'o' AND d.classid <> 'pg_catalog.pg_proc'::pg_catalog.regclass)) THEN
         RAISE EXCEPTION 'role {OWNER} exists and is not the one this revision makes; review it before migrating'
           USING ERRCODE = '42710';
       END IF;

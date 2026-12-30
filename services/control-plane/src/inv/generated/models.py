@@ -2950,7 +2950,7 @@ class WorkspaceStartPrepareInput(BaseModel):
         | None
     ) = Field(
         None,
-        description='Why the work is run, on one line. Required exactly when start-readiness says objectiveRequired; stored in the business Workload and never logged.',
+        description='Why the work is run, on one line. Required exactly when start-readiness says objectiveRequired; stored in the business Workload and never logged. The server also refuses line separators and text-direction characters (U+2028-U+202E, U+2066-U+2069) with 422.',
     )
 
 
