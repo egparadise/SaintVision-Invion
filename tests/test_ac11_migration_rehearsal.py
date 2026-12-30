@@ -75,7 +75,7 @@ def test_fixture_manifest_covers_graph_and_routes_all_ten_lossy_revisions_to_res
         "0085_stored_model_measurement",
         "0086_model_execution_lineage",
         "0087_business_node_links",
-        "0088_account_only",
+        "0089_project_authority",
     }
     # 0054 (W3 seam, #213): the downgrade refuses while any version is bound to
     # a measurement or any measurement row exists, and otherwise drops only
@@ -135,7 +135,7 @@ def test_fixture_manifest_covers_graph_and_routes_all_ten_lossy_revisions_to_res
             "0085_stored_model_measurement",
             "0086_model_execution_lineage",
             "0087_business_node_links",
-            "0088_account_only",
+            "0089_project_authority",
         )
     )
     ordered = chain()
@@ -165,7 +165,7 @@ def test_fixture_manifest_covers_graph_and_routes_all_ten_lossy_revisions_to_res
         "0085_stored_model_measurement",
         "0086_model_execution_lineage",
         "0087_business_node_links",
-        "0088_account_only",
+        "0089_project_authority",
     ]
 
 
