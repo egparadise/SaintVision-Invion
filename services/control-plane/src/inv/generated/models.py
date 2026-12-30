@@ -1362,6 +1362,27 @@ class ReasonCode(StrEnum):
     operator_request = 'operator_request'
 
 
+class Mode(StrEnum):
+    quarantine_before_revoke = 'quarantine-before-revoke'
+    already_revoked = 'already-revoked'
+
+
+class StoppedInterval(StrEnum):
+    after_policy_replacement_without_floor = 'after-policy-replacement-without-floor'
+    after_container_stop_without_floor = 'after-container-stop-without-floor'
+
+
+class OperatorQuarantineEvidence(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    mode: Mode
+    certificate: constr(pattern=r'^[0-9a-f]{64}$')
+    channelVersion: conint(ge=1, le=9007199254740991)
+    stoppedInterval: StoppedInterval
+    revokedAt: AwareDatetime | None = None
+
+
 class ContainmentInput(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -1369,6 +1390,7 @@ class ContainmentInput(BaseModel):
     expectedVersion: conint(ge=0, le=9007199254740991)
     reasonCode: ReasonCode
     approvalId: UUID
+    quarantine: OperatorQuarantineEvidence | None = None
 
 
 class NodeStatus(StrEnum):
@@ -1378,35 +1400,12 @@ class NodeStatus(StrEnum):
     quarantined = 'quarantined'
 
 
-class ContainmentView(BaseModel):
-    model_config = ConfigDict(
-        extra='forbid',
-    )
-    nodeId: NodeId | None
-    version: conint(ge=0, le=9007199254740991)
-    killSwitchActive: bool
-    nodeStatus: NodeStatus | None
-    activeLeases: conint(ge=0, le=9007199254740991)
-    pendingDeliveries: conint(ge=0, le=9007199254740991)
-    unsettledRuns: conint(ge=0, le=9007199254740991)
-    settled: bool
-
-
 class Operation(StrEnum):
     kill = 'kill'
     clear = 'clear'
     drain = 'drain'
     resume = 'resume'
-
-
-class ContainmentResult(BaseModel):
-    model_config = ConfigDict(
-        extra='forbid',
-    )
-    requestId: UUID
-    operation: Operation
-    control: ContainmentView
-    approvalId: UUID
+    quarantine = 'quarantine'
 
 
 class ContainmentProposalInput(BaseModel):
@@ -1417,6 +1416,7 @@ class ContainmentProposalInput(BaseModel):
     nodeId: NodeId | None
     expectedVersion: conint(ge=0, le=9007199254740991)
     reasonCode: ReasonCode
+    quarantine: OperatorQuarantineEvidence | None = None
 
 
 class ContainmentDecisionInput(BaseModel):
@@ -1449,6 +1449,7 @@ class ContainmentApprovalView(BaseModel):
     status: Status4
     expiresAt: AwareDatetime
     requiredApprovals: Literal[2]
+    quarantine: OperatorQuarantineEvidence | None = None
 
 
 class WorkspaceStartRef(BaseModel):
@@ -1725,7 +1726,7 @@ class TerminalTicketResult(BaseModel):
     )
 
 
-class Mode(StrEnum):
+class Mode1(StrEnum):
     pull = 'pull'
     push = 'push'
 
@@ -1735,7 +1736,7 @@ class RemoteGitProposalInput(BaseModel):
         extra='forbid',
     )
     alias: constr(pattern=r'^[a-z][a-z0-9-]{0,63}$')
-    mode: Mode
+    mode: Mode1
     commit: constr(pattern=r'^[0-9a-f]{40}$')
     expectedRevision: conint(ge=0, le=9007199254740991)
     expectedSha256: constr(pattern=r'^[0-9a-f]{64}$')
@@ -1777,7 +1778,7 @@ class RemoteGitProposal(BaseModel):
         extra='forbid',
     )
     alias: constr(pattern=r'^[a-z][a-z0-9-]{0,63}$')
-    mode: Mode
+    mode: Mode1
     commit: constr(pattern=r'^[0-9a-f]{40}$')
     expectedRevision: conint(ge=0, le=9007199254740991)
     expectedSha256: constr(pattern=r'^[0-9a-f]{64}$')
@@ -2060,7 +2061,7 @@ class ModelReplica(BaseModel):
     state: State1
 
 
-class Mode2(StrEnum):
+class Mode3(StrEnum):
     single_node = 'single-node'
     request_routing = 'request-routing'
     data_parallel = 'data-parallel'
@@ -2075,7 +2076,7 @@ class ModelRuntimeCompatibility(BaseModel):
     )
     adapter: constr(min_length=1, max_length=80)
     version: constr(min_length=1, max_length=80)
-    modes: list[Mode2] = Field(..., max_length=6, min_length=1)
+    modes: list[Mode3] = Field(..., max_length=6, min_length=1)
 
 
 class Classification(StrEnum):
@@ -2470,6 +2471,46 @@ class BusinessBindingView(BaseModel):
     resourceReleasePending: bool
     releasedAt: AwareDatetime | None
     workload: WorkloadSpec
+
+
+class OperatorQuarantineReceipt(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    receiptId: UUID
+    recordedAt: AwareDatetime
+    approvalDigest: constr(pattern=r'^[0-9a-f]{64}$')
+    previousStatus: str
+    nodeId: NodeId
+    reasonCode: ReasonCode
+    evidence: OperatorQuarantineEvidence
+
+
+class ContainmentView(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    channelDisabled: bool | None = None
+    operatorQuarantineReceipt: OperatorQuarantineReceipt | None = None
+    nodeId: NodeId | None
+    version: conint(ge=0, le=9007199254740991)
+    killSwitchActive: bool
+    nodeStatus: NodeStatus | None
+    activeLeases: conint(ge=0, le=9007199254740991)
+    pendingDeliveries: conint(ge=0, le=9007199254740991)
+    unsettledRuns: conint(ge=0, le=9007199254740991)
+    settled: bool
+
+
+class ContainmentResult(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    requestId: UUID
+    operation: Operation
+    control: ContainmentView
+    approvalId: UUID
+    quarantineReceipt: OperatorQuarantineReceipt | None = None
 
 
 class WorkspaceStartPrepareInput(BaseModel):

@@ -992,13 +992,34 @@ export interface BusinessBindingView {
   workload: WorkloadSpec;
 }
 
+export interface OperatorQuarantineReceipt {
+  receiptId: string;
+  recordedAt: string;
+  approvalDigest: string;
+  previousStatus: string;
+  nodeId: NodeId;
+  reasonCode: "maintenance" | "incident" | "operator_request";
+  evidence: OperatorQuarantineEvidence;
+}
+
+export interface OperatorQuarantineEvidence {
+  mode: "quarantine-before-revoke" | "already-revoked";
+  certificate: string;
+  channelVersion: number;
+  stoppedInterval: "after-policy-replacement-without-floor" | "after-container-stop-without-floor";
+  revokedAt?: string;
+}
+
 export interface ContainmentInput {
   expectedVersion: number;
   reasonCode: "maintenance" | "incident" | "operator_request";
   approvalId: string;
+  quarantine?: OperatorQuarantineEvidence;
 }
 
 export interface ContainmentView {
+  channelDisabled?: boolean;
+  operatorQuarantineReceipt?: OperatorQuarantineReceipt;
   nodeId: (NodeId | null);
   version: number;
   killSwitchActive: boolean;
@@ -1011,16 +1032,18 @@ export interface ContainmentView {
 
 export interface ContainmentResult {
   requestId: string;
-  operation: "kill" | "clear" | "drain" | "resume";
+  operation: "kill" | "clear" | "drain" | "resume" | "quarantine";
   control: ContainmentView;
   approvalId: string;
+  quarantineReceipt?: OperatorQuarantineReceipt;
 }
 
 export interface ContainmentProposalInput {
-  operation: "kill" | "clear" | "drain" | "resume";
+  operation: "kill" | "clear" | "drain" | "resume" | "quarantine";
   nodeId: (NodeId | null);
   expectedVersion: number;
   reasonCode: "maintenance" | "incident" | "operator_request";
+  quarantine?: OperatorQuarantineEvidence;
 }
 
 export interface ContainmentDecisionInput {
@@ -1031,7 +1054,7 @@ export interface ContainmentDecisionInput {
 
 export interface ContainmentApprovalView {
   approvalId: string;
-  operation: "kill" | "clear" | "drain" | "resume";
+  operation: "kill" | "clear" | "drain" | "resume" | "quarantine";
   nodeId: (NodeId | null);
   expectedVersion: number;
   gateVersion: number;
@@ -1040,6 +1063,7 @@ export interface ContainmentApprovalView {
   status: "pending" | "approved" | "rejected" | "consumed";
   expiresAt: string;
   requiredApprovals: 2;
+  quarantine?: OperatorQuarantineEvidence;
 }
 
 export interface WorkspaceStartRef {

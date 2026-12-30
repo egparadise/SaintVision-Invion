@@ -531,6 +531,19 @@ def create_app(
             node_id,
         )
 
+    @api.post("/v1/nodes/{node_id}/quarantine", status_code=202)
+    async def quarantine_node(node_id: str, request: Request, identity=Depends(authenticated)):
+        from .containment import Containment
+
+        return await run_in_threadpool(
+            Containment(database).change,
+            identity.principal,
+            "quarantine",
+            await request.json(),
+            key(request),
+            node_id,
+        )
+
     @api.post("/v1/nodes/{node_id}/resume")
     async def resume_node(node_id: str, request: Request, identity=Depends(authenticated)):
         from .containment import Containment

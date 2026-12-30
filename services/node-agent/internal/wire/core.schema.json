@@ -4420,6 +4420,89 @@
         "workload"
       ]
     },
+    "OperatorQuarantineReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "receiptId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "recordedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "approvalDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "previousStatus": {
+          "type": "string"
+        },
+        "nodeId": {
+          "$ref": "#/$defs/NodeId"
+        },
+        "reasonCode": {
+          "type": "string",
+          "enum": [
+            "maintenance",
+            "incident",
+            "operator_request"
+          ]
+        },
+        "evidence": {
+          "$ref": "#/$defs/OperatorQuarantineEvidence"
+        }
+      },
+      "required": [
+        "receiptId",
+        "recordedAt",
+        "approvalDigest",
+        "previousStatus",
+        "nodeId",
+        "reasonCode",
+        "evidence"
+      ]
+    },
+    "OperatorQuarantineEvidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "quarantine-before-revoke",
+            "already-revoked"
+          ]
+        },
+        "certificate": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "channelVersion": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "stoppedInterval": {
+          "type": "string",
+          "enum": [
+            "after-policy-replacement-without-floor",
+            "after-container-stop-without-floor"
+          ]
+        },
+        "revokedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "mode",
+        "certificate",
+        "channelVersion",
+        "stoppedInterval"
+      ]
+    },
     "ContainmentInput": {
       "type": "object",
       "additionalProperties": false,
@@ -4440,6 +4523,9 @@
         "approvalId": {
           "type": "string",
           "format": "uuid"
+        },
+        "quarantine": {
+          "$ref": "#/$defs/OperatorQuarantineEvidence"
         }
       },
       "required": [
@@ -4452,6 +4538,8 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "channelDisabled": {"type": "boolean"},
+        "operatorQuarantineReceipt": {"$ref": "#/$defs/OperatorQuarantineReceipt"},
         "nodeId": {
           "anyOf": [
             {
@@ -4530,7 +4618,8 @@
             "kill",
             "clear",
             "drain",
-            "resume"
+            "resume",
+            "quarantine"
           ]
         },
         "control": {
@@ -4539,6 +4628,9 @@
         "approvalId": {
           "type": "string",
           "format": "uuid"
+        },
+        "quarantineReceipt": {
+          "$ref": "#/$defs/OperatorQuarantineReceipt"
         }
       },
       "required": [
@@ -4558,7 +4650,8 @@
             "kill",
             "clear",
             "drain",
-            "resume"
+            "resume",
+            "quarantine"
           ]
         },
         "nodeId": {
@@ -4583,6 +4676,9 @@
             "incident",
             "operator_request"
           ]
+        },
+        "quarantine": {
+          "$ref": "#/$defs/OperatorQuarantineEvidence"
         }
       },
       "required": [
@@ -4632,7 +4728,8 @@
             "kill",
             "clear",
             "drain",
-            "resume"
+            "resume",
+            "quarantine"
           ]
         },
         "nodeId": {
@@ -4683,6 +4780,9 @@
         "requiredApprovals": {
           "type": "integer",
           "const": 2
+        },
+        "quarantine": {
+          "$ref": "#/$defs/OperatorQuarantineEvidence"
         }
       },
       "required": [
