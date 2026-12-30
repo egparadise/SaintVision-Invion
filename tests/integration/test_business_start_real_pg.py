@@ -322,3 +322,7 @@ def test_terminal_profile_is_checked_before_approval(linked, allowed, renewable,
     response = prepare(a, run, body, status=403)
     assert "SANDBOX-0002" in response.text
     assert records(a) == NOTHING
+    assert own(a, "SELECT count(*) FROM inv.approval_requests WHERE run_id=%s", (run,)) == [(0,)]
+    a.runtime.profile = replace(a.profile, allow_terminal=True, renewable=True)
+    profile = readiness(a)["profile"]
+    assert profile["terminalAvailable"] and not profile["terminalBlockedBy"]
