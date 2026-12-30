@@ -33,6 +33,22 @@ func verifiedBody(schema, domain, payload, signature string, key ed25519.PublicK
 	return raw, json.Unmarshal(raw, out)
 }
 
+// Validate bounds in seconds before converting a signed integer to time.Duration.
+func validateStartBounds(start contracts.NodeStartPermitV2) error {
+	if start.Launch.TimeoutSeconds < 1 || start.Launch.TimeoutSeconds > 26*60*60 {
+		return errors.New("workload duration outside protocol limits")
+	}
+	if start.LeaseWindowSeconds < 20 || start.LeaseWindowSeconds > 50 {
+		return errors.New("lease window outside protocol limits")
+	}
+	issued, err := time.Parse(time.RFC3339Nano, string(start.IssuedAt))
+	until, deadlineErr := time.Parse(time.RFC3339Nano, string(start.Claim.NotAfter))
+	if err != nil || deadlineErr != nil || !issued.Before(until) {
+		return errors.New("invalid start acceptance interval")
+	}
+	return nil
+}
+
 // VerifyStart checks the signed message. Node admission separately checks its
 // local sandbox policy, allocation proofs and the start acceptance deadline.
 func VerifyStart(envelope []byte, key ed25519.PublicKey) (contracts.NodeStartPermitV2, string, error) {
@@ -46,6 +62,9 @@ func VerifyStart(envelope []byte, key ed25519.PublicKey) (contracts.NodeStartPer
 	}
 	raw, err := verifiedBody("NodeStartPermitV2", "SaintVision.NodeStartPermit.v2\x00", signed.Payload, signed.Signature, key, &start)
 	if err != nil {
+		return start, "", err
+	}
+	if err := validateStartBounds(start); err != nil {
 		return start, "", err
 	}
 	sum := sha256.Sum256(raw)
@@ -65,6 +84,9 @@ type Session struct {
 }
 
 func New(start contracts.NodeStartPermitV2, digest string, key ed25519.PublicKey) (*Session, error) {
+	if err := validateStartBounds(start); err != nil {
+		return nil, err
+	}
 	if len(key) != ed25519.PublicKeySize {
 		return nil, errors.New("invalid renewal key")
 	}
