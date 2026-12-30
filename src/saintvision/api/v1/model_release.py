@@ -367,6 +367,12 @@ def _require_release_preconditions(session: Session, row: ModelVersion) -> None:
     trace = trace_model(
         session, tenant_id=row.tenant_id, model_version_id=row.model_version_id
     )
+    if "approval" in trace["missing"]:
+        raise CanonicalProblem(
+            GRAPH_PRECONDITION, 409,
+            "Release on hold. A successful project run with a consumed execution approval is required.",
+            cause_ref=row.model_version_id,
+        )
     if trace["missing"]:
         raise CanonicalProblem(
             GRAPH_PRECONDITION,

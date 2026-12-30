@@ -58,7 +58,9 @@ def linked_project(env, jwt, monkeypatch, workspace, **app):
     monkeypatch.setenv("INV_BUSINESS_DSN", URL.create(
         "postgresql+psycopg", username=role, password=password, host=info["host"],
         port=int(info["port"]), database=info["dbname"]).render_as_string(hide_password=False))
+    from inv.deployment_approval import DeploymentDecisions
     business = configured_business(env.db, jwt.auth)
+    business.state.deployment_decision = DeploymentDecisions(env.db).decide
     a.app = create_app(env.db, jwt.auth, business=business, workspace=workspace, **app)
     a.http = TestClient(a.app, raise_server_exceptions=False)
     try:

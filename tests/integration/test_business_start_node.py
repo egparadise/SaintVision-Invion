@@ -60,6 +60,26 @@ def test_work_requested_with_shown_values_runs_on_the_node(operated):
     assert result["sealed"] is True, result
     assert own(a, "SELECT count(*) FROM inv.business_runs WHERE run_id=%s", (run,)) == [(1,)]
     assert own(a, "SELECT count(*) FROM inv.resource_leases WHERE run_id=%s AND released_at IS NULL", (run,)) == [(0,)]
+    check_model_lineage(a, run)
     assert execution(a, unassign=a.e.node)["applied"] is True
     assert readiness(a)["blockedBy"] == ["node_not_in_project"]
     assert base64.b64encode(program).decode() not in str(result)
+
+
+def check_model_lineage(a, run):
+    model = call(a, "POST", a.base + "/models", {"name": "training", "task": "ranking"},
+                 "alice", status=201).json()["modelId"]
+    root = f"{a.base}/models/{model}/versions"
+    digest = "c" * 64
+    registered = call(a, "POST", root, {"version": "1.0.0", "contentSha256": digest, "byteSize": 3,
+                                       "producedByRunId": run}, "alice", status=201).json()
+    path = root + "/1.0.0/deployment-approvals"
+    decision = call(a, "POST", path, {"environment": "lab", "contentSha256": digest}, status=201).json()
+    for i, actor in enumerate(("alice", "bob"), 1):
+        vote = call(a, "POST", path + "/" + decision["approvalId"] + "/votes",
+                    {"approvalDigest": decision["approvalDigest"]}, actor, status=201)
+        assert vote.json()["voteCount"] == i
+    response = call(a, "GET", root + "/1.0.0/lineage", actor="alice", status=200)
+    assert "approval" not in response.json()["missing"]
+    assert response.json()["producedByRunId"] == run
+    assert registered["modelVersionId"] == response.json()["modelVersionId"]

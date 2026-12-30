@@ -492,6 +492,12 @@ def release_model_version(
     return row
 
 
+def execution_confirmed(session: Session, version: ModelVersion) -> bool:
+    return bool(version.produced_by_run_id and session.scalar(
+        text("SELECT public.model_execution_confirmed(:v)"), {"v": version.model_version_id}
+    ))
+
+
 def trace_model(
     session: Session, *, tenant_id: uuid.UUID, model_version_id: str
 ) -> dict[str, Any]:
@@ -568,7 +574,9 @@ def trace_model(
         "eval_run": evaluations,
         "approval": approvals,
     }
-    missing = [kind for kind in REQUIRED_KINDS if not found[kind]]
+    confirmed = execution_confirmed(session, version)
+    missing = [kind for kind in REQUIRED_KINDS
+               if not (confirmed if kind == "approval" else found[kind])]
 
     # A recorded edge whose subject row is gone is worse than a missing edge:
     # the trace claims a link it cannot substantiate.
@@ -597,6 +605,7 @@ def trace_model(
         "images": images,
         "evaluations": evaluations,
         "approvals": approvals,
+        "executionConfirmed": confirmed,
         "missing": missing,
         "dangling": dangling,
         "fullyTraceable": not missing and not dangling,
@@ -983,7 +992,9 @@ def trace_model_for_project(
         for row in _bounded(deployment_rows, "deployments", truncated)
     ]
 
-    missing = [kind for kind in REQUIRED_KINDS if not by_kind.get(kind)]
+    confirmed = execution_confirmed(session, version)
+    missing = [kind for kind in REQUIRED_KINDS
+               if not (confirmed if kind == "approval" else by_kind.get(kind))]
     unresolved_list = [
         {"kind": kind, "count": unresolved[kind]} for kind in sorted(unresolved)
     ]
