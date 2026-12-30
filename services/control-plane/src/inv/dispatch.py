@@ -138,6 +138,10 @@ class DeliveryQueue:
                 ON (r.tenant_id,r.run_id)=(q.tenant_id,q.run_id)
                 WHERE q.phase IN ('queued','uncertain') AND (%s::uuid IS NULL OR q.command_id=%s::uuid)
                 AND (NOT %s OR r.state IN ('cancelled','failed') OR q.operation='cancel')
+                AND (q.phase<>'queued' OR r.state IN ('failed','cancelled') OR q.operation='cancel'
+                     OR NOT EXISTS (SELECT 1 FROM inv.node_renewal_fences f
+                         WHERE f.tenant_id=q.tenant_id AND f.node_id=q.node_id
+                         AND f.phase IN ('waiting','restarting')))
                 AND ((q.next_attempt_at<=clock_timestamp() AND (q.lease_until IS NULL OR q.lease_until<=clock_timestamp()))
                  OR (r.state='cancelled' AND q.operation='execute'))
                 ORDER BY q.created_at,q.command_id LIMIT 1 FOR UPDATE OF r SKIP LOCKED""",
@@ -173,6 +177,13 @@ class DeliveryQueue:
                 if run["state"] in {"cancelled", "failed"} or row["operation"] == "cancel"
                 else "observe"
             )
+            if row["phase"] == "queued" and not control_only and operation != "cancel":
+                from .node_renewal import admission_closed
+
+                # Preserve a queued job rather than interpreting this temporary
+                # maintenance hold as a revoked authorization and cancelling it.
+                if admission_closed(conn, tenant_id, row["node_id"]):
+                    return None
             may_start = (
                 not control_only
                 and row["phase"] == "queued"
