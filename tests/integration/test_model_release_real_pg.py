@@ -208,7 +208,7 @@ def _seed_subjects(connection, *, tenant_id, project_id, user_id, now, label):
     # Keyed by the model_lineage edge kind, which is a different vocabulary from
     # the identifier kinds used above: the edge kind ``code_commit`` belongs to a
     # row whose id kind is ``commit``.
-    return {
+    return run_id, {
         "dataset_version": dataset_version_id,
         "code_commit": commit_id,
         "eval_run": eval_run_id,
@@ -216,7 +216,7 @@ def _seed_subjects(connection, *, tenant_id, project_id, user_id, now, label):
     }
 
 
-def _seed(connection, *, tenant_id, now, project_code, role="approver"):
+def _seed(connection, *, tenant_id, now, project_code, role="approver", execution=None, producer="own"):
     """One project, one approving member, one releasable model version."""
     user_id = new_id("user")
     project_id = new_id("project")
@@ -266,6 +266,16 @@ def _seed(connection, *, tenant_id, now, project_code, role="approver"):
     # 64 lowercase hex, unique per tenant: the response contract checks the
     # shape and the table has a per-tenant unique constraint.
     digest = _digest()
+    run_id, subjects = _seed_subjects(
+        connection,
+        tenant_id=tenant_id,
+        project_id=project_id,
+        user_id=user_id,
+        now=now,
+        label=project_code,
+    )
+    from model_execution_support import seed_execution
+    seed_execution(connection, tenant_id, project_id, run_id, **(execution or {}))
     # Verified means bound to a kernel-recorded measurement (0054): the seed
     # records one, as the kernel would, before it marks the row verified.
     measurement_id = insert_measurement(
@@ -279,6 +289,7 @@ def _seed(connection, *, tenant_id, now, project_code, role="approver"):
         tenant_id=tenant_id,
         model_id=model_id,
         version="1.0.0",
+        produced_by_run_id=run_id if producer == "own" else producer,
         stage="draft",
         content_sha256=digest,
         byte_size=1,
@@ -289,14 +300,6 @@ def _seed(connection, *, tenant_id, now, project_code, role="approver"):
         created_at=now,
     )
 
-    subjects = _seed_subjects(
-        connection,
-        tenant_id=tenant_id,
-        project_id=project_id,
-        user_id=user_id,
-        now=now,
-        label=project_code,
-    )
     for kind, subject_id in subjects.items():
         _insert(
             connection,
@@ -313,6 +316,7 @@ def _seed(connection, *, tenant_id, now, project_code, role="approver"):
         "project_id": project_id,
         "model_id": model_id,
         "version_id": version_id,
+        "run_id": run_id,
         "subjects": subjects,
     }
 
@@ -778,3 +782,24 @@ def test_113_F1_a_lost_response_replays_while_the_kernel_is_unavailable_and_a_co
     assert len(_mirror_intents(owner_engine, mine["version_id"])) == 1
     assert _release_audits(owner_engine) == [mine["version_id"]]
     assert len(_ledger(owner_engine, tenant_a)) == 1
+
+
+@pytest.mark.parametrize("case", ["failed", "cancelled", "quorum", "other-project", "external"])
+def test_release_execution_lineage(owner_engine, app_engine, two_tenants, frozen_now, case):
+    tenant, _ = two_tenants
+    with owner_engine.begin() as c:
+        producer = None if case == "external" else "own"
+        if case == "other-project":
+            producer = _seed(c, tenant_id=tenant, now=frozen_now, project_code="source")["run_id"]
+        execution = {"state": case} if case in ("failed", "cancelled") else {}
+        if case == "quorum":
+            execution["voters"] = 1
+        data = _seed(c, tenant_id=tenant, now=frozen_now, project_code="target",
+                     execution=execution, producer=producer)
+        assert not c.scalar(text("SELECT has_table_privilege('inv_app','inv.approval_requests','SELECT')"))
+    with _client(app_engine, tenant_id=tenant, user_id=data["user_id"], now=frozen_now,
+                 observation=_observation(data["project_id"], data["model_id"], "1.0.0")) as client:
+        response = client.post(_path(data), json=DECLARATION, headers=_headers())
+        assert response.status_code == 409, response.text
+        assert "consumed execution approval" in response.json()["detail"]
+    assert _stage(owner_engine, data["version_id"]) == "draft"

@@ -99,7 +99,11 @@ def provision(a):
             assert provision_account.apply(
                 conn, reason="synthetic start test", tenant=str(a.e.tenant), project=a.project,
                 user=a.users[name], subject=a.jwt.subject(name), grant=grant)["linked"]
-    a.workspace = call(a, "POST", a.base + "/workspaces", {"name": "work"}, status=201).json()["workspaceId"]
+    created = call(a, "POST", a.base + "/workspaces", {"name": "work"}, status=201).json()
+    assert created["status"] == "ready"
+    a.workspace = created["workspaceId"]
+    # Exercise the readiness gate explicitly after automatic provisioning.
+    call(a, "PUT", f"/v1/workspaces/{a.workspace}/status", {"status": "suspended"}, status=200)
     view = readiness(a)
     assert view["blockedBy"] == ["workspace_not_ready", "node_not_in_project", "result_storage_unavailable"]
     assert view["operatorCommand"] == "provision_project_execution"

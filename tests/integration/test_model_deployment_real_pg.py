@@ -412,9 +412,9 @@ def _quorum(c, tenant, data, epoch):
     project, actor = data["project_id"], data["user_id"]
     actors = [new_id("user"), actor, new_id("user")]
     c.execute(text("INSERT INTO inv.control_epoch VALUES(true,:e) ON CONFLICT(singleton) DO UPDATE SET epoch=:e"), {"e": epoch})
-    c.execute(text("INSERT INTO inv.tenants VALUES(:t,'example')"), {"t": tenant})
-    c.execute(text("INSERT INTO inv.projects VALUES(:t,:p)"), {"t": tenant, "p": project})
-    c.execute(text("INSERT INTO inv.business_projects(tenant_id,project_id) VALUES(:t,:p)"), {"t": tenant, "p": project})
+    c.execute(text("INSERT INTO inv.tenants VALUES(:t,'example') ON CONFLICT DO NOTHING"), {"t": tenant})
+    c.execute(text("INSERT INTO inv.projects VALUES(:t,:p) ON CONFLICT DO NOTHING"), {"t": tenant, "p": project})
+    c.execute(text("INSERT INTO inv.business_projects(tenant_id,project_id) VALUES(:t,:p) ON CONFLICT DO NOTHING"), {"t": tenant, "p": project})
     for i, uid in enumerate(actors):
         sub = _subject(uid)
         args = dict(t=tenant, p=project, u=uid, s=sub)
