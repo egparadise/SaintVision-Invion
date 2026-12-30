@@ -193,15 +193,15 @@ def engine_barrier(node_runtime):
             body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
             if create:
                 b.creates += 1
-                if b.mode == "reject":
-                    self.send_error(400)
+                if b.mode in ("reject", "lost"):
+                    self.send_error(400 if b.mode == "reject" else 500)
                     return
             if (b.mode == "before" and "/images/" in self.path) or (create and b.mode == "late"):
                 b.reached.set()
                 assert b.release.wait(15)
             with socket.socket(socket.AF_UNIX) as sock:
                 sock.settimeout(10)
-                sock.connect("/var/run/docker.sock")
+                sock.connect(getattr(b, "endpoint", "/var/run/docker.sock"))
                 upstream = http.client.HTTPConnection("docker")
                 upstream.sock = sock
                 upstream.request(self.command, self.path, body, {"Content-Type": "application/json"})
@@ -297,3 +297,71 @@ def verify_candidate(a):
         command("sudo", "chown", "root:root", path)
         preview(different if mode == "only" else a.args, path, mode in ("retiring", "only"))
     assert initial == snapshot()
+
+def test_operator_resolution(engine_barrier, live):
+    """Only the nested disposable daemon is restarted. The runner engine and PG stay up."""
+    import tempfile
+    a, b = live, engine_barrier
+    with tempfile.TemporaryDirectory() as root:
+        endpoint = root+"/daemon.sock"
+        unit = "private-docker-"+uuid4().hex+".service"
+
+        def engine(*args):
+            return command("docker", "--host", "unix://"+endpoint, *args)
+
+        def ready():
+            try:
+                return bool(engine("info", "--format", "{{.ID}}"))
+            except subprocess.CalledProcessError:
+                return False
+
+        try:
+            command("sudo", "systemd-run", "--unit="+unit, "/usr/bin/dockerd",
+                    "--host=unix://"+endpoint, "--group=docker", "--data-root="+root+"/data",
+                    "--exec-root="+root+"/exec", "--pidfile="+root+"/pid", "--bridge=none",
+                    "--iptables=false", "--ip6tables=false", "--storage-driver=vfs")
+            wait_until(ready, 25)
+            command("docker", "save", "-o", root+"/image.tar", "inv-live:ci")
+            engine("load", "-i", root+"/image.tar")
+            b.endpoint, b.mode = endpoint, "lost"
+            a.workload.update(command=["/probe", "renewal-continuity"], timeoutSeconds=90)
+            prepare_queue(a)
+            assert a.worker.once(a.e.tenant) == "progress"
+            wait_until(lambda: b.creates == 1)
+            cid = a.command["commandId"]
+            args = list(a.args)
+            args[args.index("--socket")+1] = endpoint
+            args.extend(["--limits", a.path/"limits.json"])
+
+            def offline(flag, ok):
+                result = subprocess.run([*args, flag, cid], capture_output=True, timeout=15)
+                assert (result.returncode == 0) == ok, (flag, result.stderr[:180])
+
+            offline("--witness-create", False)
+            command("sudo", "systemctl", "kill", "--kill-whom=main", "--signal=SIGKILL", a.unit)
+            wait_until(lambda: not a.ready())
+            offline("--witness-create", True)
+            offline("--resolve-create", False)
+            command("sudo", "systemctl", "restart", unit)
+            wait_until(ready, 25)
+            name = json.loads((a.path/"state"/(cid+".intent")).read_text())["name"]
+            for flags in (["--name",name], ["--label","ai.saintvision.command="+cid]):
+                late = engine("create", *flags, "inv-live:ci", "/probe")
+                offline("--resolve-create", False)
+                assert engine("inspect","-f","{{.State.Status}}",late) == "created"
+                engine("rm",late)
+            offline("--resolve-create", True)
+            proof = a.path/"state"/(cid+".resolution")
+            initial = proof.read_bytes()
+            offline("--resolve-create", False)
+            assert proof.read_bytes() == initial
+            command("sudo","systemctl","restart",a.unit)
+            wait_until(a.ready)
+            wait_until(lambda: poll(a) == "stopped")
+            assert session(a)["stop_cause"] == "unknown"
+            assert state(a) == "failed" and active(a) == 0
+            assert count(a, "node_stop_receipts") == 1 and b.starts == 0 and b.creates == 1
+        finally:
+            subprocess.run(["sudo", "systemctl", "stop", unit], timeout=45)
+            # The daemon owns files below this unique test-only directory.
+            subprocess.run(["sudo", "chown", "-R", str(os.getuid()), root], check=True)

@@ -15,6 +15,7 @@ import (
 )
 
 type Record struct {
+	EngineID     string                        `json:"engineId,omitempty"`
 	Creation     string                        `json:"creation,omitempty"`
 	CleanupID    string                        `json:"cleanupId,omitempty"`
 	V2           *contracts.NodeStartRequestV2 `json:"v2,omitempty"`

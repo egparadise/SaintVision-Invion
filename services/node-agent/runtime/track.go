@@ -31,7 +31,16 @@ func (r *Runner) track(e *execution, launch bool) {
 			record := e.record
 			record.Bootstrap, _ = json.Marshal(map[string]any{"Permit": record.V2.Permit, "Renewal": record.V2.Renewal, "StartKey": []byte(r.config.PublicKey), "RenewalKey": l.keys[record.V2.Renewal.KeyId].PublicKey})
 			ctx, stop := context.WithTimeout(l.ctx, 4*time.Second)
-			id, err := l.docker.create(ctx, record, e.permit.Launch, func(stage string) error { return e.stage(r, stage, "") })
+			id, err := l.docker.create(ctx, record, e.permit.Launch, func(stage string) error {
+				if stage == "create_unconfirmed" {
+					var info struct{ ID string }
+					if l.docker.request(ctx, "GET", "/info", nil, &info) != nil || info.ID == "" {
+						return ErrEngineUnavailable
+					}
+					e.record.EngineID = info.ID
+				}
+				return e.stage(r, stage, "")
+			})
 			if err == nil {
 				e.status.ContainerId = &id
 				if r.journal.createAtomic(e.path(r, "progress"), e.status) == nil && e.authorized() && e.stage(r, "start_possible", "") == nil {
