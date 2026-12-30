@@ -101,7 +101,7 @@ class S3Client:
         self.config = config
         self.transport = transport or UrlLibTransport()
 
-    def _request(self, method, key, body=b"", metadata_digest=None, if_none_match=None, now=None):
+    def _request(self, method, key, body=b"", metadata_digest=None, if_none_match=None, now=None, *, owner=None):
         now = now or datetime.now(timezone.utc)
         parsed = urlsplit(self.config.endpoint)
         host = parsed.netloc
@@ -118,13 +118,15 @@ class S3Client:
         }
         if metadata_digest is not None:
             headers["x-amz-meta-content-sha256"] = metadata_digest
+        if owner is not None:
+            headers["x-amz-meta-part-owner"] = str(owner)
         if if_none_match is not None:
             headers["if-none-match"] = if_none_match
         headers["authorization"] = _authorization(self.config, method, canonical_uri, headers, body)
         return self.transport.request(method, url, headers, body)
 
-    def put(self, key, body, digest):
-        return self._request("PUT", key, body, digest, if_none_match="*")
+    def put(self, key, body, digest, *, owner=None):
+        return self._request("PUT", key, body, digest, if_none_match="*", owner=owner)
 
     def get(self, key):
         return self._request("GET", key)
