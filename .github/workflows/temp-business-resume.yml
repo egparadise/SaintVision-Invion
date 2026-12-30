@@ -13,7 +13,7 @@ jobs:
     timeout-minutes: 20
     strategy:
       fail-fast: false
-      matrix: {reuse: ['with', 'without']}
+      matrix: {reuse: ['with']}
     services:
       postgres:
         image: postgres:16
@@ -86,7 +86,7 @@ jobs:
     timeout-minutes: 20
     strategy:
       fail-fast: false
-      matrix: {file: [test_business_resume_browser, test_start_browser, test_business_lock_recovery, test_business_handoff, test_workspace_api]}
+      matrix: {file: [test_business_resume_browser, test_business_lock_recovery, test_business_handoff, test_workspace_api, test_workspace_start, test_containment, terminal-new-1, terminal-new-2, terminal-old-1, terminal-old-2]}
     services:
       postgres:
         image: postgres:16
@@ -139,7 +139,20 @@ jobs:
             echo "INV_NODE_BINARY=$GITHUB_WORKSPACE/dist/inv-node"
             echo "INV_RUN_NODE_TESTS=1"
           } >> "$GITHUB_ENV"
-      - run: python -m pytest -q -ra --strict-markers -o faulthandler_timeout=300 tests/integration/${{ matrix.file }}.py
+      - name: Server before this change
+        if: startsWith(matrix.file, 'terminal-old')
+        run: |
+          git fetch -q --depth=1 origin ec2e4b53a26beb8efccc09be9ea1cc77a58f4bf6
+          git checkout -q ec2e4b53a26beb8efccc09be9ea1cc77a58f4bf6 -- services contracts packages apps
+      - name: Terminal eight times
+        if: startsWith(matrix.file, 'terminal')
+        run: |
+          bad=0
+          for i in 1 2 3 4 5 6 7 8; do python -m pytest -q -s --strict-markers tests/integration/test_start_browser.py -k terminal || bad=$((bad+1)); done
+          echo "TERMINAL failed $bad of 8"; test $bad = 0
+      - name: Files
+        if: ${{ !startsWith(matrix.file, 'terminal') }}
+        run: python -m pytest -q -ra --strict-markers -o faulthandler_timeout=300 tests/integration/${{ matrix.file }}.py
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: "shot-${{ strategy.job-index }}", path: .work/*.png, include-hidden-files: true}

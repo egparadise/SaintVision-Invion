@@ -327,4 +327,5 @@ def test_terminal_connects_to_the_approved_command(screen):
         assert own(a, """SELECT count(*) FROM inv.terminal_tickets
                          WHERE command_id=%s AND run_id=%s AND consumed_at IS NOT NULL""", (command, run)) == [(1,)]
         result.result(timeout=50)
+    print('TERMINAL', own(a, 'SELECT envelope FROM inv.node_stop_receipts WHERE command_id=%s', (command,)), own(a, "SELECT envelope->>'action', envelope->>'result' FROM inv.evidence WHERE run_id=%s", (run,)))
     expect(a.page.get_by_test_id("studio-execution-status-badge")).to_contain_text("SUCCEEDED")
