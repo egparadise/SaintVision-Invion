@@ -52,12 +52,14 @@ def keys(path):
 
 def image(context,tag):
     context.mkdir(mode=0o700)
+    shutil.copyfile(ROOT/"tests/first_release_fixture_coordinates.py", context/"sitecustomize.py")
     shutil.copytree(ROOT/"services/control-plane",context/"cp",ignore=shutil.ignore_patterns(
         "__pycache__",".venv","dist","build",".pytest_cache","*.egg-info"))
     (context/"Dockerfile").write_text(
         "FROM python:3.12-bookworm\nRUN apt-get update && apt-get install -y --no-install-recommends age "
         "openssh-server openssh-client && rm -rf /var/lib/apt/lists/* && mkdir -p /run/sshd\n"
-        "COPY cp /tmp/cp\nRUN pip install --no-cache-dir /tmp/cp\n")
+        "COPY cp /tmp/cp\nRUN pip install --no-cache-dir /tmp/cp\n"
+        "COPY sitecustomize.py /usr/local/lib/python3.12/site-packages/sitecustomize.py\n")
     docker("build","-q","-t",tag,context)
 
 
@@ -169,7 +171,8 @@ SetEnv PYTHONPATH={pkg}/tools:{pkg}/deploy/lan
                  "--output-root","/vault/output","--confirm","finalize-fixed-v4"]
             return cmd
         yield SimpleNamespace(command=invocation,operation=doc["operation"],vault=vault,trust=trust,pin=pin,
-                              wrong_pin=known(cp/"negative-host.pub"),right_pin=known(cp/"host.pub"),custodian=cust)
+                              wrong_pin=known(cp/"negative-host.pub"),right_pin=known(cp/"host.pub"),custodian=cust,
+                              control=server)
 
 
 def permit_flags(hosts,cycle,result):
@@ -183,7 +186,18 @@ def permit_flags(hosts,cycle,result):
 
 def issue_for_node(hosts,cycle,slot):
     command=hosts.command(slot)
-    return permit_flags(hosts,cycle,json.loads(docker(*command)))
+    try:
+        result = docker(*command)
+    except RuntimeError:
+        for side, container in (("custodian", hosts.custodian), ("control", hosts.control)):
+            captured = subprocess.run(["docker","exec",container,"cat","/tmp/issuer-coordinates.json"],
+                                      capture_output=True, timeout=10)
+            if captured.returncode == 0:
+                for name, line in json.loads(captured.stdout):
+                    if Path(name).name == name and (ROOT/"tools"/name).is_file() and type(line) is int:
+                        print(f"IssuerCoordinate {side} {name} {line}", file=sys.stderr)
+        raise
+    return permit_flags(hosts,cycle,json.loads(result))
 
 
 @contextmanager

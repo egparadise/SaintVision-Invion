@@ -3,7 +3,41 @@ from datetime import datetime, timedelta
 import json
 
 from node_membership_approval import SUCCESSION, verify
-from node_transition_approval import TRUST, digest, require, secure, unique
+from node_transition_approval import TRUST, digest, read_approval, require, secure, unique
+from node_transition_ledger import admission_contract
+
+
+def admitted_tip(conn, root, scope):
+    first = conn.execute("SELECT authority,batch,generation,archive,inventory,contract,expires "
+                         "FROM sv_transition.first_records WHERE operation=%s AND scope=%s FOR SHARE",
+                         (root, scope)).fetchone()
+    require(first is not None, "original backup admission missing")
+    original, batch, generation, archive, inventory, contract, expiry = first
+    rows = conn.execute("SELECT predecessor::text,operation::text,authority,expires,signed_approval,signature,accepted_at "
+                        "FROM sv_transition.admission_successions WHERE root=%s FOR SHARE", (root,)).fetchall()
+    remaining = {row[0]: row[1:] for row in rows}
+    require(bool(rows) and len(remaining) == len(rows), "ambiguous first-record succession")
+    current, authority = root, original
+    history = []
+    while current in remaining:
+        child, next_authority, next_expiry, raw, signature, accepted = remaining.pop(current)
+        require(expiry <= accepted < next_expiry and digest(bytes(raw)) == next_authority,
+                "first-record succession time or digest differs")
+        approval = read_approval(bytes(raw), bytes(signature), trust=TRUST, now=accepted)
+        bound = approval["succession"]
+        checkpoint = bound["checkpoint"]
+        require(approval["operation"] == child and approval["tenant"] + "/" + approval["epoch"] == scope
+                and admission_contract(approval) == contract and approval["batch"] == batch
+                and datetime.fromisoformat(approval["expires"]) == next_expiry
+                and (bound["operation"],bound["approval"]) == (current,authority)
+                and (checkpoint["phase"],checkpoint["root"],checkpoint["original"],checkpoint["batch"],
+                     checkpoint["generation"],checkpoint["archive"],checkpoint["inventory"],checkpoint["contract"])
+                == ("admitted",root,original,batch,generation,archive,inventory,contract),
+                "first-record succession scope differs")
+        current, authority, expiry = child, next_authority, next_expiry
+        history.append(authority)
+    require(not remaining and current != root, "disconnected first-record succession")
+    return current, authority, batch, history
 
 
 def membership_chain(conn, evidence, final_digest, candidate):
@@ -46,11 +80,18 @@ def lineage(conn, scope, members, verify_closure):
     operation = scope["operation"]
     seen = set()
     previous = None
+    admissions = []
     while True:
         require(operation not in seen, "invalid transition lineage cycle")
         seen.add(operation)
         row = conn.execute("SELECT scope,batch,phase,predecessor::text,plan_digest FROM sv_transition.operations "
                            "WHERE operation=%s FOR SHARE",(operation,)).fetchone()
+        if row is None and operation == scope["operation"]:
+            operation, authority, batch, admissions = admitted_tip(conn, operation, key)
+            tip = conn.execute("SELECT digest,batch FROM sv_transition.operations WHERE operation=%s AND scope=%s "
+                               "AND predecessor IS NULL FOR SHARE", (operation,key)).fetchone()
+            require(tip == (authority,batch), "first-record succession has no matching operation")
+            continue
         require(row and row[0] == key, "transition scope differs")
         if previous is None:
             require(row[3] is None, "original backup operation required")
@@ -83,7 +124,7 @@ def lineage(conn, scope, members, verify_closure):
             "incomplete original five-device plan")
     full = sorted(active + list(slots.values()))
     require(len(set(full)) == 5, "overlapping transition slots")
-    history = [operation,closure[1],closure[2]]
+    history = [*admissions,operation,closure[1],closure[2]]
     candidate = closure[2]
     target = scope["node"] in active
     for generation in range(1,len(members)-2):

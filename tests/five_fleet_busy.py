@@ -1,4 +1,11 @@
 """Run one fixed hosted CPU probe against live, database-backed synthetic leases."""
+from contextlib import contextmanager
+from uuid import uuid4
+
+import psycopg
+from psycopg import sql
+from psycopg.conninfo import make_conninfo
+
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -16,11 +23,40 @@ from inv.db import Database
 from inv.leases import Allocation, LeaseStore
 from inv.node_execution import seal_permit
 from inv.observation import NodeObservation
+from inv.runs import RunStore
 from inv.tooling import ClaimResult, NodePrincipal
 from lan_execution import permit, verify_result
 
 
+@contextmanager
+def runtime_database(request):
+    # Only the disposable setup creates logins. Product calls authenticate as a
+    # non-owner with the same group and RLS restrictions as the deployed kernel.
+    dsn = request["database"]["dsn"]
+    role = "fixture_cpu_" + uuid4().hex
+    password = uuid4().hex
+    with psycopg.connect(dsn, autocommit=True) as admin:
+        admin.execute(sql.SQL("CREATE ROLE {} LOGIN IN ROLE inv_kernel PASSWORD {}").format(
+            sql.Identifier(role), sql.Literal(password)))
+    try:
+        yield Database(make_conninfo(dsn, user=role, password=password), recovery_epoch=request["epoch"])
+    finally:
+        with psycopg.connect(dsn, autocommit=True) as admin:
+            admin.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(role)))
+
+
 def run(request, action):
+    if os.environ.get("GITHUB_ACTIONS") != "true" or os.getuid() != 0:
+        raise ValueError("isolated hosted CPU fixture required")
+    if action == "send":
+        return run_cpu(request, action, None)
+    if action not in ("cpu-busy-start", "cpu-busy-resolve"):
+        raise ValueError("unknown CPU fixture action")
+    with runtime_database(request) as db:
+        return run_cpu(request, action, db)
+
+
+def run_cpu(request, action, db):
     root = Path(request["workspace"])
     slot = request["extra"]["nodeSlot"]
     ordinary = request["command"] == "assignment-job"
@@ -34,8 +70,6 @@ def run(request, action):
             or (not ordinary and Path(request["extra"]["proofPath"]) != proof)):
         raise ValueError("isolated busy probe scope differs")
     state = dict(tenantId=tenant,epoch=request["epoch"],nodeId=node["nodeId"])
-    db = Database(request["database"]["dsn"],recovery_epoch=request["epoch"])
-    store = LeaseStore(db)
     if action == "cpu-busy-start":
         signer = fixture_signer(root/"policy-signing"/"cpu-policy-key.pem",node)
         image = request["execution"]["imageDigest"]
@@ -52,14 +86,16 @@ def run(request, action):
         with db.transaction(tenant) as conn:
             conn.execute("INSERT INTO inv.tenant_controls(tenant_id) VALUES(%s) ON CONFLICT DO NOTHING",(tenant,))
             conn.execute("INSERT INTO inv.projects(tenant_id,project_id) VALUES(%s,%s)",(tenant,claim["projectId"]))
-            conn.execute("INSERT INTO inv.runs(tenant_id,project_id,run_id,state) VALUES(%s,%s,%s,'planned')",
-                         (tenant,claim["projectId"],claim["runId"]))
             for item in allocations:
                 lease = item["lease"]
                 conn.execute("INSERT INTO inv.resources(tenant_id,resource_id,node_id,kind,capacity,offered) "
                              "VALUES(%s,%s,%s,%s,%s,%s)",(tenant,lease["resourceId"],principal.node_id,
                              item["kind"],lease["amount"],lease["amount"]))
-        values = store.reserve(tenant,claim["projectId"],claim["runId"],
+        runs = RunStore(db)
+        record = runs.create(tenant, claim["projectId"], run_id=claim["runId"])
+        for state_name in ("validated", "planned"):
+            record = runs.transition(tenant, claim["runId"], state_name, expected_version=record["version"])
+        values = LeaseStore(db).reserve(tenant,claim["projectId"],claim["runId"],
                                [Allocation(a["lease"]["resourceId"],a["lease"]["amount"]) for a in allocations],
                                key=work,ttl_seconds=90)
         by_id = {v["resourceId"]:v for v in values}
@@ -103,7 +139,7 @@ def run(request, action):
             or receipt["containerId"]!=json.loads((origin/"container.json").read_bytes())):
         raise ValueError("physical CPU result differs")
     for lease in saved["leases"]:
-        store.release(tenant,lease["leaseId"],lease["fencingToken"],authenticated_node_id=channel.node_id,
+        LeaseStore(db).release(tenant,lease["leaseId"],lease["fencingToken"],authenticated_node_id=channel.node_id,
                       stop_receipt=receipt["receiptId"])
     append_event(proof,dict(jobId=saved["command"],attempt=1,event="completed",
                             resultSha256=hashlib.sha256(checked["stdout"].encode()).hexdigest()))

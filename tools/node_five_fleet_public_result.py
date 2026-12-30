@@ -55,7 +55,7 @@ def export(raw, revision):
 def failure_location(raw, work, product):
     failure = raw.get("failure") or {}
     command = failure.get("command")
-    if command not in {*STAGES,"cpu-start","cpu-verify","cpu-busy-start","cpu-busy-resolve","five-rerenew-preflight"}:
+    if command not in {*STAGES,"assignment-open","assignment-closed","assignment-job","cpu-start","cpu-verify","cpu-busy-start","cpu-busy-resolve","five-rerenew-preflight"}:
         return None
     logs = sorted((work/"commands"/command).glob("*/stderr.txt"))
     if not logs:
@@ -90,7 +90,10 @@ def failure_location(raw, work, product):
                        "OperationalError", "READER_HAS_WRITE_PRIVILEGE", "SEQUENCE_CACHE_UNOBSERVABLE",
                        "UNSUPPORTED_STORAGE", "DATA_CHANGED", "FIRST_INSERT_FENCE_CHANGED")
     admission_code = next((code for code in admission_codes if f"First-record admission refused ({code})." in text), None)
-    return {"command": command, "frames": frames[-6:], "admissionRefusal": admission_code,
+    issuer = [{"side": side, "source": "tools/" + name, "line": int(line)}
+              for side, name, line in re.findall(r"(?m)^IssuerCoordinate (control|custodian) (node_[a-z_]+\.py) ([0-9]{1,5})$", text)
+              if "tools/" + name in tracked]
+    return {"command": command, "frames": frames[-6:], "issuerFrames": issuer[-12:], "admissionRefusal": admission_code,
             "stageOutputPresent": (logs[-1].parent / "output.json").is_file(),
             "milestones": [marker for marker in markers if (work / marker).exists()],
             "stderrPresent": bool(text.strip()),

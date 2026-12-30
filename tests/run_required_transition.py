@@ -15,8 +15,16 @@ def main(tests):
         assert connection.execute("SELECT 1").fetchone() == (1,)
     with tempfile.TemporaryDirectory() as folder:
         report = Path(folder) / "tests.xml"
+        admission_log = Path(folder) / "admission.log"
         result = subprocess.run([sys.executable, "-m", "pytest", "--noconftest", "-q",
-                                 "--junitxml", str(report), *tests])
+                                 "--junitxml", str(report), *tests],
+                                env=dict(os.environ, TRANSITION_ADMISSION_LOG=str(admission_log)))
+        if admission_log.exists():
+            import re
+            for line in admission_log.read_text(encoding="ascii").splitlines():
+                if not re.fullmatch(r"first-record attempt=[123] outcome=(RECORDED|REFUSED_(baseline|seal|insert)_[A-Za-z_]+) seconds=[0-9]+\.[0-9]{2}", line):
+                    raise ValueError("unexpected admission diagnostic")
+                print(line, flush=True)
         if not report.is_file():
             return result.returncode or 1
         cases = ElementTree.parse(report).findall(".//testcase")

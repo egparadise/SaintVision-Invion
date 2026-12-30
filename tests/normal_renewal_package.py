@@ -27,6 +27,22 @@ def test_packaged_operator_commands(tmp_path):
         expected |= {"deploy/lan/fixed_"+name for name in FIXED_MODULES}
         assert set(bundle.getnames()) == expected | {"manifest.json"}
         bundle.extractall(installed, filter="data")
+    # Import the same fixture as assignment-open in a fresh interpreter. Importing
+    # the CPU helper too early used to cache the checkout's older worker module.
+    assignment_probe = (
+        "from pathlib import Path; import sys; "
+        "from five_fleet_assignment import load_installed_pilot; "
+        "pilot=load_installed_pilot(Path(sys.argv[1])); "
+        "assert callable(pilot.worker_rotation.manifest_keys)"
+    )
+    operator = tmp_path/"operator"
+    operator.mkdir()
+    installed.rename(operator/"normal")
+    installed = operator/"normal"
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join(str(ROOT / path) for path in
+                                       ("tests", "tools", "services/control-plane/src", "deploy/lan"))
+    subprocess.run([sys.executable, "-c", assignment_probe, str(operator)], env=env, check=True)
     manifest = json.loads((installed / "manifest.json").read_bytes())
     assert manifest["files"] == {
         name: hashlib.sha256((installed / name).read_bytes()).hexdigest()
@@ -36,6 +52,7 @@ def test_packaged_operator_commands(tmp_path):
     env = dict(os.environ, PYTHONPATH=str(ROOT / "services/control-plane/src"))
     for name, args, option in (
         ("lan_pilot", ["--state", "unused", "prepare-authorized-batch"], "--bridge-kind"),
+        ("node_first_record_command", ["insert"], "--confirm"),
         ("node_transition_closure", [], "--observations"),
         ("node_fleet_handover", [], "--until"),
         ("node_membership_claim", [], "--resume"),
@@ -76,3 +93,53 @@ def test_packaged_first_release_authorities(tmp_path):
         result = subprocess.run([sys.executable, str(cli), command, "--help"], cwd=installed,
                                 check=True, capture_output=True, text=True)
         assert option in result.stdout
+
+
+def test_packaged_rotation_lock_survives_writer_death(tmp_path):
+    """Kill a real holder, retaining the marker a legacy reader would observe."""
+    repo = Path(os.getenv("TRANSITION_OPERATING_CHECKOUT", ROOT)).resolve()
+    archive = tmp_path / "package.tar"
+    package(repo, archive)
+    installed = tmp_path / "installed"
+    with tarfile.open(archive) as bundle:
+        bundle.extractall(installed, filter="data")
+    marker = tmp_path / "leaf-rotation.lock"
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(map(str, (
+        installed/"tools", installed/"deploy/lan", ROOT/"services/control-plane/src"))))
+    probe = """
+import sys
+from pathlib import Path
+from lan_pilot import exclusive_file
+try:
+    with exclusive_file(Path(sys.argv[1])):
+        print("acquired", flush=True)
+        if sys.argv[2] == "hold":
+            sys.stdin.readline()
+except ValueError as error:
+    if str(error) != "Another leaf rotation writer owns the state lock":
+        raise
+    sys.exit(3)
+"""
+    argv = [sys.executable, "-c", probe, str(marker)]
+    def attempt():
+        return subprocess.run([*argv, "once"], cwd=installed, env=env,
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+    owner = subprocess.Popen([*argv, "hold"], cwd=installed, env=env, text=True,
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    try:
+        assert owner.stdout.readline().strip() == "acquired"
+        assert marker.exists() and attempt().returncode == 3
+        owner.kill()
+        owner.wait(timeout=10)
+        assert marker.exists()
+        recovered = attempt()
+        assert recovered.returncode == 0 and recovered.stdout.strip() == b"acquired"
+        assert not marker.exists()
+        marker.touch()
+        assert attempt().returncode == 3 and marker.is_file()
+    finally:
+        if owner.poll() is None:
+            owner.kill()
+            owner.wait(timeout=10)
+        owner.stdin.close()
+        owner.stdout.close()

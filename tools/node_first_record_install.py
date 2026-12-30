@@ -36,9 +36,11 @@ def install(conn, supervisor):
             predecessor uuid NOT NULL UNIQUE,
             operation uuid PRIMARY KEY CHECK(operation <> predecessor AND operation <> root),
             authority text UNIQUE NOT NULL CHECK(authority ~ '^[0-9a-f]{64}$'),
-            expires timestamptz NOT NULL, signed_approval bytea NOT NULL, signature bytea NOT NULL)
+            expires timestamptz NOT NULL, signed_approval bytea NOT NULL, signature bytea NOT NULL,
+            accepted_at timestamptz NOT NULL DEFAULT clock_timestamp() CHECK(accepted_at<expires))
     """)
-    conn.execute(sql.SQL("GRANT SELECT,INSERT ON sv_transition.admission_successions TO {}").format(
+    conn.execute(sql.SQL("GRANT SELECT,INSERT(root,predecessor,operation,authority,expires,signed_approval,signature) "
+                         "ON sv_transition.admission_successions TO {}").format(
         sql.Identifier(supervisor)))
     conn.execute(sql.SQL("GRANT USAGE ON SCHEMA sv_transition TO {}, {}").format(
                  sql.Identifier(first),sql.Identifier(supervisor)))

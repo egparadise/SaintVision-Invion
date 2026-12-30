@@ -89,6 +89,9 @@ def transfer_admission(conn, doc, raw, signature, state, files, devices):
         require(tuple(map(bytes,prior)) == (raw,signature) and not conn.execute(
             "SELECT 1 FROM sv_transition.admission_successions WHERE predecessor=%s", (doc["operation"],)).fetchone(),
             "first-record approval already consumed")
+        require(admission_checkpoint(conn, doc, bound["operation"], state, files, devices,
+                                     successor=doc["operation"]) == bound,
+                "signed first-record checkpoint differs")
         return
     expected = admission_checkpoint(conn,doc,bound["operation"],state,files,devices)
     require(expected == bound, "signed first-record checkpoint differs")

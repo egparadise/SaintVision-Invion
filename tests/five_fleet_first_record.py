@@ -6,6 +6,7 @@ from pathlib import Path
 import secrets
 import subprocess
 import sys
+import time
 
 import psycopg
 from psycopg import sql
@@ -20,6 +21,55 @@ from node_transition_approval import digest
 CATEGORIES = {"inv.runs": "work", "inv.resource_leases": "lease", "inv.node_stop_receipts": "result",
               "inv.containment_approvals": "approval", "inv.node_resource_snapshots": "evidence",
               "inv.node_channel_audit": "audit", "inv.nodes": "registration", "inv.node_channels": "certificate"}
+
+
+class FixtureGuardRefusal(ValueError):
+    def __init__(self, action, code):
+        self.action, self.code = action, code
+        super().__init__(f"First-record {action} refused ({code}).")
+
+
+def note_attempt(number, outcome, start):
+    # Only fixed phase/code labels and elapsed time may leave the private fixture.
+    line = f"first-record attempt={number} outcome={outcome} seconds={time.monotonic()-start:.2f}"
+    print(line, flush=True)
+    if path := os.getenv("TRANSITION_ADMISSION_LOG"):
+        with open(path, "a", encoding="ascii") as report:
+            print(line, file=report)
+
+
+def capture_attempts(state, home, initial, trust, execute, capture, limit):
+    for number in range(1, limit + 1):
+        attempt = state / f"capture-{number}"
+        attempt.mkdir(mode=0o700)
+        start = time.monotonic()
+        try:
+            execute("baseline", "--output", attempt/"before")
+            capture()
+            execute("seal", "--before", attempt/"before", "--output", attempt/"sealed", "--recovery", home/"recovery")
+            execute("insert", "--approval", initial/"approval.json", "--signature", initial/"approval.sig",
+                    "--attempts", state/"attempts", "--recovery", home/"recovery", "--sealed", attempt/"sealed",
+                    "--confirm", CONFIRM)
+        except FixtureGuardRefusal as error:
+            note_attempt(number, f"REFUSED_{error.action}_{error.code}", start)
+            if (number == limit or error.code not in {"DURING_SCAN_CHANGE", "INTERVENING_WAL"}
+                    or any((state/"attempts").iterdir())):
+                raise
+            if (home/"recovery").exists():
+                from uuid import UUID
+                operation = str(UUID(json.loads((initial/"approval.json").read_bytes())["operation"]))
+                pin = trust / "first-release-inventories" / (operation + ".sha256")
+                # Trust may be a different mount. Preserve the exact old pin before
+                # releasing its fixture slot for the independently generated archive.
+                previous_pin = pin.read_bytes()
+                if previous_pin.decode("ascii").strip() != digest((home/"recovery"/"backup.json").read_bytes()):
+                    raise ValueError("refused capture inventory differs from its installed pin")
+                private_write(attempt/"inventory.sha256", previous_pin)
+                (home/"recovery").rename(attempt/"recovery")
+                pin.unlink()
+        else:
+            note_attempt(number, "RECORDED", start)
+            break
 
 
 def admit(request, initial):
@@ -68,7 +118,6 @@ def admit(request, initial):
             admin.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(db,ident))
             admin.execute(sql.SQL("ALTER ROLE {} LOGIN PASSWORD {} VALID UNTIL {}").format(
                 ident, sql.Literal(verifier), sql.Literal(expiry.isoformat())))
-        admin.execute("CHECKPOINT")
     env = dict(os.environ, PGHOST=details["host"], PGPORT=details.get("port","5432"), PGUSER=login,
                PGDATABASE=details["dbname"], PGPASSWORD=password)
     common = ["--guard-key", str(state/"key"), "--inventory", str(state/"relations.json"), "--generation", "1"]
@@ -78,22 +127,27 @@ def admit(request, initial):
         if result.returncode:
             safe = result.stdout.strip().decode("ascii", "replace")
             import re
-            if not re.fullmatch(r"First-record admission refused \([A-Za-z_]+\)\.", safe):
-                safe = "first-record command failed"
-            raise ValueError(safe)
+            match = re.fullmatch(r"First-record admission refused \(([A-Za-z_]+)\)\.", safe)
+            if not match:
+                raise ValueError("first-record command failed")
+            raise FixtureGuardRefusal(action, match[1])
     try:
-        execute("baseline", "--output", state/"before")
-        recovery_set(request, create=True, inspection=(login, reader, password))
-        execute("seal", "--before", state/"before", "--output", state/"sealed", "--recovery", home/"recovery")
-        execute("insert", "--approval", initial/"approval.json", "--signature", initial/"approval.sig",
-                "--attempts", state/"attempts", "--recovery", home/"recovery", "--sealed", state/"sealed",
-                "--confirm", CONFIRM)
+        with psycopg.connect(request["database"]["dsn"], autocommit=True) as admin:
+            admin.execute("VACUUM (FREEZE)")
+            admin.execute("CHECKPOINT")
+        from node_transition_approval import TRUST
+        capture_attempts(state, home, initial, TRUST, execute,
+                         lambda: recovery_set(request, create=True, inspection=(login, reader, password)),
+                         3 if details["dbname"].startswith("fixture_") else 1)
     finally:
         with psycopg.connect(request["database"]["dsn"], autocommit=True) as admin:
             admin.execute(sql.SQL("ALTER ROLE {} NOLOGIN PASSWORD NULL").format(ident))
             admin.execute("SELECT pg_terminate_backend(pid,5000) FROM pg_stat_activity WHERE usename=%s", (login,))
-            if admin.execute("SELECT EXISTS(SELECT FROM pg_stat_activity WHERE usename=%s)", (login,)).fetchone() != (False,):
-                raise ValueError("inspection session remains")
+            closed = admin.execute(
+                "SELECT NOT rolcanlogin AND NOT EXISTS (SELECT FROM pg_catalog.pg_stat_activity WHERE usename=%s) "
+                "FROM pg_catalog.pg_roles WHERE rolname=%s", (login, login)).fetchone()
+            if closed != (True,):
+                raise ValueError("inspection login or session remains")
             admin.execute(sql.SQL("REVOKE CONNECT ON DATABASE {} FROM {}").format(db,ident))
             admin.execute(sql.SQL("ALTER DATABASE {} CONNECTION LIMIT -1").format(db))
             admin.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO PUBLIC").format(db))
