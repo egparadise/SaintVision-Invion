@@ -49,10 +49,10 @@ import {
 } from '@/shared/config/simulationMode';
 import { fetchObservedRuns, fetchObservedApprovals } from '@/shared/api/runApprovalObservation';
 import { countConnectedNodes, observedNode } from '@/shared/api/nodeObservation';
+import { setSessionOwner } from '@/shared/api/sessionOwner';
 import { assertDashboardIdentities, joinDashboardResources } from '@/shared/api/dashboardResources';
 import type { DashboardNodeResourceObservation } from '@/contracts/dashboard-resources';
 import { deriveEffectiveClusterTrust, fetchProjectNodeCertificates, isCurrentNodeCertificateObservation, nextNodeCertificateTransition } from '@/shared/api/nodeCertificateObservation';
-import { setSessionOwner } from '@/shared/api/sessionOwner';
 import { decideApproval, cancelKernelRun } from '@/shared/api/kernelMutations';
 import { getNodeResourceUsage } from '@/features/desktop/fabricControlApi';
 import type { ObservedNodeResourceUsage } from '@/contracts/kernel-observation';
@@ -1109,6 +1109,7 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
             {selectedNode ? (
               <NodeDetail
                 node={selectedNode}
+                nodesCurrent={connection !== null}
                 resourceUsage={nodeResourceUsage ?? undefined}
                 resourceUsageState={nodeResourceUsageState}
                 resourceUsageError={nodeResourceUsageError}
@@ -1168,6 +1169,7 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
                 )}
 
                 <NodeList
+                  nodesCurrent={connection !== null}
                   nodes={(!allowSimulation || nodeSimState === 'normal') ? nodes : []}
                   isLoading={(allowSimulation && nodeSimState === 'loading') || nodesState === 'loading'}
                   isForbidden={allowSimulation && nodeSimState === 'forbidden'}
@@ -1370,6 +1372,7 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
         {activeTab === 'mlops' && (
           <ModelLineageView
             projectId={projectId}
+            runs={runs}
             currentUser={currentUser}
             canRequest={projects.find((p) => p.id === projectId)?.canRequest === true}
             canApprove={projects.find((p) => p.id === projectId)?.canApprove === true}

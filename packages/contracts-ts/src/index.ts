@@ -515,6 +515,7 @@ export interface ApprovalView {
   status: "pending" | "approved" | "rejected" | "expired" | "dispatched";
   expiresAt: Timestamp;
   runVersion: number;
+  approvedBy?: Array<string>;
 }
 
 export interface AuthorizedCommand {

@@ -2381,6 +2381,16 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 9007199254740991
+        },
+        "approvedBy": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "maxItems": 2,
+          "uniqueItems": true
         }
       },
       "required": [

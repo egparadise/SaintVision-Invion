@@ -114,6 +114,9 @@ def test_actual_browser_long_run_status_gate_timeout_and_reconnect(long, tmp_pat
         NodeReceiptStore(a.e.db).record(a.node, failed_receipt(c, reason='timeout', exitCode=137))
         assert OutputIngestion(a.e.db, None).once(a.e.tenant) == 'failed'
         expect(page.get_by_test_id('run-time-limit-notice')).to_contain_text('실패 이유: 시간 제한')
+        # The receipt stands without an output file.
+        expect(page.get_by_test_id('run-stop-receipt')).to_have_text(
+            '종료 코드 137 · 프로세스 시작됨 · 멈춘 이유: 시간 제한 · 결과 파일 없음')
         expect(page.get_by_test_id('long-run-status-panel')).to_have_count(0)
 
         own(a, 'UPDATE inv.nodes SET heartbeat_at=clock_timestamp()')

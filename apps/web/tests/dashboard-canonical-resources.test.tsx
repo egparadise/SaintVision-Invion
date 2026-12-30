@@ -33,7 +33,7 @@ describe('DASH-RESOURCE-01 recorded canonical three-field identities and two-res
     expect(host.querySelector('[data-testid="shared-total-cpu"]')?.textContent).toContain('제공 1500m');
     expect(host.querySelector('[data-testid="shared-total-memory"]')?.textContent).toContain('제공 192 MiB');
     for (const row of nodePage().items) {
-      expect(host.querySelector(`[data-testid="node-status-badge-${row.nodeId}"]`)?.textContent).toContain('ONLINE');
+      expect(host.querySelector(`[data-testid="node-status-badge-${row.nodeId}"]`)?.textContent).toContain('UNKNOWN'); // No server clock in this old page.
       expect(host.querySelector(`[data-testid="node-cpu-${row.nodeId}"]`)?.textContent).toContain('제공 500m');
       expect(host.querySelector(`[data-testid="node-memory-${row.nodeId}"]`)?.textContent).toContain('제공 64 MiB');
     }

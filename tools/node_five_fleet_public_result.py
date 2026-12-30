@@ -10,6 +10,47 @@ STAGES = ("three-transition", "three-renew", "add-pc1", "four-renew", "add-pc5",
 COUNTS = (3, 3, 4, 4, 5, 5, 5, 5)
 
 
+# Docker may quote arbitrary build context, URLs and credentials. Only literal
+# diagnostics survive, in their original line order. Never copy unmatched text.
+BUILD_MESSAGES = (
+    "failed to solve", "failed to build", "failed to resolve source metadata",
+    "failed to fetch anonymous token", "failed to authorize", "failed to do request",
+    "failed to compute cache key", "failed to calculate checksum", "failed to copy",
+    "failed to read dockerfile", "failed to extract layer", "failed to register layer",
+    "too many requests", "toomanyrequests", "pull rate limit", "unauthorized",
+    "access denied", "permission denied", "manifest unknown", "not found",
+    "no matching manifest", "no space left on device", "read-only file system",
+    "i/o timeout", "context deadline exceeded", "tls handshake timeout",
+    "certificate signed by unknown authority", "connection reset by peer",
+    "connection refused", "no such host", "temporary failure in name resolution",
+    "unexpected eof", "network is unreachable", "cannot connect to the docker daemon",
+    "internal server error", "bad gateway", "service unavailable", "gateway timeout",
+    "400 bad request", "401 unauthorized", "403 forbidden", "404 not found",
+    "429 too many requests", "500 internal server error", "502 bad gateway",
+    "503 service unavailable", "504 gateway timeout", "error", "canceled", "killed",
+)
+BUILD_PATTERN = re.compile("|".join(map(re.escape, sorted(BUILD_MESSAGES, key=len, reverse=True))))
+
+
+def build_tail(text):
+    return [BUILD_PATTERN.findall(line.lower())[:8] or ["[redacted]"]
+            for line in text[-8192:].splitlines()[-8:]]
+
+
+def add_diagnostics(summary, marker):
+    lines = marker
+    if isinstance(marker, dict):
+        lines = marker.get("lines")
+        code, tail = marker.get("exitCode"), marker.get("tail")
+        if (type(code) is int and 0 < abs(code) <= 255 and isinstance(tail, list) and len(tail) <= 8
+                and all(isinstance(row, list) and 1 <= len(row) <= 8
+                        and all(word in BUILD_MESSAGES or word == "[redacted]" for word in row)
+                        for row in tail)):
+            summary["dockerBuild"] = {"exitCode": code, "tail": tail}
+    if isinstance(lines, list) and all(type(i) is int and 0 < i < 10000 for i in lines):
+        summary["harnessSourceLines"] = lines[-8:]
+
+
 def export(raw, revision):
     completed = raw["completedStages"]
     attempted = raw["attemptedStages"]
@@ -108,7 +149,7 @@ def failure_location(raw, work, product):
     worker = [{"source": name, "line": int(line)} for name, line in
               re.findall(r"(?m)^worker-frame ([a-z_][a-z_0-9]*\.py):([0-9]{1,5})$", text)
               if name in worker_names]
-    observer = re.findall(r"(?m)^worker-observer (docker|arguments|floor|floor-identity|floor-ctime|floor-length|response|unknown)$", text)
+    observer = re.findall(r"(?m)^worker-observer (docker|arguments|floor|floor-(?:identity|ctime|length|links|mode|type|owner|open|missing|prior|target|repeat|version)|response|unknown)$", text)
     denial = re.findall(
         r"(?m)^renewal-refused (hold|begin_restart|require_idle_node|_advance|_scope|publish|observe-floor|replacement-boot|clear) "
         r"(DomainError|ValueError|RuntimeError|InsufficientPrivilege|CheckViolation|UndefinedTable|"
@@ -142,9 +183,7 @@ if __name__ == "__main__":
         values[0]["failureLocation"] = failure_location(raw, files.work, files.product)
         marker = files.private.with_name("harness-failure-lines.json")
         if marker.is_file():
-            lines = json.loads(marker.read_bytes())
-            if isinstance(lines, list) and all(type(i) is int and 0 < i < 10000 for i in lines):
-                values[0]["harnessSourceLines"] = lines[-8:]
+            add_diagnostics(values[0], json.loads(marker.read_bytes()))
     for path, result in zip((files.summary, files.stages, files.cpu), values, strict=True):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")

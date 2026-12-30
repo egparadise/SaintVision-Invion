@@ -22,11 +22,13 @@ Item semantics (fail-closed, nothing unobserved is ever zero or PASS):
 * BLOCKED_EXTERNAL -- the item needs a user decision or an external environment (a cut
                release with an AC-12 acceptance record, five physical nodes, a real
                Tier-A PITR, an authenticated browser on a physical Node); reason recorded,
-               no value invented.
+               no value invented. Four of these can be answered with raw files from the
+               operating site (``--on-site-evidence``): ``tools/on_site_evidence.py`` judges
+               them again, and a file that does not fit is a FAIL, not a missing answer.
 
 The overall verdict: FAIL if any item FAILed; otherwise ``PASS_MEASURED_PARTIAL`` when
-every observed item passed but NOT_OBSERVED / BLOCKED_EXTERNAL items remain (always the
-case until the external waits clear); ``NOT_OBSERVED`` when nothing at all was observed.
+every observed item passed but NOT_OBSERVED / BLOCKED_EXTERNAL items remain (until the
+external waits clear); ``NOT_OBSERVED`` when nothing at all was observed.
 ``acceptanceClaim`` is always ``false``: this bundle feeds the S12-DB review, it does not
 close AC-12.
 
@@ -71,6 +73,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from tools import on_site_evidence  # noqa: E402
 from tools.provenance import collect as collect_provenance  # noqa: E402
 
 SCHEMA_VERSION = "s12-db-acceptance-evidence:1"
@@ -97,8 +100,9 @@ AC12_ITEMS: list[dict[str, str]] = [
     {"id": "web-smoke-journeys", "group": "web", "title": "웹 smoke: 브라우저 여정 전부 실행·통과", "source": "vf-desktop-browser-ci.json"},
 ]
 
-# Items that are user decisions or external environments.  Recorded with a reason and no
-# value; they can never be PASS from this collector.
+# Items that only the operating site can measure.  Without raw files from there they are
+# recorded with a reason and no value; with them, ``tools/on_site_evidence.py`` is the source.
+ON_SITE_SOURCE = "on_site_evidence"
 EXTERNAL_ITEMS: list[dict[str, str]] = [
     {"id": "five-node-full-journey", "title": "5노드 전체 여정(개발→배포→장애 복구)", "reason": "five physical PCs; only three Ubuntu workers are registered and the CP co-located Node is BLOCKED (ADR-100)"},
     {"id": "operational-rpo-rto-measured", "title": "정량 목표(운영 RPO/RTO, 전체 서비스 복원)", "reason": "Tier-A PITR is deferred (decision B); dry-run cannot measure operational RPO/RTO"},
@@ -299,7 +303,8 @@ def _blocker_item(evidence: dict[str, Any] | None, prefixes: tuple[str, ...]) ->
 
 
 def evaluate_items(readiness: dict[str, Any], pitr: dict[str, Any], dry_run: dict[str, Any],
-                   web: dict[str, Any], release_given: bool, code_sha: str | None = None) -> dict[str, dict[str, Any]]:
+                   web: dict[str, Any], release_given: bool, code_sha: str | None = None,
+                   on_site: dict[str, dict[str, Any]] | None = None) -> dict[str, dict[str, Any]]:
     payload = readiness.get("payload") if readiness.get("status") == "complete" else None
     evidence = payload.get("acceptanceEvidence") if isinstance(payload, dict) else None
     items: dict[str, dict[str, Any]] = {}
@@ -414,10 +419,11 @@ def evaluate_items(readiness: dict[str, Any], pitr: dict[str, Any], dry_run: dic
 
     # externals
     for spec in EXTERNAL_ITEMS:
-        items[spec["id"]] = _item(BLOCKED_EXTERNAL, spec["reason"], value=None)
+        judged = (on_site or {}).get(spec["id"])
+        items[spec["id"]] = {"value": None, **judged} if judged else _item(BLOCKED_EXTERNAL, spec["reason"], value=None)
 
     ordered = {spec["id"]: {"title": spec["title"], "group": spec["group"], "source": spec["source"], **items[spec["id"]]} for spec in AC12_ITEMS}
-    ordered.update({spec["id"]: {"title": spec["title"], "group": "external", "source": None, **items[spec["id"]]} for spec in EXTERNAL_ITEMS})
+    ordered.update({spec["id"]: {"title": spec["title"], "group": "external", "source": ON_SITE_SOURCE if spec["id"] in (on_site or {}) else None, **items[spec["id"]]} for spec in EXTERNAL_ITEMS})
     return ordered
 
 
@@ -460,8 +466,8 @@ def _tool_summary(result: dict[str, Any], keep: tuple[str, ...]) -> dict[str, An
 
 def build_evidence(*, provenance: dict[str, Any], readiness: dict[str, Any], pitr: dict[str, Any],
                    dry_run: dict[str, Any], web: dict[str, Any], release_given: bool,
-                   note: str | None = None) -> dict[str, Any]:
-    items = evaluate_items(readiness, pitr, dry_run, web, release_given, provenance.get("commit_sha"))
+                   note: str | None = None, on_site: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+    items = evaluate_items(readiness, pitr, dry_run, web, release_given, provenance.get("commit_sha"), on_site)
     verdict = overall_verdict(items)
     evidence = (readiness.get("payload") or {}).get("acceptanceEvidence") if readiness.get("status") == "complete" else None
     return {
@@ -471,8 +477,9 @@ def build_evidence(*, provenance: dict[str, Any], readiness: dict[str, Any], pit
         "acceptanceClaim": False,
         "acceptanceScope": ("measured: outputs of operational_readiness (--acceptance-evidence), pitr_readiness, "
                             "pitr_opt_in_dry_run and the desktop-browser proof at one code SHA, sorted per AC-12 item; "
-                            "BLOCKED_EXTERNAL: cut release + AC-12 acceptance record, five physical nodes, real Tier-A PITR, "
-                            "authenticated browser acceptance on a physical Node; NOT_OBSERVED items carry no value"),
+                            "cut release + AC-12 acceptance record, five physical nodes, real Tier-A PITR and authenticated "
+                            "browser acceptance on a physical Node are BLOCKED_EXTERNAL without records or raw files from "
+                            "the operating site; NOT_OBSERVED items carry no value"),
         "codeSha": provenance.get("commit_sha"),
         "provenance": {
             **{key: provenance.get(key) for key in (
@@ -495,6 +502,8 @@ def build_evidence(*, provenance: dict[str, Any], readiness: dict[str, Any], pit
             "pitrDryRun": _tool_summary(dry_run, ("harnessVerdict", "mode", "decision", "mutations", "acceptance")),
             "webSmokeProof": {k: v for k, v in web.items() if k != "payload"},
             "releaseGiven": release_given,
+            "onSite": ({"judgeSha256": hashlib.sha256(Path(on_site_evidence.__file__).read_bytes()).hexdigest(),
+                        "limits": on_site_evidence.LIMITS} if on_site else None),
         },
         "items": items,
         "scope": scope(items),
@@ -691,6 +700,18 @@ def remote_reachability(sha: str | None, ref: str | None = None) -> dict[str, An
     return {"reachable": bool(refs), "refs": refs, "mode": "remote-containment", "freshness": None}
 
 
+def judge_on_site(args: argparse.Namespace, sha: str | None) -> dict[str, dict[str, Any]]:
+    """The real clock and this environment decide; ``--now`` only moves the dry-run plan."""
+    dsn = os.environ.get(args.readiness_dsn_env)
+    committed = _git_lines("show", "-s", "--format=%cI", sha) if sha else []
+    return on_site_evidence.judge(
+        args.on_site_evidence, manifest=args.release_manifest,
+        site=on_site_evidence.Site(dsn, args.tenant) if dsn else None, code_sha=sha,
+        committed=dt.datetime.fromisoformat(committed[0]) if committed else None,
+        now=dt.datetime.now(dt.timezone.utc),
+        hosted=args.executor.strip().lower() == "github-actions" or bool(os.environ.get("GITHUB_ACTIONS") or os.environ.get("CI")))
+
+
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], allow_abbrev=False)
     result.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
@@ -707,6 +728,10 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--web-smoke-sha", default=None,
                         help="head SHA of the desktop-browser run that produced the proof (gh run view --json headSha); "
                              "required for the web item to be bound to this bundle's codeSha unless the proof carries codeSha")
+    result.add_argument("--on-site-evidence", type=Path, default=None,
+                        help="folder outside the repository with raw files from the operating site (docs/on-site-evidence.md)")
+    result.add_argument("--release-manifest", type=Path, default=None,
+                        help="approved images of this commit (role_release_manifest.py's manifest); needed with --on-site-evidence")
     result.add_argument("--reachable-ref", default=None,
                         help="remote ref the head must be an ancestor of (default: any refs/remotes/* containing HEAD)")
     result.add_argument("--allow-unpushed-head", action="store_true",
@@ -751,9 +776,10 @@ def main(argv: list[str] | None = None) -> int:
     pitr = run_pitr_readiness(args.pitr_dsn_env)
     dry_run = run_pitr_dry_run(args.pitr_dsn_env, args.pitr_archive, args.pitr_backups, now)
     web = read_web_smoke_proof(args.web_smoke_proof, args.web_smoke_sha)
+    on_site = judge_on_site(args, provenance.get("commit_sha"))
     note = redact_text(args.note, explicit) if args.note else None
     evidence = build_evidence(provenance=provenance, readiness=readiness, pitr=pitr, dry_run=dry_run, web=web,
-                              release_given=bool(args.release), note=note)
+                              release_given=bool(args.release), note=note, on_site=on_site)
     try:
         json_path, md_path = write_evidence(evidence, args.out_dir, label, explicit=explicit,
                                             extra_env=(args.readiness_dsn_env, args.pitr_dsn_env))

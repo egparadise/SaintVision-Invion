@@ -1,4 +1,4 @@
-"""Run the unmodified harness and retain its own failure line numbers only."""
+"""Run the unmodified harness and retain failure lines and filtered Docker build diagnostics."""
 import json
 import os
 from pathlib import Path
@@ -7,6 +7,7 @@ import runpy
 import traceback
 
 import node_five_fleet_harness as harness
+from node_five_fleet_public_result import build_tail
 
 
 def record_failure(frame, event, arg):
@@ -17,8 +18,15 @@ def record_failure(frame, event, arg):
         return
     lines = [entry.lineno for entry in traceback.extract_tb(error.__traceback__)
              if Path(entry.filename).resolve() == Path(harness.__file__).resolve()]
+    marker = lines
+    for source, _ in traceback.walk_tb(error.__traceback__):
+        if source.f_code is harness.Harness.docker.__code__ and source.f_locals["args"][:1] == ("build",):
+            result = source.f_locals.get("result")
+            if result and result.returncode:
+                marker = dict(lines=lines, exitCode=result.returncode,
+                              tail=build_tail(result.stdout + "\n" + result.stderr))
     with Path(os.environ["HARNESS_FAILURE_LINES"]).open("x", encoding="ascii") as output:
-        json.dump(lines, output)
+        json.dump(marker, output)
 
 
 def run_fixture(program, args):

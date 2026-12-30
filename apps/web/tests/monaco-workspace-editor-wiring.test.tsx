@@ -58,6 +58,12 @@ describe('화면 결함 5대 부류 치유 트랙 3차: MonacoWorkspaceEditor �
     vi.restoreAllMocks();
   });
 
+  // Saving first digests the bytes off the main thread, which act() does not wait for.
+  const saveShows = (testId: string) => vi.waitFor(async () => {
+    await act(async () => {});
+    expect(container.querySelector(`[data-testid="${testId}"]`)).not.toBeNull();
+  });
+
   // =========================================================================
   // 1. 커널 체크아웃 파일 저장 실배선 (runId, checkoutId 컨텍스트 제공 시)
   // =========================================================================
@@ -117,6 +123,7 @@ describe('화면 결함 5대 부류 치유 트랙 3차: MonacoWorkspaceEditor �
       await act(async () => {
         saveBtn.click();
       });
+      await saveShows('editor-save-success-notice');
 
       // 5. saveWorkspaceEditView가 정확한 계약으로 호출되었는지 검증
       expect(saveSpy).toHaveBeenCalledTimes(1);
@@ -182,6 +189,7 @@ describe('화면 결함 5대 부류 치유 트랙 3차: MonacoWorkspaceEditor �
       await act(async () => {
         saveBtn.click();
       });
+      await saveShows('editor-save-error-banner');
 
       // 1. 에러 배너(editor-save-error-banner, role="alert") 표출
       const errorBanner = container.querySelector('[data-testid="editor-save-error-banner"]');

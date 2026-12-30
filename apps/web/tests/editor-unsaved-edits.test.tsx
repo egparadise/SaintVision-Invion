@@ -92,7 +92,15 @@ describe('unsaved edits in the workspace editor', () => {
   });
   const text = () => find<HTMLTextAreaElement>('workspace-buffer')!.value;
   const edit = (value: string) => type(find<HTMLTextAreaElement>('workspace-buffer')!, value);
-  const click = async (id: string) => { await act(async () => find<HTMLButtonElement>(id)!.click()); await settle(); };
+  const click = async (id: string) => {
+    await act(async () => find<HTMLButtonElement>(id)!.click());
+    // A save digests the bytes off the main thread, so wait for its outcome instead of a fixed time.
+    if (id === 'editor-save-btn') await vi.waitFor(async () => {
+      await act(async () => {});
+      expect(find('editor-save-success-notice') ?? find('editor-save-error-banner')).not.toBeNull();
+    });
+    await settle();
+  };
 
   it('keeps the unsaved edit of another file when a save is followed by reopening the same checkout', async () => {
     await mount();

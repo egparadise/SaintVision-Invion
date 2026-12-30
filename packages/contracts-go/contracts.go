@@ -517,6 +517,7 @@ type ApprovalView struct {
     Status string `json:"status"`
     ExpiresAt Timestamp `json:"expiresAt"`
     RunVersion int64 `json:"runVersion"`
+    ApprovedBy *[]string `json:"approvedBy,omitempty"`
 }
 
 type AuthorizedCommand struct {

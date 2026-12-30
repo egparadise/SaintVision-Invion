@@ -148,12 +148,13 @@ def terminal(first):
                 pytest.fail("PTY execution did not start")
             yield a
         finally:
-            current = run(a)
+            actor = getattr(a, "cleanup_actor", "requester")
+            current = a.http.get(a.url, headers=a.headers(actor)).json()
             if current["state"] == "running":
                 response = a.http.post(
                     a.url + "/cancel",
                     json={"expectedVersion": current["version"]},
-                    headers=a.headers(key="terminal-cleanup"),
+                    headers=a.headers(actor, key="terminal-cleanup"),
                 )
                 assert response.status_code == 200, response.text
             # The renewable delivery loop owns cancellation and the final receipt.
@@ -389,3 +390,61 @@ def test_terminal_failed_intent_transaction_never_dispatches(terminal, monkeypat
         a.terminal.frame(attached, frame("input", sequence=1, text="not-dispatched\n"))
     assert calls == []
     assert count(a, "terminal_frame_intents") == count(a, "terminal_frame_audit") == 0
+
+
+def test_project_terminal_lifecycle(terminal):
+    from test_studio_browser import link_studio_members
+    from tools.provision_project_role import provision
+
+    a = terminal
+    attached = redeem(a, ticket(a).json())
+    users = link_studio_members(a)
+    with psycopg.connect(a.e.owner, autocommit=True) as db:
+        who = dict(project=a.e.project, user=users["alice"], role="owner")
+        plan = provision(db, a.e.tenant, **who)
+        provision(db, a.e.tenant, **who, apply=True, confirm=plan["confirm"], reason="administration")
+        a.cleanup_actor = "alice"
+        a.terminal.frame(attached, frame())
+        db.execute("DELETE FROM public.project_members WHERE user_id=%s", (users["requester"],))
+    assert ticket(a).status_code == 403
+    with pytest.raises(DomainError) as exc:
+        a.terminal.frame(attached, frame())
+    assert exc.value.status == 403
+    current = a.http.get(a.url, headers=a.headers("alice")).json()
+    assert current["state"] == "running"
+    cancelled = a.http.post(a.url + "/cancel", json={"expectedVersion": current["version"]},
+                            headers=a.headers("alice", key="owner-cancel"))
+    assert cancelled.status_code == 200, cancelled.text
+
+
+def test_membership_during_renewal(terminal, monkeypatch):
+    from threading import Event
+    from inv import dispatch
+    from test_studio_browser import link_studio_members
+    a = terminal
+    users = link_studio_members(a)
+    entered, proceed = Event(), Event()
+    current = dispatch.current_authority
+
+    def synchronized(*args, **kw):
+        if not kw["starting"]:
+            entered.set()
+            assert proceed.wait(6)
+        return current(*args, **kw)
+
+    monkeypatch.setattr(dispatch, "current_authority", synchronized)
+    with psycopg.connect(a.e.owner, autocommit=True) as db:
+        try:
+            assert entered.wait(35)
+            db.execute("DELETE FROM public.project_members WHERE user_id=%s", (users["requester"],))
+            a.cleanup_actor = "alice"
+        finally:
+            proceed.set()
+        deadline = time.monotonic()+8
+        while time.monotonic()<deadline:
+            reason=db.execute("SELECT ended_reason FROM inv.execution_sessions WHERE command_id=%s", (a.command["commandId"],)).fetchone()[0]
+            if reason:
+                break
+            time.sleep(.1)
+        assert reason=="authority_lost"
+        assert a.http.get(a.url,headers=a.headers("alice")).json()["state"]=="failed"

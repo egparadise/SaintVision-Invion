@@ -16,6 +16,7 @@ import httpx
 import psycopg
 import pytest
 from jwt_support import jwt_fixture
+from tools import check_portal_before_login
 
 ROOT = Path(__file__).resolve().parents[2]
 pytestmark = pytest.mark.postgres
@@ -77,6 +78,9 @@ def test_configured_http_authentication_and_database_grants(env, tmp_path):
         ready = client.get("/readyz")
         assert ready.status_code == 200
         assert ready.json()["workspaceAdmission"] == "not_configured"
+        # The two product answers the portal check before login asks for, on the real server.
+        look = check_portal_before_login.reader(str(client.base_url).rstrip("/"), None, 5)
+        assert check_portal_before_login.ready(look) is None and check_portal_before_login.session(look) is None
         assert client.get("/v1/projects").status_code == 401
         assert client.get("/v1/projects", headers={"Authorization": "Bearer invalid"}).status_code == 401
         response = client.get("/v1/projects", headers={"Authorization": "Bearer " + identity.token()})

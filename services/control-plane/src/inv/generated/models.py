@@ -796,6 +796,10 @@ class Status2(StrEnum):
     dispatched = 'dispatched'
 
 
+class ApprovedByItem1(RootModel[constr(min_length=1, max_length=200)]):
+    root: constr(min_length=1, max_length=200)
+
+
 class ApprovalView(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -810,6 +814,7 @@ class ApprovalView(BaseModel):
     status: Status2
     expiresAt: Timestamp
     runVersion: conint(ge=1, le=9007199254740991)
+    approvedBy: list[ApprovedByItem1] | None = Field(None, max_length=2)
 
 
 class AuthorizedCommand(BaseModel):

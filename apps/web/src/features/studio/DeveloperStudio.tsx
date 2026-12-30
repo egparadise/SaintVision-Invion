@@ -31,6 +31,8 @@ import { LongRunTimeoutField } from './LongRunTimeoutField';
 import { RunTerminal } from '../terminal/RunTerminal';
 import { StartBlockReasons } from './StartBlockReasons';
 import { TimeLimitNotice } from '../runs/TimeLimitNotice';
+import { START_ALREADY_ACCEPTED, startAccepted, startRefusal, type StartRefusal } from './startRefusal';
+import { receiptOfResult, stopReceiptText } from '../runs/stopReceipt';
 import { endedByTimeLimit, LongRunTimeoutLimits, parseLongRunTimeout } from '../runs/longRunObservation';
 import {
   createWorkspaceStartOperation,
@@ -129,6 +131,8 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
   const resumeOperationRef = useRef<WorkspaceResumeOperation | null>(null);
   const [isExecuting, setIsExecuting] = useState(false);
   const [dispatchError, setDispatchError] = useState<string | null>(null);
+  // Shown beside the start button of step 4; dispatchError belongs to the prepare button of step 3.
+  const [startError, setStartError] = useState<StartRefusal | null>(null);
   const [isDownloadingArtifact, setIsDownloadingArtifact] = useState(false);
 
   // Step 4: Active Run, Live Logs, Cancellation, Receipts & Artifacts
@@ -152,6 +156,8 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
     exportedAt?: string | null;
     fallbackUsed?: boolean;
   } | null>(null);
+  // The last result read for the active Run. Its stop receipt stands even when there is no output file.
+  const [runResult, setRunResult] = useState<RunResultView | null>(null);
   const [isLoadingArtifact, setIsLoadingArtifact] = useState<boolean>(false);
   const [artifactError, setArtifactError] = useState<string | null>(null);
   const [showArtifactInspector, setShowArtifactInspector] = useState<boolean>(false);
@@ -320,6 +326,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
       .then((res) => {
         if (!mounted) return;
         setTimeLimitRunId(res && endedByTimeLimit(res) ? activeRunId : null);
+        setRunResult(res ?? null);
         if (res && res.output) {
           setArtifactData({
             runId: res.runId,
@@ -386,6 +393,18 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
       mounted = false;
     };
   }, [activeRunId, liveRun?.state]);
+
+  const stopReceipt = runResult?.runId === activeRunId ? runResult.stopReceipt : null;
+  const outputMissing = runResult?.runId === activeRunId && !runResult.output &&
+    ['succeeded', 'failed', 'cancelled'].includes(runResult.state);
+
+  // A receipt opened or read for one Run never describes the next one.
+  useEffect(() => {
+    setStartError(null);
+    setRunResult(null);
+    setSelectedReceipt(null);
+    setReceiptModalOpen(false);
+  }, [activeRunId]);
 
   // Sizes: only what the server's start profile accepts, once it is known.
   const sizes = startSizes(startReadiness?.profile);
@@ -576,10 +595,16 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
   const handleEnqueueStart = async () => {
     if (!activeRunId) return;
     setIsEnqueueingStart(true);
-    setDispatchError(null);
+    setStartError(null);
     try {
       const current = await refreshPreparedStart();
       if (!current) throw new Error('준비된 실행을 찾지 못했습니다.');
+      // An earlier request whose answer was lost may have been accepted; it is not sent again.
+      if (startAccepted(current.run.state)) {
+        setStudioActionNotice({ type: 'status', message: START_ALREADY_ACCEPTED });
+        onRefreshRuns?.();
+        return;
+      }
       const accepted = await enqueueWorkspaceStart(selectedProjectId, activeRunId, current);
       const run = await apiClient<ControlRunDetail>(
         `/v1/projects/${encodeURIComponent(selectedProjectId)}/runs/${encodeURIComponent(activeRunId)}`);
@@ -590,7 +615,17 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
       });
       onRefreshRuns?.();
     } catch (error: any) {
-      setDispatchError(error?.problem?.detail || error?.message || '승인 상태 또는 시작 접수를 확인하지 못했습니다.');
+      const refusal = startRefusal(error);
+      if (refusal.outcomeUnknown) {
+        // Ask the server what became of the request before telling the user anything.
+        const current = await refreshPreparedStart().catch(() => null);
+        if (current && startAccepted(current.run.state)) {
+          setStudioActionNotice({ type: 'status', message: START_ALREADY_ACCEPTED });
+          onRefreshRuns?.();
+          return;
+        }
+      }
+      setStartError(refusal);
     } finally {
       setIsEnqueueingStart(false);
     }
@@ -905,7 +940,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
         try {
           const resultRes = await apiClient<RunResultView>(`/v1/projects/${prjId}/runs/${activeRunId}/result`);
           if (resultRes?.stopReceipt) {
-            receipt = resultRes.stopReceipt as unknown as NodeStopReceiptView;
+            receipt = receiptOfResult(resultRes);
           }
         } catch {
           // Result not yet available or receipt not present in ResultView
@@ -2371,6 +2406,13 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
           </div>
 
           {/* Governance Approval Attention & Action Card */}
+          {startError && (
+            <div role="alert" data-testid="studio-start-error" className="studio-start-error">
+              <strong>{startError.title}</strong>
+              <p>{startError.advice}</p>
+              <p>서버 응답: {startError.detail}</p>
+            </div>
+          )}
           {currentRun?.state === 'awaiting_approval' && (
             <div
               style={{
@@ -2409,8 +2451,9 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                   <Button
                     data-testid="studio-start-approval-refresh"
                     onClick={async () => {
+                      setStartError(null);
                       try { await refreshPreparedStart(); }
-                      catch (error: any) { setDispatchError(error?.problem?.detail || error?.message || '승인 상태를 확인하지 못했습니다.'); }
+                      catch (error) { setStartError({ ...startRefusal(error), title: '승인 상태를 확인하지 못했습니다' }); }
                     }}
                   >
                     승인 상태 다시 확인
@@ -2685,17 +2728,19 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                   프로세스 종료 및 영수증 대조
                 </div>
                 <div style={{ fontSize: '0.875rem', fontWeight: 600, color: currentRun?.state === 'succeeded' ? 'var(--color-status-online)' : 'var(--color-text-primary)' }}>
-                  exitCode: {selectedReceipt?.exitCode ?? (artifactData?.exitCode ?? (currentRun?.state === 'running' ? 'N/A (실행 중)' : '미확인'))}
+                  exitCode: {selectedReceipt?.exitCode ?? (stopReceipt?.exitCode ?? artifactData?.exitCode ?? (currentRun?.state === 'running' ? 'N/A (실행 중)' : '미확인'))}
                 </div>
                 <div style={{ fontSize: '0.6875rem', marginTop: '2px', fontWeight: 600 }}>
                   {selectedReceipt?.physicallyStopped || (currentRun as any)?.allPhysicallyStopped ? (
                     <span style={{ color: 'var(--color-status-online)' }}>✓ NodeStopReceipt 물리 정지 및 자원 반환 일치</span>
                   ) : (
-                    <span style={{ color: 'var(--color-text-muted)' }}>{typeof artifactData?.exitCode === 'number'
+                    <span style={{ color: 'var(--color-text-muted)' }}>{stopReceipt || typeof artifactData?.exitCode === 'number'
                       ? '정지 영수증 받음 · 자세한 내용은 영수증 & Evidence 대조에서 확인'
                       : '미수신 (정지 영수증 대기 중)'}</span>
                   )}
                 </div>
+                {stopReceipt && <div data-testid="studio-stop-receipt">{stopReceiptText(stopReceipt, !!runResult?.longRun)}</div>}
+                {outputMissing && <div data-testid="studio-output-missing">결과 파일 없음</div>}
               </div>
             </div>
 
@@ -2963,7 +3008,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
             >
               <strong>⚠️ ADR-028 / ADR-041 정지 영수증 vs 응용 성공 분리 원칙:</strong>
               <div style={{ marginTop: '4px', fontSize: '0.75rem' }}>
-                <code>exitCode: {selectedReceipt.exitCode}</code>는 물리적 프로세스가 정상 종료되었음을 증명할 뿐, 워크로드의 기능적/의학적 합격(verified: true)을 의미하지 않습니다.
+                <code>exitCode: {selectedReceipt.exitCode}</code>는 물리적 프로세스가 멈췄음을 증명할 뿐, 워크로드의 기능적/의학적 합격(verified: true)을 의미하지 않습니다.
               </div>
             </div>
 

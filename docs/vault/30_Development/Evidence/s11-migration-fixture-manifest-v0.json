@@ -197,6 +197,10 @@
     {
       "revision": "0088_account_only",
       "expected": "PRESERVED"
+    },
+    {
+      "revision": "0089_project_authority",
+      "expected": "PRESERVED"
     }
   ]
 }

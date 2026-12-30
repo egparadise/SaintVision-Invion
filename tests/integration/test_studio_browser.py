@@ -24,6 +24,22 @@ from saintvision.ids import new_id as business_id
 def studio_business(api, business_login, monkeypatch):
     """Provision the real business identity/project surface used by the Studio UI."""
     a = api
+    link_studio_members(a)
+    info = conninfo_to_dict(a.e.runtime)
+    role, password = business_login
+    business_dsn = URL.create(
+        'postgresql+psycopg',
+        username=role,
+        password=password,
+        host=info['host'],
+        port=int(info.get('port', 5432)),
+        database=info['dbname'],
+    )
+    monkeypatch.setenv('INV_BUSINESS_DSN', business_dsn.render_as_string(hide_password=False))
+    return a
+
+
+def link_studio_members(a):
     users = {actor: business_id('user') for actor in ('requester', 'alice', 'bob')}
     with psycopg.connect(a.e.owner) as conn:
         conn.execute(
@@ -51,18 +67,8 @@ def studio_business(api, business_login, monkeypatch):
             "INSERT INTO inv.business_projects(tenant_id,project_id) VALUES(%s,%s)",
             (a.e.tenant, a.e.project),
         )
-    info = conninfo_to_dict(a.e.runtime)
-    role, password = business_login
-    business_dsn = URL.create(
-        'postgresql+psycopg',
-        username=role,
-        password=password,
-        host=info['host'],
-        port=int(info.get('port', 5432)),
-        database=info['dbname'],
-    )
-    monkeypatch.setenv('INV_BUSINESS_DSN', business_dsn.render_as_string(hide_password=False))
-    return a
+    return users
+
 
 
 @contextmanager

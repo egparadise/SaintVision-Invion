@@ -4,9 +4,12 @@ import { Skeleton } from '@/shared/ui/Skeleton';
 import { EmptyState } from '@/shared/ui/EmptyState';
 import { ErrorState } from '@/shared/ui/ErrorState';
 import { getClusterNodeStatusConfig } from '@/features/dashboard/ClusterOverview';
+import { shownNodeStatus } from '@/shared/api/nodeObservation';
 
 export interface NodeListProps {
   nodes: NodeItem[];
+  /** False when the list no longer describes the present; no Node is then called online. */
+  nodesCurrent?: boolean;
   isLoading: boolean;
   error: ProblemDetails | null;
   isForbidden?: boolean;
@@ -17,6 +20,7 @@ export interface NodeListProps {
 
 export const NodeList: React.FC<NodeListProps> = ({
   nodes,
+  nodesCurrent = true,
   isLoading,
   error,
   isForbidden = false,
@@ -178,7 +182,7 @@ export const NodeList: React.FC<NodeListProps> = ({
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: '16px' }}>
         {nodes.map((node) => {
-          const statusCfg = getClusterNodeStatusConfig(node.status);
+          const statusCfg = getClusterNodeStatusConfig(shownNodeStatus(node, nodesCurrent));
           if (node.telemetryUnavailable) return (
             <div
               key={node.id}

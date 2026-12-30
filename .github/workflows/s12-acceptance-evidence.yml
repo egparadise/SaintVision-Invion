@@ -22,47 +22,77 @@ permissions:
   contents: read
 
 jobs:
-  s12-acceptance-evidence:
-    # Opt-in on pull requests: this spends a PostgreSQL service and a runner, and the answer
-    # only moves when the acceptance tools or their inputs change.
+  web-smoke-proof:
+    # The browser journeys run in desktop-browser.yml (docs/browser-smoke-replacement.md names the
+    # tests that took over from the removed smoke script). This job only finds that lane's newest
+    # finished run on this exact commit and, when that run succeeded, hands its report over; it
+    # needs `actions: read`, which the producer below must not hold. No such run is an answer too:
+    # the item then stays NOT_OBSERVED. Start this workflow after desktop-browser.yml has finished on the commit.
     if: >-
       github.event_name == 'workflow_dispatch' ||
       contains(github.event.pull_request.labels.*.name, 'run-s12-acceptance')
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      sha: ${{ steps.find.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Find the desktop-browser report of this commit
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SOURCE_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          mkdir -p proof
+          gh run list --workflow desktop-browser.yml --commit "$SOURCE_HEAD_SHA" --limit 50 \
+            --json databaseId,headSha,status,conclusion,createdAt > runs.json
+          run=$(python3 tools/select_web_smoke_run.py "$SOURCE_HEAD_SHA" < runs.json)
+          if [ -n "$run" ] && gh run download "$run" -n desktop-browser-safe-evidence -D proof; then
+            test -f proof/vf-desktop-browser-ci.json
+            echo "sha=$SOURCE_HEAD_SHA" >> "$GITHUB_OUTPUT"
+            echo "desktop-browser run $run"
+          else
+            echo "the newest finished desktop-browser run on this commit did not succeed, or there is none; the web item stays NOT_OBSERVED"
+          fi
+      - if: steps.find.outputs.sha != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: s12-web-smoke-proof
+          path: proof/vf-desktop-browser-ci.json
+          if-no-files-found: error
+          retention-days: 7
+
+  s12-acceptance-evidence:
+    needs: web-smoke-proof
+    # Opt-in on pull requests: this spends a PostgreSQL server and a runner, and the answer
+    # only moves when the acceptance tools or their inputs change.
+    if: >-
+      !cancelled() && (github.event_name == 'workflow_dispatch' ||
+      contains(github.event.pull_request.labels.*.name, 'run-s12-acceptance'))
+    runs-on: ubuntu-24.04
     outputs:
       evidence-artifact-id: ${{ steps.evidence-upload.outputs.artifact-id }}
       evidence-artifact-name: s12-acceptance-${{ github.event.pull_request.head.sha || github.sha }}
       evidence-artifact-digest: ${{ steps.evidence-upload.outputs.artifact-digest }}
-    timeout-minutes: 20
+    timeout-minutes: 25
     concurrency:
       group: s12-acceptance-${{ github.event.pull_request.head.sha || github.sha }}
       cancel-in-progress: false
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_USER: invowner
-          POSTGRES_PASSWORD: ci_local_only
-          POSTGRES_DB: invdev
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U invowner -d invdev"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 20
     env:
       SOURCE_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       HEAD_REF: ${{ github.event.pull_request.head.ref || github.ref_name }}
-      # One database, three names, two spellings. The readiness and PITR tools hand their DSN
-      # to `psycopg.connect`, which wants a libpq URL. Alembic hands INV_MIGRATION_DSN to
-      # SQLAlchemy, which reads the scheme to choose a driver: `postgresql://` means psycopg2,
-      # which this project does not install, and run 36847277078 failed with
-      # `ModuleNotFoundError: No module named 'psycopg2'` for exactly that reason. The
-      # `+psycopg` spelling is what every other Backend lane in this repository uses.
-      INV_MIGRATION_DSN: postgresql+psycopg://invowner:ci_local_only@localhost:5432/invdev
-      INV_READINESS_DSN: postgresql://invowner:ci_local_only@localhost:5432/invdev
-      INV_PITR_DSN: postgresql://invowner:ci_local_only@localhost:5432/invdev
+      INV_S12_POSTGRES: inv-s12-postgres
+      INV_S12_POSTGRES_IMAGE: postgres:16
+      INV_S12_POSTGRES_USER: invowner
+      INV_TEST_ADMIN_DSN: postgresql://invowner:ci_local_only@127.0.0.1:5432/invdev
+      INV_RUN_NODE_TESTS: '1'
+      # The case hands the readiness and PITR tools the DSN of the database it prepared.
       OUT_DIR: evidence/s12-acceptance
     steps:
       - name: Checkout the exact source head
@@ -89,39 +119,84 @@ jobs:
           cache: pip
           cache-dependency-path: requirements-test.txt
       - run: python -m pip install -r requirements-test.txt
-      - name: Apply the published migrations
-        # Without this the readiness tool reads an empty catalogue and every database item
-        # becomes the same FAIL for the same uninformative reason. With it, the items that
-        # fail do so because an operational input is genuinely absent.
-        run: python -m alembic upgrade head
-      - name: Create the read-only PITR observation inputs
-        # Two empty directories. The rehearsal is a read-only observation, so an empty
-        # archive and an empty backup set are a real state to observe -- "no base backup" is
-        # the answer, and inventing one would be the failure this collector exists to avoid.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/node-agent/go.mod
+          cache: false
+      - uses: actions/download-artifact@v4
+        if: needs.web-smoke-proof.outputs.sha != ''
+        with:
+          name: s12-web-smoke-proof
+          path: .work/s12/web
+      - name: Start PostgreSQL with the archive settings of docker-compose.pitr.yml
+        # A service container cannot take a command, and archive_mode needs one. The settings are
+        # read from the file an operator would compose, so this lane measures that file. Data,
+        # archive and backups are host folders owned by the runner, because the recovery reads them.
         run: |
-          mkdir -p .work/s12/archive .work/s12/backups "$OUT_DIR"
+          mkdir -p .work/s12/data .work/s12/archive .work/s12/backups "$OUT_DIR"
+          chmod 700 .work/s12/data
+          python - <<'PY'
+          import os, subprocess, yaml
+          service = yaml.safe_load(open("docker-compose.pitr.yml", encoding="utf-8"))["services"]["postgres"]
+          here = os.path.abspath(".work/s12")
+          environment = [f"POSTGRES_USER={os.environ['INV_S12_POSTGRES_USER']}", "POSTGRES_PASSWORD=ci_local_only",
+                         "POSTGRES_DB=invdev", *service["environment"]]
+          subprocess.run(["docker", "run", "-d", "--name", os.environ["INV_S12_POSTGRES"],
+                          "--user", f"{os.getuid()}:{os.getgid()}", "-p", "127.0.0.1:5432:5432",
+                          *[part for item in environment for part in ("-e", item)],
+                          "-v", f"{here}/data:/var/lib/postgresql/data", "-v", f"{here}/archive:/wal_archive",
+                          "-v", f"{here}/backups:/backups", os.environ["INV_S12_POSTGRES_IMAGE"], *service["command"]],
+                         check=True)
+          PY
+          for _ in $(seq 60); do
+            # Over TCP: the first start of the image answers on its socket only.
+            if docker exec "$INV_S12_POSTGRES" pg_isready -h 127.0.0.1 -U "$INV_S12_POSTGRES_USER" -d invdev; then exit 0; fi
+            sleep 1
+          done
+          docker logs "$INV_S12_POSTGRES" | tail -50
+          exit 1
+      - name: Build the Node and its pinned Python image
+        working-directory: services/node-agent
+        run: |
+          image="$GITHUB_WORKSPACE/.work/node-image"
+          mkdir -p "$image" "$GITHUB_WORKSPACE/dist"
+          export CGO_ENABLED=0
+          go build -trimpath -o "$GITHUB_WORKSPACE/dist/inv-node" ./cmd/inv-node
+          go build -trimpath -o "$image/probe" ./tests/probe
+          go build -trimpath -o "$image/inv-supervisor" ./cmd/inv-supervisor
+          cp tests/probe/Dockerfile "$image/Dockerfile"
+          python "$GITHUB_WORKSPACE/tools/prepare_git_probe.py" "$image"
+          docker build --network=none --pull=false -t inv-node-test:s12 "$image"
+          docker pull -q python:3.12-slim
+          base=$(docker image inspect --format '{{index .RepoDigests 0}}' python:3.12-slim)
+          docker build --pull=false --build-arg "PYTHON_IMAGE=$base" -t inv-python-node:s12 \
+            -f "$GITHUB_WORKSPACE/deploy/testing/Dockerfile.python-node" "$image"
+          {
+            echo "INV_NODE_BINARY=$GITHUB_WORKSPACE/dist/inv-node"
+            echo "INV_NODE_IMAGE=$(docker image inspect --format '{{.Id}}' inv-node-test:s12)"
+            echo "INV_PYTHON_NODE_IMAGE=$(docker image inspect --format '{{.Id}}' inv-python-node:s12)"
+          } >> "$GITHUB_ENV"
       - name: Derive the AC-12 acceptance items
-        # The verdict is not the gate, but a refusal to measure is. The collector's exit code
-        # is its verdict: 0 PASS or PASS_MEASURED_PARTIAL, 1 FAIL, 3 NOT_OBSERVED -- all of
-        # them answers it reached -- and 2 when it declined to answer at all (dirty tree,
-        # unreachable head, no DSN, refusing to overwrite). So 0/1/3 continue to the gate and
-        # anything else fails the job.
+        # The case migrates a database, prepares it as operators do (a Node bound by its own
+        # observation, resource offers, a contributed folder, two-person containment), takes a base
+        # backup, recovers it to a target time from the archive and records both. Then it runs
+        # tools/collect_s12_acceptance_evidence.py against that database while the Node still
+        # reports. A failed procedure fails this step.
         #
-        # This comment used to say the collector "exits 0 having recorded it", which was wrong:
-        # EXIT_BY_VERDICT maps FAIL to 1, and FAIL is today's honest verdict. Run 36851234615
-        # derived all seventeen items, wrote the bundle, uploaded it -- and failed here, which
-        # skipped the gate. I asserted an exit code from the shape of the tool instead of
-        # reading its exit table.
+        # The collector's verdict is not the gate, but a refusal to measure is. Its exit code is
+        # its verdict: 0 PASS or PASS_MEASURED_PARTIAL, 1 FAIL, 3 NOT_OBSERVED -- all of them
+        # answers it reached -- and 2 when it declined to answer at all (dirty tree, unreachable
+        # head, no DSN, refusing to overwrite). So 0/1/3 continue to the gate and anything else
+        # fails the job. FAIL is expected here: this host has no off-site backup and says so.
+        env:
+          INV_S12_REACHABLE_REF: origin/${{ github.event.pull_request.head.ref || github.ref_name }}
+          INV_S12_WEB_SMOKE_SHA: ${{ needs.web-smoke-proof.outputs.sha }}
+          INV_S12_WEB_SMOKE_PROOF: .work/s12/web/vf-desktop-browser-ci.json
+          PYTHONPATH: tools:services/control-plane/src:src
         run: |
-          code=0
-          python tools/collect_s12_acceptance_evidence.py \
-            --tenant 00000000-0000-4000-8000-000000000001 \
-            --pitr-archive .work/s12/archive \
-            --pitr-backups .work/s12/backups \
-            --out-dir "$OUT_DIR" \
-            --executor github-actions \
-            --reachable-ref "origin/$HEAD_REF" \
-            --note "derived by CI at $SOURCE_HEAD_SHA; promotes no score and claims no acceptance" || code=$?
+          python -m pytest -q -s -rs --strict-markers -o faulthandler_timeout=120 \
+            --junitxml="$OUT_DIR/s12-acceptance-case.xml" tests/integration/s12_acceptance_case.py
+          code=$(cat .work/s12/collector-exit)
           case "$code" in
             0|1|3) echo "the collector reached a verdict (exit $code); the gate reads the bundle" ;;
             *) echo "the collector declined to measure (exit $code); there is no bundle to judge" >&2
@@ -146,9 +221,12 @@ jobs:
           python - "$bundle" <<'PY'
           import json, sys
           items = json.load(open(sys.argv[1], encoding="utf-8"))["items"]
-          for name in ("pitr-configuration-possible", "pitr-rehearsal-dry-run-observed"):
+          for name in ("pitr-configuration-possible", "pitr-rehearsal-dry-run-observed",
+                       "database-recovery-drill-passed-with-targets", "verified-backup-in-retention",
+                       "operational-inputs-present", "admission-gates-observed-open",
+                       "contributed-folders-checked", "offer-agreement", "web-smoke-journeys"):
               item = items[name]
-              print(f"{name}: {item['status']} (source {item.get('source')})")
+              print(f"{name}: {item['status']} (source {item.get('source')}) {item.get('reason') or ''}")
           PY
       - name: Upload the acceptance evidence
         if: always()

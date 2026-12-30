@@ -7,6 +7,7 @@ No test here writes a public.nodes row: 0087 does, from ``NodeObservation``, and
 import psycopg
 import pytest
 
+import on_site_evidence
 import operational_readiness
 from inv.business_auth import catalogued
 from inv.errors import DomainError
@@ -111,3 +112,32 @@ def test_a_replaced_certificate_needs_more_than_the_old_link(sample):  # noqa: F
 
 def test_another_tenant_never_sees_the_link(sample):  # noqa: F811
     assert not usable(sample.e, sample.e.other) and registered(sample.e, sample.e.other) == 0
+
+
+SILENT = {
+    "as it is": None,
+    "quarantined": "UPDATE inv.nodes SET status='quarantined' WHERE tenant_id=%s",
+    "draining": "UPDATE inv.nodes SET status='draining' WHERE tenant_id=%s",
+    "silent": "UPDATE inv.nodes SET heartbeat_at=clock_timestamp()-interval '16 seconds' WHERE tenant_id=%s",
+    "channel off": "UPDATE inv.node_channels SET enabled=false,version=version+1 WHERE tenant_id=%s",
+    "another epoch": "UPDATE inv.nodes SET recovery_epoch=gen_random_uuid() WHERE tenant_id=%s",
+    "another certificate": "UPDATE inv.nodes SET observed_certificate=repeat('0',64) WHERE tenant_id=%s",
+    "retired": "UPDATE public.nodes SET status='retired' WHERE tenant_id=%s",
+}
+
+
+@pytest.mark.parametrize("linked", [True, False], ids=["linked", "enrolled before links"])
+@pytest.mark.parametrize("change", SILENT.values(), ids=SILENT)
+def test_on_site_evidence_counts_only_a_node_whose_current_certificate_answers(sample, linked, change):  # noqa: F811
+    """An inventory row that is ``active`` without a link is not taken on its stored status."""
+    e = sample.e
+    with psycopg.connect(e.owner) as c:
+        if not linked:  # what a Node enrolled by its bootstrap token looks like; the link table is append-only
+            c.execute("SET LOCAL session_replication_role=replica")
+            assert c.execute("DELETE FROM inv.business_node_links WHERE tenant_id=%s", (e.tenant,)).rowcount == 1
+            c.execute("UPDATE public.nodes SET status='active' WHERE tenant_id=%s", (e.tenant,))
+            c.execute("SET LOCAL session_replication_role=origin")
+        if change:
+            c.execute(change, (e.tenant,))
+    assert on_site_evidence.Site(e.owner, str(e.tenant)).nodes() == (set() if change else {e.node})
+    assert on_site_evidence.Site(e.owner, str(e.other)).nodes() == set()

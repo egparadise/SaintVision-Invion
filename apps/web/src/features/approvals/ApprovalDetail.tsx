@@ -52,8 +52,9 @@ export const ApprovalDetail: React.FC<ApprovalDetailProps> = ({
 
   // Two-Person Rule constraint
   const isRequester = Boolean(approval.requestedBy && approval.requestedBy === currentUserId);
-  const isFirstApprover = approval.firstApprovedBy === currentUserId;
-  const isWaitingSecondApproval = Boolean(approval.firstApprovedBy && !approval.secondApprovedBy);
+  const isFirstApprover = Boolean(currentUserId) && approval.firstApprovedBy === currentUserId;
+  const isWaitingSecondApproval = approval.requiredApprovals !== 1 &&
+    approval.status === 'pending' && Boolean(approval.firstApprovedBy && !approval.secondApprovedBy);
   const isSelfApprovalBlocked = (isWaitingSecondApproval && isFirstApprover) || isRequester;
 
   const canApprove =
@@ -291,7 +292,11 @@ export const ApprovalDetail: React.FC<ApprovalDetailProps> = ({
           <div style={{ marginBottom: '6px' }}>
             <strong>정책 버전:</strong> {approval.policyReason}
           </div>
-          {approval.requiredApprovals === 2 && <p>서로 다른 검토자 2인의 승인이 필요합니다. 현재 투표 내역은 이 응답에 포함되지 않습니다.</p>}
+          {approval.requiredApprovals === 2 && <p data-testid="approval-progress">
+            서로 다른 검토자 2인의 승인이 필요합니다. {approval.votesObserved
+              ? `현재 ${approval.secondApprovedBy ? 2 : approval.firstApprovedBy ? 1 : 0}/2 승인.`
+              : '현재 투표 내역은 이 응답에 포함되지 않습니다.'}
+          </p>}
           {isRequester && (
             <div style={{ marginTop: '8px', color: 'var(--color-status-offline)', fontWeight: 600 }}>
               요청자 승인 차단: 요청자 본인({currentUserId})은 2인 승인 원칙(Two-Person Rule)에 따라 자체 승인할 수 없습니다.

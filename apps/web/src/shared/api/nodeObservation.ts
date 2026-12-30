@@ -82,6 +82,18 @@ export function countConnectedNodes(
   return { connected: nodes.filter(hasFreshHeartbeat).length, total: nodes.length };
 }
 
+/**
+ * The status a badge may claim. The server keeps `online` until it notices the silence, so `online` is
+ * shown only when the header would count this Node as connected. Other server statuses stay as they are.
+ */
+export function shownNodeStatus(node: NodeItem, current: boolean): NodeStatus {
+  if (node.status !== 'online') return node.status;
+  if (!current) return 'unknown';
+  if (hasFreshHeartbeat(node)) return 'online';
+  if (node.heartbeatAt === '') return 'offline';
+  return node.heartbeatAgeSeconds === undefined || !node.heartbeatAuthenticated ? 'unknown' : 'offline';
+}
+
 /** Why the server gives a Node no work, in words. A listed reason does not mean the Node is disconnected. */
 const UNAVAILABLE_REASONS: Record<string, string> = {
   unregistered: '실행 서버에 등록된 기기가 아님',

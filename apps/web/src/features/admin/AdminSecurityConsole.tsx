@@ -3,7 +3,7 @@ import type { NodeItem, ContainmentInput, ContainmentView, ContainmentResult } f
 import { Button } from '@/shared/ui/Button';
 import { useModalA11y } from '@/shared/ui/useModalA11y';
 import { apiClient } from '@/shared/api/client';
-import { nodeReportText } from '@/shared/api/nodeObservation';
+import { nodeReportText, shownNodeStatus } from '@/shared/api/nodeObservation';
 import {
   approvalMismatchReason, CONTAINMENT_SUCCESS_STATUS, controlPath, isValidContainmentResult, isValidContainmentView,
   isValidUuid, serverReason,
@@ -21,6 +21,10 @@ export {
 function generateIdempotencyKey(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 }
+
+/** The emergency stop is read again at this pace; a reading older than the limit no longer describes the present. */
+const KILL_SWITCH_READ_MS = 10_000;
+const KILL_SWITCH_MAX_AGE_MS = 30_000;
 
 export interface AdminSecurityConsoleProps {
   nodes: NodeItem[];
@@ -45,7 +49,21 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
     | { status: 'inactive'; version: number }
     | { status: 'error'; message: string };
 
-  const [backendKillSwitch, setBackendKillSwitch] = useState<BackendKillSwitchState>({ status: 'loading' });
+  const [killSwitchRead, setKillSwitchRead] = useState<{ state: BackendKillSwitchState; at: number | null }>({ state: { status: 'loading' }, at: null });
+  const [clock, setClock] = useState(Date.now);
+  // A slow answer never replaces a newer one, nor the result of a command sent after it was asked.
+  const killSwitchAsked = useRef(0);
+  const killSwitchApplied = useRef(0);
+  const setBackendKillSwitch = useCallback((state: BackendKillSwitchState, asked = ++killSwitchAsked.current) => {
+    if (asked < killSwitchApplied.current) return;
+    killSwitchApplied.current = asked;
+    setClock(Date.now());
+    // A failed read keeps the time of the last answer.
+    setKillSwitchRead((prev) => ({ state, at: state.status === 'error' ? prev.at : Date.now() }));
+  }, []);
+  const killSwitchStale = killSwitchRead.at !== null && clock - killSwitchRead.at > KILL_SWITCH_MAX_AGE_MS;
+  const backendKillSwitch: BackendKillSwitchState = killSwitchStale && killSwitchRead.state.status !== 'error'
+    ? { status: 'error', message: '최근 상태를 읽지 못함' } : killSwitchRead.state;
   const [killSwitchReasonCode, setKillSwitchReasonCode] = useState<'maintenance' | 'incident' | 'operator_request'>('operator_request');
   const [killSwitchApprovalId, setKillSwitchApprovalId] = useState<string>('');
   const [killSwitchError, setKillSwitchError] = useState<string | null>(null);
@@ -62,6 +80,7 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
   const actor = currentUser?.id?.trim() || null;
 
   const fetchBackendKillSwitch = useCallback(async () => {
+    const asked = ++killSwitchAsked.current;
     try {
       const res = await apiClient<ContainmentView>('/v1/operations/kill-switch', {
         method: 'GET',
@@ -71,12 +90,12 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
         setBackendKillSwitch({
           status: res.killSwitchActive ? 'active' : 'inactive',
           version: res.version,
-        });
+        }, asked);
       } else {
         setBackendKillSwitch({
           status: 'error',
           message: '조회 실패 [응답 형식 불일치]',
-        });
+        }, asked);
       }
     } catch (err: any) {
       const code =
@@ -85,12 +104,17 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
       setBackendKillSwitch({
         status: 'error',
         message: `조회 실패 [${code}]`,
-      });
+      }, asked);
     }
-  }, []);
+  }, [setBackendKillSwitch]);
 
   useEffect(() => {
-    fetchBackendKillSwitch();
+    void fetchBackendKillSwitch();
+    const timer = setInterval(() => {
+      setClock(Date.now());
+      void fetchBackendKillSwitch();
+    }, KILL_SWITCH_READ_MS);
+    return () => clearInterval(timer);
   }, [fetchBackendKillSwitch]);
 
   const isDrainedNode = (node: NodeItem) => {
@@ -632,8 +656,8 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
                 ? (typeof backendKillSwitch.version === 'number' ? `🚨 ACTIVE (v${backendKillSwitch.version})` : '🚨 ACTIVE')
                 : backendKillSwitch.status === 'inactive'
                 ? (typeof backendKillSwitch.version === 'number' ? `✔ INACTIVE (v${backendKillSwitch.version})` : '✔ INACTIVE')
-                : `⚠️ ${backendKillSwitch.message}`
-            } (GET /v1/operations/kill-switch)
+                : `⚠️ 알 수 없음 · ${backendKillSwitch.message}`
+            } · 읽은 시각: {killSwitchRead.at === null ? '없음' : new Date(killSwitchRead.at).toLocaleTimeString('ko-KR')} (GET /v1/operations/kill-switch)
           </div>
         </div>
       </div>
@@ -748,7 +772,12 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
               const control = nodeControlStatuses[n.id];
               const isDrained = isDrainedNode(n);
               const isQuarantined = (control?.nodeStatus ?? n.status) === 'quarantined';
-              const isAvailable = control ? control.nodeStatus === 'online' : n.status === 'online' || n.status === 'active';
+              // A control reading of `online` only says that the Node was neither drained nor quarantined then.
+              const status = control?.nodeStatus && control.nodeStatus !== 'online' ? control.nodeStatus : n.status;
+              // `active` only says the Node is registered, so it needs a fresh report just as `online` does.
+              const shown = shownNodeStatus(
+                { ...n, status: (status === 'active' ? 'online' : status) as NodeItem['status'] }, nodesCurrent);
+              const isAvailable = shown === 'online';
               const stateLabel = isQuarantined
                 ? '격리됨 (새 작업 차단)'
                 : isDrained
@@ -757,7 +786,7 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
                   : control.settled ? '비우기 완료 (남은 작업 없음)' : '비우는 중 (남은 작업 있음)'
                 : isAvailable
                 ? '사용 가능'
-                : (control?.nodeStatus ?? n.status) === 'offline' ? '오프라인' : '상태 미확인';
+                : shown === 'offline' ? '오프라인' : '상태 미확인';
               return (
                 <div
                   key={n.id}

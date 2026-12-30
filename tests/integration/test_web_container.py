@@ -126,6 +126,16 @@ def test_install_manifest_and_service_worker_are_served_as_files(web):
     assert worker.text.replace('\r\n', '\n') == (ROOT/'apps/web/public/sw.js').read_text(encoding='utf-8').replace('\r\n', '\n')
 
 
+def test_portal_check_before_login_accepts_the_built_page_over_verified_tls_only(web, capsys):
+    """The upstream here is a transport fixture: it is not ready and has no login, and the check says so."""
+    from tools import check_portal_before_login as check
+    assert check.main(['--url', web.https, '--ca', str(web.certificate)]) == 1
+    lines = capsys.readouterr().out.splitlines()
+    assert [line.split(':')[0] for line in lines] == ['PASS page', 'FAIL ready', 'FAIL session']
+    assert check.main(['--url', web.https]) == 1
+    assert [line.split()[0] for line in capsys.readouterr().out.splitlines()] == ['FAIL'] * 3
+
+
 def test_unknown_ca_is_rejected_and_tls_is_negotiated(web):
     with pytest.raises(httpx.ConnectError):
         httpx.get(web.https + '/studio', trust_env=False)

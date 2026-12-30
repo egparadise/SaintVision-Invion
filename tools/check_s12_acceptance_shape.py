@@ -59,6 +59,8 @@ from collect_s12_acceptance_evidence import (  # noqa: E402
     AC12_ITEMS,
     EXIT_BY_VERDICT,
     EXTERNAL_ITEMS,
+    ON_SITE_SOURCE,
+    on_site_evidence,
     overall_verdict,
     scope as status_scope,
 )
@@ -102,7 +104,8 @@ EXPECTED_ITEMS = (
 #: Which tool each item's answer comes from, read from the collector's own catalogue so a
 #: renamed source does not need editing in two places. External items name none: nothing in
 #: this repository can observe five physical nodes, and a source string there would imply
-#: something had.
+#: something had. The exception is an item judged from the operating site's own raw files
+#: (``_check_on_site``).
 EXPECTED_SOURCES: dict[str, str | None] = {
     **{spec["id"]: spec.get("source") for spec in AC12_ITEMS},
     **{spec["id"]: None for spec in EXTERNAL_ITEMS},
@@ -134,6 +137,11 @@ SECRET = re.compile(
     r"postgres(?:ql)?://[^\s\"\\]*:[^\s\"\\@]+@|password=[^\s\"\\&]+",
     re.IGNORECASE,
 )
+
+
+#: The four items that raw files from the operating site can answer.
+ON_SITE = frozenset(spec["id"] for spec in EXTERNAL_ITEMS)
+ON_SITE_JUDGE = TOOLS / "on_site_evidence.py"
 
 
 class ShapeRefused(SystemExit):
@@ -191,13 +199,36 @@ def _check_sources(items: dict) -> None:
     wrong = sorted(
         f"{name}: {items[name].get('source')!r} != {EXPECTED_SOURCES[name]!r}"
         for name in EXPECTED_ITEMS
-        if items[name].get("source") != EXPECTED_SOURCES[name]
+        if items[name].get("source") != EXPECTED_SOURCES[name] and name not in ON_SITE
     )
     if wrong:
         raise ShapeRefused(
             "these items do not come from the tool the collector's catalogue names for them, "
             f"so the bundle describes a derivation that did not happen: {wrong}"
         )
+
+
+def _check_on_site(document: dict, items: dict, provenance: dict) -> None:
+    """Answered with raw files by the judge in this tree and never on a CI runner, or not at all.
+
+    The bundle does not hold the raw files, so a PASS is only checked for its form here.
+    ``collect_release_verdict.py`` counts it after judging the raw files again. The messages name
+    no value from the bundle: a hand-written one could hold an address or an account."""
+    answered = sorted(name for name in ON_SITE if items[name]["status"] != "BLOCKED_EXTERNAL")
+    for name in ON_SITE:
+        item = items[name]
+        wanted = ON_SITE_SOURCE if name in answered else None
+        if item["status"] == "NOT_OBSERVED" or item.get("source") != wanted:
+            raise ShapeRefused(f"{name} is {item['status']} and its source is not the one that status needs")
+        if item["status"] == "PASS" and not on_site_evidence.well_formed(name, item):
+            raise ShapeRefused(f"{name} passed without the period, measurements, confirmation, raw-file digest or limits its judge writes")
+    if not answered:
+        return
+    if str(provenance.get("executor")).strip().lower() == "github-actions":
+        raise ShapeRefused(f"a CI runner cannot answer for the operating site: {answered}")
+    judge = ((document.get("inputs") or {}).get("onSite") or {}).get("judgeSha256")
+    if judge != collector_digest(ON_SITE_JUDGE):
+        raise ShapeRefused("the on-site items were not judged by the tool in this tree")
 
 
 def _check_verdict(document: dict, items: dict) -> str:
@@ -302,6 +333,7 @@ def check(
         )
     _check_head(code_sha, provenance, expected_head)
     _check_provenance(provenance, collector)
+    _check_on_site(document, items, provenance)
     leak = SECRET.search(raw)
     if leak:
         raise ShapeRefused("a connection string or password reached the evidence file")
@@ -318,6 +350,7 @@ def check(
             status: sorted(name for name, value in counted.items() if value == status)
             for status in sorted(STATUSES)
         },
+        "onSiteNotRejudgedHere": sorted(name for name in ON_SITE if counted[name] == "PASS"),
         "ciDerived": {name: counted[name] for name in CI_DERIVED_CLAIM},
         "ciDerivedSources": {name: items[name].get("source") for name in CI_DERIVED_CLAIM},
         "collectorSha256": provenance.get("collectorSha256"),

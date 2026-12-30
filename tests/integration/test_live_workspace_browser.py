@@ -94,7 +94,8 @@ def test_two_resume_attempts(first, tmp_path, monkeypatch, business_login, recor
                 for person in ("alice","bob"):
                     voter = page_for(person,approver=True)
                     voter.get_by_test_id(f"approval-item-{approval_id}").click()
-                    confirm = voter.get_by_role("button",name="승인 확정",exact=True)
+                    confirm = voter.get_by_role("button",exact=True,
+                                                      name="승인 확정" if person == "alice" else "2차 최종 승인 확정")
                     expect(confirm).to_be_enabled()
                     with voter.expect_response(lambda r:r.url.endswith(f"/approvals/{approval_id}/decision")) as voted:
                         confirm.click()

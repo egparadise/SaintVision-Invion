@@ -1,6 +1,6 @@
 {
   "schemaVersion": "1.0.0",
-  "verifiedAt": "2026-12-31T04:03:32+09:00",
+  "verifiedAt": "2026-12-31T06:13:19+09:00",
   "definerPolicySignatures": [
     "inv.operator_quarantine_now()",
     "inv.record_business_start(text, text, text, text, jsonb, text)",
@@ -22,6 +22,7 @@
     "public.project_kernel_link(uuid, text)",
     "public.record_auth_denial(text, text, text, text, text, text, text, text, jsonb, text, text)",
     "public.record_kernel_run_cancel(text, text, text, text, text)",
+    "public.reduce_project_authority()",
     "public.run_committed_outputs(uuid, text)",
     "public.subject_kernel_link(uuid, character)",
     "public.workspace_input_state(uuid, text)"
@@ -42,7 +43,7 @@
     "testFiles": [
       {
         "path": "tests/integration/test_approval_browser.py",
-        "blob": "2617ad0376be3354a8b3fc482e9c7f8bd02e8cf5"
+        "blob": "b9fd20401a6749548030ef77538f9983fdfb2cd1"
       },
       {
         "path": "tests/integration/test_desktop_browser.py",
@@ -50,7 +51,7 @@
       },
       {
         "path": "tests/integration/test_studio_browser.py",
-        "blob": "433d7fc9ed6ef9f34d9aacf54a01e5cf5f5e1bfa"
+        "blob": "c9352fae4a9176d84b88b9e577b94ec4bb9cc9b8"
       }
     ],
     "requiredNodeIds": [

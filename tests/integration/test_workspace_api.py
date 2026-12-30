@@ -523,3 +523,15 @@ def test_denied_profile_does_not_strand_a_frozen_attempt(workspace_http):
     assert a.e.runs.get(a.e.tenant, a.run["runId"])["state"] == "recovering"
     # The failed attempt must not consume the resume ID or idempotency key.
     assert prepare(a)["run"]["state"] == "awaiting_approval"
+
+
+def test_project_checkout_lifecycle(workspace_http):
+    from test_studio_browser import link_studio_members
+
+    a = workspace_http
+    users = link_studio_members(a)
+    url = a.url + "/checkouts/" + a.checkout_id + "/files"
+    assert a.http.get(url, headers=a.headers()).status_code == 200
+    with psycopg.connect(a.e.owner) as db:
+        db.execute("DELETE FROM public.project_members WHERE user_id=%s", (users["requester"],))
+    assert a.http.get(url, headers=a.headers()).status_code == 403

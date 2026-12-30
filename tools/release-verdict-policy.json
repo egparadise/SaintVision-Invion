@@ -266,7 +266,7 @@
    "jobs": [
     {
      "name": "desktop-browser",
-     "minimumPassed": 29
+     "minimumPassed": 30
     }
    ],
    "reports": [
@@ -293,7 +293,7 @@
     },
     {
      "file": "web-container-tests\\.xml",
-     "minimumPassed": 8
+     "minimumPassed": 9
     }
    ]
   },
@@ -472,6 +472,14 @@
     {
      "name": "neighbours",
      "minimumPassed": 74
+    },
+    {
+     "name": "independent-restore (0074_device_withdrawal)",
+     "minimumPassed": 17
+    },
+    {
+     "name": "independent-restore (0089_project_authority)",
+     "minimumPassed": 17
     }
    ]
   },
@@ -643,7 +651,7 @@
     },
     {
      "name": "user-files-browser",
-     "minimumPassed": 3
+     "minimumPassed": 4
     },
     {
      "name": "long-run-browser",
@@ -669,7 +677,7 @@
     },
     {
      "file": "user-files-browser\\.xml",
-     "minimumPassed": 3
+     "minimumPassed": 4
     },
     {
      "file": "long-run-browser\\.xml",
@@ -1170,7 +1178,10 @@
    "workflow": "s12-acceptance-evidence.yml",
    "start": [
     {
-     "event": "workflow_dispatch"
+     "event": "workflow_dispatch",
+     "after": [
+      "desktop-browser.yml"
+     ]
     }
    ],
    "jobs": [
@@ -1213,81 +1224,13 @@
       "items.web-smoke-journeys.status": [
        "PASS"
       ]
-     },
-     "acceptance": [
-      {
-       "field": "items.authenticated-browser-acceptance-on-physical-node.status",
-       "accepted": [
-        "PASS"
-       ],
-       "needs": "physical devices",
-       "reason": "실제 노드가 연결된 화면을 로그인한 사람이 써 봐야 합니다."
-      },
-      {
-       "field": "items.five-node-full-journey.status",
-       "accepted": [
-        "PASS"
-       ],
-       "needs": "physical devices",
-       "reason": "실제 다섯 노드에서 처음부터 끝까지 한 번 도는 것입니다."
-      },
-      {
-       "field": "items.operational-rpo-rto-measured.status",
-       "accepted": [
-        "PASS"
-       ],
-       "needs": "physical devices",
-       "reason": "운영 자료와 운영 저장소에서 잰 복구 시간이 필요합니다."
-      },
-      {
-       "field": "items.real-pitr-target-time-recovery.status",
-       "accepted": [
-        "PASS"
-       ],
-       "needs": "physical devices",
-       "reason": "운영 보관 자료로 지정한 시각까지 되돌려야 합니다."
-      },
-      {
-       "field": "items.verified-off-site-backup.status",
-       "accepted": [
-        "PASS"
-       ],
-       "needs": "physical devices",
-       "reason": "다른 장소의 백업을 실제로 확인해야 합니다."
-      },
-      {
-       "field": "items.release-manifest-recorded.status",
-       "accepted": [
-        "PASS"
-       ],
-       "needs": "a person",
-       "reason": "배포를 맡은 사람이 배포할 묶음을 정하고 기록합니다."
-      },
-      {
-       "field": "items.user-acceptance-record-ac12.status",
-       "accepted": [
-        "PASS"
-       ],
-       "needs": "a person",
-       "reason": "사용자가 써 보고 남기는 인수 기록입니다."
-      },
-      {
-       "field": "items.known-limitations-recorded.status",
-       "accepted": [
-        "PASS"
-       ],
-       "needs": "a person",
-       "reason": "남은 제한을 사람이 받아들였다는 기록입니다."
-      },
-      {
-       "field": "verdict",
-       "accepted": [
-        "PASS"
-       ],
-       "needs": "physical devices",
-       "reason": "위의 항목이 모두 모여야 통과가 됩니다."
-      }
-     ]
+     }
+    }
+   ],
+   "junit": [
+    {
+     "file": "s12-acceptance-case\\.xml",
+     "minimumPassed": 1
     }
    ]
   },
@@ -1399,6 +1342,124 @@
    ]
   }
  ],
+ "onSite": {
+  "title": "S12 인수 증거",
+  "file": "s12-acceptance-.*\\.json",
+  "acceptance": [
+   {
+    "field": "items.pitr-configuration-possible.status",
+    "accepted": [
+     "PASS"
+    ],
+    "needs": "physical devices",
+    "reason": "운영 DB의 보관 설정과 보관 자료입니다. 1줄의 같은 항목은 일회용 환경에서 도구와 절차가 작동한다는 뜻입니다."
+   },
+   {
+    "field": "items.database-recovery-drill-passed-with-targets.status",
+    "accepted": [
+     "PASS"
+    ],
+    "needs": "physical devices",
+    "reason": "운영 백업으로 목표 시점까지 되돌린 훈련 기록이 필요합니다. 1줄은 일회용 환경의 훈련입니다."
+   },
+   {
+    "field": "items.verified-backup-in-retention.status",
+    "accepted": [
+     "PASS"
+    ],
+    "needs": "physical devices",
+    "reason": "운영 백업을 읽어 확인한 기록이 보관 기간 안에 있어야 합니다. 1줄은 일회용 환경의 백업입니다."
+   },
+   {
+    "field": "items.operational-inputs-present.status",
+    "accepted": [
+     "PASS"
+    ],
+    "needs": "physical devices",
+    "reason": "운영 서버의 입력값입니다. 1줄은 일회용 환경에 정상 절차로 넣은 값입니다."
+   },
+   {
+    "field": "items.admission-gates-observed-open.status",
+    "accepted": [
+     "PASS"
+    ],
+    "needs": "physical devices",
+    "reason": "운영 서버의 배정 문 상태입니다. 1줄은 일회용 환경에서 닫았다가 다시 연 것입니다."
+   },
+   {
+    "field": "items.authenticated-browser-acceptance-on-physical-node.status",
+    "accepted": [
+     "PASS"
+    ],
+    "needs": "physical devices",
+    "reason": "실제 노드가 연결된 화면을 로그인한 사람이 써 봐야 합니다."
+   },
+   {
+    "field": "items.five-node-full-journey.status",
+    "accepted": [
+     "PASS"
+    ],
+    "needs": "physical devices",
+    "reason": "실제 다섯 노드에서 처음부터 끝까지 한 번 도는 것입니다."
+   },
+   {
+    "field": "items.operational-rpo-rto-measured.status",
+    "accepted": [
+     "PASS"
+    ],
+    "needs": "physical devices",
+    "reason": "운영 자료와 운영 저장소에서 잰 복구 시간이 필요합니다."
+   },
+   {
+    "field": "items.real-pitr-target-time-recovery.status",
+    "accepted": [
+     "PASS"
+    ],
+    "needs": "physical devices",
+    "reason": "운영 보관 자료로 지정한 시각까지 되돌려야 합니다."
+   },
+   {
+    "field": "items.verified-off-site-backup.status",
+    "accepted": [
+     "PASS"
+    ],
+    "needs": "physical devices",
+    "reason": "다른 장소의 백업을 실제로 확인해야 합니다."
+   },
+   {
+    "field": "items.release-manifest-recorded.status",
+    "accepted": [
+     "PASS"
+    ],
+    "needs": "a person",
+    "reason": "배포를 맡은 사람이 배포할 묶음을 정하고 기록합니다."
+   },
+   {
+    "field": "items.user-acceptance-record-ac12.status",
+    "accepted": [
+     "PASS"
+    ],
+    "needs": "a person",
+    "reason": "사용자가 써 보고 남기는 인수 기록입니다."
+   },
+   {
+    "field": "items.known-limitations-recorded.status",
+    "accepted": [
+     "PASS"
+    ],
+    "needs": "a person",
+    "reason": "남은 제한을 사람이 받아들였다는 기록입니다."
+   },
+   {
+    "field": "verdict",
+    "accepted": [
+     "PASS"
+    ],
+    "needs": "physical devices",
+    "reason": "위의 항목이 모두 모여야 통과가 됩니다."
+   }
+  ]
+ },
  "requiredTests": [
   {
    "test": "tests\\.integration\\.test_migration_roles_real_pg::test_a_reviewed_statement_counts_only_in_its_own_revision",
@@ -1452,6 +1513,7 @@
   }
  ],
  "limitations": [
+  "1줄의 S12 항목은 일회용 환경에서 백업, 목표 시점 복구, 입력값, 배정 문을 다루는 도구와 절차가 작동한다는 뜻입니다. PC3의 상태는 2줄에서 PC3가 만든 묶음으로만 봅니다.",
   "GitHub의 일회용 환경에서 합성 자료로 확인한 결과입니다. 실제 PC, 운영 서버, 실제 로그인 서버, 물리 노드의 인수를 뜻하지 않습니다.",
   "외부 CLI 네 가지(antigravity, claude-code, codex-cli, gemini-cli)의 실제 옵션은 확인하지 않았습니다.",
   "실행 계정이 외부 GitHub 저장소에 실제로 게시하는 경로는 전용 브랜치의 작업에서만 돌았고 최종본에는 그 시험이 없습니다. 게시한 커밋으로 모델을 등록하고 평가가 없으면 릴리스를 거절하는 데까지는 다른 커밋 5a70be62의 실행 52827187459에서 확인했습니다. 실제 평가, 릴리스 성공, 배포는 확인하지 않았습니다.",

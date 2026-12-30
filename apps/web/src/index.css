@@ -197,3 +197,15 @@ a:hover {
   outline: 2px solid var(--color-brand-hover);
   outline-offset: 2px;
 }
+
+.studio-start-error {
+  padding: 16px;
+  background-color: var(--color-bg-subtle);
+  border: 1px solid var(--color-status-offline);
+  border-radius: var(--radius-md);
+  color: var(--color-text-primary);
+}
+
+.studio-start-error strong {
+  color: var(--color-status-offline);
+}

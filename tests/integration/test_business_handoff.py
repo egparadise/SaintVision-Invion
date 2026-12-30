@@ -290,13 +290,17 @@ def test_git_proposal_replay_rechecks_current_business_membership(business):
         assert conn.execute(
             "SELECT enabled FROM inv.project_grants WHERE tenant_id=%s AND project_id=%s AND subject_id=%s",
             (a.e.tenant, a.e.project, a.jwt.subject("requester")),
-        ).fetchone() == (True,)
-    assert (
-        a.http.post(
-            checkout + "/git", json=payload, headers=a.headers(key="git-propose")
-        ).status_code
-        == 403
-    )
+        ).fetchone() == (False,)
+    replay = dict(json=payload, headers=a.headers(key="git-propose"))
+    assert a.http.post(checkout + "/git", **replay).status_code == 403
+    # Membership is still checked on its own: a grant that is turned on again is not enough.
+    with psycopg.connect(a.e.owner) as conn:
+        assert conn.execute(
+            "UPDATE inv.project_grants SET enabled=true,can_request=true "
+            "WHERE tenant_id=%s AND project_id=%s AND subject_id=%s RETURNING enabled",
+            (a.e.tenant, a.e.project, a.jwt.subject("requester")),
+        ).fetchall() == [(True,)]
+    assert a.http.post(checkout + "/git", **replay).status_code == 403
     assert a.service.git_repositories["sample"].calls == 1
 
 

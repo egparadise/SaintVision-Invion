@@ -820,9 +820,9 @@ describe('화면 결함 5대 부류 치유 트랙 2차 (Priority 4: 관리자 �
         toggleBtn.click();
       });
 
-      // Advance timers for initial focus
+      // Advance timers for initial focus (the console also reads the emergency stop repeatedly)
       act(() => {
-        vi.runAllTimers();
+        vi.runOnlyPendingTimers();
       });
 
       const modal = container.querySelector('[data-testid="kill-switch-modal"]');
@@ -850,7 +850,7 @@ describe('화면 결함 5대 부류 치유 트랙 2차 (Priority 4: 관리자 �
       const escEvent = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
       act(() => {
         window.dispatchEvent(escEvent);
-        vi.runAllTimers();
+        vi.runOnlyPendingTimers();
       });
 
       expect(container.querySelector('[data-testid="kill-switch-modal"]')).toBeNull();
