@@ -51,10 +51,12 @@ def test_two_resume_attempts(first, tmp_path, monkeypatch, business_login, recor
                 file.chmod(0o600)
                 recovery.checkpoint(a.e.tenant,a.e.project,a.run["runId"],a.workspace_id,
                                     step,PrivateTree(source),proofs={r["lease_id"]:fence(r) for r in leases})
-                a.delivery.deliver(delivery.node,delivery.envelope)
+                result = a.delivery.deliver(delivery.node,delivery.envelope)
+                assert result["receipt"]["processStarted"] and result["receipt"]["exitCode"] == 7
                 assert queue.finish(delivery) == "stopped"
+                # Recover before terminal output ingestion, while the physical execution is stopped.
                 current = run(a)
-                assert current["attempt"] == number and current["state"] == "failed"
+                assert current["attempt"] == number and current["state"] == "running"
                 a.e.runs.transition(a.e.tenant,a.run["runId"],"recovering",expected_version=current["version"])
                 page = page_for()
                 with page.expect_response(lambda r:r.url.endswith("/resume/prepare")) as prepared:
@@ -72,6 +74,6 @@ def test_two_resume_attempts(first, tmp_path, monkeypatch, business_login, recor
                 assert queued.value.json()["resumeId"] == a.prepared["resumeId"]
                 if number == 1:
                     page.close()
-            assert DeliveryWorker(a.e.db,a.delivery,output_provider=a.storage.provider).once(a.e.tenant) == "stopped"
+            assert DeliveryWorker(a.e.db,a.delivery,output_provider=a.storage.provider).once(a.e.tenant,command_id=queued.value.json()["commandId"]) == "stopped"
             assert run(a)["attempt"] == 3 and run(a)["state"] == "succeeded"
             expect(page.get_by_test_id("resume-progress")).to_contain_text("succeeded", timeout=15000)

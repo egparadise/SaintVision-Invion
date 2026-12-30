@@ -112,7 +112,8 @@ export function mapWorkspaceFilesToInvItems(
     let decodeError: string | undefined;
     try {
       if (typeof globalThis.atob === 'function') {
-        decodedContent = globalThis.atob(f.dataBase64);
+        const bytes = Uint8Array.from(globalThis.atob(f.dataBase64), c => c.charCodeAt(0));
+        decodedContent = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(bytes);
       } else {
         decodedContent = Buffer.from(f.dataBase64, 'base64').toString('utf8');
       }
