@@ -9,8 +9,10 @@ The repository is public, so nothing the daemon, Docker or the workload wrote le
 the runner, masked or not. Every word in the report is chosen here: predefined Node
 error codes and their category, predefined line kinds, exit codes, states, durations,
 sizes and counts. A line that matches nothing predefined is counted, never shown.
-Collection has one overall deadline and a cap on every input it reads, and it never
-raises, so it cannot replace the failure it describes.
+Collection has one overall deadline, checked before every source and every journal
+entry, and a cap on every input it takes: Docker output is read from pipes and the
+call ends once a stream passes the cap. It never raises, so it cannot replace the
+failure it describes.
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ import json
 import os
 import re
 import subprocess
-import tempfile
+import threading
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -166,27 +168,78 @@ class _Out:
         return self.status if self.status != "ok" else f"exit {self.code}"
 
 
+def _drain(stream, sink: dict, overflow: threading.Event) -> None:
+    """Keep at most MAX_INPUT bytes; stop reading and flag once the stream exceeds it."""
+    kept = bytearray()
+    total = 0
+    try:
+        while True:
+            chunk = stream.read1(65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            kept += chunk[: max(0, MAX_INPUT - len(kept))]
+            if total > MAX_INPUT:
+                overflow.set()
+                break
+    except (OSError, ValueError):
+        pass
+    sink["data"], sink["size"] = bytes(kept), total
+
+
+def _stop(process) -> None:
+    process.kill()
+    try:
+        process.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        pass
+
+
 def _docker(deadline: float, *args: str) -> _Out:
+    """One Docker call, bounded in time and in the bytes taken from each stream.
+
+    Output goes through pipes, never to disk; a stream that passes MAX_INPUT ends the
+    call, and so does the earlier of CALL_SECONDS and the report deadline.
+    """
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         return _Out("deadline")
-    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
-        try:
-            process = subprocess.Popen(["docker", *args], stdin=subprocess.DEVNULL, stdout=out, stderr=err)
-        except OSError:
-            return _Out("unavailable")
-        try:
-            code = process.wait(timeout=min(remaining, CALL_SECONDS))
-        except subprocess.TimeoutExpired:
-            process.kill()
-            try:
-                process.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                pass
-            return _Out("timeout")
-        out_size, err_size = os.fstat(out.fileno()).st_size, os.fstat(err.fileno()).st_size
-        out.seek(0)
-        return _Out("ok", code, out.read(MAX_INPUT), out_size, err_size)
+    try:
+        process = subprocess.Popen(
+            ["docker", *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        )
+    except OSError:
+        return _Out("unavailable")
+    overflow = threading.Event()
+    sinks: list[dict] = [{}, {}]
+    readers = [
+        threading.Thread(target=_drain, args=(stream, sink, overflow), daemon=True)
+        for stream, sink in zip((process.stdout, process.stderr), sinks)
+    ]
+    for reader in readers:
+        reader.start()
+    end = time.monotonic() + min(remaining, CALL_SECONDS)
+    status = "ok"
+    while process.poll() is None:
+        if overflow.is_set():
+            status = "over input cap"
+            break
+        if time.monotonic() >= end:
+            status = "timeout"
+            break
+        time.sleep(0.01)
+    if status != "ok":
+        _stop(process)
+    for reader in readers:
+        reader.join(timeout=2)
+    for stream in (process.stdout, process.stderr):
+        stream.close()
+    if status == "ok" and overflow.is_set():
+        status = "over input cap"
+    if status != "ok":
+        return _Out(status)
+    out, err = sinks
+    return _Out("ok", process.returncode, out.get("data", b""), out.get("size", 0), err.get("size", 0))
 
 
 def _instant(text) -> datetime | None:
@@ -240,14 +293,10 @@ def _artifact(line: bytes) -> str:
 def _logs(result: _Out) -> str:
     if not result.ok():
         return f"log unavailable ({result.failure()})"
-    capped = result.out_size > MAX_INPUT
-    head = (f"log stdout {result.out_size} bytes, stderr {result.err_size} bytes"
-            + (" (read capped)" if capped else ""))
+    head = f"log stdout {result.out_size} bytes, stderr {result.err_size} bytes"
     lines = result.out.splitlines()
     if not lines:
         return head + "; no output artifact yet"
-    if capped:
-        return head + "; artifact not parsed"
     return head + "; " + _artifact(lines[-1])
 
 
@@ -273,7 +322,7 @@ def _journal(state: Path, deadline: float) -> str:
             with os.scandir(stack.pop()) as entries:
                 for entry in entries:
                     seen += 1
-                    if seen > MAX_ENTRIES:
+                    if seen > MAX_ENTRIES or time.monotonic() >= deadline:
                         break
                     if entry.is_dir(follow_symlinks=False):
                         stack.append(Path(entry.path))
@@ -289,7 +338,7 @@ def _journal(state: Path, deadline: float) -> str:
         return "journal directory absent"
     except OSError as exc:
         return f"journal unreadable ({type(exc).__name__})"
-    stopped = " (walk stopped at a cap)" if stack or seen > MAX_ENTRIES else ""
+    stopped = " (walk stopped at a cap)" if stack or seen > MAX_ENTRIES or time.monotonic() >= deadline else ""
     if not counts:
         return "journal directory empty" + stopped
     rows = ", ".join(f"{kind} {n} files {size} bytes" for kind, (n, size) in sorted(counts.items()))
@@ -302,6 +351,8 @@ def describe(owner, stderr_path: Path, started: float, deadline: float) -> str:
     code = daemon.poll() if daemon is not None else None
     state = "not adopted" if daemon is None else ("running" if code is None else f"exited {code}")
     parts = [f"daemon: {state}, {time.monotonic() - started:.1f}s since start"]
+    if time.monotonic() >= deadline:
+        return "\n".join([*parts, "remaining sources skipped at the deadline"])
     try:
         data, size = _tail(stderr_path)
         capped = f", last {len(data)} bytes read" if size > len(data) else ""
@@ -309,10 +360,10 @@ def describe(owner, stderr_path: Path, started: float, deadline: float) -> str:
     except OSError as exc:
         parts.append(f"daemon stderr unreadable ({type(exc).__name__})")
     node_id = getattr(getattr(owner, "e", None), "node", None)
-    if node_id:
+    if node_id and time.monotonic() < deadline:
         parts.extend(_containers(str(node_id), deadline))
     base = getattr(owner, "path", None)
-    if base is not None:
+    if base is not None and time.monotonic() < deadline:
         parts.append(_journal(Path(base) / "state", deadline))
     return "\n".join(parts)
 
@@ -321,6 +372,9 @@ def report() -> str:
     deadline = time.monotonic() + TOTAL_SECONDS
     sections = []
     for index, (owner, stderr_path, started) in enumerate(list(ACTIVE), 1):
+        if time.monotonic() >= deadline:
+            sections.append(f"[daemon {index}] skipped at the deadline")
+            continue
         try:
             sections.append(f"[daemon {index}]\n" + describe(owner, stderr_path, started, deadline))
         except Exception as exc:  # noqa: BLE001 - diagnostics must never replace the failure

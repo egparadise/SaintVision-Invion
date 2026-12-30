@@ -7,9 +7,11 @@ Each input line carries a unique marker; the report must contain none of them.
 
 import base64
 import importlib.util
+import io
 import json
 import re
 import subprocess
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import ClassVar
@@ -51,24 +53,30 @@ def _leaks(text: str) -> list[str]:
 
 
 class FakePopen:
-    """Writes the scripted bytes for one Docker subcommand into the caller's files."""
+    """Serves the scripted bytes for one Docker subcommand through pipe-like streams."""
 
     script: ClassVar[dict] = {}
     calls: ClassVar[list] = []
+    instances: ClassVar[list] = []
 
     def __init__(self, args, stdin=None, stdout=None, stderr=None):
         FakePopen.calls.append(tuple(args[1:]))
+        FakePopen.instances.append(self)
         out, err, self.code, self.hang = FakePopen.script.get(args[1], (b"", b"", 0, False))
-        stdout.write(out)
-        stderr.write(err)
-        stdout.flush()
-        stderr.flush()
+        self.stdout, self.stderr = io.BytesIO(out), io.BytesIO(err)
         self.killed = False
+        self.returncode = None
+
+    def poll(self):
+        if self.hang and not self.killed:
+            return None
+        self.returncode = -9 if self.killed else self.code
+        return self.returncode
 
     def wait(self, timeout=None):
-        if self.hang and not self.killed:
+        if self.poll() is None:
             raise subprocess.TimeoutExpired("docker", timeout)
-        return self.code
+        return self.returncode
 
     def kill(self):
         self.killed = True
@@ -83,6 +91,7 @@ def docker(monkeypatch):
         MARK + "21": "x",
     })
     FakePopen.calls = []
+    FakePopen.instances = []
     FakePopen.script = {
         "ps": (("f" * 64 + "\nnot-an-id-" + MARK + "22\n").encode(), b"", 0, False),
         "inspect": (json.dumps({
@@ -145,14 +154,17 @@ def test_summary_for_the_startup_assertion_has_no_input_text(tmp_path):
 
 
 def test_every_input_is_capped(tmp_path, monkeypatch, docker):
-    monkeypatch.setattr(node_diagnostics, "MAX_INPUT", 64)
+    monkeypatch.setattr(node_diagnostics, "MAX_INPUT", 4096)
     monkeypatch.setattr(node_diagnostics, "MAX_ENTRIES", 2)
+    # A container that keeps writing: the call ends at the cap and the producer is killed.
+    docker.script["logs"] = ((MARK + "40 ") * 2000).encode(), b"", 0, True
     owner, stderr = _owner(tmp_path)
-    stderr.write_text("x" * 500 + "\nNODE-0042: TLS key pair rejected", "utf-8")
+    stderr.write_text("x" * 5000 + "\nNODE-0042: TLS key pair rejected", "utf-8")
     monkeypatch.setattr(node_diagnostics, "ACTIVE", [(owner, stderr, 0.0)])
     text = node_diagnostics.report()
-    assert "daemon stderr total 534 bytes, last 64 bytes read" in text and "NODE-0042 (listener) x1" in text
-    assert "(read capped); artifact not parsed" in text
+    assert "daemon stderr total 5034 bytes, last 4096 bytes read" in text and "NODE-0042 (listener) x1" in text
+    assert "container 1: log unavailable (over input cap)" in text
+    assert [p.killed for c, p in zip(docker.calls, docker.instances) if c[0] == "logs"] == [True]
     assert "(walk stopped at a cap)" in text
     assert _leaks(text) == []
 
@@ -163,14 +175,44 @@ def test_one_deadline_bounds_the_whole_collection(tmp_path, monkeypatch, docker)
     monkeypatch.setattr(node_diagnostics, "ACTIVE", [(owner, stderr, 0.0), (owner, stderr, 0.0)])
     text = node_diagnostics.report()
     assert docker.calls == []
-    assert "container list unavailable (deadline)" in text and "collection stopped at the 0s limit" in text
+    assert "[daemon 1] skipped at the deadline" in text and "[daemon 2] skipped at the deadline" in text
+    assert "collection stopped at the 0s limit" in text
+
+
+def test_no_daemon_is_read_after_the_deadline(tmp_path, monkeypatch):
+    reads = []
+
+    def slow_tail(path):
+        reads.append(path)
+        time.sleep(0.025)
+        return b"", 0
+
+    monkeypatch.setattr(node_diagnostics, "_tail", slow_tail)
+    monkeypatch.setattr(node_diagnostics, "TOTAL_SECONDS", 0.01)
+    owner = SimpleNamespace(daemon=None)
+    monkeypatch.setattr(node_diagnostics, "ACTIVE", [(owner, tmp_path / f"{i}.log", 0.0) for i in range(3)])
+    began = time.monotonic()
+    text = node_diagnostics.report()
+    assert time.monotonic() - began < 0.5
+    assert len(reads) == 1
+    assert "[daemon 2] skipped at the deadline" in text and "[daemon 3] skipped at the deadline" in text
+
+
+def test_a_journal_walk_stops_at_the_deadline(tmp_path):
+    state = tmp_path / "state"
+    state.mkdir()
+    for i in range(5):
+        (state / f"{i}.intent").write_text("x", "utf-8")
+    assert node_diagnostics._journal(state, time.monotonic() - 1) == "journal directory empty (walk stopped at a cap)"
 
 
 def test_a_hung_docker_call_is_killed_and_reported(tmp_path, monkeypatch, docker):
     docker.script["ps"] = (b"", b"", 0, True)
+    monkeypatch.setattr(node_diagnostics, "CALL_SECONDS", 0.05)
     owner, stderr = _owner(tmp_path)
     monkeypatch.setattr(node_diagnostics, "ACTIVE", [(owner, stderr, 0.0)])
     assert "container list unavailable (timeout)" in node_diagnostics.report()
+    assert [p.killed for p in docker.instances] == [True]
 
 
 def test_missing_docker_and_broken_owner_never_raise(tmp_path, monkeypatch):

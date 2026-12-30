@@ -74,7 +74,12 @@ def start(a):
         try:
             process.wait(timeout=5)
         except subprocess.TimeoutExpired:
-            pass  # the rejection below stays the reported failure
+            # Reap it, and let the rejection below stay the reported failure.
+            process.kill()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
     assert line, (
         "Synthetic Node TLS listener rejected configuration: "
         + node_diagnostics.summarize(node_diagnostics.read_stderr(stderr_path))
