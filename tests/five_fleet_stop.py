@@ -51,27 +51,25 @@ def provision_scope(cycle, request, node, action):
             )
         )
         conn.execute(sql.SQL("GRANT inv_renewal_worker TO {} WITH INHERIT FALSE").format(role))
-        conn.execute(
-            """INSERT INTO inv.node_renewal_scopes
-            (attempt_id,tenant_id,node_id,epoch,batch_sha256,publication,policy_version,
-             certificate_sha256,policy_sha256,channel_version,worker_oid,container_id,proposal_sha256)
-            VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::regrole::oid,%s,%s)""",
-            (
-                attempt,
-                request["tenant"],
-                node,
-                request["epoch"],
-                batch,
-                action,
-                spec[prefix + "PeerPolicyVersion"],
-                spec["nextNodeCertificateSHA256"],
-                spec[prefix + "PeerPolicySHA256"],
-                spec["targetChannelVersion"],
-                login,
-                state["container"],
-                hashlib.sha256(proposal).hexdigest(),
-            ),
-        )
+    import subprocess
+    from uuid import UUID
+    previous = {"four-renew":"three-renew","five-renew":"four-renew","five-rerenew":"five-renew"}[request["command"]]
+    receipt=cycle.output/(node+"-"+action+"-scope.json")
+    receipt.parent.mkdir(exist_ok=True,parents=True)
+    def call(*flags):
+        proc=subprocess.run([sys.executable,str(ROOT/"tools/provision_renewal_scope.py"),"--package",cycle.pilot.parents[1],
+            "--state",cycle.state,"--previous",cycle.bundle.parent/previous,"--node",node,"--worker",login,*flags],
+            env=dict(os.environ,INV_PROVISION_DSN=dsn),capture_output=True)
+        if proc.returncode:
+            raise ValueError("scope failed")
+        return json.loads(proc.stdout)
+    plan=call("--check")
+    assert plan["publication"]==action and not plan["existing"]
+    flags=("--apply","--confirm",plan["confirm"],"--reason","renew","--receipt",receipt)
+    assert call(*flags)["applied"]
+    value=json.loads(receipt.read_bytes())
+    assert value["batch"]==batch and value["publication"]==action
+    attempt=UUID(value["attempt"])
     db = Database(
         make_conninfo(dsn, user=login, password=password), recovery_epoch=request["epoch"]
     )
