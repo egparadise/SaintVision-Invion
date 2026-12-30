@@ -73,9 +73,9 @@ def scoped(server):
     return set(call(server, tool.scoped_roles))
 
 
-def installed():
+def installed(revision="head"):
     dsn = fresh(A, closed=False)
-    upgrade(dsn)
+    upgrade(dsn, revision)
     run(dsn, f"DO $$BEGIN EXECUTE format('GRANT CREATE ON DATABASE %I TO {OPERATOR}',current_database()); END$$")
     call(dsn, install, OPERATOR)
     return dsn
@@ -262,10 +262,19 @@ RELATIONS = """SELECT CASE c.relkind WHEN 'S' THEN 'SEQUENCE ' ELSE 'TABLE ' END
  WHERE n.nspname IN ('inv','public') AND c.relkind IN ('r','p','v','m','f','S')"""
 
 
-@pytest.mark.parametrize("checkout", LATER, ids=lambda p: p.name)
+@pytest.fixture(scope="module")
+def first_archive(operator_role):
+    """An installation at the revision where the guards are installed, before every later migration."""
+    return dump(installed(json.loads(tool.READER_BASELINE.read_text(encoding="utf-8"))["installedRevision"]))
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.mark.parametrize("checkout", [*LATER, ROOT], ids=lambda p: "this tree" if p == ROOT else p.name)
 @pytest.mark.parametrize("installation", ["current", "before the default privileges"])
-def test_later_migrations_keep_the_installation_restorable(archive, monkeypatch, checkout, installation):
-    dsn = copy_of(archive)
+def test_later_migrations_keep_the_installation_restorable(first_archive, monkeypatch, checkout, installation):
+    dsn = copy_of(first_archive)
     run(dsn, "ALTER DATABASE %s CONNECTION LIMIT -1" % name_of(dsn))
     legacy = installation != "current"
     if legacy:
