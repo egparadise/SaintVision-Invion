@@ -2930,11 +2930,37 @@
             }
           },
           "else": {
-            "properties": {
-              "containerId": {
-                "pattern": "^[0-9a-f]{64}$"
+            "anyOf": [
+              {
+                "properties": {
+                  "containerId": {
+                    "pattern": "^[0-9a-f]{64}$"
+                  }
+                }
+              },
+              {
+                "description": "Start never confirmed; only NodeStopReportV2 with stopCause unknown may carry it.",
+                "properties": {
+                  "reason": {
+                    "const": "recovered"
+                  },
+                  "containerId": {
+                    "const": ""
+                  },
+                  "processStarted": {
+                    "const": false
+                  },
+                  "exitCode": {
+                    "const": -1
+                  }
+                },
+                "not": {
+                  "required": [
+                    "output"
+                  ]
+                }
               }
-            }
+            ]
           }
         }
       ]
@@ -2958,7 +2984,21 @@
         "receipt",
         "cleanupPending"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "not": {
+        "properties": {
+          "receipt": {
+            "properties": {
+              "reason": {
+                "const": "recovered"
+              },
+              "containerId": {
+                "const": ""
+              }
+            }
+          }
+        }
+      }
     },
     "NodePeerPolicy": {
       "type": "object",
@@ -8161,7 +8201,28 @@
         "instanceId",
         "stopCause"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "receipt": {
+            "properties": {
+              "reason": {
+                "const": "recovered"
+              },
+              "containerId": {
+                "const": ""
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "stopCause": {
+            "const": "unknown"
+          }
+        }
+      }
     },
     "NodeExecutionLimitsV2": {
       "description": "Operator-fixed local ceilings.",

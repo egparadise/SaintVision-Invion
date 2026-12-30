@@ -86,6 +86,11 @@ class NodeReceiptStore:
             raise DomainError(
                 "AUTH-0042", "Receipt belongs to another Node or recovery epoch", 403
             )
+        unconfirmed = receipt["reason"] == "recovered" and not receipt["containerId"]
+        if unconfirmed and stop_cause != "unknown":
+            raise DomainError(
+                "NODE-0035", "Only a renewable execution may stop without a confirmed start", 502
+            )
         fingerprint = digest(receipt)
         with self.db.transaction(node.tenant_id) as conn:
             run = lock_run(conn, receipt["runId"], receipt["projectId"])
@@ -136,6 +141,13 @@ class NodeReceiptStore:
                 raise DomainError(
                     "NODE-0002", "Receipt is not bound to the admitted execution", 403
                 )
+            if unconfirmed and not conn.execute(
+                """SELECT 1 FROM inv.execution_sessions WHERE command_id=%s
+                AND container_id IS NULL AND acked_sequence=0""",
+                (receipt["commandId"],),
+            ).fetchone():
+                # Contact with its container was recorded: this start was confirmed.
+                raise DomainError("NODE-0035", "Receipt contradicts the observed start", 502)
             rows = conn.execute(
                 "SELECT * FROM inv.resource_leases WHERE run_id=%s AND released_at IS NULL ORDER BY lease_id",
                 (run["run_id"],),
