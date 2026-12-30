@@ -10,6 +10,9 @@ original three rotation slots and two enrollment slots. It cannot recover an arb
 surviving subset. A separately reviewed departure procedure is required before rollout.
 
 Before the first record, stop writers and establish the restricted connection window.
+The transition operator checks session visibility with its current effective role.
+Verify effective usage of PostgreSQL's statistics reader for this session. A role
+membership that requires a role switch leaves other sessions' activity hidden.
 On the control database, the PostgreSQL 16 installation DBA runs `VACUUM (FREEZE)`
 outside a transaction, then `CHECKPOINT`, and disconnects before baseline, dump,
 seal and insert. This uses the DBA's existing privileges to vacuum all relations

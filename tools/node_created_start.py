@@ -89,7 +89,7 @@ def start(root, approval, signature):
                     policy = read(binding, "peer-policy.json")
                     floor = expected_floor(policy)
                     require(digest(policy) == grant["material"]["peer-policy.json"], "replacement policy differs")
-                    preserved_after_start(state, journal["preserved"], floor)
+                    preserved_after_start(state, journal["preserved"], floor, original=journal["original"])
                 else:
                     require(snapshot(state, startup=True) == journal["preserved"],
                             "predecessor identity or job files differ")
@@ -117,6 +117,15 @@ def start(root, approval, signature):
             wait_for_published_floor(binding, previous, expected_floor(policy))
         _,target=measure()
         require(target["status"]=="running" and target["running"] is True,"replacement start not confirmed")
+        if grant["journal"] == {"new": True}:
+            binding, _ = inspect_target(root)
+            policy = read(binding, "peer-policy.json")
+            require(digest(policy) == grant["material"]["peer-policy.json"], "replacement policy differs")
+            wanted = expected_floor(policy)
+            # A recovered response may arrive before first publication. A previously
+            # completed start must still have its durable floor.
+            previous = wanted if (root/"initial-created-start.done").exists() else None
+            wait_for_published_floor(binding, previous, wanted)
         proof = observe(root, secrets.token_hex(32))
         binding, _ = inspect_target(root)
         policy = json.loads(read(binding, "peer-policy.json"))

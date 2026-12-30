@@ -199,7 +199,7 @@
              actual_identity = phase.strict(entries['journal/identity.json'])
              if actual_identity != dict(Tenant=manifest['tenantId'],Node=manifest['nodeId'],Epoch=manifest['recoveryEpoch']):
                  raise ValueError('RS1 actual durable identity differs')
-@@ -368,22 +374,40 @@
+@@ -368,22 +374,49 @@
                  raise ValueError('RS1 actual durable floor is outside the frozen tuples')
              wanted = {'node-cert.pem':files['node-cert.pem'], 'peer-policy.json':files['peer-policy-'+phase_name+'.json'],
                        'ca.pem':files['ca.pem'], 'node-key.pem':legacy._regular(root/'node-key.pem'), 'signer.pub':legacy._regular(root/'signer.pub')}
@@ -242,9 +242,18 @@
 +                if not value['running'] or value['restarting']:
                      raise ValueError('RS1 uncertain start remains forward-only') from None
 +            fixed.wait_for_published_floor(binding, entries['journal/.peer-policy'], fixed.expected_floor(wanted['peer-policy.json']))
++        else:
++            policy = files['peer-policy-'+phase_name+'.json']
++            if fixed.read(binding, 'peer-policy.json') != policy:
++                raise ValueError('running publication differs from the approved phase')
++            prior_file = ('previous-peer-policy.json' if phase_name == 'overlap'
++                          else 'peer-policy-overlap.json')
++            previous = policy if record['phase'] == 'finalized' else files[prior_file]
++            fixed.wait_for_published_floor(binding, fixed.expected_floor(previous),
++                                           fixed.expected_floor(policy))
          _target(root, record)
          actual = _floor(root, manifest, files)
-@@ -391,4 +415,4 @@
+@@ -391,4 +424,4 @@
          if actual['servingExecutableSHA256'] != record['prePeerFloor']['servingExecutableSHA256']:
              raise ValueError('RS1 serving executable changed')
          return dict(schemaVersion='saintvision-peer-publication-reentry:1', rotationId=manifest['rotationId'],

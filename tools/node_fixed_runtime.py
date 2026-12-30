@@ -29,10 +29,7 @@ def credential(path):
 
 def read_active(path):
     binding, _ = inspect_target(_root)
-    def sample():
-        value = read(binding, path.name)
-        return value, value
-    return stable_read(sample)
+    return read(binding, path.name)
 
 
 def write_active(path, raw):
@@ -151,6 +148,10 @@ def restart(root):
 
 
 def stopped_entries(root,expected):
+    return stable_read(lambda: _stopped_sample(root, expected), timeout=15)
+
+
+def _stopped_sample(root,expected):
     import stat
     from node_fixed_files import checked_file
     binding,entry=inspect_target(root)
@@ -169,12 +170,15 @@ def stopped_entries(root,expected):
                 values["journal/"+name]=raw
         finally:
             os.close(journal)
-    return values
+    return (binding, entry, values), values
 
 
 def credential_archive(root):
-    binding,_=inspect_target(root)
-    return None,{name:read(binding,name) for name in NAMES}
+    def sample():
+        binding,entry=inspect_target(root)
+        values = {name:read(binding,name) for name in NAMES}
+        return (binding, entry, values), values
+    return None,stable_read(sample, timeout=15)
 from contextlib import contextmanager
 
 @contextmanager

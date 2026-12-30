@@ -3,10 +3,10 @@ import hashlib
 import json
 import os
 import re
-from node_fixed_files import PublicationPending, stable_read
 import stat
 from contextlib import ExitStack
 
+from node_fixed_files import PublicationPending, stable_read
 from node_fixed_backup import signed_document
 from node_transition_approval import HEX, TRUST, digest, require
 
@@ -28,6 +28,7 @@ def snapshot(directory, owner=1000, *, startup=False, publication=None):
     def tree(fd, *, root=False):
         start = meta(os.fstat(fd))
         records = []
+        all_records = []
         with os.scandir(fd) as entries:
             inodes = {entry.name: entry.inode() for entry in entries}
         names = sorted(inodes)
@@ -40,6 +41,8 @@ def snapshot(directory, owner=1000, *, startup=False, publication=None):
                     raise PolicyRenameDuringScan(message)
                 require(value, message)
 
+            if root and name.startswith(".peer-policy-") and publication is None:
+                raise ValueError("unfinished policy file in stopped journal")
             if root and publication is not None and name.startswith(".peer-policy-"):
                 suffix = name.removeprefix(".peer-policy-")
                 require(re.fullmatch(r"0|[1-9][0-9]{0,9}", suffix) and int(suffix) <= 0xffffffff
@@ -81,15 +84,20 @@ def snapshot(directory, owner=1000, *, startup=False, publication=None):
                 kind = "file"
             same(meta(os.stat(name, dir_fd=fd, follow_symlinks=False)) == meta(item),
                     "journal entry changed")
+            record = [name, kind, mode, item.st_uid, item.st_gid, value]
+            if root and publication is not None:
+                all_records.append(record)
             if startup and root and name in (".lock", ".peer-policy"):
                 require(kind == "file", "invalid startup metadata")
                 if publication is not None and name == ".peer-policy":
                     publication["floor"] = (item.st_dev, item.st_ino, value, mode)
             else:
-                records.append([name, kind, mode, item.st_uid, item.st_gid, value])
+                records.append(record)
         if root and publication is not None and meta(os.fstat(fd)) != start:
             raise PolicyRenameDuringScan("journal directory changed")
         require(meta(os.fstat(fd)) == start, "journal directory changed")
+        if root and publication is not None:
+            publication["complete"] = digest(json.dumps(all_records, separators=(",", ":"), ensure_ascii=True).encode())
         return digest(json.dumps(records, separators=(",", ":"), ensure_ascii=True).encode())
 
     with ExitStack() as opened:
@@ -114,7 +122,7 @@ def snapshot(directory, owner=1000, *, startup=False, publication=None):
         return {"source": str(directory), "device": state.st_dev, "inode": state.st_ino, "journal": content}
 
 
-def preserved_after_start(directory, expected, floor_bytes, *, owner=1000):
+def preserved_after_start(directory, expected, floor_bytes, *, original=None, owner=1000):
     """Permit one atomic floor rename. Every complete scan must match the signed job journal."""
     pending = None
     def sample():
@@ -135,6 +143,9 @@ def preserved_after_start(directory, expected, floor_bytes, *, owner=1000):
             pending = seen
         if measured is not None:
             require(measured == expected, "predecessor identity or job files differ")
+        if original is not None and measured is not None and publication["floor"][2] != digest(floor_bytes):
+            require(dict(measured, journal=publication["complete"]) == original, "prior journal differs")
+            raise PublicationPending("verified predecessor still serving during startup")
         if seen or measured is None:
             raise PublicationPending("unfinished policy publication; retain journal for inspection")
         floor = publication["floor"]
