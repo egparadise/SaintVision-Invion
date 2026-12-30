@@ -147,7 +147,13 @@ realm `saintvision`, client `sv-portal`:
 
 전환본과 되돌림본에 같은 절차를 쓴다. 승인된 시험 계정만 쓰고, 계정은 이 절차에서 만들지 않는다.
 
-토큰은 화면에 붙여 쓰고 파일이나 기록에 남기지 않는다. 기록에는 상태 코드, kid, `iss`, `exp - iat`만 적는다.
+인가 코드와 토큰은 브라우저와 검사 도구 한 프로세스의 메모리 안에만 둔다. 다음 경로로 내보내지 않는다.
+
+- 클립보드, 셸 변수, 명령 인수, 환경 변수
+- 파일, HAR, trace, 로그, 화면 캡처
+- 개발자 도구에서 토큰 복사
+
+기록에는 HTTP 상태, issuer와 kid 일치 여부, 수명, 만료와 재로그인과 로그아웃 결과만 남긴다.
 
 ```sh
 PORTAL=<포털 origin>          # 예: https://portal.sv.lan
@@ -155,80 +161,73 @@ CA=<사내 CA 파일>
 ISSUER=https://idp.sv.lan/realms/saintvision
 ```
 
-**0) 배포된 파일 확인**
+**0) 배포된 파일 확인 (토큰 없음)**
 
 ```sh
 # 이름이 대상 IdP를 가리키는지 확인한다.
 getent hosts idp.sv.lan          # Windows: Resolve-DnsName idp.sv.lan
-curl --fail --cacert "$CA" "$ISSUER/.well-known/openid-configuration" \
-  | python -c "import json,sys; print(json.load(sys.stdin)['issuer'])"     # = $ISSUER
+curl --fail --cacert "$CA" "$ISSUER/.well-known/openid-configuration" -o discovery.json
+curl --fail --cacert "$CA" "$ISSUER/protocol/openid-connect/certs" -o certs.json
 python tools/render_portal_idp_config.py check --dir <설치한 렌더 폴더> \
-  --discovery-file <방금 받은 discovery.json> --live-jwks-file <방금 받은 certs.json>
+  --discovery-file discovery.json --live-jwks-file certs.json
 curl --fail --cacert "$CA" "$PORTAL/auth-config.js" | sha256sum            # = receipt files."auth-config.js"
 curl -sI --cacert "$CA" "$PORTAL/login" | grep -i '^content-security-policy'   # connect-src 'self' https://idp.sv.lan
 ```
 
-**1) 로그인**
-
-1. 새 비공개 창에서 `$PORTAL/login`을 연다. 개발자 도구의 Network와 Console을 켜 둔다.
-2. "조직 계정으로 로그인"을 누르고 시험 계정으로 인증한다.
-3. 다음을 확인한다.
-   - `/studio`로 돌아오고 헤더에 "로그아웃"이 보인다.
-   - Network에서 `$ISSUER/protocol/openid-connect/token` 요청이 200이다.
-   - `/v1/session` 요청이 200이다.
-   - Console에 CSP 위반이 없다.
-
-**2) 토큰의 API 인증**
-
-Network에서 `token` 응답의 `access_token`을 복사한다.
+**1) 검사 도구 실행**
 
 ```sh
-read -rs TOKEN   # 붙여 넣고 Enter (화면과 기록에 남기지 않음)
-curl -s -o /dev/null -w '%{http_code}\n' --cacert "$CA" -H "Authorization: Bearer $TOKEN" "$PORTAL/v1/session"   # 200
-curl -s --cacert "$CA" -H "Authorization: Bearer $TOKEN" "$PORTAL/v1/session" \
-  | python -c "import json,sys,time; s=json.load(sys.stdin); print(s['subjectId'][:12], 'expiresAt', s['expiresAt'], 'in', s['expiresAt']-int(time.time()), 's')"
-python - "$TOKEN" <<'PY'
-import base64, json, sys
-h, p = (json.loads(base64.urlsafe_b64decode(x + "=" * (-len(x) % 4))) for x in sys.argv[1].split(".")[:2])
-print("kid", h.get("kid"), "| iss", p["iss"], "| exp-iat", p["exp"] - p["iat"])
-PY
-# 기대: kid는 receipt의 jwksKids 중 하나, iss = $ISSUER, exp-iat = 300
-curl -s -o /dev/null -w '%{http_code}\n' --cacert "$CA" -H "Authorization: Bearer ${TOKEN%.*}.AAAA" "$PORTAL/v1/session"   # 401 (서명 훼손)
+python tools/verify_portal_login_acceptance.py --portal "$PORTAL" \
+  --receipt <설치한 렌더 폴더>/portal-idp-config.receipt.json \
+  --ca-file "$CA" --output acceptance-<cutover|rollback>.json
 ```
 
-**3) 만료 뒤 다시 로그인**
+- 도구가 새 Chromium 창을 연다. 임시 프로필이며 HAR, trace, 영상을 켜지 않는다.
+- 운영자는 이 창의 IdP 화면에만 시험 계정의 비밀번호를 입력한다. 도구 인수나 터미널에는 넣지 않는다.
+- `DEBUG=pw:*`이나 `PWDEBUG`가 켜져 있으면 도구가 실행을 거부한다. Playwright 디버그 로그는 통신 내용을 출력하기 때문이다.
+- 창을 닫지 말고, 개발자 도구를 열어 토큰을 보거나 복사하지 않는다.
 
-1. 브라우저 탭을 그대로 둔다.
-2. 2)에서 본 `expiresAt`이 지나면 화면에 `[AUTH-0050] 인증 세션이 만료되었습니다. 다시 로그인하세요.`와 "조직 계정으로 로그인"이 보이는지 확인한다.
-3. 만료된 토큰이 API에서 거절되는지 확인한다.
+도구는 다음 순서로 확인한다. API 호출은 도구 프로세스 안에서 한다.
 
-   ```sh
-   curl -s -o /dev/null -w '%{http_code}\n' --cacert "$CA" -H "Authorization: Bearer $TOKEN" "$PORTAL/v1/session"   # 401
-   ```
+1. 로그인
+   - 토큰 응답 200, 로그인 화면(헤더의 "로그아웃")
+   - access token의 `iss`가 receipt issuer와 같은지, `kid`가 receipt `jwksKids`에 있는지
+   - 수명(`exp - iat`, realm 기록값 300초)
+   - 그 토큰으로 `GET /v1/session` 200
+   - 서명을 바꾼 토큰으로 401
+2. 만료: `/v1/session`의 `expiresAt`까지 기다린다(약 5분). 다음을 확인한다.
+   - `[AUTH-0050] 인증 세션이 만료되었습니다. 다시 로그인하세요.` 화면이 뜨고 "로그아웃"이 사라진다.
+   - 만료된 토큰으로 `/v1/session` 401
+3. 재로그인
+   - 도구가 "조직 계정으로 로그인"을 누른다. IdP 세션이 남아 있으면 비밀번호 없이 돌아온다. 묻는다면 다시 입력한다.
+   - 새 토큰의 `iss`와 `kid`, `/v1/session` 200, `expiresAt` 갱신을 확인한다.
+4. 로그아웃
+   - 도구가 "로그아웃"을 누른다.
+   - end-session 요청에 `client_id=sv-portal`과 `post_logout_redirect_uri=$PORTAL`이 있는지 확인한다.
+   - IdP가 확인 화면을 보이면 운영자가 확인을 누른다.
+   - 포털 로그인 화면으로 돌아오는지 확인한다.
+   - 다시 로그인을 눌렀을 때 IdP가 비밀번호를 묻는지 기록한다.
+   - 로그아웃 전 토큰의 `/v1/session` 결과는 기록만 한다. API는 서명된 토큰을 `exp`까지 받을 수 있다.
 
-4. "조직 계정으로 로그인"을 누른다. IdP 세션이 남아 있으면 비밀번호 없이 돌아올 수 있다.
-5. `/studio`, 새 `token` 200, 새 `/v1/session` 200을 확인한다.
-6. 새 토큰으로 2)를 반복한다. `expiresAt`이 갱신됐는지 본다.
+출력과 결과 파일에는 상태 코드와 비교 결과만 남는다. 다음은 모두 지운 뒤 기록한다.
 
-**4) 로그아웃**
+- 오류 메시지에 들어간 토큰
+- JWT 모양 문자열
+- `code`, `state` 쿼리 값
 
-1. 헤더의 "로그아웃"을 누른다.
-2. 브라우저가 `$ISSUER/protocol/openid-connect/logout?client_id=sv-portal&post_logout_redirect_uri=$PORTAL`로 이동하는지 확인한다.
-   - IdP가 로그아웃 확인 화면을 보이면 확인을 누른다.
-3. `$PORTAL`의 로그인 화면으로 돌아오는지 확인한다.
-4. "조직 계정으로 로그인"을 다시 누르면 IdP가 비밀번호를 다시 묻는지 확인한다. 묻는다면 IdP 세션이 끝난 것이다.
-5. 로그아웃 전 토큰의 `/v1/session` 결과는 기록만 한다. API는 서명된 토큰을 `exp`까지 받을 수 있다.
+종료 코드는 다음과 같다.
 
-**5) 합격 기록**
+- 0: 모든 확인 통과
+- 1: 실패
+- 2: 실행 거부
+
+**2) 합격 기록**
 
 다음을 전환 기록에 남긴다.
 
 - 프로필
 - receipt 경로와 `files` 해시
-- 각 단계의 상태 코드
-- kid, `iss`, `exp - iat`
-- 만료 화면이 나온 시각
-- 재로그인과 로그아웃 결과
+- 결과 파일 `acceptance-*.json`과 그 sha256
 
 ## 7. 모의 로그인 서버 검사
 
@@ -253,3 +252,19 @@ python tools/verify_portal_idp_csp_browser.py --profile rollback --dist apps/web
   - `idp.sv.lan`은 `--host-resolver-rules`로 로컬 HTTPS 모의 서버에 연결하고 인증서를 SPKI로 고정한다.
   - 그 밖의 이름은 해석되지 않는다.
 - 이 결과는 모의 계약 증거일 뿐이다. 실제 Keycloak, DNS, CA 신뢰, API 토큰 검증, 사용자 저장소는 6절로 확인한다.
+
+### 검사 도구의 비밀 유출 시험
+
+```sh
+python tools/verify_portal_acceptance_secrecy.py --dist apps/web/dist --output <report.json>
+```
+
+- 위 모의 사이트를 띄우고 `verify_portal_login_acceptance.py`를 별도 프로세스로 세 번 실행한다.
+  - 성공 경로
+  - `/v1/session`이 모든 토큰을 거절하는 경로. 실패로 끝나야 한다.
+  - 토큰 응답이 멈춰 도구가 예외로 끝나는 경로. 오류 메시지가 지워져야 한다.
+- 모의 IdP가 발급한 모든 인가 코드와 토큰(합성 값)을 다음 위치에서 찾는다.
+  - 실행 중: 모든 프로세스의 명령 인수, 그리고 임시 폴더와 출력 폴더에서 새로 쓰인 파일. 열린 브라우저 프로필도 포함한다.
+  - 실행 뒤: 도구의 표준 출력과 오류, 결과 파일, 셸 기록 파일
+- 양성 대조가 있다. 합성 토큰을 임시 파일과 짧게 도는 프로세스 인수에 직접 넣었을 때 검사기가 찾아야 한다.
+- 다른 프로세스의 환경 변수는 추가 모듈 없이는 읽을 수 없다. 그래서 도구가 자기 인수와 환경 변수를 스스로 검사해 결과에 남긴다.

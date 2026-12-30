@@ -103,6 +103,8 @@ class MockIdp:
         self.codes: dict[str, dict] = {}
         self.refresh_tokens: set[str] = set()
         self.access_tokens: dict[str, int] = {}
+        self.issued_secrets: list[str] = []  # every code and token handed out (leak probes)
+        self.token_delay = 0.0  # seconds the token endpoint stalls (failure-path probes)
         self.log: list[dict] = []
         self.lock = threading.Lock()
 
@@ -130,11 +132,13 @@ class MockIdp:
         if nonce:
             id_claims["nonce"] = nonce
         refresh = "rt-" + secrets.token_urlsafe(24)
+        id_token = self.key.sign(id_claims)
         with self.lock:
             self.refresh_tokens.add(refresh)
             self.access_tokens[access] = base["exp"]
+            self.issued_secrets += [access, id_token, refresh]
         return {"access_token": access, "token_type": "Bearer", "expires_in": self.token_ttl,
-                "id_token": self.key.sign(id_claims), "refresh_token": refresh, "scope": "openid inv.api"}
+                "id_token": id_token, "refresh_token": refresh, "scope": "openid inv.api"}
 
     def handle(self, method: str, url: str, headers: dict, body: bytes) -> tuple[int, dict, bytes]:
         parts = urlsplit(url)
@@ -162,8 +166,10 @@ class MockIdp:
             code = secrets.token_urlsafe(24)
             with self.lock:
                 self.codes[code] = {"challenge": query["code_challenge"], "nonce": query.get("nonce")}
+                self.issued_secrets.append(code)
             return 302, {"Location": f"{self.redirect_uri}?{urlencode({'state': query['state'], 'code': code})}"}, b""
         if endpoint == "token" and method == "POST":
+            time.sleep(self.token_delay)
             json_headers = dict(cors, **{"Content-Type": "application/json", "Cache-Control": "no-store"})
             if form.get("client_id") != self.client_id:
                 return 401, json_headers, b'{"error":"invalid_client"}'
@@ -257,88 +263,113 @@ def render_through_tool(profile: str, idp: MockIdp, redirect_uri: str, workdir: 
     return files, evidence
 
 
+class MockSite:
+    """The built portal and a mock IdP on loopback, rendered and checked through the renderer.
+
+    ``reject_sessions`` makes ``/v1/session`` answer 401 to every token and ``token_delay`` stalls the
+    token endpoint (failure-path probes).
+    """
+
+    def __init__(self, profile: str, dist: Path, token_iss: str | None = None, token_ttl: int = 30,
+                 unchecked_stale_key: bool = False, reject_sessions: bool = False, token_delay: float = 0.0):
+        self.issuer = renderer.clean_issuer(renderer.template_defaults()["issuer"])
+        self.idp_origin = origin_of(self.issuer)
+        idp_host = urlsplit(self.issuer).hostname
+        self.portal_log: list[dict] = []
+        site = self
+
+        class PortalHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def _send(self, status: int, ctype: str, body: bytes):
+                self.send_response(status)
+                for name, value in site.headers.items():
+                    self.send_header(name, value)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                path = urlsplit(self.path).path
+                site.portal_log.append({"method": "GET", "path": path, "at": round(time.time(), 1)})
+                if path == "/auth-config.js":
+                    return self._send(200, "text/javascript", site.files["auth-config.js"].encode())
+                if path == "/v1/session":
+                    token = self.headers.get("Authorization", "").removeprefix("Bearer ")
+                    exp = site.idp.access_tokens.get(token)
+                    ok = exp is not None and exp > time.time() and not reject_sessions
+                    site.portal_log[-1]["accepted"] = ok
+                    if not ok:
+                        return self._send(401, "application/json", b'{"error":"unauthorized"}')
+                    body = {"subjectId": "oidc:" + hashlib.sha256(b"e2e-subject").hexdigest(),
+                            "tenantId": "tenant-e2e", "expiresAt": exp}
+                    return self._send(200, "application/json", json.dumps(body).encode())
+                if path.startswith("/v1/"):
+                    return self._send(404, "application/json", b'{"error":"not_mocked"}')
+                target = (dist / path.lstrip("/")).resolve()
+                if path != "/" and target.is_file() and dist.resolve() in target.parents:
+                    ctype = {".js": "text/javascript", ".css": "text/css", ".json": "application/json",
+                             ".svg": "image/svg+xml", ".html": "text/html"}.get(target.suffix, "application/octet-stream")
+                    return self._send(200, ctype, target.read_bytes())
+                return self._send(200, "text/html", (dist / "index.html").read_bytes())
+
+        self.portal = serve(PortalHandler)
+        self.portal_origin = f"http://127.0.0.1:{self.portal.server_address[1]}"
+        redirect_uri = self.portal_origin + "/callback"
+        self.idp = idp = MockIdp(self.issuer, profile, token_iss or self.issuer, token_ttl, renderer.CLIENT_ID,
+                                 redirect_uri, self.portal_origin)
+        idp.token_delay = token_delay
+        self.workdir = Path(tempfile.mkdtemp(prefix="portal-idp-csp-"))
+        self.files, self.render_evidence = render_through_tool(profile, idp, redirect_uri, self.workdir,
+                                                               unchecked_stale_key)
+        self.rendered_dir = self.workdir / "rendered"
+        self.headers = dict(ADD_HEADER.findall(self.files["security-headers.conf"]))
+
+        cert_path, key_path, spki = mock_tls_identity(idp_host, self.workdir)
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(cert_path, key_path)
+        idp_origin = self.idp_origin
+
+        class IdpHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def _any(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(length) if length else b""
+                headers = {k.lower(): v for k, v in self.headers.items()}
+                status, out_headers, payload = idp.handle(self.command, f"{idp_origin}{self.path}", headers, body)
+                self.send_response(status)
+                for name, value in out_headers.items():
+                    self.send_header(name, value)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            do_GET = do_POST = do_OPTIONS = _any
+
+        self.idp_server = serve(IdpHandler, tls)
+        self.launch_args = [
+            f"--ignore-certificate-errors-spki-list={spki}",
+            f"--host-resolver-rules=MAP {idp_host} 127.0.0.1:{self.idp_server.server_address[1]}, "
+            "EXCLUDE 127.0.0.1, EXCLUDE localhost, MAP * ~NOTFOUND",
+        ]
+
+    def close(self) -> None:
+        self.portal.shutdown()
+        self.idp_server.shutdown()
+
+
 def run(profile: str, dist: Path, token_iss: str | None = None, token_ttl: int = 30,
         unchecked_stale_key: bool = False) -> dict:
-    issuer = renderer.clean_issuer(renderer.template_defaults()["issuer"])
-    idp_origin = origin_of(issuer)
+    site = MockSite(profile, dist, token_iss, token_ttl, unchecked_stale_key)
+    issuer, idp_origin, idp, files = site.issuer, site.idp_origin, site.idp, site.files
     idp_host = urlsplit(issuer).hostname
-    portal_log: list[dict] = []
-    state: dict = {}
-
-    class PortalHandler(http.server.BaseHTTPRequestHandler):
-        def log_message(self, *_args):
-            pass
-
-        def _send(self, status: int, ctype: str, body: bytes):
-            self.send_response(status)
-            for name, value in state["headers"].items():
-                self.send_header(name, value)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
-        def do_GET(self):
-            path = urlsplit(self.path).path
-            portal_log.append({"method": "GET", "path": path, "at": round(time.time(), 1)})
-            if path == "/auth-config.js":
-                return self._send(200, "text/javascript", state["files"]["auth-config.js"].encode())
-            if path == "/v1/session":
-                token = self.headers.get("Authorization", "").removeprefix("Bearer ")
-                exp = state["idp"].access_tokens.get(token)
-                ok = exp is not None and exp > time.time()
-                portal_log[-1]["accepted"] = ok
-                if not ok:
-                    return self._send(401, "application/json", b'{"error":"unauthorized"}')
-                body = {"subjectId": "oidc:" + hashlib.sha256(b"e2e-subject").hexdigest(),
-                        "tenantId": "tenant-e2e", "expiresAt": exp}
-                return self._send(200, "application/json", json.dumps(body).encode())
-            if path.startswith("/v1/"):
-                return self._send(404, "application/json", b'{"error":"not_mocked"}')
-            target = (dist / path.lstrip("/")).resolve()
-            if path != "/" and target.is_file() and dist.resolve() in target.parents:
-                ctype = {".js": "text/javascript", ".css": "text/css", ".json": "application/json",
-                         ".svg": "image/svg+xml", ".html": "text/html"}.get(target.suffix, "application/octet-stream")
-                return self._send(200, ctype, target.read_bytes())
-            return self._send(200, "text/html", (dist / "index.html").read_bytes())
-
-    portal = serve(PortalHandler)
-    portal_origin = f"http://127.0.0.1:{portal.server_address[1]}"
-    redirect_uri = portal_origin + "/callback"
-    idp = MockIdp(issuer, profile, token_iss or issuer, token_ttl, renderer.CLIENT_ID, redirect_uri, portal_origin)
-    workdir = Path(tempfile.mkdtemp(prefix="portal-idp-csp-"))
-    files, render_evidence = render_through_tool(profile, idp, redirect_uri, workdir, unchecked_stale_key)
-    state.update(idp=idp, files=files, headers=dict(ADD_HEADER.findall(files["security-headers.conf"])))
-    csp = state["headers"]["Content-Security-Policy"]
-
-    cert_path, key_path, spki = mock_tls_identity(idp_host, workdir)
-    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    tls.load_cert_chain(cert_path, key_path)
-
-    class IdpHandler(http.server.BaseHTTPRequestHandler):
-        def log_message(self, *_args):
-            pass
-
-        def _any(self):
-            length = int(self.headers.get("Content-Length") or 0)
-            body = self.rfile.read(length) if length else b""
-            headers = {k.lower(): v for k, v in self.headers.items()}
-            status, out_headers, payload = idp.handle(self.command, f"{idp_origin}{self.path}", headers, body)
-            self.send_response(status)
-            for name, value in out_headers.items():
-                self.send_header(name, value)
-            self.send_header("Content-Length", str(len(payload)))
-            self.end_headers()
-            self.wfile.write(payload)
-
-        do_GET = do_POST = do_OPTIONS = _any
-
-    idp_server = serve(IdpHandler, tls)
-    launch_args = [
-        f"--ignore-certificate-errors-spki-list={spki}",
-        f"--host-resolver-rules=MAP {idp_host} 127.0.0.1:{idp_server.server_address[1]}, "
-        "EXCLUDE 127.0.0.1, EXCLUDE localhost, MAP * ~NOTFOUND",
-    ]
+    portal_log, portal_origin, launch_args = site.portal_log, site.portal_origin, site.launch_args
+    render_evidence = site.render_evidence
+    csp = site.headers["Content-Security-Policy"]
 
     escaped: list[str] = []
     violations: list[dict] = []
@@ -463,8 +494,7 @@ def run(profile: str, dist: Path, token_iss: str | None = None, token_ttl: int =
             }
         finally:
             browser.close()
-            portal.shutdown()
-            idp_server.shutdown()
+            site.close()
 
     idp_violations = [v for v in violations if origin_of(v["blockedURI"]) == idp_origin]
     checks = {
