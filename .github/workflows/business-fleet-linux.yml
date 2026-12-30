@@ -45,15 +45,17 @@ jobs:
           echo "INV_NODE_IMAGE=$(docker image inspect --format '{{.Id}}' "inv-node-test:$GITHUB_SHA")" >> "$GITHUB_ENV"
           echo "INV_NODE_BINARY=$GITHUB_WORKSPACE/dist/inv-node" >> "$GITHUB_ENV"
           echo "INV_RUN_NODE_TESTS=1" >> "$GITHUB_ENV"
-      - name: Require four configured Linux journeys
+      - name: Python workload image
         run: |
-          python -m pytest -q --tb=short --junitxml=dist/live.xml \
-            tests/integration/test_account_only.py::test_first_identity \
-            tests/integration/test_business_journeys.py::test_managed_storage \
-            tests/integration/test_business_journeys.py::test_integrated_administration_and_storage \
-            tests/integration/test_business_journeys.py::test_integrated_plan_and_seal
+          docker pull python:3.12-slim
+          python_base=$(docker image inspect --format '{{index .RepoDigests 0}}' python:3.12-slim)
+          docker build --pull=false --build-arg "PYTHON_IMAGE=$python_base" -f deploy/testing/Dockerfile.python-node -t "inv-python-node:$GITHUB_SHA" .work/node-image
+          echo "INV_PYTHON_NODE_IMAGE=$(docker image inspect --format '{{.Id}}' "inv-python-node:$GITHUB_SHA")" >> "$GITHUB_ENV"
+      - name: Require configured checkout and terminal
+        run: |
+          python -m pytest -q --tb=short --junitxml=dist/live.xml tests/integration/test_configured_workspace_writes.py
           python - <<'PY'
           import xml.etree.ElementTree as et
           root=et.parse("dist/live.xml")
-          assert len(root.findall(".//testcase"))==4 and not root.findall(".//skipped")
+          assert len(root.findall(".//testcase"))==2 and not root.findall(".//skipped")
           PY
