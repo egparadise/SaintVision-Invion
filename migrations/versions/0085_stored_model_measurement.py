@@ -11,7 +11,7 @@ SCOPE = "tenant_id=nullif(current_setting('inv.tenant_id',true),'')::uuid"
 RIGHTS = (
     "USAGE ON SCHEMA public, inv",
     "SELECT(tenant_id,project_id,object_id,version_id,content_hash,size_bytes,state) ON inv.user_uploads",
-    "SELECT(tenant_id,model_id,project_id), UPDATE(deployment_lock) ON public.models",
+    "SELECT(tenant_id,model_id,project_id), UPDATE(stored_model_lock) ON public.models",
     "SELECT(tenant_id,model_id,model_version_id,stage,content_sha256,byte_size,verified_at,stored_measurement_id), UPDATE(stored_measurement_id) ON public.model_versions",
 )
 
@@ -34,6 +34,7 @@ def upgrade():
     END $guard$;
     GRANT CREATE ON SCHEMA public TO {OWNER};
     GRANT {OWNER} TO CURRENT_USER;
+    ALTER TABLE public.models ADD COLUMN stored_model_lock boolean NOT NULL DEFAULT true CHECK(stored_model_lock);
     CREATE TABLE public.stored_model_measurements(
       tenant_id uuid NOT NULL, project_id text NOT NULL, model_version_id char(30) NOT NULL,
       measurement_id text NOT NULL DEFAULT gen_random_uuid()::text,
@@ -124,4 +125,5 @@ def downgrade():
       ADD CONSTRAINT ck_model_versions_release_requires_verification_and_pin CHECK
         (stage <> 'released' OR (verified_at IS NOT NULL AND retention_pinned_until IS NOT NULL));
     DROP TABLE public.stored_model_measurements;
+    ALTER TABLE public.models DROP COLUMN stored_model_lock;
     """)
