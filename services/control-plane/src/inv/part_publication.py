@@ -141,7 +141,37 @@ def reconcile(store, tenant, attempt):
         return True
 
 
+def _late_arrivals(store, tenant):
+    # A client timeout gives no upper bound on remote completion. Revisit every
+    # retired address, without listing the bucket or holding a DB connection on HEAD.
+    cursor = None
+    while True:
+        with store.db.transaction(tenant) as conn:
+            rows = conn.execute(
+                """SELECT project_id,attempt_id,locator,provider_id
+                FROM inv.storage_part_intents WHERE provider_id=%s AND phase='closed'
+                AND (%s::uuid IS NULL OR attempt_id>%s) ORDER BY attempt_id LIMIT 100""",
+                (store.provider_id, cursor, cursor),
+            ).fetchall()
+        if not rows:
+            return
+        for row in rows:
+            cursor = row["attempt_id"]
+            if store.provider.exists(checked_key(store, tenant, row["project_id"], row)):
+                yield cursor
+
+
 def pending(store, tenant, *, retry=False):
+    late = 0
+    for attempt in _late_arrivals(store, tenant):
+        if retry:
+            with store.db.transaction(tenant) as conn:
+                conn.execute(
+                    """UPDATE inv.storage_part_intents SET phase='failed'
+                    WHERE attempt_id=%s AND phase='closed'""", (attempt,),
+                )
+        else:
+            late += 1
     with store.db.transaction(tenant) as conn:
         rows = conn.execute(
             """SELECT attempt_id FROM inv.storage_part_intents WHERE provider_id=%s
@@ -155,8 +185,11 @@ def pending(store, tenant, *, retry=False):
             except Exception:
                 continue
     with store.db.transaction(tenant) as conn:
-        return {row["phase"]: row["n"] for row in conn.execute(
+        counts = {row["phase"]: row["n"] for row in conn.execute(
             """SELECT phase,count(*) AS n FROM inv.storage_part_intents
             WHERE provider_id=%s AND phase IN ('pending','failed','recheck') GROUP BY phase""",
             (store.provider_id,),
         )}
+    if late:
+        counts["late"] = late
+    return counts

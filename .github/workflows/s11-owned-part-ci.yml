@@ -115,7 +115,7 @@ jobs:
           sudo install -d -m 755 /run/s11-proof
 
       - name: Exercise durable intent races and original evidence checks
-        run: python -m pytest -q tests/integration/test_storage_part_intents.py tests/core/test_part_writer_authority.py tests/core/test_s3_object_store.py tests/test_s11_storage_failure_hosted_evidence.py
+        run: python -m pytest -q tests/test_db_integrity_static.py tests/integration/test_storage_part_intents.py tests/core/test_part_writer_authority.py tests/core/test_s3_object_store.py tests/test_s11_storage_failure_hosted_evidence.py
 
       - name: Check storage authority from the pinned admin client
         run: |

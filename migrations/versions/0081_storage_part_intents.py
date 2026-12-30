@@ -44,6 +44,7 @@ def upgrade():
          (to_jsonb(NEW)-'phase'-'due_at')=(to_jsonb(OLD)-'phase'-'due_at') AND
          ((OLD.phase='pending' AND NEW.phase IN ('failed','linked')) OR
           (OLD.phase='failed' AND NEW.phase='recheck') OR
+          (OLD.phase='closed' AND NEW.phase='failed') OR
           (OLD.phase='recheck' AND NEW.phase IN ('recheck','closed')
            AND OLD.due_at<=clock_timestamp())) THEN
         IF NEW.phase='linked' AND NOT EXISTS (

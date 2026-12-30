@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import psycopg
 import pytest
+from db_integrity import suspended_triggers
 
 from inv import part_authority, part_publication
 from inv.errors import DomainError
@@ -142,6 +143,25 @@ def test_unavailable_authority_preserves_error_and_retry(env, upload, monkeypatc
     assert not bucket.data
 
 
+def test_arrival_after_closed_is_reported_and_reconciled(env, upload):
+    store, args, bucket = upload
+    bucket.mode = "timeout"
+    with pytest.raises(DomainError):
+        store.put_part(*args, 0, b"abc")
+    with psycopg.connect(env.owner) as conn, suspended_triggers(
+        conn, "inv.storage_part_intents", "check_part_progress"
+    ):
+        conn.execute("UPDATE inv.storage_part_intents SET due_at=clock_timestamp()")
+    assert part_publication.pending(store, env.tenant, retry=True) == {}
+    key, tag = bucket.late
+    bucket.mode = "partial"
+    bucket.put(key, b"abc", "", owner=tag)
+    assert part_publication.pending(store, env.tenant) == {"late": 1}
+    assert key in bucket.data
+    assert part_publication.pending(store, env.tenant, retry=True) == {"recheck": 1}
+    assert not bucket.data
+
+
 @pytest.mark.parametrize("mode", ["foreign", "partial", "timeout"])
 def test_cleanup_rechecks_and_never_deletes_foreign(env, upload, mode):
     store, args, bucket = upload
@@ -158,10 +178,10 @@ def test_cleanup_rechecks_and_never_deletes_foreign(env, upload, mode):
         key, owner = bucket.late
         bucket.mode = "partial"
         bucket.put(key, b"abc", "", owner=owner)
-    with psycopg.connect(env.owner) as conn:
-        conn.execute("ALTER TABLE inv.storage_part_intents DISABLE TRIGGER check_part_progress")
+    with psycopg.connect(env.owner) as conn, suspended_triggers(
+        conn, "inv.storage_part_intents", "check_part_progress"
+    ):
         conn.execute("UPDATE inv.storage_part_intents SET due_at=clock_timestamp()")
-        conn.execute("ALTER TABLE inv.storage_part_intents ENABLE TRIGGER check_part_progress")
     assert part_publication.pending(store, env.tenant, retry=True) == (
         {"recheck": 1} if mode == "timeout" else {})
     assert not bucket.data
