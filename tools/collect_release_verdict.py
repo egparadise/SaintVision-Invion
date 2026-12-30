@@ -5,7 +5,7 @@ This tool reads the reports, the JUnit files and the job logs, and compares them
 ``tools/release-verdict-policy.json``:
 
     python tools/collect_release_verdict.py fetch --sha <40 hex> --out <new folder>
-    python tools/collect_release_verdict.py judge --sha <40 hex> --out <the same folder>
+    python tools/collect_release_verdict.py judge --sha <40 hex> --out <the same folder> [--on-site <folder>]
     python tools/collect_release_verdict.py starts [--out <folder>]
 
 ``fetch`` only reads GitHub (through ``gh``). ``judge`` uses nothing but the saved files, so
@@ -14,7 +14,13 @@ anybody can repeat it. It writes ``verdict.json`` and ``verdict.md`` into the fo
 
 There are two lines. ``code`` is what the code and the automatic tests show. ``acceptance`` is
 what only physical devices or a person can confirm; ``ACCEPTANCE`` below fixes which report
-fields those are, and the policy cannot add one. The release is complete when both pass.
+fields those are and which value each needs, and the policy must repeat it exactly. The release
+is complete when both pass.
+
+S12 appears in both lines. On GitHub its items say that the tools and the procedure work: one
+disposable host prepared, backed up and recovered. They say nothing about PC3. The same items are
+asked again there, in the second line, from a bundle that the same collector wrote on PC3 for this
+SHA (``--on-site``). Without that bundle they are open.
 
 * Every job in the policy must have run on this SHA. Its newest execution counts, also when it
   was cancelled; earlier failures stay visible. A job that is missing, skipped, cancelled or
@@ -80,29 +86,38 @@ ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 
 DEVICES, PERSON = "physical devices", "a person"
-# The whole second line. A value that a test on GitHub can measure does not belong here; adding
-# one needs a change of this table, of the test that repeats it, and a new review.
+ON_SITE = "PC3 / S12 인수 증거"
+# The whole second line: what each field needs, and the only value that meets it. A value that a
+# test on GitHub can measure does not belong here, except once more for PC3; adding one needs a
+# change of this table, of the test that repeats it, and a new review.
 ACCEPTANCE = {
     "ac11-accessibility-e2e.yml / 접근성": {
-        "payload.observations[metric=manualAcceptanceMissingCount].value": PERSON,
-        "verdict": PERSON},
+        "payload.observations[metric=manualAcceptanceMissingCount].value": (PERSON, 0),
+        "verdict": (PERSON, "MEASURED_PASS")},
     "ac11-aggregate.yml / AC-11 종합": {
-        "axes[axis=accessibility-e2e].verdict": PERSON,
-        "axes[axis=actual-pitr-rpo-rto-retention].verdict": DEVICES,
-        "axes[axis=physical-five-node-ac05-placement-load].verdict": DEVICES,
-        "axes[axis=physical-five-node-failure-recovery].verdict": DEVICES,
-        "axes[axis=long-soak].verdict": DEVICES,
-        "verdict": DEVICES},
-    "s12-acceptance-evidence.yml / S12 인수 증거": {
-        "items.authenticated-browser-acceptance-on-physical-node.status": DEVICES,
-        "items.five-node-full-journey.status": DEVICES,
-        "items.operational-rpo-rto-measured.status": DEVICES,
-        "items.real-pitr-target-time-recovery.status": DEVICES,
-        "items.verified-off-site-backup.status": DEVICES,
-        "items.release-manifest-recorded.status": PERSON,
-        "items.user-acceptance-record-ac12.status": PERSON,
-        "items.known-limitations-recorded.status": PERSON,
-        "verdict": DEVICES},
+        "axes[axis=accessibility-e2e].verdict": (PERSON, "MEASURED_PASS"),
+        "axes[axis=actual-pitr-rpo-rto-retention].verdict": (DEVICES, "MEASURED_PASS"),
+        "axes[axis=physical-five-node-ac05-placement-load].verdict": (DEVICES, "MEASURED_PASS"),
+        "axes[axis=physical-five-node-failure-recovery].verdict": (DEVICES, "MEASURED_PASS"),
+        "axes[axis=long-soak].verdict": (DEVICES, "MEASURED_PASS"),
+        "verdict": (DEVICES, "MEASURED_PASS")},
+    ON_SITE: {
+        # Measured on GitHub as well, where they mean that the tools and the procedure work.
+        "items.pitr-configuration-possible.status": (DEVICES, "PASS"),
+        "items.database-recovery-drill-passed-with-targets.status": (DEVICES, "PASS"),
+        "items.verified-backup-in-retention.status": (DEVICES, "PASS"),
+        "items.operational-inputs-present.status": (DEVICES, "PASS"),
+        "items.admission-gates-observed-open.status": (DEVICES, "PASS"),
+        # Only there.
+        "items.authenticated-browser-acceptance-on-physical-node.status": (DEVICES, "PASS"),
+        "items.five-node-full-journey.status": (DEVICES, "PASS"),
+        "items.operational-rpo-rto-measured.status": (DEVICES, "PASS"),
+        "items.real-pitr-target-time-recovery.status": (DEVICES, "PASS"),
+        "items.verified-off-site-backup.status": (DEVICES, "PASS"),
+        "items.release-manifest-recorded.status": (PERSON, "PASS"),
+        "items.user-acceptance-record-ac12.status": (PERSON, "PASS"),
+        "items.known-limitations-recorded.status": (PERSON, "PASS"),
+        "verdict": (DEVICES, "PASS")},
 }
 # The same item written a second time as a JUnit case: (workflow, test) -> (report, field).
 ACCEPTANCE_TESTS = {
@@ -330,6 +345,43 @@ def other_commits(document, sha: str, path: str = "") -> set[str]:
 
 # ---------------------------------------------------------------- judge
 
+def second_line(policy: dict) -> dict[str, dict[str, tuple]]:
+    """What the policy asks of devices and people, in the form of ``ACCEPTANCE``."""
+    written: dict[str, dict[str, tuple]] = {}
+    named = [(f"{entry['workflow']} / {wanted['title']}", wanted) for entry in policy["runs"] for wanted in entry.get("reports", [])]
+    for subject, wanted in named + ([(ON_SITE, policy["onSite"])] if "onSite" in policy else []):
+        for row in wanted.get("acceptance", []):
+            if len(row["accepted"]) != 1 or row["field"] in written.get(subject, {}):
+                raise Unreadable(f"{subject}: {row['field']} needs one row with one accepted value")
+            written.setdefault(subject, {})[row["field"]] = (row["needs"], row["accepted"][0])
+    return written
+
+
+def same(value, wanted) -> bool:
+    """Equal and of one type: False is not 0."""
+    return type(value) is type(wanted) and value == wanted
+
+
+def on_site_bundle(folder: Path | None, wanted: dict, sha: str) -> tuple[dict | None, str]:
+    """The S12 bundle written on PC3 for this SHA, or why there is none to read."""
+    if folder is None:
+        return None, "PC3에서 만든 묶음을 주지 않음"
+    found = [path for path in sorted(folder.glob("*.json")) if re.fullmatch(wanted["file"], path.name)]
+    if len(found) != 1:
+        return None, f"폴더의 묶음이 {len(found)}개라 하나로 정할 수 없음"
+    from check_s12_acceptance_shape import ShapeRefused, check
+    try:
+        raw = found[0].read_text(encoding="utf-8")
+        document = json.loads(raw)
+        # The gate GitHub uses: complete items, their own sources, the collector of this tree, a clean checkout of this SHA.
+        check(document, raw, expected_head=sha)
+    except (ShapeRefused, ValueError, AttributeError, KeyError, TypeError) as error:
+        return None, f"묶음을 받을 수 없음: {str(error)[:200]}"
+    if document["provenance"]["executor"].strip().lower() == "github-actions":
+        return None, "GitHub에서 만든 묶음은 PC3를 재지 않음"
+    return document, ""
+
+
 def _newest(runs: list[dict], workflow: str, name: str) -> list[tuple[dict, dict]]:
     """Every execution of a job on this SHA, newest first, whatever its outcome."""
     base = name.split(" (")[0]
@@ -365,7 +417,7 @@ def _log(folder: Path, job: dict) -> str | None:
     return path.read_text(encoding="utf-8", errors="replace") if path.is_file() and _hash(path) == job.get("logSha256") else None
 
 
-def judge(sha: str, folder: Path, policy: dict) -> dict:
+def judge(sha: str, folder: Path, policy: dict, on_site: Path | None = None) -> dict:
     try:
         saved = json.loads((folder / "runs.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -373,11 +425,11 @@ def judge(sha: str, folder: Path, policy: dict) -> dict:
     if saved["sha"] != sha or any(run["sha"] != sha for run in saved["runs"]):
         raise Unreadable("the saved runs belong to another SHA")
     runs = saved["runs"]
-    for entry in policy["runs"]:
-        for wanted in entry.get("reports", []):
-            subject = f"{entry['workflow']} / {wanted['title']}"
-            if {row["field"]: row["needs"] for row in wanted.get("acceptance", [])} != ACCEPTANCE.get(subject, {}):
-                raise Unreadable(f"the acceptance items of {subject} are not the reviewed ones")
+    written = second_line(policy)
+    for subject in {**ACCEPTANCE, **written}:
+        have, need = written.get(subject, {}), ACCEPTANCE.get(subject, {})
+        if have.keys() != need.keys() or any(have[f][0] != need[f][0] or not same(have[f][1], need[f][1]) for f in need):
+            raise Unreadable(f"the acceptance items of {subject} are not the reviewed ones")
     files = {run["id"]: _files(folder, run) for run in runs}
     logs = {job["id"]: _log(folder, job) for run in runs for job in run["jobs"]}
     problems: list[dict] = []
@@ -478,14 +530,14 @@ def judge(sha: str, folder: Path, policy: dict) -> dict:
                 for where, accepted in wanted["pass"].items():
                     value = field(document, where)
                     reports.append({"report": subject, "field": where, "value": value})
-                    if not any(type(value) is type(one) and value == one for one in accepted):
+                    if not any(same(value, one) for one in accepted):
                         differs("report", subject, f"{where}={json.dumps(value, ensure_ascii=False)}", str(value))
             for row in wanted.get("acceptance", []):
                 values = [field(document, row["field"]) for document in documents]
                 acceptance.append({"report": subject, "field": row["field"], "value": values[0] if len(values) == 1 else values or None,
                                    "needs": row["needs"], "reason": row["reason"],
                                    "met": len(values) >= wanted.get("count", 1) and all(
-                                       any(type(value) is type(one) and value == one for one in row["accepted"]) for value in values)})
+                                       same(value, row["accepted"][0]) for value in values)})
         for wanted in entry.get("junit", []):
             subject = f"{entry['workflow']} / {wanted['file']}"
             matches = [path for run in sorted(mine) for artifact, path in files[run]
@@ -513,6 +565,12 @@ def judge(sha: str, folder: Path, policy: dict) -> dict:
                     continue
                 if isinstance(document, dict) and "verdict" in document:
                     differs("unlisted", f"{entry['workflow']} / {path.name}", f"states {document['verdict']} and is not in the policy")
+    if "onSite" in policy:
+        document, absent = on_site_bundle(on_site, policy["onSite"], sha)
+        for row in policy["onSite"]["acceptance"]:
+            value = field(document, row["field"]) if document else None
+            acceptance.append({"report": ON_SITE, "field": row["field"], "value": value if document else absent,
+                               "needs": row["needs"], "reason": row["reason"], "met": document is not None and same(value, row["accepted"][0])})
     for run in chosen_runs.values():
         base = folder / "artifacts" / str(run["id"])
         paths = [path for _name, path in files[run["id"]]]
@@ -715,6 +773,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--sha", default="")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--policy", type=Path, default=POLICY)
+    parser.add_argument("--on-site", type=Path, help="judge: folder with the S12 bundle written on PC3 for this SHA")
     args = parser.parse_args(argv)
     try:
         policy = json.loads(args.policy.read_text(encoding="utf-8"))
@@ -734,7 +793,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "fetch":
             fetch(args.sha, args.out, policy)
             return 0
-        result = judge(args.sha, args.out, policy)
+        result = judge(args.sha, args.out, policy, args.on_site)
     except (Unreadable, OSError, ValueError, KeyError) as error:
         print(f"release verdict could not be read: {type(error).__name__}: {error}", file=sys.stderr)
         return 2

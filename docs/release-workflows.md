@@ -3,3 +3,19 @@
 실물 노드, 복원, 갱신, 전환처럼 오래 걸리는 시험은 `agent/claude/final-release`에 올리거나 직접 시작할 때만 돕니다. `main`에 합친 뒤에는 자동으로 돌지 않으므로, 필요할 때 `gh workflow run <파일> --ref main`으로 직접 시작합니다.
 
 최종 SHA에서 무엇을 어떻게 시작하는지는 `python tools/collect_release_verdict.py starts`가 보여 줍니다.
+
+## 두 줄 판정과 PC3의 S12 묶음
+
+`judge`의 첫 줄은 GitHub에서 잰 것이고, 둘째 줄은 실제 장비나 사람이 확인할 것입니다. S12는 두 줄에
+모두 있습니다. 첫 줄의 S12는 일회용 환경에서 PITR 설정, 목표 시점 복구, 백업 확인, 입력값, 배정 문을
+다루는 도구와 절차가 작동한다는 뜻이며 PC3의 상태를 말하지 않습니다.
+
+둘째 줄은 PC3에서 같은 도구 `tools/collect_s12_acceptance_evidence.py`를 최종 SHA의 깨끗한 작업
+폴더에서 실행해 만든 묶음으로만 확인합니다.
+
+```sh
+python tools/collect_release_verdict.py judge --sha <SHA> --out <fetch 폴더> --on-site <PC3 묶음 폴더>
+```
+
+묶음이 없거나, 여러 개이거나, 다른 SHA이거나, GitHub에서 만들었거나, 형식 검사를 통과하지 못하면
+둘째 줄의 S12 항목은 모두 미확인입니다.

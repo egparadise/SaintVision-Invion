@@ -16,8 +16,10 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import collect_release_verdict as verdict  # noqa: E402
+from core import test_check_s12_acceptance_shape as s12  # noqa: E402
 
 SHA = "a" * 40
+SHIPPED = verdict.ACCEPTANCE
 POLICY = {
     "repository": "example/repo", "artifactsNotRead": [], "limitations": ["synthetic"], "requiredTests": [],
     "runs": [
@@ -44,7 +46,10 @@ def digest(path):
 
 
 @pytest.fixture
-def saved(tmp_path):
+def saved(tmp_path, monkeypatch):
+    # The synthetic policy asks nothing of devices or people; the shipped table has its own test.
+    monkeypatch.setattr(verdict, "ACCEPTANCE", {})
+
     class Saved:
         files = ["tests/a.py", "tests/live.py"]
         folder, runs, policy = tmp_path, [run(1, "suite.yml", "suite"), run(2, "live.yml", "live")], copy.deepcopy(POLICY)
@@ -491,27 +496,31 @@ def test_fetch_binds_every_file_to_the_archive_that_github_names(tmp_path, monke
 
 # ---- two lines
 
+DEVICES, PERSON = "physical devices", "a person"
+#: Measured on GitHub too, where a pass means that the tools and the procedure work.
+S12_IN_BOTH_LINES = ("pitr-configuration-possible", "database-recovery-drill-passed-with-targets", "verified-backup-in-retention",
+                     "operational-inputs-present", "admission-gates-observed-open")
 SECOND_LINE = {
     "ac11-accessibility-e2e.yml / 접근성": {
-        "payload.observations[metric=manualAcceptanceMissingCount].value": "a person", "verdict": "a person"},
+        "payload.observations[metric=manualAcceptanceMissingCount].value": (PERSON, 0), "verdict": (PERSON, "MEASURED_PASS")},
     "ac11-aggregate.yml / AC-11 종합": {
-        "axes[axis=accessibility-e2e].verdict": "a person", "axes[axis=actual-pitr-rpo-rto-retention].verdict": "physical devices",
-        "axes[axis=physical-five-node-ac05-placement-load].verdict": "physical devices",
-        "axes[axis=physical-five-node-failure-recovery].verdict": "physical devices",
-        "axes[axis=long-soak].verdict": "physical devices", "verdict": "physical devices"},
-    "s12-acceptance-evidence.yml / S12 인수 증거": {
-        **{f"items.{name}.status": "physical devices" for name in (
-            "authenticated-browser-acceptance-on-physical-node", "five-node-full-journey", "operational-rpo-rto-measured",
-            "real-pitr-target-time-recovery", "verified-off-site-backup")},
-        **{f"items.{name}.status": "a person" for name in (
+        "axes[axis=accessibility-e2e].verdict": (PERSON, "MEASURED_PASS"),
+        **{f"axes[axis={name}].verdict": (DEVICES, "MEASURED_PASS") for name in (
+            "actual-pitr-rpo-rto-retention", "physical-five-node-ac05-placement-load", "physical-five-node-failure-recovery", "long-soak")},
+        "verdict": (DEVICES, "MEASURED_PASS")},
+    "PC3 / S12 인수 증거": {
+        **{f"items.{name}.status": (DEVICES, "PASS") for name in (
+            *S12_IN_BOTH_LINES, "authenticated-browser-acceptance-on-physical-node", "five-node-full-journey",
+            "operational-rpo-rto-measured", "real-pitr-target-time-recovery", "verified-off-site-backup")},
+        **{f"items.{name}.status": (PERSON, "PASS") for name in (
             "release-manifest-recorded", "user-acceptance-record-ac12", "known-limitations-recorded")},
-        "verdict": "physical devices"},
+        "verdict": (DEVICES, "PASS")},
 }
 
 
 @pytest.fixture
 def two_lines(saved, monkeypatch):
-    monkeypatch.setattr(verdict, "ACCEPTANCE", {"suite.yml / report": {"rows[name=person].count": verdict.PERSON}})
+    monkeypatch.setattr(verdict, "ACCEPTANCE", {"suite.yml / report": {"rows[name=person].count": (verdict.PERSON, 0)}})
     saved.policy["runs"][0]["reports"][0]["acceptance"] = [
         {"field": "rows[name=person].count", "accepted": [0], "needs": verdict.PERSON, "reason": "somebody must look"}]
     return saved
@@ -555,10 +564,17 @@ def test_a_missing_or_foreign_report_meets_neither_line(two_lines):
 
 def test_the_policy_cannot_move_a_measured_value_to_the_second_line(two_lines):
     rows = two_lines.policy["runs"][0]["reports"][0]["acceptance"]
-    for changed in (rows + [{**rows[0], "field": "verdict"}], [], [{**rows[0], "needs": verdict.DEVICES}]):
+    for changed in (rows + [{**rows[0], "field": "verdict"}], [], [{**rows[0], "needs": verdict.DEVICES}], rows * 2,
+                    [{**rows[0], "accepted": [0, 1]}], [{**rows[0], "accepted": [1]}], [{**rows[0], "accepted": [False]}]):
         two_lines.policy["runs"][0]["reports"][0]["acceptance"] = changed
         with pytest.raises(verdict.Unreadable):
             two_lines.judge()
+
+
+def test_the_policy_cannot_drop_a_whole_report_of_the_second_line(two_lines):
+    two_lines.policy["runs"][0]["reports"] = []
+    with pytest.raises(verdict.Unreadable, match="not the reviewed ones"):
+        two_lines.judge()
 
 
 def test_the_second_line_is_the_reviewed_list():
@@ -566,14 +582,67 @@ def test_the_second_line_is_the_reviewed_list():
     assert verdict.ACCEPTANCE_TESTS == {("ac11-accessibility-e2e.yml", "ac11.accessibility::manualAcceptanceMissingCount"): (
         "ac11-accessibility-e2e.yml / 접근성", "payload.observations[metric=manualAcceptanceMissingCount].value")}
     policy = json.loads(verdict.POLICY.read_text(encoding="utf-8"))
+    assert verdict.second_line(policy) == SECOND_LINE
     written = {f"{entry['workflow']} / {report['title']}": report for entry in policy["runs"] for report in entry.get("reports", [])}
-    assert {name: {row["field"]: row["needs"] for row in report["acceptance"]}
-            for name, report in written.items() if report.get("acceptance")} == SECOND_LINE
-    for report in written.values():
+    for report in [*written.values(), policy["onSite"]]:
         assert all(row["reason"].strip() for row in report.get("acceptance", []))
-        assert not {row["field"] for row in report.get("acceptance", [])} & set(report["pass"])
+        assert not {row["field"] for row in report.get("acceptance", [])} & set(report.get("pass", {}))
+    # GitHub has to measure these too: asking PC3 again does not take them out of the first line.
+    first = written["s12-acceptance-evidence.yml / S12 인수 증거"]["pass"]
+    assert {f"items.{name}.status": ["PASS"] for name in (*S12_IN_BOTH_LINES, "contributed-folders-checked", "offer-agreement",
+                                                          "pitr-rehearsal-dry-run-observed", "web-smoke-journeys")} == first
     # The storage failure report is measured on GitHub, so it stays in the first line.
     assert written["s11-storage-failure-hosted.yml / S11 저장소 장애"]["pass"] == {"verdict": ["MEASURED_PASS"]}
+
+
+# ---- the bundle written on PC3
+
+@pytest.fixture
+def on_site(saved, tmp_path_factory, monkeypatch):
+    monkeypatch.setattr(verdict, "ACCEPTANCE", {verdict.ON_SITE: SHIPPED[verdict.ON_SITE]})
+    policy = json.loads(verdict.POLICY.read_text(encoding="utf-8"))["onSite"]
+    saved.policy["onSite"] = policy
+    folder = tmp_path_factory.mktemp("on-site")
+    document = s12.bundle(s12.statuses(**{"pitr-configuration-possible": "PASS", "operational-inputs-present": "FAIL"}))
+    document["provenance"]["executor"] = "site operator"
+
+    def judge(document=document, name="s12-acceptance-site.json", give=True):
+        (folder / name).write_text(json.dumps(document), encoding="utf-8")
+        saved.judge()  # records what is in the folder
+        result = verdict.judge(SHA, saved.folder, saved.policy, folder if give else None)
+        return {row["field"].split(".")[1] if "." in row["field"] else row["field"]: (row["value"], row["met"]) for row in result["acceptance"]}, result
+    return judge, document
+
+
+def test_pc3_items_are_read_from_the_pc3_bundle_only(on_site):
+    judge, _document = on_site
+    rows, result = judge()
+    assert rows["pitr-configuration-possible"] == ("PASS", True) and rows["operational-inputs-present"] == ("FAIL", False)
+    assert result["lines"]["acceptance"] == "FAIL"
+    assert not any(met for _value, met in judge(give=False)[0].values())
+
+
+@pytest.mark.parametrize("change", [
+    lambda d: d["provenance"].update(executor="github-actions"),
+    lambda d: d.update(codeSha="b" * 40),
+    lambda d: d["provenance"].update(commit_sha="b" * 40),
+    lambda d: d["provenance"].update(working_tree_clean_status=False),
+    lambda d: d["provenance"].update(collectorSha256="0" * 64),
+    lambda d: d["items"].pop("five-node-full-journey"),
+    lambda d: d.update(verdict="PASS"),
+])
+def test_a_bundle_that_is_not_from_pc3_for_this_sha_meets_nothing(on_site, change):
+    judge, document = on_site
+    assert any(met for _value, met in judge()[0].values())
+    change(document)
+    rows, result = judge()
+    assert not any(met for _value, met in rows.values()) and result["lines"]["acceptance"] == "FAIL"
+
+
+def test_two_pc3_bundles_are_not_chosen_between(on_site):
+    judge, document = on_site
+    judge()
+    assert not any(met for _value, met in judge(name="s12-acceptance-second.json")[0].values())
 
 
 # ---- how the workflows start
