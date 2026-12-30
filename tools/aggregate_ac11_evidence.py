@@ -33,14 +33,21 @@ except ModuleNotFoundError:  # direct ``python tools/aggregate_ac11_evidence.py`
 
 
 ROOT = Path(__file__).resolve().parents[1]
-ALLOWLIST_REPO_PATH = "docs/vault/30_Development/Evidence/s11-security-allowlist-v0.json"
+HISTORICAL_ALLOWLIST_REPO_PATH = "docs/vault/30_Development/Evidence/s11-security-allowlist-v0.json"
+ALLOWLIST_REPO_PATH = "docs/vault/30_Development/Evidence/s11-security-allowlist-v1.json"
 DEFAULT_ALLOWLIST = (
     ROOT / ALLOWLIST_REPO_PATH
 )
 TARGET_REGISTRY_PATH = "docs/vault/30_Development/Evidence/s11-ac11-target-registry-v0.json"
 TARGET_REGISTRY_BLOB = "d53b11f8b0e32e70911f30c6c73c24d7ed4e104c"
-ALLOWLIST_BLOB = "f55d49e3d95a3e60252297edc79dc9744ab2bbe9"
-ALLOWLIST_CANONICAL_SHA256 = "35e89ed2df22cc237bccfe0a9312d626f21694ff76b4e30290718602826226f5"
+ALLOWLIST_BLOB = "273a1a876880e928a5a9fd3761e1805378fe3ece"
+ALLOWLIST_CANONICAL_SHA256 = "dcea5226c7a3057c93666a3b54b7eacf702121735244c8c5405b7570888ab888"
+# Each source policy pins exactly one Desktop Browser workflow. Keep historical
+# policies independently reproducible when a release includes older receipts.
+REVIEWED_POLICY_DIGESTS = {
+    ALLOWLIST_BLOB: ALLOWLIST_CANONICAL_SHA256,
+    "f55d49e3d95a3e60252297edc79dc9744ab2bbe9": "35e89ed2df22cc237bccfe0a9312d626f21694ff76b4e30290718602826226f5",
+}
 SCAN_ALLOWLIST_REPO_PATH = (
     "docs/vault/30_Development/Evidence/s11-security-dependency-sast-allowlist-v1.json"
 )
@@ -591,9 +598,13 @@ def _accepted_disposition(violation: dict[str, Any], allowlist: dict[str, Any], 
     return None
 
 
-def validate_allowlist(allowlist: Any) -> None:
+def _policy_digest(allowlist: Any) -> str:
     canonical = json.dumps(allowlist, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    if hashlib.sha256(canonical).hexdigest() != ALLOWLIST_CANONICAL_SHA256:
+    return hashlib.sha256(canonical).hexdigest()
+
+
+def validate_allowlist(allowlist: Any) -> None:
+    if _policy_digest(allowlist) not in REVIEWED_POLICY_DIGESTS.values():
         raise ValueError("security allowlist does not match the reviewed content")
     if not isinstance(allowlist, dict) or set(allowlist) != {
         "schemaVersion", "verifiedAt", "definerPolicySignatures", "secVf001", "rlsAcceptedDispositions"
@@ -1853,7 +1864,16 @@ def _security_observations(
     envelope: dict[str, Any], allowlist: dict[str, Any], now: datetime, git: GitReader, source: str
 ) -> Verdict:
     reports = envelope.get("observations")
-    if git.blob(source, ALLOWLIST_REPO_PATH) != ALLOWLIST_BLOB:
+    workflow_blob = git.blob(source, ".github/workflows/desktop-browser.yml")
+    if workflow_blob == "bb5708a803e6e8ceed2252a34fd895ace61fd0fe":
+        policy_path = HISTORICAL_ALLOWLIST_REPO_PATH
+        policy_blob = "f55d49e3d95a3e60252297edc79dc9744ab2bbe9"
+    elif workflow_blob == "e4735bc6f9d36c4e3b1985a543d9c5761e13c550":
+        policy_path = ALLOWLIST_REPO_PATH
+        policy_blob = ALLOWLIST_BLOB
+    else:
+        return Verdict.INVALID_RUN
+    if git.blob(source, policy_path) != policy_blob:
         return Verdict.INVALID_RUN
     # The envelope must name the importer that wrote it, bound to the source tree.  The
     # allowlist's three pins are checked below, but only once all four threat reports exist,
@@ -1880,6 +1900,14 @@ def _security_observations(
         raise ValueError("unregistered security threat ID")
     if set(by_id) != expected:
         return Verdict.NOT_OBSERVED
+    supplied_digest = _policy_digest(allowlist)
+    if supplied_digest not in REVIEWED_POLICY_DIGESTS.values():
+        return Verdict.INVALID_RUN
+    if supplied_digest != REVIEWED_POLICY_DIGESTS[policy_blob]:
+        # Resolve the receipt under the exact policy committed at its source.
+        allowlist = json.loads(git.show(source, policy_path))
+        if _policy_digest(allowlist) != REVIEWED_POLICY_DIGESTS[policy_blob]:
+            return Verdict.INVALID_RUN
     for report in by_id.values():
         for item in _files(report.get("toolFiles")):
             if git.blob(source, item["path"]) != item["blob"]:
@@ -2049,7 +2077,7 @@ def main(argv: list[str] | None = None) -> int:
         manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
         allowlist_bytes = args.allowlist.read_bytes()
         actual_blob = hashlib.sha1(f"blob {len(allowlist_bytes)}\0".encode() + allowlist_bytes).hexdigest()
-        if actual_blob != ALLOWLIST_BLOB:
+        if actual_blob not in REVIEWED_POLICY_DIGESTS:
             raise ValueError("security allowlist file does not match the reviewed Git blob")
         allowlist = json.loads(allowlist_bytes.decode("utf-8"))
         result = aggregate(manifest, RepositoryGit(args.repo), allowlist)
