@@ -5,7 +5,8 @@ import importlib.util
 import json
 import pathlib
 import sys
-from unittest import mock
+
+import pytest
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -102,3 +103,18 @@ def test_main_fails_closed_when_webkit_requested_but_unavailable(tmp_path: pathl
     assert receipt["summary"]["requestedCoverageComplete"] is False
     assert receipt["summary"]["realSafariVerified"] is False
     assert receipt["browserMatrix"]["webkit"]["status"] == "not_installed"
+
+
+@pytest.mark.parametrize(
+    ("runner", "args"),
+    [
+        ("_run_chromium_browser", ("chromium", "unused", None, "unused")),
+        ("_run_webkit_browser", ("unused", None)),
+    ],
+)
+def test_browser_launch_requires_playwright(monkeypatch, runner, args):
+    monkeypatch.setitem(sys.modules, "playwright", None)
+    monkeypatch.delitem(sys.modules, "playwright.sync_api", raising=False)
+    mod = _load_verifier()
+    with pytest.raises(ModuleNotFoundError, match="playwright"):
+        getattr(mod, runner)(*args)

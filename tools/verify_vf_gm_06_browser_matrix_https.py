@@ -64,7 +64,6 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
-from playwright.sync_api import sync_playwright
 import websockets
 
 
@@ -1236,6 +1235,8 @@ def _run_chromium_browser(
         "tlsPinMode": "spki-pin-only (--ignore-certificate-errors-spki-list)",
     }
 
+    from playwright.sync_api import sync_playwright
+
     with sync_playwright() as p:
         browser = p.chromium.launch(
             headless=True,
@@ -1265,6 +1266,8 @@ def _run_webkit_browser(
         "executablePath": exe_path,
         "tlsPinMode": "playwright-context-ignore_https_errors-ephemeral-loopback (WebKit lacks Chromium SPKI flag; unknown-CA rejection verified separately in transportLayer)",
     }
+
+    from playwright.sync_api import sync_playwright
 
     with sync_playwright() as p:
         browser = p.webkit.launch(headless=True)
