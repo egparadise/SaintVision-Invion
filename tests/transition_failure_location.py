@@ -5,6 +5,10 @@ from first_record_wal_diagnostics import WAL_LINE
 from pathlib import Path
 
 
+DB_SAMPLE = re.compile(r"db-sample (python|postgres|subprocess|import) pilot=[0-9]{1,6}")
+DB_STOP = re.compile(r"node2 stage-leaf-rotation-batch db-(before|after) marker=[01]")
+
+
 CHILD_ERRORS = frozenset(("ValueError", "AssertionError", "RuntimeError", "KeyError", "OSError",
                           "TimeoutError", "TimeoutExpired", "CalledProcessError", "FixtureGuardRefusal",
                           "InvalidSignature", "OperationalError", "InsufficientPrivilege", "CheckViolation",
@@ -22,6 +26,8 @@ def child_location(command, path, root):
     kind = "UnknownFailure"
     nested = []
     for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if DB_STOP.fullmatch(line.rstrip()) or DB_SAMPLE.fullmatch(line.rstrip()):
+            print(line.rstrip(), file=sys.stderr)
         if re.fullmatch(r"worker-observer (docker|arguments|floor|response|unknown)", line):
             print(line, file=sys.stderr)
         issuer = re.fullmatch(r"IssuerCoordinate (control|custodian) ([a-z_0-9]+[.]py) ([0-9]{1,6})", line)
@@ -55,6 +61,8 @@ def locations(stream, root):
                        r"TimeoutExpired|PermissionError|AttributeError|TypeError|SyntaxError):")
     for line in stream:
         child = re.fullmatch(r"child-stage (three-transition|three-renew|four-renew|five-renew|add-pc1|add-pc5) ([A-Za-z]+)", line.rstrip())
+        if DB_STOP.fullmatch(line.rstrip()) or DB_SAMPLE.fullmatch(line.rstrip()):
+            print(line.rstrip())
         if re.fullmatch(r"worker-observer (docker|arguments|floor|response|unknown)", line.rstrip()):
             print(line.rstrip())
         if child and child[2] in CHILD_ERRORS:

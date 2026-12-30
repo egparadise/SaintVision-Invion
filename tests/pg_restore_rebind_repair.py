@@ -156,24 +156,6 @@ RELATIONS = """SELECT CASE c.relkind WHEN 'S' THEN 'SEQUENCE ' ELSE 'TABLE ' END
  WHERE n.nspname IN ('inv','public') AND c.relkind IN ('r','p','v','m','f','S')"""
 
 
-def test_a_restore_loses_the_default_temporary_right_and_reports_any_other(archive):
-    held = "SELECT datacl::text FROM pg_database WHERE datname=current_database()"
-    everybody = ("SELECT EXISTS (SELECT FROM pg_database d, aclexplode(coalesce(d.datacl, acldefault('d', d.datdba))) a "
-                 "WHERE d.datname=current_database() AND a.grantee=0 AND a.privilege_type='TEMPORARY')")
-    target = fresh(A)
-    restore(target, archive)
-    assert run(target, everybody) == [(True,)]
-    run(target, f"GRANT TEMPORARY ON DATABASE {name_of(target)} TO {OPERATOR}")
-    before = run(target, held)
-    with pytest.raises(ValueError, match="restored transition profile differs"):
-        call(target, tool.rebind, OPERATOR)
-    assert run(target, held) == before
-    # The person who granted it takes it back; the tool never does.
-    run(target, f"REVOKE TEMPORARY ON DATABASE {name_of(target)} FROM {OPERATOR}")
-    assert call(target, tool.rebind, OPERATOR) == oid(target)
-    assert run(target, everybody) == [(False,)]
-
-
 # The installer refuses a cluster whose verification role an earlier installation still uses, so
 # this historical installation comes before the shared source and leaves no database behind.
 @pytest.fixture
@@ -187,13 +169,14 @@ def own_databases():
 
 @pytest.mark.parametrize("installation", ["current", "before the default privileges"])
 def test_later_migrations_keep_the_installation_restorable(operator_role, monkeypatch, installation, own_databases):
-    # Historical fixture is the exact 0336032f policy, never inferred from the observed DB.
-    source = installed("0074_device_withdrawal")
+    # 0075 is the oldest revision that can be installed on. Its policy is the one released with that
+    # migration (b5ecba28), never inferred from the observed DB.
+    source = installed("0075_long_running_executions")
     with monkeypatch.context() as old:
-        old.setattr(base_audit, "POLICY_PATH", Path(__file__).with_name("definer-policy-0074.json"))
+        old.setattr(base_audit, "POLICY_PATH", Path(__file__).with_name("definer-policy-0075.json"))
         # The release of that revision had no path rule; its policy pins the definitions it had.
         old.setattr(base_audit, "path_is_fixed", lambda config: True)
-        assert run(source, "SELECT version_num FROM alembic_version") == [("0074_device_withdrawal",)]
+        assert run(source, "SELECT version_num FROM alembic_version") == [("0075_long_running_executions",)]
         assert finding(source)["problems"] == []
         dsn = copy_of(dump(source))
         assert finding(dsn)["problems"] == []
@@ -208,7 +191,8 @@ def test_later_migrations_keep_the_installation_restorable(operator_role, monkey
 
     created = {name for (name,) in set(run(dsn, RELATIONS)) - known}
     print(run(dsn, "SELECT version_num FROM alembic_version"), sorted(created))
-    assert {"TABLE inv.execution_sessions", "TABLE inv.renewal_stop_events",
+    assert {"TABLE inv.node_renewal_scopes", "TABLE inv.node_renewal_fences", "TABLE inv.node_renewal_checks",
+            "TABLE inv.renewal_stop_events",
             "SEQUENCE inv.operator_quarantine_clock_us"} <= created
     target = fresh(A)
     if not legacy:
@@ -238,6 +222,46 @@ def test_later_migrations_keep_the_installation_restorable(operator_role, monkey
         restore(again, dump(dsn))
         assert call(again, tool.rebind, OPERATOR) == oid(again)
     assert finding(target)["problems"] == []
+    assert drill._definer_verdict(target, "transition", OPERATOR)["status"] == "matches_reviewed_policy"
+
+
+def test_a_0074_database_is_migrated_before_the_installation(operator_role, monkeypatch, own_databases):
+    """The installer refuses the older schema and leaves nothing; after the upgrade it installs."""
+    dsn = fresh(A, closed=False)
+    upgrade(dsn, "0074_device_withdrawal")
+    with monkeypatch.context() as old:
+        # The exact 0336032f policy.
+        old.setattr(base_audit, "POLICY_PATH", Path(__file__).with_name("definer-policy-0074.json"))
+        old.setattr(base_audit, "path_is_fixed", lambda config: True)
+        assert [f for f in base_audit.audit(dsn) if f["problems"]
+                and f["problems"] != ["temporary_right_granted_to_public"]] == []
+    run(dsn, f"GRANT CREATE ON DATABASE {name_of(dsn)} TO {OPERATOR}")
+    before = catalog(dsn)
+    with pytest.raises(ValueError, match="older than 0075"):
+        call(dsn, install, OPERATOR)
+    assert catalog(dsn) == before
+    upgrade(dsn)
+    call(dsn, install, OPERATOR)
+    assert finding(dsn)["problems"] == []
+    assert drill._definer_verdict(dsn, "transition", OPERATOR)["status"] == "matches_reviewed_policy"
+
+
+def test_a_restore_loses_the_default_temporary_right_and_reports_any_other(archive):
+    held = "SELECT datacl::text FROM pg_database WHERE datname=current_database()"
+    everybody = ("SELECT EXISTS (SELECT FROM pg_database d, aclexplode(coalesce(d.datacl, acldefault('d', d.datdba))) a "
+                 "WHERE d.datname=current_database() AND a.grantee=0 AND a.privilege_type='TEMPORARY')")
+    target = fresh(A)
+    restore(target, archive)
+    assert run(target, everybody) == [(True,)]
+    run(target, f"GRANT TEMPORARY ON DATABASE {name_of(target)} TO {OPERATOR}")
+    before = run(target, held)
+    with pytest.raises(ValueError, match="restored transition profile differs"):
+        call(target, tool.rebind, OPERATOR)
+    assert run(target, held) == before
+    # The person who granted it takes it back; the tool never does.
+    run(target, f"REVOKE TEMPORARY ON DATABASE {name_of(target)} FROM {OPERATOR}")
+    assert call(target, tool.rebind, OPERATOR) == oid(target)
+    assert run(target, everybody) == [(False,)]
 
 
 OWNERS = """SELECT p.proname::text, regexp_replace(pg_get_userbyid(p.proowner),'[0-9]+$','') FROM pg_proc p

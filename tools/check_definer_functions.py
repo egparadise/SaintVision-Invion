@@ -67,11 +67,20 @@ WHERE NOT p.prosecdef AND left(n.nspname,3)<>'pg_' AND n.nspname<>'information_s
 ORDER BY 1
 """
 # Every role except the server's own pg_* groups, which cannot log in; a login that belongs to one
-# of them is reported itself. MEMBER counts every membership, including one without the SET or
-# INHERIT option, because an ADMIN option can add them. A superuser's right is never inherited, so
-# it can only be reached with SET ROLE.
+# of them is reported itself. `reach` follows only memberships that give something: `acts` means the
+# role can become the target with SET ROLE, otherwise it only inherits the target's rights. An ADMIN
+# option counts as SET, because its holder can add that option. A membership without any of the
+# three options gives nothing. A superuser's right is never inherited.
 TEMPORARY_QUERY = """
-WITH db AS (SELECT oid, datdba, coalesce(datacl, pg_catalog.acldefault('d', datdba)) AS acl
+WITH RECURSIVE reach(member, target, acts) AS (
+    SELECT oid, oid, true FROM pg_catalog.pg_roles
+    UNION
+    SELECT r.member, m.roleid, way.acts
+    FROM reach r JOIN pg_catalog.pg_auth_members m ON m.member=r.target
+    CROSS JOIN LATERAL (VALUES (true, m.admin_option OR (r.acts AND m.set_option)),
+                               (false, m.inherit_option)) way(acts, given)
+    WHERE way.given),
+db AS (SELECT oid, datdba, coalesce(datacl, pg_catalog.acldefault('d', datdba)) AS acl
             FROM pg_catalog.pg_database WHERE datname=pg_catalog.current_database()),
 granted AS (SELECT a.grantee FROM db, pg_catalog.aclexplode(db.acl) a WHERE a.privilege_type='TEMPORARY'),
 holders AS (SELECT r.oid, r.rolname, r.rolsuper FROM pg_catalog.pg_roles r, db
@@ -81,7 +90,8 @@ SELECT r.rolname AS role, r.rolsuper AS superuser, r.oid=db.datdba AS owner,
        EXISTS (SELECT FROM holders h WHERE h.oid<>r.oid AND NOT h.rolsuper
                  AND pg_catalog.pg_has_role(r.oid, h.oid, 'USAGE')) AS inherited,
        ARRAY(SELECT h.rolname::text FROM holders h WHERE h.oid<>r.oid
-               AND pg_catalog.pg_has_role(r.oid, h.oid, 'MEMBER') ORDER BY 1) AS through,
+               AND EXISTS (SELECT FROM reach w WHERE w.member=r.oid AND w.target=h.oid
+                             AND (w.acts OR NOT h.rolsuper)) ORDER BY 1) AS through,
        pg_catalog.has_database_privilege(r.oid, db.oid, 'TEMPORARY') AS effective,
        EXISTS (SELECT FROM granted WHERE grantee=0) AS public
 FROM pg_catalog.pg_roles r CROSS JOIN db

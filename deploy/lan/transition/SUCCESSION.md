@@ -306,6 +306,13 @@ that are inherited or reachable through `SET ROLE`. Superusers and the database 
 right by nature and are only listed. Any other holder stops the rebind. The tool never revokes
 such a grant; a DBA has to find out why it exists.
 
+### Oldest schema that can be installed on
+
+The installation needs migration 0075, because the idle proof of a post-overlap publication reads
+`inv.execution_sessions`. On an older schema it refuses and changes nothing; migrate first. An
+installation made on 0074 by an earlier release holds the earlier overlap functions. No command
+replaces them yet, so the profile check and a rebind refuse such a database.
+
 ### Functions that keep a superuser owner
 
 Migration 0079 fixes the name lookup path of every definer function. It does not change who

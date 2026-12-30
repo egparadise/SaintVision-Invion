@@ -257,6 +257,49 @@ def test_the_audit_fails_on_each_way_to_the_temporary_right(changes, login_probl
         assert problems(dsn) == {}
 
 
+@pytest.mark.parametrize(
+    ("first", "second", "reachable"),
+    [
+        ("INHERIT FALSE, SET FALSE", None, False),
+        ("INHERIT FALSE, SET TRUE", "INHERIT FALSE, SET TRUE", True),
+        ("INHERIT TRUE, SET FALSE", "INHERIT TRUE, SET FALSE", True),
+        ("INHERIT TRUE, SET FALSE", "INHERIT FALSE, SET TRUE", False),
+        ("INHERIT FALSE, SET FALSE", "INHERIT TRUE, SET TRUE", False),
+        ("ADMIN TRUE, INHERIT FALSE, SET FALSE", "INHERIT FALSE, SET TRUE", True),
+        ("INHERIT TRUE, SET FALSE", "ADMIN TRUE, INHERIT FALSE, SET FALSE", True),
+        ("INHERIT FALSE, SET FALSE", "ADMIN TRUE, INHERIT TRUE, SET TRUE", False),
+    ],
+)
+def test_only_memberships_that_give_something_count(upgraded, first, second, reachable):
+    """The tool agrees with what the login can really do, also after it uses an ADMIN option."""
+    dsn = upgraded[0]
+    with two_roles(dsn) as (conn, login, holder), two_roles(dsn) as (_, _other, middle):
+        conn.execute(f'GRANT TEMPORARY ON DATABASE "{conn.info.dbname}" TO "{holder}"')
+        if second is None:
+            conn.execute(f'GRANT "{holder}" TO "{login}" WITH {first}')
+        else:
+            conn.execute(f'GRANT "{middle}" TO "{login}" WITH {first}')
+            conn.execute(f'GRANT "{holder}" TO "{middle}" WITH {second}')
+
+        def usable():
+            return any(can_create_temporary(conn, login, role) for role in (None, middle, holder))
+
+        possible = usable()
+        with conn.transaction(force_rollback=True):
+            for role in (middle, holder):
+                try:
+                    with conn.transaction():
+                        conn.execute(f'SET LOCAL SESSION AUTHORIZATION "{login}"')
+                        conn.execute(f'GRANT "{role}" TO "{login}" WITH SET TRUE')
+                        conn.execute("RESET SESSION AUTHORIZATION")
+                # PostgreSQL reports "no possible grantors" when the ADMIN option is out of reach.
+                except (psycopg.errors.InsufficientPrivilege, psycopg.errors.InternalError_):
+                    continue
+            possible = possible or usable()
+        assert possible is reachable
+        assert (f"<temporary right {login}>" in problems(dsn)) is reachable
+
+
 def test_the_default_right_of_everybody_fails_until_it_is_revoked():
     with disposable("head") as dsn, psycopg.connect(dsn, autocommit=True) as conn:
         conn.execute(f'GRANT TEMPORARY ON DATABASE "{conn.info.dbname}" TO PUBLIC')

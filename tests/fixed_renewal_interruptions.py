@@ -56,6 +56,23 @@ def at_boundary(frame, event, case, program):
     return case == "response-lost" and name == "main" and source.startswith("print(json.dumps(result,")
 
 
+def db_location(frame):
+    """Only static source coordinates, never frame data or argument strings."""
+    layer = "python"
+    while frame is not None:
+        filename = frame.f_code.co_filename
+        if filename.endswith("/lan_pilot.py"):
+            return f"{layer} pilot={frame.f_lineno}"
+        if "/psycopg/" in filename:
+            layer = "postgres"
+        elif filename.endswith("/subprocess.py"):
+            layer = "subprocess"
+        elif "importlib" in filename:
+            layer = "import"
+        frame = frame.f_back
+    return f"{layer} pilot=0"
+
+
 def traced(case, marker, program, args):
     def trace(frame, event, value):
         if at_boundary(frame, event, case, program):
@@ -67,7 +84,23 @@ def traced(case, marker, program, args):
         return trace
     sys.argv = [str(program), *args]
     sys.path.insert(0, str(program.parent))
-    sys.settrace(trace)
+    if case in {"db-before", "db-after"}:
+        # No per-line tracing of imports, drivers, signature checks or helpers.
+        # The only kill points for these two cases are lines in this function.
+        path = str(program)
+        def select(frame, event, value):
+            if frame.f_code.co_name == "stage_leaf_rotation_batch" and frame.f_code.co_filename == path:
+                return trace
+            return None
+
+        def sample(signum, frame):
+            os.write(2, f"db-sample {db_location(frame)}\n".encode("ascii"))
+
+        signal.signal(signal.SIGALRM, sample)
+        signal.setitimer(signal.ITIMER_REAL, 15, 15)
+        sys.settrace(select)
+    else:
+        sys.settrace(trace)
     runpy.run_path(str(program), run_name="__main__")
 
 
@@ -100,7 +133,16 @@ def command(program, args, *, case=None, output=None, reject=False, coordinates=
     if coordinates:
         assert case is None and not reject and args[0]=="recover-final-publication"
         argv=[sys.executable,"-B",str(Path(__file__).resolve()),"_locations",*argv[2:]]
-    result = subprocess.run(argv, capture_output=True, stdin=subprocess.DEVNULL, timeout=180)
+    try:
+        result = subprocess.run(argv, capture_output=True, stdin=subprocess.DEVNULL, timeout=180)
+    except subprocess.TimeoutExpired as exc:
+        if case in {"db-before", "db-after"}:
+            from transition_failure_location import DB_SAMPLE
+            print(f"node2 stage-leaf-rotation-batch {case} marker={int(marker.is_file())}", file=sys.stderr)
+            for line in (exc.stderr or b"").decode("ascii", "replace").splitlines()[-12:]:
+                if DB_SAMPLE.fullmatch(line):
+                    print(line, file=sys.stderr)
+        raise
     if args[0]=="recover-final-publication" and result.returncode==1:
         category = "expired-grant" if b"(OverlapGrantExpired)" in result.stderr else "worker-refused"
         with Path("/var/tmp/sv-survivor-checkpoints").open("a",encoding="ascii") as stream:

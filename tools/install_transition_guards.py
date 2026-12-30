@@ -101,6 +101,9 @@ def preflight(conn, owner):
            AND NOT pg_catalog.has_schema_privilege(%s,n.oid,'CREATE')
         FROM pg_catalog.pg_namespace n WHERE nspname='inv'
     """, (owner,)).fetchone() == (True,), "untrusted application namespace")
+    # The idle proof of a post-overlap publication reads this table of migration 0075.
+    require(conn.execute("SELECT pg_catalog.to_regclass('inv.execution_sessions') IS NOT NULL").fetchone() == (True,),
+            "application schema is older than 0075; migrate before the installation")
     for name in TARGETS:
         target = sql.Identifier(*name.split("."))
         # Verify catalog identity before taking a relation lock (including its children).

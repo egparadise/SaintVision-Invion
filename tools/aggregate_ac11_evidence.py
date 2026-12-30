@@ -102,7 +102,7 @@ SCAN_FRESHNESS = timedelta(days=30)
 PIN_RE = re.compile(r"^([A-Za-z0-9_.-]+)(?:\[[^\]]+\])?==([^\s;]+)$")
 
 DEFINER_FILES = [
-    {"path": "tools/check_definer_functions.py", "blob": "6f7bd92718c154e165f89b6fab84815a3c62ebf8"},
+    {"path": "tools/check_definer_functions.py", "blob": "195fb8a80e342670ca0a7057f169ae492ddbabaa"},
     {"path": "tools/definer-policy.json", "blob": "87a356f253784a878fdff4778a59300452635307"},
 ]
 RLS_FILES = [

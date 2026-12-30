@@ -78,7 +78,7 @@ def test_restart_waits_only_for_exact_floor_publication(monkeypatch, observation
 
 
 @pytest.mark.parametrize("boundary", ["before-rename", "after-rename", "unknown", "node-exited"])
-def test_fixed_restart_observes_boundary_without_repeating_actions(monkeypatch, boundary):
+def test_fixed_restart_observes_boundary_without_repeating_actions(monkeypatch, boundary, tmp_path):
     import node_fixed_runtime as runtime
     policy = b'{"version":4}'
     old, new = b"pre-start floor", runtime.expected_floor(policy)
@@ -103,9 +103,9 @@ def test_fixed_restart_observes_boundary_without_repeating_actions(monkeypatch, 
     monkeypatch.setattr(runtime,"journal_floor",floor)
     if boundary in ("unknown","node-exited"):
         with pytest.raises(ValueError):
-            runtime.restart("fixture")
+            runtime.restart(tmp_path)
     else:
-        runtime.restart("fixture")
+        runtime.restart(tmp_path)
     assert not values and actions == [("stop","synthetic"),("start","synthetic")]
 
 
@@ -171,3 +171,28 @@ def test_checked_credential_sets_need_two_matching_observations(monkeypatch,kind
     else:
         assert measure()=={"policy":versions[-1]}
     assert reads==versions
+
+
+def test_restart_after_first_completion_requires_authority(tmp_path, monkeypatch):
+    import node_fixed_runtime as runtime
+    (tmp_path / "first-fixed-finalized.json").touch()
+    monkeypatch.setattr(runtime, "_challenge", None)
+    monkeypatch.setattr(runtime, "inspect_target", lambda root: (
+        {"container": "synthetic"}, {"running": True, "restarting": False}
+    ))
+    monkeypatch.setattr(runtime, "docker_action", lambda *args: pytest.fail("unexpected stop"))
+    with pytest.raises(ValueError, match="fresh CP response"):
+        runtime.restart(tmp_path)
+
+
+def test_only_public_batch_timeout_coordinates_survive(tmp_path, capsys):
+    from transition_failure_location import child_location, locations
+    root = Path(__file__).resolve().parents[1]
+    private = tmp_path / "stderr.txt"
+    lines = ["node2 stage-leaf-rotation-batch db-before marker=0",
+             "db-sample postgres pilot=901"]
+    private.write_text("\n".join(lines + ["db-sample postgres pilot=901 details",
+                                         "db-sample private pilot=10"]), encoding="ascii")
+    child_location("three-renew", private, root)
+    locations(capsys.readouterr().err.splitlines(), root)
+    assert capsys.readouterr().out.splitlines()[:2] == lines

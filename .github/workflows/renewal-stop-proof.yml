@@ -2,7 +2,7 @@ name: Renewal stop proof PG16
 # Fast real PostgreSQL feedback for this branch only.  Core and Backend remain the gate.
 on:
   push:
-    branches: [agent/codex/renewal-stop-0078, agent/codex/overlap-idle-0078]
+    branches: [agent/codex/renewal-stop-0078, agent/codex/overlap-idle-0078, agent/codex/renewal-0078-transition]
 permissions:
   contents: read
 concurrency:
