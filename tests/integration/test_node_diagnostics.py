@@ -4,7 +4,9 @@ No PostgreSQL, Docker or Node binary: the Docker calls are replaced and the daem
 a stand-in object. Every secret below is synthetic and assembled at run time.
 """
 
+import base64
 import importlib.util
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -65,7 +67,7 @@ def test_report_is_masked_bounded_and_never_raises(tmp_path, monkeypatch):
             return "f" * 64
         if args[0] == "inspect":
             return "status=exited exit=137 oom=false started=x finished=y error="
-        return "probe says " + JWT
+        return json.dumps({"stdout": base64.b64encode(b"pw=hunter2").decode(), "stderr": "", "truncated": False})
 
     monkeypatch.setattr(node_diagnostics, "_docker", docker)
     owner = SimpleNamespace(
@@ -75,7 +77,9 @@ def test_report_is_masked_bounded_and_never_raises(tmp_path, monkeypatch):
     text = node_diagnostics.report()
     assert "daemon exit code: 1" in text and "exit=137" in text
     assert "cmd-1.journal 7" in text and "earlier lines omitted" in text
-    assert "192.0.2.9" not in text and "abcdef" not in text and JWT not in text
+    assert "output artifact: bytes {'stdout': 10, 'stderr': 0}" in text
+    assert base64.b64encode(b"pw=hunter2").decode() not in text and "hunter2" not in text
+    assert "192.0.2.9" not in text and "abcdef" not in text
     assert text.count("\nline") <= node_diagnostics.MAX_LINES
     assert len(text.splitlines()) < node_diagnostics.MAX_LINES + 20
     assert ("ps", "-aq", "--no-trunc", "--filter", "label=ai.saintvision.node=node-x") in calls
@@ -122,3 +126,13 @@ def test_conftest_attaches_diagnostics_only_to_a_failed_phase(tmp_path, monkeypa
     _run_hook(hook, "teardown", failed=False)
     assert node_diagnostics.ACTIVE == []
     assert _run_hook(hook, "call", failed=True).sections == []
+
+
+def test_container_log_content_is_never_reported():
+    summary = node_diagnostics._log_summary
+    assert summary("") == "log empty: no output artifact yet"
+    assert summary("docker exit 1: Error response from daemon: x") == "log docker exit 1"
+    assert summary("plain text with a secret") == "log 24 characters, not an output artifact; content withheld"
+    short = base64.b64encode(b"k=1").decode()
+    text = summary(json.dumps({"stdout": short, "stderr": short, "truncated": True}))
+    assert short not in text and "'stdout': 3" in text and "'truncated': True" in text

@@ -4,8 +4,8 @@ The serving Node answers a failed Execute/Observe with HTTP 503 and keeps the ca
 to itself, so a setup error such as NODE-0030 shows nothing about the daemon. When a
 test that started a daemon fails, the integration conftest attaches one bounded,
 masked report section: the daemon's own stderr and exit state, the Docker state of
-the containers labelled for the test's Node, and the names and sizes in its private
-journal directory. Passing tests attach nothing, and no timeout or assertion changes.
+the containers labelled for the test's Node with the size (never the content) of
+their output artifact, and the names and sizes in its private journal directory. Passing tests attach nothing, and no timeout or assertion changes.
 
 Everything leaving the test goes through ``mask``: PEM blocks, JWT-like tokens,
 credential values, long hex and base64 runs (keys, fingerprints, digests) and
@@ -14,7 +14,10 @@ non-loopback IP addresses are replaced before the text reaches the report.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import ipaddress
+import json
 import re
 import subprocess
 from pathlib import Path
@@ -110,10 +113,32 @@ def _containers(node_id: str) -> list[str]:
             container,
         )
         lines.append(f"container {container[:12]}: {state}")
-        tail = _docker("logs", "--tail", "20", container)
-        if tail:
-            lines.extend("  " + line for line in tail.splitlines())
+        lines.append("  " + _log_summary(_docker("logs", container)))
     return lines or ["no container carries this Node's label"]
+
+
+def _log_summary(raw: str) -> str:
+    """Shape of the container log, never its content.
+
+    The supervisor writes the workload's stdout and stderr once, at exit, as base64
+    inside one JSON artifact. Short base64 escapes any pattern mask and decodes back
+    to workload output, so only sizes and flags leave the runner.
+    """
+    if raw.startswith("docker "):
+        return "log " + raw.split(":", 1)[0]
+    if not raw.strip():
+        return "log empty: no output artifact yet"
+    try:
+        artifact = json.loads(raw.strip().splitlines()[-1])
+        sizes = {
+            name: len(base64.b64decode(artifact[name], validate=True))
+            for name in ("stdout", "stderr")
+            if isinstance(artifact.get(name), str)
+        }
+    except (ValueError, binascii.Error, AttributeError):
+        return f"log {len(raw)} characters, not an output artifact; content withheld"
+    flags = {k: artifact[k] for k in ("truncated",) if isinstance(artifact.get(k), bool)}
+    return f"output artifact: bytes {sizes}, flags {flags}, keys {sorted(artifact)}; content withheld"
 
 
 def _journal(state: Path) -> list[str]:
