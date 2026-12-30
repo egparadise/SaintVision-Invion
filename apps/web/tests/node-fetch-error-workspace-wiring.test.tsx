@@ -166,7 +166,6 @@ describe('화면 결함 5대 부류 치유 트랙 (Priority 1: 노드 에러 은
             workspaces={[]}
             nodes={[]}
             onCreateWorkspace={vi.fn()}
-            onSelectWorkspace={vi.fn()}
           />
         );
       });
@@ -200,7 +199,6 @@ describe('화면 결함 5대 부류 치유 트랙 (Priority 1: 노드 에러 은
             workspaces={workspaces}
             nodes={[]}
             onCreateWorkspace={vi.fn()}
-            onSelectWorkspace={vi.fn()}
           />
         );
       });

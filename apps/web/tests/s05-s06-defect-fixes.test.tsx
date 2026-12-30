@@ -310,22 +310,13 @@ describe('S05-FE & S06-FE Product Defect Fixes Regression Suite', () => {
   // ---------------------------------------------------------------------------
   // 5. S06 Defect E: WorkspaceList cards keyboard access & Studio button isolation (F-1, F-8)
   // ---------------------------------------------------------------------------
-  it('[S06-DEF-E] WorkspaceList cards are keyboard-accessible and inner Studio button Enter does not trigger workspace selection', async () => {
-    const handleSelect = vi.fn();
+  it('[S06-DEF-E] WorkspaceList cards are observational and only the real Studio button navigates', async () => {
     const handleOpenStudio = vi.fn();
     const mockWorkspaces: WorkspaceItem[] = [
       {
-        id: 'wsp-01',
-        projectId: 'prj-01',
-        name: 'Alpha Workspace',
-        targetNodeId: null,
-        isolationMode: 'process_sandbox',
-        allowedPaths: [],
-        prohibitedPaths: [],
-        cpuLimitCores: 2,
-        memoryLimitBytes: 1024,
-        status: 'ready',
-        createdAt: '2026-09-28T00:00:00Z',
+        id: 'wsp-01', projectId: 'prj-01', name: 'Alpha Workspace', targetNodeId: null,
+        isolationMode: 'process_sandbox', allowedPaths: [], prohibitedPaths: [],
+        cpuLimitCores: 2, memoryLimitBytes: 1024, status: 'ready', createdAt: '2026-09-28T00:00:00Z',
       },
     ];
 
@@ -334,36 +325,24 @@ describe('S05-FE & S06-FE Product Defect Fixes Regression Suite', () => {
         <WorkspaceList
           workspaces={mockWorkspaces}
           nodes={[]}
-          onSelectWorkspace={handleSelect}
           onCreateWorkspace={vi.fn()}
           onOpenStudio={handleOpenStudio}
         />
       );
     });
 
-    const card = container.querySelector('div[role="button"][tabindex="0"]');
-    expect(card).not.toBeNull();
-    expect(card?.getAttribute('aria-label')).toBe('작업공간 Alpha Workspace 선택');
+    const card = container.querySelector<HTMLDivElement>('[data-testid="workspace-card-wsp-01"]')!;
+    expect(card.getAttribute('role')).toBeNull();
+    expect(card.getAttribute('tabindex')).toBeNull();
+    expect(container.textContent).toContain('실행 권한과 입력은 실행을 요청할 때 서버가 따로 확인합니다');
+    expect(container.textContent).not.toContain('실행 결과 및 증거 보기');
 
-    // Trigger Enter key on card -> selects workspace
-    card?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-    expect(handleSelect).toHaveBeenCalledWith('wsp-01');
 
-    // Trigger Space key on card -> selects workspace
-    card?.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
-    expect(handleSelect).toHaveBeenCalledWith('wsp-01');
-
-    handleSelect.mockClear();
-
-    // Trigger Enter on inner '⚡ Studio에서 열기' button -> must call onOpenStudio, NOT onSelectWorkspace!
-    const studioBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('Studio에서 열기')
-    );
-    expect(studioBtn).toBeDefined();
-
-    studioBtn?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    const studioBtn = Array.from(container.querySelectorAll('button')).find((button) =>
+      button.textContent?.includes('Studio에서 열기')
+    )!;
+    studioBtn.click();
     expect(handleOpenStudio).toHaveBeenCalledWith('wsp-01');
-    expect(handleSelect).not.toHaveBeenCalled();
   });
 
   // ---------------------------------------------------------------------------

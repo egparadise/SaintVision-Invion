@@ -23,7 +23,7 @@ import { RiskBadge } from '@/shared/ui/RiskBadge';
 import { apiClient, getAuthToken, isRouteNotFoundError } from '@/shared/api/client';
 import { cancelKernelRun } from '@/shared/api/kernelMutations';
 import { evaluatePlacement } from '@/features/placement/placementEngine';
-import { computeDiff, computeSha256 } from '@/features/editor/diffEngine';
+import { computeDiff } from '@/features/editor/diffEngine';
 import { downloadAndVerifyArtifact } from '@/shared/api/runArtifactObservation';
 import { LongRunTimeoutField } from './LongRunTimeoutField';
 import { StartBlockReasons } from './StartBlockReasons';
@@ -130,7 +130,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
     });
     return map;
   });
-  const [editorMode, setEditorMode] = useState<'edit' | 'diff' | 'frozen'>('edit');
+  const [editorMode, setEditorMode] = useState<'edit' | 'diff'>('edit');
   const [runObjective, setRunObjective] = useState('SaintVision PACS Core 빌드 및 가속 추론 벤치마크');
   const [longRunTimeout, setLongRunTimeout] = useState('');
   const [timeLimitRunId, setTimeLimitRunId] = useState<string | null>(null);
@@ -801,7 +801,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
       await cancelKernelRun(selectedProjectId, activeRunId);
       setLogs((prev) => [
         ...prev,
-        { timestamp: new Date().toLocaleTimeString(), level: 'WARN', message: `[Cancel] Run '${activeRunId}' cancelled. Outbox holds command until NodeStopReceipt verified.` },
+        { timestamp: new Date().toLocaleTimeString(), level: 'WARN', message: `[Cancel Requested] Run '${activeRunId}' 취소 요청을 접수했습니다. NodeStopReceipt와 자원 회수는 별도로 확인합니다.` },
       ]);
       setReclaimNotice('⚡ 취소 명령이 발행되었습니다. NodeStopReceipt 수신 시까지 Outbox에 보류됩니다.');
       setShowCancelModal(false);
@@ -877,7 +877,9 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
       if (receipt) {
         setSelectedReceipt(receipt);
         setReceiptModalOpen(true);
-        setReclaimNotice('✓ 분산 노드로부터 NodeStopReceipt 수신을 확인하고 Lease 자원을 회수하였습니다. (ADR-040/041)');
+        setReclaimNotice(receipt.resourceReclaimed
+          ? '✓ NodeStopReceipt와 서버의 Lease 자원 회수 완료 상태를 확인했습니다.'
+          : '✓ NodeStopReceipt 수신을 확인했습니다. Lease 자원 회수는 아직 확인되지 않았습니다.');
         setStudioActionNotice({
           type: 'status',
           message: '✓ 분산 노드로부터 NodeStopReceipt 수신을 확인하였습니다.',
@@ -1831,13 +1833,6 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                 >
                   🔍 Myers Diff 변경점 ({activeDiff.additionsCount > 0 || activeDiff.deletionsCount > 0 ? `+${activeDiff.additionsCount} -${activeDiff.deletionsCount}` : 'Clean'})
                 </Button>
-                <Button
-                  variant={editorMode === 'frozen' ? 'primary' : 'secondary'}
-                  size="sm"
-                  onClick={() => setEditorMode('frozen')}
-                >
-                  🔒 ADR-044 Frozen Input 보기
-                </Button>
               </div>
             </div>
 
@@ -1938,28 +1933,6 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                     {l.content}
                   </div>
                 ))}
-              </div>
-            )}
-
-            {editorMode === 'frozen' && (
-              <div
-                style={{
-                  marginBottom: '20px',
-                  padding: '16px',
-                  backgroundColor: 'var(--color-bg-subtle)',
-                  borderRadius: 'var(--radius-md)',
-                  border: '1px solid var(--color-border-subtle)',
-                  fontSize: '0.8125rem',
-                }}
-              >
-                <div style={{ fontWeight: 600, color: 'var(--color-brand-hover)', marginBottom: '6px' }}>
-                  🔒 ADR-044/045 불변 동결 스냅샷 (Frozen Input Snapshot)
-                </div>
-                <div>스냅샷 해시: <code>sha256:{computeSha256(activeFile.content)}</code></div>
-                <div>격리 파일 모드: <code>0600 (-rw-------) 소유자 전용</code></div>
-                <div style={{ color: 'var(--color-text-muted)', marginTop: '4px' }}>
-                  재시도 및 복구 실행 시 1회차의 입력 상태와 동일한 트리가 고정되어 검증 무결성을 보장합니다.
-                </div>
               </div>
             )}
 
@@ -2180,7 +2153,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                 <div style={{ display: 'flex', gap: '12px', marginTop: '6px', fontSize: '0.75rem', color: 'var(--color-text-muted)', flexWrap: 'wrap' }}>
                   <span>🖥️ 바인딩 노드: <strong>{currentRun?.nodeId || selectedNodeId || '(미정)'}</strong> ({boundNode?.hostname || '미확인'})</span>
                   <span>📦 파일: <code>{activeFile.path}</code></span>
-                  <span>🔒 격리: <code>0600 sandbox</code></span>
+                  <span>🔒 격리 세부사항: 미관측</span>
                   {(currentRun?.stateUpdatedAt || artifactData?.stateUpdatedAt) && (
                     <span data-testid="studio-run-state-updated-at" style={{ color: 'var(--color-brand-hover)' }}>
                       실행 상태 갱신: {new Date(currentRun?.stateUpdatedAt || artifactData?.stateUpdatedAt || '').toLocaleString('ko-KR')}
@@ -2740,46 +2713,12 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
             </div>
           </div>
 
-          {/* ADR-044 Recovery & MLOps Conformance Card */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '16px' }}>
-            <div
-              style={{
-                padding: '20px',
-                backgroundColor: 'var(--color-bg-surface)',
-                borderRadius: 'var(--radius-lg)',
-                border: '1px solid var(--color-border-subtle)',
-              }}
-            >
-              <h3 style={{ fontSize: '0.9375rem', fontWeight: 600, marginBottom: '8px' }}>
-                🛡️ 격리 무결성 & 3-Attempt 경계 (ADR-044/045)
-              </h3>
-              <div style={{ fontSize: '0.8125rem', color: 'var(--color-text-secondary)', display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                <div>• 파일 권한: <code>0600 (-rw-------)</code> 디렉터리 외부 격리 검증 완료</div>
-                <div>• 동결 스냅샷: <code>sha256:72f9a95f9eb3...</code> (불변 잠금)</div>
-                <div>• 재시도 상한: 최대 3회 (무한 루프 폭주 방지 가드레일)</div>
-                <div>• 물리 자원 반환: Node 정지 영수증(NodeStopReceipt) 수신 시 원자적 회수</div>
-              </div>
-            </div>
-
-            <div
-              style={{
-                padding: '20px',
-                backgroundColor: 'var(--color-bg-surface)',
-                borderRadius: 'var(--radius-lg)',
-                border: '1px solid var(--color-border-subtle)',
-              }}
-            >
-              <h3 style={{ fontSize: '0.9375rem', fontWeight: 600, marginBottom: '8px' }}>
-                📊 MLOps 모델 계보 및 적합성 결과
-              </h3>
-              <div style={{ fontSize: '0.8125rem', color: 'var(--color-text-secondary)', display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                <div>• 추론 레이턴시: <strong>4.2ms</strong> (배치 슬라이스당)</div>
-                <div>• GPU 메모리 대역폭: <strong>984 GB/s</strong> (PCIe Gen4)</div>
-                <div>• 다중 LLM 적합성 점수: <strong style={{ color: 'var(--color-status-online)' }}>100% (4/4 모델 통과)</strong></div>
-                <div>• 모델 계보 다이제스트: <code>sha256:d8a4f02b...</code></div>
-              </div>
-            </div>
-          </div>
+          <section data-testid="studio-result-details-unobserved" role="status" style={{ padding: '16px 20px', backgroundColor: 'var(--color-bg-surface)', borderRadius: 'var(--radius-lg)', border: '1px solid var(--color-border-subtle)' }}>
+            <h3 style={{ fontSize: '0.9375rem', fontWeight: 600, marginBottom: '8px' }}>격리·동결·모델 성능 관측</h3>
+            <p style={{ fontSize: '0.8125rem', color: 'var(--color-text-secondary)', margin: 0 }}>
+              서버가 파일 권한, 동결 스냅샷, 재시도 상한, 추론 성능, 모델 적합성 점수나 계보 다이제스트를 제공하지 않았습니다. 확인되지 않은 수치와 검증 완료 상태는 표시하지 않습니다.
+            </p>
+          </section>
 
           <div style={{ display: 'flex', justifyContent: 'flex-start', borderTop: '1px solid var(--color-border-subtle)', paddingTop: '16px' }}>
             <Button variant="secondary" onClick={() => setCurrentStep(3)}>

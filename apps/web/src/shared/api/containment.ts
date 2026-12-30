@@ -376,7 +376,10 @@ export const controlPath = (nodeId: string | null) => nodeId === null
 function operationPath(operation: ContainmentOperation, nodeId: string | null): string {
   if (operation === 'kill') return '/v1/operations/kill-switch';
   if (operation === 'clear') return '/v1/operations/kill-switch/clear';
-  return `/v1/nodes/${encodeURIComponent(nodeId ?? '')}/${operation}`;
+  const node = encodeURIComponent(nodeId ?? '');
+  if (operation === 'drain') return `/v1/nodes/${node}/drain`;
+  if (operation === 'resume') return `/v1/nodes/${node}/resume`;
+  return `/v1/nodes/${node}/quarantine`;
 }
 
 /**

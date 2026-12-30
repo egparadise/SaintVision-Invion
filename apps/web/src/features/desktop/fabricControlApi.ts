@@ -1,7 +1,7 @@
 /**
  * SaintVision Canonical Control Plane Fabric & Storage Operations API
  *
- * Exposes the 16 canonical endpoints landed in CX-01:
+ * Exposes the canonical endpoints landed in CX-01:
  * - Storage Contributions & Locations:
  *     GET /v1/storage/contributions
  *     POST /v1/storage/contributions
@@ -14,13 +14,10 @@
  *     POST /v1/pools/{id}/plans
  *     PUT /v1/pools/{id}/members/{node_id}
  *     DELETE /v1/pools/{id}/members/{node_id}
- * - Node Telemetry & Liveness Sweeps:
+ * - Node Detail:
  *     GET /v1/nodes/{node_id}
- *     POST /v1/nodes/{node_id}/heartbeats
- *     POST /v1/nodes/liveness-sweeps
- * - Node Discovery & Candidate Admission:
+ * - Node Discovery:
  *     POST /v1/discovery/announcements
- *     POST /v1/discovery/candidates/{id}/admission
  *     DELETE /v1/discovery/candidates/{id}
  */
 
@@ -29,11 +26,8 @@ import type { ContributionPageResponse, ContributionResponse } from '@/contracts
 import type { ContributionRegistrationResponse } from '@/contracts/contribution-registration-response';
 import type { DataLocationPageResponse, DataLocationResponse } from '@/contracts/data-location-page-response';
 import type { DiscoveryCandidateResponse, DiscoveryCandidatesResponse } from '@/contracts/discovery-candidates-response';
-import type { DiscoveryAdmissionResponse } from '@/contracts/discovery-admission-response';
 import type { DiscoveryAnnouncementResponse } from '@/contracts/discovery-announcement-response';
 import type { DiscoveryDeclineResponse } from '@/contracts/discovery-decline-response';
-import type { HeartbeatAcceptedResponse } from '@/contracts/heartbeat-accepted-response';
-import type { NodeLivenessSweepResponse } from '@/contracts/node-liveness-sweep-response';
 import type { PoolCapacityResponse } from '@/contracts/pool-capacity-response';
 import type { PoolListResponse } from '@/contracts/pool-list-response';
 import type { PlacementPreviewResponse as PlacementPreviewWireResponse } from '@/contracts/placement-preview-response';
@@ -75,13 +69,11 @@ export interface PlacementPreviewResponse {
 export type NodeCapability = NodeCapabilityWire;
 export type NodeDetailResponse = NodeDetailWireResponse;
 
-/** UI state grows as admission actions complete; the wire response stays candidate-only. */
+/** UI state grows when a candidate is declined; the wire response stays candidate-only. */
 export type DiscoveryCandidate = Omit<DiscoveryCandidateResponse, 'state' | 'verified'> & {
-  state: 'pending' | 'candidate' | 'admitted' | 'declined';
+  state: 'pending' | 'candidate' | 'declined';
   verified: boolean;
 };
-
-export type AdmissionResponse = DiscoveryAdmissionResponse;
 
 // -----------------------------------------------------------------------------
 // 1. Storage Contributions & Locations APIs
@@ -238,43 +230,15 @@ export async function removePoolMember(
 }
 
 // -----------------------------------------------------------------------------
-// 3. Node Telemetry, Detail & Liveness APIs
+// 3. Node Detail API
 // -----------------------------------------------------------------------------
 
 export async function getNodeDetail(nodeId: string): Promise<NodeDetailResponse> {
   return apiClient<NodeDetailResponse>(`/v1/nodes/${nodeId}`);
 }
 
-export async function postNodeHeartbeat(
-  nodeId: string,
-  data: {
-    sequence: number;
-    observations?: Array<{ capabilityId: string; usedQuantity: number; unit: string }>;
-  }
-): Promise<HeartbeatAcceptedResponse> {
-  return apiClient<HeartbeatAcceptedResponse>(
-    `/v1/nodes/${nodeId}/heartbeats`,
-    {
-      method: 'POST',
-      body: JSON.stringify({
-        sequence: data.sequence,
-        observations: data.observations || [],
-      }),
-    }
-  );
-}
-
-export async function triggerLivenessSweep(): Promise<NodeLivenessSweepResponse> {
-  return apiClient<NodeLivenessSweepResponse>(
-    '/v1/nodes/liveness-sweeps',
-    {
-      method: 'POST',
-    }
-  );
-}
-
 // -----------------------------------------------------------------------------
-// 4. Discovery Announcements & Candidate Admission APIs
+// 4. Discovery Announcement APIs
 // -----------------------------------------------------------------------------
 
 export async function getDiscoveryCandidates(
@@ -317,17 +281,6 @@ export async function broadcastAnnouncement(
       labels: data.labels || {},
     }),
   });
-}
-
-export async function admitDiscoveryCandidate(
-  announcementId: string
-): Promise<AdmissionResponse> {
-  return apiClient<AdmissionResponse>(
-    `/v1/discovery/candidates/${announcementId}/admission`,
-    {
-      method: 'POST',
-    }
-  );
 }
 
 export async function declineDiscoveryCandidate(

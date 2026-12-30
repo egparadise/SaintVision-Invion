@@ -61,38 +61,21 @@ describe('S11-FE Defect Fixes Verification (DEF-S11-01 ~ DEF-S11-19)', () => {
     expect(btn.style.outline).not.toBe('none');
   });
 
-  // DEF-S11-02: WorkspaceList keyboard navigation and activation
-  it('DEF-S11-02: WorkspaceList cards have role=button, tabIndex=0 and onKeyDown support', async () => {
-    const handleSelect = vi.fn();
+  // DEF-S11-02: Workspace cards no longer pretend to open an unavailable result view
+  it('DEF-S11-02: WorkspaceList cards are non-interactive and only Studio navigation remains actionable', async () => {
     const handleOpenStudio = vi.fn();
     const mockWorkspaces: WorkspaceItem[] = [
       {
-        id: 'wsp-101',
-        name: 'Workspace 101',
-        projectId: 'prj-alpha',
-        status: 'ready',
-        targetNodeId: 'nod-01',
-        isolationMode: 'container_isolated',
-        allowedPaths: ['/data'],
-        prohibitedPaths: ['/etc'],
-        cpuLimitCores: 4,
-        memoryLimitBytes: 8 * 1024 ** 3,
-        createdAt: '2026-09-28T00:00:00Z',
+        id: 'wsp-101', name: 'Workspace 101', projectId: 'prj-alpha', status: 'ready', targetNodeId: 'nod-01',
+        isolationMode: 'container_isolated', allowedPaths: ['/data'], prohibitedPaths: ['/etc'],
+        cpuLimitCores: 4, memoryLimitBytes: 8 * 1024 ** 3, createdAt: '2026-09-28T00:00:00Z',
       },
     ];
     const mockNodes: NodeItem[] = [
       {
-        id: 'nod-01',
-        hostname: 'node1.saintvision.internal',
-        status: 'online',
-        os: 'linux',
-        cpuCores: 16,
-        cpuUsagePercent: 20,
-        memoryTotalBytes: 32 * 1024 ** 3,
-        memoryUsedBytes: 8 * 1024 ** 3,
-        storageTotalBytes: 500 * 1024 ** 3,
-        storageUsedBytes: 100 * 1024 ** 3,
-        gpuCount: 0,
+        id: 'nod-01', hostname: 'node1.saintvision.internal', status: 'online', os: 'linux', cpuCores: 16,
+        cpuUsagePercent: 20, memoryTotalBytes: 32 * 1024 ** 3, memoryUsedBytes: 8 * 1024 ** 3,
+        storageTotalBytes: 500 * 1024 ** 3, storageUsedBytes: 100 * 1024 ** 3, gpuCount: 0,
         heartbeatAt: '2026-09-28T00:00:00Z',
       },
     ];
@@ -102,39 +85,19 @@ describe('S11-FE Defect Fixes Verification (DEF-S11-01 ~ DEF-S11-19)', () => {
         <WorkspaceList
           workspaces={mockWorkspaces}
           nodes={mockNodes}
-          onSelectWorkspace={handleSelect}
           onOpenStudio={handleOpenStudio}
           onCreateWorkspace={vi.fn()}
         />
       );
     });
 
-    const card = container.querySelector('div[role="button"]') as HTMLDivElement;
-    expect(card).not.toBeNull();
-    expect(card.getAttribute('tabindex')).toBe('0');
-    expect(card.getAttribute('aria-label')).toBe('작업공간 Workspace 101 선택');
+    const card = container.querySelector<HTMLDivElement>('[data-testid="workspace-card-wsp-101"]')!;
+    expect(card.getAttribute('role')).toBeNull();
+    expect(card.getAttribute('tabindex')).toBeNull();
 
-    // Trigger Enter key on card
-    act(() => {
-      card.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-    });
-    expect(handleSelect).toHaveBeenCalledWith('wsp-101');
-
-    // Trigger Space key on card
-    act(() => {
-      card.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
-    });
-    expect(handleSelect).toHaveBeenCalledTimes(2);
-
-    // Verify Studio button inside card triggers onOpenStudio and does not trigger onSelectWorkspace
-    const studioBtn = Array.from(card.querySelectorAll('button')).find((b) => b.textContent?.includes('Studio에서 열기')) as HTMLButtonElement;
-    expect(studioBtn).not.toBeNull();
-    act(() => {
-      studioBtn.click();
-    });
+    const studioBtn = Array.from(card.querySelectorAll('button')).find((button) => button.textContent?.includes('Studio에서 열기')) as HTMLButtonElement;
+    studioBtn.click();
     expect(handleOpenStudio).toHaveBeenCalledWith('wsp-101');
-    // handleSelect should NOT be called from inner button
-    expect(handleSelect).toHaveBeenCalledTimes(2);
   });
 
   // DEF-S11-03, 04, 05: useModalA11y focus trap, container wrap, initial focus, and trigger restoration

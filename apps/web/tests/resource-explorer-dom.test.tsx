@@ -73,7 +73,7 @@ describe('ResourceExplorer Async Effect & State Transition (DOM Harness)', () =>
     // Critical boundary: No phantom/sentinel candidate cards and NO admission buttons while pending
     expect(container.textContent).not.toContain('Node-06-EdgeWorker');
     expect(container.textContent).not.toContain('ann_node06_unverified');
-    expect(container.textContent).not.toContain('승인 & 토큰 발급');
+    expect(container.textContent).not.toContain('거부 (DELETE');
     expect(container.textContent).not.toContain('거부 (DELETE');
 
     // Clean up deferred
@@ -82,7 +82,7 @@ describe('ResourceExplorer Async Effect & State Transition (DOM Harness)', () =>
     });
   });
 
-  it('proves success-with-data transition: renders discovered candidates and admission controls (catches setCandidates([]) mutation)', async () => {
+  it('proves success-with-data transition: renders discovered candidates and the decline control (catches setCandidates([]) mutation)', async () => {
     const pending = deferred<any>();
     vi.spyOn(fabricApi, 'getDiscoveryCandidates').mockReturnValue(pending.promise);
 
@@ -119,7 +119,7 @@ describe('ResourceExplorer Async Effect & State Transition (DOM Harness)', () =>
     expect(container.textContent).toContain('192.168.1.199');
     expect(container.textContent).toContain('ann_live_99');
     // Operational buttons MUST be rendered for live candidate
-    expect(container.textContent).toContain('승인 & 토큰 발급');
+    expect(container.textContent).toContain('거부 (DELETE');
     expect(container.textContent).toContain('거부 (DELETE /candidates/ann_live_99)');
   });
 
@@ -138,7 +138,7 @@ describe('ResourceExplorer Async Effect & State Transition (DOM Harness)', () =>
     expect(container.querySelector('[data-testid="discovery-loading"]')).toBeNull();
     expect(container.querySelector('[data-testid="discovery-empty-state"]')).not.toBeNull();
     expect(container.textContent).toContain('승인 대기 중인 디스커버리 후보가 없습니다');
-    expect(container.textContent).not.toContain('승인 & 토큰 발급');
+    expect(container.textContent).not.toContain('거부 (DELETE');
   });
 
   it('proves error transition: renders discovery-error-banner and suppresses all candidate cards and admission buttons', async () => {
@@ -160,7 +160,7 @@ describe('ResourceExplorer Async Effect & State Transition (DOM Harness)', () =>
     expect(container.textContent).toContain('503 Service Unavailable: Discovery registry down');
     expect(container.querySelector('[data-testid="discovery-retry-btn"]')).not.toBeNull();
     // Negative controls: no candidates, no buttons
-    expect(container.textContent).not.toContain('승인 & 토큰 발급');
+    expect(container.textContent).not.toContain('거부 (DELETE');
     expect(container.textContent).not.toContain('Node-06-EdgeWorker');
   });
 
@@ -222,7 +222,7 @@ describe('ResourceExplorer Async Effect & State Transition (DOM Harness)', () =>
 
     // Verify row and operational buttons exist
     expect(container.textContent).toContain('Node-01-Candidate');
-    expect(container.textContent).toContain('승인 & 토큰 발급');
+    expect(container.textContent).toContain('거부 (DELETE');
     expect(container.querySelector('[data-testid="discovery-empty-state"]')).toBeNull();
 
     // Trigger 2nd query via refresh button
@@ -239,7 +239,7 @@ describe('ResourceExplorer Async Effect & State Transition (DOM Harness)', () =>
 
     // Verify previous candidate and operational buttons are GONE, and empty state is displayed
     expect(container.textContent).not.toContain('Node-01-Candidate');
-    expect(container.textContent).not.toContain('승인 & 토큰 발급');
+    expect(container.textContent).not.toContain('거부 (DELETE');
     expect(container.querySelector('[data-testid="discovery-empty-state"]')).not.toBeNull();
     expect(container.textContent).toContain('승인 대기 중인 디스커버리 후보가 없습니다');
   });
@@ -276,7 +276,7 @@ describe('ResourceExplorer Async Effect & State Transition (DOM Harness)', () =>
 
     // Verify candidate is visible
     expect(container.textContent).toContain('Node-02-Candidate');
-    expect(container.textContent).toContain('승인 & 토큰 발급');
+    expect(container.textContent).toContain('거부 (DELETE');
 
     // Trigger re-query
     const refreshBtn = container.querySelector<HTMLButtonElement>('[data-testid="discovery-refresh-btn"]');
@@ -297,7 +297,7 @@ describe('ResourceExplorer Async Effect & State Transition (DOM Harness)', () =>
 
     // Previous candidate and admission buttons MUST BE CLEARED
     expect(container.textContent).not.toContain('Node-02-Candidate');
-    expect(container.textContent).not.toContain('승인 & 토큰 발급');
+    expect(container.textContent).not.toContain('거부 (DELETE');
     expect(container.textContent).not.toContain('거부 (DELETE');
 
     // Critical: While retrying after error, stale candidates must NOT flash during loading
@@ -310,7 +310,7 @@ describe('ResourceExplorer Async Effect & State Transition (DOM Harness)', () =>
     });
     // Stale candidate MUST NOT be visible during retry loading
     expect(container.textContent).not.toContain('Node-02-Candidate');
-    expect(container.textContent).not.toContain('승인 & 토큰 발급');
+    expect(container.textContent).not.toContain('거부 (DELETE');
   });
 
   it('proves error state suppresses operational buttons even when candidate data is supplied (fails if candidatesState !== "error" guard removed)', async () => {
@@ -346,7 +346,7 @@ describe('ResourceExplorer Async Effect & State Transition (DOM Harness)', () =>
     expect(container.textContent).toContain('503 Service Unavailable');
 
     // Candidate card and operational buttons MUST BE SUPPRESSED by error guard
-    expect(container.textContent).not.toContain('승인 & 토큰 발급');
+    expect(container.textContent).not.toContain('거부 (DELETE');
     expect(container.textContent).not.toContain('거부 (DELETE');
     expect(container.textContent).not.toContain('Node-03-GhostCandidate');
   });
@@ -679,8 +679,6 @@ describe('VF-GM-02: My Computer / Resource Explorer Fabric & Topology Harness', 
   });
 
   it('uses authenticated heartbeat observations without browser heartbeat or sweep writes', async () => {
-    const sweep = vi.spyOn(fabricApi, 'triggerLivenessSweep');
-    const heartbeat = vi.spyOn(fabricApi, 'postNodeHeartbeat');
     await act(async () => {
       root.render(<ResourceExplorer nodes={cluster5Nodes} initialTab="overview" />);
     });
@@ -688,8 +686,8 @@ describe('VF-GM-02: My Computer / Resource Explorer Fabric & Topology Harness', 
     expect(container.querySelector('[data-testid="send-heartbeat-btn"]')).toBeNull();
     expect(container.querySelector('[data-testid="authenticated-heartbeat-readonly"]')?.textContent)
       .toContain('인증서로 확인된 하트비트만 사용합니다');
-    expect(sweep).not.toHaveBeenCalled();
-    expect(heartbeat).not.toHaveBeenCalled();
+    expect(fabricApi).not.toHaveProperty('triggerLivenessSweep');
+    expect(fabricApi).not.toHaveProperty('postNodeHeartbeat');
   });
 
   it('proves Defect Pattern 3 guard: node detail error suppresses hardware capabilities and allows retry', async () => {
@@ -748,64 +746,19 @@ describe('VF-GM-02: My Computer / Resource Explorer Fabric & Topology Harness', 
     expect(container.textContent).toContain('AMD');
   });
 
-  describe('Discovery Tenant Boundary Enforcement & Zero-Call Invariant', () => {
-    it('suppresses discovery announcement (0 network calls) and disables broadcast button when tenantId is missing', async () => {
-      const broadcastSpy = vi.spyOn(fabricApi, 'broadcastAnnouncement').mockResolvedValue({
-        state: 'announced',
-        announcementId: 'ann_dummy_01',
-      } as any);
-
-      // Render with NO tenantId
-      await act(async () => {
-        root.render(<ResourceExplorer nodes={sampleNodes} initialTab="discovery" />);
-      });
-
-      // 1. Honest notice MUST be rendered
-      const notice = container.querySelector('[data-testid="discovery-tenant-required-notice"]');
-      expect(notice).not.toBeNull();
-      expect(notice?.textContent).toContain('인증된 세션 테넌트 식별자(tenantId)가 없어');
-
-      // 2. Broadcast button MUST be disabled
-      const broadcastBtn = container.querySelector<HTMLButtonElement>('[data-testid="broadcast-announcement-btn"]');
-      expect(broadcastBtn).not.toBeNull();
-      expect(broadcastBtn?.disabled).toBe(true);
-
-      // 3. Attempting to click disabled button MUST produce exactly 0 network calls
-      await act(async () => {
-        broadcastBtn!.click();
-        await Promise.resolve();
-      });
-
+  describe('Discovery hardware announcement removal', () => {
+    it('never exposes browser-generated announcements or calls the API with or without tenantId', async () => {
+      const broadcastSpy = vi.spyOn(fabricApi, 'broadcastAnnouncement');
+      for (const tenant of [undefined, 'ten_authenticated_corp']) {
+        await act(async () => {
+          root.render(<ResourceExplorer nodes={sampleNodes} initialTab="discovery" tenantId={tenant} />);
+        });
+        expect(container.querySelector('[data-testid="discovery-tenant-required-notice"]')).toBeNull();
+        expect(container.querySelector('[data-testid="broadcast-announcement-btn"]')).toBeNull();
+        expect(container.textContent).not.toContain('Node-07-Candidate');
+        expect(container.textContent).not.toContain('미등록 머신 안내 방송 전송');
+      }
       expect(broadcastSpy).toHaveBeenCalledTimes(0);
-    });
-
-    it('enables broadcast button and passes authenticated tenantId in announcement when provided', async () => {
-      const broadcastSpy = vi.spyOn(fabricApi, 'broadcastAnnouncement').mockResolvedValue({
-        state: 'announced',
-        announcementId: 'ann_live_123',
-      } as any);
-
-      // Render with authenticated tenantId
-      await act(async () => {
-        root.render(<ResourceExplorer nodes={sampleNodes} initialTab="discovery" tenantId="ten_authenticated_corp" />);
-      });
-
-      // 1. Notice MUST NOT be rendered
-      expect(container.querySelector('[data-testid="discovery-tenant-required-notice"]')).toBeNull();
-
-      // 2. Broadcast button MUST be enabled
-      const broadcastBtn = container.querySelector<HTMLButtonElement>('[data-testid="broadcast-announcement-btn"]');
-      expect(broadcastBtn).not.toBeNull();
-      expect(broadcastBtn?.disabled).toBe(false);
-
-      // 3. Clicking button calls broadcastAnnouncement with the exact authenticated tenantId
-      await act(async () => {
-        broadcastBtn!.click();
-        await Promise.resolve();
-      });
-
-      expect(broadcastSpy).toHaveBeenCalledTimes(1);
-      expect(broadcastSpy).toHaveBeenCalledWith(expect.any(Object), 'ten_authenticated_corp');
     });
 
     it('proves planRunId defaults to empty string and gates create-plan-btn', async () => {
@@ -982,7 +935,7 @@ describe('VF-GM-02: My Computer / Resource Explorer Fabric & Topology Harness', 
       // 2. Negative controls: Error banner, tenant missing warning, and admission buttons MUST NOT exist
       expect(container.querySelector('[data-testid="discovery-error-banner"]')).toBeNull();
       expect(container.querySelector('[data-testid="discovery-tenant-required-notice"]')).toBeNull();
-      expect(container.textContent).not.toContain('승인 & 토큰 발급');
+      expect(container.textContent).not.toContain('거부 (DELETE');
     });
 
     it('State 2 (Query Failure): renders discovery-error-banner with role="alert" and retry button, suppressing empty-state and candidate cards', async () => {
@@ -1017,40 +970,20 @@ describe('VF-GM-02: My Computer / Resource Explorer Fabric & Topology Harness', 
       // 3. Negative controls: discovery-empty-state and candidate rows MUST NOT exist
       expect(container.querySelector('[data-testid="discovery-empty-state"]')).toBeNull();
       expect(container.textContent).not.toContain('saint operator issue-grant');
-      expect(container.textContent).not.toContain('승인 & 토큰 발급');
+      expect(container.textContent).not.toContain('거부 (DELETE');
     });
 
-    it('State 3 (Session Tenant Missing): renders discovery-tenant-required-notice, disables broadcast button, and enforces 0 network calls', async () => {
+    it('State 3 (Session Tenant Missing): still exposes no announcement controls or network mutation', async () => {
       const broadcastSpy = vi.spyOn(fabricApi, 'broadcastAnnouncement');
 
       await act(async () => {
-        root.render(
-          <ResourceExplorer
-            nodes={sampleNodes}
-            initialTab="discovery"
-            // tenantId is omitted
-          />
-        );
+        root.render(<ResourceExplorer nodes={sampleNodes} initialTab="discovery" />);
       });
 
-      // 1. Tenant required barrier notice MUST appear
-      const tenantNotice = container.querySelector('[data-testid="discovery-tenant-required-notice"]');
-      expect(tenantNotice).not.toBeNull();
-      expect(tenantNotice?.textContent).toContain('인증된 세션 테넌트 식별자(tenantId)가 없어');
-      expect(tenantNotice?.textContent).toContain('위조 테넌트 합성 및 후보 한도 소진 방지');
-      expect(tenantNotice?.textContent).toContain('[사용자 조치 필요]');
-
-      // 2. Broadcast button MUST be disabled
-      const broadcastBtn = container.querySelector<HTMLButtonElement>('[data-testid="broadcast-announcement-btn"]');
-      expect(broadcastBtn).not.toBeNull();
-      expect(broadcastBtn?.disabled).toBe(true);
-
-      // 3. Attempting to click disabled button MUST produce exactly 0 network calls (zero-call guard)
-      await act(async () => {
-        broadcastBtn!.click();
-        await Promise.resolve();
-      });
-
+      expect(container.querySelector('[data-testid="discovery-tenant-required-notice"]')).toBeNull();
+      expect(container.querySelector('[data-testid="broadcast-announcement-btn"]')).toBeNull();
+      expect(container.querySelector('[data-testid="discovery-tab-top-refresh-btn"]')).not.toBeNull();
+      expect(container.textContent).not.toContain('Node-07-Candidate');
       expect(broadcastSpy).toHaveBeenCalledTimes(0);
     });
 
@@ -1099,14 +1032,8 @@ describe('VF-GM-02: My Computer / Resource Explorer Fabric & Topology Harness', 
       expect(container.querySelector('[data-testid="discovery-empty-state"]')).toBeNull();
     });
 
-    it('proves canonical contract fixture binding: renders exact wire candidate and admission controls with state="candidate"', async () => {
+    it('proves canonical contract fixture binding: renders exact wire candidate with the only control the server offers, for state="candidate"', async () => {
       vi.spyOn(fabricApi, 'getDiscoveryCandidates').mockResolvedValue(discoveryCandidatesFixture);
-      const admitSpy = vi.spyOn(fabricApi, 'admitDiscoveryCandidate').mockResolvedValue({
-        announcementId: 'ann_contract_fixture_01',
-        bootstrapToken: 'btk_canonical_fixture_token_abc123',
-        expiresAt: '2026-09-22T10:00:00Z',
-        next: 'bootstrap_and_enroll',
-      });
 
       await act(async () => {
         root.render(
@@ -1125,23 +1052,10 @@ describe('VF-GM-02: My Computer / Resource Explorer Fabric & Topology Harness', 
       expect(container.textContent).toContain('CANDIDATE');
       expect(container.textContent).toContain('linux · 8C · 32 GB · 1 GPU');
 
-      // 2. Candidate state admission button MUST be present
-      const admitBtn = container.querySelector<HTMLButtonElement>('[data-testid="admit-candidate-btn"]');
-      const declineBtn = container.querySelector<HTMLButtonElement>('[data-testid="decline-candidate-btn"]');
-      expect(admitBtn).not.toBeNull();
-      expect(declineBtn).not.toBeNull();
-      expect(admitBtn?.textContent).toContain('승인 & 토큰 발급');
-
-      // 3. Click admit and verify admission result modal appears
-      await act(async () => {
-        admitBtn!.click();
-      });
-
-      expect(admitSpy).toHaveBeenCalledWith('ann_contract_fixture_01');
-      const modal = container.querySelector('[data-testid="admission-result-modal"]');
-      expect(modal).not.toBeNull();
-      expect(modal?.textContent).toContain('일회용 부트스트랩 토큰 발급 완료');
-      expect(modal?.textContent).toContain('btk_canonical_fixture_token_abc123');
+      // 2. Declining is offered; admission has no server route, so no button claims it.
+      expect(container.querySelector('[data-testid="decline-candidate-btn"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="admit-candidate-btn"]')).toBeNull();
+      expect(fabricApi).not.toHaveProperty('admitDiscoveryCandidate');
     });
 
     it('F3: preserves identical Idempotency-Key on retry of storage contribution submission when advancing fake timers', async () => {

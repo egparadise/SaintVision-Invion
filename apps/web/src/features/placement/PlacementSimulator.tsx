@@ -80,7 +80,6 @@ export const PlacementSimulator: React.FC<PlacementSimulatorProps> = ({
   const [requiresGpu, setRequiresGpu] = useState<boolean>(false);
   const [preferredOs, setPreferredOs] = useState<'windows' | 'linux' | undefined>(undefined);
   const [localityNodeId, setLocalityNodeId] = useState<string>(() => nodes?.[0]?.id || '');
-  const [fencedNodeIds, setFencedNodeIds] = useState<Set<string>>(new Set());
 
   // Real backend pool list state
   const [pools, setPools] = useState<PoolItem[]>(initialPools || []);
@@ -187,18 +186,6 @@ export const PlacementSimulator: React.FC<PlacementSimulatorProps> = ({
     }
   }, [selectedPoolId]);
 
-  const handleToggleFence = (nodeId: string) => {
-    setFencedNodeIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(nodeId)) {
-        next.delete(nodeId);
-      } else {
-        next.add(nodeId);
-      }
-      return next;
-    });
-  };
-
   const requirement: PlacementRequirement = useMemo(
     () => ({
       requiredCores,
@@ -211,8 +198,8 @@ export const PlacementSimulator: React.FC<PlacementSimulatorProps> = ({
   );
 
   const localExplainResult = useMemo(
-    () => evaluatePlacement(nodes, requirement, fencedNodeIds),
-    [nodes, requirement, fencedNodeIds]
+    () => evaluatePlacement(nodes, requirement),
+    [nodes, requirement]
   );
 
   const loadPlacementPreview = () => {
@@ -274,7 +261,7 @@ export const PlacementSimulator: React.FC<PlacementSimulatorProps> = ({
           </span>
         </div>
         <p style={{ fontSize: '0.875rem', color: 'var(--color-text-muted)', marginTop: '4px' }}>
-          5개 분산 노드 대상 Hard Filter 검사 및 다기준 가중치 산정에 따른 결정론적 자원 스케줄링 (AC-05)
+          관측된 노드 대상 Hard Filter 검사 및 다기준 가중치 산정에 따른 결정론적 자원 스케줄링 (AC-05)
         </p>
       </div>
 
@@ -607,9 +594,7 @@ export const PlacementSimulator: React.FC<PlacementSimulatorProps> = ({
       {/* Resource Topology Graph */}
       <ResourceTopologyGraph
         nodes={nodes}
-        fencedNodeIds={fencedNodeIds}
         selectedNodeId={explainResult.selectedNodeId}
-        onToggleFence={handleToggleFence}
       />
 
       {/* Placement Explain View */}

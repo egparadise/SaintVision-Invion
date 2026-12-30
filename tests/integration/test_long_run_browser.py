@@ -76,6 +76,7 @@ def test_actual_browser_long_run_status_gate_timeout_and_reconnect(long, tmp_pat
         expect(page.get_by_test_id('long-run-stop-notice')).to_contain_text('사용자가 작업을 취소했습니다')
         expect(page.get_by_test_id('long-run-connection')).to_have_text('종료됨')
 
+        own(a, 'UPDATE inv.nodes SET heartbeat_at=clock_timestamp()')
         b = second_run(a)
         running(b)
         page.evaluate('(input) => window.mountLongRunTest(input)', {
@@ -90,6 +91,8 @@ def test_actual_browser_long_run_status_gate_timeout_and_reconnect(long, tmp_pat
         expect(page.get_by_test_id('long-run-stop-notice')).to_contain_text('실패 이유: 시간 제한')
 
         # A server without long runs: the maximum is announced before the start and named at the end.
+        # The test has no agent, so it sends the heartbeats a live machine would have sent by now.
+        own(a, 'UPDATE inv.nodes SET heartbeat_at=clock_timestamp()')
         c = second_run(a, 3)
         c.leases = a.e.leases.reserve(
             a.e.tenant, a.e.project, c.run['runId'], [Allocation(a.e.resource, 1), Allocation(a.memory, 1)],
@@ -113,6 +116,7 @@ def test_actual_browser_long_run_status_gate_timeout_and_reconnect(long, tmp_pat
         expect(page.get_by_test_id('run-time-limit-notice')).to_contain_text('실패 이유: 시간 제한')
         expect(page.get_by_test_id('long-run-status-panel')).to_have_count(0)
 
+        own(a, 'UPDATE inv.nodes SET heartbeat_at=clock_timestamp()')
         d = second_run(a, 4)
         running(d)
         page.evaluate('(input) => window.mountLongRunTest(input)', {

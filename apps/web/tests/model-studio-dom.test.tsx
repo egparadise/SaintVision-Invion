@@ -247,9 +247,9 @@ describe('VF-GM-04: Model Studio DOM Harness & ADR-041 Guarantees', () => {
   });
 
   // ---------------------------------------------------------------------------
-  // 4. Locality & Capability Aware Execution Planner (ADR-041 & ADR-028)
+  // 4. No client-only execution score or feasibility verdict
   // ---------------------------------------------------------------------------
-  it('[VF-GM-04-ADR041-LAN-WARNING] displays ADR-041 LAN constraint warning when tensor_pipeline_parallel is selected across multi-node (Catches Mutation 1)', async () => {
+  it('does not synthesize node assignment, locality scores, or placement feasibility', async () => {
     await act(async () => {
       root.render(
         <ModelStudioView
@@ -260,97 +260,14 @@ describe('VF-GM-04: Model Studio DOM Harness & ADR-041 Guarantees', () => {
       );
     });
 
-    // Select Node-02 as well (so 2 nodes are selected)
-    const node2Checkbox = container.querySelector<HTMLInputElement>('[data-testid="node-select-nod_01JABCDEF02"]');
-    expect(node2Checkbox).not.toBeNull();
-    await act(async () => {
-      node2Checkbox!.click();
-    });
-
-    // Switch mode to tensor_pipeline_parallel
-    const modeSelect = container.querySelector<HTMLSelectElement>('[data-testid="execution-mode-select"]');
-    expect(modeSelect).not.toBeNull();
-    await act(async () => {
-      modeSelect!.value = 'tensor_pipeline_parallel';
-      modeSelect!.dispatchEvent(new Event('change', { bubbles: true }));
-    });
-
-    // Warning banner MUST appear with role="alert"
-    const lanWarning = container.querySelector('[data-testid="tensor-parallel-lan-warning"]');
-    expect(lanWarning).not.toBeNull();
-    expect(lanWarning?.getAttribute('role')).toBe('alert');
-    expect(lanWarning?.textContent).toContain('네트워크 제약 경고 (ADR-041)');
-    expect(lanWarning?.textContent).toContain('1Gbps 이더넷 환경에서 교차 노드 텐서 병렬 처리는 심각한 통신 대기시간');
-  });
-
-  it('[VF-GM-04-ADR041-OBSERVATION-GUARD] strictly prevents observation-only Node-04 from being assigned execution (Catches Mutation 2)', async () => {
-    await act(async () => {
-      root.render(
-        <ModelStudioView
-          projectId="prj_01"
-          initialModel={sampleModel}
-          clusterNodes={clusterNodesFixture}
-        />
-      );
-    });
-
-    const node4Row = container.querySelector('[data-testid="node-row-nod_01JABCDEF04"]');
-    expect(node4Row).not.toBeNull();
-
-    // Checkbox MUST be disabled
-    const checkbox = node4Row?.querySelector<HTMLInputElement>('[data-testid="node-select-nod_01JABCDEF04"]');
-    expect(checkbox?.disabled).toBe(true);
-
-    // Ineligible badge MUST be visible with role="alert"
-    const badge = node4Row?.querySelector('[data-testid="node-ineligible-badge"]');
-    expect(badge).not.toBeNull();
-    expect(badge?.getAttribute('role')).toBe('alert');
-    expect(badge?.textContent).toContain('관측 전용 노드 (연산 할당 불가)');
-  });
-
-  it('[VF-GM-04-FEASIBILITY-REJECTION] rejects placement with role="alert" when allocated VRAM is insufficient (Catches Mutation 3)', async () => {
-    // Only Node-02 (has 4GB available VRAM), model requires 12 GB
-    const clusterWithLowVram: NodeItem[] = [
-      clusterNodesFixture[1], // Node-02: 4GB available
-    ];
-
-    await act(async () => {
-      root.render(
-        <ModelStudioView
-          projectId="prj_01"
-          initialModel={sampleModel}
-          clusterNodes={clusterWithLowVram}
-        />
-      );
-    });
-
-    // Feasibility status MUST be infeasible
-    const infeasibleBadge = container.querySelector('[data-testid="plan-infeasible-badge"]');
-    expect(infeasibleBadge).not.toBeNull();
-    expect(infeasibleBadge?.getAttribute('role')).toBe('alert');
-
-    const alertBox = container.querySelector('[data-testid="plan-infeasible-alert"]');
-    expect(alertBox).not.toBeNull();
-    expect(alertBox?.getAttribute('role')).toBe('alert');
-    expect(alertBox?.textContent).toContain('가용 VRAM 부족');
-  });
-
-  it('[VF-GM-04-FEASIBILITY-SUCCESS] renders feasible badge when allocated VRAM is sufficient', async () => {
-    // Node-01 has 16GB available VRAM, model requires 12 GB
-    await act(async () => {
-      root.render(
-        <ModelStudioView
-          projectId="prj_01"
-          initialModel={sampleModel}
-          clusterNodes={clusterNodesFixture}
-        />
-      );
-    });
-
-    const feasibleBadge = container.querySelector('[data-testid="plan-feasible-badge"]');
-    expect(feasibleBadge).not.toBeNull();
-    expect(feasibleBadge?.textContent).toContain('배치 가능 (Feasible)');
-    expect(container.querySelector('[data-testid="plan-infeasible-alert"]')).toBeNull();
+    expect(container.querySelector('[data-testid="execution-planner-section"]')).toBeNull();
+    expect(container.querySelector('[data-testid="execution-mode-select"]')).toBeNull();
+    expect(container.querySelector('[data-testid="node-assignment-table"]')).toBeNull();
+    expect(container.querySelector('[data-testid="plan-feasible-badge"]')).toBeNull();
+    expect(container.querySelector('[data-testid="plan-infeasible-badge"]')).toBeNull();
+    expect(container.textContent).not.toContain('95점');
+    expect(container.textContent).not.toContain('60점');
+    expect(container.textContent).not.toContain('배치 가능 (Feasible)');
   });
 
   // ---------------------------------------------------------------------------

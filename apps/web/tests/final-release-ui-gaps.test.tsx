@@ -238,7 +238,6 @@ describe('Final Release UI Gaps (Deliverables 1, 2, 3)', () => {
             workspaces={workspaces}
             nodes={[]}
             onCreateWorkspace={() => {}}
-            onSelectWorkspace={() => {}}
           />
         );
       });
@@ -401,7 +400,6 @@ describe('Final Release UI Gaps (Deliverables 1, 2, 3)', () => {
               workspaces={workspaces}
               nodes={[]}
               onCreateWorkspace={() => {}}
-              onSelectWorkspace={() => {}}
               retryErrorByWorkspace={errMap}
               onRetryReady={async (workspaceId, idempotencyKey) => {
                 retryCalls.push({ workspaceId, idempotencyKey });

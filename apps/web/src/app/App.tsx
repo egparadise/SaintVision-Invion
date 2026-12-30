@@ -176,6 +176,7 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
   const runRequest = useRef(0);
   const approvalRequest = useRef(0);
   const workspaceRequest = useRef(0);
+  const projectRequest = useRef(0);
   const nodeRequest = useRef(0);
   const dashboardResources = useRef(new Map<string, DashboardNodeResourceObservation>());
 
@@ -328,9 +329,10 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
 
   const reloadProjects = React.useCallback(async (preferredProjectId?: string) => {
     const currentSession = sessionRef.current;
+    const request = ++projectRequest.current;
     try {
       const items = await fetchProjects();
-      if (sessionRef.current !== currentSession) return;
+      if (sessionRef.current !== currentSession || projectRequest.current !== request) return;
       setProjects(items);
       setProjectError(null);
       if (preferredProjectId && items.some((p) => p.id === preferredProjectId)) {
@@ -341,7 +343,7 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
         chooseProject(items[0]?.id ?? '');
       }
     } catch {
-      if (sessionRef.current === currentSession) {
+      if (sessionRef.current === currentSession && projectRequest.current === request) {
         setProjectError('프로젝트 목록을 확인하지 못했습니다.');
       }
     }
@@ -350,15 +352,17 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
   useEffect(() => {
     let active = true;
     const currentSession = sessionRef.current;
+    // A slow first answer must not replace the list read after creating a project.
+    const request = ++projectRequest.current;
     setProjects([]); chooseProject(''); setProjectError(null);
     if (currentUser) {
       fetchProjects().then(items => {
-        if (active && sessionRef.current === currentSession) {
+        if (active && sessionRef.current === currentSession && projectRequest.current === request) {
           setProjects(items);
           chooseProject(items[0]?.id ?? '');
         }
       }).catch(() => {
-        if (active && sessionRef.current === currentSession) {
+        if (active && sessionRef.current === currentSession && projectRequest.current === request) {
           setProjectError('프로젝트 목록을 확인하지 못했습니다.');
         }
       });
@@ -1262,7 +1266,6 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
                 nodes={nodes}
                 isLoading={workspacesState === 'loading'}
                 onCreateWorkspace={() => setIsCreateModalOpen(true)}
-                onSelectWorkspace={(wspId) => setSelectedWorkspaceId(wspId)}
                 onOpenStudio={(wspId) => handleOpenStudio({ step: 1, workspaceId: wspId })}
                 retryingWorkspaceId={retryingWorkspaceId}
                 retryErrorByWorkspace={workspaceRetryErrors}

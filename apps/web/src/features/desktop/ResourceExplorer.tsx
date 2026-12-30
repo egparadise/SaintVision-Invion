@@ -142,7 +142,6 @@ import {
   NodeDetailResponse,
   ObservedNodeResourceUsage,
   DiscoveryCandidate,
-  AdmissionResponse,
   getStorageContributions,
   registerStorageContribution,
   activateStorageContribution,
@@ -156,8 +155,6 @@ import {
   getNodeDetail,
   getNodeResourceUsage,
   getDiscoveryCandidates,
-  broadcastAnnouncement,
-  admitDiscoveryCandidate,
   declineDiscoveryCandidate,
 } from './fabricControlApi';
 import { fetchStorageObservation } from '@/shared/api/storageObservation';
@@ -194,7 +191,6 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
   nodesState = 'success',
   nodesError = null,
   onRetryNodes,
-  tenantId,
   projectId,
   runId,
   initialTab = 'overview',
@@ -290,9 +286,6 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
   const [candidates, setCandidates] = useState<DiscoveryCandidate[]>(initialCandidates || []);
   const [candidatesState, setCandidatesState] = useState<'idle' | 'loading' | 'success' | 'error'>(initialCandidatesState || 'idle');
   const [candidatesError, setCandidatesError] = useState<string | null>(initialCandidatesError || null);
-  const [admissionResult, setAdmissionResult] = useState<AdmissionResponse | null>(null);
-  const [announcementHostname, setAnnouncementHostname] = useState('Node-07-Candidate');
-  const [announcementOs, setAnnouncementOs] = useState<'windows' | 'linux'>('windows');
   const [discoveryMessage, setDiscoveryMessage] = useState<string | null>(initialDiscoveryMessage || null);
 
   // ---------------------------------------------------------------------------
@@ -672,46 +665,6 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
     } catch (err: any) {
       const msg = err?.problem?.detail || err?.detail || err?.message || '멤버 제거 실패';
       setPoolMessage(`❌ 멤버 제거 실패: ${msg}`);
-    }
-  };
-
-  const handleBroadcastAnnouncement = async () => {
-    if (!tenantId || !tenantId.trim()) {
-      setDiscoveryMessage('⚠️ [테넌트 격리 차단]: 인증된 세션 테넌트 식별자(tenantId)가 없어 안내 방송을 전송할 수 없습니다. (위조 테넌트 합성 및 후보 한도 소진 방지)');
-      return;
-    }
-    try {
-      const res = await broadcastAnnouncement(
-        {
-          instanceId: `inst_${Date.now().toString(36)}`,
-          hostname: announcementHostname,
-          osType: announcementOs,
-          osVersion: announcementOs === 'windows' ? 'Windows 11 Pro' : 'Ubuntu 24.04',
-          agentVersion: '0.1.0',
-          cpuCores: 8,
-          ramBytes: 32 * 1024 ** 3,
-          gpuCount: announcementOs === 'windows' ? 1 : 0,
-          labels: { role: 'worker', network: 'intranet' },
-        },
-        tenantId.trim()
-      );
-      setDiscoveryMessage(`✔ 안내 방송 승인됨 (state: ${res.state})`);
-      await loadDiscoveryCandidates();
-    } catch (err: any) {
-      const msg = err?.problem?.detail || err?.detail || err?.message || '안내 방송 전송 실패';
-      setDiscoveryMessage(`❌ 안내 방송 실패: ${msg}`);
-    }
-  };
-
-  const handleAdmitCandidate = async (id: string) => {
-    try {
-      const res = await admitDiscoveryCandidate(id);
-      setAdmissionResult(res);
-      setCandidates((prev) => prev.map((c) => (c.announcementId === id ? { ...c, state: 'admitted' } : c)));
-      setDiscoveryMessage(`🎉 후보 승인 완료! 일회용 토큰 발급됨: ${res.bootstrapToken}`);
-    } catch (err: any) {
-      const msg = err?.problem?.detail || err?.detail || err?.message || '후보 승인 실패';
-      setDiscoveryMessage(`❌ 후보 승인 실패: ${msg}`);
     }
   };
 
@@ -2694,73 +2647,6 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
             </button>
           </div>
 
-          {/* Announcement Broadcast Form */}
-          <div style={{ padding: '16px', backgroundColor: 'var(--color-bg-surface)', borderRadius: '8px', border: '1px solid var(--color-border-subtle)', minWidth: 0, maxWidth: '100%' }}>
-            <h3 style={{ fontSize: '0.875rem', fontWeight: 600, margin: '0 0 10px 0', overflowWrap: 'anywhere' }}>
-              📡 미등록 머신 안내 방송 전송 (POST /v1/discovery/announcements)
-            </h3>
-            {(!tenantId || !tenantId.trim()) && (
-              <div
-                id="discovery-tenant-required-notice"
-                role="alert"
-                aria-live="assertive"
-                data-testid="discovery-tenant-required-notice"
-                style={{
-                  padding: '8px 12px',
-                  marginBottom: '12px',
-                  borderRadius: '6px',
-                  backgroundColor: 'var(--color-bg-subtle)',
-                  border: '1px solid var(--color-status-offline)',
-                  color: 'var(--color-status-offline)',
-                  fontSize: '0.75rem',
-                  lineHeight: '1.4',
-                }}
-              >
-                <div>⚠️ [테넌트 격리 차단]: 인증된 세션 테넌트 식별자(tenantId)가 없어 안내 방송 전송이 비활성화되었습니다. (위조 테넌트 합성 및 후보 한도 소진 방지)</div>
-                <div style={{ marginTop: '4px', fontSize: '0.6875rem', color: 'var(--color-status-degraded)' }}>
-                  👉 <strong>[사용자 조치 필요]</strong>: 상단 프로필/인증 설정에서 테넌트가 할당된 계정으로 로그인하거나 활성 테넌트를 선택하면 안내 방송 전송이 활성화됩니다.
-                </div>
-              </div>
-            )}
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
-              <input
-                type="text"
-                value={announcementHostname}
-                onChange={(e) => setAnnouncementHostname(e.target.value)}
-                placeholder="호스트 이름"
-                style={{ padding: '6px', borderRadius: '4px', backgroundColor: 'var(--color-bg-surface)', border: '1px solid var(--color-border-subtle)', color: 'var(--color-text-primary)', fontSize: '0.75rem', maxWidth: '100%' }}
-              />
-              <select
-                value={announcementOs}
-                onChange={(e) => setAnnouncementOs(e.target.value as any)}
-                style={{ padding: '6px 26px 6px 8px', borderRadius: '4px', backgroundColor: 'var(--color-bg-surface)', border: '1px solid var(--color-border-subtle)', color: 'var(--color-text-primary)', fontSize: '0.75rem', minWidth: 0, maxWidth: '100%', boxSizing: 'border-box' }}
-              >
-                <option value="windows">Windows</option>
-                <option value="linux">Linux</option>
-              </select>
-              <button
-                type="button"
-                data-testid="broadcast-announcement-btn"
-                onClick={handleBroadcastAnnouncement}
-                disabled={!tenantId || !tenantId.trim()}
-                aria-disabled={!tenantId || !tenantId.trim()}
-                aria-describedby={!tenantId || !tenantId.trim() ? 'discovery-tenant-required-notice' : undefined}
-                title={!tenantId || !tenantId.trim() ? '인증된 세션 테넌트(tenantId)가 필요합니다 (사용자 조치 필요).' : '안내 방송 브로드캐스트'}
-                style={{
-                  padding: '6px 12px',
-                  fontSize: '0.75rem',
-                  backgroundColor: tenantId && tenantId.trim() ? 'var(--color-brand-primary-bg)' : 'var(--color-bg-subtle)',
-                  color: tenantId && tenantId.trim() ? 'var(--color-brand-primary-fg)' : 'var(--color-text-muted)',
-                  border: tenantId && tenantId.trim() ? '1px solid transparent' : '1px solid var(--color-border-subtle)',
-                  borderRadius: '6px',
-                  cursor: tenantId && tenantId.trim() ? 'pointer' : 'not-allowed',
-                }}
-              >
-                안내 방송 브로드캐스트
-              </button>
-            </div>
-          </div>
-
           {/* Inline Discovery Action Banner */}
           {discoveryMessage && (
             <div
@@ -2776,39 +2662,6 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
               }}
             >
               {discoveryMessage}
-            </div>
-          )}
-
-          {/* Admission Token Result Modal / Alert */}
-          {admissionResult && (
-            <div
-              role="status"
-              data-testid="admission-result-modal"
-              style={{ padding: '14px', borderRadius: '8px', backgroundColor: 'var(--color-bg-subtle)', border: '1px solid var(--color-status-online)' }}
-            >
-              <div style={{ fontWeight: 700, fontSize: '0.875rem', color: 'var(--color-status-online)' }}>
-                🎉 일회용 부트스트랩 토큰 발급 완료 (Bootstrap Token Minted)
-              </div>
-              <p style={{ fontSize: '0.75rem', color: 'var(--color-text-secondary)', margin: '4px 0' }}>
-                이 토큰은 평문으로 단 1회만 반환되며 이후 안전하게 암호화 해시 처리됩니다.
-              </p>
-              <div
-                style={{
-                  padding: '8px 12px',
-                  backgroundColor: 'var(--color-bg-surface)',
-                  border: '1px solid var(--color-border-subtle)',
-                  borderRadius: '4px',
-                  fontFamily: 'monospace',
-                  fontSize: '0.8125rem',
-                  color: 'var(--color-brand-primary)',
-                  marginTop: '6px',
-                }}
-              >
-                {admissionResult.bootstrapToken}
-              </div>
-              <div style={{ fontSize: '0.6875rem', color: 'var(--color-text-muted)', marginTop: '4px' }}>
-                만료 시각: {new Date(admissionResult.expiresAt).toLocaleString()} · 다음 단계: {admissionResult.next}
-              </div>
             </div>
           )}
 
@@ -2908,15 +2761,11 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
                         backgroundColor: 'var(--color-bg-subtle)',
                         border: '1px solid',
                         borderColor:
-                          cand.state === 'admitted'
-                            ? 'var(--color-status-online)'
-                            : cand.state === 'declined'
+                          cand.state === 'declined'
                             ? 'var(--color-status-offline)'
                             : 'var(--color-status-degraded)',
                         color:
-                          cand.state === 'admitted'
-                            ? 'var(--color-status-online)'
-                            : cand.state === 'declined'
+                          cand.state === 'declined'
                             ? 'var(--color-status-offline)'
                             : 'var(--color-status-degraded)',
                       }}
@@ -2939,14 +2788,9 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
                       >
                         거부 (DELETE /candidates/{cand.announcementId})
                       </button>
-                      <button
-                        type="button"
-                        data-testid="admit-candidate-btn"
-                        onClick={() => handleAdmitCandidate(cand.announcementId)}
-                        style={{ padding: '4px 10px', fontSize: '0.6875rem', backgroundColor: 'var(--color-bg-subtle)', color: 'var(--color-status-online)', border: '1px solid var(--color-status-online)', borderRadius: '4px', cursor: 'pointer', fontWeight: 600, maxWidth: '100%', overflowWrap: 'anywhere' }}
-                      >
-                        승인 & 토큰 발급 (POST /candidates/{cand.announcementId}/admission)
-                      </button>
+                      <p data-testid="candidate-admission-note" style={{ margin: 0, fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>
+                        이 화면에서는 후보를 승인할 수 없습니다. 운영자가 노드 운영 런북의 등록 절차로 연결합니다.
+                      </p>
                     </div>
                   )}
                 </div>

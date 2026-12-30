@@ -29,11 +29,8 @@ vi.mock('../src/features/desktop/fabricControlApi', async (importOriginal) => {
     addPoolMember: vi.fn(),
     removePoolMember: vi.fn(),
     getNodeDetail: vi.fn(),
-    postNodeHeartbeat: vi.fn(),
-    triggerLivenessSweep: vi.fn(),
     getDiscoveryCandidates: vi.fn().mockResolvedValue({ candidates: [] }),
     broadcastAnnouncement: vi.fn(),
-    admitDiscoveryCandidate: vi.fn(),
     declineDiscoveryCandidate: vi.fn(),
   };
 });
@@ -119,11 +116,9 @@ describe('화면 결함 5대 부류 치유 트랙 5차: 고위험 쓰기 동작 
   // =========================================================================
   // 1. ResourceExplorer: 디스커버리 후보 승인 실패 은폐 차단 및 모달 규격화
   // =========================================================================
-  describe('Priority 8-A: ResourceExplorer 디스커버리 후보 승인 실패 표출 & 토큰 모달 규격화', () => {
-    it('후보 승인(admit) API 실패 시 에러를 은폐하지 않고 role="alert" 배너를 즉각 표출한다', async () => {
-      const mockAdmit = vi.mocked(fabricApi.admitDiscoveryCandidate);
-      mockAdmit.mockRejectedValueOnce(new Error('클러스터 디스커버리 게이트웨이 인증 거부 (Token Expired)'));
-
+  describe('Priority 8-A: 디스커버리 후보 처리', () => {
+    it('서버가 제공하지 않는 승인 버튼은 없고, 거부가 실패하면 role="alert"로 알린다', async () => {
+      vi.mocked(fabricApi.declineDiscoveryCandidate).mockRejectedValueOnce(new Error('권한 없음'));
       await act(async () => {
         root.render(
           <ResourceExplorer
@@ -135,62 +130,17 @@ describe('화면 결함 5대 부류 치유 트랙 5차: 고위험 쓰기 동작 
           />
         );
       });
-
-      // 후보 승인 버튼 탐색
-      const admitBtn = container.querySelector('[data-testid="admit-candidate-btn"]') as HTMLButtonElement;
-      expect(admitBtn).not.toBeNull();
-      expect(admitBtn.textContent).toContain('승인 & 토큰 발급');
-
-      // 승인 클릭
-      await act(async () => {
-        admitBtn.click();
-      });
-
-      // 1. 에러 배너 표출 검증 (role="alert")
-      const errorBanner = container.querySelector('[data-testid="discovery-action-error"]');
-      expect(errorBanner).not.toBeNull();
-      expect(errorBanner?.getAttribute('role')).toBe('alert');
-      expect(errorBanner?.textContent).toContain('❌ 후보 승인 실패: 클러스터 디스커버리 게이트웨이 인증 거부 (Token Expired)');
-
-      // 2. 인라인 에러 배너도 동시 표출 검증
-      const inlineErrorBanner = container.querySelector('[data-testid="discovery-action-error-banner-inline"]');
-      expect(inlineErrorBanner).not.toBeNull();
-      expect(inlineErrorBanner?.getAttribute('role')).toBe('alert');
-    });
-
-    it('후보 승인(admit) 성공 시 DiscoveryAdmissionResponse 규격대로 토큰 모달(role="status")이 표출된다', async () => {
-      const mockAdmit = vi.mocked(fabricApi.admitDiscoveryCandidate);
-      mockAdmit.mockResolvedValueOnce({
-        announcementId: 'cand-001',
-        bootstrapToken: 'token_one_time_raw_secret_xyz987',
-        expiresAt: '2026-09-22T01:00:00Z',
-        next: 'node-agent-join',
-      });
+      expect(container.querySelector('[data-testid="admit-candidate-btn"]')).toBeNull();
+      expect(container.querySelector('[data-testid="candidate-admission-note"]')?.textContent).toContain('승인할 수 없습니다');
 
       await act(async () => {
-        root.render(
-          <ResourceExplorer
-            nodes={dummyNodes}
-            tenantId="tenant-core"
-            initialTab="discovery"
-            initialCandidates={dummyCandidates}
-            initialCandidatesState="success"
-          />
-        );
+        container.querySelector<HTMLButtonElement>('[data-testid="decline-candidate-btn"]')!.click();
       });
-
-      const admitBtn = container.querySelector('[data-testid="admit-candidate-btn"]') as HTMLButtonElement;
-      await act(async () => {
-        admitBtn.click();
-      });
-
-      // 토큰 모달 확인
-      const modal = container.querySelector('[data-testid="admission-result-modal"]');
-      expect(modal).not.toBeNull();
-      expect(modal?.getAttribute('role')).toBe('status');
-      expect(modal?.textContent).toContain('token_one_time_raw_secret_xyz987');
-      expect(modal?.textContent).toContain('만료 시각:');
-      expect(modal?.textContent).toContain('node-agent-join');
+      for (const id of ['discovery-action-error', 'discovery-action-error-banner-inline']) {
+        const banner = container.querySelector(`[data-testid="${id}"]`);
+        expect(banner?.getAttribute('role')).toBe('alert');
+        expect(banner?.textContent).toContain('후보 거절 실패: 권한 없음');
+      }
     });
   });
 

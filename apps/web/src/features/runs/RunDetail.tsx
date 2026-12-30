@@ -683,7 +683,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
                   color: 'var(--color-brand-hover)',
                 }}
               >
-                Attempt #{run.attempt ?? 1} / {run.maxAttempts ?? 3}
+                Attempt {run.attempt !== undefined ? `#${run.attempt}` : '미관측'} / 최대 {run.maxAttempts !== undefined ? `${run.maxAttempts}회` : '미관측'}
               </span>
               <span
                 data-testid="run-detail-status-badge"
@@ -731,7 +731,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
               {run.objective ?? '작업 목적 미관측'}
               {run.frozenInputHash && (
                 <span style={{ marginLeft: '12px', color: 'var(--color-brand-hover)', fontFamily: 'monospace' }}>
-                  🔒 Frozen: {run.frozenInputHash.slice(0, 18)}... ({run.frozenInputSizeBytes ?? 0} B)
+                  🔒 Frozen: {run.frozenInputHash.slice(0, 18)}... ({run.frozenInputSizeBytes !== undefined ? `${run.frozenInputSizeBytes} B` : '크기 미관측'})
                 </span>
               )}
             </p>
@@ -1065,7 +1065,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
               🔄 워크스페이스 장애 복구 대기 (Workspace Recovering - ADR-044 / ADR-045)
             </div>
             <div style={{ fontSize: '0.8125rem', color: 'var(--color-text-secondary)', marginTop: '4px' }}>
-              현재 RunAttempt: <strong>#{run.attempt ?? 1} / 최대 {run.maxAttempts ?? 3}회</strong>.
+              현재 RunAttempt: <strong>{run.attempt !== undefined ? `#${run.attempt}` : '미관측'} / 최대 {run.maxAttempts !== undefined ? `${run.maxAttempts}회` : '미관측'}</strong>.
               작업 공간의 체크포인트 상태를 불변 스냅샷으로 고정하고 새 L2 승인을 발행하여 다음 Step 실행으로 원자 전이할 수 있습니다.
             </div>
           </div>
@@ -1470,13 +1470,13 @@ export const RunDetail: React.FC<RunDetailProps> = ({
             )}
           </div>
 
-          {isLoadingArtifacts && !((run as any).artifacts) && (
+          {isLoadingArtifacts && (
             <div data-testid="artifacts-loading" style={{ color: 'var(--color-text-muted)', padding: '16px 0' }}>
               ⏳ 커널 산출물 목록 조회 중...
             </div>
           )}
 
-          {artifactError && !((run as any).artifacts) && (
+          {artifactError && (
             <div role="alert" data-testid="artifacts-error" style={{ color: 'var(--color-status-offline)', padding: '8px 12px', backgroundColor: 'var(--color-bg-subtle)', border: '1px solid var(--color-status-offline)', borderRadius: '4px', marginBottom: '12px' }}>
               ⚠️ 산출물 목록 조회 실패: {artifactError}
             </div>
@@ -1524,59 +1524,10 @@ export const RunDetail: React.FC<RunDetailProps> = ({
               {artifactList.absentReason || '(생성된 산출물이 없습니다.)'}
             </div>
           ) : (
-            /* Fallback for pre-loaded run.artifacts or mock data */
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-              {(((run as any).artifacts && (run as any).artifacts.length > 0)
-                ? ((run as any).artifacts as Array<{ name: string; size: string; sha: string }>)
-                : [
-                    { name: 'test-report-summary.json', size: '24.8 KiB', sha: 'a3f91c...89d1' },
-                    { name: 'build-output-manifest.tar.gz', size: '4.2 MiB', sha: '7b2210...fe45' },
-                    { name: 'model-evaluation-metrics.csv', size: '112 KiB', sha: '99e34a...12cc' },
-                  ]
-              ).map((art: { name: string; size: string; sha: string }) => (
-                <div
-                  key={art.name}
-                  data-testid={`artifact-row-${art.name}`}
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    padding: '12px 16px',
-                    backgroundColor: 'var(--color-bg-canvas)',
-                    borderRadius: 'var(--radius-md)',
-                    border: '1px solid var(--color-border-subtle)',
-                  }}
-                >
-                  <div>
-                    <div style={{ fontWeight: 600, fontSize: '0.875rem' }}>📄 {art.name}</div>
-                    <div style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', fontFamily: 'monospace' }}>
-                      크기: {art.size} · SHA-256: {art.sha}
-                    </div>
-                  </div>
-                  <a
-                    href={run.projectId ? getArtifactDownloadUrl(run.projectId, run.id, art.name) : '#'}
-                    download={art.name}
-                    data-testid={`download-artifact-${art.name}`}
-                    style={{ textDecoration: 'none' }}
-                    onClick={(e) => {
-                      if (!run.projectId) {
-                        e.preventDefault();
-                        setActionNotice({
-                          type: 'info',
-                          message: `ℹ️ 프로젝트 ID 부재: 커널 아티팩트 다운로드를 위한 프로젝트 컨텍스트가 필요합니다.`,
-                        });
-                      }
-                    }}
-                  >
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                    >
-                      📥 다운로드
-                    </Button>
-                  </a>
-                </div>
-              ))}
+            <div data-testid="artifacts-unavailable" role="status" style={{ color: 'var(--color-text-muted)', padding: '24px 0', textAlign: 'center' }}>
+              {isLoadingArtifacts
+                ? '서버 산출물 목록을 조회하는 중입니다.'
+                : '서버 산출물 목록을 확인하지 못했습니다. 파일 이름·크기·해시와 다운로드 주소를 생성하지 않습니다.'}
             </div>
           )}
         </div>
@@ -1592,28 +1543,10 @@ export const RunDetail: React.FC<RunDetailProps> = ({
             border: '1px solid var(--color-border-subtle)',
           }}
         >
-          <h3 style={{ fontSize: '1.0625rem', fontWeight: 600, marginBottom: '16px' }}>자원 배치 결정론적 Explain 분석</h3>
-          <div style={{ fontSize: '0.875rem', lineHeight: 1.6, color: 'var(--color-text-secondary)' }}>
-            <p style={{ marginBottom: '12px' }}>
-              <strong>1단계 Hard Filter (필수 요건 검사):</strong>
-            </p>
-            <ul style={{ paddingLeft: '20px', marginBottom: '16px' }}>
-              <li>Node-01-WinMain: 통과 (VRAM 8GiB 이상 요구 충족, VRAM 24GiB 가용)</li>
-              <li>Node-02-WinWork: 통과 (VRAM 10GiB 가용)</li>
-              <li>Node-03-WinDev: 탈락 (GPU 미탑재)</li>
-              <li>Node-04-LinuxBuild: 탈락 (GPU 미탑재)</li>
-              <li>Node-05-LinuxTrain: 통과 (VRAM 16GiB 가용)</li>
-            </ul>
-
-            <p style={{ marginBottom: '12px' }}>
-              <strong>2단계 가중치 채점 (Weighted Scoring):</strong>
-            </p>
-            <div style={{ padding: '12px', backgroundColor: 'var(--color-bg-subtle)', borderRadius: 'var(--radius-md)', fontFamily: 'monospace', fontSize: '0.8125rem' }}>
-              <div>• Node-01-WinMain: 총점 94.2점 (GPU 여유도 0.82 × 40 + 지역성 1.0 × 30 + CPU 가용도 0.76 × 30) - [선정]</div>
-              <div>• Node-05-LinuxTrain: 총점 81.5점</div>
-              <div>• Node-02-WinWork: 총점 73.0점</div>
-            </div>
-          </div>
+          <h3 style={{ fontSize: '1.0625rem', fontWeight: 600, marginBottom: '16px' }}>자원 배치 Explain</h3>
+          <p role="status" data-testid="run-explain-unavailable" style={{ fontSize: '0.875rem', lineHeight: 1.6, color: 'var(--color-text-secondary)' }}>
+            서버가 이 Run의 노드별 필터 결과와 가중치 점수를 제공하지 않았습니다. 확인되지 않은 노드 이름·자원·점수는 표시하지 않습니다.
+          </p>
         </div>
       )}
 
