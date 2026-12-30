@@ -20,6 +20,7 @@ import pytest
 import uvicorn
 
 from inv.app import create_app
+from test_approvals import approval  # noqa: F401
 from test_control_api import api  # noqa: F401
 
 
