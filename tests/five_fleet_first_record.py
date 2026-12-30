@@ -130,6 +130,9 @@ def admit(request, initial):
             match = re.fullmatch(r"First-record admission refused \(([A-Za-z_]+)\)\.", safe)
             if not match:
                 raise ValueError("first-record command failed")
+            if action in ("baseline","seal","insert") and re.fullmatch(r"[A-Za-z_]{1,80}",match[1]):
+                with Path("/var/tmp/sv-survivor-checkpoints").open("a",encoding="ascii") as log:
+                    print("guard",action,match[1],file=log)
             raise FixtureGuardRefusal(action, match[1])
     try:
         with psycopg.connect(request["database"]["dsn"], autocommit=True) as admin:

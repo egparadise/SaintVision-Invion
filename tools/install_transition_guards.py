@@ -182,6 +182,13 @@ def install(conn, owner):
         conn.execute(source("node_overlap_attempts.sql"))
         conn.execute(sql.SQL("GRANT SELECT ON sv_transition.overlap_withdrawal_closures TO {}").format(sql.Identifier(owner)))
         db_oid = conn.execute("SELECT oid FROM pg_database WHERE datname=current_database()").fetchone()[0]
+        # These six objects did not exist when the cutover reader was provisioned.
+        # Its existing backup contract includes every user table and sequence.
+        reader = sql.Identifier("sv_cutover_read_" + str(db_oid))
+        conn.execute(sql.SQL("GRANT SELECT ON sv_transition.membership_withdrawals,sv_transition.withdrawal_releases,"
+                             "sv_transition.overlap_attempts,sv_transition.overlap_withdrawal_closures TO {}").format(reader))
+        conn.execute(sql.SQL("GRANT SELECT ON SEQUENCE sv_transition.withdrawal_clock_us,"
+                             "sv_transition.overlap_clock_us TO {}").format(reader))
         recovery = sql.Identifier("sv_overlap_operator_" + str(db_oid))
         conn.execute(sql.SQL("CREATE ROLE {} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE "
                              "NOREPLICATION NOBYPASSRLS").format(recovery))
