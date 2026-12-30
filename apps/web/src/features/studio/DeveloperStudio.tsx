@@ -26,6 +26,7 @@ import { evaluatePlacement } from '@/features/placement/placementEngine';
 import { computeDiff } from '@/features/editor/diffEngine';
 import { downloadAndVerifyArtifact } from '@/shared/api/runArtifactObservation';
 import { LongRunTimeoutField } from './LongRunTimeoutField';
+import { RunTerminal } from '../terminal/RunTerminal';
 import { StartBlockReasons } from './StartBlockReasons';
 import { TimeLimitNotice } from '../runs/TimeLimitNotice';
 import { endedByTimeLimit, LongRunTimeoutLimits, parseLongRunTimeout } from '../runs/longRunObservation';
@@ -33,9 +34,12 @@ import {
   createWorkspaceStartOperation,
   enqueueWorkspaceStart,
   fetchWorkspaceStart,
+  programFor,
+  startSizes,
+  terminalSupport,
   submitWorkspaceStart,
-  type WorkspaceStartOperation,
 } from '@/shared/api/workspaceStart';
+import { forgetStartIds, recallStartIds, rememberStartIds } from '@/shared/api/startRequestIds';
 import type {
   WorkspaceStartReadiness,
   WorkspaceStartView,
@@ -122,7 +126,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
 
   // Step 3: Code Editor & Execution
   const [files, setFiles] = useState(INITIAL_CODE_FILES);
-  const [activeFilePath, setActiveFilePath] = useState('src/server.ts');
+  const [activeFilePath, setActiveFilePath] = useState<string | null>(null);
   const [baseContents] = useState<Record<string, string>>(() => {
     const map: Record<string, string> = {};
     INITIAL_CODE_FILES.forEach((f) => {
@@ -136,10 +140,12 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
   const [timeLimitRunId, setTimeLimitRunId] = useState<string | null>(null);
   const [startReadiness, setStartReadiness] = useState<WorkspaceStartReadiness | null>(null);
   const [startReadinessError, setStartReadinessError] = useState<string | null>(null);
+  const [isCheckingStart, setIsCheckingStart] = useState(false);
   const [preparedStart, setPreparedStart] = useState<WorkspaceStartView | null>(null);
   const [isEnqueueingStart, setIsEnqueueingStart] = useState(false);
-  const startOperationRef = useRef<WorkspaceStartOperation | null>(null);
-  const startOperationInputRef = useRef<string | null>(null);
+  const [withTerminal, setWithTerminal] = useState(false);
+  const terminal = terminalSupport(startReadiness?.profile);
+  const startReadinessRequest = useRef(0);
   const resumeOperationRef = useRef<WorkspaceResumeOperation | null>(null);
   const [isExecuting, setIsExecuting] = useState(false);
   const [dispatchError, setDispatchError] = useState<string | null>(null);
@@ -401,10 +407,15 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
     };
   }, [activeRunId, liveRun?.state]);
 
+  // Sizes: only what the server's start profile accepts, once it is known.
+  const sizes = startSizes(startReadiness?.profile);
+  const cores = Math.min(reqCores, sizes.cores[sizes.cores.length - 1]);
+  const memoryGib = Math.min(reqMemoryGb, sizes.memoryGib[sizes.memoryGib.length - 1]);
+
   // Placement calculation for Step 2
   const placementReq: PlacementRequirement = {
-    requiredCores: reqCores,
-    requiredMemoryBytes: reqMemoryGb * 1024 ** 3,
+    requiredCores: cores,
+    requiredMemoryBytes: Math.round(memoryGib * 1024 ** 3),
     requiresGpu,
     preferredOs,
     dataLocalityNodeId: selectedNodeId || undefined,
@@ -412,7 +423,11 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
   const placementResult = evaluatePlacement(nodes, placementReq, fencedNodes);
 
   // Active file for Step 3
-  const activeFile = files.find((f) => f.path === activeFilePath) || files[0];
+  const allowedPrograms = startReadiness?.profile.commands;
+  const activeFile = files.find((f) => f.path === activeFilePath)
+    || (allowedPrograms && files.find((f) => programFor(allowedPrograms, f.path)))
+    || files[0];
+  const programMissing = Boolean(allowedPrograms && !programFor(allowedPrograms, activeFile.path));
   const activeDiff = computeDiff(activeFile.path, baseContents[activeFile.path] || '', activeFile.content);
 
   // Live run takes precedence over the asynchronously refreshed runs prop.
@@ -421,26 +436,34 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
   const matchedApproval = approvals.find((a) => a.runId === (currentRun?.id || activeRunId));
   const currentPreparedStart = preparedStart?.run?.runId === (currentRun?.id || activeRunId) ? preparedStart : null;
 
-  useEffect(() => {
-    let mounted = true;
-    setStartReadiness(null);
-    setStartReadinessError(null);
-    startOperationRef.current = null;
-    startOperationInputRef.current = null;
-    if (!selectedWorkspaceId) return () => { mounted = false; };
-    apiClient<WorkspaceStartReadiness>(`/v1/projects/${encodeURIComponent(selectedProjectId)}/start-readiness?workspaceId=${encodeURIComponent(selectedWorkspaceId)}`)
-      .then((value) => {
-        if (!mounted) return;
-        setStartReadiness(value);
-        setSelectedNodeId(value.profile.nodeId);
-      })
-      .catch((error) => {
-        if (!mounted) return;
-        setStartReadiness(null);
-        setStartReadinessError(error?.problem?.detail || error?.message || '실행 준비 상태를 확인하지 못했습니다.');
-      });
-    return () => { mounted = false; };
+  const loadStartReadiness = React.useCallback(async () => {
+    const request = ++startReadinessRequest.current;
+    if (!selectedWorkspaceId) return;
+    setIsCheckingStart(true);
+    try {
+      const value = await apiClient<WorkspaceStartReadiness>(`/v1/projects/${encodeURIComponent(selectedProjectId)}/start-readiness?workspaceId=${encodeURIComponent(selectedWorkspaceId)}`);
+      if (request !== startReadinessRequest.current) return;
+      setStartReadiness(value);
+      if (!terminalSupport(value.profile).available) setWithTerminal(false);
+      setStartReadinessError(null);
+      setSelectedNodeId(value.profile.nodeId);
+    } catch (error: any) {
+      if (request !== startReadinessRequest.current) return;
+      setStartReadiness(null);
+      setStartReadinessError(error?.problem?.detail || error?.message || '실행 준비 상태를 확인하지 못했습니다.');
+    } finally {
+      if (request === startReadinessRequest.current) setIsCheckingStart(false);
+    }
   }, [selectedProjectId, selectedWorkspaceId]);
+
+  useEffect(() => {
+    setStartReadiness(null);
+    setWithTerminal(false);
+    setStartReadinessError(null);
+    setIsCheckingStart(false);
+    void loadStartReadiness();
+    return () => { startReadinessRequest.current += 1; };
+  }, [loadStartReadiness]);
 
   useEffect(() => {
     let mounted = true;
@@ -487,12 +510,9 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
       setDispatchError(timeout.error);
       return;
     }
-    const targetNode = nodes.find((node) => node.id === startReadiness.profile.nodeId);
-    if (targetNode?.observationOnly) {
-      setDispatchError(`서버 실행 노드 '${targetNode.hostname} (${targetNode.id})'는 관측 전용이라 실행을 요청할 수 없습니다.`);
-      return;
-    }
+    // Whether the Node may execute is the server's answer (canPrepare, then start/prepare), not this node list's.
 
+    const owner = { tenantId: currentUser.tenantId, accountId: currentUser.id, projectId: selectedProjectId, workspaceId: selectedWorkspaceId };
     setIsExecuting(true);
     setLogs((previous) => [...previous, {
       timestamp: new Date().toLocaleTimeString(), level: 'INFO',
@@ -501,23 +521,20 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
     try {
       const request = {
         readiness: startReadiness,
+        terminal: withTerminal && terminal.available,
         tenantId: currentUser.tenantId!,
         objective: startReadiness.objectiveRequired ? runObjective : undefined,
         entrypoint: activeFile.path,
         files: files.map((file) => ({ path: file.path, content: file.content })),
-        cpuMillis: reqCores * 1000,
-        memoryBytes: reqMemoryGb * 1024 ** 3,
+        cpuMillis: Math.round(cores * 1000),
+        memoryBytes: Math.round(memoryGib * 1024 ** 3),
         gpuCount: requiresGpu ? 1 : 0,
         timeoutSeconds: 'value' in timeout ? timeout.value : undefined,
       };
-      const inputFingerprint = JSON.stringify(request);
-      if (!startOperationRef.current || startOperationInputRef.current !== inputFingerprint) {
-        startOperationRef.current = await createWorkspaceStartOperation(request);
-        startOperationInputRef.current = inputFingerprint;
-      }
-      const prepared = await submitWorkspaceStart(startOperationRef.current);
-      startOperationRef.current = null;
-      startOperationInputRef.current = null;
+      const operation = await createWorkspaceStartOperation(request, recallStartIds(owner));
+      rememberStartIds(owner, operation);
+      const prepared = await submitWorkspaceStart(operation);
+      forgetStartIds(owner);
       setActiveRunId(prepared.run.runId);
       setLiveRun(observedRun(prepared.run));
       setPreparedStart({
@@ -533,10 +550,13 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
     } catch (error: any) {
       const message = error?.problem?.detail || error?.detail || error?.message || '실행 준비 요청이 실패했습니다.';
       setDispatchError(message);
+      // The Run of these IDs can no longer be prepared, so repeating them could never succeed.
+      if (error?.problem?.code === 'GRAPH-0003') forgetStartIds(owner);
       setLogs((previous) => [...previous, {
         timestamp: new Date().toLocaleTimeString(), level: 'ERROR',
         message: `[Prepare Failed] ${message}. 새 Run이나 실행 성공을 추정하지 않습니다.`,
       }]);
+      void loadStartReadiness();
     } finally {
       setIsExecuting(false);
     }
@@ -1428,7 +1448,8 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                   필요 CPU 코어:
                 </label>
                 <select
-                  value={reqCores}
+                  data-testid="studio-cpu-size"
+                  value={cores}
                   onChange={(e) => setReqCores(Number(e.target.value))}
                   style={{
                     width: '100%',
@@ -1439,10 +1460,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                     color: 'var(--color-text-primary)',
                   }}
                 >
-                  <option value={2}>2 코어 (경량 스크립트)</option>
-                  <option value={4}>4 코어 (표준 개발)</option>
-                  <option value={8}>8 코어 (빌드 및 전처리)</option>
-                  <option value={16}>16 코어 (대규모 병렬 배치)</option>
+                  {sizes.cores.map((size) => <option key={size} value={size}>{size} 코어</option>)}
                 </select>
               </div>
 
@@ -1451,7 +1469,8 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                   필요 메모리 (RAM):
                 </label>
                 <select
-                  value={reqMemoryGb}
+                  data-testid="studio-memory-size"
+                  value={memoryGib}
                   onChange={(e) => setReqMemoryGb(Number(e.target.value))}
                   style={{
                     width: '100%',
@@ -1462,10 +1481,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                     color: 'var(--color-text-primary)',
                   }}
                 >
-                  <option value={4}>4 GiB</option>
-                  <option value={8}>8 GiB</option>
-                  <option value={16}>16 GiB</option>
-                  <option value={32}>32 GiB</option>
+                  {sizes.memoryGib.map((size) => <option key={size} value={size}>{size} GiB</option>)}
                 </select>
               </div>
 
@@ -1839,7 +1855,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
             {/* File Tabs */}
             <div style={{ display: 'flex', gap: '4px', borderBottom: '1px solid var(--color-border-subtle)', marginBottom: '12px' }}>
               {files.map((file) => {
-                const isCurrent = file.path === activeFilePath;
+                const isCurrent = file.path === activeFile.path;
                 return (
                   <button
                     key={file.path}
@@ -1872,8 +1888,9 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                   value={activeFile.content}
                   onChange={(e) => {
                     const newText = e.target.value;
+                    setActiveFilePath(activeFile.path);
                     setFiles((prev) =>
-                      prev.map((f) => (f.path === activeFilePath ? { ...f, content: newText } : f))
+                      prev.map((f) => (f.path === activeFile.path ? { ...f, content: newText } : f))
                     );
                   }}
                   rows={16}
@@ -1989,6 +2006,14 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                 )}
               </div>
 
+              <label>
+                <input type="checkbox" data-testid="studio-start-terminal"
+                  disabled={!terminal.available || !startReadiness?.canPrepare}
+                  checked={withTerminal && terminal.available}
+                  onChange={(event) => setWithTerminal(event.target.checked)} />
+                터미널로 실행
+              </label>
+              {!terminal.available && <p data-testid="studio-terminal-reason">{terminal.reason}</p>}
               {startReadinessError ? (
                 <div role="alert" data-testid="studio-start-readiness-error">
                   실행 준비 상태를 확인하지 못했습니다: {startReadinessError}
@@ -1997,8 +2022,19 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                 <div role="status" data-testid="studio-start-readiness-blocked">
                   실행 준비 요청 보류:
                   <StartBlockReasons codes={startReadiness.blockedBy} />
+                  {startReadiness.operatorCommand && (
+                    <p data-testid="studio-start-operator-command">
+                      운영자가 <code>{startReadiness.operatorCommand}</code> 명령을 실행해야 합니다. 실행한 뒤 다시 확인하세요.
+                    </p>
+                  )}
                 </div>
               ) : null}
+              {programMissing && (
+                <p role="alert" data-testid="studio-start-program-missing">
+                  {activeFile.path} 파일은 서버가 허용한 프로그램({allowedPrograms?.map((command) => command.split('/').pop()).join(', ')})으로
+                  실행할 수 없습니다. 실행할 수 있는 파일을 선택하세요.
+                </p>
+              )}
               <p data-testid="studio-start-approval-notice" style={{ fontSize: '0.8125rem', color: 'var(--color-status-degraded)' }}>
                 이 값은 실행 승인이 아닙니다. 요청 뒤 두 사람의 승인과 서버의 최종 검사가 남아 있습니다.
               </p>
@@ -2008,7 +2044,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                   variant="primary"
                   data-testid="studio-run-prepare-button"
                   onClick={handleDispatchRun}
-                  disabled={isExecuting || !startReadiness?.canPrepare || !currentUser?.tenantId || longRunTimeoutInvalid}
+                  disabled={isExecuting || !startReadiness?.canPrepare || !currentUser?.tenantId || longRunTimeoutInvalid || programMissing}
                   style={{ padding: '8px 20px', fontWeight: 600 }}
                 >
                   {isExecuting
@@ -2020,6 +2056,14 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                     : !startReadiness.canPrepare
                     ? '🔒 실행 준비 보류'
                     : '⚡ 실행 준비 요청 (Create + Prepare)'}
+                </Button>
+                <Button
+                  variant="secondary"
+                  data-testid="studio-start-readiness-refresh"
+                  onClick={() => void loadStartReadiness()}
+                  disabled={isCheckingStart || !selectedWorkspaceId}
+                >
+                  {isCheckingStart ? '확인 중...' : '준비 상태 다시 확인'}
                 </Button>
                 <Button
                   variant="secondary"
@@ -2069,6 +2113,9 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
       {/* STEP 4: 실행 상태, 실시간 로그 & 영수증/결과 확인 */}
       {currentStep === 4 && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
+          {currentPreparedStart?.workload?.terminal && activeRunId &&
+            currentPreparedStart.run.runId === activeRunId && currentPreparedStart.workload.workspaceId === selectedWorkspaceId &&
+            <RunTerminal key={activeRunId} projectId={selectedProjectId} workspaceId={selectedWorkspaceId} runId={activeRunId} />}
           {/* Active Run Status & Actions Bar */}
           <div
             style={{

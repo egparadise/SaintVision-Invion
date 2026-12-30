@@ -1,5 +1,6 @@
 import { apiClient } from './client';
 import { calculateSha256 } from '../utils/crypto';
+import type { StartRequestIds } from './startRequestIds';
 import type {
   ControlRunView,
   WorkspaceStartEnqueueResult,
@@ -26,13 +27,10 @@ export interface WorkspaceStartRequest {
   memoryBytes: number;
   gpuCount: number;
   timeoutSeconds?: number;
+  terminal?: boolean;
 }
 
-export interface WorkspaceStartOperation {
-  fingerprint: string;
-  createKey: string;
-  prepareKey: string;
-  startId: string;
+export interface WorkspaceStartOperation extends StartRequestIds {
   targetNodeId: string;
   workload: WorkloadSpec;
   snapshotBase64: string;
@@ -73,6 +71,52 @@ export function canonicalWorkspaceJson(value: unknown): string {
       `${JSON.stringify(key)}:${canonicalWorkspaceJson(record[key])}`).join(',')}}`;
   }
   return asciiJson(value);
+}
+
+const INTERPRETERS: Array<[RegExp, RegExp]> = [
+  [/^python[\d.]*$/, /\.py$/],
+  [/^node$/, /\.[cm]?js$/],
+  [/^(ba|da)?sh$/, /\.sh$/],
+];
+
+/** The allowed program that can run this file, or undefined. A program this screen does not know may run any file. */
+export function programFor(commands: string[], path: string): string | undefined {
+  return commands.find((command) => {
+    const known = INTERPRETERS.find(([name]) => name.test(command.split('/').pop() || ''));
+    return !known || known[1].test(path);
+  });
+}
+
+// Older servers omit both fields and cannot authorize a terminal.
+export function terminalSupport(profile?: WorkspaceStartReadiness['profile']) {
+  const reported = profile as (WorkspaceStartReadiness['profile'] & {
+    terminalAvailable?: boolean;
+    terminalBlockedBy?: string[];
+  }) | undefined;
+  if (reported?.terminalAvailable === true && reported.renewable && !reported.terminalBlockedBy?.length) {
+    return { available: true, reason: '' };
+  }
+  const reasons = (reported?.terminalBlockedBy ?? []).map((code) =>
+    code === 'terminal_disabled' ? '실행 프로필에서 터미널을 허용하지 않습니다.'
+      : code === 'renewable_required' ? '터미널에는 갱신 가능한 실행 프로필이 필요합니다.' : code);
+  return { available: false, reason: reasons.join(' ') || '서버에서 터미널 실행을 허용하지 않았습니다.' };
+}
+
+const GIB = 1024 ** 3;
+const CORES = [0.25, 0.5, 1, 2, 4, 8, 16];
+const MEMORY_GIB = [0.125, 0.25, 0.5, 1, 2, 4, 8, 16, 32];
+
+function within(sizes: number[], limit: number | undefined): number[] {
+  if (limit === undefined) return sizes;
+  return Array.from(new Set([...sizes.filter((size) => size < limit), limit]));
+}
+
+/** Only sizes the server's profile accepts; its own maximum is always one of them. */
+export function startSizes(profile?: WorkspaceStartReadiness['profile']): { cores: number[]; memoryGib: number[] } {
+  return {
+    cores: within(CORES, profile && profile.maxCpuMillis / 1000),
+    memoryGib: within(MEMORY_GIB, profile && profile.maxMemoryBytes / GIB),
+  };
 }
 
 function validateFilePath(path: string): void {
@@ -131,8 +175,10 @@ function validateObjective(request: WorkspaceStartRequest): string | undefined {
   return objective;
 }
 
+/** The same input keeps the IDs of an earlier attempt whose response was lost, so the server answers it again. */
 export async function createWorkspaceStartOperation(
   request: WorkspaceStartRequest,
+  earlier?: StartRequestIds | null,
 ): Promise<WorkspaceStartOperation> {
   const { projectId, workspaceId, profile } = request.readiness;
   if (!request.readiness.canPrepare) throw new Error('서버가 현재 실행 준비 요청을 허용하지 않습니다.');
@@ -146,6 +192,8 @@ export async function createWorkspaceStartOperation(
     throw new Error(`메모리 요청은 서버 최대 ${profile.maxMemoryBytes}바이트 이하로 조정해 주세요.`);
   }
   if (request.gpuCount !== 0) throw new Error('이 서버 실행 프로필은 GPU 요청 값을 공개하지 않아 GPU 실행을 준비할 수 없습니다.');
+  const program = request.entrypoint ? programFor(profile.commands, request.entrypoint) : profile.commands[0];
+  if (!program) throw new Error(`서버가 허용한 프로그램으로 실행할 수 없는 파일입니다: ${request.entrypoint}`);
   const timeoutSeconds = request.timeoutSeconds ?? profile.maxTimeoutSeconds;
   if (!Number.isSafeInteger(timeoutSeconds) || timeoutSeconds <= 0 || timeoutSeconds > profile.maxTimeoutSeconds) {
     throw new Error(`실행 시간은 서버 최대 ${profile.maxTimeoutSeconds}초 이하로 입력해 주세요.`);
@@ -155,22 +203,36 @@ export async function createWorkspaceStartOperation(
   if (raw.length > profile.maxSnapshotBytes) {
     throw new Error(`입력 스냅샷이 서버 최대 ${profile.maxSnapshotBytes}바이트를 초과합니다.`);
   }
-  const workload: WorkloadSpec = {
-    apiVersion: 'inv.saintvision.ai/v1alpha1', kind: 'Workload', workloadId: randomId('wld'),
+  const intent: Omit<WorkloadSpec, 'workloadId'> = {
+    apiVersion: 'inv.saintvision.ai/v1alpha1', kind: 'Workload',
     tenantId: request.tenantId, projectId, workspaceId,
     resources: { cpuMillis: request.cpuMillis, memoryBytes: request.memoryBytes, gpuCount: 0, minVramBytes: 0 },
     imageDigest: profile.imageDigests[0],
-    command: [profile.commands[0], ...(request.entrypoint ? [request.entrypoint] : [])],
+    command: [program, ...(request.entrypoint ? [request.entrypoint] : [])],
     timeoutSeconds,
   };
+  const support = terminalSupport(profile);
+  if (request.terminal && !support.available) throw new Error(support.reason);
   const objective = validateObjective(request);
-  const fingerprint = canonicalWorkspaceJson({ workload, snapshot, objective: objective ?? null });
-  return {
-    fingerprint,
+  const inputHash = await calculateSha256(new TextEncoder().encode(canonicalWorkspaceJson({
+    intent, snapshot, ...(request.terminal ? { terminal: true } : {}), objective: objective ?? null, targetNodeId: profile.nodeId,
+  })));
+  const ids: StartRequestIds = earlier?.inputHash === inputHash ? earlier : {
+    inputHash,
     createKey: `workspace-start-create:${uuid()}`,
     prepareKey: `workspace-start-prepare:${uuid()}`,
-    startId: uuid(), targetNodeId: profile.nodeId,
-    workload, snapshotBase64: bytesToBase64(raw), objective,
+    startId: uuid(), workloadId: randomId('wld'),
+  };
+  return {
+    inputHash, createKey: ids.createKey, prepareKey: ids.prepareKey, startId: ids.startId, workloadId: ids.workloadId,
+    targetNodeId: profile.nodeId,
+    workload: {
+      ...intent, workloadId: ids.workloadId,
+      // One PTY per start. Reuse its random UUID on retries without storing another identifier.
+      ...(request.terminal ? { terminal: {
+        sessionId: ids.startId, rows: 24, columns: 80, maxInputBytes: 4096, maxOutputBytes: 8192,
+      } } : {}),
+    }, snapshotBase64: bytesToBase64(raw), objective,
   };
 }
 

@@ -24,6 +24,8 @@ export function formatModelRetryProblem(problem: ProblemDetails, projectId: stri
   if (code === 'IDEM-0001') {
     return `멱등성 충돌 (409 IDEM-0001): 동일한 멱등성 키로 상이한 재시도 파라미터가 요청되었습니다. (${detail})`;
   }
+  // The project has no resource ceiling yet; the server's sentence says what the operator must do.
+  if (code === 'RES-0008') return detail;
   if (code === 'AUTH-0030' || status === 403) {
     return `권한 거부 (403 AUTH-0030): 현재 계정은 프로젝트 ${projectId}에 대한 Model Retry 생성 권한이 없습니다. 관리자에게 문의하십시오. (${detail})`;
   }

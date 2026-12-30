@@ -100,6 +100,7 @@ describe('DeveloperStudio actual start API sequence', () => {
     });
     await act(async () => {
       button('studio-run-prepare-button').click();
+      await vi.waitFor(() => expect(calls.some((call) => call.url.endsWith('/start/prepare'))).toBe(true));
       await Promise.resolve();
       await Promise.resolve();
     });
