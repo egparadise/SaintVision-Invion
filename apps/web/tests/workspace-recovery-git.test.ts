@@ -82,8 +82,10 @@ describe('Workspace resume and remote Git contracts', () => {
     });
     await applyWorkspaceGit(projectId, operation.operationId);
     expect(api.mock.calls[2][0]).toContain('/apply');
+    expect(api.mock.calls[2][1]?.body).toBe('{}');
     await reconcileWorkspaceGit(projectId, operation.operationId);
     expect(api.mock.calls[3][0]).toContain('/reconcile');
+    expect(api.mock.calls[3][1]?.body).toBe('{}');
   });
 });
 

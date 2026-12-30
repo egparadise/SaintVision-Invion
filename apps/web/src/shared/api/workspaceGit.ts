@@ -51,13 +51,13 @@ export async function voteWorkspaceGit(
 export async function applyWorkspaceGit(projectId: string, operationId: string): Promise<RemoteGitView> {
   return apiClient<RemoteGitView>(
     `/v1/projects/${encodeURIComponent(projectId)}/git/${encodeURIComponent(operationId)}/apply`, {
-      method: 'POST', expectedStatus: 200,
+      method: 'POST', expectedStatus: 200, body: JSON.stringify({}),
     });
 }
 
 export async function reconcileWorkspaceGit(projectId: string, operationId: string): Promise<RemoteGitView> {
   return apiClient<RemoteGitView>(
     `/v1/projects/${encodeURIComponent(projectId)}/git/${encodeURIComponent(operationId)}/reconcile`, {
-      method: 'POST', expectedStatus: 200,
+      method: 'POST', expectedStatus: 200, body: JSON.stringify({}),
     });
 }

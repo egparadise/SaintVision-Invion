@@ -176,7 +176,7 @@ jobs:
             echo SYNTHETIC_CLEANED
           }
           trap cleanup EXIT
-          python -m pytest -q --tb=short --junitxml=dist/publication.xml tests/integration/test_configured_git_publication.py
+          python -m pytest -q --tb=no --show-capture=no --junitxml=dist/publication.xml tests/integration/test_configured_git_publication.py
           published=$(cat "$tmp/commit")
           g fetch -q --no-tags "$url" "$ref"
           [[ "$(g rev-parse FETCH_HEAD)" == "$published" ]]
