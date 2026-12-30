@@ -35,6 +35,7 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "services" / "control-plane" / "src"))
 
 from inv.identity import public_subject as oidc_subject_id
+from inv.ids import new_id
 
 MINIO_IMAGE = "docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629"
 COMPOSE_MINIO_TAG = "minio/minio:RELEASE.2024-05-10T01-41-38Z"
@@ -270,9 +271,9 @@ def main() -> int:
 
     tenant_id = str(uuid4())
     epoch_id = str(uuid4())
-    user_id = "usr_01REHEARSAL000000000000000"
-    project_id = "prj_01REHEARSAL000000000000000"
-    node_id = "nod_01REHEARSAL000000000000000"
+    user_id = new_id("usr")
+    project_id = new_id("prj")
+    node_id = new_id("nod")
     issuer = "https://idp.rehearsal.sv.lan/realms/saintvision"
     audience = "saintvision-api"
     raw_sub = "rehearsal-operator-1"
@@ -322,21 +323,54 @@ def main() -> int:
         run_cmd(["docker", "build", "-q", "-f", "deploy/Dockerfile.backend", "-t", f"{PROJECT}-control-plane:latest", "."], timeout=600)
         run_cmd(["docker", "tag", f"{PROJECT}-control-plane:latest", f"{PROJECT}-worker:latest"])
 
-        run_cmd(["docker", "network", "create", NETWORK])
         for vol in (PG_VOLUME, MINIO_VOLUME, API_CFG_VOLUME, WORKER_CFG_VOLUME):
             run_cmd(["docker", "volume", "create", vol])
 
-        # Start existing PC3 PostgreSQL and MinIO containers owning the approved external volumes
-        run_cmd([
-            "docker", "run", "-d", "--name", "saintvision-postgres",
-            "--network", NETWORK, "--network-alias", "postgres",
-            "-p", "127.0.0.1:5432:5432",
-            "-e", "POSTGRES_DB=saintvision",
-            "-e", "POSTGRES_USER=postgres",
-            "-e", f"POSTGRES_PASSWORD={pg_password}",
-            "-v", f"{PG_VOLUME}:/var/lib/postgresql/data",
-            POSTGRES_IMAGE,
-        ])
+        # Prepare upload TLS material, dummy web cert/config for compose interpolation
+        upload_etc = Path("/etc/saintvision/upload")
+        tls_dir = upload_etc / "tls"
+        ca_path = upload_etc / "upload-ca.pem"
+        bundle_path = upload_etc / "ca-bundle.pem"
+        proof_dir = Path("/run/sv-upload-proof")
+        upload_etc.mkdir(parents=True, exist_ok=True)
+        os.chmod(upload_etc, 0o700)
+        proof_dir.mkdir(parents=True, exist_ok=True)
+        os.chmod(proof_dir, 0o755)
+        make_ca_and_leaf(tls_dir, ca_path, bundle_path, "storage.sv.internal")
+
+        web_cert_dir = work_dir / "web-certs"
+        web_cert_dir.mkdir(mode=0o700)
+        shutil.copy(tls_dir / "fullchain.pem", web_cert_dir / "saintvision.crt")
+        shutil.copy(tls_dir / "key.pem", web_cert_dir / "saintvision.key")
+        web_auth_js = work_dir / "auth-config.js"
+        web_auth_js.write_text("window.__SAINTVISION_CONFIG__ = {};\n", encoding="utf-8")
+
+        compose_setup_env = dict(
+            os.environ,
+            INV_RELEASE_COMPOSE_PROJECT=PROJECT,
+            INV_POSTGRES_VOLUME=PG_VOLUME,
+            INV_MINIO_VOLUME=MINIO_VOLUME,
+            INV_CONFIG_VOLUME=API_CFG_VOLUME,
+            INV_WORKER_CONFIG_VOLUME=WORKER_CFG_VOLUME,
+            INV_BUSINESS_DSN=f"postgresql+psycopg://inv_business_login:{business_password}@postgres:5432/saintvision",
+            INV_RUNTIME_DSN=f"postgresql://inv_runtime_login:{runtime_password}@postgres:5432/saintvision",
+            INV_RECOVERY_EPOCH=epoch_id,
+            POSTGRES_PASSWORD=pg_password,
+            MINIO_ROOT_USER=minio_root_user,
+            MINIO_ROOT_PASSWORD=minio_root_pass,
+            SAINTVISION_DEV_CERT_DIR=str(web_cert_dir),
+            INV_WEB_AUTH_CONFIG=str(web_auth_js),
+        )
+
+        # Start existing PC3 PostgreSQL and MinIO via Compose (matching real PC3 compose project & network labels)
+        run_cmd(
+            [
+                "docker", "compose", "--project-name", PROJECT,
+                "-f", "docker-compose.prod.yml",
+                "up", "-d", "--no-build", "--pull=never", "postgres", "minio",
+            ],
+            env=compose_setup_env,
+        )
         run_cmd([
             "docker", "run", "-d", "--name", "rehearsal-pg-restore",
             "-p", "127.0.0.1:5433:5432",
@@ -344,15 +378,6 @@ def main() -> int:
             "-e", "POSTGRES_USER=postgres",
             "-e", f"POSTGRES_PASSWORD={pg_password}",
             POSTGRES_IMAGE,
-        ])
-        run_cmd([
-            "docker", "run", "-d", "--name", "saintvision-minio",
-            "--network", NETWORK, "--network-alias", "minio",
-            "-p", "127.0.0.1:9000:9000",
-            "-e", f"MINIO_ROOT_USER={minio_root_user}",
-            "-e", f"MINIO_ROOT_PASSWORD={minio_root_pass}",
-            "-v", f"{MINIO_VOLUME}:/data",
-            COMPOSE_MINIO_TAG, "server", "/data", "--console-address", ":9001",
         ])
 
         wait_pg(primary_admin_dsn)
@@ -416,18 +441,7 @@ def main() -> int:
                 (tenant_id, node_id, epoch_id),
             )
 
-        # Prepare upload TLS material, OIDC JWKS, dummy web cert/config for compose interpolation, and volumes
-        upload_etc = Path("/etc/saintvision/upload")
-        tls_dir = upload_etc / "tls"
-        ca_path = upload_etc / "upload-ca.pem"
-        bundle_path = upload_etc / "ca-bundle.pem"
-        proof_dir = Path("/run/sv-upload-proof")
-        upload_etc.mkdir(parents=True, exist_ok=True)
-        os.chmod(upload_etc, 0o700)
-        proof_dir.mkdir(parents=True, exist_ok=True)
-        os.chmod(proof_dir, 0o755)
-        make_ca_and_leaf(tls_dir, ca_path, bundle_path, "storage.sv.internal")
-
+        # Populate OIDC JWKS and protected API / worker configuration volumes
         kid, oidc_priv_pem, jwks = make_oidc_keypair()
         api_cfg = {
             "identity": {
@@ -437,6 +451,7 @@ def main() -> int:
                 "client_ids": ["rehearsal-web"],
                 "jwks_file": "/run/saintvision/jwks.json",
             },
+            "business": True,
             "configurationReadiness": {
                 "objectStore": {
                     "providerId": "pc3-minio",
@@ -478,14 +493,6 @@ def main() -> int:
                 "key.pem": ((tls_dir / "key.pem").read_bytes(), 0o600, "65532:65532"),
             },
         )
-
-        # Dummy web cert dir & auth-config required because docker-compose.prod.yml interpolates web service vars
-        web_cert_dir = work_dir / "web-certs"
-        web_cert_dir.mkdir(mode=0o700)
-        shutil.copy(tls_dir / "fullchain.pem", web_cert_dir / "saintvision.crt")
-        shutil.copy(tls_dir / "key.pem", web_cert_dir / "saintvision.key")
-        web_auth_js = work_dir / "auth-config.js"
-        web_auth_js.write_text("window.__SAINTVISION_CONFIG__ = {};\n", encoding="utf-8")
 
         report["setupSeconds"] = round(time.monotonic() - setup_t0, 3)
         print(f"    [setup] done in {report['setupSeconds']:.3f}s", flush=True)
@@ -731,7 +738,9 @@ def main() -> int:
                     "iss": issuer,
                     "sub": raw_sub,
                     "aud": audience,
-                    "azp": "rehearsal-web",
+                    "jti": str(uuid4()),
+                    "client_id": "rehearsal-web",
+                    "scope": "openid inv.api",
                     "iat": now - 5,
                     "exp": now + 300,
                 },
