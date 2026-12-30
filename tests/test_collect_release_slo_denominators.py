@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import base64
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 
 import pytest
@@ -25,8 +27,12 @@ def registration() -> dict:
         "denominatorSelection": "all-eligible",
         "registeredAt": "2026-01-01T00:00:00Z",
         "window": {"start": at(0), "end": at(600)},
+        "arrivalDeadline": at(660),
         "routes": ["/v1/runs/cancel", "/v1/evidence", "/v1/runs"],
         "tenantIds": ["tenant-a"],
+        "source": {"sourceId": "registration-source", "collectorId": "registrar",
+                   "sourceFile": "registration-source.json"},
+        "priorWindows": {"requestIds": [], "eventIds": [], "traceIds": [], "evidenceIds": []},
         "targets": {
             "cancellations": [
                 {"requestId": "cancel-1", "tenantId": "tenant-a", "route": "/v1/runs/cancel",
@@ -49,33 +55,61 @@ def registration() -> dict:
 
 
 def ledger(name: str, records: list[dict]) -> dict:
-    return {"ledgerId": f"synthetic-{name}", "independent": True, "access": "read-only",
-            "records": records}
+    return {
+        "ledgerId": f"synthetic-{name}", "independent": True, "access": "read-only",
+        "sourceId": f"{name}-source", "collectorId": f"{name}-collector",
+        "sourceFile": f"{name}-source.json", "ingestedAt": at(650), "records": records,
+    }
+
+
+def bind(record: dict, target: dict, registered: dict) -> dict:
+    return record | {
+        "commit": registered["commit"], "tenantId": target["tenantId"], "route": target["route"],
+        "window": deepcopy(registered["window"]),
+    }
 
 
 def observations() -> dict:
+    registered = registration()
+    cancel_targets = registered["targets"]["cancellations"]
+    evidence_targets = registered["targets"]["evidenceEvents"]
+    trace_target = registered["targets"]["traces"][0]
+    cancellations = [
+        bind({"requestId": "cancel-1", "status": "completed", "actualStopAt": at(11),
+              "resourcesReleasedAt": at(12), "clockSources": ["node-clock", "db-clock"],
+              "clockMaxErrorSeconds": "0", "clockObservedAt": at(12)}, cancel_targets[0], registered),
+        bind({"requestId": "cancel-2", "status": "completed", "actualStopAt": at(22),
+              "resourcesReleasedAt": at(23), "clockSources": ["node-clock", "db-clock"],
+              "clockMaxErrorSeconds": "0", "clockObservedAt": at(23)}, cancel_targets[1], registered),
+    ]
+    evidence = [
+        bind({"eventId": "event-1", "status": "stored", "evidenceId": "evidence-1", "storedAt": at(31)},
+             evidence_targets[0], registered),
+        bind({"eventId": "event-2", "status": "stored", "evidenceId": "evidence-2", "storedAt": at(41)},
+             evidence_targets[1], registered),
+    ]
+    traces = [
+        bind({"traceId": "trace-1", "spanId": f"span-{index}", "segment": segment, "status": "complete",
+              "startedAt": at(50 + index * 2), "endedAt": at(51 + index * 2)}, trace_target, registered)
+        for index, segment in enumerate(trace_target["requiredSegments"])
+    ]
+    occurrences = [
+        {"kind": kind, "target": deepcopy(target)}
+        for kind, targets in registered["targets"].items() for target in targets
+    ]
     return {
         "schemaVersion": collector.OBSERVATIONS_SCHEMA,
-        "registrationId": "synthetic-registration",
+        "registrationId": registered["registrationId"],
+        "commit": registered["commit"], "dataClass": registered["dataClass"],
+        "registeredAt": registered["registeredAt"], "window": deepcopy(registered["window"]),
+        "arrivalDeadline": registered["arrivalDeadline"], "routes": deepcopy(registered["routes"]),
+        "tenantIds": deepcopy(registered["tenantIds"]),
+        "ingestedAt": at(650), "finalizedAt": at(651), "revision": 1, "revisionChain": [],
         "ledgers": {
-            "cancellation": ledger("cancellation", [
-                {"requestId": "cancel-1", "status": "completed", "actualStopAt": at(11),
-                 "resourcesReleasedAt": at(12)},
-                {"requestId": "cancel-2", "status": "completed", "actualStopAt": at(22),
-                 "resourcesReleasedAt": at(23)},
-            ]),
-            "evidence": ledger("evidence", [
-                {"eventId": "event-1", "status": "stored", "evidenceId": "evidence-1", "storedAt": at(31)},
-                {"eventId": "event-2", "status": "stored", "evidenceId": "evidence-2", "storedAt": at(41)},
-            ]),
-            "trace": ledger("trace", [
-                {"traceId": "trace-1", "segment": "accepted", "status": "complete",
-                 "startedAt": at(50), "endedAt": at(51)},
-                {"traceId": "trace-1", "segment": "stopped", "status": "complete",
-                 "startedAt": at(52), "endedAt": at(53)},
-                {"traceId": "trace-1", "segment": "released", "status": "complete",
-                 "startedAt": at(54), "endedAt": at(55)},
-            ]),
+            "occurrence": ledger("occurrence", occurrences),
+            "cancellation": ledger("cancellation", cancellations),
+            "evidence": ledger("evidence", evidence),
+            "trace": ledger("trace", traces),
         },
     }
 
@@ -84,22 +118,63 @@ def evaluate() -> dict:
     return collector.collect(registration(), observations())
 
 
+def operational_inputs() -> tuple[dict, dict]:
+    registered = registration()
+    observed = observations()
+    registered["dataClass"] = observed["dataClass"] = "operational"
+    registered["operationalApproval"] = {
+        "approvalId": "approval-fixture", "approvedAt": "2025-12-31T23:59:00Z",
+    }
+    return registered, observed
+
+
+def canonical(value: dict) -> bytes:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+
+
+def signed_provenance(registered: dict, observed: dict, key, **changes) -> dict:
+    sources = {"registration": deepcopy(registered["source"])} | {
+        name: {key: observed["ledgers"][name][key] for key in ("sourceId", "collectorId", "sourceFile")}
+        for name in ("occurrence", "cancellation", "evidence", "trace")
+    }
+    payload = {
+        "schemaVersion": "release-slo-provenance:1",
+        "registrationSha256": hashlib.sha256(canonical(registered)).hexdigest(),
+        "observationsSha256": hashlib.sha256(canonical(observed)).hexdigest(),
+        "pinnedAt": registered["registeredAt"], "finalizedAt": observed["finalizedAt"],
+        "operationalApproval": deepcopy(registered["operationalApproval"]), "sources": sources,
+    } | changes
+    payload["signature"] = base64.b64encode(key.sign(canonical(payload))).decode()
+    return payload
+
+
+def public_pem(key) -> bytes:
+    from cryptography.hazmat.primitives import serialization
+
+    return key.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+
+
 def test_complete_synthetic_measurement_cannot_be_an_operational_pass() -> None:
     result = evaluate()
     assert result["status"] == "SYNTHETIC_PASS"
     assert result["dataClass"] == "synthetic"
     assert result["operationalAcceptanceEligible"] is False
+    assert result["sourceVerification"]["status"] == "UNVERIFIED"
+    assert result["sourceVerification"]["preRegistrationPinned"] is False
+    assert result["longTermPerformance"] == "NOT_INFERRED"
     assert result["sampleCounts"] == {
         "cancellationRequests": 2, "evidenceEvents": 2, "traces": 1, "requiredTraceSegments": 3,
     }
-    assert result["metrics"]["cancellation"]["maxObservedSeconds"] == 3
+    assert result["metrics"]["cancellation"]["maxObservedSeconds"] == "3"
     assert result["metrics"]["evidence"]["recordedRate"] == 1
     assert result["metrics"]["trace"]["completeSegmentRate"] == 1
     assert "p95" not in json.dumps(result).lower()
     assert "p99" not in json.dumps(result).lower()
 
 
-def test_operational_result_requires_prior_approval() -> None:
+def test_operational_self_approval_without_external_provenance_is_unmeasured() -> None:
     registered = registration()
     registered["dataClass"] = "operational"
     with pytest.raises(collector.InputError, match="operationalApproval"):
@@ -108,8 +183,32 @@ def test_operational_result_requires_prior_approval() -> None:
         "approvalId": "approval-fixture", "approvedAt": "2025-12-31T23:59:00Z",
     }
     result = collector.collect(registered, observations())
+    assert result["status"] == "UNMEASURED"
+    assert result["operationalAcceptanceEligible"] is False
+    assert result["sourceVerification"]["status"] == "UNVERIFIED"
+
+
+def test_signed_external_provenance_permits_operational_pass() -> None:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    registered, observed = operational_inputs()
+    key = Ed25519PrivateKey.generate()
+    provenance = signed_provenance(registered, observed, key)
+    result = collector.collect(registered, observed, provenance=provenance, public_key=public_pem(key))
     assert result["status"] == "PASS"
     assert result["operationalAcceptanceEligible"] is True
+    assert result["sourceVerification"]["status"] == "VERIFIED"
+    assert result["sourceVerification"]["preRegistrationPinned"] is True
+
+
+def test_external_pin_must_precede_the_window() -> None:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    registered, observed = operational_inputs()
+    key = Ed25519PrivateKey.generate()
+    provenance = signed_provenance(registered, observed, key, pinnedAt=at(1))
+    with pytest.raises(collector.InputError, match="pinned before"):
+        collector.collect(registered, observed, provenance=provenance, public_key=public_pem(key))
 
 
 def test_successful_only_denominator_is_rejected() -> None:
@@ -117,6 +216,22 @@ def test_successful_only_denominator_is_rejected() -> None:
     registered["denominatorSelection"] = "successful-only"
     with pytest.raises(collector.InputError, match="every eligible target"):
         collector.collect(registered, observations())
+
+
+def test_deleted_target_cannot_turn_one_of_two_into_one_of_one() -> None:
+    registered = registration()
+    observed = observations()
+    del registered["targets"]["evidenceEvents"][1]
+    del observed["ledgers"]["evidence"]["records"][1]
+    with pytest.raises(collector.InputError, match="occurrence ledger differs"):
+        collector.collect(registered, observed)
+
+
+def test_occurrence_ledger_must_contain_every_actual_target() -> None:
+    observed = observations()
+    del observed["ledgers"]["occurrence"]["records"][0]
+    with pytest.raises(collector.InputError, match="occurrence ledger differs"):
+        collector.collect(registration(), observed)
 
 
 @pytest.mark.parametrize("missing", ["actualStopAt", "resourcesReleasedAt"])
@@ -130,7 +245,7 @@ def test_cancel_status_is_not_completion_without_stop_and_resource_release(missi
     assert result["status"] == "SYNTHETIC_FAIL"
 
 
-def test_cancel_timeout_uses_acceptance_to_actual_release_without_a_new_percentile() -> None:
+def test_cancel_timeout_uses_exact_acceptance_to_release_time() -> None:
     observed = observations()
     observed["ledgers"]["cancellation"]["records"][0]["resourcesReleasedAt"] = at(21)
     metric = collector.collect(registration(), observed)["metrics"]["cancellation"]
@@ -139,7 +254,30 @@ def test_cancel_timeout_uses_acceptance_to_actual_release_without_a_new_percenti
         "timeouts": 1, "emptySegments": 0, "clockSkew": 0,
     }
     assert metric["withinTarget"] == 1
-    assert metric["maxObservedSeconds"] == 11
+    assert metric["maxObservedSeconds"] == "11"
+    assert metric["meetsTarget"] is False
+
+
+def test_submicrosecond_overrun_is_not_truncated_to_ten_seconds() -> None:
+    observed = observations()
+    record = observed["ledgers"]["cancellation"]["records"][0]
+    record["resourcesReleasedAt"] = "2026-01-01T00:01:20.000000900Z"
+    record["clockObservedAt"] = at(21)
+    metric = collector.collect(registration(), observed)["metrics"]["cancellation"]
+    assert metric["counts"]["timeouts"] == 1
+    assert metric["withinTarget"] == 1
+    assert metric["maxObservedSeconds"] == "10.0000009"
+    assert metric["meetsTarget"] is False
+
+
+def test_clock_uncertainty_at_ten_seconds_is_unresolved_not_pass() -> None:
+    observed = observations()
+    record = observed["ledgers"]["cancellation"]["records"][0]
+    record["resourcesReleasedAt"] = "2026-01-01T00:01:19.9999999995Z"
+    record["clockMaxErrorSeconds"] = "0.000000001"
+    metric = collector.collect(registration(), observed)["metrics"]["cancellation"]
+    assert metric["counts"]["clockSkew"] == 1
+    assert metric["withinTarget"] == 1
     assert metric["meetsTarget"] is False
 
 
@@ -147,8 +285,8 @@ def test_failed_and_unobserved_cancellations_remain_in_the_denominator() -> None
     observed = observations()
     records = observed["ledgers"]["cancellation"]["records"]
     records[1]["status"] = "failed"
-    del records[1]["actualStopAt"]
-    del records[1]["resourcesReleasedAt"]
+    for key in ("actualStopAt", "resourcesReleasedAt"):
+        del records[1][key]
     del records[0]
     metric = collector.collect(registration(), observed)["metrics"]["cancellation"]
     assert metric["counts"]["denominator"] == 2
@@ -174,16 +312,45 @@ def test_non_independent_ledger_cannot_measure_a_rate() -> None:
     assert result["metrics"]["trace"]["completeSegmentRate"] is None
 
 
+def test_same_source_is_not_independent_even_with_another_ledger_name() -> None:
+    observed = observations()
+    observed["ledgers"]["evidence"]["sourceId"] = observed["ledgers"]["cancellation"]["sourceId"]
+    with pytest.raises(collector.InputError, match="independent sources"):
+        collector.collect(registration(), observed)
+
+
+def test_registration_and_occurrence_sources_must_differ() -> None:
+    observed = observations()
+    observed["ledgers"]["occurrence"]["sourceFile"] = registration()["source"]["sourceFile"]
+    with pytest.raises(collector.InputError, match="independent sources"):
+        collector.collect(registration(), observed)
+
+
 def test_no_preregistered_targets_is_unmeasured() -> None:
     registered = registration()
     registered["targets"] = {"cancellations": [], "evidenceEvents": [], "traces": []}
     observed = observations()
-    for name in observed["ledgers"].values():
-        name["records"] = []
+    observed["ledgers"]["occurrence"]["records"] = []
+    for name in ("cancellation", "evidence", "trace"):
+        observed["ledgers"][name]["records"] = []
     result = collector.collect(registered, observed)
     assert result["status"] == "SYNTHETIC_UNMEASURED"
     assert all(metric["status"] == "UNMEASURED" for metric in result["metrics"].values())
-    assert len(result["missingInputs"]) == 3
+    assert len(result["missingInputs"]) >= 3
+
+
+def test_evidence_id_cannot_fill_two_events() -> None:
+    observed = observations()
+    observed["ledgers"]["evidence"]["records"][1]["evidenceId"] = "evidence-1"
+    with pytest.raises(collector.InputError, match="evidenceId reused"):
+        collector.collect(registration(), observed)
+
+
+def test_evidence_id_cannot_be_reused_from_a_prior_window() -> None:
+    registered = registration()
+    registered["priorWindows"]["evidenceIds"] = ["evidence-1"]
+    with pytest.raises(collector.InputError, match="prior window"):
+        collector.collect(registered, observations())
 
 
 def test_evidence_anomalies_have_separate_counts() -> None:
@@ -193,14 +360,18 @@ def test_evidence_anomalies_have_separate_counts() -> None:
         events.append({"eventId": f"event-{index}", "tenantId": "tenant-a", "route": "/v1/evidence",
                        "occurredAt": at(30 + index)})
     observed = observations()
+    observed["ledgers"]["occurrence"]["records"] = [
+        {"kind": kind, "target": deepcopy(target)}
+        for kind, targets in registered["targets"].items() for target in targets
+    ]
     records = observed["ledgers"]["evidence"]["records"]
     del records[1]
     records.extend([
-        {"eventId": "event-3", "status": "failed"},
-        {"eventId": "event-4", "status": "timeout"},
-        {"eventId": "event-5", "status": "stored", "evidenceId": "evidence-5", "storedAt": at(36)},
-        {"eventId": "event-5", "status": "stored", "evidenceId": "evidence-5", "storedAt": at(36)},
-        {"eventId": "event-6", "status": "stored", "evidenceId": "evidence-6", "storedAt": at(0)},
+        bind({"eventId": "event-3", "status": "failed"}, events[2], registered),
+        bind({"eventId": "event-4", "status": "timeout"}, events[3], registered),
+        bind({"eventId": "event-5", "status": "stored", "evidenceId": "evidence-5", "storedAt": at(36)}, events[4], registered),
+        bind({"eventId": "event-5", "status": "stored", "evidenceId": "evidence-5", "storedAt": at(36)}, events[4], registered),
+        bind({"eventId": "event-6", "status": "stored", "evidenceId": "evidence-6", "storedAt": at(0)}, events[5], registered),
     ])
     metric = collector.collect(registered, observed)["metrics"]["evidence"]
     assert metric["counts"] == {
@@ -216,17 +387,22 @@ def test_trace_anomalies_and_empty_segments_have_separate_counts() -> None:
         "good", "missing", "failed", "timeout", "duplicate", "clock", "",
     ]
     observed = observations()
+    observed["ledgers"]["occurrence"]["records"] = [
+        {"kind": kind, "target": deepcopy(target)}
+        for kind, targets in registered["targets"].items() for target in targets
+    ]
+    target = registered["targets"]["traces"][0]
+    raw = [
+        {"segment": "good", "status": "complete", "startedAt": at(50), "endedAt": at(51)},
+        {"segment": "failed", "status": "failed"},
+        {"segment": "timeout", "status": "timeout"},
+        {"segment": "duplicate", "status": "complete", "startedAt": at(51), "endedAt": at(52)},
+        {"segment": "duplicate", "status": "complete", "startedAt": at(51), "endedAt": at(52)},
+        {"segment": "clock", "status": "complete", "startedAt": at(52), "endedAt": at(51)},
+    ]
     observed["ledgers"]["trace"]["records"] = [
-        {"traceId": "trace-1", "segment": "good", "status": "complete",
-         "startedAt": at(50), "endedAt": at(51)},
-        {"traceId": "trace-1", "segment": "failed", "status": "failed"},
-        {"traceId": "trace-1", "segment": "timeout", "status": "timeout"},
-        {"traceId": "trace-1", "segment": "duplicate", "status": "complete",
-         "startedAt": at(51), "endedAt": at(52)},
-        {"traceId": "trace-1", "segment": "duplicate", "status": "complete",
-         "startedAt": at(51), "endedAt": at(52)},
-        {"traceId": "trace-1", "segment": "clock", "status": "complete",
-         "startedAt": at(52), "endedAt": at(51)},
+        bind({"traceId": "trace-1", "spanId": f"span-{index}", **record}, target, registered)
+        for index, record in enumerate(raw)
     ]
     metric = collector.collect(registered, observed)["metrics"]["trace"]
     assert metric["counts"] == {
@@ -241,6 +417,10 @@ def test_only_empty_trace_requirements_are_unmeasured() -> None:
     registered = registration()
     registered["targets"]["traces"][0]["requiredSegments"] = []
     observed = observations()
+    observed["ledgers"]["occurrence"]["records"] = [
+        {"kind": kind, "target": deepcopy(target)}
+        for kind, targets in registered["targets"].items() for target in targets
+    ]
     observed["ledgers"]["trace"]["records"] = []
     metric = collector.collect(registered, observed)["metrics"]["trace"]
     assert metric["status"] == "UNMEASURED"
@@ -250,9 +430,10 @@ def test_only_empty_trace_requirements_are_unmeasured() -> None:
 
 def test_unregistered_successful_observation_is_rejected() -> None:
     observed = observations()
-    observed["ledgers"]["evidence"]["records"].append({
+    target = registration()["targets"]["evidenceEvents"][0]
+    observed["ledgers"]["evidence"]["records"].append(bind({
         "eventId": "unregistered-success", "status": "stored", "evidenceId": "extra", "storedAt": at(42),
-    })
+    }, target, registration()))
     with pytest.raises(collector.InputError, match="unregistered event"):
         collector.collect(registration(), observed)
 
@@ -267,6 +448,57 @@ def test_registration_is_prior_and_scope_closed(field: str, value, message: str)
     registered[field] = value
     with pytest.raises(collector.InputError, match=message):
         collector.collect(registered, observations())
+
+
+@pytest.mark.parametrize("field", ["commit", "dataClass", "window", "routes", "tenantIds"])
+def test_observation_header_must_match_registration(field: str) -> None:
+    observed = observations()
+    observed[field] = "b" * 40 if field == "commit" else (
+        "operational" if field == "dataClass" else {"start": at(0), "end": at(599)} if field == "window" else []
+    )
+    with pytest.raises(collector.InputError, match="observations scope differs"):
+        collector.collect(registration(), observed)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("commit", "b" * 40), ("tenantId", "tenant-b"), ("route", "/v1/runs"),
+    ("window", {"start": at(0), "end": at(599)}),
+])
+def test_each_observation_row_is_scope_bound(field: str, value) -> None:
+    observed = observations()
+    observed["ledgers"]["evidence"]["records"][0][field] = value
+    with pytest.raises(collector.InputError, match="observation record scope differs"):
+        collector.collect(registration(), observed)
+
+
+def test_window_end_is_excluded_so_adjacent_windows_do_not_double_count() -> None:
+    registered = registration()
+    registered["targets"]["evidenceEvents"][0]["occurredAt"] = at(600)
+    with pytest.raises(collector.InputError, match="outside the registered window"):
+        collector.collect(registered, observations())
+
+
+def test_completion_grace_is_bounded_by_arrival_deadline_not_window_end() -> None:
+    observed = observations()
+    observed["ledgers"]["evidence"]["records"][0]["storedAt"] = at(601)
+    assert collector.collect(registration(), observed)["status"] == "SYNTHETIC_PASS"
+    observed["ledgers"]["evidence"]["records"][0]["storedAt"] = at(661)
+    metric = collector.collect(registration(), observed)["metrics"]["evidence"]
+    assert metric["counts"]["timeouts"] == 1
+
+
+def test_late_ingestion_is_rejected_even_when_storage_time_is_inside_window() -> None:
+    observed = observations()
+    observed["ledgers"]["evidence"]["ingestedAt"] = at(661)
+    with pytest.raises(collector.InputError, match="ingested after arrival deadline"):
+        collector.collect(registration(), observed)
+
+
+def test_result_revision_requires_its_history_chain() -> None:
+    observed = observations()
+    observed["revision"] = 2
+    with pytest.raises(collector.InputError, match="revision history"):
+        collector.collect(registration(), observed)
 
 
 def test_cli_keeps_inputs_read_only_and_labels_synthetic_output(tmp_path) -> None:
@@ -284,3 +516,38 @@ def test_cli_keeps_inputs_read_only_and_labels_synthetic_output(tmp_path) -> Non
     result = json.loads(output_path.read_text(encoding="utf-8"))
     assert result["status"] == "SYNTHETIC_PASS"
     assert result["operationalAcceptanceEligible"] is False
+
+
+def test_tampered_external_signature_is_rejected() -> None:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    registered, observed = operational_inputs()
+    key = Ed25519PrivateKey.generate()
+    provenance = signed_provenance(registered, observed, key)
+    raw = bytearray(base64.b64decode(provenance["signature"]))
+    raw[0] ^= 1
+    provenance["signature"] = base64.b64encode(raw).decode()
+    with pytest.raises(collector.InputError, match="signature"):
+        collector.collect(registered, observed, provenance=provenance, public_key=public_pem(key))
+
+
+def test_cli_accepts_externally_signed_operational_provenance(tmp_path) -> None:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    registered, observed = operational_inputs()
+    key = Ed25519PrivateKey.generate()
+    provenance = signed_provenance(registered, observed, key)
+    paths = {name: tmp_path / f"{name}.json" for name in ("registration", "observations", "provenance", "output")}
+    paths["key"] = tmp_path / "trusted-public.pem"
+    paths["registration"].write_text(json.dumps(registered), encoding="utf-8")
+    paths["observations"].write_text(json.dumps(observed), encoding="utf-8")
+    paths["provenance"].write_text(json.dumps(provenance), encoding="utf-8")
+    paths["key"].write_bytes(public_pem(key))
+    assert collector.main([
+        "--registration", str(paths["registration"]), "--observations", str(paths["observations"]),
+        "--provenance", str(paths["provenance"]), "--trusted-public-key", str(paths["key"]),
+        "--output", str(paths["output"]),
+    ]) == 0
+    result = json.loads(paths["output"].read_text(encoding="utf-8"))
+    assert result["status"] == "PASS"
+    assert result["operationalAcceptanceEligible"] is True
