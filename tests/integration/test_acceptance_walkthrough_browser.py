@@ -96,7 +96,7 @@ CANCEL_PROGRAM = (
 )
 
 
-def run_cli(args: list[str], *, env_extra: dict[str, str]) -> subprocess.CompletedProcess[str]:
+def run_cli(args: list[str], *, env_extra: dict[str, str], allowed_codes: tuple[int, ...] = (0,)) -> subprocess.CompletedProcess[str]:
     env = {
         **os.environ,
         "PYTHONPATH": os.pathsep.join(str(ROOT / p) for p in ("src", "services/control-plane/src", "tools")),
@@ -110,7 +110,7 @@ def run_cli(args: list[str], *, env_extra: dict[str, str]) -> subprocess.Complet
         timeout=90,
         env=env,
     )
-    assert res.returncode == 0, f"CLI failed ({res.returncode}): {' '.join(args)}\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert res.returncode in allowed_codes, f"CLI failed ({res.returncode}): {' '.join(args)}\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
     return res
 
 
@@ -602,8 +602,11 @@ def test_acceptance_doc_05_full_walkthrough(first, monkeypatch, tmp_path):  # no
                             "--check",
                         ],
                         env_extra=op_env,
+                        allowed_codes=(0, 1),
                     )
-                    pe_confirm = json.loads(pe_check.stdout)["confirm"]
+                    pe_plan = json.loads(pe_check.stdout)
+                    assert not pe_plan.get("blockers"), f"provision_project_execution blockers: {pe_plan}"
+                    pe_confirm = pe_plan["confirm"]
                     run_cli(
                         [
                             "tools/provision_project_execution.py",
