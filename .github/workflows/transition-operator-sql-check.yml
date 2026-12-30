@@ -16,8 +16,8 @@ jobs:
         ports: ['5432:5432']
         options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 20
     env:
-      INV_TEST_ADMIN_DSN: postgresql://postgres:fixture@localhost/postgres
-      INV_MIGRATION_DSN: postgresql+psycopg://postgres:fixture@localhost/postgres
+      INV_TEST_ADMIN_DSN: postgresql://postgres:fixture@localhost:5432/postgres
+      INV_MIGRATION_DSN: postgresql+psycopg://postgres:fixture@localhost:5432/postgres
       PGHOST: localhost
       PGUSER: postgres
       PGPASSWORD: fixture
