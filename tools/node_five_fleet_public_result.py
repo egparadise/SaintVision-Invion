@@ -55,7 +55,7 @@ def export(raw, revision):
 def failure_location(raw, work, product):
     failure = raw.get("failure") or {}
     command = failure.get("command")
-    if command not in {*STAGES,"cpu-start","cpu-verify","cpu-busy-start","cpu-busy-resolve","five-rerenew-preflight"}:
+    if command not in {*STAGES,"assignment-open","assignment-closed","assignment-job","cpu-start","cpu-verify","cpu-busy-start","cpu-busy-resolve","five-rerenew-preflight"}:
         return None
     logs = sorted((work/"commands"/command).glob("*/stderr.txt"))
     if not logs:

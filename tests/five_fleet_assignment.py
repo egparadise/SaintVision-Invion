@@ -44,7 +44,8 @@ def check_ready(request, cohort):
     if set(channels) != {f"node{i}" for i in range(1, 6)} or set(bundles) != {c.node_id for c in channels.values()}:
         raise ValueError("assignment requires the complete verified five-device cohort")
     with psycopg.connect(request["database"]["dsn"]) as conn:
-        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        # The installed archive verifier locks each current channel with SELECT FOR UPDATE.
+        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ WRITE")
         conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (request["tenant"],))
         pilot._verify_batch_archive(state_dir, state, journal, raw, batch, bundles, conn)
     expected = timedelta(hours=72) if cohort == "short-cohort" else timedelta(days=6)
