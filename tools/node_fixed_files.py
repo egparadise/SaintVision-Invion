@@ -1,0 +1,85 @@
+﻿"""Public credential I/O for a verified fixed-layout host. Private keys are never published."""
+from contextlib import contextmanager
+from pathlib import Path
+import os
+import secrets
+import stat
+
+from node_transition_approval import require
+
+NAMES = {"signer.pub":("config","launch-signer.pub"),"ca.pem":("config","client-ca.pem"),"node-cert.pem":("config","node-cert.pem"),
+         "node-key.pem":("config","node-key.pem"),"peer-policy.json":("state","peer-policy.json")}
+
+
+@contextmanager
+def directory(binding,role):
+    path=Path(binding[role+"Source"])
+    flags=os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC
+    fd=os.open("/",flags)
+    try:
+        for name in path.parts[1:]:
+            child=os.open(name,flags,dir_fd=fd)
+            os.close(fd)
+            fd=child
+        info=os.fstat(fd)
+        require([info.st_dev,info.st_ino]==binding[role+"Object"] and
+                info.st_uid==(1000 if role=="state" else 0) and not info.st_mode&0o022,
+                "signed directory identity or permissions changed")
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def checked_file(fd,name):
+    src=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC,dir_fd=fd)
+    try:
+        info=os.fstat(src)
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink==1 and 0<info.st_size<=65536
+                and info.st_uid in (0,1000) and not info.st_mode&0o022,"unsafe fixed credential")
+        if name=="node-key.pem":
+            require(info.st_uid==1000 and stat.S_IMODE(info.st_mode) in (0o600,0o400),
+                    "unsafe fixed private key")
+        with os.fdopen(src,"rb",closefd=False) as stream:
+            raw=stream.read(65537)
+        bound=os.stat(name,dir_fd=fd,follow_symlinks=False)
+        require(info.st_dev==bound.st_dev and info.st_ino==bound.st_ino and
+                info.st_ctime_ns==bound.st_ctime_ns and len(raw)==info.st_size,"fixed credential changed")
+        return raw,info
+    finally:
+        os.close(src)
+
+
+def read(binding,name):
+    role,filename=NAMES[name]
+    with directory(binding,role) as fd:
+        return checked_file(fd,filename)[0]
+
+
+def publish(binding,name,raw):
+    require(name in ("node-cert.pem","peer-policy.json") and 0<len(raw)<=65536,"only public leaf or policy may be installed")
+    role,filename=NAMES[name]
+    with directory(binding,role) as fd:
+        before,info=checked_file(fd,filename)
+        if before==raw:
+            return
+        temp=".renew-"+secrets.token_hex(16)
+        out=os.open(temp,os.O_WRONLY|os.O_NOFOLLOW|os.O_CREAT|os.O_EXCL,0o600,dir_fd=fd)
+        try:
+            with os.fdopen(out,"wb") as stream:
+                stream.write(raw)
+                stream.flush()
+                os.fchown(stream.fileno(),info.st_uid,info.st_gid)
+                os.fchmod(stream.fileno(),stat.S_IMODE(info.st_mode))
+                os.fsync(stream.fileno())
+                current=os.stat(filename,dir_fd=fd,follow_symlinks=False)
+                staged=os.stat(temp,dir_fd=fd,follow_symlinks=False)
+                require(os.path.samestat(current,info) and current.st_ctime_ns==info.st_ctime_ns and
+                        os.path.samestat(staged,os.fstat(stream.fileno())),"fixed publication path changed")
+                os.replace(temp,filename,src_dir_fd=fd,dst_dir_fd=fd)
+                os.fsync(fd)
+            require(checked_file(fd,filename)[0]==raw,"published credential changed")
+        finally:
+            try:
+                os.unlink(temp,dir_fd=fd)
+            except FileNotFoundError:
+                pass

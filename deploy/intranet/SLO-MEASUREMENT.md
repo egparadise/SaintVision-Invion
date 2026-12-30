@@ -87,7 +87,8 @@ COMMIT;
 | `last_node_finished_at`, `last_stop_at_database`, `resources_released_at`, `aborted_before_execution_at` | 진단용 원래 값이 없음 | 판정에 쓰지 않음 |
 | `slo_cancellations`에 행이 없음 | 취소가 DB에 기록되지 않음 (5xx, 끊긴 요청) | `failed`. 분모 유지 |
 | `slo_executions.stop_recorded_at` | 정지 기록을 받지 못함 | 증거 분모에 그대로 둠 |
-| `slo_executions.evidence_id`, `evidence_stored_at` | 증거를 찾지 못함 | `run_state`가 `failed`나 `cancelled`면 `failed`, 그 밖은 `timeout`. 분모 유지 |
+| `slo_executions.evidence_id`, `evidence_stored_at` | 증거를 찾지 못함. `run_state`가 `failed`인데 NULL이면 유실이거나 0073 이전 실패 | `run_state`가 `failed`나 `cancelled`면 `failed`, 그 밖은 `timeout`. 분모 유지 |
+| `slo_executions.evidence_decision` | 결정 증거가 아님 | 값이 있으면 실행 성공이나 실패로 세지 않음 (3.4) |
 | `slo_executions.node_clock_skew_seconds`, `node_heartbeat_at`, `node_probe_started_at` | 시계를 잰 적 없음 | 오차 0으로 쓰지 않음 |
 | `slo_runs.trace_id` | 이전 버전이 썼거나 요청 없이 생긴 Run | 추적 대상으로 넣고 모든 구간을 `failed` |
 | `slo_runs.first_evidence_id`, `first_evidence_at` | 저장된 증거 없음 | `evidence` 구간을 `timeout` |
@@ -108,12 +109,41 @@ COMMIT;
 ### 3.4 분모와 연결
 
 - **취소**: 게이트웨이의 `POST …/runs/{run}/cancel` 줄 전부에서 재전송, 4xx로 거절된 요청을 뺀 것. 뺀 건수는 종류별로 적습니다. 같은 `run_id`의 `slo_cancellations`와 잇고 `traceId = trace_id`인지 확인합니다. 샤드 부모를 취소하면 구성원 Run에도 이벤트가 생기지만 요청은 하나이므로 경로에 있는 Run의 행만 씁니다.
-- **증거**: 측정 창에 `claimed_at`이 든 `slo_executions.command_id` **전부**. 여기에 `is_shard_parent`인 Run마다 합산 증거 한 건(`eventId` = `run_id`, 증거 = `first_evidence_id`)을 더합니다. 정지 기록이 없거나, 실패했거나, 취소된 것도 빼지 않습니다.
+- **증거**: **증거 창**(아래)에 `claimed_at`이 든 `slo_executions.command_id` **전부**. 여기에 `is_shard_parent`인 Run마다 합산 증거 한 건(`eventId` = `run_id`, 증거 = `first_evidence_id`)을 더합니다. 정지 기록이 없거나, 실패했거나, 취소된 것도 빼지 않습니다.
 - **추적**: 측정 창에 생긴 `slo_runs` 전부. `trace_id`가 NULL이면 `traceId`에 `untraced:<run_id>`를, 여러 Run이 같은 번호를 쓰면 `shared:<run_id>`를 넣어 각각 남깁니다. 이 값은 추적 번호가 아니라 자리 표시입니다.
 - **tenant**: 경로의 `run_…`을 tenant별 읽기 계정의 `slo_runs`에서 찾아 나온 `tenant_id`를 씁니다. 클라이언트가 보낸 값은 쓰지 않습니다. 찾지 못한 요청은 "tenant 미확인"으로 분모에 남깁니다.
 - **장비**: `deviceId`는 `slo_executions.node_id`, 취소는 `last_stop_node_id`입니다. NULL이면 부하 계획에서 그 요청을 맡긴 장비를 쓰고, 노드가 관측된 것이 아니라 계획값임을 보고서에 적습니다.
 
-> **증거 99.99%의 해석은 결정이 필요합니다.** 제품은 성공한 실행에만 증거를 씁니다. 실패하거나 취소된 실행까지 분모에 두면 취소 시험이 섞인 창에서는 기준을 만족할 수 없습니다. 이 문서는 빼지 않는 쪽을 기본으로 하고, `run_state`별 건수를 함께 보고해 판단할 수 있게 합니다.
+#### 증거 창과 취소 창을 나눕니다
+
+| 창 | 하는 일 | 증거 | 취소 |
+| --- | --- | --- | --- |
+| 증거 창 | 취소 시험을 하지 않음 | **99.99%를 판정** | 판정하지 않음. 뜻밖의 취소는 건수로 적음 |
+| 취소 창 | 취소 시험 | 판정하지 않음. `run_state`별 건수만 냄 | **P95 10초를 판정** |
+
+- 두 창은 겹치지 않으며 시험 전에 각각 등록합니다. 결과를 본 뒤 창을 옮기거나 나누지 않습니다.
+- 한 창에서 시작한 실행이 모두 끝나거나 그 창의 마감이 지난 뒤에 다음 창을 엽니다. 증거 창의 실행을 취소 시험이 건드리지 않게 하려는 것입니다.
+- 증거 창에서 승인된 실행은 모두 분모에 둡니다. 실패했거나, 뜻밖에 취소됐거나, 정지 기록이 없는 실행도 빼지 않습니다.
+- 성공한 실행만 센 비율은 "참고값"이라고 적어 따로 냅니다. 판정에 쓰지 않습니다.
+- 추적 완전성은 "모든 Run"이 기준이므로 두 창에서 모두 셉니다.
+
+**이유.** 사용자의 취소에는 증거를 쓰지 않습니다. 취소 시험을 섞으면 일부러 취소한 실행이 모두 누락으로 잡혀 기록이 실제로 유실됐는지 알 수 없습니다. 그렇다고 결과를 본 뒤 성공한 실행만 분모로 삼으면 기준을 낮추는 것과 같습니다. 그래서 분모는 그대로 두고 시험 시간을 나눕니다.
+
+#### 실패, 거절, 실행 전 종료의 증거 (`0073_failure_evidence`부터)
+
+무엇에 증거가 남고 무엇에 남지 않는지, 각 값의 뜻은 `docs/vault/30_Development/Codex 실제 실행 결과 조회 계약.md`의 "성공하지 못한 Run의 증거"에 있습니다. 측정에서는 아래처럼 셉니다.
+
+| `slo_executions` | 뜻 | 증거 장부 | 실행 결과 집계 |
+| --- | --- | --- | --- |
+| `evidence_id` 있음, `evidence_decision` NULL | 실행의 결과 증거 | `stored` | `run_state`대로 성공 또는 실패 |
+| `evidence_decision`이 `before-execution.`으로 시작 | 노드에 보내기 전에 끝남. 그 결정의 증거가 있음 | `stored`. 분모에 그대로 두고 **건수를 따로 적음** | 성공에도 실패에도 넣지 않음 |
+| `evidence_id` NULL, `run_state`가 `failed`나 `cancelled` | 실행의 결과 증거가 없음. 시작된 실행을 kill switch나 노드 비우기로 닫은 것도 여기 | `failed` | 넣지 않음. 건수를 적음 |
+
+- `run_state`가 `failed`여도 `evidence_decision`이 있으면(`before-execution.start-authority-lost`) 실행 실패로 세지 않습니다.
+- 시작된 실행을 닫은 결정의 증거는 Run에만 붙고 실행에는 잇지 않습니다. 그 실행의 결과를 모르기 때문이며, 누락으로 드러나는 것이 맞습니다. `slo_runs.evidence_count`와 `first_evidence_id`에는 보입니다.
+- 실행 하나에 증거는 하나뿐입니다. DB가 `(tenant_id, command_id)` 중복을 막습니다.
+- 추적 번호는 `slo_runs.trace_id`만 씁니다. 증거 봉투의 `traceId`가 0 32개면 추적이 없다는 뜻이고, 이런 Run의 `trace_id`는 NULL입니다. 0 32개를 장부의 `traceId`에 넣지 않습니다.
+- 증거 창은 0073과 새 앱을 배포한 뒤에 엽니다. 두 버전이 함께 도는 동안의 실행은 판정에 쓰지 않습니다.
 
 ### 3.5 추적 구간
 
@@ -160,9 +190,19 @@ bash deploy/intranet/portal/portal-rotate-access-log.sh
 아래 순서로 필요한 만큼만 되돌립니다. 1과 2는 서로 상관없이 할 수 있습니다.
 
 1. **게이트웨이 로그 끄기**: `PORTAL_ACCESS_LOG=off`로 `portal-up.sh`를 다시 실행합니다. 이미 모은 파일은 남습니다.
-2. **앱만 이전 버전으로**: DB는 그대로 둡니다. 이전 앱이 쓴 행의 `trace_id`는 NULL이고 요청은 정상 동작합니다. 새 앱도 이전 스키마(0067)에서 동작합니다.
+2. **앱만 이전 버전으로**: DB는 그대로 둡니다. 이전 앱이 쓴 행의 `trace_id`는 NULL이고 요청은 정상 동작합니다. 실패 증거를 쓰는 앱(0073)은 `inv.evidence.command_id`가 있어야 하므로 이전 스키마에서는 실행을 끝맺지 못합니다. **올릴 때는 DB 먼저, 되돌릴 때는 앱 먼저**입니다.
 3. **읽기 권한만 회수**: `REVOKE inv_slo_reader FROM inv_slo_<tenant_hex>;` 뒤 계정을 지웁니다.
-4. **DB 되돌리기**: `alembic downgrade 0067_audit_reader_revoke`. 뷰, 정책, 권한, 트리거가 없어집니다. 새 열은 비어 있을 때만 지우고, 값이 있거나 소유자가 행을 볼 수 없으면 남깁니다. 남은 열은 이전 버전이 무시하며 다시 올리면 그대로 이어 씁니다. `inv_slo_reader` 역할은 서버 전체에 걸친 것이라 권한 없이 남습니다.
+4. **실패 증거만 되돌리기**: 앱을 먼저 이전 버전으로 바꾼 뒤 `alembic downgrade 0072_slo_reader`. 저장된 증거는 지우지 않습니다. `command_id`나 `decision`에 값이 있으면 두 열도 남기며 다시 올리면 이어 씁니다. 이전 앱에서 실패한 실행에는 증거가 남지 않습니다.
+   - **0073 초안을 이미 적용한 DB**: 0073은 배포 전에 여러 번 고쳤고, 같은 번호는 다시 적용되지 않습니다. `inv.evidence`에 `decision` 열이 없으면 초안이 적용된 DB입니다. 새 앱을 배포하지 말고 보고하세요. 시험용 DB는 새로 만들고, 보존할 DB는 별도 후속 마이그레이션으로 맞춥니다.
+   - **0073 적용이 멈추는 경우**: 남아 있던 `command_id`가 겹치거나 없는 명령을 가리키면 적용이 실패하고 0072 상태로 돌아갑니다. 새 앱을 배포하지 말고 아래로 건수를 확인해 보고하세요. 행을 지우거나 값을 비워서 통과시키지 않습니다. 어느 증거가 맞는지는 원본을 보존한 채 따로 판정합니다.
+
+     ```sql
+     SELECT tenant_id, command_id, count(*) FROM inv.evidence
+      WHERE command_id IS NOT NULL GROUP BY 1, 2 HAVING count(*) > 1;
+     SELECT count(*) FROM inv.evidence v WHERE command_id IS NOT NULL AND NOT EXISTS (
+       SELECT 1 FROM inv.tool_claims c WHERE (c.tenant_id, c.command_id) = (v.tenant_id, v.command_id));
+     ```
+5. **DB 되돌리기**: 역시 앱을 먼저 되돌립니다. `alembic downgrade 0067_audit_reader_revoke`. 뷰, 정책, 권한, 트리거가 없어집니다. 새 열은 비어 있을 때만 지우고, 값이 있거나 소유자가 행을 볼 수 없으면 남깁니다. 남은 열은 이전 버전이 무시하며 다시 올리면 그대로 이어 씁니다. `inv_slo_reader` 역할은 서버 전체에 걸친 것이라 권한 없이 남습니다.
 
 DB를 올리거나 되돌릴 때 `inv.runs`, `inv.outbox`, `inv.node_stop_receipts`에 짧은 배타 잠금이 걸리고 기존 행을 한 번 검사합니다. 요청이 적은 시간에 하세요.
 
@@ -171,6 +211,6 @@ DB를 올리거나 되돌릴 때 `inv.runs`, `inv.outbox`, `inv.node_stop_receip
 - 게이트웨이를 거치지 않고 제어 평면을 직접 부른 요청은 게이트웨이 분모에 없습니다. `slo_cancellations`에는 있고 로그에는 없는 취소로 드러납니다.
 - 노드 밖에서 거절되거나 DB 트랜잭션이 취소된 작업은 증거 의무가 있었는지 남지 않습니다.
 - 구간별 span과 부모 관계는 없습니다. Run 단위 연결만 확인합니다.
-- `slo_executions`는 `inv.result_completions`를 거친 증거만 잇습니다. 다른 경로로 저장된 증거는 `slo_runs.evidence_count`에만 보입니다. 이때 증거 비율은 실제보다 낮게 나옵니다.
+- `slo_executions`는 `inv.result_completions`나 `inv.evidence.command_id`로 이어진 증거만 잇습니다. 다른 경로로 저장된 증거(저장소 점검, 빌드)는 `slo_runs.evidence_count`에만 보입니다. 이때 증거 비율은 실제보다 낮게 나옵니다.
 - `public.evidence_envelopes`는 이 뷰에 없습니다. 업무용 증거까지 판정하려면 별도 읽기 권한이 필요합니다.
 - 기존 표준 출력 로그(`privacy`)는 바꾸지 않았습니다. 쿼리는 없지만 경로는 그대로 남습니다.

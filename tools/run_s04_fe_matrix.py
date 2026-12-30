@@ -68,6 +68,7 @@ from inv.db import Database
 from inv.ids import new_id
 from inv.identity import public_subject
 from inv.policy import action_digest
+from inv.outcomes import Failure
 from inv.runs import RunStore
 
 if sys.platform == "win32":
@@ -972,7 +973,10 @@ def run_acceptance(
                 r_term = run_store.create(tenant_id, project_id)
                 r_term = run_store.transition(tenant_id, r_term["runId"], "validated", expected_version=r_term["version"])
                 r_term = run_store.transition(tenant_id, r_term["runId"], "planned", expected_version=r_term["version"])
-                r_term = run_store.transition(tenant_id, r_term["runId"], "failed", expected_version=r_term["version"])
+                r_term = run_store.transition(
+                    tenant_id, r_term["runId"], "failed", expected_version=r_term["version"],
+                    failure=Failure("failed", "synthetic-matrix-failure", "s04-fe-matrix",
+                                    "synthetic:s04-fe-matrix", "0" * 64, "0" * 64))
 
                 st_term, body_term, _ = wire_call(
                     f"/v1/projects/{project_id}/runs/{r_term['runId']}/cancel",

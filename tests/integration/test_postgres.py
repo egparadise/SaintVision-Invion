@@ -14,6 +14,7 @@ from inv.ids import new_id
 from inv.leases import Allocation, active_total
 from inv.runs import RunStore
 from inv.outbox import Outbox
+from inv.outcomes import NO_TRACE
 from inv.results import ResultStore
 from inv.shard_completion import ShardCompletion
 
@@ -317,7 +318,7 @@ def test_evidence_state_outbox_atomic_and_immutable(env, tmp_path):
         "evidenceId": new_id("evd"),
         "tenantId": e.tenant,
         "runId": run["runId"],
-        "traceId": "a" * 32,
+        "traceId": NO_TRACE,
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "actorId": "test-worker",
         "action": "verify",
@@ -326,6 +327,17 @@ def test_evidence_state_outbox_atomic_and_immutable(env, tmp_path):
         "outputSha256": hashlib.sha256(b"verified").hexdigest(),
         "result": "succeeded",
     }
+    for change in ({"traceId": "2" * 32}, {"action": "before-execution.kill-switch"}):
+        with pytest.raises(DomainError, match="VERIFY-0002"):
+            e.runs.complete(
+                e.tenant,
+                run["runId"],
+                expected_version=run["version"],
+                evidence={**evidence, **change},
+                artifact_path=output,
+                expected_size=8,
+                proofs=proofs,
+            )
     # An exception after Evidence and state writes must roll back all three records.
     import inv.runs as module
     from unittest.mock import patch

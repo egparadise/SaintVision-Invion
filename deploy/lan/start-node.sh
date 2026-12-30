@@ -2,6 +2,12 @@
 set -euo pipefail
 umask 077
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+for marker in fixed-host.json fixed-host.sig transition-layout; do
+    if [[ -e "$marker" || -L "$marker" ]]; then
+        echo "Signed fixed layout requires its verified renewal tools." >&2
+        exit 1
+    fi
+done
 for file in manifest.json node-cert.pem node-key.pem ca.pem signer.pub peer-policy.json; do
     [[ -f "$file" && ! -L "$file" ]] || { echo "Missing or unsafe $file"; exit 1; }
 done

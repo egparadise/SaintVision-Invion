@@ -1,0 +1,131 @@
+"""Export only enumerated stage outcomes from a private disposable run."""
+import argparse
+import json
+from pathlib import Path
+import re
+import subprocess
+
+STAGES = ("three-transition", "three-renew", "add-pc1", "four-renew", "add-pc5", "five-renew",
+          "five-rerenew", "reject-old-certificates")
+COUNTS = (3, 3, 4, 4, 5, 5, 5, 5)
+
+
+def export(raw, revision):
+    completed = raw["completedStages"]
+    attempted = raw["attemptedStages"]
+    if (not re.fullmatch("[0-9a-f]{40}", revision) or not isinstance(completed, list)
+            or completed != list(STAGES[:len(completed)]) or type(attempted) is not int
+            or not len(completed) <= attempted <= min(len(completed) + 1, 8)):
+        raise ValueError("invalid harness progress")
+    status = raw["status"]
+    if status not in {"FAIL", "PASS", "BOOTSTRAP_VERIFIED"} or (status == "PASS" and len(completed) != 8):
+        raise ValueError("inconsistent harness outcome")
+    stages = [{"name": name, "outcome": "PASS" if i < len(completed) else "FAIL" if i < attempted else "NOT_RUN",
+               "authenticatedHeartbeatCount": COUNTS[i] if i < len(completed) else None}
+              for i, name in enumerate(STAGES)]
+    cpu = raw.get("cpuRestart") or {}
+    busy = raw.get("cpuBusyRefusal") or {}
+    checks = raw.get("retiredCredentialChecks", [])
+    for check in checks:
+        if (set(check) != {"stage", "archivedAt", "slot", "validAtProbe", "priorPinExcluded", "refusal"}
+                or check["stage"] not in STAGES or check["archivedAt"] not in STAGES
+                or check["slot"] not in {f"node{i}" for i in range(1, 6)}
+                or type(check["validAtProbe"]) is not bool or check["priorPinExcluded"] is not True
+                or check["refusal"] not in {"expired", "revoked", "untrusted-ca", "peer-bad-certificate"}):
+            raise ValueError("invalid public refusal evidence")
+    mode = raw.get("mode")
+    slots = raw.get("postOpenJobs", [])
+    if not isinstance(slots,list) or slots != [f"node{i}" for i in range(1, len(slots)+1)] or len(slots)>5:
+        raise ValueError("invalid post-opening evidence")
+    if status == "PASS" and mode == "rollout" and len(slots) != 5:
+        raise ValueError("five successful jobs required")
+    if status == "PASS" and mode == "cpu-continuity" and (
+            cpu.get("outcome") not in {"continued","recovered"} or cpu.get("completedResults") != 1
+            or busy.get("renewalRefusalExit") != 1):
+        raise ValueError("CPU restart and busy-refusal evidence required")
+    if status == "PASS" and mode == "cpu-short-restart" and (
+            cpu.get("outcome") != "interrupted" or cpu.get("failedRuns") != 1 or cpu.get("successfulRuns") != 0
+            or cpu.get("exitCode") not in (137,143) or cpu.get("reason") != "cancelled" or busy.get("renewalRefusalExit") != 1):
+        raise ValueError("one interrupted run and its cancellation receipt required")
+    if status == "PASS" and mode == "cpu-idle-restart" and (
+            cpu.get("outcome") != "idle-restart" or cpu.get("completedResults") != 2 or busy.get("renewalRefusalExit") != 1):
+        raise ValueError("short job before and after idle restart required")
+    if mode not in ("rollout","cpu-idle-restart","cpu-short-restart","cpu-continuity","bootstrap-only",None,"fleet-stages"):
+        raise ValueError("unexpected run scenario")
+    return (dict(productRevision=revision, status=status, scenario=mode, stages=stages, retiredCredentialChecks=checks),
+            dict(completedStages=completed, executedStages=len(completed)),
+            dict(scenario=mode, postOpenJobs=slots,
+                 longCpuAcceptance=(status if mode == "cpu-continuity" else "INCOMPLETE"), outcome=cpu["outcome"] if cpu.get("outcome") in {"continued","recovered","interrupted","idle-restart"} else None,
+                 interruptedExitCode=cpu.get("exitCode") if mode == "cpu-short-restart" else None,
+                 shortJobSuccesses=cpu.get("completedResults") if mode == "cpu-idle-restart" else None,
+                 oneCompletedResult=cpu.get("completedResults") == 1,
+                 busyRefusalObserved=busy.get("renewalRefusalExit") == 1))
+
+
+def failure_location(raw, work, product):
+    failure = raw.get("failure") or {}
+    command = failure.get("command")
+    if command not in {*STAGES,"assignment-open","assignment-closed","assignment-job","cpu-start","cpu-verify","cpu-busy-start","cpu-busy-resolve","five-rerenew-preflight"}:
+        return None
+    logs = sorted((work/"commands"/command).glob("*/stderr.txt"))
+    if not logs:
+        return None
+    # Only line coordinates from tracked product files are exportable. Exclude
+    # message strings, source lines, local paths and generated fixture data.
+    paths = subprocess.check_output(["git","-c","safe.directory="+str(product),"-C",product,
+                                     "ls-files","*.py"],text=True).splitlines()
+    tracked = set(paths)
+    frames = []
+    text = re.sub(r"\x1b\[[0-9;]*m", "", logs[-1].read_text(encoding="utf-8", errors="replace"))
+    for entry in text.splitlines():
+        match = re.search(r'File "([^"]+)", line ([0-9]+)', entry)
+        if match:
+            path = Path(match[1])
+            for base in (product, Path.cwd() / "product"):
+                if path.is_relative_to(base):
+                    path = path.relative_to(base)
+                    break
+            if path.as_posix() in tracked:
+                frames.append({"source": path.as_posix(), "line": int(match[2])})
+    markers = ("operator/state", "operator/approvals/initial/approval.sig",
+               "operator/image-path-evidence.json", "operator/normal.tar",
+               "operator/retired-control", "operator/transition-commits")
+    classes = ("ValueError", "RuntimeError", "CalledProcessError", "PermissionError",
+               "KeyError", "ModuleNotFoundError", "ImportError", "FileNotFoundError",
+               "AttributeError", "TypeError", "AssertionError")
+    admission_codes = ("DATABASE_NOT_FENCED", "DURING_SCAN_CHANGE", "RELATION_INVENTORY",
+                       "DEDICATED_READER", "MAINTENANCE_SESSION_LIMITS", "UNSCOPED_LOGIN_PRIVILEGES",
+                       "SCRAM_SESSION_REQUIRED", "MAINTENANCE_LOGIN", "INTERVENING_WAL", "RELATION_NAME",
+                       "InsufficientPrivilege", "UndefinedFunction", "UndefinedColumn", "UndefinedTable",
+                       "OperationalError", "READER_HAS_WRITE_PRIVILEGE", "SEQUENCE_CACHE_UNOBSERVABLE",
+                       "UNSUPPORTED_STORAGE", "DATA_CHANGED", "FIRST_INSERT_FENCE_CHANGED")
+    admission_code = next((code for code in admission_codes if f"First-record admission refused ({code})." in text), None)
+    issuer = [{"side": side, "source": "tools/" + name, "line": int(line)}
+              for side, name, line in re.findall(r"(?m)^IssuerCoordinate (control|custodian) (node_[a-z_]+\.py) ([0-9]{1,5})$", text)
+              if "tools/" + name in tracked]
+    return {"command": command, "frames": frames[-6:], "issuerFrames": issuer[-12:], "admissionRefusal": admission_code,
+            "stageOutputPresent": (logs[-1].parent / "output.json").is_file(),
+            "milestones": [marker for marker in markers if (work / marker).exists()],
+            "stderrPresent": bool(text.strip()),
+            "errorClass": next((cls for cls in classes if re.search(
+                r"(?m)^(?:[a-zA-Z_]+\.)*" + cls + r":", text)), None)}
+
+
+
+if __name__ == "__main__":
+    args = argparse.ArgumentParser()
+    for name in ("private", "revision", "summary", "stages", "cpu", "work", "product"):
+        args.add_argument(name, type=Path)
+    files = args.parse_args()
+    raw = json.loads(files.private.read_bytes())
+    values = export(raw, files.revision.read_text().strip())
+    if raw["status"] == "FAIL":
+        values[0]["failureLocation"] = failure_location(raw, files.work, files.product)
+        marker = files.private.with_name("harness-failure-lines.json")
+        if marker.is_file():
+            lines = json.loads(marker.read_bytes())
+            if isinstance(lines, list) and all(type(i) is int and 0 < i < 10000 for i in lines):
+                values[0]["harnessSourceLines"] = lines[-8:]
+    for path, result in zip((files.summary, files.stages, files.cpu), values, strict=True):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")

@@ -99,6 +99,16 @@ def test_each_db_expectation_is_enforced(mutate, rule):
     assert [v["rule"] for v in tool.evaluate_db(db)] == [rule]
 
 
+@pytest.mark.parametrize("state", ["failed", "cancelled"])
+@pytest.mark.parametrize("result, broken", [("failed", False), ("denied", False), ("succeeded", True), (None, True)])
+def test_failure_and_decision_envelopes_are_neither_success_nor_a_violation(state, result, broken):
+    db = deepcopy(_db())
+    run = db["runs"]["run_failed"]
+    run["state"] = state
+    run["evidence"] = [{"evidence_id": "e", "outputSha256": SHA, "result": result}]
+    assert [v["rule"] for v in tool.evaluate_db(db)] == (["C3"] if broken else [])
+
+
 @pytest.mark.parametrize("probe_id, patch, rule", [
     ("P1", {"stdout_sha256": "not-the-bytes"}, "P1"),
     ("P2", {"exit_code": 0, "stderr_head": ""}, "P2"),

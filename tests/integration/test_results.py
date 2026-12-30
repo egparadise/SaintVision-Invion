@@ -8,11 +8,14 @@ import sys
 from uuid import uuid4
 import psycopg
 import pytest
+from db_integrity import suspended_triggers
 from inv.db import Database
 from inv.dispatch import DeliveryQueue
 from inv.errors import DomainError
 from inv.ids import new_id
 from inv.node_execution import NodeReceiptStore
+from inv.outcomes import NO_TRACE, evidence_trace
+from inv.output_ingestion import OutputIngestion
 from inv.results import ResultStore
 from inv.snapshots import object_key
 from test_approvals import approval, count
@@ -37,11 +40,12 @@ def output(a, s):
             "SELECT * FROM inv.tool_claims WHERE command_id=%s",
             (a.command["commandId"],),
         ).fetchone()
+        trace = evidence_trace(conn, a.run["runId"])
     evidence = {
         "evidenceId": new_id("evd"),
         "tenantId": a.e.tenant,
         "runId": a.run["runId"],
-        "traceId": "a" * 32,
+        "traceId": trace,
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "actorId": "trusted-synthetic-verifier",
         "action": "verify-output",
@@ -183,13 +187,48 @@ def test_unconfirmed_or_failed_application_never_succeeds(result, outcome):
 def test_cancel_and_recovery_revoke_prepared_completion(result, state):
     a = result
     prepare(a)
-    a.e.runs.transition(
-        a.e.tenant, a.run["runId"], state, expected_version=a.run["version"]
-    )
+    if state == "failed":
+        # A Run cannot fail without its Evidence: the Node's receipt fails it, not a bare write.
+        stopped(a, exitCode=7)
+        assert OutputIngestion(a.e.db, None).once(a.e.tenant) == "failed"
+    else:
+        a.e.runs.transition(
+            a.e.tenant, a.run["runId"], state, expected_version=a.run["version"]
+        )
+        stopped(a)
+    ended = a.e.runs.get(a.e.tenant, a.run["runId"])
+    assert ended["state"] == state and count(a, "result_commitments") == 1
+    for version in (a.run["version"], ended["version"]):  # the state refuses, not only a stale version
+        with pytest.raises(DomainError, match="GRAPH-0003"):
+            a.results.complete(
+                a.e.tenant, a.e.project, a.run["runId"], a.command["commandId"], expected_version=version
+            )
+    assert a.e.runs.get(a.e.tenant, a.run["runId"]) == ended
+    assert count(a, "result_completions") == 0
+    with a.e.db.transaction(a.e.tenant) as conn:
+        recorded = [r["result"] for r in conn.execute("SELECT envelope->>'result' AS result FROM inv.evidence")]
+    assert recorded == (["failed"] if state == "failed" else [])
+
+
+@pytest.mark.parametrize("stored", [None, "1" * 32])
+def test_a_success_names_the_trace_of_its_run_and_never_a_decision(result, stored):
+    a = result
+    # A Run admitted under this trace; the column itself never changes in service.
+    with psycopg.connect(a.e.owner) as conn, suspended_triggers(conn, "inv.runs", "trace_id_immutable"):
+        conn.execute("UPDATE inv.runs SET trace_id=%s WHERE run_id=%s", (stored, a.run["runId"]))
+    right = {**a.evidence, "traceId": stored or NO_TRACE}
+    wrong = [{"traceId": "2" * 32}, {"action": "before-execution.kill-switch"},
+             {"action": "before-execution.invented"}, {"action": "containment.node-drain"}]
+    for change in wrong + ([{"traceId": NO_TRACE}] if stored else []):
+        with pytest.raises(DomainError, match="VERIFY-0002"):
+            prepare(a, evidence={**right, **change})
+    assert count(a, "result_commitments") == 0
+    prepare(a, evidence=right)
     stopped(a)
-    with pytest.raises(DomainError, match="GRAPH-0003"):
-        complete(a)
-    assert count(a, "evidence") == 0
+    assert complete(a)["state"] == "succeeded"
+    with a.e.db.transaction(a.e.tenant) as conn:
+        (row,) = conn.execute("SELECT envelope,decision FROM inv.evidence").fetchall()
+    assert row["envelope"] == right and row["decision"] is None
 
 
 def test_output_identity_scope_policy_and_fence_are_bound(result):

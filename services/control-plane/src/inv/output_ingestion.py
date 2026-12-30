@@ -9,11 +9,12 @@ from datetime import datetime
 import hashlib
 from uuid import uuid4, uuid5, NAMESPACE_URL
 from .errors import DomainError
-from .ids import ALPHABET
 from .leases import lock_run
 from .node_transport import strict_json
+from .outcomes import NO_TRACE, command_failure, derived_id, failure_id
 from .results import ResultStore
 from .runs import RunStore, event
+from .sessions import RENEWAL_EXPIRED, STOP_CAUSE_UNKNOWN
 from .snapshots import SnapshotStore
 
 
@@ -49,12 +50,37 @@ def output_bytes(receipt):
 
 
 def evidence_id(command):
-    value = int.from_bytes(hashlib.sha256(("inv.output:" + command).encode()).digest()[:16], "big")
-    result = ""
-    for _ in range(26):
-        result = ALPHABET[value & 31] + result
-        value >>= 5
-    return "evd_" + result
+    return derived_id("inv.output:" + command)
+
+
+def execution_failed(db, conn, tenant, run, command, reason, action="verify-process-output"):
+    """End the Run, its Evidence and its event as one fact."""
+    RunStore(db)._transition(
+        conn,
+        tenant,
+        run,
+        "failed",
+        run["version"],
+        failure=command_failure(
+            conn,
+            command,
+            reason,
+            actor_id="node-output-verifier:v1",
+            action=action,
+        ),
+    )
+    event(
+        conn,
+        tenant,
+        run["run_id"],
+        "inv.execution.failed",
+        {"commandId": command, "reason": reason, "evidenceId": failure_id(run["run_id"])},
+    )
+
+
+#: Stop causes of a renewable execution that need their own reason.  Without proof of the
+#: cause even exit code 0 is not a success.
+LOST_CAUSES = {"renewal_expired": RENEWAL_EXPIRED, "unknown": STOP_CAUSE_UNKNOWN}
 
 
 class OutputIngestion:
@@ -66,14 +92,15 @@ class OutputIngestion:
             # Candidate selection is advisory. The Run mutex and task token below
             # serialize concurrent workers, cancellation and recovery epochs.
             candidate = conn.execute(
-                """SELECT r.run_id,r.project_id,a.attempt,s.command_id,s.envelope,s.recorded_at
+                """SELECT r.run_id,r.project_id,a.attempt,s.command_id,s.envelope,s.recorded_at,x.stop_cause
                 FROM inv.node_stop_receipts s JOIN inv.execution_attempts a USING(tenant_id,command_id)
                 JOIN inv.runs r ON (a.tenant_id,a.run_id,a.attempt)=(r.tenant_id,r.run_id,r.attempt)
+                LEFT JOIN inv.execution_sessions x ON (x.tenant_id,x.command_id)=(s.tenant_id,s.command_id)
                 LEFT JOIN inv.output_ingestions j ON (j.tenant_id,j.command_id)=(s.tenant_id,s.command_id)
                 WHERE r.state IN ('running','verifying') AND (%s::uuid IS NULL OR s.command_id=%s)
                 AND s.envelope->>'recoveryEpoch'=%s
                 AND (NOT (s.envelope->>'processStarted')::boolean OR (s.envelope->>'exitCode')::integer<>0
-                     OR s.envelope->>'reason'<>'exited' OR s.envelope ? 'output')
+                     OR s.envelope->>'reason'<>'exited' OR s.envelope ? 'output' OR x.stop_cause<>'exited')
                 AND (j.command_id IS NULL OR (NOT j.finished AND j.next_attempt_at<=clock_timestamp()))
                 ORDER BY s.recorded_at,s.command_id LIMIT 1""",
                 (command_id, command_id, self.db.recovery_epoch),
@@ -103,26 +130,21 @@ class OutputIngestion:
                 not receipt["processStarted"]
                 or receipt["exitCode"] != 0
                 or receipt["reason"] != "exited"
+                or candidate["stop_cause"] not in (None, "exited")
                 or job["attempts"] >= 3
             ):
-                RunStore(self.db)._transition(conn, tenant, run, "failed", run["version"])
+                execution_failed(
+                    self.db,
+                    conn,
+                    tenant,
+                    run,
+                    command,
+                    "physical_failure" if job["attempts"] < 3 else "output_retries_exhausted",
+                    LOST_CAUSES.get(candidate["stop_cause"], "verify-process-output"),
+                )
                 conn.execute(
                     "UPDATE inv.output_ingestions SET finished=true,token=NULL WHERE command_id=%s",
                     (command,),
-                )
-                event(
-                    conn,
-                    tenant,
-                    run["run_id"],
-                    "inv.execution.failed",
-                    {
-                        "commandId": command,
-                        "reason": (
-                            "physical_failure"
-                            if job["attempts"] < 3
-                            else "output_retries_exhausted"
-                        ),
-                    },
                 )
                 return "failed"
             if self.provider is None:
@@ -133,6 +155,10 @@ class OutputIngestion:
                 (token, command),
             )
             execution = ResultStore._execution(conn, run, command)
+            sealed = conn.execute(
+                "SELECT envelope->>'traceId' AS trace_id FROM inv.result_commitments WHERE command_id=%s",
+                (command,),
+            ).fetchone()
             delivery = conn.execute(
                 "SELECT envelope FROM inv.execution_deliveries WHERE command_id=%s", (command,)
             ).fetchone()
@@ -169,7 +195,8 @@ class OutputIngestion:
                 "evidenceId": evidence_id(command),
                 "tenantId": tenant,
                 "runId": run["run_id"],
-                "traceId": hashlib.sha256(("inv.trace:" + command).encode()).hexdigest()[:32],
+                # A seal written by an earlier release keeps its own value.
+                "traceId": sealed["trace_id"] if sealed else run["trace_id"] or NO_TRACE,
                 "timestamp": candidate["recorded_at"].isoformat(),
                 "actorId": "node-output-verifier:v1",
                 "action": "verify-process-output",
@@ -203,15 +230,10 @@ class OutputIngestion:
                 return "superseded"
             terminal = current["state"] not in {"running", "verifying"}
             if error and not terminal and job["attempts"] >= 3:
-                RunStore(self.db)._transition(conn, tenant, current, "failed", current["version"])
-                terminal = True
-                event(
-                    conn,
-                    tenant,
-                    current["run_id"],
-                    "inv.execution.failed",
-                    {"commandId": command, "reason": "output_retries_exhausted"},
+                execution_failed(
+                    self.db, conn, tenant, current, command, "output_retries_exhausted"
                 )
+                terminal = True
             conn.execute(
                 "UPDATE inv.output_ingestions SET token=NULL,last_error=%s,finished=%s,next_attempt_at=clock_timestamp()+interval '2 seconds' WHERE command_id=%s",
                 (error, error is None or terminal, command),

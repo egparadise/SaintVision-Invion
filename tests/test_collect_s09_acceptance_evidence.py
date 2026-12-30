@@ -49,7 +49,7 @@ def _suite(status="complete", outcomes=None, exit_code=0, suite_id="all", gate=N
 
 
 def _gated_skipped_here():
-    """What this Windows host actually produces for test_results.py: pytest exit 0, 14 ids skipped, 0 executed."""
+    """What this Windows host actually produces for test_results.py: pytest exit 0, 15 ids skipped, 0 executed."""
     return _suite(status="not_run", outcomes={c: "skipped" for c in GATED_CASES},
                   suite_id="results-linux-private-storage", gate=GATE)
 
@@ -85,7 +85,7 @@ def test_every_mapped_case_exists_once_and_every_test_of_the_s09_files_is_mapped
     for module, names in by_module.items():
         defined = _defined_tests(REPO_ROOT / (module.replace(".", "/") + ".py"))
         assert names == defined, (module, names ^ defined)
-    assert len(mapped) == 73
+    assert len(mapped) == 74
     covered = {path for spec in tool.SUITES for path in spec["paths"]}
     assert {m.replace(".", "/") + ".py" for m in by_module} == covered
     for spec in tool.SUITES:
@@ -187,8 +187,8 @@ def test_pass_measured_partial_states_its_scope_and_never_counts_the_gate_as_pas
     assert evidence["environment"]["gatesSkippedHere"] == [GATE]
     assert evidence["passScopeNote"]
     gated_suite = next(s for s in evidence["suites"] if s["id"] == "results-linux-private-storage")
-    assert gated_suite["counts"] == {"passed": 0, "failed": 0, "error": 0, "skipped": 14}
-    assert evidence["totals"]["skipped"] == 14
+    assert gated_suite["counts"] == {"passed": 0, "failed": 0, "error": 0, "skipped": 15}
+    assert evidence["totals"]["skipped"] == 15
     md = tool.render_markdown(evidence)
     assert f"environment-gated:{GATE}" in md and "PASS_MEASURED_PARTIAL" in md
 

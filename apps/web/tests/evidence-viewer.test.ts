@@ -1,5 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import { EvidenceData, deriveIntegrityStatus, getEvidenceIntegrityConfig } from '../src/features/evidence/EvidenceViewer';
+import {
+  EvidenceData,
+  deriveIntegrityStatus,
+  describeRunFailureNotice,
+  getEvidenceIntegrityConfig,
+  resolveEvidenceDigests,
+  resolveTraceId,
+} from '../src/features/evidence/EvidenceViewer';
 
 describe('S01-FE / S04-FE EvidenceViewer & Canonical Evidence Resolution', () => {
   it('constructs canonical project-scoped result and evidence resolution endpoints accurately', () => {
@@ -221,5 +228,153 @@ describe('S01-FE / S04-FE EvidenceViewer & Canonical Evidence Resolution', () =>
     expect(integrityStatus).toBe('UNVERIFIED');
     expect(integrityStatus).not.toBe('PASS');
     expect(integrityStatus).not.toBe('FAIL');
+  });
+
+  it('regression: resolveEvidenceDigests separates output hash from stop-receipt, failure-record, and refusal-record hashes across succeeded/failed/denied Runs', () => {
+    const outputHash = 'a'.repeat(64);
+    const stopReceiptHash = 'b'.repeat(64);
+    const failureRecordHash = 'c'.repeat(64);
+    const refusalHash = 'd'.repeat(64);
+
+    // 1. Succeeded Run -> manifestDigest holds committed output hash
+    const succeeded = resolveEvidenceDigests({
+      state: 'succeeded',
+      output: { sha256: outputHash },
+      evidence: { result: 'succeeded', outputSha256: outputHash },
+    });
+    expect(succeeded).toEqual({ manifestDigest: outputHash });
+
+    // 2a. Failed Run with stopReceipt -> never populates manifestDigest; classifies as stop_receipt
+    const failedWithReceipt = resolveEvidenceDigests({
+      state: 'failed',
+      output: null,
+      stopReceipt: { receiptId: 'rcp_1', processStarted: true, exitCode: 1 },
+      evidence: { result: 'failed', outputSha256: stopReceiptHash },
+    });
+    expect(failedWithReceipt).toEqual({
+      manifestDigest: undefined,
+      outcomeRecordDigest: stopReceiptHash,
+      outcomeRecordDigestKind: 'stop_receipt',
+    });
+
+    // 2b. Failed Run without stopReceipt -> never populates manifestDigest; classifies as failure_record
+    const failedNoReceipt = resolveEvidenceDigests({
+      state: 'failed',
+      output: null,
+      stopReceipt: null,
+      evidence: { result: 'failed', outputSha256: failureRecordHash },
+    });
+    expect(failedNoReceipt).toEqual({
+      manifestDigest: undefined,
+      outcomeRecordDigest: failureRecordHash,
+      outcomeRecordDigestKind: 'failure_record',
+    });
+
+    // 3a. Denied/Refused Run without stopReceipt -> refusal_record
+    const denied = resolveEvidenceDigests({
+      state: 'failed',
+      output: null,
+      stopReceipt: null,
+      evidence: { result: 'denied', outputSha256: refusalHash },
+    });
+    expect(denied).toEqual({
+      manifestDigest: undefined,
+      outcomeRecordDigest: refusalHash,
+      outcomeRecordDigestKind: 'refusal_record',
+    });
+    expect(deriveIntegrityStatus({ state: 'failed', output: null, evidence: { result: 'denied' } })).toBe('RUN_FAILED');
+
+    // 3b. Denied Run WITH late stopReceipt (start_authority_lost) -> MUST still classify as refusal_record, NOT stop_receipt
+    const deniedWithReceipt = resolveEvidenceDigests({
+      state: 'failed',
+      output: null,
+      stopReceipt: { receiptId: 'rcp_late', processStarted: false, exitCode: 0 },
+      evidence: { result: 'denied', outputSha256: refusalHash },
+    });
+    expect(deniedWithReceipt).toEqual({
+      manifestDigest: undefined,
+      outcomeRecordDigest: refusalHash,
+      outcomeRecordDigestKind: 'refusal_record',
+    });
+
+    // 4. Evidence-less cancelled Run and pre-0073 evidence-less failed Run -> no digests
+    expect(resolveEvidenceDigests({ state: 'cancelled', output: null, evidence: null })).toEqual({
+      manifestDigest: undefined,
+    });
+    expect(resolveEvidenceDigests({ state: 'failed', output: null, evidence: null })).toEqual({});
+
+    // 5. describeRunFailureNotice stays strictly grounded in server-reported fields
+    const exit0Copy = describeRunFailureNotice({
+      evidence: { result: 'failed', action: 'verify-process-output' },
+      stopReceipt: { processStarted: true, exitCode: 0 },
+    });
+    expect(exit0Copy.summary).toContain('종료 코드 0');
+    expect(exit0Copy.detailPrefix).not.toContain('변조가 아니라');
+
+    const shardCopy = describeRunFailureNotice({
+      evidence: { result: 'failed', action: 'aggregate-verified-shards' },
+      stopReceipt: null,
+    });
+    expect(shardCopy.summary).toContain('샤드 집계');
+    expect(shardCopy.summary).not.toContain('비정상 종료');
+
+    const noEvidenceCopy = describeRunFailureNotice({ evidence: null, stopReceipt: null });
+    expect(noEvidenceCopy.fallbackDetail).toContain('실패 증거가 기록되지 않아 원인을 여기서 확인할 수 없습니다');
+
+    // 6. before-execution.*, containment.*, containment:v1 input, and zero traceId rules
+    const beforeExec = resolveEvidenceDigests({
+      state: 'cancelled',
+      output: null,
+      stopReceipt: { receiptId: 'rcp_x', processStarted: false, exitCode: 0 },
+      evidence: {
+        result: 'failed',
+        action: 'before-execution.admission-error',
+        policyDecisionId: 'containment:v1',
+        inputSha256: 'e'.repeat(64),
+        outputSha256: 'f'.repeat(64),
+      },
+    });
+    expect(beforeExec).toEqual({
+      manifestDigest: undefined,
+      outcomeRecordDigest: 'f'.repeat(64),
+      outcomeRecordDigestKind: 'decision_record',
+      specDigest: undefined,
+      closedTargetDigest: 'e'.repeat(64),
+    });
+    expect(
+      deriveIntegrityStatus({
+        state: 'cancelled',
+        output: null,
+        evidence: { result: 'failed', action: 'before-execution.admission-error' },
+      })
+    ).toBe('UNVERIFIED');
+
+    const containment = resolveEvidenceDigests({
+      state: 'cancelled',
+      output: null,
+      stopReceipt: { receiptId: 'rcp_y', processStarted: true, exitCode: 143 },
+      evidence: {
+        result: 'denied',
+        action: 'containment.node-drain',
+        policyDecisionId: 'containment:v1',
+        inputSha256: '1'.repeat(64),
+        outputSha256: '2'.repeat(64),
+      },
+    });
+    expect(containment).toEqual({
+      manifestDigest: undefined,
+      outcomeRecordDigest: '2'.repeat(64),
+      outcomeRecordDigestKind: 'decision_record',
+      specDigest: undefined,
+      closedTargetDigest: '1'.repeat(64),
+    });
+    const containmentCopy = describeRunFailureNotice({
+      evidence: { result: 'denied', action: 'containment.node-drain' },
+    });
+    expect(containmentCopy.summary).toContain('이미 시작되었을 수 있으며');
+    expect(containmentCopy.summary).not.toContain('실행되지 않았다');
+
+    expect(resolveTraceId('0'.repeat(32))).toEqual({ traceId: undefined, traceStatus: '추적 없음' });
+    expect(resolveTraceId('ab'.repeat(16))).toEqual({ traceId: 'ab'.repeat(16) });
   });
 });

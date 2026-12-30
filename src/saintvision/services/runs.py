@@ -28,6 +28,7 @@ from ..errors import (
     AUTH_APPROVAL_DIGEST_MISMATCH,
     AUTH_APPROVAL_EXPIRED,
     BUDGET_RETRY_EXHAUSTED,
+    GRAPH_INVALID_TRANSITION,
     RES_RUN_NOT_FOUND,
     RES_WORKSPACE_NOT_FOUND,
     VAL_SCHEMA,
@@ -138,12 +139,18 @@ def advance(
     now: dt.datetime,
     reason: TerminationReason | str | None = None,
 ) -> Run:
-    """Move a Run to a non-success state.
+    """Move a Run to a state that needs no Evidence.
 
-    ``succeeded`` is refused here — it must go through :func:`complete_run`,
-    which is the only place that can guarantee Evidence in the same
-    transaction.
+    ``succeeded`` and ``failed`` are refused here — they must go through
+    :func:`complete_run` and :func:`fail_run`, the only places that guarantee
+    Evidence in the same transaction.
     """
+    if RunState(target) is RunState.FAILED:
+        raise InvError(
+            GRAPH_INVALID_TRANSITION,
+            "failed must go through fail_run so that the result and its Evidence commit together",
+            cause_ref=run_id,
+        )
     run = get_run(session, tenant_id=tenant_id, run_id=run_id, for_update=True)
     return _advance_locked_run(session, run, target=target, now=now, reason=reason)
 
@@ -384,15 +391,12 @@ def fail_run(
 
     A failure is as much a thing that happened as a success; recording only
     successes would make the audit trail a highlight reel.
+
+    This is the only path to ``failed`` for a business Run (``public.runs``).  The
+    kernel ends its own Runs (``inv.runs``) through ``inv.runs.RunStore``.
     """
-    run = advance(
-        session,
-        tenant_id=tenant_id,
-        run_id=run_id,
-        target=RunState.FAILED,
-        now=now,
-        reason=reason,
-    )
+    run = get_run(session, tenant_id=tenant_id, run_id=run_id, for_update=True)
+    _advance_locked_run(session, run, target=RunState.FAILED, now=now, reason=reason)
     evidence_id = record_evidence(
         session,
         tenant_id=tenant_id,

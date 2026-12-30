@@ -41,7 +41,7 @@ def pending(conn, node_id=None):
         (node_id, node_id),
     ).fetchone()["n"]
     deliveries = conn.execute(
-        "SELECT count(*) AS n FROM inv.execution_deliveries WHERE phase<>'stopped' AND (%s::text IS NULL OR node_id=%s)",
+        "SELECT count(*) AS n FROM inv.execution_deliveries WHERE phase IN ('queued','uncertain') AND (%s::text IS NULL OR node_id=%s)",
         (node_id, node_id),
     ).fetchone()["n"]
     runs = conn.execute(
@@ -50,6 +50,42 @@ def pending(conn, node_id=None):
         (node_id, node_id),
     ).fetchone()["n"]
     return {"activeLeases": leases, "pendingDeliveries": deliveries, "unsettledRuns": runs}
+
+
+def require_idle_node(conn, node_id, *, statuses=("draining", "quarantined")):
+    """Prove that a Node holds no work, for a change made in this same transaction.
+
+    Call it before locking any Run, delivery or lease, and lock no Run afterwards: the
+    delivery path locks Run before Node.  Lock ``node_channels`` only after it.  The
+    returned counts are zero and mean nothing outside this transaction.  It sees the
+    database only; containers and the Node journal need their own check.
+    """
+    gate = conn.execute("SELECT tenant_id FROM inv.tenant_controls FOR SHARE").fetchone()
+    if not gate:
+        raise DomainError("AUTH-0060", "Tenant containment control unavailable", 503)
+    node = conn.execute(
+        "SELECT status FROM inv.nodes WHERE node_id=%s FOR UPDATE", (node_id,)
+    ).fetchone()
+    if not node:
+        raise DomainError("RES-0004", "Node unavailable", 404)
+    if node["status"] not in statuses:
+        raise DomainError("NODE-0062", "Node still accepts new work", 409)
+    work = pending(conn, node_id)
+    row = conn.execute(
+        """SELECT count(s.command_id) AS n,clock_timestamp() AS now FROM inv.execution_sessions s
+        JOIN inv.execution_deliveries d USING(tenant_id,command_id)
+        WHERE s.node_id=%s AND s.node_state<>'stopped' AND d.phase IN ('queued','uncertain')""",
+        (node_id,),
+    ).fetchone()
+    work["activeSessions"] = row["n"]
+    if any(work.values()):
+        raise DomainError("LEASE-0003", "Node still holds unsettled work", 409)
+    return {
+        "nodeId": node_id,
+        "status": node["status"],
+        **work,
+        "observedAt": row["now"].isoformat(),
+    }
 
 
 class Containment:
@@ -212,6 +248,13 @@ class Containment:
             return result
 
 
+CAUSES = {
+    "kill_switch": "kill-switch",
+    "node_drain": "node-drain",
+    "unclaimed_expired": "reservation-expired",
+}
+
+
 class ContainmentReconciler:
     """One Run per transaction; SKIP LOCKED, no network, no user grant reuse."""
 
@@ -220,6 +263,7 @@ class ContainmentReconciler:
 
     def once(self, tenant):
         from .leases import lock_resources
+        from .outcomes import decision, failure_id
         from .reservations import reclaim_unclaimed
         from .runs import RunStore, event
 
@@ -271,7 +315,20 @@ class ContainmentReconciler:
                 if row["state"] == "cancelled"
                 else "kill_switch" if killed else "node_drain" if drained else "unclaimed_expired"
             )
-            changed = RunStore(self.db)._transition(conn, tenant, row, "cancelled", row["version"])
+            failure = None
+            if row["state"] != "cancelled":
+                started = conn.execute(
+                    "SELECT 1 FROM inv.run_attempts WHERE run_id=%s LIMIT 1", (row["run_id"],)
+                ).fetchone()
+                failure = decision(
+                    conn,
+                    row,
+                    ("containment." if started else "before-execution.") + CAUSES[reason],
+                    actor_id="containment-reconciler:v1",
+                )
+            changed = RunStore(self.db)._transition(
+                conn, tenant, row, "cancelled", row["version"], failure=failure
+            )
             reclaimed = reclaim_unclaimed(
                 conn,
                 tenant,
@@ -284,6 +341,11 @@ class ContainmentReconciler:
                 tenant,
                 row["run_id"],
                 "inv.containment.run_cancelled",
-                {"reason": reason, "reclaimedUnclaimed": reclaimed, "run": changed},
+                {
+                    "reason": reason,
+                    "reclaimedUnclaimed": reclaimed,
+                    "run": changed,
+                    "evidenceId": failure_id(row["run_id"]) if failure else None,
+                },
             )
             return "cancelled"

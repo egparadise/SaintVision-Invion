@@ -584,6 +584,54 @@ def test_cancelling_a_finished_run_is_refused(app_sessionmaker, project):
                     )
 
 
+def _outcome_rows(owner_engine, tenant, run_id):
+    with owner_engine.connect() as connection:
+        return [connection.execute(text(query), {"tenant": tenant, "run": run_id}).all() for query in (
+            "SELECT state, termination_reason FROM runs WHERE tenant_id=:tenant AND run_id=:run",
+            "SELECT evidence_id, result FROM evidence_envelopes WHERE tenant_id=:tenant AND run_id=:run",
+            "SELECT event_type FROM outbox_events WHERE tenant_id=:tenant AND aggregate_id=:run",
+        )]
+
+
+def test_a_failed_run_keeps_one_evidence_and_one_event(app_sessionmaker, owner_engine, project):
+    tenant = project["tenant_a"]
+    fail = dict(tenant_id=tenant, reason=TerminationReason.UNRECOVERABLE_ERROR, now=NOW)
+    with app_sessionmaker() as session, session.begin(), tenant_scope(session, tenant):
+        run_id = _new_run(session, project).run_id
+    with app_sessionmaker() as session, session.begin(), tenant_scope(session, tenant):
+        _run, evidence_id = run_service.fail_run(session, run_id=run_id, **fail)
+    # A repeated failure and a late success are both refused and add nothing.
+    with app_sessionmaker() as session, session.begin(), tenant_scope(session, tenant):
+        with pytest.raises(InvError):
+            run_service.fail_run(session, run_id=run_id, **fail)
+        with pytest.raises(InvError):
+            run_service.complete_run(
+                session, tenant_id=tenant, run_id=run_id, now=NOW, actor_type="system",
+                actor_id="worker", action="run.complete", input_schema="Run@1", input_payload={})
+    assert _outcome_rows(owner_engine, tenant, run_id) == [
+        [("failed", "unrecoverable_error")], [(evidence_id, "failed")], [("inv.run.failed",)]]
+
+
+def test_a_run_never_fails_without_its_evidence(app_sessionmaker, owner_engine, project, monkeypatch):
+    tenant = project["tenant_a"]
+    fail = dict(tenant_id=tenant, reason=TerminationReason.UNRECOVERABLE_ERROR, now=NOW)
+    with app_sessionmaker() as session, session.begin(), tenant_scope(session, tenant):
+        run_id = _new_run(session, project).run_id
+    for target in (RunState.FAILED, "failed"):
+        with pytest.raises(InvError, match="fail_run"):
+            with app_sessionmaker() as session, session.begin(), tenant_scope(session, tenant):
+                run_service.advance(session, run_id=run_id, target=target, **fail)
+
+    def unavailable(*_args, **_kwargs):
+        raise RuntimeError("synthetic evidence outage")
+
+    monkeypatch.setattr(run_service, "record_evidence", unavailable)
+    with pytest.raises(RuntimeError, match="synthetic evidence outage"):
+        with app_sessionmaker() as session, session.begin(), tenant_scope(session, tenant):
+            run_service.fail_run(session, run_id=run_id, **fail)
+    assert _outcome_rows(owner_engine, tenant, run_id) == [[("draft", None)], [], []]
+
+
 def test_attempts_accumulate_rather_than_overwrite(app_sessionmaker, project):
     """A retry is a new RunAttempt (ADR-001); the earlier try stays readable."""
     with app_sessionmaker() as session:

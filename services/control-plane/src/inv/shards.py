@@ -14,6 +14,7 @@ from psycopg.types.json import Jsonb
 from .approvals import ApprovalStore, digest
 from .business_cancel import record_user_cancel
 from .control import Control
+from .outcomes import command_failure, decision, failure_id, refused, with_failure_evidence
 from .contracts import validate_contract
 from .errors import DomainError
 from .leases import lock_run, lock_resources
@@ -42,7 +43,7 @@ class ShardRuntime:
 
     @contextmanager
     def _admission_transaction(self, tenant, project, plan_id, shards):
-        failure = None
+        failure = evidence_id = None
         with self.db.transaction(tenant) as conn:
             conn.execute(
                 "SELECT plan_id FROM inv.shard_plans WHERE project_id=%s AND plan_id=%s FOR UPDATE",
@@ -68,6 +69,7 @@ class ShardRuntime:
                     yield conn
             except Exception as error:
                 failure = error
+                code = error.code if isinstance(error, DomainError) else "SYS-0001"
                 for s in sorted(shards, key=lambda s: s.command["runId"]):
                     row = rows[s.command["runId"]]
                     leases = conn.execute(
@@ -87,7 +89,33 @@ class ShardRuntime:
                         "SELECT 1 FROM inv.run_attempts WHERE run_id=%s", (row["run_id"],)
                     ).fetchone():
                         continue
-                    RunStore(self.db)._transition(conn, tenant, row, "cancelled", row["version"])
+                    RunStore(self.db)._transition(
+                        conn,
+                        tenant,
+                        row,
+                        "cancelled",
+                        row["version"],
+                        failure=decision(
+                            conn,
+                            row,
+                            "before-execution.admission-"
+                            + ("refused" if refused(code) else "error"),
+                            actor_id="shard-admission:v1",
+                        ),
+                    )
+                    # One refusal closes the whole group; the error names its first Run.
+                    evidence_id = evidence_id or failure_id(row["run_id"])
+                    event(
+                        conn,
+                        tenant,
+                        row["run_id"],
+                        "inv.shard.admission_closed",
+                        {
+                            "planId": plan_id,
+                            "errorCode": code,
+                            "evidenceId": failure_id(row["run_id"]),
+                        },
+                    )
                     reclaim_unclaimed(
                         conn,
                         tenant,
@@ -97,6 +125,17 @@ class ShardRuntime:
                         proofs=s.proofs,
                     )
         if failure is not None:
+            # Only a committed decision can be named.  Inside a caller's transaction this
+            # error rolls the decision back, so there is nothing to point at.
+            if evidence_id is None or isinstance(self.db, BoundDatabase):
+                raise failure
+            if not isinstance(failure, DomainError):
+                # The cause stays in this process; the answer is fixed text and the decision.
+                raise DomainError(
+                    "SYS-0001", "Service temporarily unavailable", 503, evidence_id=evidence_id
+                ) from failure
+            if failure.evidence_id is None:
+                failure.evidence_id = evidence_id
             raise failure
 
     def enqueue(
@@ -416,7 +455,9 @@ class ShardRuntime:
                 and parent["state"] in TERMINAL
                 and parent["state"] != "cancelled"
             ):
-                raise DomainError("GRAPH-0002", "Parent is already terminal")
+                raise with_failure_evidence(
+                    conn, parent, DomainError("GRAPH-0002", "Parent is already terminal")
+                )
             changed = []
             for member, run in members:
                 if run["state"] not in TERMINAL:
@@ -484,13 +525,30 @@ class ShardRuntime:
                     and receipt["reason"] == "exited"
                 ):
                     continue
-                RunStore(self.db)._transition(conn, tenant, run, "failed", run["version"])
+                RunStore(self.db)._transition(
+                    conn,
+                    tenant,
+                    run,
+                    "failed",
+                    run["version"],
+                    failure=command_failure(
+                        conn,
+                        member["command_id"],
+                        "physical_failure",
+                        actor_id="shard-reconciler:v1",
+                        action="verify-process-output",
+                    ),
+                )
                 event(
                     conn,
                     tenant,
                     run["run_id"],
                     "inv.shard.failed",
-                    {"planId": plan_id, "commandId": str(member["command_id"])},
+                    {
+                        "planId": plan_id,
+                        "commandId": str(member["command_id"]),
+                        "evidenceId": failure_id(run["run_id"]),
+                    },
                 )
                 failed.append(run["run_id"])
             return {"planId": plan_id, "failedRuns": failed}

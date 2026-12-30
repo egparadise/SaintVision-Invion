@@ -25,7 +25,7 @@ Expectations (violations -> exit 1; only judged on what was measured):
      or commitment keyed to another evidence is a violation), and the evidence
      ``outputSha256`` equals the committed storage object's ``content_hash``
      (which equals the commitment's ``content_hash``);
-  C3 a failed run has no success evidence and no result completion;
+  C3 a failed or cancelled run has no success evidence and no result completion;
   C4 every released lease carries a stop receipt or a reservation abort;
   P1 probe stdout/stderr are captured byte-exact (sha256 recorded, exit 0);
   P2 writing to the rootfs is denied;
@@ -204,8 +204,12 @@ def evaluate_db(db: dict) -> list[dict]:
                 if not e["outputSha256"] or e["outputSha256"] != obj.get("content_hash") or c["content_hash"] != obj.get("content_hash"):
                     violations.append({"rule": "C2", "run": run_id,
                                        "detail": f"evidence outputSha256 {str(e['outputSha256'])[:12]}… != committed object hash {str(obj.get('content_hash'))[:12]}…"})
-        if state == "failed" and (run["evidence"] or run["completions"]):
-            violations.append({"rule": "C3", "run": run_id, "detail": "failed run carries success evidence/completion"})
+        # Since 0073 a failed Run, and a Run closed by the system, carry their own
+        # failed/denied envelope. That is neither a success nor an execution result.
+        if state in {"failed", "cancelled"} and (
+            run["completions"] or any(e["result"] not in {"failed", "denied"} for e in run["evidence"])
+        ):
+            violations.append({"rule": "C3", "run": run_id, "detail": f"{state} run carries success evidence/completion"})
         for lease in run["leases"]:
             if lease["released_at"] is not None and not (lease["stop_receipt"] or lease["reservation_abort"]):
                 violations.append({"rule": "C4", "run": run_id, "detail": f"lease {lease['lease_id']} released without stop receipt or reservation abort"})

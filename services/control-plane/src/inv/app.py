@@ -35,7 +35,7 @@ def problem(error, trace_id=None):
         "retryable": bool(error.retryable),
         "traceId": trace_id or nonzero_id(16),
         "causeRef": None,
-        "evidenceId": None,
+        "evidenceId": error.evidence_id,
     }
     # Keep one backend anchor for domain errors, FastAPI errors, capacity
     # rejection, and the middleware's sanitized internal-error response.

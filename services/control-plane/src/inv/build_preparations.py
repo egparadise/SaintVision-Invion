@@ -26,6 +26,7 @@ from .db import BoundDatabase
 from .errors import DomainError
 from .ids import new_id
 from .leases import Allocation, LeaseStore, active_total, lock_resources, lock_run
+from .outcomes import approval_refusal, recorded_failure
 from .policy import action_digest
 from .runs import event
 from .workspace_files import decode_snapshot
@@ -715,7 +716,7 @@ class BuildPreparationService:
             )
         except DomainError as error:
             if error.code in TERMINAL_ENQUEUE_CODES:
-                self._terminalize(
+                error.evidence_id = self._terminalize(
                     principal, project_id, run_id, data["approvalId"], error.code
                 )
             raise
@@ -750,7 +751,8 @@ class BuildPreparationService:
                 if run and run["state"] == "awaiting_approval":
                     from .runs import RunStore
                     RunStore(BoundDatabase(self.db, principal.tenant_id, conn))._transition(
-                        conn, principal.tenant_id, run, "failed", run["version"]
+                        conn, principal.tenant_id, run, "failed", run["version"],
+                        failure=approval_refusal(row, "system:build-preparation-drift"),
                     )
                 system = Principal(principal.tenant_id, "system:build-preparation-drift")
                 ApprovalStore(BoundDatabase(self.db, principal.tenant_id, conn))._audit(
@@ -759,3 +761,5 @@ class BuildPreparationService:
                 event(conn, principal.tenant_id, run_id, "inv.build.preparation_terminalized",
                       {"approvalId": approval_id, "approvalStatus": phase, "errorCode": code,
                        "actorId": "system:build-preparation-drift"})
+            envelope = recorded_failure(conn, run_id)
+            return envelope["evidenceId"] if envelope else None
