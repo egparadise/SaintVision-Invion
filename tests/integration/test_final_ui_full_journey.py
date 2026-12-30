@@ -1125,7 +1125,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                                 ).fetchall()
 
                             # Replay the EXACT schema-valid payloads Studio just sent, using removed_req and removed_app tokens!
-                            valid_create_body = run1_reqs.get("create_run") or {"workspaceId": workspace_id, "objective": "removed member attempt"}
+                            valid_create_body = run1_reqs.get("create_run") if isinstance(run1_reqs.get("create_run"), dict) else {}
                             valid_prep_body = dict(run1_reqs.get("start_prepare") or {})
                             if "stepId" in valid_prep_body:
                                 valid_prep_body["stepId"] = str(uuid4())
@@ -1321,7 +1321,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
 
                             # Verify original run1 result artifact is completely untouched!
                             art_recheck = httpx.get(
-                                f"{origin}/v1/projects/{project_id}/runs/{run1_id}/result/artifacts/content",
+                                f"{origin}/v1/projects/{project_id}/runs/{run1_id}/artifacts/content",
                                 params={"path": "outputs/result.txt"},
                                 headers={"Authorization": "Bearer " + jwt_fix.token("requester")},
                                 timeout=15,
@@ -1504,7 +1504,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                             req_page.get_by_test_id("input-model-id").fill(model_id)
                             req_page.get_by_test_id("input-version").fill("1.0.0")
                             req_page.get_by_test_id("tab-deploy").click()
-                            req_page.get_by_test_id("input-deploy-sha256").fill(uploaded_sha)
+                            req_page.get_by_test_id("input-deploy-content-sha256").fill(uploaded_sha)
                             with req_page.expect_response(lambda r: r.url.endswith("/deployment-approvals") and r.request.method == "POST") as dep_req:
                                 req_page.get_by_test_id("btn-request-deployment-approval").click()
                             dep_req_status = dep_req.value.status
@@ -1677,7 +1677,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                                         "SELECT status FROM inv.nodes WHERE node_id=%s", (node_id,)
                                     ).fetchone()[0]
                                     sc_row = conn.execute(
-                                        "SELECT stop_cause FROM inv.execution_receipts WHERE run_id=%s ORDER BY recorded_at DESC LIMIT 1",
+                                        "SELECT stop_cause FROM inv.execution_sessions WHERE run_id=%s ORDER BY created_at DESC LIMIT 1",
                                         (disc_run_id,),
                                     ).fetchone()
                                     stop_cause_after = sc_row[0] if sc_row else None
