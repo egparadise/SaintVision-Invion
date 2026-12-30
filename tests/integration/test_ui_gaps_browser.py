@@ -683,6 +683,7 @@ def test_three_account_model_deployment_approval_and_idempotent_record_in_postgr
             expect(page.get_by_test_id('model-create-notice')).to_be_visible()
             page.get_by_test_id('input-register-version').fill('0.1.0')
             page.get_by_test_id('input-register-sha256').fill(hashlib.sha256(b'first model').hexdigest())
+            page.get_by_test_id('register-without-run').check()
             with page.expect_response(
                 lambda r: r.url.endswith(f'/models/{first_model}/versions') and r.request.method == 'POST'
             ) as registered:

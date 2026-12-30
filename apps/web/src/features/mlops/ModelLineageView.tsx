@@ -39,6 +39,16 @@ function outcomeSummary(
   return `통과 ${ok} · 실패 ${failed} · 건너뜀 ${skipped} (${records.length}개 기록)`;
 }
 
+/** Why the server refused a version as a duplicate. Its two reasons need different answers from the user. */
+function registerConflictText(problem: ProblemDetails): string | null {
+  if (problem.status !== 409) return null;
+  if (problem.detail?.includes('already has a version with that content digest'))
+    return '같은 파일이 이 모델에 이미 등록되어 있습니다. 같은 파일은 한 모델에 한 번만 등록할 수 있습니다. 이미 등록한 버전을 쓰거나 다른 모델에 등록하세요.';
+  if (problem.detail?.includes('already has a version with that name'))
+    return '이 모델에 같은 이름의 버전이 이미 있습니다. 다른 버전 이름을 쓰세요.';
+  return null;
+}
+
 const SERVER_KIND_LABELS: Record<string, string> = {
   dataset_version: '데이터셋 버전 (Dataset Version)',
   code_commit: '코드 커밋 (Git Commit)',
@@ -344,8 +354,12 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
   const [regByteSize, setRegByteSize] = useState('0');
   const [regRunId, setRegRunId] = useState('');
   const [regDatasetVersionId, setRegDatasetVersionId] = useState('');
+  // The file and model for which the user accepted a version without a Run. Another file or model asks again.
+  const [regWithoutRun, setRegWithoutRun] = useState('');
   const producerRuns = runs.filter((run) => run.projectId === projectId.trim() && run.state === 'succeeded');
   // A Run that left the list (another project or account) is never sent.
+  const regTarget = JSON.stringify([projectId.trim(), modelId.trim(), regSha256.trim()]);
+  const regSourceDecided = producerRuns.some((run) => run.id === regRunId) || regWithoutRun === regTarget;
   const producedByRunId = producerRuns.some((run) => run.id === regRunId) ? regRunId : '';
   const [regLoading, setRegLoading] = useState(false);
   const [regResult, setRegResult] = useState<ModelVersionResponse | null>(null);
@@ -737,6 +751,11 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
     }
     if (!regVersion.trim() || !regSha256.trim()) {
       setGeneralError('버전 명칭과 64자리 SHA256 다이제스트를 입력하세요.');
+      return;
+    }
+
+    if (!regSourceDecided) {
+      setGeneralError('이 버전을 만든 실행을 고르거나, 실행 없이 등록한다는 확인란을 선택하세요.');
       return;
     }
 
@@ -1458,8 +1477,19 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
               <p id="register-run-note" data-testid="register-run-note">
                 {producedByRunId
                   ? '저장 확정에는 이 실행의 승인과 확정된 결과가 있어야 합니다. 서버가 저장을 확정할 때 확인합니다.'
-                  : `실행 없이 등록하면 저장 모델 확정과 배포를 할 수 없습니다.${producerRuns.length ? '' : ' 지금 이 프로젝트에서 고를 수 있는 성공한 실행이 없습니다.'}`}
+                  : `실행 없이 등록하면 저장 모델 확정과 배포를 할 수 없습니다. 같은 파일은 이 모델에 다시 등록할 수 없으므로 나중에 실행을 연결할 수도 없습니다.${producerRuns.length ? '' : ' 지금 이 프로젝트에서 고를 수 있는 성공한 실행이 없습니다.'}`}
               </p>
+              {!producedByRunId && (
+                <label>
+                  <input
+                    type="checkbox"
+                    data-testid="register-without-run"
+                    checked={regWithoutRun === regTarget}
+                    onChange={(e) => setRegWithoutRun(e.target.checked ? regTarget : '')}
+                  />
+                  위 내용을 확인했고, 이 파일을 실행 없이 등록합니다.
+                </label>
+              )}
               <label htmlFor="input-register-dataset-version">학습에 쓴 데이터 버전 번호 (선택 · 데이터 탭에서 등록한 뒤 표시되는 번호)</label>
               <input
                 id="input-register-dataset-version"
@@ -1475,8 +1505,8 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
                 variant="primary"
                 type="submit"
                 data-testid="btn-register-version"
-                disabled={regLoading || !canApprove || !projectId || !modelId || !regVersion || !regSha256}
-                aria-disabled={regLoading || !canApprove || !projectId || !modelId || !regVersion || !regSha256}
+                disabled={regLoading || !canApprove || !projectId || !modelId || !regVersion || !regSha256 || !regSourceDecided}
+                aria-disabled={regLoading || !canApprove || !projectId || !modelId || !regVersion || !regSha256 || !regSourceDecided}
               >
                 {regLoading ? '등록 중...' : '모델 버전 등록 (POST /versions)'}
               </Button>
@@ -1857,6 +1887,9 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
           </div>
           <div data-testid="problem-detail" style={{ marginTop: '6px', color: 'var(--color-status-offline)' }}>
             {problemDetails.detail}
+            {registerConflictText(problemDetails) && (
+              <p data-testid="register-conflict-help">{registerConflictText(problemDetails)}</p>
+            )}
           </div>
           <div style={{ marginTop: '4px', fontSize: '11px', color: 'var(--color-text-muted)', fontFamily: 'var(--font-mono, monospace)' }}>
             Trace ID: <span data-testid="problem-trace-id">{problemDetails.traceId}</span>
