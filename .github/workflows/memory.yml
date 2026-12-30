@@ -1,0 +1,25 @@
+name: Synthetic Windows memory measurement
+on: [push]
+permissions:
+  contents: read
+jobs:
+  memory:
+    runs-on: windows-2022
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '21'}
+      - shell: bash
+        run: |
+          set -eu
+          curl -fsSL --retry 2 https://github.com/keycloak/keycloak/releases/download/26.4.7/keycloak-26.4.7.zip -o kc.zip
+          jar xf kc.zip
+          curl -fsSL --retry 2 https://github.com/caddyserver/caddy/releases/download/v2.10.2/caddy_2.10.2_windows_amd64.zip -o caddy.zip
+          echo '9fd1ef9be5d9b05852b66ccc25f96f23d8651bcab20779861a745bdffa273722  caddy.zip' | sha256sum -c -
+          unzip -qo caddy.zip caddy.exe
+          python -m pip -q install psutil==6.1.1
+      - shell: powershell
+        run: |
+          New-NetFirewallRule -Name FixtureEgress -DisplayName FixtureEgress -Direction Outbound -Action Block -RemoteAddress 192.0.2.0/24 | Out-Null
+          python memory_trial.py
