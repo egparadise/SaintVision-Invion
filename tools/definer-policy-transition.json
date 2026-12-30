@@ -1,0 +1,300 @@
+{
+  "version": 1,
+  "profile": "sv_transition",
+  "status": "draft",
+  "note": "Draft. Digests are pinned after the node transition SQL is final; until then this profile never passes on an installed ledger.",
+  "source": {
+    "installer": "tools/install_transition_guards.py",
+    "sqlSHA256": {
+      "ledger.sql": "af318d5a95233e7df34bc7a37a99e09382feab909980277d698fcaf262addc1d",
+      "registration_guard.sql": "77899b50c234b2ccadb657f09af9ab2fd12ad850d35550998b91633f4352ea06",
+      "device_resume_binding.sql": "cd25a877c3e3b592d45a435c1d69e72f35dc1e04b93b3ce9f8076784972d08d8",
+      "preserve_registration.sql": "790fcbfdd8f9ec15c0ea09eb89ee420af93aa78d66f2a65b705b8efd13245f75",
+      "resume_guard_privileges.sql": "c25ab0caea759f23414279fc8d34bfc78f72da52d6c83f6e94076add14079c5a"
+    }
+  },
+  "installationMarker": {
+    "schema": "sv_transition",
+    "relation": "installation_authority"
+  },
+  "schemaOwner": {
+    "sameAsOwnerOf": "inv",
+    "superuser": true,
+    "noOtherNonSuperuserCreate": true
+  },
+  "functionOwner": {
+    "role": "sv_transition_registration_reader",
+    "attributes": {
+      "rolcanlogin": false,
+      "rolsuper": false,
+      "rolinherit": false,
+      "rolcreaterole": false,
+      "rolcreatedb": false,
+      "rolreplication": false,
+      "rolbypassrls": false
+    },
+    "noWriteSchemas": [
+      "inv",
+      "sv_transition"
+    ]
+  },
+  "functions": {
+    "sv_transition.lock_close_publication()": {
+      "kind": "trigger",
+      "group": null,
+      "definitionSHA256": null,
+      "config": [
+        "search_path=pg_catalog"
+      ],
+      "acl": [
+        {
+          "grantee": "@owner",
+          "grantor": "@owner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        }
+      ],
+      "definerReason": "Kept as definer (node owner decision). The closed_node_steps INSERT path reads the operation scope from sv_transition.operations, and the node_channels path takes the device lock through resume_device_lock. Channel writers get no ledger read and no EXECUTE on the lock routine; one lock formula serves both paths."
+    },
+    "sv_transition.bind_resume_request()": {
+      "kind": "trigger",
+      "group": null,
+      "definitionSHA256": null,
+      "config": [
+        "search_path=pg_catalog"
+      ],
+      "acl": [
+        {
+          "grantee": "@owner",
+          "grantor": "@owner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        }
+      ],
+      "definerReason": "Application roles that insert containment approvals must bind the current device close without reading the transition ledger or node certificate columns themselves."
+    },
+    "sv_transition.verify_resume_vote()": {
+      "kind": "trigger",
+      "group": null,
+      "definitionSHA256": null,
+      "config": [
+        "search_path=pg_catalog"
+      ],
+      "acl": [
+        {
+          "grantee": "@owner",
+          "grantor": "@owner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        }
+      ],
+      "definerReason": "Voters must be refused when the device close changed, and they have no read access to the ledger."
+    },
+    "sv_transition.guard_registration()": {
+      "kind": "trigger",
+      "group": "registrationGuard",
+      "definitionSHA256": null,
+      "config": [
+        "search_path=pg_catalog"
+      ],
+      "acl": [
+        {
+          "grantee": "@owner",
+          "grantor": "@owner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        }
+      ],
+      "definerReason": "inv.nodes writers must be frozen by operations, reservations, membership and closure rows that they are not allowed to read."
+    },
+    "sv_transition.guard_truncate()": {
+      "kind": "trigger",
+      "group": "registrationGuard",
+      "definitionSHA256": null,
+      "config": [
+        "search_path=pg_catalog"
+      ],
+      "acl": [
+        {
+          "grantee": "@owner",
+          "grantor": "@owner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        }
+      ],
+      "definerReason": "A truncating role is refused while a transition is unfinished, whether or not it can read sv_transition.operations."
+    },
+    "sv_transition.preserve_unlinked()": {
+      "kind": "trigger",
+      "group": null,
+      "definitionSHA256": null,
+      "config": [
+        "search_path=pg_catalog"
+      ],
+      "acl": [
+        {
+          "grantee": "@owner",
+          "grantor": "@owner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        }
+      ],
+      "definerReason": "Writers of nine registration tables are refused for preserved identities that they cannot read."
+    }
+  },
+  "callees": {
+    "sv_transition.resume_device_lock(uuid, text)": {
+      "kind": "invoker-callee",
+      "owner": "@schemaOwner",
+      "definitionSHA256": null,
+      "config": [
+        "search_path=pg_catalog"
+      ],
+      "acl": [
+        {
+          "grantee": "@schemaOwner",
+          "grantor": "@schemaOwner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        },
+        {
+          "grantee": "sv_transition_registration_reader",
+          "grantor": "@schemaOwner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        }
+      ],
+      "reason": "Executed with the definer owner's rights from lock_close_publication and from current_resume_close inside the definer triggers."
+    },
+    "sv_transition.current_resume_close(uuid, text, uuid)": {
+      "kind": "invoker-callee",
+      "owner": "@owner",
+      "definitionSHA256": null,
+      "config": [
+        "search_path=pg_catalog"
+      ],
+      "acl": [
+        {
+          "grantee": "@owner",
+          "grantor": "@owner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        }
+      ],
+      "reason": "SECURITY INVOKER since 650068dc. Called only from bind_resume_request and verify_resume_vote, definers owned by the same role, so it runs with that role's rights; only the owner may EXECUTE it."
+    }
+  },
+  "retirableGroups": {
+    "registrationGuard": {
+      "retiredBy": "deploy/lan/transition/uninstall.sql",
+      "triggers": [
+        [
+          "inv.nodes",
+          "transition_guard_registration"
+        ],
+        [
+          "inv.nodes",
+          "transition_guard_truncate"
+        ]
+      ]
+    }
+  },
+  "triggerBindings": [
+    {
+      "relation": "inv.node_channels",
+      "trigger": "bind_channel_close",
+      "function": "sv_transition.lock_close_publication()",
+      "type": "BEFORE INSERT OR UPDATE OR DELETE FOR EACH ROW"
+    },
+    {
+      "relation": "sv_transition.closed_node_steps",
+      "trigger": "bind_signed_close",
+      "function": "sv_transition.lock_close_publication()",
+      "type": "BEFORE INSERT FOR EACH ROW"
+    },
+    {
+      "relation": "inv.containment_approvals",
+      "trigger": "bind_resume_request",
+      "function": "sv_transition.bind_resume_request()",
+      "type": "BEFORE INSERT OR UPDATE OR DELETE FOR EACH ROW"
+    },
+    {
+      "relation": "inv.containment_votes",
+      "trigger": "verify_r3_resume_vote",
+      "function": "sv_transition.verify_resume_vote()",
+      "type": "BEFORE INSERT FOR EACH ROW"
+    },
+    {
+      "relation": "inv.nodes",
+      "trigger": "transition_guard_registration",
+      "function": "sv_transition.guard_registration()",
+      "type": "BEFORE INSERT OR UPDATE OR DELETE FOR EACH ROW"
+    },
+    {
+      "relation": "inv.nodes",
+      "trigger": "transition_guard_truncate",
+      "function": "sv_transition.guard_truncate()",
+      "type": "BEFORE TRUNCATE FOR EACH STATEMENT"
+    },
+    {
+      "relation": "inv.nodes",
+      "trigger": "preserve_unlinked_row",
+      "function": "sv_transition.preserve_unlinked()",
+      "type": "BEFORE INSERT OR UPDATE OR DELETE FOR EACH ROW"
+    },
+    {
+      "relation": "inv.node_channels",
+      "trigger": "preserve_unlinked_row",
+      "function": "sv_transition.preserve_unlinked()",
+      "type": "BEFORE INSERT OR UPDATE OR DELETE FOR EACH ROW"
+    },
+    {
+      "relation": "inv.node_channel_audit",
+      "trigger": "preserve_unlinked_row",
+      "function": "sv_transition.preserve_unlinked()",
+      "type": "BEFORE INSERT OR UPDATE OR DELETE FOR EACH ROW"
+    },
+    {
+      "relation": "inv.resources",
+      "trigger": "preserve_unlinked_row",
+      "function": "sv_transition.preserve_unlinked()",
+      "type": "BEFORE INSERT OR UPDATE OR DELETE FOR EACH ROW"
+    },
+    {
+      "relation": "inv.tool_claims",
+      "trigger": "preserve_unlinked_row",
+      "function": "sv_transition.preserve_unlinked()",
+      "type": "BEFORE INSERT OR UPDATE OR DELETE FOR EACH ROW"
+    },
+    {
+      "relation": "inv.execution_deliveries",
+      "trigger": "preserve_unlinked_row",
+      "function": "sv_transition.preserve_unlinked()",
+      "type": "BEFORE INSERT OR UPDATE OR DELETE FOR EACH ROW"
+    },
+    {
+      "relation": "inv.project_nodes",
+      "trigger": "preserve_unlinked_row",
+      "function": "sv_transition.preserve_unlinked()",
+      "type": "BEFORE INSERT OR UPDATE OR DELETE FOR EACH ROW"
+    },
+    {
+      "relation": "inv.node_resource_snapshots",
+      "trigger": "preserve_unlinked_row",
+      "function": "sv_transition.preserve_unlinked()",
+      "type": "BEFORE INSERT OR UPDATE OR DELETE FOR EACH ROW"
+    },
+    {
+      "relation": "sv_transition.reservations",
+      "trigger": "preserve_unlinked_row",
+      "function": "sv_transition.preserve_unlinked()",
+      "type": "BEFORE INSERT OR UPDATE OR DELETE FOR EACH ROW"
+    },
+    {
+      "relation": "inv.nodes",
+      "trigger": "preserve_unlinked_nodes_truncate",
+      "function": "sv_transition.preserve_unlinked()",
+      "type": "BEFORE TRUNCATE FOR EACH STATEMENT"
+    }
+  ]
+}

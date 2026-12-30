@@ -40,6 +40,12 @@ jobs:
           DISPOSABLE_ISSUANCE_RUNNER: "1"
           TRANSITION_FIXTURE_DSN: postgresql://postgres:fixture@localhost/postgres
 
+      # Before pg_transition_install.py: that test keeps guard_fixture installed, and the
+      # installer correctly refuses a cluster-wide verification role that already has dependencies.
+      - name: Pin the sv_transition definer profile on the installed ledger
+        run: python tests/run_required_transition.py tests/pg_transition_definer_profile.py
+        env:
+          TRANSITION_FIXTURE_DSN: postgresql://postgres:fixture@localhost/postgres
       - run: python tests/run_required_transition.py tests/pg_transition_install.py
         env:
           TRANSITION_FIXTURE_DSN: postgresql://postgres:fixture@localhost/postgres
