@@ -52,11 +52,12 @@ def _register(env, *, epoch=None, channel=True, not_after=LIVE, listed=True):
 
 
 def _accept(env, node, *, seconds_after_probe=1.0):
-    """What observation.accept writes: the probe start and the heartbeat, in one UPDATE."""
+    """What observation.accept writes, in one UPDATE: heartbeat_at is the database clock at
+    acceptance and probe_started_at the earlier issue time of the answered nonce."""
     with psycopg.connect(env.owner) as conn:
         conn.execute(
-            "UPDATE inv.nodes SET probe_started_at=clock_timestamp(), "
-            "heartbeat_at=clock_timestamp()+make_interval(secs=>%s) "
+            "UPDATE inv.nodes SET heartbeat_at=clock_timestamp(), "
+            "probe_started_at=clock_timestamp()-make_interval(secs=>%s) "
             "WHERE tenant_id=%s AND node_id=%s",
             (seconds_after_probe, env.tenant, node),
         )
