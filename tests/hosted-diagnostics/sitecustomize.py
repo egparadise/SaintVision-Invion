@@ -41,6 +41,13 @@ def measured(*args,**kwargs):
             data=raw.decode(errors="replace") if isinstance(raw,bytes) else raw
             for file,line in re.findall(r'File "([^"\n]+)", line (\d+)',data):
                 if Path(file).name in sources: record(f"{Path(file).name}:{int(line)}")
+            if any(Path(str(arg)).name == "node_first_record_command.py" for arg in argv[:2]):
+                refusal=re.fullmatch(r"First-record admission refused \(([A-Za-z0-9_]+)\)\.",data.strip())
+                if refusal:
+                    code=refusal[1]
+                    if code in errors or any(('"'+code+'"') in (Path(__file__).resolve().parents[2]/"tools"/file).read_text()
+                            for file in ("node_first_record.py","node_restore_guard.py","node_first_record_command.py")):
+                        record("first record: "+code)
             for phrase in ("permission denied","public.projects","Issuance is on HOLD","no space left on device",
                            "not a git repository","syntax error at or near","No module named","not found"):
                 if phrase in data: record(phrase)
