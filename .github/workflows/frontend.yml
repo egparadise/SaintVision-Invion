@@ -28,6 +28,7 @@ on:
       - 'tests/test_verify_five_node_browser_acceptance.py'
       - 'tools/verify_five_node_browser_acceptance.py'
       - 'tools/verify_vite_direct_launch.py'
+      - 'tools/verify_gateway_health_freshness.py'
       - '.github/workflows/frontend.yml'
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -91,6 +92,9 @@ jobs:
       - name: TypeScript Check & Production Build
         working-directory: apps/web
         run: npm run build
+
+      - name: Verify gateway health freshness under service-worker control
+        run: python tools/verify_gateway_health_freshness.py
 
       - name: Boot actual built frontend under canonical strict CSP
         run: python tools/verify_portal_strict_csp_browser.py

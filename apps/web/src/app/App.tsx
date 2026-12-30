@@ -47,6 +47,7 @@ function toWorkspaceItem(w: WorkspaceSummaryResponse): WorkspaceItem {
     projectId: w.projectId,
     name: w.name,
     targetNodeId: w.nodeId ?? null,
+    toolName: w.toolName ?? undefined,
     isolationMode: 'process_sandbox',
     allowedPaths: ['./workspace'],
     prohibitedPaths: ['/etc', 'C:\\Windows', '..'],

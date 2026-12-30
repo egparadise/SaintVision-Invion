@@ -1,4 +1,4 @@
-"""Unit and real-Chromium loopback guards for the VF-GM-02/03/04 gateway-healthz fixture."""
+"""Unit and real-Chromium loopback guards for the VF-GM-01 through VF-GM-05 gateway-healthz fixture."""
 
 from __future__ import annotations
 
@@ -10,9 +10,12 @@ from types import SimpleNamespace
 import pytest
 
 from tools import (
+    verify_vf_gm_01_desktop_shell_browser as vf01,
     verify_vf_gm_02_resource_explorer_browser as vf02,
     verify_vf_gm_03_file_explorer_browser as vf03,
     verify_vf_gm_04_model_studio_browser as vf04,
+    verify_vf_gm_05_terminal_session_browser as vf05,
+    vf_gm_gateway_healthz,
 )
 
 
@@ -85,10 +88,11 @@ def _start_successful_loopback_responder(label: str) -> tuple[http.server.Thread
 
 @pytest.mark.parametrize(
     "module",
-    [vf02, vf03, vf04],
-    ids=["vf-gm-02", "vf-gm-03", "vf-gm-04"],
+    [vf01, vf02, vf03, vf04, vf05],
+    ids=["vf-gm-01", "vf-gm-02", "vf-gm-03", "vf-gm-04", "vf-gm-05"],
 )
 def test_gateway_healthz_fixture_rejects_and_redacts_mismatches_without_leaking_secrets(module):
+    assert_no_violations = getattr(module, "_assert_no_unexpected_gateway_healthz_requests", vf_gm_gateway_healthz._assert_no_unexpected_gateway_healthz_requests)
     base_url = "http://127.0.0.1:41234"
     page = _FakePage()
     violations: list[dict] = []
@@ -117,7 +121,7 @@ def test_gateway_healthz_fixture_rejects_and_redacts_mismatches_without_leaking_
     assert ok_route.fulfilled["headers"] == {"Cache-Control": "no-store"}
     assert json.loads(ok_route.fulfilled["body"]) == {"status": "ok"}
     assert violations == []
-    module._assert_no_unexpected_gateway_healthz_requests(violations)
+    assert_no_violations(violations)
 
     # 2. Method, empty-query delimiter, nonempty query, origin, subpath, and credential mismatches
     #    are aborted and recorded with fixed pathCategory (no raw path suffix, query, or credentials).
@@ -147,7 +151,7 @@ def test_gateway_healthz_fixture_rejects_and_redacts_mismatches_without_leaking_
 
     # 3. Assertion fails independently and never leaks credentials, query values, or raw path suffixes.
     with pytest.raises(AssertionError) as exc:
-        module._assert_no_unexpected_gateway_healthz_requests(violations)
+        assert_no_violations(violations)
     serialized = json.dumps(violations) + str(exc.value)
     for forbidden in (
         "admin_user",
@@ -164,8 +168,8 @@ def test_gateway_healthz_fixture_rejects_and_redacts_mismatches_without_leaking_
 
 @pytest.mark.parametrize(
     "module",
-    [vf02, vf03, vf04],
-    ids=["vf-gm-02", "vf-gm-03", "vf-gm-04"],
+    [vf01, vf02, vf03, vf04, vf05],
+    ids=["vf-gm-01", "vf-gm-02", "vf-gm-03", "vf-gm-04", "vf-gm-05"],
 )
 def test_real_chromium_blocks_unexpected_healthz_against_successful_loopback_responders(module):
     """Prove POST, query, alternate-origin, and subpath healthz requests cannot escape to 200 responders."""
@@ -176,6 +180,7 @@ def test_real_chromium_blocks_unexpected_healthz_against_successful_loopback_res
             raise
         pytest.skip("Gateway health fixture requires Playwright Chromium")
 
+    assert_no_violations = getattr(module, "_assert_no_unexpected_gateway_healthz_requests", vf_gm_gateway_healthz._assert_no_unexpected_gateway_healthz_requests)
     primary_srv, primary_url, primary_hits = _start_successful_loopback_responder("primary-origin")
     alt_srv, alt_url, alt_hits = _start_successful_loopback_responder("alternate-origin")
     try:
@@ -262,7 +267,7 @@ def test_real_chromium_blocks_unexpected_healthz_against_successful_loopback_res
                 assert all("path" not in v for v in violations)
                 assert violations[1]["hasQuery"] is True
                 with pytest.raises(AssertionError) as exc:
-                    module._assert_no_unexpected_gateway_healthz_requests(violations)
+                    assert_no_violations(violations)
                 diag = json.dumps(violations) + str(exc.value)
                 for marker in ("PATH_MARKER_CHROME_888", "QUERY_MARKER_CHROME_888", "COMBINED_QUERY_888"):
                     assert marker not in diag
