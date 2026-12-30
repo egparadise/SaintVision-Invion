@@ -222,9 +222,9 @@ def test_a_succeeded_run_is_downloaded_edited_and_published_by_three_people(
                 outcome = worker.once(a.e.tenant)
             assert outcome == "stopped" and run(a)["state"] == "succeeded"
             before = result_state(a)
-            page.unroute("**/result")
             for route in held:
                 route.continue_()
+            page.unroute("**/result")
             expect(page.get_by_test_id("run-detail-status-badge")).to_have_text("SUCCEEDED")
 
             _, stored = decode_snapshot(a.storage.restore(
