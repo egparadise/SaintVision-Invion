@@ -308,7 +308,7 @@ def test_a_skipped_required_job_fails_the_lane_although_the_run_is_green():
     observations, _ = go(runner)
     core = observations["core"]
     assert core["status"] == "MEASURED_FAIL"
-    assert core["skippedJobs"] == ["core", "s01-storage-roundtrip"], (
+    assert core["skippedJobs"] == ["core", "core-body (0)", "core-body (1)", "core-body (2)", "core-body (3)", "core-evidence", "s01-storage-roundtrip"], (
         "the skipped jobs were not named, so the record would not say what went unobserved"
     )
     assert core["runId"], "the run that failed to observe the axis is not named"

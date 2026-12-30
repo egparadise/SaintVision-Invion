@@ -803,7 +803,7 @@ def test_a_full_clone_of_the_same_history_passes(tmp_path):
         ("backend.yml", "  backend:", "  mlflow-live:"),
         # Core's whole-suite pytest collects tests/core/ too, and it was left shallow: the
         # first fix covered backend.yml alone and train 4's Core run failed on this test.
-        ("core.yml", "  core:", "  s01-storage-roundtrip:"),
+        ("core.yml", "  core-body:", "  core-evidence:"),
     ],
 )
 def test_every_job_that_collects_this_check_has_the_history_it_needs(workflow, job, next_job):

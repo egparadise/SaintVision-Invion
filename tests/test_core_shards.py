@@ -1,0 +1,60 @@
+import json
+from pathlib import Path
+import xml.etree.ElementTree as ET
+
+import pytest
+import yaml
+
+from tools.core_shards import COUNT, assign, combine, identity
+
+
+def test_body_setup_and_join_are_independent():
+    jobs = yaml.safe_load(Path(".github/workflows/core.yml").read_text("utf8"))["jobs"]
+    body = jobs["core-body"]
+    assert body["strategy"]["matrix"]["shard"] == list(range(COUNT))
+    assert not body["strategy"]["fail-fast"]
+    assert "needs" not in body and "needs" not in jobs["core"]
+    assert body["timeout-minutes"] == jobs["core"]["timeout-minutes"] == 45
+    for name in ("Create disposable CX01 PostgreSQL", "Start digest-pinned product ObjectStore service",
+                 "Build Node and isolated synthetic workload image", "Build pinned Python workload image for kernel integration",
+                 "Build production API image and require explicit configuration", "Cleanup disposable CX01 PostgreSQL"):
+        step, = [s for s in jobs["core"]["steps"] if s.get("name") == name]
+        assert body["steps"].count(step) == 1
+    assert any("--core-shard=" in s.get("run", "") for s in body["steps"])
+    assert any("tools/core_shards.py" in s.get("run", "") for s in jobs["core-evidence"]["steps"])
+
+
+@pytest.mark.parametrize("mutation", ["ok", "duplicate", "missing", "collection", "wrong shard", "absent", "collision"])
+def test_exact_collection_join(tmp_path, mutation):
+    ids = [f"tests/test_new_{i}.py::Example::test_case[x.{n}]" for i in range(12) for n in range(2)]
+    plan = assign(ids)
+    assert plan[::2] == plan[1::2]
+    for i in range(COUNT):
+        path = tmp_path / f"core-body-{i}"
+        if i == 0 and mutation == "absent":
+            continue
+        path.mkdir()
+        (path / "collection.json").write_text(json.dumps(ids[1:] if i == 0 and mutation == "collection" else ids))
+        root = ET.Element("testsuites")
+        suite = ET.SubElement(root, "testsuite", time="1")
+        for node, owner in zip(ids, plan, strict=True):
+            if owner == i:
+                cls, name = identity(node)
+                ET.SubElement(suite, "testcase", classname=cls, name=name, time="0.1")
+        if i == 0:
+            if mutation == "duplicate":
+                suite.append(suite[0])
+            elif mutation == "missing":
+                suite.remove(suite[0])
+            elif mutation == "wrong shard":
+                suite[0].set("classname", "other")
+        if mutation == "collision":
+            (path / "result.json").write_text("{}")
+        ET.ElementTree(root).write(path / "core-tests.xml")
+    if mutation != "ok":
+        with pytest.raises(ValueError):
+            combine(tmp_path, tmp_path)
+        return
+    combine(tmp_path, tmp_path)
+    cases = ET.parse(tmp_path / "core-tests.xml").findall(".//testcase")
+    assert [(c.get("classname"), c.get("name")) for c in cases] == list(map(identity, ids))

@@ -101,7 +101,7 @@ LANES: tuple[dict[str, Any], ...] = (
     {"key": "nodeFiveFleet", "workflow": "node-five-fleet-harness.yml", "jobs": {"contract": 1, "disposable-fleet": 3}},
     {"key": "nodeTrustTransition", "workflow": "node-trust-transition.yml", "jobs": {"transition-ledger": 1, "transition-interruption": 9, "transition-container": 1, "reviewed-node-image": 1, "image-approval-trust": 1, "fixed-renewal-interruption": 8}},
     {"key": "backend", "workflow": "backend.yml", "jobs": {"backend": 2, "mlflow-live": 1}},
-    {"key": "core", "workflow": "core.yml", "jobs": {"core": 1, "s01-storage-roundtrip": 1}},
+    {"key": "core", "workflow": "core.yml", "jobs": {"core": 1, "core-body": 4, "core-evidence": 1, "s01-storage-roundtrip": 1}},
     {"key": "frontend", "workflow": "frontend.yml", "jobs": {"frontend": 1}},
     {
         "key": "desktopBrowser",
