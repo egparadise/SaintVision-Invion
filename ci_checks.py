@@ -32,23 +32,35 @@ assert next(r for r in delta if r["bucket"]=="app")["pc3_minus_pc2"]==[1,-1]
 Path("h2").write_text(rows);py("compare_counts.py","--pg","pg","--h2","h2","--realm","fixture",ok=False)
 print("POSTGRES_COUNTS_DIFFERENCES_AND_CLEANUP_GATE_PASS",flush=True)
 # Actual compose recreation; unrelated sentinel, image, project and bundle pinned.
-run("docker","pull","alpine:3.21")
+run("docker","pull","python:3.12-alpine")
 (root/"old").mkdir();(root/"new").mkdir()
 for side in ("old","new"):(root/side/"keys.json").write_bytes(b'{"keys":[]}')
 (root/"env").touch()
+server="""from http.server import BaseHTTPRequestHandler,HTTPServer
+class H(BaseHTTPRequestHandler):
+ def do_GET(self):
+  ok=self.path=='/readyz' or self.path=='/private' and self.headers.get('Authorization')=='Bearer fixture'
+  self.send_response(200 if ok else 401);self.end_headers();self.wfile.write(b'{"ok":true}')
+ def log_message(self,*args):pass
+HTTPServer(('0.0.0.0',8080),H).serve_forever()
+"""
 for side in ("old","new"):
     file= side=="old"
     src=root/side/"keys.json" if file else root/side
     target="/etc/old.json" if file else "/run/fixture"
-    compose={"services":{"api":{"image":"alpine:3.21","command":["sleep","900"],"volumes":[dict(type="bind",source=str(src),target=target,read_only=True)]},"sentinel":{"image":"alpine:3.21","command":["sleep","900"]}}}
+    compose={"services":{"api":{"image":"python:3.12-alpine","command":["python","-c",server],"ports":["127.0.0.1:18081:8080"],"volumes":[dict(type="bind",source=str(src),target=target,read_only=True)]},"sentinel":{"image":"python:3.12-alpine","command":["sleep","900"]}}}
     write(side+".json",compose)
 base=["docker","compose","--project-directory",str(root),"-p","fieldtrial","-f",str(root/"old.json")]
 run(*base,"up","-d")
 sentinel=run(*base,"ps","-q","sentinel")
-config=dict(directory=str(root),project="fieldtrial",env_file=str(root/"env"),service="api",image_id=run("docker","image","inspect","-f","{{.Id}}","alpine:3.21"),bundle_sha256=sha(root/"old/keys.json"),lock=str(root/"lock"),startup_seconds=2)
+config=dict(directory=str(root),project="fieldtrial",env_file=str(root/"env"),service="api",image_id=run("docker","image","inspect","-f","{{.Id}}","python:3.12-alpine"),bundle_sha256=sha(root/"old/keys.json"),lock=str(root/"lock"),startup_seconds=2)
 for side,target in (("old","/etc/old.json"),("new","/run/fixture")):
-    receipt=json.dumps(dict(side=side,ready=True,authenticated=True,bundle=config["bundle_sha256"]))
-    config[side]=dict(compose=str(root/(side+".json")),source=str(root/side/"keys.json" if side=="old" else root/side),target=target,bundle=target if side=="old" else target+"/keys.json",probe=[sys.executable,"-c","import pathlib,sys;sys.exit(1) if pathlib.Path(sys.argv[1]).exists() else print(sys.argv[2])",str(root/("fail-"+side)),receipt])
+    probe=dict(ready="http://127.0.0.1:18081/readyz",protected="http://127.0.0.1:18081/private",api_origin="http://127.0.0.1:18081",
+               approved_token_command=[sys.executable,"-c","import sys,pathlib;sys.exit(1) if pathlib.Path(sys.argv[1]).exists() else print('fixture')",str(root/("fail-"+side))],
+               public_bundle=str(root/side/"keys.json"),json_path=["ok"],expected=True)
+    probe_config=root/(side+"-probe.json")
+    write(probe_config,probe)
+    config[side]=dict(compose=str(root/(side+".json")),source=str(root/side/"keys.json" if side=="old" else root/side),target=target,bundle=target if side=="old" else target+"/keys.json",probe=[sys.executable,str(here/"api_probe.py"),str(probe_config),side])
 write("api.json",config)
 config["plans"]=json.loads(py("api_switch.py","plan","api.json"));write("api.json",config)
 def switch(mode,ok=True):return py("api_switch.py",mode,"api.json","--approved-config-sha256",sha("api.json"),ok=ok)
