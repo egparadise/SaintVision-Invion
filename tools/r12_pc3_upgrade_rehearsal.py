@@ -351,10 +351,10 @@ def main() -> int:
         print("==> [setup] Preparing disposable PC3 (prev-0074 running) + isolated restore cluster...", flush=True)
         for img in (POSTGRES_IMAGE, MINIO_IMAGE, NGINX_IMAGE):
             run_cmd(["docker", "pull", "-q", img], timeout=300)
-        run_cmd(["docker", "tag", MINIO_IMAGE, COMPOSE_MINIO_TAG])
         report["findings"].append(
-            "188cf3e3 predates 7d2f851d (INV_MINIO_IMAGE pin + preflight); rehearsal tagged "
-            "coollabsio/minio@sha256:72b4794d... onto docker-compose.prod.yml's tag."
+            "Rehearsal applies approved 7d2f851d (deploy/release/pc3-services.sh + docker-compose.prod.yml) "
+            "on top of 188cf3e3 because 188cf3e3 pc3-services.sh rollback hit KeyError: 'image' on "
+            "build-only services (verified in run 52829513771) and lacked INV_MINIO_IMAGE preflight."
         )
 
         # Build base backend image, then two distinct image IDs: prev-0074 and new-0088
@@ -406,6 +406,7 @@ def main() -> int:
             f"INV_BUSINESS_DSN=postgresql+psycopg://inv_business_login:{business_password}@postgres:5432/saintvision\n"
             f"INV_RUNTIME_DSN=postgresql://inv_runtime_login:{runtime_password}@postgres:5432/saintvision\n"
             f"INV_RECOVERY_EPOCH={epoch_id}\n"
+            f"INV_MINIO_IMAGE={MINIO_IMAGE}\n"
             f"POSTGRES_PASSWORD={pg_password}\n"
             f"MINIO_ROOT_USER={minio_root_user}\n"
             f"MINIO_ROOT_PASSWORD={minio_root_pass}\n"
@@ -553,7 +554,12 @@ def main() -> int:
             assert rows == ["0074_device_withdrawal"], rows
             initial_version_box["version"] = rows[0]
             role_res = run_cmd([sys.executable, "tools/check_migration_roles.py"], env=alembic_env)
-            return {"version": rows[0], "preWindowRoleCheckExit": role_res.returncode}
+            preflight_res = run_cmd(["bash", "-ec", f"set -a; . {previous_env_file}; set +a; bash deploy/release/pc3-services.sh preflight"])
+            return {
+                "version": rows[0],
+                "preWindowRoleCheckExit": role_res.returncode,
+                "pc3ServicesPreflightExit": preflight_res.returncode,
+            }
         timed("01_prewindow_version_and_role_check", step01_prewindow)
 
         # ==================================================================
@@ -659,6 +665,7 @@ def main() -> int:
                 encoding="utf-8",
             )
             os.chmod(basic_env, 0o600)
+            run_cmd(["bash", "-ec", f"set -a; . {basic_env}; set +a; bash deploy/release/pc3-services.sh preflight"])
             run_cmd(["bash", "-ec", f"set -a; . {basic_env}; set +a; bash deploy/release/pc3-services.sh config"])
             run_cmd(["bash", "-ec", f"set -a; . {basic_env}; set +a; bash deploy/release/pc3-services.sh up"])
             assert container_image_id("saintvision-control-plane") == new_image_id

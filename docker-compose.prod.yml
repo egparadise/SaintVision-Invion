@@ -133,7 +133,7 @@ services:
       - saintvision-net
 
   minio:
-    image: minio/minio:RELEASE.2024-05-10T01-41-38Z
+    image: ${INV_MINIO_IMAGE:?Set the approved existing MinIO server repository and digest}
     container_name: saintvision-minio
     command: server /data --console-address ":9001"
     ports:
