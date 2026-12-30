@@ -257,7 +257,11 @@ describe('VF-GM-03: File Explorer and inv:// Upload, Version, Error, and Partial
 
     await act(async () => {
       fileInput.dispatchEvent(new Event('change', { bubbles: true }));
-      await new Promise((r) => setTimeout(r, 30));
+    });
+    // The bytes are digested off the main thread, so wait for the outcome instead of a fixed time.
+    await vi.waitFor(async () => {
+      await act(async () => {});
+      expect(container.querySelector('[data-testid="inv-upload-local-sha256"]')).not.toBeNull();
     });
 
     expect(container.querySelector<HTMLInputElement>('[data-testid="inv-upload-size-input"]')?.value).toBe('4');
