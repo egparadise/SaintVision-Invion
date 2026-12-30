@@ -129,6 +129,14 @@ def sent_parts(seen):
     return [int(call.rsplit('/', 1)[1]) for call in seen if call.startswith('PUT ')]
 
 
+def slow_line(page):
+    """Loopback finishes before anyone could press stop; requests stay real, only slower."""
+    cdp = page.context.new_cdp_session(page)
+    cdp.send('Network.enable')
+    cdp.send('Network.emulateNetworkConditions', {
+        'offline': False, 'latency': 0, 'downloadThroughput': -1, 'uploadThroughput': 8 * 1024 * 1024})
+
+
 def stop_after_first_part(page, path):
     with page.expect_response(re.compile(r'/parts/0$')) as first:
         page.get_by_test_id('user-file-input').set_input_files(path)
@@ -147,6 +155,7 @@ def test_file_is_uploaded_resumed_after_a_new_login_listed_and_downloaded(studio
     with explorer(a, tmp_path, max_bytes=size + 100) as open_files:
         page = open_files('requester')
         expect(page.get_by_test_id('user-files-empty')).to_be_visible()
+        slow_line(page)
         stop_after_first_part(page, path)
         page.close()
         time.sleep(1)  # A PUT that was already received may still be stored.
@@ -208,6 +217,7 @@ def test_cancel_and_lost_permission_end_an_unfinished_upload(studio_business, tm
     path.write_bytes(os.urandom(PART * 7))
     with explorer(a, tmp_path, max_bytes=PART * 20, max_active=2) as open_files:
         page = open_files('requester')
+        slow_line(page)
         stop_after_first_part(page, path)
         page.get_by_test_id('user-upload-cancel').click()
         expect(page.get_by_test_id('user-upload')).to_have_attribute('data-phase', 'cancelled')
