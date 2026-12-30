@@ -1,0 +1,78 @@
+name: Node Five Fleet Harness
+run-name: ${{ inputs.correlation_id || github.workflow }}
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/node-five-fleet-harness.yml'
+      - 'tools/node_five_fleet_harness.py'
+      - 'tests/test_node_five_fleet_harness.py'
+  workflow_dispatch:
+    inputs:
+      correlation_id:
+        description: Optional evidence correlation ID
+        required: false
+        type: string
+        default: ''
+      commands:
+        description: Repository-relative JSON argv contract supplied by the transition implementer
+        required: true
+        type: string
+      run_fleet:
+        description: Run disposable PostgreSQL and five real Node containers
+        required: true
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install pytest
+      - run: python -m pytest -q tests/test_node_five_fleet_harness.py
+  disposable-fleet:
+    if: github.event_name == 'workflow_dispatch' && inputs.run_fleet
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: 1efea494f026e932360c35ae811b6423d874a2e7
+          path: previous-node
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/node-agent/go.mod
+          cache-dependency-path: services/node-agent/go.sum
+      - run: python -m pip install ./services/control-plane pytest
+      - run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/inv-node" ./cmd/inv-node
+        working-directory: services/node-agent
+      - run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/previous-inv-node" ./cmd/inv-node
+        working-directory: previous-node/services/node-agent
+      - name: Require an explicit stage implementation
+        run: test -f "$GITHUB_WORKSPACE/${{ inputs.commands }}"
+      - name: Run all eight stages without replacing database, containers or state
+        run: |
+          python tools/node_five_fleet_harness.py \
+            --work "$RUNNER_TEMP/five-fleet-work" \
+            --output "$RUNNER_TEMP/five-fleet-result.json" \
+            --old-node-binary "$RUNNER_TEMP/previous-inv-node" \
+            --node-binary "$RUNNER_TEMP/inv-node" \
+            --commands "$GITHUB_WORKSPACE/${{ inputs.commands }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: node-five-fleet-result-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/five-fleet-result.json
+            ${{ runner.temp }}/five-fleet-work/commands/
+            ${{ runner.temp }}/five-fleet-work/cpu/
+          if-no-files-found: error
+          retention-days: 14
