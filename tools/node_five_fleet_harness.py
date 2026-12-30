@@ -244,7 +244,7 @@ class Harness:
         result = subprocess.run(["docker", *args], text=True, capture_output=True)
         if check and result.returncode:
             raise HarnessError(f"docker {args[0]} failed: {result.stderr.strip()[-300:]}")
-        return result.stdout.strip()
+        return (result.stdout if check else result.stdout + result.stderr).strip()
 
     def require_docker(self) -> None:
         require(shutil.which("docker") is not None, "Docker is required")
@@ -424,8 +424,9 @@ class Harness:
             for slot in sorted(INITIAL_ACTIVE):
                 self.docker("start", self.containers[slot])
                 if self.docker("inspect", "-f", "{{.State.Running}}", self.containers[slot]) != "true":
+                    state = self.docker("inspect", "-f", "{{json .State}}", self.containers[slot])
                     logs = self.docker("logs", "--tail", "40", self.containers[slot], check=False)
-                    raise HarnessError(f"initial node exited: {slot}: {logs[-1000:]}")
+                    raise HarnessError(f"initial node exited: {slot}: state={state} logs={logs[-1000:]}")
                 endpoint = f"https://127.0.0.1:{self.node_ports[slot]}"
                 node_id = self.node_ids[slot]
                 cert_der = (self.work / "nodes" / slot / "state/initial-node.der").read_bytes()
