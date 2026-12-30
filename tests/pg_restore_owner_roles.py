@@ -14,7 +14,10 @@ OWNERS = {
     "inv_project_link_owner": {"create_linked_project(uuid,text,text,text,text)"},
     "inv_deployment_guard_owner": {"consume_deployment_approval()"},
     "inv_business_fleet_owner": {"business_node_state(uuid,text,text,boolean)", "link_observed_node(uuid,text)"},
+    "inv_project_authority_owner": {"reduce_project_authority()"},
 }
+# This owner has no policy of its own: the tenant policies for PUBLIC limit what it sees.
+PUBLIC_POLICIES_ONLY = {"inv_project_authority_owner"}
 RIGHTS = {
     "functions": """SELECT p.oid::regprocedure::text,prosecdef,proconfig::text,md5(prosrc),
         ARRAY(SELECT coalesce(nullif(pg_get_userbyid(a.grantee)::text,'unknown (OID=0)'),'PUBLIC')||a.privilege_type
@@ -22,6 +25,8 @@ RIGHTS = {
         FROM pg_proc p WHERE proowner='{0}'::regrole ORDER BY 1""",
     "policies": """SELECT schemaname::text,tablename::text,policyname::text,permissive,cmd,qual,with_check FROM pg_policies
         WHERE '{0}'=ANY(roles) ORDER BY 1,2,3""",
+    "triggers": """SELECT t.tgrelid::regclass::text,t.tgenabled::text,pg_get_triggerdef(t.oid) FROM pg_trigger t
+        JOIN pg_proc p ON p.oid=t.tgfoid WHERE p.proowner='{0}'::regrole ORDER BY 1,3""",
     "tables": """SELECT c.oid::regclass::text,a.privilege_type FROM pg_class c,aclexplode(c.relacl) a
         WHERE a.grantee='{0}'::regrole ORDER BY 1,2""",
     "columns": """SELECT t.attrelid::regclass::text,t.attname::text,a.privilege_type FROM pg_attribute t,aclexplode(t.attacl) a
@@ -55,7 +60,10 @@ def test_function_owners_are_unchanged_by_restore_and_rebind(source, archive, in
     for owner, functions in OWNERS.items():
         held = expected[owner]
         assert {row[0] for row in held["functions"]} == functions and all(row[1] is True for row in held["functions"])
-        assert held["role"] == [(False,) * 7 + (0,)] and held["policies"] and held["columns"], owner
+        assert held["role"] == [(False,) * 7 + (0,)] and held["columns"], owner
+        assert bool(held["policies"]) is (owner not in PUBLIC_POLICIES_ONLY), owner
+    assert {row[0] for row in expected["inv_project_authority_owner"]["triggers"]} == {
+        "project_members", "users", "inv.business_subjects"}
     target = fresh(A if cluster == "same" else independent)
     call(target, tool.prepare_archive_roles, oid(source))
     restore(target, archive)
