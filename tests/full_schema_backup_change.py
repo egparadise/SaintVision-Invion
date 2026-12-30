@@ -81,6 +81,19 @@ def main():
         fleet.verify_bootstrap()
         assert fleet.run_external("three-transition") == {"case": args.case, "refusal": "DATA_CHANGED"}
         print(f"{args.case}: DATA_CHANGED; first records: 0")
+    except Exception:
+        errors = list((fleet.work/"commands"/"three-transition").glob("*/stderr.txt"))
+        if len(errors) == 1:
+            private = errors[0].read_text(errors="replace")
+            for reason in ("DURING_SCAN_CHANGE","DATABASE_NOT_FENCED","INTERVENING_WAL","DATA_CHANGED",
+                           "INCOMPLETE_DATABASE_READ","ForeignKeyViolation","InsufficientPrivilege",
+                           "FileExistsError","AssertionError"):
+                if reason in private:
+                    print("FixtureRefusal", reason, file=sys.stderr)
+            import re
+            for line in re.findall(r'File "[^"\n]*/test\.py", line ([0-9]{1,5}),', private):
+                print("FixtureLine", line, file=sys.stderr)
+        raise
     finally:
         fleet.cleanup()
 

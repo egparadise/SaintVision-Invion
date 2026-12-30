@@ -53,6 +53,7 @@ jobs:
             --node-binary "$RUNNER_TEMP/current-node" --old-node-binary "$RUNNER_TEMP/old-node" \
             >"$RUNNER_TEMP/private.log" 2>&1 || {
               rc=$?
+              grep -E '^Fixture(Refusal [A-Za-z_]+|Line [0-9]+)$' "$RUNNER_TEMP/private.log" || true
               python tests/transition_failure_location.py "$RUNNER_TEMP/private.log"
               exit "$rc"
             }
