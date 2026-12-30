@@ -1,0 +1,34 @@
+name: Review restore guard (synthetic PostgreSQL)
+on: push
+permissions:
+  contents: read
+jobs:
+  guard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: fixturepw
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 30
+    env:
+      TRANSITION_FIXTURE_DSN: postgresql://postgres:fixturepw@localhost:5432/postgres
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "psycopg[binary]" pytest
+      - run: pg_dump --version && psql "$TRANSITION_FIXTURE_DSN" -Atc "select version()"
+      - name: Author tests
+        run: python -B -m pytest -v -p no:cacheprovider tests/pg_restore_guard.py
+      - name: Counterexamples
+        if: always()
+        run: python -B -m pytest -v -s -p no:cacheprovider tests/ce_restore_guard.py
+      - name: Mutations
+        if: always()
+        run: python -B review/mutate_guard.py
