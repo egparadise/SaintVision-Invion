@@ -204,11 +204,24 @@ def running_business_server(env, tmp_path, identity, *, allowed_origins=(), with
 
 
 @contextmanager
-def prod_bundle_page(api_url, port, *, entry='/agent', config=None, drop_first_post_projects=False):
+def prod_bundle_page(
+    api_url,
+    port,
+    *,
+    entry='/agent',
+    config=None,
+    drop_first_post_projects=False,
+    drop_first_post_deployments=False,
+):
     """Serve the actual Vite production build (import.meta.env.PROD === true) with /v1 proxy."""
     assert (DIST_DIR / 'index.html').is_file(), f'Production build missing at {DIST_DIR}'
     api_base = str(api_url).rstrip('/')
-    state = {'dropped_post_projects': 0, 'post_project_keys': []}
+    state = {
+        'dropped_post_projects': 0,
+        'post_project_keys': [],
+        'dropped_post_deployments': 0,
+        'post_deployment_keys': [],
+    }
     import playwright.sync_api as playwright
 
     class Handler(BaseHTTPRequestHandler):
@@ -226,6 +239,8 @@ def prod_bundle_page(api_url, port, *, entry='/agent', config=None, drop_first_p
             parsed = urlsplit(self.path)
             if method == 'POST' and parsed.path == '/v1/projects':
                 state['post_project_keys'].append(forward_headers.get('Idempotency-Key'))
+            if method == 'POST' and parsed.path.endswith('/deployments'):
+                state['post_deployment_keys'].append(forward_headers.get('Idempotency-Key'))
             with httpx.Client(trust_env=False, timeout=15) as client:
                 resp = client.request(method, api_base + self.path, headers=forward_headers, content=body)
             # Simulate a lost HTTP response AFTER PostgreSQL committed the first POST /v1/projects.
@@ -238,6 +253,22 @@ def prod_bundle_page(api_url, port, *, entry='/agent', config=None, drop_first_p
             ):
                 state['dropped_post_projects'] += 1
                 lost = b'Simulated response loss after server commit'
+                self.send_response(502)
+                self.send_header('Content-Type', 'text/plain')
+                self.send_header('Content-Length', str(len(lost)))
+                self.end_headers()
+                self.wfile.write(lost)
+                return
+            # Simulate a lost HTTP response AFTER PostgreSQL committed the first POST .../deployments.
+            if (
+                drop_first_post_deployments
+                and method == 'POST'
+                and parsed.path.endswith('/deployments')
+                and resp.status_code == 201
+                and state['dropped_post_deployments'] == 0
+            ):
+                state['dropped_post_deployments'] += 1
+                lost = b'Simulated deployment response loss after server commit'
                 self.send_response(502)
                 self.send_header('Content-Type', 'text/plain')
                 self.send_header('Content-Length', str(len(lost)))
@@ -566,27 +597,15 @@ def test_unauthorized_user_sees_auth_project_scope_korean_and_disabled_model_dep
     assert not browser_errors
 
 
-def test_approver_records_model_deployment_persisted_in_postgres(studio_business, tmp_path):
-    from playwright.sync_api import expect
-
-    a = studio_business
+def _seed_released_model_version(a, *, name='e2e-classifier', version='1.0.0', seed_bytes=b'e2e-released-model-weights'):
     now = dt.datetime.now(dt.timezone.utc)
     model_id = business_id('model')
     version_id = business_id('model_version')
-    wsp_id = business_id('workspace')
-    workload_id = business_id('workload')
-    run_id = business_id('run')
-    approval_id = business_id('approval')
-    content_sha = hashlib.sha256(b'e2e-released-model-weights').hexdigest()
-
+    content_sha = hashlib.sha256(seed_bytes).hexdigest()
     with psycopg.connect(a.e.owner) as conn:
-        alice_user = conn.execute(
-            'SELECT user_id FROM public.users WHERE tenant_id=%s AND external_subject=%s',
-            (a.e.tenant, a.jwt.subject('alice')),
-        ).fetchone()[0]
         conn.execute(
-            "INSERT INTO public.models(model_id,tenant_id,project_id,name,created_at) VALUES(%s,%s,%s,'e2e-classifier',%s)",
-            (model_id, a.e.tenant, a.e.project, now),
+            "INSERT INTO public.models(model_id,tenant_id,project_id,name,created_at) VALUES(%s,%s,%s,%s,%s)",
+            (model_id, a.e.tenant, a.e.project, name, now),
         )
         measurement_id = insert_measurement_psycopg(
             conn,
@@ -600,66 +619,301 @@ def test_approver_records_model_deployment_persisted_in_postgres(studio_business
         conn.execute(
             "INSERT INTO public.model_versions(model_version_id,tenant_id,model_id,version,stage,content_sha256,"
             "byte_size,uri,verified_at,verified_measurement_id,retention_pinned_until,created_at) "
-            "VALUES(%s,%s,%s,'1.0.0','released',%s,4096,'inv://models/e2e-classifier@1.0.0',%s,%s,%s,%s)",
-            (version_id, a.e.tenant, model_id, content_sha, now, measurement_id, now + dt.timedelta(days=365), now),
+            "VALUES(%s,%s,%s,%s,'released',%s,4096,%s,%s,%s,%s,%s)",
+            (
+                version_id,
+                a.e.tenant,
+                model_id,
+                version,
+                content_sha,
+                f'inv://models/{name}@{version}',
+                now,
+                measurement_id,
+                now + dt.timedelta(days=365),
+                now,
+            ),
         )
-        conn.execute(
-            "INSERT INTO public.workspaces(workspace_id,tenant_id,project_id,name,status,created_by_user_id,created_at) "
-            "VALUES(%s,%s,%s,'deploy-wsp','ready',%s,%s)",
-            (wsp_id, a.e.tenant, a.e.project, alice_user, now),
-        )
-        conn.execute(
-            "INSERT INTO public.workloads(workload_id,tenant_id,project_id,kind,objective,spec,spec_sha256,"
-            "contract_version,created_by_user_id,created_at,version) "
-            "VALUES(%s,%s,%s,'batch','e2e deploy','{}'::jsonb,%s,'v1alpha1',%s,%s,1)",
-            (workload_id, a.e.tenant, a.e.project, content_sha, alice_user, now),
-        )
-        conn.execute(
-            "INSERT INTO public.runs(run_id,tenant_id,workload_id,workspace_id,requested_by_user_id,created_at) "
-            "VALUES(%s,%s,%s,%s,%s,%s)",
-            (run_id, a.e.tenant, workload_id, wsp_id, alice_user, now),
-        )
-        conn.execute(
-            "INSERT INTO public.approvals(approval_id,tenant_id,run_id,subject_sha256,decision,risk_level,"
-            "decided_by_user_id,decided_at,expires_at) VALUES(%s,%s,%s,%s,'approved',1,%s,%s,%s)",
-            (approval_id, a.e.tenant, run_id, content_sha, alice_user, now - dt.timedelta(minutes=5), now + dt.timedelta(days=1)),
-        )
+    return model_id, version_id, content_sha
 
-    with socket.socket() as sock:
-        sock.bind(('127.0.0.1', 0))
-        port = sock.getsockname()[1]
-    origin = f'http://127.0.0.1:{port}'
+
+def test_three_account_model_deployment_approval_and_idempotent_record_in_postgres(studio_business, tmp_path):
+    """0083 full 3-person flow in real Chromium + real server + real PG16 with lost-response idempotency."""
+    from playwright.sync_api import expect
+
+    a = studio_business
+    model_id, version_id, content_sha = _seed_released_model_version(a)
+
+    ports = []
+    for _ in range(3):
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1', 0))
+            ports.append(sock.getsockname()[1])
+    origins = [f'http://127.0.0.1:{p}' for p in ports]
     browser_errors = []
 
-    # alice has role_code='approver' -> real /v1/projects returns canApprove=true -> App wires it to ModelLineageView!
-    with synthetic_idp_for(a.jwt, origin, actor='alice') as (config, _obs), \
-         running_business_server(a.e, tmp_path, a.jwt, allowed_origins=[origin], with_workspace_storage=False) as server, \
-         prod_bundle_page(server.base_url, port, entry='/studio', config=config) as (page, _proxy):
-        page.on('pageerror', lambda error: browser_errors.append(str(error)))
-        with page.expect_response(lambda r: r.url.endswith('/v1/projects')):
-            page.get_by_role('button', name='조직 계정으로 로그인').click()
-
-        page.get_by_test_id('header-tab-mlops').click()
-        page.get_by_test_id('tab-deploy').click()
-        page.get_by_test_id('input-model-id').fill(model_id)
-        page.get_by_test_id('input-version').fill('1.0.0')
-        page.get_by_test_id('select-deploy-environment').select_option('staging')
-        page.get_by_test_id('input-deploy-approval-id').fill(approval_id)
-
-        deploy_btn = page.get_by_test_id('btn-record-deployment')
-        expect(deploy_btn).to_be_enabled()
-        with page.expect_response(lambda r: r.url.endswith('/deployments') and r.request.method == 'POST') as deploy_resp:
-            deploy_btn.click()
-        assert deploy_resp.value.status == 201, deploy_resp.value.text()
-        deployment_id = deploy_resp.value.json()['deploymentId']
-        expect(page.get_by_test_id('registry-deploy-success')).to_contain_text(deployment_id)
-
+    with running_business_server(a.e, tmp_path, a.jwt, allowed_origins=origins, with_workspace_storage=False) as server:
+        # A requester with voting rights must still be unable to vote on their own request.
         with psycopg.connect(a.e.owner) as conn:
-            row = conn.execute(
-                'SELECT deployment_id, environment, status, approval_id, deployed_digest '
-                'FROM public.deployments WHERE tenant_id=%s AND model_version_id=%s',
-                (a.e.tenant, version_id),
-            ).fetchone()
-            assert row == (deployment_id, 'staging', 'active', approval_id, content_sha)
+            conn.execute(
+                "UPDATE public.project_members SET role_code='owner' WHERE tenant_id=%s AND project_id=%s "
+                "AND user_id=(SELECT user_id FROM public.users WHERE tenant_id=%s AND external_subject=%s)",
+                (a.e.tenant, a.e.project, a.e.tenant, a.jwt.subject('requester')),
+            )
+            conn.execute(
+                "UPDATE inv.project_grants SET can_approve=true WHERE tenant_id=%s AND project_id=%s AND subject_id=%s",
+                (a.e.tenant, a.e.project, a.jwt.subject('requester')),
+            )
+
+        def reopen(config, origin, requester, offset):
+            import re
+            tab = page.context.browser.new_page(viewport={'width': 1600, 'height': 1000})
+            try:
+                tab.add_init_script('window.__SAINTVISION_CONFIG__ = ' + json.dumps(config))
+                tab.goto(origin + '/studio')
+                with tab.expect_response(lambda r: r.url.endswith('/v1/projects')):
+                    tab.get_by_role('button', name='조직 계정으로 로그인').click()
+                tab.evaluate('offset => { const now = Date.now; Date.now = () => now() + offset }', offset)
+                tab.get_by_test_id('header-tab-mlops').click()
+                tab.get_by_test_id('tab-deploy').click()
+                tab.get_by_test_id('input-model-id').fill(model_id)
+                tab.get_by_test_id('input-version').fill('1.0.0')
+                tab.get_by_test_id('input-deploy-approval-id').fill(approval_id)
+                with tab.expect_response(lambda r: r.url.endswith('/deployment-approvals/' + approval_id)
+                                         and r.request.method == 'GET') as loaded:
+                    tab.get_by_test_id('btn-load-deployment-approval').click()
+                assert loaded.value.status == 200
+                state = loaded.value.json()
+                assert state['isRequester'] is requester and state['hasVoted'] is (not requester)
+                assert 'requester' not in state and state['serverTime'] and 0 < state['remainingMs'] <= 300000
+                notice = 'requester-self' if requester else 'voted'
+                expect(tab.get_by_test_id(f'deploy-approval-{notice}-notice')).to_be_visible()
+                expect(tab.get_by_test_id('btn-vote-deployment-approval')).to_have_count(0)
+                expect(tab.get_by_test_id('deploy-approval-remaining-time')).to_have_text(
+                    re.compile(r'^남은 시간: (?:4분 [0-5][0-9]초|5분 00초).*유효 5분'))
+            finally:
+                tab.context.close()
+
+        # 1. Account 1 requests deployment approval.
+        #    Must NOT see mock gate deploy button, and must NOT see approve button for their own request.
+        with synthetic_idp_for(a.jwt, origins[0], actor='requester') as (config0, _obs0), \
+             prod_bundle_page(server.base_url, ports[0], entry='/studio', config=config0) as (page, _proxy0):
+            page.on('pageerror', lambda error: browser_errors.append(str(error)))
+            with page.expect_response(lambda r: r.url.endswith('/v1/projects')):
+                page.get_by_role('button', name='조직 계정으로 로그인').click()
+
+            page.get_by_test_id('header-tab-mlops').click()
+            expect(page.get_by_test_id('lineage-deploy-btn')).to_have_count(0)
+            expect(page.get_by_text('게이트 배포 시도')).to_have_count(0)
+
+            page.get_by_test_id('tab-deploy').click()
+            expect(page.get_by_test_id('deploy-record-only-notice')).to_contain_text(
+                '기록만 남기며 실제 장비에 모델을 설치하거나 실행 허가를 발행하지 않습니다.'
+            )
+            page.get_by_test_id('input-model-id').fill(model_id)
+            page.get_by_test_id('input-version').fill('1.0.0')
+            page.get_by_test_id('select-deploy-environment').select_option('staging')
+            page.get_by_test_id('input-deploy-content-sha256').fill(content_sha)
+
+            with page.expect_response(
+                lambda r: r.url.endswith('/deployment-approvals') and r.request.method == 'POST'
+            ) as req_resp:
+                page.get_by_test_id('btn-request-deployment-approval').click()
+            assert req_resp.value.status == 201, req_resp.value.text()
+            approval_id = req_resp.value.json()['approvalId']
+
+            expect(page.get_by_test_id('deploy-approval-id-value')).to_have_text(approval_id)
+            expect(page.get_by_test_id('deploy-approval-vote-count')).to_contain_text('0 / 2')
+            expect(page.get_by_test_id('deploy-approval-remaining-time')).to_contain_text('유효 5분')
+            expect(page.get_by_test_id('deploy-approval-requester-self-notice')).to_be_visible()
+            expect(page.get_by_test_id('btn-vote-deployment-approval')).to_have_count(0)
+            expect(page.get_by_test_id('btn-record-deployment')).to_be_disabled()
+            reopen(config0, origins[0], True, 600000)
+
+        # 2. Account 2 (alice, Approver 1, canApprove=true): opens request by ID and casts vote 1/2.
+        with synthetic_idp_for(a.jwt, origins[1], actor='alice') as (config1, _obs1), \
+             prod_bundle_page(server.base_url, ports[1], entry='/studio', config=config1) as (page, _proxy1):
+            page.on('pageerror', lambda error: browser_errors.append(str(error)))
+            with page.expect_response(lambda r: r.url.endswith('/v1/projects')):
+                page.get_by_role('button', name='조직 계정으로 로그인').click()
+
+            page.get_by_test_id('header-tab-mlops').click()
+            page.get_by_test_id('tab-deploy').click()
+            page.get_by_test_id('input-model-id').fill(model_id)
+            page.get_by_test_id('input-version').fill('1.0.0')
+            page.get_by_test_id('input-deploy-approval-id').fill(approval_id)
+
+            with page.expect_response(
+                lambda r: r.url.endswith(f'/deployment-approvals/{approval_id}') and r.request.method == 'GET'
+            ) as load1:
+                page.get_by_test_id('btn-load-deployment-approval').click()
+            assert load1.value.status == 200
+            expect(page.get_by_test_id('deploy-approval-vote-count')).to_contain_text('0 / 2')
+            expect(page.get_by_test_id('deploy-approval-remaining-time')).to_contain_text('유효 5분')
+
+            with page.expect_response(
+                lambda r: r.url.endswith(f'/deployment-approvals/{approval_id}/votes') and r.request.method == 'POST'
+            ) as vote1:
+                page.get_by_test_id('btn-vote-deployment-approval').click()
+            assert vote1.value.status == 201
+            assert vote1.value.json()['voteCount'] == 1
+            expect(page.get_by_test_id('deploy-approval-vote-count')).to_contain_text('1 / 2')
+            expect(page.get_by_test_id('btn-record-deployment')).to_be_disabled()
+            reopen(config1, origins[1], False, -600000)
+
+        # 3. Account 3 (bob, Approver 2, canApprove=true): opens request, casts vote 2/2, then records
+        #    deployment with simulated 502 response loss -> retry sends SAME Idempotency-Key -> 1 row in PG!
+        with synthetic_idp_for(a.jwt, origins[2], actor='bob') as (config2, _obs2), \
+             prod_bundle_page(
+                 server.base_url, ports[2], entry='/studio', config=config2, drop_first_post_deployments=True
+             ) as (page, proxy2):
+            page.on('pageerror', lambda error: browser_errors.append(str(error)))
+            with page.expect_response(lambda r: r.url.endswith('/v1/projects')):
+                page.get_by_role('button', name='조직 계정으로 로그인').click()
+
+            page.get_by_test_id('header-tab-mlops').click()
+            page.get_by_test_id('tab-deploy').click()
+            page.get_by_test_id('input-model-id').fill(model_id)
+            page.get_by_test_id('input-version').fill('1.0.0')
+            page.get_by_test_id('input-deploy-approval-id').fill(approval_id)
+
+            page.evaluate('() => { const now = Date.now; Date.now = () => now() + 600000 }')
+            with page.expect_response(
+                lambda r: r.url.endswith(f'/deployment-approvals/{approval_id}') and r.request.method == 'GET'
+            ) as load2:
+                page.get_by_test_id('btn-load-deployment-approval').click()
+            assert load2.value.status == 200
+            expect(page.get_by_test_id('deploy-approval-vote-count')).to_contain_text('1 / 2')
+
+            with page.expect_response(
+                lambda r: r.url.endswith(f'/deployment-approvals/{approval_id}/votes') and r.request.method == 'POST'
+            ) as vote2:
+                page.get_by_test_id('btn-vote-deployment-approval').click()
+            assert vote2.value.status == 201
+            assert vote2.value.json()['voteCount'] == 2
+            expect(page.get_by_test_id('deploy-approval-vote-count')).to_contain_text('2 / 2')
+
+            deploy_btn = page.get_by_test_id('btn-record-deployment')
+            expect(deploy_btn).to_be_enabled()
+            expect(page.get_by_test_id('deploy-record-only-notice')).to_be_visible()
+
+            with page.expect_response(
+                lambda r: r.url.endswith('/deployments') and r.request.method == 'POST'
+            ) as first_deploy:
+                deploy_btn.click()
+            assert first_deploy.value.status == 502
+            expect(page.get_by_test_id('deploy-approval-error')).to_contain_text('Idempotency-Key')
+
+            with page.expect_response(
+                lambda r: r.url.endswith('/deployments') and r.request.method == 'POST'
+            ) as retry_deploy:
+                deploy_btn.click()
+            assert retry_deploy.value.status == 201, retry_deploy.value.text()
+            deployment_id = retry_deploy.value.json()['deploymentId']
+            expect(page.get_by_test_id('registry-deploy-success')).to_contain_text(deployment_id)
+
+            assert proxy2['dropped_post_deployments'] == 1
+            assert len(proxy2['post_deployment_keys']) == 2
+            assert proxy2['post_deployment_keys'][0] == proxy2['post_deployment_keys'][1]
+
+    with psycopg.connect(a.e.owner) as conn:
+        rows = conn.execute(
+            'SELECT deployment_id, environment, status, approval_id, deployed_digest '
+            'FROM public.deployments WHERE tenant_id=%s AND model_version_id=%s',
+            (a.e.tenant, version_id),
+        ).fetchall()
+        assert rows == [(deployment_id, 'staging', 'active', approval_id, content_sha)]
+        uses = conn.execute(
+            'SELECT approval_id, deployment_id FROM inv.deployment_uses WHERE tenant_id=%s AND approval_id=%s',
+            (a.e.tenant, approval_id),
+        ).fetchall()
+        assert uses == [(approval_id, deployment_id)]
+        voters = {
+            r[0]
+            for r in conn.execute(
+                'SELECT voter FROM public.deployment_votes WHERE tenant_id=%s AND approval_id=%s',
+                (a.e.tenant, approval_id),
+            ).fetchall()
+        }
+        assert voters == {a.jwt.subject('alice'), a.jwt.subject('bob')}
+
+    assert not browser_errors
+
+
+def test_expired_and_denied_model_deployment_approvals_show_korean_reasons(studio_business, tmp_path):
+    """Expired 0083 approval and mismatched digest show clear Korean refusal reasons in real Chromium."""
+    from playwright.sync_api import expect
+
+    a = studio_business
+    model_id, _version_id, content_sha = _seed_released_model_version(
+        a, name='e2e-expiry-model', version='2.0.0', seed_bytes=b'e2e-expiry-model-weights'
+    )
+
+    ports = []
+    for _ in range(2):
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1', 0))
+            ports.append(sock.getsockname()[1])
+    origins = [f'http://127.0.0.1:{p}' for p in ports]
+    browser_errors = []
+
+    with running_business_server(a.e, tmp_path, a.jwt, allowed_origins=origins, with_workspace_storage=False) as server:
+        with synthetic_idp_for(a.jwt, origins[0], actor='requester') as (config0, _obs0), \
+             prod_bundle_page(server.base_url, ports[0], entry='/studio', config=config0) as (page, _proxy0):
+            page.on('pageerror', lambda error: browser_errors.append(str(error)))
+            with page.expect_response(lambda r: r.url.endswith('/v1/projects')):
+                page.get_by_role('button', name='조직 계정으로 로그인').click()
+
+            page.get_by_test_id('header-tab-mlops').click()
+            page.get_by_test_id('tab-deploy').click()
+            page.get_by_test_id('input-model-id').fill(model_id)
+            page.get_by_test_id('input-version').fill('2.0.0')
+
+            # Wrong digest -> 409 GRAPH-0002 -> Korean digest mismatch message
+            page.get_by_test_id('input-deploy-content-sha256').fill('f' * 64)
+            with page.expect_response(
+                lambda r: r.url.endswith('/deployment-approvals') and r.request.method == 'POST'
+            ) as bad_digest:
+                page.get_by_test_id('btn-request-deployment-approval').click()
+            assert bad_digest.value.status == 409
+            expect(page.get_by_test_id('deploy-approval-error')).to_contain_text('[GRAPH-0002]')
+            expect(page.get_by_test_id('deploy-approval-error')).to_contain_text('다이제스트')
+
+            # Valid digest -> 201
+            page.get_by_test_id('input-deploy-content-sha256').fill(content_sha)
+            with page.expect_response(
+                lambda r: r.url.endswith('/deployment-approvals') and r.request.method == 'POST'
+            ) as ok_req:
+                page.get_by_test_id('btn-request-deployment-approval').click()
+            assert ok_req.value.status == 201
+            approval_id = ok_req.value.json()['approvalId']
+
+        # Force expiration in PostgreSQL (respecting 0083 CHECK: expires_at > created_at AND <= created_at + 5m)
+        with psycopg.connect(a.e.owner) as conn:
+            conn.execute(
+                "UPDATE public.deployment_approvals "
+                "SET created_at = now() - interval '6 minutes', "
+                "    expires_at = now() - interval '2 minutes' "
+                "WHERE tenant_id=%s AND approval_id=%s",
+                (a.e.tenant, approval_id),
+            )
+
+        with synthetic_idp_for(a.jwt, origins[1], actor='alice') as (config1, _obs1), \
+             prod_bundle_page(server.base_url, ports[1], entry='/studio', config=config1) as (page, _proxy1):
+            page.on('pageerror', lambda error: browser_errors.append(str(error)))
+            with page.expect_response(lambda r: r.url.endswith('/v1/projects')):
+                page.get_by_role('button', name='조직 계정으로 로그인').click()
+
+            page.get_by_test_id('header-tab-mlops').click()
+            page.get_by_test_id('tab-deploy').click()
+            page.get_by_test_id('input-model-id').fill(model_id)
+            page.get_by_test_id('input-version').fill('2.0.0')
+            page.get_by_test_id('input-deploy-approval-id').fill(approval_id)
+            with page.expect_response(
+                lambda r: r.url.endswith(f'/deployment-approvals/{approval_id}') and r.request.method == 'GET'
+            ) as expired_load:
+                page.get_by_test_id('btn-load-deployment-approval').click()
+            assert expired_load.value.status == 409
+            expect(page.get_by_test_id('deploy-approval-error')).to_contain_text('[GRAPH-0002]')
+            expect(page.get_by_test_id('deploy-approval-error')).to_contain_text('만료')
 
     assert not browser_errors

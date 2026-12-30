@@ -2101,13 +2101,13 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
     visit(sf);
 
     // Exact ratchet assertions covering 100% of ModelLineageView style declarations
-    expect(totalStyleAttrs, 'Total style attributes in ModelLineageView must be exactly 372').toBe(372);
-    expect(checkedObjects, 'Style objects with explicit background and foreground must be exactly 62').toBe(62);
-    expect(checkedPairs, 'Evaluated foreground-background pairs across conditional branches must be exactly 80').toBe(80);
-    expect(unboundColorObjects, 'Elements with foreground color inheriting container background must be exactly 181').toBe(181);
-    expect(checkedObjects + unboundColorObjects, 'Total covered color style objects must be exactly 243').toBe(243);
-    expect(checkedBorderObjects, 'Style objects with explicit border token declarations must be exactly 87').toBe(87);
-    expect(checkedBorderPairs, 'Evaluated border-background pairs across conditional and container branches must be exactly 126').toBe(126);
+    expect(totalStyleAttrs, 'Total style attributes in ModelLineageView must be exactly 356').toBe(356);
+    expect(checkedObjects, 'Style objects with explicit background and foreground must be exactly 59').toBe(59);
+    expect(checkedPairs, 'Evaluated foreground-background pairs across conditional branches must be exactly 77').toBe(77);
+    expect(unboundColorObjects, 'Elements with foreground color inheriting container background must be exactly 173').toBe(173);
+    expect(checkedObjects + unboundColorObjects, 'Total covered color style objects must be exactly 232').toBe(232);
+    expect(checkedBorderObjects, 'Style objects with explicit border token declarations must be exactly 83').toBe(83);
+    expect(checkedBorderPairs, 'Evaluated border-background pairs across conditional and container branches must be exactly 122').toBe(122);
     expect(violations, `Expected 0 style-pair contrast/collision violations in ModelLineageView, got:\n${violations.join('\n')}`).toEqual([]);
   });
 
@@ -11015,7 +11015,7 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
     }
 
     // Exact count verification for var(--color-border-subtle)
-    expect(borderSubtleCount, 'var(--color-border-subtle) exact occurrence count in apps/web/src must be 455').toBe(455);
+    expect(borderSubtleCount, 'var(--color-border-subtle) exact occurrence count in apps/web/src must be 451').toBe(451);
     expect(borderSubtleFiles.size, 'var(--color-border-subtle) file count in apps/web/src must be 39').toBe(39);
 
     // Fail-closed check 3: Total files with color literals must not exceed baseline file count

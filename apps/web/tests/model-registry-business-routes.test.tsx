@@ -2095,7 +2095,7 @@ describe('G-05 Model Registry & Lineage Business Routes (Card 94)', () => {
     expect(alertBanner?.textContent).toContain('유효한 ISO 8601 일시(예: 2026-12-31T23:59:59Z)를 입력하세요.');
   });
 
-  it('Test 24 (Card 138 Item 6): placeholder prefixes conform strictly to server ID specifications (mdl_... and apr_...)', async () => {
+  it('Test 24 (Card 138 Item 6): placeholder prefixes conform strictly to server ID specifications (mdl_... and apv_...) and mock deploy gate is removed', async () => {
     await act(async () => {
       root.render(
         <ModelLineageView
@@ -2123,9 +2123,14 @@ describe('G-05 Model Registry & Lineage Business Routes (Card 94)', () => {
     expect(modelInput).not.toBeNull();
     expect(modelInput.getAttribute('placeholder')).toBe('mdl_...');
 
-    const approvalInput = container.querySelector('[data-testid="approval-input"]') as HTMLInputElement;
+    expect(container.querySelector('[data-testid="lineage-deploy-btn"]')).toBeNull();
+    const deployTab = container.querySelector('[data-testid="tab-deploy"]') as HTMLButtonElement;
+    await act(async () => {
+      deployTab.click();
+    });
+    const approvalInput = container.querySelector('[data-testid="input-deploy-approval-id"]') as HTMLInputElement;
     expect(approvalInput).not.toBeNull();
-    expect(approvalInput.getAttribute('placeholder')).toBe('승인 식별자 입력 (apr_...)');
+    expect(approvalInput.getAttribute('placeholder')).toBe('apv_...');
   });
 
   it('Test 25 (Card 138 Item 6): W2 register generation guard alone discards late responses when generation changes', async () => {
