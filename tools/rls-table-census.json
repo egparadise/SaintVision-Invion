@@ -3,15 +3,15 @@
   "note": "The tenant/inv tables the pinned collector observed in the live catalogue of a migrated database, recorded so the AC-11 evaluator can bind a report to a reviewed population instead of to the population the report itself chose (#322 r2 F-R7). A migration that adds or removes a table in these schemas makes this file stale: regenerate it with tools/collect_rls_evidence.py --disposable and tools/write_rls_table_census.py, and repin RLS_CENSUS_BLOB in tools/aggregate_ac11_evidence.py in the same reviewed change. tests/test_rls_table_census_ratchet.py fails when a migration creates a table this file does not list, so the next one is caught in its own PR (card 234).",
   "measuredFrom": {
     "runId": "local",
-    "sourceHeadSha": "c7c08f7839a7e6011bcc5f25202c1e6a15b5d200",
+    "sourceHeadSha": "8fe95bd2",
     "migrationHead": "0076_node_renewal_fence"
   },
   "schemas": [
     "inv",
     "public"
   ],
-  "count": 165,
-  "sha256": "6b1b404551fae3e986db3e69241c65a89fbfb90d2eb76cccac52f424596fae5c",
+  "count": 166,
+  "sha256": "09eb5dca0ef2d5463801b537197ea26a79097a397f107b9ef2d675ef5aa1c8a2",
   "tables": [
     "inv.account_provisioning_events",
     "inv.approval_audit",
@@ -46,6 +46,7 @@
     "inv.git_operations",
     "inv.git_votes",
     "inv.idempotency",
+    "inv.long_run_gate_audit",
     "inv.model_manifests",
     "inv.model_registry_bindings",
     "inv.model_retry_lineage",
