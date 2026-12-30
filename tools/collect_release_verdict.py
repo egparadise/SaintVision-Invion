@@ -34,6 +34,9 @@ fields those are, and the policy cannot add one. The release is complete when bo
 * Every test that was skipped somewhere must itself have passed elsewhere on this SHA, and every
   test in ``requiredTests`` must have passed. A lane marked ``optional`` may be absent; when it
   ran it is judged like the others.
+* A suite that is split over several jobs (``split``) counts only as a whole: every part must name
+  the same collection, every collected test must be in exactly one part, and the joined JUnit file
+  must hold the same tests with the same outcomes.
 * An exception never turns into a pass. It is listed with its reason, and one that no longer
   matches what was observed fails, so the list cannot grow stale.
 
@@ -44,7 +47,7 @@ input could not be read.
 from __future__ import annotations
 
 import argparse
-from collections import defaultdict
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from fnmatch import fnmatchcase
 import hashlib
@@ -243,6 +246,60 @@ def junit(path: Path) -> dict[str, dict[str, str]]:
     return result
 
 
+def cases(path: Path) -> list[tuple[str, str]]:
+    """Every (test identity, outcome) of a JUnit file, repeated ones included."""
+    try:
+        found = list(ET.parse(path).iter("testcase"))
+    except ET.ParseError:
+        raise Unreadable(f"{path.name} is not a JUnit file") from None
+    return [(f"{case.get('classname')}::{case.get('name')}",
+             next((tag for tag in ("error", "failure", "skipped") if case.find(tag) is not None), "passed")) for case in found]
+
+
+def identity(node: str) -> str:
+    """The name pytest writes into JUnit for a collected test."""
+    address, bracket, parameters = node.partition("[")
+    module, *names = address.split("::")
+    name = f"{'.'.join([module.replace('/', '.').removesuffix('.py'), *names[:-1]])}::{names[-1]}{bracket}{parameters}"
+    return re.sub("[^\t\n\r -~\x80-\ud7ff\ue000-\ufffd]",
+                  lambda found: f"#x{ord(found[0]):0{2 if ord(found[0]) <= 0xFF else 4}X}", name)
+
+
+def split_problems(wanted: dict, files: list[tuple[str, Path]]) -> tuple[list[str], set[Path]]:
+    """What is wrong with a suite that ran in parts, and the joined copies that repeat its tests."""
+    parts = [f"{wanted['part']}{number}" for number in range(wanted["parts"])]
+    problems = []
+    if unexpected := {name for name, _ in files if name.startswith(wanted["part"])} - set(parts):
+        problems.append(f"unknown parts: {', '.join(sorted(unexpected))}")
+    collections, ran = [], []
+    for part in parts:
+        listed = [path for name, path in files if name == part and path.name == wanted["collection"]]
+        results = [path for name, path in files if name == part and path.name == wanted["junit"]]
+        if len(listed) != 1 or len(results) != 1:
+            problems.append(f"{part}: {len(listed)} collections and {len(results)} JUnit files, one of each required")
+            continue
+        collections.append(json.loads(listed[0].read_text(encoding="utf-8")))
+        found = cases(results[0])
+        if not found:
+            problems.append(f"{part}: no test ran")
+        ran += found
+    if any(other != collections[0] for other in collections):
+        problems.append("the parts collected different tests")
+    counted, collected = Counter(name for name, _ in ran), Counter(identity(node) for node in (collections[0] if collections else []))
+    for text, names in (("collected more than once", [name for name, count in collected.items() if count > 1]),
+                        ("ran in no part", list(collected - counted)),
+                        ("ran more than once", [name for name, count in counted.items() if count > 1]),
+                        ("ran without being collected", [name for name in counted if name not in collected])):
+        if names:
+            problems.append(f"{len(names)} tests {text}: {', '.join(sorted(names)[:3])}")
+    joined = [path for name, path in files if name == wanted["joined"] and path.name == wanted["junit"]]
+    if len(joined) != 1 or Counter(cases(joined[0])) != Counter(ran):
+        problems.append(f"{wanted['joined']} / {wanted['junit']} is not the sum of the parts")
+    sources = {_hash(path) for name, path in files if name != wanted["joined"]}
+    copies = {path for name, path in files if name == wanted["joined"] and (path in joined or _hash(path) in sources)}
+    return problems, copies
+
+
 def field(document, path: str):
     """``a.b.0`` and ``rows[name=x].value``; None when nothing, or more than one row, is there."""
     for part, key, wanted in re.findall(r"([^.\[\]]+)|\[([^=\]]+)=([^\]]+)\]", path):
@@ -386,7 +443,7 @@ def judge(sha: str, folder: Path, policy: dict) -> dict:
     # ---- reports and tests of the chosen runs only
     chosen_runs = {run["id"]: run for run, _job in chosen.values()}
     outcomes: dict[str, dict[str, list]] = {key: defaultdict(list) for key in ("passed", "failed", "skipped")}
-    reports, junit_rows, handed_over, acceptance, lane_only = [], [], [], [], set()
+    reports, junit_rows, handed_over, acceptance, lane_only, copies = [], [], [], [], set(), set()
     for entry in policy["runs"]:
         mine = {run["id"] for run, job in chosen.values() if run["workflow"] == entry["workflow"]}
         if entry.get("optional") and not mine:
@@ -431,13 +488,20 @@ def judge(sha: str, folder: Path, policy: dict) -> dict:
                                        any(type(value) is type(one) and value == one for one in row["accepted"]) for value in values)})
         for wanted in entry.get("junit", []):
             subject = f"{entry['workflow']} / {wanted['file']}"
-            matches = [path for run in sorted(mine) for _name, path in files[run] if re.fullmatch(wanted["file"], path.name)]
+            matches = [path for run in sorted(mine) for artifact, path in files[run]
+                       if re.fullmatch(wanted["file"], path.name) and re.fullmatch(wanted.get("artifact", ".*"), artifact)]
             if len(matches) < wanted.get("count", 1):
                 differs("count", subject, f"{len(matches)} of {wanted.get('count', 1)} JUnit files", "missing")
             for path in matches:
                 ran = len(junit(path)["passed"])
                 if ran < wanted["minimumPassed"]:
                     differs("count", subject, f"{ran} passed, at least {wanted['minimumPassed']} required", "too few")
+        if wanted := entry.get("split"):
+            for run in sorted(mine):
+                found, joined = split_problems(wanted, files[run])
+                copies |= joined
+                for detail in found:
+                    differs("split", f"{entry['workflow']} / {wanted['part']}*", f"run {run}: {detail}")
         known = [re.compile(w["file"]) for w in entry.get("reports", [])] + [re.compile(p) for p in entry.get("supporting", [])]
         for run in sorted(mine):
             for _name, path in files[run]:
@@ -483,7 +547,7 @@ def judge(sha: str, folder: Path, policy: dict) -> dict:
     for run in chosen_runs.values():
         counted = [log_counts(logs[job["id"]])[0] for job in run["jobs"] if logs.get(job["id"]) is not None]
         in_logs = sum(totals.get("skipped", 0) + totals.get("xfailed", 0) for totals in counted)
-        named = sum(case.find("skipped") is not None for _name, path in files[run["id"]] if path.suffix == ".xml"
+        named = sum(case.find("skipped") is not None for _name, path in files[run["id"]] if path.suffix == ".xml" and path not in copies
                     for case in ET.parse(path).iter("testcase"))
         if in_logs != named:
             differs("skips", run["workflow"], f"run {run['id']}: the logs report {in_logs} skipped tests, the JUnit files name {named}")
