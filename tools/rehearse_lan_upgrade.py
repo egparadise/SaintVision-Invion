@@ -208,7 +208,8 @@ def rehearse(state_path, retain_directory=None):
         info = conninfo_to_dict(target)
         url = URL.create("postgresql+psycopg", username=info.get("user"), password=info.get("password"),
                          host=info.get("host"), port=int(info.get("port", 5432)), database=name)
-        env = {**os.environ, "INV_MIGRATION_DSN": url.render_as_string(hide_password=False)}
+        env = {**os.environ, "INV_MIGRATION_DSN": url.render_as_string(hide_password=False),
+               "INV_MIGRATION_CHECK_ROLES": "1"}
         # The rehearsal shares the server, and so its roles, with the source.
         require_ready(target)
         first_upgrade = None

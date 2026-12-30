@@ -23,6 +23,13 @@ STATE = ("SELECT rolname::text, rolcanlogin, rolsuper, rolinherit, rolcreaterole
          "WHERE roleid=ANY(SELECT oid FROM pg_roles WHERE rolname=ANY(%s)) ORDER BY 1,2,3")
 
 
+def sqlalchemy_url(dsn):
+    if "://" in dsn:
+        return re.sub(r"^postgresql://", "postgresql+psycopg://", dsn)
+    info = {"password": "", **psycopg.conninfo.conninfo_to_dict(dsn)}
+    return "postgresql+psycopg://{user}:{password}@{host}:{port}/{dbname}".format(**info)
+
+
 @pytest.fixture(scope="module")
 def script():
     return subject.rendered("base")
@@ -33,7 +40,7 @@ def test_every_role_belongs_to_one_revision(script):
     sections = re.split(r"^-- Running upgrade .*-> (\S+?)$", script, flags=re.M)
     owners = {}
     for revision, text in zip(sections[1::2], sections[2::2]):
-        for role in subject.declared_roles(text):
+        for role in subject.declared_roles(f"-- Running upgrade x -> {revision}\n{text}"):
             owners.setdefault(role, []).append(revision)
     assert set(owners) == set(subject.declared_roles(script))
     assert {role: found for role, found in owners.items() if len(found) != 1} == {}
@@ -57,10 +64,33 @@ def test_only_pending_revisions_are_checked():
 
 
 @pytest.mark.parametrize("statement", ["CREATE ROLE %I NOLOGIN", "ALTER ROLE ' || name || ' NOLOGIN", "DROP ROLE inv_app",
-                                       'CREATE USER "Mixed" NOLOGIN'])
+                                       'CREATE USER "Mixed" NOLOGIN', "CREATE /* new */ ROLE inv_x NOLOGIN",
+                                       "EXECUTE 'CREATE ' || 'ROLE inv_x NOLOGIN'", "EXECUTE statement",
+                                       "EXECUTE format('CREATE %s inv_x', kind)", "EXECUTE format('GRANT %I TO inv_x', name)",
+                                       "EXECUTE format('ALTER TABLE %I ' || rest, name)", "EXECUTE/**/statement",
+                                       "EXECUTE format('ALTER TABLE %I ENABLE; CREATE ' 'ROLE inv_x', name)"])
 def test_role_sql_that_cannot_be_read_is_not_a_pass(statement):
     with pytest.raises(subject.Unavailable):
         subject.declared_roles(statement + ";")
+
+
+@pytest.mark.parametrize("statement", ["EXECUTE format('ALTER TABLE inv.%I ENABLE ROW LEVEL SECURITY',tab)",
+                                       "EXECUTE pg_catalog.format('GRANT SELECT ON inv.%I TO inv_kernel', tab)",
+                                       "CREATE TRIGGER t BEFORE UPDATE ON x FOR EACH ROW EXECUTE FUNCTION f()",
+                                       "GRANT EXECUTE ON FUNCTION f() TO inv_kernel", "SELECT purpose IN ('execute','observe')"])
+def test_dynamic_sql_that_names_its_command_is_read(statement):
+    assert subject.unreadable(statement + ";") == []
+
+
+def test_a_reviewed_statement_counts_only_in_its_own_revision(script):
+    assert subject.unreadable(script) == []
+    revision, statement = sorted(subject.REVIEWED)[0]
+    header = "-- Running upgrade 0078_x -> {}\n"
+    assert subject.unreadable(header.format(revision) + statement) == []
+    assert subject.unreadable(header.format("0099_other") + statement) == [("0099_other", statement)]
+    # Every entry is still needed.
+    everything = " ".join(script.split())
+    assert all(text in everything for _, text in subject.REVIEWED)
 
 
 def test_every_upgrade_tool_calls_the_check():
@@ -74,6 +104,7 @@ def test_every_upgrade_tool_calls_the_check():
     assert set(upgrades) == {"lan_pilot.py", "rehearse_lan_upgrade.py", "rehearse_independent_restore.py"}
     for name, text in upgrades.items():
         assert 0 < text.find("require_ready(") < runs.search(text).start(), name
+        assert "INV_MIGRATION_CHECK_ROLES" in text[:runs.search(text).start()], name
 
 
 @pytest.fixture
@@ -102,7 +133,7 @@ def named(monkeypatch):
 
 @pytest.mark.parametrize(("changes", "problem"), [
     ([], None),
-    (["GRANT {role} TO {login} WITH INHERIT FALSE"], None),
+    (["GRANT {role} TO {login} WITH INHERIT FALSE, SET FALSE"], "unexpected_member"),
     (["ALTER ROLE {role} LOGIN"], "attributes_differ"),
     (["ALTER ROLE {role} INHERIT"], "attributes_differ"),
     (["ALTER ROLE {role} BYPASSRLS"], "attributes_differ"),
@@ -113,6 +144,11 @@ def named(monkeypatch):
     (["GRANT {role} TO {group} WITH INHERIT FALSE"], "unexpected_member"),
     (["CREATE TABLE held(id int)", "ALTER TABLE held OWNER TO {role}"], "owns_objects"),
     (["ALTER DATABASE {db} OWNER TO {role}"], "owns_objects"),
+    (["CREATE TABLE held(id int)", "GRANT SELECT ON held TO {role}"], "has_rights"),
+    (["CREATE TABLE held(id int)", "GRANT SELECT(id) ON held TO {role}"], "has_rights"),
+    (["CREATE TABLE held(id int)", "CREATE POLICY p ON held TO {role} USING(true)"], "has_rights"),
+    (["GRANT CONNECT ON DATABASE {db} TO {role}"], "has_rights"),
+    (["ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO {role}"], "has_rights"),
 ])
 @pytest.mark.postgres
 @pytest.mark.skipif(not ADMIN, reason="requires disposable INV_TEST_ADMIN_DSN")
@@ -124,7 +160,8 @@ def test_an_existing_role_is_accepted_only_as_the_migration_makes_it(database, n
         for change in changes:
             conn.execute(change.format(role=role, login=login, group=group, db=conn.info.dbname))
         before = [conn.execute(query, (named,)).fetchall() for query in STATE]
-        report = subject.check(database)
+        # Naming the login does not excuse how it is a member.
+        report = subject.check(database, {(role, login), (role, group)})
         found, = report["existing"]
         assert found["problems"] == ([problem] if problem else []) and report["ready"] is (problem is None)
         if problem:
@@ -134,11 +171,56 @@ def test_an_existing_role_is_accepted_only_as_the_migration_makes_it(database, n
             subject.require_ready(database)
         assert [conn.execute(query, (named,)).fetchall() for query in STATE] == before
         conn.execute(f"ALTER DATABASE {conn.info.dbname} OWNER TO CURRENT_USER; DROP TABLE IF EXISTS held")
+        conn.execute(f"DROP OWNED BY {role}")
 
 
 @pytest.mark.postgres
 @pytest.mark.skipif(not ADMIN, reason="requires disposable INV_TEST_ADMIN_DSN")
-def test_ownership_in_another_database_is_found(database, named):
+def test_a_member_is_accepted_only_by_name(database, named):
+    role, login, group = named
+    with psycopg.connect(database, autocommit=True) as conn:
+        conn.execute(f"CREATE ROLE {role} NOLOGIN NOINHERIT; GRANT {role} TO {login} WITH INHERIT FALSE")
+    found, = subject.check(database)["existing"]
+    assert found["problems"] == ["member_not_named"]
+    assert found["members"] == [{"member": login, "login": True, "inherits": False, "admin": False, "set": True}]
+    assert subject.check(database, {(role, group), (group, login)})["ready"] is False
+    assert subject.check(database, {(role, login)})["ready"] is True
+    with pytest.raises(ValueError, match="member_not_named"):
+        subject.require_ready(database)
+
+
+@pytest.mark.postgres
+@pytest.mark.skipif(not ADMIN, reason="requires disposable INV_TEST_ADMIN_DSN")
+def test_alembic_repeats_the_check_in_the_migrating_transaction(database):
+    """A role that appears after the first check stops the upgrade and leaves the database as it was."""
+    role = "inv_renewal_worker"
+    def upgrade(**extra):
+        return subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"], cwd=ROOT, capture_output=True, text=True,
+                              timeout=180, env={**os.environ, "INV_MIGRATION_DSN": sqlalchemy_url(database), **extra})
+    aside = "roles_aside_" + uuid4().hex[:12]
+    with psycopg.connect(ADMIN, autocommit=True) as conn:
+        kept = conn.execute("SELECT 1 FROM pg_roles WHERE rolname=%s", (role,)).fetchone()
+        if kept:
+            conn.execute(f"ALTER ROLE {role} RENAME TO {aside}")
+        try:
+            subject_ready = subject.check(database)
+            assert role in subject_ready["absent"]
+            conn.execute(f"CREATE ROLE {role} NOLOGIN NOINHERIT CREATEDB")
+            done = upgrade(INV_MIGRATION_CHECK_ROLES="1")
+            assert done.returncode != 0 and f"{role}: attributes_differ" in done.stderr
+            with psycopg.connect(database) as there:
+                assert there.execute("SELECT to_regclass('public.alembic_version')").fetchone() == (None,)
+        finally:
+            conn.execute(f"DROP ROLE IF EXISTS {role}")
+            if kept:
+                conn.execute(f"ALTER ROLE {aside} RENAME TO {role}")
+
+
+@pytest.mark.postgres
+@pytest.mark.skipif(not ADMIN, reason="requires disposable INV_TEST_ADMIN_DSN")
+@pytest.mark.parametrize(("use", "problem"), [("ALTER TABLE held OWNER TO {role}", "owns_objects"),
+                                              ("GRANT SELECT ON held TO {role}", "has_rights")])
+def test_use_in_another_database_is_found(database, named, use, problem):
     role = named[0]
     other = "roles_other_" + uuid4().hex
     with psycopg.connect(ADMIN, autocommit=True) as conn:
@@ -146,10 +228,10 @@ def test_ownership_in_another_database_is_found(database, named):
         conn.execute(f'CREATE DATABASE "{other}"')
         try:
             with psycopg.connect(make_conninfo(ADMIN, dbname=other), autocommit=True) as there:
-                there.execute(f"CREATE TABLE held(id int); ALTER TABLE held OWNER TO {role}")
+                there.execute("CREATE TABLE held(id int); " + use.format(role=role))
             found, = subject.check(database)["existing"]
-            assert found["problems"] == ["owns_objects"]
-            assert {row["database"] for row in found["owns"]} == {other}
+            assert found["problems"] == [problem]
+            assert {row["database"] for row in found["used"]} == {other}
         finally:
             conn.execute(f'DROP DATABASE "{other}" WITH (FORCE)')
 
@@ -158,12 +240,8 @@ def test_ownership_in_another_database_is_found(database, named):
 @pytest.mark.skipif(not ADMIN, reason="requires disposable INV_TEST_ADMIN_DSN")
 def test_no_role_of_a_migrated_database_is_missing_from_the_list(database, script):
     """However a migration creates a role, giving it a right, a policy or an object is recorded here."""
-    url = re.sub(r"^postgresql://", "postgresql+psycopg://", database) if "://" in database else None
-    if url is None:
-        info = psycopg.conninfo.conninfo_to_dict(database)
-        url = "postgresql+psycopg://{user}:{password}@{host}:{port}/{dbname}".format(**{"password": "", **info})
     subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"], cwd=ROOT, check=True, capture_output=True,
-                   timeout=180, env={**os.environ, "INV_MIGRATION_DSN": url})
+                   timeout=180, env={**os.environ, "INV_MIGRATION_DSN": sqlalchemy_url(database)})
     with psycopg.connect(database) as conn:
         used = {name for (name,) in conn.execute(
             "SELECT DISTINCT r.rolname::text FROM pg_shdepend s JOIN pg_roles r ON r.oid=s.refobjid "
@@ -180,9 +258,9 @@ def test_no_role_of_a_migrated_database_is_missing_from_the_list(database, scrip
 @pytest.mark.postgres
 @pytest.mark.skipif(not ADMIN, reason="requires disposable INV_TEST_ADMIN_DSN")
 def test_the_command_reports_what_it_could_not_judge(database):
-    def command(**environment):
+    def command(*arguments, **environment):
         clean = {k: v for k, v in os.environ.items() if k != "INV_MIGRATION_DSN"}
-        done = subprocess.run([sys.executable, str(ROOT / "tools/check_migration_roles.py")], check=False,
+        done = subprocess.run([sys.executable, str(ROOT / "tools/check_migration_roles.py"), *arguments], check=False,
                               capture_output=True, encoding="utf-8", timeout=120, env={**clean, **environment})
         return done.returncode, json.loads(done.stdout)
 
@@ -190,6 +268,7 @@ def test_the_command_reports_what_it_could_not_judge(database):
     with psycopg.connect(database, autocommit=True) as conn:
         conn.execute("CREATE TABLE public.alembic_version(version_num text)")
         assert command(INV_MIGRATION_DSN=database)[0] == 2
+        assert command("--allow-member", "no-equals-sign", INV_MIGRATION_DSN=database)[1]["unavailable"].startswith("--allow")
         conn.execute("INSERT INTO public.alembic_version VALUES('0999_unknown')")
         code, report = command(INV_MIGRATION_DSN=database)
         assert code == 2 and "rendered" in report["unavailable"]

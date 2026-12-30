@@ -179,7 +179,8 @@ def rehearse(directory, expected_hash, image):
                       sourceTables=len(before), sourceRows=sum(row['rows'] for row in before.values()))
         url = URL.create('postgresql+psycopg', username='postgres', password=password,
                          host='127.0.0.1', port=int(port), database='restore_snapshot')
-        environment = {**os.environ, 'INV_MIGRATION_DSN': url.render_as_string(hide_password=False)}
+        environment = {**os.environ, 'INV_MIGRATION_DSN': url.render_as_string(hide_password=False),
+                       'INV_MIGRATION_CHECK_ROLES': '1'}
         environment.pop('INV_DATABASE_URL', None)
         first = None
         stage = 'check-migration-roles'
