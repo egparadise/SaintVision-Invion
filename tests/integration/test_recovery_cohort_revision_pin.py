@@ -106,3 +106,23 @@ def test_collector_expecting_another_revision_refuses_unified_head(env,reader,mo
     monkeypatch.setattr(cp,"SCHEMA",expected)
     with pytest.raises(Hold,match="^DATABASE_REVISION_UNKNOWN$"):
         observe_as_reader(env,d,binding)
+
+
+@pytest.mark.parametrize("apply,undo",[
+    ("GRANT inv_slo_reader TO {role}","REVOKE inv_slo_reader FROM {role}"),
+    ("CREATE POLICY sneaky ON inv.runs FOR SELECT TO {role} USING (true)","DROP POLICY sneaky ON inv.runs"),
+    ("CREATE POLICY sneaky ON inv.runs FOR SELECT TO inv_kernel USING (true)","DROP POLICY sneaky ON inv.runs"),
+    ("CREATE POLICY sneaky ON inv.runs FOR SELECT USING (true)","DROP POLICY sneaky ON inv.runs"),
+],ids=["holds-reader-role","policy-for-login","policy-for-held-group","policy-for-public"])
+def test_any_further_policy_that_applies_to_the_login_is_refused(env,reader,apply,undo):
+    d,binding,_=reader
+    role=sql.Identifier(env.runtime_role)
+    with psycopg.connect(env.owner,autocommit=True) as owner:
+        owner.execute(sql.SQL(apply).format(role=role))
+        try:
+            with pytest.raises(Hold,match="^OPERATOR_VISIBILITY_UNKNOWN$"):
+                observe_as_reader(env,d,binding)
+        finally:
+            owner.execute(sql.SQL(undo).format(role=role))
+    with pytest.raises(Hold,match="^MEMBERSHIP_UNKNOWN$"):   # undone: the same login passes this check again
+        observe_as_reader(env,d,binding)
