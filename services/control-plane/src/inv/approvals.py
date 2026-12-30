@@ -73,6 +73,8 @@ def view(row):
         "status": row["status"],
         "expiresAt": row["expires_at"].isoformat(),
         "runVersion": row["bound_run_version"],
+        # Only the project reads load the votes; a stored decision response keeps its original shape.
+        **({"approvedBy": row["approved_by"]} if "approved_by" in row else {}),
     }
 
 

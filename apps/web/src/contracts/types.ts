@@ -174,6 +174,8 @@ export interface ApprovalItem {
   requestedBy?: string;
   firstApprovedBy?: string;
   secondApprovedBy?: string;
+  /** The server sent the votes, so no first approver means nobody has approved yet. */
+  votesObserved?: boolean;
   policyReason: string;
   boundRunVersion?: number;
   createdAt?: string;

@@ -10,7 +10,7 @@ from inv.contracts import validate_contract
 from inv.errors import DomainError
 from inv.ids import new_id
 from inv.shards import ShardAdmission, ShardRuntime
-from test_approvals import approval, request
+from test_approvals import approval, challenge, decide, request
 from test_control_api import api
 from test_tool_admission import gateway, inputs
 
@@ -40,9 +40,9 @@ def test_approval_pages_detail_filter_and_no_private_payload(api):
     for row in rows:
         detail = a.client.get(url + '/' + row['approvalId'], headers=a.headers()).json()
         validate_contract('ApprovalView', detail)
-        assert detail == row
+        assert detail == {**row, 'approvedBy': []}
     filtered = a.client.get(url, params={'runId': a.run['runId']}, headers=a.headers()).json()
-    assert filtered['items'] == [rows[0]]
+    assert filtered['items'] == [{**rows[0], 'approvedBy': []}]
     assert 'synthetic-private-command' not in first.text
     assert 'nonce' not in first.text and 'workload' not in first.text
 
@@ -72,6 +72,18 @@ def test_run_result_and_empty_views_expose_durable_state_time_not_read_time(api)
 def test_approval_pagination_rejects_invalid_input(api, params):
     assert api.client.get(api.url + '/approvals', params=params,
                           headers=api.headers()).status_code == 422
+
+
+def test_approval_reads_name_who_approved_in_order(api):
+    a = api
+    row = request(a)
+    reads = lambda: [a.client.get(a.url + '/approvals', headers=a.headers()).json()['items'][0],
+                     a.client.get(a.url + '/approvals/' + row['approvalId'], headers=a.headers()).json()]
+    assert [r['approvedBy'] for r in reads()] == [[], []]
+    for actor, seen in (('bob', ['bob']), ('alice', ['bob', 'alice'])):
+        decided = decide(a, row, actor, challenge(a, row, actor), key='vote-' + actor)
+        assert 'approvedBy' not in decided  # the stored decision response keeps its shape
+        assert [r['approvedBy'] for r in reads()] == [[a.jwt.subject(name) for name in seen]] * 2
 
 
 def test_approval_scope_and_revocation_are_checked_on_every_read(api):

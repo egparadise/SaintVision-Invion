@@ -8,7 +8,7 @@ import {
 import {
   classifyTerminalProblem,
   isCanonicalCommandUuid,
-  issueTerminalTicket,
+  issueTicketOnceStarted,
   terminalTicketHandshake,
 } from '@/shared/api/terminalTicket';
 import { TerminalSessionStatusPanel } from './TerminalSessionStatusPanel';
@@ -261,10 +261,14 @@ export const WebTerminal: React.FC<WebTerminalProps> = ({
           : `[인계] 제어 평면(/v1/workspaces/${workspaceId}/terminal-tickets)에서 30초 일회용 PTY 티켓 발급 요청 중...`,
       ]);
       // Canonical TerminalTicketInput: strictly requires authorized commandId UUID
-      const ticketData = await issueTerminalTicket(
+      const ticketData = await issueTicketOnceStarted(
         workspaceId,
         { commandId: normalizedCommandId },
-        controller.signal
+        controller.signal,
+        () => {
+          if (attemptSeqRef.current !== seq) return;
+          setTerminalOutput((prev) => [...prev, '⏳ 기기에서 실행이 시작되는 중입니다. 시작되면 자동으로 연결합니다.']);
+        },
       );
       if (attemptSeqRef.current !== seq || controller.signal.aborted) return;
 
@@ -377,7 +381,7 @@ export const WebTerminal: React.FC<WebTerminalProps> = ({
       setTerminalOutput((prev) => [
         ...prev,
         isManualReconnect ? `❌ [재접속 실패]: ${classified.message}` : `❌ [티켓 발급 실패]: ${classified.message}`,
-        ...(!isManualReconnect
+        ...(!isManualReconnect && classified.category !== 'starting'
           ? ['보안 거부: 승인되지 않은 명령이거나 실행 권한이 만료되었습니다. (가상 터미널 표출 차단)']
           : []),
       ]);
