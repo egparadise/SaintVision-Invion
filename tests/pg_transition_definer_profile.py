@@ -1,0 +1,187 @@
+"""Real PostgreSQL: the sv_transition definer profile passes only the exact installation.
+
+Runs in the node transition workflow (TRANSITION_FIXTURE_DSN, a disposable superuser
+cluster). Every mutation is committed, observed through a fresh read-only connection, and
+undone; the unchanged installation must pass again after each undo.
+"""
+from contextlib import contextmanager
+import copy
+import hashlib
+import json
+import os
+from pathlib import Path
+import sys
+from uuid import uuid4
+
+import psycopg
+from psycopg import sql
+from psycopg.conninfo import make_conninfo
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+import check_transition_definer_profile as tool  # noqa: E402
+from pg_full_schema import upgrade  # noqa: E402
+
+PROFILE = tool.load_profile()
+READER = PROFILE["functionOwner"]["role"]
+TARGET = "sv_transition.guard_truncate()"
+
+
+@pytest.fixture(scope="module")
+def database():
+    admin = os.environ["TRANSITION_FIXTURE_DSN"]
+    name = "definer_" + uuid4().hex
+    ledger_owner = "ledger_" + uuid4().hex
+    dsn = make_conninfo(admin, dbname=name)
+    with psycopg.connect(admin, autocommit=True) as provision:
+        provision.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+        try:
+            upgrade(dsn)
+            provision.execute(sql.SQL("CREATE ROLE {} NOLOGIN NOINHERIT").format(sql.Identifier(ledger_owner)))
+            provision.execute(sql.SQL("GRANT CREATE ON DATABASE {} TO {}").format(
+                sql.Identifier(name), sql.Identifier(ledger_owner)))
+            yield {"dsn": dsn, "ledger_owner": ledger_owner}
+        finally:
+            provision.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(name)))
+            provision.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(ledger_owner)))
+
+
+def execute(dsn, statement, params=None):
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        conn.execute(statement, params)
+
+
+def scalar(dsn, statement, params=None):
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        return conn.execute(statement, params).fetchone()[0]
+
+
+def pinned_from(dsn):
+    """Test-only: pin the live digests to exercise the mechanism. Never how the product pins."""
+    profile = copy.deepcopy(PROFILE)
+    with psycopg.connect(dsn) as conn:
+        for signature, spec in [*profile["functions"].items(), *profile["callees"].items()]:
+            definition = conn.execute(
+                "SELECT pg_get_functiondef(to_regprocedure(%s))", (signature.replace(", ", ","),)
+            ).fetchone()[0]
+            spec["definitionSHA256"] = hashlib.sha256(definition.encode("utf-8")).hexdigest()
+    profile["status"] = "pinned"
+    return profile
+
+
+def problems(dsn, profile):
+    return {f["function"]: f["problems"] for f in tool.audit(dsn, profile) if f["problems"]}
+
+
+@contextmanager
+def mutated(db, change, undo, profile):
+    assert problems(db["dsn"], profile) == {}
+    execute(db["dsn"], change)
+    try:
+        yield
+    finally:
+        execute(db["dsn"], undo)
+        assert problems(db["dsn"], profile) == {}
+
+
+def test_1_uninstalled_database_passes_and_rejects_lookalike_functions(database):
+    dsn = database["dsn"]
+    assert problems(dsn, PROFILE) == {}
+    execute(dsn, "CREATE SCHEMA sv_transition")
+    execute(dsn, "CREATE FUNCTION sv_transition.guard_truncate() RETURNS trigger LANGUAGE plpgsql "
+                 "SECURITY DEFINER SET search_path=pg_catalog AS $$ BEGIN RETURN NULL; END $$")
+    try:
+        found = problems(dsn, PROFILE)
+        assert found["<transition installation>"] == ["transition_installation_incomplete"]
+        assert found[TARGET] == ["unrecognized_privileged_function", "transition_function_without_installation"]
+    finally:
+        execute(dsn, "DROP SCHEMA sv_transition CASCADE")
+    execute(dsn, "CREATE FUNCTION public.guard_truncate() RETURNS trigger LANGUAGE plpgsql "
+                 "SECURITY DEFINER SET search_path=pg_catalog AS $$ BEGIN RETURN NULL; END $$")
+    try:
+        assert problems(dsn, PROFILE)["public.guard_truncate()"] == ["unrecognized_privileged_function"]
+    finally:
+        execute(dsn, "DROP FUNCTION public.guard_truncate()")
+
+
+def test_2_draft_profile_fails_closed_on_the_installed_ledger(database):
+    from install_transition_guards import install
+
+    with psycopg.connect(database["dsn"], autocommit=True) as conn:
+        install(conn, database["ledger_owner"])
+    found = problems(database["dsn"], PROFILE)
+    for signature in PROFILE["functions"]:
+        assert found[signature] == ["transition_definition_not_pinned"], signature
+    # Printed for the reviewer who pins the final profile; not read back by any test.
+    print(json.dumps({s: v["definitionSHA256"] for s, v in pinned_from(database["dsn"])["functions"].items()},
+                     indent=1))
+
+
+def test_3_exact_installation_passes_with_pinned_digests(database):
+    profile = pinned_from(database["dsn"])
+    assert problems(database["dsn"], profile) == {}
+    assert tool.load_profile()["status"] == "draft"
+
+
+@pytest.mark.parametrize(
+    ("change", "undo", "where", "expected"),
+    [
+        (f"ALTER FUNCTION {TARGET} OWNER TO CURRENT_USER", f"ALTER FUNCTION {TARGET} OWNER TO {READER}",
+         TARGET, "transition_owner_differs"),
+        (f"ALTER FUNCTION {TARGET} SET search_path=public", f"ALTER FUNCTION {TARGET} SET search_path=pg_catalog",
+         TARGET, "transition_search_path_differs"),
+        (f"GRANT EXECUTE ON FUNCTION {TARGET} TO PUBLIC", f"REVOKE EXECUTE ON FUNCTION {TARGET} FROM PUBLIC",
+         TARGET, "execute_grants_differ_from_policy"),
+        (f"ALTER FUNCTION {TARGET} SECURITY INVOKER", f"ALTER FUNCTION {TARGET} SECURITY DEFINER",
+         TARGET, "expected_privileged_function_missing"),
+        ("ALTER TABLE inv.nodes DISABLE TRIGGER transition_guard_truncate",
+         "ALTER TABLE inv.nodes ENABLE TRIGGER transition_guard_truncate",
+         "<transition trigger bindings>", "transition_trigger_disabled"),
+        ("CREATE TRIGGER fixture_extra BEFORE INSERT ON inv.runs FOR EACH ROW "
+         "EXECUTE FUNCTION sv_transition.preserve_unlinked()",
+         "DROP TRIGGER fixture_extra ON inv.runs",
+         "<transition trigger bindings>", "transition_trigger_bindings_differ"),
+        (f"ALTER ROLE {READER} BYPASSRLS", f"ALTER ROLE {READER} NOBYPASSRLS",
+         "<transition function owner>", "transition_owner_attributes_differ"),
+        (f"GRANT INSERT ON inv.runs TO {READER}", f"REVOKE INSERT ON inv.runs FROM {READER}",
+         "<transition function owner>", "transition_owner_can_write"),
+        ("CREATE FUNCTION sv_transition.fixture_extra() RETURNS void LANGUAGE sql SECURITY DEFINER "
+         "SET search_path=pg_catalog AS 'SELECT'", "DROP FUNCTION sv_transition.fixture_extra()",
+         "sv_transition.fixture_extra()", "unrecognized_privileged_function"),
+        ("CREATE OR REPLACE FUNCTION sv_transition.resume_device_lock(t uuid, n text) RETURNS void "
+         "LANGUAGE sql VOLATILE SET search_path=pg_catalog AS 'SELECT'", None,
+         "sv_transition.resume_device_lock(uuid, text)", "definition_differs_from_policy"),
+    ],
+)
+def test_4_each_change_fails_and_its_undo_passes(database, change, undo, where, expected):
+    dsn = database["dsn"]
+    profile = pinned_from(dsn)
+    if undo is None:
+        name = where.replace(", ", ",")
+        undo = scalar(dsn, "SELECT pg_get_functiondef(to_regprocedure(%s))", (name,))
+    with mutated(database, change, undo, profile):
+        assert expected in problems(dsn, profile).get(where, []), problems(dsn, profile)
+
+
+def test_5_body_change_with_the_same_signature_fails(database):
+    dsn = database["dsn"]
+    profile = pinned_from(dsn)
+    original = scalar(dsn, "SELECT pg_get_functiondef(to_regprocedure(%s))", (TARGET,))
+    changed = original.replace("RETURN NULL;", "RETURN NULL; -- changed", 1)
+    assert changed != original
+    with mutated(database, changed, original, profile):
+        assert problems(dsn, profile)[TARGET] == ["definition_differs_from_policy"]
+
+
+def test_6_partial_then_complete_retirement(database):
+    dsn = database["dsn"]
+    profile = pinned_from(dsn)
+    execute(dsn, "DROP TRIGGER transition_guard_truncate ON inv.nodes")
+    execute(dsn, "DROP FUNCTION sv_transition.guard_truncate()")
+    found = problems(dsn, profile)
+    assert found["<transition group registrationGuard>"] == ["transition_group_partially_retired"]
+    assert found[TARGET] == ["expected_privileged_function_missing"]
+    execute(dsn, "DROP TRIGGER transition_guard_registration ON inv.nodes")
+    execute(dsn, "DROP FUNCTION sv_transition.guard_registration()")
+    assert problems(dsn, profile) == {}

@@ -1,0 +1,325 @@
+"""The sv_transition definer profile matches the pinned node SQL and fails closed.
+
+Offline half: the profile is compared with the exact SQL bytes the installer pins, and the
+evaluator is driven with synthetic catalogue rows. The PostgreSQL half is
+``tests/pg_transition_definer_profile.py``.
+"""
+
+import copy
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import re
+import sys
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+SQL = ROOT / "deploy/lan/transition"
+sys.path.insert(0, str(ROOT / "tools"))
+SPEC = importlib.util.spec_from_file_location(
+    "transition_definer_profile", ROOT / "tools/check_transition_definer_profile.py"
+)
+tool = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(tool)
+PROFILE = tool.load_profile()
+READER = PROFILE["functionOwner"]["role"]
+DBA = "fixture_dba"
+FUNCTION_RE = re.compile(
+    r"CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+([\w.]+)\s*\(([^)]*)\)(.*?)\bAS\s+\$\$", re.I | re.S
+)
+
+
+def sql_text(name):
+    return (SQL / name).read_bytes().decode("utf-8-sig")
+
+
+def pinned_files():
+    return [name for name in PROFILE["source"]["sqlSHA256"]]
+
+
+def declared_functions():
+    found = {}
+    for name in pinned_files():
+        for match in FUNCTION_RE.finditer(sql_text(name)):
+            args = ", ".join(a.split()[-1] for a in match.group(2).split(",") if a.strip())
+            header = " ".join(match.group(3).split())
+            config = re.search(r"SET search_path\s*=\s*(\w+)", header)
+            found[f"{match.group(1)}({args})"] = {
+                "definer": "SECURITY DEFINER" in header.upper(),
+                "config": [f"search_path={config.group(1)}"] if config else [],
+                "file": name,
+            }
+    return found
+
+
+def test_profile_binds_the_installer_pins_and_the_committed_bytes():
+    import install_transition_guards as installer
+
+    assert PROFILE["source"]["sqlSHA256"] == installer.PINS
+    for name, digest in installer.PINS.items():
+        assert hashlib.sha256((SQL / name).read_bytes()).hexdigest() == digest, name
+
+
+def test_profile_lists_exactly_the_declared_definers_with_their_search_path():
+    declared = declared_functions()
+    definers = {sig for sig, spec in declared.items() if spec["definer"]}
+    assert definers == set(PROFILE["functions"]) and len(definers) == 7
+    for signature, spec in PROFILE["functions"].items():
+        assert spec["config"] == declared[signature]["config"] == ["search_path=pg_catalog"], signature
+        assert spec["definerReason"].strip()
+    for signature, spec in PROFILE["callees"].items():
+        assert declared[signature]["definer"] is False
+        assert spec["config"] == declared[signature]["config"]
+
+
+def test_profile_owner_and_grants_match_the_privilege_sql():
+    text = " ".join(sql_text("resume_guard_privileges.sql").split())
+    for signature in PROFILE["functions"]:
+        name, args = signature[:-1].split("(")
+        compact = args.replace(" ", "")
+        assert f"ALTER FUNCTION {name}({compact}) OWNER TO {READER};" in text, signature
+    revoked = " ".join(sql_text(n) for n in pinned_files())
+    revoked = " ".join(revoked.split()).replace(", ", ",")
+    for signature in PROFILE["functions"]:
+        name = signature.split("(")[0]
+        assert re.search(r"REVOKE ALL ON FUNCTION [^;]*" + re.escape(name) + r"\(", revoked), signature
+        assert not re.search(r"GRANT EXECUTE ON FUNCTION [^;]*" + re.escape(name) + r"\(", revoked), signature
+    assert f"GRANT EXECUTE ON FUNCTION sv_transition.resume_device_lock(uuid,text) TO {READER};" in revoked
+
+
+def test_trigger_bindings_match_the_sql():
+    expected = set()
+    for name in pinned_files():
+        text = " ".join(sql_text(name).split())
+        for trigger, relation, function in re.findall(
+            r"CREATE (?:OR REPLACE )?TRIGGER (\w+) [^;]*? ON ([\w.]+) FOR EACH \w+ EXECUTE FUNCTION ([\w.]+)\(\)", text
+        ):
+            expected.add((relation, trigger, function + "()"))
+        loop = re.search(r"FOREACH rel IN ARRAY ARRAY\[(.*?)\]", text)
+        if loop:
+            for relation in re.findall(r"'([\w.]+)'::regclass", loop.group(1)):
+                expected.add((relation, "preserve_unlinked_row", "sv_transition.preserve_unlinked()"))
+    expected = {b for b in expected if b[2] in PROFILE["functions"]}
+    observed = {(b["relation"], b["trigger"], b["function"]) for b in PROFILE["triggerBindings"]}
+    assert observed == expected and len(observed) == 16
+
+
+def test_retirable_group_is_exactly_what_uninstall_drops():
+    text = " ".join(sql_text("uninstall.sql").split())
+    group = PROFILE["retirableGroups"]["registrationGuard"]
+    dropped_triggers = set(re.findall(r"DROP TRIGGER (\w+) ON ([\w.]+);", text))
+    assert {(t, r) for r, t in group["triggers"]} == dropped_triggers
+    dropped_functions = {f + "()" for f in re.findall(r"DROP FUNCTION ([\w.]+)\(\);", text)}
+    assert dropped_functions == {s for s, spec in PROFILE["functions"].items() if spec["group"] == "registrationGuard"}
+
+
+def test_draft_profile_has_no_digests_and_pinned_profile_requires_all():
+    digests = [spec["definitionSHA256"] for spec in [*PROFILE["functions"].values(), *PROFILE["callees"].values()]]
+    if PROFILE["status"] == "draft":
+        assert all(d is None for d in digests)
+    else:
+        assert all(isinstance(d, str) and tool.SHA256_RE.fullmatch(d) for d in digests)
+
+
+# ---- evaluator, driven with synthetic catalogue rows -------------------------------------------
+
+def definition(signature):
+    return f"CREATE OR REPLACE FUNCTION {signature} SECURITY DEFINER -- synthetic body\n"
+
+
+def acl_rows(spec, owner, schema_owner=DBA):
+    return [
+        {"grantee": g, "grantor": r, "privilege": p, "grantable": a}
+        for g, r, p, a in tool._expected_acl(spec, owner, schema_owner)
+    ]
+
+
+def world(pinned=True):
+    profile = copy.deepcopy(PROFILE)
+    rows, full = {}, []
+    for signature, spec in profile["functions"].items():
+        row = {"signature": signature, "definer": True, "owner": READER, "config": list(spec["config"]),
+               "definition": definition(signature), "acl": acl_rows(spec, READER)}
+        rows[signature] = row
+        full.append({"function": signature, "owner": READER, "definitionSHA256": tool._digest(row),
+                     "executeGrants": [], "policyKind": None, "problems": [tool.UNRECOGNIZED]})
+        if pinned:
+            spec["definitionSHA256"] = tool._digest(row)
+    for signature, spec in profile["callees"].items():
+        row = {"signature": signature, "definer": False, "owner": DBA, "config": list(spec["config"]),
+               "definition": "CREATE OR REPLACE FUNCTION " + signature + " -- invoker\n",
+               "acl": acl_rows(spec, DBA)}
+        rows[signature] = row
+        if pinned:
+            spec["definitionSHA256"] = tool._digest(row)
+    if pinned:
+        profile["status"] = "pinned"
+    full.append({"function": "public.subject_kernel_link(uuid, character)", "owner": "inv_owner",
+                 "definitionSHA256": "0" * 64, "executeGrants": [{"role": "inv_app", "grantable": False}],
+                 "policyKind": "tenant-bound", "problems": []})
+    triggers = [{**b, "enabled": "O"} for b in profile["triggerBindings"]]
+    triggers.append({"relation": "sv_transition.renewal_layouts", "trigger": "immutable_renewal_layouts",
+                     "function": "sv_transition.keep_cancelled_attempt()", "enabled": "O"})
+    seen = {
+        "state": {"schema_present": True, "marker_present": True, "schema_owner": DBA},
+        "functions": rows, "triggers": triggers,
+        "owner": {**{k: v for k, v in profile["functionOwner"]["attributes"].items()},
+                  "no_config": True, "no_membership": True, "no_write": True},
+    }
+    return full, seen, profile
+
+
+def problems(full, seen, profile):
+    return {f["function"]: f["problems"] for f in tool.evaluate(full, seen, profile) if f["problems"]}
+
+
+def test_complete_pinned_installation_passes_and_keeps_the_full_audit():
+    full, seen, profile = world()
+    findings = tool.evaluate(full, seen, profile)
+    assert not [f for f in findings if f["problems"]]
+    assert {f["function"] for f in findings} >= set(PROFILE["functions"]) | {"public.subject_kernel_link(uuid, character)"}
+
+
+def test_draft_profile_never_passes():
+    full, seen, profile = world(pinned=False)
+    found = problems(full, seen, profile)
+    for signature in PROFILE["functions"]:
+        assert found[signature] == ["transition_definition_not_pinned"], signature
+    for signature in PROFILE["callees"]:
+        assert "transition_definition_not_pinned" in found[signature]
+
+
+def test_functions_without_installation_fail():
+    full, seen, profile = world()
+    seen["state"] = {"schema_present": False, "marker_present": False, "schema_owner": None}
+    found = problems(full, seen, profile)
+    for signature in PROFILE["functions"]:
+        assert found[signature] == [tool.UNRECOGNIZED, "transition_function_without_installation"]
+
+
+def test_schema_without_marker_is_incomplete_and_not_resolved():
+    full, seen, profile = world()
+    seen["state"]["marker_present"] = False
+    found = problems(full, seen, profile)
+    assert found["<transition installation>"] == ["transition_installation_incomplete"]
+    assert all("transition_function_without_installation" in found[s] for s in PROFILE["functions"])
+
+
+def test_unknown_definer_in_the_schema_stays_unrecognized():
+    full, seen, profile = world()
+    full.append({"function": "sv_transition.extra()", "owner": READER, "definitionSHA256": "1" * 64,
+                 "executeGrants": [], "policyKind": None, "problems": [tool.UNRECOGNIZED]})
+    assert problems(full, seen, profile)["sv_transition.extra()"] == [tool.UNRECOGNIZED]
+
+
+def test_other_full_audit_problems_are_not_rewritten():
+    full, seen, profile = world()
+    target = "sv_transition.guard_truncate()"
+    next(f for f in full if f["function"] == target)["problems"].append("runtime_can_assume_function_owner")
+    assert problems(full, seen, profile)[target] == [tool.UNRECOGNIZED, "runtime_can_assume_function_owner"]
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        (lambda r: r.update(owner="postgres"), "transition_owner_differs"),
+        (lambda r: r.update(config=["search_path=public"]), "transition_search_path_differs"),
+        (lambda r: r.update(config=[]), "transition_search_path_differs"),
+        (lambda r: r["acl"].append({"grantee": "PUBLIC", "grantor": READER, "privilege": "EXECUTE",
+                                    "grantable": False}), "execute_grants_differ_from_policy"),
+        (lambda r: r["acl"][0].update(grantable=True), "execute_grants_differ_from_policy"),
+        (lambda r: r.update(definition=r["definition"] + " "), "definition_differs_from_policy"),
+    ],
+)
+def test_each_pinned_property_fails_alone(change, expected):
+    full, seen, profile = world()
+    target = "sv_transition.current_resume_close(uuid, text, uuid)"
+    change(seen["functions"][target])
+    row = seen["functions"][target]
+    finding = next(f for f in full if f["function"] == target)
+    finding.update(owner=row["owner"], definitionSHA256=tool._digest(row),
+                   executeGrants=[{"role": a["grantee"], "grantable": a["grantable"]}
+                                  for a in row["acl"] if a["grantee"] != row["owner"]])
+    assert expected in problems(full, seen, profile)[target]
+
+
+def test_observation_drift_between_snapshots_fails():
+    full, seen, profile = world()
+    target = "sv_transition.preserve_unlinked()"
+    next(f for f in full if f["function"] == target)["definitionSHA256"] = "2" * 64
+    assert problems(full, seen, profile)[target] == ["transition_observation_changed"]
+
+
+def test_missing_function_and_partial_retirement_fail_but_full_retirement_passes():
+    full, seen, profile = world()
+    target = "sv_transition.bind_resume_request()"
+    full[:] = [f for f in full if f["function"] != target]
+    del seen["functions"][target]
+    assert problems(full, seen, profile)[target] == ["expected_privileged_function_missing"]
+
+    full, seen, profile = world()
+    full[:] = [f for f in full if f["function"] != "sv_transition.guard_truncate()"]
+    del seen["functions"]["sv_transition.guard_truncate()"]
+    seen["triggers"] = [t for t in seen["triggers"] if t["trigger"] != "transition_guard_truncate"]
+    found = problems(full, seen, profile)
+    assert found["<transition group registrationGuard>"] == ["transition_group_partially_retired"]
+    assert found["sv_transition.guard_truncate()"] == ["expected_privileged_function_missing"]
+
+    full, seen, profile = world()
+    group = {"sv_transition.guard_truncate()", "sv_transition.guard_registration()"}
+    full[:] = [f for f in full if f["function"] not in group]
+    for signature in group:
+        del seen["functions"][signature]
+    seen["triggers"] = [t for t in seen["triggers"] if t["function"] not in group]
+    assert problems(full, seen, profile) == {}
+
+
+def test_trigger_bindings_and_enablement_are_pinned():
+    full, seen, profile = world()
+    seen["triggers"].append({"relation": "inv.runs", "trigger": "extra", "enabled": "O",
+                             "function": "sv_transition.preserve_unlinked()"})
+    assert problems(full, seen, profile)["<transition trigger bindings>"] == ["transition_trigger_bindings_differ"]
+    full, seen, profile = world()
+    seen["triggers"][0]["enabled"] = "D"
+    assert problems(full, seen, profile)["<transition trigger bindings>"] == ["transition_trigger_disabled"]
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "expected"),
+    [
+        ("rolcanlogin", True, "transition_owner_attributes_differ"),
+        ("rolbypassrls", True, "transition_owner_attributes_differ"),
+        ("no_membership", False, "transition_owner_attributes_differ"),
+        ("no_write", False, "transition_owner_can_write"),
+    ],
+)
+def test_function_owner_role_is_pinned(field, value, expected):
+    full, seen, profile = world()
+    seen["owner"][field] = value
+    assert problems(full, seen, profile)["<transition function owner>"] == [expected]
+    seen["owner"] = None
+    assert problems(full, seen, profile)["<transition function owner>"] == ["transition_owner_role_missing"]
+
+
+def test_callee_is_pinned():
+    full, seen, profile = world()
+    seen["functions"]["sv_transition.resume_device_lock(uuid, text)"]["definer"] = True
+    found = problems(full, seen, profile)["sv_transition.resume_device_lock(uuid, text)"]
+    assert "transition_security_mode_differs" in found
+
+
+def test_unavailable_audit_is_nonzero_and_redacted(monkeypatch, capsys):
+    monkeypatch.setattr("sys.argv", ["check_transition_definer_profile.py", "--json"])
+    monkeypatch.setenv("INV_AUDIT_DSN", "postgresql://operator:must-not-print@localhost/database")
+
+    def failed(_):
+        raise RuntimeError("postgresql://operator:must-not-print@localhost/database SQL secret")
+
+    monkeypatch.setattr(tool.full_audit, "audit", failed)
+    assert tool.main() == 2
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == {"status": "unavailable", "error": "catalog_observation_failed",
+                                        "unsafe": None}
+    assert "must-not-print" not in captured.out + captured.err

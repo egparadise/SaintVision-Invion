@@ -44,6 +44,10 @@ jobs:
         env:
           TRANSITION_FIXTURE_DSN: postgresql://postgres:fixture@localhost/postgres
           TRANSITION_FIXTURE_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+      - name: Pin the sv_transition definer profile on the installed ledger
+        run: python tests/run_required_transition.py tests/pg_transition_definer_profile.py
+        env:
+          TRANSITION_FIXTURE_DSN: postgresql://postgres:fixture@localhost/postgres
       - run: psql -c 'CREATE DATABASE serving_fixture'
         env:
           PGHOST: localhost
