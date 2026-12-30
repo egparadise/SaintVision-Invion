@@ -25,6 +25,7 @@ jobs:
       - run: python -m pip install ./services/control-plane pytest
       - run: python -m pytest --noconftest -q tests/pg_transition_postgres.py tests/test_transition_approval.py tests/test_transition_profiles.py tests/test_offline_issuance_commands.py
         env:
+          DISPOSABLE_ISSUANCE_RUNNER: "1"
           TRANSITION_FIXTURE_DSN: postgresql://postgres:fixture@localhost/postgres
 
       - run: python -m pytest --noconftest -q tests/pg_transition_install.py

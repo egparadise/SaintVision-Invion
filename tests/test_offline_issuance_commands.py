@@ -1,6 +1,7 @@
 """Exercise actual ceremony CLI parsers with one altered public condition at a time."""
 import hashlib
 import json
+import os
 import sys
 from datetime import datetime,timedelta,timezone
 from pathlib import Path
@@ -354,7 +355,8 @@ def test_expiry_rejects_bad_authority_or_policy(f,case,error,capsys):
     assert error in capsys.readouterr().err
     assert not f.output.exists()
 
-@pytest.mark.skipif(sys.platform!="linux",reason="Linux ownership contract")
+@pytest.mark.skipif(sys.platform!="linux" or os.environ.get("DISPOSABLE_ISSUANCE_RUNNER")!="1",
+                    reason="requires a disposable Linux runner for protected-file ownership")
 def test_command_rejects_nonroot_trust_file(f):
     import os
     import subprocess

@@ -34,3 +34,27 @@ independent review.
 | CA thresholds | test_expiry_threshold[CA] warning and critical |
 | Policy thresholds | test_expiry_threshold[policy] warning and critical |
 | Node-side CP identity | test_isolated_client_identity_refusal, loopback rehearsal command |
+
+
+### Additional command-level negative cases
+
+Each row names the pytest case in test_offline_issuance_commands.py. Each input
+has one incorrect condition. The command must identify that condition and
+leave the issuance output absent. Mutation detection is pending independent review.
+
+| Guard | Command test |
+|---|---|
+| Detached operator signature | test_independent_grant_at_command[signature] |
+| Grant expiration | test_independent_grant_at_command[expires] |
+| Action-specific bindings | test_independent_grant_at_command[bindings] |
+| Authorized operation | test_independent_grant_at_command[action] |
+| Canonical approval reference | test_independent_grant_at_command[reference] |
+| Out-of-band operator pin | test_independent_grant_at_command[pin] |
+| Protected trust path owner | test_command_rejects_nonroot_trust_file |
+| Issuer signing role pins | test_independent_grant_at_command[issuer-role] |
+| Leaf issuance authority SPKI | test_independent_grant_at_command[leaf-authority] |
+| New key generation grant | test_generation_binds_new_directory |
+| Grant purpose | test_independent_grant_at_command[purpose] |
+| Alert inventory chain pin | test_expiry_rejects_bad_authority_or_policy[chain] |
+| Alert CA profile | test_expiry_rejects_bad_authority_or_policy[profile] |
+| Policy bounded by leaf expiry | test_expiry_rejects_bad_authority_or_policy[policy-end] |
