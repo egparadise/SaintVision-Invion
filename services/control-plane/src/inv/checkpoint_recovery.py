@@ -81,6 +81,7 @@ def settle(db, provider, tenant, run, command, token, plan):
     from .sessions import RENEWAL_EXPIRED
 
     sequence, pin, obj, workspace = plan
+    retry = None
     verified = False
     try:
         with object_store_session(provider) as files:
@@ -91,15 +92,28 @@ def settle(db, provider, tenant, run, command, token, plan):
                 len(data) == obj["size_bytes"]
                 and hashlib.sha256(data).hexdigest() == obj["content_hash"]
             )
-    except (DomainError, OSError, ValueError):
+    except DomainError as error:
+        if error.retryable:
+            retry = error.code
+    except OSError:
+        retry = "STORE-0001"
+    except ValueError:
         pass
     with db.transaction(tenant) as conn:
         current = lock_run(conn, run["run_id"], run["project_id"])
         job = conn.execute(
-            "SELECT token FROM inv.output_ingestions WHERE command_id=%s FOR UPDATE", (command,)
+            "SELECT token,attempts FROM inv.output_ingestions WHERE command_id=%s FOR UPDATE", (command,)
         ).fetchone()
         if not job or str(job["token"]) != token:
             return "superseded"
+        if (retry and job["attempts"] < 3 and current["version"] == run["version"]
+                and current["state"] == "running"):
+            conn.execute(
+                """UPDATE inv.output_ingestions SET token=NULL,last_error=%s,
+                   next_attempt_at=clock_timestamp()+interval '2 seconds' WHERE command_id=%s""",
+                (retry, command),
+            )
+            return "retry"
         conn.execute(
             "UPDATE inv.output_ingestions SET token=NULL,finished=true WHERE command_id=%s",
             (command,),

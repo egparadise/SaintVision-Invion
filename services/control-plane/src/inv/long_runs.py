@@ -7,6 +7,8 @@ committed before the call.  Only an authenticated receipt settles an execution.
 from concurrent.futures import ThreadPoolExecutor
 from time import monotonic, sleep
 
+from psycopg import Error as DatabaseError
+
 from .errors import DomainError
 from .node_transport import bound_receipt
 from .sessions import SessionStore
@@ -42,6 +44,8 @@ class LongRunDelivery:
     def deliver(self, attempt, *, checkpoint_provider=None):
         from .live_checkpoint import enabled, launch_for, poll
 
+        started = monotonic()
+        limit = None
         try:
             launch = launch_for(attempt.envelope) if attempt.operation != "cancel" else {}
             participating = enabled(launch)
@@ -49,11 +53,10 @@ class LongRunDelivery:
                 attempt.node, observation_only=attempt.operation != "execute"
             )
             if participating and attempt.operation == "execute":
-                image = launch["imageDigest"]
-                if checkpoint_provider is None or self.client.checkpoint_support(channel, image) != {
-                    "imageDigest": image, "supported": True,
-                }:
-                    raise DomainError("NODE-0074", "Live Workspace checkpoints unavailable", 409)
+                limit = started + min(START_RETRY_SECONDS, attempt.start_seconds - 1)
+                if checkpoint_provider is None:
+                    raise DomainError(REFUSED, "Checkpoint provider unavailable", 409)
+                self._support(channel, launch["imageDigest"], limit)
             renewal = (
                 self.sessions.authority.seal(attempt.renewal)
                 if attempt.operation == "execute"
@@ -64,7 +67,11 @@ class LongRunDelivery:
             error.not_sent = attempt.operation == "execute"
             raise
         if attempt.operation == "execute":
-            status = self._start(attempt, channel, {"permit": attempt.envelope, "renewal": renewal})
+            if limit is not None and monotonic() >= limit:
+                error = DomainError(UNCONFIRMED, "Checkpoint support deadline elapsed", 503)
+                error.not_sent = True
+                raise error
+            status = self._start(attempt, channel, {"permit": attempt.envelope, "renewal": renewal}, limit)
         elif attempt.operation == "cancel":
             status = self.client.long_cancel(channel, {"permit": attempt.envelope})
         else:
@@ -74,11 +81,32 @@ class LongRunDelivery:
             self._collect(attempt, channel)
         elif participating and status["state"] == "running" and checkpoint_provider is not None:
             # The observation is already durable. A missed checkpoint never retries start.
-            poll(self.sessions.db, checkpoint_provider, self.client, channel, attempt, launch)
+            try:
+                poll(self.sessions.db, checkpoint_provider, self.client, channel, attempt, launch)
+            except (DomainError, OSError, DatabaseError, ValueError):
+                # The next observation starts from the last committed sequence.
+                return
 
-    def _start(self, attempt, channel, request):
+    def _support(self, channel, image, limit):
+        while True:
+            remaining = limit - monotonic()
+            if remaining <= 0:
+                raise DomainError(UNCONFIRMED, "Checkpoint support deadline elapsed", 503)
+            try:
+                result = self.client.checkpoint_support(channel, image, timeout=min(3, remaining))
+            except DomainError as error:
+                if error.code not in {BUSY, UNCONFIRMED} or monotonic() + 1 >= limit:
+                    raise
+                sleep(1)
+                continue
+            if result != {"imageDigest": image, "supported": True}:
+                raise DomainError(REFUSED, "Live Workspace checkpoints unavailable", 409)
+            return
+
+    def _start(self, attempt, channel, request, limit=None):
         """Repeat only identical bytes, only by the holder of the reservation."""
-        limit = monotonic() + min(START_RETRY_SECONDS, attempt.start_seconds - 1)
+        if limit is None:
+            limit = monotonic() + min(START_RETRY_SECONDS, attempt.start_seconds - 1)
         while True:
             try:
                 return self.client.long_start(channel, request)

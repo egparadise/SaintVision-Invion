@@ -192,10 +192,10 @@ class NodeTLSClient:
             channel, "capabilities", {"nonce": nonce}, "NodeProbeInput", "NodeCapabilitiesV2"
         )
 
-    def checkpoint_support(self, channel, image):
+    def checkpoint_support(self, channel, image, *, timeout=3):
         return self._long(
             channel, "executions/checkpoint-support", {"imageDigest": image},
-            "NodeCheckpointSupportRequestV2", "NodeCheckpointSupportResultV2", timeout=3,
+            "NodeCheckpointSupportRequestV2", "NodeCheckpointSupportResultV2", timeout=timeout,
         )
 
     def long_checkpoint(self, channel, request):
