@@ -126,6 +126,25 @@ def require_protected_tree(path: Path) -> None:
                 f"secure harness path must be root-owned and not group/other writable: {item}")
 
 
+def validate_mount_policy(mounts: dict[str, dict[str, Any]]) -> None:
+    require(set(mounts) == {"/config", "/state", "/var/run/docker.sock"},
+            "container mount policy differs: exactly three approved mounts required")
+    require(mounts["/config"]["RW"] is False and mounts["/state"]["RW"] is True
+            and mounts["/var/run/docker.sock"]["RW"] is True, "container mount policy differs")
+
+
+def validate_transition_link_archive(raw: bytes) -> None:
+    import io
+    import tarfile
+
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as archive:
+        members = {member.name[2:] if member.name.startswith("./") else member.name: member
+                   for member in archive.getmembers()}
+    member = members.get("etc/saintvision/node-transition-approval")
+    require(member is not None and member.issym() and member.linkname == "/config/transition-approval",
+            "transition approval image link differs")
+
+
 def validate_cpu_events(events: list[dict[str, Any]], job_id: str, outcome: str) -> None:
     require(events, "CPU proof is empty")
     require(outcome in {"continued", "recovered"}, "CPU outcome must be continued or recovered")
@@ -276,9 +295,11 @@ class Harness:
                 shutil.copyfile(self.root / "deploy/lan/Dockerfile.node", target.parent / "Dockerfile")
             else:
                 (target.parent / "Dockerfile").write_text(
-                    "FROM alpine:3.21\nCOPY inv-node /inv-node\nRUN chmod 0755 /inv-node\nENTRYPOINT [\"/inv-node\"]\n",
+                    "FROM alpine:3.21\nCOPY inv-node /inv-node\nRUN chmod 0755 /inv-node\n"
+                    "COPY etc/saintvision/ /etc/saintvision/\nENTRYPOINT [\"/inv-node\"]\n",
                     encoding="utf-8",
                 )
+            self.install_transition_link(target.parent)
             self.docker("build", "-q", "-t", self.images[name], str(target.parent))
         require(shutil.which("go") is not None, "Go is required to build the synthetic CPU image")
         probe_build = self.work / "bin/cpu"
@@ -300,6 +321,11 @@ class Harness:
         write_json(self.work / "identities.json", self.identities, new=True)
         self.previous_nodes = self.initial_node_contract()
         self.setup_done = True
+
+    def install_transition_link(self, context: Path) -> None:
+        directory = context / "etc/saintvision"
+        directory.mkdir(parents=True)
+        (directory / "node-transition-approval").symlink_to("/config/transition-approval")
 
     def setup_pki(self) -> None:
         from cryptography import x509
@@ -378,10 +404,24 @@ class Harness:
         self.policy_signing_key.chmod(0o640)
         if os.name == "posix" and os.geteuid() == 0:
             os.chown(self.policy_signing_key, 0, 1000)
+        transition_operator = Ed25519PrivateKey.generate()
+        self.transition_signing_key = signing / "transition-operator-key.pem"
+        self.transition_signing_key.write_bytes(private(transition_operator))
+        self.transition_signing_key.chmod(0o640)
+        if os.name == "posix" and os.geteuid() == 0:
+            os.chown(self.transition_signing_key, 0, 1000)
+        operator = transition_operator.public_key()
+        operator_pem = operator.public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+        operator_spki = operator.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
         for slot in SLOTS:
             config = self.work / "nodes" / slot / "config"
             state = config / "state"
             (state / "journal").mkdir(parents=True)
+            trust = config / "transition-approval"
+            trust.mkdir(mode=0o755)
+            trust.chmod(0o755)
+            (trust / "operator.pub").write_bytes(operator_pem)
+            (trust / "operator.spki-sha256").write_text(digest(operator_spki) + "\n", encoding="ascii")
             state.chmod(0o755)
             (state / "journal").chmod(0o700)
             if os.name == "posix" and os.geteuid() == 0:
@@ -476,10 +516,6 @@ class Harness:
         from cryptography import x509
 
         host_socket_gid = Path("/var/run/docker.sock").stat().st_gid
-        self.transition_approval = self.work / "node-transition-approval"
-        self.transition_approval.mkdir(mode=0o755)
-        self.transition_approval.chmod(0o755)
-        require_protected_tree(self.transition_approval)
         self.expired_logs = {}
         for slot in SLOTS:
             config = self.work / "nodes" / slot / "config"
@@ -494,7 +530,6 @@ class Harness:
                     "--security-opt", "no-new-privileges", "--group-add", str(requested_group),
                     "--mount", f"type=bind,src={config},dst=/config,readonly",
                     "--mount", f"type=bind,src={state},dst=/state",
-                    "--mount", f"type=bind,src={self.transition_approval},dst=/etc/saintvision/node-transition-approval,readonly",
                     "--mount", "type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock",
                     "-p", f"{address}:{self.node_ports[slot]}:8443", self.old_image,
                     *self.node_arguments(slot)]
@@ -601,9 +636,13 @@ class Harness:
                     row["Destination"]: row
                     for row in json.loads(self.docker("inspect", "-f", "{{json .Mounts}}", container))
                 }
-                require(mounts["/config"]["RW"] is False and mounts["/state"]["RW"] is True
-                        and mounts["/etc/saintvision/node-transition-approval"]["RW"] is False
-                        and mounts["/var/run/docker.sock"]["RW"] is True, f"container mount policy differs: {slot}")
+                validate_mount_policy(mounts)
+                exported = subprocess.run(["docker", "export", container], capture_output=True, timeout=60)
+                require(exported.returncode == 0, "docker export failed")
+                validate_transition_link_archive(exported.stdout)
+                trust = self.work / "nodes" / slot / "config/transition-approval"
+                require_protected_tree(trust / "operator.pub")
+                require_protected_tree(trust / "operator.spki-sha256")
                 require(self.docker("inspect", "-f", "{{.State.Running}}", container) != "true",
                         f"initial container unexpectedly running: {slot}")
                 groups[slot] = requested
@@ -646,7 +685,8 @@ class Harness:
             "socketGroups": groups,
             "configReadOnly": True,
             "stateWritable": True,
-            "transitionApprovalReadOnly": True,
+            "mountCount": 3,
+            "transitionApprovalLinkVerified": True,
             "identitiesStable": True,
             "twoTierCa": True,
             "productMigrationCount": self.migration_count,
@@ -803,8 +843,9 @@ class Harness:
             "images": self.images,
             "execution": {"profileVersion": "lan-test-v1", "imageDigest": self.cpu_image_id, "executable": "/probe"},
             "transitionApproval": {
-                "hostPath": str(self.transition_approval),
                 "containerPath": "/etc/saintvision/node-transition-approval",
+                "linkTarget": "/config/transition-approval",
+                "signingKeyPath": str(self.transition_signing_key),
             },
             "network": self.network,
             "commandForms": {
@@ -820,6 +861,7 @@ class Harness:
                     "nodeId": self.node_ids[slot], "container": self.containers[slot],
                     "address": self.node_addresses[slot],
                     "config": str(self.work / "nodes" / slot / "config"),
+                    "transitionApproval": str(self.work / "nodes" / slot / "config/transition-approval"),
                     "state": str(self.work / "nodes" / slot / "config/state"),
                     "hostPort": self.node_ports[slot],
                     "endpoint": self.endpoint(slot),

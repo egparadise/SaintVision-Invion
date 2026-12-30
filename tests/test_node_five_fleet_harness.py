@@ -284,16 +284,26 @@ def test_synthetic_certificate_uses_short_cn_and_full_san_identity(tmp_path: Pat
 
 
 def test_policy_signing_key_matches_every_node_public_key(tmp_path: Path) -> None:
-    from cryptography.hazmat.primitives.serialization import load_pem_private_key
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.serialization import load_pem_private_key, load_pem_public_key
 
     value = make_harness(tmp_path)
     value.work.mkdir()
     value.setup_pki()
     key = load_pem_private_key(value.policy_signing_key.read_bytes(), password=None)
     public = key.public_key().public_bytes_raw()
+    transition = load_pem_private_key(value.transition_signing_key.read_bytes(), password=None)
+    transition_public = transition.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
     assert value.policy_signing_key.parent == value.work / "policy-signing"
     for slot in harness.SLOTS:
         assert (value.work / f"nodes/{slot}/config/launch-signer.pub").read_bytes() == public
+        trust = value.work / f"nodes/{slot}/config/transition-approval"
+        assert (trust / "operator.pub").read_bytes() == transition_public
+        installed = load_pem_public_key((trust / "operator.pub").read_bytes())
+        spki = installed.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+        assert (trust / "operator.spki-sha256").read_text("ascii").strip() == harness.digest(spki)
         if harness.os.name == "posix":
             key_info = (value.work / f"nodes/{slot}/config/node-key.pem").stat()
             assert key_info.st_mode & 0o077 == 0
@@ -340,10 +350,46 @@ def test_setup_uses_product_dockerfiles_and_real_cpu_image_id(
         return ""
 
     monkeypatch.setattr(value, "docker", fake_docker)
+    monkeypatch.setattr(value, "install_transition_link", lambda context: None)
     value.setup()
     assert (value.work / "bin/current/Dockerfile").read_bytes() == (dockerfiles / "Dockerfile.node").read_bytes()
     assert (value.work / "bin/cpu/Dockerfile").read_bytes() == (dockerfiles / "Dockerfile.probe").read_bytes()
     assert value.cpu_image_id == image_id
+
+
+def approved_mounts() -> dict[str, dict[str, bool]]:
+    return {"/config": {"RW": False}, "/state": {"RW": True}, "/var/run/docker.sock": {"RW": True}}
+
+
+def test_mount_policy_requires_exactly_the_three_approved_paths() -> None:
+    mounts = approved_mounts()
+    harness.validate_mount_policy(mounts)
+    with pytest.raises(harness.HarnessError, match="exactly three"):
+        harness.validate_mount_policy(mounts | {"/etc/saintvision/node-transition-approval": {"RW": False}})
+    wrong = dict(mounts)
+    del wrong["/state"]
+    wrong["/other"] = {"RW": False}
+    with pytest.raises(harness.HarnessError, match="exactly three"):
+        harness.validate_mount_policy(wrong)
+
+
+def transition_link_archive(target: str) -> bytes:
+    import io
+    import tarfile
+
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w:") as archive:
+        member = tarfile.TarInfo("etc/saintvision/node-transition-approval")
+        member.type = tarfile.SYMTYPE
+        member.linkname = target
+        archive.addfile(member)
+    return raw.getvalue()
+
+
+def test_transition_approval_must_be_an_image_symlink_to_config() -> None:
+    harness.validate_transition_link_archive(transition_link_archive("/config/transition-approval"))
+    with pytest.raises(harness.HarnessError, match="image link differs"):
+        harness.validate_transition_link_archive(transition_link_archive("/other"))
 
 
 def test_product_node_address_validation_still_rejects_duplicates(monkeypatch: pytest.MonkeyPatch) -> None:
