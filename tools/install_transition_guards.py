@@ -12,7 +12,7 @@ WITHDRAWAL_OWNER = "sv_withdrawal_guard_owner"
 SQL_DIR = Path(__file__).resolve().parents[1] / "deploy/lan/transition"
 PINS = {
     'approved_kill.sql': 'cf07d0cf57401de86f214eed61e907c43b0caa0f9b0a12511c998ab7048b0ee5',
-    "device_withdrawal.sql": "25ab315daa7518a9f9dd695582809f9070f55a2947252e41def0e63e22c48f78",
+    "device_withdrawal.sql": "5eb60c452da9c98de7b7d25de689a0563780e8b27b8f72038ff5908498c5cdb2",
     "node_overlap_attempts.sql": "43459b8dc7d6d5d3019bae8e68a992a78210a3769e276a59928e0b1eac557064",
     "ledger.sql": "af318d5a95233e7df34bc7a37a99e09382feab909980277d698fcaf262addc1d",
     "registration_guard.sql": "77899b50c234b2ccadb657f09af9ab2fd12ad850d35550998b91633f4352ea06",
@@ -158,7 +158,8 @@ def install_withdrawal(conn, operator):
         conn.execute(sql.SQL("CREATE ROLE {} NOLOGIN NOINHERIT").format(role))
     conn.execute(source("device_withdrawal.sql"))
     conn.execute(sql.SQL("GRANT USAGE ON SCHEMA inv,sv_transition TO {}").format(role))
-    for table in ("sv_transition.membership_withdrawals","sv_transition.withdrawal_releases",
+    for table in ("sv_transition.replacement_enrollments","sv_transition.replacement_readiness",
+                  "sv_transition.membership_withdrawals","sv_transition.withdrawal_releases",
                   "sv_transition.closed_node_steps","sv_transition.operations","inv.control_epoch",
                   "inv.containment_approvals","inv.containment_requests","inv.containment_votes",
                   "inv.node_channels","inv.nodes","inv.node_resource_snapshots","inv.resources","inv.tool_claims"):
@@ -171,7 +172,7 @@ def install_withdrawal(conn, operator):
         conn.execute(sql.SQL("ALTER FUNCTION sv_transition.{} OWNER TO {}").format(sql.SQL(function), role))
     login = sql.Identifier(operator)
     conn.execute(sql.SQL("GRANT EXECUTE ON FUNCTION sv_transition.withdrawal_now() TO {}").format(login))
-    conn.execute(sql.SQL("GRANT SELECT, INSERT ON sv_transition.membership_withdrawals, sv_transition.withdrawal_releases TO {}").format(login))
+    conn.execute(sql.SQL("GRANT SELECT, INSERT ON sv_transition.membership_withdrawals, sv_transition.withdrawal_releases, sv_transition.replacement_enrollments, sv_transition.replacement_readiness TO {}").format(login))
 
 
 def install(conn, owner):
@@ -212,6 +213,7 @@ def install(conn, owner):
         # Its existing backup contract includes every user table and sequence.
         reader = sql.Identifier("sv_cutover_read_" + str(db_oid))
         conn.execute(sql.SQL("GRANT SELECT ON sv_transition.membership_withdrawals,sv_transition.withdrawal_releases,"
+                             "sv_transition.replacement_enrollments,sv_transition.replacement_readiness,"
                              "sv_transition.overlap_attempts,sv_transition.overlap_withdrawal_closures TO {}").format(reader))
         conn.execute(sql.SQL("GRANT SELECT ON SEQUENCE sv_transition.withdrawal_clock_us,"
                              "sv_transition.overlap_clock_us TO {}").format(reader))
