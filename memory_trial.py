@@ -1,7 +1,7 @@
 """Disposable Windows benchmark. Only fixture accounts and loopback login traffic."""
 import concurrent.futures,hashlib,json,os,ssl,subprocess,threading,time,urllib.request,urllib.parse
 from pathlib import Path
-import psutil
+import psutil,socket,sys
 assert os.name=="nt" and os.getenv("GITHUB_ACTIONS")=="true"
 root=Path.cwd()
 procs={}; samples=[]; phase="startup"; done=threading.Event()
@@ -22,11 +22,15 @@ def sample():
         samples.append((phase,row,psutil.virtual_memory().available))
         done.wait(.25)
 def command(*args):subprocess.run(args,check=True,stdout=subprocess.DEVNULL)
-command("openssl","req","-x509","-newkey","rsa:2048","-nodes","-subj","/CN=localhost","-addext","subjectAltName=DNS:localhost","-keyout","leaf.key","-out","leaf.pem","-days","1")
-(root/"Caddyfile").write_text("{\n admin off\n auto_https off\n}\nhttps://localhost:18443 {\n bind 127.0.0.1\n tls leaf.pem leaf.key\n reverse_proxy 127.0.0.1:18080\n}\n")
+command("openssl","req","-x509","-newkey","rsa:2048","-nodes","-subj","/CN=localhost","-addext","subjectAltName=DNS:localhost,DNS:login.fixture.invalid","-keyout","leaf.key","-out","leaf.pem","-days","1")
+(root/"Caddyfile").write_text("{\n admin off\n auto_https off\n}\nhttps://localhost:18443, https://login.fixture.invalid:18443 {\n tls leaf.pem leaf.key\n reverse_proxy 127.0.0.1:18080\n}\n")
 targets=json.loads((root/"observer-targets.json").read_text(encoding="utf-8-sig"))
 for n in targets["targets"]:n["port"]=18443
-targets["service"].update(host="localhost",port=18443,caFile=str(root/"leaf.pem"))
+local=socket.gethostbyname(socket.gethostname())
+assert not local.startswith("127.")
+with (Path(os.environ["SystemRoot"])/"System32/drivers/etc/hosts").open("a") as hosts:hosts.write("\n"+local+" login.fixture.invalid\n")
+targets["targets"][-1]["host"]=local
+targets["service"].update(host="login.fixture.invalid",port=18443,caFile=str(root/"leaf.pem"))
 (root/"targets.json").write_text(json.dumps(targets))
 # The real guard code runs repeatedly against actual service status, with a fixture SSH witness.
 (root/"guard-memory.ps1").write_text("""
@@ -41,7 +45,7 @@ t=threading.Thread(target=sample,daemon=True);t.start()
 try:
     launch("gateway",[str(root/"caddy.exe"),"run","--config","Caddyfile"])
     launch("guard",["powershell","-NoProfile","-File","guard-memory.ps1"])
-    launch("observer",["python","observer.py","run","--targets","targets.json","--out-dir","trial-out","--progress-log","progress.jsonl","--label","fixture","--duration-seconds","1200","--connect-timeout","1"])
+    launch("observer",["python","observer.py","run","--targets","targets.json","--out-dir","trial-out","--progress-log","progress.jsonl","--allow-self-target","NODE-E","--label","fixture","--duration-seconds","1200","--connect-timeout","1"])
     launch("login",[str(root/"keycloak-26.4.7/bin/kc.bat"),"start-dev","--http-host=127.0.0.1","--http-port=18080","--hostname=https://localhost:18443"],env)
     ctx=ssl.create_default_context(cafile="leaf.pem")
     base="https://localhost:18443/realms/master/protocol/openid-connect"
