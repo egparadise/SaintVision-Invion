@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "revision": "0082_project_kernel_link",
+  "revision": "0086_model_execution_lineage",
   "referenceSource": "1e8baf045c5a554209aaef601ae4883b64da50a7",
   "scope": "Exact catalogue definitions and execute grants; runtime authorization tests remain required",
   "functions": {
@@ -126,6 +126,25 @@
     },
     "public.create_linked_project(uuid, text, text, text, text)": {
       "definitionSHA256": "b6b71a8ece628d9ab9a7e32129bccf327a6872156f54dc1ae5c787723f65491e",
+      "executeRoles": [
+        "inv_app"
+      ],
+      "kind": "tenant-bound"
+    },
+    "public.consume_deployment_approval()": {
+      "definitionSHA256": "2aa7e6be27ffc9e78fa5a71c78b4a72668a416879ddeda630b83f52369625124",
+      "executeRoles": [],
+      "kind": "tenant-bound"
+    },
+    "public.bind_stored_model(uuid, text, text, uuid, uuid, text, bigint)": {
+      "definitionSHA256": "25acf29948e67afbd062f30d98fcff46a046339f91c204dc3a2e6ad8170420c1",
+      "executeRoles": [
+        "inv_kernel"
+      ],
+      "kind": "tenant-bound"
+    },
+    "public.model_execution_confirmed(text)": {
+      "definitionSHA256": "5efd39420cb18caf4f1266e09536c12683a3eb1bdb73ff160f1156fb178550f2",
       "executeRoles": [
         "inv_app"
       ],
