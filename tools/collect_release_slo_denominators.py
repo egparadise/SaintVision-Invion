@@ -20,13 +20,17 @@ OBSERVATIONS_SCHEMA = "release-slo-observations:2"
 RESULT_SCHEMA = "release-slo-denominators:2"
 CANCEL_LIMIT_SECONDS = Decimal("10")
 EVIDENCE_TARGET = 0.9999
+EVIDENCE_TARGET_NUMERATOR = 9999
+EVIDENCE_TARGET_DENOMINATOR = 10000
 TRACE_TARGET = 0.99
+TRACE_TARGET_NUMERATOR = 99
+TRACE_TARGET_DENOMINATOR = 100
 COMMIT = re.compile(r"[0-9a-f]{40}\Z")
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 TIMESTAMP = re.compile(
     r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})\Z"
 )
-LEDGER_NAMES = ("occurrence", "cancellation", "evidence", "trace")
+LEDGER_NAMES = ("occurrence", "device", "cancellation", "evidence", "trace")
 
 
 class InputError(ValueError):
@@ -165,6 +169,7 @@ def _validate_registration(registration: dict[str, Any]) -> dict[str, Any]:
              "routes must be nonempty request paths")
     tenants = _strings(registration.get("tenantIds"), "tenantIds")
     _require(bool(tenants), "tenant scope must not be empty")
+    device_ids = _strings(registration.get("deviceIds", []), "deviceIds")
     source = _source(registration.get("source"), "source")
 
     prior = _object(registration.get("priorWindows"), "priorWindows")
@@ -223,7 +228,8 @@ def _validate_registration(registration: dict[str, Any]) -> dict[str, Any]:
     return {
         "registrationId": registration_id, "commit": commit, "dataClass": data_class,
         "registeredAt": registered_at, "start": start, "end": end, "deadline": deadline,
-        "routes": routes, "tenantIds": tenants, "source": source, "priorEvidenceIds": prior_ids["evidenceIds"],
+        "routes": routes, "tenantIds": tenants, "deviceIds": device_ids,
+        "source": source, "priorEvidenceIds": prior_ids["evidenceIds"],
         "rawTargets": raw_targets,
         "cancellations": cancellations, "evidenceEvents": evidence_events, "traces": traces,
     }
@@ -235,18 +241,15 @@ def _validate_observations(observations: dict[str, Any], registered: dict[str, A
              "observations scope differs: registrationId")
     for key in ("commit", "routes", "tenantIds"):
         _require(observations.get(key) == registered[key], f"observations scope differs: {key}")
+    _require(observations.get("deviceIds", []) == registered["deviceIds"],
+             "observations scope differs: deviceIds")
     _require(_same_window(observations.get("window"), registered), "observations scope differs: window")
     _require(_timestamp(observations.get("registeredAt"), "observations registeredAt").value
              == registered["registeredAt"].value, "observations scope differs: registeredAt")
     _require(_timestamp(observations.get("arrivalDeadline"), "observations arrivalDeadline").value
              == registered["deadline"].value, "observations scope differs: arrivalDeadline")
-    observed_class = observations.get("dataClass")
-    if observed_class != registered["dataClass"]:
-        _require(registered["dataClass"] == "operational" and observed_class == "synthetic",
-                 "observations scope differs: dataClass")
-        classification_matches = False
-    else:
-        classification_matches = True
+    _require(observations.get("dataClass") == registered["dataClass"],
+             "observations scope differs: dataClass")
     ingested = _timestamp(observations.get("ingestedAt"), "observations ingestedAt")
     finalized = _timestamp(observations.get("finalizedAt"), "observations finalizedAt")
     _require(ingested.value <= registered["deadline"].value, "observations ingested after arrival deadline")
@@ -257,7 +260,7 @@ def _validate_observations(observations: dict[str, Any], registered: dict[str, A
     chain = _strings(observations.get("revisionChain"), "revisionChain")
     _require(len(chain) == revision - 1 and all(SHA256.fullmatch(item) for item in chain),
              "revision history chain does not match the result revision")
-    return classification_matches
+    return True
 
 
 def _ledger_document(observations: dict[str, Any], name: str, registered: dict[str, Any]) -> dict[str, Any] | None:
@@ -287,11 +290,20 @@ def _validate_independent_sources(registered: dict[str, Any], ledgers: dict[str,
         _require(len(set(values)) == len(values), f"ledgers must use independent sources: duplicate {key}")
 
 
+def _row_device_bound(row: dict[str, Any], registered: dict[str, Any]) -> bool:
+    if row.get("dataClass") != registered["dataClass"]:
+        return False
+    if registered["deviceIds"]:
+        return row.get("deviceId") in registered["deviceIds"]
+    return row.get("deviceId") is None
+
+
 def _validate_occurrences(registered: dict[str, Any], ledger: dict[str, Any] | None) -> None:
     if ledger is None:
         return
     actual = {key: [] for key in registered["rawTargets"]}
     for row in ledger["records"]:
+        _require(_row_device_bound(row, registered), "occurrence record dataClass or device differs")
         kind = row.get("kind")
         _require(kind in actual, "occurrence ledger has an unknown target kind")
         actual[kind].append(deepcopy(_object(row.get("target"), "occurrence target")))
@@ -326,8 +338,35 @@ def _bind_record(record: dict[str, Any], target: dict[str, Any], registered: dic
         and record.get("tenantId") == target["tenantId"]
         and record.get("route") == target["route"]
         and _same_window(record.get("window"), registered)
+        and _row_device_bound(record, registered)
     )
     _require(valid, "observation record scope differs from its registered target")
+
+
+def _observed_devices(ledgers: dict[str, Any], registered: dict[str, Any]) -> set[str]:
+    device_ledger = ledgers["device"]
+    if device_ledger is not None:
+        for record in device_ledger["records"]:
+            _require(record.get("status") == "observed", "device observation status differs")
+            _require(_row_device_bound(record, registered), "device observation dataClass or device differs")
+            _require(record.get("commit") == registered["commit"]
+                     and record.get("tenantId") in registered["tenantIds"]
+                     and record.get("route") in registered["routes"]
+                     and _same_window(record.get("window"), registered),
+                     "device observation scope differs")
+            observed_at = _timestamp(record.get("observedAt"), "device observedAt")
+            _require(registered["start"].value <= observed_at.value <= registered["deadline"].value,
+                     "device observation time differs")
+    observed = set()
+    for name in LEDGER_NAMES:
+        ledger = ledgers[name]
+        if ledger is None:
+            continue
+        for record in ledger["records"]:
+            device_id = record.get("deviceId")
+            if device_id in registered["deviceIds"] and record.get("dataClass") == registered["dataClass"]:
+                observed.add(device_id)
+    return observed
 
 
 def _cancellation_metric(targets: list[dict[str, Any]], records: list[dict[str, Any]] | None,
@@ -405,7 +444,6 @@ def _cancellation_metric(targets: list[dict[str, Any]], records: list[dict[str, 
             clock_errors.append(error)
             counts["completed"] += 1
             if duration > CANCEL_LIMIT_SECONDS + error:
-                counts["timeouts"] += 1
                 duration_entries.append(duration)
             elif duration + error <= CANCEL_LIMIT_SECONDS:
                 within_target += 1
@@ -418,6 +456,7 @@ def _cancellation_metric(targets: list[dict[str, Any]], records: list[dict[str, 
     rank = (95 * denominator + 99) // 100 if denominator else 0
     finite = sorted(value for value in duration_entries if value is not None)
     p95 = finite[rank - 1] if rank and rank <= len(finite) else None
+    confirmed_over = sum(value is not None and value > CANCEL_LIMIT_SECONDS for value in duration_entries)
     over_target = sum(value is None or value > CANCEL_LIMIT_SECONDS for value in duration_entries)
     measured = records is not None and denominator > 0
     meets = measured and p95 is not None and p95 <= CANCEL_LIMIT_SECONDS
@@ -426,8 +465,14 @@ def _cancellation_metric(targets: list[dict[str, Any]], records: list[dict[str, 
         "ledgerPresent": records is not None,
         "target": {"p95Seconds": 10, "rankMethod": "nearest-rank"},
         "counts": counts, "sampleCount": denominator, "nearestRank": rank,
-        "withinTarget": within_target, "overTargetCount": over_target,
+        "withinTarget": within_target,
+        "confirmedOverTenSecondCount": confirmed_over,
+        "overTenSecondOrUnconfirmedCount": over_target,
         "unconfirmedCount": unconfirmed,
+        "timeoutCountSemantics": (
+            "counts.timeouts=unconfirmed timeout/deadline; "
+            "confirmedOverTenSecondCount=completed requests over 10 seconds"
+        ),
         "p95Seconds": _decimal_text(p95) if p95 is not None else "INFINITY",
         "maxObservedSeconds": _decimal_text(max(finite_durations)) if finite_durations else None,
         "maxIncludingUnconfirmed": (
@@ -487,11 +532,13 @@ def _evidence_metric(targets: list[dict[str, Any]], records: list[dict[str, Any]
     denominator = counts["denominator"]
     rate = counts["completed"] / denominator if denominator and records is not None else None
     measured = records is not None and denominator > 0
-    meets = measured and rate is not None and rate >= EVIDENCE_TARGET
+    meets = measured and counts["completed"] * EVIDENCE_TARGET_DENOMINATOR >= denominator * EVIDENCE_TARGET_NUMERATOR
     return {
         "status": "UNMEASURED" if not measured else ("MEETS_TARGET" if meets else "BELOW_TARGET"),
         "ledgerPresent": records is not None, "target": {"recordedRate": EVIDENCE_TARGET},
-        "counts": counts, "recordedRate": rate, "meetsTarget": meets,
+        "counts": counts, "recordedRate": rate,
+        "recordedRatio": {"numerator": counts["completed"], "denominator": denominator},
+        "comparison": "integer-cross-multiplication", "meetsTarget": meets,
     }
 
 
@@ -561,19 +608,22 @@ def _trace_metric(targets: list[dict[str, Any]], records: list[dict[str, Any]] |
         )
     rate = counts["completed"] / denominator if denominator and records is not None else None
     measured = records is not None and denominator > 0 and required_segment_count > 0
-    meets = measured and counts["emptySegments"] == 0 and rate is not None and rate >= TRACE_TARGET
+    meets = (measured and counts["emptySegments"] == 0
+             and counts["completed"] * TRACE_TARGET_DENOMINATOR >= denominator * TRACE_TARGET_NUMERATOR)
     return {
         "status": "UNMEASURED" if not measured else ("MEETS_TARGET" if meets else "BELOW_TARGET"),
         "ledgerPresent": records is not None, "target": {"completeRunRate": TRACE_TARGET},
         "counts": counts, "requiredSegmentCount": required_segment_count,
-        "completeRunRate": rate, "meetsTarget": meets,
+        "completeRunRate": rate,
+        "completeRunRatio": {"numerator": counts["completed"], "denominator": denominator},
+        "comparison": "integer-cross-multiplication", "meetsTarget": meets,
     }
 
 
 def collect(registration: dict[str, Any], observations: dict[str, Any]) -> dict[str, Any]:
     registered = _validate_registration(_object(registration, "registration"))
     observations = _object(observations, "observations")
-    classification_matches = _validate_observations(observations, registered)
+    _validate_observations(observations, registered)
     ledgers = {name: _ledger_document(observations, name, registered) for name in LEDGER_NAMES}
     _validate_independent_sources(registered, ledgers)
     _validate_occurrences(registered, ledgers["occurrence"])
@@ -589,8 +639,12 @@ def collect(registration: dict[str, Any], observations: dict[str, Any]) -> dict[
         registered["traces"], ledgers["trace"]["records"] if ledgers["trace"] else None, registered,
     )
     metrics = {"cancellation": cancellation, "evidence": evidence, "trace": trace}
+    observed_devices = _observed_devices(ledgers, registered)
+    synthetic = registered["dataClass"] == "synthetic"
+    registered_devices = set(registered["deviceIds"])
+    five_node_load_test = synthetic and len(registered_devices) == 5 and observed_devices == registered_devices
     statuses = [metric["status"] for metric in metrics.values()]
-    if "UNMEASURED" in statuses or ledgers["occurrence"] is None or not classification_matches:
+    if "UNMEASURED" in statuses or ledgers["occurrence"] is None or (synthetic and not five_node_load_test):
         verdict = "UNMEASURED"
     elif "BELOW_TARGET" in statuses:
         verdict = "BELOW_TARGET"
@@ -605,31 +659,50 @@ def collect(registration: dict[str, Any], observations: dict[str, Any]) -> dict[
             missing_inputs.append(f"{name} independent read-only ledger")
     if ledgers["occurrence"] is None:
         missing_inputs.append("actual occurrence independent read-only ledger")
-    if not classification_matches:
-        missing_inputs.append("matching operational observation classification")
+    if synthetic and not five_node_load_test:
+        missing_inputs.append("five registered devices with independent observation records")
 
-    synthetic = registered["dataClass"] == "synthetic"
     sample_counts = {
         "cancellationRequests": len(registered["cancellations"]),
         "evidenceEvents": len(registered["evidenceEvents"]), "traces": len(registered["traces"]),
         "requiredTraceSegments": trace["requiredSegmentCount"],
     }
     period = {"start": _iso(registered["start"]), "end": _iso(registered["end"])}
+    load_test = None
+    if synthetic:
+        load_test = {
+            "kind": ("FIVE_NODE_LOAD_TEST" if five_node_load_test else
+                     "SYNTHETIC_LOAD_TEST" if registered_devices else "SYNTHETIC_FIXTURE"),
+            "fiveNodeLoadTest": five_node_load_test,
+            "registeredDeviceCount": len(registered_devices),
+            "observedDeviceCount": len(observed_devices),
+            "observedDeviceIds": sorted(observed_devices),
+            "period": period, "sampleCounts": deepcopy(sample_counts),
+        }
+        if five_node_load_test:
+            load_test["nodeCount"] = 5
+    output_metrics = metrics
+    if not synthetic:
+        output_metrics = deepcopy(metrics)
+        for metric in output_metrics.values():
+            metric.pop("status", None)
+            metric.pop("meetsTarget", None)
     return {
-        "schemaVersion": RESULT_SCHEMA, "status": verdict, "dataClass": registered["dataClass"],
-        "resultScope": "SYNTHETIC_ONLY" if synthetic else "UNVERIFIED_OPERATIONAL_INPUT",
+        "schemaVersion": RESULT_SCHEMA,
+        "status": verdict if synthetic else "OPERATIONAL_OBSERVED_UNVERIFIED",
+        "dataClass": registered["dataClass"],
+        "resultScope": "SYNTHETIC_ONLY" if synthetic else "OPERATIONAL_OBSERVATION_ONLY",
         "operationalAcceptanceEligible": False,
         "longTermPerformance": "NOT_INFERRED",
         "resultRevision": observations["revision"],
         "measurement": {
             "contextsSeparated": True,
-            "loadTest": ({
-                "kind": "FIVE_NODE_LOAD_TEST", "nodeCount": 5,
-                "period": period, "sampleCounts": deepcopy(sample_counts),
-            } if synthetic else None),
+            "loadTest": load_test,
             "operationalWindow": (None if synthetic else {
                 "kind": "OPERATIONAL_WINDOW", "period": period,
                 "sampleCounts": deepcopy(sample_counts),
+                "registeredDeviceCount": len(registered_devices),
+                "observedDeviceCount": len(observed_devices),
             }),
         },
         "sourceVerification": {
@@ -646,13 +719,15 @@ def collect(registration: dict[str, Any], observations: dict[str, Any]) -> dict[
             "window": {"start": _iso(registered["start"]), "end": _iso(registered["end"]),
                        "ownership": "start-inclusive,end-exclusive"},
             "arrivalDeadline": _iso(registered["deadline"]), "routes": registered["routes"],
-            "tenantIds": registered["tenantIds"], "denominatorSelection": "all-eligible",
+            "tenantIds": registered["tenantIds"], "deviceIds": registered["deviceIds"],
+            "denominatorSelection": "all-eligible",
         },
         "sampleCounts": sample_counts,
-        "metrics": metrics, "missingInputs": missing_inputs,
+        "metrics": output_metrics, "missingInputs": missing_inputs,
         "operationalRequirements": {
             "ledgers": ["preregistered all-eligible target ledger",
-                        "independent actual occurrence ledger", "actual stop and resource-release ledger",
+                        "independent actual occurrence ledger", "independent device observation ledger",
+                        "actual stop and resource-release ledger",
                         "durable evidence-ID ledger", "required trace-segment ledger"],
             "permission": "read-only queries limited to the registered commit, window, routes and tenants",
             "samplePolicy": "use every preregistered eligible target; no successful-only sampling or minimum-count substitute",
@@ -700,6 +775,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if result["status"] == "UNMEASURED":
         return 3
+    if result["status"] == "OPERATIONAL_OBSERVED_UNVERIFIED":
+        return 4
     return 1
 
 

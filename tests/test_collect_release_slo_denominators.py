@@ -26,8 +26,9 @@ def registration() -> dict:
         "registeredAt": "2026-01-01T00:00:00Z",
         "window": {"start": at(0), "end": at(600)},
         "arrivalDeadline": at(660),
-        "routes": ["/v1/runs/cancel", "/v1/evidence", "/v1/runs"],
+        "routes": ["/v1/runs/cancel", "/v1/evidence", "/v1/runs", "/v1/nodes"],
         "tenantIds": ["tenant-a"],
+        "deviceIds": ["pc1", "pc2", "pc3", "pc4", "pc5"],
         "source": {"sourceId": "registration-source", "collectorId": "registrar",
                    "sourceFile": "registration-source.json"},
         "priorWindows": {"requestIds": [], "eventIds": [], "traceIds": [], "evidenceIds": []},
@@ -60,11 +61,23 @@ def ledger(name: str, records: list[dict]) -> dict:
     }
 
 
-def bind(record: dict, target: dict, registered: dict) -> dict:
-    return record | {
+def bind(record: dict, target: dict, registered: dict, device_id: str = "pc1") -> dict:
+    bound = record | {
         "commit": registered["commit"], "tenantId": target["tenantId"], "route": target["route"],
-        "window": deepcopy(registered["window"]),
+        "window": deepcopy(registered["window"]), "dataClass": registered["dataClass"],
     }
+    if registered["deviceIds"]:
+        bound["deviceId"] = device_id
+    return bound
+
+
+def occurrence_rows(registered: dict) -> list[dict]:
+    rows = [{"kind": kind, "target": deepcopy(target), "dataClass": registered["dataClass"]}
+            for kind, targets in registered["targets"].items() for target in targets]
+    if registered["deviceIds"]:
+        for row in rows:
+            row["deviceId"] = "pc1"
+    return rows
 
 
 def observations() -> dict:
@@ -75,36 +88,38 @@ def observations() -> dict:
     cancellations = [
         bind({"requestId": "cancel-1", "status": "completed", "actualStopAt": at(11),
               "resourcesReleasedAt": at(12), "clockSources": ["node-clock", "db-clock"],
-              "clockMaxErrorSeconds": "0", "clockObservedAt": at(12)}, cancel_targets[0], registered),
+              "clockMaxErrorSeconds": "0", "clockObservedAt": at(12)}, cancel_targets[0], registered, "pc1"),
         bind({"requestId": "cancel-2", "status": "completed", "actualStopAt": at(22),
               "resourcesReleasedAt": at(23), "clockSources": ["node-clock", "db-clock"],
-              "clockMaxErrorSeconds": "0", "clockObservedAt": at(23)}, cancel_targets[1], registered),
+              "clockMaxErrorSeconds": "0", "clockObservedAt": at(23)}, cancel_targets[1], registered, "pc2"),
     ]
     evidence = [
         bind({"eventId": "event-1", "status": "stored", "evidenceId": "evidence-1", "storedAt": at(31)},
-             evidence_targets[0], registered),
+             evidence_targets[0], registered, "pc3"),
         bind({"eventId": "event-2", "status": "stored", "evidenceId": "evidence-2", "storedAt": at(41)},
-             evidence_targets[1], registered),
+             evidence_targets[1], registered, "pc4"),
     ]
     traces = [
         bind({"traceId": "trace-1", "spanId": f"span-{index}", "segment": segment, "status": "complete",
               "startedAt": at(50 + index * 2), "endedAt": at(51 + index * 2)}, trace_target, registered)
         for index, segment in enumerate(trace_target["requiredSegments"])
     ]
-    occurrences = [
-        {"kind": kind, "target": deepcopy(target)}
-        for kind, targets in registered["targets"].items() for target in targets
-    ]
+    devices = [{
+        "deviceId": device_id, "dataClass": registered["dataClass"], "status": "observed",
+        "observedAt": at(60), "commit": registered["commit"], "tenantId": "tenant-a",
+        "route": "/v1/nodes", "window": deepcopy(registered["window"]),
+    } for device_id in registered["deviceIds"]]
     return {
         "schemaVersion": collector.OBSERVATIONS_SCHEMA,
         "registrationId": registered["registrationId"],
         "commit": registered["commit"], "dataClass": registered["dataClass"],
         "registeredAt": registered["registeredAt"], "window": deepcopy(registered["window"]),
         "arrivalDeadline": registered["arrivalDeadline"], "routes": deepcopy(registered["routes"]),
-        "tenantIds": deepcopy(registered["tenantIds"]),
+        "tenantIds": deepcopy(registered["tenantIds"]), "deviceIds": deepcopy(registered["deviceIds"]),
         "ingestedAt": at(650), "finalizedAt": at(651), "revision": 1, "revisionChain": [],
         "ledgers": {
-            "occurrence": ledger("occurrence", occurrences),
+            "occurrence": ledger("occurrence", occurrence_rows(registered)),
+            "device": ledger("device", devices),
             "cancellation": ledger("cancellation", cancellations),
             "evidence": ledger("evidence", evidence),
             "trace": ledger("trace", traces),
@@ -120,6 +135,9 @@ def operational_inputs() -> tuple[dict, dict]:
     registered = registration()
     observed = observations()
     registered["dataClass"] = observed["dataClass"] = "operational"
+    for value in observed["ledgers"].values():
+        for row in value["records"]:
+            row["dataClass"] = "operational"
     registered["operationalApproval"] = {
         "approvalId": "approval-fixture", "approvedAt": "2025-12-31T23:59:00Z",
     }
@@ -141,38 +159,43 @@ def test_complete_synthetic_measurement_cannot_be_an_operational_pass() -> None:
     assert cancellation["p95Seconds"] == "3"
     assert cancellation["maxObservedSeconds"] == "3"
     assert cancellation["nearestRank"] == 2 and cancellation["sampleCount"] == 2
-    assert cancellation["overTargetCount"] == 0 and cancellation["unconfirmedCount"] == 0
+    assert cancellation["overTenSecondOrUnconfirmedCount"] == 0 and cancellation["unconfirmedCount"] == 0
     assert result["metrics"]["evidence"]["recordedRate"] == 1
+    assert result["metrics"]["evidence"]["comparison"] == "integer-cross-multiplication"
+    assert result["metrics"]["evidence"]["recordedRatio"] == {"numerator": 2, "denominator": 2}
     assert result["metrics"]["trace"]["completeRunRate"] == 1
+    assert result["metrics"]["trace"]["comparison"] == "integer-cross-multiplication"
     assert result["measurement"]["loadTest"]["kind"] == "FIVE_NODE_LOAD_TEST"
     assert result["measurement"]["loadTest"]["nodeCount"] == 5
+    assert result["measurement"]["loadTest"]["observedDeviceCount"] == 5
     assert result["measurement"]["operationalWindow"] is None
 
 
-def test_operational_input_reports_arithmetic_but_never_operational_acceptance() -> None:
+def test_operational_input_reports_metrics_without_a_verdict() -> None:
     registered, observed = operational_inputs()
     registered["externalReference"] = "locally-created-reference"
     result = collector.collect(registered, observed)
-    assert result["status"] == "MEETS_TARGET"
+    assert result["status"] == "OPERATIONAL_OBSERVED_UNVERIFIED"
     assert result["dataClass"] == "operational"
-    assert result["resultScope"] == "UNVERIFIED_OPERATIONAL_INPUT"
+    assert result["resultScope"] == "OPERATIONAL_OBSERVATION_ONLY"
     assert result["operationalAcceptanceEligible"] is False
     assert result["sourceVerification"]["status"] == "UNVERIFIED"
     assert result["sourceVerification"]["preRegistrationPinned"] is False
+    assert all("status" not in metric and "meetsTarget" not in metric
+               for metric in result["metrics"].values())
     assert result["measurement"]["loadTest"] is None
     assert result["measurement"]["operationalWindow"]["sampleCounts"] == result["sampleCounts"]
+    assert result["measurement"]["operationalWindow"]["observedDeviceCount"] == 5
     assert result["measurement"]["operationalWindow"]["period"] == {
         "start": registered["window"]["start"], "end": registered["window"]["end"],
     }
 
 
-def test_operational_classification_mismatch_is_unmeasured_without_acceptance() -> None:
+def test_operational_classification_mismatch_is_rejected() -> None:
     registered = registration()
     registered["dataClass"] = "operational"
-    result = collector.collect(registered, observations())
-    assert result["status"] == "UNMEASURED"
-    assert result["operationalAcceptanceEligible"] is False
-    assert result["sourceVerification"]["status"] == "UNVERIFIED"
+    with pytest.raises(collector.InputError, match="observations scope differs: dataClass"):
+        collector.collect(registered, observations())
 
 
 def test_successful_only_denominator_is_rejected() -> None:
@@ -215,9 +238,11 @@ def test_cancel_timeout_uses_exact_acceptance_to_release_time() -> None:
     metric = collector.collect(registration(), observed)["metrics"]["cancellation"]
     assert metric["counts"] == {
         "denominator": 2, "completed": 2, "missing": 0, "failures": 0, "duplicates": 0,
-        "timeouts": 1, "emptySegments": 0, "clockSkew": 0,
+        "timeouts": 0, "emptySegments": 0, "clockSkew": 0,
     }
     assert metric["withinTarget"] == 1
+    assert metric["confirmedOverTenSecondCount"] == 1
+    assert metric["overTenSecondOrUnconfirmedCount"] == 1
     assert metric["maxObservedSeconds"] == "11"
     assert metric["meetsTarget"] is False
 
@@ -228,7 +253,8 @@ def test_submicrosecond_overrun_is_not_truncated_to_ten_seconds() -> None:
     record["resourcesReleasedAt"] = "2026-01-01T00:01:20.000000900Z"
     record["clockObservedAt"] = at(21)
     metric = collector.collect(registration(), observed)["metrics"]["cancellation"]
-    assert metric["counts"]["timeouts"] == 1
+    assert metric["counts"]["timeouts"] == 0
+    assert metric["confirmedOverTenSecondCount"] == 1
     assert metric["withinTarget"] == 1
     assert metric["maxObservedSeconds"] == "10.0000009"
     assert metric["meetsTarget"] is False
@@ -324,10 +350,7 @@ def test_evidence_anomalies_have_separate_counts() -> None:
         events.append({"eventId": f"event-{index}", "tenantId": "tenant-a", "route": "/v1/evidence",
                        "occurredAt": at(30 + index)})
     observed = observations()
-    observed["ledgers"]["occurrence"]["records"] = [
-        {"kind": kind, "target": deepcopy(target)}
-        for kind, targets in registered["targets"].items() for target in targets
-    ]
+    observed["ledgers"]["occurrence"]["records"] = occurrence_rows(registered)
     records = observed["ledgers"]["evidence"]["records"]
     del records[1]
     records.extend([
@@ -351,10 +374,7 @@ def test_trace_anomalies_and_empty_segments_have_separate_counts() -> None:
         "good", "missing", "failed", "timeout", "duplicate", "clock", "",
     ]
     observed = observations()
-    observed["ledgers"]["occurrence"]["records"] = [
-        {"kind": kind, "target": deepcopy(target)}
-        for kind, targets in registered["targets"].items() for target in targets
-    ]
+    observed["ledgers"]["occurrence"]["records"] = occurrence_rows(registered)
     target = registered["targets"]["traces"][0]
     raw = [
         {"segment": "good", "status": "complete", "startedAt": at(50), "endedAt": at(51)},
@@ -382,10 +402,7 @@ def test_only_empty_trace_requirements_are_unmeasured() -> None:
     registered = registration()
     registered["targets"]["traces"][0]["requiredSegments"] = []
     observed = observations()
-    observed["ledgers"]["occurrence"]["records"] = [
-        {"kind": kind, "target": deepcopy(target)}
-        for kind, targets in registered["targets"].items() for target in targets
-    ]
+    observed["ledgers"]["occurrence"]["records"] = occurrence_rows(registered)
     observed["ledgers"]["trace"]["records"] = []
     metric = collector.collect(registered, observed)["metrics"]["trace"]
     assert metric["status"] == "UNMEASURED"
@@ -416,7 +433,7 @@ def test_registration_is_prior_and_scope_closed(field: str, value, message: str)
         collector.collect(registered, observations())
 
 
-@pytest.mark.parametrize("field", ["commit", "dataClass", "window", "routes", "tenantIds"])
+@pytest.mark.parametrize("field", ["commit", "dataClass", "window", "routes", "tenantIds", "deviceIds"])
 def test_observation_header_must_match_registration(field: str) -> None:
     observed = observations()
     observed[field] = "b" * 40 if field == "commit" else (
@@ -428,13 +445,43 @@ def test_observation_header_must_match_registration(field: str) -> None:
 
 @pytest.mark.parametrize("field,value", [
     ("commit", "b" * 40), ("tenantId", "tenant-b"), ("route", "/v1/runs"),
-    ("window", {"start": at(0), "end": at(599)}),
+    ("window", {"start": at(0), "end": at(599)}), ("dataClass", "operational"),
+    ("deviceId", "unregistered-device"),
 ])
 def test_each_observation_row_is_scope_bound(field: str, value) -> None:
     observed = observations()
     observed["ledgers"]["evidence"]["records"][0][field] = value
     with pytest.raises(collector.InputError, match="observation record scope differs"):
         collector.collect(registration(), observed)
+
+
+def test_single_process_fixture_is_not_called_a_five_node_load_test() -> None:
+    registered = registration()
+    observed = observations()
+    registered["deviceIds"] = observed["deviceIds"] = []
+    for value in observed["ledgers"].values():
+        for row in value["records"]:
+            row.pop("deviceId", None)
+    observed["ledgers"]["device"]["records"] = []
+    result = collector.collect(registered, observed)
+    assert result["status"] == "UNMEASURED"
+    assert result["measurement"]["loadTest"]["kind"] == "SYNTHETIC_FIXTURE"
+    assert result["measurement"]["loadTest"]["observedDeviceCount"] == 0
+    assert result["measurement"]["loadTest"]["fiveNodeLoadTest"] is False
+    assert "nodeCount" not in result["measurement"]["loadTest"]
+
+
+def test_four_observed_devices_do_not_claim_a_five_node_load_test() -> None:
+    observed = observations()
+    observed["ledgers"]["device"]["records"] = [
+        row for row in observed["ledgers"]["device"]["records"] if row["deviceId"] != "pc5"
+    ]
+    result = collector.collect(registration(), observed)
+    assert result["status"] == "UNMEASURED"
+    assert result["measurement"]["loadTest"]["kind"] == "SYNTHETIC_LOAD_TEST"
+    assert result["measurement"]["loadTest"]["observedDeviceCount"] == 4
+    assert result["measurement"]["loadTest"]["fiveNodeLoadTest"] is False
+    assert "nodeCount" not in result["measurement"]["loadTest"]
 
 
 def test_window_end_is_excluded_so_adjacent_windows_do_not_double_count() -> None:
@@ -492,9 +539,9 @@ def test_cli_operational_result_never_claims_operational_acceptance(tmp_path) ->
     assert collector.main([
         "--registration", str(paths["registration"]), "--observations", str(paths["observations"]),
         "--output", str(paths["output"]),
-    ]) == 0
+    ]) == 4
     result = json.loads(paths["output"].read_text(encoding="utf-8"))
-    assert result["status"] == "MEETS_TARGET"
+    assert result["status"] == "OPERATIONAL_OBSERVED_UNVERIFIED"
     assert result["operationalAcceptanceEligible"] is False
     assert result["sourceVerification"]["status"] == "UNVERIFIED"
 
@@ -516,10 +563,7 @@ def cancellation_population(unconfirmed: int) -> dict:
         }, target, registered))
     registered["targets"]["cancellations"] = targets
     observed["ledgers"]["cancellation"]["records"] = records[:len(records) - unconfirmed]
-    observed["ledgers"]["occurrence"]["records"] = [
-        {"kind": kind, "target": deepcopy(target)}
-        for kind, values in registered["targets"].items() for target in values
-    ]
+    observed["ledgers"]["occurrence"]["records"] = occurrence_rows(registered)
     return collector.collect(registered, observed)["metrics"]["cancellation"]
 
 
@@ -530,7 +574,7 @@ def test_p95_nearest_rank_counts_one_unconfirmed_of_twenty_as_over_target_but_me
     assert metric["p95Seconds"] == "2"
     assert metric["maxObservedSeconds"] == "2"
     assert metric["maxIncludingUnconfirmed"] == "INFINITY"
-    assert metric["overTargetCount"] == 1
+    assert metric["overTenSecondOrUnconfirmedCount"] == 1
     assert metric["unconfirmedCount"] == 1
 
 
@@ -539,7 +583,7 @@ def test_p95_nearest_rank_two_unconfirmed_of_twenty_reach_the_p95_rank() -> None
     assert metric["status"] == "BELOW_TARGET"
     assert metric["sampleCount"] == 20 and metric["nearestRank"] == 19
     assert metric["p95Seconds"] == "INFINITY"
-    assert metric["overTargetCount"] == 2
+    assert metric["overTenSecondOrUnconfirmedCount"] == 2
     assert metric["unconfirmedCount"] == 2
 
 
@@ -561,10 +605,7 @@ def trace_run_population(incomplete_runs: int) -> dict:
                 }, target, registered))
     registered["targets"]["traces"] = targets
     observed["ledgers"]["trace"]["records"] = records
-    observed["ledgers"]["occurrence"]["records"] = [
-        {"kind": kind, "target": deepcopy(target)}
-        for kind, values in registered["targets"].items() for target in values
-    ]
+    observed["ledgers"]["occurrence"]["records"] = occurrence_rows(registered)
     return collector.collect(registered, observed)["metrics"]["trace"]
 
 
