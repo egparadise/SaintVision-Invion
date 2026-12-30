@@ -78,6 +78,11 @@ def run_migrations_online() -> None:
             from saintvision.db.migration_guard import assert_permission_groups
 
             assert_permission_groups(connection)
+            if os.environ.get("INV_MIGRATION_CHECK_ROLES") == "1":
+                sys.path.insert(0, str(ROOT / "tools"))
+                from check_migration_roles import require_ready_here
+
+                require_ready_here(connection.connection.driver_connection)
             context.run_migrations()
 
 
