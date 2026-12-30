@@ -5,6 +5,7 @@ from pathlib import Path
 import os
 import subprocess
 import sys
+import time
 from uuid import uuid4
 
 import psycopg
@@ -210,3 +211,32 @@ def test_real_pg_dump_in_single_slot_and_checkpoint_refusal(cluster, tmp_path):
         cluster.admin.execute("CHECKPOINT")
         with pytest.raises(guard.Refused, match="INTERVENING_WAL"):
             guard.handoff(reader, cluster.inventory, 1, cluster.key, checkpoint_seal, stream, lambda fd: pytest.fail())
+
+def test_observed_autovacuum_without_new_application_writes_refuses(cluster, backup):
+    # Queue real vacuum work in an auxiliary fixture relation before sealing.
+    # Release a read-only lock (no assigned XID) after sealing; only poll statistics.
+    name = "vacuum_" + uuid4().hex
+    relation = sql.Identifier(name)
+    admin = cluster.admin
+    assert admin.execute("SHOW autovacuum").fetchone() == ("on",)
+    admin.execute(sql.SQL("CREATE TABLE {} (n int) WITH (autovacuum_vacuum_threshold=0, "
+                          "autovacuum_vacuum_scale_factor=0)").format(relation))
+    try:
+        with psycopg.connect(os.environ["TRANSITION_FIXTURE_DSN"]) as blocker:
+            blocker.execute(sql.SQL("LOCK TABLE {} IN SHARE UPDATE EXCLUSIVE MODE").format(relation))
+            admin.execute(sql.SQL("INSERT INTO {} SELECT generate_series(1,10000)").format(relation))
+            admin.execute(sql.SQL("DELETE FROM {}").format(relation))
+            assert blocker.execute("SELECT pg_current_xact_id_if_assigned()").fetchone() == (None,)
+            admin.execute("SELECT pg_stat_force_next_flush()")
+            query = "SELECT autovacuum_count FROM pg_stat_user_tables WHERE relname=%s"
+            initial = admin.execute(query, (name,)).fetchone()[0]
+            evidence = checkpoint(cluster, backup)
+            blocker.rollback()
+        deadline = time.monotonic() + 190
+        while admin.execute(query, (name,)).fetchone()[0] <= initial:
+            assert time.monotonic() < deadline, "no autovacuum observed on the disposable table"
+            time.sleep(1)
+        with pytest.raises(guard.Refused, match="INTERVENING_WAL"):
+            verify(cluster, evidence, backup, lambda fd: pytest.fail("restore entered"))
+    finally:
+        admin.execute(sql.SQL("DROP TABLE {}").format(relation))

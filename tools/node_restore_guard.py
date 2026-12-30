@@ -14,6 +14,10 @@ The supervisor must abort on a lost reader, keep the ACL closed and take the
 server offline before releasing custody. Never change the gate during comparison.
 Never use this procedure to discard legitimate post-backup activity, including
 channel changes or heartbeats. A different recovery design is needed then.
+A checkpoint or autovacuum that advances the insertion LSN is sufficient to
+refuse, including vacuum in another database. A vacuum that emits no WAL does
+not itself change this marker. Only an unchanged fenced cluster interval with
+matching complete row/sequence evidence can pass; never subtract housekeeping WAL.
 
 Supply an independently reviewed exact relation-to-category inventory and a
 private 32-byte authentication key from outside the database/backup. Keep the
