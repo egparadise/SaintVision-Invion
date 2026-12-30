@@ -11431,8 +11431,8 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
     }
 
     // Exact count verification for var(--color-border-subtle)
-    expect(borderSubtleCount, 'var(--color-border-subtle) exact occurrence count in apps/web/src must be 492').toBe(492);
-    expect(borderSubtleFiles.size, 'var(--color-border-subtle) file count in apps/web/src must be 37').toBe(37);
+    expect(borderSubtleCount, 'var(--color-border-subtle) exact occurrence count in apps/web/src must be 478').toBe(478);
+    expect(borderSubtleFiles.size, 'var(--color-border-subtle) file count in apps/web/src must be 39').toBe(39);
 
     // Fail-closed check 3: Total files with color literals must not exceed baseline file count
     const baselineFileCount = Object.keys(COLOR_LITERAL_MULTISET_BASELINE).length;

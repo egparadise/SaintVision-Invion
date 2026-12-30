@@ -327,7 +327,7 @@ describe('운영 조작 2인 승인', () => {
     expect(text('quarantine-channel')).toContain('꺼진 기록이 없습니다');
     expect(at<HTMLSelectElement>('quarantine-mode')!.value).toBe('quarantine-before-revoke');
     expect(text('quarantine-sources')).toContain('inv.node_channels');
-    expect(text('containment-node-report')).toContain('확인할 수 없음');
+    expect(text('containment-node-report')).toContain('아직 상태를 보고한 적이 없음');
 
     routes[`GET /v1/nodes/${NODE}/control`] = { status: 200, body: nodeView({ channelDisabled: true }) };
     await fill('containment-node', '');

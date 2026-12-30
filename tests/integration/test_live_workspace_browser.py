@@ -32,7 +32,6 @@ def test_two_resume_attempts(first, tmp_path, monkeypatch, business_login, recor
     a.prepare_input["workload"]["command"] = [
         "/usr/local/bin/python3", "-B", "-c",
         "from pathlib import Path;raise SystemExit(0 if Path('src/ready').exists() else 7)"]
-    headers = a.headers
     with configured(a,tmp_path,monkeypatch,business_login,record_property):
         prepare(a)
         approve(a)
@@ -74,8 +73,18 @@ def test_two_resume_attempts(first, tmp_path, monkeypatch, business_login, recor
                 ref = a.prepared["workload"]["workspaceResume"]
                 assert ref["stepId"] != step and ref["checkpointAttempt"] == number
                 step = ref["stepId"]
-                a.headers = lambda actor="requester",key="default":headers(actor,f"{number}-{key}")
-                approve(a)
+                # Two other people find the resume request in their own list and approve it on screen.
+                approval_id = a.prepared["approval"]["approvalId"]
+                for person in ("alice","bob"):
+                    voter = page_for(person,approver=True)
+                    voter.get_by_test_id(f"approval-item-{approval_id}").click()
+                    confirm = voter.get_by_role("button",name="승인 확정",exact=True)
+                    expect(confirm).to_be_enabled()
+                    with voter.expect_response(lambda r:r.url.endswith(f"/approvals/{approval_id}/decision")) as voted:
+                        confirm.click()
+                    assert voted.value.status == 200
+                    assert voted.value.json()["status"] == ("pending" if person == "alice" else "approved")
+                    voter.close()
                 with page.expect_response(lambda r:r.url.endswith("/resume/enqueue")) as queued:
                     page.get_by_test_id("resume-enqueue").click()
                 assert queued.value.status == 202

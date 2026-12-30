@@ -37,7 +37,7 @@ def browser_server(a, *, recover=False):
             assert server.started
             with sync_playwright() as pw:
                 browser = pw.chromium.launch()
-                def open_page(actor="requester", existing=None):
+                def open_page(actor="requester", existing=None, approver=False):
                     page = existing or browser.new_page()
                     page.set_default_timeout(12000)
                     if existing is None:
@@ -48,7 +48,8 @@ def browser_server(a, *, recover=False):
                     page.goto(origin+"/ui/workspace.html")
                     page.evaluate("input => window.openLiveWorkspace(input)", dict(
                         token=a.jwt.token(actor),projectId=a.e.project,runId=a.run["runId"],
-                        workspaceId=a.workspace_id,editor=not recover))
+                        workspaceId=a.workspace_id,editor=not recover,
+                        approver=a.jwt.subject(actor) if approver else None))
                     return page
                 try:
                     yield open_page
