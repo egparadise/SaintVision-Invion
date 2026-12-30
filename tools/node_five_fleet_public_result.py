@@ -110,10 +110,13 @@ def failure_location(raw, work, product):
               if name in worker_names]
     observer = re.findall(r"(?m)^worker-observer (docker|arguments|floor|response|unknown)$", text)
     denial = re.findall(
-        r"(?m)^renewal-refused (hold|begin_restart|require_idle_node|_advance|_scope|publish|observe-floor|replacement-boot) "
+        r"(?m)^renewal-refused (hold|begin_restart|require_idle_node|_advance|_scope|publish|observe-floor|replacement-boot|clear) "
         r"(DomainError|ValueError|RuntimeError|InsufficientPrivilege|CheckViolation|UndefinedTable|"
         r"UndefinedColumn|UndefinedFunction|RaiseException|LockNotAvailable|DeadlockDetected|UnknownFailure) "
         r"(LEASE-0003|RES-0004|NODE-0062|42501|23514|42P01|42703|42883|40P01|55P03|P0001|"
+        r"AUTH-0060|AUTH-0062|AUTH-0063|GRAPH-0003|IDEM-0001|VAL-0003|P0002|P0003|"
+        r"owner-policy|restore-required|unexpected-channel|replacement-readiness|replacement-roster|"
+        r"membership-changed|survivor-readiness|restore-consumption|overlap-unsettled|"
         r"not-running|docker|arguments|floor|response|unknown)$", text)
     safe = dict(zip(("stage", "exception", "code"), denial[-1])) if denial else None
     return {"renewalRefusal": safe, "observerRefusal": observer[-1] if observer else None, "command": command, "frames": frames[-6:], "issuerFrames": issuer[-12:], "workerFrames": worker[-12:], "admissionRefusal": admission_code,
