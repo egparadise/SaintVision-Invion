@@ -351,6 +351,11 @@ jobs:
               # skipif reason, not by counting decorators (31 collected, 7 always run).
               'PowerShell and csc.exe shim require Windows': 13,
               'PowerShell parser requires Windows': 2,
+              # Intranet HTTPS CA CRLs (27f8d466): real Schannel handshakes (8 revocation
+              # scenarios, 3 name constraints) and one Windows file-sharing case. Same
+              # declaration as Backend Build; the OpenSSL cases run here.
+              'needs Windows Schannel': 11,
+              'Windows file sharing rules': 1,
               'PowerShell required': 9,
               'Actual Windows PowerShell launcher': 10,
               'Explicit browser smoke integration lane required (INV_BROWSER_SMOKE_INTEGRATION=1)': 1,
