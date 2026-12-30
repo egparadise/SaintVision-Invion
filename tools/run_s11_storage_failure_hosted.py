@@ -393,6 +393,38 @@ def _presence(control, key):
     return int(status == 200)
 
 
+def _temporary_residue(control, *expected):
+    """Independent pre-cleanup inventory of the disposable bucket, including open MPUs."""
+    if control.config.bucket != "saintvision-objects" or control.config.endpoint != "http://127.0.0.1:9000":
+        raise RuntimeError("inventory requires the disposable S11 service")
+    name = "saintvision-s11-storage-minio"
+    owner = os.environ["GITHUB_RUN_ID"] + "-" + os.environ["GITHUB_RUN_ATTEMPT"]
+    label = subprocess.run(
+        ["docker", "inspect", "--format", '{{index .Config.Labels "ai.saintvision.s11-storage-minio"}}', name],
+        check=True, capture_output=True, text=True, timeout=5,
+    ).stdout.strip()
+    if label != owner:
+        raise RuntimeError("wrong disposable inventory service")
+
+    def inventory(*options):
+        result = subprocess.run(
+            ["docker", "exec", name, "sh", "-ec",
+             'export MC_HOST_local="http://$MINIO_ROOT_USER:$MINIO_ROOT_PASSWORD@127.0.0.1:9000"; '
+             'exec mc --json ls --recursive "$@" local/saintvision-objects', "sh", *options],
+            check=True, capture_output=True, text=True, timeout=10,
+        )
+        rows = [json.loads(line) for line in result.stdout.splitlines()]
+        if any(row["status"] != "success" or not row["key"] for row in rows):
+            raise RuntimeError("incomplete bucket inventory")
+        return [row["key"] for row in rows]
+
+    known = {key for key in expected if _presence(control, key)}
+    listed = inventory()
+    if not known.issubset(listed):
+        raise RuntimeError("bucket inventory disagrees with HEAD")
+    return len(listed) - len(known) + len(inventory("--incomplete"))
+
+
 def _delete_control(client: S3Client, key: str) -> int:
     response = client.delete(key)
     if response.status not in {200, 202, 204, 404}:
@@ -490,6 +522,7 @@ def _s3_corruption_case(identity: str, env) -> dict[str, Any]:
         partial_residue = (
             0 if ready_after else _presence(control, part_locator)
         )
+        temporary = _temporary_residue(control, locator, part_locator)
     finally:
         residue = _delete_control(control, locator) + (_delete_control(control, part_locator) if part_locator else 1)
     after = _count_storage_rows(env)
@@ -502,7 +535,7 @@ def _s3_corruption_case(identity: str, env) -> dict[str, Any]:
         quotaOvershootBytes=max(0, int(used) - int(quota)),
         committedObjectLossCount=max(0, ready_before - ready_after),
         partialResidueCount=partial_residue,
-        tempResidueCount=None,
+        tempResidueCount=temporary,
         cleanupResidueCount=residue,
         providerPutCount=counting.put_count + int("transport" in locals()),
     )

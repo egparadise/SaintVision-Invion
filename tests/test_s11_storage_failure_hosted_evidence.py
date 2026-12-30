@@ -337,6 +337,25 @@ def test_fault_transport_preserves_real_reads_and_injects_only_one_put(monkeypat
     assert transport.request("GET", "safe", {}, b"").body == b"read"
 
 
+@pytest.mark.parametrize("extra,open_uploads", [(0, 0), (1, 0), (0, 1)])
+def test_live_inventory_counts_unexpected_keys_and_incomplete_uploads(monkeypatch, extra, open_uploads):
+    from types import SimpleNamespace
+    monkeypatch.setenv("GITHUB_RUN_ID", "1")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2")
+    client = SimpleNamespace(
+        config=SimpleNamespace(bucket="saintvision-objects", endpoint="http://127.0.0.1:9000"),
+        head=lambda key: SimpleNamespace(status=200),
+    )
+    def run(args, **kwargs):
+        if args[1] == "inspect":
+            return SimpleNamespace(stdout="1-2")
+        keys = ["open"] * open_uploads if "--incomplete" in args else ["retained"] + ["tmp"] * extra
+        return SimpleNamespace(stdout="\n".join(
+            producer.json.dumps({"status": "success", "key": key}) for key in keys))
+    monkeypatch.setattr(producer.subprocess, "run", run)
+    assert producer._temporary_residue(client, "retained") == extra + open_uploads
+
+
 def test_budget_upsert_uses_the_actual_composite_primary_key():
     class Connection:
         call = None
