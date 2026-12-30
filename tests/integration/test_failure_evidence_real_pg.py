@@ -142,8 +142,8 @@ def control(a, name):
         elif name == "node-drain":
             conn.execute("UPDATE inv.nodes SET status='draining' WHERE tenant_id=%s", (a.e.tenant,))
         else:
-            conn.execute("UPDATE inv.resource_leases SET expires_at=clock_timestamp()-interval '1 second' "
-                         "WHERE tenant_id=%s", (a.e.tenant,))
+            conn.execute("UPDATE inv.resource_leases SET granted_at=clock_timestamp()-interval '2 minutes',"
+                         "expires_at=clock_timestamp()-interval '1 minute' WHERE tenant_id=%s", (a.e.tenant,))
 
 
 def slo_decision(a):
