@@ -8,7 +8,7 @@ MANAGERS = {"Heap", "Heap2", "Btree", "Standby", "Transaction", "XLOG", "Sequenc
 RECORDS = {"LOCK", "LOCK_UPDATED", "COMMIT", "ABORT", "INSERT", "UPDATE", "HOT_UPDATE", "DELETE",
            "MULTI_INSERT", "PRUNE", "VACUUM", "VISIBLE", "FREEZE_PAGE", "RUNNING_XACTS", "FPI",
            "FPI_FOR_HINT", "CHECKPOINT_ONLINE", "CHECKPOINT_SHUTDOWN", "LOG", "Other"}
-WAL_LINE = re.compile(r"first-record wal (baseline|seal|insert) (" + "|".join(sorted(MANAGERS))
+WAL_LINE = re.compile(r"first-record wal (baseline|seal|insert|scan) (" + "|".join(sorted(MANAGERS))
                       + ") (" + "|".join(sorted(RECORDS)) + r") count=[0-9]{1,18}")
 POSITION = r"[0-9A-F]{1,8}/[0-9A-F]{1,8}"
 

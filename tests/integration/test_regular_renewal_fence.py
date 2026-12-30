@@ -283,3 +283,57 @@ def test_existing_drain_is_preserved(env):
             ]
             == "draining"
         )
+
+
+def test_channel_provision_serializes_with_stop_observation(env):
+    """The stop issuer holds the Node. A concurrent CAS must not hold its channel."""
+    from inv.containment import require_idle_node
+    from tools import lan_pilot
+
+    e = env
+    renewal, (_, cert, _) = scope(e)
+    der = x509.load_pem_x509_certificate(cert).public_bytes(serialization.Encoding.DER)
+    state = {"tenantId": e.tenant, "epoch": e.epoch}
+    node = {"nodeId": e.node}
+
+    with psycopg.connect(e.owner) as writer, ThreadPoolExecutor(max_workers=1) as pool:
+        writer.execute("SET LOCAL deadlock_timeout = '1s'")
+        writer.execute("SET LOCAL lock_timeout = '5s'")
+        writer.execute("SELECT set_config('inv.tenant_id', %s, true)", (e.tenant,))
+
+        def provision():
+            try:
+                return stage()
+            except BaseException:
+                writer.rollback()
+                raise
+
+        def stage():
+            row = lan_pilot._provision_row(writer, state, node)
+            return provision_channel(
+                writer, renewal.node, epoch=e.epoch, endpoint=row[4],
+                certificate_der=der, expected_version=row[0],
+            )
+
+        with e.db.transaction(e.tenant) as stop:
+            # For this diagnostic only, let the server detect a cycle before
+            # the runtime's shorter lock budget masks it as ordinary contention.
+            stop.execute("SET LOCAL lock_timeout = '4s'")
+            stop.execute("SET LOCAL statement_timeout = '6s'")
+            require_idle_node(stop, e.node, statuses=("online", "draining"))
+            pending = pool.submit(provision)
+            deadline = time.monotonic() + 5
+            while not stop.execute(
+                "SELECT pg_backend_pid()=ANY(pg_blocking_pids(%s)) AS blocked",
+                (writer.info.backend_pid,),
+            ).fetchone()["blocked"]:
+                if pending.done():
+                    pytest.fail(f"provision did not wait for the node: {pending.result()}")
+                assert time.monotonic() < deadline
+                time.sleep(0.01)
+            channel = stop.execute(
+                "SELECT version FROM inv.node_channels WHERE node_id=%s AND enabled FOR SHARE",
+                (e.node,),
+            ).fetchone()
+            assert channel["version"] == 1
+        assert pending.result(timeout=6) == 2
