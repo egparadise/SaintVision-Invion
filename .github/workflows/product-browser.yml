@@ -6,7 +6,6 @@ on:
   push:
     branches:
       - agent/claude/final-release
-      - agent/claude/final-ui
   pull_request:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
