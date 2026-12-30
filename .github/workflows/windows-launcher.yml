@@ -1,0 +1,86 @@
+name: Windows Launcher
+# Only a dispatch that passes `correlation_id` changes this; the value is used for the run's
+# display name only, so a tool can recognise the run it dispatched.
+run-name: ${{ inputs.correlation_id || github.workflow }}
+# On the Linux Core and Backend runs the Windows-only cases of these two files are declared
+# skips (34 of their 41 cases; the other 7 run there too). This is where all 41 execute, and
+# a skip fails the job: the launcher guards that a skip would hide are the point of the run.
+on:
+  workflow_dispatch:
+    inputs:
+      correlation_id:
+        description: 'Opaque id for a tool to bind this exact run; leave empty for a normal manual run'
+        required: false
+        default: ''
+  # Not on the integration push, for the same reason as windows-crl.yml: a path-filtered run
+  # is often absent there, and tools/post_landing_verify.py requires every run that push starts.
+  push:
+    branches:
+      - 'agent/**'
+    paths: &paths
+      - .github/workflows/windows-launcher.yml
+      - deploy/lan/*.ps1
+      - deploy/studio/*.ps1
+      - tools/lan_pilot.py
+      - tests/core/test_launcher_failure_boundaries.py
+      - tests/core/test_storage_windows_launcher.py
+  pull_request:
+    paths: *paths
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/integration/all-agents-unified' }}
+permissions:
+  contents: read
+jobs:
+  windows-launcher:
+    name: windows-launcher
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+          cache-dependency-path: apps/web/package-lock.json
+      # The launcher refuses to start without the checkout's web entry point (vite).
+      - name: Install the web dependencies the launcher starts
+        working-directory: apps/web
+        run: npm ci
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-test.txt
+      # The launcher takes its interpreter from the repository's .venv, not from PATH.
+      - name: Create the repository interpreter the launcher starts
+        run: |
+          python -m venv .venv
+          .venv\Scripts\python.exe -m pip install -r requirements-backend.txt
+      - name: Run the Windows launcher tests
+        # The files use no shared fixture, so the database conftest is left out.
+        run: python -m pytest -v --noconftest --strict-markers -rs --junitxml=windows-launcher.xml tests/core/test_launcher_failure_boundaries.py tests/core/test_storage_windows_launcher.py
+      - name: Require all 41 cases to execute, none skipped
+        if: '!cancelled()'
+        shell: python
+        run: |
+          import xml.etree.ElementTree as ET
+
+          cases = ET.parse("windows-launcher.xml").getroot().findall(".//testcase")
+          skipped = [c.get("name") for c in cases if c.find("skipped") is not None]
+          failed = [c.get("name") for c in cases if c.find("failure") is not None or c.find("error") is not None]
+          # Update the count with the files; a smaller collection must not pass as complete.
+          assert len(cases) == 41, f"expected 41 launcher cases, collected {len(cases)}"
+          assert not skipped, f"launcher cases skipped: {skipped}"
+          assert not failed, f"launcher cases failed: {failed}"
+          print(f"{len(cases)} launcher cases executed: 0 skipped, 0 failed")
+      - name: Publish the launcher test result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-launcher-${{ github.sha }}
+          path: windows-launcher.xml
+          if-no-files-found: error
