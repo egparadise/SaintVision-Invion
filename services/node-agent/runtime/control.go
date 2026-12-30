@@ -195,7 +195,7 @@ func supervisorStage(raw []byte) string {
 		"start_clock", "claim_time", "issued_time", "claim_order", "claim_window", "future", "claim_expired",
 		"first_stale", "first_terminal", "first_rejected", "watch_clock", "control_clock", "finish_clock",
 		"exit_pid", "exit_kill", "input", "manifest", "seed", "terminal_spec", "terminal_open", "child_start",
-		"terminal_failed", "child_kill", "child_reap", "terminal_finish", "capture", "workspace_output",
+		"terminal_failed", "child_kill", "child_reap", "child_scan", "child_busy", "terminal_finish", "capture", "workspace_output",
 		"output", "child_wait", "workload":
 		return stage
 	}
