@@ -13,7 +13,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: pip install pytest pyyaml cryptography
+      - run: pip install -r requirements-backend.txt
       - run: python -m pytest -q --tb=short tests/test_role_release_tools.py tests/core/test_part_writer_authority.py tests/core/test_vf_deployment.py tests/core/test_deployment_credentials.py
       - name: Verify offline image selection and rollback on disposable volumes
         run: bash tests/pc3_image_smoke.sh
