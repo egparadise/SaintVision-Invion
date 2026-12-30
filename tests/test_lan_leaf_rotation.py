@@ -492,6 +492,14 @@ class _Connection:
         return False
 
     def execute(self, query, _params=None):
+        if "FROM inv.control_epoch" in query:
+            assert query.endswith("FOR SHARE")
+            self.epoch_locked = True
+            return _Result((EPOCH,))
+        if "FROM inv.nodes" in query:
+            assert self.epoch_locked and query.endswith("FOR UPDATE")
+            self.epoch_locked = False
+            return _Result((EPOCH,))
         if "FROM inv.node_channels" in query:
             return _Result(self.row)
         return _Result()
@@ -744,6 +752,14 @@ class _BatchConnection:
         return False
 
     def execute(self, query, params=None):
+        if "FROM inv.control_epoch" in query:
+            assert query.endswith("FOR SHARE")
+            self.epoch_locked = True
+            return _Result((EPOCH,))
+        if "FROM inv.nodes" in query:
+            assert self.epoch_locked and query.endswith("FOR UPDATE")
+            self.epoch_locked = False
+            return _Result((EPOCH,))
         if "FROM inv.node_channels" in query:
             return _Result(self.rows[params[1]])
         return _Result()

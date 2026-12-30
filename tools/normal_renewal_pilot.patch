@@ -1,5 +1,5 @@
 diff --git a/lan_pilot.py b/lan_pilot.py
-index d8de953..9fb372c 100644
+index d8de953..801df9e 100644
 --- a/lan_pilot.py
 +++ b/lan_pilot.py
 @@ -146,8 +146,59 @@ def atomic_write(path, data):
@@ -62,7 +62,30 @@ index d8de953..9fb372c 100644
      try:
          descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
      except FileExistsError:
-@@ -1818,6 +1869,156 @@ def _current_finalized_batch(path, state, batch, bundles, conn):
+@@ -1534,4 +1585,20 @@
+     return manifest_raw, manifest, files
++
++
++def _provision_row(conn, state, node):
++    # Same lock order as provision_channel, also on replay before its CAS.
++    epoch = conn.execute(
++        "SELECT epoch FROM inv.control_epoch WHERE singleton FOR SHARE"
++    ).fetchone()
++    if not epoch or str(epoch[0]) != str(state["epoch"]):
++        raise ValueError("Operator epoch differs")
++    target = conn.execute(
++        "SELECT recovery_epoch FROM inv.nodes WHERE tenant_id=%s AND node_id=%s FOR UPDATE",
++        (state["tenantId"], node["nodeId"]),
++    ).fetchone()
++    if not target or str(target[0]) != str(state["epoch"]):
++        raise ValueError("Node epoch differs")
++    return _channel_row(conn, state, node, lock=True)
+-
+-
++
++
+ def _channel_row(conn, state, node, *, lock=False):
+@@ -1818,6 +1885,156 @@ def _current_finalized_batch(path, state, batch, bundles, conn):
  
  
  def _verify_batch_archive(path, state, journal, batch_raw, batch, bundles, conn):
@@ -219,7 +242,7 @@ index d8de953..9fb372c 100644
      archive_path = _batch_archive_path(path, batch)
      archive_raw = worker_rotation._history_bytes(archive_path, limit=1024 * 1024)
      temporary = archive_path.with_name(archive_path.name + ".next")
-@@ -1859,7 +2060,8 @@ def _verify_batch_archive(path, state, journal, batch_raw, batch, bundles, conn)
+@@ -1859,7 +2076,8 @@ def _verify_batch_archive(path, state, journal, batch_raw, batch, bundles, conn)
          terminal, manifest_raw=batch_raw, manifest=batch, bundle=Path(terminal["bundlePath"])
      )
      for node_id, (raw, _proposal, files) in bundles.items():
@@ -229,7 +252,7 @@ index d8de953..9fb372c 100644
              json.loads(archive["nodeFinalizations"][node_id]), raw, files
          )
      body = {key: value for key, value in archive.items() if key != "controlSignature"}
-@@ -1869,10 +2071,9 @@ def _verify_batch_archive(path, state, journal, batch_raw, batch, bundles, conn)
+@@ -1869,10 +2087,9 @@ def _verify_batch_archive(path, state, journal, batch_raw, batch, bundles, conn)
      x509.load_pem_x509_certificate(
          next(iter(bundles.values()))[2]["control-cert.pem"]
      ).public_key().verify(bytes.fromhex(signature), _canonical_json(body))
@@ -241,7 +264,7 @@ index d8de953..9fb372c 100644
  def _finalized_predecessor(path, state, journal, *, candidate=None):
      if journal.get("phase") != "finalized":
          raise ValueError("Another leaf rotation batch owns the pilot state")
-@@ -1980,14 +2181,26 @@ def retire_leaf_rotation_batch(args):
+@@ -1980,14 +2197,26 @@ def retire_leaf_rotation_batch(args):
              node_id = value.get("nodeId")
              if node_id not in bundles or node_id in finalizations:
                  raise ValueError("Each finalized Node proof must be supplied exactly once")
@@ -273,7 +296,7 @@ index d8de953..9fb372c 100644
              if journal["phase"] == "finalized":
                  archive_raw = _verify_batch_archive(
                      path, state, journal, batch_raw, batch, bundles, conn
-@@ -2008,6 +2221,9 @@ def retire_leaf_rotation_batch(args):
+@@ -2008,6 +2237,9 @@ def retire_leaf_rotation_batch(args):
                      "batchManifest": batch_raw.decode("utf-8"),
                      "nodeFinalizations": finalizations,
                  }
@@ -283,7 +306,7 @@ index d8de953..9fb372c 100644
                  archive_raw = _canonical_json(
                      {**body, "controlSignature": control_key.sign(_canonical_json(body)).hex()}
                  )
-@@ -2016,6 +2232,8 @@ def retire_leaf_rotation_batch(args):
+@@ -2016,6 +2248,8 @@ def retire_leaf_rotation_batch(args):
                  )
                  getattr(args, "_kill", lambda _point: None)("after-retirement-archive")
                  atomic_write(_batch_journal_path(path), terminal_raw)
@@ -292,7 +315,7 @@ index d8de953..9fb372c 100644
      print(
          json.dumps(
              {
-@@ -2994,12 +3212,274 @@ def prepare_fully_expired_leaf_rotation_recovery_batch(args):
+@@ -2994,12 +3228,274 @@ def prepare_fully_expired_leaf_rotation_recovery_batch(args):
      )
  
  
@@ -567,7 +590,7 @@ index d8de953..9fb372c 100644
      csrs = {}
      for csr_path in args.csr:
          raw = csr_path.read_bytes()
-@@ -3011,6 +3491,7 @@ def prepare_leaf_rotation_batch(args):
+@@ -3011,6 +3507,7 @@ def prepare_leaf_rotation_batch(args):
          raise ValueError("The rotation batch must include every active Node")
      output = args.output.resolve()
      with exclusive_file(path / "leaf-rotation.lock"):
@@ -575,7 +598,17 @@ index d8de953..9fb372c 100644
          # Every selected member must prove its actual floor matches CP-recorded
          # exact bytes BEFORE any child bundle/publication/journal/CAS mutation.
          observation_dir = getattr(args, "peer_floor_observations", None)
-@@ -4181,6 +4662,30 @@ def main():
+@@ -3566,3 +4063,3 @@
+             conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (state["tenantId"],))
+-            row = _channel_row(conn, state, node, lock=True)
++            row = _provision_row(conn, state, node)
+             version, certificate_sha256, _not_after, enabled, endpoint = row
+@@ -3726,3 +4223,3 @@
+             conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (state["tenantId"],))
+-            row = _channel_row(conn, state, node, lock=True)
++            row = _provision_row(conn, state, node)
+             version, certificate_sha256, _not_after, enabled, endpoint = row
+@@ -4181,6 +4678,30 @@ def main():
          default=DEFAULT_ROTATION_OVERLAP_SECONDS,
      )
      p.add_argument("--leaf-valid-seconds", type=int, choices=range(60, 518401), default=518400)
@@ -606,7 +639,7 @@ index d8de953..9fb372c 100644
      p = commands.add_parser(
          "prepare-leaf-rotation-recovery-batch",
          help="Supersede one expired partial batch with a fresh exact all-Node batch",
-@@ -4241,6 +4746,7 @@ def main():
+@@ -4241,6 +4762,7 @@ def main():
      )
      p.add_argument("--bundle", type=Path, required=True)
      p.add_argument("--finalized-receipt", type=Path, action="append", required=True)
