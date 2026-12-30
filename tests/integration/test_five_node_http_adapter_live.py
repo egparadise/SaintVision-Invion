@@ -24,7 +24,7 @@ from tools.collect_release_slo_denominators import collect
 from tools.five_node_http_adapter import ApprovedHttpAdapter, validate_gateway_record
 from test_approvals import approval, challenge, decide, dispatch, request  # noqa: F401
 from test_control_api import api  # noqa: F401
-from test_tool_admission import gateway  # noqa: F401
+from test_tool_admission import claim, gateway  # noqa: F401
 
 pytestmark = pytest.mark.postgres
 SOURCE = "32bacee7f6ea4f4d303ae5350f6a569c1ec196b0"
@@ -107,6 +107,9 @@ def test_one_synthetic_run_reaches_gateway_cancel_evidence_trace_and_collector_i
             key="github-resources", ttl_seconds=60,
         )
         a.proofs = {row["leaseId"]: row["fencingToken"] for row in a.leases}
+        a.claim = claim(a)
+        assert a.claim.may_start
+        a.run = a.e.runs.get(a.e.tenant, a.run["runId"])
         with a.e.db.transaction(a.e.tenant) as conn:
             locked = lock_run(conn, a.run["runId"], a.e.project)
             a.run = RunStore(a.e.db)._transition(conn, a.e.tenant, locked, "running", a.run["version"])
@@ -201,9 +204,10 @@ def test_one_synthetic_run_reaches_gateway_cancel_evidence_trace_and_collector_i
         registration = {
             "schemaVersion": "release-slo-registration:2", "registrationId": "github-one-synthetic-run",
             "commit": SOURCE, "dataClass": "synthetic", "denominatorSelection": "all-eligible",
+            "judgedMetrics": ["cancellation", "evidence", "trace"],
             "registeredAt": iso(start), "window": window, "arrivalDeadline": iso(deadline),
             "routes": [scope["route"]], "tenantIds": [a.e.tenant], "deviceIds": [a.e.node],
-            "loadDeviceIds": [a.e.node], "excludedDeviceIds": [],
+            "loadDeviceIds": [a.e.node], "excludedDeviceIds": [], "excludedDeviceReasons": {},
             "source": {"sourceId": "registration", "collectorId": "registration", "sourceFile": "registration.json"},
             "priorWindows": {"requestIds": [], "eventIds": [], "traceIds": [], "evidenceIds": []},
             "targets": targets,
@@ -231,9 +235,11 @@ def test_one_synthetic_run_reaches_gateway_cancel_evidence_trace_and_collector_i
         observations = {
             "schemaVersion": "release-slo-observations:2", "registrationId": registration["registrationId"],
             "commit": SOURCE, "dataClass": "synthetic", "registeredAt": registration["registeredAt"],
+            "judgedMetrics": registration["judgedMetrics"],
             "window": window, "arrivalDeadline": registration["arrivalDeadline"], "routes": registration["routes"],
             "tenantIds": registration["tenantIds"], "deviceIds": registration["deviceIds"],
             "loadDeviceIds": registration["loadDeviceIds"], "excludedDeviceIds": [],
+            "excludedDeviceReasons": {},
             "ingestedAt": iso(end), "finalizedAt": iso(end), "revision": 1, "revisionChain": [],
             "ledgers": ledgers,
         }
