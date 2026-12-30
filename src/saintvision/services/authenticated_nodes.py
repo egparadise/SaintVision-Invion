@@ -48,6 +48,10 @@ def capacity(session, tenant, node_ids, project):
             excluded[node] = result["reason"]
             continue
         measurement = result.get("measurement")
+        if measurement and (measurement["busy"] > measurement["cpu"] or
+                            measurement["free"] > measurement["ram"]):
+            excluded[node] = "invalid-measurement"
+            continue
         entry = NodeSpare(node, node, measured=bool(measurement))
         for amounts in (entry.used, entry.offered, entry.spare):
             amounts.update(dict.fromkeys(KINDS, 0))
@@ -63,7 +67,7 @@ def capacity(session, tenant, node_ids, project):
             entry.used[key] = used + reserved
             available = measurement[key] - used
             spare = sum(max(0, min(r["offered"], available) - r["reserved"]) for r in rows)
-            entry.spare[key] = max(0, min(spare, available - reserved))
+            entry.spare[key] = max(0, min(spare, available - reserved, offered - reserved))
     return output, excluded
 
 

@@ -35,6 +35,8 @@ def fixture(name: str) -> dict:
 
 
 class ContractSession:
+    info = {}
+
     def begin_nested(self):
         return nullcontext()
 
@@ -221,6 +223,8 @@ def test_zero_requirement_preview_has_finite_stable_headroom(monkeypatch):
             return ["nod_contract_worker"]
 
     class Session:
+        info = {}
+
         def scalars(self, _query):
             return Rows()
 
@@ -238,7 +242,8 @@ def test_zero_requirement_preview_has_finite_stable_headroom(monkeypatch):
 
 def test_pool_mutation_routes_serialize_the_shared_contracts(monkeypatch):
     created = fixture("pool-created-response.json")
-    monkeypatch.setattr(pools.project_service, "require_project_access", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(pools.settings_service, "lock_project", lambda *_a: None)
+    monkeypatch.setattr(pools.project_service, "require_project_access", lambda *_args, **_kwargs: {"canRequest": True})
     monkeypatch.setattr(
         pools.pool_service,
         "create_pool",

@@ -222,6 +222,7 @@ def test_only_registered_unique_constraints_become_public_409(constraint, messag
 
 
 def test_create_pool_translates_only_its_registered_name_conflict(monkeypatch):
+    monkeypatch.setattr(pools.settings_service, "lock_project", lambda *_a: None)
     monkeypatch.setattr(
         pools.project_service,
         "require_project_access",
