@@ -40,7 +40,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install ./services/control-plane pytest
+      - run: python -m pip install -e . ./services/control-plane pytest
       - run: python -m pytest -q tests/test_node_five_fleet_harness.py
   disposable-fleet:
     if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.run_fleet)
@@ -65,7 +65,7 @@ jobs:
       - run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/previous-inv-node" ./cmd/inv-node
         working-directory: previous-node/services/node-agent
       - name: Create the root-owned protected harness parent
-        run: sudo install -d -o root -g root -m 0755 "/opt/sv-five-fleet-${GITHUB_RUN_ID}"
+        run: sudo install -d -o root -g root -m 0755 "/var/lib/sv-five-fleet-${GITHUB_RUN_ID}"
       - name: Require commands for full stages
         if: github.event_name == 'workflow_dispatch' && inputs.bootstrap_only == false
         env:
@@ -78,7 +78,7 @@ jobs:
         run: |
           PYTHON_BIN=$(command -v python)
           args=(
-            --work "/opt/sv-five-fleet-${GITHUB_RUN_ID}/work"
+            --work "/var/lib/sv-five-fleet-${GITHUB_RUN_ID}/work"
             --output "$RUNNER_TEMP/five-fleet-result.json"
             --old-node-binary "$RUNNER_TEMP/previous-inv-node"
             --node-binary "$RUNNER_TEMP/inv-node"
@@ -95,8 +95,8 @@ jobs:
           name: node-five-fleet-result-${{ github.run_id }}
           path: |
             ${{ runner.temp }}/five-fleet-result.json
-            /opt/sv-five-fleet-${{ github.run_id }}/work/commands/
-            /opt/sv-five-fleet-${{ github.run_id }}/work/cpu/
-            /opt/sv-five-fleet-${{ github.run_id }}/work/identities.json
+            /var/lib/sv-five-fleet-${{ github.run_id }}/work/commands/
+            /var/lib/sv-five-fleet-${{ github.run_id }}/work/cpu/
+            /var/lib/sv-five-fleet-${{ github.run_id }}/work/identities.json
           if-no-files-found: error
           retention-days: 14

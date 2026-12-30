@@ -168,7 +168,7 @@ def test_workflow_builds_old_and_current_binaries_and_keeps_full_run_manual() ->
     assert "1efea494f026e932360c35ae811b6423d874a2e7" in workflow
     assert "workflow_dispatch" in workflow
     assert "bootstrap_only" in workflow
-    assert "/opt/sv-five-fleet-" in workflow
+    assert "/var/lib/sv-five-fleet-" in workflow
     assert "sudo --preserve-env=PATH" in workflow
     assert "node_five_fleet_harness.py" in workflow
     assert "tests/test_node_five_fleet_harness.py" in workflow
