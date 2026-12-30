@@ -1,0 +1,226 @@
+"""Read-only, conservative pre-restore interlock for an exclusively fenced PostgreSQL primary.
+
+The supervisor opens a dedicated autocommit reader first. From a maintenance DB
+it disables connections to the target, drains every other target backend and
+retains exclusive administrative custody until offline/side-by-side restore.
+Keep that fence and reader across begin -> backup -> seal -> handoff. Reopening
+and closing the database writes WAL and can require a new backup. Unrelated WAL,
+checkpoints, standby promotion and restarts can also refuse a safe restoration.
+
+Supply an independently reviewed exact relation-to-category inventory and a
+private 32-byte authentication key from outside the database/backup. Keep the
+authenticated checkpoints private. Only refusal codes and category counts are
+public. The caller must hold the backup descriptor for the entire handoff, read
+from that descriptor, and never reopen a backup pathname. A successful check is
+not a reusable restore permit; only handoff() calls the supervisor at the fence.
+The guard neither changes server configuration nor performs a restore.
+"""
+from collections import Counter
+import hashlib
+import hmac
+import json
+import os
+import stat
+
+import psycopg
+from psycopg import sql
+from psycopg.pq import TransactionStatus
+
+
+CATEGORIES = {"work", "lease", "result", "approval", "evidence", "audit",
+              "registration", "certificate", "other"}
+# These exclusions have no independent application rows. Large objects and
+# foreign/unlogged storage cannot be certified by this implementation.
+EXCLUSIONS = {
+    "pg_catalog/information_schema": "server catalogs; cluster WAL independently guards intervening writes",
+    "pg_toast": "values are read through their owning columns",
+    "indexes, views, composite types": "derived storage, queries or type definitions",
+    "partition parents": "inventoried, with physical rows counted at the leaf",
+}
+
+
+class Refused(Exception):
+    def __init__(self, code, counts=None):
+        self.code = code
+        self.counts = counts or {}
+        super().__init__(json.dumps({"reason": code, "counts": self.counts}, sort_keys=True))
+
+
+def require(condition, code):
+    if not condition:
+        raise Refused(code)
+
+
+def canon(obj):
+    return json.dumps(obj, ensure_ascii=True, allow_nan=False, sort_keys=True, separators=(",", ":")).encode()
+
+
+def tag(key, domain, raw):
+    require(isinstance(key, bytes) and len(key) >= 32, "AUTHORITY_KEY")
+    return hmac.new(key, b"node-restore-guard/v1\0" + domain + b"\0" + raw, hashlib.sha256).hexdigest()
+
+
+def envelope(key, phase, body):
+    return {"body": body, "tag": tag(key, phase, canon(body))}
+
+
+def authentic(key, phase, document):
+    require(isinstance(document, dict) and set(document) == {"body", "tag"}
+            and isinstance(document["tag"], str)
+            and hmac.compare_digest(tag(key, phase, canon(document["body"])), document["tag"]), "CHECKPOINT_AUTH")
+    return document["body"]
+
+
+def backup_hash(stream):
+    try:
+        fd = stream.fileno()
+        def identity():
+            info = os.fstat(fd)
+            require(stat.S_ISREG(info.st_mode) and info.st_size > 0, "BACKUP_FILE")
+            return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+        before = identity()
+        stream.seek(0)
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        stream.seek(0)
+        require(before == identity(), "BACKUP_CHANGED")
+        return digest
+    except (OSError, ValueError):
+        raise Refused("BACKUP_UNREADABLE") from None
+
+
+def fence(conn):
+    # Database-local client sessions include idle and idle-in-transaction
+    # writers. A prepared transaction survives the disappearance of its client.
+    row = conn.execute("""
+        SELECT NOT d.datallowconn AND NOT pg_is_in_recovery()
+           AND NOT EXISTS (SELECT FROM pg_stat_activity a WHERE a.datid=d.oid AND a.pid<>pg_backend_pid())
+           AND NOT EXISTS (SELECT FROM pg_prepared_xacts WHERE database=current_database())
+           AND NOT EXISTS (SELECT FROM pg_subscription WHERE subdbid=d.oid AND subenabled),
+           d.oid, (pg_control_system()).system_identifier::text,
+           (pg_control_checkpoint()).timeline_id, pg_postmaster_start_time()::text,
+           pg_current_wal_insert_lsn()::text
+        FROM pg_database d WHERE d.datname=current_database()
+    """).fetchone()
+    require(row and row[0], "DATABASE_NOT_FENCED")
+    return list(row[1:5]), row[5]
+
+
+def rows(conn, relation, oid, key):
+    pk = conn.execute("""
+        SELECT a.attname FROM pg_index i
+        CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(num,ord)
+        JOIN pg_attribute a ON a.attrelid=i.indrelid AND a.attnum=k.num
+        WHERE i.indrelid=%s AND i.indisprimary AND k.ord<=i.indnkeyatts ORDER BY k.ord
+    """, (oid,)).fetchall()
+    columns = sql.SQL(",").join(sql.Identifier("t", col) for col, in pk)
+    identity = sql.SQL("record_send(ROW({}))").format(columns) if pk else sql.SQL("record_send(t)")
+    query = sql.SQL("SELECT {},record_send(t) FROM ONLY {} AS t").format(identity, relation)
+    contents = {}
+    with conn.cursor(name="guard_rows") as cursor:
+        cursor.execute(query)
+        for primary, record in cursor:
+            k = tag(key, b"key", bytes(primary))
+            val = tag(key, b"row", bytes(record))
+            if k in contents:
+                require(not pk and contents[k][0] == val, "ROW_IDENTITY")
+                contents[k][1] += 1
+            else:
+                contents[k] = [val, 1]
+    return contents
+
+
+def sample(conn, inventory, generation, key):
+    require(type(generation) is int and generation > 0, "GENERATION")
+    require(isinstance(inventory, dict) and CATEGORIES - {"other"} <= set(inventory.values())
+            <= CATEGORIES, "INVENTORY")
+    require(conn.autocommit and conn.info.transaction_status == TransactionStatus.IDLE, "DEDICATED_READER")
+    try:
+        with conn.transaction():
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            conn.execute("SET LOCAL search_path = pg_catalog")
+            conn.execute("SET LOCAL row_security = off")
+            conn.execute("SET LOCAL timezone = 'UTC'")
+            conn.execute("SET LOCAL lock_timeout = '3s'")
+            db, wal = fence(conn)
+            require(not conn.execute("SELECT rolsuper FROM pg_roles WHERE rolname=current_user").fetchone()[0],
+                    "DEDICATED_READER")
+            require(not conn.execute("SELECT EXISTS (SELECT FROM pg_largeobject_metadata)").fetchone()[0],
+                    "LARGE_OBJECT_STORAGE")
+            rels = conn.execute("""
+                SELECT n.nspname,c.relname,c.oid,c.relkind,c.relpersistence,
+                       CASE WHEN c.relkind='S' THEN has_sequence_privilege(c.oid,'UPDATE,USAGE')
+                         ELSE has_table_privilege(c.oid,'INSERT,UPDATE,DELETE,TRUNCATE') END
+                FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+                WHERE c.relkind IN ('r','p','S','m','f')
+                  AND n.nspname NOT IN ('pg_catalog','information_schema','pg_toast')
+                ORDER BY n.nspname,c.relname
+            """).fetchall()
+            require(all("." not in ns and "." not in name for ns,name,*_ in rels), "RELATION_NAME")
+            require({ns+"."+name for ns,name,*_ in rels} == set(inventory), "RELATION_INVENTORY")
+            tables = {}
+            for ns, name, oid, kind, persistence, writable in rels:
+                require(not writable, "READER_HAS_WRITE_PRIVILEGE")
+                require(persistence == "p" and kind != "f", "UNSUPPORTED_STORAGE")
+                relation = sql.Identifier(ns, name)
+                if kind == "S":
+                    cache = conn.execute("SELECT seqcache FROM pg_sequence WHERE seqrelid=%s", (oid,)).fetchone()
+                    require(cache and cache[0] == 1, "SEQUENCE_CACHE_UNOBSERVABLE")
+                    value = conn.execute(sql.SQL("SELECT last_value,is_called,log_cnt FROM {}").format(relation)).fetchone()
+                    contents = {"sequence": [tag(key, b"sequence", canon(value)), 1]}
+                elif kind == "p":
+                    contents = {}
+                else:
+                    contents = rows(conn, relation, oid, key)
+                tables[ns+"."+name] = [inventory[ns+"."+name], oid, kind, contents]
+            require(fence(conn) == (db, wal), "DURING_SCAN_CHANGE")
+        return dict(db=db, wal=wal, generation=generation, tables=tables)
+    except psycopg.Error:
+        # Includes row_security=off rejecting a filtered scan and missing grants.
+        raise Refused("INCOMPLETE_DATABASE_READ") from None
+
+
+def compare(old, new):
+    require(old["db"] == new["db"], "DATABASE_IDENTITY")
+    require(old["generation"] == new["generation"], "GENERATION")
+    require(old["tables"].keys() == new["tables"].keys(), "RELATION_INVENTORY")
+    counts = {}
+    for name, (category, oid, kind, prior) in old["tables"].items():
+        current_category, current_oid, current_kind, current = new["tables"][name]
+        require((category, oid, kind) == (current_category, current_oid, current_kind), "RELATION_IDENTITY")
+        change = counts.setdefault(category, Counter())
+        for k in prior.keys() | current.keys():
+            a, an = prior.get(k, (None, 0))
+            b, bn = current.get(k, (None, 0))
+            if an and bn and a != b:
+                change["changed"] += min(an, bn)
+            if an < bn:
+                change["added"] += bn - an
+            if an > bn:
+                change["deleted"] += an - bn
+    if any(counts.values()):
+        raise Refused("DATA_CHANGED", {k:dict(v) for k,v in counts.items() if v})
+    require(old["wal"] == new["wal"], "INTERVENING_WAL")
+
+
+def begin(conn, inventory, generation, key):
+    return envelope(key, b"before-backup", sample(conn, inventory, generation, key))
+
+
+def seal(conn, inventory, generation, key, before, backup):
+    prior = authentic(key, b"before-backup", before)
+    digest = backup_hash(backup)
+    compare(prior, sample(conn, inventory, generation, key))
+    return envelope(key, b"sealed", {"state": prior, "backup": digest})
+
+
+def handoff(conn, inventory, generation, key, sealed, backup, enter_offline_restore):
+    """Call the fence-owning supervisor synchronously with the checked open descriptor.
+
+    It must keep database ingress disabled, prohibit privileged/background writers,
+    and take offline custody before relinquishing that fence. Never use a saved
+    success result to authorize a later restoration. On any error leave it closed.
+    """
+    body = authentic(key, b"sealed", sealed)
+    require(hmac.compare_digest(body["backup"], backup_hash(backup)), "BACKUP_MISMATCH")
+    compare(body["state"], sample(conn, inventory, generation, key))
+    return enter_offline_restore(backup)

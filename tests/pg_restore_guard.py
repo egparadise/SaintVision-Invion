@@ -1,0 +1,171 @@
+"""Real PostgreSQL integration contract; TRANSITION_FIXTURE_DSN is mandatory."""
+import copy
+from contextlib import contextmanager
+from pathlib import Path
+import os
+import sys
+from uuid import uuid4
+
+import psycopg
+from psycopg import sql
+from psycopg.conninfo import make_conninfo
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import node_restore_guard as guard
+
+
+class Cluster:
+    def __init__(self, admin, dsn, db, reader, role):
+        self.admin, self.dsn, self.db, self.reader, self.role = admin, dsn, db, reader, role
+        self.inventory = {"public."+c: c for c in sorted(guard.CATEGORIES - {"other"})}
+        self.inventory["public.receipt_seq"] = "audit"
+        self.key = os.urandom(32)
+
+    def gate(self, allow):
+        self.admin.execute(sql.SQL("ALTER DATABASE {} ALLOW_CONNECTIONS {}").format(
+            sql.Identifier(self.db), sql.Literal(allow)))
+
+    @contextmanager
+    def writer(self):
+        self.gate(True)
+        try:
+            with psycopg.connect(self.dsn, autocommit=True) as writer:
+                yield writer
+        finally:
+            self.gate(False)
+
+
+@contextmanager
+def database():
+    base = os.environ["TRANSITION_FIXTURE_DSN"]
+    db, role, password = ("fixture_"+uuid4().hex for _ in range(3))
+    with psycopg.connect(base, autocommit=True) as admin:
+        admin.execute(sql.SQL("CREATE DATABASE {} TEMPLATE template0").format(sql.Identifier(db)))
+        try:
+            admin.execute(sql.SQL("CREATE ROLE {} LOGIN BYPASSRLS PASSWORD {}").format(sql.Identifier(role),sql.Literal(password)))
+            owner = make_conninfo(base, dbname=db)
+            with psycopg.connect(owner, autocommit=True) as writer:
+                for category in guard.CATEGORIES - {"other"}:
+                    name = sql.Identifier("public", category)
+                    writer.execute(sql.SQL("CREATE TABLE {} (id int PRIMARY KEY,tenant text,payload text)").format(name))
+                    writer.execute(sql.SQL("INSERT INTO {} VALUES (1,'shown','synthetic'),(2,'hidden','private-fixture')").format(name))
+                writer.execute("ALTER TABLE public.work ENABLE ROW LEVEL SECURITY")
+                writer.execute("ALTER TABLE public.work FORCE ROW LEVEL SECURITY")
+                writer.execute("CREATE POLICY restricted ON public.work FOR SELECT USING (tenant='shown')")
+                writer.execute("CREATE SEQUENCE public.receipt_seq CACHE 1")
+                ident = sql.Identifier(role)
+                writer.execute(sql.SQL("GRANT SELECT ON ALL TABLES IN SCHEMA public TO {}").format(ident))
+                writer.execute(sql.SQL("GRANT SELECT ON SEQUENCE public.receipt_seq TO {}").format(ident))
+                for fn in ("pg_control_system", "pg_control_checkpoint"):
+                    writer.execute(sql.SQL("GRANT EXECUTE ON FUNCTION pg_catalog.{}() TO {}").format(sql.Identifier(fn),ident))
+                # Only non-sensitive subscription metadata is needed for the write fence.
+                writer.execute(sql.SQL("GRANT SELECT(subdbid,subenabled) ON pg_catalog.pg_subscription TO {}").format(ident))
+            with psycopg.connect(make_conninfo(owner, user=role, password=password), autocommit=True) as reader:
+                fixture = Cluster(admin, owner, db, reader, role)
+                fixture.gate(False)
+                yield fixture
+        finally:
+            admin.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(db)))
+            admin.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(role)))
+
+
+@pytest.fixture
+def cluster():
+    with database() as fixture:
+        yield fixture
+
+
+def checkpoint(cluster, backup):
+    before = guard.begin(cluster.reader, cluster.inventory, 1, cluster.key)
+    return guard.seal(cluster.reader, cluster.inventory, 1, cluster.key, before, backup)
+
+
+@pytest.fixture
+def backup(tmp_path):
+    path = tmp_path / "synthetic.dump"
+    path.write_bytes(b"private synthetic backup bytes")
+    with path.open("rb") as stream:
+        yield stream
+
+
+def verify(cluster, sealed, stream, callback=lambda fd: fd.read()):
+    return guard.handoff(cluster.reader, cluster.inventory, 1, cluster.key, sealed, stream, callback)
+
+
+def test_exact_backup_and_no_new_connections_at_handoff(cluster, backup):
+    evidence = checkpoint(cluster, backup)
+    assert "private-fixture" not in str(evidence)
+    def take_custody(stream):
+        with pytest.raises(psycopg.OperationalError):
+            psycopg.connect(cluster.dsn)
+        return stream.read()
+    assert verify(cluster, evidence, backup, take_custody) == b"private synthetic backup bytes"
+
+
+@pytest.mark.parametrize("mutation,code,counts", [
+    ("UPDATE work SET payload='new-private-fixture' WHERE tenant='hidden'", "DATA_CHANGED", {"work":{"changed":1}}),
+    ("DELETE FROM lease WHERE id=1", "DATA_CHANGED", {"lease":{"deleted":1}}),
+    ("INSERT INTO result VALUES(5,'hidden','new-private-fixture')", "DATA_CHANGED", {"result":{"added":1}}),
+    ("INSERT INTO result VALUES(9,'shown','new-private-fixture'); DELETE FROM result WHERE id=9",
+     "INTERVENING_WAL", {}),
+    ("SELECT nextval('receipt_seq')", "DATA_CHANGED", {"audit":{"changed":1}}),
+    ("CREATE TABLE public.unanticipated (id int)", "RELATION_INVENTORY", {}),
+    ("DROP TABLE public.certificate", "RELATION_INVENTORY", {}),
+    ("ALTER SEQUENCE receipt_seq CACHE 5", "SEQUENCE_CACHE_UNOBSERVABLE", {}),
+])
+def test_changes_refuse_before_handoff(cluster, backup, mutation, code, counts):
+    evidence = checkpoint(cluster, backup)
+    with cluster.writer() as writer:
+        writer.execute(mutation)
+    with pytest.raises(guard.Refused) as exc:
+        verify(cluster, evidence, backup, lambda fd: pytest.fail("restore entered"))
+    assert (exc.value.code, exc.value.counts) == (code, counts)
+    assert "private-fixture" not in str(exc.value)
+
+
+def test_filtered_reader_cannot_miss_other_tenant(cluster):
+    cluster.admin.execute(sql.SQL("ALTER ROLE {} NOBYPASSRLS").format(sql.Identifier(cluster.role)))
+    assert cluster.reader.execute("SELECT count(*) FROM public.work").fetchone() == (1,)
+    with pytest.raises(guard.Refused, match="INCOMPLETE_DATABASE_READ"):
+        guard.begin(cluster.reader, cluster.inventory, 1, cluster.key)
+
+
+def test_open_fence_unfinished_transaction_and_missing_table(cluster, backup):
+    evidence = checkpoint(cluster, backup)
+    cluster.gate(True)
+    with pytest.raises(guard.Refused, match="DATABASE_NOT_FENCED"):
+        verify(cluster, evidence, backup)
+    with psycopg.connect(cluster.dsn) as other:
+        other.execute("UPDATE work SET payload='uncommitted' WHERE id=2")
+        cluster.gate(False)
+        with pytest.raises(guard.Refused, match="DATABASE_NOT_FENCED"):
+            verify(cluster, evidence, backup)
+        other.rollback()
+    partial = dict(cluster.inventory)
+    del partial["public.receipt_seq"]
+    with pytest.raises(guard.Refused, match="RELATION_INVENTORY"):
+        guard.begin(cluster.reader, partial, 1, cluster.key)
+
+
+def test_checkpoint_backup_generation_and_database_binding(cluster, backup, tmp_path):
+    evidence = checkpoint(cluster, backup)
+    modified = copy.deepcopy(evidence)
+    modified["body"]["state"]["wal"] = "0/0"
+    with pytest.raises(guard.Refused, match="CHECKPOINT_AUTH"):
+        verify(cluster, modified, backup)
+    with pytest.raises(guard.Refused, match="GENERATION"):
+        guard.handoff(cluster.reader, cluster.inventory, 2, cluster.key, evidence, backup, lambda fd: pytest.fail())
+    another = tmp_path / "other.dump"
+    another.write_bytes(b"different")
+    with another.open("rb") as stream, pytest.raises(guard.Refused, match="BACKUP_MISMATCH"):
+        verify(cluster, evidence, stream)
+
+
+
+def test_other_database_refused(cluster, backup):
+    evidence = checkpoint(cluster, backup)
+    with database() as other:
+        with pytest.raises(guard.Refused, match="DATABASE_IDENTITY"):
+            guard.handoff(other.reader, other.inventory, 1, cluster.key, evidence, backup,
+                          lambda fd: pytest.fail("restore entered"))
