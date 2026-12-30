@@ -21,7 +21,7 @@ def upgrade():
         (tenant_id,node_id) WHERE operation='quarantine' AND response IS NOT NULL""")
     op.execute("CREATE SEQUENCE inv.operator_quarantine_clock_us CACHE 1")
     op.execute("""CREATE FUNCTION inv.operator_quarantine_now() RETURNS timestamptz
-        LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+        LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
         DECLARE t timestamptz; us bigint; hi bigint;
         BEGIN
           PERFORM pg_advisory_xact_lock(hashtextextended('inv.operator_quarantine_clock_us',0));
