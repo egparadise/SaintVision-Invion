@@ -10,6 +10,7 @@ from psycopg import sql
 
 SQL_DIR = Path(__file__).resolve().parents[1] / "deploy/lan/transition"
 PINS = {
+    'approved_kill.sql': 'cf07d0cf57401de86f214eed61e907c43b0caa0f9b0a12511c998ab7048b0ee5',
     "ledger.sql": "af318d5a95233e7df34bc7a37a99e09382feab909980277d698fcaf262addc1d",
     "registration_guard.sql": "77899b50c234b2ccadb657f09af9ab2fd12ad850d35550998b91633f4352ea06",
     "device_resume_binding.sql": "cd25a877c3e3b592d45a435c1d69e72f35dc1e04b93b3ce9f8076784972d08d8",
@@ -108,6 +109,30 @@ def preflight(conn, owner):
     return dba[0]
 
 
+def install_kill_reader(conn, operator):
+    # Private per-database owner avoids transferring ownership to an existing
+    # login or sharing a function owner across disposable restored databases.
+    oid, = conn.execute("SELECT oid FROM pg_catalog.pg_database WHERE datname=current_database()").fetchone()
+    reader = sql.Identifier(f"sv_kill_proof_{oid}")
+    conn.execute(sql.SQL("CREATE ROLE {} NOLOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS").format(reader))
+    conn.execute(sql.SQL("GRANT USAGE ON SCHEMA inv,sv_transition TO {}").format(reader))
+    for table, columns in {
+        "tenant_controls": "tenant_id,version,kill_switch",
+        "containment_approvals": "tenant_id,approval_id,consumed_request_id,operation,recovery_epoch,status,gate_version,expected_version,requester_person_id",
+        "containment_requests": "tenant_id,request_id,operation,response",
+        "containment_votes": "tenant_id,approval_id,person_id,decision",
+    }.items():
+        conn.execute(sql.SQL("GRANT SELECT ({}) ON inv.{} TO {}").format(
+            sql.SQL(",").join(map(sql.Identifier, columns.split(","))), sql.Identifier(table), reader))
+    # PostgreSQL requires one UPDATE column for FOR SHARE. Only the non-login
+    # function owner receives this privilege. Its pinned body never writes.
+    conn.execute(sql.SQL("GRANT UPDATE(updated_at) ON inv.tenant_controls TO {}").format(reader))
+    conn.execute(source("approved_kill.sql"))
+    conn.execute(sql.SQL("ALTER FUNCTION sv_transition.approved_kill(uuid,uuid) OWNER TO {}").format(reader))
+    conn.execute(sql.SQL("GRANT EXECUTE ON FUNCTION sv_transition.approved_kill(uuid,uuid) TO {}").format(
+        sql.Identifier(operator)))
+
+
 def install(conn, owner):
     require(conn.info.transaction_status == psycopg.pq.TransactionStatus.IDLE,
             "installation requires a fresh connection")
@@ -137,6 +162,7 @@ def install(conn, owner):
             sql.Identifier(owner)))
         from node_first_record_install import install as install_first_record
         install_first_record(conn, owner)
+        install_kill_reader(conn, owner)
         database = conn.execute("SELECT pg_catalog.current_database()").fetchone()[0]
         conn.execute(sql.SQL("REVOKE CREATE ON DATABASE {} FROM {}").format(
             sql.Identifier(database), sql.Identifier(owner)))
