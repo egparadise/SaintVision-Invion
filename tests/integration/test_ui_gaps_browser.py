@@ -410,7 +410,7 @@ def test_idempotent_project_create_after_lost_response(studio_business, tmp_path
     assert not browser_errors
 
 
-def test_workspace_storage_failure_and_recovery_to_ready(studio_business, tmp_path):
+def test_workspace_create_and_503_without_storage(studio_business, tmp_path):
     from playwright.sync_api import expect
 
     a = studio_business
@@ -422,7 +422,7 @@ def test_workspace_storage_failure_and_recovery_to_ready(studio_business, tmp_pa
     project_code = 'e2e-wsp-' + secrets.token_hex(4)
     project_name = 'Workspace Storage E2E Project'
 
-    # Phase 1: Server WITHOUT workspace storage configured -> provisioning + 503 SYS-0003 on ready retry
+    # Server WITHOUT workspace storage configured -> provisioning + 503 SYS-0003 on ready retry
     with synthetic_idp_for(a.jwt, origin, actor='alice') as (config, _obs), \
          running_business_server(a.e, tmp_path, a.jwt, allowed_origins=[origin], with_workspace_storage=False) as server, \
          prod_bundle_page(server.base_url, port, entry='/studio', config=config) as (page, _proxy):
@@ -436,7 +436,6 @@ def test_workspace_storage_failure_and_recovery_to_ready(studio_business, tmp_pa
         with page.expect_response(lambda r: r.url.endswith('/v1/projects') and r.request.method == 'POST') as proj_post:
             page.get_by_test_id('project-submit-btn').click()
         assert proj_post.value.status == 201
-        created_project_id = proj_post.value.json()['projectId']
         expect(page.get_by_test_id('project-create-modal')).to_have_count(0)
 
         page.get_by_test_id('header-tab-workspaces').click()
@@ -460,18 +459,42 @@ def test_workspace_storage_failure_and_recovery_to_ready(studio_business, tmp_pa
                 (a.e.tenant, wsp_id),
             ).fetchone() == ('provisioning',)
 
-    # Phase 2: Server WITH real workspace working storage configured -> ready retry recovers to ready in UI + PG!
+    assert not browser_errors
+
+
+def test_workspace_ready_recovery_with_configured_storage(studio_business, tmp_path):
+    from playwright.sync_api import expect
+
+    a = studio_business
+    wsp_id = business_id('workspace')
+    with psycopg.connect(a.e.owner) as conn:
+        alice_user = conn.execute(
+            'SELECT user_id FROM public.users WHERE tenant_id=%s AND external_subject=%s',
+            (a.e.tenant, a.jwt.subject('alice')),
+        ).fetchone()[0]
+        conn.execute(
+            "UPDATE public.project_members SET role_code='owner' WHERE tenant_id=%s AND project_id=%s AND user_id=%s",
+            (a.e.tenant, a.e.project, alice_user),
+        )
+        conn.execute(
+            "INSERT INTO public.workspaces(workspace_id,tenant_id,project_id,name,status,created_by_user_id,created_at) "
+            "VALUES(%s,%s,%s,'e2e-recover-wsp','provisioning',%s,now())",
+            (wsp_id, a.e.tenant, a.e.project, alice_user),
+        )
+
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
-        port2 = sock.getsockname()[1]
-    origin2 = f'http://127.0.0.1:{port2}'
-    with synthetic_idp_for(a.jwt, origin2, actor='alice') as (config, _obs), \
-         running_business_server(a.e, tmp_path, a.jwt, allowed_origins=[origin2], with_workspace_storage=True) as server, \
-         prod_bundle_page(server.base_url, port2, entry='/studio', config=config) as (page, _proxy):
+        port = sock.getsockname()[1]
+    origin = f'http://127.0.0.1:{port}'
+    browser_errors = []
+
+    # Server WITH real workspace working storage configured -> ready retry recovers to ready in UI + PG!
+    with synthetic_idp_for(a.jwt, origin, actor='alice') as (config, _obs), \
+         running_business_server(a.e, tmp_path, a.jwt, allowed_origins=[origin], with_workspace_storage=True) as server, \
+         prod_bundle_page(server.base_url, port, entry='/studio', config=config) as (page, _proxy):
         page.on('pageerror', lambda error: browser_errors.append(str(error)))
         with page.expect_response(lambda r: r.url.endswith('/v1/projects')):
             page.get_by_role('button', name='조직 계정으로 로그인').click()
-        page.get_by_role('combobox', name='프로젝트', exact=True).select_option(created_project_id)
         page.get_by_test_id('header-tab-workspaces').click()
         expect(page.get_by_test_id(f'wsp-retry-ready-{wsp_id}')).to_be_visible()
         with page.expect_response(lambda r: r.url.endswith(f'/workspaces/{wsp_id}/status') and r.request.method == 'PUT') as ok_ready:
