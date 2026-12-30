@@ -703,7 +703,7 @@ RLS_REQUIRED_ROLES = frozenset({
     "inv_app", "inv_kernel", "inv_runtime_dev", "inv_discovery_issuer",
     "inv_discovery_issuer_guard", "inv_audit_writer", "inv_audit_reader",
     "inv_cancel_bridge_owner", "inv_slo_reader", "inv_business_start_owner", "inv_project_link_owner",
-    "inv_business_fleet_owner", "inv_deployment_guard_owner", "inv_stored_measurement_owner", "inv_model_lineage_owner",
+    "inv_business_fleet_owner", "inv_deployment_guard_owner", "inv_stored_measurement_owner", "inv_model_lineage_owner", "inv_project_authority_owner",
 })
 #: The one measured role that may be reported absent, and why: ``inv_runtime_dev`` is a
 #: developer login no migration creates (measured on the hosted producer's disposable database,
@@ -747,7 +747,7 @@ RLS_REPORT_KEYS = frozenset({
 #: that adds or removes a table in ``inv``/``public`` makes this stale: regenerate with
 #: ``tools/collect_rls_evidence.py --disposable`` and repin the blob in the same reviewed change.
 RLS_CENSUS_REPO_PATH = "tools/rls-table-census.json"
-RLS_CENSUS_BLOB = "8014de59d9a185f467830ad8e84739c024eb4306"
+RLS_CENSUS_BLOB = "8cae21ff285cb2c87fd739e93761cef0285e575b"
 #: Tables that must appear in the measured set, derived from the pinned readable-key scope (the
 #: reviewed allowlist's own tables are anchored separately, because ``baselineAccepted`` has to
 #: match it exactly and every table it names has to be measured).  An independent anchor against
