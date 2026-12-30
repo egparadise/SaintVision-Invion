@@ -390,7 +390,7 @@ class RedactionSanitizer:
     """Sanitizes text and audits output data to ensure zero tokens, zero IPs, zero credentials, zero accounts, and zero OIDC params."""
 
     JWT_PATTERN = re.compile(r"\b(?:eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b")
-    BEARER_PATTERN = re.compile(r"\bBearer\s+[A-Za-z0-9._~+/-]+=*\b", re.IGNORECASE)
+    BEARER_PATTERN = re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]+", re.IGNORECASE)
     EMAIL_PATTERN = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
     OIDC_SENSITIVE_PATTERN = re.compile(
         r"(?:[?&]|^|\b)(state|nonce|code_challenge|code_challenge_method|code_verifier|code|client_secret|access_token|id_token|refresh_token)\s*[:=]\s*([^&\"'\s,}>]+)",
@@ -498,8 +498,8 @@ class RedactionSanitizer:
             return text
 
         # 1. Tokens
-        text = cls.JWT_PATTERN.sub("[REDACTED_JWT]", text)
         text = cls.BEARER_PATTERN.sub("Bearer [REDACTED_TOKEN]", text)
+        text = cls.JWT_PATTERN.sub("[REDACTED_JWT]", text)
 
         # 2. Emails / Accounts
         text = cls.EMAIL_PATTERN.sub("[REDACTED_ACCOUNT]", text)
