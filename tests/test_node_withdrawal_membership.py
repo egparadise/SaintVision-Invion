@@ -34,12 +34,17 @@ class Membership(unittest.TestCase):
         removed = {"node3":self.fleet["node3"]}
         rest = survivors(self.fleet, removed)
         versions = dict.fromkeys(rest.values(), 2)
-        row = dict(cpCommit="1"*64, approval="2"*64, removed=removed, remaining=rest, versions=versions)
-        self.assertEqual(verify_recovery_binding(row, row.copy(), self.fleet, versions), rest)
+        row = dict(tenant="fixture", epoch="test", originalCommitSha256="1"*64, approvalSha256="2"*64,
+                   receiptSha256="3"*64, previousReceiptSha256=None, generation=1,
+                   removedSlot="node3", removedNodeId=self.fleet["node3"],
+                   remaining=[dict(slot=s, nodeId=n, channelVersion=2) for s,n in sorted(rest.items())])
+        self.assertEqual(verify_recovery_binding([row], self.fleet, versions), rest)
+        for changed in (dict(row, previousReceiptSha256="4"*64),dict(row, remaining=row["remaining"][1:])):
+            with self.assertRaises(ValueError):
+                verify_recovery_binding([changed], self.fleet, versions)
         with self.assertRaises(ValueError):
-            verify_recovery_binding(dict(row, approval="3"*64), row, self.fleet, versions)
-        with self.assertRaises(ValueError):
-            verify_recovery_binding(row, row.copy(), self.fleet, dict.fromkeys(rest.values(), 3))
+            verify_recovery_binding([row], self.fleet, dict.fromkeys(rest.values(), 3))
+
 
 
 if __name__ == "__main__":

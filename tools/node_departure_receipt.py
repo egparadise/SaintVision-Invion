@@ -76,21 +76,29 @@ def receipt_for(raw, signatures, confirmed, *, trust=None):
 
 def read_chain(conn, *, tenant, epoch, original_commit_sha256):
     require(not conn.autocommit and HEX.fullmatch(original_commit_sha256), "active withdrawal transaction required")
-    # Same lock as the writer. In repeatable read callers must still compare live channel state.
-    conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(tenant)+"/"+str(epoch),))
+    # Bumping the tenant control version on every withdrawal makes an old
+    # REPEATABLE READ snapshot fail serialization, even for an initially empty chain.
+    require(conn.execute("SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0))",
+                         (str(tenant)+"/"+str(epoch),)).fetchone()==(True,), "membership writer busy")
+    require(conn.execute("SELECT version FROM inv.tenant_controls WHERE tenant_id=%s FOR SHARE NOWAIT",
+                         (tenant,)).fetchone() is not None,"tenant control unavailable")
     rows = conn.execute("""
-        SELECT approval,signatures,confirmed_at,receipt,work_snapshot,original_commit
+        SELECT approval,signatures,confirmed_at,receipt,work_snapshot,original_commit,evidence_records,authorization::text,removed_node,removed_slot,generation
         FROM sv_transition.membership_withdrawals WHERE tenant=%s AND epoch=%s
         ORDER BY original_commit,generation FOR SHARE
         """, (tenant,epoch)).fetchall()
     chain = []
     removed = {}
     original = None
-    for raw, sigs, confirmed, stored, work, origin in rows:
+    for raw, sigs, confirmed, stored, work, origin, evidence, grant, node, slot, generation in rows:
         require(confirmed is not None, "pending withdrawal in this scope")
-        if origin != original_commit_sha256:
-            continue
+        require(origin == original_commit_sha256,
+                "withdrawal exists for a different committed fleet in this epoch")
         doc, value = receipt_for(bytes(raw), sigs, confirmed)
+        from node_device_withdrawal import observations
+        observations(doc, {key:bytes.fromhex(v) for key,v in evidence.items()}, confirmed)
+        require(doc["authorization"]==grant and value["removedNodeId"]==node and value["removedSlot"]==slot
+                and value["generation"]==generation, "withdrawal ledger scope differs")
         require(value == stored and canonical(value) == canonical(stored) and value["tenant"] == str(tenant)
                 and value["epoch"] == str(epoch) and value["originalCommitSha256"] == origin
                 and doc["workDigest"] == digest(canonical(work)), "withdrawal receipt or audit differs")

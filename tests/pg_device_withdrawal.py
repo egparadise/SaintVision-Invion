@@ -1,0 +1,162 @@
+"""Disposable PostgreSQL 16, installed operator keys, real delivery and lease rows."""
+import os
+import sys
+from pathlib import Path
+from datetime import datetime, timedelta, timezone
+from uuid import UUID, uuid4
+import json
+
+import psycopg
+from psycopg.conninfo import make_conninfo
+import pytest
+from pg_full_schema import upgrade
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from psycopg.types.json import Jsonb
+
+ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT/"tools"))
+sys.path.insert(0,str(ROOT/"services/control-plane/src"))
+import node_departure_receipt as receipt
+import node_device_withdrawal as tool
+
+
+def test_committed_chain_and_unknown_work():
+    assert os.environ.get("WITHDRAWAL_DISPOSABLE")=="1"
+    dsn=os.environ["TRANSITION_FIXTURE_DSN"]
+    tenant,epoch,requester=[str(uuid4()) for _ in range(3)]
+    fleet={"node"+str(i):"nod_"+str(i)*26 for i in range(1,6)}
+    keys={}
+    for _ in range(2):
+        person=str(uuid4())
+        key=Ed25519PrivateKey.generate()
+        keys[person]=key
+        base=receipt.TRUST/"withdrawal-approvers"/person
+        base.mkdir(parents=True)
+        pub=key.public_key()
+        (base/"approver.pub").write_bytes(pub.public_bytes(serialization.Encoding.PEM,serialization.PublicFormat.SubjectPublicKeyInfo))
+        der=pub.public_bytes(serialization.Encoding.DER,serialization.PublicFormat.SubjectPublicKeyInfo)
+        (base/"approver.spki-sha256").write_text(receipt.digest(der))
+        (base/"custody").write_text("offline-independent")
+    # Only fixtures and installation run as the database owner.
+    runtime_pass=uuid4().hex
+    operator_pass=uuid4().hex
+    runtime_dsn=make_conninfo(dsn,user="withdrawal_fixture_runtime",password=runtime_pass)
+    operator_dsn=make_conninfo(dsn,user="withdrawal_fixture_operator",password=operator_pass)
+    upgrade(dsn)
+    with psycopg.connect(dsn,autocommit=True) as setup:
+        setup.execute("CREATE SCHEMA sv_transition")
+        setup.execute((ROOT/"deploy/lan/transition/device_withdrawal.sql").read_text())
+        from psycopg import sql
+        for role,secret in (("withdrawal_fixture_runtime",runtime_pass),("withdrawal_fixture_operator",operator_pass)):
+            setup.execute(sql.SQL("CREATE ROLE {} LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD {}").format(sql.Identifier(role),sql.Literal(secret)))
+        setup.execute("GRANT inv_kernel TO withdrawal_fixture_runtime,withdrawal_fixture_operator")
+        setup.execute("GRANT USAGE ON SCHEMA sv_transition TO withdrawal_fixture_operator")
+        setup.execute("GRANT SELECT,INSERT,UPDATE ON sv_transition.membership_withdrawals TO withdrawal_fixture_operator")
+        setup.execute("GRANT UPDATE ON inv.node_channels TO withdrawal_fixture_operator")
+        setup.execute("INSERT INTO inv.control_epoch VALUES(true,%s)",(epoch,))
+        setup.execute("INSERT INTO inv.tenants VALUES(%s,'fixture')",(tenant,))
+        setup.execute("UPDATE inv.tenant_controls SET kill_switch=true WHERE tenant_id=%s",(tenant,))
+        now=datetime.now(timezone.utc)
+        beat=now-timedelta(hours=4)
+        for slot,node in fleet.items():
+            setup.execute("INSERT INTO inv.nodes(tenant_id,node_id,status,heartbeat_at,recovery_epoch) VALUES(%s,%s,%s,%s,%s)",
+                          (tenant,node,"quarantined" if slot=="node2" else "online",beat,epoch))
+            setup.execute("INSERT INTO inv.node_channels VALUES(%s,%s,%s,1,'https://fixture.invalid',%s,%s,%s,true)",
+                          (tenant,node,epoch,"a"*64,now+timedelta(days=3),slot!="node2"))
+        run="run_"+"1"*26
+        project="prj_"+"1"*26
+        resource="res_"+"1"*26
+        lease="lse_"+"1"*26
+        setup.execute("INSERT INTO inv.projects VALUES(%s,%s)",(tenant,project))
+        setup.execute("INSERT INTO inv.runs(tenant_id,project_id,run_id) VALUES(%s,%s,%s)",(tenant,project,run))
+        setup.execute("INSERT INTO inv.resources VALUES(%s,%s,%s,'cpu',2,2)",(tenant,resource,fleet["node2"]))
+        setup.execute("""INSERT INTO inv.resource_leases(tenant_id,project_id,run_id,resource_id,lease_id,amount,expires_at,recovery_epoch)
+            VALUES(%s,%s,%s,%s,%s,1,now()+interval '1 hour',%s)""",(tenant,project,run,resource,lease,epoch))
+        command=uuid4()
+        worker_token=uuid4()
+        approval="apr_"+"2"*26
+        setup.execute("INSERT INTO inv.project_grants(tenant_id,project_id,subject_id,can_request) VALUES(%s,%s,'fixture-requester',true)",(tenant,project))
+        setup.execute("""INSERT INTO inv.approval_requests(tenant_id,project_id,run_id,approval_id,requester_id,
+            action_digest,policy_decision_id,policy_version,recovery_epoch,bound_run_version,required_approvals,expires_at)
+            VALUES(%s,%s,%s,%s,'fixture-requester',%s,'fixture','v1',%s,1,2,now()+interval '1 hour')""",
+            (tenant,project,run,approval,"a"*64,epoch))
+        setup.execute("INSERT INTO inv.approval_dispatches(tenant_id,approval_id,command_id) VALUES(%s,%s,%s)",(tenant,approval,command))
+        setup.execute("""INSERT INTO inv.tool_claims(tenant_id,project_id,run_id,command_id,claim_id,node_id,request_hash,
+            action_digest,plan_digest,policy_version,profile_version,policy_decision_id,recovery_epoch,not_after)
+            VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,'v1','v1','fixture',%s,now()+interval '1 hour')""",
+            (tenant,project,run,command,uuid4(),fleet["node2"],"a"*64,"b"*64,"c"*64,epoch))
+        setup.execute("""INSERT INTO inv.execution_deliveries(tenant_id,project_id,run_id,node_id,command_id,envelope)
+            VALUES(%s,%s,%s,%s,%s,'{}')""",(tenant,project,run,fleet["node2"],command))
+        setup.execute("""UPDATE inv.execution_deliveries SET phase='uncertain',operation='execute',attempts=1,
+            worker_token=%s,lease_until=now()+interval '30 seconds' WHERE command_id=%s""",(worker_token,command))
+    with psycopg.connect(operator_dsn) as db:
+        db.execute("SELECT set_config('inv.tenant_id',%s,false)",(tenant,))
+        db.commit()
+        node=fleet["node2"]
+        records={}
+        for k,t in [("firstProbe",now-timedelta(hours=2)),("secondProbe",now-timedelta(minutes=1)),("onsiteEvidence",now-timedelta(minutes=2))]:
+            records[k]=receipt.canonical(dict(tenant=tenant,epoch=epoch,node=node,certificate="a"*64,channelVersion=1,
+                utc=t.isoformat(),result="hardware-failure" if k=="onsiteEvidence" else "no-authenticated-response",
+                author=str(uuid4()),physicalOrNetworkIsolationConfirmed=True))
+        # The recovery caller verifies CP signatures. This fixture exercises only
+        # the digest boundary between that caller and the withdrawal transaction.
+        commits = [
+            {"nodeId": n, "receiptSha256": receipt.digest(n.encode())}
+            for n in sorted(fleet.values())
+        ]
+        checkpoint = dict(purpose="saintvision/committed-fleet/v1", tenant=tenant, epoch=epoch,
+                          batchSha256="c"*64, commits=commits)
+        origin = receipt.digest(receipt.canonical(checkpoint))
+        r=dict(tenant=tenant,epoch=epoch,generation=1,previousReceiptSha256=None,originalCommitSha256=origin,
+               removedNodeId=node,removedSlot="node2",remaining=[dict(slot=s,nodeId=n,channelVersion=1) for s,n in sorted(fleet.items()) if n!=node])
+        doc=dict(purpose=receipt.PURPOSE,authorization=str(uuid4()),tenant=tenant,epoch=epoch,requester=requester,
+                 expires=(now+timedelta(minutes=10)).isoformat(),receipt=r,certificate="a"*64,channelVersion=1,
+                 lastHeartbeat=beat.isoformat(),isolatedAt=(now-timedelta(hours=3)).isoformat(),
+                 original=fleet,previouslyRemoved={},workDigest=receipt.digest(receipt.canonical(tool.snapshot(db,tenant,node))),
+                 **{k:receipt.digest(v) for k,v in records.items()})
+        raw=receipt.canonical(doc)
+        signatures={p:k.sign(receipt.PURPOSE.encode()+b"\0"+raw).hex() for p,k in keys.items()}
+        args=dict(tenant=tenant,epoch=epoch,original_commit_sha256=origin,original_members=fleet,records=records)
+        with pytest.raises(ValueError):
+            tool.apply(db,raw,dict(list(signatures.items())[:1]),**args)
+        db.rollback()
+        changed_commits = [*commits[:-1], dict(commits[-1], receiptSha256="d"*64)]
+        for wrong_origin in (
+            checkpoint["batchSha256"],
+            receipt.digest(receipt.canonical(dict(checkpoint, commits=changed_commits))),
+        ):
+            with pytest.raises(ValueError, match="trusted CP checkpoint differs"):
+                tool.apply(db, raw, signatures, **dict(args, original_commit_sha256=wrong_origin))
+            db.rollback()
+        tool.apply(db,raw,signatures,**args)
+        db.rollback()
+        assert db.execute("SELECT count(*) FROM sv_transition.membership_withdrawals").fetchone()==(0,)
+        row=tool.apply(db,raw,signatures,**args)
+        db.commit()
+        assert tool.apply(db,raw,signatures,**args)==row
+        assert receipt.read_chain(db,tenant=tenant,epoch=epoch,original_commit_sha256=origin)==[row]
+        with pytest.raises(ValueError, match="different committed fleet"):
+            receipt.read_chain(db, tenant=tenant, epoch=epoch,
+                               original_commit_sha256=checkpoint["batchSha256"])
+        assert db.execute("SELECT state FROM inv.runs WHERE run_id=%s",(run,)).fetchone()==("failed",)
+        assert db.execute("SELECT stop_receipt,released_at IS NOT NULL FROM inv.resource_leases WHERE lease_id=%s",(lease,)).fetchone()==(None,True)
+        assert db.execute("SELECT envelope->>'reason' FROM inv.evidence WHERE run_id=%s",(run,)).fetchone()==("device_withdrawn_outcome_unknown",)
+        db.commit()
+        for sql,params in [("UPDATE inv.node_channels SET enabled=true,version=version+1 WHERE node_id=%s",(node,)),
+                           ("UPDATE inv.nodes SET status='online' WHERE node_id=%s",(node,)),
+                           ("UPDATE inv.tenant_controls SET kill_switch=false WHERE tenant_id=%s",(tenant,))]:
+            with pytest.raises(psycopg.Error):
+                db.execute(sql,params)
+            db.rollback()
+
+        from inv.db import Database
+        from inv.dispatch import DeliveryQueue, DeliveryAttempt
+        from inv.tooling import NodePrincipal
+        queue=DeliveryQueue(Database(runtime_dsn,recovery_epoch=epoch))
+        late=DeliveryAttempt(NodePrincipal(tenant,node),project,run,str(command),str(worker_token),"execute",{})
+        for not_sent in (False,True):
+            assert queue.finish(late,not_sent=not_sent)=="withdrawn"
+        current=db.execute("SELECT phase,attempts,withdrawal_authorization FROM inv.execution_deliveries WHERE command_id=%s",(command,)).fetchone()
+        assert current==("withdrawn",1,UUID(doc["authorization"]))
+        assert db.execute("SELECT count(*) FROM inv.node_stop_receipts WHERE command_id=%s",(command,)).fetchone()==(0,)

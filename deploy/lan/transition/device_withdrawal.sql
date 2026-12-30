@@ -12,6 +12,7 @@ CREATE TABLE sv_transition.membership_withdrawals (
     confirmed_at timestamptz NOT NULL,
     receipt jsonb NOT NULL,
     work_snapshot jsonb NOT NULL,
+    evidence_records jsonb NOT NULL,
     UNIQUE (tenant,epoch,original_commit,generation),
     UNIQUE (tenant,removed_node),
     UNIQUE (tenant,removed_node,authorization),
@@ -34,11 +35,102 @@ ALTER TABLE inv.execution_deliveries DROP CONSTRAINT execution_deliveries_phase_
 ALTER TABLE inv.execution_deliveries ADD CHECK (phase IN ('queued','uncertain','stopped','withdrawn'));
 ALTER TABLE inv.execution_deliveries ADD CHECK ((phase='withdrawn')=(withdrawal_authorization IS NOT NULL));
 
+-- Recorded after survivor renewal and an authenticated isolated restore. Its
+-- single consumption happens in the ordinary two-person clear transaction.
+CREATE TABLE sv_transition.withdrawal_releases (
+    digest text PRIMARY KEY CHECK (digest ~ '^[0-9a-f]{64}$'),
+    authorization uuid NOT NULL REFERENCES sv_transition.membership_withdrawals(authorization),
+    gate_version bigint NOT NULL,
+    expires_at timestamptz NOT NULL,
+    members jsonb NOT NULL CHECK (jsonb_typeof(members)='array' AND jsonb_array_length(members) BETWEEN 3 AND 5),
+    signed_backup bytea NOT NULL,
+    backup_signature bytea NOT NULL,
+    restored_record bytea NOT NULL,
+    restore_signature bytea NOT NULL,
+    used_by uuid
+);
+REVOKE ALL ON sv_transition.withdrawal_releases FROM PUBLIC;
+CREATE UNIQUE INDEX one_completed_withdrawal_release ON sv_transition.withdrawal_releases(authorization)
+WHERE used_by IS NOT NULL;
+
+-- A verified backup may be reused only until its first successful clear.
+CREATE FUNCTION sv_transition.guard_withdrawal_release() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+    IF TG_OP='INSERT' THEN
+        IF NEW.used_by IS NULL THEN RETURN NEW; END IF;
+    ELSIF TG_OP='UPDATE' THEN
+        IF OLD.used_by IS NULL AND NEW.used_by IS NOT NULL
+           AND (to_jsonb(NEW)-'used_by')=(to_jsonb(OLD)-'used_by') THEN RETURN NEW; END IF;
+    END IF;
+    RAISE EXCEPTION 'withdrawal release evidence is immutable';
+END $$;
+REVOKE ALL ON FUNCTION sv_transition.guard_withdrawal_release() FROM PUBLIC;
+CREATE TRIGGER immutable_restore BEFORE INSERT OR UPDATE OR DELETE ON sv_transition.withdrawal_releases
+FOR EACH ROW EXECUTE FUNCTION sv_transition.guard_withdrawal_release();
+
+CREATE FUNCTION sv_transition.check_withdrawal_clear(p_tenant uuid,p_previous bigint)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE w sv_transition.membership_withdrawals; proof sv_transition.withdrawal_releases;
+        approval_id uuid; n integer;
+BEGIN
+ SELECT * INTO w FROM sv_transition.membership_withdrawals
+ WHERE tenant=p_tenant ORDER BY confirmed_at DESC, generation DESC LIMIT 1;
+ IF NOT FOUND OR EXISTS(SELECT FROM sv_transition.withdrawal_releases WHERE authorization=w.authorization AND used_by IS NOT NULL)
+ THEN RETURN; END IF;
+ SELECT * INTO proof FROM sv_transition.withdrawal_releases WHERE authorization=w.authorization
+ AND gate_version=p_previous AND expires_at>clock_timestamp() AND used_by IS NULL
+ ORDER BY expires_at DESC LIMIT 1 FOR UPDATE;
+ IF NOT FOUND THEN RAISE EXCEPTION 'survivor renewal and verified restore required'; END IF;
+ SELECT a.approval_id INTO STRICT approval_id
+ FROM inv.containment_approvals a JOIN inv.containment_requests r
+ ON (r.tenant_id,r.request_id)=(a.tenant_id,a.consumed_request_id)
+ WHERE a.tenant_id=p_tenant AND a.recovery_epoch=w.epoch AND a.operation='clear' AND r.operation='clear'
+ AND a.status='consumed' AND a.expected_version=p_previous AND a.gate_version=p_previous
+ AND a.expires_at>clock_timestamp() AND a.xmin=pg_current_xact_id()::xid AND r.xmin=pg_current_xact_id()::xid
+ AND (SELECT count(DISTINCT v.person_id) FROM inv.containment_votes v
+      WHERE v.tenant_id=p_tenant AND v.approval_id=a.approval_id AND v.decision='approve'
+      AND v.person_id<>a.requester_person_id)=2;
+ IF EXISTS(SELECT FROM inv.node_channels c WHERE c.tenant_id=p_tenant AND c.enabled AND NOT EXISTS(
+     SELECT FROM jsonb_array_elements(proof.members) m WHERE c.node_id=m->>'nodeId'))
+ THEN RAISE EXCEPTION 'unrecognized active channel'; END IF;
+ SELECT count(*) INTO n FROM jsonb_array_elements(proof.members) m
+ JOIN jsonb_array_elements(w.receipt->'remaining') survivor ON survivor->>'nodeId'=m->>'nodeId'
+ JOIN inv.node_channels c ON c.tenant_id=p_tenant AND c.node_id=m->>'nodeId'
+ JOIN inv.nodes d USING(tenant_id,node_id)
+ JOIN inv.node_resource_snapshots s USING(tenant_id,node_id)
+ JOIN sv_transition.closed_node_steps close ON close.operation=(m->>'operation')::uuid AND close.node_id=c.node_id
+    AND close.channel_version=c.version AND close.certificate_sha256=c.certificate_sha256
+ JOIN sv_transition.operations o ON o.operation=close.operation AND o.scope=p_tenant::text||'/'||w.epoch::text
+ WHERE c.recovery_epoch=w.epoch AND d.recovery_epoch=w.epoch AND s.recovery_epoch=w.epoch
+ AND o.phase='complete' AND c.version>(survivor->>'channelVersion')::bigint
+ AND c.enabled AND c.version=(m->>'channelVersion')::bigint AND c.certificate_sha256=m->>'certificate'
+ AND c.certificate_not_after>clock_timestamp() AND close.evidence_digest=m->>'closeEvidence'
+ AND d.status='online' AND abs(d.clock_skew_seconds)<=5 AND s.channel_version=c.version
+ AND d.heartbeat_at>w.confirmed_at AND s.received_at>w.confirmed_at
+ AND d.heartbeat_at BETWEEN clock_timestamp()-interval '15 seconds' AND clock_timestamp()
+ AND s.received_at BETWEEN clock_timestamp()-interval '15 seconds' AND clock_timestamp();
+ IF n<>jsonb_array_length(proof.members) OR n<3 THEN RAISE EXCEPTION 'survivor closure, fresh channel or heartbeat changed'; END IF;
+ UPDATE sv_transition.withdrawal_releases SET used_by=approval_id WHERE digest=proof.digest;
+END $$;
+REVOKE ALL ON FUNCTION sv_transition.check_withdrawal_clear(uuid,bigint) FROM PUBLIC;
+
 CREATE FUNCTION sv_transition.withdrawal_guard() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE retired boolean;
 BEGIN
+ IF TG_TABLE_NAME='tenant_controls' THEN
+    IF OLD.kill_switch AND NOT NEW.kill_switch THEN
+        PERFORM sv_transition.check_withdrawal_clear(NEW.tenant_id,OLD.version);
+    END IF;
+    RETURN NEW;
+ END IF;
  IF TG_TABLE_NAME='resource_leases' THEN
+    IF TG_OP='INSERT' AND EXISTS (
+       SELECT FROM inv.resources r JOIN sv_transition.membership_withdrawals w
+       ON (r.tenant_id,r.node_id)=(w.tenant,w.removed_node)
+       WHERE r.tenant_id=NEW.tenant_id AND r.resource_id=NEW.resource_id
+    ) THEN RAISE EXCEPTION 'withdrawn resource'; END IF;
     IF TG_OP='UPDATE' AND OLD.withdrawal_authorization IS NOT NULL AND NEW IS DISTINCT FROM OLD THEN
        RAISE EXCEPTION 'withdrawn lease is final';
     END IF;
@@ -60,7 +152,11 @@ BEGIN
     THEN RETURN NEW; END IF;
  ELSIF TG_TABLE_NAME='node_channels' THEN
     IF TG_OP='UPDATE' AND NOT NEW.enabled AND NEW.version=OLD.version+1
-      AND NEW.certificate_sha256=OLD.certificate_sha256 THEN RETURN NEW; END IF;
+      AND (to_jsonb(NEW)-'version'-'enabled')=(to_jsonb(OLD)-'version'-'enabled')
+      AND EXISTS (SELECT FROM sv_transition.membership_withdrawals w WHERE w.tenant=NEW.tenant_id
+          AND w.removed_node=NEW.node_id AND w.approval IS NOT NULL
+          AND (convert_from(w.approval,'UTF8')::jsonb->>'channelVersion')::bigint=OLD.version)
+    THEN RETURN NEW; END IF;
  ELSIF TG_TABLE_NAME='resources' THEN
     IF TG_OP='UPDATE' AND NEW.offered=0 AND NEW.node_id=OLD.node_id THEN RETURN NEW; END IF;
  END IF;
@@ -72,3 +168,22 @@ CREATE TRIGGER withdrawal_fence BEFORE INSERT OR UPDATE ON inv.node_channels FOR
 CREATE TRIGGER withdrawal_fence BEFORE INSERT OR UPDATE ON inv.resources FOR EACH ROW EXECUTE FUNCTION sv_transition.withdrawal_guard();
 CREATE TRIGGER withdrawal_fence BEFORE INSERT OR UPDATE ON inv.resource_leases FOR EACH ROW EXECUTE FUNCTION sv_transition.withdrawal_guard();
 CREATE TRIGGER withdrawal_fence BEFORE INSERT OR UPDATE ON inv.execution_deliveries FOR EACH ROW EXECUTE FUNCTION sv_transition.withdrawal_guard();
+CREATE TRIGGER withdrawal_clear BEFORE UPDATE OF kill_switch ON inv.tenant_controls FOR EACH ROW EXECUTE FUNCTION sv_transition.withdrawal_guard();
+
+
+-- Persistent node identity, including a response already in flight when it failed.
+CREATE FUNCTION sv_transition.withdrawn_command_guard() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+ IF EXISTS(SELECT FROM inv.tool_claims c JOIN sv_transition.membership_withdrawals w
+    ON (w.tenant,w.removed_node)=(c.tenant_id,c.node_id)
+    WHERE (c.tenant_id,c.command_id)=(NEW.tenant_id,NEW.command_id))
+ THEN RAISE EXCEPTION 'late command for permanently withdrawn device' USING ERRCODE='23514'; END IF;
+ RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION sv_transition.withdrawn_command_guard() FROM PUBLIC;
+CREATE TRIGGER withdrawal_claim BEFORE INSERT ON inv.tool_claims FOR EACH ROW EXECUTE FUNCTION sv_transition.withdrawal_guard();
+CREATE TRIGGER withdrawal_snapshot BEFORE INSERT OR UPDATE ON inv.node_resource_snapshots FOR EACH ROW EXECUTE FUNCTION sv_transition.withdrawal_guard();
+CREATE TRIGGER withdrawal_stop BEFORE INSERT ON inv.node_stop_receipts FOR EACH ROW EXECUTE FUNCTION sv_transition.withdrawn_command_guard();
+CREATE TRIGGER withdrawal_result BEFORE INSERT ON inv.result_commitments FOR EACH ROW EXECUTE FUNCTION sv_transition.withdrawn_command_guard();
+CREATE TRIGGER withdrawal_completion BEFORE INSERT ON inv.result_completions FOR EACH ROW EXECUTE FUNCTION sv_transition.withdrawn_command_guard();

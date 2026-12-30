@@ -37,15 +37,36 @@ def replacement(before, slot, new_id, retired_ids):
     return {**fleet, slot: new_id}
 
 
-def verify_recovery_binding(receipt, committed, original, channel_versions):
-    """Caller obtains committed from the locked DB, original from the CP archive."""
-    require(receipt == committed, "withdrawal differs from committed receipt")
-    require(all(isinstance(receipt[k], str) and HEX.fullmatch(receipt[k])
-                for k in ("cpCommit", "approval")), "invalid checkpoint digest")
-    remaining = survivors(original, receipt["removed"])
-    require(remaining == receipt["remaining"], "survivor inventory differs")
-    require(set(channel_versions) == set(remaining.values())
-            and all(type(v) is int and v > 0 for v in channel_versions.values())
-            and all(type(v) is int for v in receipt["versions"].values())
-            and receipt["versions"] == channel_versions, "survivor channel versions differ")
-    return remaining
+def verify_recovery_binding(chain, original, channel_versions):
+    """Validate the read_chain result against the pinned CP inventory and live channels."""
+    fleet = members(original)
+    removed = {}
+    parent = None
+    scope = None
+    for generation, row in enumerate(chain, start=1):
+        current_scope = (row["tenant"], row["epoch"], row["originalCommitSha256"])
+        require(scope is None or current_scope == scope, "withdrawal scope changed")
+        require(row["generation"] == generation and row["previousReceiptSha256"] == parent,
+                "withdrawal chain discontinuity")
+        require(all(isinstance(row[k], str) and HEX.fullmatch(row[k])
+                    for k in ("receiptSha256", "approvalSha256", "originalCommitSha256")),
+                "invalid withdrawal digest")
+        slot = row["removedSlot"]
+        require(slot not in removed and fleet.get(slot) == row["removedNodeId"],
+                "retirement does not match the original inventory")
+        removed[slot] = row["removedNodeId"]
+        expected = survivors(fleet, removed)
+        entries = row["remaining"]
+        require(len(entries) == len(expected) and
+                [(e["slot"], e["nodeId"]) for e in entries] == sorted(expected.items()) and
+                all(type(e["channelVersion"]) is int and e["channelVersion"] > 0 for e in entries),
+                "receipt survivor inventory differs")
+        scope = current_scope
+        parent = row["receiptSha256"]
+    effective = {slot: node for slot, node in fleet.items() if slot not in removed}
+    require(set(channel_versions) == set(effective.values()) and all(
+        type(v) is int and v > 0 for v in channel_versions.values()), "live inventory differs")
+    if chain:
+        recorded = {e["nodeId"]: e["channelVersion"] for e in chain[-1]["remaining"]}
+        require(recorded == channel_versions, "live survivor channel changed")
+    return effective
