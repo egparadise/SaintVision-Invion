@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 import subprocess
@@ -292,19 +293,17 @@ def http_get(url: str, headers: dict[str, str] | None = None):
 
 def filter_roles_sql(raw_sql: str, *, exclude_per_db_oid: int | None = None) -> bytes:
     """Filter pg_dumpall --roles-only for replay on a fresh PG cluster (skip bootstrap postgres & per-DB transition roles)."""
-    per_db_prefixes = (
-        "sv_cutover_login_",
-        "sv_cutover_read_",
-        "sv_cutover_first_",
-        "sv_kill_proof_",
-        "sv_overlap_",
+    oid_re = (
+        re.compile(rf"\b(?:sv_cutover_|sv_kill_proof_|sv_overlap_)\w*_{exclude_per_db_oid}\b")
+        if exclude_per_db_oid is not None
+        else None
     )
     out = []
     for line in raw_sql.splitlines():
         stripped = line.strip()
         if stripped.startswith(("CREATE ROLE postgres", "ALTER ROLE postgres")):
             continue
-        if exclude_per_db_oid is not None and any(f"{pfx}{exclude_per_db_oid}" in stripped for pfx in per_db_prefixes):
+        if oid_re is not None and oid_re.search(stripped):
             continue
         out.append(line)
     return ("\n".join(out) + "\n").encode("utf-8")

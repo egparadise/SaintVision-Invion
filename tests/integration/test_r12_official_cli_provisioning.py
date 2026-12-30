@@ -726,9 +726,9 @@ def test_r12_official_cli_only_provisioning_and_ui_run_terminal(monkeypatch, tmp
                         cfg = idp_for(actor)
                         page.add_init_script(f"window.__SAINTVISION_CONFIG__ = {json.dumps(cfg)};")
                         page.goto(origin + "/", wait_until="domcontentloaded")
-                        login_btn = page.get_by_role("button", name="사내 계정으로 로그인")
-                        if login_btn.count() > 0:
-                            login_btn.click()
+                        login_btn = page.get_by_role("button", name="조직 계정으로 로그인")
+                        expect(login_btn).to_be_visible(timeout=15_000)
+                        login_btn.click()
                         expect(page.get_by_role("button", name="로그아웃")).to_be_visible(timeout=20_000)
 
                     try:
