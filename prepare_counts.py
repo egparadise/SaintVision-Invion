@@ -25,6 +25,9 @@ def prepare(source,dest):
     edit('missing or latest is None','missing or latest is None,prior_clients+clients')
     edit('for name,(n,t,partial) in sorted(result.items()):','for name,(n,t,partial,clients) in sorted(result.items()):')
     edit('print(name,n,dt.datetime','print("COUNT",name,n,clients,dt.datetime')
+    derived=hashlib.sha256(text.encode()).hexdigest()
+    if derived!="6ed054d4785554f90fa2ce75dc048301036370c646b180845f9346d367f5d206":raise ValueError("Derived restore digest mismatch")
+    print("DERIVED_RESTORE_SHA256",derived)
     dest.mkdir()
     for name in ("supervisor.py","site.json"):
         shutil.copyfile(source/name,dest/name)

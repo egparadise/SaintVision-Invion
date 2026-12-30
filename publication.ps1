@@ -59,8 +59,7 @@ function Test-PublicationGuard($site){
     if(!(Test-Path -LiteralPath $site.journal)){
         $rule=Get-NetFirewallRule -PolicyStore ActiveStore -Name $site.isolation -ErrorAction Stop
         if($rule.Enabled -ne 'True' -or $rule.Action -ne 'Block'){
-            Enter-PublicationFence $site
-            throw 'Missing publication journal; target fenced'
+            throw 'Missing publication journal; independent watch required'
         }
         return
     }
@@ -72,7 +71,8 @@ function Test-PublicationGuard($site){
             Enter-PublicationFence $site
             return
         }
-        if($last.state -ne 'published'){Enter-PublicationFence $site;return}
+        if($last.state -in 'attempting','opening','failed','normal-changing','normal-failed'){Enter-PublicationFence $site;return}
+        if($last.state -ne 'published'){throw 'Unreadable publication stage'}
         try{$result=Invoke-Witness $site 'watch'}catch{$result='unknown'}
         if($result -eq 'active'){
             try{Write-PublicationEvent $site.journal 'fencing' $site.generation}finally{Enter-PublicationFence $site}
@@ -97,7 +97,8 @@ function Resume-Publication($site){
     $lock=[IO.File]::Open($site.lock,'OpenOrCreate','ReadWrite','None')
     try{
         $last=Get-Content $site.journal -Tail 1 | ConvertFrom-Json
-        if($last.generation -cne $site.generation -or $last.state -notin 'fencing','guard-fenced','reopening'){throw 'No confirmed conflict fence'}
+        $latched=$site.minimum_latch -and (Test-Path -LiteralPath $site.minimum_latch) -and ([IO.File]::ReadAllText($site.minimum_latch) -ceq $site.generation)
+        if($last.generation -cne $site.generation -or (!$latched -and $last.state -notin 'fencing','guard-fenced','reopening','normal-failed','normal-changing')){throw 'No confirmed conflict fence'}
         Enter-PublicationFence $site
         if((Invoke-Witness $site 'watch') -ne 'closed'){throw 'Source closure unverified'}
         if((Get-FileHash -LiteralPath $site.recovery_probe).Hash -ne $site.recovery_probe_hash){throw 'Recovery audit verifier hash'}
@@ -114,6 +115,7 @@ function Resume-Publication($site){
             Enable-NetFirewallRule -Name $site.allow | Out-Null
             Disable-NetFirewallRule -Name $site.isolation | Out-Null
             Write-PublicationEvent $site.journal 'published' $site.generation
+            if($latched){Remove-Item -LiteralPath $site.minimum_latch -ErrorAction Stop}
         }catch{Enter-PublicationFence $site;throw}
     }finally{$lock.Dispose()}
 }

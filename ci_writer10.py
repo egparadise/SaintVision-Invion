@@ -14,6 +14,7 @@ with tempfile.TemporaryDirectory() as d:
         cmd("docker","stop","-t","5",cid)
         cfg=dict(engine=cmd("docker","info","-f","{{.ID}}"),volume=vol,containers=[cid],machine="fixture")
         cfg["launcher_probe"]=["echo",json.dumps(dict(machine="fixture",transaction="trial",fenced=True))]
+        cfg["writer_probe"]=["echo",json.dumps(dict(machine="fixture",writer="closed"))]
         f=Path(d)/"config";f.write_text(json.dumps(cfg))
         arc=dict(cfg,probe=[sys.executable,str(Path(cutover.__file__).with_name("engine.py")),str(f)])
         c=dict(source=cfg,archive=arc,transaction="trial")
@@ -27,7 +28,7 @@ with tempfile.TemporaryDirectory() as d:
         cmd("docker","stop","-t","5",cid)
         arc["probe"]=["sh","-c","exit 255"]
         c["target_machine"]="target"
-        c["target_probe"]=["echo",json.dumps(dict(machine="target",transaction="trial",closed=True))]
+        c["target_probe"]=["echo",json.dumps(dict(machine="target",transaction="trial",closed=True,phase="unattempted",journalHash="0"*64))]
         assert cutover.host_check(dict(c,active=cid),cutover.CLOSED,prior_archive="prior")["archive"]=="prior"
         c["target_probe"]=["false"]
         try:cutover.host_check(dict(c,active=cid),cutover.CLOSED,prior_archive="prior")

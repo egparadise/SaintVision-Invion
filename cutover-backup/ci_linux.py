@@ -52,6 +52,10 @@ for name,role in [("archive",archive),("source",source)]:
     role["machine"]=Path("/etc/machine-id").read_text().strip()
     conf=root/(name+"-launcher.json")
     write(conf,dict(machine=role["machine"],transaction=tx,units=[unit],other_launchers_probe=command("launchers")))
+    # Use the real volume and an unused port; the Alpine fixture image is shared with non-writers.
+    writer_conf=root/(name+"-writer.json")
+    write(writer_conf,dict(engine=engine_id,machine=role["machine"],images=["fixture/login-specific"],ports=[48329],volumes=[role["volume"]]))
+    role["writer_probe"]=[sys.executable,str(here/"writer_probe.py"),str(writer_conf)]
     role["launcher_probe"]=[sys.executable,str(here/"launcher_probe.py"),str(conf)]
 archive["probe"]=command("inventory")
 now=dt.datetime.now(dt.timezone.utc)

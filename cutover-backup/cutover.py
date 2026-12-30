@@ -43,7 +43,7 @@ def persist(path, value):
         os.close(fd)
 
 
-def host_check(c, states, target=True, prior_archive=None):
+def host_check(c, states, target=True, prior_archive=None, failed_return=False):
     # Explicit Docker metadata on both source hosts, even when the HTTP port is closed.
     identities={}
     for role in ("archive","source"):
@@ -66,12 +66,18 @@ def host_check(c, states, target=True, prior_archive=None):
             check(int(facts[1])>0 if state=="running" else facts[1]=="0",role+" pid")
             if state=="exited":
                 check(facts[3] in ("0","143"),role+" abnormal exit")
+        if role=="archive" or states[0]=="exited":
+            check(broad_writer(cfg)=="closed",role+" broad writer not fenced")
         identities[role]=hashlib.sha256(json.dumps(result,sort_keys=True,separators=(",",":")).encode()).hexdigest()
         guard=json.loads(call(cfg["launcher_probe"]))
         check(guard=={"machine":cfg["machine"],"transaction":c["transaction"],"fenced":True}
               and guard["fenced"] is True,role+" launchers")
     if not target:return identities
     proof=json.loads(call(c["target_probe"]))
+    journal=proof.pop("journalHash",None)
+    disposition=proof.pop("phase",None)
+    check(disposition in ("unattempted","failed-before-opening") and isinstance(journal,str) and len(journal)==64 and all(ch in "0123456789abcdef" for ch in journal) and
+          ((journal=="0"*64)==(disposition=="unattempted")) and (not failed_return or disposition=="failed-before-opening"),"target publication history")
     check(proof=={"machine":c["target_machine"],"transaction":c["transaction"],"closed":True}
           and proof["closed"] is True,"target not fenced")
     return identities
@@ -80,8 +86,25 @@ def host_check(c, states, target=True, prior_archive=None):
 CLOSED=("exited",{"no"})
 
 
+def broad_writer(cfg):
+    proof=json.loads(call(cfg["writer_probe"],40))
+    check(set(proof)=={"machine","writer"} and proof["machine"]==cfg["machine"] and proof["writer"] in ("active","closed","unknown"),"writer scan identity")
+    return proof["writer"]
+
+
+def minimum(c):
+    results=[]
+    for key in ("source","archive"):
+        try:results.append(broad_writer(c[key]))
+        except Exception:results.append("unknown")
+        if results[-1]=="active":return "active"
+    return "closed" if results==["closed","closed"] else "unknown"
+
+
 def watch_status(c,state):
-    unknown=False
+    broad=minimum(c)
+    if broad=="active":return "active"
+    unknown=broad!="closed"
     for role in ("source","archive"):
         cfg=c[role]
         try:
@@ -223,7 +246,7 @@ def execute(action,c,path):
             check(obj["generation"]==c["transaction"] and obj["inventory"]==state["archive_closed"] and time.time()<obj["until"]<=time.time()+900 and obj["allow_archive_unreachable"] is True,"archive exception")
             prior=state["archive_closed"]
         host_check(c,(current[0],{"no"}) if current[0]=="exited" or phase!="preparing"
-                   else ("running",{"no","unless-stopped","always"}),prior_archive=prior)
+                   else ("running",{"no","unless-stopped","always"}),prior_archive=prior,failed_return=phase=="publish_failed" or state.get("abandoned_from")=="publish_failed")
         record("returning",abandoned_from=state.get("abandoned_from",phase))
         if current[0]=="exited":
             call(["docker","start",c["active"]])
@@ -236,13 +259,13 @@ def execute(action,c,path):
 
 def tool_digest():
     h=hashlib.sha256()
-    for name in ("cold.py","cutover.py","engine.py","launcher_probe.py"):
+    for name in ("cold.py","cutover.py","engine.py","launcher_probe.py","writer_probe.py"):
         h.update(name.encode()+b"\0"+hashlib.sha256(Path(__file__).with_name(name).read_bytes()).digest())
     return h.hexdigest()
 
 def main():
     args=argparse.ArgumentParser()
-    args.add_argument("action",choices=("prepare","stream","alarm","grant","return","attempt","success","failure","watch"))
+    args.add_argument("action",choices=("prepare","stream","alarm","grant","return","attempt","success","failure","watch","minimum"))
     args.add_argument("config",type=Path)
     args.add_argument("extra",nargs="*")
     a=args.parse_args()
@@ -252,6 +275,8 @@ def main():
     cold.ID=c["active"]
     cold.VOL=c["source"]["volume"]
     check(os.geteuid()==0,"root required")
+    if a.action=="minimum":
+        print("CUTOVER_WATCH",minimum(c));return
     if a.action=="stream":
         # Internal read-only worker in the private mount namespace.
         ro,stage=a.extra

@@ -16,15 +16,21 @@ def validated(rows):
     return result
 
 def restored(lines,realm):
-    rows=[]
+    totals={}
+    seen=set()
     done=False
     for line in lines:
         if line.strip()=="PLAINTEXT_REMOVAL_VERIFIED":done=True
         if not line.startswith("COUNT "):continue
         _,name,users,clients,_,_,_=line.split()
-        rows.append(dict(bucket="app" if name==realm else name,users=int(users),clients=int(clients)))
+        if name in seen or not users.isdecimal() or not clients.isdecimal():raise ValueError()
+        seen.add(name)
+        bucket="app" if name==realm else "master" if name=="master" else "other"
+        row=totals.setdefault(bucket,dict(bucket=bucket,users=0,clients=0))
+        row["users"]+=int(users)
+        row["clients"]+=int(clients)
     if not done:raise ValueError()
-    return validated(rows)
+    return validated(totals.values())
 
 def main(a):
     left=validated(json.loads(l) for l in a.pg.read_text().splitlines() if l.strip())
