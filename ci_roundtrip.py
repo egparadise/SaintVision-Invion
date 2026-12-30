@@ -44,6 +44,16 @@ try:
     if stage=="source":
         api("/admin/realms","POST",dict(realm="trial",enabled=True),admin);add("before","fixture-before")
         proof["before"]=uid("before")
+    if stage=="source":
+        import importlib.util
+        from prepare_counts import prepare
+        (root/"baseline/site.json").write_text(json.dumps({"realm":"trial"}))
+        prepare(root/"baseline",root/"count-only")
+        spec=importlib.util.spec_from_file_location("isolated_counts",root/"count-only/restore.py")
+        module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+        r=module.count_api(base,"fixture-admin","fixture-only",int(time.time()*1000))
+        assert r["trial"][0]==1 and r["trial"][3]>0 and r["master"][0]==0
+        print("REAL_IDP_COUNT_AND_TEMP_ADMIN_CORRECTION_PASS")
     assert uid("before")==proof["before"]
     assert api("/realms/trial/.well-known/openid-configuration")["issuer"]==base+"/realms/trial"
     keys=hashlib.sha256(json.dumps(api("/realms/trial/protocol/openid-connect/certs"),sort_keys=True).encode()).hexdigest()
