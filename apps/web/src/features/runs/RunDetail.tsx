@@ -1105,10 +1105,10 @@ export const RunDetail: React.FC<RunDetailProps> = ({
       )}
 
       {run.state === 'succeeded' && onOpenEditor && (
-        <p style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+        <p>
           <Button variant="secondary" size="sm" data-testid="run-open-editor" onClick={() => onOpenEditor(run.id)}>
             편집기에서 열기
-          </Button>
+          </Button>{' '}
           결과 파일의 복사본을 고쳐 Git 게시를 제안합니다. 이 실행의 결과는 바뀌지 않습니다.
         </p>
       )}
