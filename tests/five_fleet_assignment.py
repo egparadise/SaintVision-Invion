@@ -25,19 +25,24 @@ def closed_window(request):
 def database_contents(conn):
     """Compare logical rows and sequence values without exporting fixture contents."""
     relations = conn.execute("""
-        SELECT n.nspname, c.relname FROM pg_class c
+        SELECT n.nspname, c.relname, c.relkind FROM pg_class c
         JOIN pg_namespace n ON n.oid=c.relnamespace
         WHERE c.relkind IN ('r','p','S') AND n.nspname NOT LIKE 'pg@_%' ESCAPE '@'
           AND n.nspname <> 'information_schema' ORDER BY 1,2
     """).fetchall()
     snapshot = {}
-    for schema, name in relations:
+    for schema, name, kind in relations:
+        relation = sql.Identifier(schema, name)
+        if kind == "S":
+            sequence = sql.SQL("SELECT last_value, log_cnt, is_called FROM {}").format(relation)
+            snapshot[(schema, name)] = conn.execute(sequence).fetchone()
+            continue
         query = sql.SQL("""
             SELECT count(*), sha256(convert_to(coalesce(string_agg(fingerprint, ''
                     ORDER BY fingerprint COLLATE "C"), ''), 'UTF8'))
             FROM (SELECT encode(sha256(convert_to(to_jsonb(t)::text,'UTF8')), 'hex') AS fingerprint
                   FROM ONLY {} AS t) AS rows
-        """).format(sql.Identifier(schema, name))
+        """).format(relation)
         snapshot[(schema, name)] = conn.execute(query).fetchone()
     return snapshot
 
