@@ -368,3 +368,48 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python3 tests/transition_container.py
+  reviewed-node-image:
+    if: github.event_name == 'workflow_dispatch' && inputs.correlation_id == 'reviewed-node-image'
+    runs-on: ubuntu-latest
+    env:
+      SOURCE_REVISION: 99814e2c999aa3229c2fcadb80baf4df8e49b52a
+      CGO_ENABLED: 0
+      GOOS: linux
+      GOARCH: amd64
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_REVISION }}
+          path: reviewed
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.6'
+          cache-dependency-path: reviewed/services/node-agent/go.sum
+      - name: Rebuild reviewed source twice with independent build caches
+        run: |
+          set -eu
+          test "$(git -C reviewed rev-parse HEAD)" = "$SOURCE_REVISION"
+          for run in 1 2; do
+            (cd reviewed/services/node-agent && GOCACHE="$RUNNER_TEMP/gocache-$run" go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o "$RUNNER_TEMP/node-$run" ./cmd/inv-node)
+            python3 tools/package_node_candidate.py "$RUNNER_TEMP/node-$run" "$SOURCE_REVISION" "$RUNNER_TEMP/package-$run"
+          done
+          cmp "$RUNNER_TEMP/package-1/node-image.tar" "$RUNNER_TEMP/package-2/node-image.tar"
+          cd "$RUNNER_TEMP/package-1"
+          docker load -i node-image.tar
+          tag="$(jq -r .tag evidence.json)"
+          test "$(docker image inspect --format '{{.Id}}' "$tag")" = "$(jq -r .imageId evidence.json)"
+          test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$tag")" = "$SOURCE_REVISION"
+          cid="$(docker create "$tag" -h)"
+          docker cp "$cid:/inv-node" "$RUNNER_TEMP/from-image"
+          docker rm "$cid"
+          test "$(sha256sum "$RUNNER_TEMP/from-image" | cut -d' ' -f1)" = "$(jq -r .executable evidence.json)"
+          docker run --rm --network none "$tag" -h
+          cat evidence.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reviewed-node-linux-amd64
+          path: ${{ runner.temp }}/package-1/
+          retention-days: 14
