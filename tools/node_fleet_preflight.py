@@ -36,6 +36,17 @@ def check_time(expiry, count, remaining, *, initial=False):
             "insufficient fleet installation window")
 
 
+def before_prepare(args, count):
+    # Reject a short window even before acquiring the pilot writer lock.
+    initial = budget(count, count, initial=True)
+    require(args.overlap_seconds > initial and args.leaf_valid_seconds > args.overlap_seconds,
+            "insufficient requested fleet installation window")
+    if args.output.exists():
+        import peer_policy_phase as phase
+        check_time(phase.strict((args.output / "batch.json").read_bytes())["overlapExpiresAt"],
+                   count, count, initial=True)
+
+
 def capacity(*paths):
     for path in paths:
         require(shutil.disk_usage(path).free >= SPACE, "insufficient publication space")
@@ -53,13 +64,18 @@ def inspect_install(args, worker, runtime):
     capacity(root, Path(host["configSource"]), Path(host["stateSource"]))
     runtime.require_idle_adoption(root)
     raw = worker._regular(args.bundle / "rotation.json")
-    validated = worker.validate_bundle(args.bundle, root, installed=False)
+    import fixed_worker_plain_rotation as rotation
+    record = rotation._record(root)
+    installed = bool(record and record["rotationId"] == phase.strict(raw)["rotationId"])
+    validated = worker.validate_bundle(args.bundle, root, installed=installed)
+    if record and not installed:
+        worker._finalized_successor(root, record, validated, now=datetime.now(timezone.utc))
     m, files = validated["manifest"], validated["files"]
     require(phase.strict(raw) == m, "proposal changed during inspection")
     for kind in ("overlap", "final"):
         phase.validate_policy(files["peer-policy-" + kind + ".json"], m, kind, before_write=True)
     proof = observe(root, challenge(args.nonce, digest(raw)))
-    phase.match_floor(proof, m, "current")
+    phase.match_floor(proof, m, "overlap" if installed else "current")
     return proof
 
 
@@ -88,7 +104,7 @@ def before_install(args, worker):
     check_time(proposal["overlapExpiresAt"], grant["count"], grant["remaining"])
 
 
-def verify_all(pilot, path, state, batch, bundles, folder, nonce):
+def verify_all(pilot, path, state, batch, bundles, folder, nonce, staged):
     import psycopg
     from inv.node_channels import ChannelProof
     from node_work_preflight import check_pending_work
@@ -105,11 +121,13 @@ def verify_all(pilot, path, state, batch, bundles, folder, nonce):
         for node, (raw, m, files) in bundles.items():
             proof = phase.strict(secure(folder / (node + ".json")).read_bytes())
             scope = dict(tenantId=state["tenantId"], nodeId=node, recoveryEpoch=state["epoch"])
-            phase.verify_floor(proof, files["previous-node-cert.pem"], scope,
+            prior = node not in staged
+            phase.verify_floor(proof, files["previous-node-cert.pem" if prior else "node-cert.pem"], scope,
                                nonce=challenge(nonce, digest(raw)))
-            phase.match_floor(proof, m, "current")
+            phase.match_floor(proof, m, "current" if prior else "overlap")
             version, pin, until, enabled, endpoint = pilot._channel_row(conn, state, pilot.node_by_id(state, node))
-            require(enabled and version == m["currentChannelVersion"] and pin == m["currentNodeCertificateSHA256"]
+            require(enabled and version == m["currentChannelVersion" if prior else "targetChannelVersion"]
+                    and pin == m["currentNodeCertificateSHA256" if prior else "nextNodeCertificateSHA256"]
                     and until.timestamp() > utc(batch["overlapExpiresAt"]), "current channel unavailable")
             channel = ChannelProof(state["tenantId"], node, state["epoch"], version, endpoint, pin)
             request = {"nonce": secrets.token_hex(32)}
@@ -142,8 +160,7 @@ def run(args):
         require(passed["batch"] == digest(raw) and args.node in roster - staged, "wrong installation scope")
         return sign(key, dict(kind="install", issued=time.time(), proposal=digest(bundles[args.node][0]),
                               count=count, remaining=remaining))
-    require(not staged, "already staged fleet requires original check")
-    verify_all(pilot, path, state, batch, bundles, args.proofs, args.nonce)
+    verify_all(pilot, path, state, batch, bundles, args.proofs, args.nonce, staged)
     check_time(batch["overlapExpiresAt"], count, remaining, initial=True)
     return sign(key, dict(kind="fleet", issued=time.time(), batch=digest(raw)))
 
@@ -154,4 +171,4 @@ if __name__ == "__main__":
         parser.add_argument("--" + name, type=Path, required=name in ("state", "bundle"))
     parser.add_argument("--node")
     parser.add_argument("--nonce")
-    print(json.dumps(run(parser)))
+    print(json.dumps(run(parser.parse_args())))
