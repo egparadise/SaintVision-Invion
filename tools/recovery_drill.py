@@ -275,8 +275,14 @@ def _authorisation_model(dsn: str) -> dict[str, Any]:
     return parts
 
 
-def _definer_verdict(dsn: str) -> dict[str, Any]:
+def _definer_verdict(dsn: str, profile: str | None = None, operator: str | None = None) -> dict[str, Any]:
     """Run the live definer-function audit against the restored database.
+
+    The definer profile is declared, never inferred: ``profile`` (or INV_DEFINER_PROFILE),
+    default "base", the pre-transition allowlist. A database after the node transition is
+    checked only when "transition" is declared, with the transition operator login
+    (``operator`` or INV_TRANSITION_OPERATOR). A database whose state differs from the
+    declaration, or is partly installed, fails; the wider profile is never chosen for it.
 
     A SECURITY DEFINER function bypasses row level security, so its *restored*
     definition is part of the isolation boundary, not a detail behind it. This
@@ -285,14 +291,16 @@ def _definer_verdict(dsn: str) -> dict[str, Any]:
     answered about a database, and why a restore is the right place to ask it.
     """
     try:
-        from check_definer_functions import audit
+        from check_transition_definer_profile import audit_declared
     except ImportError:
         import sys as _sys
 
         _sys.path.insert(0, str(Path(__file__).resolve().parent))
-        from check_definer_functions import audit
+        from check_transition_definer_profile import audit_declared
+    declared = profile or os.environ.get("INV_DEFINER_PROFILE") or "base"
+    operator = operator or os.environ.get("INV_TRANSITION_OPERATOR") or None
     try:
-        findings = audit(dsn)
+        findings = audit_declared(dsn, declared, operator)
     except Exception as error:
         return {"checked": None, "unsafe": None, "error": type(error).__name__}
     unsafe = [f["function"] for f in findings if f["problems"]]
@@ -307,7 +315,9 @@ def _definer_verdict(dsn: str) -> dict[str, Any]:
         "unsafe": len(unsafe),
         "functions": unsafe,
         "status": "requires_review" if unsafe else "matches_reviewed_policy",
-        "policy": "tools/definer-policy.json",
+        "profile": declared,
+        "policy": "tools/definer-policy.json" if declared == "base"
+        else "tools/definer-policy.json+tools/definer-policy-transition.json",
     }
 
 
@@ -1025,7 +1035,8 @@ def _restore_and_verify(pg, args, report, backup_bytes, backup_taken_at, source_
 
         # The restored definitions of every SECURITY DEFINER function, which
         # bypass RLS and are therefore part of the boundary being restored.
-        definer = _definer_verdict(target_dsn)
+        definer = _definer_verdict(target_dsn, getattr(args, "definer_profile", None),
+                                   getattr(args, "transition_operator", None))
         report["definerFunctions"] = definer
         report["definerFunctionsSafe"] = definer.get("status") == "matches_reviewed_policy"
 
@@ -1334,6 +1345,17 @@ def main() -> int:
         type=_positive_seconds,
         metavar="SECONDS",
         help="require verified operational RPO, not just a successful logical restore; current configuration-only observations cannot satisfy this gate",
+    )
+    parser.add_argument(
+        "--definer-profile",
+        choices=("base", "transition"),
+        default=os.environ.get("INV_DEFINER_PROFILE") or "base",
+        help="declared definer state of the source: base (before the node transition) or transition",
+    )
+    parser.add_argument(
+        "--transition-operator",
+        default=os.environ.get("INV_TRANSITION_OPERATOR"),
+        help="ledger owner login granted approved_kill and withdrawal_now (transition profile only)",
     )
     parser.add_argument("--keep", action="store_true", help="do not drop the restore")
     parser.add_argument("--json", action="store_true")

@@ -25,7 +25,14 @@ The full audit and the profile observation use two read-only snapshots. A routin
 differs between them (digest, owner or non-owner EXECUTE grantees) fails as
 ``transition_observation_changed``.
 
+Restore and landing checks use ``audit_declared``: the caller declares the profile ("base" before
+the transition, "transition" after it) and the database must be in exactly that state, observed
+before and after the audit. Nothing is inferred from the database, so an undeclared or mixed
+state can never select the wider transition allowlist; it fails as
+``definer_profile_state_mismatch``.
+
 Usage: INV_AUDIT_DSN=... INV_TRANSITION_OPERATOR=... python tools/check_transition_definer_profile.py --json
+       [--expect base|transition]
 Exit 0: matches both policies; 1: review required; 2: observation unavailable.
 """
 
@@ -88,6 +95,14 @@ JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid
 JOIN pg_catalog.pg_proc p ON p.oid=t.tgfoid
 JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
 WHERE NOT t.tgisinternal AND n.nspname=%(schema)s
+"""
+PROFILES = ("base", "transition")
+PROFILE_MISMATCH = "definer_profile_state_mismatch"
+STATE_QUERY = """
+SELECT n.oid IS NOT NULL AS schema_present, c.oid IS NOT NULL AS marker_present
+FROM (SELECT 1) one
+LEFT JOIN pg_catalog.pg_namespace n ON n.nspname=%(schema)s
+LEFT JOIN pg_catalog.pg_class c ON c.relnamespace=n.oid AND c.relname=%(relation)s AND c.relkind='r'
 """
 DATABASE_QUERY = "SELECT oid FROM pg_catalog.pg_database WHERE datname=pg_catalog.current_database()"
 # Every write right the role holds (directly or through PUBLIC) in the listed schemas, one
@@ -391,18 +406,53 @@ def audit(dsn: str, profile: dict | None = None, operator: str | None = None) ->
     return evaluate(full, observe(dsn, profile), profile, operator)
 
 
+def transition_state(dsn: str, profile: dict) -> tuple[bool, bool]:
+    """(ledger schema present, installation marker present), from one read-only snapshot."""
+    import psycopg
+    from psycopg.rows import dict_row
+
+    with psycopg.connect(dsn, row_factory=dict_row, connect_timeout=5) as conn:
+        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        conn.execute("SET LOCAL search_path=pg_catalog")
+        conn.execute("SET LOCAL statement_timeout='10s'")
+        row = conn.execute(STATE_QUERY, profile["installationMarker"]).fetchone()
+    return (row["schema_present"], row["marker_present"])
+
+
+def audit_declared(dsn: str, declared: str, operator: str | None = None, profile: dict | None = None) -> list[dict]:
+    """Audit against exactly the declared profile; the database must be in that profile's state.
+
+    "base": no transition ledger schema, and only ``definer-policy.json`` applies (the full audit).
+    "transition": the installed ledger, and the full audit plus this pinned profile.
+    The state is observed before and after the audit; any other or changing state fails.
+    """
+    if declared not in PROFILES:
+        raise ValueError("Definer profile must be declared as base or transition")
+    profile = profile or load_profile()
+    expected = (False, False) if declared == "base" else (True, True)
+    before = transition_state(dsn, profile)
+    findings = full_audit.audit(dsn) if declared == "base" else audit(dsn, profile, operator)
+    after = transition_state(dsn, profile)
+    if before != expected or after != expected:
+        findings.append({"function": f"<definer profile {declared}>", "problems": [PROFILE_MISMATCH]})
+    return findings
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dsn", default=os.getenv("INV_AUDIT_DSN"),
                         help="prefer INV_AUDIT_DSN to command-line secrets")
     parser.add_argument("--operator-role", default=os.getenv("INV_TRANSITION_OPERATOR"),
                         help="the ledger owner login the installer granted withdrawal_now and approved_kill to")
+    parser.add_argument("--expect", choices=PROFILES,
+                        help="require this database state and profile (restore and landing checks)")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
     try:
         if not args.dsn:
             raise ValueError("Missing audit connection")
-        findings = audit(args.dsn, operator=args.operator_role)
+        findings = (audit_declared(args.dsn, args.expect, args.operator_role) if args.expect
+                    else audit(args.dsn, operator=args.operator_role))
     except Exception:
         # Same redaction rule as the full audit: never print driver text or a partial pass.
         value = {"status": "unavailable", "error": "catalog_observation_failed", "unsafe": None}

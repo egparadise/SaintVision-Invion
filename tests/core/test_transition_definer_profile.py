@@ -516,3 +516,55 @@ def test_current_resume_close_is_a_pinned_invoker_callee():
                  "executeGrants": [], "policyKind": None, "problems": [tool.UNRECOGNIZED]})
     found = [f["problems"] for f in tool.evaluate(full, seen, profile) if f["function"] == target]
     assert sorted(found) == [["transition_security_mode_differs"], [tool.UNRECOGNIZED]]
+
+
+# ---- declared profile for restore and landing checks -------------------------------------------
+
+@pytest.mark.parametrize(
+    ("declared", "states", "mismatch"),
+    [
+        ("base", [(False, False), (False, False)], False),
+        ("base", [(True, True), (True, True)], True),
+        ("base", [(True, False), (True, False)], True),
+        ("base", [(False, False), (True, False)], True),
+        ("transition", [(True, True), (True, True)], False),
+        ("transition", [(False, False), (False, False)], True),
+        ("transition", [(True, False), (True, False)], True),
+        ("transition", [(True, True), (False, False)], True),
+    ],
+)
+def test_declared_profile_requires_its_state_before_and_after(monkeypatch, declared, states, mismatch):
+    seen = iter(states)
+    calls = []
+    monkeypatch.setattr(tool, "transition_state", lambda dsn, profile: next(seen))
+    monkeypatch.setattr(tool.full_audit, "audit", lambda dsn: calls.append("base") or [])
+    monkeypatch.setattr(tool, "audit", lambda dsn, profile, operator: calls.append(("transition", operator)) or [])
+    findings = tool.audit_declared("postgresql://unused", declared, OPERATOR)
+    # Exactly the declared audit runs; the other profile is never consulted.
+    assert calls == (["base"] if declared == "base" else [("transition", OPERATOR)])
+    assert findings == ([{"function": f"<definer profile {declared}>", "problems": [tool.PROFILE_MISMATCH]}]
+                        if mismatch else [])
+
+
+@pytest.mark.parametrize("declared", [None, "", "auto", "Transition"])
+def test_undeclared_or_unknown_profile_is_refused(declared):
+    with pytest.raises(ValueError, match="declared"):
+        tool.audit_declared("postgresql://unused", declared)
+
+
+def test_restore_verdict_defaults_to_base_and_never_infers(monkeypatch):
+    import recovery_drill
+
+    used = []
+    monkeypatch.delenv("INV_DEFINER_PROFILE", raising=False)
+    monkeypatch.delenv("INV_TRANSITION_OPERATOR", raising=False)
+    monkeypatch.setattr(tool, "audit_declared", lambda dsn, declared, operator: used.append((declared, operator)) or [])
+    monkeypatch.setitem(sys.modules, "check_transition_definer_profile", tool)
+    assert recovery_drill._definer_verdict("postgresql://unused")["profile"] == "base"
+    monkeypatch.setenv("INV_DEFINER_PROFILE", "transition")
+    monkeypatch.setenv("INV_TRANSITION_OPERATOR", OPERATOR)
+    verdict = recovery_drill._definer_verdict("postgresql://unused")
+    assert verdict["profile"] == "transition" and verdict["status"] == "matches_reviewed_policy"
+    assert verdict["policy"] == "tools/definer-policy.json+tools/definer-policy-transition.json"
+    assert recovery_drill._definer_verdict("postgresql://unused", "base")["profile"] == "base"
+    assert used == [("base", None), ("transition", OPERATOR), ("base", OPERATOR)]

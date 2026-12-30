@@ -1,0 +1,187 @@
+"""Real PostgreSQL: restore and landing checks use exactly the declared definer profile.
+
+Four states of one cluster: a database before the node transition, the same schema after the
+transition installation, a partly installed one, and a pg_dump/pg_restore copy of the installed
+one. ``recovery_drill._definer_verdict`` (the restore drill, the independent restore and the LAN
+upgrade rehearsal) must pass only when the declaration matches the state, and must never pick
+the wider transition profile for an undeclared or mixed database.
+
+Runs in the node transition workflow after tests/pg_transition_definer_profile.py
+(TRANSITION_FIXTURE_DSN, a disposable superuser cluster). pg_dump and pg_restore run in
+TRANSITION_FIXTURE_POSTGRES_CONTAINER when it is set, otherwise from PATH.
+"""
+import os
+from pathlib import Path
+import subprocess
+import sys
+from uuid import uuid4
+
+import psycopg
+from psycopg import sql
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+import check_transition_definer_profile as tool  # noqa: E402
+from pg_full_schema import upgrade  # noqa: E402
+from recovery_drill import _definer_verdict  # noqa: E402
+
+PROFILE = tool.load_profile()
+TRANSITION_DEFINERS = set(PROFILE["functions"])
+MISMATCH = tool.PROFILE_MISMATCH
+
+
+def scalar(dsn, statement, params=None):
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        return conn.execute(statement, params).fetchone()[0]
+
+
+def execute(dsn, statement):
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        conn.execute(statement)
+
+
+def dump_and_restore(admin, source, target):
+    container = os.environ.get("TRANSITION_FIXTURE_POSTGRES_CONTAINER")
+    params = conninfo_to_dict(admin)
+    if container:
+        user = params.get("user") or "postgres"
+        dump = ["docker", "exec", "-i", container, "pg_dump", "-U", user, "--format=custom", "-d", source]
+        restore = ["docker", "exec", "-i", container, "pg_restore", "-U", user, "--exit-on-error", "-d", target]
+        env = None
+    else:
+        dump = ["pg_dump", "--format=custom", "--dbname", source]
+        restore = ["pg_restore", "--exit-on-error", "--dbname", target]
+        env = dict(os.environ, PGHOST=str(params.get("host") or "localhost"), PGPORT=str(params.get("port") or 5432),
+                   PGUSER=str(params.get("user") or "postgres"))
+        if params.get("password"):
+            env["PGPASSWORD"] = str(params["password"])
+    archive = subprocess.run(dump, check=True, capture_output=True, timeout=180, env=env).stdout
+    subprocess.run(restore, input=archive, check=True, capture_output=True, timeout=180, env=env)
+
+
+@pytest.fixture(scope="module")
+def cluster():
+    admin = os.environ["TRANSITION_FIXTURE_DSN"]
+    tag = uuid4().hex
+    names = {kind: f"profile_{kind}_{tag}" for kind in ("before", "after", "partial", "restored")}
+    ledger_owner = "ledger_" + tag
+    kill_roles = []
+    dsn = {kind: make_conninfo(admin, dbname=name) for kind, name in names.items()}
+    with psycopg.connect(admin, autocommit=True) as provision:
+        try:
+            for kind in ("before", "after"):
+                provision.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(names[kind])))
+                upgrade(dsn[kind])
+            provision.execute(sql.SQL("CREATE ROLE {} NOLOGIN NOINHERIT").format(sql.Identifier(ledger_owner)))
+            provision.execute(sql.SQL("GRANT CREATE ON DATABASE {} TO {}").format(
+                sql.Identifier(names["after"]), sql.Identifier(ledger_owner)))
+            from install_transition_guards import install
+
+            with psycopg.connect(dsn["after"], autocommit=True) as conn:
+                install(conn, ledger_owner)
+            oid = scalar(admin, "SELECT oid FROM pg_database WHERE datname=%s", (names["after"],))
+            kill_roles.append(f"sv_kill_proof_{oid}")
+            # The verification role may own objects in one database only, so the partial state is
+            # a copy of the installed database with the withdrawal routines removed, and the
+            # restored state is a pg_dump/pg_restore copy; neither runs the installer again.
+            provision.execute(sql.SQL("CREATE DATABASE {} TEMPLATE {}").format(
+                sql.Identifier(names["partial"]), sql.Identifier(names["after"])))
+            provision.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(names["restored"])))
+            dump_and_restore(admin, names["after"], names["restored"])
+            yield {"admin": admin, "dsn": dsn, "operator": ledger_owner, "kill_role": kill_roles[0]}
+        finally:
+            for name in names.values():
+                provision.execute(sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(name)))
+            for role in [ledger_owner, *kill_roles]:
+                provision.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(role)))
+
+
+@pytest.fixture(autouse=True)
+def undeclared(monkeypatch):
+    monkeypatch.delenv("INV_DEFINER_PROFILE", raising=False)
+    monkeypatch.delenv("INV_TRANSITION_OPERATOR", raising=False)
+
+
+def detail(dsn, declared, operator=None):
+    return {f["function"]: f["problems"] for f in tool.audit_declared(dsn, declared, operator) if f["problems"]}
+
+
+def test_1_before_the_transition_only_the_base_profile_passes(cluster):
+    before = cluster["dsn"]["before"]
+    for verdict in (_definer_verdict(before, "base"), _definer_verdict(before)):
+        assert verdict["status"] == "matches_reviewed_policy" and verdict["unsafe"] == 0, verdict
+        assert verdict["profile"] == "base" and verdict["policy"] == "tools/definer-policy.json"
+    verdict = _definer_verdict(before, "transition", cluster["operator"])
+    assert verdict["status"] == "requires_review"
+    assert detail(before, "transition", cluster["operator"]) == {"<definer profile transition>": [MISMATCH]}
+
+
+def test_2_after_the_transition_only_the_declared_transition_profile_passes(cluster, monkeypatch):
+    after, operator = cluster["dsn"]["after"], cluster["operator"]
+    verdict = _definer_verdict(after, "transition", operator)
+    assert verdict["status"] == "matches_reviewed_policy" and verdict["unsafe"] == 0, verdict
+    assert verdict["profile"] == "transition"
+    assert TRANSITION_DEFINERS <= set(verdict["catalogueFunctions"])
+    monkeypatch.setenv("INV_DEFINER_PROFILE", "transition")
+    monkeypatch.setenv("INV_TRANSITION_OPERATOR", operator)
+    assert _definer_verdict(after)["status"] == "matches_reviewed_policy"
+    monkeypatch.delenv("INV_DEFINER_PROFILE")
+    monkeypatch.delenv("INV_TRANSITION_OPERATOR")
+    # Undeclared means base: the installed ledger is never matched against the wider profile.
+    for verdict in (_definer_verdict(after), _definer_verdict(after, "base")):
+        assert verdict["status"] == "requires_review" and verdict["profile"] == "base"
+        assert {"<definer profile base>", *TRANSITION_DEFINERS} <= set(verdict["functions"])
+    found = detail(after, "base")
+    assert found["<definer profile base>"] == [MISMATCH]
+    assert all(found[s] == ["unrecognized_privileged_function"] for s in TRANSITION_DEFINERS)
+    assert detail(after, "transition") == {
+        "sv_transition.approved_kill(uuid, uuid)": ["transition_operator_unknown"],
+        "sv_transition.withdrawal_now()": ["transition_operator_unknown"]}
+    assert _definer_verdict(after, "auto", operator) == {"checked": None, "unsafe": None, "error": "ValueError"}
+
+
+def test_3_partly_installed_databases_fail_under_either_declaration(cluster):
+    partial, before, operator = cluster["dsn"]["partial"], cluster["dsn"]["before"], cluster["operator"]
+    execute(partial, "DROP FUNCTION sv_transition.withdrawal_guard() CASCADE; "
+                     "DROP FUNCTION sv_transition.withdrawn_command_guard() CASCADE")
+    found = detail(partial, "transition", operator)
+    for signature in ("sv_transition.withdrawal_guard()", "sv_transition.withdrawn_command_guard()"):
+        assert found[signature] == ["expected_privileged_function_missing"]
+    assert "transition_trigger_bindings_differ" in found["<transition trigger bindings>"]
+    assert "sv_transition.withdrawal_now()" not in found
+    assert detail(partial, "base")["<definer profile base>"] == [MISMATCH]
+    for declared in ("base", "transition"):
+        assert _definer_verdict(partial, declared, operator)["status"] == "requires_review"
+    # A ledger schema without its installation marker (an interrupted or hand-made namespace).
+    execute(before, "CREATE SCHEMA sv_transition")
+    try:
+        assert detail(before, "base") == {"<definer profile base>": [MISMATCH]}
+        found = detail(before, "transition", operator)
+        assert found["<definer profile transition>"] == [MISMATCH]
+        assert found["<transition installation>"] == ["transition_installation_incomplete"]
+        assert _definer_verdict(before)["status"] == "requires_review"
+    finally:
+        execute(before, "DROP SCHEMA sv_transition")
+    assert _definer_verdict(before)["status"] == "matches_reviewed_policy"
+
+
+def test_4_restored_copy_keeps_the_source_database_kill_proof_owner(cluster):
+    restored, operator = cluster["dsn"]["restored"], cluster["operator"]
+    # The installer names the approved_kill owner after the installing database's OID, so a
+    # restored copy keeps the source database's role. The profile pins the owner of the
+    # database being checked and therefore refuses the copy (owner, and the owner's own EXECUTE
+    # entry); every other pin still holds.
+    assert detail(restored, "transition", operator) == {
+        "sv_transition.approved_kill(uuid, uuid)": ["transition_owner_differs", "execute_grants_differ_from_policy"],
+        "<transition function owner killProof>": ["transition_owner_role_missing"],
+    }
+    assert scalar(restored, "SELECT pg_get_userbyid(proowner) FROM pg_proc "
+                            "WHERE oid='sv_transition.approved_kill(uuid,uuid)'::regprocedure") == cluster["kill_role"]
+    verdict = _definer_verdict(restored, "transition", operator)
+    assert verdict["status"] == "requires_review"
+    assert set(verdict["functions"]) == {"sv_transition.approved_kill(uuid, uuid)",
+                                         "<transition function owner killProof>"}
+    assert detail(restored, "base")["<definer profile base>"] == [MISMATCH]
+    assert _definer_verdict(restored)["status"] == "requires_review"
