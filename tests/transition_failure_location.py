@@ -27,6 +27,33 @@ PHASES = frozenset(("hold", "begin_restart", "require_idle_node", "_advance",
                     "_scope", "publish", "observe-floor", "replacement-boot"))
 
 
+PRESERVATION = {
+    "missing or changed columns: ": "schema-changed",
+    "unapproved columns: ": "schema-extra",
+    "preserved observation state differs": "observation-state",
+    "preserved registration acquired an association": "associated",
+    "signed registration row differs": "digest-differs",
+}
+
+
+CLEAR_REASONS = {
+    "two survivors: assignment requires an owner policy decision": "owner-policy",
+    "survivor renewal and verified restore required": "restore-required",
+    "unrecognized active channel": "unexpected-channel",
+    "replacement requires fresh readiness and new restore evidence": "replacement-readiness",
+    "replacement roster differs": "replacement-roster",
+    "previously verified survivor membership changed": "membership-changed",
+    "survivor closure, fresh channel or heartbeat changed": "survivor-readiness",
+    "withdrawal release evidence is immutable": "restore-consumption",
+    "unsettled overlap or stale clear snapshot": "overlap-unsettled",
+}
+PHASES |= {"clear"}
+REFUSALS |= set(CLEAR_REASONS.values()) | {
+    "AUTH-0060", "AUTH-0062", "AUTH-0063", "GRAPH-0003", "IDEM-0001", "VAL-0003",
+    "P0002", "P0003",
+}
+
+
 def public_refusal(line):
     parts = line.split(" ")
     return (len(parts) == 4 and parts[0] == "renewal-refused" and parts[1] in PHASES
@@ -40,6 +67,9 @@ def report_refusal(exc, stage):
             stage = frame.name
     kind = type(exc).__name__
     code = getattr(exc, "sqlstate", None) or getattr(exc, "code", None)
+    if stage == "clear":
+        primary = getattr(getattr(exc, "diag", None), "message_primary", None)
+        code = CLEAR_REASONS.get(primary, code)
     if stage in PHASES:
         print("renewal-refused", stage, kind if kind in CHILD_ERRORS else "UnknownFailure",
               code if isinstance(code, str) and code in REFUSALS else "unknown", file=sys.stderr)
@@ -55,12 +85,15 @@ def child_location(command, path, root):
     kind = "UnknownFailure"
     nested = []
     for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        for prefix, reason in PRESERVATION.items():
+            if line.startswith("ValueError: " + prefix):
+                print("preservation-refused", reason, file=sys.stderr)
         if public_refusal(line):
             kind = line.split(" ")[2]
             print(line, file=sys.stderr)
         if DB_STOP.fullmatch(line.rstrip()) or DB_SAMPLE.fullmatch(line.rstrip()):
             print(line.rstrip(), file=sys.stderr)
-        if re.fullmatch(r"worker-observer (docker|arguments|floor|response|unknown)", line):
+        if re.fullmatch(r"worker-observer (docker|arguments|floor|floor-identity|floor-ctime|floor-length|response|unknown)", line):
             print(line, file=sys.stderr)
         issuer = re.fullmatch(r"IssuerCoordinate (control|custodian) ([a-z_0-9]+[.]py) ([0-9]{1,6})", line)
         if issuer and (root / "tools" / issuer[2]).is_file():
@@ -97,7 +130,9 @@ def locations(stream, root):
         child = re.fullmatch(r"child-stage (three-transition|three-renew|four-renew|five-renew|add-pc1|add-pc5) ([A-Za-z]+)", line.rstrip())
         if DB_STOP.fullmatch(line.rstrip()) or DB_SAMPLE.fullmatch(line.rstrip()):
             print(line.rstrip())
-        if re.fullmatch(r"worker-observer (docker|arguments|floor|response|unknown)", line.rstrip()):
+        if re.fullmatch(r"worker-observer (docker|arguments|floor|floor-identity|floor-ctime|floor-length|response|unknown)", line.rstrip()):
+            print(line.rstrip())
+        if line.rstrip() in {"preservation-refused " + reason for reason in PRESERVATION.values()}:
             print(line.rstrip())
         if public_refusal(line.rstrip()):
             print(line.rstrip())

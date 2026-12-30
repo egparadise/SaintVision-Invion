@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "classification": {
+      "pattern": "^(public|internal|restricted)$",
+      "title": "Classification",
+      "type": "string"
+    },
+    "licensePolicy": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Licensepolicy",
+      "type": "string"
+    }
+  },
+  "required": [
+    "licensePolicy",
+    "classification"
+  ],
+  "title": "StoredCommitmentRequest",
+  "type": "object"
+}

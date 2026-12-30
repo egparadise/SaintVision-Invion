@@ -323,6 +323,9 @@ def test_stop_during_authentication_watch_disarmed_before_shutdown(installation,
                         socket.create_connection(address, timeout=.2).close()
                     except ConnectionRefusedError:
                         break
+                    except ConnectionResetError:
+                        # An accepted probe may reset. Still require a refused new connection.
+                        pass
                     assert time.monotonic() < deadline
                     time.sleep(.01)
                 assert proc.poll() is None, proc.returncode

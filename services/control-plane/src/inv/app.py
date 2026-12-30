@@ -1332,10 +1332,6 @@ def create_app(
             workspace_service().enqueue, identity.principal, project, run_id, data, key(request)
         )
 
-    @api.get("/v1/projects/{project}/runs/{run_id}/resumptions/current")
-    def current_resumption(project: str, run_id: str, identity=Depends(authenticated)):
-        return workspace_service().current_resumption(identity.principal, project, run_id)
-
     @api.get("/v1/projects/{project}/runs/{run_id}/resumptions/{resume_id}")
     def workspace_status(
         project: str, run_id: str, resume_id: str, identity=Depends(authenticated)
@@ -1473,7 +1469,11 @@ def create_configured_app():
             from .user_upload_maintenance import check_deployment
             if business is not None:
                 from .stored_models import StoredModels
-                business.state.measure_stored_model = StoredModels(database, object_stores).measure
+                from .model_commit import ModelManifestStore
+                files = StoredModels(database, object_stores)
+                business.state.measure_stored_model = files.measure
+                business.state.dataset_file_matches = files.dataset_file_matches
+                business.state.stored_commitments = ModelManifestStore(database, files)
 
             try:
                 check_deployment(database, identity.tenant_id, remote_object_store)

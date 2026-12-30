@@ -35,7 +35,7 @@ def checked_json(program, *args):
                 if ":" in line and kind in CHILD_ERRORS:
                     print(f"worker-error {kind}", file=sys.stderr)
         for line in result.stderr.decode("ascii", errors="replace").splitlines():
-            if re.fullmatch(r"worker-observer (docker|arguments|floor|response|unknown)", line):
+            if re.fullmatch(r"worker-observer (docker|arguments|floor|floor-identity|floor-ctime|floor-length|response|unknown)", line):
                 print(line, file=sys.stderr)
             if re.fullmatch(r"worker-frame [a-z_][a-z_0-9]*\.py:[0-9]{1,5}", line):
                 print(line, file=sys.stderr)

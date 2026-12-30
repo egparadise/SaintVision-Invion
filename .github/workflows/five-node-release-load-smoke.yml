@@ -10,6 +10,7 @@ on:
         default: ''
   push:
     branches:
+      - agent/claude/final-release
       - agent/kimi/five-node-release-load
       - agent/claude/release-candidate-dec30
       - integration/all-agents-unified

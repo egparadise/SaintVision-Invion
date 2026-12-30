@@ -396,6 +396,7 @@ def test_cancel_keeps_its_own_records_and_claims_no_result(gateway):  # noqa: F8
     assert rows(a, a.run["runId"]) == [] and slo_execution(a) == [("cancelled", None, False)]
 
 
+@pytest.mark.parametrize("postgres", ["0086_model_execution_lineage"], indirect=True, scope="session")
 def test_downgrade_keeps_every_envelope_and_reupgrade_adopts_the_links(gateway):  # noqa: F811
     a = gateway
     command = started(a)
@@ -407,11 +408,12 @@ def test_downgrade_keeps_every_envelope_and_reupgrade_adopts_the_links(gateway):
         assert slo_execution(a) == [("failed", None, False)]               # the 0072 view, still readable
         assert [r["envelope"] for r in rows(a, a.run["runId"])] == [envelope]
     finally:
-        alembic(a.e, "upgrade", "head")
+        alembic(a.e, "upgrade", "0086_model_execution_lineage")
     assert one(a, "failed", command=command) == envelope
     assert slo_execution(a) == [("failed", envelope["evidenceId"], True)]
 
 
+@pytest.mark.parametrize("postgres", ["0086_model_execution_lineage"], indirect=True, scope="session")
 def test_upgrade_stops_on_duplicate_links_and_keeps_every_row(gateway):  # noqa: F811
     a = gateway
     command = started(a)
@@ -425,12 +427,12 @@ def test_upgrade_stops_on_duplicate_links_and_keeps_every_row(gateway):  # noqa:
             conn.execute("INSERT INTO inv.evidence(tenant_id,run_id,evidence_id,envelope,command_id) "
                          "VALUES(%s,%s,%s,%s,%s)", (a.e.tenant, a.run["runId"], other, Jsonb(duplicate), command))
         with pytest.raises(AssertionError, match="Alembic failed"):
-            alembic(a.e, "upgrade", "head")
+            alembic(a.e, "upgrade", "0086_model_execution_lineage")
         with psycopg.connect(a.e.owner) as conn:
             assert conn.execute("SELECT version_num FROM public.alembic_version").fetchone() == ("0072_slo_reader",)
         assert len(rows(a, a.run["runId"])) == 2
     finally:                                                               # only this test's synthetic duplicate
         with psycopg.connect(a.e.owner) as conn, suspended_triggers(conn, "inv.evidence", "evidence_immutable"):
             conn.execute("DELETE FROM inv.evidence WHERE tenant_id=%s AND evidence_id=%s", (a.e.tenant, other))
-        alembic(a.e, "upgrade", "head")
+        alembic(a.e, "upgrade", "0086_model_execution_lineage")
     one(a, "failed", command=command)

@@ -269,24 +269,6 @@ def _as_owner(sample, statement, parameters):  # noqa: F811
         connection.commit()
 
 
-def _another_user(sample):  # noqa: F811
-    """A second real user to hand the folder to. Created here rather than assumed,
-    because the fixture only needs one owner for everything else it does."""
-    import psycopg
-
-    from inv.ids import new_id
-
-    user = new_id("usr")
-    with psycopg.connect(sample.e.owner) as connection:
-        connection.execute(
-            "INSERT INTO public.users(tenant_id,user_id,external_subject,display_name) "
-            "VALUES(%s,%s,%s,'other')",
-            (sample.e.tenant, user, "oidc:c266-other-" + user),
-        )
-        connection.commit()
-    return user
-
-
 def _revoke_grant(sample):  # noqa: F811
     _as_owner(
         sample,
@@ -436,22 +418,19 @@ def test_a_crash_after_the_writes_and_before_the_commit_leaves_nothing(collector
     assert _counts(sample)[3] == [response]
 
 
-def test_a_contribution_that_changed_hands_is_the_same_answer_as_absence(collector, sample):  # noqa: F811
-    """Ownership is read **now**, not taken from the ledger row's memory. A folder
-    that was handed to someone else since the first success is the same answer as
-    one that is not there."""
+def test_a_new_requester_account_does_not_inherit_folder_access(collector, sample):  # noqa: F811
+    """Ownership is read **now**, not taken from the ledger row's memory. The folder stays with its registered owner."""
     first, _ = _collect(collector, sample, key="c266-k")
     before = _counts(sample)
     _, transport = collector
     calls = transport.calls
-    _as_owner(
-        sample,
-        "UPDATE public.storage_contributions SET registered_by_user_id=%s "
-        "WHERE contribution_id=%s",
-        (_another_user(sample), sample.contribution),
-    )
-    with pytest.raises(DomainError) as raised:
+    from test_storage_commit import reassign_requester
+    reassign_requester(sample)
+    with pytest.raises(DomainError) as conflict:
         _collect(collector, sample, key="c266-k")
+    assert (conflict.value.code, conflict.value.status) == ("IDEM-0001", 409)
+    with pytest.raises(DomainError) as raised:
+        _collect(collector, sample, key="c266-new")
     assert (raised.value.code, raised.value.status) == ("RES-0004", 404)
     # Not 2xx, no node call, nothing written -- and the stored response stayed put.
     assert transport.calls == calls
