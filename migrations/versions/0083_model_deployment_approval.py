@@ -84,7 +84,7 @@ def upgrade():
     for right in RIGHTS:
         op.execute(f"GRANT {right} TO {OWNER}")
     for table in READ:
-        op.execute(f"CREATE POLICY deployment_guard ON public.{table} FOR SELECT TO {OWNER} USING ({TENANT})")
+        op.execute(f"CREATE POLICY deployment_guard ON public.{table} FOR ALL TO {OWNER} USING ({TENANT}) WITH CHECK ({TENANT})")
     op.execute(f"""
     CREATE FUNCTION public.consume_deployment_approval() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
