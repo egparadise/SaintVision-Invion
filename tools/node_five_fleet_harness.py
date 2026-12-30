@@ -298,7 +298,7 @@ class Harness:
             if address:
                 san.append(x509.IPAddress(__import__("ipaddress").ip_address(address)))
             usage = ExtendedKeyUsageOID.SERVER_AUTH if server else ExtendedKeyUsageOID.CLIENT_AUTH
-            cert = (x509.CertificateBuilder().subject_name(name(uri)).issuer_name(ca_cert.subject)
+            cert = (x509.CertificateBuilder().subject_name(name("synthetic-" + digest(uri.encode())[:12])).issuer_name(ca_cert.subject)
                     .public_key(key.public_key()).serial_number(x509.random_serial_number())
                     .not_valid_before(now - timedelta(minutes=1)).not_valid_after(now + timedelta(days=5))
                     .add_extension(x509.BasicConstraints(ca=False, path_length=None), True)

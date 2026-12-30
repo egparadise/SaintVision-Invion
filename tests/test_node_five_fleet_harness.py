@@ -226,3 +226,19 @@ def test_protected_tree_requires_root_and_no_group_or_other_writes() -> None:
         harness.require_protected_tree(FakePath(1000, 0o40755))
     with pytest.raises(harness.HarnessError, match="root-owned"):
         harness.require_protected_tree(FakePath(0, 0o40777))
+
+
+def test_synthetic_certificate_uses_short_cn_and_full_san_identity(tmp_path: Path) -> None:
+    from cryptography import x509
+    from cryptography.x509.oid import ExtensionOID, NameOID
+
+    value = make_harness(tmp_path)
+    value.work.mkdir()
+    value.setup_pki()
+    raw = (value.work / "nodes/node2/config/node-cert.pem").read_bytes()
+    cert = x509.load_pem_x509_certificate(raw)
+    common = cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value
+    assert len(common) <= 64
+    san = cert.extensions.get_extension_for_oid(ExtensionOID.SUBJECT_ALTERNATIVE_NAME).value
+    uris = san.get_values_for_type(x509.UniformResourceIdentifier)
+    assert uris == [f"spiffe://saintvision.ai/tenant/{value.tenant}/node/{value.node_ids['node2']}/epoch/{value.epoch}"]
