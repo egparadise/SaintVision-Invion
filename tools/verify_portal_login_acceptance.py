@@ -27,7 +27,7 @@ API checks are made from this process with ``urllib``.
 What is printed or written: only values this tool makes itself, namely HTTP
 status codes, booleans, lifetimes, timings, fixed step and error names. No text
 that came from outside (exception messages, URLs, response bodies, page text,
-CLI argument text, driver stderr) is ever printed or written, so a truncated,
+CLI argument text, driver stderr, log records) is ever printed or written, so a truncated,
 encoded or partial token cannot be either. Before writing, both keys and values
 of the result are checked against allowlists and replaced by a fixed error if
 anything else slipped in. The tool refuses to run when a debug or keylog
@@ -54,6 +54,7 @@ import base64
 import contextlib
 import datetime as dt
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -72,7 +73,7 @@ EXPIRED_TEXT = "[AUTH-0050] 인증 세션이 만료되었습니다. 다시 로�
 LOGIN_BUTTON = "조직 계정으로 로그인"
 LOGOUT_BUTTON = "로그아웃"
 MARKER = "__svAcceptanceOldDocument"
-POST_LOGOUT_MARKER = "__svAcceptancePostLogout"
+MAX_BACK_STEPS = 5  # portal, IdP confirmation page(s), then the portal page that was open before logout
 
 # Debug/keylog switches in the parent process that make the run unsafe.
 # Child processes (Playwright driver and Chromium) additionally receive ONLY CHILD_ENV_ALLOWLIST.
@@ -394,19 +395,35 @@ def _isolated_driver_runtime(child_env: dict[str, str]):
         devnull.close()
 
 
-def check_back_button(page, portal: str, logout_button, login_button) -> bool:
-    """Press Back after logout; fail closed on exceptions, off-origin/IdP pages, or restored session."""
+def history_index(cdp) -> int:
+    """Position in the tab's history. The entries' URLs may hold a code, so they are not returned."""
+    return cdp.send("Page.getNavigationHistory")["currentIndex"]
+
+
+def check_back_button(page, cdp, portal: str, issuer: str, before_logout: int, logout_button, login_button) -> bool:
+    """Go back to the portal page that was open before logout; True only when it shows no session.
+
+    An IdP that asks for confirmation leaves its page between the two portal pages, so seeing that page
+    says nothing about the session: it is passed over. ``before_logout`` is the history position of the old
+    portal page. Not reaching that position (stuck on or sent on by the IdP page), another origin,
+    a restored session or any exception is a failure.
+    """
     try:
-        before_url = page.url
-        page.evaluate(f"() => {{ window.{POST_LOGOUT_MARKER} = true; }}")
-        response = page.go_back(wait_until="load", timeout=30000)
+        position = history_index(cdp)
+        if position <= before_logout:
+            return False
+        for _ in range(MAX_BACK_STEPS):
+            page.go_back(wait_until="load", timeout=30000)
+            previous, position = position, history_index(cdp)
+            if position == before_logout:
+                break
+            if not before_logout < position < previous:
+                return False
+            if not (same_origin(page.url, portal) or same_origin(page.url, issuer)):
+                return False
         page.wait_for_timeout(2000)
-        if not same_origin(page.url, portal):
-            return False
-        marker_cleared = bool(page.evaluate(f"() => window.{POST_LOGOUT_MARKER} === undefined"))
-        if response is None and page.url == before_url and not marker_cleared:
-            return False
-        return logout_button.count() == 0 and login_button.count() > 0
+        return (history_index(cdp) == before_logout and same_origin(page.url, portal)
+                and logout_button.count() == 0 and login_button.count() > 0)
     except Exception:  # noqa: BLE001 - navigation error/timeout must fail closed
         return False
 
@@ -517,6 +534,8 @@ def run(args: argparse.Namespace, receipt: dict, secrets: SecretIndex, state: di
             logout: dict = {}
             steps["logout"] = logout
             page.evaluate(f"() => {{ window.{MARKER} = true; }}")
+            cdp = context.new_cdp_session(page)
+            before_logout = history_index(cdp)
             with page.expect_response(lambda r: main_document(r, logout_url), timeout=30000) as info:
                 logout_button.click()
             response = info.value
@@ -541,7 +560,8 @@ def run(args: argparse.Namespace, receipt: dict, secrets: SecretIndex, state: di
             logout["tokenStatusAfterLogout"] = api.session(token)["status"]  # recorded only, see the procedure
             if not verdict(result)["logout"]:
                 return result
-            logout["backButtonShowsNoSession"] = check_back_button(page, portal, logout_button, login_button)
+            logout["backButtonShowsNoSession"] = check_back_button(page, cdp, portal, issuer, before_logout,
+                                                                   logout_button, login_button)
             if not logout["backButtonShowsNoSession"]:
                 return result
             if not same_origin(page.url, portal) or login_button.count() == 0:
@@ -613,7 +633,7 @@ def verdict(result: dict) -> dict:
 
 
 def _quiet_hooks() -> None:
-    """Errors that escape everything else print a fixed name only, never their message or traceback."""
+    """Errors that escape everything else print a fixed name only; warnings and log records print nothing."""
     def report(exc: BaseException | None) -> None:
         try:
             name = error_name(exc) if exc is not None else "internal-error"
@@ -624,6 +644,9 @@ def _quiet_hooks() -> None:
     threading.excepthook = lambda a: report(a.exc_value)
     sys.unraisablehook = lambda u: report(u.exc_value)
     warnings.showwarning = lambda *_args, **_kwargs: None
+    # asyncio logs exceptions nobody retrieved, message included, and logging prints them to stderr by default.
+    logging.disable(sys.maxsize)
+    logging.raiseExceptions = False
 
 
 class _InvalidArgumentsError(Exception):

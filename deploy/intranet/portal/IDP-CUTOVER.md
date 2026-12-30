@@ -200,7 +200,7 @@ python tools/verify_portal_login_acceptance.py --portal "$PORTAL" \
    - end-session 요청에 receipt의 `clientId`와 `post_logout_redirect_uri=$PORTAL`이 있는지, 그리고 IdP의 응답 상태를 기록한다. 400 이상이면 실패다.
    - IdP가 확인 화면을 보이면 운영자가 확인을 누른다. `--logout-timeout`(기본 300초) 안에 돌아와야 한다.
    - 포털로 돌아왔는지는 새로 읽힌 포털 문서로 판단한다. 도구는 누르기 전 문서에 표시를 남기고, 그 표시가 없는 문서가 포털 origin(scheme, 호스트, 포트를 정확히 비교하며 사용자 정보와 포트 0은 거부)에서 다 읽힌 뒤 로그인 버튼이 보여야 통과로 본다. 제품은 로그아웃을 누르는 순간 로그인 화면을 먼저 그리므로, 버튼만 보고 판단하면 IdP 응답 전에 통과할 수 있기 때문이다.
-   - 브라우저의 뒤로 가기를 눌렀을 때 예외가 나거나 IdP 확인 화면 등 포털 밖 출처에 머물거나 이동이 일어나지 않으면 실패한다. 포털 출처에서 로그인 화면이 유지되고 "로그아웃" 버튼이 보이지 않아야 통과다.
+   - 뒤로 가기는 로그아웃 전에 열려 있던 포털 화면에 닿을 때까지 누른다(최대 5번). IdP 확인 화면은 두 포털 화면 사이에 남는 화면이므로 지나간다. 그 포털 화면에 로그인 버튼이 있고 "로그아웃" 버튼이 없어야 통과다. 세션이 살아나거나, IdP 화면에서 더 뒤로 가지 못하거나, 다른 출처로 가거나, 예외가 나면 실패한다.
    - 로그아웃 전 토큰의 `/v1/session` 결과는 기록만 한다. API는 서명된 토큰을 `exp`까지 받을 수 있다.
 3. 다시 로그인 (확인표 2번의 1)
    - 도구가 "조직 계정으로 로그인"을 누른다. IdP가 자기 화면을 보였는지(`steps.relogin.idpShowedPage`)를 기록한다. 모의 IdP와의 호환 때문에 자동 `PASS` 조건에는 넣지 않으므로, 실제 IdP에서는 로그아웃 뒤 비밀번호를 다시 물었는지 운영자가 `steps.relogin.idpShowedPage`와 화면으로 직접 확인한다.
@@ -219,7 +219,7 @@ python tools/verify_portal_login_acceptance.py --portal "$PORTAL" \
 - HTTP 상태 코드, 참·거짓 비교 결과, 수명과 시간
 - 정해 둔 단계 이름과 오류 이름(`timeout`, `tls-error`, `network-error`, `io-error`, `invalid-data`, `invalid-arguments`, `import-error`, `browser-error`, `interrupted`, `internal-error`, `output-not-allowlisted`)
 
-밖에서 온 글은 어떤 경우에도 출력하지 않는다. 예외 문구, 주소, 응답 본문, 화면 글자, 잘못된 명령 인수, 모듈 import 오류, Python 경고, Playwright 드라이버의 표준 오류가 여기에 해당한다. 그래서 잘리거나 인코딩된 토큰과 인가 코드도 출력되지 않는다. 기록하기 전에 결과의 **키와 값 모두**를 허용 목록으로 검사하고, 다른 키나 글이 섞여 있으면 결과 전체를 `output-not-allowlisted` 오류로 바꾼다. 처리되지 않은 예외도 오류 이름만 출력한다.
+밖에서 온 글은 어떤 경우에도 출력하지 않는다. 예외 문구, 주소, 응답 본문, 화면 글자, 잘못된 명령 인수, 모듈 import 오류, Python 경고와 로그, Playwright 드라이버의 표준 오류가 여기에 해당한다. 그래서 잘리거나 인코딩된 토큰과 인가 코드도 출력되지 않는다. 기록하기 전에 결과의 **키와 값 모두**를 허용 목록으로 검사하고, 다른 키나 글이 섞여 있으면 결과 전체를 `output-not-allowlisted` 오류로 바꾼다. 처리되지 않은 예외도 오류 이름만 출력한다.
 
 종료 코드는 다음과 같다.
 
@@ -258,6 +258,16 @@ python tools/verify_portal_idp_csp_browser.py --profile rollback --dist apps/web
   - `idp.sv.lan`은 `--host-resolver-rules`로 로컬 HTTPS 모의 서버에 연결하고 인증서를 SPKI로 고정한다.
   - 그 밖의 이름은 해석되지 않는다.
 - 이 결과는 모의 계약 증거일 뿐이다. 실제 Keycloak, DNS, CA 신뢰, API 토큰 검증, 사용자 저장소는 6절로 확인한다.
+
+### 로그아웃 뒤 뒤로 가기 시험
+
+```sh
+python tools/verify_portal_logout_back_browser.py --output <report.json>
+```
+
+- 루프백의 합성 포털과 IdP를 실제 Chromium으로 열고, 6절 도구와 같은 뒤로 가기 확인 함수를 부른다. 빌드한 포털은 필요 없다.
+- 통과해야 하는 경우: 확인 버튼을 누르고 돌아온 경우, 확인 화면 없이 돌아온 경우
+- 실패해야 하는 경우: 세션이 살아난 경우, 확인 화면에 멈춘 경우, 뒤로 가기에서 예외가 난 경우, IdP 화면이 포털 로그인 화면으로 다시 보내지만 그 뒤의 원래 포털 화면에는 세션이 살아 있는 경우
 
 ### 검사 도구의 비밀 유출 시험
 

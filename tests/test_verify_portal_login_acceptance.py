@@ -4,7 +4,11 @@ from __future__ import annotations
 import base64
 import builtins
 import json
+import logging
+import os
+from pathlib import Path
 import ssl
+import subprocess
 import sys
 import threading
 import urllib.error
@@ -15,6 +19,7 @@ import pytest
 
 from tools import verify_portal_login_acceptance as tool
 
+ROOT = Path(__file__).resolve().parents[1]
 ISSUER = "https://idp.example.test/realms/saintvision"
 
 
@@ -44,6 +49,8 @@ def restore_hooks(monkeypatch):
     monkeypatch.setattr(sys, "unraisablehook", sys.unraisablehook)
     monkeypatch.setattr(threading, "excepthook", threading.excepthook)
     monkeypatch.setattr(warnings, "showwarning", warnings.showwarning)
+    monkeypatch.setattr(logging, "raiseExceptions", logging.raiseExceptions)
+    monkeypatch.setattr(logging.root.manager, "disable", logging.root.manager.disable)
 
 
 # --- secret matching -------------------------------------------------------------------------
@@ -445,59 +452,110 @@ class _FakeLocator:
         return self._count_fn()
 
 
-class _FakeBackPage:
-    def __init__(self, start_url: str, on_go_back):
-        self.url = start_url
-        self._on_go_back = on_go_back
-        self._marker = None
+PORTAL, ISSUER = "https://portal.sv.lan", "https://idp.sv.lan/realms/saintvision"
+OLD, CONFIRM, NEW = PORTAL + "/studio", ISSUER + "/protocol/openid-connect/logout", PORTAL + "/"
 
-    def evaluate(self, script: str):
-        if "= true" in script:
-            self._marker = True
-            return None
-        if "=== undefined" in script:
-            return self._marker is None
-        return None
+
+class _FakeTab:
+    """A tab's history; also its own CDP session. ``on_back`` may change what a step back does."""
+
+    def __init__(self, *entries: str, on_back=None):
+        self.entries, self.index, self._on_back = list(entries), len(entries) - 1, on_back
+
+    @property
+    def url(self) -> str:
+        return self.entries[self.index]
+
+    def send(self, method: str) -> dict:
+        assert method == "Page.getNavigationHistory"
+        return {"currentIndex": self.index}
 
     def go_back(self, wait_until="load", timeout=30000):
-        return self._on_go_back(self)
+        if self._on_back:
+            return self._on_back(self)
+        self.index -= 1
+        return object()
 
     def wait_for_timeout(self, _ms: int):
         pass
 
 
-def test_check_back_button_fails_on_exception_idp_confirm_or_noop_and_passes_on_portal_login():
-    portal = "https://portal.sv.lan"
-    no_logout = _FakeLocator(lambda: 0)
-    has_logout = _FakeLocator(lambda: 1)
-    has_login = _FakeLocator(lambda: 1)
+def _back(tab: _FakeTab, *, logout: int = 0, login: int = 1, before: int = 0) -> bool:
+    return tool.check_back_button(tab, tab, PORTAL, ISSUER, before, _FakeLocator(lambda: logout),
+                                  _FakeLocator(lambda: login))
 
-    # 1) go_back raises exception -> must FAIL (previously returned True when logout_button.count() == 0)
-    def raise_err(_p):
+
+@pytest.mark.parametrize("entries", [(OLD, NEW), (OLD, CONFIRM, NEW), (OLD, CONFIRM, CONFIRM, NEW)])
+def test_back_button_passes_when_the_old_portal_page_shows_the_login_screen(entries):
+    assert _back(_FakeTab(*entries)) is True
+
+
+@pytest.mark.parametrize("entries", [(OLD, NEW), (OLD, CONFIRM, NEW)])
+def test_back_button_fails_when_the_session_comes_back(entries):
+    assert _back(_FakeTab(*entries), logout=1, login=0) is False
+    assert _back(_FakeTab(*entries), logout=1, login=1) is False
+    assert _back(_FakeTab(*entries), logout=0, login=0) is False
+
+
+def test_back_button_fails_on_exceptions_and_when_the_old_page_is_not_reached():
+    def aborted(_tab):
         raise RuntimeError("navigation aborted")
-    p_err = _FakeBackPage(portal + "/", raise_err)
-    assert tool.check_back_button(p_err, portal, no_logout, has_login) is False
 
-    # 2) go_back lands on IdP logout confirm screen (off-origin) -> must FAIL
-    def to_idp(p):
-        p.url = "https://idp.sv.lan/realms/saintvision/protocol/openid-connect/logout"
-        p._marker = None
-        return object()
-    p_idp = _FakeBackPage(portal + "/", to_idp)
-    assert tool.check_back_button(p_idp, portal, no_logout, has_login) is False
+    def aborted_at_confirm(tab):
+        if tab.index == 1:
+            raise RuntimeError("navigation aborted")
+        tab.index -= 1
 
-    # 3) go_back does not navigate (returns None, URL & marker unchanged) -> must FAIL
-    p_noop = _FakeBackPage(portal + "/", lambda _p: None)
-    assert tool.check_back_button(p_noop, portal, no_logout, has_login) is False
+    def bounced(tab):  # the IdP page sends the browser forward again
+        tab.entries[tab.index - 1:] = [CONFIRM, NEW]
 
-    # 4) go_back lands on portal/studio but session is restored (logout button visible) -> must FAIL
-    def to_portal_studio(p):
-        p.url = portal + "/studio"
-        p._marker = None
-        return object()
-    p_restored = _FakeBackPage(portal + "/", to_portal_studio)
-    assert tool.check_back_button(p_restored, portal, has_logout, _FakeLocator(lambda: 0)) is False
+    assert _back(_FakeTab(OLD, NEW, on_back=aborted)) is False
+    assert _back(_FakeTab(OLD, CONFIRM, NEW, on_back=aborted_at_confirm)) is False
+    assert _back(_FakeTab(OLD, NEW, on_back=lambda _tab: None)) is False
+    assert _back(_FakeTab(OLD, CONFIRM, NEW, on_back=bounced)) is False
+    assert _back(_FakeTab(CONFIRM, NEW)) is False  # the old portal address now shows the IdP page
+    assert _back(_FakeTab(OLD, "https://other.example.test/", NEW)) is False
+    assert _back(_FakeTab(OLD, *[CONFIRM] * tool.MAX_BACK_STEPS, NEW)) is False
+    assert _back(_FakeTab(NEW)) is False  # nothing to go back to
 
-    # 5) go_back lands on portal/studio and renders login screen with no logout button -> PASS
-    p_ok = _FakeBackPage(portal + "/", to_portal_studio)
-    assert tool.check_back_button(p_ok, portal, no_logout, has_login) is True
+
+# --- log records -----------------------------------------------------------------------------
+
+UNRETRIEVED = """
+import asyncio, gc, sys
+sys.path.insert(0, sys.argv[1])
+from tools import verify_portal_login_acceptance as tool
+token = sys.stdin.read()
+def run(*_args):
+    async def lose():
+        future = asyncio.get_running_loop().create_future()
+        future.set_exception(RuntimeError("navigated to https://portal.example.test/callback?code=" + token))
+        del future
+        gc.collect()
+    asyncio.run(lose())
+    import logging
+    logging.getLogger("playwright").critical("RECV> %s", token)
+    logging.getLogger("broken").error("%d", token)
+    raise RuntimeError("Bearer " + token)
+if sys.argv[2] == "quiet":
+    tool.run = run
+    raise SystemExit(tool.main(sys.argv[3:]))
+run()
+"""
+
+
+@pytest.mark.parametrize("mode", ["control", "quiet"])
+def test_log_records_never_print_an_exception_holding_a_token(tmp_path, mode):
+    out = tmp_path / "result.json"
+    proc = subprocess.run([sys.executable, "-c", UNRETRIEVED, str(ROOT), mode,
+                           "--portal", "https://portal.example.test", "--receipt", str(write_receipt(tmp_path)),
+                           "--output", str(out)], input=TOKEN, capture_output=True, text=True, encoding="utf-8",
+                          env=tool.build_child_env(os.environ), timeout=60)
+    leaked = tool.SecretIndex([TOKEN]).found_in(proc.stdout + proc.stderr)
+    if mode == "control":  # without the tool's hooks the same exceptions do print the token
+        assert leaked and "Future exception was never retrieved" in proc.stderr
+        return
+    assert proc.returncode == 1 and proc.stderr == "" and not leaked
+    written = out.read_text(encoding="utf-8")
+    assert json.loads(written)["error"] == {"name": "internal-error", "stage": "receipt"}
+    assert not tool.SecretIndex([TOKEN]).found_in(written)
