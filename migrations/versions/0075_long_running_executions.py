@@ -21,7 +21,8 @@ closed or opened it, and who accepted that how many executions may end.
 ticket itself still lives 30 seconds; NULL keeps the attachment as short as the ticket.
 
 Nothing writes these tables before the application of this revision.  Downgrade refuses
-while any session row exists: it is the only record of why an execution ended.
+while any session or gate audit row exists: they are the only record of why an execution
+ended and of who accepted that.
 """
 
 from alembic import op
@@ -229,11 +230,14 @@ def downgrade() -> None:
     op.execute(
         """
         DO $$ BEGIN
-          IF row_security_active('inv.execution_sessions'::regclass) THEN
-            RAISE EXCEPTION 'refusing downgrade: execution sessions are not visible to this owner'
+          IF row_security_active('inv.execution_sessions'::regclass)
+             OR row_security_active('inv.long_run_gate_audit'::regclass) THEN
+            RAISE EXCEPTION 'refusing downgrade: long run records are not visible to this owner'
               USING ERRCODE = '55000';
           ELSIF EXISTS (SELECT 1 FROM inv.execution_sessions) THEN
             RAISE EXCEPTION 'refusing downgrade: execution sessions exist' USING ERRCODE = '55000';
+          ELSIF EXISTS (SELECT 1 FROM inv.long_run_gate_audit) THEN
+            RAISE EXCEPTION 'refusing downgrade: redeploy gate audit exists' USING ERRCODE = '55000';
           END IF;
         END $$
         """
