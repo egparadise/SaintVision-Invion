@@ -14,17 +14,27 @@ from cryptography.hazmat.primitives import serialization
 
 
 def checked_json(program, *args):
+    import fleet_child
     argv = [sys.executable, str(program), *map(str, args)]
-    if Path(program).name == "worker_leaf_rotation.py" and args and args[0] in ("finalize", "observe-floor"):
+    stage = "handover"
+    if Path(program).name == "worker_leaf_rotation.py":
+        stage = args[0] if args[0] in fleet_child.STAGES else "worker"
+    elif Path(program).name == "node_fleet_preflight.py":
+        stage = "fleet-check"
+    elif Path(program).name == "lan_pilot.py":
+        stage = args[2] if len(args) > 2 and args[2] in fleet_child.STAGES else "control"
+    elif Path(program).name == "five_fleet_cpu_boundary.py":
+        stage = "cpu"
+    if Path(program).name == "worker_leaf_rotation.py" and args and args[0] in ("inspect-source", "inspect-install", "install", "finalize", "observe-floor", "attest-finalized"):
         argv.insert(1, str(Path(__file__).with_name("renewal_worker_diagnostics.py")))
-    result = subprocess.run(argv, check=False,
+    result = fleet_child.run(stage, argv, check=False,
                             capture_output=True, stdin=subprocess.DEVNULL, timeout=180)
     if result.returncode:
         from transition_failure_location import public_refusal
         for line in result.stderr.decode("ascii", errors="replace").splitlines():
-            if public_refusal(line):
+            if fleet_child.public_child(line) or public_refusal(line):
                 print(line, file=sys.stderr)
-        if program.name == "node_created_start.py":
+        if program.name in ("node_created_start.py", "node_fleet_preflight.py"):
             from transition_failure_location import CHILD_ERRORS
             sources = {p.name for p in (Path(__file__).resolve().parents[1] / "tools").glob("*.py")}
             for line in result.stderr.decode("utf-8", errors="replace").splitlines():
@@ -40,8 +50,13 @@ def checked_json(program, *args):
             if re.fullmatch(r"worker-frame [a-z_][a-z_0-9]*\.py:[0-9]{1,5}", line):
                 print(line, file=sys.stderr)
         raise RuntimeError(f"{program.name} exited {result.returncode}")
-    value = json.loads(result.stdout)
+    try:
+        value = json.loads(result.stdout)
+    except (ValueError, UnicodeError):
+        fleet_child.report(stage, "invalid-output")
+        raise
     if not isinstance(value, dict):
+        fleet_child.report(stage, "invalid-output")
         raise ValueError("operator command returned an invalid result")
     return value
 
@@ -96,20 +111,22 @@ class RegularCycle:
     def cp(self, command, *args):
         return checked_json(self.pilot, "--state", self.state, command, *args)
 
-    def floors(self):
+    def floors(self, *, busy=False):
         nonce = secrets.token_hex(32)
         folder = self.output / "floors"
         for identity, root in self.workers.items():
-            proof = checked_json(self.worker, "observe-floor", "--worker-root", root, "--nonce", nonce)
-            if (proof.get("nodeId"), proof.get("nonce")) != (identity, nonce):
+            proof = checked_json(self.worker, "observe-floor" if busy else "inspect-source",
+                                 "--worker-root", root, "--nonce", nonce)
+            if (proof.get("nodeId"), proof.get("nonce")) != (identity, nonce if busy else hashlib.sha256(
+                    b'saintvision/fleet-install-check/v1\0source\0' + bytes.fromhex(nonce)).hexdigest()):
                 raise ValueError("floor identity or challenge differs")
             publish_json(folder / (identity + ".json"), proof)
         return folder, nonce
 
-    def preparation_args(self, csrs, authority):
+    def preparation_args(self, csrs, authority, *, busy=False):
         if set(csrs) != set(self.workers):
             raise ValueError("renewal requires one CSR for every active node")
-        folder, nonce = self.floors()
+        folder, nonce = self.floors(busy=busy)
         args = []
         for identity in self.workers:
             args.extend(("--csr", csrs[identity]))
@@ -121,6 +138,25 @@ class RegularCycle:
                 "--peer-floor-nonce", nonce, "--safety-window-hours", 72,
                 "--leaf-valid-seconds", lifetimes[self.bundle.name]]
 
+    def preflight(self):
+        nonce = secrets.token_hex(32)
+        folder = self.output / "inspection"
+        for node, root in self.workers.items():
+            proof = checked_json(self.worker, "inspect-install", "--worker-root", root,
+                                 "--bundle", self.bundle / "nodes" / node, "--nonce", nonce)
+            publish_json(folder / (node + ".json"), proof)
+        doc = checked_json(self.pilot.with_name("node_fleet_preflight.py"), "--state", self.state,
+                           "--bundle", self.bundle, "--proofs", folder, "--nonce", nonce)
+        publish_json(self.output / "fleet-checked.json", doc)
+
+    def install_check(self, node):
+        doc = checked_json(self.pilot.with_name("node_fleet_preflight.py"), "--state", self.state,
+                           "--bundle", self.bundle, "--checked", self.output / "fleet-checked.json",
+                           "--node", node)
+        path = self.output / "checks" / (node + ".json")
+        publish_json(path, doc)
+        return path
+
     def prepare(self, csrs, authority, *, closure=None, cpu_start=None):
         args = self.preparation_args(csrs, authority)
         if cpu_start is not None:
@@ -128,8 +164,12 @@ class RegularCycle:
                 raise ValueError("CPU boundary requires an ordinary renewal")
             contract = self.output / "cpu-contract.json"
             publish_json(contract, cpu_start)
-            checked_json(Path(__file__).with_name("five_fleet_cpu_boundary.py"), contract, self.pilot,
-                         "--state", self.state, "prepare-leaf-rotation-batch", *args)
+            self.cp("prepare-leaf-rotation-batch", *args)
+            self.preflight()
+            # Keep the workload strictly after the last successful fleet-wide
+            # idle check and before any per-host hold or restart.
+            from five_fleet_cpu_boundary import launch
+            launch(json.loads(contract.read_bytes()))
         elif closure is None:
             self.cp("prepare-leaf-rotation-batch", *args)
         else:
@@ -139,6 +179,8 @@ class RegularCycle:
 
     def settle(self, request):
         # Each command below verifies the previous signed receipt in the real pilot or worker.
+        if not (request.get("extra") or {}).get("cpuStart"):
+            self.preflight()
         workers = list(self.workers.items())
         if request.get("scenario") == "cpu-short-restart" and (request.get("extra") or {}).get("cpuStart"):
             # Install the measured node first while its bounded workload is running.
@@ -146,9 +188,10 @@ class RegularCycle:
             workers.sort(key=lambda entry: entry[0] != first)
         from five_fleet_stop import publication
         for identity, root in workers:
+            permit = self.install_check(identity)
             def install(*extra):
                 return checked_json(self.worker, "install", "--worker-root", root,
-                                    "--bundle", self.bundle / "nodes" / identity,*extra)
+                                    "--bundle", self.bundle / "nodes" / identity,"--fleet-check",permit,*extra)
             def stage(installed):
                 receipt = self.output / "installed" / (identity + ".json")
                 publish_json(receipt, installed)

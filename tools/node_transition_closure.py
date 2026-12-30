@@ -271,7 +271,7 @@ def main():
             "only close requires a directory of returned signed observations")
     program = secure(Path(__file__).resolve().with_name("lan_pilot.py"))
     require(digest(program.read_bytes()) ==
-            "9183e5ee7510fe3515e8292edbc25ebb56605b0f0ca805a7899d3cd15f6c6415",
+            "3f5eff5cfbfaea729cf0d9d39a81dcef1529b4c6c266afdeedd69cb7eb426988",
             "installed normal renewal pilot revision differs")
     import lan_pilot as pilot
 

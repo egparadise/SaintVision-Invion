@@ -2,6 +2,7 @@
 import json
 import os
 import subprocess
+import fleet_child
 import sys
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -90,8 +91,8 @@ def run(request):
         if busy:
             if stage != "five-rerenew" or cycle.bundle.exists():
                 raise ValueError("unexpected busy refusal state")
-            args = cycle.preparation_args(csr, authority)
-            proc = subprocess.run(
+            args = cycle.preparation_args(csr, authority, busy=True)
+            proc = fleet_child.run("prepare-leaf-rotation-batch", expected=1, argv=
                 [sys.executable, str(Path(__file__).with_name("five_fleet_cpu_boundary.py")),
                  "--expect-busy", str(cycle.pilot), "--state", str(cycle.state),
                  "prepare-leaf-rotation-batch", *map(str, args)],

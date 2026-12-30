@@ -10,6 +10,7 @@ import secrets
 import shutil
 import socket
 import subprocess
+import fleet_child
 import sys
 import time
 
@@ -24,7 +25,7 @@ from node_fixed_backup import PURPOSE, signed_document
 
 
 def docker(*argv, input=None, reject=False):
-    p=subprocess.run(["docker",*map(str,argv)],input=input,capture_output=True,timeout=360)
+    p=fleet_child.run("issuer", ["docker",*map(str,argv)],expected=int(reject),input=input,capture_output=True,timeout=360)
     if reject:
         assert p.returncode==1 and p.stdout==b"", "expected explicit refusal"
     elif p.returncode:
@@ -35,7 +36,7 @@ def docker(*argv, input=None, reject=False):
 def committed(request):
     cycle=prepare(request)
     for node,root in cycle.workers.items():
-        installed=checked_json(cycle.worker,"install","--worker-root",root,"--bundle",cycle.bundle/"nodes"/node)
+        installed=checked_json(cycle.worker,"install","--worker-root",root,"--bundle",cycle.bundle/"nodes"/node,"--fleet-check",cycle.install_check(node))
         receipt=cycle.output/"installed"/(node+".json")
         publish_json(receipt,installed)
         cycle.cp("stage-leaf-rotation-batch","--bundle",cycle.bundle,"--node-receipt",receipt)
@@ -46,7 +47,7 @@ def committed(request):
 
 
 def keys(path):
-    subprocess.run(["ssh-keygen","-q","-t","ed25519","-N","","-f",str(path)],check=True,
+    fleet_child.run("issuer", ["ssh-keygen","-q","-t","ed25519","-N","","-f",str(path)],check=True,
                    stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
 
 
@@ -192,7 +193,7 @@ def issue_for_node(hosts,cycle,slot, *, isolated_receipt=None):
         result = docker(*command)
     except RuntimeError:
         for side, container in (("custodian", hosts.custodian), ("control", hosts.control)):
-            captured = subprocess.run(["docker","exec",container,"cat","/tmp/issuer-coordinates.json"],
+            captured = fleet_child.run("issuer", ["docker","exec",container,"cat","/tmp/issuer-coordinates.json"],
                                       capture_output=True, timeout=10)
             if captured.returncode == 0:
                 for name, line in json.loads(captured.stdout):

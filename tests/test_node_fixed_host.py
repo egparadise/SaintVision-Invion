@@ -198,6 +198,48 @@ def test_only_public_batch_timeout_coordinates_survive(tmp_path, capsys):
     assert capsys.readouterr().out.splitlines()[:2] == lines
 
 
+def test_fleet_child_public_categories(tmp_path, capsys):
+    from transition_failure_location import child_location, locations
+    from fleet_child import report
+    root = Path(__file__).resolve().parents[1]
+    report("install", "floor-pending")
+    report("restore", "timeout")
+    report("not-a-stage", "exit")
+    report("worker", "not-a-reason")
+    private = tmp_path / "private"
+    private.write_text(capsys.readouterr().err + "fleet-child install exit extra\n"
+                       "fleet-child worker private\nfleet-child private exit\n", encoding="ascii")
+    child_location("five-renew", private, root)
+    locations(capsys.readouterr().err.splitlines(), root)
+    assert capsys.readouterr().out.splitlines() == [
+        "fleet-child install floor-pending", "fleet-child restore timeout",
+        "child-stage five-renew UnknownFailure",
+    ]
+
+
+def test_worker_install_diagnostic(tmp_path, capsys):
+    import subprocess
+    import sys
+    from transition_failure_location import child_location, locations
+    root = Path(__file__).resolve().parents[1]
+    script = tmp_path / "worker_leaf_rotation.py"
+    script.write_text("from peer_policy_phase import check\ndef main():\n    check()\nmain()\n")
+    (tmp_path / "peer_policy_phase.py").write_text(
+        "def check():\n    raise ValueError('Peer policy expiry is unsafe before active publication')\n")
+    result = subprocess.run([sys.executable, str(root / "tests/renewal_worker_diagnostics.py"),
+                             str(script), "install"], capture_output=True, text=True)
+    assert result.returncode != 0
+    private = tmp_path / "private"
+    private.write_text("\n".join(line for line in result.stderr.splitlines()
+                                 if line.startswith(("fleet-child ", "worker-frame "))))
+    child_location("five-renew", private, root)
+    locations(capsys.readouterr().err.splitlines(), root)
+    assert capsys.readouterr().out.splitlines() == [
+        "fleet-child install policy-expiry", "child-stage five-renew UnknownFailure",
+        "worker_leaf_rotation.py:3", "peer_policy_phase.py:2",
+    ]
+
+
 def test_renewal_refusal_redacts_untrusted_fields(tmp_path, capsys):
     from transition_failure_location import child_location, locations, report_refusal
     root = Path(__file__).resolve().parents[1]
