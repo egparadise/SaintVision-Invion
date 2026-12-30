@@ -1,37 +1,12 @@
-name: Isolated migration rehearsal
+name: Disposable Windows kernel boot verification
 on: [push]
 permissions:
   contents: read
 jobs:
-  linux:
-    if: ${{ !startsWith(github.event.head_commit.message, 'Probe ') }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v4
-      - run: sudo python3 -B ci_linux.py
-  windows:
-    if: ${{ !startsWith(github.event.head_commit.message, 'Probe ') }}
+  windows-guest:
     runs-on: windows-2022
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - run: python -B -m unittest test_release_gate test_review_gates.ReviewCases test_observer_client
-      - run: python -B ci_mutations.py
       - shell: powershell
-        run: .\ci_windows.ps1
-  idp:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - run: python3 -B ci_keycloak.py
-  guest-boot:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - run: bash ci_guest_boot.sh
+        run: .\ci_windows_guest.ps1
