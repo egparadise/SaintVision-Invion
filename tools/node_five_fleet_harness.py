@@ -290,6 +290,9 @@ class Harness:
                     .public_key(key.public_key()).serial_number(x509.random_serial_number())
                     .not_valid_before(now - timedelta(minutes=1)).not_valid_after(now + timedelta(days=30))
                     .add_extension(x509.BasicConstraints(ca=True, path_length=None), True)
+                    .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), False)
+                    .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(key.public_key()), False)
+                    .add_extension(x509.KeyUsage(True, False, False, False, False, True, True, False, False), True)
                     .sign(key, None))
             return key, cert
 
@@ -303,6 +306,9 @@ class Harness:
                     .public_key(key.public_key()).serial_number(x509.random_serial_number())
                     .not_valid_before(now - timedelta(minutes=1)).not_valid_after(now + timedelta(days=5))
                     .add_extension(x509.BasicConstraints(ca=False, path_length=None), True)
+                    .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), False)
+                    .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), False)
+                    .add_extension(x509.KeyUsage(True, False, False, False, False, False, False, False, False), True)
                     .add_extension(x509.ExtendedKeyUsage([usage]), False)
                     .add_extension(x509.SubjectAlternativeName(san), False).sign(ca_key, None))
             return cert
