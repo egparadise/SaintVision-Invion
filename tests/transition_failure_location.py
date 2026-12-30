@@ -19,9 +19,17 @@ def child_location(command, path, root):
              for part in ("tests", "tools") for p in (root / part).glob("*.py")}
     frames = []
     kind = "UnknownFailure"
+    nested = []
     for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        worker = re.fullmatch(r"worker-frame ([a-z_][a-z_0-9]*[.]py):([0-9]{1,6})", line)
+        if worker and (root / "tools" / worker[1]).is_file():
+            nested.append((worker[1], worker[2]))
+        worker_error = re.fullmatch(r"worker-error ([A-Za-z]+)", line)
+        if worker_error and worker_error[1] in CHILD_ERRORS:
+            print(f"child-stage {command} {worker_error[1]}", file=sys.stderr)
         if line.startswith("Traceback (most recent call last):"):
             frames = []
+            kind = "UnknownFailure"
         frame = re.match(r'^ *File "([^"]+)", line ([0-9]{1,6}), in ', line)
         if frame and (file := files.get(Path(frame[1]).resolve())):
             frames.append((file, frame[2]))
@@ -29,7 +37,7 @@ def child_location(command, path, root):
         if exc and exc[1] in CHILD_ERRORS:
             kind = exc[1]
     print(f"child-stage {command} {kind}", file=sys.stderr)
-    for file, line in frames[-8:]:
+    for file, line in (frames[-8:] + nested[-8:]):
         print(f'  File "{file}", line {line}, in stage', file=sys.stderr)
 
 
