@@ -772,7 +772,8 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
               const control = nodeControlStatuses[n.id];
               const isDrained = isDrainedNode(n);
               const isQuarantined = (control?.nodeStatus ?? n.status) === 'quarantined';
-              const status = control?.nodeStatus ?? n.status;
+              // A control reading of `online` only says that the Node was neither drained nor quarantined then.
+              const status = control?.nodeStatus && control.nodeStatus !== 'online' ? control.nodeStatus : n.status;
               // `active` only says the Node is registered, so it needs a fresh report just as `online` does.
               const shown = shownNodeStatus(
                 { ...n, status: (status === 'active' ? 'online' : status) as NodeItem['status'] }, nodesCurrent);
