@@ -169,7 +169,9 @@ class SnapshotStore:
                 "SELECT coalesce(sum(size_bytes),0) AS used FROM inv.storage_objects WHERE project_id=%s AND state<>'deleted'",
                 (project,),
             ).fetchone()["used"]
-            if used + size > budget["quota_bytes"]:
+            from .user_uploads import held
+
+            if used + size + held(conn, project) > budget["quota_bytes"]:
                 raise DomainError("RES-0001", "Storage quota exhausted")
             conn.execute(
                 """INSERT INTO inv.storage_objects
