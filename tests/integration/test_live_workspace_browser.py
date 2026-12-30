@@ -208,7 +208,7 @@ def test_a_succeeded_run_is_downloaded_edited_and_published_by_three_people(
             # The list was read before the end; the held result answer must correct the shown state.
             held = []
 
-            page = page_for(before=lambda new: new.route("**/result", held.append))
+            page = page_for(before=lambda new: new.route("**/result", lambda route: held.append(route)))
             page.evaluate("document.documentElement.setAttribute('data-theme','dark')")
             expect(page.get_by_test_id("run-detail-status-badge")).to_have_text("SCHEDULED")
             deadline = time.monotonic() + 8
@@ -256,7 +256,7 @@ def test_a_succeeded_run_is_downloaded_edited_and_published_by_three_people(
             ratios = {b.inner_text(): b.evaluate(CONTRAST) for b in buttons.all()}
             assert len(ratios) >= 4 and min(ratios.values()) >= 4.5, ratios
 
-            page.get_by_text("app.py", exact=False).first.click()
+            page.get_by_text("app.py", exact=True).first.click()
             buffer = page.get_by_test_id("workspace-buffer")
             expect(buffer).to_have_value(stored["src/app.py"].decode())
             buffer.fill(edited)
@@ -288,7 +288,7 @@ def test_a_succeeded_run_is_downloaded_edited_and_published_by_three_people(
                 assert voted.value.status == 200, voted.value.text()
                 # A second person opens the same Run and sees the same checkout, not a new one.
                 voter.get_by_role("button", name="현재 차수의 파일 열기").click()
-                voter.get_by_text("app.py", exact=False).first.click()
+                voter.get_by_text("app.py", exact=True).first.click()
                 expect(voter.get_by_test_id("workspace-buffer")).to_have_value(edited)
                 voter.close()
 
