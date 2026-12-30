@@ -370,7 +370,8 @@ def _require_release_preconditions(session: Session, row: ModelVersion) -> None:
     if "approval" in trace["missing"]:
         raise CanonicalProblem(
             GRAPH_PRECONDITION, 409,
-            "Release on hold. A successful project run with a consumed execution approval is required.",
+            "Release on hold. A successful project run with a consumed execution approval is required. "
+            + "Missing: " + ", ".join(trace["missing"]),
             cause_ref=row.model_version_id,
         )
     if trace["missing"]:
