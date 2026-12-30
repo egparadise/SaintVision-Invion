@@ -1,0 +1,60 @@
+"""Actual Chromium against the real long-run PostgreSQL session and HTTP result views."""
+import os
+import socket
+from uuid import uuid4
+
+import pytest
+
+from test_approval_browser import browser_page
+from test_configured_server import running_server
+from test_long_runs_real_pg import long, own, poll, running  # noqa: F401
+from test_tool_admission import gateway  # noqa: F401
+
+pytestmark = [pytest.mark.postgres, pytest.mark.skipif(
+    os.getenv('INV_BROWSER_TEST') != '1', reason='Explicit browser acceptance lane required',
+)]
+
+
+def test_actual_browser_long_run_status_gate_timeout_and_reconnect(long, tmp_path):  # noqa: F811
+    from playwright.sync_api import expect
+
+    a = running(long)
+    own(a, "INSERT INTO inv.operator_grants(tenant_id,subject_id,person_id,can_contain) VALUES(%s,%s,%s,true)",
+        (a.e.tenant, a.people['requester'].subject_id, uuid4()))
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        port = sock.getsockname()[1]
+    origin = f'http://127.0.0.1:{port}'
+    with running_server(a.e, tmp_path, a.jwt, allowed_origins=[origin]) as server, \
+         browser_page(server.base_url, port, entry='/tests/browser/long-run.html') as page:
+        errors, posts = [], []
+        page.on('pageerror', lambda error: errors.append(str(error)))
+        page.on('request', lambda request: posts.append(request.url) if request.method == 'POST' else None)
+        page.wait_for_function('typeof window.mountLongRunTest === "function"')
+        page.evaluate('(input) => window.mountLongRunTest(input)', {
+            'token': a.jwt.token(), 'projectId': a.e.project, 'runId': a.run['runId'], 'maxTimeoutSeconds': 90,
+        })
+        expect(page.get_by_test_id('long-run-status-panel')).to_be_visible()
+        expect(page.get_by_test_id('long-run-remaining')).not_to_contain_text('미확인')
+        expect(page.get_by_test_id('long-run-last-confirmed')).not_to_have_text('미확인')
+        page.get_by_role('button', name='재배포 전 긴 작업 상태 조회', exact=True).click()
+        expect(page.get_by_test_id('long-run-gate-active')).to_contain_text('1건')
+        expect(page.get_by_test_id('long-run-gate-closed')).to_contain_text('열려 있음')
+        timeout = page.get_by_label('최대 실행 시간 (초)', exact=True)
+        expect(timeout).to_have_attribute('max', '90')
+        timeout.fill('60')
+        expect(timeout).to_have_value('60')
+
+        page.evaluate("window.dispatchEvent(new Event('offline'))")
+        expect(page.get_by_test_id('long-run-reconnect-notice')).to_contain_text('새로 만들지 않고')
+        page.evaluate("window.dispatchEvent(new Event('online'))")
+        expect(page.get_by_test_id('long-run-reconnect-notice')).to_contain_text('같은 작업에 다시 연결')
+        assert posts == []
+
+        a.fake.stop(a.command['commandId'], 'cancelled', reason='cancelled', code=137)
+        assert poll(a) == 'stopped'
+        page.evaluate("window.dispatchEvent(new Event('offline'))")
+        page.evaluate("window.dispatchEvent(new Event('online'))")
+        expect(page.get_by_test_id('long-run-reconnect-notice')).to_contain_text('새 작업은 만들지 않았습니다')
+        expect(page.get_by_test_id('long-run-stop-notice')).to_contain_text('사용자가 작업을 취소했습니다')
+        assert posts == [] and not errors

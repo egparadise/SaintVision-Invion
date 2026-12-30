@@ -25,6 +25,15 @@ import { cancelKernelRun } from '@/shared/api/kernelMutations';
 import { evaluatePlacement } from '@/features/placement/placementEngine';
 import { computeDiff, computeSha256 } from '@/features/editor/diffEngine';
 import { downloadAndVerifyArtifact } from '@/shared/api/runArtifactObservation';
+import { LongRunTimeoutField } from './LongRunTimeoutField';
+import { LongRunTimeoutLimits, parseLongRunTimeout } from '../runs/longRunObservation';
+
+interface ExecutionLimitsView {
+  projectId: string;
+  longRunsClosed: boolean;
+  nodes: Array<{ nodeId: string; maxTimeoutSeconds: number; renewable: boolean }>;
+  observedAt: string;
+}
 
 export interface DeveloperStudioProps {
   project: ProjectItem;
@@ -113,6 +122,8 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
   const [editorMode, setEditorMode] = useState<'edit' | 'diff' | 'frozen'>('edit');
   const [runObjective, setRunObjective] = useState('SaintVision PACS Core 빌드 및 가속 추론 벤치마크');
   const [riskLevel, setRiskLevel] = useState<'L1' | 'L2' | 'L3'>('L1');
+  const [longRunTimeout, setLongRunTimeout] = useState('');
+  const [executionLimits, setExecutionLimits] = useState<ExecutionLimitsView | null>(null);
   const [isExecuting, setIsExecuting] = useState(false);
   const [dispatchError, setDispatchError] = useState<string | null>(null);
   const [isDownloadingArtifact, setIsDownloadingArtifact] = useState(false);
@@ -393,9 +404,37 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
   const boundNode = nodes.find((n) => n.id === (currentRun?.nodeId || selectedNodeId));
   const matchedApproval = approvals.find((a) => a.runId === (currentRun?.id || activeRunId));
 
+  useEffect(() => {
+    let mounted = true;
+    apiClient<ExecutionLimitsView>(`/v1/projects/${encodeURIComponent(selectedProjectId)}/execution-limits`)
+      .then((value) => { if (mounted) setExecutionLimits(value); })
+      .catch(() => { if (mounted) setExecutionLimits(null); });
+    return () => { mounted = false; };
+  }, [selectedProjectId]);
+
+  const limitCandidates = (executionLimits?.nodes || []).filter((item) =>
+    !selectedNodeId || item.nodeId === selectedNodeId
+  );
+  const longRunLimits: LongRunTimeoutLimits | undefined = limitCandidates.length > 0 ? {
+    maxTimeoutSeconds: Math.min(...limitCandidates.map((item) => item.maxTimeoutSeconds)),
+    renewable: limitCandidates.every((item) => item.renewable),
+  } : undefined;
+
   // Dispatch Run execution (Codex P1: zero mock run on failure, complete contract binding)
   const handleDispatchRun = async () => {
     setDispatchError(null);
+
+    const timeout = longRunTimeout.trim() === ''
+      ? { ok: true as const }
+      : executionLimits?.longRunsClosed
+      ? { ok: false as const, error: '운영자가 새 긴 작업 시작을 차단했습니다.' }
+      : longRunLimits
+      ? parseLongRunTimeout(longRunTimeout, longRunLimits)
+      : { ok: false as const, error: '서버 실행 시간 한도를 확인하지 못해 시간을 변경할 수 없습니다.' };
+    if (!timeout.ok) {
+      setDispatchError(timeout.error);
+      return;
+    }
 
     // Preflight Check: verify target node is schedulable and not observation-only
     const targetNode = nodes.find((n) => n.id === selectedNodeId);
@@ -421,6 +460,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
         method: 'POST',
         body: JSON.stringify({
           workspaceId: selectedWorkspaceId,
+          workload: 'value' in timeout && timeout.value ? { timeoutSeconds: timeout.value } : undefined,
           objective: runObjective,
           requestedBy: currentUser?.id,
           targetNodeId: selectedNodeId || undefined,
@@ -1880,6 +1920,18 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                     fontSize: '0.875rem',
                   }}
                 />
+
+                <LongRunTimeoutField
+                  id="studio-long-run-timeout"
+                  value={longRunTimeout}
+                  onChange={setLongRunTimeout}
+                  limits={longRunLimits}
+                />
+                {executionLimits?.longRunsClosed && (
+                  <p role="status" data-testid="studio-long-runs-closed">
+                    운영자가 새 긴 작업 시작을 차단했습니다. 실행 시간을 늘린 새 작업을 시작할 수 없습니다.
+                  </p>
+                )}
 
                 <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginTop: '10px', flexWrap: 'wrap' }}>
                   <span style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', fontWeight: 600 }}>

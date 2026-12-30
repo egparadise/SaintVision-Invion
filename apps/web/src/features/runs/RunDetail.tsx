@@ -10,6 +10,8 @@ import { fetchRunArtifacts, getArtifactDownloadUrl } from '@/shared/api/runArtif
 import { fetchRunAttempts } from '@/shared/api/runAttemptObservation';
 import { prepareModelRetry, formatModelRetryProblem } from '@/shared/api/modelRetry';
 import { SealRecordPanel } from './SealRecordPanel';
+import { LongRunStatusPanel } from './LongRunStatusPanel';
+import { evaluateLongRunReconnect, LongRunNotice } from './longRunObservation';
 
 export interface RunDetailProps {
   run: RunItem;
@@ -74,6 +76,10 @@ export const RunDetail: React.FC<RunDetailProps> = ({
   const [isLoadingArtifacts, setIsLoadingArtifacts] = useState(false);
   const [artifactError, setArtifactError] = useState<string | null>(null);
   const [runResult, setRunResult] = useState<RunResultView | null>(null);
+  const [reconnectNotice, setReconnectNotice] = useState<LongRunNotice | null>(null);
+  const runResultRef = useRef<RunResultView | null>(null);
+  const beforeDisconnectRef = useRef<RunResultView | null>(null);
+  const disconnectedAtRef = useRef<number | null>(null);
   const [attemptList, setAttemptList] = useState<RunAttemptList | null>(null);
   const [isLoadingAttempts, setIsLoadingAttempts] = useState(false);
   const [attemptError, setAttemptError] = useState<string | null>(null);
@@ -222,6 +228,43 @@ export const RunDetail: React.FC<RunDetailProps> = ({
       });
     return () => {
       mounted = false;
+    };
+  }, [run.id, run.projectId]);
+
+  useEffect(() => {
+    runResultRef.current = runResult;
+  }, [runResult]);
+
+  useEffect(() => {
+    if (!run.projectId) return;
+    let active = true;
+    const offline = () => {
+      beforeDisconnectRef.current = runResultRef.current;
+      disconnectedAtRef.current = performance.now();
+      setReconnectNotice({ kind: 'info', text: '사용자 네트워크 연결이 끊겼습니다. 작업을 새로 만들지 않고 기존 상태를 보존합니다.' });
+    };
+    const online = async () => {
+      if (disconnectedAtRef.current === null) return;
+      try {
+        const after = await apiClient<RunResultView>(`/v1/projects/${encodeURIComponent(run.projectId)}/runs/${encodeURIComponent(run.id)}/result`);
+        if (!active) return;
+        setRunResult(after);
+        setReconnectNotice(evaluateLongRunReconnect(
+          beforeDisconnectRef.current, after, disconnectedAtRef.current, performance.now(),
+        ));
+      } catch {
+        if (active) setReconnectNotice({
+          kind: 'error',
+          text: '네트워크는 복구됐지만 기존 작업 상태를 확인하지 못했습니다. 새 작업은 만들지 않았습니다.',
+        });
+      }
+    };
+    window.addEventListener('offline', offline);
+    window.addEventListener('online', online);
+    return () => {
+      active = false;
+      window.removeEventListener('offline', offline);
+      window.removeEventListener('online', online);
     };
   }, [run.id, run.projectId]);
 
@@ -657,6 +700,10 @@ export const RunDetail: React.FC<RunDetailProps> = ({
           )}
         </div>
       </div>
+
+      {runResult?.longRun && (
+        <LongRunStatusPanel result={runResult} reconnectNotice={reconnectNotice} />
+      )}
 
       {/* Cancellation Modal (S04-FE / AC-04) */}
       {showCancelModal && (
