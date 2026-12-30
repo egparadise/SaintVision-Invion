@@ -4,7 +4,7 @@
   "measuredFrom": {
     "runId": "local",
     "sourceHeadSha": "5579bfadae15b791132d4de4a9ef01318cb7ea97",
-    "migrationHead": "0088_account_only"
+    "migrationHead": "0089_project_authority"
   },
   "schemas": [
     "inv",

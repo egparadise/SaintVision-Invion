@@ -344,3 +344,17 @@ def test_terminal_profile_is_checked_before_approval(linked, allowed, renewable,
     a.runtime.profile = replace(a.profile, allow_terminal=True, renewable=True)
     profile = readiness(a)["profile"]
     assert profile["terminalAvailable"] and not profile["terminalBlockedBy"]
+
+
+def test_project_member_role_lifecycle(linked):
+    a = linked
+    url = f"{a.base}/members/{a.users['alice']}"
+    run, body = new_request(a)
+    prepared = prepare(a, run, body, status=201).json()
+    call(a, "PUT", url, {"roleCode":"operator"}, status=200)
+    call(a, "POST", a.base + "/runs", {}, actor="alice", status=403)
+    call(a, "DELETE", url, status=200)
+    call(a, "GET", a.base + "/approvals", actor="alice", status=403)
+    call(a, "PUT", url, {"roleCode":"approver"}, status=200)
+    call(a, "GET", a.base + "/approvals", actor="alice", status=403)
+    assert prepared["run"]["state"] == "awaiting_approval"
