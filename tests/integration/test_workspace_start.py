@@ -88,6 +88,7 @@ def first(remote, storage, tmp_path):
     a.profile = replace(
         a.profile,
         version="restricted:python-first:1",
+        max_timeout_seconds=15,
         images=frozenset({os.environ["INV_PYTHON_NODE_IMAGE"]}),
         executables=frozenset({"/usr/local/bin/python3"}),
     )

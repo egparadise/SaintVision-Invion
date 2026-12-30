@@ -5357,7 +5357,8 @@
               "node_unavailable",
               "node_draining",
               "long_runs_unsupported",
-              "long_runs_closed"
+              "long_runs_closed",
+              "short_profile_timeout_exceeded"
             ]
           }
         },

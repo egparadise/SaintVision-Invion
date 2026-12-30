@@ -1601,6 +1601,7 @@ class BlockedByEnum(StrEnum):
     node_draining = 'node_draining'
     long_runs_unsupported = 'long_runs_unsupported'
     long_runs_closed = 'long_runs_closed'
+    short_profile_timeout_exceeded = 'short_profile_timeout_exceeded'
 
 
 class WorkspaceStartReadiness(BaseModel):

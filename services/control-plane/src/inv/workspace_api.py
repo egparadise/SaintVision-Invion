@@ -20,12 +20,24 @@ from .errors import DomainError
 from .leases import Allocation, lock_run
 from .observation import NodeObservation
 from .policy import action_digest
+from .renewals import SKEW_SECONDS
 from .runs import public
 from .sandbox import REQUIRED_CAPABILITIES, RuntimeCapabilities, compile_launch
 from .snapshots import identity
 from .tooling import CurrentPolicy
 from .workspace_files import decode_snapshot
 from .workspace_resume import WorkspaceResume
+
+
+OBSERVATION_SECONDS = 20
+SHORT_START_SECONDS = OBSERVATION_SECONDS - SKEW_SECONDS
+
+
+def start_timeout(profile):
+    """Upper bound before transport, image setup and input materialisation."""
+    if profile.renewable:
+        return profile.max_timeout_seconds
+    return min(profile.max_timeout_seconds, SHORT_START_SECONDS)
 
 
 class RestrictedWorkspaceRuntime:
@@ -112,7 +124,7 @@ class RestrictedWorkspaceRuntime:
             self.node.node_id,
             self.db.recovery_epoch,
             self.profile.version,
-            datetime.now(timezone.utc) + timedelta(seconds=20),
+            datetime.now(timezone.utc) + timedelta(seconds=OBSERVATION_SECONDS),
             REQUIRED_CAPABILITIES,
         )
 

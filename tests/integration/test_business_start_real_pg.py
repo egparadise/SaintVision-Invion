@@ -32,7 +32,7 @@ CALL = "SELECT inv.record_business_start(%s,%s,%s,%s,%s,%s)"
 @pytest.fixture
 def linked(env, tmp_path, monkeypatch):
     own(SimpleNamespace(e=env), "UPDATE inv.nodes SET heartbeat_at=clock_timestamp() WHERE node_id=%s", (env.node,))
-    profile = SandboxProfile("restricted:start:1", frozenset({IMAGE}), frozenset({PROGRAM}))
+    profile = SandboxProfile("restricted:start:1", frozenset({IMAGE}), frozenset({PROGRAM}), max_timeout_seconds=15)
     runtime = RestrictedWorkspaceRuntime(
         env.db, profile=profile, node=SimpleNamespace(node_id=env.node, tenant_id=env.tenant),
         resources={"cpu": env.resource, "memory": new_id("res")}, signing_key=None,
@@ -58,7 +58,7 @@ def test_a_person_requests_and_two_others_approve_without_prepared_rows(linked):
     assert view["scope"] == "prepare-request-only-not-execution-approval" and view["requiredApprovals"] == 2
     assert view["profile"] == {
         "name": "restricted:start:1", "nodeId": a.e.node, "imageDigests": [IMAGE], "commands": [PROGRAM],
-        "maxCpuMillis": 1000, "maxMemoryBytes": 536870912, "maxTimeoutSeconds": 30, "renewable": False,
+        "maxCpuMillis": 1000, "maxMemoryBytes": 536870912, "maxTimeoutSeconds": 15, "renewable": False,
         "maxSnapshotBytes": 65536, "maxContentBytes": 32768}
     assert records(a) == NOTHING
     run, body = new_request(a)
@@ -267,6 +267,21 @@ def test_the_reading_names_what_would_refuse_and_who_may_see_it(linked):
             assert reason in view["blockedBy"] and view["canPrepare"] is False
     finally:
         own(a, "UPDATE inv.tenant_controls SET kill_switch=false WHERE tenant_id=%s", (a.e.tenant,))
+
+
+def test_short_start_limit_before_approval(linked):
+    a = linked
+    for maximum, requested in ((30, 10), (15, 16), (15, 22)):
+        a.runtime.profile = replace(a.profile, max_timeout_seconds=maximum)
+        view = readiness(a)
+        assert view["profile"]["maxTimeoutSeconds"] == 15
+        assert view["canPrepare"] is (maximum == 15)
+        assert view["blockedBy"] == (["short_profile_timeout_exceeded"] if maximum > 15 else [])
+        run, body = new_request(a)
+        body["workload"]["timeoutSeconds"] = requested
+        prepare(a, run, body, status=403)
+        assert records(a) == NOTHING
+        assert own(a, "SELECT count(*) FROM inv.approval_requests WHERE run_id=%s", (run,)) == [(0,)]
 
 
 def test_a_renewable_profile_also_waits_for_the_node_and_the_gate(linked):
