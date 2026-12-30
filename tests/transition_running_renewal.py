@@ -6,7 +6,21 @@ from pathlib import Path
 import secrets
 import subprocess
 import time
-from datetime import timedelta,datetime,timezone
+import sys
+from urllib.parse import urlsplit
+
+import psycopg
+from cryptography import x509
+from cryptography.hazmat.primitives import serialization
+from cryptography.x509.oid import NameOID
+from datetime import time
+import sys
+from urllib.parse import urlsplit
+
+import psycopg
+from cryptography import x509
+from cryptography.hazmat.primitives import serialization
+from cryptography.x509.oid import NameOIDdelta,datetime,timezone
 from uuid import uuid4
 
 import pytest
@@ -22,6 +36,8 @@ def run_cycle(tmp, pilot, old_binary, binary, tenant, epoch, identity, signer, n
     cp=tmp/"cycle-client"
     cp.mkdir(mode=0o700)
     name="node-fixture-"+uuid4().hex
+    # Use an isolated tenant so the earlier five-channel transition remains intact.
+    tenant=str(uuid4())
     role=["--tenant",tenant,"--node",identity,"--epoch",epoch]
     paths=["--state","/state/journal","--peer-policy","/state/peer-policy.json",
            "--tls-cert","/state/node-cert.pem","--tls-key","/state/node-key.pem"]
@@ -77,6 +93,8 @@ def run_cycle(tmp, pilot, old_binary, binary, tenant, epoch, identity, signer, n
         assert (result["nonce"],result["certificateDER_SHA256"],result["peerPolicyVersion"],
                 result["servingExecutableSHA256"])==(nonce,pilot.fingerprint(leaf),version,
                                                       hashlib.sha256(exe.read_bytes()).hexdigest())
+        result["nodeSignature"]=signature.hex()
+        return result
     former=authority("previous-runtime",90)
     try:
         before=credentials(former,pilot.pem(former[1]),1,timedelta(days=5))
@@ -88,15 +106,55 @@ def run_cycle(tmp, pilot, old_binary, binary, tenant, epoch, identity, signer, n
         endpoint=launch(binary)
         prior_client=pilot.NodeTLSClient(**pilot.tls(cp))
         heartbeat(prior_client,channel(endpoint,switched,2))
-        floor(binary,switched,2)
+        observation=floor(binary,switched,2)
         remaining=switched.not_valid_after_utc-datetime.now(timezone.utc)
         assert timedelta(0)<remaining<=timedelta(hours=72)
+        from node_transition import register_offline_pilot_node
+        dsn=os.environ["TRANSITION_FIXTURE_DSN"]
+        node=dict(nodeId=identity,nodeIP="127.0.0.1",nodePort=urlsplit(endpoint).port)
+        config=dict(tenantId=tenant,epoch=epoch,adminDSN=dsn,nodes=[node],
+                    caMode="external-intermediate",caBundleSHA256=hashlib.sha256(chain).hexdigest())
+        pilot.save(cp,config)
+        with psycopg.connect(dsn) as conn:
+            conn.execute("INSERT INTO inv.tenants VALUES (%s,'normal-renewal-fixture')",(tenant,))
+            register_offline_pilot_node(conn,dict(tenantId=tenant,epoch=epoch,nodeId=identity))
+            conn.execute("INSERT INTO inv.node_channels(tenant_id,node_id,recovery_epoch,version,endpoint,"
+                         "certificate_sha256,certificate_not_after,enabled) VALUES(%s,%s,%s,2,%s,%s,%s,true)",
+                         (tenant,identity,epoch,endpoint,pilot.fingerprint(switched),switched.not_valid_after_utc))
+        (cp/"public").mkdir()
+        put(cp/"public/node-cert.pem",(state/"node-cert.pem").read_bytes())
+        put(cp/"peer-policy.json",(state/"peer-policy.json").read_bytes())
+        put(cp/"observation",json.dumps(observation).encode())
+        put(cp/"registry",b"[]")
+        password=secrets.token_hex(24).encode()
+        put(cp/"issuer-pass",password)
+        put(cp/"issuer-key",issuer[0].private_bytes(serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,
+                                                    serialization.BestAvailableEncryption(password)))
+        csr=x509.CertificateSigningRequestBuilder().subject_name(x509.Name([
+            x509.NameAttribute(NameOID.COMMON_NAME,identity)])).sign(node_key,None)
+        put(cp/"request",csr.public_bytes(serialization.Encoding.PEM))
+        output=tmp/"normal-proposal"
+        operating_pilot=Path(os.environ["GITHUB_WORKSPACE"])/"previous-node/tools/lan_pilot.py"
+        subprocess.run([sys.executable,operating_pilot,"--state",cp,"prepare-leaf-rotation","--csr",cp/"request",
+                        "--peer-floor-observation",cp/"observation","--peer-floor-nonce",observation["nonce"],
+                        "--ca-key",cp/"issuer-key","--ca-key-password-file",cp/"issuer-pass","--ca-chain",cp/"ca.pem",
+                        "--revocations",cp/"registry","--safety-window-hours","72","--overlap-seconds","3600",
+                        "--leaf-valid-seconds","518100","--output",output],check=True)
+        renewed=x509.load_pem_x509_certificate((output/"node-cert.pem").read_bytes())
         docker("rm","-f",name)
-        renewed=credentials(issuer,chain,3,timedelta(days=6))
+        put(state/"node-cert.pem",(output/"node-cert.pem").read_bytes())
+        put(state/"peer-policy.json",(output/"peer-policy-overlap.json").read_bytes())
+        put(cp/"control-cert.pem",(output/"control-cert.pem").read_bytes())
+        endpoint=launch(binary)
+        heartbeat(prior_client,channel(endpoint,renewed,3))
+        heartbeat(pilot.NodeTLSClient(**pilot.tls(cp)),channel(endpoint,renewed,3))
+        floor(binary,renewed,3)
+        docker("rm","-f",name)
+        put(state/"peer-policy.json",(output/"peer-policy-final.json").read_bytes())
         endpoint=launch(binary)
         current=pilot.NodeTLSClient(**pilot.tls(cp))
         heartbeat(current,channel(endpoint,renewed,3))
-        floor(binary,renewed,3)
+        floor(binary,renewed,4)
         with pytest.raises(DomainError):
             heartbeat(prior_client,channel(endpoint,renewed,3))
         with pytest.raises(DomainError):
