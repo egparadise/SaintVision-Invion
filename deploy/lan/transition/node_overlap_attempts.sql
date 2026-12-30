@@ -136,7 +136,7 @@ BEGIN
     RETURN QUERY SELECT c.node_id::text,c.version::bigint,c.certificate_sha256::text,c.certificate_not_after
         FROM inv.node_channels c WHERE c.tenant_id=p_tenant AND c.recovery_epoch=p_epoch AND c.enabled
         ORDER BY c.node_id FOR SHARE OF c NOWAIT;
-    PERFORM 1 FROM sv_transition.membership_withdrawals WHERE tenant=p_tenant AND epoch=p_epoch
-        ORDER BY original_commit,generation FOR SHARE NOWAIT;
+    -- The same tenant/epoch advisory lock serializes withdrawal INSERTs.
+    -- The immutable receipt ledger needs no row lock or UPDATE grant.
 END $$;
 REVOKE ALL ON FUNCTION sv_transition.overlap_lock_fleet(uuid,uuid) FROM PUBLIC;

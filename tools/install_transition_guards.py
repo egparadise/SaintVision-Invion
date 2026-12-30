@@ -13,7 +13,7 @@ SQL_DIR = Path(__file__).resolve().parents[1] / "deploy/lan/transition"
 PINS = {
     'approved_kill.sql': 'cf07d0cf57401de86f214eed61e907c43b0caa0f9b0a12511c998ab7048b0ee5',
     "device_withdrawal.sql": "25ab315daa7518a9f9dd695582809f9070f55a2947252e41def0e63e22c48f78",
-    "node_overlap_attempts.sql": "43459b8dc7d6d5d3019bae8e68a992a78210a3769e276a59928e0b1eac557064",
+    "node_overlap_attempts.sql": "b8407398e4f3a5bfc7a92189d118284b6b3c83f49f00137adec3a170e68e7007",
     "ledger.sql": "af318d5a95233e7df34bc7a37a99e09382feab909980277d698fcaf262addc1d",
     "registration_guard.sql": "77899b50c234b2ccadb657f09af9ab2fd12ad850d35550998b91633f4352ea06",
     "device_resume_binding.sql": "cd25a877c3e3b592d45a435c1d69e72f35dc1e04b93b3ce9f8076784972d08d8",
@@ -174,6 +174,36 @@ def install_withdrawal(conn, operator):
     conn.execute(sql.SQL("GRANT SELECT, INSERT ON sv_transition.membership_withdrawals, sv_transition.withdrawal_releases TO {}").format(login))
 
 
+def install_overlap_owners(conn, db_oid):
+    """Fresh per-database roles. Existing role names abort the whole installation."""
+    for name, signature, grants in (
+        ("clock", "overlap_now()", (
+            "SELECT,UPDATE ON SEQUENCE sv_transition.overlap_clock_us",)),
+        ("fence", "overlap_attempt_fence()", (
+            "USAGE ON SCHEMA inv",
+            "EXECUTE ON FUNCTION sv_transition.overlap_now()",
+            "SELECT(tenant,removed_node) ON sv_transition.membership_withdrawals",
+            "SELECT,UPDATE(attempt_id) ON sv_transition.overlap_attempts",
+            "SELECT,INSERT ON sv_transition.overlap_withdrawal_closures",
+            "SELECT(tenant_id,kill_switch) ON inv.tenant_controls",
+            "SELECT(tenant_id,node_id,status) ON inv.nodes",
+            "SELECT(tenant_id,node_id,enabled,recovery_epoch) ON inv.node_channels")),
+        ("fleet", "overlap_lock_fleet(uuid,uuid)", (
+            "USAGE ON SCHEMA inv",
+            # FOR SHARE requires UPDATE on at least one column of each relation.
+            "SELECT(singleton,epoch),UPDATE(singleton) ON inv.control_epoch",
+            "SELECT(tenant_id),UPDATE(tenant_id) ON inv.tenant_controls",
+            "SELECT(tenant_id,node_id,recovery_epoch,enabled,version,certificate_sha256,certificate_not_after),"
+            "UPDATE(node_id) ON inv.node_channels")),
+    ):
+        role = sql.Identifier(f"sv_overlap_{name}_{db_oid}")
+        conn.execute(sql.SQL("CREATE ROLE {} NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE "
+                             "NOREPLICATION NOBYPASSRLS").format(role))
+        for rights in ("USAGE ON SCHEMA sv_transition", *grants):
+            conn.execute(sql.SQL("GRANT {} TO {}").format(sql.SQL(rights),role))
+        conn.execute(sql.SQL("ALTER FUNCTION sv_transition.{} OWNER TO {}").format(sql.SQL(signature),role))
+
+
 def install(conn, owner):
     require(conn.info.transaction_status == psycopg.pq.TransactionStatus.IDLE,
             "installation requires a fresh connection")
@@ -210,6 +240,7 @@ def install(conn, owner):
         conn.execute(source("node_overlap_attempts.sql"))
         conn.execute(sql.SQL("GRANT SELECT ON sv_transition.overlap_withdrawal_closures TO {}").format(sql.Identifier(owner)))
         db_oid = conn.execute("SELECT oid FROM pg_database WHERE datname=current_database()").fetchone()[0]
+        install_overlap_owners(conn, db_oid)
         # These six objects did not exist when the cutover reader was provisioned.
         # Its existing backup contract includes every user table and sequence.
         reader = sql.Identifier("sv_cutover_read_" + str(db_oid))
