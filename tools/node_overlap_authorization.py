@@ -171,7 +171,7 @@ def verify_observation(grant, signers, *, manifest_raw, commit_raw, journal, flo
 
 def host_state_sha256(journal, floor):
     """Stable between nonce challenges; the journal includes the signed target context and installation."""
-    fields = phase.FLOOR_KEYS - {"nonce", "observedAt", "nodeSignature"}
+    fields = (phase.FLOOR_KEYS | ({"servingInstanceSHA256"} if "servingInstanceSHA256" in floor else set())) - {"nonce", "observedAt", "nodeSignature"}
     return digest(canonical(dict(journalSha256=digest(phase.canonical(journal)),
                                  floor={k:floor[k] for k in fields})))
 

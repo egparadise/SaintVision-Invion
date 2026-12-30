@@ -53,6 +53,15 @@ class Challenge:
             or now>=issued+TTL-2 or abs(now-self.request["requestedAt"]-(time.monotonic()-self.started))>2):
             raise ValueError("stop scope, nonce or clock differs")
 
+        self.deadline=min(self.started+TTL,time.monotonic()+issued+TTL-2-now)
+        self.expires=issued+TTL-2
+
+    def before_stop(self,container):
+        if (not getattr(self,"deadline",0) or time.monotonic()>=self.deadline or
+            time.time()>=self.expires or self.request["container"]!=container):
+            raise ValueError("missing, expired or wrong stop authority")
+        self.deadline=0
+
     def exchange(self,folder,public):
         from node_transition_approval import secure,unique
         folder=secure(folder)
@@ -85,7 +94,7 @@ def issue(renewal,request,certificate,signing_key):
             raise ValueError("restart fence required")
         prior=latest(c,renewal.key[0])
         now=int(c.execute("SELECT extract(epoch from clock_timestamp()) AS seconds").fetchone()["seconds"])
-        if prior and prior["expires_at"].timestamp()>=now:
+        if prior and not prior["expired"]:
             raise ValueError("outstanding stop reply")
         scope=binding(*renewal.key,s["container_id"],s["proposal_sha256"])
         expected=dict(scope,nonce=request["nonce"],requestedAt=request["requestedAt"])

@@ -200,6 +200,16 @@ def dispatch(args):
 
 def ordinary_dispatch(args,worker,rotation,runtime):
     root = args.worker_root
+    if args.command in ("install","finalize"):
+        marker=root/"first-fixed-finalized.json"
+        if os.path.lexists(marker):
+            require(args.renewal_attempt and args.renewal_batch and args.stop_exchange,
+                    "regular publication requires scoped CP stop exchange")
+            runtime.prepare_stop(args,worker)
+        elif (root/"leaf-rotation-finalized").exists() and any((root/"leaf-rotation-finalized").iterdir()):
+            require(args.command=="finalize" and args.first_release is not None,
+                    "prior publication without immutable first completion")
+
     if args.command == "install":
         from node_finalization_release import distinct_authorities
         distinct_authorities(worker._regular(args.bundle/"control-cert.pem"))

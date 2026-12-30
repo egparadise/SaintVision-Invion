@@ -139,3 +139,34 @@ def test_stop_boundary(env,tmp_path):
         release(e,reserve(e,hold))
     finally:
         docker("rm","-f",cid)
+
+def test_0076_roundtrip_and_history(postgres):
+    from pg_full_schema import upgrade,migrate
+    from psycopg.conninfo import make_conninfo
+    admin=os.environ["INV_TEST_ADMIN_DSN"]
+    dbname="fixture_renewal_"+uuid4().hex
+    dsn=make_conninfo(admin,dbname=dbname)
+    with psycopg.connect(admin,autocommit=True) as c:
+        c.execute(sql.SQL("CREATE DATABASE {} TEMPLATE template0").format(sql.Identifier(dbname)))
+    try:
+        upgrade(dsn,"0076_node_renewal_fence")
+        migrate(dsn,"downgrade","0075_long_running_executions")
+        with psycopg.connect(dsn) as c:
+            assert c.execute("SELECT to_regclass('inv.node_renewal_fences'),has_schema_privilege('inv_renewal_worker','inv','USAGE')").fetchone()==(None,False)
+        upgrade(dsn,"0076_node_renewal_fence")
+        with psycopg.connect(dsn) as c:
+            tenant,epoch,node,attempt=uuid4(),uuid4(),new_id("nod"),uuid4()
+            c.execute("INSERT INTO inv.tenants VALUES(%s,'fixture')",(tenant,))
+            c.execute("INSERT INTO inv.nodes(tenant_id,node_id,status,recovery_epoch) VALUES(%s,%s,'offline',%s)",(tenant,node,epoch))
+            c.execute('''INSERT INTO inv.node_renewal_scopes VALUES (%s,%s,%s,%s,repeat('a',64),'install',1,repeat('b',64),repeat('c',64),1,current_user::regrole::oid)''',(attempt,tenant,node,epoch))
+        with pytest.raises(subprocess.CalledProcessError) as error:
+            migrate(dsn,"downgrade","0075_long_running_executions")
+        assert b"renewal scope or evidence requires preservation" in error.value.stderr
+        with psycopg.connect(dsn) as c:
+            assert c.execute("SELECT attempt_id FROM inv.node_renewal_scopes").fetchall()==[(attempt,)]
+        upgrade(dsn)
+        migrate(dsn,"downgrade","0077_operator_quarantine")
+        upgrade(dsn)
+    finally:
+        with psycopg.connect(admin,autocommit=True) as c:
+            c.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(dbname)))
