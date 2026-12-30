@@ -64,10 +64,11 @@ function saveBlob(blob: Blob, name: string) {
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
-/** From this size the memory a download needs is worth telling about. */
+/** From this size a download goes straight to a chosen folder, or the memory it needs is told. */
 const LARGE_IN_MEMORY = 100 * 1024 * 1024;
 
 export const UserFileRow: React.FC<{ projectId: string; file: UserFile }> = ({ projectId, file }) => {
+  const large = file.sizeBytes >= LARGE_IN_MEMORY;
   const [received, setReceived] = useState<number | null>(null);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const active = useRef<AbortController | null>(null);
@@ -79,7 +80,7 @@ export const UserFileRow: React.FC<{ projectId: string; file: UserFile }> = ({ p
     setMessage(null);
     setReceived(0);
     try {
-      const folder = await chooseSaveFolder();
+      const folder = large ? await chooseSaveFolder() : null;
       if (folder === 'cancelled') return;
       let saved = '';
       if (folder) saved = `고른 폴더에 "${await saveUserFile(projectId, file, folder, setReceived, controller.signal)}" 이름으로 저장했습니다. `;
@@ -103,7 +104,7 @@ export const UserFileRow: React.FC<{ projectId: string; file: UserFile }> = ({ p
         <span style={{ color: 'var(--color-text-muted)' }}>{formatFileSize(file.sizeBytes)}</span>
         {received === null ? (
           <Button size="sm" variant="secondary" data-testid={`user-file-download-${file.objectId}`} onClick={() => void download()}
-            title={canSaveDirectly() ? '저장할 폴더를 고릅니다. 같은 이름의 파일이 있으면 새 이름으로 저장하고 기존 파일은 바꾸지 않습니다.' : undefined}>
+            title={large && canSaveDirectly() ? '저장할 폴더를 고릅니다. 같은 이름의 파일이 있으면 새 이름으로 저장하고 기존 파일은 바꾸지 않습니다.' : undefined}>
             내려받기
           </Button>
         ) : (
@@ -116,7 +117,7 @@ export const UserFileRow: React.FC<{ projectId: string; file: UserFile }> = ({ p
       <span style={{ color: 'var(--color-text-muted)', fontSize: '0.75rem' }}>
         <code>{file.uri}</code> · SHA-256 <code>{file.sha256}</code>
       </span>
-      {!canSaveDirectly() && file.sizeBytes >= LARGE_IN_MEMORY && (
+      {large && !canSaveDirectly() && (
         <span data-testid={`user-file-memory-${file.objectId}`} style={{ color: 'var(--color-text-secondary)', fontSize: '0.75rem' }}>
           이 브라우저는 받는 내용을 파일에 바로 쓰지 못해, 다 받을 때까지 메모리를 약 {formatFileSize(file.sizeBytes)} 씁니다. 메모리가 부족하면 최신 Chrome이나 Edge에서 https 주소로 여세요.
         </span>

@@ -409,34 +409,42 @@ describe('screen', () => {
     expect(get('inv-found-user-file')!.textContent).toContain('scan.bin');
   });
 
-  it('asks where to save first, and warns about memory only where that is impossible', async () => {
-    server.limits = { ...server.limits, maxFileBytes: 64 };
-    await runUpload({ projectId: PROJECT, file: makeFile('abcdefghij'), signal: new AbortController().signal, onProgress: () => undefined });
-    const file = { ...server.uploads[0] };
-    const big = { objectId: file.objectId, versionId: file.versionId, name: 'big.bin', sizeBytes: 200 * 1024 * 1024, sha256: file.sha256, uri: `inv://files/${file.objectId}/${file.versionId}` };
+  it('asks for a folder only for a large file, and warns about memory where that is impossible', async () => {
+    const file = { objectId: uuid(1), versionId: uuid(2), sha256: 'a'.repeat(64), uri: `inv://files/${uuid(1)}/${uuid(2)}` };
+    const big = { ...file, name: 'big.bin', sizeBytes: 100 * 1024 * 1024 };
+    const small = { ...file, name: 'small.bin', sizeBytes: 100 * 1024 * 1024 - 1 };
     const { UserFileRow } = await import('../src/features/desktop/InvUserFilesPanel');
-    await act(async () => { root.render(<UserFileRow projectId={PROJECT} file={big} />); });
-    expect(container.textContent).toContain('메모리를 약 200 MiB');
+    const show = (item: typeof big) => act(async () => { root.render(<UserFileRow key={item.name} projectId={PROJECT} file={item} />); });
+    const press = () => act(async () => {
+      container.querySelector<HTMLButtonElement>(`[data-testid="user-file-download-${file.objectId}"]`)!.click();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    await show(big);
+    expect(container.textContent).toContain('메모리를 약 100 MiB');
+    await show(small);
+    expect(container.textContent).not.toContain('메모리');
 
     const chosen = saveFolder();
     const picker = vi.fn().mockRejectedValueOnce(new DOMException('closed', 'AbortError')).mockResolvedValue(chosen.folder);
     vi.stubGlobal('showDirectoryPicker', picker);
     try {
-      const small = { ...big, name: 'a.bin', sizeBytes: 10 };
-      await act(async () => { root.render(<UserFileRow projectId={PROJECT} file={small} />); });
-      expect(container.textContent).not.toContain('메모리');
-      const press = () => act(async () => {
-        container.querySelector<HTMLButtonElement>(`[data-testid="user-file-download-${small.objectId}"]`)!.click();
-        await new Promise((resolve) => setTimeout(resolve, 20));
-      });
       server.calls.length = 0;
       await press();
+      expect(picker).not.toHaveBeenCalled();
+      expect(server.calls).toHaveLength(1);
+
+      await show(big);
+      expect(container.textContent).not.toContain('메모리');
+      server.calls.length = 0;
+      await press();
+      expect(picker).toHaveBeenCalledWith({ mode: 'readwrite' });
       expect(server.calls).toEqual([]);
       expect(container.querySelector('[role="alert"]')).toBeNull();
+      // The server has no such file: the failure is told and the folder stays as it was.
       await press();
-      expect(picker).toHaveBeenLastCalledWith({ mode: 'readwrite' });
-      expect(chosen.files).toEqual({ 'a.bin': 'abcdefghij' });
-      expect(container.querySelector('[role="status"]')!.textContent).toContain('"a.bin" 이름으로 저장');
+      expect(server.calls).toHaveLength(1);
+      expect(container.querySelector('[role="alert"]')).not.toBeNull();
+      expect(chosen.files).toEqual({});
     } finally {
       vi.unstubAllGlobals();
     }
