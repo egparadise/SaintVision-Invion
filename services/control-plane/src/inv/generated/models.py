@@ -1600,6 +1600,7 @@ class BlockedByEnum(StrEnum):
     node_unavailable = 'node_unavailable'
     node_draining = 'node_draining'
     result_storage_unavailable = 'result_storage_unavailable'
+    resource_ceiling_reached = 'resource_ceiling_reached'
     long_runs_unsupported = 'long_runs_unsupported'
     long_runs_closed = 'long_runs_closed'
 
@@ -1618,7 +1619,7 @@ class WorkspaceStartReadiness(BaseModel):
     blockedBy: list[BlockedByEnum]
     operatorCommand: Literal['provision_project_execution'] | None = Field(
         None,
-        description='Present when an operator must first assign the Node or set the result storage with this command.',
+        description='Present when an operator can clear the reason with this command: assign the Node, set the result storage or raise the resource ceiling.',
     )
     requiredApprovals: Literal[2]
     objectiveRequired: bool = Field(

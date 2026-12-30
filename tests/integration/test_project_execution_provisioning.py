@@ -1,6 +1,10 @@
 """The operator command that assigns a Node and sets result storage, on real PostgreSQL."""
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
+from pathlib import Path
+import subprocess
+import sys
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
@@ -35,6 +39,14 @@ def state(a):
             own(a, "SELECT quota_bytes FROM inv.storage_budgets WHERE project_id=%s", (a.e.project,)),
             own(a, "SELECT count(*) FROM public.audit_events WHERE action=%s AND target_id=%s",
                 (tool.ACTION, a.e.project))[0][0])
+
+
+def reserved(a, amount=1):
+    run = new_id("run")
+    own(a, "INSERT INTO inv.runs(tenant_id,project_id,run_id) VALUES(%s,%s,%s)", (a.e.tenant, a.e.project, run))
+    own(a, """INSERT INTO inv.resource_leases(tenant_id,project_id,run_id,resource_id,lease_id,amount,expires_at,recovery_epoch)
+        VALUES(%s,%s,%s,%s,%s,%s,clock_timestamp()+interval '1 minute',%s)""",
+        (a.e.tenant, a.e.project, run, a.e.resource, new_id("lse"), amount, a.e.epoch))
 
 
 def refused(function, *args, **kwargs):
@@ -96,11 +108,7 @@ def test_a_node_is_released_and_assigned_again(op):
 def test_a_node_still_reserved_for_a_run_is_not_released(op):
     a = op
     a.do(assign=a.e.node)
-    run = new_id("run")
-    own(a, "INSERT INTO inv.runs(tenant_id,project_id,run_id) VALUES(%s,%s,%s)", (a.e.tenant, a.e.project, run))
-    own(a, """INSERT INTO inv.resource_leases(tenant_id,project_id,run_id,resource_id,lease_id,amount,expires_at,recovery_epoch)
-        VALUES(%s,%s,%s,%s,%s,1,clock_timestamp()+interval '1 minute',%s)""",
-        (a.e.tenant, a.e.project, run, a.e.resource, new_id("lse"), a.e.epoch))
+    reserved(a)
     assert refused(a.apply, a.target(unassign=a.e.node)) == ["NODE_BUSY"] and state(a)[0] == [(a.e.node, True)]
 
 
@@ -153,15 +161,63 @@ def test_two_operators_applying_together_make_one_change(op):
     assert sorted(answers) == [False, True] and state(a) == ([(a.e.node, True)], [(1000,)], 1)
 
 
-def test_the_command_line_checks_then_applies(op, monkeypatch, capsys):
+def test_the_real_command_checks_then_applies(op):
     a = op
-    monkeypatch.setenv("INV_PROVISION_DSN", a.e.owner)
-    base = ["--tenant", str(a.e.tenant), "--project", a.e.project, "--assign-node", a.e.node, "--quota-bytes", "1000"]
-    assert tool.main([*base, "--check"]) == 1
-    code = json.loads(capsys.readouterr().out)["confirm"]
-    assert tool.main([*base, "--apply", "--reason", REASON]) == 2
-    assert "CONFIRM" in capsys.readouterr().err
-    assert tool.main([*base, "--apply", "--reason", REASON, "--confirm", code]) == 0
-    assert tool.main([*base, "--check"]) == 0
-    assert tool.main([*base[:4], "--quota-bytes", "0", "--check"]) == 2
-    assert a.e.owner not in "".join(capsys.readouterr())
+    script = str(Path(tool.__file__).resolve())
+    wanted = ["--tenant", str(a.e.tenant), "--project", a.e.project, "--assign-node", a.e.node, "--quota-bytes", "1000",
+              "--cpu-millis", "500", "--memory-bytes", "4096"]
+
+    def command(*args):
+        done = subprocess.run([sys.executable, script, *args], capture_output=True, text=True, encoding="utf-8", timeout=60,
+                              env={**os.environ, "INV_PROVISION_DSN": a.e.owner})
+        assert a.e.owner not in done.stdout + done.stderr
+        return done.returncode, json.loads(done.stdout or done.stderr)
+
+    code, plan = command(*wanted, "--check")
+    assert code == 1 and state(a) == ([], [], 0)
+    code, answer = command(*wanted, "--apply", "--reason", REASON)
+    assert code == 2 and [b["code"] for b in answer["refused"]] == ["CONFIRM"]
+    code, answer = command(*wanted, "--apply", "--reason", REASON, "--confirm", plan["confirm"])
+    assert code == 0 and answer["applied"] is True and state(a) == ([(a.e.node, True)], [(1000,)], 1)
+    assert ceiling(a) == [(500, 4096, 1)]
+    code, answer = command(*wanted, "--check")
+    assert code == 0 and answer["changes"] == []
+    assert command(*wanted[:4], "--cpu-millis", "500", "--check")[0] == 2
+    assert command(*wanted[:4], "--quota-bytes", "0", "--check")[0] == 2
+
+
+def ceiling(a):
+    return own(a, "SELECT cpu_millis,memory_bytes,version FROM inv.project_resource_limits WHERE project_id=%s", (a.e.project,))
+
+
+def test_ceilings_are_set_raised_and_never_below_what_is_reserved(op):
+    a = op
+    assert a.do(cpu=5, memory=100)["before"] == {"cpuMillis": None, "memoryBytes": None}
+    assert a.do(cpu=5, memory=100)["applied"] is False and ceiling(a) == [(5, 100, 1)]
+    reserved(a, amount=4)
+    plan = a.check(a.target(cpu=3, memory=100))
+    assert plan["observed"] == {"reservedCpuMillis": 4, "reservedMemoryBytes": 0} and plan["confirm"] is None
+    assert refused(a.apply, a.target(cpu=3, memory=100)) == ["CEILING_BELOW_USE"] and ceiling(a) == [(5, 100, 1)]
+    assert a.do(cpu=4, memory=200)["applied"] is True and ceiling(a) == [(4, 200, 2)]
+
+
+def test_a_node_whose_connection_was_revoked_is_refused(op):
+    a = op
+    own(a, """INSERT INTO inv.node_channels(tenant_id,node_id,recovery_epoch,version,endpoint,certificate_sha256,
+        certificate_not_after,enabled) VALUES(%s,%s,%s,1,'https://node.invalid',%s,clock_timestamp()+interval '1 day',false)""",
+        (a.e.tenant, a.e.node, a.e.epoch, "a" * 64))
+    assert refused(a.apply, a.target(assign=a.e.node)) == ["NODE_CHANNEL_CLOSED"] and state(a) == ([], [], 0)
+
+
+def test_an_account_that_cannot_write_the_audit_record_is_refused_before_any_change(op):
+    a, t, role = op, op.target(quota=1000), "inv_provision_test_" + uuid4().hex[:12]
+    own(a, f"CREATE ROLE {role} NOLOGIN; GRANT USAGE ON SCHEMA inv,public TO {role};"
+           f" GRANT SELECT,INSERT,UPDATE ON ALL TABLES IN SCHEMA inv,public TO {role}")
+    try:
+        with psycopg.connect(a.e.owner, autocommit=True) as conn:
+            conn.execute(f"SET ROLE {role}")
+            assert [b["code"] for b in tool.inspect(conn, t)["blockers"]] == ["AUDIT_ROLE_MISSING"]
+            assert refused(tool.apply, conn, t, reason=REASON) == ["AUDIT_ROLE_MISSING"]
+        assert state(a) == ([], [], 0)
+    finally:
+        own(a, f"DROP OWNED BY {role}; DROP ROLE {role}")

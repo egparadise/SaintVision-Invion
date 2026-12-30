@@ -262,6 +262,8 @@ def test_the_reading_names_what_would_refuse_and_who_may_see_it(linked):
          (a.e.node,), "node_unavailable"),
         ("UPDATE inv.project_nodes SET enabled=false WHERE node_id=%s", (a.e.node,), "node_not_in_project"),
         ("UPDATE inv.storage_budgets SET quota_bytes=0 WHERE project_id=%s", (a.project,), "result_storage_unavailable"),
+        ("UPDATE inv.project_resource_limits SET cpu_millis=0,version=version+1 WHERE project_id=%s", (a.project,),
+         "resource_ceiling_reached"),
         ("DELETE FROM inv.storage_budgets WHERE project_id=%s", (a.project,), "result_storage_unavailable"),
     ]
     try:

@@ -1,4 +1,4 @@
-"""Operator command: which Node runs a project's work, and how much room its results have.
+"""Operator command: a project's Node, its result storage and its CPU and memory ceilings.
 
 Set INV_PROVISION_DSN outside shell history. Run --check first: it changes nothing, shows
 every value before and after, and prints the code that --apply needs. An apply whose
@@ -34,7 +34,7 @@ class Refused(ValueError):
         self.blockers = [{"code": code, "message": text} for code, text in blockers]
 
 
-def target(tenant, project, *, assign=None, unassign=None, quota=None):
+def target(tenant, project, *, assign=None, unassign=None, quota=None, cpu=None, memory=None):
     try:
         tenant = str(UUID(tenant))
     except (ValueError, TypeError, AttributeError):
@@ -42,14 +42,16 @@ def target(tenant, project, *, assign=None, unassign=None, quota=None):
     if not re.fullmatch("prj_" + ID, project or ""):
         raise Refused(("INPUT", "프로젝트 ID 형식이 아닙니다."))
     node = assign or unassign
-    if (assign and unassign) or (node is None and quota is None):
-        raise Refused(("INPUT", "노드 배정, 배정 해제, 저장 한도 가운데 할 일을 정해 주세요. 배정과 해제는 함께 할 수 없습니다."))
+    if (assign and unassign) or (node is None and quota is None and cpu is None and memory is None):
+        raise Refused(("INPUT", "노드 배정, 배정 해제, 저장 한도, 자원 상한 가운데 할 일을 정해 주세요. 배정과 해제는 함께 할 수 없습니다."))
     if node is not None and not re.fullmatch("nod_" + ID, node):
         raise Refused(("INPUT", "노드 ID 형식이 아닙니다."))
-    if quota is not None and (type(quota) is not int or not 1 <= quota <= MAX_BYTES):
-        raise Refused(("INPUT", "저장 한도는 1 이상의 바이트 정수로 적어 주세요."))
+    if (cpu is None) != (memory is None):
+        raise Refused(("INPUT", "자원 상한은 CPU와 메모리를 함께 적어 주세요."))
+    if any(value is not None and (type(value) is not int or not 1 <= value <= MAX_BYTES) for value in (quota, cpu, memory)):
+        raise Refused(("INPUT", "저장 한도와 자원 상한은 1 이상의 정수로 적어 주세요."))
     return {"tenant": tenant, "project": project, "node": node,
-            "assigned": None if node is None else assign is not None, "quota": quota}
+            "assigned": None if node is None else assign is not None, "quota": quota, "cpu": cpu, "memory": memory}
 
 
 def _node(one, conn, t, lock):
@@ -104,17 +106,35 @@ def _plan(conn, t, *, lock=False):
     share = "SHARE" if lock else None
     # The same first lock as every execution transaction.
     one("SELECT 1 FROM inv.tenant_controls WHERE tenant_id=%s", (tenant,), share)
-    if not one("SELECT 1 FROM inv.projects WHERE tenant_id=%s AND project_id=%s", (tenant, project), "KEY SHARE" if lock else None):
+    # A reservation that sees no ceiling yet holds this lock; setting the first one waits for it.
+    mutex = "NO KEY UPDATE" if t["cpu"] is not None else "KEY SHARE"
+    if not one("SELECT 1 FROM inv.projects WHERE tenant_id=%s AND project_id=%s", (tenant, project), mutex if lock else None):
         raise Refused(("PROJECT_NOT_FOUND", "이 테넌트의 실행 서버에 연결된 프로젝트가 아닙니다. 프로젝트 생성과 계정 연결을 먼저 확인하세요."))
     blockers = []
+    if not one("SELECT pg_has_role(current_user,'inv_app','SET')")[0]:
+        blockers.append(("AUDIT_ROLE_MISSING", "접속한 DB 계정이 감사 기록에 쓰는 inv_app 역할로 바꿀 수 없습니다."))
     status = one("SELECT status FROM public.projects WHERE tenant_id=%s AND project_id=%s", (tenant, project), share)
     link = one("SELECT enabled FROM inv.business_projects WHERE tenant_id=%s AND project_id=%s", (tenant, project), share)
     # Taking a Node away from a closed project stays possible.
-    if (t["assigned"] or t["quota"] is not None) and ((status and status[0] != "active") or (link and not link[0])):
+    if (t["assigned"] or t["quota"] is not None or t["cpu"] is not None) and ((status and status[0] != "active") or (link and not link[0])):
         blockers.append(("PROJECT_CLOSED", "사용 중인 프로젝트가 아닙니다."))
     before, after, work = {}, {}, {}
+    # Reservations lock the ceiling before the Node.
+    if t["cpu"] is not None:
+        row = one("SELECT cpu_millis,memory_bytes FROM inv.project_resource_limits WHERE tenant_id=%s AND project_id=%s",
+                  (tenant, project), "UPDATE" if lock else None)
+        before["cpuMillis"], before["memoryBytes"] = row or (None, None)
+        after["cpuMillis"], after["memoryBytes"] = t["cpu"], t["memory"]
+        used = one("""SELECT coalesce(sum(l.amount) FILTER(WHERE r.kind='cpu'),0),
+            coalesce(sum(l.amount) FILTER(WHERE r.kind='memory'),0)
+            FROM inv.resource_leases l JOIN inv.resources r USING(tenant_id,resource_id)
+            WHERE l.tenant_id=%s AND l.project_id=%s AND l.released_at IS NULL""", (tenant, project))
+        work["reservedCpuMillis"], work["reservedMemoryBytes"] = map(int, used)
+        if t["cpu"] < used[0] or t["memory"] < used[1]:
+            blockers.append(("CEILING_BELOW_USE", f"지금 CPU {used[0]}밀리코어와 메모리 {used[1]}바이트가 예약되어 있어 그보다 작게 줄일 수 없습니다."))
     if t["node"] is not None:
-        before["nodeAssigned"], work, found = _node(one, conn, t, lock)
+        before["nodeAssigned"], found_work, found = _node(one, conn, t, lock)
+        work.update(found_work)
         after["nodeAssigned"] = t["assigned"]
         blockers += found
     if t["quota"] is not None:
@@ -166,6 +186,13 @@ def apply(conn, t, *, reason, confirm=None):
         if "quotaBytes" in plan["changes"]:
             conn.execute("""INSERT INTO inv.storage_budgets(tenant_id,project_id,quota_bytes) VALUES(%s,%s,%s)
                 ON CONFLICT(tenant_id,project_id) DO UPDATE SET quota_bytes=EXCLUDED.quota_bytes""", (*scope, t["quota"]))
+        if {"cpuMillis", "memoryBytes"} & set(plan["changes"]):
+            # The table's own guard accepts a first row or the next version, never an upsert.
+            query = ("INSERT INTO inv.project_resource_limits(cpu_millis,memory_bytes,tenant_id,project_id) VALUES(%s,%s,%s,%s)"
+                     if plan["before"]["cpuMillis"] is None else
+                     "UPDATE inv.project_resource_limits SET cpu_millis=%s,memory_bytes=%s,version=version+1"
+                     " WHERE tenant_id=%s AND project_id=%s")
+            conn.execute(query, (t["cpu"], t["memory"], *scope))
         audit = new_id("audit_event")
         detail = {"nodeId": t["node"], "before": plan["before"], "after": plan["after"], "reason": reason.strip()}
         operator = conn.execute("SELECT session_user::text").fetchone()[0]
@@ -187,6 +214,8 @@ def main(argv=None):
     node.add_argument("--assign-node")
     node.add_argument("--unassign-node")
     parser.add_argument("--quota-bytes", type=int, help="room for the project's results; there is no default")
+    parser.add_argument("--cpu-millis", type=int, help="most CPU the project may reserve at once; needs --memory-bytes")
+    parser.add_argument("--memory-bytes", type=int, help="most memory the project may reserve at once; needs --cpu-millis")
     parser.add_argument("--reason")
     parser.add_argument("--confirm", help="the code printed by --check")
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -203,7 +232,8 @@ def main(argv=None):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
     try:
-        t = target(args.tenant, args.project, assign=args.assign_node, unassign=args.unassign_node, quota=args.quota_bytes)
+        t = target(args.tenant, args.project, assign=args.assign_node, unassign=args.unassign_node, quota=args.quota_bytes,
+                   cpu=args.cpu_millis, memory=args.memory_bytes)
         dsn = os.environ.get(args.dsn_env)
         if not dsn:
             raise Refused(("INPUT", "데이터베이스 접속 환경 변수가 없습니다."))

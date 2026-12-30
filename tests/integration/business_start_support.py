@@ -96,7 +96,7 @@ def provision(a):
     view = readiness(a)
     assert view["blockedBy"] == ["workspace_not_ready", "node_not_in_project", "result_storage_unavailable"]
     assert view["operatorCommand"] == "provision_project_execution"
-    execution(a, assign=a.e.node, quota=128 * 1024 * 1024)
+    execution(a, assign=a.e.node, quota=128 * 1024 * 1024, cpu=1000, memory=512 * 1024 * 1024)
     view = readiness(a)
     assert view["blockedBy"] == ["workspace_not_ready"] and "operatorCommand" not in view
     call(a, "PUT", f"/v1/workspaces/{a.workspace}/status", {"status": "ready"}, status=200)
