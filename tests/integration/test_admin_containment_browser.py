@@ -59,6 +59,9 @@ def portal(a, tmp_path):
                      ' WHERE tenant_id=%s AND subject_id=%s', (a.e.tenant, a.people['requester'].subject_id))
         conn.execute('UPDATE inv.operator_grants SET can_approve=true WHERE tenant_id=%s AND subject_id=%s',
                      (a.e.tenant, a.people['bob'].subject_id))
+        # The portal lists only Nodes assigned to the project.
+        conn.execute('INSERT INTO inv.project_nodes(tenant_id,project_id,node_id) VALUES(%s,%s,%s)'
+                     ' ON CONFLICT DO NOTHING', (a.e.tenant, a.e.project, a.e.node))
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]

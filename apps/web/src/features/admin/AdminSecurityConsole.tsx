@@ -6,7 +6,7 @@ import { apiClient } from '@/shared/api/client';
 import {
   approvalMismatchReason, CONTAINMENT_SUCCESS_STATUS, controlPath, isValidContainmentResult, isValidContainmentView,
   isValidUuid, serverReason,
-  type ContainmentApproval, type ContainmentOperation, type ControlResult,
+  type ContainmentApproval, type ContainmentOperation, type ControlResult, type ControlView,
 } from '@/shared/api/containment';
 import { ContainmentApprovalPanel, type ContainmentPreset } from './ContainmentApprovalPanel';
 import { ContainmentProgress } from './ContainmentProgress';
@@ -106,9 +106,7 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
     knownApprovals.current.set(approval.approvalId.toLowerCase(), approval);
   }, []);
 
-  const applyResult = (result: ControlResult) => {
-    const { control } = result;
-    setLastResult(result);
+  const applyControl = (control: ControlView) => {
     if (control.nodeId === null) {
       setBackendKillSwitch({ status: control.killSwitchActive ? 'active' : 'inactive', version: control.version });
     } else {
@@ -117,6 +115,11 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
         ...prev, [id]: { nodeStatus: control.nodeStatus, version: control.version, settled: control.settled },
       }));
     }
+  };
+
+  const applyResult = (result: ControlResult) => {
+    setLastResult(result);
+    applyControl(result.control);
     onRefreshNodes?.();
   };
 
@@ -276,7 +279,7 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
         const codeStr = p.code ? `[${p.code} (${p.status})]` : `[${p.status}]`;
         setDrainError(`${codeStr} ${p.title}: ${p.detail}`);
       } else {
-        setDrainError(`노드 ${targetAction === 'drain' ? '격리(Drain)' : '재개'} 동기화 실패: ${err?.message || '제어 평면 오류'}`);
+        setDrainError(`노드 ${targetAction === 'drain' ? '비우기(Drain)' : '재개'} 동기화 실패: ${err?.message || '제어 평면 오류'}`);
       }
     }
 
@@ -519,6 +522,7 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
         <ContainmentProgress
           key={lastResult.requestId}
           result={lastResult}
+          onView={applyControl}
           targetName={lastResult.control.nodeId === null
             ? '전체 기기'
             : nodes.find((n) => n.id === lastResult.control.nodeId)?.hostname ?? lastResult.control.nodeId}
