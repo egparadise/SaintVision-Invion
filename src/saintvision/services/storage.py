@@ -148,6 +148,8 @@ def revoke_contribution(
         scope = (StorageContribution.tenant_id == tenant_id,
                  StorageContribution.contribution_id == contribution_id)
         registered_by = session.scalar(select(StorageContribution.registered_by_user_id).where(*scope))
+        if registered_by is None:
+            raise InvError(RES_CONTRIBUTION_NOT_FOUND, "storage contribution not found")
         if registered_by != owner_user_id:
             require_manager(session, tenant_id, owner_user_id)
         contribution = session.scalar(select(StorageContribution).where(

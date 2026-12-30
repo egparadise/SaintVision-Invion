@@ -30,7 +30,12 @@ def upgrade():
       IF EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname='{OWNER}' AND
           (rolcanlogin OR rolsuper OR rolbypassrls OR rolinherit OR rolcreaterole OR rolcreatedb OR rolreplication))
          OR EXISTS (SELECT FROM pg_catalog.pg_auth_members WHERE
-           '{OWNER}'::pg_catalog.regrole IN (roleid,member)) THEN
+           '{OWNER}'::pg_catalog.regrole IN (roleid,member))
+         OR EXISTS (SELECT FROM pg_catalog.pg_shdepend
+             WHERE refclassid='pg_catalog.pg_authid'::pg_catalog.regclass
+               AND refobjid='{OWNER}'::pg_catalog.regrole)
+         OR EXISTS (SELECT FROM pg_catalog.pg_db_role_setting
+             WHERE setrole='{OWNER}'::pg_catalog.regrole) THEN
         RAISE EXCEPTION 'unsafe project link owner';
       END IF;
     END $guard$;
@@ -70,6 +75,7 @@ def upgrade():
       IF p_tenant IS NULL OR p_tenant IS DISTINCT FROM
            NULLIF(pg_catalog.current_setting('inv.tenant_id',true),'')::pg_catalog.uuid
          OR p_actor IS NULL OR p_actor IS DISTINCT FROM NULLIF(pg_catalog.current_setting('inv.user_id',true),'')
+         OR p_project IS NULL OR p_project !~ '^prj_[0-9A-HJKMNP-TV-Z]{{26}}$'
          OR p_code !~ '^[a-z][a-z0-9-]{{1,62}}[a-z0-9]$' OR pg_catalog.btrim(p_name)='' THEN
         RAISE EXCEPTION 'invalid project scope' USING ERRCODE='42501';
       END IF;

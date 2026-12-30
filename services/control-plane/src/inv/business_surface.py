@@ -90,11 +90,9 @@ def configured_business(database, tokens):
         # development helper Settings.from_env() is configured. PORT is the same
         # value the server binds, so the self URL is read rather than guessed;
         # INV_KERNEL_BASE_URL overrides it for a split deployment.
-        kernel_base_url = os.environ.get("INV_KERNEL_BASE_URL") or (
-            f"http://127.0.0.1:{os.environ.get('PORT', '8080')}"
-        )
+        kernel_base_url = f"http://127.0.0.1:{os.environ.get('PORT', '8080')}"
         business = create_app(engine=engine,
-            settings=Settings(database_url="configured", kernel_base_url=kernel_base_url),
+            settings=Settings.integrated(kernel_default=kernel_base_url),
             verifier=OidcPrincipalVerifier(tokens, make_session_factory(engine)))
         business.router.add_event_handler("shutdown", engine.dispose)
         # Card 266: the kernel's own handlers write no audit row, and the shared

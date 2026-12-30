@@ -110,7 +110,8 @@ def create_project(
     """
     with optional_idempotent_write(
         session, principal=principal, endpoint="POST /v1/projects", idempotency_key=idempotency_key,
-        payload=payload.model_dump(by_alias=True), now=now, ttl_seconds=settings.idempotency_ttl_seconds,
+        payload={"actor": principal.user_id, "request": payload.model_dump(by_alias=True)},
+        now=now, ttl_seconds=settings.idempotency_ttl_seconds,
         lock_timeout_ms=settings.business_lock_timeout_ms,
     ) as (replay, finish):
         if replay is not None:
@@ -202,7 +203,7 @@ def create_workspace(
         raise InvError(AUTH_PROJECT_SCOPE, "workspace creation requires request permission", status=403)
     with optional_idempotent_write(
         session, principal=principal, endpoint="POST /v1/projects/{project_id}/workspaces", idempotency_key=idempotency_key,
-        payload=dict(projectId=project_id, name=payload.name), now=now, ttl_seconds=settings.idempotency_ttl_seconds,
+        payload=dict(actor=principal.user_id, projectId=project_id, name=payload.name), now=now, ttl_seconds=settings.idempotency_ttl_seconds,
         lock_timeout_ms=settings.business_lock_timeout_ms,
     ) as (replay, finish):
         if replay is not None:

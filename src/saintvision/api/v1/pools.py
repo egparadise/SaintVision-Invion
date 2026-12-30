@@ -349,6 +349,10 @@ def announce(
                     timeout_ms=request.app.state.settings.business_lock_timeout_ms,
                 ),
             ):
+                if getattr(request.app.state, "integrated", False):
+                    settings_service.require_global_administrator(
+                        session, tenant_id=tenant_id, user_id=principal.user_id, permission="resources.manage"
+                    )
                 row = discovery_service.record_announcement(
                     session,
                     tenant_id=tenant_id,
@@ -383,6 +387,10 @@ def list_candidates(
     ``verified: false``, so a screen cannot present an announcement as a
     measurement.
     """
+    if session.info.get("integrated"):
+        settings_service.require_global_administrator(
+            session, tenant_id=principal.tenant_id, user_id=principal.user_id, permission="resources.manage"
+        )
     items = discovery_service.list_candidates(
         session, tenant_id=principal.tenant_id, now=now, include_stale=include_stale
     )

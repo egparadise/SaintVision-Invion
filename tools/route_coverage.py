@@ -29,6 +29,15 @@ import json
 import re
 from pathlib import Path
 
+# Deliberate exclusions are reported even when the web client stops calling them.
+# A remaining browser call to any of them is still an error.
+EXCLUDED = {
+    ("POST", "/v1/nodes"): "Device enrollment requires certificate provisioning.",
+    ("POST", "/v1/nodes/{}/heartbeats"): "Only authenticated observer challenges prove liveness.",
+    ("POST", "/v1/nodes/liveness-sweeps"): "Only the observer may evaluate missed heartbeats.",
+    ("POST", "/v1/discovery/candidates/{}/admission"): "Discovery cannot issue device credentials.",
+}
+
 LIMITATION = (
     "Static path shapes only; dynamic prefixes may be omitted. HTTP methods, "
     "payloads, authentication, live availability and operating acceptance are not verified."
@@ -271,6 +280,7 @@ def main() -> int:
     if args.configured_surface:
         wanted = {path for _, path in requests}
         missing = sorted(f"{verb} {path}" for verb, path in requests - configured) + unresolved
+        missing += sorted(f"unexpectedly exposed: {m} {p}" for m,p in configured.intersection(EXCLUDED))
     else:
         missing = sorted(wanted - served)
     exit_code = 2 if not wanted else (1 if missing else 0)
@@ -284,6 +294,7 @@ def main() -> int:
                 "servedOperations": sorted(configured) if args.configured_surface else None,
                 "assessment": "inconclusive-no-client-paths" if not wanted else "compared",
                 "unserved": missing,
+                "excluded": {f"{m} {p}": why for (m,p),why in EXCLUDED.items()} if args.configured_surface else {},
                 "measurement": "configured-factory" if args.configured_surface else "source-declarations",
                 "operationalAcceptanceAssessed": False,
                 "limitations": ("Static client call analysis against the configured server. Payloads and authorization "

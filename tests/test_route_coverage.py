@@ -518,3 +518,37 @@ def test_release_manifest_reader_routes_are_served_and_read_only() -> None:
     app_source = (root / "src/saintvision/api/app.py").read_text("utf-8")
     assert "release_manifests as release_manifests_router" in app_source
     assert "include_router(release_manifests_router.router)" in app_source
+
+
+def test_actual_operations_distinguish_same_path_methods():
+    from fastapi import FastAPI
+    from route_coverage import registered_operations
+
+    app = FastAPI()
+    app.add_api_route("/v1/sample/{row}", lambda: {}, methods=["GET"])
+    app.add_api_route("/v1/sample/{row}", lambda: {}, methods=["PATCH"])
+    assert registered_operations(app) == {("GET", "/v1/sample/{}"), ("PATCH", "/v1/sample/{}")}
+
+
+def test_integrated_and_standalone_use_one_operating_configuration(monkeypatch):
+    from saintvision.config import Settings
+    monkeypatch.setenv("INV_DATABASE_URL", "test-only")
+    monkeypatch.setenv("INV_RELEASE_ACCEPTANCE_WRITE_ENABLED", "yes")
+    monkeypatch.setenv("INV_HEARTBEAT_TIMEOUT_SECONDS", "37")
+    monkeypatch.setenv("INV_PAGE_LIMIT_MAX", "170")
+    monkeypatch.setenv("INV_KERNEL_BASE_URL", "http://localhost:8080")
+    standalone = Settings.from_env()
+    integrated = Settings.integrated(kernel_default="http://localhost:9090")
+    from dataclasses import fields
+    for field in fields(standalone):
+        if field.name not in {"database_url", "tenant_id"} and not field.name.startswith("oidc_"):
+            assert getattr(integrated, field.name) == getattr(standalone, field.name)
+    assert integrated.release_acceptance_write_enabled and integrated.heartbeat_timeout_seconds == 37
+    for name, value in [("INV_RELEASE_ACCEPTANCE_WRITE_ENABLED", "maybee"),
+                        ("INV_PAGE_LIMIT_MAX", "0"), ("INV_CONTROL_PLANE_HOST_ID", "unknown")]:
+        with monkeypatch.context() as scope:
+            scope.setenv(name, value)
+            with pytest.raises(ValueError):
+                Settings.integrated(kernel_default="http://localhost:9090")
+            with pytest.raises(ValueError):
+                Settings.from_env()
