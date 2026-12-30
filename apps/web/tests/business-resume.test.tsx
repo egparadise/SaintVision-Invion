@@ -176,6 +176,16 @@ describe('what the person sees', () => {
     expect(at('resume-unavailable')).toBeNull();
   });
 
+  it('shows the prepared resume as soon as the run moves on, also after a first try without one', async () => {
+    cursor = { ...cursor, attempt: 1, sourceResumeId: null };
+    await show(<ResumeProgress projectId="prj_1" runId={RUN} version={8} />);
+    expect(at('resume-progress')).toBeNull();
+    cursor = { ...cursor, version: 9, preparedResumeId: 'res_1' };
+    await show(<ResumeProgress projectId="prj_1" runId={RUN} version={9} />);
+    expect(at('resume-progress')?.textContent).toContain('재개 res_1');
+    expect(box.querySelector('[role="alert"]')).toBeNull();
+  });
+
   it('starts the approved execution through its binding and releases the lock only when allowed', async () => {
     cursor.preparedResumeId = 'res_1';
     previous.releaseAllowed = false;

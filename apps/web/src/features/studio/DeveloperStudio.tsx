@@ -1080,9 +1080,8 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
           attempt={currentRun.attempt} version={currentRun.version} />
       )}
       {selectedProjectId && currentRun?.id && (currentRun.attempt ?? 0)>0 && (
-        <ResumeProgress key={selectedProjectId+currentRun.id+(resumeOperationRef.current?.resumeId || '')}
-          projectId={selectedProjectId} runId={currentRun.id} refresh={onRefreshRuns}
-          resumeId={resumeOperationRef.current?.runId===currentRun.id ? resumeOperationRef.current.resumeId : undefined} />
+        <ResumeProgress key={selectedProjectId+currentRun.id}
+          projectId={selectedProjectId} runId={currentRun.id} version={currentRun.version} refresh={onRefreshRuns} />
       )}
       {studioActionNotice && (
         <div

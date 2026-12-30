@@ -1081,9 +1081,8 @@ export const RunDetail: React.FC<RunDetailProps> = ({
         <ResumeSource projectId={run.projectId} runId={run.id} state={run.state} attempt={run.attempt} version={run.version} />
       )}
       {run.projectId && run?.id && (run.attempt ?? 0)>0 && (
-        <ResumeProgress key={run.projectId+run.id+(resumeOperationRef.current?.resumeId || '')}
-          projectId={run.projectId} runId={run.id} refresh={onRefreshRun}
-          resumeId={resumeOperationRef.current?.runId===run.id ? resumeOperationRef.current.resumeId : undefined} />
+        <ResumeProgress key={run.projectId+run.id}
+          projectId={run.projectId} runId={run.id} version={run.version} refresh={onRefreshRun} />
       )}
       {resumeNotice && (
         <div
