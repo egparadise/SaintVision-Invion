@@ -7,9 +7,8 @@ import sys
 from datetime import timedelta
 
 import psycopg
+from psycopg import sql
 from cryptography import x509
-from five_fleet_backup import recovery_set
-from five_fleet_busy import run as busy
 from five_fleet_measurements import measure
 from five_fleet_regular_cycle import publish_json
 from node_transition_approval import TRUST
@@ -23,8 +22,27 @@ def closed_window(request):
     return spec
 
 
-def check_ready(request, cohort):
-    home = Path(request["workspace"])/"operator"
+def database_contents(conn):
+    """Compare logical rows and sequence values without exporting fixture contents."""
+    relations = conn.execute("""
+        SELECT n.nspname, c.relname FROM pg_class c
+        JOIN pg_namespace n ON n.oid=c.relnamespace
+        WHERE c.relkind IN ('r','p','S') AND n.nspname NOT LIKE 'pg@_%' ESCAPE '@'
+          AND n.nspname <> 'information_schema' ORDER BY 1,2
+    """).fetchall()
+    snapshot = {}
+    for schema, name in relations:
+        query = sql.SQL("""
+            SELECT count(*), sha256(convert_to(coalesce(string_agg(fingerprint, ''
+                    ORDER BY fingerprint COLLATE "C"), ''), 'UTF8'))
+            FROM (SELECT encode(sha256(convert_to(to_jsonb(t)::text,'UTF8')), 'hex') AS fingerprint
+                  FROM ONLY {} AS t) AS rows
+        """).format(sql.Identifier(schema, name))
+        snapshot[(schema, name)] = conn.execute(query).fetchone()
+    return snapshot
+
+
+def load_installed_pilot(home):
     sys.path.insert(0, str(home/"normal/tools"))
     import importlib.util
     # Load the pinned deployed pilot even if the bootstrap fixture imported the source-tree pilot.
@@ -32,6 +50,15 @@ def check_ready(request, cohort):
     pilot = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = pilot
     spec.loader.exec_module(pilot)
+    for module in (pilot.worker_rotation, pilot.peer_phase):
+        if Path(module.__file__).resolve().parent != (home/"normal/deploy/lan").resolve():
+            raise ValueError("assignment verifier loaded a worker module outside the installed package")
+    return pilot
+
+
+def check_ready(request, cohort):
+    home = Path(request["workspace"])/"operator"
+    pilot = load_installed_pilot(home)
     state_dir = home/"state"
     state = pilot.load(state_dir)
     journal = pilot._load_batch_journal(state_dir)
@@ -43,10 +70,15 @@ def check_ready(request, cohort):
     channels, _ = measure(request)
     if set(channels) != {f"node{i}" for i in range(1, 6)} or set(bundles) != {c.node_id for c in channels.values()}:
         raise ValueError("assignment requires the complete verified five-device cohort")
-    with psycopg.connect(request["database"]["dsn"]) as conn:
-        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (request["tenant"],))
-        pilot._verify_batch_archive(state_dir, state, journal, raw, batch, bundles, conn)
+    with psycopg.connect(request["database"]["dsn"], autocommit=True) as conn:
+        # Row locks require a writable transaction. Discard its changes on every exit.
+        with conn.transaction(force_rollback=True):
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ WRITE")
+            conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (request["tenant"],))
+            before = database_contents(conn)
+            pilot._verify_batch_archive(state_dir, state, journal, raw, batch, bundles, conn)
+            if database_contents(conn) != before:
+                raise ValueError("assignment archive verification changed database contents")
     expected = timedelta(hours=72) if cohort == "short-cohort" else timedelta(days=6)
     leaves = [state_dir/"control-cert.pem"] + [
         pilot.node_certificate_path(state_dir, state, row) for row in pilot.active_configured_nodes(state)]
@@ -54,6 +86,7 @@ def check_ready(request, cohort):
         cert = x509.load_pem_x509_certificate(leaf.read_bytes())
         if cert.not_valid_after_utc - cert.not_valid_before_utc != expected:
             raise ValueError("finalized certificate duration differs")
+    from five_fleet_backup import recovery_set
     recovery_set(request)
 
 
@@ -93,6 +126,7 @@ def run(request):
     if action != "assignment-job":
         raise ValueError("unknown assignment action")
     slot = request["extra"]["nodeSlot"]
+    from five_fleet_busy import run as busy
     start = busy(request, "cpu-busy-start")
     result = busy(request, "cpu-busy-resolve")
     if result["jobId"] != start["jobId"]:
