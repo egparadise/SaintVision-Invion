@@ -214,6 +214,38 @@ jobs:
             --tar /tmp/portal-release/portal-image.tar \
             --verify-only
 
+      - name: Demonstrate the original bind when loopback port 443 is occupied
+        run: |
+          sudo python3 - <<'PY' > /tmp/loopback-control.log 2>&1 &
+          import errno, socket, time
+          from pathlib import Path
+          sock = socket.socket()
+          try:
+              sock.bind(("127.0.0.2", 443))
+              sock.listen()
+          except OSError as exc:
+              if exc.errno != errno.EADDRINUSE:
+                  raise
+          Path("/tmp/loopback-control-ready").touch()
+          time.sleep(600)
+          PY
+          for _ in {1..50}; do
+            [[ -f /tmp/loopback-control-ready ]] && break
+            sleep 0.1
+          done
+          test -f /tmp/loopback-control-ready
+          sudo ss -H -ltn 'sport = :443' | grep -F '127.0.0.2:443'
+          sudo python3 - <<'PY'
+          import errno, http.server
+          try:
+              with http.server.HTTPServer(("0.0.0.0", 443), http.server.BaseHTTPRequestHandler):
+                  raise AssertionError("wildcard unexpectedly bound")
+          except OSError as exc:
+              if exc.errno != errno.EADDRINUSE:
+                  raise
+              print("Original wildcard bind refused with EADDRINUSE")
+          PY
+
       - name: Setup Mock Upstream HTTPS Server and Test PKI
         run: |
           mkdir -p /tmp/portal-ci/certs /tmp/portal-ci/upstream-certs
@@ -346,6 +378,8 @@ jobs:
           ctx.load_cert_chain("/tmp/portal-ci/upstream-certs/cp.crt", "/tmp/portal-ci/upstream-certs/cp.key")
           httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
           print("Serving synthetic TLS upstream", httpd.server_address, flush=True)
+          import os
+          Path("/tmp/portal-ci/owned-mock.pid").write_text(str(os.getpid()))
           httpd.serve_forever()
           EOF
 
@@ -576,6 +610,16 @@ jobs:
               exit 1
           fi
           echo "✔ Automatic rollback successfully restored running container and /healthz is OK."
+
+      - name: Prove the portal still fails when its mock stops
+        run: |
+          sudo kill -TERM "$(cat /tmp/portal-ci/owned-mock.pid)"
+          rc=0
+          code=$(curl --noproxy '*' --fail --silent --show-error --output /dev/null --write-out '%{http_code}' \
+            --cacert /tmp/portal-ci/certs/ca-bundle.crt --resolve portal.sv.lan:8443:127.0.0.1 \
+            https://portal.sv.lan:8443/v1/session) || rc=$?
+          echo "Stopped synthetic mock: portal HTTP $code, curl exit $rc"
+          test "$rc" = 22 && test "$code" = 502
 
       - name: Collect disposable upstream and nginx diagnostics
         if: failure()
