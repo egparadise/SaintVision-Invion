@@ -1,0 +1,109 @@
+"""Run one destructive interruption on a new disposable Linux fleet; emit only case status.
+
+Invoke under sudo unshare --mount --propagation private on a GitHub-hosted runner,
+with TRANSITION_OPERATING_CHECKOUT and both Linux inv-node binaries provisioned.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import sys
+
+from fixed_renewal_interruptions import Scenario
+from fixed_renewal_baseline import prove
+from five_fleet_regular_cycle import RegularCycle, checked_json, publish_json
+from five_fleet_commands import FleetCommands
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+from node_five_fleet_harness import Harness, STAGES
+
+CASES = ("write-before", "write-after", "stopped", "started", "db-before", "db-after", "response-lost", "issuer-two-hosts")
+
+
+def prepare(request):
+    home = Path(request["workspace"]) / "operator"
+    normal = home / "normal"
+    workers = {request["nodes"][s]["nodeId"]: home / "workers" / s for s in ("node2", "node3", "node4")}
+    cycle = RegularCycle(pilot=normal / "tools/lan_pilot.py", worker=normal / "deploy/lan/worker_leaf_rotation.py",
+                         state=home / "state", worker_roots=workers, output=home / "rounds/interrupt",
+                         bundle=home / "batches/three-renew")
+    commands = FleetCommands(home.parent, normal / "tools", ROOT / "tools/node_transition.py")
+    initial = home / "approvals/initial"
+    def observe(slot, nonce):
+        node = request["nodes"][slot]["nodeId"]
+        return node, checked_json(cycle.worker, "observe-floor", "--worker-root", workers[node], "--nonce", nonce)
+    commands.close_three(initial, observe)
+    csrs = {request["nodes"][s]["nodeId"]: home / "initial-delivery" / s / "request.pem"
+            for s in ("node2", "node3", "node4")}
+    authority = {arg: home / "authority" / filename for arg, filename in (
+        ("ca-key", "issuer.key"), ("ca-key-password-file", "issuer.password"),
+        ("ca-chain", "ca.pem"), ("revocations", "revocations.json"))}
+    cycle.prepare(csrs, authority, closure=(initial / "approval.json", initial / "approval.sig"))
+    return cycle
+
+
+def stage(case):
+    request = json.loads(Path(os.environ["NODE_FIVE_FLEET_INPUT"]).read_bytes())
+    assert request["command"] == "three-renew" and request["stageIndex"] == 2
+    cycle = prepare(request)
+    scenario = Scenario(request, "node2", cycle.bundle, cycle.output)
+    assert scenario.channel_version() > 0
+    # First observe/verify a real serving node and access the real DB; then
+    # demonstrate all five failures with the actual older operator package.
+    scenario.floor()
+    prove(ROOT, scenario.root, scenario.bundle, cycle.output / "unused-old-commit")
+    if case in {"db-before", "db-after"}:
+        receipt = scenario.worker_call("install")
+        receipt_file = cycle.output / "installed.json"
+        publish_json(receipt_file, receipt)
+        scenario.stage(case, receipt_file)
+    else:
+        scenario.install(case)
+    scenario.verify_preserved()
+    manifest = json.loads((scenario.bundle / "rotation.json").read_bytes())
+    floor = scenario.floor()
+    assert (floor["peerPolicyVersion"], floor["peerPolicySHA256"], floor["certificateDER_SHA256"]) == (
+        manifest["overlapPeerPolicyVersion"], manifest["overlapPeerPolicySHA256"], manifest["nextNodeCertificateSHA256"])
+    publish_json(Path(os.environ["NODE_FIVE_FLEET_OUTPUT"]), {"case": case, "result": "PASS"})
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--case", required=True, choices=CASES)
+    parser.add_argument("--work", required=True, type=Path)
+    parser.add_argument("--node-binary", required=True, type=Path)
+    parser.add_argument("--old-node-binary", required=True, type=Path)
+    args = parser.parse_args()
+    if (os.environ.get("GITHUB_ACTIONS") != "true" or os.geteuid() != 0 or
+            os.path.samefile("/proc/self/ns/mnt", "/proc/1/ns/mnt") or
+            not args.work.resolve().is_relative_to("/var/lib") or args.work.exists() or
+            Path("/etc/saintvision/node-transition-approval").exists()):
+        raise RuntimeError("fresh disposable GitHub fleet in a private mount namespace required")
+    args.root, args.output, args.commands, args.socket_gids = ROOT, args.work.parent / "case.json", None, None
+    args.scenario = "rollout"
+    args.bootstrap_only = False
+    fleet = Harness(args)
+    fleet.commands = {"three-transition": [sys.executable, str(ROOT / "tests/five_fleet_initial.py")],
+                      "three-renew": [sys.executable, str(Path(__file__).resolve()), "_stage", args.case]}
+    if args.case=="issuer-two-hosts":
+        fleet.commands={"three-transition":[sys.executable,str(ROOT/"tests/created_start_interruption_stage.py")],
+                        "three-renew":[sys.executable,str(ROOT/"tests/first_release_two_hosts.py")]}
+    fleet.require_docker()
+    try:
+        fleet.setup()
+        fleet.verify_bootstrap()
+        fleet.run_stage(STAGES[0])
+        result = fleet.run_external("three-renew")
+        if result != {"case": args.case, "result": "PASS"}:
+            raise AssertionError("missing interruption proof")
+        print(f"{args.case} passed on real PostgreSQL and Docker")
+    finally:
+        fleet.cleanup()
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["_stage"]:
+        stage(sys.argv[2])
+    else:
+        main()

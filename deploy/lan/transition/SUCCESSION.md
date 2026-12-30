@@ -1,0 +1,188 @@
+# Resuming an unfinished node CA transition
+
+**Permanent device failure blocks the whole renewal.** Revoking a certificate before
+preparation disables its channel, but preserves the registration and the preceding
+batch membership. After the control plane commits, retirement requires a signed final
+receipt from every original member. Preserve the control commitment, device closures,
+and audit history. All leaves in the batch share a deadline. Waiting for one leaf to
+expire can take all devices offline. The current R3 authority change requires its
+original three rotation slots and two enrollment slots. It cannot recover an arbitrary
+surviving subset. A separately reviewed departure procedure is required before rollout.
+
+Before the first record, stop writers and establish the restricted connection window.
+On the control database, the PostgreSQL 16 installation DBA runs `VACUUM (FREEZE)`
+outside a transaction, then `CHECKPOINT`, and disconnects before baseline, dump,
+seal and insert. This uses the DBA's existing privileges to vacuum all relations
+and issue a checkpoint. Keep application grants and server autovacuum settings intact.
+The first scan coincided with page-pruning WAL in the synthetic fleet. Its source
+has not been established.
+
+On a preparation error, keep writers stopped. From a separate DBA session, commit
+`ALTER ROLE … NOLOGIN PASSWORD NULL` for the temporary login, terminate its sessions
+with `pg_terminate_backend(pid, 5000)`, and check `pg_stat_activity` again for other
+sessions in the target database. Coordinate their closure with the maintenance owner.
+Check NOLOGIN and zero sessions before restoring the saved connection permissions and
+connection limit. Reconcile a lost insert response first. If there is no first record,
+restart at preparation with a new credential, baseline and backup. A committed first
+record requires forward recovery. See [the restore guard procedure](../node-restore-guard.md).
+
+Use a reviewed verifier on the control host and on each node. Keep the existing
+operator public key installation independent of every proposal. This ledger
+schema is for a fresh, independently reviewed installation. An older installed
+ledger needs a separately reviewed migration before use.
+
+## Installing the database guards
+
+Schedule a maintenance window and verify the private backup and independent review before the one-time installation. Use the approved package from its read-only checkout and verify its commit through the independent review record. A DBA connects directly to the intended primary through a protected libpq service entry. Use peer authentication or a mode-0600 password file. Keep passwords and connection strings out of arguments, chat, logs and shell tracing. Set the service name in the session and run `python tools/install_transition_guards.py --ledger-owner APPROVED_ROLE`. End the DBA session after the command. The command returns zero only after commit.
+
+The ledger owner must already have CREATE on the target database. The installer refuses existing namespaces, event triggers, untrusted table owners and conflicting reader roles. The DBA session uses the restricted role for the pinned ledger DDL, then takes ownership of those objects in the same transaction before installing the guards. The application keeps its existing grants. The maintenance operator retains data access to the reviewed ledgers. Its DDL rights stop at the protected objects. Existing installations require separate migration review. A refusal rolls back the complete installation.
+
+A PostgreSQL table owner can disable a trigger on that table. The installation checks that the DBA owns each affected application table and that the ledger owner lacks trigger privileges. Protect DBA and table-owner credentials outside the application. On normal rollback retain the immutable ledger, tenant policies and guards. Physical removal in a disposable restore test requires the table owner's authority. The installation grant does not authorize removing guards from a production database.
+
+1. Freeze operator writes to every device configuration. Expose the five actual
+   configuration directories under the installed trust directory's
+   `device-views/node1` through `device-views/node5` using authenticated,
+   read-only Linux mounts. Verify each remote host identity, export path and
+   read-only flags independently. Include unregistered machines. An empty
+   directory is meaningful only on the corresponding verified device.
+   Keep the mounts live and the freeze in effect until the handover finishes.
+2. Run `node_transition.py checkpoint --predecessor OLD --approval OLD_PLAN
+   --signature OLD_SIG --state STATE --bundle BUNDLE`. This read-only command
+   prints the public evidence to be inspected locally. Verify device identity,
+   leaf, CA and policy hashes against each machine and its expected installation
+   stage. Check the DB channels, registration, reservations, journal and CP
+   public material. Stop on an unexpected value, missing mount, stale export,
+   changed reservation, or disputed installation state.
+3. Copy the original plan, keep its immutable fields, use a fresh operation
+   UUID and a short validity window, and put the exact checkpoint result in
+   `succession`. Independently sign those exact bytes using the original
+   domain separator and the separately held operator key. Run
+   `node_transition.py supersede` with the new approval, detached signature,
+   state and bundle. The verifier re-reads all five mounts, takes database
+   locks, checks the predecessor digest and phase and transfers reservations
+   and public preimages in one transaction. A completed operation is final.
+4. Confirm the two ledger rows, predecessor link and reservation owner. Place
+   the new signed approval on each node through the approved delivery path.
+   A pre-transition node uses the normal verify, restart and receipt steps.
+   An already installed node can emit a fresh receipt when its actual installed
+   files match the newly signed checkpoint. Reconfirm the live TLS probe at
+   stage. Resume the first incomplete action with the current authorization.
+5. Keep the old approval and all evidence for audit. A further interruption
+   can be handled with another independently signed checkpoint and new UUID.
+   A changed plan or missing reliable preimage requires independent recovery
+   review. An expired predecessor grants no continuing execution authority.
+
+Both scope locks are released by PostgreSQL on process loss. The enrollment
+delivery can be replayed after the database commits. The registration guard
+blocks new registrations, identity rewrites, deletions and truncation during
+the transition. Normal authenticated heartbeat updates remain available. Protective changes to offline, draining and quarantined status remain available.
+Before uninstalling guards, confirm there are zero unfinished scopes and
+archive the ledger and preimages under the approved retention policy.
+
+
+## When the installation window has also expired
+
+A replacement signature alone cannot renew a batch. Capture the signed
+predecessor checkpoint first. Put it in the successor draft, then use
+node_transition_pack.py with the same still-valid offline public material and
+a new output directory. Inspect the fresh batch ID, digest, installation
+deadline and final policy hashes. Sign that new approval. Run supersede and
+then adopt-batch with the new bundle. Both re-read the relevant DB state.
+Adoption verifies the nonce and TLS pin of every device whose channel already
+advanced and carries forward its committed version. It journals only that
+verified set. Install and stage the remaining devices, then commit. A mixed
+fleet must retain its approved keys, final policy, reservations and channel
+targets. Changed payload, expired serving leaf or missing live proof stops the
+procedure. Device claims and terminal markers use atomic publication; exact
+claim replay is safe following a process loss.
+
+## Delayed enrollment
+
+Commit switches nodes 2, 3 and 4. Enroll node 1 when ready. Keep servicing
+and renewing the registered identities while the fifth machine awaits installation.
+A deferred slot reserves its unique node ID and network endpoint in the database;
+both signed CSR and leaf digests are null. It can neither register nor take another
+slot's identity. A four-node system remains incomplete.
+
+Once a deferred device has an independently verified CSR and initial certificate,
+create a successor with the original ID and endpoint and both digests. Run
+checkpoint, sign the measured predecessor and run supersede. The transaction
+transfers the original reservation and binds the digests once. A previously
+bound credential is immutable. An unbound slot needs no installed-device mount:
+the checkpoint explicitly requires both registration and channel to be absent.
+All installed roles use their individually signed paths.
+
+After the switch, retain the committed batch digest. Succession rechecks the
+new installed chain and current control credential, key-role separation and the
+signed versions, pins, endpoints and live nonce responses of registered devices.
+This supports a normally renewed fleet: capture its current evidence in the
+new approval. If its state changes after signing, stop and obtain a fresh
+checkpoint. Enroll only the outstanding slot. Complete requires all five
+registrations and five fresh authenticated responses. An expired or unreachable
+registered device requires separate recovery before approving this handover.
+
+The offline issuance grant precedes signing a leaf. The later serving grant
+binds the resulting exact leaf bytes, installation window and executable.
+Issue near the planned maintenance window and recheck remaining time before
+starting. Delayed approval never extends certificate validity.
+
+## Individually preserved registrations
+
+Before migration, reconcile every registration against a device and its independently documented origin. If an unlinked registration cannot be identified, stop. A stale heartbeat alone does not identify its origin. Keep the original source documents and measurements in the private approval directory.
+
+For each confirmed offline registration that must be preserved, prepare one JSON grant using the fields in `tools/node_preserved_registration.py`. Verify that the revision ledger and permanent guards were created by the reviewed installer. A previously installed v1 ledger requires its separately reviewed upgrade. Run `python tools/node_preserved_registration.py --state STATE --inspect NODE` on the backup host to measure the row in a read-only snapshot. Finish any active handover for that scope before admission. Record the reason and hash the private identity evidence. Two distinct approvers, each different from the requester, independently verify the source and sign the purpose string, one NUL byte, and the exact grant bytes. Install their public keys and SPKI pins independently in the verifier's protected trust directory. Store detached signatures as a JSON map from approver identifiers to hexadecimal signatures. Never include these operating documents in a public commit.
+
+The one-time installer creates the ledger and permanent guards. Invoke `python tools/node_preserved_registration.py --state STATE --approval GRANT --signatures SIGNATURES --identity-evidence EVIDENCE` from the reviewed tools directory. A successful transaction records both signatures and the exact row digest. If any check fails, roll back the whole transaction and reconcile the inventory again.
+
+Every membership addition and regular batch rechecks the preserved registration in the same tenant and epoch. An unchanged preservation survives subsequent generations and the admission grant's expiry. Retain the two independently installed verification keys and pins. Later checks verify the original signatures against the recorded admission time. No new signatures are needed for the four- and five-device stages in that scope. A changed row, new association, or changed epoch requires investigation before proceeding. Retain the audit and protection triggers through rollback. Keep the preserved row out of scheduling, resume, identity reuse and the count of active devices.
+
+After an additive schema change, inspect the same row again. The proposal contains the predecessor grant digest, column names and types, and a digest of the values. Each approver must inspect the new values on the protected database before signing the rebind grant. Keep raw values out of exported evidence. A type change, renamed column, or removed column requires a separate migration. Preserve all prior grants and revisions when rolling back and keep the v2 verifier installed.
+
+## Replace an expired addition approval
+
+Read the locked operation's admission phase, original grant digest and optional prepared handover receipt. Obtain a new detached signature for purpose `saintvision/node-membership-addition-succession/v1`. Keep the operation ID, tenant, epoch, generation, previous archive, complete member sets, added identity and certificate unchanged. Bind the predecessor grant digest and exact phase. When a successor batch was already prepared, bind its candidate digest and the SHA-256 of the stored node evidence. Otherwise use JSON null for both. The expiry must still be in the future.
+
+Run the packaged `node_membership_claim.py --replace-approval --state STATE --approval SUCCESSOR --signature SIGNATURE` under the same operator account. This transaction rechecks the reservation, inventory, channel state and pending batch, records the supersession, and changes the accepted grant digest. After it commits, use the new files with the regular handover command and `--resume`. If the receipt is stale, measure the current phase again and obtain a fresh signature. Keep the original evidence for audit.
+
+
+## Linux custody on a Windows-hosted device
+
+Before registering a Windows-hosted slot, run `node_linux_custody.py host --config CONFIG --state STATE` as root in the Linux namespace that actually owns the Docker bind sources. Keep the JSON in a private root-owned file. Repeat with `--before PRIVATE_FILE` after a separately authorized Linux VM restart. Verify UID 0 for the config source and UID 1000 for the state, key and journal. A changed inode requires signed relocation. Windows ACLs and a running Windows Docker service do not establish these Linux properties.
+
+On the control host, verify the remote export identity through the authenticated transport, then run `node_linux_custody.py view --mount SLOT_VIEW`. Compare the public CA, leaf and policy digests to the independently measured device. For an unregistered slot the leaf can be absent, so a matching empty directory cannot establish the remote identity. Record both checks privately before enrollment. If either measurement is unavailable, keep that slot pending while previously closed devices continue their signed renewal schedule.
+
+After the first committed transition record the expired predecessor certificates cannot restore authenticated service. Preserve the database, device journal, job files and container. Use a current successor approval to finish the interrupted step. A stopped node remains unavailable until its exact signed runtime and journal have been checked and restarted. Treat a corrupt database as a separate owner-led disaster recovery decision. Reject old approval generations following restoration.
+
+## Backup retry limit before the first database record
+
+Stop ordinary writers and fence admission before the backup. Have the maintenance operator complete a synchronous PostgreSQL `CHECKPOINT` before collecting the baseline. Keep cluster autovacuum settings unchanged. Take a new baseline and a new protected backup, validate the backup and compare the complete inventory, rows, sequences and WAL position. Keep the ordinary writer fence in place throughout.
+
+Allow one initial attempt and at most two fresh attempts in the same maintenance window. Retry only a confirmed WAL-only refusal before any transition record was written. For each retry finish a checkpoint, discard the failed baseline as authorization, take a new backup in a new private location and repeat all checks. Never relabel an older dump with a fresh baseline. On a row or inventory difference, loss of the fence, an unknown first-write outcome, insufficient remaining window or the third refusal, stop with assignment closed. Keep the backups and report the refusal code and elapsed time for each attempt. Reconcile uncertain commits against the operation ledger before any further action.
+
+## Approvals during the maintenance window
+
+Before containment, check outstanding work for the entire tenant. The reconciler may cancel nonterminal runs under kill. Retain claims until a real stop receipt arrives and confirm all work is settled before starting the transition. Obtain the separate two-person approval for each retained registration exclusion, then use the normal containment service to request, approve and execute tenant kill. Kill requires one requester and two additional distinct people. The same three roles are needed for clear. A successful observation may mark a node online while the tenant kill still denies dispatch.
+
+Keep the same consumed kill approval and tenant control version through the maintenance stages. An early clear, including one followed by another kill, invalidates that window. After all five six-day certificates are finalized and the backup has been verified, obtain fresh votes for clear and execute it using the product service. For one preserved row the ordinary sequence has three approval events: one exclusion, one kill and one clear.
+
+### Work at the restart boundary
+
+During the CA transition the CP checks the approved tenant kill, maintenance window,
+and pending work before its writes. For an ordinary rotation, batch preparation
+checks the selected devices for unreleased leases, claims without stop receipts,
+open deliveries and nonterminal runs. This check takes place during preparation.
+An assignment can arrive after it returns if the gate is open.
+
+The fixed worker's restart stops the pinned container, checks its identity and
+exited state, starts the same container, then checks it is running. The standard
+worker invokes Docker restart on its configured container. Neither local restart
+queries the CP for newly admitted work. Stopping the node cancels its HTTP
+execution context. Reconciliation asks Docker to stop the active job with zero
+grace time. Keep dispatch closed and settle outstanding work through restart
+when an uninterrupted job is required.
+
+The default five-device checks cover busy refusal, successful short jobs on both
+sides of an idle restart, and a separate cancelled job during an active restart.
+The 22-second uninterrupted-job acceptance is pending long-job support. Run the
+distinct workflow dispatch with `run_fleet`, `long_cpu_acceptance` and the
+repository command manifest to collect its own result.
