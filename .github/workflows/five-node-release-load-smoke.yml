@@ -5,6 +5,9 @@ on:
   push:
     branches:
       - agent/kimi/five-node-release-load
+      - agent/claude/release-candidate-dec30
+      - integration/all-agents-unified
+      - main
 
 permissions:
   contents: read
