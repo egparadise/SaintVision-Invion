@@ -439,7 +439,7 @@ def test_r12_official_cli_only_provisioning_and_ui_run_terminal(monkeypatch, tmp
                          (tenant_id, legacy_user_id, legacy_subject))
             conn.execute("INSERT INTO public.projects(tenant_id,project_id,code,display_name) VALUES(%s,%s,'legacy-0074','Legacy 0074 Project')",
                          (tenant_id, legacy_proj_id))
-            conn.execute("INSERT INTO inv.projects(tenant_id,project_id,name) VALUES(%s,%s,'legacy-0074')", (tenant_id, legacy_proj_id))
+            conn.execute("INSERT INTO inv.projects(tenant_id,project_id) VALUES(%s,%s)", (tenant_id, legacy_proj_id))
             conn.execute("INSERT INTO inv.business_projects(tenant_id,project_id,enabled) VALUES(%s,%s,true)", (tenant_id, legacy_proj_id))
             conn.execute("INSERT INTO public.project_members(tenant_id,project_id,user_id,role_code) VALUES(%s,%s,%s,'viewer')",
                          (tenant_id, legacy_proj_id, legacy_user_id))

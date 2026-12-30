@@ -485,8 +485,8 @@ def main() -> int:
                          (tenant_id, stale_user_id, stale_subject, "Legacy Stale Viewer"))
             conn.execute("INSERT INTO public.projects(tenant_id,project_id,code,display_name) VALUES(%s,%s,%s,%s)",
                          (tenant_id, project_id, "r12-pilot", "R12 Rehearsal Project"))
-            conn.execute("INSERT INTO inv.projects(tenant_id,project_id,name) VALUES(%s,%s,%s)",
-                         (tenant_id, project_id, "r12-pilot"))
+            conn.execute("INSERT INTO inv.projects(tenant_id,project_id) VALUES(%s,%s)",
+                         (tenant_id, project_id))
             conn.execute("INSERT INTO inv.business_projects(tenant_id,project_id,enabled) VALUES(%s,%s,true)",
                          (tenant_id, project_id))
             conn.execute("INSERT INTO inv.business_subjects(tenant_id,user_id,subject_id,enabled) VALUES(%s,%s,%s,true)",
