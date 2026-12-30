@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import hashlib
 import http.client
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
 import ssl
 import subprocess
@@ -16,16 +18,20 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+import psycopg
 import pytest
 import uvicorn
 
 from inv.app import create_app
 from test_approvals import approval  # noqa: F401
 from test_control_api import api  # noqa: F401
+from tools import role_gateway_apply as gateway
+from tools import role_release_manifest as release
 
 
 pytestmark = pytest.mark.postgres
 ROOT = Path(__file__).resolve().parents[2]
+SOURCE_SHA = "a" * 40
 
 
 def free_port():
@@ -35,9 +41,10 @@ def free_port():
 
 
 class LiveServer:
-    def __init__(self, app, port):
+    def __init__(self, app, port, certs: Path):
         self.server = uvicorn.Server(uvicorn.Config(
             app, host="0.0.0.0", port=port, log_level="critical", lifespan="off",
+            ssl_certfile=str(certs / "cp.crt"), ssl_keyfile=str(certs / "cp.key"),
         ))
         self.thread = threading.Thread(target=self.server.run, daemon=True)
 
@@ -114,57 +121,79 @@ def request(port: int, host: str, path: str, *, token: str | None = None,
 
 def render(template: Path, destination: Path, upstream_port: int, gateway_port: int):
     value = template.read_text(encoding="utf-8")
-    value = value.replace("@HTTPS_PORT@", str(gateway_port)).replace("@UPSTREAM_HOST@", "host.docker.internal")
-    value = value.replace("@UPSTREAM_PORT@", str(upstream_port))
+    replacements = {
+        "@HTTPS_PORT@": str(gateway_port), "@UPSTREAM_HOST@": "host.docker.internal",
+        "@UPSTREAM_PORT@": str(upstream_port), "@UPSTREAM_SCHEME@": "https",
+        "@UPSTREAM_CA@": "/etc/nginx/certs/ca.crt", "@UPSTREAM_TLS_NAME@": "cp.sv.lan",
+        "@PORTAL_CERTIFICATE@": "/etc/nginx/certs/portal.crt",
+        "@PORTAL_CERTIFICATE_KEY@": "/etc/nginx/certs/portal.key",
+        "@DEFAULT_CERTIFICATE@": "/etc/nginx/certs/cp.crt",
+        "@DEFAULT_CERTIFICATE_KEY@": "/etc/nginx/certs/cp.key",
+    }
+    for placeholder, replacement in replacements.items():
+        value = value.replace(placeholder, replacement)
     destination.write_text(value, encoding="utf-8")
+
+
+def portal_candidate(destination: Path, live: Path) -> Path:
+    destination.mkdir()
+    for name in gateway.MANAGED_FILES:
+        shutil.copyfile(live / name, destination / name)
+    shutil.copytree(live / gateway.ASSETS, destination / gateway.ASSETS)
+    return destination
 
 
 CERTS = None
 
 
-def test_role_gateway_real_uvicorn_nginx_and_signed_tokens(api, tmp_path: Path) -> None:
+def test_role_gateway_real_uvicorn_nginx_signed_tokens_and_release_tools(api, tmp_path: Path, monkeypatch) -> None:
     global CERTS
     a = api
     upstream_port = free_port()
     gateway_port = free_port()
     internal_port = 8443
-    live = LiveServer(create_app(
-        a.e.db, a.jwt.auth, allowed_origins=["https://portal.sv.lan"],
-    ), upstream_port)
     CERTS = tmp_path / "certs"
     certificates(CERTS)
-    conf = tmp_path / "conf.d"
-    conf.mkdir()
-    assets = tmp_path / "portal"
+    live = LiveServer(create_app(
+        a.e.db, a.jwt.auth, allowed_origins=["https://portal.sv.lan"],
+    ), upstream_port, CERTS)
+    live_root = tmp_path / "live"
+    live_root.mkdir()
+    assets = live_root / "portal-assets"
     assets.mkdir()
-    (assets / "index.html").write_text("<html>portal synthetic</html>", encoding="utf-8")
+    shutil.copyfile(ROOT / "apps/web/index.html", assets / "index.html")
+    auth_source = (ROOT / "apps/web/public/auth-config.js").read_text(encoding="utf-8")
     (assets / "auth-config.js").write_text(
-        "window.__SAINTVISION_CONFIG__={issuer:'https://idp.sv.lan',redirectUri:'https://portal.sv.lan/callback'}",
-        encoding="utf-8",
+        auth_source + "\nwindow.__SAINTVISION_CONFIG__={issuer:'https://idp.sv.lan',"
+        "redirectUri:'https://portal.sv.lan/callback'};\n", encoding="utf-8",
     )
+    (assets / "assets").mkdir()
+    (assets / "assets/app.js").write_text("synthetic-static-asset", encoding="utf-8")
     cp_conf = f"""server {{
  listen {internal_port} ssl; server_name cp.sv.lan;
  ssl_certificate /etc/nginx/certs/cp.crt; ssl_certificate_key /etc/nginx/certs/cp.key;
- location / {{ proxy_pass http://host.docker.internal:{upstream_port}; proxy_set_header Host $host;
- proxy_set_header Cookie \"\"; proxy_set_header Authorization $http_authorization; }}
+ location / {{ proxy_pass https://host.docker.internal:{upstream_port};
+ proxy_ssl_verify on; proxy_ssl_trusted_certificate /etc/nginx/certs/ca.crt;
+ proxy_ssl_name cp.sv.lan; proxy_ssl_server_name on;
+ proxy_set_header Host $host; proxy_set_header Cookie \"\"; proxy_set_header Authorization $http_authorization; }}
 }}
 """
-    (conf / "cp-gateway.conf").write_text(cp_conf, encoding="utf-8")
-    render(ROOT / "deploy/release/nginx/default-gateway.conf.template", conf / "default-gateway.conf",
+    (live_root / "cp-gateway.conf").write_text(cp_conf, encoding="utf-8")
+    render(ROOT / "deploy/release/nginx/default-gateway.conf.template", live_root / "default-gateway.conf",
            upstream_port, internal_port)
-    render(ROOT / "deploy/release/nginx/portal-gateway.conf.template", conf / "portal-gateway.conf",
+    render(ROOT / "deploy/release/nginx/portal-gateway.conf.template", live_root / "portal-gateway.conf",
            upstream_port, internal_port)
-    nginx_main = tmp_path / "nginx.conf"
-    nginx_main.write_text("events {} http { include /etc/nginx/conf.d/*.conf; }", encoding="utf-8")
     container = "role-gateway-" + uuid4().hex[:12]
     live.start()
     try:
         subprocess.run([
             "docker", "run", "-d", "--name", container, "--add-host", "host.docker.internal:host-gateway",
+            "--label", "com.docker.compose.project=synthetic-role-release",
+            "--label", f"org.opencontainers.image.revision={SOURCE_SHA}",
             "-p", f"127.0.0.1:{gateway_port}:{internal_port}",
-            "-v", f"{nginx_main}:/etc/nginx/nginx.conf:ro", "-v", f"{conf}:/etc/nginx/conf.d:ro",
-            "-v", f"{CERTS}:/etc/nginx/certs:ro", "-v", f"{assets}:/usr/share/nginx/portal:ro",
-            "nginx:1.27-alpine",
+            "-v", f"{ROOT / 'deploy/release/nginx/nginx.conf'}:/etc/nginx/nginx.conf:ro",
+            "-v", f"{live_root}:/etc/nginx/conf.d", "-v", f"{CERTS}:/etc/nginx/certs:ro",
+            "-v", f"{live_root}:/usr/share/nginx", "nginx:1.27-alpine",
         ], check=True, capture_output=True, text=True, timeout=60)
         deadline = time.monotonic() + 20
         while True:
@@ -194,12 +223,54 @@ def test_role_gateway_real_uvicorn_nginx_and_signed_tokens(api, tmp_path: Path) 
         assert request(gateway_port, "cp.sv.lan", "/readyz")[0] == 200
 
         status, headers, body = request(gateway_port, "portal.sv.lan", "/callback")
-        assert status == 200 and b"portal synthetic" in body
+        assert status == 200 and b"SaintVision-Invion Portal" in body
         assert "idp.sv.lan" in headers["content-security-policy"]
         assert "cp.sv.lan" not in headers["content-security-policy"]
-        _, _, auth_config = request(gateway_port, "portal.sv.lan", "/auth-config.js")
+        _, auth_headers, auth_config = request(gateway_port, "portal.sv.lan", "/auth-config.js")
         assert b"https://portal.sv.lan/callback" in auth_config
         assert b"https://cp.sv.lan/callback" not in auth_config
+        assert auth_headers["referrer-policy"] == "no-referrer"
+        _, asset_headers, _ = request(gateway_port, "portal.sv.lan", "/assets/app.js")
+        assert asset_headers["strict-transport-security"].startswith("max-age=")
+        assert asset_headers["referrer-policy"] == "no-referrer"
+
+        candidate = portal_candidate(tmp_path / "candidate", live_root)
+        with (candidate / "portal-assets/index.html").open("a", encoding="utf-8") as stream:
+            stream.write("<!-- synthetic-applied -->")
+        backup = tmp_path / "backup"
+        applied = gateway.apply(
+            candidate, live_root, backup, validate=f"docker exec {container} nginx -t",
+            postcheck=f"docker exec {container} nginx -s reload",
+            rollback=f"docker exec {container} nginx -s reload",
+            heartbeat=f"docker exec {container} nginx -t",
+        )
+        assert applied["status"] == "APPLIED"
+        assert b"synthetic-applied" in request(gateway_port, "portal.sv.lan", "/callback")[2]
+        rolled_back = gateway.rollback_portal(
+            live_root, backup, rollback=f"docker exec {container} nginx -s reload",
+            heartbeat=f"docker exec {container} nginx -t",
+        )
+        assert rolled_back["status"] == "ROLLED_BACK"
+        assert b"synthetic-applied" not in request(gateway_port, "portal.sv.lan", "/callback")[2]
+
+        image_id = subprocess.check_output(
+            ["docker", "inspect", "--format", "{{.Image}}", container], text=True,
+        ).strip()
+        with psycopg.connect(a.e.owner) as conn:
+            alembic_version = conn.execute("SELECT version_num FROM public.alembic_version").fetchone()[0]
+            control_epoch = str(conn.execute("SELECT epoch FROM inv.control_epoch WHERE singleton").fetchone()[0])
+        manifest = {
+            "schemaVersion": release.SCHEMA, "sourceSha": SOURCE_SHA, "composeProject": "synthetic-role-release",
+            "alembicVersion": alembic_version, "controlEpoch": control_epoch,
+            "services": {"nginx": {"container": container, "imageId": image_id}},
+            "configFiles": {"portal": {
+                "path": str(live_root / "portal-gateway.conf"),
+                "sha256": hashlib.sha256((live_root / "portal-gateway.conf").read_bytes()).hexdigest(),
+            }},
+        }
+        monkeypatch.setenv("INV_RELEASE_INSPECTION_DSN", a.e.owner)
+        inspection = release.inspect(manifest)
+        assert inspection["status"] == "VERIFIED"
 
         (assets / "index.html").unlink()
         assert request(gateway_port, "portal.sv.lan", "/callback")[0] == 404
@@ -211,12 +282,14 @@ def test_role_gateway_real_uvicorn_nginx_and_signed_tokens(api, tmp_path: Path) 
         assert heartbeat is not None
 
         report = {
-            "schemaVersion": "role-release-synthetic-smoke:1", "dataClass": "synthetic",
+            "schemaVersion": "role-release-synthetic-smoke:2", "dataClass": "synthetic",
             "status": "UNMEASURED", "sourceSha": os.environ.get("ROLE_RELEASE_SOURCE_SHA", "LOCAL"),
             "pc3Services": ["postgres", "minio", "control-plane", "worker"],
             "pc5Services": ["identity", "observer"], "portalLocation": "PC3_EXISTING_443_VIRTUAL_HOST",
             "signedTokenVerified": True, "anonymousRejected": True, "unknownHostRejected": True,
-            "portalFailureIsolatedFromCpAndHeartbeat": True, "operationalAcceptance": False,
+            "upstreamTlsVerified": True, "gatewayApplyLive": True, "gatewayRollbackLive": True,
+            "releaseManifestLiveVerified": True, "portalFailureIsolatedFromCpReadiness": True,
+            "databaseHeartbeatFixturePersisted": True, "operationalAcceptance": False,
         }
         output = os.environ.get("ROLE_RELEASE_SMOKE_REPORT")
         if output:

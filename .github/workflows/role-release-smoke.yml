@@ -45,12 +45,28 @@ jobs:
         run: python -m pip install -r requirements-backend.txt
       - name: Check role release and rollback units
         run: python -m pytest -q tests/test_role_release_tools.py
+      - name: Render the real PC3 Compose file without creating volumes
+        env:
+          INV_RELEASE_COMPOSE_PROJECT: synthetic-role-release
+          INV_POSTGRES_VOLUME: synthetic-existing-postgres
+          INV_MINIO_VOLUME: synthetic-existing-minio
+          INV_CONFIG_VOLUME: synthetic-existing-config
+          INV_WORKER_CONFIG_VOLUME: synthetic-existing-worker-config
+          SAINTVISION_DEV_CERT_DIR: /tmp
+          INV_WEB_AUTH_CONFIG: apps/web/public/auth-config.js
+          INV_BUSINESS_DSN: postgresql+psycopg://invowner:ci_local_only@localhost:5432/invdev
+          INV_RUNTIME_DSN: postgresql+psycopg://invowner:ci_local_only@localhost:5432/invdev
+          INV_RECOVERY_EPOCH: 00000000-0000-0000-0000-000000000001
+          POSTGRES_PASSWORD: ci_local_only
+          MINIO_ROOT_USER: ci_local_only
+          MINIO_ROOT_PASSWORD: ci_local_only
+        run: bash deploy/release/pc3-services.sh config
       - name: Apply the disposable candidate schema
         env:
           INV_MIGRATION_DSN: postgresql+psycopg://invowner:ci_local_only@localhost:5432/invdev
           INV_DATABASE_URL: postgresql+psycopg://invowner:ci_local_only@localhost:5432/invdev
         run: python -m alembic upgrade head
-      - name: Exercise PC3 gateway roles with real uvicorn Nginx and signed tokens
+      - name: Exercise real release files HTTPS apply rollback and inspection
         run: python -m pytest -q tests/integration/test_role_gateway_live.py
       - name: Verify the redacted role smoke result
         if: success()
@@ -60,7 +76,10 @@ jobs:
           assert r['dataClass'] == 'synthetic' and r['status'] == 'UNMEASURED'
           and r['sourceSha'] == os.environ['ROLE_RELEASE_SOURCE_SHA']
           and r['signedTokenVerified'] is True and r['unknownHostRejected'] is True
-          and r['portalFailureIsolatedFromCpAndHeartbeat'] is True
+          and r['upstreamTlsVerified'] is True and r['gatewayApplyLive'] is True
+          and r['gatewayRollbackLive'] is True and r['releaseManifestLiveVerified'] is True
+          and r['portalFailureIsolatedFromCpReadiness'] is True
+          and r['databaseHeartbeatFixturePersisted'] is True
           and r['operationalAcceptance'] is False"
       - name: Publish the redacted role smoke result
         if: always()

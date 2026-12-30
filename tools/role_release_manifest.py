@@ -1,14 +1,18 @@
-"""Read-only inspection of role-release container and configuration identities."""
+"""Read-only inspection of role-release containers, database identity, and configuration."""
 
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 from typing import Any
+from uuid import UUID
+
+import psycopg
 
 
 SCHEMA = "role-release-inspection:1"
@@ -29,12 +33,20 @@ def _require(condition: Any, message: str) -> None:
 def _manifest(path: Path) -> dict[str, Any]:
     value = json.loads(path.read_text(encoding="utf-8"))
     _require(isinstance(value, dict) and value.get("schemaVersion") == SCHEMA, "manifest schema differs")
-    _require(set(value) == {"schemaVersion", "sourceSha", "composeProject", "services", "configFiles"},
-             "manifest fields differ")
+    _require(set(value) == {
+        "schemaVersion", "sourceSha", "composeProject", "alembicVersion", "controlEpoch", "services", "configFiles",
+    }, "manifest fields differ")
     _require(isinstance(value.get("sourceSha"), str) and SHA.fullmatch(value["sourceSha"]),
              "sourceSha differs")
     _require(isinstance(value.get("composeProject"), str) and value["composeProject"].strip(),
              "composeProject is required")
+    _require(isinstance(value.get("alembicVersion"), str) and 0 < len(value["alembicVersion"]) <= 32,
+             "alembicVersion is required")
+    try:
+        epoch = str(UUID(value["controlEpoch"]))
+    except (ValueError, TypeError, AttributeError) as error:
+        raise InspectionError("controlEpoch must be a UUID") from error
+    _require(epoch == value["controlEpoch"], "controlEpoch must be canonical")
     _require(isinstance(value.get("services"), dict) and value["services"], "services are required")
     _require(isinstance(value.get("configFiles"), dict), "configFiles must be an object")
     for name, service in value["services"].items():
@@ -65,8 +77,27 @@ def _container(container: str) -> dict[str, Any]:
     return {
         "container": container, "observed": True, "imageId": image,
         "running": running == "true", "composeProject": project,
-        "revision": revision or None,
+        "revision": revision if revision and revision != "<no value>" else None,
     }
+
+
+def _database() -> dict[str, Any]:
+    dsn = os.environ.get("INV_RELEASE_INSPECTION_DSN")
+    if not dsn:
+        return {"observed": False, "matches": False}
+    try:
+        with psycopg.connect(dsn, connect_timeout=5) as conn:
+            conn.execute("SET TRANSACTION READ ONLY")
+            conn.execute("SET statement_timeout='5s'")
+            revisions = [row[0] for row in conn.execute("SELECT version_num FROM public.alembic_version").fetchall()]
+            epoch = conn.execute("SELECT epoch FROM inv.control_epoch WHERE singleton").fetchone()
+        return {
+            "observed": True,
+            "alembicVersion": revisions[0] if len(revisions) == 1 else None,
+            "controlEpoch": str(epoch[0]) if epoch else None,
+        }
+    except (OSError, psycopg.Error):
+        return {"observed": False, "matches": False}
 
 
 def inspect(manifest: dict[str, Any]) -> dict[str, Any]:
@@ -98,11 +129,18 @@ def inspect(manifest: dict[str, Any]) -> dict[str, Any]:
         matches = digest == expected["sha256"]
         configs[name] = {"observed": True, "sha256": digest, "matches": matches}
         all_match = all_match and matches
+    database = _database()
+    database["matches"] = (
+        database.get("observed") is True
+        and database.get("alembicVersion") == manifest["alembicVersion"]
+        and database.get("controlEpoch") == manifest["controlEpoch"]
+    )
+    all_match = all_match and database["matches"]
     return {
         "schemaVersion": "role-release-inspection-result:1",
         "status": "VERIFIED" if all_match else "DIFFERS",
         "sourceSha": manifest["sourceSha"], "composeProject": manifest["composeProject"],
-        "services": services, "configFiles": configs,
+        "services": services, "configFiles": configs, "database": database,
         "operationalAcceptance": False,
     }
 

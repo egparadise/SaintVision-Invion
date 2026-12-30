@@ -1,4 +1,4 @@
-"""Validate and apply only the portal-owned gateway files with bounded rollback."""
+"""Validate and apply or roll back only portal-owned gateway files."""
 
 from __future__ import annotations
 
@@ -76,19 +76,49 @@ def _run(command: str, *, live: Path, candidate: Path, backup: Path) -> None:
     _require(result.returncode == 0, f"validation command failed with exit {result.returncode}")
 
 
+def _copy_file(source: Path, target: Path) -> None:
+    staging = target.parent / f".{target.name}-{uuid4().hex}.tmp"
+    try:
+        shutil.copyfile(source, staging)
+        os.replace(staging, target)
+    finally:
+        if staging.exists():
+            staging.unlink()
+
+
+def _swap_assets(source: Path, target: Path) -> None:
+    if not source.exists():
+        if target.exists():
+            shutil.rmtree(target)
+        return
+    staging = target.parent / f".{ASSETS}-{uuid4().hex}.new"
+    previous = target.parent / f".{ASSETS}-{uuid4().hex}.old"
+    shutil.copytree(source, staging)
+    try:
+        if target.exists():
+            os.replace(target, previous)
+        os.replace(staging, target)
+        if previous.exists():
+            shutil.rmtree(previous)
+    except OSError:
+        if previous.exists() and not target.exists():
+            os.replace(previous, target)
+        raise
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging)
+        if previous.exists():
+            shutil.rmtree(previous)
+
+
 def _copy_managed(source: Path, target: Path) -> None:
     target.mkdir(parents=True, exist_ok=True)
     for name in MANAGED_FILES:
         if (source / name).exists():
-            shutil.copyfile(source / name, target / name)
+            _copy_file(source / name, target / name)
         elif (target / name).exists():
             (target / name).unlink()
-    if (source / ASSETS).exists():
-        if (target / ASSETS).exists():
-            shutil.rmtree(target / ASSETS)
-        shutil.copytree(source / ASSETS, target / ASSETS)
-    elif (target / ASSETS).exists():
-        shutil.rmtree(target / ASSETS)
+    _swap_assets(source / ASSETS, target / ASSETS)
 
 
 def apply(candidate: Path, live: Path, backup: Path, *, validate: str, postcheck: str,
@@ -135,31 +165,62 @@ def apply(candidate: Path, live: Path, backup: Path, *, validate: str, postcheck
     return receipt
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--candidate", type=Path, required=True)
+def rollback_portal(live: Path, backup: Path, *, rollback: str, heartbeat: str) -> dict[str, Any]:
+    _candidate(backup)
+    before_unmanaged = _unmanaged_digest(live)
+    receipt = {
+        "schemaVersion": "role-gateway-apply:1", "status": "REJECTED",
+        "managedFiles": list(MANAGED_FILES) + [ASSETS], "rollbackPreserved": True,
+    }
+    try:
+        _copy_managed(backup, live)
+        _run(rollback, live=live, candidate=backup, backup=backup)
+        _run(heartbeat, live=live, candidate=backup, backup=backup)
+        _require(_unmanaged_digest(live) == before_unmanaged, "CP or Node mTLS files changed")
+        receipt["status"] = "ROLLED_BACK"
+        receipt["configSha256"] = _tree_digest(live)
+    except (ApplyError, OSError, subprocess.SubprocessError) as error:
+        receipt["status"] = "ROLLBACK_FAILED"
+        receipt["reason"] = str(error)
+    return receipt
+
+
+def _approval_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--live", type=Path, required=True)
     parser.add_argument("--backup", type=Path, required=True)
-    parser.add_argument("--validate", required=True)
-    parser.add_argument("--postcheck", required=True)
     parser.add_argument("--rollback", required=True)
     parser.add_argument("--heartbeat", required=True)
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--approved-sha", required=True)
     parser.add_argument("--execute", action="store_true")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    subparsers = parser.add_subparsers(dest="command", required=True)
+    apply_parser = subparsers.add_parser("apply")
+    _approval_arguments(apply_parser)
+    apply_parser.add_argument("--candidate", type=Path, required=True)
+    apply_parser.add_argument("--validate", required=True)
+    apply_parser.add_argument("--postcheck", required=True)
+    rollback_parser = subparsers.add_parser("rollback")
+    _approval_arguments(rollback_parser)
     args = parser.parse_args(argv)
     try:
         _require(args.execute, "--execute is required")
         _require(SHA.fullmatch(args.source_sha) is not None and args.approved_sha == args.source_sha,
                  "approved source SHA differs")
-        result = apply(args.candidate, args.live, args.backup, validate=args.validate,
-                       postcheck=args.postcheck, rollback=args.rollback, heartbeat=args.heartbeat)
+        if args.command == "apply":
+            result = apply(args.candidate, args.live, args.backup, validate=args.validate,
+                           postcheck=args.postcheck, rollback=args.rollback, heartbeat=args.heartbeat)
+        else:
+            result = rollback_portal(args.live, args.backup, rollback=args.rollback, heartbeat=args.heartbeat)
         result["sourceSha"] = args.source_sha
         result["operationalAcceptance"] = False
     except (ApplyError, OSError, subprocess.SubprocessError) as error:
         result = {"status": "REJECTED", "reason": str(error), "operationalAcceptance": False}
     print(json.dumps(result, sort_keys=True))
-    return 0 if result["status"] == "APPLIED" else 1
+    return 0 if result["status"] in {"APPLIED", "ROLLED_BACK"} else 1
 
 
 if __name__ == "__main__":

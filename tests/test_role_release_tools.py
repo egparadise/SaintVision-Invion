@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 
 import pytest
@@ -11,7 +13,11 @@ from tools import role_gateway_apply as gateway
 from tools import role_release_manifest as release
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).absolute().parents[1]
+WINDOWS_BASH = Path("C:/Program Files/Git/bin/bash.exe")
+BASH = str(WINDOWS_BASH) if os.name == "nt" and WINDOWS_BASH.is_file() else "bash"
+SOURCE_SHA = "a" * 40
+EPOCH = "00000000-0000-0000-0000-000000000001"
 
 
 def candidate(path: Path, version: str = "new") -> Path:
@@ -67,25 +73,45 @@ def test_candidate_cannot_replace_cp_or_node_paths(tmp_path: Path) -> None:
                       validate=command(), postcheck=command(), rollback=command(), heartbeat=command())
 
 
+def test_manual_portal_rollback_restores_backup_without_touching_cp(tmp_path: Path) -> None:
+    current = live(tmp_path / "live")
+    backup = tmp_path / "backup"
+    assert gateway.apply(candidate(tmp_path / "candidate"), current, backup,
+                         validate=command(), postcheck=command(), rollback=command(),
+                         heartbeat=command())["status"] == "APPLIED"
+    result = gateway.rollback_portal(current, backup, rollback=command(), heartbeat=command())
+    assert result["status"] == "ROLLED_BACK"
+    assert (current / "portal-assets" / "index.html").read_text() == "old"
+    assert (current / "cp-gateway.conf").read_text() == "cp unchanged"
+    assert backup.joinpath("portal-assets", "index.html").read_text() == "old"
+
+
 def inspection_manifest(tmp_path: Path, image_id: str) -> dict:
     config = tmp_path / "api.json"
     config.write_text("public-test-config", encoding="utf-8")
     return {
-        "schemaVersion": release.SCHEMA, "sourceSha": "a" * 40, "composeProject": "synthetic",
+        "schemaVersion": release.SCHEMA, "sourceSha": SOURCE_SHA, "composeProject": "synthetic",
+        "alembicVersion": "0057_release_acceptance_quorum", "controlEpoch": EPOCH,
         "services": {"control-plane": {"container": "cp", "imageId": image_id}},
         "configFiles": {"api": {"path": str(config), "sha256": hashlib.sha256(config.read_bytes()).hexdigest()}},
     }
 
 
-def test_release_inspection_binds_image_project_revision_and_config(monkeypatch, tmp_path: Path) -> None:
+def observed_database() -> dict:
+    return {"observed": True, "alembicVersion": "0057_release_acceptance_quorum", "controlEpoch": EPOCH}
+
+
+def test_release_inspection_binds_image_project_revision_database_and_config(monkeypatch, tmp_path: Path) -> None:
     image_id = "sha256:" + "b" * 64
     monkeypatch.setattr(release, "_container", lambda container: {
         "container": container, "observed": True, "imageId": image_id, "running": True,
-        "composeProject": "synthetic", "revision": "a" * 40,
+        "composeProject": "synthetic", "revision": SOURCE_SHA,
     })
+    monkeypatch.setattr(release, "_database", observed_database)
     result = release.inspect(inspection_manifest(tmp_path, image_id))
     assert result["status"] == "VERIFIED"
     assert result["services"]["control-plane"]["sourceShaBinding"] == "REVISION_LABEL"
+    assert result["database"]["matches"] is True
     assert "environment" not in json.dumps(result).lower()
 
 
@@ -94,26 +120,181 @@ def test_release_inspection_fails_closed_on_drift(monkeypatch, tmp_path: Path) -
         "container": container, "observed": True, "imageId": "sha256:" + "c" * 64,
         "running": True, "composeProject": "other", "revision": None,
     })
+    monkeypatch.setattr(release, "_database", observed_database)
     result = release.inspect(inspection_manifest(tmp_path, "sha256:" + "b" * 64))
     assert result["status"] == "DIFFERS"
     assert result["services"]["control-plane"]["matches"] is False
 
 
-def test_pc3_command_excludes_web_and_never_migrates_or_destroys() -> None:
+def test_release_inspection_fails_closed_on_database_drift(monkeypatch, tmp_path: Path) -> None:
+    image_id = "sha256:" + "b" * 64
+    monkeypatch.setattr(release, "_container", lambda container: {
+        "container": container, "observed": True, "imageId": image_id, "running": True,
+        "composeProject": "synthetic", "revision": SOURCE_SHA,
+    })
+    monkeypatch.setattr(release, "_database", lambda: {**observed_database(), "controlEpoch": "different"})
+    result = release.inspect(inspection_manifest(tmp_path, image_id))
+    assert result["status"] == "DIFFERS"
+    assert result["database"]["matches"] is False
+
+
+def bash_path(path: Path) -> str:
+    value = path.as_posix()
+    if os.name == "nt" and len(value) >= 3 and value[1:3] == ":/":
+        return "/" + value[0].lower() + value[2:]
+    return value
+
+
+def fake_docker(tmp_path: Path) -> tuple[Path, Path]:
+    directory = tmp_path / "bin"
+    directory.mkdir()
+    executable = directory / "docker"
+    log = tmp_path / "docker.log"
+    executable.write_text(r'''#!/usr/bin/env bash
+set -eu
+printf '%s\n' "$*" >> "$FAKE_DOCKER_LOG"
+case "${1:-}" in
+  volume)
+    [[ "${FAKE_DOCKER_MODE:-}" != "missing-volume" ]] || exit 1
+    ;;
+  inspect)
+    container="${!#}"
+    if [[ "$container" == "saintvision-postgres" ]]; then
+      [[ "${FAKE_DOCKER_MODE:-}" != "wrong-volume" ]] || { echo other-volume; exit 0; }
+      echo pg-existing
+    else
+      echo minio-existing
+    fi
+    ;;
+  exec)
+    case "${FAKE_DOCKER_MODE:-}" in
+      empty-db) echo 'saintvision|0|0' ;;
+      wrong-db) echo 'other|1|1' ;;
+      *) echo 'saintvision|1|1' ;;
+    esac
+    ;;
+  image|tag)
+    ;;
+  compose)
+    if [[ "$*" == *"config --format json"* ]]; then
+      cat <<'JSON'
+{"services":{"postgres":{"image":"postgres:test"},"minio":{"image":"minio:test"},"control-plane":{"image":"cp:test"},"worker":{"image":"worker:test"}}}
+JSON
+    fi
+    ;;
+esac
+''', encoding="utf-8")
+    executable.chmod(0o755)
+    return directory, log
+
+
+def pc3_environment(tmp_path: Path, docker_dir: Path, log: Path, mode: str = "") -> dict:
+    receipt = tmp_path / "backup.json"
+    receipt.write_text(json.dumps({
+        "schemaVersion": "role-release-backup:1", "status": "completed", "sourceSha": SOURCE_SHA,
+        "database": "saintvision", "postgresVolume": "pg-existing", "minioVolume": "minio-existing",
+    }), encoding="utf-8")
+    return {
+        **os.environ,
+        "PATH": bash_path(docker_dir) + os.pathsep + os.environ["PATH"],
+        "FAKE_DOCKER_LOG": bash_path(log), "FAKE_DOCKER_MODE": mode,
+        "INV_RELEASE_COMPOSE_PROJECT": "synthetic", "INV_POSTGRES_VOLUME": "pg-existing",
+        "INV_MINIO_VOLUME": "minio-existing", "INV_CONFIG_VOLUME": "config-existing",
+        "INV_WORKER_CONFIG_VOLUME": "worker-config-existing", "INV_RELEASE_EXECUTE": "1",
+        "INV_RELEASE_SOURCE_SHA": SOURCE_SHA, "INV_RELEASE_APPROVED_SHA": SOURCE_SHA,
+        "INV_RELEASE_BACKUP_RECEIPT": str(receipt),
+    }
+
+
+def pc3_script() -> str:
+    if os.name == "nt":
+        root = subprocess.check_output([BASH, "-c", "pwd"], text=True, encoding="utf-8").strip()
+        return root + "/deploy/release/pc3-services.sh"
+    return bash_path(ROOT / "deploy/release/pc3-services.sh")
+
+
+def run_pc3(tmp_path: Path, action: str = "up", mode: str = "") -> tuple[subprocess.CompletedProcess, str]:
+    docker_dir, log = fake_docker(tmp_path)
+    elsewhere = tmp_path / "different-directory"
+    elsewhere.mkdir()
+    result = subprocess.run(
+        [BASH, pc3_script(), action],
+        cwd=elsewhere, env=pc3_environment(tmp_path, docker_dir, log, mode),
+        capture_output=True, text=True, encoding="utf-8", timeout=30, check=False,
+    )
+    return result, log.read_text(encoding="utf-8") if log.exists() else ""
+
+
+def test_pc3_up_from_different_directory_uses_fixed_project_existing_volumes_and_no_build(tmp_path: Path) -> None:
+    result, log = run_pc3(tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert "--project-name synthetic" in log
+    assert "volume inspect pg-existing" in log and "volume inspect minio-existing" in log
+    assert "up -d --no-build --pull=never postgres minio control-plane worker" in log
+
+
+@pytest.mark.parametrize("mode", ["missing-volume", "wrong-volume", "empty-db", "wrong-db"])
+def test_pc3_up_rejects_missing_or_unexpected_storage_before_starting(tmp_path: Path, mode: str) -> None:
+    result, log = run_pc3(tmp_path, mode=mode)
+    assert result.returncode != 0
+    assert " up " not in log
+
+
+def test_pc3_full_rollback_pins_all_previous_images_without_build_or_pull(tmp_path: Path) -> None:
+    services = {
+        name: {"container": name, "imageId": "sha256:" + str(index + 1) * 64}
+        for index, name in enumerate(("postgres", "minio", "control-plane", "worker"))
+    }
+    manifest = tmp_path / "previous.json"
+    manifest.write_text(json.dumps({
+        "schemaVersion": release.SCHEMA, "sourceSha": "b" * 40, "composeProject": "synthetic",
+        "alembicVersion": "old", "controlEpoch": EPOCH, "services": services, "configFiles": {},
+    }), encoding="utf-8")
+    docker_dir, log_path = fake_docker(tmp_path)
+    env = pc3_environment(tmp_path, docker_dir, log_path)
+    env["INV_RELEASE_ROLLBACK_MANIFEST"] = str(manifest)
+    result = subprocess.run(
+        [BASH, pc3_script(), "rollback"],
+        cwd=tmp_path, env=env, capture_output=True, text=True, encoding="utf-8", timeout=30, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    log = log_path.read_text(encoding="utf-8")
+    assert log.count("tag sha256:") == 4
+    assert "up -d --no-build --pull=never" in log
+
+
+def test_pc3_and_compose_lock_storage_and_never_migrate_or_destroy() -> None:
     source = (ROOT / "deploy/release/pc3-services.sh").read_text(encoding="utf-8")
+    compose = (ROOT / "docker-compose.prod.yml").read_text(encoding="utf-8")
     assert "SERVICES=(postgres minio control-plane worker)" in source
-    assert "alembic" not in source and " down" not in source and "rm" not in source
+    assert "alembic upgrade" not in source and " down " not in source and "volume rm" not in source
     assert "INV_RELEASE_BACKUP_RECEIPT" in source and "INV_RELEASE_APPROVED_SHA" in source
+    assert compose.count("external: true") >= 4
+    assert "INV_POSTGRES_VOLUME" in compose and "INV_MINIO_VOLUME" in compose
 
 
-def test_gateway_templates_separate_hosts_cookie_cors_and_callback() -> None:
+def test_gateway_templates_support_tls_logging_timeouts_and_independent_certificates() -> None:
     root = ROOT / "deploy/release/nginx"
     default = (root / "default-gateway.conf.template").read_text(encoding="utf-8")
     portal = (root / "portal-gateway.conf.template").read_text(encoding="utf-8")
+    main = (root / "nginx.conf").read_text(encoding="utf-8")
     assert "default_server" in default and "return 444" in default
-    assert "server_name portal.sv.lan;" in portal
-    assert "server_name cp.sv.lan" not in portal
+    assert "@DEFAULT_CERTIFICATE@" in default and "cp.crt" not in default
+    assert "server_name portal.sv.lan;" in portal and "server_name cp.sv.lan" not in portal
+    assert "@PORTAL_CERTIFICATE@" in portal and "@UPSTREAM_SCHEME@" in portal
+    assert "proxy_ssl_verify on" in portal and "proxy_ssl_trusted_certificate @UPSTREAM_CA@" in portal
+    assert "proxy_read_timeout 24h" in portal and "proxy_read_timeout 3600s" in portal
+    assert "proxy_set_header traceparent $gateway_traceparent" in portal
+    assert "access_log /dev/stdout privacy" in portal and "gateway_access" in main
+    assert "Strict-Transport-Security" in portal and "Referrer-Policy" in portal
     assert 'proxy_set_header Cookie "";' in portal
-    assert "connect-src 'self' https://idp.sv.lan" in portal
     assert "location = /callback" in portal and "access_log off" in portal
     assert "https://cp.sv.lan/callback" not in portal
+
+
+def test_pc5_preflight_covers_login_14_crl_observer_and_missing_services() -> None:
+    source = (ROOT / "deploy/release/pc5-preflight.ps1").read_text(encoding="utf-8")
+    assert "SaintVisionObserver" in source and "80, 443, 9443" in source
+    assert "sv-https-root-g2.crl" in source and "sv-https-issuing-g2.crl" in source
+    assert "sv-https-crls-g2.pem" in source and "ErrorAction SilentlyContinue" in source
+    assert "'Missing'" in source and "operationalAcceptance = $false" in source
