@@ -1,7 +1,11 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { EditorFile, GitCommitRecord, FileDiffResult, WorkspaceEditView, TerminalSessionState } from '@/contracts/types';
 import { Button } from '@/shared/ui/Button';
-import { saveWorkspaceEditView } from '@/shared/api/workspaceEditObservation';
+import {
+  fetchWorkspaceEditView,
+  mapWorkspaceFilesToInvItems,
+  saveWorkspaceEditView,
+} from '@/shared/api/workspaceEditObservation';
 import { computeSha256, computeDiff } from './diffEngine';
 import { SessionRecoveryManager, CommandLogEntry } from './sessionRecovery';
 import { DiffViewer } from './DiffViewer';
@@ -16,32 +20,16 @@ import {
 } from '@/shared/api/workspaceGit';
 import type { RemoteGitView } from '../../../../../packages/contracts-ts/src';
 
-const INITIAL_FILES: EditorFile[] = [
-  {
-    path: 'src/server.ts',
-    name: 'server.ts',
-    language: 'typescript',
-    content: `import express from 'express';\nimport { traceparentMiddleware } from './middleware';\n\nconst app = express();\nconst PORT = process.env.PORT || 8080;\n\napp.use(traceparentMiddleware);\n\napp.get('/health', (req, res) => {\n  res.json({ status: 'healthy', timestamp: new Date().toISOString() });\n});\n\napp.listen(PORT, () => {\n  console.log(\`Server listening on port \${PORT}\`);\n});\n`,
-    etag: computeSha256(`import express from 'express';\nimport { traceparentMiddleware } from './middleware';\n\nconst app = express();\nconst PORT = process.env.PORT || 8080;\n\napp.use(traceparentMiddleware);\n\napp.get('/health', (req, res) => {\n  res.json({ status: 'healthy', timestamp: new Date().toISOString() });\n});\n\napp.listen(PORT, () => {\n  console.log(\`Server listening on port \${PORT}\`);\n});\n`),
-    isDirty: false,
-  },
-  {
-    path: 'contracts/governance.yaml',
-    name: 'governance.yaml',
-    language: 'yaml',
-    content: `version: "1.0.0"\npolicy:\n  name: "Two-Person Rule"\n  maxAllowedBudgetKrw: 500000\n  requireDiffForHighRisk: true\n  blastRadiusIsolation: "workspace_isolated"\n`,
-    etag: computeSha256(`version: "1.0.0"\npolicy:\n  name: "Two-Person Rule"\n  maxAllowedBudgetKrw: 500000\n  requireDiffForHighRisk: true\n  blastRadiusIsolation: "workspace_isolated"\n`),
-    isDirty: false,
-  },
-  {
-    path: 'README.md',
-    name: 'README.md',
-    language: 'markdown',
-    content: `# SaintVision Workspace (AC-06)\n\nDual-mode Monaco Editor, Myers Diff, xterm.js PTY, and Control Plane session recovery.\n`,
-    etag: computeSha256(`# SaintVision Workspace (AC-06)\n\nDual-mode Monaco Editor, Myers Diff, xterm.js PTY, and Control Plane session recovery.\n`),
-    isDirty: false,
-  },
-];
+const EMPTY_FILE: EditorFile = {
+  path: '', name: '', language: 'plaintext', content: '', etag: '', isDirty: false,
+};
+
+function editorLanguage(path: string): EditorFile['language'] {
+  const extension = path.split('.').pop()?.toLowerCase();
+  return ({ ts: 'typescript', tsx: 'typescript', js: 'javascript', jsx: 'javascript', json: 'json',
+    md: 'markdown', yaml: 'yaml', yml: 'yaml', py: 'python' } as Record<string, EditorFile['language']>)[extension || '']
+    || 'plaintext';
+}
 
 export type WorkspaceTerminalStatus = TerminalSessionState['status'];
 
@@ -115,23 +103,15 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
   currentSha256 = '',
   onSaveSuccess,
 }) => {
-  const [files, setFiles] = useState<EditorFile[]>(INITIAL_FILES);
-  const [activeFilePath, setActiveFilePath] = useState<string>('src/server.ts');
-  const [baseContents, setBaseContents] = useState<Record<string, string>>(() => {
-    const map: Record<string, string> = {};
-    INITIAL_FILES.forEach((f) => {
-      map[f.path] = f.content;
-    });
-    return map;
-  });
+  const [files, setFiles] = useState<EditorFile[]>([]);
+  const [activeFilePath, setActiveFilePath] = useState('');
+  const [baseContents, setBaseContents] = useState<Record<string, string>>({});
 
   // Editor states
   const [viewMode, setViewMode] = useState<'editor' | 'diff' | 'frozen'>('editor');
   const [showConflictModal, setShowConflictModal] = useState(false);
-  const [conflictDiff, setConflictDiff] = useState<FileDiffResult | null>(null);
-  const [simulateConflictOnSave, setSimulateConflictOnSave] = useState(false);
+  const [conflictDiff] = useState<FileDiffResult | null>(null);
 
-  // ADR-044 Frozen Input Snapshot state
   const [frozenSnapshot] = useState<{
     boundRunVersion: number;
     attempt: number;
@@ -139,30 +119,16 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
     inputHash: string;
     files: Record<string, string>;
   }>({
-    boundRunVersion: 2,
-    attempt: 1,
-    maxAttempts: 3,
-    inputHash: 'sha256:72f9a95f9eb3460f0c51f1d8c2f0fbc58369e1ceb1e73a5ba45d769887b7570f',
-    files: {
-      'src/server.ts': INITIAL_FILES[0].content,
-      'contracts/governance.yaml': INITIAL_FILES[1].content,
-      'README.md': INITIAL_FILES[2].content,
-    },
+    boundRunVersion: 0,
+    attempt: 0,
+    maxAttempts: 0,
+    inputHash: '',
+    files: {},
   });
 
   // Git states
   const [showCommitModal, setShowCommitModal] = useState(false);
-  const [commits, setCommits] = useState<GitCommitRecord[]>([
-    {
-      commitId: '3a8d9f1e4b6c2a0e8d7f5a1b3c4d5e6f7a8b9c0d',
-      parentCommitId: null,
-      author: 'Codex System <codex@saintvision.internal>',
-      message: 'chore(init): initial workspace scaffold',
-      timestamp: new Date(Date.now() - 3600000).toISOString(),
-      stagedFiles: ['src/server.ts', 'contracts/governance.yaml', 'README.md'],
-      treeHash: 'e9b2c1d3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9',
-    },
-  ]);
+  const [commits, setCommits] = useState<GitCommitRecord[]>([]);
   const [gitOperation, setGitOperation] = useState<RemoteGitView | null>(null);
   const [gitNotice, setGitNotice] = useState<string | null>(null);
   const [gitError, setGitError] = useState<string | null>(null);
@@ -182,7 +148,7 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
     duplicateExecutions: number;
   } | null>(null);
 
-  const activeFile = files.find((f) => f.path === activeFilePath) || files[0];
+  const activeFile = files.find((f) => f.path === activeFilePath) || files[0] || EMPTY_FILE;
   const terminalBottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -194,6 +160,49 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
   const [isSaving, setIsSaving] = useState(false);
   const [revision, setRevision] = useState<number>(currentRevision);
   const [serverSha256, setServerSha256] = useState<string>(currentSha256);
+  const [fileLoadError, setFileLoadError] = useState<string | null>(null);
+  const [isLoadingFiles, setIsLoadingFiles] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    setFiles([]);
+    setActiveFilePath('');
+    setBaseContents({});
+    setFileLoadError(null);
+    setCommits([]);
+    if (!projectId || !runId || !checkoutId) {
+      setIsLoadingFiles(false);
+      return () => { active = false; };
+    }
+    setIsLoadingFiles(true);
+    fetchWorkspaceEditView(projectId, runId, checkoutId).then((view) => {
+      if (!active) return;
+      const items = mapWorkspaceFilesToInvItems(view);
+      const decodeFailure = items.find((item) => item.decodeError);
+      if (decodeFailure) throw new Error(decodeFailure.decodeError || '파일을 텍스트로 읽지 못했습니다.');
+      if (items.some((item) => typeof item.content !== 'string')) {
+        throw new Error('텍스트로 확인되지 않은 파일은 편집기에 표시하지 않습니다.');
+      }
+      const loaded = items.map((item) => ({
+        path: item.relativePath,
+        name: item.name,
+        language: editorLanguage(item.relativePath),
+        content: typeof item.content === 'string' ? item.content : '',
+        etag: item.contentHash,
+        isDirty: false,
+      }));
+      setFiles(loaded);
+      setActiveFilePath(loaded[0]?.path || '');
+      setBaseContents(Object.fromEntries(loaded.map((file) => [file.path, file.content])));
+      setRevision(view.revision);
+      setServerSha256(view.sha256);
+    }).catch((error) => {
+      if (active) setFileLoadError(error?.message || '실제 작업공간 파일을 불러오지 못했습니다.');
+    }).finally(() => {
+      if (active) setIsLoadingFiles(false);
+    });
+    return () => { active = false; };
+  }, [projectId, runId, checkoutId]);
 
   // Handle File Content Change
   const handleContentChange = (newContent: string) => {
@@ -210,19 +219,11 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
 
   // Handle File Save with ETag / Concurrency check & Backend wiring
   const handleSaveFile = async () => {
+    if (!activeFile.path) return;
     setSaveError(null);
     setSaveNotice(null);
     const baseContent = baseContents[activeFile.path];
     const currentContent = activeFile.content;
-
-    if (simulateConflictOnSave) {
-      // Simulate remote modification by another agent (triggering 412 Precondition Failed)
-      const remoteModifiedContent = baseContent + '\n// [Remote Conflict]: Modified by Codex background task\n';
-      const conflict = computeDiff(activeFile.path, remoteModifiedContent, currentContent);
-      setConflictDiff(conflict);
-      setShowConflictModal(true);
-      return;
-    }
 
     // 1. If real backend scope (projectId, runId, checkoutId) is provided, wire to kernel API
     if (projectId && runId && checkoutId) {
@@ -293,7 +294,6 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
       )
     );
     setShowConflictModal(false);
-    setSimulateConflictOnSave(false);
   };
 
   const handleAcceptRemote = () => {
@@ -309,7 +309,6 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
       )
     );
     setShowConflictModal(false);
-    setSimulateConflictOnSave(false);
   };
 
   const handleMerge = () => {
@@ -325,7 +324,6 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
       )
     );
     setShowConflictModal(false);
-    setSimulateConflictOnSave(false);
   };
 
   // Terminal Execution
@@ -350,13 +348,6 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
     setTerminalCols(res.cols);
     setTerminalRows(res.rows);
     setSessionState(sessionManager.getState());
-  };
-
-  // Simulate CP Restart & Resume
-  const handleSimulateRestart = () => {
-    sessionManager.simulateCpRestart();
-    setSessionState(sessionManager.getState());
-    setResumeReport(null);
   };
 
   const handleResumeSession = () => {
@@ -545,20 +536,11 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-          <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: 'var(--color-text-muted)', cursor: 'pointer' }}>
-            <input
-              type="checkbox"
-              checked={simulateConflictOnSave}
-              onChange={(e) => setSimulateConflictOnSave(e.target.checked)}
-            />
-            Simulate 412 Conflict on Save
-          </label>
-
           <Button
             size="sm"
             variant="secondary"
             onClick={handleSaveFile}
-            disabled={(!activeFile.isDirty && !simulateConflictOnSave) || isSaving}
+            disabled={!activeFile.path || !activeFile.isDirty || isSaving}
             title={
               projectId && runId && checkoutId
                 ? '커널 체크아웃 파일 저장 API(POST /v1/projects/.../files)로 전송합니다'
@@ -573,7 +555,7 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
               : 'Save File (Local Sandbox)'}
           </Button>
 
-          <Button size="sm" variant="primary" onClick={() => setShowCommitModal(true)}>
+          <Button size="sm" variant="primary" disabled={!activeFile.path} onClick={() => setShowCommitModal(true)}>
             Git Commit ({files.filter((f) => f.isDirty).length})
           </Button>
         </div>
@@ -595,6 +577,15 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
             EXPLORER
           </div>
           <div style={{ flex: 1, overflowY: 'auto', padding: '6px' }}>
+            {isLoadingFiles && <p role="status">실제 작업공간 파일을 불러오는 중입니다.</p>}
+            {fileLoadError && <p role="alert" data-testid="editor-file-load-error">{fileLoadError}</p>}
+            {!isLoadingFiles && !fileLoadError && files.length === 0 && (
+              <p role="status" data-testid="editor-no-files">
+                {projectId && runId && checkoutId
+                  ? '서버 체크아웃에 파일이 없습니다.'
+                  : '실제 Run과 checkout을 연결해야 작업공간 파일을 표시합니다. 예시 파일은 제공하지 않습니다.'}
+              </p>
+            )}
             {files.map((file) => (
               <div
                 key={file.path}
@@ -882,11 +873,6 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
                 <Button size="sm" variant="secondary" onClick={() => handleResize(10, 2)}>
                   Resize PTY (+10x+2)
                 </Button>
-                {sessionState.status === 'connected' && (
-                  <Button size="sm" variant="secondary" onClick={handleSimulateRestart}>
-                    Simulate CP Restart
-                  </Button>
-                )}
                 {sessionState.status === 'disconnected' && (
                   <Button size="sm" variant="primary" onClick={handleResumeSession}>
                     Resume Session (AC-06)

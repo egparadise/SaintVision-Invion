@@ -10435,11 +10435,11 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
 
     const monacoStats = analyzeFile('features/editor/MonacoWorkspaceEditor.tsx');
     expect(monacoStats.violations, `MonacoWorkspaceEditor violations:\n${monacoStats.violations.join('\n')}`).toEqual([]);
-    expect(monacoStats.totalStyleAttrs, 'Total style attributes in MonacoWorkspaceEditor must be exactly 69').toBe(69);
+    expect(monacoStats.totalStyleAttrs, 'Total style attributes in MonacoWorkspaceEditor must be exactly 68').toBe(68);
     expect(monacoStats.checkedObjects, 'Explicit style objects in MonacoWorkspaceEditor must be exactly 15').toBe(15);
-    expect(monacoStats.checkedPairs, 'Evaluated pairs in MonacoWorkspaceEditor must be exactly 42').toBe(42);
-    expect(monacoStats.unboundColorObjects, 'Unbound color objects in MonacoWorkspaceEditor must be exactly 26').toBe(26);
-    expect(monacoStats.coveredColorObjects, 'Total covered color objects in MonacoWorkspaceEditor must be exactly 41').toBe(41);
+    expect(monacoStats.checkedPairs, 'Evaluated pairs in MonacoWorkspaceEditor must be exactly 41').toBe(41);
+    expect(monacoStats.unboundColorObjects, 'Unbound color objects in MonacoWorkspaceEditor must be exactly 25').toBe(25);
+    expect(monacoStats.coveredColorObjects, 'Total covered color objects in MonacoWorkspaceEditor must be exactly 40').toBe(40);
     expect(monacoStats.checkedBorderObjects, 'Border objects in MonacoWorkspaceEditor must be exactly 21').toBe(21);
     expect(monacoStats.checkedBorderPairs, 'Border pairs in MonacoWorkspaceEditor must be exactly 22').toBe(22);
 

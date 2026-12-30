@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { RunResultView } from '../src/contracts/types';
 import {
   evaluateLongRunReconnect,
+  isLongRunObservationComplete,
   longRunRemainingSeconds,
   longRunStopNotice,
   parseLongRunTimeout,
@@ -28,6 +29,21 @@ describe('long run server-time observation', () => {
     expect(longRunRemainingSeconds({ ...result().longRun!, observedAt: 'invalid' })).toBeNull();
   });
 
+  it('keeps polling after the Node stops until the result reaches a terminal state', () => {
+    const verifying = result({
+      state: 'verifying',
+      longRun: { ...result().longRun!, connectionState: 'ended', stopCause: 'exited' },
+    });
+    expect(isLongRunObservationComplete(verifying)).toBe(false);
+    expect(longRunStopNotice(verifying)?.text).toBe('장비는 멈췄고 결과를 확인하는 중입니다.');
+    expect(isLongRunObservationComplete({ ...verifying, state: 'succeeded' })).toBe(true);
+    expect(isLongRunObservationComplete({ ...verifying, state: 'failed' })).toBe(true);
+    expect(isLongRunObservationComplete({ ...verifying, state: 'cancelled' })).toBe(true);
+    expect(isLongRunObservationComplete(result({
+      state: 'succeeded', longRun: { ...result().longRun!, connectionState: 'connected' },
+    }))).toBe(false);
+  });
+
   it.each([
     ['renewal_expired', '통신이 끊겨'],
     ['total_limit', '전체 실행 시간'],
@@ -35,6 +51,7 @@ describe('long run server-time observation', () => {
     ['peer_revoked', '장비 인증이 취소'],
   ])('distinguishes stop cause %s', (stopCause, text) => {
     expect(longRunStopNotice(result({
+      state: stopCause === 'cancelled' ? 'cancelled' : 'failed',
       longRun: { ...result().longRun!, connectionState: 'ended', stopCause },
     }))?.text).toContain(text);
   });
@@ -103,18 +120,23 @@ describe('user to CP reconnect observation', () => {
     }), 1000, 5000).text).toContain('새 작업은 만들지 않았습니다');
   });
 
-  it('reports an already ended execution without creating another', () => {
+  it('keeps termination wording in the dedicated stop notice', () => {
     const ended = result({
       state: 'cancelled', longRun: { ...result().longRun!, connectionState: 'ended', stopCause: 'cancelled' },
     });
     const notice = evaluateLongRunReconnect(result(), ended, 1000, 5000);
-    expect(notice.text).toContain('사용자가 작업을 취소했습니다');
-    expect(notice.text).toContain('새 작업은 만들지 않았습니다');
+    expect(notice.text).toContain('같은 작업에 다시 연결했습니다 (4초)');
+    expect(notice.text).not.toContain('사용자가 작업을 취소했습니다');
+    expect(notice.text).not.toContain('새 작업은 만들지 않았습니다');
+    expect(longRunStopNotice(ended)?.text).toContain('사용자가 작업을 취소했습니다');
   });
 
-  it('does not mistake CP to Node loss for a user reconnect success', () => {
+  it('does not turn CP to Node loss into a reconnect failure notice', () => {
     const lost = result({ longRun: { ...result().longRun!, connectionState: 'lost' } });
-    expect(evaluateLongRunReconnect(result(), lost, 1000, 5000).kind).toBe('error');
+    const notice = evaluateLongRunReconnect(result(), lost, 1000, 5000);
+    expect(notice.kind).toBe('info');
+    expect(notice.text).toContain('같은 작업에 다시 연결했습니다 (4초)');
+    expect(longRunStopNotice(lost)).toBeNull();
   });
 });
 
