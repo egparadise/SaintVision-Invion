@@ -11,7 +11,8 @@ import { fetchRunAttempts } from '@/shared/api/runAttemptObservation';
 import { prepareModelRetry, formatModelRetryProblem } from '@/shared/api/modelRetry';
 import { SealRecordPanel } from './SealRecordPanel';
 import { LongRunStatusPanel } from './LongRunStatusPanel';
-import { evaluateLongRunReconnect, isLongRunObservationComplete, LongRunNotice } from './longRunObservation';
+import { TimeLimitNotice } from './TimeLimitNotice';
+import { endedByTimeLimit, evaluateLongRunReconnect, isLongRunObservationComplete, LongRunNotice } from './longRunObservation';
 import {
   createWorkspaceResumeOperation,
   submitWorkspaceResume,
@@ -825,6 +826,9 @@ export const RunDetail: React.FC<RunDetailProps> = ({
       </div>
 
       {runResultError && <p role="alert" data-testid="run-result-error">{runResultError}</p>}
+      {runResult && !runResult.longRun && endedByTimeLimit(runResult) && (
+        <TimeLimitNotice testId="run-time-limit-notice" />
+      )}
       {runResult?.longRun && (
         <LongRunStatusPanel result={runResult} reconnectNotice={reconnectNotice} cancellationRequested={cancelRequested} />
       )}
@@ -1981,7 +1985,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
                               <span style={{ color: 'var(--color-text-muted)' }}>-</span>
                             )}
                           </td>
-                          <td style={{ padding: '8px' }}>{att.reason ?? '-'}</td>
+                          <td style={{ padding: '8px' }}>{att.reason === 'timeout' && runResult && !runResult.longRun ? '시간 제한 (timeout)' : att.reason ?? '-'}</td>
                           <td style={{ padding: '8px', fontFamily: 'monospace', fontSize: '0.75rem' }}>{att.commandId ?? '-'}</td>
                           <td style={{ padding: '8px', fontFamily: 'monospace', fontSize: '0.75rem' }}>{att.stopReceiptId ?? '-'}</td>
                         </tr>

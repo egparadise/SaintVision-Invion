@@ -1,4 +1,5 @@
 """Actual Chromium against the real long-run PostgreSQL session and HTTP result views."""
+from dataclasses import replace
 import os
 import socket
 from uuid import uuid4
@@ -8,8 +9,14 @@ import pytest
 from test_approval_browser import browser_page
 from test_approvals import approval, challenge, decide, dispatch, request  # noqa: F401
 from test_configured_server import running_server
+from test_failure_evidence_real_pg import failed_receipt, started
 from test_long_runs_real_pg import long, own, poll, running, second_run  # noqa: F401
 from inv.containment import ContainmentReconciler
+from inv.leases import Allocation
+from inv.node_execution import NodeReceiptStore
+from inv.output_ingestion import OutputIngestion
+from inv.sandbox import SandboxProfile
+from inv.tooling import ToolGateway
 from test_tool_admission import gateway  # noqa: F401
 from jwt_support import jwt_fixture
 
@@ -78,6 +85,42 @@ def test_actual_browser_long_run_status_gate_timeout_and_reconnect(long, tmp_pat
         expect(page.get_by_test_id('long-run-status-panel')).to_be_visible()
         expect(page.get_by_test_id('long-run-stop-notice')).to_have_count(0)
         expect(page.get_by_test_id('long-run-connection')).to_have_text('제어 서버와 장비 연결됨')
+
+        b.fake.stop(b.command['commandId'], 'total_limit', reason='timeout', code=124)
+        assert poll(b) == 'stopped'
+        expect(page.get_by_test_id('long-run-stop-notice')).to_contain_text('실패 이유: 시간 제한')
+
+        # A server without long runs: the maximum is announced before the start and named at the end.
+        c = second_run(a, 3)
+        c.leases = a.e.leases.reserve(
+            a.e.tenant, a.e.project, c.run['runId'], [Allocation(a.e.resource, 1), Allocation(a.memory, 1)],
+            key='leases-3', ttl_seconds=60)
+        short = SandboxProfile(a.profile.version, a.profile.image_digests, a.profile.executables)
+        c.profile = replace(a.profile, renewable=False, max_timeout_seconds=short.max_timeout_seconds)
+        c.gateway = ToolGateway(a.e.db, c.profile)
+        started(c)
+        page.evaluate('(input) => window.mountLongRunTest(input)', {
+            'token': identity.token(), 'projectId': c.e.project, 'runId': c.run['runId'],
+            'maxTimeoutSeconds': 15, 'renewable': False,
+        })
+        expect(page.get_by_test_id('run-time-limit')).to_contain_text('최대 실행 시간은 15초')
+        expect(page.get_by_test_id('run-time-limit')).to_contain_text('긴 작업을 할 수 없는 설정')
+        timeout.fill('16')
+        expect(page.get_by_test_id('long-run-timeout-error')).to_contain_text('최대 15초까지만')
+        timeout.fill('15')
+        expect(page.get_by_test_id('long-run-timeout-error')).to_have_count(0)
+        expect(page.get_by_test_id('run-time-limit-notice')).to_have_count(0)
+        NodeReceiptStore(a.e.db).record(a.node, failed_receipt(c, reason='timeout', exitCode=137))
+        assert OutputIngestion(a.e.db, None).once(a.e.tenant) == 'failed'
+        expect(page.get_by_test_id('run-time-limit-notice')).to_contain_text('실패 이유: 시간 제한')
+        expect(page.get_by_test_id('long-run-status-panel')).to_have_count(0)
+
+        d = second_run(a, 4)
+        running(d)
+        page.evaluate('(input) => window.mountLongRunTest(input)', {
+            'token': identity.token(), 'projectId': d.e.project, 'runId': d.run['runId'], 'maxTimeoutSeconds': 90,
+        })
+        expect(page.get_by_test_id('long-run-status-panel')).to_be_visible()
 
         own(a, """UPDATE inv.project_grants SET enabled=false
             WHERE tenant_id=%s AND project_id=%s AND subject_id=%s""", (a.e.tenant, a.e.project, subject))

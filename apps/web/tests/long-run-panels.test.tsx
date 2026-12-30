@@ -67,6 +67,43 @@ describe('long run accessible panels', () => {
     expect(container.textContent).not.toContain('서버 기본값');
   });
 
+  it('tells before the start that long runs are not possible, and refuses a longer time at once', () => {
+    const show = (value: string) => act(() => {
+      root.render(<LongRunTimeoutField id="timeout" value={value} onChange={() => undefined}
+        limits={{ maxTimeoutSeconds: 15, renewable: false }} />);
+    });
+    show('');
+    expect(container.querySelector('[data-testid="run-time-limit"]')?.textContent).toContain('최대 실행 시간은 15초');
+    expect(container.querySelector('[data-testid="run-time-limit"]')?.textContent).toContain('긴 작업을 할 수 없는 설정');
+    expect(container.querySelector('[data-testid="long-run-timeout-error"]')).toBeNull();
+    show('15');
+    expect(container.querySelector('[data-testid="long-run-timeout-error"]')).toBeNull();
+    show('16');
+    const error = container.querySelector('[data-testid="long-run-timeout-error"]')!;
+    expect(error.textContent).toContain('최대 15초까지만');
+    expect(container.querySelector('input')!.getAttribute('aria-invalid')).toBe('true');
+    expect(container.querySelector('input')!.getAttribute('aria-describedby')).toContain(error.id);
+  });
+
+  it.each([['timeout', true], ['exited', false]])('names the time limit for a short run stopped by %s', async (reason, shown) => {
+    vi.spyOn(client, 'apiClient').mockImplementation(async (url: string) => (url.endsWith('/result') ? {
+      ...result, longRun: undefined, evidence: { result: 'failed', action: 'execute' },
+      stopReceipt: { receiptId: 'r', processStarted: true, exitCode: 137, reason, finishedAt: '2026-01-01T00:00:15Z' },
+    } : { shards: [] }) as any);
+    await act(async () => {
+      root.render(<RunDetail run={{ id: 'run', projectId: 'project', state: 'failed', attempt: 1, version: 1 }} onBack={() => undefined} />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(Boolean(container.querySelector('[data-testid="run-time-limit-notice"]'))).toBe(shown);
+    await act(async () => {
+      root.render(<EvidenceViewer runId="run" projectId="project" onBack={() => undefined} />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.querySelector('[data-testid="evidence-run-failed-notice"]')!.textContent?.includes('시간 제한')).toBe(shown);
+  });
+
   it('shows actual gate counts and closed state', async () => {
     vi.spyOn(client, 'apiClient').mockResolvedValue({
       closed: true, version: 2, confirmed: 3, active: 3, lostContact: 1,

@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Button } from '@/shared/ui/Button';
 import { apiClient } from '@/shared/api/client';
 import type { RunResultView } from '@/contracts/types';
-import { longRunStopNotice, LongRunNotice } from '../runs/longRunObservation';
+import { endedByTimeLimit, longRunStopNotice, LongRunNotice } from '../runs/longRunObservation';
 
 export interface EvidenceViewerProps {
   runId: string;
@@ -185,7 +185,9 @@ const BEFORE_EXECUTION_REASONS: Record<string, string> = {
 
 export function describeRunFailureNotice(res: {
   evidence?: { result?: string | null; action?: string | null } | null;
-  stopReceipt?: { processStarted?: boolean; exitCode?: number } | null;
+  state?: string | null;
+  longRun?: { connectionState?: string; stopCause?: string | null } | null;
+  stopReceipt?: { processStarted?: boolean; exitCode?: number; reason?: string } | null;
 }): RunFailureNoticeCopy {
   const action = res.evidence?.action || '';
   if (action.startsWith('before-execution.')) {
@@ -219,6 +221,14 @@ export function describeRunFailureNotice(res: {
     };
   }
   if (evidenceResult === 'failed') {
+    if (endedByTimeLimit(res)) {
+      return {
+        headline: '작업 실행 실패 · 시간 제한 (RUN_FAILED):',
+        summary: '허용된 실행 시간이 끝나 장비가 작업을 멈췄습니다. 봉인된 출력 산출물은 없습니다.',
+        detailPrefix: '시간 제한으로 멈춘 기록이며',
+        fallbackDetail: '허용된 실행 시간이 끝나 작업이 멈췄습니다. 작업을 더 짧게 나누거나 운영자에게 실행 시간을 문의하십시오.',
+      };
+    }
     const started = res.stopReceipt?.processStarted === true;
     const exitCode = res.stopReceipt?.exitCode;
     if (started && exitCode === 0) {
