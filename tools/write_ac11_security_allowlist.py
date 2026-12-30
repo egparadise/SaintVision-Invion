@@ -29,7 +29,7 @@ DEFAULT_SOURCE = (
 DEFAULT_POLICY = ROOT / "tools/definer-policy.json"
 DEFAULT_BASELINE = ROOT / "tools/rls-boundary-baseline.json"
 DEFAULT_OUTPUT = (
-    ROOT / "docs/vault/30_Development/Evidence/s11-security-allowlist-v0.json"
+    ROOT / "docs/vault/30_Development/Evidence/s11-security-allowlist-v1.json"
 )
 
 

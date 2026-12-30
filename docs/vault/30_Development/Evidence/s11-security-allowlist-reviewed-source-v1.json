@@ -1,6 +1,6 @@
 {
   "schemaVersion": "1.0.0",
-  "verifiedAt": "2026-10-03T17:46:10+09:00",
+  "verifiedAt": "2026-12-30T09:15:57+09:00",
   "definerReview": {
     "policyRevision": "0067_audit_reader_revoke",
     "reviewDocument": "docs/vault/30_Development/S11_AC11_SEC_DEF_001_allowlist_보안검토_Codex.md",
@@ -29,7 +29,7 @@
     },
     "workflow": {
       "path": ".github/workflows/desktop-browser.yml",
-      "blob": "bb5708a803e6e8ceed2252a34fd895ace61fd0fe"
+      "blob": "e4735bc6f9d36c4e3b1985a543d9c5761e13c550"
     },
     "nodeDependencyResolver": {
       "path": "tools/node_dependent_tests.py",
