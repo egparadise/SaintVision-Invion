@@ -26,8 +26,17 @@ def mc(*args):
     user = quote(os.environ["MINIO_ROOT_USER"], safe="")
     password = quote(os.environ["MINIO_ROOT_PASSWORD"], safe="")
     alias = f"{endpoint.scheme}://{user}:{password}@{endpoint.netloc}"
+    trust = []
+    if endpoint.hostname == "storage.sv.internal":
+        require(endpoint.netloc == "storage.sv.internal:9444" and endpoint.scheme == "https")
+        ca = Path(os.environ["INV_UPLOAD_CA"])
+        require(ca.is_absolute() and ca.is_file() and not ca.is_symlink() and "," not in str(ca))
+        require(ca.stat().st_uid == 0 and not ca.stat().st_mode & 0o022)
+        trust = ["--add-host", "storage.sv.internal:127.0.0.1",
+                 "--mount", f"type=bind,src={ca},dst=/root/.mc/certs/CAs/storage.crt,readonly",
+                 "--env", "SSL_CERT_FILE=/root/.mc/certs/CAs/storage.crt"]
     p = subprocess.run(
-        ["docker", "run", "--rm", "-i", "--network", "host", "--entrypoint", "/bin/sh",
+        ["docker", "run", "--rm", "-i", "--network", "host", *trust, "--entrypoint", "/bin/sh",
          IMAGE, "-ec", 'read -r MC_HOST_local; export MC_HOST_local; exec mc --json "$@"',
          "sh", *args], input=alias + "\n", capture_output=True, text=True, timeout=10, check=True)
     rows = [json.loads(line) for line in p.stdout.splitlines()]
