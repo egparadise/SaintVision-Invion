@@ -33,7 +33,7 @@ from test_snapshots import published, storage  # noqa: F401
 from test_tool_admission import claim, gateway  # noqa: F401
 
 pytestmark = pytest.mark.postgres
-SOURCE = "7329900c1bc23e7f597a6e0dcb83dde66612c387"
+SOURCE = os.environ.get("FIVE_NODE_PRODUCT_SHA", "7329900c1bc23e7f597a6e0dcb83dde66612c387")
 
 
 class LiveServer:
@@ -275,6 +275,9 @@ def test_one_synthetic_run_reaches_gateway_cancel_evidence_trace_and_collector_i
         assert result["measurement"]["loadTest"]["fiveNodeLoadTest"] is False
         report = {"schemaVersion": "five-node-github-synthetic-smoke:1", "dataClass": "synthetic",
                   "status": "UNMEASURED", "fiveNodeLoadTest": False, "runCount": 1,
+                  "productSha": SOURCE,
+                  "collectorSha": os.environ.get("FIVE_NODE_COLLECTOR_SHA", SOURCE),
+                  "connectorSha": os.environ.get("FIVE_NODE_CONNECTOR_SHA", SOURCE),
                   "createReplayCount": 1, "cancelAuditCount": 1, "restartCount": 1,
                   "evidenceLinked": True, "traceLinked": True, "collectorInput": True,
                   "httpStats": client.stats}

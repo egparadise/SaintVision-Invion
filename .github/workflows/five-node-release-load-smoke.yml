@@ -31,22 +31,15 @@ jobs:
       INV_TEST_DATABASE_URL: postgresql+psycopg://invowner:ci_local_only@localhost:5432/invdev
       INV_TEST_ADMIN_DSN: postgresql://invowner:ci_local_only@localhost:5432/invdev
       FIVE_NODE_SMOKE_REPORT: /tmp/five-node-smoke.json
+      FIVE_NODE_PRODUCT_SHA: ${{ github.sha }}
+      FIVE_NODE_COLLECTOR_SHA: ${{ github.sha }}
+      FIVE_NODE_CONNECTOR_SHA: ${{ github.sha }}
     steps:
-      - name: Check out the reviewed synthetic product
-        uses: actions/checkout@v4
-        with:
-          ref: 7329900c1bc23e7f597a6e0dcb83dde66612c387
-          path: product
-      - name: Check out this connector
+      - name: Check out the complete candidate
         uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-          path: connector
-      - name: Check out the reviewed collector
-        uses: actions/checkout@v4
-        with:
-          ref: a0e7dd6b66b381111433f47c451a80fbb63052fd
-          path: collector
+          path: product
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -54,20 +47,17 @@ jobs:
           cache-dependency-path: product/requirements-backend.txt
       - name: Install synthetic test dependencies
         run: python -m pip install -r product/requirements-backend.txt
-      - name: Run connector tests without live connections
-        working-directory: connector
-        run: python -m pytest -q tests/test_five_node_http_adapter.py tests/test_run_five_node_release_load.py
-      - name: Apply the disposable product schema
+      - name: Run candidate connector and collector tests without live connections
+        working-directory: product
+        run: >-
+          python -m pytest -q tests/test_five_node_http_adapter.py
+          tests/test_run_five_node_release_load.py tests/test_collect_release_slo_denominators.py
+      - name: Apply the disposable candidate schema
         working-directory: product
         env:
           INV_MIGRATION_DSN: postgresql+psycopg://invowner:ci_local_only@localhost:5432/invdev
           INV_DATABASE_URL: postgresql+psycopg://invowner:ci_local_only@localhost:5432/invdev
         run: python -m alembic upgrade head
-      - name: Stage only the connector files under test
-        run: |
-          cp connector/tools/five_node_http_adapter.py product/tools/five_node_http_adapter.py
-          cp collector/tools/collect_release_slo_denominators.py product/tools/collect_release_slo_denominators.py
-          cp connector/tests/integration/test_five_node_http_adapter_live.py product/tests/integration/test_five_node_http_adapter_live.py
       - name: Exercise one synthetic run through uvicorn and PostgreSQL
         working-directory: product
         run: python -m pytest -q tests/integration/test_five_node_http_adapter_live.py
@@ -77,7 +67,10 @@ jobs:
           python -c "import json, os, pathlib; p = pathlib.Path(os.environ['FIVE_NODE_SMOKE_REPORT']);
           assert p.is_file() and p.stat().st_size > 0, 'synthetic report is missing or empty';
           r = json.loads(p.read_text()); assert r['dataClass'] == 'synthetic'
-          and r['status'] == 'UNMEASURED' and r['fiveNodeLoadTest'] is False"
+          and r['status'] == 'UNMEASURED' and r['fiveNodeLoadTest'] is False
+          and r['productSha'] == os.environ['FIVE_NODE_PRODUCT_SHA']
+          and r['collectorSha'] == os.environ['FIVE_NODE_COLLECTOR_SHA']
+          and r['connectorSha'] == os.environ['FIVE_NODE_CONNECTOR_SHA']"
       - name: Publish the redacted synthetic result
         if: always()
         uses: actions/upload-artifact@v4
