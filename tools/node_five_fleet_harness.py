@@ -497,11 +497,29 @@ class Harness:
         groups = {}
         for slot in SLOTS:
             container = self.containers[slot]
+            requested = self.socket_gids.get(slot, Path("/var/run/docker.sock").stat().st_gid)
+            require(self.docker("inspect", "-f", "{{.Config.User}}", container) == "1000:1000",
+                    f"container user differs: {slot}")
+            configured_groups = {
+                int(value) for value in (json.loads(self.docker("inspect", "-f", "{{json .HostConfig.GroupAdd}}", container)) or [])
+            }
+            require(requested in configured_groups, f"requested Docker socket group missing: {slot}")
+            mounts = {
+                row["Destination"]: row
+                for row in json.loads(self.docker("inspect", "-f", "{{json .Mounts}}", container))
+            }
+            require(mounts["/config"]["RW"] is False and mounts["/state"]["RW"] is True
+                    and mounts["/var/run/docker.sock"]["RW"] is True, f"container mount policy differs: {slot}")
+            running = self.docker("inspect", "-f", "{{.State.Running}}", container) == "true"
+            if not running:
+                require(slot not in INITIAL_ACTIVE, f"initial active node is stopped: {slot}")
+                standby_nodes.append(slot)
+                groups[slot] = requested
+                continue
             require(self.docker("exec", container, "id", "-u") == "1000", f"container UID differs: {slot}")
             require(self.docker("exec", container, "id", "-g") == "1000", f"container GID differs: {slot}")
             actual_groups = {int(value) for value in self.docker("exec", container, "id", "-G").split()}
-            requested = self.socket_gids.get(slot, Path("/var/run/docker.sock").stat().st_gid)
-            require(requested in actual_groups, f"requested Docker socket group missing: {slot}")
+            require(requested in actual_groups, f"effective Docker socket group missing: {slot}")
             self.docker("exec", container, "test", "-S", "/var/run/docker.sock")
             denied = subprocess.run(
                 ["docker", "exec", container, "/bin/sh", "-c", "touch /config/.sv5h-write"],
@@ -512,14 +530,9 @@ class Harness:
                     "read-only config probe reached the host")
             self.docker("exec", container, "/bin/sh", "-c",
                         "touch /state/.sv5h-write && rm /state/.sv5h-write")
-            running = self.docker("inspect", "-f", "{{.State.Running}}", container) == "true"
-            if slot in INITIAL_ACTIVE:
-                require(running, f"initial active node is stopped: {slot}")
-                require("/opt/old/inv-node" in self.docker("top", container), f"old binary is not serving: {slot}")
-                old_nodes.append(slot)
-            else:
-                require(not running, f"standby node unexpectedly started: {slot}")
-                standby_nodes.append(slot)
+            require(slot in INITIAL_ACTIVE, f"standby node unexpectedly started: {slot}")
+            require("/opt/old/inv-node" in self.docker("top", container), f"old binary is not serving: {slot}")
+            old_nodes.append(slot)
             groups[slot] = requested
         require(len(old_nodes) == 3 and len(standby_nodes) == 2, "initial three-plus-two layout differs")
         self.bootstrap_result = {
