@@ -3,15 +3,15 @@
   "note": "The tenant/inv tables the pinned collector observed in the live catalogue of a migrated database, recorded so the AC-11 evaluator can bind a report to a reviewed population instead of to the population the report itself chose (#322 r2 F-R7). A migration that adds or removes a table in these schemas makes this file stale: regenerate it with tools/collect_rls_evidence.py --disposable and tools/write_rls_table_census.py, and repin RLS_CENSUS_BLOB in tools/aggregate_ac11_evidence.py in the same reviewed change. tests/test_rls_table_census_ratchet.py fails when a migration creates a table this file does not list, so the next one is caught in its own PR (card 234).",
   "measuredFrom": {
     "runId": "local",
-    "sourceHeadSha": "5e647f9d82ba18464a505b411c310cd9680f923e",
-    "migrationHead": "0082_project_kernel_link"
+    "sourceHeadSha": "01e3fe7dc1d1a6ebe284ad7244256956e6459af1",
+    "migrationHead": "0088_account_only"
   },
   "schemas": [
     "inv",
     "public"
   ],
-  "count": 168,
-  "sha256": "544abb4917df13f20f82b25b96e3e684fbf05f43f3f8600d4861a071fa247f23",
+  "count": 169,
+  "sha256": "eb1aeee60069f3a190207e8ffe78d4cda65cdef3775b1c9c504a4f8f44eccd93",
   "tables": [
     "inv.account_provisioning_events",
     "inv.approval_audit",
@@ -26,6 +26,7 @@
     "inv.build_preparation_rate_windows",
     "inv.build_preparations",
     "inv.business_admin_grants",
+    "inv.business_node_links",
     "inv.business_projects",
     "inv.business_runs",
     "inv.business_subjects",

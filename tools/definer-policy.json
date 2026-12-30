@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "revision": "0082_project_kernel_link",
+  "revision": "0088_account_only",
   "referenceSource": "1e8baf045c5a554209aaef601ae4883b64da50a7",
   "scope": "Exact catalogue definitions and execute grants; runtime authorization tests remain required",
   "functions": {
@@ -128,6 +128,21 @@
       "definitionSHA256": "b6b71a8ece628d9ab9a7e32129bccf327a6872156f54dc1ae5c787723f65491e",
       "executeRoles": [
         "inv_app"
+      ],
+      "kind": "tenant-bound"
+    },
+    "public.business_node_state(uuid, text, text, boolean)": {
+      "definitionSHA256": "a86c565b49352a87e25b4d67c1c9da2ceb88c12bd99da49632cae9c5313cbd59",
+      "executeRoles": [
+        "inv_app",
+        "inv_kernel"
+      ],
+      "kind": "tenant-bound"
+    },
+    "public.link_observed_node(uuid, text)": {
+      "definitionSHA256": "8b4f69c42a29406e62a1d3f92a5f4a3087b2fea4b548346092a02dda824e8e55",
+      "executeRoles": [
+        "inv_kernel"
       ],
       "kind": "tenant-bound"
     }

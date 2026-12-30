@@ -43,7 +43,7 @@ def test_fixture_manifest_covers_graph_and_routes_all_ten_lossy_revisions_to_res
     assert {
         key
         for key in mapping
-        if key.startswith(("0047_", "0050_", "0053_", "0054_", "0055_", "0056_", "0057_", "0058_", "0059_", "0060_", "0061_", "0062_", "0063_", "0064_", "0072_", "0073_", "0074_", "0075_", "0076_", "0077_", "0078_", "0079_", "0080_", "0081_", "0082_"))
+        if key.startswith(("0047_", "0050_", "0053_", "0054_", "0055_", "0056_", "0057_", "0058_", "0059_", "0060_", "0061_", "0062_", "0063_", "0064_", "0072_", "0073_", "0074_", "0075_", "0076_", "0077_", "0078_", "0079_", "0080_", "0081_", "0082_", "0087_", "0088_"))
     } == {
         "0047_audit_events_isolation",
         "0050_dataset_digest_lookup",
@@ -70,6 +70,8 @@ def test_fixture_manifest_covers_graph_and_routes_all_ten_lossy_revisions_to_res
         "0080_business_start_records",
         "0081_storage_part_intents",
         "0082_project_kernel_link",
+        "0087_business_node_links",
+        "0088_account_only",
     }
     # 0054 (W3 seam, #213): the downgrade refuses while any version is bound to
     # a measurement or any measurement row exists, and otherwise drops only
@@ -124,6 +126,8 @@ def test_fixture_manifest_covers_graph_and_routes_all_ten_lossy_revisions_to_res
             "0080_business_start_records",
             "0081_storage_part_intents",
             "0082_project_kernel_link",
+            "0087_business_node_links",
+            "0088_account_only",
         )
     )
     ordered = chain()
@@ -148,6 +152,8 @@ def test_fixture_manifest_covers_graph_and_routes_all_ten_lossy_revisions_to_res
         "0080_business_start_records",
         "0081_storage_part_intents",
         "0082_project_kernel_link",
+        "0087_business_node_links",
+        "0088_account_only",
     ]
 
 

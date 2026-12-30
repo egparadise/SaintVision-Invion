@@ -139,7 +139,11 @@ def add_member(
     pool = session.get(ResourcePool, pool_id)
     if pool is None or pool.tenant_id != tenant_id:
         raise InvError(RES_NODE_NOT_FOUND, "pool not found")
-    node = session.get(Node, node_id)
+    if session.info.get("integrated"):
+        from .authenticated_nodes import active
+        node = active(session, tenant_id, node_id)
+    else:
+        node = session.get(Node, node_id)
     if node is None or node.tenant_id != tenant_id:
         raise InvError(RES_NODE_NOT_FOUND, "node not found")
 
@@ -336,16 +340,23 @@ def pool_capacity(
         raise InvError(RES_NODE_NOT_FOUND, "pool not found")
 
     member_ids = pool_members(session, tenant_id=tenant_id, pool_id=pool_id)
-    active_ids = list(
-        session.scalars(
-            select(Node.node_id).where(
-                Node.tenant_id == tenant_id,
-                Node.node_id.in_(member_ids) if member_ids else False,
-                Node.status == "active",
-            )
-        ).all()
-    )
-    spares = node_spare(session, tenant_id=tenant_id, node_ids=active_ids, now=now)
+    excluded = {}
+    if session.info.get("integrated"):
+        from .authenticated_nodes import capacity
+        pool = session.get(ResourcePool, pool_id)
+        spares, excluded = capacity(session, tenant_id, member_ids, pool.project_id)
+        active_ids = [entry.node_id for entry in spares]
+    else:
+        active_ids = list(
+            session.scalars(
+                select(Node.node_id).where(
+                    Node.tenant_id == tenant_id,
+                    Node.node_id.in_(member_ids) if member_ids else False,
+                    Node.status == "active",
+                )
+            ).all()
+        )
+        spares = node_spare(session, tenant_id=tenant_id, node_ids=active_ids, now=now)
 
     total = {kind: 0.0 for kind in KINDS}
     largest = {kind: 0.0 for kind in KINDS}
@@ -362,6 +373,7 @@ def pool_capacity(
         "name": pool.name,
         "memberCount": len(member_ids),
         "activeMemberCount": len(active_ids),
+        **({"excludedNodes": excluded} if session.info.get("integrated") else {}),
         "totalOffered": total,
         # The ceiling for one task that cannot be split. Never omit this.
         "largestSingleNode": largest,
@@ -410,16 +422,23 @@ def rank_idle_first(
     member_ids = pool_members(session, tenant_id=tenant_id, pool_id=pool_id)
     if not member_ids:
         return []
-    active_ids = list(
-        session.scalars(
-            select(Node.node_id).where(
-                Node.tenant_id == tenant_id,
-                Node.node_id.in_(member_ids),
-                Node.status == "active",
-            )
-        ).all()
-    )
-    spares = node_spare(session, tenant_id=tenant_id, node_ids=active_ids, now=now)
+    excluded = {}
+    if session.info.get("integrated"):
+        from .authenticated_nodes import capacity
+        pool = session.get(ResourcePool, pool_id)
+        spares, excluded = capacity(session, tenant_id, member_ids, pool.project_id)
+        active_ids = [entry.node_id for entry in spares]
+    else:
+        active_ids = list(
+            session.scalars(
+                select(Node.node_id).where(
+                    Node.tenant_id == tenant_id,
+                    Node.node_id.in_(member_ids),
+                    Node.status == "active",
+                )
+            ).all()
+        )
+        spares = node_spare(session, tenant_id=tenant_id, node_ids=active_ids, now=now)
 
     candidates = []
     for entry in spares:

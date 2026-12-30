@@ -211,6 +211,7 @@ def test_every_legacy_audit_write_replays_before_service_or_audit(
             "require_global_administrator",
             lambda *_args, **_kwargs: None,
         )
+        monkeypatch.setattr(settings.settings_service, "lock_project", lambda *_a: None)
         monkeypatch.setattr(settings, "_audit", lambda *_args, **_kwargs: pytest.fail("replay audited"))
 
     session = SimpleNamespace(

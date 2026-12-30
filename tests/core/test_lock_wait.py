@@ -41,6 +41,8 @@ from saintvision.identity.principal import Principal
 
 
 class _Session:
+    info = {}
+
     def __init__(self):
         self.statements: list[str] = []
 

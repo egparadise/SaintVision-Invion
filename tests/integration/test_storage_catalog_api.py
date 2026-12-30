@@ -18,7 +18,7 @@ pytestmark = pytest.mark.postgres
 
 
 @pytest.fixture
-def catalogue(env, tmp_path, monkeypatch, business_login):
+def catalogue(env, tmp_path, monkeypatch, business_login, record_property):
     identity = jwt_fixture(tmp_path, env.tenant)
     other_tenant = str(uuid4())
     records = []
@@ -62,7 +62,9 @@ def catalogue(env, tmp_path, monkeypatch, business_login):
     monkeypatch.setenv('INV_RECOVERY_EPOCH', env.epoch)
     monkeypatch.setenv('INV_BUSINESS_DSN', business_dsn.render_as_string(hide_password=False))
     api = create_configured_app()
-    with TestClient(api) as client:
+    with TestClient(api, client=("127.0.0.1", 51811)) as client:
+        from integrated_writes import observe_writes
+        observe_writes(client, record_property)
         yield SimpleNamespace(client=client, api=api, owner=env.owner, records=records,
                               headers={'Authorization': 'Bearer ' + identity.token()}, identity=identity)
 

@@ -56,6 +56,9 @@ def require_manager(session, tenant_id, user_id):
 
 
 def _active_node(session, tenant_id, node_id):
+    if session.info.get("integrated"):
+        from .authenticated_nodes import active
+        return active(session, tenant_id, node_id)
     node = session.scalar(select(Node).where(Node.tenant_id == tenant_id, Node.node_id == node_id,
                           Node.status == "active").with_for_update(read=True).execution_options(populate_existing=True))
     if node is None:
@@ -200,7 +203,8 @@ def catalogue_location(
     if byte_size < 0:
         raise InvError(VAL_SCHEMA, "byte_size must not be negative")
 
-    node = session.get(Node, contribution.node_id)
+    node = (_active_node(session, tenant_id, contribution.node_id) if session.info.get("integrated")
+            else session.get(Node, contribution.node_id))
     try:
         safe_relative = validate_relative_path(relative_path, node.os_type)
     except UnsafePath as exc:

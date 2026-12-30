@@ -552,3 +552,19 @@ def test_integrated_and_standalone_use_one_operating_configuration(monkeypatch):
                 Settings.integrated(kernel_default="http://localhost:9090")
             with pytest.raises(ValueError):
                 Settings.from_env()
+
+
+def test_write_gate_counts_only_2xx_and_completed_tests(tmp_path):
+    from route_coverage import write_report
+    xml = tmp_path/"evidence.xml"
+    xml.write_text("""<testsuite>
+      <testcase name="success"><properties>
+        <property name="integrated.inventory" value='["POST /v1/item","PUT /v1/item","DELETE /v1/item"]'/>
+        <property name="integrated.write" value='[201,"POST /v1/item"]'/>
+        <property name="integrated.write" value='[403,"DELETE /v1/item"]'/>
+      </properties></testcase>
+      <testcase name="failed"><properties>
+        <property name="integrated.write" value='[200,"PUT /v1/item"]'/>
+      </properties><failure/></testcase>
+    </testsuite>""", encoding="utf8")
+    assert write_report(xml)["unproved"] == ["DELETE /v1/item", "PUT /v1/item"]

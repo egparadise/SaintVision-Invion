@@ -27,7 +27,7 @@ class ProvisioningRefused(ValueError):
     """A public, credential-free refusal reason."""
 
 
-def identity(tenant, project, user, issuer, sub, grant):
+def identity(tenant, project, user, issuer, sub, grant, *, account_only=False):
     try:
         tenant = str(UUID(tenant))
         parsed = urlsplit(issuer)
@@ -41,9 +41,9 @@ def identity(tenant, project, user, issuer, sub, grant):
             and 1 <= len(issuer) <= 2048
             and 1 <= len(sub) <= 200
             and not any(ord(c) < 32 for c in issuer + sub)
-            and re.fullmatch(r"prj_[0-9A-HJKMNP-TV-Z]{26}", project)
+            and ((project is None and grant is None) if account_only else
+                 (grant in SCOPES and re.fullmatch(r"prj_[0-9A-HJKMNP-TV-Z]{26}", project)))
             and re.fullmatch(r"usr_[0-9A-HJKMNP-TV-Z]{26}", user)
-            and grant in SCOPES
         )
         if not valid:
             raise ValueError()
@@ -52,7 +52,7 @@ def identity(tenant, project, user, issuer, sub, grant):
             "Invalid explicit tenant/project/user/OIDC identity or grant scope"
         ) from None
     return dict(
-        tenant=tenant, project=project, user=user, subject=public_subject(issuer, sub), grant=grant
+        tenant=tenant, project=project, user=user, subject=public_subject(issuer, sub), grant="account-only" if account_only else grant
     )
 
 
@@ -64,6 +64,46 @@ def _state(conn, *, tenant, project, user, subject, grant, lock=False):
         return conn.execute(query + suffix, values).fetchone()
 
     epoch = one("SELECT epoch FROM inv.control_epoch WHERE singleton")
+    if grant == "account-only":
+        if project is not None:
+            raise ProvisioningRefused("Account-only mode excludes a project")
+        # The provisioning owner must see conflicts outside this tenant too.
+        conn.execute("SET LOCAL row_security = off")
+        users = conn.execute(
+            "SELECT tenant_id::text,user_id,external_subject,status FROM public.users "
+            "WHERE user_id=%s OR external_subject=%s ORDER BY user_id" + suffix,
+            (user, subject),
+        ).fetchall()
+        links = conn.execute(
+            "SELECT tenant_id::text,user_id,subject_id,enabled FROM inv.business_subjects "
+            "WHERE user_id=%s OR subject_id=%s ORDER BY tenant_id,subject_id" + suffix,
+            (user, subject),
+        ).fetchall()
+        blockers = []
+        if not epoch:
+            blockers.append("Recovery epoch must already be provisioned separately")
+        if users and users != [(tenant, user, subject, "active")]:
+            blockers.append("Account conflicts or is suspended")
+        if links and links != [(tenant, user, subject, True)]:
+            blockers.append("Subject conflicts or is disabled")
+        if one("SELECT 1 FROM inv.operator_grants WHERE tenant_id=%s AND subject_id=%s",
+               (tenant, subject)):
+            blockers.append("Subject already has operator authority")
+        if not links and (one("SELECT 1 FROM inv.project_grants WHERE tenant_id=%s AND subject_id=%s",
+                              (tenant, subject)) or
+                          one("SELECT 1 FROM public.project_members WHERE tenant_id=%s AND user_id=%s",
+                              (tenant, user)) or
+                          one("SELECT 1 FROM inv.business_admin_grants WHERE tenant_id=%s AND user_id=%s",
+                              (tenant, user))):
+            blockers.append("Account already has permissions")
+        missing = [key for key, present in (
+            ("businessTenant", one("SELECT 1 FROM public.tenants WHERE tenant_id=%s", (tenant,))),
+            ("kernelTenant", one("SELECT 1 FROM inv.tenants WHERE tenant_id=%s", (tenant,))),
+            ("account", users), ("businessSubject", links),
+        ) if not present]
+        return dict(scope=grant, missing=missing, blockers=blockers,
+                    linked=not missing and not blockers, executionReady=False,
+                    epoch=str(epoch[0]) if epoch else None)
     permission = one(
         "SELECT enabled,can_request,can_approve FROM inv.project_grants WHERE tenant_id=%s AND project_id=%s AND subject_id=%s",
         (tenant, project, subject),
@@ -160,6 +200,11 @@ def apply(conn, *, reason, **target):
             "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
             ("account-provisioning:" + target["tenant"],),
         )
+        if target["grant"] == "account-only":
+            conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
+                         ("account-subject:" + target["subject"],))
+            conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
+                         ("account-user:" + target["user"],))
         state = _state(conn, **target, lock=True)
         if state["blockers"]:
             raise ProvisioningRefused("; ".join(state["blockers"]))
@@ -167,6 +212,12 @@ def apply(conn, *, reason, **target):
             target[k] for k in ("tenant", "project", "user", "subject")
         )
         missing = state["missing"]
+        if "businessTenant" in missing:
+            conn.execute("INSERT INTO public.tenants(tenant_id,slug,display_name) VALUES(%s,%s,'Tenant')",
+                         (tenant, "tenant-" + UUID(tenant).hex))
+        if "account" in missing:
+            conn.execute("INSERT INTO public.users(tenant_id,user_id,external_subject,display_name) "
+                         "VALUES(%s,%s,%s,'Member')", (tenant,user,subject))
         if "kernelTenant" in missing:
             conn.execute(
                 "INSERT INTO inv.tenants(tenant_id,name) SELECT tenant_id,display_name FROM public.tenants WHERE tenant_id=%s",
@@ -214,24 +265,39 @@ def apply(conn, *, reason, **target):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument(
         "--dsn-env",
         default="INV_PROVISION_DSN",
         help="environment variable holding the schema-owner DSN",
     )
-    for name in ("tenant", "project", "user", "issuer", "sub"):
+    for name in ("tenant", "user", "issuer", "sub"):
         parser.add_argument("--" + name, required=True)
-    parser.add_argument("--grant", choices=SCOPES, required=True)
+    parser.add_argument("--account-only", action="store_true")
+    parser.add_argument("--project")
+    parser.add_argument("--grant", choices=SCOPES)
     parser.add_argument("--reason")
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--check", action="store_true")
     group.add_argument("--apply", action="store_true")
     args = parser.parse_args(argv)
+    if not args.account_only and (args.project is None or args.grant is None):
+        parser.error("--project and --grant are required unless --account-only is set")
     import psycopg
 
     try:
-        target = identity(args.tenant, args.project, args.user, args.issuer, args.sub, args.grant)
+        target = identity(args.tenant, args.project, args.user, args.issuer, args.sub, args.grant,
+                          account_only=args.account_only)
+        if args.account_only:
+            from inv.identity import trusted_file, strict_object
+            try:
+                config = strict_object(trusted_file(os.environ["INV_API_CONFIG"]))
+                auth = config["identity"]
+                if (config["business"] is not True or str(UUID(auth["tenant_id"])) != target["tenant"]
+                        or auth["issuer"] != args.issuer):
+                    raise ValueError()
+            except Exception:
+                raise ProvisioningRefused("Trusted business tenant and issuer required") from None
         dsn = os.environ.get(args.dsn_env)
         if not dsn:
             raise ProvisioningRefused("Provisioning DSN environment variable is not configured")
@@ -243,6 +309,13 @@ def main(argv=None):
         return 0 if result["linked"] else 1
     except ProvisioningRefused as exc:
         print(json.dumps({"refused": str(exc)}), file=sys.stderr)
+        return 2
+    except psycopg.errors.UniqueViolation:
+        if args.account_only:
+            print(json.dumps({"refused": "Account identity conflict; no changes committed"}), file=sys.stderr)
+        else:
+            print(json.dumps({"refused": "Database operation failed; no partial provisioning committed",
+                              "sqlstate":"23505"}), file=sys.stderr)
         return 2
     except psycopg.Error as exc:
         print(

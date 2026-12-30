@@ -32,8 +32,10 @@ BEFORE, HEAD = "0078_renewal_stop_proof", "0079_fixed_function_search_path"
 LATER = {
     "inv.guard_part_progress()",
     "inv.record_business_start(text, text, text, text, jsonb, text)",
+    "public.business_node_state(uuid, text, text, boolean)",
     "public.create_linked_project(uuid, text, text, text, text)",
     "public.hold_contribution_identity()",
+    "public.link_observed_node(uuid, text)",
 }
 FIXED = "search_path=pg_catalog, pg_temp"
 PROBLEM = "search_path_not_fixed"

@@ -72,7 +72,7 @@ BASELINE_PATH = Path(__file__).with_name("rls-boundary-baseline.json")
 #: population makes any later privilege, membership or login drift observable.
 DEFAULT_ROLES = ("inv_app", "inv_kernel", "inv_runtime_dev", "inv_discovery_issuer", "inv_discovery_issuer_guard",
                  "inv_audit_writer", "inv_audit_reader", "inv_cancel_bridge_owner", "inv_slo_reader",
-                 "inv_business_start_owner", "inv_project_link_owner")
+                 "inv_business_start_owner", "inv_project_link_owner", "inv_business_fleet_owner")
 #: Roles whose policies compare the row's tenant with ``session_user``: ``SET ROLE`` leaves
 #: session_user at the observer, so it would measure the observer's name, not the boundary.
 #: Such a role is measured the way it is used, as a member named prefix + tenant hex, through
