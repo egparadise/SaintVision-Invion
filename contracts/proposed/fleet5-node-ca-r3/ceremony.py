@@ -87,7 +87,7 @@ def sign_issuer(root_dir, request_path, approved_request, approved_root, output)
     if gate.spki(root.public_key())==gate.spki(req.public_key()):
         raise ValueError("Root and issuing keys must differ")
     grant=gate.authorize("sign-issuer",dict(request=approved_request,root=approved_root,issuer=gate.spki(req.public_key())))
-    gate.check_key_pins(grant["keyPins"],req.public_key(),root.public_key())
+    gate.check_key_pins(grant["keyPins"],req.public_key(),root.public_key(),grant.get("deferredEnrollment",[]))
     key = serialization.load_pem_private_key((root_dir/"encrypted.key").read_bytes(),getpass.getpass("Root passphrase: ").encode())
     if key.public_key().public_bytes_raw()!=root.public_key().public_bytes_raw():
         raise ValueError("Root custody mismatch")

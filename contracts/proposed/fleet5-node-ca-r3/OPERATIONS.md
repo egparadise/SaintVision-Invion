@@ -42,3 +42,12 @@ days. Renew leaves and their final policies together at 72 hours remaining;
 24 hours is critical. The final policy expires at the earliest approved leaf
 expiry. The separate short installation window is at most four hours. No
 standalone 48-hour policy reissue is required by this plan.
+
+When the fifth device has no key yet, the protected offline issuer grant and
+the independently pinned issuance plan may explicitly declare
+`"deferredEnrollment":["5"]`. Keep the slot 5 key pin, CSR digest and SPKI
+digest null. Still reserve both distinct equipment identities and endpoints.
+The other ten signing, trust and device roles retain their full pairwise key
+checks. The ceremony refuses to issue for the deferred identity. To issue its
+first leaf, obtain a fresh, fully bound approval and verify its SPKI is unique
+across all eleven roles. Obtain the subsequent serving approval after issuance.

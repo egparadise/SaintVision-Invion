@@ -72,15 +72,24 @@ def authorized_leaf(plan,plan_hash,chain_hash,reservations_hash,slot,public,issu
     if plan["approvalRef"]!=grant["approvalRef"]:
         raise ValueError("Plan approval reference differs")
     roles=plan["keyPins"]
-    check_key_pins(roles,issuer.public_key(),root.public_key())
+    deferred=plan.get("deferredEnrollment",[])
+    if grant.get("deferredEnrollment",[]) != deferred:
+        raise ValueError("Deferred enrollment approval differs")
+    if slot in deferred:
+        raise ValueError("Deferred device cannot receive a certificate")
+    check_key_pins(roles,issuer.public_key(),root.public_key(),deferred)
     if roles[slot]!=spki(public):
         raise ValueError("Issuance role key mismatch")
 
 
-def check_key_pins(roles,issuer,root):
+def check_key_pins(roles,issuer,root,deferred=()):
     required={"root","issuer","login","policy","approval","CP","1","2","3","4","5"}
-    if (set(roles)!=required or len(set(roles.values()))!=len(required)
-        or any(len(pin)!=64 or any(c not in "0123456789abcdef" for c in pin) for pin in roles.values())
+    if list(deferred) not in ([],["5"]):
+        raise ValueError("Invalid deferred enrollment scope")
+    active=[pin for role,pin in roles.items() if role not in deferred]
+    if (set(roles)!=required or any(roles[r] is not None for r in deferred)
+        or len(set(active))!=len(active)
+        or any(not isinstance(pin,str) or len(pin)!=64 or any(c not in "0123456789abcdef" for c in pin) for pin in active)
         or roles["issuer"]!=spki(issuer) or roles["root"]!=spki(root)
         or roles["approval"]!=installed("operator.spki-sha256").read_text().strip()):
         raise ValueError("Issuance role key mismatch")

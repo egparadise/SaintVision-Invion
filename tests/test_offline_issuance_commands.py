@@ -111,7 +111,7 @@ class Fixture:
 
     def grant(self,action,bindings):
         raw=json.dumps(dict(purpose=gate.DOMAIN[:-1].decode(),state="APPROVED",activation="AUTHORIZED",action=action,
-                            keyPins=self.plan["keyPins"],bindings=bindings,approvalRef=self.reference,expires=(self.now+timedelta(hours=1)).isoformat())).encode()
+                            deferredEnrollment=self.plan.get("deferredEnrollment",[]),keyPins=self.plan["keyPins"],bindings=bindings,approvalRef=self.reference,expires=(self.now+timedelta(hours=1)).isoformat())).encode()
         (self.trust/"issuance-grant.json").write_bytes(raw)
         (self.trust/"issuance-grant.sig").write_bytes(self.keys["approval"].sign(gate.DOMAIN+raw))
 
@@ -379,3 +379,30 @@ def test_command_rejects_nonroot_trust_file(f):
         for public in paths:
             subprocess.run(["sudo","unlink",path/public.name],check=False)
         subprocess.run(["sudo","rmdir",path],check=True)
+
+def test_offline_four_can_issue_before_fifth_device_exists(f):
+    f.plan["deferredEnrollment"]=["5"]
+    f.plan["keyPins"]["5"]=None
+    f.rows[1].update(csrSHA256=None,spkiSHA256=None)
+    f.invoke(leaf.main,f.leaf_args("1"))
+    assert x509.load_pem_x509_certificate(f.output.read_bytes()).public_key()==f.keys["1"].public_key()
+    f.output=f.base/"fifth.pem"
+    with pytest.raises(ValueError,match="Deferred device cannot receive a certificate"):
+        f.invoke(leaf.main,f.leaf_args("5"))
+    assert not f.output.exists()
+
+
+def test_deferral_requires_independent_grant(f):
+    f.plan["deferredEnrollment"]=["5"]
+    f.plan["keyPins"]["5"]=None
+    f.rows[1].update(csrSHA256=None,spkiSHA256=None)
+    args=f.leaf_args("1")
+    path=f.trust/"issuance-grant.json"
+    grant=json.loads(path.read_bytes())
+    del grant["deferredEnrollment"]
+    raw=json.dumps(grant).encode()
+    path.write_bytes(raw)
+    (f.trust/"issuance-grant.sig").write_bytes(f.keys["approval"].sign(gate.DOMAIN+raw))
+    with pytest.raises(ValueError,match="Deferred enrollment approval differs"):
+        f.invoke(leaf.main,args)
+    assert not f.output.exists()

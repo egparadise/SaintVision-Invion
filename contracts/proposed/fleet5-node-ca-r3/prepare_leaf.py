@@ -27,11 +27,15 @@ def reservation_set(rows, plan):
         if len({r[key] for r in rows}) != len(rows):
             raise ValueError("Reservation collision")
     for row in rows:
+        deferred = str(row["pc"]) in plan.get("deferredEnrollment",[])
+        pins = [row[k] for k in ("csrSHA256","spkiSHA256")]
+        valid_pins = all(pin is None for pin in pins) if deferred else all(
+            isinstance(pin,str) and re.fullmatch("[a-f0-9]{64}",pin) for pin in pins)
         if (row["tenant"] != plan["tenant"] or row["epoch"] != plan["epoch"]
                 or row["ip"] != slots[row["pc"]] or row["nodeId"] in existing
                 or row["ip"] in {n["ip"] for n in plan["rotation"]}
                 or not re.fullmatch(r"nod_[0-9A-HJKMNP-TV-Z]{26}",row["nodeId"])
-                or any(not re.fullmatch("[a-f0-9]{64}",row[k]) for k in ("csrSHA256","spkiSHA256"))):
+                or not valid_pins):
             raise ValueError("Invalid reserved identity")
     return {r["pc"]:r for r in rows}
 
@@ -43,6 +47,8 @@ def prepare(args):
     plan = json.loads(plan_raw)
     cp = args.slot == "CP"
     fresh = args.slot in ("1","5")
+    if args.slot in plan.get("deferredEnrollment",[]):
+        raise ValueError("Deferred device cannot receive a certificate")
     if fresh:
         if not args.reservation or not args.approved_reservation_sha256:
             raise ValueError("Owner-approved public reservation is required")
