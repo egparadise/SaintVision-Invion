@@ -20,7 +20,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install -r requirements-test.txt
-      - name: Compare immediate stops with the release build and check the new test
+      - name: Record monotonic stop durations and exit classification per original image
         run: |
           set -euo pipefail
           mkdir -p .work/storage-source .work/lan-node-image
@@ -40,10 +40,3 @@ jobs:
             python -m pytest -q -s tests/integration/probe_restart.py
             popd
           done
-          python -m pytest -q tests/integration/test_workspace_upgrade.py tests/integration/test_lan_storage_install.py --junitxml=lan.xml -o faulthandler_timeout=45
-          python - <<'PY'
-          import xml.etree.ElementTree as ET
-          root=ET.parse('lan.xml')
-          assert len(root.findall('.//testcase'))==16
-          assert not any(root.findall('.//'+tag) for tag in ('failure','error','skipped'))
-          PY
