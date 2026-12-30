@@ -226,6 +226,11 @@ def physical_disks(path):
 def check_key_medium(key,backup):
     protected=physical_disks(key)
     check(protected.isdisjoint(physical_disks(Path("/"))|physical_disks(backup)))
+    # A separate internal disk is still a local disk. Fail closed for unknown transport.
+    for disk in protected:
+        result=sp.check_output(["lsblk","--nodeps","--json","-o","RM,TRAN","/dev/block/"+disk],text=True)
+        rows=json.loads(result)["blockdevices"]
+        check(len(rows)==1 and (rows[0]["rm"] in (True,1,"1") or rows[0]["tran"]=="usb"))
 
 def main():
     p=argparse.ArgumentParser()

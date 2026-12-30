@@ -1,4 +1,4 @@
-﻿"""Offline red/green probes. Run once per revision with its package on sys.path."""
+"""Offline red/green probes. Run once per revision with its package on sys.path."""
 import argparse
 import contextlib
 import datetime
@@ -94,6 +94,12 @@ with tempfile.TemporaryDirectory() as td:
             except ValueError:rejected=True
     else:rejected=False
     expect("key on system or backup disk",rejected)
+    if new:
+        for transport,ok in (("sata",False),("usb",True)):
+            with patch.object(restore,"physical_disks",side_effect=[{"8:0"},{"8:1"},{"8:2"}]),patch.object(restore.sp,"check_output",return_value=json.dumps({"blockdevices":[{"rm":False,"tran":transport}]})):
+                try:restore.check_key_medium(root,source);accepted=True
+                except ValueError:accepted=False
+                assert accepted==ok
     if sys.platform=="linux":
         import fcntl
         lock=Path("/run/offline-recovery-control.lock") if new else root/"restart.lock"
