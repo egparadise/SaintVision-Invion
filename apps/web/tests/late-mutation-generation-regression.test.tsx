@@ -131,7 +131,11 @@ describe('S1 Codex Security Delta: Deterministic Delayed-Promise Generation Regr
       form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
       await new Promise((r) => setTimeout(r, 20));
     });
-    expect(createSpy).toHaveBeenCalledWith('prj_alpha', 'leaked-workspace-alpha');
+    expect(createSpy).toHaveBeenCalledWith(
+      'prj_alpha',
+      'leaked-workspace-alpha',
+      expect.objectContaining({ idempotencyKey: expect.any(String) })
+    );
 
     // 2. WHILE IN-FLIGHT: User A logs out (triggers resetAuthenticatedState)
     const logoutBtn = Array.from(container.querySelectorAll('button')).find((b) =>

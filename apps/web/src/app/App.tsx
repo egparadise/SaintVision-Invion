@@ -10,6 +10,7 @@ import { NodeList } from '@/features/nodes/NodeList';
 import { NodeDetail } from '@/features/nodes/NodeDetail';
 import { WorkspaceList } from '@/features/workspaces/WorkspaceList';
 import { WorkspaceCreateModal } from '@/features/workspaces/WorkspaceCreateModal';
+import { ProjectCreateModal } from '@/features/projects/ProjectCreateModal';
 import { ExecutionResultView } from '@/features/workspaces/ExecutionResultView';
 import { PlacementSimulator } from '@/features/placement/PlacementSimulator';
 import { MonacoWorkspaceEditor } from '@/features/editor/MonacoWorkspaceEditor';
@@ -31,7 +32,19 @@ import { NodeItem, RunItem, ApprovalItem, WorkspaceItem, ExecutionResultItem, Pr
 import { apiClient, clearAuthToken, getAuthToken, isRouteNotFoundError, onUnauthorized } from '@/shared/api/client';
 import type { NodePageResponse } from '@/contracts/node-page-response';
 import type { WorkspaceSummaryResponse } from '@/contracts/project-workspaces-response';
-import { fetchProjects, fetchProjectWorkspaces, createProjectWorkspace } from '@/shared/api/projectObservation';
+import {
+  fetchProjects,
+  fetchProjectWorkspaces,
+  createProjectWorkspace,
+  setWorkspaceReady,
+  formatProjectWorkspaceProblem,
+} from '@/shared/api/projectObservation';
+import {
+  extractRequestedTabFromLocation,
+  isDevSimulationEnabled,
+  resolveSafePortalTab,
+  type DevOnlySimulationTab,
+} from '@/shared/config/simulationMode';
 import { fetchObservedRuns, fetchObservedApprovals } from '@/shared/api/runApprovalObservation';
 import { observedNode } from '@/shared/api/nodeObservation';
 import { assertDashboardIdentities, joinDashboardResources } from '@/shared/api/dashboardResources';
@@ -48,23 +61,28 @@ function toWorkspaceItem(w: WorkspaceSummaryResponse): WorkspaceItem {
     name: w.name,
     targetNodeId: w.nodeId ?? null,
     toolName: w.toolName ?? undefined,
-    isolationMode: 'process_sandbox',
-    allowedPaths: ['./workspace'],
-    prohibitedPaths: ['/etc', 'C:\\Windows', '..'],
-    cpuLimitCores: 4,
-    memoryLimitBytes: 8 * 1024 ** 3,
+    allowedNext: Array.isArray(w.allowedNext) ? w.allowedNext : [],
     status: w.status,
     createdAt: w.createdAt,
   };
 }
 
-export const App: React.FC = () => {
+export interface AppProps {
+  allowDevSimulation?: boolean;
+}
+
+export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
+  const allowSimulation = isDevSimulationEnabled(allowDevSimulation);
   const [desktop, setDesktop] = useState(false);
   const [theme, setTheme] = useState<'light' | 'dark'>('dark');
   const [activeTab, setActiveTab] = useState('login');
+  const [blockedSimulationTab, setBlockedSimulationTab] = useState<DevOnlySimulationTab | null>(null);
   const [observedNodes, setNodes] = useState<NodeItem[]>([]);
   const [workspaces, setWorkspaces] = useState<WorkspaceItem[]>([]);
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
+  const [isProjectCreateOpen, setIsProjectCreateOpen] = useState(false);
+  const [retryingWorkspaceId, setRetryingWorkspaceId] = useState<string | null>(null);
+  const [workspaceRetryErrors, setWorkspaceRetryErrors] = useState<Record<string, string>>({});
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string | null>(null);
   const [executionResult] = useState<ExecutionResultItem | null>(null);
   const [runs, setRuns] = useState<RunItem[]>([]);
@@ -202,6 +220,10 @@ export const App: React.FC = () => {
     setWorkspaceError(null);
     setSelectedWorkspaceId(null);
     setIsCreateModalOpen(false);
+    setIsProjectCreateOpen(false);
+    setRetryingWorkspaceId(null);
+    setWorkspaceRetryErrors({});
+    setBlockedSimulationTab(null);
 
     setRuns([]);
     setRunsState('idle');
@@ -266,7 +288,54 @@ export const App: React.FC = () => {
     setSelectedNodeId(null); setNodeResourceUsage(null); setNodeResourceUsageState('idle'); setNodeResourceUsageError(null);
     setSelectedRunId(null); setSelectedWorkspaceId(null); setEvidenceRunId(null);
     setStudioWorkspaceId(null); setStudioRunId(null); setStudioNodeId(null); setStudioStep(1);
+    setRetryingWorkspaceId(null); setWorkspaceRetryErrors({});
   };
+
+  const selectSafeTab = React.useCallback(
+    (requestedTab: string) => {
+      const resolved = resolveSafePortalTab(requestedTab, allowSimulation, 'dashboard');
+      setActiveTab(resolved.tab);
+      setBlockedSimulationTab(resolved.blockedSimulationTab);
+    },
+    [allowSimulation]
+  );
+
+  useEffect(() => {
+    if (!currentUser || typeof window === 'undefined') return;
+    const syncFromLocation = () => {
+      const fromUrl = extractRequestedTabFromLocation(window.location);
+      if (fromUrl) {
+        selectSafeTab(fromUrl);
+      }
+    };
+    window.addEventListener('popstate', syncFromLocation);
+    window.addEventListener('hashchange', syncFromLocation);
+    return () => {
+      window.removeEventListener('popstate', syncFromLocation);
+      window.removeEventListener('hashchange', syncFromLocation);
+    };
+  }, [currentUser, selectSafeTab]);
+
+  const reloadProjects = React.useCallback(async (preferredProjectId?: string) => {
+    const currentSession = sessionRef.current;
+    try {
+      const items = await fetchProjects();
+      if (sessionRef.current !== currentSession) return;
+      setProjects(items);
+      setProjectError(null);
+      if (preferredProjectId && items.some((p) => p.id === preferredProjectId)) {
+        chooseProject(preferredProjectId);
+      } else if (preferredProjectId) {
+        chooseProject(preferredProjectId);
+      } else {
+        chooseProject(items[0]?.id ?? '');
+      }
+    } catch {
+      if (sessionRef.current === currentSession) {
+        setProjectError('프로젝트 목록을 확인하지 못했습니다.');
+      }
+    }
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -813,7 +882,23 @@ export const App: React.FC = () => {
     </div>
   ) : null;
 
-  if (!currentUser) return <Login onLoginSuccess={user => { setAuthError(null); setActionError(null); setWorkspaceError(null); setSelectedWorkspaceId(null); sessionRef.current += 1; setCurrentUser(user); setActiveTab('dashboard'); }} initialError={authError} />;
+  if (!currentUser) return <Login onLoginSuccess={user => {
+    setAuthError(null);
+    setActionError(null);
+    setWorkspaceError(null);
+    setSelectedWorkspaceId(null);
+    sessionRef.current += 1;
+    setCurrentUser(user);
+    const requestedFromUrl = typeof window !== 'undefined' ? extractRequestedTabFromLocation(window.location) : null;
+    if (requestedFromUrl) {
+      const resolved = resolveSafePortalTab(requestedFromUrl, allowSimulation, 'dashboard');
+      setActiveTab(resolved.tab);
+      setBlockedSimulationTab(resolved.blockedSimulationTab);
+    } else {
+      setActiveTab('dashboard');
+      setBlockedSimulationTab(null);
+    }
+  }} initialError={authError} />;
 
   if (desktop && currentUser && projectId) return (
     <>
@@ -847,8 +932,9 @@ export const App: React.FC = () => {
         onlineNodesCount={lastNodesFetchedAt ? nodes.filter((n) => n.status === 'online' || n.status === 'active').length : null}
         totalNodesCount={lastNodesFetchedAt ? nodes.length : null}
         activeTab={activeTab}
+        allowDevSimulation={allowSimulation}
         onSelectTab={(tab) => {
-          setActiveTab(tab);
+          selectSafeTab(tab);
           setSelectedNodeId(null);
           setNodeResourceUsage(null);
           setNodeResourceUsageState('idle');
@@ -865,6 +951,44 @@ export const App: React.FC = () => {
       />
 
       <main style={{ flex: 1, padding: '32px 24px', maxWidth: '1200px', margin: '0 auto', width: '100%', boxSizing: 'border-box' }}>
+        {blockedSimulationTab && !allowSimulation && (
+          <div
+            role="status"
+            data-testid="simulation-route-blocked-notice"
+            style={{
+              padding: '10px 14px',
+              marginBottom: '16px',
+              borderRadius: 'var(--radius-md)',
+              backgroundColor: 'var(--color-bg-subtle)',
+              border: '1px solid var(--color-border-strong)',
+              color: 'var(--color-text-secondary)',
+              fontSize: '0.8125rem',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: '12px',
+            }}
+          >
+            <span>
+              운영 빌드에서는 개발용 모의 화면(<code>{blockedSimulationTab}</code>)에 접근할 수 없습니다. 클러스터 개요로 이동했습니다.
+            </span>
+            <button
+              type="button"
+              onClick={() => setBlockedSimulationTab(null)}
+              style={{
+                padding: '2px 8px',
+                borderRadius: '4px',
+                border: '1px solid var(--color-border-subtle)',
+                backgroundColor: 'var(--color-bg-surface)',
+                color: 'var(--color-text-secondary)',
+                cursor: 'pointer',
+                fontSize: '0.75rem',
+              }}
+            >
+              닫기
+            </button>
+          </div>
+        )}
         {currentUser && (
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px', marginBottom: '16px', width: '100%', maxWidth: '100%', minWidth: 0 }}>
             <ProjectSelectorControl
@@ -872,6 +996,23 @@ export const App: React.FC = () => {
               projectId={projectId}
               onSelectProject={chooseProject}
             />
+            <button
+              type="button"
+              data-testid="open-create-project-btn"
+              onClick={() => setIsProjectCreateOpen(true)}
+              style={{
+                fontSize: '0.8rem',
+                padding: '4px 10px',
+                borderRadius: '4px',
+                border: '1px solid var(--color-brand-primary)',
+                backgroundColor: 'var(--color-bg-surface)',
+                color: 'var(--color-brand-primary)',
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              + 새 프로젝트
+            </button>
             <input
               type="text"
               placeholder="직접 입력 (Project ID)"
@@ -887,6 +1028,13 @@ export const App: React.FC = () => {
             {projectError && <span role="alert">{projectError}</span>}
           </div>
         )}
+        <ProjectCreateModal
+          isOpen={isProjectCreateOpen}
+          onClose={() => setIsProjectCreateOpen(false)}
+          onCreated={async (created) => {
+            await reloadProjects(created.projectId);
+          }}
+        />
         {nodeError && <p role="alert" data-testid="app-node-error">{nodeError}</p>}
         {workspaceError && <p role="alert" data-testid="app-workspace-error">{workspaceError}</p>}
         {runError && <p role="alert" data-testid="app-run-error">{runError}</p>}
@@ -953,54 +1101,57 @@ export const App: React.FC = () => {
               />
             ) : (
               <div>
-                {/* 5-State Simulation Controls (FR-01 / FR-02) */}
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '8px',
-                    marginBottom: '16px',
-                    padding: '8px 12px',
-                    backgroundColor: 'var(--color-bg-surface)',
-                    borderRadius: 'var(--radius-md)',
-                    border: '1px solid var(--color-border-subtle)',
-                    fontSize: '0.8125rem',
-                  }}
-                >
-                  <span style={{ fontWeight: 600, color: 'var(--color-text-muted)' }}>화면 상태 시뮬레이션:</span>
-                  {(
-                    [
-                      { key: 'normal', label: '정상 관측' },
-                      { key: 'loading', label: '로딩 중 (Skeleton)' },
-                      { key: 'empty', label: '빈 상태 (Empty)' },
-                      { key: 'error', label: '오류 (RFC 9457)' },
-                      { key: 'forbidden', label: '권한 부족 (403)' },
-                    ] as const
-                  ).map(({ key, label }) => (
-                    <button
-                      key={key}
-                      onClick={() => setNodeSimState(key)}
-                      style={{
-                        padding: '3px 8px',
-                        borderRadius: 'var(--radius-sm)',
-                        fontSize: '0.75rem',
-                        cursor: 'pointer',
-                        border: nodeSimState === key ? '1px solid var(--color-brand-primary-fg)' : '1px solid var(--color-border-strong)',
-                        backgroundColor: nodeSimState === key ? 'var(--color-brand-primary-bg)' : 'var(--color-bg-subtle)',
-                        color: nodeSimState === key ? 'var(--color-brand-primary-fg)' : 'var(--color-text-secondary)',
-                      }}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
+                {/* 5-State Simulation Controls (Dev-only; hidden in production builds) */}
+                {allowSimulation && (
+                  <div
+                    data-testid="node-state-simulation-controls"
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '8px',
+                      marginBottom: '16px',
+                      padding: '8px 12px',
+                      backgroundColor: 'var(--color-bg-surface)',
+                      borderRadius: 'var(--radius-md)',
+                      border: '1px solid var(--color-border-subtle)',
+                      fontSize: '0.8125rem',
+                    }}
+                  >
+                    <span style={{ fontWeight: 600, color: 'var(--color-text-muted)' }}>화면 상태 시뮬레이션 (개발용 모의):</span>
+                    {(
+                      [
+                        { key: 'normal', label: '정상 관측' },
+                        { key: 'loading', label: '로딩 중 (Skeleton)' },
+                        { key: 'empty', label: '빈 상태 (Empty)' },
+                        { key: 'error', label: '오류 (RFC 9457)' },
+                        { key: 'forbidden', label: '권한 부족 (403)' },
+                      ] as const
+                    ).map(({ key, label }) => (
+                      <button
+                        key={key}
+                        onClick={() => setNodeSimState(key)}
+                        style={{
+                          padding: '3px 8px',
+                          borderRadius: 'var(--radius-sm)',
+                          fontSize: '0.75rem',
+                          cursor: 'pointer',
+                          border: nodeSimState === key ? '1px solid var(--color-brand-primary-fg)' : '1px solid var(--color-border-strong)',
+                          backgroundColor: nodeSimState === key ? 'var(--color-brand-primary-bg)' : 'var(--color-bg-subtle)',
+                          color: nodeSimState === key ? 'var(--color-brand-primary-fg)' : 'var(--color-text-secondary)',
+                        }}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                )}
 
                 <NodeList
-                  nodes={nodeSimState === 'normal' ? nodes : []}
-                  isLoading={nodeSimState === 'loading' || nodesState === 'loading'}
-                  isForbidden={nodeSimState === 'forbidden'}
+                  nodes={(!allowSimulation || nodeSimState === 'normal') ? nodes : []}
+                  isLoading={(allowSimulation && nodeSimState === 'loading') || nodesState === 'loading'}
+                  isForbidden={allowSimulation && nodeSimState === 'forbidden'}
                   error={
-                    nodeSimState === 'error'
+                    allowSimulation && nodeSimState === 'error'
                       ? {
                           type: 'about:blank',
                           title: 'Node Registry 통신 실패',
@@ -1099,6 +1250,36 @@ export const App: React.FC = () => {
                 onCreateWorkspace={() => setIsCreateModalOpen(true)}
                 onSelectWorkspace={(wspId) => setSelectedWorkspaceId(wspId)}
                 onOpenStudio={(wspId) => handleOpenStudio({ step: 1, workspaceId: wspId })}
+                retryingWorkspaceId={retryingWorkspaceId}
+                retryErrorByWorkspace={workspaceRetryErrors}
+                onRetryReady={async (wspId, idempotencyKey) => {
+                  const currentSession = sessionRef.current;
+                  const currentScope = scopeRef.current;
+                  setRetryingWorkspaceId(wspId);
+                  setWorkspaceRetryErrors((prev) => {
+                    const next = { ...prev };
+                    delete next[wspId];
+                    return next;
+                  });
+                  try {
+                    await setWorkspaceReady(wspId, { idempotencyKey });
+                    if (sessionRef.current !== currentSession || scopeRef.current !== currentScope) {
+                      return;
+                    }
+                    await fetchWorkspaces(false);
+                  } catch (err) {
+                    if (sessionRef.current !== currentSession || scopeRef.current !== currentScope) {
+                      return;
+                    }
+                    const msg = formatProjectWorkspaceProblem(err, 'Workspace 준비 완료 전환 실패');
+                    setWorkspaceRetryErrors((prev) => ({ ...prev, [wspId]: msg }));
+                    throw err;
+                  } finally {
+                    if (sessionRef.current === currentSession && scopeRef.current === currentScope) {
+                      setRetryingWorkspaceId((prev) => (prev === wspId ? null : prev));
+                    }
+                  }
+                }}
               />
             )}
 
@@ -1110,7 +1291,9 @@ export const App: React.FC = () => {
                 const currentSession = sessionRef.current;
                 const currentScope = scopeRef.current;
                 try {
-                  const created = await createProjectWorkspace(projectId, newWsp.name);
+                  const created = await createProjectWorkspace(projectId, newWsp.name, {
+                    idempotencyKey: newWsp.idempotencyKey,
+                  });
                   if (sessionRef.current !== currentSession || scopeRef.current !== currentScope) {
                     return;
                   }
@@ -1122,16 +1305,17 @@ export const App: React.FC = () => {
                   if (sessionRef.current !== currentSession || scopeRef.current !== currentScope) {
                     return;
                   }
-                  setWorkspaceError(err?.message || 'Workspace 생성 실패');
-                  throw err;
+                  const msg = formatProjectWorkspaceProblem(err, 'Workspace 생성 실패');
+                  setWorkspaceError(msg);
+                  throw new Error(msg, { cause: err });
                 }
               }}
             />
           </div>
         )}
 
-        {/* Tab 2.5: Development Workspace Editor (S06-FE) */}
-        {activeTab === 'editor' && (
+        {/* Tab 2.5: Development Workspace Editor (S06-FE · hidden in prod until real editor integration) */}
+        {allowSimulation && activeTab === 'editor' && (
           <MonacoWorkspaceEditor
             workspaceId={selectedWorkspaceId || ''}
             projectId={projectId}
@@ -1143,8 +1327,8 @@ export const App: React.FC = () => {
           <PlacementSimulator nodes={nodes} />
         )}
 
-        {/* Tab 2.8: Distributed Recovery & Resilience (S07-FE) */}
-        {activeTab === 'recovery' && (
+        {/* Tab 2.8: Distributed Recovery & Resilience (S07-FE · Dev-only simulation) */}
+        {allowSimulation && activeTab === 'recovery' && (
           <DistributedRecoveryView nodes={nodes} />
         )}
 
@@ -1153,24 +1337,29 @@ export const App: React.FC = () => {
           <AdminSecurityConsole nodes={nodes} onRefreshNodes={handleManualRetryNodes} currentUser={currentUser} />
         )}
 
-        {/* Tab 2.10: Natural Language Requester & Bounded Agent (S09-FE) */}
-        {activeTab === 'agent' && (
+        {/* Tab 2.10: Natural Language Requester & Bounded Agent (S09-FE · Dev-only simulation) */}
+        {allowSimulation && activeTab === 'agent' && (
           <NaturalLanguageRunView />
         )}
 
         {/* Tab 2.11: Model Lineage & Multi-LLM Conformance (S10-FE) */}
         {activeTab === 'mlops' && (
-          <ModelLineageView projectId={projectId} currentUser={currentUser} />
+          <ModelLineageView
+            projectId={projectId}
+            currentUser={currentUser}
+            canApprove={projects.find((p) => p.id === projectId)?.canApprove === true}
+            allowDevSimulation={allowSimulation}
+          />
         )}
 
-        {/* Tab 2.12: Release Candidate & Web Rollback (S11-FE) */}
-        {activeTab === 'release' && (
+        {/* Tab 2.12: Release Candidate & Web Rollback (S11-FE · Dev-only simulation) */}
+        {allowSimulation && activeTab === 'release' && (
           <ReleaseCandidateView />
         )}
 
         {/* Tab 2.13: Intranet HTTPS Deployment & Operator Training (S12-FE) */}
         {activeTab === 'deployment' && (
-          <IntranetDeploymentView clusterNodes={nodes} currentUser={currentUser} />
+          <IntranetDeploymentView clusterNodes={nodes} currentUser={currentUser} allowDevSimulation={allowSimulation} />
         )}
 
         {/* Tab 3: Runs & Evidence */}

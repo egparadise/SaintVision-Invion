@@ -280,10 +280,11 @@ describe('화면 결함 5대 부류 치유 트랙 (Priority 1: 노드 에러 은
         form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
       });
 
-      // 오직 { name: 'valid-workspace-name' }만 전달되어야 함 (targetNodeId, cpuLimit 등 가짜 합성 절대 불가)
+      // 오직 { name, idempotencyKey }만 전달되어야 함 (targetNodeId, cpuLimit 등 가짜 합성 절대 불가)
       expect(onCreateMock).toHaveBeenCalledTimes(1);
       expect(onCreateMock).toHaveBeenCalledWith({
         name: 'valid-workspace-name',
+        idempotencyKey: expect.any(String),
       });
       expect(onCloseMock).toHaveBeenCalledTimes(1);
     });

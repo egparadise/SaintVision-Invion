@@ -109,6 +109,9 @@ export interface ProjectItem {
   remainingBudgetKrw?: number;
   kernelLinked?: boolean;
   kernelEnabled?: boolean;
+  canApprove?: boolean;
+  canRequest?: boolean;
+  roleCode?: string;
 }
 
 export type { WorkspaceExecutionReadinessResponse as WorkspaceReadiness } from './workspace-execution-readiness-response';
@@ -121,11 +124,12 @@ export interface WorkspaceItem {
   name: string;
   targetNodeId: string | null;
   toolName?: string;
-  isolationMode: 'process_sandbox' | 'container_isolated';
-  allowedPaths: string[];
-  prohibitedPaths: string[];
-  cpuLimitCores: number;
-  memoryLimitBytes: number;
+  allowedNext?: WorkspaceStatusName[];
+  isolationMode?: 'process_sandbox' | 'container_isolated';
+  allowedPaths?: string[];
+  prohibitedPaths?: string[];
+  cpuLimitCores?: number;
+  memoryLimitBytes?: number;
   status: WorkspaceStatusName;
   createdAt: string;
 }

@@ -54,19 +54,51 @@ const LEGACY_AUTH_PROBLEM_KEYS = new Set([
   'instance',
 ]);
 
+const BUSINESS_SCHEMA_PROBLEM_KEYS = new Set([
+  ...LEGACY_AUTH_PROBLEM_KEYS,
+  'fields',
+]);
+
+const CANONICAL_CODE_REGEX = /^[A-Z]+-[0-9]{4}$/;
+const BUSINESS_CODE_REGEX = /^[A-Z]+-[A-Z0-9]+(?:-[A-Z0-9]+)*$/;
+const BUSINESS_PROBLEM_TYPE_PREFIX = 'https://saintvision.invenio/problems/';
+
 export function isProblemDetails(value: unknown, expectedStatus?: number): value is ProblemDetails {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const problem = value as Record<string, unknown>;
   if (typeof expectedStatus === 'number' && problem.status !== expectedStatus) return false;
-  const isLegacyAuth = problem.status === 401 && problem.code === 'AUTH-MISSING-CREDENTIAL';
-  const allowedKeys = isLegacyAuth ? LEGACY_AUTH_PROBLEM_KEYS : PROBLEM_DETAIL_KEYS;
+  if (typeof problem.code !== 'string' || typeof problem.category !== 'string') return false;
+
+  const isCanonical = problem.type === 'about:blank';
+  const expectedBusinessType = `${BUSINESS_PROBLEM_TYPE_PREFIX}${problem.code.toLowerCase()}`;
+  const isBusinessProblem =
+    problem.type === expectedBusinessType &&
+    BUSINESS_CODE_REGEX.test(problem.code) &&
+    problem.code.split('-', 1)[0] === problem.category;
+
+  if (!isCanonical && !isBusinessProblem) return false;
+
+  const allowedKeys = isCanonical
+    ? PROBLEM_DETAIL_KEYS
+    : problem.code === 'VAL-SCHEMA'
+      ? BUSINESS_SCHEMA_PROBLEM_KEYS
+      : LEGACY_AUTH_PROBLEM_KEYS;
+
+  const codeValid = isCanonical ? CANONICAL_CODE_REGEX.test(problem.code) : true;
+  const detailValid = isCanonical
+    ? typeof problem.detail === 'string' && problem.detail.length <= 1000
+    : problem.detail === undefined || (typeof problem.detail === 'string' && problem.detail.length <= 1000);
+  const fieldsValid =
+    !('fields' in problem) ||
+    (Array.isArray(problem.fields) && problem.fields.every((field) => typeof field === 'string'));
+
   return Object.keys(problem).every((key) => allowedKeys.has(key)) &&
-    (problem.type === 'about:blank' || (isLegacyAuth && problem.type === 'https://saintvision.invenio/problems/auth-missing-credential')) &&
     typeof problem.title === 'string' && problem.title.length > 0 && problem.title.length <= 200 &&
     Number.isInteger(problem.status) && Number(problem.status) >= 400 && Number(problem.status) <= 599 &&
-    typeof problem.code === 'string' && (/^[A-Z]+-[0-9]{4}$/.test(problem.code) || isLegacyAuth) &&
-    typeof problem.category === 'string' && /^[A-Z]+$/.test(problem.category) &&
-    typeof problem.detail === 'string' && problem.detail.length <= 1000 &&
+    codeValid &&
+    /^[A-Z]+$/.test(problem.category) &&
+    detailValid &&
+    fieldsValid &&
     typeof problem.retryable === 'boolean' &&
     typeof problem.traceId === 'string' && /^[0-9a-f]{32}$/.test(problem.traceId) &&
     (problem.causeRef === null || (typeof problem.causeRef === 'string' && problem.causeRef.length > 0 && problem.causeRef.length <= 200)) &&
@@ -211,7 +243,7 @@ export async function apiClient<T>(endpoint: string, options: RequestOptions = {
       if (contentType.includes('application/problem+json') || contentType.includes('application/json')) {
         const payload: unknown = await response.json();
         if (isProblemDetails(payload, response.status)) {
-          problem = payload;
+          problem = typeof payload.detail === 'string' ? payload : { ...payload, detail: '' };
         } else {
           const detail =
             payload && typeof payload === 'object' &&
