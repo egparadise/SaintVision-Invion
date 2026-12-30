@@ -36,6 +36,7 @@ LATER = {
     "public.business_node_state(uuid, text, text, boolean)",
     "public.consume_deployment_approval()",
     "public.create_linked_project(uuid, text, text, text, text)",
+    "public.guard_deployment_state()",
     "public.hold_contribution_identity()",
     "public.link_observed_node(uuid, text)",
 }
