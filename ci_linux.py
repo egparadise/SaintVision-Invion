@@ -1,4 +1,5 @@
 """Run only on a disposable GitHub-hosted Linux runner."""
+import threading,urllib.request
 import datetime as dt,json,os,shlex,signal,subprocess as sp,tempfile,time
 from pathlib import Path
 assert os.environ.get("GITHUB_ACTIONS")=="true" and os.geteuid()==0
@@ -38,42 +39,80 @@ def main():
     t=dt.datetime.now(dt.timezone.utc)
     trace=r/"diagnostic";trace.mkdir()
     (trace/"sitecustomize.py").write_text("import sys\ndef trace(f,e,a):\n if e=='exception' and f.f_code.co_filename.endswith(('backup.py','watch.py')): print(f.f_code.co_name,f.f_lineno,a[0].__name__,file=sys.stderr)\n return trace\nsys.settrace(trace)\n")
-    for case in ("normal","killed","fired"):
+    for case in [f"normal-{i:02d}" for i in range(1,21)]+["retry","full","external","killed","fired"]:
+        normal=case.startswith("normal")
+
         out=r/case;out.mkdir(mode=0o700)
         conf=json.loads((pkg/"approval.json").read_text())
         conf.update(dict.fromkeys(conf,"fixture"))
         conf.update(window_start=(t-dt.timedelta(minutes=1)).isoformat(),window_end=(t+dt.timedelta(hours=1)).isoformat(),cipher_medium="medium-a",key_medium="medium-b",public_key_home=str(pub),primary_fpr=primary,enc_fpr=fpr,ca=str(tls/"cert.pem"),api_ready="http://127.0.0.1:18080/ready",api_container=cid,api_jwks_path=site["jwks"],backup_dir=str(out))
         cfg=r/(case+".json");cfg.write_text(json.dumps(conf))
         shim=r/("bin-"+case);shim.mkdir()
-        (shim/"gpg").write_text("#!/bin/bash\n"+("if [[ \" $* \" == *' --encrypt '* ]]; then touch "+str(out/"copy-entered")+"; sleep 35; fi\n" if case!="normal" else "")+'exec /usr/bin/gpg "$@"\n')
+        if case=="full":
+            command("mount","-t","tmpfs","-o","size=72m","tmpfs",str(out))
+            out.chmod(0o700)
+        # The first encryption is the dummy preflight. Inject only into the real archive writer.
+        delay="if [[ \" $* \" == *data.gpg.partial* ]]; then touch "+str(r/(case+"-entered"))+"; sleep "+("35" if case in ("killed","fired") else "2")+"; fi\\n"
+        (shim/"gpg").write_text("#!/bin/bash\\n"+(delay if case in ("killed","fired","external","full") else "")+'exec /usr/bin/gpg "$@"\\n')
         (shim/"gpg").chmod(0o700)
+        # Query real Docker, alternating only the ordering of its mount objects.
+        docker=shim/"docker"
+        docker.write_text("#!/usr/bin/python3\\nimport sys,subprocess,json,pathlib,os\\na=sys.argv[1:]\\nflag=pathlib.Path("+repr(str(r/(case+"-flag")))+")\\n"
+            +("if a[0]=='start' and not flag.with_suffix('.failed').exists():flag.with_suffix('.failed').touch();sys.exit(1)\\n" if case=="retry" else "")
+            +"if '{{json .Mounts}}' in a:\\n v=sorted(json.loads(subprocess.check_output(['/usr/bin/docker',*a])),key=lambda m:m['Destination']);i=int(flag.read_text()) if flag.exists() else 0;flag.write_text(str(i+1));print(json.dumps(v if i%2 else v[::-1]));sys.exit(0)\\nos.execv('/usr/bin/docker',['docker',*a])\\n")
+        docker.chmod(0o700)
         entry=r/("entry-"+case);entry.write_text("#!/bin/bash\necho $$ > "+str(out/"pid")+"\nexec unshare --mount --propagation private python3 -B "+sh(pkg/"backup.py",cfg)+"\n");entry.chmod(0o700)
-        cmd="export PYTHONPATH="+str(trace)+"; export PATH="+str(shim)+":$PATH; "+sh(entry)+" >"+str(out/"log")+" 2>&1; echo $? >"+str(out/"rc")
+        cmd="export PYTHONPATH="+str(trace)+"; export PATH="+str(shim)+":$PATH; "+sh(entry)+" >"+str(r/(case+"-log"))+" 2>&1; echo $? >"+str(r/(case+"-rc"))
         launcher=r/("launch-"+case)
         launcher.write_text("#!/bin/bash\nset +e\n"+cmd+"\n")
         launcher.chmod(0o700)
+        running=threading.Event()
+        unavailable=[];samples=[]
+        def sample():
+            while not running.is_set():
+                at=time.monotonic()
+                try:
+                    with urllib.request.urlopen("http://127.0.0.1:18080/ready",timeout=.35) as resp:ok=resp.status==200
+                except OSError:ok=False
+                samples.append((at,time.monotonic(),ok));running.wait(.05)
+        worker=threading.Thread(target=sample);worker.start()
+        wait(lambda:samples and samples[-1][2])
         command("tmux","new-session","-d","-s","fixture-"+case,"exec /bin/bash "+sh(launcher))
-
         try:
-            if case=="normal":
-                wait(lambda:(out/"rc").exists());assert (out/"rc").read_text().strip()=="0"
-            else:
-                wait(lambda:(out/"copy-entered").exists() or (out/"rc").exists())
-                assert (out/"copy-entered").exists()
-                pid=int((out/"pid").read_text());assert "backup.py" in Path(f"/proc/{pid}/cmdline").read_bytes().decode()
-                os.kill(pid,signal.SIGKILL if case=="killed" else signal.SIGSTOP)
-                wait(lambda:list(out.glob("cold-job-*/fired")))
-                wait(lambda:command("docker","inspect","-f","{{.State.Running}}",cid)=="true")
-                if case=="killed":wait(lambda:list(out.glob("cold-job-*/watch-verified")))
-                if case=="fired":os.kill(pid,signal.SIGCONT)
-                wait(lambda:(out/"rc").exists())
-                assert (out/"rc").read_text().strip()==("1" if case=="fired" else "137")
-            archives=list(out.rglob("data.tar.gpg"));assert len(archives)==int(case=="normal")
+            if case in ("killed","fired","external","full"):
+                wait(lambda:(r/(case+"-entered")).exists() or (out/"rc").exists())
+                assert (r/(case+"-entered")).exists()
+                if case=="external":command("docker","start",cid)
+                elif case=="full":
+                    fill=sp.run(["dd","if=/dev/zero","of="+str(out/"filler"),"bs=1M","count=80"],capture_output=True)
+                    assert fill.returncode!=0 and os.statvfs(out).f_bavail==0
+                else:
+                    pid=int((out/"pid").read_text());assert "backup.py" in Path(f"/proc/{pid}/cmdline").read_bytes().decode()
+                    state=Path("/run")/("offline-state-"+next(out.glob("cold-job-*")).name)
+                    os.kill(pid,signal.SIGKILL if case=="killed" else signal.SIGSTOP)
+                    wait(lambda:(state/"fired").exists())
+                    wait(lambda:(state/"watch-verified").exists())
+                    if case=="fired":os.kill(pid,signal.SIGCONT)
+            wait(lambda:(r/(case+"-rc")).exists() and (r/(case+"-rc")).stat().st_size)
+            expected=0 if normal or case=="retry" else (137 if case=="killed" else 1)
+            rc=int((r/(case+"-rc")).read_text())
+            assert rc==expected,(case,expected,rc)
+            if case=="retry":assert (r/(case+"-flag")).with_suffix(".failed").exists()
+            archives=list(out.rglob("data.tar.gpg"));assert len(archives)==int(expected==0)
             assert command("docker","inspect","-f","{{.State.Running}}",cid)=="true"
-            print("PASS",case,"rc="+(out/"rc").read_text().strip(),"published="+str(len(archives)),flush=True)
+            wait(lambda:samples[-1][2]);running.set();worker.join()
+            last_good=None;gap=False
+            for begin,end,ok in samples:
+                if ok:
+                    if gap:unavailable.append(end-last_good)
+                    last_good=begin;gap=False
+                else:gap=True
+            assert unavailable
+            print("PASS",case,"rc="+str(rc),"published="+str(len(archives)),"outage_upper_seconds="+format(max(unavailable),".3f"),flush=True)
         finally:
+            running.set();worker.join()
             print("fixture",case,"files",sorted(p.name for p in out.rglob("*")),flush=True)
-            if (out/"log").exists():print((out/"log").read_text()[-700:],flush=True)
+            if (r/(case+"-log")).exists():print((r/(case+"-log")).read_text()[-700:],flush=True)
     # Real kernel namespace and tmpfs, no external interfaces or host mounts altered.
     child="import tempfile,pathlib,restore; p=pathlib.Path(tempfile.mkdtemp()); cm=restore.ram_space(p); d=cm.__enter__(); (d/'synthetic').write_bytes(bytes(1024)); cm.__exit__(None,None,None); assert not d.exists(); p.rmdir(); print('PASS isolated tmpfs unmounted')"
     command("unshare","--net","--mount","--propagation","private","python3","-B","-c",child,cwd=pkg)

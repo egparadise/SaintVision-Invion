@@ -174,7 +174,7 @@ def restore_approval(path):
     for k in ("restore_from","restore_until","operator","cipher_medium","key_medium","recipient_subkey_fpr"):
         if not isinstance(c.get(k),str) or not c[k].strip():raise ValueError("restore approval incomplete")
     import re
-    check(re.fullmatch("[0-9A-F]{40}",c["recipient_subkey_fpr"]) and c["cipher_medium"]!=c["key_medium"])
+    check(re.fullmatch("[0-9A-F]{40}",c["recipient_subkey_fpr"]) and c["cipher_medium"].strip().casefold()!=c["key_medium"].strip().casefold())
     now=dt.datetime.now(dt.timezone.utc)
     check(dt.datetime.fromisoformat(c["restore_from"])<=now<dt.datetime.fromisoformat(c["restore_until"]))
     return c
@@ -214,6 +214,19 @@ def owned_agent(home):
     check(pid.isdecimal() and Path("/proc",pid,"cgroup").read_text()==Path("/proc/self/cgroup").read_text())
     return True
 
+def physical_disks(path):
+    source=sp.check_output(["findmnt","-n","-o","MAJ:MIN","-T",str(path)],text=True).strip()
+    device=Path("/dev/block")/source
+    check(device.exists())
+    rows=sp.check_output(["lsblk","-s","-n","-r","-o","TYPE,MAJ:MIN",str(device)],text=True).splitlines()
+    disks={r.split()[1] for r in rows if r.split()[0]=="disk"}
+    check(disks)
+    return disks
+
+def check_key_medium(key,backup):
+    protected=physical_disks(key)
+    check(protected.isdisjoint(physical_disks(Path("/"))|physical_disks(backup)))
+
 def main():
     p=argparse.ArgumentParser()
     for n in ("backup","distribution","key-home","approval","job"):p.add_argument("--"+n,type=Path,required=True)
@@ -234,6 +247,7 @@ def main():
     stop=dt.datetime.fromisoformat((backup/"stopped.utc").read_text().strip().replace("Z","+00:00"))
     check(stop.tzinfo and stop.timestamp()<time.time())
     def decrypt(path):decrypt_to(path,cipher,a.key_home)
+    check_key_medium(a.key_home,backup)
     owned_agent(a.key_home)
     try:
         mode=key_mode(a.key_home,c["recipient_subkey_fpr"])

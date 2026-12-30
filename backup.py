@@ -39,7 +39,7 @@ def checked_config(path, remaining=300):
             "api_jwks_path","backup_dir","offline_drill_record","startup_reserve_evidence")
     require(all(isinstance(c.get(k),str) and c[k].strip() for k in fields))
     require(c["api_jwks_path"]==SITE["jwks"])
-    require(c["cipher_medium"]!=c["key_medium"])
+    require(c["cipher_medium"].strip().casefold()!=c["key_medium"].strip().casefold())
     require(all(re.fullmatch("[A-F0-9]{40}",c[k]) for k in ("primary_fpr","enc_fpr")))
     now=dt.datetime.now(dt.timezone.utc)
     require(dt.datetime.fromisoformat(c["window_start"])<=now and
@@ -60,6 +60,27 @@ def check_public_recipient(c):
     primary=allowed[c["primary_fpr"]]; sub=allowed[c["enc_fpr"]]
     require(primary[:2]==("pub",True) and sub[:2]==("sub",True) and "e" in sub[2])
     require(not run("gpg","--homedir",c["public_key_home"],"--batch","--with-colons","--list-secret-keys").strip())
+
+    # Use the same trust model, recipient and flags as the stream writer.
+    require(run("gpg","--homedir",c["public_key_home"],"--batch","--compress-algo","none",
+                "--recipient",c["enc_fpr"]+"!","--encrypt","--output","-",data=b"preflight"))
+
+def canonical_mounts(raw):
+    return sorted(json.dumps(m,sort_keys=True,separators=(",",":")) for m in json.loads(raw))
+
+def equal_evidence(label,left,right):
+    if left==right:return True
+    # Record both compared values as fingerprints without logging addresses or host paths.
+    print(label,"expected_sha256="+dig(repr(left).encode()),"observed_sha256="+dig(repr(right).encode()),file=sys.stderr,flush=True)
+    return False
+
+def cold_state(root):
+    state=inspect(ID,"{{.State.StartedAt}} {{.State.FinishedAt}} {{.State.Status}} {{.RestartCount}}").split()
+    files=[]
+    for path in sorted([root,*root.rglob("*")]):
+        st=path.lstat()
+        files.append((str(path.relative_to(root)),st.st_dev,st.st_ino,st.st_mode,st.st_size,st.st_mtime_ns,st.st_ctime_ns))
+    return (state,writers(),files)
 
 def public_probes(c):
     facts=[]
@@ -102,7 +123,8 @@ def public_probes(c):
     require(set(refs)=={OLD,SITE["container"]})
     require(inspect(ID,"{{.HostConfig.AutoRemove}} {{.HostConfig.RestartPolicy.Name}}")=="false unless-stopped")
     require(inspect(OLD,"{{.State.Status}} {{.HostConfig.RestartPolicy.Name}}")=="exited unless-stopped")
-    facts.extend([inspect(ID,f) for f in ("{{.Id}}","{{.Image}}","{{json .Mounts}}","{{json .Args}}","{{json .HostConfig.PortBindings}}","{{.RestartCount}}")])
+    facts.append(canonical_mounts(inspect(ID,"{{json .Mounts}}")))
+    facts.extend([inspect(ID,f) for f in ("{{.Id}}","{{.Image}}","{{json .Args}}","{{json .HostConfig.PortBindings}}","{{.RestartCount}}")])
     facts.append(inspect(OLD,"{{.State.StartedAt}} {{.State.FinishedAt}}"))
     return facts
 
@@ -127,13 +149,12 @@ def copy_worker(ro,out,c):
 class Runtime:
     def __init__(self,c,config,src,ro,out):
         self.c,self.config,self.src,self.ro,self.out=c,config,src,ro,out
-        self.timer=watch.Timer(sys.modules[__name__],out)
+        self.state=watch.state_path(out)
+        self.timer=watch.Timer(sys.modules[__name__],self.state)
     def snapshot(self):return public_probes(self.c)
     def stop(self):
-        with watch.lock(self.out):
-            self.timer.check()
-            (self.out/"stop-issued").touch(exist_ok=False)
-            run("docker","stop","--time","60",ID,limit=65)
+        self.timer.check()
+        watch.control(sys.modules[__name__],self.state,"stop")
         require(inspect(ID,"{{.State.Status}} {{.State.Pid}} {{.State.OOMKilled}} {{.State.ExitCode}}") in ("exited 0 false 0","exited 0 false 143"))
     def copy(self,deadline,cancel):
         require(not writers())
@@ -141,11 +162,14 @@ class Runtime:
         root=Path(self.ro);require((root/SITE["database_file"]).is_file() and not any(root.rglob("*.lock.db")))
         p=sp.run(["lsof","-nP","+D",self.src],capture_output=True,timeout=max(.1,min(5,deadline-CLOCK())))
         require(p.returncode==1 and not p.stdout and not p.stderr)
+        initial=cold_state(root)
+        require(initial[0][2]=="exited" and not initial[1])
         p=sp.Popen([sys.executable,__file__,"--stream",self.ro,str(self.out),self.config],start_new_session=True,stdout=sp.DEVNULL,stderr=sp.DEVNULL)
         try:
             while p.poll() is None:
                 require(not cancel() and CLOCK()<deadline)
                 time.sleep(.05)
+            require(equal_evidence("cold_copy",initial,cold_state(root)))
             require(p.returncode==0)
         finally:
             if p.poll() is None:
@@ -160,8 +184,8 @@ class Runtime:
         good=0
         while CLOCK()<deadline:
             try:
-                watch.start_once(sys.modules[__name__],self.out)
-                if self.snapshot()==before:
+                watch.control(sys.modules[__name__],self.state,"start")
+                if equal_evidence("recovery",before,self.snapshot()):
                     good+=1
                     if good==2:return
                 else:good=0
@@ -187,18 +211,18 @@ def perform(rt):
     try:
         before=rt.snapshot()
         require(not cancelled)
-        (rt.out/"owner").write_text(rt.timer.name)
-        (rt.out/"precheck.sha256").write_text(dig(repr(before).encode()))
-        (rt.out/"watch-config.json").write_text(json.dumps({k:rt.c[k] for k in ("ca","api_ready","api_container","api_jwks_path")}))
+        (rt.state/"owner").write_text(rt.timer.name)
+        (rt.state/"precheck.sha256").write_text(dig(repr(before).encode()))
+        (rt.state/"watch-config.json").write_text(json.dumps({k:rt.c[k] for k in ("ca","api_ready","api_container","api_jwks_path")}))
         rt.timer.arm()
         start=CLOCK()
         failed=False
         try:
             rt.stop()
             require(not cancelled)
-            rt.copy(start+SITE["seconds"]-5,lambda:cancelled or (rt.out/"fired").exists())
+            rt.copy(start+SITE["seconds"]-5,lambda:cancelled or (rt.state/"fired").exists())
         except Exception:
-            if not (rt.out/"stop-issued").exists():
+            if rt.state.is_dir() and not (rt.state/"stop-issued").exists():
                 rt.timer.disarm()
                 raise watch.Failure(2)
             failed=True
@@ -212,9 +236,10 @@ def perform(rt):
             raise watch.Failure(12 if state=="running" else 10)
         try:rt.timer.disarm()
         except Exception:raise watch.Failure(15)
-        if cancelled or failed or (rt.out/"fired").exists():
+        if cancelled or failed or (rt.state/"fired").exists():
             for name in ("data.gpg.partial","plain.sha256.partial"):
-                (rt.out/name).unlink(missing_ok=True)
+                try:(rt.out/name).unlink(missing_ok=True)
+                except OSError:print("PARTIAL_CLEANUP_REQUIRED",file=sys.stderr)
             raise watch.Failure(1)
         try:rt.finish()
         except Exception:raise watch.Failure(1)
@@ -223,6 +248,7 @@ def perform(rt):
 
 def main(config):
     import shutil
+    require(sys.version_info >= (3,11))
     c=checked_config(config)
     import fcntl
     require(os.geteuid()==0)
@@ -245,6 +271,7 @@ def main(config):
             out=Path(tempfile.mkdtemp(prefix="cold-job-",dir=directory))
             with tempfile.NamedTemporaryFile(dir=directory) as test:
                 require(str(os.getpid()).encode() in run("lsof","-t","--",test.name).split())
+            watch.state_path(out).mkdir(mode=0o700)
             perform(Runtime(c,str(Path(config).resolve()),src,ro,out))
         finally:unmount_preserving_error(ro)
 @contextlib.contextmanager
@@ -267,12 +294,12 @@ def stream_entry(ro,out,config):
     active=checked_config(config,remaining=0)
     stage=Path(out).resolve(strict=True)
     require(stage.parent==Path(active["backup_dir"]).resolve(strict=True))
-    require(os.geteuid()==0 and (stage/"stop-issued").is_file() and not (stage/"fired").exists())
+    require(os.geteuid()==0 and (watch.state_path(stage)/"stop-issued").is_file() and not (watch.state_path(stage)/"fired").exists())
     require(not writers())
     require(b"ro" in run("findmnt","-no","VFS-OPTIONS","--mountpoint",ro).strip().split(b","))
     try:copy_worker(ro,str(stage),active)
     finally:
-        if (stage/"fired").exists():
+        if (watch.state_path(stage)/"fired").exists():
             for n in ("plain.sha256.partial","data.gpg.partial"):
                 (stage/n).unlink(missing_ok=True)
 
@@ -288,6 +315,6 @@ if __name__=="__main__":
         if code in (10,11,12,13,14):
             print("docker inspect -f '{{.State.Status}} {{.State.OOMKilled}} {{.State.ExitCode}}' "+ID,file=sys.stderr)
             print("docker ps --filter volume="+VOL,file=sys.stderr)
-            if code==10:print("Once the cause is resolved and volume has no writer: docker start "+ID,file=sys.stderr)
+            if code in (10,13,14):print("Once the cause is resolved and volume has no writer: docker start "+ID,file=sys.stderr)
         sys.exit(code)
 
