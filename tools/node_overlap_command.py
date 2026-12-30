@@ -93,17 +93,15 @@ def measure(conn, cfg, node, *, settling=False):
     require((tenant, epoch) == (batch["tenantId"], batch["recoveryEpoch"]) and NODE.fullmatch(node),
             "CP scope mismatch")
     conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (tenant,))
-    require(conn.execute("SELECT epoch::text FROM inv.control_epoch WHERE singleton FOR SHARE").fetchone() == (epoch,),
-            "control epoch changed")
     control = read(state_dir/"control-cert.pem")
     commits = {n:read(Path(cfg["commits"])/(n+".json")) for n in bundles}
     origin, versions = committed_fleet(batch_raw, bundles, commits, control)
-    remaining, tip = remaining_fleet(conn, tenant, epoch, origin, versions)
+    remaining, tip = remaining_fleet(conn, tenant, epoch, origin, versions, recovery_login=True)
     require(node in remaining, "target has permanently departed")
     for n, version in remaining.items():
         _, proposal, _ = bundles[n]
-        row = conn.execute("""SELECT version,certificate_sha256,certificate_not_after FROM inv.node_channels
-            WHERE tenant_id=%s AND recovery_epoch=%s AND node_id=%s AND enabled FOR SHARE""", (tenant,epoch,n)).fetchone()
+        row = conn.execute("""SELECT version,certificate_sha256,certificate_not_after FROM sv_transition.overlap_lock_fleet(%s,%s)
+            WHERE node_id=%s""", (tenant,epoch,n)).fetchone()
         require(row == (version, proposal["nextNodeCertificateSHA256"], utc(proposal["certificateNotAfter"])),
                 "survivor channel changed")
     raw, manifest, files = bundles[node]
@@ -186,7 +184,13 @@ def cp_command(args):
     cfg = phase.strict(read(TRUST/"overlap-cp.json"))
     require(digest(read(pilot.__file__)) == REVIEWED_PILOT, "unreviewed CP pilot")
     state = secure(Path(cfg["state"]))
-    with cp_lock(state), psycopg.connect(pilot.load(state)["adminDSN"]) as conn:
+    with cp_lock(state), psycopg.connect(cfg["recoveryDSN"]) as conn:
+        require(conn.execute("""SELECT session_user=current_user AND
+            current_user='sv_overlap_operator_'||d.oid::text AND NOT r.rolsuper
+            AND NOT r.rolbypassrls AND NOT r.rolinherit AND NOT r.rolcreaterole
+            AND NOT EXISTS(SELECT FROM pg_auth_members m WHERE m.member=r.oid)
+            FROM pg_roles r, pg_database d WHERE r.rolname=current_user AND d.datname=current_database()""")
+            .fetchone() == (True,), "dedicated recovery login required")
         if args.command=="confirm":
             require(os.environ.get("SSH_ORIGINAL_COMMAND")=="overlap-confirm","restricted issuer query required")
             req=sys.stdin.buffer.read(LIMIT+1)

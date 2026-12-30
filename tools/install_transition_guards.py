@@ -10,8 +10,8 @@ from psycopg import sql
 
 SQL_DIR = Path(__file__).resolve().parents[1] / "deploy/lan/transition"
 PINS = {
-    "node_overlap_attempts.sql": "ddb454e18434476aed550903dbcb2d68df3e76fb55704c6fae4a1eece1190424",
-    "device_withdrawal.sql": "9893cf4724d8422dd2bff73c33f5f01ea65efb2bbbd30a6840c02e56507d5921",
+    "node_overlap_attempts.sql": "04977dcc8cfc293dcb357bcf835936d3592b5587df05815e407ca8339881fa6a",
+    "device_withdrawal.sql": "a22b1335e03927cc28407b9d34f83604ee920671b8f3d560c98dcf5b659ec689",
     "ledger.sql": "af318d5a95233e7df34bc7a37a99e09382feab909980277d698fcaf262addc1d",
     "registration_guard.sql": "77899b50c234b2ccadb657f09af9ab2fd12ad850d35550998b91633f4352ea06",
     "device_resume_binding.sql": "cd25a877c3e3b592d45a435c1d69e72f35dc1e04b93b3ce9f8076784972d08d8",
@@ -143,10 +143,15 @@ def install(conn, owner):
         # installer owns these objects. The command role may not redefine guards.
         for name in ("device_withdrawal.sql", "node_overlap_attempts.sql"):
             conn.execute(source(name))
-        conn.execute(sql.SQL("GRANT SELECT,INSERT,UPDATE(archive_sha,superseded_by) ON "
-                             "sv_transition.overlap_attempts TO {}").format(sql.Identifier(owner)))
-        conn.execute(sql.SQL("GRANT EXECUTE ON FUNCTION sv_transition.overlap_now() TO {}")
-                     .format(sql.Identifier(owner)))
+        db_oid = conn.execute("SELECT oid FROM pg_database WHERE datname=current_database()").fetchone()[0]
+        recovery = sql.Identifier("sv_overlap_operator_" + str(db_oid))
+        conn.execute(sql.SQL("CREATE ROLE {} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE "
+                             "NOREPLICATION NOBYPASSRLS").format(recovery))
+        for rights in ("USAGE ON SCHEMA inv, sv_transition",
+                       "SELECT ON sv_transition.membership_withdrawals, sv_transition.closed_node_steps, sv_transition.operations",
+                       "SELECT,INSERT,UPDATE(archive_sha,superseded_by) ON sv_transition.overlap_attempts",
+                       "EXECUTE ON FUNCTION sv_transition.overlap_now(),sv_transition.overlap_lock_fleet(uuid,uuid)"):
+            conn.execute(sql.SQL("GRANT {} TO {}").format(sql.SQL(rights),recovery))
         database = conn.execute("SELECT pg_catalog.current_database()").fetchone()[0]
         conn.execute(sql.SQL("REVOKE CREATE ON DATABASE {} FROM {}").format(
             sql.Identifier(database), sql.Identifier(owner)))

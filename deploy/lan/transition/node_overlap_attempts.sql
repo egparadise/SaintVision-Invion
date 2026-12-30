@@ -87,3 +87,24 @@ CREATE TRIGGER overlap_attempt_history BEFORE INSERT OR UPDATE OR DELETE ON sv_t
 FOR EACH ROW EXECUTE FUNCTION sv_transition.overlap_attempt_fence();
 CREATE TRIGGER unresolved_overlap BEFORE INSERT ON sv_transition.membership_withdrawals
 FOR EACH ROW EXECUTE FUNCTION sv_transition.overlap_attempt_fence();
+
+-- Hold the original epoch, tenant and channel tuple stable for the CP decision.
+-- A recovery login gets this locking operation without UPDATE on live channels.
+CREATE FUNCTION sv_transition.overlap_lock_fleet(p_tenant uuid, p_epoch uuid) RETURNS TABLE(node_id text, version bigint, certificate_sha256 text, certificate_not_after timestamptz)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+    IF current_setting('transaction_isolation') <> 'read committed'
+       OR p_tenant IS DISTINCT FROM nullif(current_setting('inv.tenant_id', true),'')::uuid
+       OR NOT pg_try_advisory_xact_lock(hashtextextended(p_tenant::text||'/'||p_epoch::text,0))
+    THEN RAISE EXCEPTION 'invalid or busy recovery scope'; END IF;
+    PERFORM 1 FROM inv.control_epoch WHERE singleton AND epoch=p_epoch FOR SHARE NOWAIT;
+    IF NOT FOUND THEN RAISE EXCEPTION 'different control epoch'; END IF;
+    PERFORM 1 FROM inv.tenant_controls WHERE tenant_id=p_tenant FOR SHARE NOWAIT;
+    IF NOT FOUND THEN RAISE EXCEPTION 'missing tenant controls'; END IF;
+    RETURN QUERY SELECT c.node_id::text,c.version::bigint,c.certificate_sha256::text,c.certificate_not_after
+        FROM inv.node_channels c WHERE c.tenant_id=p_tenant AND c.recovery_epoch=p_epoch AND c.enabled
+        ORDER BY c.node_id FOR SHARE OF c NOWAIT;
+    PERFORM 1 FROM sv_transition.membership_withdrawals WHERE tenant=p_tenant AND epoch=p_epoch
+        ORDER BY original_commit,generation FOR SHARE NOWAIT;
+END $$;
+REVOKE ALL ON FUNCTION sv_transition.overlap_lock_fleet(uuid,uuid) FROM PUBLIC;

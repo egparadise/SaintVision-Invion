@@ -51,13 +51,23 @@ def committed_fleet(batch_raw, bundles, receipts, control_pem):
     return digest(canonical(authority)), versions
 
 
-def remaining_fleet(conn, tenant, epoch, original_commit, versions):
+def remaining_fleet(conn, tenant, epoch, original_commit, versions, *, recovery_login=False):
     """Read the authoritative chain in the caller's transaction; accept no external member list."""
     from node_departure_receipt import read_chain
     require(not conn.autocommit and 2 <= len(versions) <= 5
             and all(NODE.fullmatch(node) and phase.version(version) for node, version in versions.items()),
             "original committed membership is invalid")
-    chain = read_chain(conn, tenant=tenant, epoch=epoch, original_commit_sha256=original_commit)
+    if recovery_login:
+        from node_departure_receipt import verify_chain_rows
+        conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (str(tenant),))
+        conn.execute("SELECT sv_transition.overlap_lock_fleet(%s,%s)", (tenant,epoch))
+        rows = conn.execute("""SELECT approval,signatures,confirmed_at,receipt,work_snapshot,
+                    original_commit,evidence_records,authorization_id::text,removed_node,removed_slot,generation
+                FROM sv_transition.membership_withdrawals WHERE tenant=%s AND epoch=%s
+                ORDER BY original_commit,generation""",(tenant,epoch)).fetchall()
+        chain = verify_chain_rows(rows,tenant,epoch,original_commit)
+    else:
+        chain = read_chain(conn, tenant=tenant, epoch=epoch, original_commit_sha256=original_commit)
     remaining = dict(versions)
     tip, slots = None, {}
     for generation, record in enumerate(chain, start=1):

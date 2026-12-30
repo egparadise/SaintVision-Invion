@@ -22,7 +22,15 @@ from node_overlap_recovery import canonical, remaining_fleet
 from node_transition_approval import digest
 
 ROOT = Path(__file__).resolve().parents[1]
-DSN = os.environ["TRANSITION_FIXTURE_DSN"]
+from psycopg.conninfo import make_conninfo
+from psycopg import sql
+
+ADMIN = os.environ["TRANSITION_FIXTURE_DSN"]
+FULL = make_conninfo(ADMIN, dbname="overlap_full")
+def runtime_dsn():
+    # Only the fixture installer uses the DBA login.
+    return Path(os.environ["OVERLAP_LOGIN_FILE"]).read_text()
+
 OBSERVED = digest(b"synthetic stable device observation")
 
 
@@ -73,21 +81,55 @@ def envelope(keys, node, scope, *, ttl=120, supersedes=None, fields=None):
 @pytest.fixture(scope="module")
 def scope():
     assert os.environ["WITHDRAWAL_DISPOSABLE"] == "1"
-    with psycopg.connect(DSN) as conn:
-        conn.execute((ROOT/"deploy/lan/transition/node_overlap_attempts.sql").read_text())
-        row, = conn.execute("SELECT tenant::text,epoch::text,original_commit,receipt,removed_node "
-                            "FROM sv_transition.membership_withdrawals").fetchall()
+    from pg_full_schema import upgrade
+    from install_transition_guards import install
+    with psycopg.connect(ADMIN,autocommit=True) as source:
+        source.execute("CREATE DATABASE overlap_full")
+        upgrade(FULL)
+        row, = source.execute("SELECT tenant::text,epoch::text,original_commit,receipt,removed_node "
+                              "FROM sv_transition.membership_withdrawals").fetchall()
+        with psycopg.connect(FULL,autocommit=True) as setup:
+            setup.execute("CREATE ROLE overlap_setup LOGIN NOINHERIT")
+            setup.execute("GRANT CREATE ON DATABASE overlap_full TO overlap_setup")
+            # Copy only disposable, signed fixture records. The transition installer
+            # sees the same pre-existing registrations that an installed CP would see.
+            tenant,epoch = row[:2]
+            setup.execute("INSERT INTO inv.tenants VALUES (%s,'synthetic')",(tenant,))
+            setup.execute("INSERT INTO inv.control_epoch VALUES (true,%s)",(epoch,))
+            for rel in ("inv.nodes","inv.node_channels"):
+                with source.cursor().copy("COPY "+rel+" TO STDOUT") as src:
+                    with setup.cursor().copy("COPY "+rel+" FROM STDIN") as dest:
+                        for chunk in src:
+                            dest.write(chunk)
+            install(setup,"overlap_setup")
+            with source.cursor().copy("COPY sv_transition.membership_withdrawals TO STDOUT") as src:
+                with setup.cursor().copy("COPY sv_transition.membership_withdrawals FROM STDIN") as dest:
+                    for chunk in src:
+                        dest.write(chunk)
+            oid = setup.execute("SELECT oid FROM pg_database WHERE datname=current_database()").fetchone()[0]
+            role = "sv_overlap_operator_" + str(oid)
+            secret = uuid4().hex
+            setup.execute(sql.SQL("ALTER ROLE {} PASSWORD {}").format(sql.Identifier(role),sql.Literal(secret)))
+            path = Path(os.environ["OVERLAP_LOGIN_FILE"])
+            with open(path,"x",opener=lambda name, flags: os.open(name,flags,0o600)) as stream:
+                stream.write(make_conninfo(FULL,user=role,password=secret))
+    with psycopg.connect(runtime_dsn()) as conn:
+        assert conn.execute("""SELECT NOT rolsuper AND NOT rolbypassrls AND NOT rolinherit AND
+            NOT has_table_privilege(current_user,'sv_transition.overlap_attempts','DELETE') AND
+            NOT has_table_privilege(current_user,'inv.node_channels','UPDATE') AND
+            NOT has_sequence_privilege(current_user,'sv_transition.overlap_clock_us','UPDATE')
+            FROM pg_roles WHERE rolname=current_user""").fetchone() == (True,)
         tenant,epoch,origin,receipt,removed = row
         versions = {r["nodeId"]:r["channelVersion"] for r in receipt["remaining"]}
         versions[removed] = 2
-        members, tip = remaining_fleet(conn,tenant,epoch,origin,versions)
+        members, tip = remaining_fleet(conn,tenant,epoch,origin,versions,recovery_login=True)
         assert removed not in members and len(members) == 4
     return (tenant,epoch,origin,tip),versions,sorted(members),removed
 
 
 def apply(conn, grant, trust, scope, versions, node, observation=OBSERVED):
     tenant,epoch,origin,expected_tip = scope
-    members,tip = remaining_fleet(conn,tenant,epoch,origin,versions)
+    members,tip = remaining_fleet(conn,tenant,epoch,origin,versions,recovery_login=True)
     assert tip == expected_tip
     admit(conn,*grant,trust,node=node,tenant=tenant,epoch=epoch,origin=origin,tip=tip,
           members=members,observed_state=observation)
@@ -100,33 +142,27 @@ def test_original_finalizations_are_preserved(scope, unfinished):
     identity, _, nodes, _ = scope
     tenant,epoch,_,_ = identity
     operation = str(uuid4())
-    certificate = "a"*64
-    # The withdrawal fixture installs its own reviewed schema. Install only these
-    # original product tables in a rolled-back transaction; retain their actual constraints.
-    ledger = (ROOT/"deploy/lan/transition/ledger.sql").read_text(encoding="utf-8-sig")
-    with psycopg.connect(DSN) as conn:
-        try:
-            for table in ("operations","closed_node_steps"):
-                start = ledger.index("CREATE TABLE sv_transition."+table+" (")
-                conn.execute(ledger[start:ledger.index(");",start)+2])
-            conn.execute("INSERT INTO sv_transition.operations(operation,scope,batch,plan_digest,digest,phase) "
-                         "VALUES(%s,%s,%s,%s,%s,'switched')",(operation,tenant+"/"+epoch,"b"*64,"c"*64,"d"*64))
-            for node in nodes[unfinished:]:
-                conn.execute("INSERT INTO sv_transition.closed_node_steps VALUES (%s,%s,%s,2,%s)",
-                             (operation,node,certificate,"f"*64))
-            for node in nodes[:unfinished]:
+    certificate = digest(str(unfinished).encode())
+    with psycopg.connect(FULL) as setup:
+        setup.execute("INSERT INTO sv_transition.operations(operation,scope,batch,plan_digest,digest,phase) "
+                      "VALUES(%s,%s,%s,%s,%s,'complete')",(operation,tenant+"/"+epoch,"b"*64,"c"*64,"d"*64))
+        for node in nodes[unfinished:]:
+            setup.execute("INSERT INTO sv_transition.closed_node_steps VALUES (%s,%s,%s,2,%s)",
+                          (operation,node,certificate,"f"*64))
+    with psycopg.connect(runtime_dsn()) as conn:
+        for node in nodes[:unfinished]:
+            require_unfinished(conn,tenant,epoch,node,2,certificate)
+        for node in nodes[unfinished:]:
+            with pytest.raises(ValueError,match="already closed"):
                 require_unfinished(conn,tenant,epoch,node,2,certificate)
-            for node in nodes[unfinished:]:
-                with pytest.raises(ValueError,match="already closed"):
-                    require_unfinished(conn,tenant,epoch,node,2,certificate)
-            assert conn.execute("SELECT count(*) FROM sv_transition.closed_node_steps").fetchone() == (len(nodes)-unfinished,)
-        finally:
-            conn.rollback()
+        assert conn.execute("SELECT count(*) FROM sv_transition.closed_node_steps WHERE operation=%s",
+                            (operation,)).fetchone() == (len(nodes)-unfinished,)
+
 
 
 def test_scoped_authority_and_one_use(scope):
     identity, versions, nodes, departed = scope
-    with tempfile.TemporaryDirectory(dir="/var/lib") as home, psycopg.connect(DSN) as conn:
+    with tempfile.TemporaryDirectory(dir="/var/lib") as home, psycopg.connect(runtime_dsn()) as conn:
         trust = Path(home)
         keys = setup_keys(trust)
         for target, signed, ttl in [(departed,departed,120),(nodes[0],nodes[1],120),(nodes[0],nodes[0],-1)]:
@@ -167,28 +203,28 @@ def test_killed_owner_and_concurrent_successor(scope):
             if child.poll() is None:
                 child.kill()
                 child.wait()
-        with psycopg.connect(DSN,autocommit=True) as observer:
+        with psycopg.connect(runtime_dsn(),autocommit=True) as observer:
             deadline = time.monotonic() + 5
             while observer.execute("SELECT 1 FROM pg_stat_activity WHERE pid=%s",(int(pid),)).fetchone():
                 assert time.monotonic() < deadline, "killed DB session still holds admission"
                 time.sleep(0.05)
-        with psycopg.connect(DSN) as conn:
+        with psycopg.connect(runtime_dsn()) as conn:
             resume_live(conn,json.loads(before[0]),*before)
             with pytest.raises(ValueError), conn.transaction():
                 resume_live(conn,json.loads(before[0]),before[0],b"other signature")
         expires = datetime.fromisoformat(json.loads(before[0])["expiresAt"])
         time.sleep(max(0,(expires-datetime.now(timezone.utc)).total_seconds()) + 0.05)
-        with psycopg.connect(DSN) as conn:
+        with psycopg.connect(runtime_dsn()) as conn:
             with pytest.raises(ValueError,match="expired"), conn.transaction():
                 resume_live(conn,json.loads(before[0]),*before)
         link = dict(attemptId=parent,recordSha256=attempt_record_sha256(*before),hostStateSha256=OBSERVED)
-        with psycopg.connect(DSN) as conn:
+        with psycopg.connect(runtime_dsn()) as conn:
             with pytest.raises(ValueError), conn.transaction():
                 apply(conn,envelope(keys,node,identity,supersedes=link),trust,identity,versions,node,"f"*64)
-        grants = [envelope(keys,node,identity,supersedes=link) for _ in range(2)]
+        grants = [envelope(keys,node,identity,ttl=4,supersedes=link) for _ in range(2)]
         sync = threading.Barrier(2)
         def contend(new):
-            with psycopg.connect(DSN) as conn:
+            with psycopg.connect(runtime_dsn()) as conn:
                 sync.wait(timeout=10)
                 try:
                     apply(conn,new,trust,identity,versions,node)
@@ -201,7 +237,15 @@ def test_killed_owner_and_concurrent_successor(scope):
             won = list(pool.map(contend,grants))
         assert sorted(won) == [False,True]
         winner = json.loads(grants[won.index(True)][0])["attemptId"]
-        with psycopg.connect(DSN) as conn:
+        winning_grant = grants[won.index(True)]
+        deadline = datetime.fromisoformat(json.loads(winning_grant[0])["expiresAt"])
+        time.sleep(max(0,(deadline-datetime.now(timezone.utc)).total_seconds()) + 0.05)
+        second_link = dict(attemptId=winner, recordSha256=attempt_record_sha256(*winning_grant),
+                           hostStateSha256=OBSERVED)
+        with psycopg.connect(runtime_dsn()) as db, pytest.raises(ValueError, match="predecessor|superseded"):
+            apply(db,envelope(keys,node,identity,supersedes=second_link),trust,identity,versions,node)
+
+        with psycopg.connect(runtime_dsn()) as conn:
             assert conn.execute("SELECT grant_bytes, signatures, superseded_by::text FROM "
                                 "sv_transition.overlap_attempts WHERE attempt_id=%s",(parent,)).fetchone() == (*before,winner)
             assert conn.execute("SELECT predecessor::text,archive_sha FROM sv_transition.overlap_attempts "
@@ -244,7 +288,7 @@ def test_expired_attempt_needs_its_archive_and_live_signed_final_floor(scope, mo
                     grantSha256=request["grantSha256"],archiveSHA256=archive,journal=journal,floor=proof)
 
     monkeypatch.setattr(cp,"remote",inspect_only)
-    with tempfile.TemporaryDirectory(dir="/var/lib") as home, psycopg.connect(DSN) as conn:
+    with tempfile.TemporaryDirectory(dir="/var/lib") as home, psycopg.connect(runtime_dsn()) as conn:
         trust = Path(home)
         raw,sig = envelope(setup_keys(trust),node,identity,ttl=2,fields=dict(
             proposalSha256=journal["proposalDigest"],installationSha256=digest(phase.canonical(journal["receipt"])),
@@ -268,7 +312,7 @@ def test_expired_attempt_needs_its_archive_and_live_signed_final_floor(scope, mo
 
 if __name__ == "__main__" and sys.argv[1:] == ["holder"]:
     args = json.loads(input())
-    with psycopg.connect(DSN) as conn:
+    with psycopg.connect(runtime_dsn()) as conn:
         apply(conn,[bytes.fromhex(x) for x in args["grant"]],Path(args["trust"]),
               args["scope"],args["versions"],args["node"])
         conn.commit()
