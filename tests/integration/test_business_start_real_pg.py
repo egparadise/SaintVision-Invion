@@ -280,6 +280,24 @@ def test_the_reading_names_what_would_refuse_and_who_may_see_it(linked):
         own(a, "UPDATE inv.tenant_controls SET kill_switch=false WHERE tenant_id=%s", (a.e.tenant,))
 
 
+def test_a_node_that_only_reports_is_never_started(linked):
+    """The screen does not judge this; both the reading and the request refuse it, and nothing is recorded."""
+    a, other = linked, new_id("nod")
+    # Online and reporting now, but not one of the project's execution Nodes.
+    own(a, "INSERT INTO inv.nodes SELECT (jsonb_populate_record(n,jsonb_build_object("
+           "'node_id',%s::text,'heartbeat_at',clock_timestamp()))).* FROM inv.nodes n WHERE node_id=%s", (other, a.e.node))
+    run, body = new_request(a, targetNodeId=other)
+    assert prepare(a, run, body, status=403).json()["code"] == "AUTH-0011"
+    own(a, "UPDATE inv.project_nodes SET enabled=false WHERE node_id=%s", (a.e.node,))
+    view = readiness(a)
+    assert view["canPrepare"] is False and view["blockedBy"] == ["node_not_in_project"]
+    run, body = new_request(a)
+    assert prepare(a, run, body, status=403).json()["code"] == "AUTH-0030"
+    assert records(a) == NOTHING
+    assert own(a, "SELECT count(*) FROM inv.approval_requests r JOIN inv.runs USING(tenant_id,run_id)"
+                  " WHERE project_id=%s", (a.project,)) == [(0,)]
+
+
 def test_short_start_limit_before_approval(linked):
     a = linked
     for maximum, requested in ((30, 10), (15, 16), (15, 22)):
