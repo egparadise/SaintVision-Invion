@@ -38,6 +38,8 @@ def at_boundary(frame, event, case, program):
         action = "stop" if case == "stopped" else "start"
         return (file.name == "node_fixed_runtime.py" and name == "docker_action" and
                 frame.f_locals.get("action") == action and returned(frame, event))
+    if case == "archive-before-completed":
+        return file.name == "node_overlap_worker.py" and name == "complete" and event == "call"
     if case == "created":
         return (file.name == "five_fleet_install.py" and name == "docker" and
                 frame.f_locals.get("args", ())[:1] == ("create",) and returned(frame, event))
