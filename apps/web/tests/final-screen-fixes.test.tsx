@@ -12,6 +12,7 @@ import { NodeDetail } from '@/features/nodes/NodeDetail';
 import { NodeList } from '@/features/nodes/NodeList';
 import { RunDetail } from '@/features/runs/RunDetail';
 import { receiptOfResult, stopReasonText } from '@/features/runs/stopReceipt';
+import { WebTerminal } from '@/features/terminal/WebTerminal';
 import { DeveloperStudio } from '@/features/studio/DeveloperStudio';
 import * as client from '@/shared/api/client';
 import { observedNode, shownNodeStatus } from '@/shared/api/nodeObservation';
@@ -235,17 +236,20 @@ it('keeps the Git proposal number of one account from the next', async () => {
 });
 
 describe('the administrator console tells only what was read recently', () => {
+  const NODE = 'nod_0123456789ABCDEFGHJKMNPQRS';
   const heard = '2026-12-31T00:00:00Z';
   const node = (seconds: number, status = 'online') => observedNode(
-    { nodeId: 'nod_1', status, lastHeartbeatAt: heard, heartbeatAuthenticated: true }, new Date(Date.parse(heard) + seconds * 1000).toISOString());
+    { nodeId: NODE, status, lastHeartbeatAt: heard, heartbeatAuthenticated: true }, new Date(Date.parse(heard) + seconds * 1000).toISOString());
   let gate: () => Promise<any>;
+  let gateNode: string | null = null;
   const view = (killSwitchActive: boolean, version: number) => ({ nodeId: null, version, killSwitchActive,
     nodeStatus: null, activeLeases: 0, pendingDeliveries: 0, unsettledRuns: 0, settled: true });
   beforeEach(() => {
     vi.useFakeTimers();
     gate = async () => view(false, 3);
     vi.spyOn(client, 'apiClient').mockImplementation(async (path: string) =>
-      path === '/v1/operations/kill-switch' ? gate() : { items: [] } as any);
+      path === '/v1/operations/kill-switch' ? gate()
+        : path.includes('nod_') && gateNode ? { ...view(false, 1), nodeId: NODE, nodeStatus: gateNode } : { items: [] } as any);
   });
   afterEach(() => { vi.useRealTimers(); });
   const user = { id: 'usr_1', name: 'U', role: 'admin', tenantId: 'ten_1' };
@@ -256,7 +260,7 @@ describe('the administrator console tells only what was read recently', () => {
   it('calls only a connected Node available in the drain tab', async () => {
     await console_(node(5));
     await act(async () => { [...host.querySelectorAll('button')].find((b) => b.textContent!.includes('노드 Drain 통제'))!.click(); });
-    const state = () => at('node-control-state-nod_1')!.textContent;
+    const state = () => at(`node-control-state-${NODE}`)!.textContent;
     expect(state()).toBe('사용 가능');
     await console_(node(40));
     expect(state()).toBe('오프라인');
@@ -264,6 +268,11 @@ describe('the administrator console tells only what was read recently', () => {
     expect(state()).toBe('오프라인');
     await console_(node(5), false);
     expect(state()).toBe('상태 미확인');
+    // A control read earlier as online does not outvote the list.
+    gateNode = 'online';
+    await console_(node(5, 'offline'));
+    await act(async () => { at(`read-control-btn-${NODE}`)!.click(); });
+    expect(state()).toBe('오프라인');
   });
 
   it('reads the emergency stop again and shows when it was read', async () => {
@@ -299,6 +308,18 @@ describe('the administrator console tells only what was read recently', () => {
     await act(async () => { late(view(false, 3)); });
     expect(gateText()).toContain('🚨 ACTIVE (v4)');
   });
+});
+
+it.each([
+  [403, 'AUTH-0070', 'Terminal Node is unavailable', true], [503, 'SYS-0001', 'Database unavailable', false],
+] as const)('adds the refusal line only to a refusal (%i)', async (status, code, detail, refused) => {
+  vi.spyOn(client, 'apiClient').mockRejectedValue(new client.ApiError({ type: 'about:blank', title: 'x', status, code,
+    category: code.split('-')[0], detail, retryable: false, traceId: '0'.repeat(32), causeRef: null, evidenceId: null } as any));
+  await show(<WebTerminal workspaceId="wsp_0123456789ABCDEFGHJKMNPQRS" commandId="66666666-6666-4666-8666-666666666666" />);
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 60)); });
+  expect(at('terminal-error-alert')!.textContent).toContain(detail);
+  expect(host.textContent!.includes('보안 거부')).toBe(refused);
+  expect(host.textContent).not.toContain('승인되지 않은 명령이거나');
 });
 
 it('names the terminal refusal by the reason the server gave', () => {

@@ -368,11 +368,10 @@ export const WebTerminal: React.FC<WebTerminalProps> = ({
       const classified = classifyTerminalProblem(err);
       setConnectionStatus('error');
       setLastError(classified.message);
-      if (
-        classified.category === 'auth_expired' ||
+      const refused = classified.category === 'auth_expired' ||
         classified.category === 'permission_denied' ||
-        classified.category === 'workspace_mismatch'
-      ) {
+        classified.category === 'workspace_mismatch';
+      if (refused) {
         setActiveSessionId(null);
         setTicketExpiresAt(null);
         setRemainingSeconds(null);
@@ -381,8 +380,8 @@ export const WebTerminal: React.FC<WebTerminalProps> = ({
       setTerminalOutput((prev) => [
         ...prev,
         isManualReconnect ? `❌ [재접속 실패]: ${classified.message}` : `❌ [티켓 발급 실패]: ${classified.message}`,
-        ...(!isManualReconnect && classified.category !== 'starting'
-          ? ['보안 거부: 승인되지 않은 명령이거나 실행 권한이 만료되었습니다. (가상 터미널 표출 차단)']
+        ...(!isManualReconnect && refused
+          ? ['보안 거부: 서버가 위 이유로 터미널을 열지 않았습니다.']
           : []),
       ]);
     }
