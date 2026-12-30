@@ -896,15 +896,24 @@ def test_r12_official_cli_only_provisioning_and_ui_run_terminal(monkeypatch, tmp
                         appr1 = prep1.value.json()["approval"]["approvalId"]
                         approve_two_people(appr1, "04_run1")
 
-                        req_page.get_by_test_id("studio-start-refresh-button").click()
-                        expect(req_page.get_by_test_id("studio-start-enqueue-button")).to_be_visible(timeout=15_000)
+                        req_page.get_by_role("button", name="승인 상태 다시 확인", exact=True).click()
+                        expect(req_page.get_by_test_id("studio-start-approval-status")).to_contain_text("approved", timeout=15_000)
                         with req_page.expect_response(lambda r: r.url.endswith("/start/enqueue")) as enq1:
-                            req_page.get_by_test_id("studio-start-enqueue-button").click()
+                            req_page.get_by_role("button", name="승인된 작업 시작 접수", exact=True).click()
                         assert enq1.value.status == 202, enq1.value.text()
-                        expect(req_page.get_by_text("✓ 산출물 검증 완료")).to_be_visible(timeout=60_000)
+
+                        deadline = time.monotonic() + 60.0
+                        while time.monotonic() < deadline:
+                            req_page.get_by_role("button", name="🔄 상태 새로고침").click()
+                            badge = req_page.get_by_test_id("studio-execution-status-badge").inner_text()
+                            if "SUCCEEDED" in badge:
+                                break
+                            time.sleep(1.5)
+                        expect(req_page.get_by_test_id("studio-execution-status-badge")).to_contain_text("SUCCEEDED", timeout=15_000)
+                        expect(req_page.get_by_text("✓ 산출물 검증 완료")).to_be_visible(timeout=15_000)
 
                         # Download verified Studio artifact
-                        req_page.get_by_test_id("studio-output-download-button").click()
+                        req_page.get_by_role("button", name="📥 결과 파일 다운로드 (Bytes)").click()
                         expect(req_page.get_by_test_id("studio-output-outputs/result.txt")).to_be_visible(timeout=15_000)
                         with req_page.expect_download(timeout=20_000) as dl1:
                             req_page.get_by_test_id("studio-output-outputs/result.txt").click()
@@ -936,10 +945,10 @@ def test_r12_official_cli_only_provisioning_and_ui_run_terminal(monkeypatch, tmp
                         appr2 = prep2.value.json()["approval"]["approvalId"]
                         approve_two_people(appr2, "05_term")
 
-                        req_page.get_by_test_id("studio-start-refresh-button").click()
-                        expect(req_page.get_by_test_id("studio-start-enqueue-button")).to_be_visible(timeout=15_000)
+                        req_page.get_by_role("button", name="승인 상태 다시 확인", exact=True).click()
+                        expect(req_page.get_by_test_id("studio-start-approval-status")).to_contain_text("approved", timeout=15_000)
                         with req_page.expect_response(lambda r: r.url.endswith("/start/enqueue")) as enq2:
-                            req_page.get_by_test_id("studio-start-enqueue-button").click()
+                            req_page.get_by_role("button", name="승인된 작업 시작 접수", exact=True).click()
                         assert enq2.value.status == 202, enq2.value.text()
 
                         # Wait for live PTY connection; if pre-fix AUTH-0070 startup race occurs, retry via button
@@ -962,7 +971,14 @@ def test_r12_official_cli_only_provisioning_and_ui_run_terminal(monkeypatch, tmp
                             time.sleep(0.5)
 
                         term_shot = take_shot(req_page, "05_cli_terminal_connected.png")
-                        expect(req_page.get_by_text("✓ 산출물 검증 완료")).to_be_visible(timeout=60_000)
+                        t_deadline = time.monotonic() + 60.0
+                        while time.monotonic() < t_deadline:
+                            req_page.get_by_role("button", name="🔄 상태 새로고침").click()
+                            badge = req_page.get_by_test_id("studio-execution-status-badge").inner_text()
+                            if "SUCCEEDED" in badge:
+                                break
+                            time.sleep(1.5)
+                        expect(req_page.get_by_test_id("studio-execution-status-badge")).to_contain_text("SUCCEEDED", timeout=15_000)
                         with psycopg.connect(owner_dsn) as conn:
                             consumed = conn.execute(
                                 "SELECT count(*) FROM inv.terminal_tickets WHERE tenant_id=%s AND consumed_at IS NOT NULL",
