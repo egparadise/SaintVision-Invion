@@ -686,7 +686,7 @@ def test_three_account_model_deployment_approval_and_idempotent_record_in_postgr
                 expect(tab.get_by_test_id(f'deploy-approval-{notice}-notice')).to_be_visible()
                 expect(tab.get_by_test_id('btn-vote-deployment-approval')).to_have_count(0)
                 expect(tab.get_by_test_id('deploy-approval-remaining-time')).to_have_text(
-                    re.compile(r'^(?:[0-4]분 |5분 0+초).*유효 5분'))
+                    re.compile(r'^남은 시간: (?:4분 [0-5][0-9]초|5분 00초).*유효 5분'))
             finally:
                 tab.context.close()
 
