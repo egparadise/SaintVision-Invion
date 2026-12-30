@@ -114,6 +114,19 @@ superuser, BYPASSRLS, 상속, 역할 생성, DB 생성이 모두 꺼져 있고 �
 superuser, BYPASSRLS, 상속이 꺼져 있고 소속 관계와 소유한 표가 없다. 함수는 해시가 업로드 기록과
 같은지만 본다. 실제 바이트를 다시 읽는 책임은 이 함수를 부르는 서버 코드에 있다.
 
+## 0086에서 늘어난 함수 한 개 — Claude 확인, 2026-12-31
+
+0086까지 넣은 새 DB를 0088까지 올려 읽었다. 정의 SHA-256은 정책과 같다.
+
+| 함수 | 소유자 | 실행 | 필요한 이유와 확인한 경계 |
+|---|---|---|---|
+| `public.model_execution_confirmed` | `inv_model_lineage_owner` | `inv_app` | 모델 버전을 만든 실행이 승인을 거쳐 실제로 끝났는지 참과 거짓으로만 답한다. `inv_app`은 커널의 승인, 실행, 결과 표를 읽을 수 없다. 세션의 테넌트 안에서 모델, 실행, 승인, 명령, 결과가 모두 이어지고 요청자가 아닌 서로 다른 사람의 승인 수가 찼을 때만 참이다. 테넌트가 비어 있으면 거짓이다. |
+
+함수는 읽기 전용(STABLE)이고 소유자는 필요한 열의 SELECT만 가진다. `search_path`는
+`pg_catalog, pg_temp`이고 PUBLIC, `inv_kernel`, `inv_audit_reader`는 실행할 수 없다(42501). 소유자는 로그인,
+superuser, BYPASSRLS, 상속이 꺼져 있고 소속 관계와 소유한 표가 없다. 없는 버전과 다른
+테넌트의 버전은 똑같이 거짓이라 존재 여부가 드러나지 않는다.
+
 # 생성·pin 절차
 
 1. reviewer-owned source

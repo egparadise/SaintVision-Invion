@@ -1,6 +1,6 @@
 {
   "schemaVersion": "1.0.0",
-  "verifiedAt": "2026-12-31T04:00:26+09:00",
+  "verifiedAt": "2026-12-31T04:03:32+09:00",
   "definerPolicySignatures": [
     "inv.operator_quarantine_now()",
     "inv.record_business_start(text, text, text, text, jsonb, text)",
@@ -14,6 +14,7 @@
     "public.consume_discovery_issue_budget(uuid)",
     "public.create_linked_project(uuid, text, text, text, text)",
     "public.link_observed_node(uuid, text)",
+    "public.model_execution_confirmed(text)",
     "public.model_location_readiness(text[])",
     "public.model_registry_snapshot(uuid, text, text)",
     "public.model_version_measurement(text)",
