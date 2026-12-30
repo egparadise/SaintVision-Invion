@@ -47,3 +47,49 @@ def test_configured_cli_counts_only_registered_routes(env, tmp_path):
     assert '/v1/projects/{}/approvals' in served
     assert '/v1/projects/{}/runs/{}/shards' in served
     assert '/v1/workspaces/{}/terminals/{}' in served
+
+
+def test_browser_path_alternatives(tmp_path):
+    from tools.route_coverage import browser_operations
+
+    (tmp_path / "routes.ts").write_text("""
+        export function pathFor(op: string, id: string) {
+          function unrelated() { return '/v1/not-a-route'; }
+          if (op === 'first') return '/v1/first';
+          switch (op) {
+            case 'a': return `/v1/nodes/${encodeURIComponent(id)}/resume`;
+            case 'b': { return '/v1/second'; }
+            default: throw new Error('unsupported');
+          }
+        }
+        export const route = (flag: boolean) => {
+          if (flag) return '/v1/third';
+          return '/v1/fourth';
+        };
+    """)
+    (tmp_path / "client.ts").write_text("""
+        import {pathFor as byAction, route} from './routes';
+        apiClient(byAction(action, node), {method: 'POST'});
+        apiClient(route(flag));
+        const local = (flag: boolean) => flag ? '/v1/one' : '/v1/two';
+        apiClient(local(flag), {method: 'DELETE'});
+    """)
+    calls, unresolved = browser_operations(tmp_path)
+    assert not unresolved
+    assert calls == {
+        ("POST", "/v1/first"), ("POST", "/v1/second"), ("POST", "/v1/nodes/{}/resume"),
+        ("GET", "/v1/third"), ("GET", "/v1/fourth"),
+        ("DELETE", "/v1/one"), ("DELETE", "/v1/two"),
+    }
+    (tmp_path / "partial.ts").write_text("""
+        function some(ok) { if (ok) return '/v1/known'; return dynamicUrl(); }
+        apiClient(some(flag));
+        apiClient(flag ? '/v1/literal' : unknownUrl);
+        apiClient('/v1/method', {method: flag ? 'PUT' : unknownMethod});
+    """)
+    calls, unresolved = browser_operations(tmp_path)
+    assert ("GET", "/v1/known") in calls and ("PUT", "/v1/method") in calls
+    assert sorted(unresolved) == [
+        'partial.ts:3 unresolved API path', 'partial.ts:4 unresolved API path',
+        'partial.ts:5 unknown method',
+    ]

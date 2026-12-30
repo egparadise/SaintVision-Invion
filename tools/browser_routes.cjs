@@ -4,9 +4,25 @@ const path = require('node:path');
 const root = process.argv[2];
 const ts = require(require.resolve('typescript', {paths: [root, process.cwd(), path.resolve(__dirname, '../apps/web')]}));
 const calls = [], unresolved = [];
+// Keep a missing alternative visible even when another branch resolves.
+const unknown = '\0';
+function alternatives(branches, resolve) {
+  const groups = branches.map(branch => resolve(branch));
+  if (!groups.some(group => group.length)) return [];
+  return [...new Set(groups.flatMap(group => group.length ? group : [unknown]))];
+}
+
 function returned(fn) {
-  if (!fn.body) return;
-  return ts.isBlock(fn.body) ? fn.body.statements.find(ts.isReturnStatement)?.expression : fn.body;
+  if (!fn.body) return [];
+  if (!ts.isBlock(fn.body)) return [fn.body];
+  const results = [];
+  function visit(node) {
+    if (ts.isFunctionLike(node) || ts.isClassLike(node)) return;
+    if (ts.isReturnStatement(node)) results.push(node.expression);
+    else ts.forEachChild(node, visit);
+  }
+  visit(fn.body);
+  return results;
 }
 
 function bindings(src, vars, exportedOnly=false) {
@@ -15,7 +31,7 @@ function bindings(src, vars, exportedOnly=false) {
     if (ts.isFunctionDeclaration(stmt) && stmt.name) vars.set('fn:'+stmt.name.text, returned(stmt));
     if (ts.isVariableStatement(stmt)) {
       for (const d of stmt.declarationList.declarations)
-        if (d.initializer && ts.isArrowFunction(d.initializer)) vars.set('fn:'+d.name.text, returned(d.initializer));
+        if (d.initializer && (ts.isArrowFunction(d.initializer) || ts.isFunctionExpression(d.initializer))) vars.set('fn:'+d.name.text, returned(d.initializer));
     }
   }
 }
@@ -49,10 +65,10 @@ function visitFile(file) {
       if (ts.isParenthesizedExpression(e) || ts.isAsExpression(e)) return sub(e.expression);
       if (ts.isStringLiteralLike(e)) return [e.text];
       if (ts.isIdentifier(e)) return vars.get(e.text) || [];
-      if (ts.isConditionalExpression(e)) return [...sub(e.whenTrue), ...sub(e.whenFalse)];
+      if (ts.isConditionalExpression(e)) return alternatives([e.whenTrue, e.whenFalse], sub);
       if (ts.isCallExpression(e) && ts.isIdentifier(e.expression)) {
         const fn = vars.get("fn:"+e.expression.text);
-        if (fn) return sub(fn);
+        if (fn) return alternatives(fn, sub);
       }
       if (ts.isBinaryExpression(e) && e.operatorToken.kind===ts.SyntaxKind.PlusToken)
         return sub(e.left).flatMap(x => (sub(e.right).length ? sub(e.right) : ['{}']).map(y => x+y));
@@ -70,15 +86,14 @@ function visitFile(file) {
     function verbs(options) {
       if (!options) return ["GET"];
       if (ts.isIdentifier(options)) return vars.get("verbs:"+options.text) || [];
-      if (ts.isConditionalExpression(options)) return [...verbs(options.whenTrue),...verbs(options.whenFalse)];
+      if (ts.isConditionalExpression(options)) return alternatives([options.whenTrue, options.whenFalse], verbs);
       if (!ts.isObjectLiteralExpression(options)) return [];
       const prop = options.properties.find(p => p.name?.getText(src).replace(/["']/g,"")==="method");
       if (prop) return values(prop.initializer).map(m=>m.toUpperCase());
       return options.properties.some(ts.isSpreadAssignment) ? [] : ["GET"];
     }
     if (ts.isFunctionDeclaration(n) && n.name && n.body) {
-      const result = n.body.statements.find(ts.isReturnStatement);
-      if (result) vars.set("fn:"+n.name.text, result.expression);
+      vars.set("fn:"+n.name.text, returned(n));
     }
     if (ts.isFunctionLike(n) || ts.isBlock(n)) vars = new Map(vars);
     if (!collecting && ts.isFunctionDeclaration(n) && n.name) {
@@ -93,6 +108,8 @@ function visitFile(file) {
           t.kind === ts.SyntaxKind.UndefinedKeyword || ts.isTypeLiteralNode(t) && t.members.every(member => member.name?.getText(src) === 'signal')))
       vars.set("verbs:"+n.name.text, ["GET"]);
     if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name)) {
+      if (n.initializer && (ts.isArrowFunction(n.initializer) || ts.isFunctionExpression(n.initializer)))
+        vars.set("fn:"+n.name.text, returned(n.initializer));
       const options = values(n.initializer);
       vars.set(n.name.text, options);
       vars.set("verbs:"+n.name.text, verbs(n.initializer));
@@ -114,15 +131,18 @@ function visitFile(file) {
         const paths = values(arg);
         const position = path.relative(root,file)+':'+(src.getLineAndCharacterOfPosition(n.getStart()).line+1);
         const methods = kind==="WebSocket" ? ["WS"] : kind==="get" ? ["GET"] : verbs(options);
-        let found=false;
+        let found=false, partial=false;
         for (let value of paths) {
           value=value.split('?')[0].replace(/([\w-])\{\}$/,'$1');
-          if (!value.startsWith('/v1/')) continue;
+          if (!value.startsWith('/v1/') || value.includes(unknown)) {
+            partial = true;
+            continue;
+          }
           found=true;
-          if (!methods.length) unresolved.push(position+' unknown method');
-          for (const method of methods) calls.push([method,value]);
+          if (!methods.length || methods.includes(unknown)) unresolved.push(position+' unknown method');
+          for (const method of methods) if (method !== unknown) calls.push([method,value]);
         }
-        if (!found && kind==='apiClient' && !(filename==='fabricObservation.ts' && arg.getText(src)==='path'))
+        if ((!found || partial) && kind==='apiClient' && !(filename==='fabricObservation.ts' && arg.getText(src)==='path'))
           unresolved.push(position+' unresolved API path');
       }
     }
