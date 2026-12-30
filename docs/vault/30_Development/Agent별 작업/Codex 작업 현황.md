@@ -1,15 +1,17 @@
 ---
 doc_id: "WORKBOARD-CODEX-001"
 title: "Codex 작업 현황"
-version: "1.0.351"
+version: "1.0.352"
 status: "review"
 author: "Codex"
-updated: "2026-12-31T04:06:16+09:00"
+updated: "2026-12-31T04:59:01+09:00"
 source_of_truth: "Git"
 active_card: "SUPERVISION-20261104 overall delivery supervision"
 active_card_status: "Train79 pre/post exact lanes passed; independent PG16 tool repair accepted with207 tests; next candidate hosted verification and bounded operations continue"
 active_card_next: "Validate candidate migration and Docs at exact head, land with a normal fast-forward and verify all lanes; finish reviewed attended renewal context while preserving OS/physical blockers"
 ---
+
+2026-12-31 **실행 버튼** · 커밋 순서 수정은 독립 검토를 통과했다. 실행 버튼 8건 통과 후 화면 담당이 운영 빌드에서 확인한다. [[2026-12-31_04-58-00_KST_응답_확정과_실행_버튼_Codex]]
 
 2026-12-31 **작업공간 검증** · 재개 시험은 읽기 전용으로 분리했다. 최종본 SHA가 정해지면 Codex가 제품 파일을 대조하고 차이가 있으면 별도 시험 브랜치에서 게시를 다시 확인한다. [[2026-12-31_04-06-16_KST_재개와_Git_화면_검증_Codex]]
 
