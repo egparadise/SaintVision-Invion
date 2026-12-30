@@ -238,6 +238,15 @@ export const RunDetail: React.FC<RunDetailProps> = ({
     setReconnectNotice(null);
     setCanRequest(null);
     setCancelRequested(false);
+    setIsCancelling(false);
+    setLogView(null);
+    setLogError(null);
+    setArtifactList(null);
+    setArtifactError(null);
+    setAttemptList(null);
+    setAttemptError(null);
+    setShards([]);
+    setShardObservation(null);
     resumeOperationRef.current = null;
     setResumeNotice(null);
     setShowCancelModal(false);
@@ -247,10 +256,12 @@ export const RunDetail: React.FC<RunDetailProps> = ({
     if (!run.projectId) return;
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let failures = 0;
     const load = async () => {
       try {
         const res = await apiClient<RunResultView>(`/v1/projects/${encodeURIComponent(run.projectId)}/runs/${encodeURIComponent(run.id)}/result`);
         if (!active) return;
+        failures = 0;
         runResultRef.current = res;
         setRunResult(res);
         setRunResultError(null);
@@ -263,10 +274,27 @@ export const RunDetail: React.FC<RunDetailProps> = ({
           setReconnectNotice(null);
           setCanRequest(false);
           setShowCancelModal(false);
+          setLogView(null);
+          setArtifactList(null);
+          setAttemptList(null);
+          setShardObservation(null);
+          setShards([]);
           setRunResultError('작업 결과를 볼 권한이 없습니다. 이전 작업 내용은 표시하지 않습니다.');
           return;
         }
-        timer = setTimeout(load, 2000);
+        const stale = runResultRef.current
+          ? '마지막으로 읽은 값이며 지금은 확인하지 못했습니다.'
+          : '작업 상태를 확인하지 못했습니다.';
+        if (error instanceof ApiError && error.problem.status === 401) {
+          setRunResultError(`${stale} 로그인이 만료되어 반복 조회를 멈췄습니다. 다시 로그인한 뒤 확인하세요.`);
+          return;
+        }
+        const reason = error instanceof ApiError && error.problem.status === 404
+          ? 'Run 결과를 찾지 못했습니다.'
+          : '작업 상태 조회에 실패했습니다.';
+        failures += 1;
+        setRunResultError(`${stale} ${reason} 잠시 후 다시 확인합니다.`);
+        timer = setTimeout(load, Math.min(30_000, 2000 * (2 ** Math.min(failures, 4))));
       }
     };
     void load();
@@ -323,8 +351,21 @@ export const RunDetail: React.FC<RunDetailProps> = ({
           setReconnectNotice(null);
           setCanRequest(false);
           setShowCancelModal(false);
+          setLogView(null);
+          setArtifactList(null);
+          setAttemptList(null);
+          setShardObservation(null);
+          setShards([]);
           setRunResultError('작업 결과를 볼 권한이 없습니다. 이전 작업 내용은 표시하지 않습니다.');
           return;
+        }
+        const stale = runResultRef.current
+          ? '마지막으로 읽은 값이며 지금은 확인하지 못했습니다.'
+          : '작업 상태를 확인하지 못했습니다.';
+        if (error instanceof ApiError && error.problem.status === 401) {
+          setRunResultError(`${stale} 로그인이 만료되었습니다. 다시 로그인한 뒤 확인하세요.`);
+        } else {
+          setRunResultError(`${stale} 네트워크 복귀 후 상태 조회에 실패했습니다.`);
         }
         setReconnectNotice({
           kind: 'error',
@@ -465,21 +506,25 @@ export const RunDetail: React.FC<RunDetailProps> = ({
 
   const handleCancelSubmit = async () => {
     if (!onCancelRun) return;
+    const requestIdentity = `${run.projectId}:${run.id}`;
+    const requestedRunId = run.id;
     setIsCancelling(true);
     setCancelError(null);
     try {
-      await onCancelRun(run.id);
+      await onCancelRun(requestedRunId);
+      if (runIdentity.current !== requestIdentity) return;
       setCancelRequested(true);
       setShowCancelModal(false);
-      setActionNotice({ type: 'success', message: `✓ Run (${run.id}) 취소 요청이 전달되었습니다. 장비 정지는 결과 상태로 확인합니다.` });
+      setActionNotice({ type: 'success', message: `✓ Run (${requestedRunId}) 취소 요청이 전달되었습니다. 장비 정지는 결과 상태로 확인합니다.` });
     } catch (e: any) {
+      if (runIdentity.current !== requestIdentity) return;
       if (e instanceof ApiError && e.problem.status === 403) {
         setCanRequest(false);
         setShowCancelModal(false);
       }
       setCancelError(e.message || '취소 실패');
     } finally {
-      setIsCancelling(false);
+      if (runIdentity.current === requestIdentity) setIsCancelling(false);
     }
   };
 
