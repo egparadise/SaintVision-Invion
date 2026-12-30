@@ -675,7 +675,41 @@ def main() -> int:
             run_cmd([sys.executable, "-B", "tools/attest_part_writer.py"], env=attest_env)
             proof_doc = json.loads((proof_dir / "authority.json").read_text(encoding="utf-8"))
             assert proof_doc["exclusive"] is True and proof_doc["versioning"] == "never", proof_doc
-            return {"checkhost": "does match", "proofExclusive": proof_doc["exclusive"], "proofVersioning": proof_doc["versioning"]}
+            # Provision tenant upload limits (required by maintain_user_uploads.py before opening uploads;
+            # 6993295a adds tools/provision_upload_limits.py, not yet merged in 188cf3e3).
+            prov_script = ROOT / "tools" / "provision_upload_limits.py"
+            if prov_script.is_file():
+                prov_env = dict(os.environ, INV_PROVISION_DSN=primary_admin_dsn)
+                chk_out = run_cmd([
+                    sys.executable, str(prov_script),
+                    "--tenant", tenant_id, "--max-bytes", "1073741824", "--max-active", "2", "--check",
+                ], env=prov_env).stdout.decode("utf-8", errors="replace")
+                chk_doc = json.loads(chk_out)
+                run_cmd([
+                    sys.executable, str(prov_script),
+                    "--tenant", tenant_id, "--max-bytes", "1073741824", "--max-active", "2",
+                    "--apply", "--confirm", chk_doc["confirm"], "--reason", "r12-rehearsal",
+                ], env=prov_env)
+                limits_mode = "provision_upload_limits.py"
+            else:
+                with psycopg.connect(primary_admin_dsn, autocommit=True) as conn:
+                    conn.execute(
+                        "INSERT INTO inv.user_upload_limits(tenant_id,max_bytes,max_active) "
+                        "VALUES(%s,1073741824,2) ON CONFLICT(tenant_id) DO NOTHING",
+                        (tenant_id,),
+                    )
+                limits_mode = "direct-sql-until-6993295a-merged"
+                report["findings"].append(
+                    "tools/provision_upload_limits.py (6993295a) is not yet merged in 188cf3e3; "
+                    "maintain.sh requires an inv.user_upload_limits row for the tenant, so rehearsal "
+                    "inserted the row directly as DB owner."
+                )
+            return {
+                "checkhost": "does match",
+                "proofExclusive": proof_doc["exclusive"],
+                "proofVersioning": proof_doc["versioning"],
+                "uploadLimitsProvisionedVia": limits_mode,
+            }
         timed("08_upload_0084_tls_and_writer_proof", step8_upload_tls_and_proof)
 
         # Step 9: Start PC3 services via pc3-services.sh + run upload-0084/maintain.sh
