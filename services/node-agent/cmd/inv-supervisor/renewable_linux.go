@@ -66,8 +66,14 @@ func exitNamespace(frame contracts.SupervisorExitV2, code int) {
 		os.Exit(localFailure("exit_pid"))
 	}
 	time.AfterFunc(100*time.Millisecond, func() { os.Exit(code) })
-	if err := syscall.Kill(-1, syscall.SIGKILL); err != nil && err != syscall.ESRCH {
-		os.Exit(localFailure("exit_kill"))
+	// A completed workload with no remaining children needs no broadcast
+	// to unrelated Docker exec relays. PID 1 exit closes the namespace.
+	// Keep the immediate stop path for cancellation and all deadline cases.
+	var status syscall.WaitStatus
+	if frame.Cause != "exited" || !childrenGone(&status) {
+		if err := syscall.Kill(-1, syscall.SIGKILL); err != nil && err != syscall.ESRCH {
+			os.Exit(localFailure("exit_kill"))
+		}
 	}
 	raw, err := json.Marshal(frame)
 	if err == nil && len(raw)+1 <= 1024 {
