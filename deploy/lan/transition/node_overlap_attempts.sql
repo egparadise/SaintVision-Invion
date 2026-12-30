@@ -7,6 +7,9 @@ CREATE TABLE sv_transition.overlap_attempts (
     original_commit text NOT NULL CHECK (original_commit ~ '^[0-9a-f]{64}$'),
     tip text CHECK (tip ~ '^[0-9a-f]{64}$'),
     grant_sha text NOT NULL CHECK (grant_sha ~ '^[0-9a-f]{64}$'),
+    issued_at timestamptz NOT NULL,
+    expires_at timestamptz NOT NULL,
+    CHECK (expires_at > issued_at AND expires_at <= issued_at + interval '5 minutes'),
     grant_bytes bytea NOT NULL,
     signatures bytea NOT NULL,
     archive_sha text CHECK (archive_sha ~ '^[0-9a-f]{64}$'),
@@ -18,26 +21,62 @@ CREATE UNIQUE INDEX overlap_one_head ON sv_transition.overlap_attempts(tenant,ep
 WHERE superseded_by IS NULL;
 REVOKE ALL ON sv_transition.overlap_attempts FROM PUBLIC;
 
+-- A refused transaction must not roll back the fact that expiry was observed.
+CREATE SEQUENCE sv_transition.overlap_clock_us CACHE 1;
+REVOKE ALL ON sv_transition.overlap_clock_us FROM PUBLIC;
+CREATE FUNCTION sv_transition.overlap_now() RETURNS timestamptz
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE instant timestamptz; micros bigint; prev bigint;
+BEGIN
+    IF NOT pg_try_advisory_lock(78234461781623059::bigint) THEN
+        RAISE EXCEPTION 'concurrent recovery clock check' USING ERRCODE='55P03';
+    END IF;
+    BEGIN
+        instant := clock_timestamp();
+        micros := (extract(epoch from instant)*1000000)::bigint;
+        SELECT last_value INTO STRICT prev FROM sv_transition.overlap_clock_us;
+        IF micros < prev THEN RAISE EXCEPTION 'recovery clock regressed'; END IF;
+        PERFORM setval('sv_transition.overlap_clock_us'::regclass, micros);
+    EXCEPTION WHEN OTHERS OR query_canceled THEN
+        PERFORM pg_advisory_unlock(78234461781623059::bigint);
+        RAISE;
+    END;
+    PERFORM pg_advisory_unlock(78234461781623059::bigint);
+    RETURN instant;
+END $$;
+REVOKE ALL ON FUNCTION sv_transition.overlap_now() FROM PUBLIC;
+
 CREATE FUNCTION sv_transition.overlap_attempt_fence() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
     IF TG_TABLE_NAME='membership_withdrawals' THEN
         -- Serialize either ordering of a new command and a withdrawal.
-        IF NOT pg_try_advisory_xact_lock(hashtextextended(NEW.tenant::text||'/'||NEW.epoch::text,0))
+        IF current_setting('transaction_isolation') <> 'read committed' OR NOT pg_try_advisory_xact_lock(hashtextextended(NEW.tenant::text||'/'||NEW.epoch::text,0))
            OR EXISTS (SELECT FROM sv_transition.overlap_attempts
                       WHERE tenant=NEW.tenant AND epoch=NEW.epoch AND archive_sha IS NULL AND superseded_by IS NULL) THEN
             RAISE EXCEPTION 'unsettled final publication';
         END IF;
         RETURN NEW;
     END IF;
+    IF current_setting('transaction_isolation') <> 'read committed'
+       OR NOT pg_try_advisory_xact_lock(hashtextextended(NEW.tenant::text||'/'||NEW.epoch::text,0)) THEN
+        RAISE EXCEPTION 'current membership lock required';
+    END IF;
+    IF EXISTS (SELECT FROM sv_transition.membership_withdrawals WHERE tenant=NEW.tenant AND removed_node=NEW.node_id) THEN
+        RAISE EXCEPTION 'target has departed';
+    END IF;
     IF TG_OP='INSERT' AND NEW.archive_sha IS NULL AND NEW.superseded_by IS NULL THEN
+        IF NOT (NEW.issued_at <= sv_transition.overlap_now() AND sv_transition.overlap_now() < NEW.expires_at)
+           OR NEW.issued_at IS DISTINCT FROM (convert_from(NEW.grant_bytes,'UTF8')::jsonb->>'issuedAt')::timestamptz
+           OR NEW.expires_at IS DISTINCT FROM (convert_from(NEW.grant_bytes,'UTF8')::jsonb->>'expiresAt')::timestamptz
+        THEN RAISE EXCEPTION 'attempt time binding differs'; END IF;
         IF NEW.predecessor IS NOT NULL AND NOT EXISTS(
             SELECT FROM sv_transition.overlap_attempts p WHERE p.attempt_id=NEW.predecessor AND p.superseded_by=NEW.attempt_id
             AND (p.tenant,p.epoch,p.node_id,p.original_commit)=(NEW.tenant,NEW.epoch,NEW.node_id,NEW.original_commit)
-            AND p.tip IS NOT DISTINCT FROM NEW.tip) THEN RAISE EXCEPTION 'supersession parent differs'; END IF;
+            AND p.expires_at <= sv_transition.overlap_now() AND p.predecessor IS NULL AND p.tip IS NOT DISTINCT FROM NEW.tip) THEN RAISE EXCEPTION 'supersession parent differs'; END IF;
         RETURN NEW;
     END IF;
-    IF TG_OP='UPDATE' AND OLD.archive_sha IS NULL AND OLD.superseded_by IS NULL AND NEW.superseded_by IS NOT NULL AND
+    IF TG_OP='UPDATE' AND OLD.predecessor IS NULL AND OLD.archive_sha IS NULL AND OLD.superseded_by IS NULL AND NEW.superseded_by IS NOT NULL AND
        (to_jsonb(NEW)-'superseded_by')=(to_jsonb(OLD)-'superseded_by') THEN RETURN NEW; END IF;
     IF TG_OP='UPDATE' AND OLD.archive_sha IS NULL AND OLD.superseded_by IS NULL AND NEW.archive_sha IS NOT NULL AND
        (to_jsonb(NEW)-'archive_sha')=(to_jsonb(OLD)-'archive_sha') THEN RETURN NEW; END IF;

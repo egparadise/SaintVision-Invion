@@ -57,7 +57,7 @@ def test_complete_signed_device_observation(monkeypatch):
         monkeypatch.setattr(auth,"TRUST",trust)
         keys = setup_keys(trust)
         scope = tenant,epoch,"a"*64,None
-        fields = dict(approvalFloor=floor(now,"5"*64),hostContextSha256=digest(phase.canonical(journal["targetContext"])),
+        fields = dict(approvalStateSha256=auth.host_state_sha256(journal,post),approvalFloor=floor(now,"5"*64),hostContextSha256=digest(phase.canonical(journal["targetContext"])),
                       proposalSha256=digest(manifest),commitSha256=digest(commit),certificateSha256=fingerprint(leaf),
                       certificateNotAfter=leaf.not_valid_after_utc.isoformat(),installationSha256=digest(phase.canonical(receipt)),
                       finalPolicySha256=m["finalPeerPolicySHA256"])

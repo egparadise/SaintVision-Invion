@@ -44,14 +44,18 @@ def setup_keys(path):
         directory = path / "overlap-approvers" / person
         voters[person] = keypair(directory, "approver.pub", "approver.spki-sha256")
         (directory / "custody").write_text("offline-independent")
-    return issuer, voters
+    (path / "operator.person-id").write_text(str(uuid4()))
+    requester = str(uuid4())
+    key = keypair(path/"requesters"/requester, "requester.pub", "requester.spki-sha256")
+    return issuer, voters, requester, key
 
 
 def envelope(keys, node, scope, *, ttl=120, supersedes=None, fields=None):
-    issuer, voters = keys
+    from node_requester_identity import request_message
+    issuer, voters, requester, requester_key = keys
     tenant, epoch, origin, tip = scope
     now = datetime.now(timezone.utc)
-    grant = dict(purpose=PURPOSE, requester=str(uuid4()), attemptId=str(uuid4()), tenant=tenant,
+    grant = dict(purpose=PURPOSE, requester=requester, approvalStateSha256=OBSERVED, attemptId=str(uuid4()), tenant=tenant,
                  epoch=epoch, nodeId=node, originalCommitSha256=origin, withdrawalTip=tip,
                  approvalFloor={}, channelVersion=2, supersedes=supersedes,
                  issuedAt=now.isoformat(), expiresAt=(now+timedelta(seconds=ttl)).isoformat(),
@@ -61,7 +65,7 @@ def envelope(keys, node, scope, *, ttl=120, supersedes=None, fields=None):
         grant[field] = digest((field+node).encode())
     grant.update(fields or {})
     raw = canonical(grant)
-    signatures = canonical(dict(issuer=issuer.sign(PURPOSE.encode()+b"\0"+raw).hex(), approvals={
+    signatures = canonical(dict(requester=requester_key.sign(request_message(PURPOSE,raw)).hex(), issuer=issuer.sign(PURPOSE.encode()+b"\0"+raw).hex(), approvals={
         person: key.sign(VOTE.encode()+b"\0"+raw).hex() for person,key in voters.items()}))
     return raw, signatures
 

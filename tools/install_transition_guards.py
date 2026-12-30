@@ -10,6 +10,8 @@ from psycopg import sql
 
 SQL_DIR = Path(__file__).resolve().parents[1] / "deploy/lan/transition"
 PINS = {
+    "node_overlap_attempts.sql": "ddb454e18434476aed550903dbcb2d68df3e76fb55704c6fae4a1eece1190424",
+    "device_withdrawal.sql": "9893cf4724d8422dd2bff73c33f5f01ea65efb2bbbd30a6840c02e56507d5921",
     "ledger.sql": "af318d5a95233e7df34bc7a37a99e09382feab909980277d698fcaf262addc1d",
     "registration_guard.sql": "77899b50c234b2ccadb657f09af9ab2fd12ad850d35550998b91633f4352ea06",
     "device_resume_binding.sql": "cd25a877c3e3b592d45a435c1d69e72f35dc1e04b93b3ce9f8076784972d08d8",
@@ -137,6 +139,14 @@ def install(conn, owner):
             sql.Identifier(owner)))
         from node_first_record_install import install as install_first_record
         install_first_record(conn, owner)
+        # Install the withdrawal relation before its recovery interlock. Only the
+        # installer owns these objects. The command role may not redefine guards.
+        for name in ("device_withdrawal.sql", "node_overlap_attempts.sql"):
+            conn.execute(source(name))
+        conn.execute(sql.SQL("GRANT SELECT,INSERT,UPDATE(archive_sha,superseded_by) ON "
+                             "sv_transition.overlap_attempts TO {}").format(sql.Identifier(owner)))
+        conn.execute(sql.SQL("GRANT EXECUTE ON FUNCTION sv_transition.overlap_now() TO {}")
+                     .format(sql.Identifier(owner)))
         database = conn.execute("SELECT pg_catalog.current_database()").fetchone()[0]
         conn.execute(sql.SQL("REVOKE CREATE ON DATABASE {} FROM {}").format(
             sql.Identifier(database), sql.Identifier(owner)))

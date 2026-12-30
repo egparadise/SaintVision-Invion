@@ -15,7 +15,7 @@ from cryptography import x509
 import psycopg
 import peer_policy_phase as phase
 from node_first_release_cli import REVIEWED_PILOT, private_file, signing_key
-from node_overlap_attempt import admit, require_unfinished, resume_live
+from node_overlap_attempt import database_time, admit, require_unfinished, resume_live
 from node_overlap_authorization import host_state_sha256, attempt_record_sha256, verify_votes
 from node_overlap_authorization import MAX_AGE, PURPOSE, VOTE, authorized, check_time, public_key, utc, uuid_text, verify_host
 from node_overlap_recovery import canonical, committed_fleet, remaining_fleet, recovery_window
@@ -145,12 +145,12 @@ def floor_at_node(cfg, node, manifest, files):
 def lock_parent(conn, attempt, node, origin, tip, tenant, epoch):
     row = conn.execute("""SELECT grant_bytes,signatures,archive_sha,superseded_by
         FROM sv_transition.overlap_attempts WHERE attempt_id=%s AND tenant=%s AND epoch=%s
-        AND node_id=%s AND original_commit=%s AND tip IS NOT DISTINCT FROM %s FOR UPDATE NOWAIT""",
+        AND node_id=%s AND original_commit=%s AND tip IS NOT DISTINCT FROM %s AND predecessor IS NULL FOR UPDATE NOWAIT""",
         (attempt,tenant,epoch,node,origin,tip)).fetchone()
     require(row and row[2:] == (None,None), "parent missing, settled or already superseded")
     raw, sig = bytes(row[0]), bytes(row[1])
     prior,_ = authorized(raw,sig,TRUST)
-    require(datetime.now(timezone.utc) >= utc(prior["expiresAt"]), "parent still valid")
+    require(database_time(conn) >= utc(prior["expiresAt"]), "parent still valid")
     return attempt_record_sha256(raw,sig)
 
 
@@ -203,7 +203,7 @@ def cp_command(args):
         if args.command in ("apply", "resume", "settle"):
             grant_raw, sig = read(args.grant), read(args.signature)
             grant,_ = authorized(grant_raw,sig,TRUST)
-            if args.command == "resume" and datetime.now(timezone.utc) >= utc(grant["expiresAt"]):
+            if args.command == "resume" and database_time(conn) >= utc(grant["expiresAt"]):
                 read_only = True
         origin, tip, raw, m, files, commit, cp, members = measure(conn,cfg,node,settling=read_only)
         if args.command=="confirm":
@@ -212,6 +212,11 @@ def cp_command(args):
             obs=floor_at_node(cfg,node,m,files)
             require(digest(phase.canonical(obs["journal"]["receipt"]))==grant["installationSha256"],
                     "installation changed since approval")
+            from node_overlap_authorization import verify_observation
+            require((grant["tenant"], grant["epoch"], grant["nodeId"]) == (m["tenantId"], m["recoveryEpoch"], node),
+                    "confirmation scope differs")
+            verify_observation(grant, set(), manifest_raw=raw, commit_raw=commit, journal=obs["journal"],
+                               floor=obs["floor"], node_certificate=files["node-cert.pem"], control_certificate=cp)
             if grant["supersedes"]:
                 prior=grant["supersedes"]
                 require(lock_parent(conn,prior["attemptId"],node,origin,tip,m["tenantId"],m["recoveryEpoch"])==prior["recordSha256"]
@@ -236,7 +241,7 @@ def cp_command(args):
                 require(obs["journal"]["phase"] == "restarted", "expected one unfinalized installed target")
                 phase.match_floor(obs["floor"],m,"overlap")
             end = recovery_window(m,files["node-cert.pem"])
-            now = datetime.now(timezone.utc)
+            now = database_time(conn)
             expiry = min(now + MAX_AGE, end-timedelta(seconds=630))
             require(now < expiry and uuid_text(args.requester), "no usable recovery window")
             grant = dict(purpose=PURPOSE,attemptId=str(uuid4()),supersedes=predecessor,tenant=m["tenantId"],
@@ -246,6 +251,7 @@ def cp_command(args):
                     finalPolicySha256=m["finalPeerPolicySHA256"],channelVersion=m["targetChannelVersion"],
                     certificateSha256=m["nextNodeCertificateSHA256"],certificateNotAfter=m["certificateNotAfter"],
                     hostContextSha256=digest(phase.canonical(obs["journal"]["targetContext"])),
+                    approvalStateSha256=host_state_sha256(obs["journal"],obs["floor"]),
                     issuedAt=now.isoformat(),expiresAt=expiry.isoformat(),approvalFloor=obs["floor"])
             publish(args.out,canonical(grant))
             return
@@ -270,6 +276,7 @@ def cp_command(args):
         origin2,tip2,*_ = measure(conn,cfg,node)
         require((origin2,tip2)==(origin,tip),"lineage changed")
         resume_live(conn,grant,grant_raw,sig)
+        check()
         # Resume may encounter the exact stopped container after an interrupted restart.
         # The fixed worker validates its retained floor and local target before any start.
         result = remote(cfg,node,dict(action=args.command,grant=grant_raw.hex(),signature=sig.hex()))
@@ -281,6 +288,9 @@ def cp_command(args):
         print(json.dumps(proof))
 
 
+from node_requester_identity import request_message, verify_request
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     sub=parser.add_subparsers(dest="command",required=True)
@@ -290,27 +300,38 @@ def main():
     p.add_argument("--supersedes")
     sub.add_parser("confirm")
     p.add_argument("--out",required=True,type=Path)
-    for cmd in ("approve","issue"):
+    for cmd in ("request","approve","issue"):
         p=sub.add_parser(cmd)
         p.add_argument("--grant",required=True,type=Path)
         p.add_argument("--key",required=True,type=Path)
         p.add_argument("--password-file",type=Path)
         p.add_argument("--out",required=True,type=Path)
         if cmd=="approve": p.add_argument("--person",required=True)
-        else: p.add_argument("--votes",required=True,nargs=2,type=Path)
+        if cmd in ("approve", "issue"):
+            p.add_argument("--request-signature", required=True, type=Path)
+        if cmd == "issue":
+            p.add_argument("--votes",required=True,nargs=2,type=Path)
     for cmd in ("apply","resume","settle"):
         p=sub.add_parser(cmd)
         p.add_argument("--node",required=True)
         p.add_argument("--grant",required=True,type=Path)
         p.add_argument("--signature",required=True,type=Path)
     args=parser.parse_args()
-    if args.command not in ("approve","issue"):
+    if args.command not in ("request","approve","issue"):
         return cp_command(args)
     raw=read(args.grant)
     grant=phase.strict(raw)
     require(raw==canonical(grant) and grant["purpose"]==PURPOSE,"wrong signing purpose")
     check_time(grant,utc(grant["certificateNotAfter"]),datetime.now(timezone.utc))
     key=signing_key(args.key,args.password_file)
+    if args.command == "request":
+        signature = key.sign(request_message(PURPOSE, raw)).hex()
+        verify_request(TRUST, PURPOSE, raw, grant["requester"], signature)
+        publish(args.out, canonical({"requester": signature}))
+        return
+    request = phase.strict(read(args.request_signature))
+    require(set(request) == {"requester"}, "one requester signature required")
+    verify_request(TRUST, PURPOSE, raw, grant["requester"], request["requester"])
     if args.command=="approve":
         require(uuid_text(args.person)!=uuid_text(grant["requester"]),"requester cannot approve")
         vote=key.sign(VOTE.encode()+b"\0"+raw)
@@ -329,7 +350,7 @@ def main():
                             dict(nonce=nonce,grant=raw.hex()),command="overlap-confirm")
         require(confirmation==dict(nonce=nonce,grantSha256=digest(raw)), "independent CP confirmation required")
         check_time(grant,utc(grant["certificateNotAfter"]),datetime.now(timezone.utc))
-        sig=canonical(dict(issuer=key.sign(PURPOSE.encode()+b"\0"+raw).hex(),approvals=votes))
+        sig=canonical(dict(requester=request["requester"],issuer=key.sign(PURPOSE.encode()+b"\0"+raw).hex(),approvals=votes))
         authorized(raw,sig,TRUST)
         publish(args.out,sig)
 

@@ -7,16 +7,17 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 import peer_policy_phase as phase
+from node_requester_identity import verify_request
 from node_overlap_recovery import canonical, recovery_window
 from node_transition_approval import HEX, TRUST, digest, require, secure
 
-PURPOSE = "saintvision/node-expired-overlap-final-publication/v1"
+PURPOSE = "saintvision/node-expired-overlap-final-publication/v2"
 VOTE = PURPOSE + "/approve"
 MAX_AGE = timedelta(minutes=5)
 FIELDS = {"purpose", "attemptId", "supersedes", "tenant", "epoch", "nodeId", "requester",
           "originalCommitSha256", "withdrawalTip", "proposalSha256", "commitSha256",
           "installationSha256", "finalPolicySha256", "channelVersion", "certificateSha256",
-          "hostContextSha256", "certificateNotAfter", "issuedAt", "expiresAt", "approvalFloor"}
+          "hostContextSha256", "approvalStateSha256", "certificateNotAfter", "issuedAt", "expiresAt", "approvalFloor"}
 
 
 def utc(value):
@@ -45,7 +46,7 @@ def authorized(raw, signatures, trust):
     sig = phase.strict(signatures)
     require(set(grant) == FIELDS and raw == canonical(grant) and grant["purpose"] == PURPOSE,
             "unexpected recovery authorization")
-    require(set(sig) == {"issuer", "approvals"} and isinstance(sig["approvals"], dict)
+    require(set(sig) == {"issuer", "requester", "approvals"} and isinstance(sig["approvals"], dict)
             and len(sig["approvals"]) == 2, "two independent approvals required")
     require(uuid_text(grant["attemptId"]).version == 4,
             "fresh recovery attempt required")
@@ -56,15 +57,20 @@ def authorized(raw, signatures, trust):
                 and all(HEX.fullmatch(prior[k]) for k in ("recordSha256", "hostStateSha256")),
                 "invalid supersession")
     uuid_text(grant["requester"])
-    for field in ("originalCommitSha256", "proposalSha256", "commitSha256", "installationSha256",
+    for field in ("originalCommitSha256", "approvalStateSha256", "proposalSha256", "commitSha256", "installationSha256",
                   "finalPolicySha256", "certificateSha256", "hostContextSha256"):
         require(isinstance(grant[field], str) and HEX.fullmatch(grant[field]), "missing recovery digest")
     require(grant["withdrawalTip"] is None or HEX.fullmatch(grant["withdrawalTip"]), "invalid withdrawal tip")
     issuer, issuer_pin = public_key(trust, "operator.pub", "operator.spki-sha256")
     issuer.verify(bytes.fromhex(sig["issuer"]), PURPOSE.encode() + b"\0" + raw)
+    requester_pin = verify_request(trust, PURPOSE, raw, grant["requester"], sig["requester"])
+    operator = secure(trust / "operator.person-id").read_text("ascii").strip()
+    uuid_text(operator)
+    require(operator != grant["requester"] and operator not in sig["approvals"],
+            "issuer cannot request or approve the same recovery")
     seen = verify_votes(grant, raw, sig["approvals"], trust)
-    require(issuer_pin not in seen, "issuer must be independent of both voters")
-    return grant, seen | {issuer_pin}
+    require(issuer_pin not in seen and requester_pin not in seen | {issuer_pin}, "issuer must be independent of both voters")
+    return grant, seen | {issuer_pin, requester_pin}
 
 
 def verify_votes(grant, raw, votes, trust):
@@ -94,6 +100,13 @@ def verify_host(grant_raw, signature_raw, *, manifest_raw, commit_raw, journal, 
                 node_certificate, control_certificate):
     """Verify a current, caller-challenged observation before each irreversible host action."""
     grant, signers = authorized(grant_raw, signature_raw, TRUST)
+    return verify_observation(grant, signers, manifest_raw=manifest_raw, commit_raw=commit_raw,
+                              journal=journal, floor=floor, node_certificate=node_certificate,
+                              control_certificate=control_certificate)
+
+
+def verify_observation(grant, signers, *, manifest_raw, commit_raw, journal, floor,
+                       node_certificate, control_certificate):
     manifest, commit = phase.strict(manifest_raw), phase.strict(commit_raw)
     leaf_end = recovery_window(manifest, node_certificate)
     now = datetime.now(timezone.utc)
@@ -149,6 +162,10 @@ def verify_host(grant_raw, signature_raw, *, manifest_raw, commit_raw, journal, 
         require(item["servingPID"] == 1 and item["journalUID"] == 1000
                 and all(item[k] == install["postPeerFloor"][k] for k in
                         ("journalIdentitySHA256","servingExecutableSHA256")), "serving process or journal differs")
+    require(host_state_sha256(journal, floor) == grant["approvalStateSha256"],
+            "device no longer in approved state")
+    if grant["supersedes"] is None:
+        require(journal["phase"] == "restarted" and name == "overlap", "initial recovery requires installed overlap")
     return grant
 
 

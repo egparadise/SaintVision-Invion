@@ -1,7 +1,7 @@
 name: Post-overlap device recovery ledger
 on:
   push:
-    branches: [agent/codex/node-post-overlap-succession]
+    branches: [agent/codex/node-overlap-authority-v2]
 permissions:
   contents: read
 jobs:
@@ -17,22 +17,20 @@ jobs:
         options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
-        with:
-          ref: 84c3272506f4e2cbc2ed316b3d8608a7d723f176
-          path: withdrawal
       - name: Prepare the signed withdrawal fixture
         run: |
           set -eu
+          sudo apt-get update -qq
+          sudo apt-get install -y age
           python3 -m venv "$RUNNER_TEMP/env"
-          "$RUNNER_TEMP/env/bin/pip" install -e withdrawal/services/control-plane sqlalchemy alembic pytest
-          git -C withdrawal apply --check tools/device_withdrawal_queue.patch
-          git -C withdrawal apply tools/device_withdrawal_queue.patch
-          sudo env WITHDRAWAL_DISPOSABLE=1 TRANSITION_FIXTURE_DSN=postgresql://postgres:fixture@127.0.0.1/postgres PYTHONPATH="$GITHUB_WORKSPACE/tools:$GITHUB_WORKSPACE/withdrawal/deploy/lan" "$RUNNER_TEMP/env/bin/python" -B -m pytest -q withdrawal/tests/pg_device_withdrawal.py --junitxml="$RUNNER_TEMP/withdraw.xml"
+          "$RUNNER_TEMP/env/bin/pip" install -e services/control-plane sqlalchemy alembic pytest
+          git apply --check tools/device_withdrawal_queue.patch
+          git apply tools/device_withdrawal_queue.patch
+          sudo env WITHDRAWAL_FLEET_SIZE=5 WITHDRAWAL_PG_CONTAINER=${{ job.services.postgres.id }} WITHDRAWAL_DISPOSABLE=1 TRANSITION_FIXTURE_DSN=postgresql://postgres:fixture@127.0.0.1/postgres PYTHONPATH="$GITHUB_WORKSPACE/tools:$GITHUB_WORKSPACE/deploy/lan" "$RUNNER_TEMP/env/bin/python" -B -m pytest -q tests/pg_device_withdrawal.py --junitxml="$RUNNER_TEMP/withdraw.xml"
       - name: Exercise committed admission, forced exit and concurrent succession
         run: |
           set -eu
-          sudo env WITHDRAWAL_DISPOSABLE=1 TRANSITION_FIXTURE_DSN=postgresql://postgres:fixture@127.0.0.1/postgres PYTHONPATH="$GITHUB_WORKSPACE/tools:$GITHUB_WORKSPACE/deploy/lan:$GITHUB_WORKSPACE/withdrawal/tools" "$RUNNER_TEMP/env/bin/python" -B -m pytest -q tests/pg_overlap_attempts.py tests/overlap_host_authority.py tests/test_node_overlap_recovery.py --junitxml="$RUNNER_TEMP/overlap.xml"
+          sudo env WITHDRAWAL_FLEET_SIZE=5 WITHDRAWAL_PG_CONTAINER=${{ job.services.postgres.id }} WITHDRAWAL_DISPOSABLE=1 TRANSITION_FIXTURE_DSN=postgresql://postgres:fixture@127.0.0.1/postgres PYTHONPATH="$GITHUB_WORKSPACE/tools:$GITHUB_WORKSPACE/deploy/lan" "$RUNNER_TEMP/env/bin/python" -B -m pytest -q tests/pg_overlap_attempts.py tests/overlap_host_authority.py tests/test_node_overlap_recovery.py --junitxml="$RUNNER_TEMP/overlap.xml"
           python3 - "$RUNNER_TEMP" <<'PY'
           from pathlib import Path
           import sys
