@@ -98,6 +98,7 @@ def synthetic_idp_for(identity, origin, *, actor='alice'):
 def running_business_server(env, tmp_path, identity, *, allowed_origins=(), with_workspace_storage=False):
     cfg_dir = tmp_path / ('srv-' + secrets.token_hex(4))
     cfg_dir.mkdir(mode=0o700)
+    cfg_dir.chmod(0o700)
     settings = {
         'identity': {
             'tenant_id': env.tenant,
@@ -112,6 +113,7 @@ def running_business_server(env, tmp_path, identity, *, allowed_origins=(), with
     if with_workspace_storage:
         working_root = cfg_dir / 'working'
         working_root.mkdir(mode=0o700)
+        working_root.chmod(0o700)
         key = Ed25519PrivateKey.generate()
         subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'synthetic-browser-test')])
         now = dt.datetime.now(dt.timezone.utc)
@@ -389,7 +391,7 @@ def test_prod_bundle_hides_simulations_and_idempotent_project_create_and_storage
         wsp_id = wsp_post.value.json()['workspaceId']
         assert wsp_post.value.json()['status'] == 'provisioning'
 
-        expect(page.get_by_test_id(f'wsp-status-{wsp_id}')).to_have_text('프로비저닝 중')
+        expect(page.get_by_test_id(f'wsp-status-{wsp_id}')).to_have_text('프로비저닝 중 (Provisioning)')
         expect(page.get_by_test_id(f'wsp-retry-owner-note-{wsp_id}')).to_contain_text('소유자(owner)')
         with page.expect_response(lambda r: r.url.endswith(f'/workspaces/{wsp_id}/status') and r.request.method == 'PUT') as fail_ready:
             page.get_by_test_id(f'wsp-retry-ready-{wsp_id}').click()
@@ -415,7 +417,7 @@ def test_prod_bundle_hides_simulations_and_idempotent_project_create_and_storage
             page.get_by_test_id(f'wsp-retry-ready-{wsp_id}').click()
         assert ok_ready.value.status == 200
         assert ok_ready.value.json()['status'] == 'ready'
-        expect(page.get_by_test_id(f'wsp-status-{wsp_id}')).to_have_text('준비 완료')
+        expect(page.get_by_test_id(f'wsp-status-{wsp_id}')).to_have_text('준비 완료 (Ready)')
         expect(page.get_by_test_id(f'wsp-readiness-note-{wsp_id}')).to_contain_text('상태: 준비 완료(ready)')
         with psycopg.connect(a.e.owner) as conn:
             assert conn.execute(

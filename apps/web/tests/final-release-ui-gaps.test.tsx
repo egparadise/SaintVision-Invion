@@ -492,10 +492,11 @@ describe('Final Release UI Gaps (Deliverables 1, 2, 3)', () => {
               category: 'AUTH',
               retryable: false,
               traceId,
-              detail: 'project administrator role required',
+              detail: 'only a project owner may change project settings',
               instance: '/v1/workspaces/wsp_prov_01/status',
               causeRef: null,
               evidenceId: null,
+              roleCode: 'operator',
             }),
             { status: 403, headers: { 'Content-Type': 'application/problem+json' } }
           );
