@@ -30,8 +30,8 @@ def seed_decisions(conn, tenant, actor, version_id, environment, ids):
     args = dict(t=tenant, p=project, v=version_id, env=environment, e=uuid.uuid4())
     conn.execute(text("INSERT INTO inv.control_epoch VALUES(true,:e) ON CONFLICT(singleton) DO UPDATE SET epoch=:e"), args)
     conn.execute(text("INSERT INTO inv.tenants VALUES(:t,'fixture') ON CONFLICT DO NOTHING"), args)
-    conn.execute(text("INSERT INTO inv.projects VALUES(:t,:p)"), args)
-    conn.execute(text("INSERT INTO inv.business_projects(tenant_id,project_id) VALUES(:t,:p)"), args)
+    conn.execute(text("INSERT INTO inv.projects VALUES(:t,:p) ON CONFLICT DO NOTHING"), args)
+    conn.execute(text("INSERT INTO inv.business_projects(tenant_id,project_id) VALUES(:t,:p) ON CONFLICT DO NOTHING"), args)
     subjects = []
     for uid in (new_id("user"), actor, new_id("user")):
         sub = "oidc:" + hashlib.sha256(uid.encode()).hexdigest()

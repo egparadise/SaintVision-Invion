@@ -95,12 +95,13 @@ def _verify(session, registry, mv, *, content_sha256=SHA, measured_sha256=None):
     )
 
 
-def _draft(session, registry, *, version="1", sha=SHA):
+def _draft(session, registry, *, version="1", sha=SHA, producer=None):
     return lineage_service.register_model_version(
         session,
         tenant_id=registry["tenant_a"],
         model_id=registry["model_id"],
         version=version,
+        produced_by_run_id=producer,
         content_sha256=sha,
         uri=f"inv://models/classifier@{version}/w.safetensors",
         now=NOW,
@@ -369,6 +370,8 @@ def _seed_traceable_subjects(owner_engine, registry, user_id):
             {"a": ids["approval_id"], "t": t, "r": ids["run_id"], "sh": "c" * 64, "u": user_id,
              "decided": NOW - dt.timedelta(minutes=1), "expires": NOW + dt.timedelta(days=1)},
         )
+        from model_execution_support import seed_execution
+        seed_execution(c, t, registry["project_id"], ids["run_id"])
     return ids
 
 
@@ -389,7 +392,7 @@ def test_release_succeeds_when_verified_pinned_and_fully_traceable(owner_engine,
     with app_sessionmaker() as session:
         with session.begin():
             with tenant_scope(session, registry["tenant_a"]):
-                mv = _draft(session, registry)
+                mv = _draft(session, registry, producer=subjects["run_id"])
                 dsv = lineage_service.register_dataset_version(
                     session, tenant_id=registry["tenant_a"], dataset_id=registry["dataset_id"],
                     version="1", content_sha256=SHA, uri="inv://datasets/corpus@1", now=NOW,
@@ -427,7 +430,7 @@ def test_release_succeeds_when_verified_pinned_and_fully_traceable(owner_engine,
 
 def _release_with_subjects(session, owner_engine, registry, user_id, subjects):
     """Register, fully trace, verify, pin and release one model version. Returns it."""
-    mv = _draft(session, registry)
+    mv = _draft(session, registry, producer=subjects["run_id"])
     dsv = lineage_service.register_dataset_version(
         session, tenant_id=registry["tenant_a"], dataset_id=registry["dataset_id"],
         version="1", content_sha256=SHA, uri="inv://datasets/corpus@1", now=NOW,
