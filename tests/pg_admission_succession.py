@@ -116,6 +116,8 @@ def test_expired_admission_has_one_durable_signed_successor(tmp_path):
             with operation(conn,last,signed(last)[0],resume=False,verify_admission=lambda: verify_tip(conn,last,state,devices)):
                 pass
             assert conn.execute("SELECT digest FROM sv_transition.operations").fetchall()==[(digest(signed(last)[0]),)]
+            with pytest.raises(ValueError, match="empty operations and reservations"):
+                apply(last)
             assert conn.execute("SELECT authority FROM sv_transition.first_records").fetchall()==[(digest(raw),)]
 
 
