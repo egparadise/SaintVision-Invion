@@ -85,8 +85,10 @@ def stop_service(a):
 
 
 @pytest.fixture
-def live(node_runtime, storage):
+def live(node_runtime, storage, request):
     a = node_runtime
+    if "engine_barrier" in request.fixturenames:
+        request.getfixturevalue("engine_barrier")
     a.profile = replace(a.profile, renewable=True, max_timeout_seconds=120)
     a.gateway = ToolGateway(a.e.db, a.profile)
     ca = authority()
@@ -152,5 +154,105 @@ def test_real_adoption(live, signal):
     assert a.worker.once(a.e.tenant) == "idle"
     for table in ("execution_attempts", "node_stop_receipts", "result_completions"):
         assert count(a, table) == 1
+    if signal == "SIGTERM":
+        limits = a.path / "limits.json"
+        reduced = json.loads(limits.read_text())
+        reduced.update(maxWallSeconds=30, maxCpuMillisPerExecution=250)
+        staging = a.path / "reduced.json"
+        staging.write_text(json.dumps(reduced))
+        command("sudo", "install", "-m", "0644", str(staging), str(limits))
+        command("sudo", "systemctl", "restart", a.unit)
+        wait_until(a.ready)
+        assert count(a, "node_stop_receipts") == 1
     print(signal, "unchanged container, one execution, one receipt, one successful result")
 
+
+
+@pytest.fixture
+def engine_barrier(node_runtime):
+    """Hold only the selected engine request. Never let a late create race a retry."""
+    import http.client
+    import http.server
+    import socketserver
+    import tempfile
+    from threading import Thread, Event
+    from types import SimpleNamespace
+
+    b = SimpleNamespace(reached=Event(), release=Event(), creates=0, starts=0, mode="")
+
+    class Proxy(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def relay(self):
+            create = "/containers/create?" in self.path
+            if self.path.endswith("/start"):
+                b.starts += 1
+            body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            if create:
+                b.creates += 1
+                if b.mode == "reject":
+                    self.send_error(400)
+                    return
+            if (b.mode == "before" and "/images/" in self.path) or (create and b.mode == "late"):
+                b.reached.set()
+                assert b.release.wait(15)
+            with socket.socket(socket.AF_UNIX) as sock:
+                sock.settimeout(10)
+                sock.connect("/var/run/docker.sock")
+                upstream = http.client.HTTPConnection("docker")
+                upstream.sock = sock
+                upstream.request(self.command, self.path, body, {"Content-Type": "application/json"})
+                response = upstream.getresponse()
+                data = response.read()
+            if create and b.mode == "after" and response.status == 201:
+                b.reached.set()
+                assert b.release.wait(15)
+            try:
+                self.send_response(response.status)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+        do_GET = do_POST = do_DELETE = relay
+
+    with tempfile.TemporaryDirectory() as root:
+        path = root + "/engine.sock"
+        with socketserver.ThreadingUnixStreamServer(path, Proxy) as server:
+            node_runtime.args.extend(["--socket", path])
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                yield b
+            finally:
+                b.release.set()
+                server.shutdown()
+                thread.join()
+
+
+@pytest.mark.parametrize("boundary", ["before", "after", "late", "reject"])
+def test_create_interruption(engine_barrier, live, boundary):
+    b, a = engine_barrier, live
+    b.mode = boundary
+    a.workload.update(command=["/probe", "renewal-continuity"], timeoutSeconds=90)
+    prepare_queue(a)
+    assert a.worker.once(a.e.tenant) == "progress"
+    if boundary != "reject":
+        assert b.reached.wait(5)
+        command("sudo", "systemctl", "kill", "--kill-whom=main", "--signal=SIGKILL", a.unit)
+        wait_until(lambda: subprocess.run(["systemctl","is-failed","--quiet",a.unit]).returncode == 0)
+        command("sudo", "systemctl", "restart", a.unit)
+        wait_until(a.ready)
+        if boundary == "late":
+            for _ in range(3):
+                assert poll(a) != "stopped"
+                assert active(a) == 2 and count(a, "node_stop_receipts") == 0
+                sleep(.2)
+        b.release.set()
+    wait_until(lambda: poll(a) == "stopped")
+    assert b.starts == 0 and b.creates == int(boundary != "before")
+    assert container(a) is None and active(a) == 0
+    assert session(a)["stop_cause"] == "not_started"
+    assert count(a, "node_stop_receipts") == 1
