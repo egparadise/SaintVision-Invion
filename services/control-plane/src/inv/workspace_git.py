@@ -5,7 +5,9 @@ kill/revocation cannot recall it at GitHub; it can only prevent later dispatches
 A crash or lost response leaves 'dispatched' until read-only reconciliation.
 """
 
+from contextlib import contextmanager
 import hashlib
+import re
 import json
 from datetime import timedelta
 from uuid import uuid4
@@ -79,12 +81,12 @@ class WorkspaceGit:
             )
         return row
 
-    def _fresh(self, conn, row):
+    def _fresh(self, conn, row, *, phase="pending"):
         gate = conn.execute("SELECT * FROM inv.tenant_controls").fetchone()
         now = conn.execute("SELECT clock_timestamp() AS now").fetchone()["now"]
         require_execution(conn)
         if (
-            row["phase"] != "pending"
+            row["phase"] != phase
             or row["expires_at"] <= now
             or str(row["recovery_epoch"]) != self.db.recovery_epoch
             or gate["version"] != row["gate_version"]
@@ -312,6 +314,71 @@ class WorkspaceGit:
             )
             return self._view(conn, row)
 
+    def _approved(self, conn, principal, project, row):
+        votes = conn.execute(
+            "SELECT * FROM inv.git_votes WHERE operation_id=%s ORDER BY actor_id",
+            (row["operation_id"],),
+        ).fetchall()
+        people = set()
+        for vote in votes:
+            person = self._actor(
+                conn, Principal(principal.tenant_id, vote["actor_id"]), project, voting=True
+            )
+            if (
+                vote["decision"] != "approve"
+                or vote["content_digest"] != row["content_digest"]
+                or person["person_id"] != vote["person_id"]
+                or person["person_id"] == row["requester_person_id"]
+            ):
+                raise DomainError(
+                    "AUTH-0071", "Current independent Git approvals required", 403
+                )
+            people.add(person["person_id"])
+        if len(people) < 2:
+            raise DomainError("AUTH-0071", "Two distinct current Git approvals required", 403)
+
+    @contextmanager
+    def model_source(self, tenant, subject, project, operation_id):
+        from contextlib import ExitStack
+
+        with ExitStack() as stack:
+            try:
+                evidence = stack.enter_context(
+                    self._model_source(tenant, subject, project, operation_id)
+                )
+            except DomainError:
+                raise PermissionError("Project push unavailable") from None
+            yield evidence
+
+    @contextmanager
+    def _model_source(self, tenant, subject, project, operation_id):
+        """Hold gate, operation and live grants through the business commit."""
+        principal = Principal(str(tenant), subject)
+        with self.db.transaction(principal.tenant_id) as conn:
+            row = self._locked(conn, principal, project, str(operation_id))
+            payload, result = row["payload"], row["result"] or {}
+            requester = self._actor(conn, Principal(str(tenant), row["requester_id"]), project)
+            self._approved(conn, principal, project, row)
+            repo = self._fresh(conn, row, phase="completed")
+            if (
+                payload["mode"] != "push"
+                or str(row["tenant_id"]) != str(tenant)
+                or payload["projectId"] != project
+                or payload["operationId"] != str(operation_id)
+                or payload["requesterId"] != row["requester_id"]
+                or str(requester["person_id"]) != payload["requesterPersonId"]
+                or requester["person_id"] != row["requester_person_id"]
+                or payload["repository"] != repo.repository
+                or payload["branch"] != repo.branch
+                or row["remote_scope"] != digest(
+                    {"repository": repo.repository.lower(), "branch": repo.branch}
+                )
+                or not re.fullmatch("[0-9a-f]{40}", result.get("commit", ""))
+                or result.get("sha256") != payload["snapshotSha256"]
+            ):
+                raise DomainError("VERIFY-0024", "Completed project push required")
+            yield repo.repository, repo.branch, result["commit"]
+
     def apply(self, principal, project, operation_id):
         with (
             self.workspace.working.locked() as root_fd,
@@ -333,27 +400,7 @@ class WorkspaceGit:
                 or hashlib.sha256(current).hexdigest() != payload["expectedSha256"]
             ):
                 raise DomainError("GRAPH-0003", "Workspace changed after Git approval")
-            votes = conn.execute(
-                "SELECT * FROM inv.git_votes WHERE operation_id=%s ORDER BY actor_id",
-                (row["operation_id"],),
-            ).fetchall()
-            people = set()
-            for vote in votes:
-                person = self._actor(
-                    conn, Principal(principal.tenant_id, vote["actor_id"]), project, voting=True
-                )
-                if (
-                    vote["decision"] != "approve"
-                    or vote["content_digest"] != row["content_digest"]
-                    or person["person_id"] != vote["person_id"]
-                    or person["person_id"] == row["requester_person_id"]
-                ):
-                    raise DomainError(
-                        "AUTH-0071", "Current independent Git approvals required", 403
-                    )
-                people.add(person["person_id"])
-            if len(people) < 2:
-                raise DomainError("AUTH-0071", "Two distinct current Git approvals required", 403)
+            self._approved(conn, principal, project, row)
             if payload["mode"] == "pull":
                 conn.execute(
                     """INSERT INTO inv.workspace_edits(tenant_id,project_id,run_id,checkout_id,revision,subject_id,recovery_epoch,content_hash,snapshot)

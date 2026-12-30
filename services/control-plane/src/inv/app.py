@@ -1389,6 +1389,10 @@ def create_configured_app():
             from .business_surface import configured_business
 
             business = configured_business(database, identity)
+            if workspace is not None:
+                from .workspace_git import WorkspaceGit
+
+                business.state.model_git_source = WorkspaceGit(workspace).model_source
             denial_engine = getattr(business.state, "denial_engine", None)
         model_retry = None
         if "modelVerifier" in settings:
