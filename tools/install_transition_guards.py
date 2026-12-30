@@ -13,6 +13,7 @@ SQL_DIR = Path(__file__).resolve().parents[1] / "deploy/lan/transition"
 PINS = {
     'approved_kill.sql': 'cf07d0cf57401de86f214eed61e907c43b0caa0f9b0a12511c998ab7048b0ee5',
     "device_withdrawal.sql": "25ab315daa7518a9f9dd695582809f9070f55a2947252e41def0e63e22c48f78",
+    "node_overlap_attempts.sql": "43459b8dc7d6d5d3019bae8e68a992a78210a3769e276a59928e0b1eac557064",
     "ledger.sql": "af318d5a95233e7df34bc7a37a99e09382feab909980277d698fcaf262addc1d",
     "registration_guard.sql": "77899b50c234b2ccadb657f09af9ab2fd12ad850d35550998b91633f4352ea06",
     "device_resume_binding.sql": "cd25a877c3e3b592d45a435c1d69e72f35dc1e04b93b3ce9f8076784972d08d8",
@@ -203,8 +204,28 @@ def install(conn, owner):
         from node_first_record_install import install as install_first_record
         install_kill_reader(conn, owner)
         install_withdrawal(conn, owner)
-        # Its read role inventories every installed application relation.
+        # Its read role inventories every application relation installed so far. The
+        # overlap block below needs that role and grants it the later relations itself.
         install_first_record(conn, owner)
+        conn.execute(source("node_overlap_attempts.sql"))
+        conn.execute(sql.SQL("GRANT SELECT ON sv_transition.overlap_withdrawal_closures TO {}").format(sql.Identifier(owner)))
+        db_oid = conn.execute("SELECT oid FROM pg_database WHERE datname=current_database()").fetchone()[0]
+        # These six objects did not exist when the cutover reader was provisioned.
+        # Its existing backup contract includes every user table and sequence.
+        reader = sql.Identifier("sv_cutover_read_" + str(db_oid))
+        conn.execute(sql.SQL("GRANT SELECT ON sv_transition.membership_withdrawals,sv_transition.withdrawal_releases,"
+                             "sv_transition.overlap_attempts,sv_transition.overlap_withdrawal_closures TO {}").format(reader))
+        conn.execute(sql.SQL("GRANT SELECT ON SEQUENCE sv_transition.withdrawal_clock_us,"
+                             "sv_transition.overlap_clock_us TO {}").format(reader))
+        recovery = sql.Identifier("sv_overlap_operator_" + str(db_oid))
+        conn.execute(sql.SQL("CREATE ROLE {} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE "
+                             "NOREPLICATION NOBYPASSRLS").format(recovery))
+        for rights in ("USAGE ON SCHEMA inv, sv_transition",
+                       "SELECT ON sv_transition.membership_withdrawals, sv_transition.closed_node_steps, sv_transition.operations",
+                       "SELECT ON sv_transition.overlap_withdrawal_closures",
+                       "SELECT,INSERT,UPDATE(archive_sha,superseded_by) ON sv_transition.overlap_attempts",
+                       "EXECUTE ON FUNCTION sv_transition.overlap_now(),sv_transition.overlap_lock_fleet(uuid,uuid)"):
+            conn.execute(sql.SQL("GRANT {} TO {}").format(sql.SQL(rights),recovery))
         database = conn.execute("SELECT pg_catalog.current_database()").fetchone()[0]
         conn.execute(sql.SQL("REVOKE CREATE ON DATABASE {} FROM {}").format(
             sql.Identifier(database), sql.Identifier(owner)))

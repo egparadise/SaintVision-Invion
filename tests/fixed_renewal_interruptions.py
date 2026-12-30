@@ -34,10 +34,15 @@ def at_boundary(frame, event, case, program):
         return (file.name == "node_fixed_files.py" and name == "publish" and
                 frame.f_locals.get("name") == "node-cert.pem" and
                 (event == "call" if case == "write-before" else returned(frame, event)))
+    if case == "final-policy-replaced":
+        return (file.name == "node_fixed_files.py" and name == "publish"
+                and frame.f_locals.get("name") == "peer-policy.json" and returned(frame, event))
     if case in {"stopped", "started"}:
         action = "stop" if case == "stopped" else "start"
         return (file.name == "node_fixed_runtime.py" and name == "docker_action" and
                 frame.f_locals.get("action") == action and returned(frame, event))
+    if case == "archive-before-completed":
+        return file.name == "node_overlap_worker.py" and name == "complete" and event == "call"
     if case == "created":
         return (file.name == "five_fleet_install.py" and name == "docker" and
                 frame.f_locals.get("args", ())[:1] == ("create",) and returned(frame, event))

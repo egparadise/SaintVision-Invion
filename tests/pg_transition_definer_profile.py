@@ -46,11 +46,13 @@ def database():
                 sql.Identifier(name), sql.Identifier(ledger_owner)))
             OPERATOR["role"] = ledger_owner
             oid = scalar(admin, "SELECT oid FROM pg_database WHERE datname=%s", (name,))
-            yield {"dsn": dsn, "ledger_owner": ledger_owner, "kill_owner": f"sv_kill_proof_{oid}"}
+            yield {"dsn": dsn, "ledger_owner": ledger_owner, "kill_owner": f"sv_kill_proof_{oid}",
+                   "overlap_role": f"sv_overlap_operator_{oid}"}
         finally:
             provision.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(name)))
             provision.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(ledger_owner)))
-            provision.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(f"sv_kill_proof_{oid}")))
+            for role in (f"sv_kill_proof_{oid}", f"sv_overlap_operator_{oid}"):
+                provision.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(role)))
             OPERATOR.clear()
 
 
@@ -222,12 +224,32 @@ def test_3b_operator_grants_need_the_operator(database):
          "CREATE TRIGGER withdrawal_stop BEFORE INSERT ON inv.node_stop_receipts FOR EACH ROW "
          "EXECUTE FUNCTION sv_transition.withdrawn_command_guard()",
          "<transition trigger bindings>", "transition_trigger_bindings_differ"),
+        ("GRANT UPDATE ON inv.node_channels TO {overlap_role}", "REVOKE UPDATE ON inv.node_channels FROM {overlap_role}",
+         "<transition access role overlapOperator>", "transition_owner_can_write"),
+        ("GRANT UPDATE ON SEQUENCE sv_transition.overlap_clock_us TO {overlap_role}",
+         "REVOKE UPDATE ON SEQUENCE sv_transition.overlap_clock_us FROM {overlap_role}",
+         "<transition access role overlapOperator>", "transition_owner_can_write"),
+        ("ALTER ROLE {overlap_role} BYPASSRLS", "ALTER ROLE {overlap_role} NOBYPASSRLS",
+         "<transition access role overlapOperator>", "transition_owner_attributes_differ"),
+        ("GRANT EXECUTE ON FUNCTION sv_transition.overlap_attempt_fence() TO {overlap_role}",
+         "REVOKE EXECUTE ON FUNCTION sv_transition.overlap_attempt_fence() FROM {overlap_role}",
+         "sv_transition.overlap_attempt_fence()", "execute_grants_differ_from_policy"),
+        ("GRANT EXECUTE ON FUNCTION sv_transition.overlap_lock_fleet(uuid,uuid) TO {ledger_owner}",
+         "REVOKE EXECUTE ON FUNCTION sv_transition.overlap_lock_fleet(uuid,uuid) FROM {ledger_owner}",
+         "sv_transition.overlap_lock_fleet(uuid, uuid)", "execute_grants_differ_from_policy"),
+        (f"ALTER FUNCTION sv_transition.overlap_now() OWNER TO {READER}",
+         "ALTER FUNCTION sv_transition.overlap_now() OWNER TO CURRENT_USER",
+         "sv_transition.overlap_now()", "transition_owner_differs"),
+        ("DROP TRIGGER unresolved_overlap ON sv_transition.membership_withdrawals",
+         "CREATE TRIGGER unresolved_overlap BEFORE INSERT ON sv_transition.membership_withdrawals FOR EACH ROW "
+         "EXECUTE FUNCTION sv_transition.overlap_attempt_fence()",
+         "<transition trigger bindings>", "transition_trigger_bindings_differ"),
     ],
 )
 def test_4_each_change_fails_and_its_undo_passes(database, change, undo, where, expected):
     dsn = database["dsn"]
     profile = pinned_from(dsn)
-    for name in ("ledger_owner", "kill_owner"):
+    for name in ("ledger_owner", "kill_owner", "overlap_role"):
         change = change.replace("{" + name + "}", '"' + database[name] + '"')
         if undo is not None:
             undo = undo.replace("{" + name + "}", '"' + database[name] + '"')
