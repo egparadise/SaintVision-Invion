@@ -58,14 +58,16 @@ def test_committed_chain_and_unknown_work():
     operator_dsn=make_conninfo(dsn,user="withdrawal_fixture_operator",password=operator_pass)
     upgrade(dsn)
     with psycopg.connect(dsn,autocommit=True) as setup:
-        setup.execute("CREATE SCHEMA sv_transition")
-        setup.execute((ROOT/"deploy/lan/transition/device_withdrawal.sql").read_text())
+        from install_transition_guards import install
+        setup.execute("CREATE ROLE withdrawal_ledger NOLOGIN NOINHERIT")
+        setup.execute("GRANT CREATE ON DATABASE postgres TO withdrawal_ledger")
+        install(setup,"withdrawal_ledger")
         from psycopg import sql
         for role,secret in (("withdrawal_fixture_runtime",runtime_pass),("withdrawal_fixture_operator",operator_pass)):
             setup.execute(sql.SQL("CREATE ROLE {} LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD {}").format(sql.Identifier(role),sql.Literal(secret)))
         setup.execute("GRANT inv_kernel TO withdrawal_fixture_runtime,withdrawal_fixture_operator")
         setup.execute("GRANT USAGE ON SCHEMA sv_transition TO withdrawal_fixture_operator")
-        setup.execute("GRANT SELECT,INSERT,UPDATE ON sv_transition.membership_withdrawals TO withdrawal_fixture_operator")
+        setup.execute("GRANT SELECT,INSERT ON sv_transition.membership_withdrawals,sv_transition.withdrawal_releases TO withdrawal_fixture_operator")
         setup.execute("GRANT EXECUTE ON FUNCTION sv_transition.withdrawal_now() TO withdrawal_fixture_operator")
         setup.execute("GRANT INSERT, UPDATE ON inv.node_channels TO withdrawal_fixture_operator")
         setup.execute("GRANT INSERT ON inv.node_channel_audit TO withdrawal_fixture_operator")
