@@ -37,7 +37,7 @@ def test_approved_publication(first, tmp_path, monkeypatch, business_login, reco
                        " VALUES(%s,%s,%s,%s,%s)", (a.e.tenant, a.jwt.subject(actor), uuid4(),
                                                     actor == "requester", actor != "requester"))
     with configured(a, tmp_path, monkeypatch, business_login, record_property, [repo]) as http:
-        from live_workspace_browser import publication_checkout
+        from git_publication_browser import publication_checkout
         publication_checkout(a, tmp_path)
         checkout = a.url + "/checkouts/" + a.checkout_id
         for attempt_no in range(2):
@@ -47,7 +47,7 @@ def test_approved_publication(first, tmp_path, monkeypatch, business_login, reco
             assert base64.b64decode(file["dataBase64"], validate=True) == (
                 b"print('checkpoint')\n" if not attempt_no else b"print('synthetic')\n")
             if attempt_no:
-                from live_workspace_browser import publish_in_browser
+                from git_publication_browser import publish_in_browser
                 commit = publish_in_browser(a, seed, provider)
                 assert re.fullmatch("[0-9a-f]{40}",commit) and commit != seed
                 Path(os.environ["INV_SYNTHETIC_OUT"]).write_text(commit, encoding="ascii")
