@@ -190,6 +190,9 @@ def preserve(conn, raw, signatures, trust, tenant, epoch, identity_evidence):
     require(origin.get("node") == doc["node"] and origin.get("tenant") == tenant and origin.get("epoch") == epoch
             and origin.get("resolution") == "confirmed" and isinstance(origin.get("sourceDigest"),str)
             and HEX.fullmatch(origin["sourceDigest"]), "origin of the preserved registration is unconfirmed")
+    if doc["purpose"] == REBIND:
+        require(conn.execute("SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0))",
+                             (tenant+"/"+epoch,)).fetchone()[0], "handover in progress")
     # Take relation locks in the same order before both measurements, including
     # tables whose writers do not acquire a foreign-key lock on inv.nodes.
     conn.execute("LOCK TABLE inv.nodes, inv.node_channels, inv.node_channel_audit, inv.resources, "
@@ -206,14 +209,17 @@ def preserve(conn, raw, signatures, trust, tenant, epoch, identity_evidence):
     columns = BASE
     if doc["purpose"] == REBIND:
         conn.execute("LOCK TABLE sv_transition.operations, sv_transition.membership_additions, "
-                     "sv_transition.membership_succession, sv_transition.successor_batches, "
+                     "sv_transition.successor_batches, "
                      "sv_transition.preservation_revisions IN SHARE ROW EXCLUSIVE MODE")
         pending = conn.execute("""
             SELECT EXISTS(SELECT FROM sv_transition.operations WHERE scope=%s AND phase NOT IN ('complete','superseded'))
                 OR EXISTS(SELECT FROM sv_transition.membership_additions WHERE tenant=%s AND epoch=%s AND phase<>'handed-over')
-                OR EXISTS(SELECT FROM sv_transition.successor_batches WHERE phase='prepared')
-                OR EXISTS(SELECT FROM sv_transition.membership_succession WHERE phase='claimed')
-        """,(tenant+"/"+epoch,tenant,epoch)).fetchone()[0]
+                OR EXISTS(SELECT FROM sv_transition.successor_batches b
+                          LEFT JOIN sv_transition.operations o ON b.kind='closure' AND o.operation=b.authority_id
+                          LEFT JOIN sv_transition.membership_additions m ON b.kind='membership' AND m.grant_id=b.authority_id
+                          WHERE b.phase='prepared' AND (o.scope=%s OR (m.tenant=%s AND m.epoch=%s)
+                              OR (o.operation IS NULL AND m.grant_id IS NULL)))
+        """,(tenant+"/"+epoch,tenant,epoch,tenant+"/"+epoch,tenant,epoch)).fetchone()[0]
         require(not pending, "handover in progress")
         root = conn.execute("SELECT node_id,row_digest,authorization_id::text,grant_digest,approval,signatures,recorded_at "
                             "FROM sv_transition.preserved_registrations WHERE tenant=%s AND epoch=%s AND node_id=%s",

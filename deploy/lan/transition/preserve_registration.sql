@@ -55,8 +55,8 @@ FOR EACH STATEMENT EXECUTE FUNCTION sv_transition.immutable_preservation_audit()
 CREATE TABLE IF NOT EXISTS sv_transition.preservation_revisions (
     authorization_id uuid PRIMARY KEY,
     root_id uuid NOT NULL REFERENCES sv_transition.preserved_registrations(authorization_id),
-    previous_digest text NOT NULL UNIQUE CHECK (previous_digest ~ '^[0-9a-f]{64}),
-    grant_digest text NOT NULL UNIQUE CHECK (grant_digest ~ '^[0-9a-f]{64}),
+    previous_digest text NOT NULL UNIQUE CHECK (previous_digest ~ '^[0-9a-f]{64}$'),
+    grant_digest text NOT NULL UNIQUE CHECK (grant_digest ~ '^[0-9a-f]{64}$'),
     approval bytea NOT NULL,
     signatures jsonb NOT NULL,
     recorded_at timestamptz NOT NULL DEFAULT clock_timestamp()
