@@ -71,11 +71,14 @@ def audit():
         record, = mc("admin", "policy", "info", "local", policy)
         expected = POLICIES / (policy.removeprefix("saintvision-") + "-policy.json")
         require(normalize(record["policyInfo"]["Policy"]) == normalize(json.loads(expected.read_bytes())))
-    for name in ("identity_openid", "identity_ldap"):
+    for name, address in (("identity_openid", "config_url"), ("identity_ldap", "server_addr")):
         config, = mc("admin", "config", "get", "local", name)
         settings, = config["config"]
-        require(settings["subSystem"] == name and settings["kv"]
-                and all(not item["value"] for item in settings["kv"]))
+        # Default claim names and LDAP search filters are nonempty even on a
+        # fresh server. Require the actual connection setting to be present and blank.
+        values = {item["key"]: item["value"] for item in settings["kv"]}
+        require(settings["subSystem"] == name and len(values) == len(settings["kv"]))
+        require(values[address] == "" and values.get("enable", "") in ("", "off"))
     public, = mc("anonymous", "get-json", "local/" + bucket)
     require(public["permission"] == "private")
     version, = mc("version", "info", "local/" + bucket)

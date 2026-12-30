@@ -90,6 +90,35 @@ def test_winner_is_immutable_during_slow_put(env, upload):
     assert not bucket.data
 
 
+def test_legacy_part_survives_upgrade(env, upload):
+    store, args, bucket = upload
+    digest = sha256(b"abc").hexdigest()
+    legacy = store._part_locator(*args, 0)
+    bucket.put(legacy, b"abc", digest)
+    with env.db.transaction(env.tenant) as conn:
+        conn.execute("INSERT INTO inv.storage_parts VALUES(%s,%s,%s,0,%s,3)", (*args, digest))
+    assert store.put_part(*args, 0, b"abc") == digest
+    assert store.finalize(*args) == digest
+    assert part_publication.pending(store, env.tenant, retry=True) == {}
+    assert bucket.data[legacy].body == b"abc"
+
+
+def test_interrupted_delete_resumes_without_second_unlink(env, upload, monkeypatch):
+    store, args, bucket = upload
+    bucket.mode = "partial"
+    original = bucket.delete
+    def interrupted(key):
+        original(key)
+        raise ConnectionError
+    monkeypatch.setattr(bucket, "delete", interrupted)
+    with pytest.raises(DomainError) as exc:
+        store.put_part(*args, 0, b"abc")
+    assert exc.value.code == "VERIFY-0010"
+    assert not bucket.data
+    assert part_publication.pending(store, env.tenant) == {"failed": 1}
+    assert part_publication.pending(store, env.tenant, retry=True) == {"recheck": 1}
+
+
 def test_unavailable_authority_preserves_error_and_retry(env, upload, monkeypatch):
     store, args, bucket = upload
     bucket.mode = "partial"
