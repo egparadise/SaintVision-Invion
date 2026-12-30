@@ -434,7 +434,8 @@ def test_the_list_response_still_has_no_declared_type_and_why():
 
 
 def test_cli_paths_stay_on_control_plane(monkeypatch):
-    row = dict(ROWS[0], path="/synthetic/bin/tool")
+    row = dict(ROWS[0], path="/synthetic/bin/tool", installedElsewhere="/synthetic/bin/tool",
+               instructions="Installed at /synthetic/bin/tool outside PATH.")
     client = build(monkeypatch, rows=[row], adapter=Adapter(row,probe=Probe(reachable=True,latency_ms=1)))
     for url in ("/v1/adapters", "/v1/adapters/claude-code"):
         result = client.get(url, headers=AUTH)

@@ -12,7 +12,8 @@ Run tools/provision_account.py with --account-only, --tenant, --user, --issuer,
 --project and --grant. Without the explicit mode both remain mandatory. The tool
 requires visibility of conflicting identities across tenants. It refuses a reused
 subject under a different account or tenant. Neither an account nor its permissions
-are overwritten. The audit discriminator is grant_scope. Only account-only has
+are overwritten. If operator authority is later granted, the account-only check
+will refuse that subject without modifying the existing account. The audit discriminator is grant_scope. Only account-only has
 a null project_id. Audit history blocks downgrade once this mode has been used.
 
 A linked active account can create a project directly through POST /v1/projects.
