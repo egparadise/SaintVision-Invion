@@ -47,12 +47,23 @@ BEFORE_EXECUTION = {
     "before-execution.transmission-error": "failed",
 }
 #: The same controls closing a Run whose execution may already have started.
-AFTER_START = {"containment.kill-switch": "denied", "containment.node-drain": "denied"}
+RENEWAL_AUTHORITY_LOST = "during-execution.renewal-authority-lost"
+AFTER_START = {
+    "containment.kill-switch": "denied",
+    "containment.node-drain": "denied",
+    RENEWAL_AUTHORITY_LOST: "denied",
+}
 DECISIONS = {**BEFORE_EXECUTION, **AFTER_START}
+#: Outcomes of a renewable execution.  They are failures of the execution, not decisions.
+LOST_EXECUTION = {
+    "during-execution.start-unconfirmed": "failed",
+    "during-execution.renewal-expired": "failed",
+    "during-execution.stop-cause-unknown": "failed",
+}
 #: The decisions that end a Run as ``cancelled``.
-CLOSING = frozenset(DECISIONS) - {START_AUTHORITY_LOST}
-#: Action prefixes that only a decision may carry.
-RESERVED = ("before-execution.", "containment.")
+CLOSING = frozenset(DECISIONS) - {START_AUTHORITY_LOST, RENEWAL_AUTHORITY_LOST}
+#: Action prefixes that no success may carry; every name under them is listed above.
+RESERVED = ("before-execution.", "containment.", "during-execution.")
 
 
 def derived_id(seed):
@@ -200,9 +211,9 @@ def approval_refusal(row, actor_id):
 def record_failure(conn, tenant_id, run_id, failure):
     """Insert the one failure or decision envelope of this Run in the caller's transaction."""
     if failure.action.startswith(RESERVED) and (
-        DECISIONS.get(failure.action) != failure.result
+        {**DECISIONS, **LOST_EXECUTION}.get(failure.action) != failure.result
     ):
-        raise DomainError("VERIFY-0002", "Unlisted decision cannot become Evidence", 422)
+        raise DomainError("VERIFY-0002", "Unlisted reason cannot become Evidence", 422)
     evidence_id = failure_id(run_id)
     observed = (
         failure.observed_at or conn.execute("SELECT clock_timestamp() AS now").fetchone()["now"]

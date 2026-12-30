@@ -199,6 +199,9 @@ class ToolGateway:
             assert_fences(conn, run["run_id"], proofs)
             if any(r["node_id"] != node.node_id for r in resources.values()):
                 raise DomainError("AUTH-0042", "Allocation belongs to a different Node", 403)
+            from .node_renewal import require_open
+
+            require_open(conn, node.tenant_id, node.node_id)
             health = conn.execute(
                 """SELECT status='online' AND heartbeat_at>=clock_timestamp()-interval '15 seconds'
                 AND heartbeat_at<=clock_timestamp() AND abs(clock_skew_seconds)<=5 AND recovery_epoch=%s::uuid AS ready
@@ -316,6 +319,12 @@ class ToolGateway:
                 gpu_allocation=gpu_allocation,
                 now=now,
             )
+            if self.profile.renewable:
+                from .sessions import require_long_run
+
+                if queue_signing_key is None:
+                    raise DomainError("AUTH-0044", "Renewable execution requires durable delivery", 403)
+                require_long_run(conn, node.node_id)
             deadline = min(
                 approval["expires_at"],
                 expires,
@@ -360,7 +369,14 @@ class ToolGateway:
                     }
                     for r in allocations
                 ]
-                persist_delivery(conn, admitted, allocations, queue_signing_key, now=now)
+                persist_delivery(
+                    conn,
+                    admitted,
+                    allocations,
+                    queue_signing_key,
+                    now=now,
+                    renewable=self.profile.renewable,
+                )
                 # Only the durable queue may start this command. Do not also grant
                 # the caller a transient, separately sealable launch permission.
                 return ClaimResult(False, result, None)

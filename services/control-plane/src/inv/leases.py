@@ -248,7 +248,10 @@ class LeaseStore:
                     raise DomainError(
                         "RES-0001", "Project resource ceiling exhausted", retryable=True
                     )
+        from .node_renewal import require_open
+
         for node in sorted({r["node_id"] for r in resources.values()}):
+            require_open(conn, tenant_id, node)
             valid = conn.execute(
                 """SELECT status='online' AND heartbeat_at >= clock_timestamp()-interval '15 seconds'
                 AND heartbeat_at <= clock_timestamp() AND abs(clock_skew_seconds) <= 5
