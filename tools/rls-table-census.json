@@ -180,6 +180,7 @@
     "public.steps",
     "public.storage_checks",
     "public.storage_contributions",
+    "public.stored_model_measurements",
     "public.tenants",
     "public.upload_sessions",
     "public.user_roles",

@@ -52,6 +52,7 @@ from . import (  # noqa: E402
     model_retention,
     model_deployments,
     deployment_decisions,
+    stored_models,
     model_verify,
     model_versions,
     run_records,
@@ -71,6 +72,7 @@ model_retention.register(router)
 model_verify.register(router)
 model_deployments.register(router)
 deployment_decisions.register(router)
+stored_models.register(router)
 
 
 @router.get("/projects", response_model=schemas.ProjectListResponse)
