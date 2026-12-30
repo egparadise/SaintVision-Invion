@@ -75,10 +75,37 @@ def observe(root, nonce, trust=TRUST):
     return proof
 
 
+def inspect_recovery_settlement(args, worker, rotation, runtime):
+    import peer_policy_phase as phase
+    from uuid import UUID
+
+    attempt = UUID(args.attempt_id)
+    require(attempt.version == 4 and str(attempt) == args.attempt_id
+            and HEX.fullmatch(args.grant_sha256) and HEX.fullmatch(args.nonce),
+            "invalid recovery settlement query")
+    root = secure(args.worker_root)
+    with runtime.exclusive(root/"leaf-rotation.lock", existing_only=True):
+        completed = secure(root/"overlap-recovery"/("ATTEMPT-" + str(attempt))/"completed.json")
+        receipt = phase.strict(worker._history_bytes(completed))
+        require(set(receipt) == {"attemptId", "grantSha256", "archiveSHA256", "proposalDigest"}
+                and receipt["attemptId"] == args.attempt_id and receipt["grantSha256"] == args.grant_sha256,
+                "different recovery settlement")
+        proposal = worker._regular(args.bundle/"rotation.json")
+        require(receipt["proposalDigest"] == digest(proposal), "settled recovery proposal differs")
+        settled = rotation.verify_settled(root)
+        journal = phase.strict(worker._history_bytes(root/"leaf-rotation.json"))
+        require(journal["proposalDigest"] == receipt["proposalDigest"] and journal["phase"] == "finalized"
+                and settled["archiveSHA256"] == receipt["archiveSHA256"], "settled recovery archive differs")
+        floor = observe(root, args.nonce)
+        phase.match_floor(floor, phase.strict(proposal), "final")
+        return dict(attemptId=args.attempt_id, grantSha256=args.grant_sha256,
+                    archiveSHA256=receipt["archiveSHA256"], journal=journal, floor=floor)
+
+
 def dispatch(args):
     if args.command == "observe-floor":
         return observe(args.worker_root,args.nonce)
-    commands = {"install","resume-publication","verify-settled","finalize","attest-finalized"}
+    commands = {"install","resume-publication","verify-settled","finalize","attest-finalized","inspect-recovery-settlement"}
     require(args.command in commands,"unsupported signed fixed layout operation")
     import fixed_worker_leaf_rotation as worker
     import fixed_worker_plain_rotation as rotation
@@ -87,6 +114,8 @@ def dispatch(args):
     root = args.worker_root
     runtime.activate(root)
     worker.runtime_preflight()
+    if args.command == "inspect-recovery-settlement":
+        return inspect_recovery_settlement(args, worker, rotation, runtime)
     if args.command == "install":
         from node_finalization_release import distinct_authorities
         distinct_authorities(worker._regular(args.bundle/"control-cert.pem"))
