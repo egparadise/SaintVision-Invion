@@ -45,20 +45,26 @@ def execute(dsn, statement):
 def dump_and_restore(admin, source, target):
     container = os.environ.get("TRANSITION_FIXTURE_POSTGRES_CONTAINER")
     params = conninfo_to_dict(admin)
+    env = dict(os.environ)
+    if params.get("password"):
+        env["PGPASSWORD"] = str(params["password"])
     if container:
-        user = params.get("user") or "postgres"
-        dump = ["docker", "exec", "-i", container, "pg_dump", "-U", user, "--format=custom", "-d", source]
-        restore = ["docker", "exec", "-i", container, "pg_restore", "-U", user, "--exit-on-error", "-d", target]
-        env = None
+        # The hosted server asks for the password on its local socket too.
+        run_in = ["docker", "exec", "-i", "-e", "PGPASSWORD", container]
+        login = ["-U", str(params.get("user") or "postgres")]
     else:
-        dump = ["pg_dump", "--format=custom", "--dbname", source]
-        restore = ["pg_restore", "--exit-on-error", "--dbname", target]
-        env = dict(os.environ, PGHOST=str(params.get("host") or "localhost"), PGPORT=str(params.get("port") or 5432),
+        run_in = login = []
+        env.update(PGHOST=str(params.get("host") or "localhost"), PGPORT=str(params.get("port") or 5432),
                    PGUSER=str(params.get("user") or "postgres"))
-        if params.get("password"):
-            env["PGPASSWORD"] = str(params["password"])
-    archive = subprocess.run(dump, check=True, capture_output=True, timeout=180, env=env).stdout
-    subprocess.run(restore, input=archive, check=True, capture_output=True, timeout=180, env=env)
+
+    def call(program, *arguments, data=None):
+        result = subprocess.run([*run_in, program, *login, *arguments], input=data, capture_output=True,
+                                timeout=180, env=env)
+        assert result.returncode == 0, f"{program}: {result.stderr.decode(errors='replace')[-2000:]}"
+        return result.stdout
+
+    call("pg_restore", "--exit-on-error", "--dbname", target,
+         data=call("pg_dump", "--format=custom", "--dbname", source))
 
 
 @pytest.fixture(scope="module")
