@@ -14,6 +14,7 @@ import { prepareModelRetry, formatModelRetryProblem } from '@/shared/api/modelRe
 import { SealRecordPanel } from './SealRecordPanel';
 import { LongRunStatusPanel } from './LongRunStatusPanel';
 import { TimeLimitNotice } from './TimeLimitNotice';
+import { receiptOfResult, stopReceiptText } from './stopReceipt';
 import { endedByTimeLimit, evaluateLongRunReconnect, isLongRunObservationComplete, LongRunNotice } from './longRunObservation';
 import {
   createWorkspaceResumeOperation,
@@ -510,7 +511,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
         try {
           const resultRes = await apiClient<RunResultView>(`/v1/projects/${prjId}/runs/${run.id}/result`);
           if (resultRes?.stopReceipt) {
-            receipt = resultRes.stopReceipt as unknown as NodeStopReceiptView;
+            receipt = receiptOfResult(resultRes);
           }
         } catch {
           // Result not yet available or receipt not present in ResultView
@@ -859,6 +860,14 @@ export const RunDetail: React.FC<RunDetailProps> = ({
       {runResult && !runResult.longRun && endedByTimeLimit(runResult) && (
         <TimeLimitNotice testId="run-time-limit-notice" />
       )}
+      {runResult?.runId === run.id && ['succeeded', 'failed', 'cancelled'].includes(runResult.state) && (
+        <p data-testid="run-stop-receipt">
+          {runResult.stopReceipt
+            ? `종료 코드 ${runResult.stopReceipt.exitCode} · ${stopReceiptText(runResult.stopReceipt, !!runResult.longRun)}`
+            : '종료 코드 미확인 · 정지 영수증 없음'}
+          {!runResult.output && ' · 결과 파일 없음'}
+        </p>
+      )}
       {runResult?.longRun && (
         <LongRunStatusPanel result={runResult} reconnectNotice={reconnectNotice} cancellationRequested={cancelRequested} />
       )}
@@ -999,7 +1008,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
               <div style={{ fontWeight: 600, color: selectedReceipt.verified ? 'var(--color-status-online)' : 'var(--color-status-offline)', marginBottom: '4px' }}>
                 {selectedReceipt.verified
                   ? '✓ 물리 정지 영수증 수신 및 비즈니스 결과 검증(verified) 동시 합격'
-                  : '⚠️ 물리 정지(exitCode 0) 확인됨 / 그러나 애플리케이션 결과 검증(verified) 미합격'}
+                  : `⚠️ 물리 정지(exitCode ${selectedReceipt.exitCode}) 확인됨 / 그러나 애플리케이션 결과 검증(verified) 미합격`}
               </div>
               <div style={{ color: 'var(--color-text-secondary)', lineHeight: 1.4 }}>
                 {selectedReceipt.verified

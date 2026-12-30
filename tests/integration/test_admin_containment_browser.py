@@ -342,6 +342,19 @@ def test_people_quarantine_a_node_and_release_it(studio_business, tmp_path):  # 
         assert node_status(a) == 'online'
         connected_without_work(a, bob, node)
 
+        # The badge follows the same report age as the header, also before the server marks the silence.
+        observe(a.e, node)
+        alice.get_by_test_id('header-tab-nodes').click()
+        badge = alice.get_by_test_id(f'node-status-badge-{a.e.node}')
+        expect(badge).to_have_text('ONLINE', timeout=12_000)
+        with psycopg.connect(a.e.owner) as conn:
+            conn.execute("UPDATE inv.nodes SET heartbeat_at=heartbeat_at-interval '40 seconds',"
+                         "probe_started_at=probe_started_at-interval '40 seconds' WHERE tenant_id=%s AND node_id=%s",
+                         (a.e.tenant, a.e.node))
+        expect(badge).to_have_text('OFFLINE', timeout=12_000)
+        expect(alice.locator('header')).to_contain_text('0/1')
+        assert node_status(a) == 'online'
+
 
 def test_installer_authority_in_portal(studio_business, tmp_path):  # noqa: F811
     from uuid import uuid4

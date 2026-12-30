@@ -3,9 +3,12 @@ import { NodeItem } from '@/contracts/types';
 import { Button } from '@/shared/ui/Button';
 import type { ObservedNodeResourceUsage } from '@/contracts/kernel-observation';
 import { getClusterNodeStatusConfig } from '@/features/dashboard/ClusterOverview';
+import { shownNodeStatus } from '@/shared/api/nodeObservation';
 
 export interface NodeDetailProps {
   node: NodeItem;
+  /** False when the list this Node came from no longer describes the present. */
+  nodesCurrent?: boolean;
   resourceUsage?: ObservedNodeResourceUsage | null;
   resourceUsageState?: 'idle' | 'unselected' | 'loading' | 'success' | 'error';
   resourceUsageError?: string | null;
@@ -15,13 +18,15 @@ export interface NodeDetailProps {
 
 export const NodeDetail: React.FC<NodeDetailProps> = ({
   node,
+  nodesCurrent = true,
   resourceUsage,
   resourceUsageState,
   resourceUsageError,
   onBack,
   onOpenStudio,
 }) => {
-  const nodeStatusConfig = getClusterNodeStatusConfig(node.status);
+  const shownStatus = shownNodeStatus(node, nodesCurrent);
+  const nodeStatusConfig = getClusterNodeStatusConfig(shownStatus);
   const hasTelemetry =
     !node.telemetryUnavailable &&
     typeof node.cpuUsagePercent === 'number' &&
@@ -450,23 +455,23 @@ export const NodeDetail: React.FC<NodeDetailProps> = ({
                   fontWeight: 600,
                 }}
               >
-                {node.status === 'online'
+                {shownStatus === 'online'
                   ? 'Heartbeat OK'
-                  : node.status === 'active'
+                  : shownStatus === 'active'
                   ? 'Heartbeat ACTIVE (계약 상태 · 헬스 미결정)'
-                  : node.status === 'degraded'
+                  : shownStatus === 'degraded'
                   ? 'Heartbeat Warning (Degraded)'
-                  : node.status === 'lost'
+                  : shownStatus === 'lost'
                   ? 'Heartbeat LOST (노드 단절)'
-                  : node.status === 'unknown'
+                  : shownStatus === 'unknown'
                   ? 'Heartbeat UNKNOWN (미확인 상태)'
-                  : node.status === 'quarantined'
+                  : shownStatus === 'quarantined'
                   ? '격리됨 (새 작업 차단)'
                   : `Heartbeat FAILED (${nodeStatusConfig.label})`}
               </span>{' '}
               {hasTelemetry
-                ? `- CPU ${node.cpuUsagePercent}% | RAM ${((node.memoryUsedBytes / node.memoryTotalBytes) * 100).toFixed(0)}%${node.gpuCount > 0 ? ` | GPU ${node.gpuVramUsedBytes && node.gpuVramTotalBytes ? ((node.gpuVramUsedBytes / node.gpuVramTotalBytes) * 100).toFixed(0) : 0}%` : ''} (${node.status === 'online' ? 'mTLS 텔레메트리 수신' : node.status === 'active' ? '계약 상태 active 수신' : '통신 상태 확인 필요'})`
-                : `- 동적 메트릭 미측정 (${node.status === 'active' ? '계약 상태 active 수신' : '정적 등록 상태'})`}
+                ? `- CPU ${node.cpuUsagePercent}% | RAM ${((node.memoryUsedBytes / node.memoryTotalBytes) * 100).toFixed(0)}%${node.gpuCount > 0 ? ` | GPU ${node.gpuVramUsedBytes && node.gpuVramTotalBytes ? ((node.gpuVramUsedBytes / node.gpuVramTotalBytes) * 100).toFixed(0) : 0}%` : ''} (${shownStatus === 'online' ? 'mTLS 텔레메트리 수신' : shownStatus === 'active' ? '계약 상태 active 수신' : '통신 상태 확인 필요'})`
+                : `- 동적 메트릭 미측정 (${shownStatus === 'active' ? '계약 상태 active 수신' : '정적 등록 상태'})`}
             </div>
             <div style={{ color: 'var(--color-text-secondary)', fontSize: '0.6875rem' }}>
               • 상태: <strong>{nodeStatusConfig.label}</strong> | 하트비트 원본 시각: {node.heartbeatAt || '미기록'} | 모의 지터: 없음

@@ -157,7 +157,7 @@ import {
   getDiscoveryCandidates,
   declineDiscoveryCandidate,
 } from './fabricControlApi';
-import { countConnectedNodes, nodeReportText, unavailableReasonText } from '@/shared/api/nodeObservation';
+import { countConnectedNodes, nodeReportText, shownNodeStatus, unavailableReasonText } from '@/shared/api/nodeObservation';
 import { fetchStorageObservation } from '@/shared/api/storageObservation';
 import type { StorageObservationView } from '@/contracts/types';
 
@@ -342,7 +342,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
         node.status !== 'retired' &&
         node.status !== 'quarantined' &&
         node.status !== 'unknown';
-      if (node.status === 'online' || node.status === 'active' || node.status === 'draining') {
+      if (shownNodeStatus(node, nodesCurrent) === 'online' || node.status === 'active' || node.status === 'draining') {
         onlineNodeCount++;
       }
       if (typeof node.cpuCores === 'number' && Number.isFinite(node.cpuCores) && node.cpuCores > 0) {
@@ -1329,24 +1329,24 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
                               backgroundColor: 'var(--color-bg-subtle)',
                               border: '1px solid',
                               borderColor:
-                                node.status === 'online'
+                                shownNodeStatus(node, nodesCurrent) === 'online'
                                   ? 'var(--color-status-online)'
-                                  : node.status === 'active'
+                                  : shownNodeStatus(node, nodesCurrent) === 'active'
                                   ? 'var(--color-brand-primary)'
-                                  : node.status === 'unknown'
+                                  : shownNodeStatus(node, nodesCurrent) === 'unknown'
                                   ? 'var(--color-status-unknown)'
                                   : 'var(--color-status-offline)',
                               color:
-                                node.status === 'online'
+                                shownNodeStatus(node, nodesCurrent) === 'online'
                                   ? 'var(--color-status-online)'
-                                  : node.status === 'active'
+                                  : shownNodeStatus(node, nodesCurrent) === 'active'
                                   ? 'var(--color-brand-primary)'
-                                  : node.status === 'unknown'
+                                  : shownNodeStatus(node, nodesCurrent) === 'unknown'
                                   ? 'var(--color-status-unknown)'
                                   : 'var(--color-status-offline)',
                             }}
                           >
-                            {node.status === 'lost' ? 'LOST (단절)' : node.status === 'unknown' ? 'UNKNOWN (미확인)' : node.status === 'quarantined' ? 'QUARANTINED (격리)' : node.status.toUpperCase()}
+                            {shownNodeStatus(node, nodesCurrent) === 'lost' ? 'LOST (단절)' : shownNodeStatus(node, nodesCurrent) === 'unknown' ? 'UNKNOWN (미확인)' : shownNodeStatus(node, nodesCurrent) === 'quarantined' ? 'QUARANTINED (격리)' : shownNodeStatus(node, nodesCurrent).toUpperCase()}
                           </span>
                         </div>
                       </div>

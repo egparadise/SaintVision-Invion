@@ -316,9 +316,9 @@ def test_dataset_and_stored_commitment_in_browser(studio_business, tmp_path):  #
     from sqlalchemy import create_engine
 
     tenant, project, run = a.e.tenant, a.e.project, new_id("run")
-    model, version = new_id("model"), new_id("model_version")
+    model = new_id("model")
     workspace, workload = new_id("workspace"), new_id("workload")
-    # Seed a draft declaration with a producer, without a storage measurement or commitment.
+    # Seed the model and a source run. The versions are registered on the screen.
     user = rows(a, "SELECT user_id FROM public.users WHERE tenant_id=%s AND external_subject=%s",
                 tenant, a.jwt.subject("requester"))[0][0]
     rows(a, """INSERT INTO public.workspaces(workspace_id,tenant_id,project_id,name,created_by_user_id,created_at)
@@ -330,10 +330,6 @@ def test_dataset_and_stored_commitment_in_browser(studio_business, tmp_path):  #
                VALUES(%s,%s,%s,%s,%s,now())""", run, tenant, workload, workspace, user)
     rows(a, """INSERT INTO public.models(model_id,tenant_id,project_id,name,created_at)
                VALUES(%s,%s,%s,'sample',now())""", model, tenant, project)
-    rows(a, """INSERT INTO public.model_versions(model_version_id,tenant_id,model_id,version,stage,content_sha256,
-               byte_size,uri,produced_by_run_id,created_at)
-               VALUES(%s,%s,%s,'1.0.0','draft',%s,%s,'inv://models/sample@1.0.0',%s,now())""",
-         version, tenant, model, digest, size, run)
 
     def panel(page):
         page.get_by_test_id("header-tab-mlops").click()
@@ -378,12 +374,39 @@ def test_dataset_and_stored_commitment_in_browser(studio_business, tmp_path):  #
         finally:
             engine.dispose()
         page = open_files("alice")
+        page.get_by_test_id("header-tab-mlops").click()
+        page.get_by_test_id("tab-register").click()
+        field = page.get_by_test_id
+        field("input-model-id").fill(model)
+        field("input-register-sha256").fill(digest)
+        field("input-register-bytesize").fill(str(size))
+        # Without a Run the version is registered, and the screen says beforehand what it cannot do.
+        expect(field("register-run-note")).to_contain_text("저장 모델 확정과 배포를 할 수 없습니다")
+        field("input-register-version").fill("0.9.0")
+        submit(page, "btn-register-version", "/versions", 201)
+        # The only succeeded Run of this project, as the server lists it to this person.
+        expect(field("select-register-run").locator("option")).to_have_count(2)
+        field("select-register-run").select_option(run)
+        field("input-register-version").fill("1.0.0")
+        field("input-register-dataset-version").fill(registered["datasetVersionId"])
+        version = submit(page, "btn-register-version", "/versions", 201)["modelVersionId"]
+        expect(field("registry-register-success")).to_contain_text(version)
+        assert rows(a, "SELECT version,produced_by_run_id FROM public.model_versions WHERE tenant_id=%s AND model_id=%s"
+                       " ORDER BY version", tenant, model) == [("0.9.0", None), ("1.0.0", run)]
+        assert rows(a, "SELECT kind,subject_id FROM public.model_lineage WHERE tenant_id=%s AND model_version_id=%s"
+                       " AND kind='dataset_version'", tenant, version) == [("dataset_version", registered["datasetVersionId"])]
+
         field = panel(page)
         expect(field("btn-create-dataset")).to_be_disabled()
         field("input-commitment-model-id").fill(model)
-        field("input-commitment-version").fill("1.0.0")
         field("input-commitment-license").fill("internal")
         button, suffix = "btn-commit-stored-model", "/storage-commitment"
+        field("input-commitment-version").fill("0.9.0")
+        field("input-measurement-uri").fill(uri)
+        submit(page, "btn-measure-stored-model", "/storage-measurement", 201)
+        submit(page, button, suffix, 409)
+        expect(field("storage-commitment-error")).to_be_visible()
+        field("input-commitment-version").fill("1.0.0")
         submit(page, button, suffix, 409)
         expect(field("storage-commitment-error")).to_contain_text("측정 기록이 없거나")
         field("input-measurement-uri").fill(uri)

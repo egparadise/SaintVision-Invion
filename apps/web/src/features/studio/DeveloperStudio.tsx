@@ -29,6 +29,7 @@ import { LongRunTimeoutField } from './LongRunTimeoutField';
 import { RunTerminal } from '../terminal/RunTerminal';
 import { StartBlockReasons } from './StartBlockReasons';
 import { TimeLimitNotice } from '../runs/TimeLimitNotice';
+import { receiptOfResult, stopReceiptText } from '../runs/stopReceipt';
 import { endedByTimeLimit, LongRunTimeoutLimits, parseLongRunTimeout } from '../runs/longRunObservation';
 import {
   createWorkspaceStartOperation,
@@ -149,6 +150,8 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
     exportedAt?: string | null;
     fallbackUsed?: boolean;
   } | null>(null);
+  // The last result read for the active Run. Its stop receipt stands even when there is no output file.
+  const [runResult, setRunResult] = useState<RunResultView | null>(null);
   const [isLoadingArtifact, setIsLoadingArtifact] = useState<boolean>(false);
   const [artifactError, setArtifactError] = useState<string | null>(null);
   const [showArtifactInspector, setShowArtifactInspector] = useState<boolean>(false);
@@ -317,6 +320,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
       .then((res) => {
         if (!mounted) return;
         setTimeLimitRunId(res && endedByTimeLimit(res) ? activeRunId : null);
+        setRunResult(res ?? null);
         if (res && res.output) {
           setArtifactData({
             runId: res.runId,
@@ -383,6 +387,17 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
       mounted = false;
     };
   }, [activeRunId, liveRun?.state]);
+
+  const stopReceipt = runResult?.runId === activeRunId ? runResult.stopReceipt : null;
+  const outputMissing = runResult?.runId === activeRunId && !runResult.output &&
+    ['succeeded', 'failed', 'cancelled'].includes(runResult.state);
+
+  // A receipt opened or read for one Run never describes the next one.
+  useEffect(() => {
+    setRunResult(null);
+    setSelectedReceipt(null);
+    setReceiptModalOpen(false);
+  }, [activeRunId]);
 
   // Sizes: only what the server's start profile accepts, once it is known.
   const sizes = startSizes(startReadiness?.profile);
@@ -904,7 +919,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
         try {
           const resultRes = await apiClient<RunResultView>(`/v1/projects/${prjId}/runs/${activeRunId}/result`);
           if (resultRes?.stopReceipt) {
-            receipt = resultRes.stopReceipt as unknown as NodeStopReceiptView;
+            receipt = receiptOfResult(resultRes);
           }
         } catch {
           // Result not yet available or receipt not present in ResultView
@@ -2681,17 +2696,19 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                   프로세스 종료 및 영수증 대조
                 </div>
                 <div style={{ fontSize: '0.875rem', fontWeight: 600, color: currentRun?.state === 'succeeded' ? 'var(--color-status-online)' : 'var(--color-text-primary)' }}>
-                  exitCode: {selectedReceipt?.exitCode ?? (artifactData?.exitCode ?? (currentRun?.state === 'running' ? 'N/A (실행 중)' : '미확인'))}
+                  exitCode: {selectedReceipt?.exitCode ?? (stopReceipt?.exitCode ?? artifactData?.exitCode ?? (currentRun?.state === 'running' ? 'N/A (실행 중)' : '미확인'))}
                 </div>
                 <div style={{ fontSize: '0.6875rem', marginTop: '2px', fontWeight: 600 }}>
                   {selectedReceipt?.physicallyStopped || (currentRun as any)?.allPhysicallyStopped ? (
                     <span style={{ color: 'var(--color-status-online)' }}>✓ NodeStopReceipt 물리 정지 및 자원 반환 일치</span>
                   ) : (
-                    <span style={{ color: 'var(--color-text-muted)' }}>{typeof artifactData?.exitCode === 'number'
+                    <span style={{ color: 'var(--color-text-muted)' }}>{stopReceipt || typeof artifactData?.exitCode === 'number'
                       ? '정지 영수증 받음 · 자세한 내용은 영수증 & Evidence 대조에서 확인'
                       : '미수신 (정지 영수증 대기 중)'}</span>
                   )}
                 </div>
+                {stopReceipt && <div data-testid="studio-stop-receipt">{stopReceiptText(stopReceipt, !!runResult?.longRun)}</div>}
+                {outputMissing && <div data-testid="studio-output-missing">결과 파일 없음</div>}
               </div>
             </div>
 
@@ -2954,7 +2971,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
             >
               <strong>⚠️ ADR-028 / ADR-041 정지 영수증 vs 응용 성공 분리 원칙:</strong>
               <div style={{ marginTop: '4px', fontSize: '0.75rem' }}>
-                <code>exitCode: {selectedReceipt.exitCode}</code>는 물리적 프로세스가 정상 종료되었음을 증명할 뿐, 워크로드의 기능적/의학적 합격(verified: true)을 의미하지 않습니다.
+                <code>exitCode: {selectedReceipt.exitCode}</code>는 물리적 프로세스가 멈췄음을 증명할 뿐, 워크로드의 기능적/의학적 합격(verified: true)을 의미하지 않습니다.
               </div>
             </div>
 
