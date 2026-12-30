@@ -65,12 +65,20 @@ def unnamed():
     (f"CREATE ROLE {OWNER} {MADE}", MARKED, f"ALTER ROLE {OWNER} SET work_mem='1MB'"),
     (f"CREATE ROLE {OWNER} {MADE}", MARKED, f"GRANT {OWNER} TO start_role_other"),
     (f"CREATE ROLE {OWNER} {MADE}", MARKED, f"GRANT start_role_other TO {OWNER}"),
-], ids=["login", "unmarked", "other mark", "marked login", "setting", "has member", "is member"])
+    (f"CREATE ROLE {OWNER} {MADE}", MARKED, "HERE", f"CREATE SCHEMA start_role_owned AUTHORIZATION {OWNER}"),
+    (f"CREATE ROLE {OWNER} {MADE}", MARKED, "HERE", f"GRANT SELECT ON public.users TO {OWNER}"),
+    (f"CREATE ROLE {OWNER} {MADE}", MARKED, f"CREATE SCHEMA start_role_owned AUTHORIZATION {OWNER}"),
+], ids=["login", "unmarked", "other mark", "marked login", "setting", "has member", "is member",
+        "owns here", "has a right here", "owns in another database"])
 def test_an_unrelated_role_is_refused_and_left_as_it_was(database, unnamed, made):
     run(ADMIN, "CREATE ROLE start_role_other")
     try:
+        where = ADMIN
         for statement in made:
-            run(ADMIN, statement)
+            if statement == "HERE":
+                where = database
+            else:
+                run(where, statement)
         before = role()
         with pytest.raises(subprocess.CalledProcessError) as refused:
             upgrade(database)
@@ -79,7 +87,9 @@ def test_an_unrelated_role_is_refused_and_left_as_it_was(database, unnamed, made
         assert run(database, "SELECT version_num FROM public.alembic_version") == [(BEFORE,)]
         assert run(database, "SELECT to_regprocedure('inv.record_business_start(text,text,text,text,jsonb,text)')") == [(None,)]
     finally:
-        run(ADMIN, f"DROP ROLE IF EXISTS {OWNER}")
+        for dsn in (database, ADMIN):
+            run(dsn, f"DROP OWNED BY {OWNER}")
+        run(ADMIN, f"DROP ROLE {OWNER}")
         run(ADMIN, "DROP ROLE start_role_other")
 
 

@@ -127,7 +127,7 @@ def test_a_refused_or_failed_preparation_leaves_no_record(linked, monkeypatch, f
 
 
 @pytest.mark.parametrize("objective", [
-    "", " 앞 공백", "뒤 공백 ", "두\n줄", "끝줄\n", "탭\t문자", "x" * 501, "\x7f", "a\x85b", "\ud800", 1])
+    "", " 앞 공백", "뒤 공백 ", "두\n줄", "끝줄\n", "탭\t문자", "x" * 501, "\x7f", "a\x85b", "a\u2028b", "a\u2029b", "a\u202eb", "a\u2066b", "\ud800", 1])
 def test_an_objective_is_one_plain_line(linked, objective):
     run, body = new_request(linked)
     body["objective"] = objective

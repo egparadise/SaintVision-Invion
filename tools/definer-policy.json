@@ -12,7 +12,7 @@
       "kind": "operator-quarantine-clock"
     },
     "inv.record_business_start(text, text, text, text, jsonb, text)": {
-      "definitionSHA256": "2a8ff71f74d43f4dec985914e0eb9f58eceefe9e95c555ede73fbc1243b67f21",
+      "definitionSHA256": "d3d0b07927c14a9e7359666d44aee2caa6792fffd2dcc445caea9feecb01f285",
       "executeRoles": [
         "inv_kernel"
       ],
