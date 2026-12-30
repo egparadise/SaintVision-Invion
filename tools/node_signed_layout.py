@@ -75,6 +75,7 @@ def validate(raw, signature, trust, *, node, tenant, epoch, generation, containe
             and container["Image"] == image, "signed image digest differs")
     config = container["Config"]
     host = container["HostConfig"]
+    require(host.get("Tmpfs") is None or host["Tmpfs"] == {}, "unexpected fixed-layout tmpfs")
     cpu = layout["cpuArgs"]
     require(isinstance(cpu, dict) and set(cpu) == {"profile", "image", "executable"}
             and all(isinstance(v, str) and v for v in cpu.values()), "invalid signed CPU arguments")
@@ -119,7 +120,12 @@ def validate(raw, signature, trust, *, node, tenant, epoch, generation, containe
     # Only its digest leaves the operator's protected approval directory.
     measured = {"image": container["Image"], "config": config, "host": host,
                 "mounts": sorted(mounts, key=lambda item: item["Destination"])}
-    require(HEX.fullmatch(layout["containerSpec"]) and digest(canonical(measured)) == layout["containerSpec"],
+    # Docker versions represent an absent tmpfs map as an omitted key, null or {}.
+    # Compare only those three equivalent encodings, with every other byte fixed.
+    without_tmpfs = {k:v for k,v in host.items() if k != "Tmpfs"}
+    encodings = (without_tmpfs, dict(without_tmpfs,Tmpfs=None), dict(without_tmpfs,Tmpfs={}))
+    require(HEX.fullmatch(layout["containerSpec"]) and any(
+            digest(canonical(dict(measured,host=candidate))) == layout["containerSpec"] for candidate in encodings),
             "container configuration differs from signed layout")
     return layout
 
@@ -173,6 +179,9 @@ def inspect_projection(container_id):
     require(entry["Id"] == container_id, "inspected container differs")
     require(entry["Path"] == "/inv-node" and entry["Args"] == entry["Config"]["Cmd"],
             "effective node command differs")
+    # Mount order is not an identity property. Preserve every mount field and
+    # every entry; validate() rejects duplicate or unexpected destinations.
+    entry["Mounts"].sort(key=lambda mount: mount["Destination"])
     socket_gid = None
     if any(m["Destination"] == "/var/run/docker.sock" for m in entry["Mounts"]):
         info = os.stat("/var/run/docker.sock", follow_symlinks=False)

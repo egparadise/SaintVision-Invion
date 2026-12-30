@@ -166,3 +166,38 @@ def test_signed_layout_inspects_external_configuration(sample, field, value, err
     container[field] = value
     with pytest.raises(ValueError, match=error):
         verify(sign())
+
+def test_missing_null_and_empty_tmpfs_are_equivalent(sample):
+    _, container, sign, verify = sample
+    proof = sign()
+    del container["HostConfig"]["Tmpfs"]
+    verify(proof)
+    container["HostConfig"]["Tmpfs"] = None
+    verify(proof)
+    for unexpected in ({"/tmp":"rw"}, [], "", False):
+        container["HostConfig"]["Tmpfs"] = unexpected
+        with pytest.raises(ValueError,match="unexpected fixed-layout tmpfs"):
+            verify(sign())
+
+
+def test_inspection_mount_order_is_stable_without_losing_fields(monkeypatch):
+    import json
+    import subprocess
+    from types import SimpleNamespace
+    from node_signed_layout import inspect_projection
+
+    container = "a" * 64
+    mounts = [{"Destination": "/state", "Source": "/fixture/state"},
+              {"Destination": "/config", "Source": "/fixture/config"}]
+    def inspect(*args, **kwargs):
+        raw = {"Id": container, "Path": "/inv-node", "Args": [], "Config": {"Cmd": []},
+               "networks": ["bridge", None], "Mounts": mounts}
+        return SimpleNamespace(returncode=0, stdout=json.dumps(raw).encode())
+    monkeypatch.setattr(subprocess, "run", inspect)
+    first, _ = inspect_projection(container)
+    mounts.reverse()
+    second, _ = inspect_projection(container)
+    assert first == second
+    mounts[0]["Source"] = "/fixture/other"
+    third, _ = inspect_projection(container)
+    assert third != second
