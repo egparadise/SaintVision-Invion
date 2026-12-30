@@ -16,6 +16,7 @@ export const KNOWN_PORTAL_TABS = new Set([
   'nodes',
   'fabric',
   'workspaces',
+  'files',
   'editor',
   'placement',
   'recovery',
