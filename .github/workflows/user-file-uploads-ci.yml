@@ -161,7 +161,7 @@ jobs:
           probe() {
             docker run --rm --network "$INV_UPLOAD_NETWORK" -v "$INV_UPLOAD_CA:/ca.pem:ro" curlimages/curl:8.12.1 --fail --silent --show-error --cacert /ca.pem https://storage.sv.internal:9444/minio/health/live
           }
-          curl --retry-connrefused --retry 5 --fail --cacert "$INV_UPLOAD_CA" "$INV_OBJECT_STORE_ENDPOINT/minio/health/live"
+          curl --retry-all-errors --retry 5 --max-time 5 --fail --cacert "$INV_UPLOAD_CA" "$INV_OBJECT_STORE_ENDPOINT/minio/health/live"
           probe
           audit
           export PYTHONPATH=.:src:tools:services/control-plane/src:tests:tests/integration
