@@ -93,7 +93,7 @@ def installation(tmp_path):
     (folder / "manifest.json").write_text(json.dumps(manifest))
     (folder / "storage-policy.json").write_text(json.dumps(policy))
     (folder / "node-agent.tar").write_bytes(storage.docker("save", agent))
-    for file in ["start-node.sh", "worker_config.py", "worker_storage.py"]:
+    for file in ["start-node.sh", "repair-node.sh", "worker_config.py", "worker_storage.py"]:
         shutil.copyfile(Path(__file__).resolve().parents[2] / "deploy/lan" / file, folder / file)
     try:
         yield dict(folder=folder, source=source, name=name, node=node, originals=originals)
@@ -147,6 +147,26 @@ def test_real_bundle_mounts_readonly_copies_policy_and_matches_go_receipt(instal
     assert start(a).returncode != 0
     assert json.loads(storage.docker("inspect", a["name"]))[0]["Id"] == value["Id"]
     assert storage.docker("cp", a["name"] + ":/state/journal/identity.json", "-") == identity
+
+
+def test_repair_checks_adoption_before_and_after_restart(installation, tmp_path):
+    a = installation
+    assert start(a).returncode == 0
+    node = a["name"]
+    original = json.loads(storage.docker("inspect", node))[0]
+    assert original["Config"]["Labels"]["ai.saintvision.node"] == a["node"]
+    home = tmp_path / "repair-home"
+    root = home / ".local/share/saintvision" / a["node"]
+    root.mkdir(parents=True)
+    for name in ["manifest.json", *a["originals"]]:
+        shutil.copyfile(a["folder"] / name, root / name)
+    storage.docker("stop", node)
+    result = subprocess.run(["bash", str(a["folder"] / "repair-node.sh")],
+                            env={**os.environ, "HOME": str(home)}, capture_output=True, timeout=90)
+    assert result.returncode == 0, result.stderr[-800:]
+    proofs = [json.loads(line) for line in result.stderr.splitlines() if line.startswith(b'{"BinarySHA256"')]
+    assert len(proofs) == 3 and proofs[0] == proofs[1] == proofs[2] and proofs[0]["Ready"]
+    assert json.loads(storage.docker("inspect", node))[0]["Id"] == original["Id"]
 
 
 def test_real_bad_policy_hash_creates_no_node_or_volume(installation):

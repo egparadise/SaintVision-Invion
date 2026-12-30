@@ -71,7 +71,7 @@ jobs:
           docker build --network=none -q -t lan-check:ci "$RUNNER_TEMP/agent"
           export INV_STORAGE_AGENT_IMAGE=$(docker image inspect --format '{{.Id}}' lan-check:ci)
           export INV_STORAGE_SOURCE_ROOT="$RUNNER_TEMP/lan-data"
-          python -m pytest -q tests/integration/test_lan_storage_install.py::test_real_bundle_mounts_readonly_copies_policy_and_matches_go_receipt
+          python -m pytest -q tests/integration/test_lan_storage_install.py -k "real_bundle_mounts or repair_checks_adoption"
       - name: Measure 13 renewals and 50 cancellations with four mTLS daemons
         if: ${{ !cancelled() && env.INV_NODE_BINARY != '' }}
         run: python -m pytest -v -s tests/integration/test_live_renewal_load.py
