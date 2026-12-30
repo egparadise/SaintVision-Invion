@@ -91,8 +91,14 @@ def install(request, slot, approval, *, enrollment=False):
     docker("rename",name,name+"-previous")
     docker("create","--name",name,"--hostname",current["Config"]["Hostname"],"--network","bridge",*isolation,
            "--group-add",str(node["socketGroup"]),*binds,"--mount","type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock",
-           "-p",f"{node['address']}:{node['hostPort']}:8443",image,*cmd)
-    docker("start", name)
+           "-p",f"{node['address']}:{node['hostPort']}:8443",request["images"]["current"],*cmd)
+    # Keep the deployment reference for audit and pin the object actually
+    # selected by Docker before any new serving process can run.
+    created = json.loads(docker("inspect", name))[0]
+    if (created["Image"] != image or created["Config"]["Image"] != request["images"]["current"]
+            or created["Config"]["Entrypoint"] != ["/inv-node"] or created["State"]["Running"]):
+        raise ValueError("created node differs from the approved replacement image")
+    docker("start", created["Id"])
     if enrollment:
         return
     result = docker("exec",name,"/inv-node",*common,"--transition-role",slot,"--transition-receipt","/config/transition-payload")
