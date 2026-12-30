@@ -26,6 +26,22 @@ export function isLongRunObservationComplete(result: RunResultView): boolean {
   return terminal;
 }
 
+/**
+ * True when the server says the time limit ended this failed Run. A renewable execution names its own
+ * cause: there the receipt's "timeout" can also mean that renewal expired.
+ */
+export function endedByTimeLimit(result: {
+  state?: string | null;
+  longRun?: { connectionState?: string; stopCause?: string | null } | null;
+  stopReceipt?: { reason?: string } | null;
+  evidence?: { action?: string | null } | null;
+}): boolean {
+  if (result.state !== 'failed' ||
+      /^(before-execution|containment|during-execution)\./.test(result.evidence?.action ?? '')) return false;
+  if (result.longRun) return result.longRun.connectionState === 'ended' && result.longRun.stopCause === 'total_limit';
+  return result.stopReceipt?.reason === 'timeout';
+}
+
 export function longRunStopNotice(result: RunResultView): LongRunNotice | null {
   const value = result.longRun as LongRunView | undefined;
   if (!value) return null;
@@ -76,6 +92,9 @@ export function longRunStopNotice(result: RunResultView): LongRunNotice | null {
     return { kind: 'error', text: '장비 재시작 뒤 작업이 정리되었습니다. 종료 원인을 단정할 수 없습니다.' };
   }
   if (value.stopCause === 'total_limit') {
+    if (endedByTimeLimit(result)) {
+      return { kind: 'error', text: '실패 이유: 시간 제한. 승인된 전체 실행 시간이 끝나 작업이 종료되었습니다.' };
+    }
     return { kind: 'info', text: '승인된 전체 실행 시간이 끝나 작업이 종료되었습니다.' };
   }
   if (value.stopCause === 'cancelled') {
@@ -120,13 +139,14 @@ export function parseLongRunTimeout(
   limits: LongRunTimeoutLimits,
 ): { ok: true; value?: number } | { ok: false; error: string } {
   if (input.trim() === '') return { ok: true };
-  if (!limits.renewable) return { ok: false, error: '서버가 이 작업의 실행 갱신을 허용하지 않습니다.' };
   const value = Number(input);
   if (!Number.isSafeInteger(value) || value <= 0) {
     return { ok: false, error: '최대 실행 시간은 양의 정수(초)로 입력하세요.' };
   }
   if (value > limits.maxTimeoutSeconds) {
-    return { ok: false, error: `운영자가 허용한 최대 ${limits.maxTimeoutSeconds}초를 초과할 수 없습니다.` };
+    return { ok: false, error: limits.renewable
+      ? `운영자가 허용한 최대 ${limits.maxTimeoutSeconds}초를 초과할 수 없습니다.`
+      : `이 서버는 긴 작업을 할 수 없는 설정이라 최대 ${limits.maxTimeoutSeconds}초까지만 입력할 수 있습니다.` };
   }
   return { ok: true, value };
 }

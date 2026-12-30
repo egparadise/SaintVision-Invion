@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { RunResultView } from '../src/contracts/types';
 import {
+  endedByTimeLimit,
   evaluateLongRunReconnect,
   isLongRunObservationComplete,
   longRunRemainingSeconds,
@@ -144,10 +145,43 @@ describe('operator execution time limit', () => {
   it('keeps the existing workload time when input is blank', () => {
     expect(parseLongRunTimeout('', { maxTimeoutSeconds: 100, renewable: false })).toEqual({ ok: true });
   });
-  it('rejects non-renewable, non-integer and above-limit changes', () => {
-    expect(parseLongRunTimeout('30', { maxTimeoutSeconds: 100, renewable: false }).ok).toBe(false);
+  it('accepts a time up to the maximum of a server without long runs and says why more is refused', () => {
+    const limits = { maxTimeoutSeconds: 15, renewable: false };
+    expect(parseLongRunTimeout('15', limits)).toEqual({ ok: true, value: 15 });
+    expect(parseLongRunTimeout('16', limits)).toEqual({
+      ok: false, error: '이 서버는 긴 작업을 할 수 없는 설정이라 최대 15초까지만 입력할 수 있습니다.',
+    });
+  });
+  it('rejects non-integer and above-limit changes', () => {
     expect(parseLongRunTimeout('1.5', { maxTimeoutSeconds: 100, renewable: true }).ok).toBe(false);
     expect(parseLongRunTimeout('101', { maxTimeoutSeconds: 100, renewable: true }).ok).toBe(false);
     expect(parseLongRunTimeout('100', { maxTimeoutSeconds: 100, renewable: true })).toEqual({ ok: true, value: 100 });
+  });
+});
+
+describe('time limit as the reason of a failed Run', () => {
+  const receipt = (reason: string) => ({ receiptId: 'r', processStarted: true, exitCode: 137, reason, finishedAt: '2026-01-01T00:00:15Z' });
+  const short = (changes: Record<string, unknown>) => result({ longRun: undefined, state: 'failed', ...changes });
+
+  it('trusts the stop receipt of a short run only', () => {
+    expect(endedByTimeLimit(short({ stopReceipt: receipt('timeout') }))).toBe(true);
+    expect(endedByTimeLimit(short({ stopReceipt: receipt('exited') }))).toBe(false);
+    expect(endedByTimeLimit(short({ stopReceipt: null }))).toBe(false);
+    expect(endedByTimeLimit(short({ state: 'cancelled', stopReceipt: receipt('timeout') }))).toBe(false);
+    expect(endedByTimeLimit(short({
+      stopReceipt: receipt('timeout'), evidence: { action: 'containment.kill-switch' },
+    }))).toBe(false);
+  });
+
+  it('does not call an expired renewal a time limit although its receipt also says timeout', () => {
+    const long = (stopCause: string) => result({
+      state: 'failed', stopReceipt: receipt('timeout'),
+      longRun: { ...result().longRun!, connectionState: 'ended', stopCause },
+    });
+    expect(endedByTimeLimit(long('renewal_expired'))).toBe(false);
+    expect(longRunStopNotice(long('renewal_expired'))?.text).toContain('통신이 끊겨');
+    expect(endedByTimeLimit(long('total_limit'))).toBe(true);
+    expect(longRunStopNotice(long('total_limit'))).toMatchObject({ kind: 'error' });
+    expect(longRunStopNotice(long('total_limit'))?.text).toContain('실패 이유: 시간 제한');
   });
 });

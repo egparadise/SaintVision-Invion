@@ -26,7 +26,9 @@ import { evaluatePlacement } from '@/features/placement/placementEngine';
 import { computeDiff, computeSha256 } from '@/features/editor/diffEngine';
 import { downloadAndVerifyArtifact } from '@/shared/api/runArtifactObservation';
 import { LongRunTimeoutField } from './LongRunTimeoutField';
-import { LongRunTimeoutLimits, parseLongRunTimeout } from '../runs/longRunObservation';
+import { StartBlockReasons } from './StartBlockReasons';
+import { TimeLimitNotice } from '../runs/TimeLimitNotice';
+import { endedByTimeLimit, LongRunTimeoutLimits, parseLongRunTimeout } from '../runs/longRunObservation';
 import {
   createWorkspaceStartOperation,
   enqueueWorkspaceStart,
@@ -131,6 +133,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
   const [editorMode, setEditorMode] = useState<'edit' | 'diff' | 'frozen'>('edit');
   const [runObjective, setRunObjective] = useState('SaintVision PACS Core 빌드 및 가속 추론 벤치마크');
   const [longRunTimeout, setLongRunTimeout] = useState('');
+  const [timeLimitRunId, setTimeLimitRunId] = useState<string | null>(null);
   const [startReadiness, setStartReadiness] = useState<WorkspaceStartReadiness | null>(null);
   const [startReadinessError, setStartReadinessError] = useState<string | null>(null);
   const [preparedStart, setPreparedStart] = useState<WorkspaceStartView | null>(null);
@@ -330,6 +333,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
     apiClient<RunResultView>(`/v1/projects/${prjId}/runs/${activeRunId}/result`)
       .then((res) => {
         if (!mounted) return;
+        setTimeLimitRunId(res && endedByTimeLimit(res) ? activeRunId : null);
         if (res && res.output) {
           setArtifactData({
             runId: res.runId,
@@ -460,6 +464,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
     maxTimeoutSeconds: startReadiness.profile.maxTimeoutSeconds,
     renewable: startReadiness.profile.renewable,
   } : undefined;
+  const longRunTimeoutInvalid = Boolean(longRunLimits && !parseLongRunTimeout(longRunTimeout, longRunLimits).ok);
 
   const handleDispatchRun = async () => {
     setDispatchError(null);
@@ -2017,7 +2022,8 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                 </div>
               ) : startReadiness && !startReadiness.canPrepare ? (
                 <div role="status" data-testid="studio-start-readiness-blocked">
-                  실행 준비 요청 보류: {startReadiness.blockedBy.join(', ') || '서버 사유 확인 필요'}
+                  실행 준비 요청 보류:
+                  <StartBlockReasons codes={startReadiness.blockedBy} />
                 </div>
               ) : null}
               <p data-testid="studio-start-approval-notice" style={{ fontSize: '0.8125rem', color: 'var(--color-status-degraded)' }}>
@@ -2029,7 +2035,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                   variant="primary"
                   data-testid="studio-run-prepare-button"
                   onClick={handleDispatchRun}
-                  disabled={isExecuting || !startReadiness?.canPrepare || !currentUser?.tenantId}
+                  disabled={isExecuting || !startReadiness?.canPrepare || !currentUser?.tenantId || longRunTimeoutInvalid}
                   style={{ padding: '8px 20px', fontWeight: 600 }}
                 >
                   {isExecuting
@@ -2167,6 +2173,9 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                 <div style={{ fontSize: '0.875rem', color: 'var(--color-text-secondary)', marginTop: '4px' }}>
                   목표: <strong>{currentRun?.objective || runObjective}</strong>
                 </div>
+                {timeLimitRunId !== null && timeLimitRunId === activeRunId && (
+                  <TimeLimitNotice testId="studio-time-limit-notice" />
+                )}
                 {/* Node binding & Schedulable capacity note */}
                 <div style={{ display: 'flex', gap: '12px', marginTop: '6px', fontSize: '0.75rem', color: 'var(--color-text-muted)', flexWrap: 'wrap' }}>
                   <span>🖥️ 바인딩 노드: <strong>{currentRun?.nodeId || selectedNodeId || '(미정)'}</strong> ({boundNode?.hostname || '미확인'})</span>

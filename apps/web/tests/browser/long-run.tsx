@@ -7,7 +7,9 @@ import { LongRunTimeoutField } from '../../src/features/studio/LongRunTimeoutFie
 import { setAuthToken } from '../../src/shared/api/client';
 import { cancelKernelRun } from '../../src/shared/api/kernelMutations';
 
-function Harness({ projectId, runId, maxTimeoutSeconds }: { projectId: string; runId: string; maxTimeoutSeconds: number }) {
+interface Input { projectId: string; runId: string; maxTimeoutSeconds: number; renewable?: boolean }
+
+function Harness({ projectId, runId, maxTimeoutSeconds, renewable = true }: Input) {
   const [timeout, setTimeout] = useState('');
   return <>
     <RunDetail
@@ -20,14 +22,14 @@ function Harness({ projectId, runId, maxTimeoutSeconds }: { projectId: string; r
       id="browser-long-run-timeout"
       value={timeout}
       onChange={setTimeout}
-      limits={{ maxTimeoutSeconds, renewable: true }}
+      limits={{ maxTimeoutSeconds, renewable }}
     />
   </>;
 }
 
 document.documentElement.setAttribute('data-theme', 'dark');
 const root = createRoot(document.getElementById('root')!);
-(window as any).mountLongRunTest = (input: { token: string; projectId: string; runId: string; maxTimeoutSeconds: number }) => {
+(window as any).mountLongRunTest = (input: Input & { token: string }) => {
   setAuthToken(input.token);
   root.render(<Harness {...input} />);
 };
