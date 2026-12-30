@@ -457,7 +457,10 @@ def deployable(owner_engine, two_tenants, app_engine, kernel_dsn, request):
         digest = _release(connection, seeded["version_id"])
         _approve(connection, seeded["subjects"]["approval"], digest=digest)
         import uuid
-        if getattr(request, "param", None) == "previous":
+        if getattr(request, "param", None) in ("previous", "future"):
+            prior_time = connection.scalar(text("SELECT clock_timestamp()")) + dt.timedelta(
+                days=1 if request.param == "future" else -1
+            )
             spec = importlib.util.spec_from_file_location(
                 "m0083", MIGRATION.with_name("0083_model_deployment_approval.py"))
             module = importlib.util.module_from_spec(spec)
@@ -470,7 +473,7 @@ def deployable(owner_engine, two_tenants, app_engine, kernel_dsn, request):
                       environment,status,deployed_digest,approval_id,deployed_by_user_id,deployed_at)
                     VALUES(:id,:t,:v,'lab','active',:d,:a,:u,:n)
                 """), dict(id=previous,t=tenant,v=seeded["version_id"],d=digest,
-                           a=seeded["subjects"]["approval"],u=seeded["user_id"],n=NOW-dt.timedelta(days=1)))
+                           a=seeded["subjects"]["approval"],u=seeded["user_id"],n=prior_time))
                 snapshot = text("SELECT to_jsonb(d) FROM public.deployments d WHERE deployment_id=:id")
                 before = connection.scalar(snapshot, {"id": previous})
                 module.upgrade()
@@ -808,8 +811,69 @@ def test_deployment_state_transitions_at_database(app_engine, deployable):
                 assert failure.value.orig.sqlstate == "23514"
         with pytest.raises(IntegrityError), c.begin_nested():
             c.execute(text("UPDATE public.deployments SET superseded_at=clock_timestamp()"))
-        assert update("superseded", NOW) == 1
+        transition_at = c.scalar(text("SELECT clock_timestamp()"))
+        assert update("superseded", transition_at) == 1
         for status in ("active", "failed", "pending", "rolled_back", "superseded"):
             with pytest.raises(IntegrityError), c.begin_nested():
                 update(status, None if status == "active" else NOW+dt.timedelta(seconds=1))
-        assert c.scalar(text("SELECT superseded_at FROM public.deployments")) == NOW
+        assert c.scalar(text("SELECT superseded_at FROM public.deployments")) == transition_at
+
+
+def test_deployment_state_transition_order(owner_engine, deployable):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    d = deployable
+    requester, early, late = d["clients"]
+    path = d["path"]
+    response = requester.post(path, json={"contentSha256": d["digest"], "environment": "lab"},
+                              headers={"Idempotency-Key": "proposal-next"})
+    assert response.status_code == 201, response.text
+    decision = response.json()
+    aid = decision["approvalId"]
+    assert aid != d["decision"]["approvalId"]
+    for i, voter in enumerate((early, late)):
+        vote = voter.post(f"{path}/{aid}/votes", json={"approvalDigest": decision["approvalDigest"]},
+                          headers={"Idempotency-Key": f"next-vote-{i}"})
+        assert vote.status_code == 201, vote.text
+
+    arrived, resume = Event(), Event()
+
+    def early_clock():
+        instant = NOW - dt.timedelta(milliseconds=20)
+        arrived.set()
+        assert resume.wait(15)
+        return instant
+
+    early.app.state.clock = early_clock
+    with owner_engine.connect() as c:
+        start = c.scalar(text("SELECT clock_timestamp()"))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(_deploy, early, d, approval_id=aid, key="early")
+        try:
+            assert arrived.wait(10)
+            first = _deploy(late, d, approval_id=d["decision"]["approvalId"], key="late")
+            assert first.status_code == 201, first.text
+        finally:
+            resume.set()
+        second = pending.result(timeout=15)
+        assert second.status_code == 201, second.text
+    with owner_engine.connect() as c:
+        rows = c.execute(text("SELECT deployment_id, status, deployed_at, superseded_at "
+                              "FROM public.deployments ORDER BY status DESC")).all()
+        assert len(rows) == 2
+        old, new = rows
+        assert old.deployment_id == first.json()["deploymentId"] and old.status == "superseded"
+        assert new.deployment_id == second.json()["deploymentId"] and new.status == "active"
+        assert start <= old.deployed_at <= old.superseded_at == new.deployed_at
+        assert new.superseded_at is None
+
+
+@pytest.mark.parametrize("deployable", ["future"], indirect=True)
+def test_deployment_state_transition_conflict(owner_engine, deployable):
+    d = deployable
+    response = _deploy(d["clients"][1], d, approval_id=d["decision"]["approvalId"])
+    assert response.status_code == 409, response.text
+    with owner_engine.connect() as c:
+        assert c.scalars(text("SELECT to_jsonb(d) FROM public.deployments d")).all() == [d["previous"]]
+        assert c.scalar(text("SELECT count(*) FROM inv.deployment_uses")) == 0
