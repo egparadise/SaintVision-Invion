@@ -1,0 +1,104 @@
+"""Open the synthetic assignment writer only after checking all live cohort receipts."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from datetime import timedelta
+
+import psycopg
+from cryptography import x509
+from five_fleet_backup import recovery_set
+from five_fleet_busy import run as busy
+from five_fleet_measurements import measure
+from five_fleet_regular_cycle import publish_json
+from node_transition_approval import TRUST
+from node_writer_window import check_window
+
+
+def closed_window(request):
+    window = TRUST/"writer-windows"/request["tenant"]/request["epoch"]/"stopped.json"
+    spec = json.loads(window.read_bytes())
+    with psycopg.connect(request["database"]["dsn"]) as conn:
+        check_window(conn, spec)
+    return spec
+
+
+def check_ready(request, cohort):
+    home = Path(request["workspace"])/"operator"
+    sys.path.insert(0, str(home/"normal/tools"))
+    import importlib.util
+    # Load the pinned deployed pilot even if the bootstrap fixture imported the source-tree pilot.
+    spec = importlib.util.spec_from_file_location("assignment_installed_pilot", home/"normal/tools/lan_pilot.py")
+    pilot = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = pilot
+    spec.loader.exec_module(pilot)
+    state_dir = home/"state"
+    state = pilot.load(state_dir)
+    journal = pilot._load_batch_journal(state_dir)
+    wanted = "five-renew" if cohort == "short-cohort" else "five-rerenew"
+    expected_bundle = home/"batches"/wanted
+    if not journal or journal["phase"] != "finalized" or Path(journal["bundlePath"]) != expected_bundle:
+        raise ValueError("five-device finalized batch required")
+    raw, batch, bundles = pilot._batch_material(expected_bundle)
+    channels, _ = measure(request)
+    if set(channels) != {f"node{i}" for i in range(1, 6)} or set(bundles) != {c.node_id for c in channels.values()}:
+        raise ValueError("assignment requires the complete verified five-device cohort")
+    with psycopg.connect(request["database"]["dsn"]) as conn:
+        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (request["tenant"],))
+        pilot._verify_batch_archive(state_dir, state, journal, raw, batch, bundles, conn)
+    expected = timedelta(hours=72) if cohort == "short-cohort" else timedelta(days=6)
+    leaves = [state_dir/"control-cert.pem"] + [
+        pilot.node_certificate_path(state_dir, state, row) for row in pilot.active_configured_nodes(state)]
+    for leaf in leaves:
+        cert = x509.load_pem_x509_certificate(leaf.read_bytes())
+        if cert.not_valid_after_utc - cert.not_valid_before_utc != expected:
+            raise ValueError("finalized certificate duration differs")
+    recovery_set(request)
+
+
+def run(request):
+    root = Path(request["workspace"])
+    name = "sv5h-" + request["runId"] + "-maintenance-writer"
+    if os.environ.get("GITHUB_ACTIONS") != "true" or os.geteuid() != 0:
+        raise ValueError("disposable hosted writer required")
+    action = request["command"]
+    if action == "assignment-closed":
+        closed_window(request)
+        try:
+            check_ready(request, "six-day-cohort")
+        except ValueError as exc:
+            if str(exc) != "five-device finalized batch required":
+                raise
+        else:
+            raise ValueError("premature assignment opening permitted")
+        return {"status":"CLOSED"}
+    if action == "assignment-open":
+        cohort = request["extra"]["cohort"]
+        if cohort != {"cpu-continuity":"short-cohort", "rollout":"six-day-cohort"}[request["scenario"]]:
+            raise ValueError("unknown cohort")
+        spec = closed_window(request)
+        check_ready(request, cohort)
+        container_id = spec["writers"][name][0]
+        subprocess.run(["docker", "start", "-a", container_id], check=True, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=30)
+        with psycopg.connect(request["database"]["dsn"]) as conn:
+            count = conn.execute("SELECT count(*) FROM public.fixture_writer_sample WHERE login=%s",
+                                 (spec["logins"][0],)).fetchone()[0]
+            if count != 2:
+                raise ValueError("writer did not perform exactly one newly admitted transaction")
+        return {"status":"OPEN","cohort":cohort}
+    if action != "assignment-job":
+        raise ValueError("unknown assignment action")
+    slot = request["extra"]["nodeSlot"]
+    start = busy(request, "cpu-busy-start")
+    result = busy(request, "cpu-busy-resolve")
+    if result["jobId"] != start["jobId"]:
+        raise ValueError("assignment receipt differs")
+    return {**result, "nodeSlot":slot}
+
+
+if __name__ == "__main__":
+    request = json.loads(Path(os.environ["NODE_FIVE_FLEET_INPUT"]).read_bytes())
+    publish_json(Path(os.environ["NODE_FIVE_FLEET_OUTPUT"]), run(request))

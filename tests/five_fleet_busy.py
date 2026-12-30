@@ -22,12 +22,16 @@ from lan_execution import permit, verify_result
 
 def run(request, action):
     root = Path(request["workspace"])
-    node = request["nodes"]["node2"]
+    slot = request["extra"]["nodeSlot"]
+    ordinary = request["command"] == "assignment-job"
+    if slot not in {f"node{i}" for i in range(1, 6)} or (not ordinary and slot != "node2"):
+        raise ValueError("unexpected CPU job target")
+    node = request["nodes"][slot]
     tenant = request["tenant"]
-    origin = root/"cpu"/"busy"
-    proof = root/"cpu"/"busy-proof.jsonl"
+    origin = root/"cpu"/("assignment-" + slot if ordinary else "busy")
+    proof = origin/"proof.jsonl" if ordinary else root/"cpu"/"busy-proof.jsonl"
     if (os.environ.get("GITHUB_ACTIONS") != "true" or os.getuid() != 0
-            or request["extra"]["nodeSlot"] != "node2" or Path(request["extra"]["proofPath"]) != proof):
+            or (not ordinary and Path(request["extra"]["proofPath"]) != proof)):
         raise ValueError("isolated busy probe scope differs")
     state = dict(tenantId=tenant,epoch=request["epoch"],nodeId=node["nodeId"])
     db = Database(request["database"]["dsn"],recovery_epoch=request["epoch"])
@@ -81,12 +85,12 @@ def run(request, action):
         return dict(schemaVersion="node-five-fleet-cpu-output:1",status="STARTED",jobId=work,proofPath=str(proof))
 
     envelope=json.loads((origin/"envelope.json").read_bytes())
-    channel=measure(request)[0]["node2"]
+    channel=measure(request)[0][slot]
     if action=="send":
         publish_json(origin/"result.json",client(root).exchange(channel,envelope))
         return
     saved=json.loads((origin/"admission.json").read_bytes())
-    if action!="cpu-busy-resolve" or request["extra"]["jobId"]!=saved["command"]:
+    if action!="cpu-busy-resolve" or (not ordinary and request["extra"]["jobId"]!=saved["command"]):
         raise ValueError("unexpected busy resolution")
     deadline=time.monotonic()+45
     while not (origin/"result.json").is_file() and time.monotonic()<deadline:

@@ -79,6 +79,8 @@ def run(request):
     initial = prepare_hosted(request,binaries)
     continuity(request,home/"state")
     prepare_services(request,home,binaries)
+    from five_fleet_backup import recovery_set
+    recovery_set(request, create=True)
     tar = home/"normal.tar"
     package(Path(os.environ["TRANSITION_OPERATING_CHECKOUT"]),tar)
     with tarfile.open(tar) as src:

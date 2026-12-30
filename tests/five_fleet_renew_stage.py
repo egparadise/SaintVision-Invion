@@ -99,7 +99,7 @@ def run(request):
             if proc.returncode != 1 or cycle.bundle.exists():
                 raise ValueError("ordinary renewal did not refuse outstanding work")
             raise SystemExit(1)
-        cpu_start = request["extra"]["cpuStart"] if stage == "five-rerenew" else None
+        cpu_start = extra.get("cpuStart") if stage == "five-rerenew" else None
         if cpu_start is not None:
             # Keep the scoped input private and stable across the detached CPU process
             # and subsequent verification. The harness uses a fresh directory per call.

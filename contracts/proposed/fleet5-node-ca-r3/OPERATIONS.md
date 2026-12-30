@@ -57,9 +57,11 @@ across all eleven roles. Obtain the subsequent serving approval after issuance.
 The recovery owner (Chang I-won) schedules the first closure in the same
 maintenance window as the CA transition. Issue the initial control-plane and
 three replacement leaves with at most 72 hours of encoded validity, including
-clock skew. Keep work assignment closed until every initial device has a
-verified first closure on its bounded transition credential. A heartbeat proves TLS
-identity; it is insufficient evidence for reopening assignment.
+clock skew. Keep the assignment writer stopped through the three-device and
+four-device closures and the first five-device closure. Open assignment only
+after checking the backups and all five final receipts for the six-day leaves.
+The per-device two-person resume policy remains in force. A heartbeat alone
+does not establish readiness to open assignment.
 
 | Last closed batch | Next action | Deadline with a fresh issuer |
 |---|---|---|
