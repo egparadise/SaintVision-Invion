@@ -117,7 +117,7 @@ def test_fastapi_storage_list_response_serializes_the_shared_fixture(
     app = FastAPI()
     app.include_router(storage.router)
     app.dependency_overrides[storage.get_principal] = lambda: principal
-    app.dependency_overrides[storage.get_session] = lambda: object()
+    app.dependency_overrides[storage.get_session] = lambda: SimpleNamespace(info={})
     app.dependency_overrides[storage.get_settings] = lambda: SimpleNamespace(
         page_limit_default=50, page_limit_max=200
     )
