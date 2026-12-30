@@ -285,10 +285,14 @@ def test_existing_drain_is_preserved(env):
         )
 
 
-def test_channel_provision_serializes_with_stop_observation(env):
+def test_channel_provision_serializes_with_stop_observation(env, monkeypatch):
     """The stop issuer holds the Node. A concurrent CAS must not hold its channel."""
+    from pathlib import Path
     from inv.containment import require_idle_node
-    from tools import lan_pilot
+
+    # Match python tools/lan_pilot.py even when no other test has imported its siblings.
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "tools"))
+    import lan_pilot
 
     e = env
     renewal, (_, cert, _) = scope(e)
