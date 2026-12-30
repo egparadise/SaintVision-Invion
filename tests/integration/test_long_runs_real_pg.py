@@ -11,7 +11,9 @@ from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import json
+from secrets import token_hex
 from threading import Barrier, Lock
+from time import sleep, time
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -20,10 +22,12 @@ import psycopg
 import pytest
 
 from db_integrity import suspended_triggers
+from inv import terminal
 from inv.containment import ContainmentReconciler, require_idle_node
 from inv.contracts import validate_contract
 from inv.dispatch import DeliveryWorker
 from inv.errors import DomainError
+from inv.ids import new_id
 from inv.leases import Allocation
 from inv.long_run_gate import LongRunGate, release
 from inv.long_runs import RenewalWorker
@@ -38,6 +42,8 @@ from test_tool_admission import claim, gateway  # noqa: F401
 
 pytestmark = pytest.mark.postgres
 CONTAINER = "c" * 64
+TERMINAL, WORKSPACE = str(uuid4()), new_id("wsp")
+ORIGIN = "https://studio.test"
 
 
 def body(envelope):
@@ -49,7 +55,7 @@ class Node:
 
     def __init__(self):
         self.runs, self.starts, self.renewals, self.calls = {}, [], [], []
-        self.fault, self.lock, self.confirm = {}, Lock(), True
+        self.fault, self.lock, self.confirm, self.during_frame = {}, Lock(), True, []
 
     def _enter(self, name, contract, value):
         validate_contract(contract, value)
@@ -125,6 +131,14 @@ class Node:
             self.stop(command, "cancelled" if started else "not_started",
                       reason="cancelled" if started else "not_started", code=137 if started else -1)
         return self._status(command)
+
+    def long_terminal_frame(self, _channel, value):
+        self._enter("terminal", "NodeTerminalInputV2", value)
+        claim, sent = body(value["permit"])["claim"], value["frame"]
+        if self.during_frame:
+            self.during_frame.pop()()
+        return {"commandId": claim["commandId"], "sessionId": TERMINAL, "sequence": sent["sequence"],
+                "cursor": sent["cursor"], "dataBase64": "", "nonce": sent["nonce"]}
 
     def stop(self, command, cause, *, reason="exited", code=0, finished=None):
         r = self.runs[command]
@@ -629,3 +643,76 @@ def test_a_withdrawn_delivery_never_renews_and_is_not_called_stopped(long):
             with suspended_triggers(conn, "inv.execution_deliveries"):
                 conn.execute(move, ("uncertain", command))
             conn.execute(check.format("ADD", "CHECK (phase<>'withdrawn')"))
+
+
+@pytest.fixture
+def attached(long, monkeypatch):
+    a = running(long)
+    # The shared fixture approves no terminal; present the frozen launch as if it had one.
+    monkeypatch.setattr(terminal, "strict_json", lambda raw: {"launch": {
+        "workspaceId": WORKSPACE, "workspaceInput": {}, "terminal": {"sessionId": TERMINAL}}})
+    own(a, "INSERT INTO inv.project_nodes(tenant_id,project_id,node_id,enabled) VALUES(%s,%s,%s,true) "
+           "ON CONFLICT DO NOTHING", (a.e.tenant, a.e.project, a.e.node))
+    client = SimpleNamespace(client=a.fake)
+    a.terminal = terminal.TerminalService(
+        SimpleNamespace(db=a.e.db, runtime=SimpleNamespace(for_workload=lambda _: client)), (ORIGIN,))
+    a.login = SimpleNamespace(principal=a.people["requester"], expires_at=int(time()) + 600)
+    return a
+
+
+def attach(a):
+    value = a.terminal.issue(a.login, WORKSPACE, {"commandId": a.command["commandId"]}, ORIGIN)
+    return a.terminal.redeem(a.e.tenant, WORKSPACE, TERMINAL, value["ticket"], ORIGIN)
+
+
+def typed(sequence=0):
+    return {"operation": "input" if sequence else "poll", "sequence": sequence, "cursor": 0,
+            "dataBase64": "YQ==" if sequence else "", "rows": 24, "columns": 80, "nonce": token_hex(32)}
+
+
+def test_a_lost_browser_reattaches_at_once_to_the_same_execution(attached):
+    a = attached
+    first = attach(a)
+    assert first.expires_at.timestamp() == a.login.expires_at  # not the 30 seconds of the ticket
+    a.terminal.frame(first, typed(1))
+    age(a, 11)
+    assert sweep(a) == [1]  # renewal does not depend on an attachment
+    second = attach(a)  # the old socket never said goodbye
+    assert (second.session_id, second.command_id) == (first.session_id, first.command_id)
+    with pytest.raises(DomainError, match="AUTH-0070"):
+        a.terminal.frame(first, typed(2))
+    a.terminal.release(first)
+    a.terminal.frame(second, typed(2))
+    assert len(a.fake.starts) == count(a, "execution_attempts") == 1
+    assert count(a, "terminal_frame_audit") == 2
+
+
+def test_input_the_node_took_is_recorded_even_when_the_attachment_was_replaced(attached):
+    a = attached
+    first, later = attach(a), []
+    a.fake.during_frame = [lambda: later.append(attach(a))]
+    with pytest.raises(DomainError, match="AUTH-0070"):
+        a.terminal.frame(first, typed(1))
+    assert count(a, "terminal_frame_audit") == 1
+    a.terminal.frame(later[0], typed(2))
+
+
+@pytest.mark.parametrize("end", ["expired", "cancelled", "login"])
+def test_an_attachment_never_outlives_its_renewal_run_or_login(attached, end):
+    a = attached
+    if end == "login":
+        a.login.expires_at = int(time()) + 2
+    connection = attach(a)
+    a.terminal.frame(connection, typed())
+    if end == "expired":
+        age(a, 46)
+    elif end == "cancelled":
+        cancel(a)
+    else:
+        sleep(2.1)
+    before = len(a.fake.calls)
+    with pytest.raises(DomainError, match="AUTH-0070"):
+        a.terminal.frame(connection, typed(1))
+    with pytest.raises(DomainError, match="AUTH-0070"):
+        attach(a)
+    assert a.fake.calls[before:] == [] and count(a, "terminal_frame_intents") == 0

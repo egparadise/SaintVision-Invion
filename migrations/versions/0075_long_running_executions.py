@@ -17,6 +17,9 @@ Plane redeploy.  Every tenant transaction already takes that row FOR SHARE, so c
 serialises with every start.  ``inv.long_run_gate_audit`` keeps every change of it: who
 closed or opened it, and who accepted that how many executions may end.
 
+``inv.terminal_tickets.attachment_not_after`` is when the login behind the ticket ends.  The
+ticket itself still lives 30 seconds; NULL keeps the attachment as short as the ticket.
+
 Nothing writes these tables before the application of this revision.  Downgrade refuses
 while any session row exists: it is the only record of why an execution ended.
 """
@@ -216,6 +219,10 @@ def upgrade() -> None:
         "GRANT UPDATE (long_run_closed, long_run_version, long_run_changed_by, long_run_changed_at, "
         "long_run_confirmed) ON inv.tenant_controls TO inv_kernel"
     )
+    op.execute(
+        "ALTER TABLE inv.terminal_tickets ADD COLUMN attachment_not_after timestamptz "
+        "CHECK (attachment_not_after >= expires_at)"
+    )
 
 
 def downgrade() -> None:
@@ -235,6 +242,7 @@ def downgrade() -> None:
         "ALTER TABLE inv.tenant_controls DROP COLUMN long_run_closed, DROP COLUMN long_run_version, "
         "DROP COLUMN long_run_changed_by, DROP COLUMN long_run_changed_at, DROP COLUMN long_run_confirmed"
     )
+    op.execute("ALTER TABLE inv.terminal_tickets DROP COLUMN attachment_not_after")
     op.execute("DROP TABLE inv.long_run_gate_audit")
     op.execute("DROP TABLE inv.node_execution_limits")
     op.execute("DROP TABLE inv.execution_sessions")

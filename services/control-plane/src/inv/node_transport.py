@@ -170,14 +170,16 @@ class NodeTLSClient:
             timeout=3,
         )
 
-    def _long(self, channel, path, request, contract, response_contract, *, status=200):
+    def _long(
+        self, channel, path, request, contract, response_contract, *, status=200, timeout=5
+    ):
         validate_contract(contract, request)
         result = self._request(
             channel,
             request,
             "/v2/" + path,
             response_contract,
-            timeout=5,
+            timeout=timeout,
             expected_status=status,
             refusals=LONG_RUN_REFUSALS,
         )
@@ -222,6 +224,16 @@ class NodeTLSClient:
 
     def long_receipt(self, channel, reference):
         return self._long(channel, "executions/receipt", reference, "ExecutionRef", "NodeStopReportV2")
+
+    def long_terminal_frame(self, channel, request):
+        return self._long(
+            channel,
+            "terminals/frame",
+            request,
+            "NodeTerminalInputV2",
+            "NodeTerminalResult",
+            timeout=3,
+        )
 
     def _request(
         self,
