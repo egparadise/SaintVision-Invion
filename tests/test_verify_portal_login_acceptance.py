@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import builtins
+import contextlib
 import json
 import logging
 import os
@@ -11,6 +12,7 @@ import ssl
 import subprocess
 import sys
 import threading
+import types
 import urllib.error
 from urllib.parse import quote
 import warnings
@@ -335,10 +337,60 @@ def test_child_env_uses_strict_allowlist():
     assert set(child) == {"PATH", "TEMP", "SYSTEMROOT", "DISPLAY"}
 
 
-def test_isolated_driver_runtime_restricts_env_and_silences_stderr(monkeypatch):
-    from playwright._impl import _driver as pw_driver
-    from playwright._impl import _transport as pw_transport
+@contextlib.contextmanager
+def _stub_playwright_driver_modules(monkeypatch):
+    """Install minimal Playwright driver/transport module stubs when Playwright is absent."""
+    r_fd, w_fd = os.pipe()
+    w_closed = False
 
+    def close_write():
+        nonlocal w_closed
+        if not w_closed:
+            os.close(w_fd)
+            w_closed = True
+
+    pw_root = types.ModuleType("playwright")
+    pw_root.__path__ = []
+    pw_impl = types.ModuleType("playwright._impl")
+    pw_impl.__path__ = []
+    pw_driver = types.ModuleType("playwright._impl._driver")
+    pw_transport = types.ModuleType("playwright._impl._transport")
+    pw_repo_version = types.ModuleType("playwright._repo_version")
+
+    def leaking_driver_env() -> dict[str, str]:
+        return dict(os.environ)
+
+    def raw_stderr_fileno() -> int:
+        return w_fd
+
+    pw_driver.get_driver_env = leaking_driver_env
+    pw_transport.get_driver_env = leaking_driver_env
+    pw_transport._get_stderr_fileno = raw_stderr_fileno
+    pw_repo_version.version = "0.0.0-stub"
+
+    pw_root._impl = pw_impl
+    pw_root._repo_version = pw_repo_version
+    pw_impl._driver = pw_driver
+    pw_impl._transport = pw_transport
+
+    for name, mod in (
+        ("playwright", pw_root),
+        ("playwright._impl", pw_impl),
+        ("playwright._impl._driver", pw_driver),
+        ("playwright._impl._transport", pw_transport),
+        ("playwright._repo_version", pw_repo_version),
+    ):
+        monkeypatch.setitem(sys.modules, name, mod)
+
+    try:
+        yield pw_driver, pw_transport, pw_repo_version.version, r_fd, w_fd, close_write
+    finally:
+        close_write()
+        os.close(r_fd)
+
+
+def _assert_isolated_driver_runtime(monkeypatch, pw_driver, pw_transport, expected_version: str,
+                                    *, pipe_fds=None) -> None:
     monkeypatch.setenv("DEBUGP", "1")
     monkeypatch.setenv("UNRELATED_SECRET", TOKEN)
     orig_driver_fn = pw_driver.get_driver_env
@@ -353,8 +405,14 @@ def test_isolated_driver_runtime_restricts_env_and_silences_stderr(monkeypatch):
         assert "DEBUGP" not in drv_env and "UNRELATED_SECRET" not in drv_env
         assert drv_env["PATH"] == "/usr/bin" and drv_env["TEMP"] == "/tmp/x"
         assert drv_env["PW_LANG_NAME"] == "python"
+        assert drv_env["PW_LANG_NAME_VERSION"] == f"{sys.version_info.major}.{sys.version_info.minor}"
+        assert drv_env["PW_CLI_DISPLAY_VERSION"] == expected_version
         fd = pw_transport._get_stderr_fileno()
         assert isinstance(fd, int) and fd >= 0
+        assert os.write(fd, b"secret-probe") == len(b"secret-probe")
+        if pipe_fds is not None:
+            _r_fd, w_fd, _close_write = pipe_fds
+            assert fd != w_fd
         if hasattr(sys.stderr, "fileno"):
             try:
                 assert fd != sys.stderr.fileno()
@@ -364,6 +422,44 @@ def test_isolated_driver_runtime_restricts_env_and_silences_stderr(monkeypatch):
     assert pw_driver.get_driver_env is orig_driver_fn
     assert pw_transport.get_driver_env is orig_transport_fn
     assert pw_transport._get_stderr_fileno is orig_stderr_fn
+    with pytest.raises(OSError):
+        os.fstat(fd)
+    if pipe_fds is not None:
+        r_fd, w_fd, close_write = pipe_fds
+        assert pw_transport._get_stderr_fileno() == w_fd
+        os.write(w_fd, b"after-exit")
+        close_write()
+        assert os.read(r_fd, 64) == b"after-exit"
+
+
+def test_isolated_driver_runtime_restricts_env_and_silences_stderr(monkeypatch):
+    try:
+        from playwright._impl import _driver as pw_driver
+        from playwright._impl import _transport as pw_transport
+        from playwright._repo_version import version as pw_version
+    except ModuleNotFoundError:
+        with _stub_playwright_driver_modules(monkeypatch) as (pw_driver, pw_transport, pw_version, r_fd, w_fd, close_w):
+            _assert_isolated_driver_runtime(monkeypatch, pw_driver, pw_transport, pw_version,
+                                            pipe_fds=(r_fd, w_fd, close_w))
+        return
+
+    _assert_isolated_driver_runtime(monkeypatch, pw_driver, pw_transport, pw_version)
+
+
+def test_isolated_driver_runtime_restricts_env_and_silences_stderr_without_playwright(monkeypatch):
+    with _stub_playwright_driver_modules(monkeypatch) as (pw_driver, pw_transport, pw_version, r_fd, w_fd, close_w):
+        _assert_isolated_driver_runtime(monkeypatch, pw_driver, pw_transport, pw_version,
+                                        pipe_fds=(r_fd, w_fd, close_w))
+
+
+def test_isolated_driver_runtime_requires_playwright_when_absent(monkeypatch):
+    monkeypatch.setitem(sys.modules, "playwright", None)
+    for name in ("playwright._impl", "playwright._impl._driver", "playwright._impl._transport",
+                 "playwright._repo_version"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    with pytest.raises(ModuleNotFoundError, match="playwright"):
+        with tool._isolated_driver_runtime({"PATH": "/usr/bin"}):
+            pass
 
 
 def test_argparse_error_does_not_echo_raw_arguments(tmp_path, capsys):
