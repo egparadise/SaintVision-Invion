@@ -670,18 +670,21 @@ def _trace_metric(targets: list[dict[str, Any]], records: list[dict[str, Any]] |
     denominator = len(targets)
     required_segment_count = sum(len(target["requiredSegments"]) for target in targets)
     counts = _counts(denominator)
+    unregistered_invalid_rows = 0
     if records is not None:
         grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
         valid_targets = [target for target in targets if _valid_trace_id(target["traceId"])]
+        invalid_target_ids = {target["traceId"] for target in targets if not _valid_trace_id(target["traceId"])}
         by_id = {target["traceId"]: target for target in valid_targets}
         expected_pairs = {(target["traceId"], segment) for target in valid_targets
                           for segment in target["requiredSegments"]}
         for record in records:
             trace_id = _text(record.get("traceId"), "trace ledger traceId")
-            if not _valid_trace_id(trace_id):
-                continue
             _text(record.get("spanId"), "trace ledger spanId")
             _require(isinstance(record.get("segment"), str), "trace ledger segment must be text")
+            if not _valid_trace_id(trace_id):
+                unregistered_invalid_rows += int(trace_id not in invalid_target_ids)
+                continue
             pair = (trace_id, record["segment"])
             _require(pair in expected_pairs, "trace ledger contains an unregistered segment")
             _bind_record(record, by_id[trace_id], registered)
@@ -744,6 +747,7 @@ def _trace_metric(targets: list[dict[str, Any]], records: list[dict[str, Any]] |
         "status": "UNMEASURED" if not measured else ("MEETS_TARGET" if meets else "BELOW_TARGET"),
         "ledgerPresent": records is not None, "target": {"completeRunRate": TRACE_TARGET},
         "counts": counts, "requiredSegmentCount": required_segment_count,
+        "unregisteredInvalidTraceRowCount": unregistered_invalid_rows,
         "completeRunRate": rate,
         "completeRunRatio": {"numerator": counts["completed"], "denominator": denominator},
         "comparison": "integer-cross-multiplication", "meetsTarget": meets,

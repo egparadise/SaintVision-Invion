@@ -1028,3 +1028,38 @@ def test_valid_trace_id_duplicates_are_still_rejected() -> None:
     registered["targets"]["traces"].append(deepcopy(registered["targets"]["traces"][0]))
     with pytest.raises(collector.InputError, match="duplicate preregistered traceId"):
         collector.collect(registered, observations())
+
+
+@pytest.mark.parametrize("record,message", [
+    ({"traceId": "not-a-trace", "spanId": None, "segment": "accepted"}, "spanId"),
+    ({"traceId": "0" * 32, "spanId": "span", "segment": 1}, "segment"),
+])
+def test_invalid_trace_rows_still_require_span_and_segment_shapes(record, message) -> None:
+    observed = observations()
+    observed["ledgers"]["trace"]["records"].append(record)
+    with pytest.raises(collector.InputError, match=message):
+        collector.collect(registration(), observed)
+
+
+def test_unregistered_invalid_trace_rows_are_counted_not_hidden() -> None:
+    observed = observations()
+    observed["ledgers"]["trace"]["records"].append(
+        {"traceId": "not-a-trace", "spanId": "orphan", "segment": "accepted"}
+    )
+    metric = collector.collect(registration(), observed)["metrics"]["trace"]
+    assert metric["unregisteredInvalidTraceRowCount"] == 1
+    assert metric["counts"]["completed"] == 1
+
+
+def test_registered_invalid_trace_row_is_not_an_unregistered_row() -> None:
+    registered = registration()
+    invalid = "0" * 32
+    registered["targets"]["traces"][0]["traceId"] = invalid
+    observed = observations()
+    observed["ledgers"]["occurrence"]["records"] = occurrence_rows(registered)
+    observed["ledgers"]["trace"]["records"] = [
+        {"traceId": invalid, "spanId": "span", "segment": "accepted"}
+    ]
+    metric = collector.collect(registered, observed)["metrics"]["trace"]
+    assert metric["counts"]["missing"] == 1
+    assert metric["unregisteredInvalidTraceRowCount"] == 0
