@@ -107,3 +107,65 @@ def test_first_identity(postgres, tmp_path, monkeypatch, capsys, record_property
     finally:
         with psycopg.connect(postgres.owner) as db:
             db.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(role)))
+
+
+def target(tenant=None, user=None, sub=None):
+    return provision_account.identity(tenant or str(uuid4()), None, user or business_id("user"),
+                                      "https://synthetic.invalid", sub or uuid4().hex, None,
+                                      account_only=True)
+
+
+def test_existing_operator_is_refused(env):
+    item = target(tenant=env.tenant)
+    with psycopg.connect(env.owner, autocommit=True) as db:
+        db.execute("INSERT INTO inv.operator_grants(tenant_id,subject_id,person_id,can_git) "
+                   "VALUES(%s,%s,%s,true)", (env.tenant,item["subject"],uuid4()))
+        with pytest.raises(provision_account.ProvisioningRefused,match="operator"):
+            provision_account.apply(db,reason="bootstrap",**item)
+        assert not db.execute("SELECT FROM public.users WHERE user_id=%s",(item["user"],)).fetchone()
+
+
+@pytest.mark.parametrize("variant", ["same", "tenant", "user", "subject"])
+def test_concurrent_bootstrap(env, variant):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    tenant, user, sub = str(uuid4()), business_id("user"), uuid4().hex
+    barrier = Barrier(4)
+    def run(_):
+        item = target(tenant if variant in ("same","subject") else None,
+                      user if variant in ("same","user") else None,
+                      sub if variant != "user" else None)
+        with psycopg.connect(env.owner,autocommit=True) as db:
+            barrier.wait(timeout=10)
+            try:
+                return bool(provision_account.apply(db,reason="bootstrap",**item)["auditId"])
+            except provision_account.ProvisioningRefused as exc:
+                assert "conflict" in str(exc)
+                return None
+    with ThreadPoolExecutor(4) as pool:
+        results = list(pool.map(run, range(4)))
+    assert results.count(True) == 1
+    assert results.count(None) == (0 if variant=="same" else 3)
+    with psycopg.connect(env.owner) as db:
+        assert db.execute("SELECT count(*) FROM inv.account_provisioning_events "
+                          "WHERE user_id=%s OR subject_id=%s",
+                          (user,target(sub=sub)["subject"])).fetchone() == (1,)
+
+
+def test_audit_prevents_downgrade(env):
+    from importlib import import_module
+    from sqlalchemy import create_engine
+    from sqlalchemy.exc import DBAPIError
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    with psycopg.connect(env.owner,autocommit=True) as db:
+        provision_account.apply(db,reason="bootstrap",**target())
+    engine = create_engine("postgresql+psycopg://",creator=lambda: psycopg.connect(env.owner))
+    try:
+        with pytest.raises(DBAPIError, match="cannot discard account-only audit history"):
+            with engine.begin() as db, Operations.context(MigrationContext.configure(db)):
+                import_module("migrations.versions.0088_account_only").downgrade()
+    finally:
+        engine.dispose()

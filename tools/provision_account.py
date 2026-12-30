@@ -86,6 +86,9 @@ def _state(conn, *, tenant, project, user, subject, grant, lock=False):
             blockers.append("Account conflicts or is suspended")
         if links and links != [(tenant, user, subject, True)]:
             blockers.append("Subject conflicts or is disabled")
+        if one("SELECT 1 FROM inv.operator_grants WHERE tenant_id=%s AND subject_id=%s",
+               (tenant, subject)):
+            blockers.append("Subject already has operator authority")
         if not links and (one("SELECT 1 FROM inv.project_grants WHERE tenant_id=%s AND subject_id=%s",
                               (tenant, subject)) or
                           one("SELECT 1 FROM public.project_members WHERE tenant_id=%s AND user_id=%s",
@@ -200,6 +203,8 @@ def apply(conn, *, reason, **target):
         if target["grant"] == "account-only":
             conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
                          ("account-subject:" + target["subject"],))
+            conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
+                         ("account-user:" + target["user"],))
         state = _state(conn, **target, lock=True)
         if state["blockers"]:
             raise ProvisioningRefused("; ".join(state["blockers"]))
@@ -304,6 +309,13 @@ def main(argv=None):
         return 0 if result["linked"] else 1
     except ProvisioningRefused as exc:
         print(json.dumps({"refused": str(exc)}), file=sys.stderr)
+        return 2
+    except psycopg.errors.UniqueViolation:
+        if args.account_only:
+            print(json.dumps({"refused": "Account identity conflict; no changes committed"}), file=sys.stderr)
+        else:
+            print(json.dumps({"refused": "Database operation failed; no partial provisioning committed",
+                              "sqlstate":"23505"}), file=sys.stderr)
         return 2
     except psycopg.Error as exc:
         print(

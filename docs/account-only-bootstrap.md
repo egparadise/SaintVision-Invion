@@ -2,7 +2,8 @@
 
 After migration 0088 and separate control epoch setup, set INV_API_CONFIG to the
 protected integrated server configuration and INV_PROVISION_DSN to the provisioning
-owner connection. Use the identity provider exact issuer and subject, a new canonical
+owner connection. Use a superuser or BYPASSRLS role with the necessary grants
+only for this operator command. Never use that connection for either application service. Use the identity provider exact issuer and subject, a new canonical
 user ID and the configured tenant. Use a protected operator console without history
 or command tracing. Do not copy arguments into tickets or logs.
 
