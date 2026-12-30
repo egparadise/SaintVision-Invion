@@ -364,6 +364,8 @@ jobs:
           test_a_lost_response_does_not_make_a_second_run[runs-after_a_reload]
           test_a_lost_response_does_not_make_a_second_run[start/prepare-same_page]
           test_a_lost_response_does_not_make_a_second_run[start/prepare-after_a_reload]
+          test_a_stopped_business_run_continues_from_its_last_savepoint[empty_resources]
+          test_a_business_run_without_a_savepoint_says_why_it_cannot_continue
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -409,9 +411,10 @@ jobs:
         run: >-
           python -m pytest -q -ra --strict-markers -o faulthandler_timeout=300
           tests/integration/test_start_browser.py
+          tests/integration/test_business_resume_browser.py
           tests/integration/test_business_start_real_pg.py::test_a_node_that_only_reports_is_never_started
           --junitxml=.work/start-button-browser.xml
-      - name: Require exactly these 8 checks, none skipped
+      - name: Require exactly these 10 checks, none skipped
         run: python tools/browser_checks/require_journeys.py .work/start-button-browser.xml $EXPECTED
       - uses: actions/upload-artifact@v4
         if: always()

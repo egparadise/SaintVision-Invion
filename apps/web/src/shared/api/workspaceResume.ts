@@ -72,10 +72,11 @@ export async function createWorkspaceResumeOperation(input: {
     prepareKey: `workspace-resume-prepare:${input.runId}:${uuid()}`,
     ...(source.liveCheckpoint && { liveCheckpoint: source.liveCheckpoint }),
   };
+  // An attempt has one checkout. If the editor or an earlier try opened it, its files are the ones to continue with.
+  const opened = (await currentResumption(projectId, runId)).checkoutId;
+  if (opened) Object.assign(operation, { checkoutId: opened, existingCheckout: true });
   if (source.businessRun) {
-    const opened = (await currentResumption(projectId, runId)).checkoutId;
-    Object.assign(operation, { businessRun: true, previousBindingId: 'bindingId' in source ? source.bindingId : undefined },
-      opened && { checkoutId: opened, existingCheckout: true });
+    Object.assign(operation, { businessRun: true, previousBindingId: 'bindingId' in source ? source.bindingId : undefined });
   }
   return operation;
 }
@@ -100,7 +101,7 @@ export async function restoreWorkspaceCheckout(operation: WorkspaceResumeOperati
 
 export async function submitWorkspaceResume(operation: WorkspaceResumeOperation): Promise<PreparedResume> {
   if (operation.businessRun) return submitBusinessResume(operation, restoreWorkspaceCheckout);
-  await restoreWorkspaceCheckout(operation);
+  if (!operation.existingCheckout) await restoreWorkspaceCheckout(operation);
   const base = `/v1/projects/${encodeURIComponent(operation.projectId)}/runs/${encodeURIComponent(operation.runId)}`;
   const prepared = await apiClient<WorkspacePrepareResult>(`${base}/resume/prepare`, {
     method: 'POST', expectedStatus: 201, idempotencyKey: operation.prepareKey,

@@ -1,0 +1,202 @@
+"""A business Run stops on a real Node and people resume it on screen from its last collected savepoint.
+
+The first attempt is started through the API, as test_live_checkpoint_node.py does. From the stop on,
+people only use the screen: prepare, two approvals, start and release of the edit lock. No answer is
+faked; one response is lost on purpose.
+"""
+
+from contextlib import contextmanager
+import socket
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from business_start_support import linked_project, own
+from inv.object_store import LocalObjectStore, ObjectStoreRegistry
+from inv.workspace_api import WorkspaceAPI
+from inv.workspace_files import RestoreGenerations
+from inv.workspace_recovery import WorkspaceRecovery
+from test_approval_browser import ROOT, browser_page, pytestmark as browser_marks
+from test_approvals import approval  # noqa: F401
+from test_node_delivery import remote  # noqa: F401
+from test_node_runtime import node_runtime  # noqa: F401
+from test_snapshots import storage  # noqa: F401
+from test_start_browser import served, sign_in, watched
+from test_studio_browser import synthetic_idp
+from test_workspace_start import first  # noqa: F401
+
+pytestmark = [*browser_marks, pytest.mark.skipif(sys.platform != "linux", reason="Linux Workspace Node")]
+
+
+@pytest.fixture
+def portal(first, monkeypatch, tmp_path):  # noqa: F811
+    f = first
+    f.runtime.observe()
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    origin = f"http://127.0.0.1:{port}"
+    from jwt_support import jwt_fixture
+    realm, root = tmp_path / "resume-browser", tmp_path / "restore"
+    realm.mkdir()
+    root.mkdir(mode=0o700)
+    jwt = jwt_fixture(realm, f.e.tenant, issuer=f"https://synthetic-idp.invalid/{f.e.tenant}")
+    who = SimpleNamespace(name="requester")
+    identity = SimpleNamespace(token=lambda *_args, **_more: jwt.token(who.name))
+    workspace = WorkspaceAPI(f.e.db, f.working, f.runtime)
+    workspace.recovery = WorkspaceRecovery(f.storage, RestoreGenerations(root))
+    with linked_project(
+        f.e, jwt, monkeypatch, workspace, allowed_origins=[origin],
+        object_stores=ObjectStoreRegistry([LocalObjectStore(f.storage.provider)]),
+    ) as a, synthetic_idp(identity, origin) as (config, _), served(a.app) as api, \
+            browser_page(api, port, entry="/studio", config=config) as page:
+        a.node, a.page, a.origin, a.who = f, page, origin, who
+        page.set_default_timeout(20_000)
+        a.errors = []
+        page.on("pageerror", lambda error: a.errors.append(str(error)))
+        try:
+            yield a
+        finally:
+            (ROOT / ".work").mkdir(exist_ok=True)
+            page.screenshot(path=str(ROOT / ".work/business-resume-browser.png"), full_page=True)
+
+
+@contextmanager
+def person(a, name):
+    """One person signs in with a new page load while the operator's loop keeps the Node observed."""
+    with watched(a.node.runtime):
+        sign_in(a, name)
+        yield a.page
+
+
+def open_run(a, run):
+    a.page.get_by_role("button", name="Runs 실행", exact=True).click()
+    a.page.get_by_test_id(f"run-select-btn-{run}").click()
+
+
+def approve(a, name, approval_id):
+    from playwright.sync_api import expect
+    with person(a, name) as page:
+        page.get_by_role("button", name="승인 센터", exact=True).click()
+        page.get_by_test_id(f"approval-item-{approval_id}").click()
+        button = page.get_by_role("button", name="승인 확정")
+        expect(button).to_be_enabled()
+        with page.expect_response(lambda r: r.url.endswith("/decision")) as decision:
+            button.click()
+        assert decision.value.status == 200, decision.value.text()
+        assert f"/approvals/{approval_id}/" in decision.value.url
+
+
+def held_locks(a, run):
+    return own(a, """SELECT count(*), count(*) FILTER (WHERE released_at IS NULL)
+        FROM public.workspace_edit_locks WHERE run_id=%s""", (run,))[0]
+
+
+def bindings(a, run):
+    return own(a, "SELECT binding_id::text, approval_id FROM public.execution_bindings WHERE run_id=%s", (run,))
+
+
+@pytest.mark.parametrize("env", ["empty_resources"], indirect=True)
+def test_a_stopped_business_run_continues_from_its_last_savepoint(portal, tmp_path):
+    from playwright.sync_api import expect
+    from test_business_start_node import renewable_node
+    from test_live_checkpoint_node import dispatch, result, until, worker_env
+
+    a, page = portal, portal.page
+    env = worker_env(a, renewable_node(a), tmp_path)
+    run, path, _ = dispatch(a)
+    # The worker process ends after each step, so nothing renews the execution and the Node stops it.
+    assert until(a, env, path, "recovering", 95)["attempt"] == 1
+
+    sent = []
+
+    def lose_first(route):
+        sent.append(route.request.headers["idempotency-key"])
+        if len(sent) > 1:
+            return route.continue_()
+        assert route.fetch().status == 201
+        route.abort()
+
+    with person(a, "requester"):
+        open_run(a, run)
+        source = page.get_by_test_id("resume-live-checkpoint")
+        expect(source).to_contain_text("마지막으로 확정한 2번 저장점부터")
+        expect(source).to_contain_text("가져오지 못한 저장은 포함되지 않습니다")
+        expect(page.get_by_test_id("resume-unavailable")).to_have_count(0)
+        # The answer to the edit lock is lost: pressing again must not take a second lock.
+        page.route("**/v1/workspaces/*/edit-lock", lose_first)
+        prepare = page.get_by_test_id("resume-prepare")
+        prepare.click()
+        expect(page.get_by_text("재개 준비 실패")).to_be_visible()
+        assert held_locks(a, run) == (1, 1) and bindings(a, run) == []
+        expect(prepare).to_be_enabled()
+        with page.expect_response(lambda r: r.url.endswith(f"/v1/runs/{run}/bindings")) as bound:
+            prepare.click()
+        assert bound.value.status == 201, bound.value.text()
+        assert len(sent) >= 2 and len(set(sent)) == 1
+        progress = page.get_by_test_id("resume-progress")
+        expect(progress).to_contain_text("pending")
+        expect(page.get_by_test_id("resume-edit-lock")).to_contain_text("실행이 멈추고 자원이 반납되면")
+        expect(page.get_by_test_id("resume-enqueue")).to_have_count(0)
+        page.unroute("**/v1/workspaces/*/edit-lock")
+    assert held_locks(a, run) == (1, 1)
+    (binding, approval_id), = bindings(a, run)
+
+    approve(a, "alice", approval_id)
+    with person(a, "requester"):
+        open_run(a, run)
+        expect(page.get_by_test_id("resume-progress")).to_contain_text("pending")
+        expect(page.get_by_test_id("resume-enqueue")).to_have_count(0)
+    approve(a, "bob", approval_id)
+    with person(a, "requester"):
+        open_run(a, run)
+        with page.expect_response(lambda r: r.url.endswith("/enqueue")) as accepted:
+            page.get_by_test_id("resume-enqueue").click()
+        assert accepted.value.url.endswith(f"/v1/bindings/{binding}/enqueue")
+        assert accepted.value.status == 202, accepted.value.text()
+
+    assert until(a, env, path, "succeeded", 45)["attempt"] == 2
+    files = result(a, run, 2, own(a, """SELECT envelope->'workload'->'workspaceResume'->>'stepId'
+        FROM inv.execution_deliveries d JOIN inv.execution_attempts t USING(tenant_id,command_id)
+        WHERE t.run_id=%s AND t.attempt=2""", (run,))[0][0])
+    # It went on after step 40, the second savepoint, and reached the sum of 1..100 squared.
+    assert files["started-at"] == b"40" and files["result"] == b"338350"
+
+    with person(a, "requester"):
+        open_run(a, run)
+        expect(page.get_by_test_id("run-detail-status-badge")).to_contain_text("SUCCEEDED")
+        expect(page.get_by_test_id("resume-live-checkpoint")).to_have_count(0)
+        with page.expect_response(lambda r: r.url.endswith("/reconcile")) as released:
+            page.get_by_test_id("resume-release-lock").click()
+        assert released.value.status == 200, released.value.text()
+        expect(page.get_by_test_id("resume-edit-lock")).to_have_count(0)
+    assert held_locks(a, run) == (1, 0)
+    assert len(bindings(a, run)) == 1
+    assert not a.errors
+
+
+def test_a_business_run_without_a_savepoint_says_why_it_cannot_continue(portal):
+    from playwright.sync_api import expect
+    from business_start_support import approve as vote, call, new_request, prepare
+    from inv.dispatch import DeliveryWorker
+
+    a, page = portal, portal.page
+    run, body = new_request(a, files={"app.py": b"raise SystemExit(3)\n"})
+    body["workload"]["command"].append("app.py")
+    body["workload"]["resources"] = a.node.workload["resources"]
+    body["workload"]["timeoutSeconds"] = 10
+    prepared = prepare(a, run, body, status=201).json()
+    vote(a, prepared["approval"])
+    call(a, "POST", f"{a.base}/runs/{run}/start/enqueue", {
+        "startId": body["startId"], "approvalId": prepared["approval"]["approvalId"],
+        "expectedVersion": prepared["run"]["version"]}, status=202)
+    DeliveryWorker(a.e.db, a.node.delivery, output_provider=a.node.storage.provider).once(a.e.tenant)
+    assert call(a, "GET", f"{a.base}/runs/{run}", status=200).json()["state"] == "failed"
+    with person(a, "requester"):
+        open_run(a, run)
+        expect(page.get_by_test_id("resume-unavailable")).to_contain_text("저장점이 없어 이 실행은 이어서 실행할 수 없습니다")
+        expect(page.get_by_test_id("resume-prepare")).to_have_count(0)
+        expect(page.get_by_test_id("resume-live-checkpoint")).to_have_count(0)
+    assert bindings(a, run) == [] and held_locks(a, run) == (0, 0)
+    assert not a.errors

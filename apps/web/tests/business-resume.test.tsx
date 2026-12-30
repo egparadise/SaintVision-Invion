@@ -127,6 +127,18 @@ describe('resuming a business run', () => {
     expect((await createWorkspaceResumeOperation(input)).resumeId).toBe(operation.resumeId);
   });
 
+  it('continues an ordinary run with the checkout its attempt already has', async () => {
+    cursor = { ...cursor, checkoutId: 'chk_open' };
+    answer = (_method, path) => {
+      if (path.endsWith('/resumptions/res_1')) return { ...source(), businessRun: undefined, bindingId: undefined };
+      if (path.endsWith('/resume/prepare')) return { resumeId: writes.at(-1)!.body.resumeId, run: { runId: RUN }, approval: {} };
+      return undefined;
+    };
+    await submitWorkspaceResume(await createWorkspaceResumeOperation(input));
+    expect(short()).toEqual(['POST /v1/projects/prj_1/runs/run_1/resume/prepare']);
+    expect(writes[0]!.body.checkoutId).toBe('chk_open');
+  });
+
   it('leaves an ordinary run on its own route', async () => {
     answer = (_method, path) => {
       if (path.endsWith('/resumptions/res_1')) return { ...source(), businessRun: undefined, bindingId: undefined, liveCheckpoint: undefined };

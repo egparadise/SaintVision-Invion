@@ -512,7 +512,7 @@ jobs:
               'Intranet CA NSS DB live browser test requires Linux, certutil (libnss3-tools), and Playwright': 1,
               # Real browser journeys: product-browser.yml requires each of these to run and pass.
               'Explicit browser acceptance lane required': 7,  # admin containment 4, long runs 3
-              'Explicit browser test opt-in required': 14,  # screens over the real server 7, start button 7
+              'Explicit browser test opt-in required': 16,  # screens over the real server 7, start button 7, business resume 2
               'Browser lane with a disposable object store required': 4,
               'dedicated production Chromium lane': 1,
               # Live renewal on a disposable host runs in long-run-node.yml.
