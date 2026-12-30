@@ -333,9 +333,11 @@ def _bind_record(record: dict[str, Any], target: dict[str, Any], registered: dic
 def _cancellation_metric(targets: list[dict[str, Any]], records: list[dict[str, Any]] | None,
                          registered: dict[str, Any]) -> dict[str, Any]:
     counts = _counts(len(targets))
-    durations = []
+    duration_entries: list[Decimal | None] = []
+    finite_durations = []
     clock_errors = []
     within_target = 0
+    unconfirmed = 0
     if records is not None:
         grouped = _group(records, "requestId", "cancellation")
         by_id = {target["requestId"]: target for target in targets}
@@ -344,9 +346,13 @@ def _cancellation_metric(targets: list[dict[str, Any]], records: list[dict[str, 
             matches = grouped.get(target["requestId"], [])
             if not matches:
                 counts["missing"] += 1
+                unconfirmed += 1
+                duration_entries.append(None)
                 continue
             if len(matches) > 1:
-                counts["duplicates"] += len(matches) - 1
+                counts["duplicates"] += 1
+                unconfirmed += 1
+                duration_entries.append(None)
                 continue
             record = matches[0]
             _bind_record(record, target, registered)
@@ -354,18 +360,26 @@ def _cancellation_metric(targets: list[dict[str, Any]], records: list[dict[str, 
             _require(status in {"completed", "failed", "timeout"}, "invalid cancellation status")
             if status == "failed":
                 counts["failures"] += 1
+                unconfirmed += 1
+                duration_entries.append(None)
                 continue
             if status == "timeout":
                 counts["timeouts"] += 1
+                unconfirmed += 1
+                duration_entries.append(None)
                 continue
             stopped = _optional_time(record, "actualStopAt", "cancellation")
             released = _optional_time(record, "resourcesReleasedAt", "cancellation")
             if stopped is None or released is None:
                 counts["missing"] += 1
+                unconfirmed += 1
+                duration_entries.append(None)
                 continue
             accepted = target["acceptedAt"]
             if stopped.value < accepted.value or released.value < stopped.value:
                 counts["clockSkew"] += 1
+                unconfirmed += 1
+                duration_entries.append(None)
                 continue
             try:
                 _strings(record.get("clockSources"), "cancellation clockSources")
@@ -373,29 +387,53 @@ def _cancellation_metric(targets: list[dict[str, Any]], records: list[dict[str, 
                 sampled = _timestamp(record.get("clockObservedAt"), "cancellation clockObservedAt")
             except InputError:
                 counts["clockSkew"] += 1
+                unconfirmed += 1
+                duration_entries.append(None)
                 continue
             if sampled.value < stopped.value or sampled.value > registered["deadline"].value:
                 counts["clockSkew"] += 1
+                unconfirmed += 1
+                duration_entries.append(None)
                 continue
-            duration = max(stopped.value, released.value) - accepted.value
-            durations.append(duration)
-            clock_errors.append(error)
-            counts["completed"] += 1
             if stopped.value > registered["deadline"].value or released.value > registered["deadline"].value:
                 counts["timeouts"] += 1
-            elif duration > CANCEL_LIMIT_SECONDS + error:
+                unconfirmed += 1
+                duration_entries.append(None)
+                continue
+            duration = max(stopped.value, released.value) - accepted.value
+            finite_durations.append(duration)
+            clock_errors.append(error)
+            counts["completed"] += 1
+            if duration > CANCEL_LIMIT_SECONDS + error:
                 counts["timeouts"] += 1
+                duration_entries.append(duration)
             elif duration + error <= CANCEL_LIMIT_SECONDS:
                 within_target += 1
+                duration_entries.append(duration)
             else:
                 counts["clockSkew"] += 1
-    measured = records is not None and counts["denominator"] > 0
-    meets = measured and within_target == counts["denominator"] and counts["timeouts"] == 0 and counts["clockSkew"] == 0
+                unconfirmed += 1
+                duration_entries.append(None)
+    denominator = counts["denominator"]
+    rank = (95 * denominator + 99) // 100 if denominator else 0
+    finite = sorted(value for value in duration_entries if value is not None)
+    p95 = finite[rank - 1] if rank and rank <= len(finite) else None
+    over_target = sum(value is None or value > CANCEL_LIMIT_SECONDS for value in duration_entries)
+    measured = records is not None and denominator > 0
+    meets = measured and p95 is not None and p95 <= CANCEL_LIMIT_SECONDS
     return {
         "status": "UNMEASURED" if not measured else ("MEETS_TARGET" if meets else "BELOW_TARGET"),
-        "ledgerPresent": records is not None, "target": {"latestCompletionSeconds": 10},
-        "counts": counts, "withinTarget": within_target,
-        "maxObservedSeconds": _decimal_text(max(durations)) if durations else None,
+        "ledgerPresent": records is not None,
+        "target": {"p95Seconds": 10, "rankMethod": "nearest-rank"},
+        "counts": counts, "sampleCount": denominator, "nearestRank": rank,
+        "withinTarget": within_target, "overTargetCount": over_target,
+        "unconfirmedCount": unconfirmed,
+        "p95Seconds": _decimal_text(p95) if p95 is not None else "INFINITY",
+        "maxObservedSeconds": _decimal_text(max(finite_durations)) if finite_durations else None,
+        "maxIncludingUnconfirmed": (
+            "INFINITY" if unconfirmed else
+            (_decimal_text(max(finite_durations)) if finite_durations else None)
+        ),
         "maxClockErrorSeconds": _decimal_text(max(clock_errors)) if clock_errors else None,
         "meetsTarget": meets,
     }
@@ -459,12 +497,9 @@ def _evidence_metric(targets: list[dict[str, Any]], records: list[dict[str, Any]
 
 def _trace_metric(targets: list[dict[str, Any]], records: list[dict[str, Any]] | None,
                   registered: dict[str, Any]) -> dict[str, Any]:
-    denominator = sum(len(target["requiredSegments"]) for target in targets)
+    denominator = len(targets)
+    required_segment_count = sum(len(target["requiredSegments"]) for target in targets)
     counts = _counts(denominator)
-    counts["emptySegments"] = sum(
-        not target["requiredSegments"] or any(not segment.strip() for segment in target["requiredSegments"])
-        for target in targets
-    )
     if records is not None:
         grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
         by_id = {target["traceId"]: target for target in targets}
@@ -479,44 +514,59 @@ def _trace_metric(targets: list[dict[str, Any]], records: list[dict[str, Any]] |
             _bind_record(record, by_id[trace_id], registered)
             grouped.setdefault(pair, []).append(record)
         for target in targets:
+            problems = set()
+            if not target["requiredSegments"] or any(
+                not segment.strip() for segment in target["requiredSegments"]
+            ):
+                problems.add("emptySegments")
             for segment in target["requiredSegments"]:
                 if not segment.strip():
                     continue
                 matches = grouped.get((target["traceId"], segment), [])
                 if not matches:
-                    counts["missing"] += 1
+                    problems.add("missing")
                     continue
                 if len(matches) > 1:
-                    counts["duplicates"] += len(matches) - 1
+                    problems.add("duplicates")
                     continue
                 record = matches[0]
                 status = record.get("status")
                 _require(status in {"complete", "failed", "timeout"}, "invalid trace status")
                 if status == "failed":
-                    counts["failures"] += 1
+                    problems.add("failures")
                     continue
                 if status == "timeout":
-                    counts["timeouts"] += 1
+                    problems.add("timeouts")
                     continue
                 started = _optional_time(record, "startedAt", "trace")
                 ended = _optional_time(record, "endedAt", "trace")
                 if started is None or ended is None:
-                    counts["missing"] += 1
+                    problems.add("missing")
                     continue
                 if ended.value < started.value or started.value < target["startedAt"].value:
-                    counts["clockSkew"] += 1
+                    problems.add("clockSkew")
                     continue
                 if ended.value > registered["deadline"].value:
-                    counts["timeouts"] += 1
+                    problems.add("timeouts")
                     continue
+            if problems:
+                for problem in problems:
+                    counts[problem] += 1
+            else:
                 counts["completed"] += 1
+    else:
+        counts["emptySegments"] = sum(
+            not target["requiredSegments"] or any(not segment.strip() for segment in target["requiredSegments"])
+            for target in targets
+        )
     rate = counts["completed"] / denominator if denominator and records is not None else None
-    measured = records is not None and denominator > 0
+    measured = records is not None and denominator > 0 and required_segment_count > 0
     meets = measured and counts["emptySegments"] == 0 and rate is not None and rate >= TRACE_TARGET
     return {
         "status": "UNMEASURED" if not measured else ("MEETS_TARGET" if meets else "BELOW_TARGET"),
-        "ledgerPresent": records is not None, "target": {"completeSegmentRate": TRACE_TARGET},
-        "counts": counts, "completeSegmentRate": rate, "meetsTarget": meets,
+        "ledgerPresent": records is not None, "target": {"completeRunRate": TRACE_TARGET},
+        "counts": counts, "requiredSegmentCount": required_segment_count,
+        "completeRunRate": rate, "meetsTarget": meets,
     }
 
 
@@ -559,12 +609,29 @@ def collect(registration: dict[str, Any], observations: dict[str, Any]) -> dict[
         missing_inputs.append("matching operational observation classification")
 
     synthetic = registered["dataClass"] == "synthetic"
+    sample_counts = {
+        "cancellationRequests": len(registered["cancellations"]),
+        "evidenceEvents": len(registered["evidenceEvents"]), "traces": len(registered["traces"]),
+        "requiredTraceSegments": trace["requiredSegmentCount"],
+    }
+    period = {"start": _iso(registered["start"]), "end": _iso(registered["end"])}
     return {
         "schemaVersion": RESULT_SCHEMA, "status": verdict, "dataClass": registered["dataClass"],
         "resultScope": "SYNTHETIC_ONLY" if synthetic else "UNVERIFIED_OPERATIONAL_INPUT",
         "operationalAcceptanceEligible": False,
         "longTermPerformance": "NOT_INFERRED",
         "resultRevision": observations["revision"],
+        "measurement": {
+            "contextsSeparated": True,
+            "loadTest": ({
+                "kind": "FIVE_NODE_LOAD_TEST", "nodeCount": 5,
+                "period": period, "sampleCounts": deepcopy(sample_counts),
+            } if synthetic else None),
+            "operationalWindow": (None if synthetic else {
+                "kind": "OPERATIONAL_WINDOW", "period": period,
+                "sampleCounts": deepcopy(sample_counts),
+            }),
+        },
         "sourceVerification": {
             "status": "UNVERIFIED",
             "preRegistrationPinned": False,
@@ -581,11 +648,7 @@ def collect(registration: dict[str, Any], observations: dict[str, Any]) -> dict[
             "arrivalDeadline": _iso(registered["deadline"]), "routes": registered["routes"],
             "tenantIds": registered["tenantIds"], "denominatorSelection": "all-eligible",
         },
-        "sampleCounts": {
-            "cancellationRequests": len(registered["cancellations"]),
-            "evidenceEvents": len(registered["evidenceEvents"]), "traces": len(registered["traces"]),
-            "requiredTraceSegments": trace["counts"]["denominator"],
-        },
+        "sampleCounts": sample_counts,
         "metrics": metrics, "missingInputs": missing_inputs,
         "operationalRequirements": {
             "ledgers": ["preregistered all-eligible target ledger",

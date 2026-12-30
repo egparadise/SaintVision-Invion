@@ -137,11 +137,16 @@ def test_complete_synthetic_measurement_cannot_be_an_operational_pass() -> None:
     assert result["sampleCounts"] == {
         "cancellationRequests": 2, "evidenceEvents": 2, "traces": 1, "requiredTraceSegments": 3,
     }
-    assert result["metrics"]["cancellation"]["maxObservedSeconds"] == "3"
+    cancellation = result["metrics"]["cancellation"]
+    assert cancellation["p95Seconds"] == "3"
+    assert cancellation["maxObservedSeconds"] == "3"
+    assert cancellation["nearestRank"] == 2 and cancellation["sampleCount"] == 2
+    assert cancellation["overTargetCount"] == 0 and cancellation["unconfirmedCount"] == 0
     assert result["metrics"]["evidence"]["recordedRate"] == 1
-    assert result["metrics"]["trace"]["completeSegmentRate"] == 1
-    assert "p95" not in json.dumps(result).lower()
-    assert "p99" not in json.dumps(result).lower()
+    assert result["metrics"]["trace"]["completeRunRate"] == 1
+    assert result["measurement"]["loadTest"]["kind"] == "FIVE_NODE_LOAD_TEST"
+    assert result["measurement"]["loadTest"]["nodeCount"] == 5
+    assert result["measurement"]["operationalWindow"] is None
 
 
 def test_operational_input_reports_arithmetic_but_never_operational_acceptance() -> None:
@@ -154,6 +159,11 @@ def test_operational_input_reports_arithmetic_but_never_operational_acceptance()
     assert result["operationalAcceptanceEligible"] is False
     assert result["sourceVerification"]["status"] == "UNVERIFIED"
     assert result["sourceVerification"]["preRegistrationPinned"] is False
+    assert result["measurement"]["loadTest"] is None
+    assert result["measurement"]["operationalWindow"]["sampleCounts"] == result["sampleCounts"]
+    assert result["measurement"]["operationalWindow"]["period"] == {
+        "start": registered["window"]["start"], "end": registered["window"]["end"],
+    }
 
 
 def test_operational_classification_mismatch_is_unmeasured_without_acceptance() -> None:
@@ -263,7 +273,7 @@ def test_non_independent_ledger_cannot_measure_a_rate() -> None:
     observed["ledgers"]["trace"]["independent"] = False
     result = collector.collect(registration(), observed)
     assert result["status"] == "UNMEASURED"
-    assert result["metrics"]["trace"]["completeSegmentRate"] is None
+    assert result["metrics"]["trace"]["completeRunRate"] is None
 
 
 def test_same_source_is_not_independent_even_with_another_ledger_name() -> None:
@@ -360,10 +370,11 @@ def test_trace_anomalies_and_empty_segments_have_separate_counts() -> None:
     ]
     metric = collector.collect(registered, observed)["metrics"]["trace"]
     assert metric["counts"] == {
-        "denominator": 7, "completed": 1, "missing": 1, "failures": 1, "duplicates": 1,
+        "denominator": 1, "completed": 0, "missing": 1, "failures": 1, "duplicates": 1,
         "timeouts": 1, "emptySegments": 1, "clockSkew": 1,
     }
-    assert metric["completeSegmentRate"] == 1 / 7
+    assert metric["requiredSegmentCount"] == 7
+    assert metric["completeRunRate"] == 0
     assert metric["meetsTarget"] is False
 
 
@@ -378,7 +389,8 @@ def test_only_empty_trace_requirements_are_unmeasured() -> None:
     observed["ledgers"]["trace"]["records"] = []
     metric = collector.collect(registered, observed)["metrics"]["trace"]
     assert metric["status"] == "UNMEASURED"
-    assert metric["counts"]["denominator"] == 0
+    assert metric["counts"]["denominator"] == 1
+    assert metric["requiredSegmentCount"] == 0
     assert metric["counts"]["emptySegments"] == 1
 
 
@@ -485,3 +497,89 @@ def test_cli_operational_result_never_claims_operational_acceptance(tmp_path) ->
     assert result["status"] == "MEETS_TARGET"
     assert result["operationalAcceptanceEligible"] is False
     assert result["sourceVerification"]["status"] == "UNVERIFIED"
+
+
+def cancellation_population(unconfirmed: int) -> dict:
+    registered = registration()
+    observed = observations()
+    targets = []
+    records = []
+    for index in range(20):
+        target = {"requestId": f"cancel-{index}", "tenantId": "tenant-a", "route": "/v1/runs/cancel",
+                  "acceptedAt": at(10 + index)}
+        targets.append(target)
+        records.append(bind({
+            "requestId": target["requestId"], "status": "completed",
+            "actualStopAt": at(11 + index), "resourcesReleasedAt": at(12 + index),
+            "clockSources": ["node-clock", "db-clock"], "clockMaxErrorSeconds": "0",
+            "clockObservedAt": at(12 + index),
+        }, target, registered))
+    registered["targets"]["cancellations"] = targets
+    observed["ledgers"]["cancellation"]["records"] = records[:len(records) - unconfirmed]
+    observed["ledgers"]["occurrence"]["records"] = [
+        {"kind": kind, "target": deepcopy(target)}
+        for kind, values in registered["targets"].items() for target in values
+    ]
+    return collector.collect(registered, observed)["metrics"]["cancellation"]
+
+
+def test_p95_nearest_rank_counts_one_unconfirmed_of_twenty_as_over_target_but_meets() -> None:
+    metric = cancellation_population(1)
+    assert metric["status"] == "MEETS_TARGET"
+    assert metric["sampleCount"] == 20 and metric["nearestRank"] == 19
+    assert metric["p95Seconds"] == "2"
+    assert metric["maxObservedSeconds"] == "2"
+    assert metric["maxIncludingUnconfirmed"] == "INFINITY"
+    assert metric["overTargetCount"] == 1
+    assert metric["unconfirmedCount"] == 1
+
+
+def test_p95_nearest_rank_two_unconfirmed_of_twenty_reach_the_p95_rank() -> None:
+    metric = cancellation_population(2)
+    assert metric["status"] == "BELOW_TARGET"
+    assert metric["sampleCount"] == 20 and metric["nearestRank"] == 19
+    assert metric["p95Seconds"] == "INFINITY"
+    assert metric["overTargetCount"] == 2
+    assert metric["unconfirmedCount"] == 2
+
+
+def trace_run_population(incomplete_runs: int) -> dict:
+    registered = registration()
+    observed = observations()
+    targets = []
+    records = []
+    for index in range(100):
+        target = {"traceId": f"trace-{index}", "tenantId": "tenant-a", "route": "/v1/runs",
+                  "startedAt": at(50), "requiredSegments": ["accepted", "released"]}
+        targets.append(target)
+        if index < 100 - incomplete_runs:
+            for segment_index, segment in enumerate(target["requiredSegments"]):
+                records.append(bind({
+                    "traceId": target["traceId"], "spanId": f"span-{index}-{segment_index}",
+                    "segment": segment, "status": "complete",
+                    "startedAt": at(50 + segment_index), "endedAt": at(51 + segment_index),
+                }, target, registered))
+    registered["targets"]["traces"] = targets
+    observed["ledgers"]["trace"]["records"] = records
+    observed["ledgers"]["occurrence"]["records"] = [
+        {"kind": kind, "target": deepcopy(target)}
+        for kind, values in registered["targets"].items() for target in values
+    ]
+    return collector.collect(registered, observed)["metrics"]["trace"]
+
+
+def test_trace_completeness_is_complete_runs_at_99_of_100() -> None:
+    metric = trace_run_population(1)
+    assert metric["status"] == "MEETS_TARGET"
+    assert metric["counts"]["denominator"] == 100
+    assert metric["counts"]["completed"] == 99
+    assert metric["counts"]["missing"] == 1
+    assert metric["requiredSegmentCount"] == 200
+    assert metric["completeRunRate"] == 0.99
+
+
+def test_trace_completeness_98_of_100_is_below_target() -> None:
+    metric = trace_run_population(2)
+    assert metric["status"] == "BELOW_TARGET"
+    assert metric["counts"]["completed"] == 98
+    assert metric["completeRunRate"] == 0.98
