@@ -19,6 +19,7 @@ on:
       - main
       - integration/all-agents-unified
       - 'agent/**'
+      - '!agent/codex/lan-stop-default-ci'
   pull_request:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
