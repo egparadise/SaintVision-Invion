@@ -12,6 +12,7 @@ import pytest
 from tools import (
     verify_vf_gm_02_resource_explorer_browser as vf02,
     verify_vf_gm_03_file_explorer_browser as vf03,
+    verify_vf_gm_04_model_studio_browser as vf04,
 )
 
 
@@ -84,8 +85,8 @@ def _start_successful_loopback_responder(label: str) -> tuple[http.server.Thread
 
 @pytest.mark.parametrize(
     "module",
-    [vf02, vf03],
-    ids=["vf-gm-02", "vf-gm-03"],
+    [vf02, vf03, vf04],
+    ids=["vf-gm-02", "vf-gm-03", "vf-gm-04"],
 )
 def test_gateway_healthz_fixture_rejects_and_redacts_mismatches_without_leaking_secrets(module):
     base_url = "http://127.0.0.1:41234"
@@ -163,8 +164,8 @@ def test_gateway_healthz_fixture_rejects_and_redacts_mismatches_without_leaking_
 
 @pytest.mark.parametrize(
     "module",
-    [vf02, vf03],
-    ids=["vf-gm-02", "vf-gm-03"],
+    [vf02, vf03, vf04],
+    ids=["vf-gm-02", "vf-gm-03", "vf-gm-04"],
 )
 def test_real_chromium_blocks_unexpected_healthz_against_successful_loopback_responders(module):
     """Prove POST, query, alternate-origin, and subpath healthz requests cannot escape to 200 responders."""
