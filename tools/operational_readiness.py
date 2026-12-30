@@ -49,7 +49,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+sys.path[:0] = [str(Path(__file__).resolve().parents[1] / part) for part in ("src", "services/control-plane/src")]
 SNAPSHOT_CONTRACT = "permission-observation-v1"
 
 #: Who supplies each operational input. The point of naming them is that an
@@ -96,6 +96,9 @@ def _capability_columns(conn) -> list[str]:
 
 def inputs(conn, tenant: str) -> dict[str, Any]:
     """Every operational input this tenant needs, present or absent."""
+    from inv.business_auth import catalogued
+
+    conn.execute("SELECT set_config('inv.tenant_id', %s, true)", (tenant,))
     found: list[dict[str, Any]] = []
 
     def record(name: str, count: int, owner: str, needed: str) -> None:
@@ -175,13 +178,12 @@ def inputs(conn, tenant: str) -> dict[str, Any]:
     )
     record(
         "registered nodes",
-        _scalar(
-            conn,
-            "SELECT count(*) FROM public.nodes WHERE tenant_id=%s AND status='active'",
-            (tenant,),
+        sum(
+            catalogued(conn, tenant, node, lock=False)
+            for (node,) in _rows(conn, "SELECT node_id FROM public.nodes WHERE tenant_id=%s", (tenant,))
         ),
         NODE_OWNER,
-        "a machine that has enrolled",
+        "a machine that has enrolled, or that its current authenticated observation binds",
     )
     record(
         "nodes the kernel knows",

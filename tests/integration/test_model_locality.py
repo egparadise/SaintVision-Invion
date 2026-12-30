@@ -62,7 +62,8 @@ def locality(model):
             "agentVersion": "0.1.0",
         }
         c.execute(
-            "INSERT INTO inv.node_resource_snapshots(tenant_id,node_id,recovery_epoch,channel_version,snapshot) VALUES(%s,%s,%s,1,%s)",
+            "INSERT INTO inv.node_resource_snapshots(tenant_id,node_id,recovery_epoch,channel_version,snapshot) VALUES(%s,%s,%s,1,%s)"
+            " ON CONFLICT(tenant_id,node_id) DO UPDATE SET snapshot=excluded.snapshot",
             (a.e.tenant, a.e.node, a.e.epoch, Jsonb(snapshot)),
         )
     return a
