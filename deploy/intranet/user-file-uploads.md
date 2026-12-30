@@ -1,6 +1,14 @@
 # 프로젝트 파일 업로드 설치와 복구
 
-0084를 적용한 뒤 각 테넌트의 inv.user_upload_limits에 max_active와 max_bytes를 지정하고 프로젝트별 inv.storage_budgets를 설정한다. 파일 하나는 최대 1 GiB이며 조각은 최대 16 MiB다. 서버의 configurationReadiness.objectStore에는 실제 저장소 설정을 넣는다. 아래 두 정기 작업을 먼저 설치하고 확인한 뒤에만 서버 구성의 최상위 userUploads를 true로 설정한다. 기본값은 false다.
+0084를 적용한 뒤 DB 설치 운영자가 INV_PROVISION_DSN을 설정하고 아래 순서로 조직 한도를 정한다. 앱과 커널 계정에는 한도 변경 권한을 주지 않는다. 최초 기본값은 1 GiB와 동시 업로드 1건이다. 이후 생략한 값은 현재 설정을 유지한다.
+
+```
+python tools/provision_upload_limits.py --tenant <조직UUID> --check
+python tools/provision_upload_limits.py --tenant <조직UUID> --max-bytes 1073741824 --max-active 2 --check
+python tools/provision_upload_limits.py --tenant <조직UUID> --max-bytes 1073741824 --max-active 2 --apply --confirm <확인값> --reason "초기 업로드 용량 설정"
+```
+
+before, after, usedBytes, active를 대조하고 blocked가 false인 경우에만 같은 한도와 confirm으로 적용한다. 같은 설정이면 변경과 감사 기록이 추가되지 않는다. CHECK_AGAIN이면 다시 조회한다. 정리가 끝나지 않은 조각의 예약량도 포함한다. 프로젝트별 저장 용량과 노드 배정은 tools/provision_project_execution.py에서 별도로 확인한다. 파일 하나는 최대 1 GiB이며 조각은 최대 16 MiB다. 서버의 configurationReadiness.objectStore에는 실제 저장소 설정을 넣는다. 아래 두 정기 작업을 먼저 설치하고 확인한 뒤에만 서버 구성의 최상위 userUploads를 true로 설정한다. 기본값은 false다.
 
 ## 쓰기 권한 증거
 
