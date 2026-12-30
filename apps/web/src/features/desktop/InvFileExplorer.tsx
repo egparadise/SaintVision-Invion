@@ -1595,7 +1595,7 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
                     onChange={(e) => setTargetNodeId(e.target.value)}
                     disabled={repairState.isRepairing}
                     style={{
-                      padding: '6px',
+                      padding: '6px 26px 6px 8px',
                       borderRadius: '4px',
                       backgroundColor: 'var(--color-bg-surface)',
                       border: '1px solid var(--color-border-subtle)',
@@ -1603,6 +1603,7 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
                       fontSize: '0.75rem',
                       maxWidth: '100%',
                       minWidth: 0,
+                      boxSizing: 'border-box',
                     }}
                   >
                     {survivingNodes.map((n) => (

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ModelRetryPrepareInput, ModelRetryPrepareResult, NodeItem } from '@/contracts/types';
 import type { ModelReleaseResponse } from '@/contracts/model-release-response';
 import type { ModelVerifyResponse } from '@/contracts/model-verify-response';
@@ -185,8 +185,9 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
     committedReleaseFingerprintRef.current = null;
   }
 
-  // Sync confirmed queried model identity from parent ModelStudioView while protecting intentional workbench overrides
-  useEffect(() => {
+  // Sync confirmed queried model identity from parent ModelStudioView synchronously before paint
+  // so workbench inputs never render a stale empty frame while protecting intentional overrides
+  useLayoutEffect(() => {
     if (!activeModelId) return;
     if (!manifestModelDirtyRef.current) {
       setManifestModelId(activeModelId);
@@ -201,7 +202,7 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
     }
   }, [activeModelId]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!activeVersion) return;
     if (!manifestVersionDirtyRef.current) {
       setManifestVersion(activeVersion);
@@ -216,7 +217,7 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
     }
   }, [activeVersion]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!activeSourceRunId) return;
     if (!retryParentRunDirtyRef.current) {
       setRetryParentRunId(activeSourceRunId);

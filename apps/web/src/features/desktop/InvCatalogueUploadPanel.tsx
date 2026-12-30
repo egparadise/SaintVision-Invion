@@ -284,6 +284,19 @@ export const InvCatalogueUploadPanel: React.FC<InvCatalogueUploadPanelProps> = (
     maxWidth: '100%',
   };
 
+  const selectStyle: React.CSSProperties = {
+    ...inputStyle,
+    padding: '6px 26px 6px 8px',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  };
+
+  const selectedContribution = activeContributions.find((c) => c.contributionId === contributionId);
+  const selectedContributionLabel = selectedContribution
+    ? `${selectedContribution.contributionId} (${selectedContribution.nodeId} · ${selectedContribution.normalizedPath})`
+    : '';
+
   const receiptVersion = receipt ? extractInvUriVersion(receipt.uri) : null;
 
   return (
@@ -382,12 +395,13 @@ export const InvCatalogueUploadPanel: React.FC<InvCatalogueUploadPanelProps> = (
           <select
             data-testid="inv-upload-contribution-select"
             aria-label="기여 저장소"
+            title={selectedContributionLabel || undefined}
             value={contributionId}
             onChange={(e) => {
               handleFieldEdited();
               setContributionId(e.target.value);
             }}
-            style={inputStyle}
+            style={selectStyle}
           >
             <option value="">활성 기여 저장소 선택</option>
             {activeContributions.map((c) => (
@@ -396,6 +410,20 @@ export const InvCatalogueUploadPanel: React.FC<InvCatalogueUploadPanelProps> = (
               </option>
             ))}
           </select>
+          {selectedContributionLabel && (
+            <span
+              data-testid="inv-upload-contribution-selected-label"
+              style={{
+                fontSize: '0.6875rem',
+                color: 'var(--color-text-muted)',
+                overflowWrap: 'anywhere',
+                wordBreak: 'break-word',
+                maxWidth: '100%',
+              }}
+            >
+              {selectedContributionLabel}
+            </span>
+          )}
         </label>
 
         <label style={labelStyle}>
@@ -408,7 +436,7 @@ export const InvCatalogueUploadPanel: React.FC<InvCatalogueUploadPanelProps> = (
               handleFieldEdited();
               setKind(e.target.value as ProjectLocationKind);
             }}
-            style={inputStyle}
+            style={selectStyle}
           >
             <option value="dataset">dataset (inv://datasets/...)</option>
             <option value="model">model (inv://models/...)</option>
