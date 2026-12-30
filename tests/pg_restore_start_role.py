@@ -59,6 +59,8 @@ def test_the_start_owner_is_unchanged_by_restore_and_rebind(source, archive, ind
     # The kernel still reaches the function, which refuses this stranger itself.
     assert attempt(target, "inv_kernel") == attempt(source, "inv_kernel")
     assert attempt(target, "inv_kernel")[0] != "accepted"
-    code, message = attempt(target, "inv_app")
-    assert code == "42501" and "permission denied for function" in message
     assert "permission denied for" not in attempt(target, "inv_kernel")[1]
+    # The application role reaches neither the schema nor the function, before or after.
+    assert attempt(target, "inv_app") == attempt(source, "inv_app")
+    code, message = attempt(target, "inv_app")
+    assert code == "42501" and message.startswith("permission denied for")
