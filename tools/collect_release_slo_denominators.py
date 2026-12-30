@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from decimal import Decimal, localcontext
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 from typing import Any
@@ -865,6 +866,11 @@ def collect(registration: dict[str, Any], observations: dict[str, Any]) -> dict[
         "operationalAcceptanceEligible": False,
         "longTermPerformance": "NOT_INFERRED",
         "resultRevision": observations["revision"],
+        "observationAnomalies": {
+            "unregisteredInvalidTraceRows": metrics["trace"]["unregisteredInvalidTraceRowCount"],
+            "statusImpact": "NONE_REPORT_ONLY",
+            "meaning": "Well-formed ledger rows with invalid, unregistered trace IDs were excluded from trace evidence but remain visible.",
+        },
         "measurement": {
             "contextsSeparated": True,
             "loadTest": load_test,
@@ -983,6 +989,13 @@ def combine_window_results(results: list[dict[str, Any]]) -> dict[str, Any]:
         "fiveNodeLoadTest": five_node,
         "judgedMetrics": list(METRIC_NAMES),
         "windowResults": [canonical_sha256(result) for result in results],
+        "observationAnomalies": {
+            "unregisteredInvalidTraceRows": sum(
+                result.get("observationAnomalies", {}).get("unregisteredInvalidTraceRows", 0)
+                for result in results
+            ),
+            "statusImpact": "NONE_REPORT_ONLY",
+        },
         "metricStatuses": {
             name: [result["metrics"][name]["status"] for result in results if name in result["metrics"]]
             for name in METRIC_NAMES
@@ -1007,6 +1020,17 @@ def _write_json(path: Path, value: dict[str, Any]) -> None:
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
+def _github_summary(result: dict[str, Any]) -> None:
+    count = result.get("observationAnomalies", {}).get("unregisteredInvalidTraceRows", 0)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if count and summary:
+        with Path(summary).open("a", encoding="utf-8") as stream:
+            stream.write(
+                f"**Observation anomaly: {count} unregistered invalid trace ledger row(s).** "
+                "These rows were excluded from trace evidence; the verdict and denominator are unchanged.\n"
+            )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--registration", type=Path)
@@ -1029,6 +1053,7 @@ def main(argv: list[str] | None = None) -> int:
             result = collect(_read_json(args.registration), _read_json(args.observations))
         _require(output not in protected, "output must not overwrite an input ledger")
         _write_json(args.output, result)
+        _github_summary(result)
     except (InputError, OSError) as error:
         result = {"schemaVersion": RESULT_SCHEMA, "status": "REJECTED", "reason": str(error)}
         if args.output.resolve() not in protected:
