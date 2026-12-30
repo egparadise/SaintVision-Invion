@@ -35,7 +35,10 @@ router = APIRouter(prefix="/v1", tags=["adapters"])
 
 
 def _public_status(row):
-    return {key: value for key, value in row.items() if key != "path"}
+    result = {key: value for key, value in row.items() if key not in ("path","installedElsewhere")}
+    if row.get("installedElsewhere"):
+        result["instructions"] = "Installed outside PATH. Ask the server operator to configure PATH."
+    return result
 
 
 @router.get("/adapters")
@@ -67,7 +70,7 @@ def list_adapters(principal: Principal = Depends(get_principal)) -> dict:
     }
 
 
-@router.get("/adapters/{name}", response_model=schemas.AdapterReadinessResponse, response_model_exclude={"path"})
+@router.get("/adapters/{name}", response_model=schemas.AdapterReadinessResponse, response_model_exclude={"path","installed_elsewhere"})
 def read_adapter(name: str, principal: Principal = Depends(get_principal)) -> dict:
     """One tool's state, or the canonical refusal.
 
