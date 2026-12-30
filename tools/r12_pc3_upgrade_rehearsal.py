@@ -807,7 +807,7 @@ def main() -> int:
                 for role_name in ("sv_transition_registration_reader", "sv_withdrawal_guard_owner"):
                     if not conn.execute("SELECT 1 FROM pg_roles WHERE rolname=%s", (role_name,)).fetchone():
                         conn.execute(sql.SQL("CREATE ROLE {} NOLOGIN NOINHERIT").format(sql.Identifier(role_name)))
-                conn.execute("CREATE DATABASE restore_rebind_0088 TEMPLATE template0")
+                conn.execute("CREATE DATABASE restore_rebind_0088 TEMPLATE template0 CONNECTION LIMIT 0")
             restore_pg_env = dict(
                 os.environ,
                 PGHOST="127.0.0.1",
