@@ -181,9 +181,9 @@ def verify(request,root):
         if (receipt["containerId"] != cid or receipt["reason"] != "cancelled"
                 or receipt["exitCode"] not in (137,143) or "output" in receipt):
             raise ValueError("active restart did not produce the expected cancelled physical receipt")
-    elif (receipt["containerId"], receipt["exitCode"], outcome["stdout"], outcome["stderr"]) != (
-            cid, 0, "renewal-continuity-complete\n", ""):
-        raise ValueError("CPU result lost, interrupted or changed during ordinary rotation")
+    else:
+        from fleet_cpu_events import check_continuity
+        check_continuity(outcome, cid)
     # A restart can close the first TLS connection before its reply arrives.
     # The queue allows only observation once the start reservation was consumed.
     until = time.monotonic() + 55
