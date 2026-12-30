@@ -303,6 +303,7 @@ jobs:
                           status, mime, body = 500, 'text/plain', b'health credential leak'
                       self.send_response(status)
                       self.send_header("Content-Type", mime)
+                      self.send_header("Content-Length", str(len(body)))
                       self.end_headers()
                       self.wfile.write(body)
                   elif self.path == "/v1/session":
@@ -344,6 +345,7 @@ jobs:
           ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
           ctx.load_cert_chain("/tmp/portal-ci/upstream-certs/cp.crt", "/tmp/portal-ci/upstream-certs/cp.key")
           httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
+          print("Serving synthetic TLS upstream", httpd.server_address, flush=True)
           httpd.serve_forever()
           EOF
 
@@ -356,13 +358,14 @@ jobs:
               echo "::error::Mock HTTPS server exited on $bridge_gateway:443 before readiness"
               exit 1
             fi
-            if curl --fail --silent --noproxy '*' --max-time 1 \
+            if curl --fail --silent --show-error --noproxy '*' --max-time 1 \
                 --cacert /tmp/portal-ci/certs/ca-bundle.crt --resolve "cp.sv.lan:443:$bridge_gateway" \
-                https://cp.sv.lan/healthz > /tmp/portal-ci/direct-health.json &&
+                https://cp.sv.lan/healthz > /tmp/portal-ci/direct-health.json 2> /tmp/portal-ci/direct-health.err &&
                 jq -e '.status == "ok" and .version == "isolated-cp"' /tmp/portal-ci/direct-health.json > /dev/null; then
               break
             fi
             if (( SECONDS >= deadline )); then
+              cat /tmp/portal-ci/direct-health.err >&2
               echo "::error::Timed out waiting for the direct TLS mock at $bridge_gateway:443"
               exit 1
             fi
