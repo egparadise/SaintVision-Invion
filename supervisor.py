@@ -1,5 +1,5 @@
-﻿"""Linux restore supervisor. Registry metadata contains no credentials."""
-import argparse, fcntl, json, os, re, subprocess as sp, sys, uuid
+"""Linux restore supervisor. Registry metadata contains no credentials."""
+import argparse, fcntl, os, re, subprocess as sp, sys, uuid
 from pathlib import Path
 
 ROOT=Path("/run/offline-restore-jobs")

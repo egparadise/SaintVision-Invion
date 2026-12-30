@@ -1,6 +1,5 @@
-﻿"""Disposable hosted-runner fixture; only synthetic TLS, data, containers and keys."""
-from pathlib import Path
-import http.server,json,ssl,subprocess as sp,sys,threading,urllib.parse,time
+"""Disposable hosted-runner fixture; only synthetic TLS, data, containers and keys."""
+import http.server,json,ssl,threading
 if __name__=="__main__":
     issuer="https://issuer.example.invalid/realms/demo"
     class Handler(http.server.BaseHTTPRequestHandler):

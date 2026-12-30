@@ -1,5 +1,5 @@
 """Run only on a disposable GitHub-hosted Linux runner."""
-import datetime as dt,json,os,shlex,shutil,signal,subprocess as sp,sys,tempfile,time
+import datetime as dt,json,os,shlex,signal,subprocess as sp,tempfile,time
 from pathlib import Path
 assert os.environ.get("GITHUB_ACTIONS")=="true" and os.geteuid()==0
 pkg=Path(__file__).resolve().parent
@@ -29,13 +29,15 @@ def main():
     (pkg/"site.json").write_text(json.dumps(site))
     secret=r/"synthetic-key";pub=r/"public";secret.mkdir(mode=0o700);pub.mkdir(mode=0o700)
     g=["gpg","--homedir",str(secret),"--batch","--pinentry-mode","loopback","--passphrase",""]
-    command(*g,"--quick-gen-key","fixture-user","rsa2048","cert","1d")
+    command(*g,"--quick-gen-key","fixture-user","rsa2048","cert","3d")
     def fprs():return [l.split(":")[9] for l in command(*g,"--with-colons","--list-keys").splitlines() if l.startswith("fpr:")]
-    primary=fprs()[0];command(*g,"--quick-add-key",primary,"rsa2048","encrypt","1d")
+    primary=fprs()[0];command(*g,"--quick-add-key",primary,"rsa2048","encrypt","3d")
     fpr=fprs()[-1];data=sp.check_output([*g,"--export",primary])
     sp.run(["gpg","--homedir",str(pub),"--batch","--import"],input=data,check=True)
     sp.run(["gpg","--homedir",str(pub),"--import-ownertrust"],input=(primary+":6:\n").encode(),check=True)
     t=dt.datetime.now(dt.timezone.utc)
+    trace=r/"diagnostic";trace.mkdir()
+    (trace/"sitecustomize.py").write_text("import sys\ndef trace(f,e,a):\n if e=='exception' and f.f_code.co_filename.endswith(('backup.py','watch.py')): print(f.f_code.co_name,f.f_lineno,a[0].__name__,file=sys.stderr)\n return trace\nsys.settrace(trace)\n")
     for case in ("normal","killed","fired"):
         out=r/case;out.mkdir(mode=0o700)
         conf=json.loads((pkg/"approval.json").read_text())
@@ -46,7 +48,7 @@ def main():
         (shim/"gpg").write_text("#!/bin/bash\n"+("if [[ \" $* \" == *' --encrypt '* ]]; then touch "+str(out/"copy-entered")+"; sleep 35; fi\n" if case!="normal" else "")+'exec /usr/bin/gpg "$@"\n')
         (shim/"gpg").chmod(0o700)
         entry=r/("entry-"+case);entry.write_text("#!/bin/bash\necho $$ > "+str(out/"pid")+"\nexec unshare --mount --propagation private python3 -B "+sh(pkg/"backup.py",cfg)+"\n");entry.chmod(0o700)
-        cmd="export PATH="+str(shim)+":$PATH; "+sh(entry)+" >"+str(out/"log")+" 2>&1; echo $? >"+str(out/"rc")
+        cmd="export PYTHONPATH="+str(trace)+"; export PATH="+str(shim)+":$PATH; "+sh(entry)+" >"+str(out/"log")+" 2>&1; echo $? >"+str(out/"rc")
         command("tmux","new-session","-d","-s","fixture-"+case,cmd)
         try:
             if case=="normal":
