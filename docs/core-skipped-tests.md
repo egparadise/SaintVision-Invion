@@ -1,14 +1,14 @@
-# Core에서 건너뛴 시험 96건
+# Core에서 건너뛴 시험 97건
 
 실행 52833885783(커밋 `710fb5c0`, 통과 11283건, 실패 0건)의 네 묶음이 건너뛴 시험을 이유별로 나눈
-것에, 그 뒤 추가된 운영자 화면 시험 1건을 더했습니다. 건너뛴 시험은 통과가 아닙니다. 같은 이름의 시험이 다른 필수 작업에서 통과해야만 확인한 것으로
+것에, 그 뒤 추가된 운영자 화면 시험 1건과 작업공간 화면 시험 1건을 더했습니다. 건너뛴 시험은 통과가 아닙니다. 같은 이름의 시험이 다른 필수 작업에서 통과해야만 확인한 것으로
 봅니다. `tools/collect_release_verdict.py`가 최종 SHA마다 이름으로 대조하고, 어디서도 통과하지 않은
 시험이 하나라도 있으면 첫 줄을 실패로 판정합니다.
 
-앞서 76건으로 적었던 목록에서 23건이 늘고 3건이 줄었습니다. 늘어난 것은 모두 화면 시험이며
+앞서 76건으로 적었던 목록에서 24건이 늘고 3건이 줄었습니다. 늘어난 것은 모두 화면 시험이며
 `product-browser.yml`의 필수 작업에서 돕니다. 줄어든 3건은 아래 "없앤 것"에 적었습니다.
 
-## 다른 필수 작업에서 도는 것 92건
+## 다른 필수 작업에서 도는 것 93건
 
 | 건수 | 시험 파일 | 건너뛴 이유 | 도는 작업 | 통과를 확인한 실행 |
 |---:|---|---|---|---|
@@ -22,7 +22,7 @@
 | 3 | `test_long_run_browser.py` | 브라우저 전용 | `product-browser.yml`의 long-run-browser | 이름으로, 889a4187 |
 | 7 | `test_ui_gaps_browser.py` | 브라우저 전용 | `product-browser.yml`의 production-bundle-browser | 이름으로, 889a4187 |
 | 7 | `test_start_browser.py` | 브라우저 전용 | `product-browser.yml`의 start-button-browser | 이름으로, 889a4187 |
-| 1 | `test_live_workspace_browser.py` | 브라우저 전용 | `product-browser.yml`의 workspace-resume-browser | 이름으로, 889a4187 |
+| 2 | `test_live_workspace_browser.py` | 브라우저 전용 | `product-browser.yml`의 workspace-resume-browser | 1건은 이름으로, 889a4187. 두 번째(성공한 실행의 편집과 배포)는 그 뒤에 추가돼 아직 없음 |
 | 4 | `test_user_files_browser.py` | 브라우저와 버려도 되는 저장소 필요 | `product-browser.yml`의 user-files-browser | 3건은 이름으로, 889a4187. 네 번째는 그 뒤에 추가돼 아직 없음 |
 | 3 | `test_mlflow_live_conformance.py` | MLflow 서버 필요 | `backend.yml`의 mlflow-live | 아직 없음 |
 | 1 | `test_placement_lock_wait_diagnostic.py` | 진단 도구로만 실행 | `s05-legacy-staircase.yml`의 lock-wait-diagnostic | 아직 없음 |

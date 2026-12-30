@@ -1013,6 +1013,8 @@ export const RunDetail: React.FC<RunDetailProps> = ({
               <div style={{ color: 'var(--color-text-secondary)', lineHeight: 1.4 }}>
                 {selectedReceipt.verified
                   ? '컨테이너 프로세스가 정상 종료(exit 0)되었고, 검증기가 생성된 아티팩트의 스키마 및 체크섬을 승인하였습니다.'
+                  : selectedReceipt.exitCode !== 0
+                  ? `종료 코드 ${selectedReceipt.exitCode}: 프로세스가 정상으로 끝나지 않았거나 시작되지 않았습니다. 이 영수증은 멈췄다는 사실만 확인하며, 결과 합격의 증거가 아닙니다.`
                   : 'ADR-028/ADR-041 핵심 규칙: exitCode 0은 컨테이너가 물리적으로 정상 중단되었다는 영수증일 뿐이며, 비즈니스 결과 합격의 증거가 될 수 없습니다.'}
               </div>
             </div>

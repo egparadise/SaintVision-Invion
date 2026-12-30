@@ -4,6 +4,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AdminSecurityConsole } from '@/features/admin/AdminSecurityConsole';
 import { ClusterOverview } from '@/features/dashboard/ClusterOverview';
 import { GitReview } from '@/features/editor/GitReview';
 import { ModelLineageView } from '@/features/mlops/ModelLineageView';
@@ -15,6 +16,7 @@ import { DeveloperStudio } from '@/features/studio/DeveloperStudio';
 import * as client from '@/shared/api/client';
 import { observedNode, shownNodeStatus } from '@/shared/api/nodeObservation';
 import { setSessionOwner } from '@/shared/api/sessionOwner';
+import { classifyTerminalProblem } from '@/shared/api/terminalTicket';
 
 let host: HTMLDivElement;
 let root: Root;
@@ -103,14 +105,27 @@ describe('registering a model version with the Run that made it', () => {
     await open();
     expect([...(at('select-register-run') as HTMLSelectElement).options].map((o) => o.value)).toEqual(['', 'run_ok']);
     expect(at('register-run-note')!.textContent).toContain('저장 모델 확정과 배포를 할 수 없습니다');
+    expect(at('register-run-note')!.textContent).toContain('나중에 실행을 연결할 수도 없습니다');
+    const button = at('btn-register-version') as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    await act(async () => { button.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
+    expect(sent).toEqual([]);
+    await click('register-without-run');
+    expect(button.disabled).toBe(false);
+    // The confirmation belongs to one file of one model.
+    await set('input-register-sha256', 'b'.repeat(64));
+    expect(button.disabled).toBe(true);
+    await set('input-register-sha256', 'a'.repeat(64));
     await click('btn-register-version');
     expect(sent[0]!.body).toEqual({ version: '1.0.0', contentSha256: 'a'.repeat(64), byteSize: 0 });
   });
 
   it('sends the chosen Run and data version, with a new key for every change and the same key for a retry', async () => {
     await open();
+    await click('register-without-run');
     await click('btn-register-version');
     await set('select-register-run', 'run_ok');
+    expect(at('register-without-run')).toBeNull();
     expect(at('register-run-note')!.textContent).not.toContain('할 수 없습니다');
     await click('btn-register-version');
     await click('btn-register-version');
@@ -128,8 +143,22 @@ describe('registering a model version with the Run that made it', () => {
     await set('select-register-run', 'run_ok');
     await set('input-project-id', 'prj_2');
     expect((at('select-register-run') as HTMLSelectElement).value).toBe('');
+    expect((at('btn-register-version') as HTMLButtonElement).disabled).toBe(true);
+    await click('register-without-run');
     await click('btn-register-version');
     expect(sent[0]!.body.producedByRunId).toBeUndefined();
+  });
+  it.each([
+    ['This model already has a version with that content digest.', '같은 파일이 이 모델에 이미 등록되어 있습니다'],
+    ['This model already has a version with that name.', '같은 이름의 버전이 이미 있습니다'],
+  ])('says which duplicate the server refused: %s', async (detail, text) => {
+    vi.mocked(client.apiClient).mockRejectedValue(new client.ApiError({ type: 'about:blank', title: 'Conflict', status: 409,
+      code: 'GRAPH-0002', category: 'GRAPH', detail, retryable: false, traceId: '0'.repeat(32), causeRef: null, evidenceId: null } as any));
+    await open();
+    await set('select-register-run', 'run_ok');
+    await click('btn-register-version');
+    expect(at('register-conflict-help')!.textContent).toContain(text);
+    expect(at('problem-detail')!.textContent).toContain(detail);
   });
 });
 
@@ -203,4 +232,80 @@ it('keeps the Git proposal number of one account from the next', async () => {
   await show(<GitReview projectId="prj_1" />);
   expect((host.querySelector('input') as HTMLInputElement).value).toBe('');
   expect(read).not.toHaveBeenCalled();
+});
+
+describe('the administrator console tells only what was read recently', () => {
+  const heard = '2026-12-31T00:00:00Z';
+  const node = (seconds: number, status = 'online') => observedNode(
+    { nodeId: 'nod_1', status, lastHeartbeatAt: heard, heartbeatAuthenticated: true }, new Date(Date.parse(heard) + seconds * 1000).toISOString());
+  let gate: () => Promise<any>;
+  const view = (killSwitchActive: boolean, version: number) => ({ nodeId: null, version, killSwitchActive,
+    nodeStatus: null, activeLeases: 0, pendingDeliveries: 0, unsettledRuns: 0, settled: true });
+  beforeEach(() => {
+    vi.useFakeTimers();
+    gate = async () => view(false, 3);
+    vi.spyOn(client, 'apiClient').mockImplementation(async (path: string) =>
+      path === '/v1/operations/kill-switch' ? gate() : { items: [] } as any);
+  });
+  afterEach(() => { vi.useRealTimers(); });
+  const user = { id: 'usr_1', name: 'U', role: 'admin', tenantId: 'ten_1' };
+  const console_ = (n: any, current = true) => show(<AdminSecurityConsole nodes={[n]} nodesCurrent={current} currentUser={user} />);
+  const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const gateText = () => at('backend-kill-switch-status')!.textContent!;
+
+  it('calls only a connected Node available in the drain tab', async () => {
+    await console_(node(5));
+    await act(async () => { [...host.querySelectorAll('button')].find((b) => b.textContent!.includes('노드 Drain 통제'))!.click(); });
+    const state = () => at('node-control-state-nod_1')!.textContent;
+    expect(state()).toBe('사용 가능');
+    await console_(node(40));
+    expect(state()).toBe('오프라인');
+    await console_(node(40, 'active'));
+    expect(state()).toBe('오프라인');
+    await console_(node(5), false);
+    expect(state()).toBe('상태 미확인');
+  });
+
+  it('reads the emergency stop again and shows when it was read', async () => {
+    await console_(node(5));
+    expect(gateText()).toContain('INACTIVE (v3)');
+    expect(gateText()).toMatch(/읽은 시각: .*\d/);
+    gate = async () => view(true, 4);
+    await pass(10_000);
+    expect(gateText()).toContain('🚨 ACTIVE (v4)');
+  });
+
+  it('says unknown, not off, after a failed or a missing answer', async () => {
+    await console_(node(5));
+    gate = async () => { throw new Error('offline'); };
+    await pass(10_000);
+    expect(gateText()).toContain('알 수 없음 · 조회 실패');
+    expect(gateText()).not.toContain('INACTIVE');
+    gate = async () => view(false, 3);
+    await pass(10_000);
+    expect(gateText()).toContain('INACTIVE (v3)');
+    gate = () => new Promise(() => {});
+    await pass(40_000);
+    expect(gateText()).toContain('알 수 없음 · 최근 상태를 읽지 못함');
+    expect(gateText()).not.toContain('INACTIVE');
+  });
+
+  it('keeps a newer answer when an older one arrives late', async () => {
+    let late!: (value: any) => void;
+    gate = () => new Promise((resolve) => { late = resolve; });
+    await console_(node(5));
+    gate = async () => view(true, 4);
+    await pass(10_000);
+    await act(async () => { late(view(false, 3)); });
+    expect(gateText()).toContain('🚨 ACTIVE (v4)');
+  });
+});
+
+it('names the terminal refusal by the reason the server gave', () => {
+  const refused = (detail: string) => classifyTerminalProblem(new client.ApiError({ type: 'about:blank', title: 'Forbidden', status: 403,
+    code: 'AUTH-0070', category: 'AUTH', detail, retryable: false, traceId: '0'.repeat(32), causeRef: null, evidenceId: null } as any)).message;
+  expect(refused('Command has no explicit terminal capability')).toContain('터미널 없이 시작됐습니다');
+  expect(refused('Terminal execution deadline reached')).toContain('허용된 시간이 끝났습니다');
+  expect(refused('Current terminal requester required')).toContain('요청한 사람만');
+  expect(refused('Something new')).toBe('[AUTH-0070 터미널 열기 거부]: Something new');
 });

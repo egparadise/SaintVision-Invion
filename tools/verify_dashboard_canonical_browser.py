@@ -108,7 +108,8 @@ def main():
                     expect(page.get_by_test_id('shared-total-cpu')).to_contain_text('제공 1500m')
                     expect(page.get_by_test_id('shared-total-memory')).to_contain_text('제공 192 MiB')
                     for node in ids:
-                        expect(page.get_by_test_id(f'node-status-badge-{node}')).to_contain_text('ONLINE')
+                        # The recorded page has no server clock, so nobody can tell whether the Node is connected now.
+                        expect(page.get_by_test_id(f'node-status-badge-{node}')).to_contain_text('UNKNOWN')
                         expect(page.get_by_test_id(f'node-cpu-{node}')).to_contain_text('제공 500m')
                         expect(page.get_by_test_id(f'node-memory-{node}')).to_contain_text('제공 64 MiB')
                     gateway = page.get_by_title('Control Plane Gateway 실시간 RTT 지연시간')

@@ -62,6 +62,19 @@ function sanitizeMessage(raw: string): string {
   return raw.replace(REDACT_64_HEX, '[redacted-credential]');
 }
 
+/** AUTH-0070 covers many different refusals; only the server's own reason tells them apart. */
+const TERMINAL_REFUSALS: Record<string, string> = {
+  'Current terminal requester required': '이 명령의 실행을 요청한 사람만 터미널을 열 수 있습니다.',
+  'Original terminal execution must still be running': '이 실행은 지금 실행 중이 아닙니다. 실행 중인 다른 실행을 고르거나 새로 실행하세요.',
+  'Terminal attempt has been superseded': '이 명령은 지난 실행 시도의 것입니다. 실행을 다시 골라 지금 시도의 명령을 쓰세요.',
+  'Terminal Node is unavailable': '이 실행의 기기를 지금 쓸 수 없습니다. 기기 상태를 확인하세요.',
+  'Renewable execution is not running': '기기에서 이 실행이 이미 끝났거나 실행 상태를 유지하지 못하고 있습니다.',
+  'Terminal execution deadline reached': '이 실행에 허용된 시간이 끝났습니다. 새로 실행해야 합니다.',
+  'Command has no explicit terminal capability': '이 실행은 터미널 없이 시작됐습니다. 터미널을 켜고 새로 실행해야 합니다.',
+  'Exact configured browser Origin required': '이 주소로 연 화면에서는 터미널을 쓸 수 없습니다. 운영자가 안내한 주소로 접속하세요.',
+  'Terminal identity expired': '로그인 시간이 끝났습니다. 다시 로그인하세요.',
+};
+
 function extractProblem(err: unknown): ProblemDetails | null {
   if (err instanceof ApiError && err.problem) return err.problem;
   if (isProblemDetails(err)) return err;
@@ -89,11 +102,12 @@ export function classifyTerminalProblem(err: unknown): ClassifiedTerminalProblem
       };
     }
     if (code === 'AUTH-0070') {
+      const help = Object.hasOwn(TERMINAL_REFUSALS, detail) ? TERMINAL_REFUSALS[detail] : null;
       return {
         code,
         status,
         category: 'auth_expired',
-        message: `[AUTH-0070 권한 없음 / 실행 만료]: ${detail}`,
+        message: help ? `[AUTH-0070]: ${help} (${detail})` : `[AUTH-0070 터미널 열기 거부]: ${detail}`,
         retryable: false,
       };
     }
