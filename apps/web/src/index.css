@@ -143,6 +143,38 @@ button {
   background: none;
 }
 
+.sv-select-clipped {
+  appearance: none;
+  -webkit-appearance: none;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background-color: var(--color-bg-surface);
+  color: var(--color-text-primary);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  padding: 4px 26px 4px 8px;
+  padding-inline-end: 26px;
+  font-family: inherit;
+  line-height: 1.35;
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%),
+    linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position: calc(100% - 13px) 50%, calc(100% - 8px) 50%;
+  background-size: 5px 5px, 5px 5px;
+  background-repeat: no-repeat;
+}
+
+@media (forced-colors: active) {
+  .sv-select-clipped {
+    appearance: auto;
+    -webkit-appearance: menulist;
+    background-image: none;
+    padding-inline-end: 8px;
+  }
+}
+
 a {
   color: var(--color-brand-primary);
   text-decoration: none;

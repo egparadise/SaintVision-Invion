@@ -1564,27 +1564,45 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
             <h3 style={{ fontSize: '0.875rem', fontWeight: 600, margin: '0 0 12px 0' }}>
               ➕ 새 스토리지 폴더 기여 등록 (POST /v1/storage/contributions)
             </h3>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 200px), 1fr))', gap: '10px' }}>
-              <div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 200px), 1fr))', gap: '10px', minWidth: 0 }}>
+              <div style={{ minWidth: 0 }}>
                 <label style={{ fontSize: '0.6875rem', color: 'var(--color-text-muted)' }}>대상 물리 노드</label>
-                <select
-                  value={newContribNode}
-                  data-testid="storage-node-select"
-                  onChange={(e) => {
-                    contribIdempotencyKeyRef.current = null;
-                    setNewContribNode(e.target.value);
-                  }}
-                  style={{ width: '100%', padding: '6px', borderRadius: '4px', backgroundColor: 'var(--color-bg-surface)', border: '1px solid var(--color-border-subtle)', color: 'var(--color-text-primary)', fontSize: '0.75rem' }}
-                >
-                  {nodes.map((n) => (
-                    <option key={n.id} value={n.id}>
-                      {n.hostname} ({n.id})
-                    </option>
-                  ))}
-                </select>
+                {(() => {
+                  const sel = nodes.find((n) => n.id === newContribNode);
+                  const selectedLabel = sel ? `${sel.hostname} (${sel.id})` : '';
+                  return (
+                    <>
+                      <select
+                        className="sv-select-clipped"
+                        value={newContribNode}
+                        data-testid="storage-node-select"
+                        title={selectedLabel || undefined}
+                        onChange={(e) => {
+                          contribIdempotencyKeyRef.current = null;
+                          setNewContribNode(e.target.value);
+                        }}
+                        style={{ width: '100%', minWidth: 0, maxWidth: '100%', padding: '6px 26px 6px 8px', borderRadius: '4px', backgroundColor: 'var(--color-bg-surface)', border: '1px solid var(--color-border-subtle)', color: 'var(--color-text-primary)', fontSize: '0.75rem', boxSizing: 'border-box' }}
+                      >
+                        {nodes.map((n) => (
+                          <option key={n.id} value={n.id}>
+                            {n.hostname} ({n.id})
+                          </option>
+                        ))}
+                      </select>
+                      {selectedLabel && (
+                        <div
+                          data-testid="storage-node-selected-label"
+                          style={{ marginTop: '4px', fontSize: '0.6875rem', color: 'var(--color-text-secondary)', overflowWrap: 'anywhere', wordBreak: 'break-word', maxWidth: '100%' }}
+                        >
+                          {selectedLabel}
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
               </div>
 
-              <div>
+              <div style={{ minWidth: 0 }}>
                 <label style={{ fontSize: '0.6875rem', color: 'var(--color-text-muted)' }}>기여 경로 (Declared Path)</label>
                 <input
                   type="text"
@@ -1598,15 +1616,16 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
                 />
               </div>
 
-              <div>
+              <div style={{ minWidth: 0 }}>
                 <label style={{ fontSize: '0.6875rem', color: 'var(--color-text-muted)' }}>접근 모드</label>
                 <select
+                  className="sv-select-clipped"
                   value={newContribMode}
                   onChange={(e) => {
                     contribIdempotencyKeyRef.current = null;
                     setNewContribMode(e.target.value as any);
                   }}
-                  style={{ width: '100%', padding: '6px', borderRadius: '4px', backgroundColor: 'var(--color-bg-surface)', border: '1px solid var(--color-border-subtle)', color: 'var(--color-text-primary)', fontSize: '0.75rem' }}
+                  style={{ width: '100%', minWidth: 0, maxWidth: '100%', padding: '6px 26px 6px 8px', borderRadius: '4px', backgroundColor: 'var(--color-bg-surface)', border: '1px solid var(--color-border-subtle)', color: 'var(--color-text-primary)', fontSize: '0.75rem', boxSizing: 'border-box' }}
                 >
                   <option value="read_write">읽기/쓰기 (Read/Write)</option>
                   <option value="read_only">읽기 전용 (Read Only)</option>
@@ -2007,7 +2026,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
           id="tabpanel-pools"
           aria-labelledby="tab-pools"
           tabIndex={0}
-          style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}
+          style={{ display: 'flex', flexDirection: 'column', gap: '20px', minWidth: 0, maxWidth: '100%' }}
         >
           {/* Manual Refresh & Snapshot Notice */}
           <div
@@ -2039,9 +2058,9 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
           </div>
 
           {/* Pool Capacity Card */}
-          <div style={{ padding: '16px', backgroundColor: 'var(--color-bg-surface)', borderRadius: '8px', border: '1px solid var(--color-border-subtle)' }}>
-            <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '10px' }}>
-              <h3 style={{ fontSize: '0.875rem', fontWeight: 600, margin: 0 }}>
+          <div style={{ padding: '16px', backgroundColor: 'var(--color-bg-surface)', borderRadius: '8px', border: '1px solid var(--color-border-subtle)', minWidth: 0, maxWidth: '100%' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '10px', minWidth: 0 }}>
+              <h3 style={{ fontSize: '0.875rem', fontWeight: 600, margin: 0, overflowWrap: 'anywhere' }}>
                 🏊 풀 집계 용량 (GET /v1/pools/{selectedPoolId}/capacity)
               </h3>
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>
@@ -2183,36 +2202,56 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
           )}
 
           {/* Pool Member Management */}
-          <div style={{ padding: '16px', backgroundColor: 'var(--color-bg-surface)', borderRadius: '8px', border: '1px solid var(--color-border-subtle)' }}>
-            <h3 style={{ fontSize: '0.875rem', fontWeight: 600, margin: '0 0 10px 0' }}>
+          <div style={{ padding: '16px', backgroundColor: 'var(--color-bg-surface)', borderRadius: '8px', border: '1px solid var(--color-border-subtle)', minWidth: 0, maxWidth: '100%' }}>
+            <h3 style={{ fontSize: '0.875rem', fontWeight: 600, margin: '0 0 10px 0', overflowWrap: 'anywhere' }}>
               👥 풀 멤버 노드 관리 (PUT/DELETE /v1/pools/{selectedPoolId}/members/{'{node_id}'})
             </h3>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center', marginBottom: '12px' }}>
-              <select
-                value={memberNodeToAdd}
-                data-testid="pool-member-select"
-                onChange={(e) => setMemberNodeToAdd(e.target.value)}
-                style={{ padding: '6px', borderRadius: '4px', backgroundColor: 'var(--color-bg-surface)', border: '1px solid var(--color-border-subtle)', color: 'var(--color-text-primary)', fontSize: '0.75rem', maxWidth: '100%' }}
-              >
-                {nodes.map((n) => (
-                  <option
-                    key={n.id}
-                    value={n.id}
-                    disabled={n.observationOnly || n.schedulable === false}
-                  >
-                    {n.hostname} ({n.id}){n.observationOnly ? ' [관측 전용 - 편입 불가]' : ''}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                data-testid="add-pool-member-btn"
-                onClick={handleAddMember}
-                style={{ padding: '6px 12px', fontSize: '0.75rem', backgroundColor: 'var(--color-brand-primary-bg)', color: 'var(--color-brand-primary-fg)', border: '1px solid transparent', borderRadius: '6px', cursor: 'pointer' }}
-              >
-                멤버 추가
-              </button>
-            </div>
+            {(() => {
+              const selectedMemberNode = nodes.find((n) => n.id === memberNodeToAdd);
+              const selectedMemberLabel = selectedMemberNode
+                ? `${selectedMemberNode.hostname} (${selectedMemberNode.id})${selectedMemberNode.observationOnly ? ' [관측 전용 - 편입 불가]' : ''}`
+                : '';
+              return (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '12px', minWidth: 0, maxWidth: '100%' }}>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center', minWidth: 0, maxWidth: '100%' }}>
+                    <select
+                      className="sv-select-clipped"
+                      value={memberNodeToAdd}
+                      data-testid="pool-member-select"
+                      title={selectedMemberLabel || undefined}
+                      onChange={(e) => setMemberNodeToAdd(e.target.value)}
+                      style={{ flex: '1 1 200px', minWidth: 0, maxWidth: '100%', padding: '6px 26px 6px 8px', borderRadius: '4px', backgroundColor: 'var(--color-bg-surface)', border: '1px solid var(--color-border-subtle)', color: 'var(--color-text-primary)', fontSize: '0.75rem', boxSizing: 'border-box' }}
+                    >
+                      {nodes.map((n) => (
+                        <option
+                          key={n.id}
+                          value={n.id}
+                          disabled={n.observationOnly || n.schedulable === false}
+                        >
+                          {n.hostname} ({n.id}){n.observationOnly ? ' [관측 전용 - 편입 불가]' : ''}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      data-testid="add-pool-member-btn"
+                      onClick={handleAddMember}
+                      style={{ padding: '6px 12px', fontSize: '0.75rem', backgroundColor: 'var(--color-brand-primary-bg)', color: 'var(--color-brand-primary-fg)', border: '1px solid transparent', borderRadius: '6px', cursor: 'pointer', flexShrink: 0 }}
+                    >
+                      멤버 추가
+                    </button>
+                  </div>
+                  {selectedMemberLabel && (
+                    <span
+                      data-testid="pool-member-selected-label"
+                      style={{ fontSize: '0.75rem', color: 'var(--color-text-secondary)', overflowWrap: 'anywhere', wordBreak: 'break-word', maxWidth: '100%' }}
+                    >
+                      선택 노드: {selectedMemberLabel}
+                    </span>
+                  )}
+                </div>
+              );
+            })()}
 
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
               {poolMembers.map((mId) => (
@@ -2234,7 +2273,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))', gap: '14px' }}>
             {/* Preview Box */}
             <div style={{ padding: '16px', backgroundColor: 'var(--color-bg-surface)', borderRadius: '8px', border: '1px solid var(--color-border-subtle)', minWidth: 0 }}>
-              <h3 style={{ fontSize: '0.875rem', fontWeight: 600, margin: '0 0 10px 0' }}>
+              <h3 style={{ fontSize: '0.875rem', fontWeight: 600, margin: '0 0 10px 0', overflowWrap: 'anywhere' }}>
                 🔍 배치 미리보기 (GET /v1/pools/{selectedPoolId}/placement-preview)
               </h3>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 96px), 1fr))', gap: '6px', fontSize: '0.75rem' }}>
@@ -2297,7 +2336,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
 
             {/* Plan Box */}
             <div style={{ padding: '16px', backgroundColor: 'var(--color-bg-surface)', borderRadius: '8px', border: '1px solid var(--color-border-subtle)', minWidth: 0 }}>
-              <h3 style={{ fontSize: '0.875rem', fontWeight: 600, margin: '0 0 10px 0' }}>
+              <h3 style={{ fontSize: '0.875rem', fontWeight: 600, margin: '0 0 10px 0', overflowWrap: 'anywhere' }}>
                 🗺️ 분산 배치 계획 수립 (POST /v1/pools/{selectedPoolId}/plans)
               </h3>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 96px), 1fr))', gap: '6px', fontSize: '0.75rem' }}>
@@ -2395,14 +2434,16 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
           style={{ display: 'flex', flexDirection: 'column', gap: '20px', minWidth: 0 }}
         >
           {/* Node Selector & Actions */}
-          <div style={{ padding: '16px', backgroundColor: 'var(--color-bg-surface)', borderRadius: '8px', border: '1px solid var(--color-border-subtle)', display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '10px' }}>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center', minWidth: 0 }}>
-              <label style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>검사 노드:</label>
+          <div style={{ padding: '16px', backgroundColor: 'var(--color-bg-surface)', borderRadius: '8px', border: '1px solid var(--color-border-subtle)', display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '10px', minWidth: 0, maxWidth: '100%' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center', minWidth: 0, maxWidth: '100%' }}>
+              <label style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', flexShrink: 0 }}>검사 노드:</label>
               <select
+                className="sv-select-clipped"
                 value={activeNodeId || ''}
                 data-testid="node-selector"
+                title={selectedNode ? `${selectedNode.hostname} (${selectedNode.id})` : undefined}
                 onChange={(e) => setSelectedNodeId(e.target.value)}
-                style={{ padding: '6px', borderRadius: '4px', backgroundColor: 'var(--color-bg-surface)', border: '1px solid var(--color-border-subtle)', color: 'var(--color-text-primary)', fontSize: '0.75rem', maxWidth: '100%' }}
+                style={{ flex: '1 1 200px', padding: '6px 26px 6px 8px', borderRadius: '4px', backgroundColor: 'var(--color-bg-surface)', border: '1px solid var(--color-border-subtle)', color: 'var(--color-text-primary)', fontSize: '0.75rem', minWidth: 0, maxWidth: '100%', boxSizing: 'border-box' }}
               >
                 {nodes.map((n) => (
                   <option key={n.id} value={n.id}>
@@ -2414,27 +2455,42 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
                 const expired = isCertificateExpired(selectedNode.certificateNotAfter);
                 const formatted = formatKstDateTime(selectedNode.certificateNotAfter);
                 return (
-                  <span
-                    data-testid="selected-node-cert-expiry"
-                    style={{
-                      fontSize: '0.75rem',
-                      color: expired ? 'var(--color-status-offline)' : 'var(--color-text-muted)',
-                      fontWeight: expired ? 600 : 'normal',
-                    }}
-                  >
-                    인증서 만료 (KST): {formatted}
-                    {expired && ' (만료됨)'}
-                  </span>
+                  <>
+                    <span
+                      data-testid="node-selector-selected-label"
+                      style={{
+                        flexBasis: '100%',
+                        fontSize: '0.75rem',
+                        color: 'var(--color-text-secondary)',
+                        overflowWrap: 'anywhere',
+                        wordBreak: 'break-word',
+                        maxWidth: '100%',
+                      }}
+                    >
+                      {selectedNode.hostname} ({selectedNode.id})
+                    </span>
+                    <span
+                      data-testid="selected-node-cert-expiry"
+                      style={{
+                        fontSize: '0.75rem',
+                        color: expired ? 'var(--color-status-offline)' : 'var(--color-text-muted)',
+                        fontWeight: expired ? 600 : 'normal',
+                      }}
+                    >
+                      인증서 만료 (KST): {formatted}
+                      {expired && ' (만료됨)'}
+                    </span>
+                  </>
                 );
               })()}
             </div>
 
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', maxWidth: '100%' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', minWidth: 0, maxWidth: '100%' }}>
               <button
                 type="button"
                 data-testid="send-heartbeat-btn"
                 onClick={handleSendHeartbeat}
-                style={{ padding: '6px 12px', fontSize: '0.75rem', backgroundColor: 'var(--color-bg-subtle)', color: 'var(--color-status-online)', border: '1px solid var(--color-status-online)', borderRadius: '6px', cursor: 'pointer', fontWeight: 600, maxWidth: '100%', overflowWrap: 'anywhere', textAlign: 'left' }}
+                style={{ padding: '6px 12px', fontSize: '0.75rem', backgroundColor: 'var(--color-bg-subtle)', color: 'var(--color-status-online)', border: '1px solid var(--color-status-online)', borderRadius: '6px', cursor: 'pointer', fontWeight: 600, minWidth: 0, maxWidth: '100%', overflowWrap: 'anywhere', wordBreak: 'break-word', textAlign: 'left' }}
               >
                 💓 하트비트 시퀀스 전송 (POST /v1/nodes/{selectedNodeId}/heartbeats)
               </button>
@@ -2557,8 +2613,8 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
                 minWidth: 0,
               }}
             >
-              <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '10px' }}>
-                <h3 style={{ fontSize: '0.875rem', fontWeight: 600, margin: 0, overflowWrap: 'anywhere' }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '10px', minWidth: 0, maxWidth: '100%' }}>
+                <h3 style={{ fontSize: '0.875rem', fontWeight: 600, margin: 0, minWidth: 0, maxWidth: '100%', overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
                   📈 커널 자원 관측 원장 (GET /v1/projects/{projectId}/nodes/{activeNodeId}/resource-usage)
                 </h3>
                 <button
@@ -2702,8 +2758,8 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
           </div>
 
           {/* Announcement Broadcast Form */}
-          <div style={{ padding: '16px', backgroundColor: 'var(--color-bg-surface)', borderRadius: '8px', border: '1px solid var(--color-border-subtle)' }}>
-            <h3 style={{ fontSize: '0.875rem', fontWeight: 600, margin: '0 0 10px 0' }}>
+          <div style={{ padding: '16px', backgroundColor: 'var(--color-bg-surface)', borderRadius: '8px', border: '1px solid var(--color-border-subtle)', minWidth: 0, maxWidth: '100%' }}>
+            <h3 style={{ fontSize: '0.875rem', fontWeight: 600, margin: '0 0 10px 0', overflowWrap: 'anywhere' }}>
               📡 미등록 머신 안내 방송 전송 (POST /v1/discovery/announcements)
             </h3>
             {(!tenantId || !tenantId.trim()) && (
@@ -2740,7 +2796,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
               <select
                 value={announcementOs}
                 onChange={(e) => setAnnouncementOs(e.target.value as any)}
-                style={{ padding: '6px', borderRadius: '4px', backgroundColor: 'var(--color-bg-surface)', border: '1px solid var(--color-border-subtle)', color: 'var(--color-text-primary)', fontSize: '0.75rem' }}
+                style={{ padding: '6px 26px 6px 8px', borderRadius: '4px', backgroundColor: 'var(--color-bg-surface)', border: '1px solid var(--color-border-subtle)', color: 'var(--color-text-primary)', fontSize: '0.75rem', minWidth: 0, maxWidth: '100%', boxSizing: 'border-box' }}
               >
                 <option value="windows">Windows</option>
                 <option value="linux">Linux</option>

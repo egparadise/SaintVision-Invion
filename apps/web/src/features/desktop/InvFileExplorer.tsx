@@ -1587,15 +1587,21 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
                     🛠️ <strong>[운영자 조치 필요]</strong>: 복제본을 배치할 수 있는 정상 스케줄링 가능 노드가 없습니다. 인프라 운영자에게 추가 노드 투입 또는 오프라인 노드 복구를 요청하십시오.
                   </div>
                 </div>
-              ) : (
+              ) : (() => {
+                const activeTargetId = targetNodeId || survivingNodes[0]?.id || '';
+                const activeTargetNode = survivingNodes.find((n) => n.id === activeTargetId);
+                const activeTargetLabel = activeTargetNode ? `${activeTargetNode.hostname} (${activeTargetNode.id})` : '';
+                return (
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center', minWidth: 0, maxWidth: '100%' }}>
                   <select
+                    className="sv-select-clipped"
                     data-testid="repair-target-node-select"
-                    value={targetNodeId || survivingNodes[0]?.id}
+                    title={activeTargetLabel || undefined}
+                    value={activeTargetId}
                     onChange={(e) => setTargetNodeId(e.target.value)}
                     disabled={repairState.isRepairing}
                     style={{
-                      padding: '6px',
+                      padding: '6px 26px 6px 8px',
                       borderRadius: '4px',
                       backgroundColor: 'var(--color-bg-surface)',
                       border: '1px solid var(--color-border-subtle)',
@@ -1603,6 +1609,7 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
                       fontSize: '0.75rem',
                       maxWidth: '100%',
                       minWidth: 0,
+                      boxSizing: 'border-box',
                     }}
                   >
                     {survivingNodes.map((n) => (
@@ -1629,8 +1636,17 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
                   >
                     {repairState.isRepairing ? '복구 진행 중...' : '원클릭 복제본 복구'}
                   </button>
+                  {activeTargetLabel && (
+                    <div
+                      data-testid="repair-target-node-selected-label"
+                      style={{ flexBasis: '100%', fontSize: '0.75rem', color: 'var(--color-text-secondary)', overflowWrap: 'anywhere', wordBreak: 'break-word', maxWidth: '100%' }}
+                    >
+                      복구 대상 노드: {activeTargetLabel}
+                    </div>
+                  )}
                 </div>
-              )}
+                );
+              })()}
             </div>
           </div>
         )}

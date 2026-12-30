@@ -2065,8 +2065,11 @@ def test_false_fail_is_rejected_when_observations_recompute_pass(allowlist):
     value = envelope(tool.REQUIRED_AXES[1], "MEASURED_FAIL")
     assert axis_result(value, allowlist).verdict is tool.Verdict.INVALID_RUN
 
-def test_historical_vf_receipt_uses_only_its_source_policy(allowlist, monkeypatch):
-    historical_path = tool.HISTORICAL_ALLOWLIST_REPO_PATH
+@pytest.mark.parametrize(("historical_path", "policy_blob"), [
+    (tool.HISTORICAL_ALLOWLIST_REPO_PATH, "f55d49e3d95a3e60252297edc79dc9744ab2bbe9"),
+    (tool.V1_ALLOWLIST_REPO_PATH, tool.V1_ALLOWLIST_BLOB),
+])
+def test_historical_vf_receipt_uses_only_its_source_policy(allowlist, monkeypatch, historical_path, policy_blob):
     previous = json.loads((ROOT / historical_path).read_text(encoding="utf-8"))
     workflow = previous["secVf001"]["workflow"]
     tool.validate_allowlist(previous)
@@ -2081,7 +2084,7 @@ def test_historical_vf_receipt_uses_only_its_source_policy(allowlist, monkeypatc
 
     reader = HistoricalGit()
     assert axis_result(historical, allowlist, reader).verdict is tool.Verdict.INVALID_RUN
-    monkeypatch.setitem(TOOL_BLOBS, historical_path, "f55d49e3d95a3e60252297edc79dc9744ab2bbe9")
+    monkeypatch.setitem(TOOL_BLOBS, historical_path, policy_blob)
     monkeypatch.setitem(TOOL_BLOBS, workflow["path"], workflow["blob"])
     assert axis_result(historical, allowlist, reader).verdict is tool.Verdict.MEASURED_PASS
     assert axis_result(current, allowlist, reader).verdict is tool.Verdict.INVALID_RUN
@@ -2089,3 +2092,13 @@ def test_historical_vf_receipt_uses_only_its_source_policy(allowlist, monkeypatc
     assert axis_result(historical, allowlist, reader).verdict is tool.Verdict.INVALID_RUN
     monkeypatch.setitem(TOOL_BLOBS, workflow["path"], "0" * 40)
     assert axis_result(current, allowlist, reader).verdict is tool.Verdict.INVALID_RUN
+
+def test_unknown_browser_workflow_is_rejected_before_policy_lookup(allowlist):
+    class UnknownWorkflowGit(FakeGit):
+        def blob(self, commit, path):
+            assert (commit, path) == (SOURCE, ".github/workflows/desktop-browser.yml")
+            return "0" * 40
+
+    assert tool._security_observations(
+        security_envelope(allowlist), allowlist, NOW, UnknownWorkflowGit(), SOURCE
+    ) is tool.Verdict.INVALID_RUN
