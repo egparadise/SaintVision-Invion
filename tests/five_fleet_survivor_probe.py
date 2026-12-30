@@ -100,11 +100,12 @@ def run(request, cycle, commits):
             survivor.verify_preserved()
             record(slot+"-finalized-signed-floor")
         other = Scenario(request,"node1",cycle.bundle,cycle.output)
-        wrong_receipt = quarantine(other,request["epoch"],revoked=False)
-        assert wrong_receipt!=receipt
-        docker(*cmd,"--isolated-receipt",wrong_receipt,reject=True)
-        record("other-device-quarantine-receipt-refused")
         with paused(hosts,[*cmd,"--isolated-receipt",receipt],"age") as (child,pid):
+            wrong_receipt = quarantine(other,request["epoch"],revoked=False)
+            assert wrong_receipt!=receipt
+            docker(*cmd,"--isolated-receipt",wrong_receipt,reject=True)
+            docker(*cmd,"--isolated-receipt",receipt,reject=True)
+            record("other-device-quarantine-receipt-refused")
             from inv.node_channels import revoke_channel
             from inv.tooling import NodePrincipal
             peer = Scenario(request,"node1",cycle.bundle,cycle.output)

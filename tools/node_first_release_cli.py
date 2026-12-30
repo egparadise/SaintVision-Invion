@@ -118,6 +118,11 @@ def measure(pilot, conn, args, scope):
             (scope["tenant"], node_id)).fetchone()
         require(row, "missing committed device channel")
         if node_id in active:
+            if configured is not None:
+                require(conn.execute("""SELECT FROM inv.nodes WHERE tenant_id=%s AND node_id=%s
+                    AND recovery_epoch=%s AND status <> 'quarantined' FOR SHARE""",
+                    (scope["tenant"],node_id,scope["epoch"])).fetchone() is not None,
+                    "surviving device is quarantined or absent")
             require(row[:4] == (proposal["targetChannelVersion"], proposal["nextNodeCertificateSHA256"],
                                 True, scope["epoch"]), "channel stage differs")
         else:
