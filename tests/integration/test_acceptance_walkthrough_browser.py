@@ -239,6 +239,7 @@ class WalkthroughRecorder:
     def shot(self, page, filename: str) -> str:
         target = SHOT_DIR / filename
         try:
+            page.evaluate("window.scrollTo(0, 0)")
             page.screenshot(path=str(target), full_page=True)
             return f"screenshots/{filename}"
         except Exception as exc:
@@ -710,6 +711,13 @@ def test_acceptance_doc_05_full_walkthrough(first, monkeypatch, tmp_path):  # no
                         shot2 = rec.shot(app2_page, f"{step_tag}_approver2.png")
                         return shot1, shot2
 
+                    def extract_run_id(resp, data: dict) -> str:
+                        if data.get("runId"):
+                            return data["runId"]
+                        if isinstance(data.get("approval"), dict) and data["approval"].get("runId"):
+                            return data["approval"]["runId"]
+                        return resp.url.split("/runs/", 1)[1].split("/", 1)[0]
+
                     # =========================================================================
                     # STEP 5 + STEP 7 + STEP 8: Run Prepare -> 2-Person Approval -> Enqueue -> Real Node -> Result & Download
                     # =========================================================================
@@ -739,7 +747,7 @@ def test_acceptance_doc_05_full_walkthrough(first, monkeypatch, tmp_path):  # no
                             req_page.get_by_role("button", name="⚡ 실행 준비 요청 (Create + Prepare)").click()
                         assert prep_resp.value.status == 201, prep_resp.value.text()
                         prep_json = prep_resp.value.json()
-                        first_run_id = prep_json["runId"]
+                        first_run_id = extract_run_id(prep_resp.value, prep_json)
                         first_approval_id = prep_json["approval"]["approvalId"]
                         expect(req_page.get_by_test_id("studio-start-approval-status")).to_contain_text("pending")
                         expect(req_page.get_by_test_id("studio-start-enqueue-button")).to_have_count(0)
@@ -855,7 +863,7 @@ def test_acceptance_doc_05_full_walkthrough(first, monkeypatch, tmp_path):  # no
                             req_page.get_by_role("button", name="⚡ 실행 준비 요청 (Create + Prepare)").click()
                         assert tprep.value.status == 201, tprep.value.text()
                         tprep_json = tprep.value.json()
-                        terminal_run_id = tprep_json["runId"]
+                        terminal_run_id = extract_run_id(tprep.value, tprep_json)
                         approve_in_separate_browsers("10_step6_term", tprep_json["approval"]["approvalId"])
 
                         req_page.get_by_role("button", name="승인 상태 다시 확인", exact=True).click()
@@ -1006,7 +1014,7 @@ def test_acceptance_doc_05_full_walkthrough(first, monkeypatch, tmp_path):  # no
                             req_page.get_by_role("button", name="⚡ 실행 준비 요청 (Create + Prepare)").click()
                         assert cprep.value.status == 201, cprep.value.text()
                         cprep_json = cprep.value.json()
-                        cancel_run_id = cprep_json["runId"]
+                        cancel_run_id = extract_run_id(cprep.value, cprep_json)
                         approve_in_separate_browsers("13_step8_cancel", cprep_json["approval"]["approvalId"])
 
                         req_page.get_by_role("button", name="승인 상태 다시 확인", exact=True).click()
