@@ -32,6 +32,7 @@ from inv.sessions import RenewalAuthority
 from inv.tooling import ToolGateway
 from test_approvals import approval, challenge, count, decide, dispatch, request  # noqa: F401
 from test_dispatch_queue import cancel, queued
+from test_long_run_sessions_real_pg import forget_sessions
 from test_tool_admission import claim, gateway  # noqa: F401
 
 pytestmark = pytest.mark.postgres
@@ -161,6 +162,7 @@ def long(gateway):  # noqa: F811
         VALUES(%s,%s,2,2,'operator')""", (a.e.tenant, a.e.node))
     yield a
     a.renewer.close()
+    forget_sessions(a.e)
 
 
 def own(a, query, params=()):
@@ -559,3 +561,28 @@ def test_an_idle_node_is_proven_in_the_transaction_that_changes_it(long):
     result = check()
     assert result["nodeId"] == a.e.node and result["status"] == "draining" and result["observedAt"]
     assert not any(result[k] for k in ("activeLeases", "pendingDeliveries", "unsettledRuns", "activeSessions"))
+
+
+def test_a_withdrawn_delivery_never_renews_and_is_not_called_stopped(long):
+    a = running(long)
+    check = "ALTER TABLE inv.execution_deliveries {} CONSTRAINT withdrawal_install_required {}"
+    move = "UPDATE inv.execution_deliveries SET phase=%s WHERE command_id=%s"
+    command = a.command["commandId"]
+    # Only an installed withdrawal may write this phase; build the state it leaves.
+    with psycopg.connect(a.e.owner) as conn:
+        conn.execute(check.format("DROP", ""))
+        conn.execute(move, ("withdrawn", command))
+    try:
+        age(a, 11)
+        assert sweep(a) == [] and a.fake.renewals == []
+        ended = session(a)
+        assert (ended["last_sequence"], ended["ended_reason"], ended["node_state"]) == (1, "cancelled", "running")
+        assert ended["stop_cause"] is None and count(a, "node_stop_receipts") == 0
+        with a.e.db.transaction(a.e.tenant) as conn, pytest.raises(psycopg.errors.CheckViolation):
+            conn.execute("UPDATE inv.execution_sessions SET node_state='stopped' WHERE command_id=%s", (command,))
+        assert a.worker.once(a.e.tenant) == "idle"
+    finally:
+        with psycopg.connect(a.e.owner) as conn:
+            with suspended_triggers(conn, "inv.execution_deliveries"):
+                conn.execute(move, ("uncertain", command))
+            conn.execute(check.format("ADD", "CHECK (phase<>'withdrawn')"))

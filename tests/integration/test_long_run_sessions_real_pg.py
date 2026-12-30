@@ -9,6 +9,7 @@ import pytest
 from db_integrity import suspended_triggers
 from test_approvals import approval  # noqa: F401 -- fixture
 from test_dispatch_queue import queued
+from test_slo_observations_real_pg import alembic
 from test_tool_admission import gateway  # noqa: F401 -- fixture
 
 pytestmark = pytest.mark.postgres
@@ -18,6 +19,12 @@ FIRST = """renewal_key_id='0123456789abcdef',last_sequence=1,last_issued_at=cloc
 NEXT = """last_sequence=last_sequence+1,last_issued_at=clock_timestamp(),
  last_not_after=clock_timestamp()+interval '46 seconds'"""
 ACK = "acked_sequence=1,acked_at=clock_timestamp(),node_state='running'"
+
+
+def forget_sessions(env):
+    """0075 refuses to downgrade over any session, and later tests downgrade this shared database."""
+    with psycopg.connect(env.owner) as conn, suspended_triggers(conn, "inv.execution_sessions", "session_guard"):
+        conn.execute("DELETE FROM inv.execution_sessions WHERE tenant_id=%s", (env.tenant,))
 
 
 @pytest.fixture
@@ -33,7 +40,8 @@ def session(gateway):  # noqa: F811
               FROM inv.tool_claims WHERE command_id=%s""",
             (uuid4(), "a" * 64, a.command_id),
         )
-    return a
+    yield a
+    forget_sessions(a.e)
 
 
 def change(a, assignment, *, tenant=None):
@@ -143,3 +151,32 @@ def test_operator_limits_are_bounded_and_the_redeploy_gate_starts_open(session):
         assert conn.execute("SELECT long_run_closed FROM inv.tenant_controls").fetchone() == {
             "long_run_closed": False
         }
+
+
+def structure(env):
+    with psycopg.connect(env.owner) as conn:
+        return conn.execute(
+            """SELECT to_regclass('inv.execution_sessions') IS NOT NULL,
+            to_regclass('inv.node_execution_limits') IS NOT NULL,
+            to_regprocedure('inv.guard_execution_session()') IS NOT NULL,
+            (SELECT count(*) FROM information_schema.columns WHERE table_schema='inv'
+              AND table_name='tenant_controls' AND column_name LIKE 'long\\_run\\_%')"""
+        ).fetchone()
+
+
+def test_downgrade_removes_only_empty_structures_and_refuses_over_a_session(session):
+    a = session
+    whole = structure(a.e)
+    assert whole == (True, True, True, 5)
+    with pytest.raises(AssertionError, match="Alembic failed"):
+        alembic(a.e, "downgrade", "0074_device_withdrawal")
+    assert structure(a.e) == whole
+    with a.e.db.transaction(a.e.tenant) as conn:
+        assert conn.execute("SELECT count(*) AS n FROM inv.execution_sessions").fetchone()["n"] == 1
+    forget_sessions(a.e)
+    try:
+        alembic(a.e, "downgrade", "0074_device_withdrawal")
+        assert structure(a.e) == (False, False, False, 0)
+    finally:
+        alembic(a.e, "upgrade", "head")
+    assert structure(a.e) == whole
