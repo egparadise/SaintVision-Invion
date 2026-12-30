@@ -158,7 +158,17 @@ class RegularCycle:
             first = request["nodes"]["node2"]["nodeId"]
             workers.sort(key=lambda entry: entry[0] != first)
         from five_fleet_stop import publication
+        import time
+        from datetime import datetime, timezone
+        from five_fleet_survivor_probe import record
+        measure = request["command"]=="five-renew"
+        if measure:
+            batch = json.loads((self.bundle/"batch.json").read_bytes())
+            origin = datetime.fromisoformat(batch["overlapExpiresAt"].replace("Z","+00:00"))
         for identity, root in workers:
+            started = time.monotonic()
+            if measure:
+                record("remaining-seconds=%.2f" % (origin-datetime.now(timezone.utc)).total_seconds())
             def install(*extra):
                 return checked_json(self.worker, "install", "--worker-root", root,
                                     "--bundle", self.bundle / "nodes" / identity,*extra)
@@ -167,6 +177,8 @@ class RegularCycle:
                 publish_json(receipt, installed)
                 self.cp("stage-leaf-rotation-batch", "--bundle", self.bundle, "--node-receipt", receipt)
             publication(self,request,identity,"install",install,stage)
+            if measure:
+                record("serial-seconds=%.2f" % (time.monotonic()-started))
         commits = self.output / "commits"
         retain_control_certificate(self.state, self.state.parent / "retired-control")
         self.cp("commit-leaf-rotation-batch", "--bundle", self.bundle, "--output", commits)
