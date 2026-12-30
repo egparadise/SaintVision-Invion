@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 from typing import Any
 
 
@@ -920,6 +921,7 @@ def combine_window_results(results: list[dict[str, Any]]) -> dict[str, Any]:
     _require(isinstance(results, list) and len(results) == 2,
              "exactly two preregistered measurement windows are required")
     scopes = []
+    anomaly_counts = []
     for index, result in enumerate(results):
         result = _object(result, f"window result {index}")
         _require(result.get("schemaVersion") == RESULT_SCHEMA and result.get("dataClass") == "synthetic",
@@ -928,7 +930,17 @@ def combine_window_results(results: list[dict[str, Any]]) -> dict[str, Any]:
         judged = _strings(scope.get("judgedMetrics"), f"window result {index} judgedMetrics")
         _require(set(judged) in ({"evidence", "trace"}, {"cancellation", "trace"}),
                  "each window must judge exactly evidence+trace or cancellation+trace")
-        _object(result.get("metrics"), f"window result {index} metrics")
+        metrics = _object(result.get("metrics"), f"window result {index} metrics")
+        trace = _object(metrics.get("trace"), f"window result {index} trace metric")
+        count = trace.get("unregisteredInvalidTraceRowCount")
+        _require(type(count) is int and count >= 0,
+                 f"window result {index} trace anomaly count must be a nonnegative integer")
+        anomalies = result.get("observationAnomalies")
+        if anomalies is not None:
+            anomalies = _object(anomalies, f"window result {index} observation anomalies")
+            _require(anomalies.get("unregisteredInvalidTraceRows") == count,
+                     f"window result {index} trace anomaly counts differ")
+        anomaly_counts.append(count)
         _require(result.get("releaseAcceptanceStatus") == "NOT_JUDGED",
                  "a single window cannot carry release acceptance")
         scopes.append(scope)
@@ -990,10 +1002,7 @@ def combine_window_results(results: list[dict[str, Any]]) -> dict[str, Any]:
         "judgedMetrics": list(METRIC_NAMES),
         "windowResults": [canonical_sha256(result) for result in results],
         "observationAnomalies": {
-            "unregisteredInvalidTraceRows": sum(
-                result.get("observationAnomalies", {}).get("unregisteredInvalidTraceRows", 0)
-                for result in results
-            ),
+            "unregisteredInvalidTraceRows": sum(anomaly_counts),
             "statusImpact": "NONE_REPORT_ONLY",
         },
         "metricStatuses": {
@@ -1023,12 +1032,16 @@ def _write_json(path: Path, value: dict[str, Any]) -> None:
 def _github_summary(result: dict[str, Any]) -> None:
     count = result.get("observationAnomalies", {}).get("unregisteredInvalidTraceRows", 0)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
-    if count and summary:
+    if not count or not summary:
+        return
+    try:
         with Path(summary).open("a", encoding="utf-8") as stream:
             stream.write(
                 f"**Observation anomaly: {count} unregistered invalid trace ledger row(s).** "
                 "These rows were excluded from trace evidence; the verdict and denominator are unchanged.\n"
             )
+    except OSError:
+        print("could not write GitHub step summary; verdict and denominator are unchanged", file=sys.stderr)
 
 
 def main(argv: list[str] | None = None) -> int:
