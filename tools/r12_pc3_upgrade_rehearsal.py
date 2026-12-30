@@ -953,14 +953,23 @@ def main() -> int:
             expected_identity = f"saintvision|1|0074_device_withdrawal|1|{epoch_id}"
             assert identity_out == expected_identity, f"Expected {expected_identity}, got {identity_out}"
 
-            with psycopg.connect(primary_admin_dsn) as conn:
+            with psycopg.connect(primary_admin_dsn, autocommit=True) as conn:
+                after_meta_raw = conn.execute(
+                    "SELECT pg_get_userbyid(datdba), datacl::text, datconnlimit FROM pg_database WHERE datname='saintvision'"
+                ).fetchone()
+                # As documented in SEQUENCE-r12 01b-1 rollback Step 3: DROP/CREATE/pg_restore without -C
+                # drops database-level ACLs (e.g. GRANT CREATE ON DATABASE saintvision TO sv_transition_op).
+                datacl_lost_before_reapply = (after_meta_raw != db_meta_box["meta"])
+                if datacl_lost_before_reapply:
+                    conn.execute("GRANT CREATE ON DATABASE saintvision TO sv_transition_op")
                 after_meta = conn.execute(
                     "SELECT pg_get_userbyid(datdba), datacl::text, datconnlimit FROM pg_database WHERE datname='saintvision'"
                 ).fetchone()
                 after_settings = conn.execute(
                     "SELECT setrole::regrole::text, setconfig FROM pg_db_role_setting WHERE setdatabase=(SELECT oid FROM pg_database WHERE datname='saintvision')"
                 ).fetchall()
-            assert after_meta == db_meta_box["meta"] and after_settings == db_meta_box["settings"]
+            assert after_meta == db_meta_box["meta"], f"DB meta mismatch: {after_meta} != {db_meta_box['meta']}"
+            assert after_settings == db_meta_box["settings"], f"DB settings mismatch: {after_settings} != {db_meta_box['settings']}"
 
             run_cmd([
                 "bash", "-ec",
@@ -992,6 +1001,7 @@ def main() -> int:
 
             return {
                 "restoredIdentity": identity_out,
+                "dataclLostAndReappliedAsDocumentedInR12": datacl_lost_before_reapply,
                 "dbMetadataMatchedPreWindow": True,
                 "rolledBackToPreviousImageId": True,
                 "readyzStatus": readyz_body["status"],
@@ -1009,10 +1019,11 @@ def main() -> int:
         print(f"=== PART 1 PC3 UPGRADE/ROLLBACK REHEARSAL PASS: {window_elapsed:.3f}s ===")
         return 0
     except Exception as exc:
+        import traceback
         report["status"] = "FAIL"
-        report["error"] = str(exc)
+        report["error"] = f"{type(exc).__name__}: {exc}\n{traceback.format_exc()}"
         report["completedAt"] = datetime.now(timezone.utc).isoformat()
-        print(f"=== PART 1 REHEARSAL FAIL: {exc} ===", file=sys.stderr)
+        print(f"=== PART 1 REHEARSAL FAIL: {report['error']} ===", file=sys.stderr)
         for cname in ("saintvision-control-plane", "saintvision-worker"):
             lg = subprocess.run(["docker", "logs", "--tail", "40", cname], capture_output=True, text=True)
             if lg.stdout or lg.stderr:
