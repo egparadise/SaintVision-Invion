@@ -1,0 +1,949 @@
+{
+ "repository": "egparadise/SaintVision-Invion",
+ "artifactsNotRead": [
+  "^saintvision-guidelines$",
+  "^saintvision-web-dist$",
+  "^saintvision-portal-release$",
+  "^reviewed-node-linux-amd64$"
+ ],
+ "runs": [
+  {
+   "title": "Core",
+   "workflow": "core.yml",
+   "jobs": [
+    {
+     "name": "core"
+    },
+    {
+     "name": "s01-storage-roundtrip",
+     "minimumPassed": 5
+    }
+   ],
+   "reports": [
+    {
+     "title": "S01 저장소 왕복",
+     "file": "s01-storage-roundtrip\\.json",
+     "pass": {
+      "status": [
+       "PASS"
+      ]
+     }
+    },
+    {
+     "title": "만료 정책 후보",
+     "file": "result\\.json",
+     "pass": {
+      "status": [
+       "CANDIDATE_COMPONENT_PROOF_PASSED_KEEP_INTEGRATION_HOLD"
+      ]
+     },
+     "artifact": "fleet5-expired-policy-candidate-.*"
+    },
+    {
+     "title": "S08 빌드 수용",
+     "file": "s08-build-acceptance-evaluation\\.json",
+     "pass": {
+      "verdict": [
+       "MEASURED_PASS"
+      ],
+      "failedCaseCount": [
+       0
+      ]
+     }
+    }
+   ],
+   "junit": [
+    {
+     "file": "core-tests\\.xml",
+     "minimumPassed": 10512
+    },
+    {
+     "file": "cx01-recovery-tests\\.xml",
+     "minimumPassed": 20
+    },
+    {
+     "file": "build-product-runtime-real-pg\\.xml",
+     "minimumPassed": 13
+    },
+    {
+     "file": "lan-pilot-database-real-pg\\.xml",
+     "minimumPassed": 1
+    },
+    {
+     "file": "lan-installer-tests\\.xml",
+     "minimumPassed": 15
+    },
+    {
+     "file": "docker-host-tests\\.xml",
+     "minimumPassed": 2
+    },
+    {
+     "file": "workspace-tests\\.xml",
+     "minimumPassed": 23
+    },
+    {
+     "file": "containment-tests\\.xml",
+     "minimumPassed": 28
+    },
+    {
+     "file": "business-handoff-tests\\.xml",
+     "minimumPassed": 17
+    },
+    {
+     "file": "shard-recovery-tests\\.xml",
+     "minimumPassed": 21
+    },
+    {
+     "file": "verifier-tests\\.xml",
+     "minimumPassed": 47
+    }
+   ]
+  },
+  {
+   "title": "Backend",
+   "workflow": "backend.yml",
+   "jobs": [
+    {
+     "name": "backend (3.12)"
+    },
+    {
+     "name": "backend (3.14)"
+    },
+    {
+     "name": "mlflow-live",
+     "minimumPassed": 3
+    }
+   ],
+   "junit": [
+    {
+     "file": "backend-tests\\.xml",
+     "minimumPassed": 10512,
+     "count": 2
+    },
+    {
+     "file": "fixture\\.xml",
+     "minimumPassed": 3,
+     "count": 2
+    }
+   ]
+  },
+  {
+   "title": "Frontend",
+   "workflow": "frontend.yml",
+   "jobs": [
+    {
+     "name": "frontend",
+     "minimumPassed": 1413
+    },
+    {
+     "name": "Portal Container Build & Hardened Runtime Smoke"
+    }
+   ],
+   "reports": [
+    {
+     "title": "대시보드 브라우저",
+     "file": "result\\.json",
+     "pass": {
+      "passed": [
+       true
+      ],
+      "pageErrors": [
+       []
+      ]
+     },
+     "artifact": "saintvision-dashboard-canonical-browser-evidence"
+    },
+    {
+     "title": "Vite 직접 시작",
+     "file": "result\\.json",
+     "pass": {
+      "bootPassed": [
+       true
+      ],
+      "pageErrors": [
+       []
+      ]
+     },
+     "artifact": "saintvision-direct-vite-startup-evidence"
+    },
+    {
+     "title": "5대 화면 정상",
+     "file": "normal-result\\.json",
+     "pass": {
+      "status": [
+       "PASS"
+      ]
+     }
+    },
+    {
+     "title": "5대 화면 일시 오류",
+     "file": "transient-error-result\\.json",
+     "pass": {
+      "status": [
+       "PASS"
+      ]
+     }
+    },
+    {
+     "title": "5대 화면 대조: 불완전",
+     "file": "incomplete-result\\.json",
+     "pass": {
+      "status": [
+       "INCOMPLETE_FLEET"
+      ]
+     }
+    },
+    {
+     "title": "5대 화면 대조: 오래된 값",
+     "file": "stale-telemetry-result\\.json",
+     "pass": {
+      "status": [
+       "FAIL"
+      ]
+     }
+    },
+    {
+     "title": "5대 화면 대조: 미인증",
+     "file": "unauthenticated-result\\.json",
+     "pass": {
+      "status": [
+       "AUTHENTICATION_REQUIRED"
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "title": "로그인과 데스크톱 브라우저",
+   "workflow": "desktop-browser.yml",
+   "jobs": [
+    {
+     "name": "desktop-browser",
+     "minimumPassed": 28
+    }
+   ],
+   "reports": [
+    {
+     "title": "데스크톱 브라우저",
+     "file": "vf-desktop-browser-ci\\.json",
+     "pass": {
+      "exitCode": [
+       0
+      ],
+      "evidenceStatus": [
+       "complete"
+      ],
+      "failedCaseIds": [
+       []
+      ]
+     }
+    }
+   ],
+   "junit": [
+    {
+     "file": "gm-browser\\.xml",
+     "minimumPassed": 16
+    },
+    {
+     "file": "web-container-tests\\.xml",
+     "minimumPassed": 7
+    }
+   ]
+  },
+  {
+   "title": "로그인 여정",
+   "workflow": "portal-login-harness.yml",
+   "jobs": [
+    {
+     "name": "portal-login-harness",
+     "minimumPassed": 181
+    }
+   ]
+  },
+  {
+   "title": "노드 신뢰 전환",
+   "workflow": "node-trust-transition.yml",
+   "jobs": [
+    {
+     "name": "transition-ledger",
+     "minimumPassed": 462
+    },
+    {
+     "name": "image-approval-trust"
+    },
+    {
+     "name": "reviewed-node-image"
+    },
+    {
+     "name": "transition-container"
+    },
+    {
+     "name": "transition-interruption (prepare)",
+     "minimumPassed": 6
+    },
+    {
+     "name": "transition-interruption (enroll1)",
+     "minimumPassed": 6
+    },
+    {
+     "name": "transition-interruption (enroll5)",
+     "minimumPassed": 6
+    },
+    {
+     "name": "transition-interruption (begin)",
+     "minimumPassed": 6
+    },
+    {
+     "name": "transition-interruption (stage2)",
+     "minimumPassed": 6
+    },
+    {
+     "name": "transition-interruption (stage3)",
+     "minimumPassed": 6
+    },
+    {
+     "name": "transition-interruption (stage4)",
+     "minimumPassed": 6
+    },
+    {
+     "name": "transition-interruption (commit)",
+     "minimumPassed": 6
+    },
+    {
+     "name": "transition-interruption (complete)",
+     "minimumPassed": 6
+    },
+    {
+     "name": "fixed-renewal-interruption (write-before)"
+    },
+    {
+     "name": "fixed-renewal-interruption (write-after)"
+    },
+    {
+     "name": "fixed-renewal-interruption (db-before)"
+    },
+    {
+     "name": "fixed-renewal-interruption (db-after)"
+    },
+    {
+     "name": "fixed-renewal-interruption (started)"
+    },
+    {
+     "name": "fixed-renewal-interruption (stopped)"
+    },
+    {
+     "name": "fixed-renewal-interruption (response-lost)"
+    },
+    {
+     "name": "fixed-renewal-interruption (issuer-two-hosts)"
+    },
+    {
+     "name": "fixed-renewal-interruption (overlap-publication)"
+    },
+    {
+     "name": "fixed-renewal-interruption (replacement-sequence)"
+    }
+   ]
+  },
+  {
+   "title": "장치 회수",
+   "workflow": "device-withdrawal-fixture.yml",
+   "jobs": [
+    {
+     "name": "postgres (3)"
+    },
+    {
+     "name": "postgres (5)"
+    }
+   ]
+  },
+  {
+   "title": "기간이 겹친 뒤 복구",
+   "workflow": "post-overlap-attempts.yml",
+   "jobs": [
+    {
+     "name": "recovery (ledger)",
+     "minimumPassed": 9
+    },
+    {
+     "name": "recovery (isolated-replacement)",
+     "minimumPassed": 1
+    }
+   ]
+  },
+  {
+   "title": "복원 뒤 역할 연결",
+   "workflow": "node-restore-rebind.yml",
+   "jobs": [
+    {
+     "name": "archive (pg_restore_rebind.py)",
+     "minimumPassed": 1
+    },
+    {
+     "name": "archive (pg_restore_rebind_repair.py)",
+     "minimumPassed": 72
+    },
+    {
+     "name": "archive (pg_restore_rebind_review.py)",
+     "minimumPassed": 35
+    },
+    {
+     "name": "neighbours",
+     "minimumPassed": 74
+    }
+   ]
+  },
+  {
+   "title": "노드 최소 판 소유",
+   "workflow": "node-floor-ownership.yml",
+   "jobs": [
+    {
+     "name": "packaged-floor",
+     "minimumPassed": 1
+    }
+   ]
+  },
+  {
+   "title": "장시간 실행 노드",
+   "workflow": "long-run-node.yml",
+   "jobs": [
+    {
+     "name": "docker",
+     "minimumPassed": 16
+    },
+    {
+     "name": "supervisor"
+    }
+   ]
+  },
+  {
+   "title": "갱신 중지 증명",
+   "workflow": "renewal-stop-proof.yml",
+   "jobs": [
+    {
+     "name": "postgres",
+     "minimumPassed": 1
+    }
+   ]
+  },
+  {
+   "title": "첫 기록 창",
+   "workflow": "pc3-capture-window.yml",
+   "jobs": [
+    {
+     "name": "verify (admit)"
+    },
+    {
+     "name": "verify (exhaust)"
+    },
+    {
+     "name": "verify (changed)"
+    }
+   ]
+  },
+  {
+   "title": "다섯 노드 모의 묶음",
+   "workflow": "node-five-fleet-harness.yml",
+   "jobs": [
+    {
+     "name": "contract",
+     "minimumPassed": 49
+    },
+    {
+     "name": "disposable-fleet (rollout)"
+    },
+    {
+     "name": "disposable-fleet (cpu-continuity)"
+    },
+    {
+     "name": "disposable-fleet (cpu-idle-restart)"
+    },
+    {
+     "name": "disposable-fleet (cpu-short-restart)"
+    }
+   ],
+   "reports": [
+    {
+     "title": "다섯 노드 모의 묶음 rollout",
+     "file": "five-fleet-result\\.json",
+     "pass": {
+      "status": [
+       "PASS"
+      ]
+     },
+     "artifact": "node-five-fleet-rollout-\\d+",
+     "job": "disposable-fleet (rollout)"
+    },
+    {
+     "title": "다섯 노드 모의 묶음 cpu-continuity",
+     "file": "five-fleet-result\\.json",
+     "pass": {
+      "status": [
+       "PASS"
+      ]
+     },
+     "artifact": "node-five-fleet-cpu-continuity-\\d+",
+     "job": "disposable-fleet (cpu-continuity)"
+    },
+    {
+     "title": "다섯 노드 모의 묶음 cpu-idle-restart",
+     "file": "five-fleet-result\\.json",
+     "pass": {
+      "status": [
+       "PASS"
+      ]
+     },
+     "artifact": "node-five-fleet-cpu-idle-restart-\\d+",
+     "job": "disposable-fleet (cpu-idle-restart)"
+    },
+    {
+     "title": "다섯 노드 모의 묶음 cpu-short-restart",
+     "file": "five-fleet-result\\.json",
+     "pass": {
+      "status": [
+       "PASS"
+      ]
+     },
+     "artifact": "node-five-fleet-cpu-short-restart-\\d+",
+     "job": "disposable-fleet (cpu-short-restart)"
+    }
+   ]
+  },
+  {
+   "title": "업무 서버 Linux",
+   "workflow": "business-fleet-linux.yml",
+   "jobs": [
+    {
+     "name": "live",
+     "minimumPassed": 4
+    }
+   ]
+  },
+  {
+   "title": "다섯 노드 부하 모의",
+   "workflow": "five-node-release-load-smoke.yml",
+   "jobs": [
+    {
+     "name": "synthetic-smoke"
+    }
+   ],
+   "reports": [
+    {
+     "title": "다섯 노드 부하 모의",
+     "file": "five-node-smoke\\.json",
+     "pass": {
+      "status": [
+       "PASS"
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "title": "역할별 릴리스 모의",
+   "workflow": "role-release-smoke.yml",
+   "jobs": [
+    {
+     "name": "role-smoke"
+    }
+   ],
+   "reports": [
+    {
+     "title": "역할별 릴리스 모의",
+     "file": "role-release-smoke\\.json",
+     "pass": {
+      "status": [
+       "PASS"
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "title": "AC-11 마이그레이션",
+   "workflow": "ac11-migration-rehearsal.yml",
+   "jobs": [
+    {
+     "name": "migration-rehearsal"
+    }
+   ],
+   "reports": [
+    {
+     "title": "마이그레이션",
+     "file": "s11-ac11-migration-rehearsal\\.json",
+     "pass": {
+      "verdict": [
+       "MEASURED_PASS"
+      ]
+     }
+    }
+   ],
+   "junit": [
+    {
+     "file": "s11-ac11-migration-rehearsal\\.xml",
+     "minimumPassed": 7
+    }
+   ]
+  },
+  {
+   "title": "AC-11 보안",
+   "workflow": "ac11-security-scan.yml",
+   "jobs": [
+    {
+     "name": "security-critical-high"
+    }
+   ],
+   "reports": [
+    {
+     "title": "소유자 권한 함수",
+     "file": "s11-ac11-security-definer\\.json",
+     "pass": {
+      "status": [
+       "matches_reviewed_policy"
+      ],
+      "exitCode": [
+       0
+      ]
+     }
+    },
+    {
+     "title": "행 보안",
+     "file": "s11-ac11-security-rls\\.json",
+     "pass": {
+      "verdict": [
+       "PASS"
+      ],
+      "violations": [
+       []
+      ],
+      "unmeasured": [
+       []
+      ]
+     }
+    },
+    {
+     "title": "보안 검사",
+     "file": "s11-ac11-security-scan\\.json",
+     "pass": {
+      "verdict": [
+       "MEASURED_PASS"
+      ]
+     }
+    }
+   ],
+   "junit": [
+    {
+     "file": "s11-ac11-security-scan\\.xml",
+     "minimumPassed": 4
+    }
+   ]
+  },
+  {
+   "title": "AC-11 접근성",
+   "workflow": "ac11-accessibility-e2e.yml",
+   "jobs": [
+    {
+     "name": "accessibility-e2e"
+    }
+   ],
+   "reports": [
+    {
+     "title": "접근성",
+     "file": "s11-ac11-accessibility-e2e\\.json",
+     "pass": {
+      "verdict": [
+       "MEASURED_PASS"
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "title": "AC-11 종합",
+   "workflow": "ac11-aggregate.yml",
+   "jobs": [
+    {
+     "name": "ac11-aggregate"
+    }
+   ],
+   "reports": [
+    {
+     "title": "AC-11 종합",
+     "file": "ac11-aggregate-result\\.json",
+     "pass": {
+      "verdict": [
+       "MEASURED_PASS"
+      ]
+     }
+    }
+   ],
+   "supporting": [
+    "import_ac11_.*\\.json"
+   ]
+  },
+  {
+   "title": "S11 저장소 장애",
+   "workflow": "s11-storage-failure-hosted.yml",
+   "jobs": [
+    {
+     "name": "hosted-storage-fault-matrix",
+     "minimumPassed": 1
+    }
+   ],
+   "reports": [
+    {
+     "title": "S11 저장소 장애",
+     "file": "s11-storage-hosted-reference\\.json",
+     "pass": {
+      "verdict": [
+       "MEASURED_PASS"
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "title": "S05 동시성",
+   "workflow": "s05-legacy-staircase.yml",
+   "jobs": [
+    {
+     "name": "s05-legacy-staircase"
+    },
+    {
+     "name": "lock-wait-diagnostic"
+    }
+   ],
+   "reports": [
+    {
+     "title": "S05 계단",
+     "file": "s05-legacy-staircase-summary\\.json",
+     "pass": {
+      "measurementComplete": [
+       true
+      ]
+     }
+    },
+    {
+     "title": "배치 잠금 진단",
+     "file": "lock-wait-verdict\\.json",
+     "pass": {
+      "verdict": [
+       "HYPOTHESIS_SUPPORTED",
+       "HYPOTHESIS_CONTRADICTED"
+      ]
+     }
+    }
+   ],
+   "junit": [
+    {
+     "file": "legacy-c\\d+-\\d\\.xml",
+     "minimumPassed": 1,
+     "count": 9
+    }
+   ]
+  },
+  {
+   "title": "S08 BuildKit",
+   "workflow": "s08-buildkit-reference.yml",
+   "jobs": [
+    {
+     "name": "rootless-roundtrip"
+    }
+   ],
+   "reports": [
+    {
+     "title": "BuildKit",
+     "file": "rootless-buildkit-reference\\.json",
+     "pass": {
+      "verdict": [
+       "MEASURED_PASS"
+      ]
+     }
+    }
+   ],
+   "junit": [
+    {
+     "file": "rootless-buildkit-reference\\.xml",
+     "minimumPassed": 1
+    }
+   ]
+  },
+  {
+   "title": "S12 인수 증거",
+   "workflow": "s12-acceptance-evidence.yml",
+   "jobs": [
+    {
+     "name": "s12-acceptance-evidence"
+    },
+    {
+     "name": "attest-vf-cl-ci-receipt"
+    }
+   ],
+   "reports": [
+    {
+     "title": "S12 인수 증거",
+     "file": "s12-acceptance-.*\\.json",
+     "pass": {
+      "verdict": [
+       "PASS"
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "title": "문서와 화면 경로",
+   "workflow": "docs.yml",
+   "jobs": [
+    {
+     "name": "docs"
+    }
+   ],
+   "reports": [
+    {
+     "title": "화면 경로",
+     "file": "route-coverage\\.json",
+     "pass": {
+      "assessment": [
+       "compared"
+      ],
+      "measurement": [
+       "configured-factory"
+      ],
+      "unserved": [
+       []
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "title": "Windows CRL",
+   "workflow": "windows-crl.yml",
+   "jobs": [
+    {
+     "name": "windows-crl",
+     "minimumPassed": 160
+    }
+   ],
+   "junit": [
+    {
+     "file": "windows-crl\\.xml",
+     "minimumPassed": 160
+    }
+   ]
+  },
+  {
+   "title": "Windows 실행기",
+   "workflow": "windows-launcher.yml",
+   "jobs": [
+    {
+     "name": "windows-launcher",
+     "minimumPassed": 42
+    }
+   ],
+   "junit": [
+    {
+     "file": "windows-launcher\\.xml",
+     "minimumPassed": 42
+    }
+   ]
+  },
+  {
+   "title": "장시간 실행 DB (Core와 Backend에서도 도는 시험)",
+   "workflow": "long-run-fixture.yml",
+   "jobs": [
+    {
+     "name": "postgres"
+    }
+   ],
+   "optional": true
+  },
+  {
+   "title": "정기 갱신 울타리 (Core와 Backend에서도 도는 시험)",
+   "workflow": "regular-renewal-fence.yml",
+   "jobs": [
+    {
+     "name": "postgres"
+    }
+   ],
+   "optional": true
+  }
+ ],
+ "requiredTests": [
+  {
+   "test": "tests\\.integration\\.test_migration_roles_real_pg::test_a_reviewed_statement_counts_only_in_its_own_revision",
+   "reason": "최종 마이그레이션에 역할 점검 도구가 판정하지 못하는 문장이 없어야 합니다"
+  },
+  {
+   "test": "go::TestDockerLiveCompatibility",
+   "reason": "실제 Docker API와 맞는지 확인합니다"
+  },
+  {
+   "test": "go::TestExitWithFullStderrAndDetachedChild",
+   "reason": "감독 프로세스가 출력이 가득 찬 채 끝나는 경우입니다"
+  }
+ ],
+ "provenByJob": [
+  {
+   "test": "tests\\.integration\\.test_mlflow_live_conformance::.*",
+   "job": "backend.yml / mlflow-live",
+   "minimumPassed": 3
+  },
+  {
+   "test": "tests\\.test_portal_login_journey_harness::test_live_chromium_nssdb_intranet_ca_trust",
+   "job": "portal-login-harness.yml / portal-login-harness",
+   "minimumPassed": 181
+  },
+  {
+   "test": "tests\\.integration\\.test_s11_storage_failure_hosted::test_hosted_storage_failure_reference_matrix",
+   "job": "s11-storage-failure-hosted.yml / hosted-storage-fault-matrix",
+   "minimumPassed": 1
+  }
+ ],
+ "exceptions": [
+  {
+   "kind": "test",
+   "subject": "tests.test_cli_adapters::test_the_tool_definitions_match_what_the_tools_actually_offer[antigravity]",
+   "value": "never ran",
+   "reason": "외부 CLI가 GitHub 실행기에 없습니다. 그 CLI의 실제 옵션과 맞는지는 이 판정에서 확인되지 않습니다."
+  },
+  {
+   "kind": "test",
+   "subject": "tests.test_cli_adapters::test_the_tool_definitions_match_what_the_tools_actually_offer[claude-code]",
+   "value": "never ran",
+   "reason": "외부 CLI가 GitHub 실행기에 없습니다. 그 CLI의 실제 옵션과 맞는지는 이 판정에서 확인되지 않습니다."
+  },
+  {
+   "kind": "test",
+   "subject": "tests.test_cli_adapters::test_the_tool_definitions_match_what_the_tools_actually_offer[codex-cli]",
+   "value": "never ran",
+   "reason": "외부 CLI가 GitHub 실행기에 없습니다. 그 CLI의 실제 옵션과 맞는지는 이 판정에서 확인되지 않습니다."
+  },
+  {
+   "kind": "test",
+   "subject": "tests.test_cli_adapters::test_the_tool_definitions_match_what_the_tools_actually_offer[gemini-cli]",
+   "value": "never ran",
+   "reason": "외부 CLI가 GitHub 실행기에 없습니다. 그 CLI의 실제 옵션과 맞는지는 이 판정에서 확인되지 않습니다."
+  },
+  {
+   "kind": "report",
+   "subject": "five-node-release-load-smoke.yml / 다섯 노드 부하 모의",
+   "value": "UNMEASURED",
+   "reason": "합성 자료 한 건의 연결 확인이라 스스로 측정값이 아니라고 적습니다. 실제 다섯 노드 부하는 따로 재야 합니다."
+  },
+  {
+   "kind": "report",
+   "subject": "role-release-smoke.yml / 역할별 릴리스 모의",
+   "value": "UNMEASURED",
+   "reason": "합성 환경의 배포와 되돌리기 확인이라 스스로 측정값이 아니라고 적습니다. 실제 배포 확인은 따로 필요합니다."
+  }
+ ],
+ "limitations": [
+  "GitHub의 일회용 환경에서 합성 자료로 확인한 결과입니다. 실제 PC, 운영 서버, 실제 로그인 서버, 물리 노드의 인수를 뜻하지 않습니다.",
+  "외부 CLI 네 가지(antigravity, claude-code, codex-cli, gemini-cli)의 실제 옵션은 확인하지 않았습니다.",
+  "S05 계단은 측정을 끝냈다는 뜻이며 S05 완료나 AC-05 판정이 아닙니다.",
+  "mlflow, NSS 저장소, S11 저장소 장애 시험은 JUnit이 없어 작업 기록의 통과 건수로 확인합니다.",
+  "작업별 최소 건수는 이 정책을 만들 때 실제로 통과한 건수입니다. 시험을 줄이면 정책을 고치고 다시 검토받아야 합니다."
+ ]
+}
