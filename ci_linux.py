@@ -60,6 +60,7 @@ def main():
                 os.kill(pid,signal.SIGKILL if case=="killed" else signal.SIGSTOP)
                 wait(lambda:list(out.glob("cold-job-*/fired")))
                 wait(lambda:command("docker","inspect","-f","{{.State.Running}}",cid)=="true")
+                if case=="killed":wait(lambda:list(out.glob("cold-job-*/watch-verified")))
                 if case=="fired":os.kill(pid,signal.SIGCONT)
                 wait(lambda:(out/"rc").exists())
                 assert (out/"rc").read_text().strip()==("1" if case=="fired" else "137")
@@ -72,5 +73,8 @@ def main():
     child="import tempfile,pathlib,restore; p=pathlib.Path(tempfile.mkdtemp()); cm=restore.ram_space(p); d=cm.__enter__(); (d/'synthetic').write_bytes(bytes(1024)); cm.__exit__(None,None,None); assert not d.exists(); p.rmdir(); print('PASS isolated tmpfs unmounted')"
     command("unshare","--net","--mount","--propagation","private","python3","-B","-c",child,cwd=pkg)
     print("PASS isolated tmpfs unmounted",flush=True)
-if __name__=="__main__":main()
+if __name__=="__main__":
+    main()
+    import runpy
+    runpy.run_path(str(pkg/"ci_restore.py"),run_name="__main__")
 

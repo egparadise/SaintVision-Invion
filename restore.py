@@ -189,7 +189,11 @@ def key_mode(home,fpr):
         if fields[0] in ("sec","ssb"):current=None
         if fields[0]=="fpr":current=fields[9]
         if fields[0]=="grp" and current==fpr:grip=fields[9]
-    if not grip:raise ValueError("SECRET_KEY_UNAVAILABLE")
+    if not grip:
+        pub=sp.run(["gpg","--homedir",str(home),"--batch","--with-colons","--list-keys",fpr],
+                   capture_output=True,text=True)
+        present=any(l.startswith("fpr:") and l.split(":")[9]==fpr for l in pub.stdout.splitlines())
+        raise ValueError("PUBLIC_KEY_ONLY" if present else "SECRET_KEY_UNAVAILABLE")
     import re
     check(re.fullmatch("[0-9A-F]{40}",grip))
     info=sp.run(["gpg-connect-agent","--homedir",str(home),"KEYINFO "+grip,"/bye"],capture_output=True,text=True)
@@ -200,6 +204,15 @@ def key_mode(home,fpr):
             if p[3]=="D" and p[7]=="P":return "PASSPHRASE_PINENTRY"
             if p[3]=="D" and p[7]=="C":return "UNPROTECTED_SECRET"
     raise ValueError("KEY_PROTECTION_UNCONFIRMED")
+
+def owned_agent(home):
+    result=sp.run(["gpg-connect-agent","--homedir",str(home),"--no-autostart","GETINFO pid","/bye"],
+                  capture_output=True,text=True)
+    pid=next((line[2:] for line in result.stdout.splitlines() if line.startswith("D ")),None)
+    if pid is None:
+        return False
+    check(pid.isdecimal() and Path("/proc",pid,"cgroup").read_text()==Path("/proc/self/cgroup").read_text())
+    return True
 
 def main():
     p=argparse.ArgumentParser()
@@ -221,6 +234,7 @@ def main():
     stop=dt.datetime.fromisoformat((backup/"stopped.utc").read_text().strip().replace("Z","+00:00"))
     check(stop.tzinfo and stop.timestamp()<time.time())
     def decrypt(path):decrypt_to(path,cipher,a.key_home)
+    owned_agent(a.key_home)
     try:
         mode=key_mode(a.key_home,c["recipient_subkey_fpr"])
         print(mode,flush=True)
@@ -229,10 +243,10 @@ def main():
         with ram_space(a.job) as root:
             result=collect(root,a.distribution.resolve(strict=True),decrypt,expected,int(stop.timestamp()*1000))
     except ValueError as exc:
-        if str(exc) in ("SECRET_KEY_UNAVAILABLE","KEY_PROTECTION_UNCONFIRMED"):print(str(exc),file=sys.stderr)
+        if str(exc) in ("PUBLIC_KEY_ONLY","SECRET_KEY_UNAVAILABLE","KEY_PROTECTION_UNCONFIRMED"):print(str(exc),file=sys.stderr)
         raise
     finally:
-        sp.run(["gpgconf","--homedir",str(a.key_home),"--kill","gpg-agent"],check=True,stdout=sp.DEVNULL,stderr=sp.DEVNULL)
+        if owned_agent(a.key_home):sp.run(["gpgconf","--homedir",str(a.key_home),"--kill","gpg-agent"],check=True,stdout=sp.DEVNULL,stderr=sp.DEVNULL)
     for name,(n,t,partial) in sorted(result.items()):
         print(name,n,dt.datetime.fromtimestamp(t/1000,dt.timezone.utc).isoformat() if t is not None else "unknown",
               "partial" if partial else "retained","actual_last_change_unknown")

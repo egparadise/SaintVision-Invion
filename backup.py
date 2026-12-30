@@ -270,7 +270,11 @@ def stream_entry(ro,out,config):
     require(os.geteuid()==0 and (stage/"stop-issued").is_file() and not (stage/"fired").exists())
     require(not writers())
     require(b"ro" in run("findmnt","-no","VFS-OPTIONS","--mountpoint",ro).strip().split(b","))
-    copy_worker(ro,str(stage),active)
+    try:copy_worker(ro,str(stage),active)
+    finally:
+        if (stage/"fired").exists():
+            for n in ("plain.sha256.partial","data.gpg.partial"):
+                (stage/n).unlink(missing_ok=True)
 
 if __name__=="__main__":
     try:

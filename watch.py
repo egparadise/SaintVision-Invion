@@ -92,6 +92,7 @@ def fire(b,root,name):
                 if state=="running" and b.dig(repr(b.public_probes(c)).encode())==expected:
                     hits+=1
                     if hits==2:
+                        (root/"watch-verified").touch()
                         for n in ("plain.sha256.partial","data.gpg.partial"):
                             (root/n).unlink(missing_ok=True)
                         return
