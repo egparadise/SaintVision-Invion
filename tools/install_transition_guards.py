@@ -8,8 +8,10 @@ from pathlib import Path
 import psycopg
 from psycopg import sql
 
+WITHDRAWAL_OWNER = "sv_withdrawal_guard_owner"
 SQL_DIR = Path(__file__).resolve().parents[1] / "deploy/lan/transition"
 PINS = {
+    "device_withdrawal.sql": "a0127a123e8fdd53496fb817621fb00e635d24b9552c50f8e146023e972e7f4a",
     "ledger.sql": "af318d5a95233e7df34bc7a37a99e09382feab909980277d698fcaf262addc1d",
     "registration_guard.sql": "77899b50c234b2ccadb657f09af9ab2fd12ad850d35550998b91633f4352ea06",
     "device_resume_binding.sql": "cd25a877c3e3b592d45a435c1d69e72f35dc1e04b93b3ce9f8076784972d08d8",
@@ -32,9 +34,12 @@ WRITABLE = {
 }
 TARGETS = ("inv.nodes", "inv.node_channels", "inv.containment_approvals", "inv.containment_votes",
            "inv.node_channel_audit", "inv.resources", "inv.tool_claims", "inv.execution_deliveries",
-           "inv.project_nodes", "inv.node_resource_snapshots")
+           "inv.project_nodes", "inv.node_resource_snapshots", "inv.resource_leases", "inv.tenant_controls",
+           "inv.node_stop_receipts", "inv.result_commitments", "inv.result_completions")
 TRIGGERS = ("preserve_unlinked_row", "preserve_unlinked_nodes_truncate", "transition_guard_registration",
-            "transition_guard_truncate", "bind_channel_close", "bind_resume_request", "verify_r3_resume_vote")
+            "transition_guard_truncate", "bind_channel_close", "bind_resume_request", "verify_r3_resume_vote",
+            "withdrawal_fence","withdrawal_clear","withdrawal_claim","withdrawal_snapshot",
+            "withdrawal_stop","withdrawal_result","withdrawal_completion")
 ROLE_CONTROL = re.compile(r"\b(?:RESET\s+(?:ROLE|ALL|SESSION)|SET\s+(?:(?:LOCAL|SESSION)\s+)?(?:ROLE|SESSION\s+AUTHORIZATION)|COMMIT|ROLLBACK|ABORT|END\s+(?:WORK|TRANSACTION)|PREPARE\s+TRANSACTION)\b", re.I)
 
 
@@ -108,6 +113,41 @@ def preflight(conn, owner):
     return dba[0]
 
 
+def install_withdrawal(conn, operator):
+    # A non-login, non-member verifier with no database ownership or pre-existing
+    # grants in this database. RLS uses the tenant selected by the calling service.
+    role = sql.Identifier(WITHDRAWAL_OWNER)
+    present = conn.execute("SELECT oid FROM pg_roles WHERE rolname=%s", (WITHDRAWAL_OWNER,)).fetchone()
+    if present:
+        ok = conn.execute("""
+            SELECT NOT (rolcanlogin OR rolsuper OR rolinherit OR rolcreatedb OR rolcreaterole
+                        OR rolreplication OR rolbypassrls) AND rolconfig IS NULL
+             AND NOT EXISTS (SELECT FROM pg_auth_members WHERE member=r.oid OR roleid=r.oid)
+             AND NOT EXISTS (SELECT FROM pg_shdepend WHERE refclassid='pg_authid'::regclass AND refobjid=r.oid
+                  AND dbid IN (0,(SELECT oid FROM pg_database WHERE datname=current_database())))
+            FROM pg_roles r WHERE oid=%s
+        """, present).fetchone()
+        require(ok == (True,), "existing withdrawal guard role is not isolated")
+    else:
+        conn.execute(sql.SQL("CREATE ROLE {} NOLOGIN NOINHERIT").format(role))
+    conn.execute(source("device_withdrawal.sql"))
+    conn.execute(sql.SQL("GRANT USAGE ON SCHEMA inv,sv_transition TO {}").format(role))
+    for table in ("sv_transition.membership_withdrawals","sv_transition.withdrawal_releases",
+                  "sv_transition.closed_node_steps","sv_transition.operations","inv.control_epoch",
+                  "inv.containment_approvals","inv.containment_requests","inv.containment_votes",
+                  "inv.node_channels","inv.nodes","inv.node_resource_snapshots","inv.resources","inv.tool_claims"):
+        conn.execute(sql.SQL("GRANT SELECT ON {} TO {}").format(sql.Identifier(*table.split(".")),role))
+    conn.execute(sql.SQL("GRANT UPDATE(used_by) ON sv_transition.withdrawal_releases TO {}").format(role))
+    conn.execute(sql.SQL("GRANT SELECT,UPDATE ON SEQUENCE sv_transition.withdrawal_clock_us TO {}").format(role))
+    conn.execute(sql.SQL("GRANT SELECT(tenant_id,node_id,enabled),UPDATE(enabled) ON inv.project_nodes TO {}").format(role))
+    for function in ("check_withdrawal_clear(uuid,bigint)", "withdrawal_guard()",
+                     "withdrawn_command_guard()", "withdrawal_now()"):
+        conn.execute(sql.SQL("ALTER FUNCTION sv_transition.{} OWNER TO {}").format(sql.SQL(function), role))
+    login = sql.Identifier(operator)
+    conn.execute(sql.SQL("GRANT EXECUTE ON FUNCTION sv_transition.withdrawal_now() TO {}").format(login))
+    conn.execute(sql.SQL("GRANT SELECT, INSERT ON sv_transition.membership_withdrawals, sv_transition.withdrawal_releases TO {}").format(login))
+
+
 def install(conn, owner):
     require(conn.info.transaction_status == psycopg.pq.TransactionStatus.IDLE,
             "installation requires a fresh connection")
@@ -137,6 +177,7 @@ def install(conn, owner):
             sql.Identifier(owner)))
         from node_first_record_install import install as install_first_record
         install_first_record(conn, owner)
+        install_withdrawal(conn, owner)
         database = conn.execute("SELECT pg_catalog.current_database()").fetchone()[0]
         conn.execute(sql.SQL("REVOKE CREATE ON DATABASE {} FROM {}").format(
             sql.Identifier(database), sql.Identifier(owner)))
