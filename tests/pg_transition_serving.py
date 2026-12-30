@@ -172,6 +172,19 @@ def test_serving_transition(tmp_path,monkeypatch,request):
             for name,payload in (("client-ca.pem",old_chain),("node-cert.pem",pilot.pem(oldleaf)),
                                  ("peer-policy.json",rawjson(policy)),("node-key.pem",pilot.private_pem(key))):
                 (active/name).write_bytes(payload)
+    if not os.getenv("TRANSITION_BREAK_STAGE"):
+        # Run the adapter with a restricted operations owner; fixture setup and
+        # external assertions use the disposable service administrator.
+        with psycopg.connect(dsn,autocommit=True) as conn:
+            conn.execute("CREATE ROLE transition_owner LOGIN PASSWORD 'fixture' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS")
+            conn.execute("ALTER SCHEMA sv_transition OWNER TO transition_owner")
+            conn.execute("GRANT SELECT,INSERT,UPDATE ON ALL TABLES IN SCHEMA sv_transition TO transition_owner")
+            conn.execute("GRANT USAGE ON SCHEMA inv TO transition_owner")
+            conn.execute("GRANT SELECT,INSERT,UPDATE ON inv.nodes,inv.node_channels TO transition_owner")
+            conn.execute("GRANT SELECT,UPDATE(singleton) ON inv.control_epoch TO transition_owner")
+            conn.execute("GRANT INSERT ON inv.node_channel_audit TO transition_owner")
+            conn.execute("GRANT USAGE ON ALL SEQUENCES IN SCHEMA inv TO transition_owner")
+        state["adminDSN"]=dsn.replace("//postgres:", "//transition_owner:")
     pilot.save(state_path,state)
     from node_transition_pack import pack
     material=tmp_path/"approved-public-material"

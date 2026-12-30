@@ -1,9 +1,15 @@
 name: Node Trust Transition
+run-name: ${{ inputs.correlation_id || github.workflow }}
 on:
   push:
     branches: [agent/codex/node-transition-succession, integration/all-agents-unified, main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      correlation_id:
+        description: Optional post-landing verification correlation ID
+        required: false
+        type: string
 permissions:
   contents: read
 jobs:
