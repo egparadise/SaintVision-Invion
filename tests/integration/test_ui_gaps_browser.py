@@ -327,11 +327,10 @@ def test_prod_bundle_hides_simulation_tabs_and_routes(studio_business, tmp_path)
         assert session.value.status == 200
         assert projects.value.status == 200
 
-        # Production bundle MUST hide recovery/agent/release/editor tabs and block direct simulation entry.
+        # Production bundle MUST hide recovery/agent/release tabs and block direct simulation entry.
         expect(page.get_by_test_id('header-tab-agent')).to_have_count(0)
         expect(page.get_by_test_id('header-tab-recovery')).to_have_count(0)
         expect(page.get_by_test_id('header-tab-release')).to_have_count(0)
-        expect(page.get_by_test_id('header-tab-editor')).to_have_count(0)
         expect(page.get_by_text('자연어 에이전트 실행 및 골든 평가 제어기')).to_have_count(0)
 
         for target_path, target_code in (('/agent', 'agent'), ('/recovery', 'recovery'), ('/release', 'release')):
@@ -342,11 +341,13 @@ def test_prod_bundle_hides_simulation_tabs_and_routes(studio_business, tmp_path)
             expect(page.get_by_test_id('simulation-route-blocked-notice')).to_be_visible()
             expect(page.get_by_test_id('simulation-route-blocked-notice')).to_contain_text(target_code)
 
+        # The editor only opens checkouts held by the server, so production shows it.
         page.evaluate("window.location.hash = '#editor'")
-        expect(page.get_by_test_id('header-tab-editor')).to_have_count(0)
-        expect(page.get_by_text('Simulate 412 Conflict')).to_have_count(0)
-        expect(page.get_by_test_id('simulation-route-blocked-notice')).to_be_visible()
-        expect(page.get_by_test_id('simulation-route-blocked-notice')).to_contain_text('editor')
+        expect(page.get_by_test_id('simulation-route-blocked-notice')).to_have_count(0)
+        expect(page.get_by_test_id('header-tab-editor')).to_be_visible()
+        expect(page.get_by_text('실행 번호')).to_be_visible()
+        for fake in ('Simulate 412 Conflict', 'Web Terminal PTY', 'Frozen Snapshot'):
+            expect(page.get_by_text(fake)).to_have_count(0)
 
         page.get_by_test_id('header-tab-nodes').click()
         expect(page.get_by_test_id('node-state-simulation-controls')).to_have_count(0)

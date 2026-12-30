@@ -6,9 +6,9 @@
  * simulators from both navigation menus and direct URL/hash/query entry.
  */
 
-export const DEV_ONLY_SIMULATION_TABS = new Set(['recovery', 'agent', 'release', 'editor'] as const);
+export const DEV_ONLY_SIMULATION_TABS = new Set(['recovery', 'agent', 'release'] as const);
 
-export type DevOnlySimulationTab = 'recovery' | 'agent' | 'release' | 'editor';
+export type DevOnlySimulationTab = 'recovery' | 'agent' | 'release';
 
 export const KNOWN_PORTAL_TABS = new Set([
   'dashboard',

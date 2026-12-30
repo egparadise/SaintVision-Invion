@@ -175,7 +175,7 @@ describe('Final Release UI Gaps (Deliverables 1, 2, 3)', () => {
       expect(container.querySelector('[data-testid="header-tab-agent"]')).toBeNull();
       expect(container.querySelector('[data-testid="header-tab-recovery"]')).toBeNull();
       expect(container.querySelector('[data-testid="header-tab-release"]')).toBeNull();
-      expect(container.querySelector('[data-testid="header-tab-editor"]')).toBeNull();
+      expect(container.querySelector('[data-testid="header-tab-editor"]')).not.toBeNull();
       expect(container.textContent).not.toContain('자연어 에이전트 실행 및 골든 평가 제어기');
       expect(container.textContent).not.toContain('Simulate 412 Conflict');
 
@@ -251,11 +251,8 @@ describe('Final Release UI Gaps (Deliverables 1, 2, 3)', () => {
       );
     });
 
-    it('PROD blocks direct /editor route and hides MonacoWorkspaceEditor simulation buttons', () => {
-      expect(resolveSafePortalTab('editor', false)).toEqual({
-        tab: 'dashboard',
-        blockedSimulationTab: 'editor',
-      });
+    it('PROD opens the server-connected editor from its menu and direct address', () => {
+      expect(resolveSafePortalTab('editor', false)).toEqual({ tab: 'editor', blockedSimulationTab: null });
       expect(extractRequestedTabFromLocation({ pathname: '/editor' })).toBe('editor');
       expect(extractRequestedTabFromLocation({ hash: '#editor' })).toBe('editor');
     });

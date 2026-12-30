@@ -354,18 +354,6 @@ export interface GitCommitRecord {
   treeHash: string;
 }
 
-export interface TerminalSessionState {
-  sessionId: string;
-  workspaceId: string;
-  cols: number;
-  rows: number;
-  lastSeq: number;
-  checkpointHash: string;
-  reconnectToken: string;
-  status: 'connected' | 'reconnecting' | 'disconnected' | 'recovered';
-  duplicateExecutions: number;
-}
-
 export type NodeHealthState = 'online' | 'stale' | 'offline' | 'recovering' | 'fenced';
 
 export interface FencingToken {

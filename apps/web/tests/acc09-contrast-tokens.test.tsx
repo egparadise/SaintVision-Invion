@@ -135,9 +135,6 @@ import {
 } from '../src/features/editor/GitCommitModal';
 import {
   MonacoWorkspaceEditor,
-  WORKSPACE_TERMINAL_STATUS_CONFIG,
-  getWorkspaceTerminalStatusStyle,
-  type WorkspaceTerminalStatus,
 } from '../src/features/editor/MonacoWorkspaceEditor';
 import {
   WebTerminal,
@@ -9182,54 +9179,6 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
 
   // 9ae. [Card 281 / ACC-09] MonacoWorkspaceEditor Contrast, Configs, Fail-Closed Contracts, & DOM Token Binding
   it('ACC-09 / Card 281: MonacoWorkspaceEditor complies with WCAG 2.2 AA contrast, fail-closed contracts, and DOM token bindings', async () => {
-    // 1. WORKSPACE_TERMINAL_STATUS_CONFIG verification
-    expect(Object.keys(WORKSPACE_TERMINAL_STATUS_CONFIG).sort()).toEqual(['connected', 'disconnected', 'reconnecting', 'recovered']);
-    for (const status of ['connected', 'disconnected', 'reconnecting', 'recovered'] as const) {
-      expect(Object.hasOwn(WORKSPACE_TERMINAL_STATUS_CONFIG, status)).toBe(true);
-      const cfg = getWorkspaceTerminalStatusStyle(status);
-      expect(cfg.label).toBeDefined();
-      expect(cfg.colorVar).toMatch(/^var\(--color-(status-online|status-offline|status-degraded|brand-hover)\)$/);
-      expect(cfg.bgVar).toMatch(/^var\(--color-(diff-added-bg|risk-l3-bg|bg-subtle|brand-subtle)\)$/);
-      expect(cfg.borderVar).toMatch(/^var\(--color-(diff-added-border|risk-l3-border|status-degraded|brand-primary)\)$/);
-    }
-
-    // Dynamic contrast verification for terminal status tokens
-    const connBgL = lightTokens['--color-diff-added-bg'];
-    const connFgL = lightTokens['--color-status-online'];
-    const connBorderL = lightTokens['--color-diff-added-border'];
-    const connBgD = darkTokens['--color-diff-added-bg'];
-    const connFgD = darkTokens['--color-status-online'];
-    const connBorderD = darkTokens['--color-diff-added-border'];
-
-    expect(getContrast(connFgL, connBgL), 'Light connected text on added bg >= 4.5:1').toBeGreaterThanOrEqual(4.5);
-    expect(getContrast(connFgD, connBgD), 'Dark connected text on added bg >= 4.5:1').toBeGreaterThanOrEqual(4.5);
-    expect(getContrast(connBorderL, connBgL), 'Light connected border on added bg >= 3.0:1').toBeGreaterThanOrEqual(3.0);
-    expect(getContrast(connBorderD, connBgD), 'Dark connected border on added bg >= 3.0:1').toBeGreaterThanOrEqual(3.0);
-
-    const recovBgL = lightTokens['--color-brand-subtle'];
-    const recovFgL = lightTokens['--color-brand-hover'];
-    const recovBorderL = lightTokens['--color-brand-primary'];
-    const recovBgD = darkTokens['--color-brand-subtle'];
-    const recovFgD = darkTokens['--color-brand-hover'];
-    const recovBorderD = darkTokens['--color-brand-primary'];
-
-    expect(getContrast(recovFgL, recovBgL), 'Light recovered text on brand subtle >= 4.5:1').toBeGreaterThanOrEqual(4.5);
-    expect(getContrast(recovFgD, recovBgD), 'Dark recovered text on brand subtle >= 4.5:1').toBeGreaterThanOrEqual(4.5);
-    expect(getContrast(recovBorderL, recovBgL), 'Light recovered border on brand subtle >= 3.0:1').toBeGreaterThanOrEqual(3.0);
-    expect(getContrast(recovBorderD, recovBgD), 'Dark recovered border on brand subtle >= 3.0:1').toBeGreaterThanOrEqual(3.0);
-
-    // Fail-closed fallback for unknown and prototype keys
-    const unknownStatus = getWorkspaceTerminalStatusStyle('unknown_terminal_status');
-    expect(unknownStatus.label).toBe('UNKNOWN (unknown_terminal_status)');
-    expect(unknownStatus.colorVar).toBe('var(--color-status-unknown)');
-    expect(unknownStatus.bgVar).toBe('var(--color-bg-subtle)');
-    expect(unknownStatus.borderVar).toBe('var(--color-border-subtle)');
-    for (const protoKey of ['toString', 'constructor', '__proto__', 'valueOf']) {
-      const protoStyle = getWorkspaceTerminalStatusStyle(protoKey);
-      expect(protoStyle.colorVar).toBe('var(--color-status-unknown)');
-      expect(protoStyle.label).toBe(`UNKNOWN (${protoKey})`);
-    }
-
     // 2. DOM Rendering & Token Binding
     const container = document.createElement('div');
     document.body.appendChild(container);
@@ -9251,19 +9200,6 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
     expect(unexposedNotice.style.backgroundColor).toBe('var(--color-diff-added-bg)');
     expect(unexposedNotice.style.color).toBe('var(--color-status-online)');
     expect(unexposedNotice.style.borderBottom || unexposedNotice.style.border).toContain('var(--color-diff-added-border)');
-
-    const terminalBadge = container.querySelector('[data-testid="editor-terminal-status-badge"]') as HTMLElement;
-    expect(terminalBadge).toBeDefined();
-    expect(terminalBadge.textContent).toBe('CONNECTED');
-    expect(terminalBadge.style.backgroundColor).toBe('var(--color-diff-added-bg)');
-    expect(terminalBadge.style.color).toBe('var(--color-status-online)');
-    expect(terminalBadge.style.borderColor || terminalBadge.style.border).toContain('var(--color-diff-added-border)');
-
-    const mockNotice = container.querySelector('[data-testid="editor-terminal-mock-notice"]') as HTMLElement;
-    expect(mockNotice).toBeDefined();
-    expect(mockNotice.style.color).toBe('var(--color-status-degraded)');
-    expect(mockNotice.style.backgroundColor).toBe('var(--color-bg-subtle)');
-    expect(mockNotice.style.borderColor || mockNotice.style.border).toContain('var(--color-status-degraded)');
 
     await act(async () => {
       root.unmount();
@@ -9740,7 +9676,7 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
           }
         }
 
-        if (ts.isVariableDeclaration(node) && (node.name.getText(sf) === 'RUN_STATE_CONFIG' || node.name.getText(sf) === 'NODE_HEALTH_CONFIG' || node.name.getText(sf) === 'SLO_STATUS_CONFIG' || node.name.getText(sf) === 'AUDIT_STATUS_CONFIG' || node.name.getText(sf) === 'CANDIDATE_STATUS_CONFIG' || node.name.getText(sf) === 'REPLICA_STATUS_CONFIG' || node.name.getText(sf) === 'MODEL_AVAILABILITY_CONFIG' || node.name.getText(sf) === 'AGENT_RUN_STATUS_CONFIG' || node.name.getText(sf) === 'DISCOVERY_CANDIDATE_STATE_CONFIG' || node.name.getText(sf) === 'APPROVAL_STATUS_CONFIG' || node.name.getText(sf) === 'NODE_STATUS_CONFIG' || node.name.getText(sf) === 'WORKSPACE_STATUS_CONFIG' || node.name.getText(sf) === 'RISK_CONFIG' || node.name.getText(sf) === 'EVIDENCE_INTEGRITY_CONFIG' || node.name.getText(sf) === 'WINDOW_CONTROL_CONFIG' || node.name.getText(sf) === 'TERMINAL_SHELL_CONFIG' || node.name.getText(sf) === 'PTY_AUTH_STATUS_CONFIG' || node.name.getText(sf) === 'DIFF_LINE_TYPE_CONFIG' || node.name.getText(sf) === 'CONFLICT_STATUS_CONFIG' || node.name.getText(sf) === 'CONFLICT_RESOLUTION_ACTION_CONFIG' || node.name.getText(sf) === 'GIT_FILE_STATUS_CONFIG' || node.name.getText(sf) === 'GIT_STAGE_STATE_CONFIG' || node.name.getText(sf) === 'WORKSPACE_TERMINAL_STATUS_CONFIG' || node.name.getText(sf) === 'WEB_TERMINAL_CONNECTION_STATUS_CONFIG') && node.initializer) {
+        if (ts.isVariableDeclaration(node) && (node.name.getText(sf) === 'RUN_STATE_CONFIG' || node.name.getText(sf) === 'NODE_HEALTH_CONFIG' || node.name.getText(sf) === 'SLO_STATUS_CONFIG' || node.name.getText(sf) === 'AUDIT_STATUS_CONFIG' || node.name.getText(sf) === 'CANDIDATE_STATUS_CONFIG' || node.name.getText(sf) === 'REPLICA_STATUS_CONFIG' || node.name.getText(sf) === 'MODEL_AVAILABILITY_CONFIG' || node.name.getText(sf) === 'AGENT_RUN_STATUS_CONFIG' || node.name.getText(sf) === 'DISCOVERY_CANDIDATE_STATE_CONFIG' || node.name.getText(sf) === 'APPROVAL_STATUS_CONFIG' || node.name.getText(sf) === 'NODE_STATUS_CONFIG' || node.name.getText(sf) === 'WORKSPACE_STATUS_CONFIG' || node.name.getText(sf) === 'RISK_CONFIG' || node.name.getText(sf) === 'EVIDENCE_INTEGRITY_CONFIG' || node.name.getText(sf) === 'WINDOW_CONTROL_CONFIG' || node.name.getText(sf) === 'TERMINAL_SHELL_CONFIG' || node.name.getText(sf) === 'PTY_AUTH_STATUS_CONFIG' || node.name.getText(sf) === 'DIFF_LINE_TYPE_CONFIG' || node.name.getText(sf) === 'CONFLICT_STATUS_CONFIG' || node.name.getText(sf) === 'CONFLICT_RESOLUTION_ACTION_CONFIG' || node.name.getText(sf) === 'GIT_FILE_STATUS_CONFIG' || node.name.getText(sf) === 'GIT_STAGE_STATE_CONFIG' || node.name.getText(sf) === 'WEB_TERMINAL_CONNECTION_STATUS_CONFIG') && node.initializer) {
           const varName = node.name.getText(sf);
           let init = node.initializer;
           while (ts.isAsExpression(init) || ts.isSatisfiesExpression(init) || ts.isParenthesizedExpression(init)) {
@@ -10086,13 +10022,13 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
 
     const monacoStats = analyzeFile('features/editor/MonacoWorkspaceEditor.tsx');
     expect(monacoStats.violations, `MonacoWorkspaceEditor violations:\n${monacoStats.violations.join('\n')}`).toEqual([]);
-    expect(monacoStats.totalStyleAttrs, 'Total style attributes in MonacoWorkspaceEditor must be exactly 68').toBe(68);
-    expect(monacoStats.checkedObjects, 'Explicit style objects in MonacoWorkspaceEditor must be exactly 15').toBe(15);
-    expect(monacoStats.checkedPairs, 'Evaluated pairs in MonacoWorkspaceEditor must be exactly 41').toBe(41);
-    expect(monacoStats.unboundColorObjects, 'Unbound color objects in MonacoWorkspaceEditor must be exactly 25').toBe(25);
-    expect(monacoStats.coveredColorObjects, 'Total covered color objects in MonacoWorkspaceEditor must be exactly 40').toBe(40);
-    expect(monacoStats.checkedBorderObjects, 'Border objects in MonacoWorkspaceEditor must be exactly 21').toBe(21);
-    expect(monacoStats.checkedBorderPairs, 'Border pairs in MonacoWorkspaceEditor must be exactly 22').toBe(22);
+    expect(monacoStats.totalStyleAttrs, 'Total style attributes in MonacoWorkspaceEditor must be exactly 32').toBe(32);
+    expect(monacoStats.checkedObjects, 'Explicit style objects in MonacoWorkspaceEditor must be exactly 6').toBe(6);
+    expect(monacoStats.checkedPairs, 'Evaluated pairs in MonacoWorkspaceEditor must be exactly 18').toBe(18);
+    expect(monacoStats.unboundColorObjects, 'Unbound color objects in MonacoWorkspaceEditor must be exactly 11').toBe(11);
+    expect(monacoStats.coveredColorObjects, 'Total covered color objects in MonacoWorkspaceEditor must be exactly 17').toBe(17);
+    expect(monacoStats.checkedBorderObjects, 'Border objects in MonacoWorkspaceEditor must be exactly 8').toBe(8);
+    expect(monacoStats.checkedBorderPairs, 'Border pairs in MonacoWorkspaceEditor must be exactly 9').toBe(9);
 
     const webTerminalStats = analyzeFile('features/terminal/WebTerminal.tsx');
     expect(webTerminalStats.violations, `WebTerminal violations:\n${webTerminalStats.violations.join('\n')}`).toEqual([]);
@@ -11079,7 +11015,7 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
     }
 
     // Exact count verification for var(--color-border-subtle)
-    expect(borderSubtleCount, 'var(--color-border-subtle) exact occurrence count in apps/web/src must be 461').toBe(461);
+    expect(borderSubtleCount, 'var(--color-border-subtle) exact occurrence count in apps/web/src must be 455').toBe(455);
     expect(borderSubtleFiles.size, 'var(--color-border-subtle) file count in apps/web/src must be 39').toBe(39);
 
     // Fail-closed check 3: Total files with color literals must not exceed baseline file count

@@ -267,6 +267,8 @@ def test_people_quarantine_a_node_and_release_it(studio_business, tmp_path):  # 
         expect(requester.get_by_test_id('quarantine-channel')).to_contain_text('꺼진 기록이 없습니다')
         requester.get_by_test_id('containment-propose').click()
         expect(requester.get_by_test_id('containment-error')).to_contain_text('[AUTH-0063 (409)]')
+        assert node_status(a) == 'online'
+        assert row(a, 'SELECT count(*) FROM inv.containment_approvals WHERE tenant_id=%s', a.e.tenant)[0] == 0
         requester.get_by_test_id('quarantine-certificate').fill(certificate.fingerprint)
         quarantine = ask(requester, 'quarantine', a.e.node)
         open_approval(alice, quarantine)

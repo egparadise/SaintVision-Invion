@@ -1335,13 +1335,13 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
           ? <InvFileExplorer key={projectId} projectId={projectId} runId={runs[0]?.id} />
           : <p role="status">프로젝트를 선택하면 파일을 볼 수 있습니다.</p>)}
 
-        {/* Tab 2.5: Development Workspace Editor (S06-FE · hidden in prod until real editor integration) */}
-        {allowSimulation && activeTab === 'editor' && (
-          <ConnectedWorkspaceEditor runId={selectedRunId || undefined}
-            workspaceId={selectedWorkspaceId || ''}
-            projectId={projectId}
-          />
-        )}
+        {/* Tab 2.5: Development Workspace Editor (S06-FE) */}
+        {activeTab === 'editor' && (projectId
+          ? <ConnectedWorkspaceEditor runId={selectedRunId || undefined}
+              workspaceId={selectedWorkspaceId || ''}
+              projectId={projectId}
+            />
+          : <p role="status">프로젝트를 선택하면 실행의 체크아웃을 열어 편집할 수 있습니다.</p>)}
 
         {/* Tab 2.7: Resource Placement Simulator (S05-FE) */}
         {activeTab === 'placement' && (

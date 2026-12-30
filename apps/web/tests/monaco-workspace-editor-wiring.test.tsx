@@ -38,7 +38,7 @@ function setTextareaValue(textarea: HTMLTextAreaElement, value: string) {
   textarea.dispatchEvent(new Event('change', { bubbles: true }));
 }
 
-describe('화면 결함 5대 부류 치유 트랙 3차: MonacoWorkspaceEditor 커널 체크아웃 파일 저장 실배선, 인메모리 은폐 차단 및 터미널 모의 고지', () => {
+describe('화면 결함 5대 부류 치유 트랙 3차: MonacoWorkspaceEditor 커널 체크아웃 파일 저장 실배선, 가짜 저장·터미널 제거', () => {
   let container: HTMLDivElement;
   let root: Root;
 
@@ -206,7 +206,7 @@ describe('화면 결함 5대 부류 치유 트랙 3차: MonacoWorkspaceEditor �
       });
 
       const topNotice = container.querySelector('[data-testid="editor-unexposed-notice"]');
-      expect(topNotice?.textContent).toContain('인메모리 워크스페이스 에디터 (체크아웃 컨텍스트 미연결)');
+      expect(topNotice?.textContent).toContain('체크아웃이 연결되지 않았습니다');
       expect(container.querySelector('[data-testid="editor-no-files"]')?.textContent).toContain('예시 파일은 제공하지 않습니다');
       expect(container.textContent).not.toContain('src/server.ts');
       expect(container.textContent).not.toContain('Simulate 412 Conflict');
@@ -221,18 +221,19 @@ describe('화면 결함 5대 부류 치유 트랙 3차: MonacoWorkspaceEditor �
   });
 
   // =========================================================================
-  // 4. 터미널 PTY 로컬 에뮬레이션 모의 고지
+  // 4. 서버에 없는 기능 제거
   // =========================================================================
-  describe('Priority 6-D: 터미널 PTY 로컬 에뮬레이션 모의 고지', () => {
-    it('터미널 헤더에 editor-terminal-mock-notice(role=status)를 표출하여 독립 PTY 미연결임을 정직하게 알린다', () => {
-      act(() => {
-        root.render(<MonacoWorkspaceEditor workspaceId="wsp_standalone_01" />);
-      });
-
-      const terminalNotice = container.querySelector('[data-testid="editor-terminal-mock-notice"]');
-      expect(terminalNotice).not.toBeNull();
-      expect(terminalNotice?.getAttribute('role')).toBe('status');
-      expect(terminalNotice?.textContent).toContain('[로컬 에뮬레이션 · 독립 PTY 미연결]');
+  it('브라우저가 흉내 내던 터미널과 비어 있는 고정 스냅샷은 체크아웃을 열어도 없다', async () => {
+    await act(async () => {
+      root.render(
+        <MonacoWorkspaceEditor workspaceId="wsp_test_100" projectId="prj_test" runId="run_test_01" checkoutId="chk_test_01" />
+      );
+      await Promise.resolve();
     });
+    expect(container.querySelector('[data-testid="workspace-buffer"]')).not.toBeNull();
+    expect(container.querySelector('input')).toBeNull();
+    for (const text of ['PTY', 'CONNECTED', 'Checkpoint', 'Frozen', '스냅샷']) {
+      expect(container.textContent).not.toContain(text);
+    }
   });
 });
