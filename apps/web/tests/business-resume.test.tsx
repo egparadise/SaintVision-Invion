@@ -8,6 +8,7 @@ import { ResumeProgress } from '@/features/runs/ResumeProgress';
 import { ResumeSource } from '@/features/runs/ResumeSource';
 import * as client from '@/shared/api/client';
 import { setSessionOwner } from '@/shared/api/sessionOwner';
+import { releaseUnboundLock } from '@/shared/api/businessResume';
 import { createWorkspaceResumeOperation, isSameResume, submitWorkspaceResume } from '@/shared/api/workspaceResume';
 
 const RUN = 'run_1';
@@ -146,6 +147,90 @@ describe('resuming a business run', () => {
     signIn('usr_a');
     expect(await createWorkspaceResumeOperation(input)).toEqual(mine);
     expect(isSameResume(mine, input)).toBe(true);
+  });
+
+  /** Holds back one answer until the test lets it go. */
+  const hold = (match: (method: string, path: string) => boolean, value: () => unknown = () => ({})) => {
+    let open = () => {};
+    const gate = new Promise<void>((resolve) => { open = resolve; });
+    let reached = () => {};
+    const arrived = new Promise<void>((resolve) => { reached = resolve; });
+    answer = (method, path) => (match(method, path) ? (reached(), gate.then(value)) : undefined);
+    return { open, arrived };
+  };
+  const changed = '로그인한 계정이 바뀌어';
+
+  it.each([
+    ['the cursor', '/resumptions/current', () => cursor], ['the source', '/resumptions/res_1', source],
+  ])('makes no request when the account changes while %s is read', async (_name, path, value) => {
+    const held = hold((_m, p) => p.endsWith(path), value);
+    const pending = createWorkspaceResumeOperation(input);
+    await held.arrived;
+    signIn('usr_b');
+    held.open();
+    await expect(pending).rejects.toThrow(changed);
+    expect(writes).toEqual([]);
+    expect(sessionStorage.length).toBe(0);
+  });
+
+  it.each(steps.map((step, index) => [step, index] as const).slice(0, -1))(
+    'sends nothing more after %s when the account changes, and leaves it to the first account', async (_step, index) => {
+      const mine = await createWorkspaceResumeOperation(input);
+      const ends = ['/reconcile', mine.restoreId, `/checkouts/${mine.checkoutId}`, '/edit-lock'][index]!;
+      const held = hold((_m, p) => p.endsWith(ends), () => ({ lockId: 'lck_1' }));
+      const pending = submitWorkspaceResume(mine);
+      await held.arrived;
+      signIn('usr_b');
+      held.open();
+      await expect(pending).rejects.toThrow(changed);
+      expect(short()).toEqual(steps.slice(0, index + 1));
+      answer = null;
+      expect((await createWorkspaceResumeOperation(input)).resumeId).not.toBe(mine.resumeId);
+      signIn('usr_a');
+      expect(await createWorkspaceResumeOperation(input)).toEqual(mine);
+    });
+
+  it('does not release or forget as another account after a late refusal', async () => {
+    const mine = await createWorkspaceResumeOperation(input);
+    const held = hold((_m, p) => p.endsWith('/bindings'), () => { throw refusal(403, 'AUTH-0045'); });
+    const pending = submitWorkspaceResume(mine);
+    await held.arrived;
+    signIn('usr_b');
+    held.open();
+    await expect(pending).rejects.toMatchObject({ problem: { code: 'AUTH-0045' } });
+    expect(writes.some((w) => w.method === 'DELETE')).toBe(false);
+    signIn('usr_a');
+    expect(await createWorkspaceResumeOperation(input)).toEqual(mine);
+  });
+
+  it('forgets only the request of the account that released the lock', async () => {
+    const lost = async (id: string) => {
+      signIn(id);
+      answer = (_method, path) => { if (path.endsWith('/bindings')) throw new TypeError('network'); };
+      const operation = await createWorkspaceResumeOperation(input);
+      await expect(submitWorkspaceResume(operation)).rejects.toThrow('network');
+      return operation;
+    };
+    const theirs = await lost('usr_b');
+    const mine = await lost('usr_a');
+    const held = hold((method) => method === 'DELETE');
+    const pending = releaseUnboundLock('lck_1', input);
+    await held.arrived;
+    signIn('usr_b');
+    held.open();
+    await pending;
+    expect(await createWorkspaceResumeOperation(input)).toEqual(theirs);
+    signIn('usr_a');
+    answer = null;
+    expect((await createWorkspaceResumeOperation(input)).resumeId).not.toBe(mine.resumeId);
+  });
+
+  it('keeps the request when the login ended', async () => {
+    const mine = await createWorkspaceResumeOperation(input);
+    answer = (_method, path) => { if (path.endsWith('/bindings')) throw refusal(401, 'AUTH-0001'); };
+    await expect(submitWorkspaceResume(mine)).rejects.toMatchObject({ problem: { status: 401 } });
+    expect(writes.some((w) => w.method === 'DELETE')).toBe(false);
+    expect(await createWorkspaceResumeOperation(input)).toEqual(mine);
   });
 
   it('keeps and reads nothing without a confirmed login', async () => {

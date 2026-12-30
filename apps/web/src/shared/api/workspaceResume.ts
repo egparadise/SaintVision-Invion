@@ -1,6 +1,6 @@
 import { apiClient } from './client';
 import { refused, rememberedOperation, submitBusinessResume } from './businessResume';
-import { sessionOwner } from './sessionOwner';
+import { requireOwner, sessionOwner } from './sessionOwner';
 import { fetchWorkspaceStart } from './workspaceStart';
 import type {
   ApprovalView,
@@ -62,9 +62,11 @@ export async function createWorkspaceResumeOperation(input: {
     throw new Error('복원할 실행 attempt가 없어 재개를 준비할 수 없습니다.');
   }
   const { projectId, runId, sourceAttempt } = input;
+  const owner = sessionOwner();
   const unfinished = rememberedOperation(input);
   if (unfinished) return unfinished;
   const source = await fetchAttemptSource(input);
+  requireOwner(owner);
   // The newest output the server collected before the stop, or what the stopped attempt started from.
   const stepId = source.liveCheckpoint?.stepId ?? (sourceAttempt === 1 ? source.workload.workspaceStart?.stepId : source.workload.workspaceResume?.stepId);
   if (!stepId) throw new Error('현재 차수의 복원 단계를 확인하지 못했습니다.');
@@ -72,13 +74,14 @@ export async function createWorkspaceResumeOperation(input: {
   delete workload.workspaceStart;
   delete workload.workspaceResume;
   const operation: WorkspaceResumeOperation = {
-    ...input, owner: sessionOwner() ?? undefined, stepId, nextStepId: `resume-${uuid()}`, workload,
+    ...input, owner: owner ?? undefined, stepId, nextStepId: `resume-${uuid()}`, workload,
     restoreId: uuid(), checkoutId: uuid(), resumeId: uuid(),
     prepareKey: `workspace-resume-prepare:${input.runId}:${uuid()}`,
     ...(source.liveCheckpoint && { liveCheckpoint: source.liveCheckpoint }),
   };
   // An attempt has one checkout. If the editor or an earlier try opened it, its files are the ones to continue with.
   const { checkoutId: opened, editLock } = await currentResumption(projectId, runId);
+  requireOwner(owner);
   if (opened) Object.assign(operation, { checkoutId: opened, existingCheckout: true });
   if (source.businessRun) {
     Object.assign(operation, { businessRun: true, previousBindingId: 'bindingId' in source ? source.bindingId : undefined });
@@ -90,6 +93,7 @@ export async function createWorkspaceResumeOperation(input: {
 export async function restoreWorkspaceCheckout(operation: WorkspaceResumeOperation) {
   const base = `/v1/projects/${encodeURIComponent(operation.projectId)}/runs/${encodeURIComponent(operation.runId)}`;
   const restoreUrl = `${base}/restores/${encodeURIComponent(operation.restoreId)}`;
+  requireOwner(operation.owner);
   await apiClient<WorkspaceRestoreView>(restoreUrl, {
     method: 'POST', expectedStatus: 201,
     body: JSON.stringify({
@@ -99,6 +103,7 @@ export async function restoreWorkspaceCheckout(operation: WorkspaceResumeOperati
       expectedVersion: operation.runVersion,
     }),
   });
+  requireOwner(operation.owner);
   return apiClient<WorkspaceCheckoutView>(`${restoreUrl}/checkouts/${encodeURIComponent(operation.checkoutId)}`, {
     method: 'POST', expectedStatus: 201,
     body: JSON.stringify({ expectedVersion: operation.runVersion }),
@@ -117,6 +122,7 @@ export async function submitWorkspaceResume(operation: WorkspaceResumeOperation)
 
 async function prepareOrdinaryResume(operation: WorkspaceResumeOperation): Promise<PreparedResume> {
   if (!operation.existingCheckout) await restoreWorkspaceCheckout(operation);
+  requireOwner(operation.owner);
   const base = `/v1/projects/${encodeURIComponent(operation.projectId)}/runs/${encodeURIComponent(operation.runId)}`;
   const prepared = await apiClient<WorkspacePrepareResult>(`${base}/resume/prepare`, {
     method: 'POST', expectedStatus: 201, idempotencyKey: operation.prepareKey,
@@ -165,7 +171,9 @@ export function fetchAttemptSource(input: Parameters<typeof createWorkspaceResum
 
 async function sourceResumption(input: Pick<WorkspaceResumeOperation, 'projectId'|'runId'|'sourceAttempt'|'runVersion'>) {
   const {projectId, runId, sourceAttempt, runVersion} = input;
+  const owner = sessionOwner();
   const cursor = await currentResumption(projectId, runId);
+  requireOwner(owner);
   if (cursor.runId !== runId || cursor.attempt !== sourceAttempt || cursor.version !== runVersion || !cursor.sourceResumeId) {
     throw new Error('실행 차수가 바뀌었거나 재개 기록이 없습니다. 상태를 다시 조회하세요.');
   }

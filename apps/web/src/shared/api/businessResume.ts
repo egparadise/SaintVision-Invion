@@ -1,5 +1,5 @@
 import { ApiError, apiClient } from './client';
-import { sessionOwner } from './sessionOwner';
+import { requireOwner, sessionOwner } from './sessionOwner';
 import { BindingNotReleasableError } from './workspaceProblem';
 import type { BusinessBindingView, BusinessEditLockView } from '../../../../../packages/contracts-ts/src';
 import type { WorkspaceResumeOperation } from './workspaceResume';
@@ -29,9 +29,13 @@ function rememberOperation(operation: WorkspaceResumeOperation) {
   try { sessionStorage.setItem(slot(operation.owner, operation), JSON.stringify(operation)); } catch { /* Kept in memory by the caller. */ }
 }
 
-function forgetOperation(operation: Resume, owner: string | null | undefined) {
-  if (!owner) return;
-  try { sessionStorage.removeItem(slot(owner, operation)); } catch { /* Nothing was kept. */ }
+/** Removes this request of the account that made it, never a later one in the same place. */
+function forgetOperation(operation: WorkspaceResumeOperation | null) {
+  if (!operation?.owner) return;
+  try {
+    const key = slot(operation.owner, operation);
+    if (JSON.parse(sessionStorage.getItem(key) ?? 'null')?.resumeId === operation.resumeId) sessionStorage.removeItem(key);
+  } catch { /* Nothing was kept. */ }
 }
 
 export async function fetchBinding(projectId: string, runId: string, bindingId: string): Promise<BusinessBindingView> {
@@ -44,7 +48,9 @@ export async function fetchBinding(projectId: string, runId: string, bindingId: 
 
 /** Let editing continue once the execution of this binding has stopped and settled. */
 export async function releaseBinding(projectId: string, runId: string, bindingId: string): Promise<BusinessBindingView> {
+  const owner = sessionOwner();
   const current = await fetchBinding(projectId, runId, bindingId);
+  requireOwner(owner);
   if (current.releasedAt) return current;
   if (!current.releaseAllowed) throw new BindingNotReleasableError();
   return apiClient<BusinessBindingView>(`${bindingUrl(bindingId)}/reconcile`, {
@@ -53,15 +59,18 @@ export async function releaseBinding(projectId: string, runId: string, bindingId
 }
 
 export async function enqueueBinding(projectId: string, runId: string, bindingId: string) {
+  const owner = sessionOwner();
   const current = await fetchBinding(projectId, runId, bindingId);
+  requireOwner(owner);
   if (current.approval.status !== 'approved') throw new Error('두 사람의 승인이 아직 끝나지 않았습니다.');
   return apiClient(`${bindingUrl(bindingId)}/enqueue`, {
     method: 'POST', body: '{}', expectedStatus: 202, idempotencyKey: `business-enqueue:${bindingId}`,
   });
 }
 
+/** An ended login (401) decides nothing about the request, so it is kept for the next login. */
 export const refused = (error: unknown) =>
-  error instanceof ApiError && error.problem.status >= 400 && error.problem.status < 500;
+  error instanceof ApiError && error.problem.status >= 400 && error.problem.status < 500 && error.problem.status !== 401;
 
 /** The binding was refused and its lock could not be released, so the same request must be repeated. */
 class EditLockKeptError extends Error {
@@ -72,6 +81,7 @@ class EditLockKeptError extends Error {
 export async function submitBusinessResume(
   operation: WorkspaceResumeOperation, restore: (operation: WorkspaceResumeOperation) => Promise<unknown>,
 ): Promise<BusinessBindingView> {
+  requireOwner(operation.owner);
   rememberOperation(operation);
   try {
     if (operation.previousBindingId) await releaseBinding(operation.projectId, operation.runId, operation.previousBindingId);
@@ -80,7 +90,7 @@ export async function submitBusinessResume(
   } catch (error) {
     if (error instanceof EditLockKeptError) throw error.refusal;
     if (refused(error)) {
-      forgetOperation(operation, operation.owner);
+      forgetOperation(operation);
       operation.abandoned = true;
     }
     throw error;
@@ -89,21 +99,25 @@ export async function submitBusinessResume(
 
 /** Let editing continue after a preparation that stopped between its lock and its binding. */
 export async function releaseUnboundLock(lockId: string, unfinished: Resume): Promise<void> {
+  // Which request named this lock is settled before waiting: afterwards another account may be here.
+  const named = rememberedOperation(unfinished);
   await apiClient(`/v1/edit-locks/${encodeURIComponent(lockId)}`, {
     method: 'DELETE', idempotencyKey: `business-unlock:${lockId}`,
   });
-  forgetOperation(unfinished, sessionOwner()); // It named this lock; the next preparation takes a new one.
+  forgetOperation(named); // The next preparation takes a new lock.
 }
 
 /** Stop editing the checkout, then freeze exactly those files for a new two-person approval. */
 async function bindBusinessResume(operation: WorkspaceResumeOperation): Promise<BusinessBindingView> {
   const { projectId, runId, resumeId, checkoutId } = operation;
+  requireOwner(operation.owner);
   // The holder may have lost the first request with its browser session; the lock itself is still theirs.
   const lockId = operation.heldLockId ?? (await apiClient<BusinessEditLockView>(
     `/v1/workspaces/${encodeURIComponent(operation.workload.workspaceId)}/edit-lock`, {
       method: 'POST', expectedStatus: 201, idempotencyKey: `business-lock:${resumeId}`,
       body: JSON.stringify({ projectId, runId, checkoutId, expectedVersion: operation.runVersion }),
     })).lockId;
+  requireOwner(operation.owner);
   try {
     const binding = await apiClient<BusinessBindingView>(`/v1/runs/${encodeURIComponent(runId)}/bindings`, {
       method: 'POST', expectedStatus: 201, idempotencyKey: `business-bind:${resumeId}`,
@@ -118,12 +132,15 @@ async function bindBusinessResume(operation: WorkspaceResumeOperation): Promise<
     if (binding.resumeId !== resumeId || binding.runId !== runId || binding.lockId !== lockId) {
       throw new Error('업무 연결 응답이 요청과 다릅니다. 재개 상태를 다시 확인하세요.');
     }
-    forgetOperation(operation, operation.owner);
+    forgetOperation(operation);
     return binding;
   } catch (error) {
     // Only a definite refusal proves there is no binding. After a lost answer the lock must stay.
     if (refused(error)) {
-      try { await releaseUnboundLock(lockId, operation); } catch { throw new EditLockKeptError(error); }
+      try {
+        requireOwner(operation.owner);
+        await releaseUnboundLock(lockId, operation);
+      } catch { throw new EditLockKeptError(error); }
     }
     throw error;
   }
