@@ -30,6 +30,13 @@ running container. A copy with identical bytes has a different inode and cannot
 attest that PID. The compatibility test starts a disposable process from a
 staged executable. Its proof applies only to that process.
 
+A replaced node signs version 3 of the observation. The earlier renewal tool
+accepts only version 2 and stops without writing anything. Prepare every renewal
+after the transition with `tools/lan_pilot.py` from the package that
+`tools/package_normal_renewal.py` assembles, not with the unassembled file of this
+repository. Hold normal renewal until every device of the batch has finished the
+transition. Never use both tools in one batch and never retry with the earlier one.
+
 Before the first record, stop writers and establish the restricted connection window.
 The transition operator checks session visibility with its current effective role.
 Verify effective usage of PostgreSQL's statistics reader for this session. A role
