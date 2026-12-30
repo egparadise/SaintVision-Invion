@@ -6,6 +6,7 @@ from pathlib import Path
 import secrets
 import subprocess
 import sys
+import time
 
 import psycopg
 from psycopg import sql
@@ -65,6 +66,17 @@ def admit(request, initial):
             admin.execute(sql.SQL("ALTER ROLE {} LOGIN PASSWORD {} VALID UNTIL {}").format(
                 ident, sql.Literal(verifier), sql.Literal(expiry.isoformat())))
         admin.execute("CHECKPOINT")
+        # Measure quiescence before choosing the baseline. Later refusal is final.
+        deadline = time.monotonic()+80
+        stable_since = time.monotonic()
+        observed = admin.execute("SELECT pg_current_wal_insert_lsn()").fetchone()
+        while time.monotonic()-stable_since < 22:
+            if time.monotonic() >= deadline:
+                raise ValueError("fixture WAL did not settle before baseline")
+            time.sleep(1)
+            current = admin.execute("SELECT pg_current_wal_insert_lsn()").fetchone()
+            if current != observed:
+                observed,stable_since = current,time.monotonic()
     env = dict(os.environ, PGHOST=details["host"], PGPORT=details["port"], PGUSER=login,
                PGDATABASE=details["dbname"], PGPASSWORD=password)
     common = ["--guard-key", str(state/"key"), "--inventory", str(state/"relations.json"), "--generation", "1"]
