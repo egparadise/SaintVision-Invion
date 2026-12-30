@@ -173,6 +173,7 @@ def settled(cfg, conn, grant, raw, sig, m, files, node):
     proof=result["floor"]
     phase.verify_floor(proof,files["node-cert.pem"],m,nonce=nonce)
     phase.match_floor(proof,m,"final")
+    require(proof["servingPID"] == 1 and proof["journalUID"] == 1000, "settled process or custody differs")
     for field in ("journalIdentitySHA256","servingExecutableSHA256"):
         require(proof[field]==grant["approvalFloor"][field],"settled device differs")
     archive=result["archiveSHA256"]
@@ -201,7 +202,13 @@ def cp_command(args):
         else:
             node=args.node
         conn.execute("SET LOCAL lock_timeout='2s'")
-        origin, tip, raw, m, files, commit, cp, members = measure(conn,cfg,node,settling=args.command=="settle")
+        read_only = args.command == "settle"
+        if args.command in ("apply", "resume", "settle"):
+            grant_raw, sig = read(args.grant), read(args.signature)
+            grant,_ = authorized(grant_raw,sig,TRUST)
+            if args.command == "resume" and datetime.now(timezone.utc) >= utc(grant["expiresAt"]):
+                read_only = True
+        origin, tip, raw, m, files, commit, cp, members = measure(conn,cfg,node,settling=read_only)
         if args.command=="confirm":
             require((origin,tip,digest(raw),digest(commit))==(grant["originalCommitSha256"],grant["withdrawalTip"],
                     grant["proposalSha256"],grant["commitSha256"]), "CP state changed since approval")
@@ -245,11 +252,9 @@ def cp_command(args):
                     issuedAt=now.isoformat(),expiresAt=expiry.isoformat(),approvalFloor=obs["floor"])
             publish(args.out,canonical(grant))
             return
-        grant_raw, sig = read(args.grant), read(args.signature)
-        grant,_ = authorized(grant_raw,sig,TRUST)
         require((grant["nodeId"],grant["originalCommitSha256"],grant["withdrawalTip"]) == (node,origin,tip),
                 "target or current withdrawal lineage differs")
-        if args.command=="settle":
+        if read_only:
             result = settled(cfg,conn,grant,grant_raw,sig,m,files,node)
             conn.commit()
             print(json.dumps(result))

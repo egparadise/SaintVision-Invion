@@ -37,7 +37,7 @@ jobs:
           from pathlib import Path
           import sys
           from xml.etree import ElementTree as ET
-          for name,expected in (("withdraw",1),("overlap",2)):
+          for name,expected in (("withdraw",1),("overlap",3)):
               cases = ET.parse(Path(sys.argv[1])/(name+".xml")).findall(".//testcase")
               if len(cases) != expected or any(len(c) for c in cases):
                   raise SystemExit("missing, skipped or unsuccessful case")

@@ -47,7 +47,7 @@ def setup_keys(path):
     return issuer, voters
 
 
-def envelope(keys, node, scope, *, ttl=120, supersedes=None):
+def envelope(keys, node, scope, *, ttl=120, supersedes=None, fields=None):
     issuer, voters = keys
     tenant, epoch, origin, tip = scope
     now = datetime.now(timezone.utc)
@@ -59,6 +59,7 @@ def envelope(keys, node, scope, *, ttl=120, supersedes=None):
     for field in ("proposalSha256","commitSha256","installationSha256","finalPolicySha256",
                   "certificateSha256","hostContextSha256"):
         grant[field] = digest((field+node).encode())
+    grant.update(fields or {})
     raw = canonical(grant)
     signatures = canonical(dict(issuer=issuer.sign(PURPOSE.encode()+b"\0"+raw).hex(), approvals={
         person: key.sign(VOTE.encode()+b"\0"+raw).hex() for person,key in voters.items()}))
@@ -157,6 +158,64 @@ def test_killed_owner_and_concurrent_successor(scope):
                                 "sv_transition.overlap_attempts WHERE attempt_id=%s",(parent,)).fetchone() == (*before,winner)
             assert conn.execute("SELECT predecessor::text,archive_sha FROM sv_transition.overlap_attempts "
                                 "WHERE attempt_id=%s",(winner,)).fetchone() == (parent,None)
+
+
+def test_expired_attempt_needs_its_archive_and_live_signed_final_floor(scope, monkeypatch):
+    import peer_policy_phase as phase
+    import node_overlap_command as cp
+    from lan_pki import ca_pair, fingerprint, issue, pem
+    from cryptography.exceptions import InvalidSignature
+
+    identity, versions, nodes, _ = scope
+    tenant, epoch, _, _ = identity
+    node = nodes[3]
+    leaf = Ed25519PrivateKey.generate()
+    cert = issue(*ca_pair(),leaf.public_key(),f"spiffe://saintvision.ai/tenant/{tenant}/node/{node}/epoch/{epoch}",
+                 address="192.0.2.10")
+    manifest = dict(tenantId=tenant,recoveryEpoch=epoch,nodeId=node,nextNodeCertificateSHA256=fingerprint(cert),
+                    finalPeerPolicySHA256="c"*64,finalPeerPolicyVersion=3)
+    journal = dict(phase="finalized",proposalDigest=digest(b"proposal"),receipt={"installed":"fixture"},
+                   targetContext={"identity":"fixture"})
+    archive = digest(b"completed archive")
+    mode = "good"
+
+    def inspect_only(config, requested_node, request):
+        assert requested_node == node and request["action"] == "settle"
+        proof = dict(schemaVersion="saintvision-node-peer-policy-floor:2",tenantId=tenant,nodeId=node,
+                     recoveryEpoch=epoch,nonce=request["nonce"],observedAt=int(time.time()),
+                     certificateDER_SHA256=fingerprint(cert),peerPolicyVersion=3,
+                     peerPolicySHA256="c"*64,floorSHA256="d"*64,journalIdentitySHA256="e"*64,
+                     journalUID=1000,servingPID=1,servingProcessSHA256="f"*64,
+                     servingExecutableSHA256="a"*64,plainServingProcess=True)
+        if mode == "overlap":
+            proof["peerPolicyVersion"] -= 1
+        proof["nodeSignature"] = leaf.sign(phase.DOMAIN+phase.floor_canonical(proof)).hex()
+        if mode == "unsigned":
+            proof["nodeSignature"] = "00"*64
+        return dict(attemptId=str(uuid4()) if mode=="other-archive" else request["attemptId"],
+                    grantSha256=request["grantSha256"],archiveSHA256=archive,journal=journal,floor=proof)
+
+    monkeypatch.setattr(cp,"remote",inspect_only)
+    with tempfile.TemporaryDirectory(dir="/var/lib") as home, psycopg.connect(DSN) as conn:
+        trust = Path(home)
+        raw,sig = envelope(setup_keys(trust),node,identity,ttl=2,fields=dict(
+            proposalSha256=journal["proposalDigest"],installationSha256=digest(phase.canonical(journal["receipt"])),
+            hostContextSha256=digest(phase.canonical(journal["targetContext"])),
+            approvalFloor=dict(journalIdentitySHA256="e"*64,servingExecutableSHA256="a"*64)))
+        doc = json.loads(raw)
+        apply(conn,(raw,sig),trust,identity,versions,node)
+        conn.commit()
+        until = datetime.fromisoformat(doc["expiresAt"])
+        time.sleep(max(0,(until-datetime.now(timezone.utc)).total_seconds())+0.05)
+        def inspect():
+            return cp.settled({},conn,doc,raw,sig,manifest,{"node-cert.pem":pem(cert)},node)
+        for mode in ("other-archive","unsigned","overlap"):
+            with pytest.raises((ValueError,InvalidSignature)), conn.transaction():
+                inspect()
+            assert conn.execute("SELECT archive_sha FROM sv_transition.overlap_attempts WHERE attempt_id=%s",
+                                (doc["attemptId"],)).fetchone() == (None,)
+        mode = "good"
+        assert inspect() == inspect() == {"attemptId":doc["attemptId"],"archiveSHA256":archive}
 
 
 if __name__ == "__main__" and sys.argv[1:] == ["holder"]:
