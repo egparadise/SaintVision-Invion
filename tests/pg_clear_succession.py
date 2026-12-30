@@ -128,6 +128,29 @@ def test_succession_clear(capsys):
                 )
             )
 
+        # With a mixed set of channel versions the committed disposition is
+        # unavailable. Neither partial receipt sets nor a second missing host
+        # can authorize a replacement. Check before writing any closure.
+        from types import SimpleNamespace
+        from node_replacement_registration import validate_slot
+        from node_transition_closure import verify_interrupted_retirement
+        import peer_policy_phase as policy
+        state = dict(tenantId=tenant, epoch=epoch)
+        active = {m["nodeId"]: (None, None, {"control-cert.pem": b""}) for m in members}
+        batch = json.dumps(dict(schemaVersion=policy.BATCH_SCHEMA, nodes=[
+            dict(nodeId=n, proposalDigest="d" * 64) for n in active])).encode()
+        with db.transaction(force_rollback=True):
+            for phase in ("prepared", "staging", "staged"):
+                pilot = SimpleNamespace(_load_batch_journal=lambda root: dict(phase=phase))
+                with pytest.raises(ValueError, match="complete survivor retirement"):
+                    validate_slot(db, pilot, None, state, dict(tenant=tenant, epoch=epoch), False)
+            with pytest.raises(ValueError, match="incomplete original committed fleet"):
+                verify_interrupted_retirement(db, state, batch, active, {}, receipts)
+            with pytest.raises(ValueError, match="exactly one interrupted device"):
+                verify_interrupted_retirement(db, state, batch, active, {}, dict(list(receipts.items())[:3]))
+            assert q("SELECT 1 FROM sv_transition.replacement_enrollments").fetchone() is None
+            assert q("SELECT kill_switch FROM inv.tenant_controls WHERE tenant_id=%s", (tenant,)).fetchone() == (True,)
+
         def retire():
             with db.transaction():
                 record_renewed_devices(
