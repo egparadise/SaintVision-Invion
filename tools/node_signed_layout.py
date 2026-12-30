@@ -148,6 +148,14 @@ def inspect_projection(container_id):
 
     def template(value):
         if isinstance(value, str):
+            # Docker omits empty optional HostConfig collections in its JSON map.
+            # The projection always emits these fields (null when absent). Mandatory
+            # isolation and identity fields retain strict Docker template lookup.
+            optional = {"Tmpfs","Sysctls","Mounts","DeviceRequests","DeviceCgroupRules",
+                        "VolumesFrom","Links","ExtraHosts","CapAdd","GroupAdd","Devices","Binds"}
+            parent, _, key = value.rpartition(".")
+            if parent == ".HostConfig" and key in optional:
+                return '{{json (index .HostConfig "' + key + '")}}'
             return "{{json " + value + "}}"
         return "{" + ",".join(json.dumps(key) + ":" + template(item) for key, item in value.items()) + "}"
 
