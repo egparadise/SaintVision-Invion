@@ -584,10 +584,13 @@ class Harness:
             "0025_workspace_start.sql": "14e0cde39c2492790c77e01557c202fa17fa03488bdcf853aea7dd8a5ae60fec",
             "0026_object_store_locator.sql": "8f112732f95da989334b25bc2f23f09c6c93e97b7dd5510d3dfde1b9c6f9f080",
             "0027_model_version_measurements.sql": "f68677f0baa96e54c265b615ea87a097f56025f2e6505d9b7ec91e4fd7a693a2",
-            "0028_node_renewal_fences.sql": "32b45a967b2906ad8d01bf0e54064694e62042a762923cfe9d58c8483d33ad93",
         }
         require({m.name:hashlib.sha256(m.read_bytes()).hexdigest() for m in migrations} == expected,
                 "complete product database migration names and hashes are required")
+        # Revision 0076 now embeds its own DDL. There is no detached 0028 SQL.
+        fence = self.root / "migrations/versions/0076_node_renewal_fence.py"
+        require(hashlib.sha256(fence.read_bytes()).hexdigest() == "e73360dc61495db2a8dade608db0246a29e995befd6e6457296babe148e0950e",
+                "reviewed 0076 renewal fence migration required")
         self.migration_count = len(migrations)
         saved = {key: os.environ.get(key) for key in ("INV_MIGRATION_DSN", "INV_DATABASE_URL")}
         os.environ["INV_MIGRATION_DSN"] = self.dsn

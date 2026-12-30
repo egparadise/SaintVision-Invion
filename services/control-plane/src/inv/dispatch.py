@@ -178,7 +178,7 @@ class DeliveryQueue:
                 AND (q.phase<>'queued' OR r.state IN ('failed','cancelled') OR q.operation='cancel'
                      OR NOT EXISTS (SELECT 1 FROM inv.node_renewal_fences f
                          WHERE f.tenant_id=q.tenant_id AND f.node_id=q.node_id
-                         AND f.phase IN ('waiting','restarting')))
+                         AND f.phase IN ('waiting','restarting','isolated')))
                 AND ((q.next_attempt_at<=clock_timestamp() AND (q.lease_until IS NULL OR q.lease_until<=clock_timestamp()))
                  OR (r.state='cancelled' AND q.operation='execute')
                  OR (r.state='cancelled' AND q.operation='observe' AND EXISTS(SELECT 1 FROM inv.execution_sessions s
