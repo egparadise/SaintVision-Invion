@@ -218,8 +218,10 @@ def execute(action,c,path):
         record("target_granted")
     elif action in ("attempt","success","failure","watch","reconcile","abandon"):
         if action=="abandon":
-            check(phase in ("target_granted","attempting","publish_failed"),"exposure possible")
             check(sys.stdin.readline().strip().split()==[c["transaction"],state["tool"],state["cipher"]],"abandon identity")
+            if phase=="returned":
+                return  # Report the existing outcome without repeating a return or granting ownership.
+            check(phase in ("target_granted","attempting","publish_failed"),"exposure possible")
             check(host_check(c,CLOSED,failed_return=True)==state["identities"],"source or target closure unverified")
             record("publish_failed")
             return

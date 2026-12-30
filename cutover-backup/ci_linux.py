@@ -114,6 +114,9 @@ def bound(action):
 assert bound("abandon")!=0
 (root/"unopened-failed").touch()
 assert bound("abandon")==0;assert_run("return")
+returned=sp.run([sys.executable,str(here/"cutover.py"),"abandon",str(cfg)],input=binding,text=True,capture_output=True,check=True)
+assert returned.stdout.strip()=="CUTOVER_PHASE returned" and readstate()["phase"]=="returned"
+print("R13_ALREADY_RETURNED_READ_ONLY_PASS",flush=True)
 (root/"unopened-failed").unlink()
 reset();assert_run("prepare");assert_run("grant")
 binding=" ".join([tx,tool_digest(),readstate()["cipher"]]);assert attempt(binding)==0

@@ -49,10 +49,11 @@ $denied=$false
 try{Stop-UnopenedPublication $s}catch{$denied=$true}
 if(!$denied){throw 'Abort accepted exposure'}
 'R12_PREOPEN_ABORT_IDEMPOTENT_PASS'
-foreach($history in 'attempting','attempting,opening,failed','published,fencing,torn'){
+foreach($history in 'attempting','attempting,opening,failed','published,fencing,torn','attempting,torn','attempting,opening,nul','attempting,failed,torn'){
     $s.journal=Join-Path $d ('case-'+[guid]::NewGuid())
     foreach($state in $history.Split(',')){
         if($state -eq 'torn'){[IO.File]::AppendAllText($s.journal,'{"generation":')}
+        elseif($state -eq 'nul'){$f=[IO.File]::Open($s.journal,'Append','Write','Read');try{$f.WriteByte(0);$f.Flush($true)}finally{$f.Dispose()}}
         else{Write-PublicationEvent $s.journal $state demo}
     }
     $prefix=[Convert]::ToBase64String([IO.File]::ReadAllBytes($s.journal))
@@ -62,6 +63,12 @@ foreach($history in 'attempting','attempting,opening,failed','published,fencing,
     try{Resume-Publication $s}catch{$blocked=$true}
     Remove-Item -LiteralPath "$d/target-unknown"
     if(!$blocked -or (Get-Service $s.gateway).Status -ne 'Stopped'){throw 'Unknown target reopened'}
+    if($history -match 'torn|nul'){
+        $saved=@(Get-ChildItem -LiteralPath $d -File | Where-Object {$_.FullName.StartsWith($s.journal+'.torn-tail-r13-')})
+        if($saved.Count -ne 1 -or [Convert]::ToBase64String([IO.File]::ReadAllBytes($saved[0].FullName)) -cne $prefix){throw 'Torn original not preserved'}
+        Test-PublicationGuard $s
+        if((Get-Service $s.gateway).Status -ne 'Stopped'){throw 'Guard reopened repair marker'}
+    }
     $global:wstate='unknown'
     $denied=$false
     try{Resume-Publication $s}catch{$denied=$true}

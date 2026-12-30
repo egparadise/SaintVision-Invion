@@ -27,6 +27,10 @@ function Invoke-Witness($site,[string]$Action){
         return 'unknown'
     }
     if($LASTEXITCODE -ne 0){throw 'Independent witness unavailable'}
+    if($Action -eq 'abandon' -and @($response).Count -eq 1 -and $response -ceq 'CUTOVER_PHASE returned'){
+        Write-Warning 'PC3 already returned; verify login and protected API. Do not run return again.'
+        return
+    }
     $expected=@{attempt='attempting';success='published';reconcile='published';abandon='publish_failed';failure='publish_failed';watch='published'}[$Action]
     if(($response -join '').Trim() -cne "CUTOVER_PHASE $expected"){throw 'Witness phase differs'}
 }
@@ -76,7 +80,7 @@ function Test-PublicationGuard($site){
     try{
         $last=Get-Content -LiteralPath $site.journal -Tail 1 | ConvertFrom-Json
         if($last.generation -cne $site.generation){throw 'Generation mismatch'}
-        if($last.state -in 'fencing','guard-fenced','reopening','retiring'){
+        if($last.state -in 'fencing','guard-fenced','reopening','retiring' -or $last.state -cmatch '^torn-tail-(r13-)?[A-F0-9]{64}$'){
             Enter-PublicationFence $site
             return
         }
@@ -102,33 +106,80 @@ function Send-GuardAlert($site,[string]$reason){
     & $site.owner_alert $site.generation $reason | Out-Null
     if($LASTEXITCODE -ne 0){throw 'Owner alert delivery failed'}
 }
+function Get-RecoveryHash([byte[]]$Bytes) {
+    $hash=[Security.Cryptography.SHA256]::Create()
+    try{return [BitConverter]::ToString($hash.ComputeHash($Bytes)).Replace('-','')}finally{$hash.Dispose()}
+}
+function Save-RecoveryJournal($path,[byte[]]$bytes,$tag) {
+    $saved=$path+'.'+$tag+'.bin'
+    if(![IO.File]::Exists($saved)){
+        $tmp=$saved+'.'+[guid]::NewGuid()+'.tmp'
+        $out=[IO.File]::Open($tmp,'CreateNew','Write','None')
+        try{$out.Write($bytes,0,$bytes.Length);$out.Flush($true)}finally{$out.Dispose()}
+        [IO.File]::Move($tmp,$saved)
+    }
+    if(('torn-tail-r13-'+(Get-RecoveryHash ([IO.File]::ReadAllBytes($saved)))) -cne $tag){throw 'Recovery evidence differs'}
+}
 function Read-RecoveryEvent($site,[switch]$All) {
     $rows=New-Object 'System.Collections.Generic.List[object]'
-    $lines=[IO.File]::ReadAllLines($site.journal)
+    $raw=[IO.File]::ReadAllBytes($site.journal)
+    if(!$raw.Length){throw 'Empty publication journal'}
+    # A single-byte encoding keeps indexes identical to offsets in the original journal.
+    $wire=[Text.Encoding]::GetEncoding(28591)
+    $data=$wire.GetString($raw)
+    $utf8=New-Object Text.UTF8Encoding($false,$true)
+    $lines=$data.Split([char]10)
+    $count=$lines.Length
+    if($data.EndsWith([string][char]10)){$count--}
     $last=$null
-    for($i=0;$i -lt $lines.Length;$i++){
-        try{$row=$lines[$i]|ConvertFrom-Json -ErrorAction Stop}
-        catch{
-            if(!$last -or $last.state -notin 'fencing','guard-fenced','reopening'){throw 'Publication history incomplete'}
-            $bytes=[Text.Encoding]::UTF8.GetBytes($lines[$i])
-            $digest=[Security.Cryptography.SHA256]::Create()
-            try{$tag='torn-tail-'+[BitConverter]::ToString($digest.ComputeHash($bytes)).Replace('-','')}finally{$digest.Dispose()}
-            if($i+1 -lt $lines.Length){
-                $repair=$lines[$i+1]|ConvertFrom-Json -ErrorAction Stop
-                if($repair.generation -cne $site.generation -or $repair.state -cne $tag){throw 'Unrecognized damaged history'}
+    $offset=0
+    $damage=0
+    for($i=0;$i -lt $count;$i++){
+        $part=$lines[$i]
+        $offset+=$part.Length+1
+        try{
+            $line=$utf8.GetString($wire.GetBytes($part)).TrimEnd([char]13)
+            if($i -eq 0){$line=$line.TrimStart([char]65279)}
+            if([string]::IsNullOrWhiteSpace($line) -or $line.Contains([char]0)){throw 'Incomplete bytes'}
+            $row=$line|ConvertFrom-Json -ErrorAction Stop
+            if($null -eq $row){throw 'Incomplete JSON'}
+        }catch{
+            $damage++
+            if($damage -gt 1){throw 'Multiple damaged records'}
+            if($i+1 -lt $count){
+                $marker=$utf8.GetString($wire.GetBytes($lines[$i+1]))|ConvertFrom-Json -ErrorAction Stop
+                if($marker.generation -cne $site.generation){throw 'Unrecognized damaged history'}
+                if($marker.state -cmatch '^torn-tail-r13-[A-F0-9]{64}$'){
+                    $saved=[IO.File]::ReadAllBytes($site.journal+'.'+$marker.state+'.bin')
+                    $historical=$wire.GetString($saved)
+                    if(!$historical.EndsWith([string][char]10)){$historical+=[char]10}
+                    if(('torn-tail-r13-'+(Get-RecoveryHash $saved)) -cne $marker.state -or
+                       $offset -ne $historical.Length -or !$data.StartsWith($historical,[StringComparison]::Ordinal)){
+                        throw 'Saved journal and marker differ'
+                    }
+                }else{
+                    # Read an existing r12 marker only under its original rules.
+                    $old='torn-tail-'+(Get-RecoveryHash ($wire.GetBytes($part.TrimEnd([char]13))))
+                    if($marker.state -cne $old -or $last.state -notin 'fencing','guard-fenced','reopening'){throw 'Unrecognized damaged history'}
+                }
+                $offset+=$lines[$i+1].Length+1
                 $i++
-                continue
+            }else{
+                if($All){throw 'Torn history requires audited recovery'}
+                $tag='torn-tail-r13-'+(Get-RecoveryHash $raw)
+                Save-RecoveryJournal $site.journal $raw $tag
+                if($raw[-1] -ne 10){
+                    $stream=[IO.File]::Open($site.journal,'Append','Write','Read')
+                    try{$stream.WriteByte(10);$stream.Flush($true)}finally{$stream.Dispose()}
+                }
+                Write-PublicationEvent $site.journal $tag $site.generation
             }
-            if($All){throw 'Torn history requires audited recovery'}
-            $raw=[IO.File]::ReadAllBytes($site.journal)
-            if($raw[-1] -ne 10){
-                $stream=[IO.File]::Open($site.journal,'Append','Write','Read')
-                try{$stream.WriteByte(10);$stream.Flush($true)}finally{$stream.Dispose()}
+            if($last.state -notin 'normal-changing','normal-failed'){
+                $last=[pscustomobject]@{generation=$site.generation;state='repair-pending'}
             }
-            Write-PublicationEvent $site.journal $tag $site.generation
-            return $last
+            continue
         }
-        if(!$row -or $row.generation -cne $site.generation){throw 'Publication generation differs'}
+        if($row.generation -cne $site.generation -or !$row.state -or $row.state -like 'torn-tail-*'){throw 'Publication record differs'}
         $last=$row
         $rows.Add($row)
     }
@@ -171,7 +222,7 @@ function Resume-Publication($site){
     try{
         $last=Read-RecoveryEvent $site
         $latched=$site.minimum_latch -and (Test-Path -LiteralPath $site.minimum_latch) -and ([IO.File]::ReadAllText($site.minimum_latch) -ceq $site.generation)
-        if(!$latched -and ($last.generation -cne $site.generation -or $last.state -notin 'fencing','guard-fenced','reopening','normal-failed','normal-changing','attempting','opening','failed')){throw 'No confirmed conflict fence'}
+        if(!$latched -and ($last.generation -cne $site.generation -or $last.state -notin 'fencing','guard-fenced','reopening','normal-failed','normal-changing','attempting','opening','failed','repair-pending')){throw 'No confirmed conflict fence'}
         Enter-PublicationFence $site
         Assert-RecoveryFence $site
         if($last.state -in 'normal-changing','normal-failed'){
