@@ -67,11 +67,11 @@ def scope(e, node=None):
         )
         c.execute(
             """INSERT INTO inv.node_renewal_scopes VALUES
-            (%s,%s,%s,%s,%s,'finalize',3,%s,%s,%s,%s::regrole::oid)""",
+            (%s,%s,%s,%s,%s,'finalize',3,%s,%s,%s,%s::regrole::oid,repeat('1',64),repeat('2',64))""",
             (attempt, e.tenant, n.node_id, e.epoch, "a" * 64, digest, "b" * 64, 1, e.runtime_role),
         )
 
-    def floor(nonce):
+    def floor(nonce,prior=False):
         f = dict(
             schemaVersion="saintvision-node-peer-policy-floor:2",
             tenantId=e.tenant,
@@ -80,13 +80,13 @@ def scope(e, node=None):
             nonce=nonce,
             observedAt=int(time.time()),
             certificateDER_SHA256=digest,
-            peerPolicyVersion=3,
+            peerPolicyVersion=2 if prior else 3,
             peerPolicySHA256="b" * 64,
             floorSHA256="c" * 64,
             journalIdentitySHA256="d" * 64,
             journalUID=1000,
             servingPID=1,
-            servingProcessSHA256="e" * 64,
+            servingProcessSHA256=("9" if prior else "e") * 64,
             servingExecutableSHA256="f" * 64,
             plainServingProcess=True,
         )
@@ -110,6 +110,18 @@ def scope(e, node=None):
     )
 
 
+def stop_window(r,proof):
+    from tools.node_renewal_stop import Challenge,binding,issue
+    key=Ed25519PrivateKey.generate()
+    q=Challenge(binding(*r.key,"1"*64,"2"*64),lambda nonce:proof[0](nonce,True))
+    reply=issue(r,q.request,proof[1],key)
+    q.consume(reply,key.public_key())
+    with pytest.raises(ValueError,match="spent"):
+        q.consume(reply,key.public_key())
+    with pytest.raises(ValueError,match="window"):
+        r.verify(*proof)
+    time.sleep(max(0,reply["body"]["expiresAt"]-time.time()+0.1))
+
 def blocked(e):
     with e.db.transaction(e.tenant) as c:
         return admission_closed(c, e.tenant, e.node)
@@ -131,6 +143,7 @@ def test_gap_failure_and_same_attempt_recovery(env):
     assert blocked(e)
     with pytest.raises(ValueError, match="quarantine"):
         r.handoff()
+    stop_window(r,proof)
     with pytest.raises(ValueError):
         r.verify(lambda nonce: proof[0]("0" * 64), *proof[1:])
     assert blocked(e)
@@ -235,6 +248,7 @@ os._exit(37)
         r.hold()
         r.begin_restart()
         if step == "verified":
+            stop_window(r,proof)
             r.verify(*proof)
     root = Path(__file__).resolve().parents[2]
     result = subprocess.run(
@@ -250,6 +264,7 @@ os._exit(37)
     if step == "waiting":
         r.begin_restart()
     if step != "verified":
+        stop_window(r,proof)
         assert r.verify(*proof) == "verified"
 
 
@@ -259,6 +274,7 @@ def test_existing_drain_is_preserved(env):
         c.execute("UPDATE inv.nodes SET status='draining' WHERE node_id=%s", (env.node,))
     r.hold()
     r.begin_restart()
+    stop_window(r,proof)
     r.verify(*proof)
     with env.db.transaction(env.tenant) as c:
         assert (
