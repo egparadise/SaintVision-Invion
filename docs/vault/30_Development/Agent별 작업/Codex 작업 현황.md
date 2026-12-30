@@ -1,15 +1,17 @@
 ---
 doc_id: "WORKBOARD-CODEX-001"
 title: "Codex 작업 현황"
-version: "1.0.359"
+version: "1.0.360"
 status: "review"
 author: "Codex"
-updated: "2026-12-31T07:26:57+09:00"
+updated: "2026-12-31T07:31:21+09:00"
 source_of_truth: "Git"
 active_card: "SUPERVISION-20261104 overall delivery supervision"
 active_card_status: "Train79 pre/post exact lanes passed; independent PG16 tool repair accepted with207 tests; next candidate hosted verification and bounded operations continue"
 active_card_next: "Validate candidate migration and Docs at exact head, land with a normal fast-forward and verify all lanes; finish reviewed attended renewal context while preserving OS/physical blockers"
 ---
+
+2026-12-31 **승인 비교 재검토** · f2651546 빈 폴더 표시 승인. Linux 52건 통과, 조직 조회 1건 실패로 Codex 2가 재확인한다. [[2026-12-31_06-20-02_KST_정책_하한_확인_Codex]]
 
 2026-12-31 **재개 승인 비교 검토** · 44a67ed2 시험 21건 통과. 빈 폴더 변경 표시를 Codex 2에게 요청했다. [[2026-12-31_06-20-02_KST_정책_하한_확인_Codex]]
 
