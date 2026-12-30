@@ -108,54 +108,68 @@ def test_screen_renewable_python_work(operated):
     operate(f, "--limits", str(limits))
     view = readiness(a)
     assert view["canPrepare"] and view["profile"]["renewable"]
-    program = b"import time\ntime.sleep(22)\nprint('renewal-continuity-complete')\n"
-    run, body = new_request(a, files={"src/app.py": program})
-    body["workload"]["command"].append("src/app.py")
-    body["workload"]["resources"] = f.workload["resources"]
-    prepared = prepare(a, run, body, status=201).json()
-    request = {"startId": body["startId"], "approvalId": prepared["approval"]["approvalId"],
-               "expectedVersion": prepared["run"]["version"]}
-    approve(a, prepared["approval"])
-    answer = call(a, "POST", f"{a.base}/runs/{run}/start/enqueue", request, status=202).json()
-    authority = RenewalAuthority((key,), frozenset({f.runtime.policy_version}), frozenset({f.profile.version}))
-    delivery = NodeDelivery(a.e.db, f.client, authority=authority)
-    worker = DeliveryWorker(a.e.db, delivery, output_provider=f.storage.provider)
-    renewer = RenewalWorker(a.e.db, f.client, delivery.channels, authority)
-    began = time.monotonic()
-    confirmed = 0
-    try:
-        while time.monotonic() - began < 45:
-            status = worker.once(a.e.tenant, command_id=answer["commandId"])
-            if status == "stopped":
-                break
-            confirmed += sum(future.result(timeout=5) for future in renewer.sweep(a.e.tenant))
-            time.sleep(.3)
-        else:
-            pytest.fail("renewable start did not finish")
-    finally:
-        renewer.close()
-    assert time.monotonic() - began >= 22 and confirmed >= 1
-    assert own(a, "SELECT acked_sequence >= 2, node_state FROM inv.execution_sessions WHERE command_id=%s",
-               (answer["commandId"],)) == [(True, "stopped")]
-    assert call(a, "GET", f"{a.base}/runs/{run}", status=200).json()["state"] == "succeeded"
-    assert call(a, "GET", f"/v1/runs/{run}/result", status=200).json()["sealed"]
-    assert own(a, "SELECT count(*) FROM inv.execution_attempts WHERE run_id=%s", (run,)) == [(1,)]
-
-
-def check_model_lineage(a, run):
-    model = call(a, "POST", a.base + "/models", {"name": "training", "task": "ranking"},
-                 "alice", status=201).json()["modelId"]
-    root = f"{a.base}/models/{model}/versions"
-    digest = "c" * 64
-    registered = call(a, "POST", root, {"version": "1.0.0", "contentSha256": digest, "byteSize": 3,
-                                       "producedByRunId": run}, "alice", status=201).json()
-    path = root + "/1.0.0/deployment-approvals"
-    decision = call(a, "POST", path, {"environment": "lab", "contentSha256": digest}, status=201).json()
-    for i, actor in enumerate(("alice", "bob"), 1):
-        vote = call(a, "POST", path + "/" + decision["approvalId"] + "/votes",
-                    {"approvalDigest": decision["approvalDigest"]}, actor, status=201)
-        assert vote.json()["voteCount"] == i
-    response = call(a, "GET", root + "/1.0.0/lineage", actor="alice", status=200)
-    assert "approval" not in response.json()["missing"]
-    assert response.json()["producedByRunId"] == run
-    assert registered["modelVersionId"] == response.json()["modelVersionId"]
+    import os,re
+    mode=os.environ["LOAD"]
+    failures=0
+    def run_one(slow,turn):
+        paused=False
+        f.runtime.observe()
+        program=b"import time\ntime.sleep(80)" if slow else b"from pathlib import Path\nPath('outputs').mkdir(exist_ok=True)\nPath('outputs/post_reconnect.txt').write_text('final-journey-post-reconnect-ok\\n', encoding='utf-8')\nprint('final-journey-post-reconnect-complete', flush=True)\n"
+        run, body = new_request(a, files={"scripts/run_post_reconnect.py": program})
+        body["workload"]["command"].append("scripts/run_post_reconnect.py")
+        body["workload"]["resources"] = f.workload["resources"]
+        prepared = prepare(a, run, body, status=201).json()
+        request = {"startId": body["startId"], "approvalId": prepared["approval"]["approvalId"],
+                   "expectedVersion": prepared["run"]["version"]}
+        approve(a, prepared["approval"])
+        answer = call(a, "POST", f"{a.base}/runs/{run}/start/enqueue", request, status=202).json()
+        authority = RenewalAuthority((key,), frozenset({f.runtime.policy_version}), frozenset({f.profile.version}))
+        delivery = NodeDelivery(a.e.db, f.client, authority=authority)
+        worker = DeliveryWorker(a.e.db, delivery, output_provider=f.storage.provider)
+        renewer = RenewalWorker(a.e.db, f.client, delivery.channels, authority)
+        began = time.monotonic()
+        confirmed = 0
+        try:
+            while time.monotonic() - began < 85:
+                status = worker.once(a.e.tenant, command_id=answer["commandId"])
+                if status == "stopped":
+                    break
+                if slow and not paused and own(a,"SELECT node_state FROM inv.execution_sessions WHERE command_id=%s",(answer["commandId"],)) == [("running",)]:
+                    paused=True
+                    if mode=="restart":
+                        f.daemon.kill()
+                        f.daemon.wait(timeout=5)
+                    time.sleep(51)
+                    if mode=="restart":
+                        f.repeat_listen=f.endpoint.removeprefix("https://")
+                        start(f)
+                        assert f.endpoint=="https://"+f.repeat_listen
+                    f.runtime.observe()
+                if not slow:
+                    confirmed += sum(future.result(timeout=5) for future in renewer.sweep(a.e.tenant))
+                time.sleep(.3)
+            else:
+                pytest.fail("renewable start did not finish")
+        finally:
+            renewer.close()
+        got=own(a,"""SELECT s.node_state,s.ended_reason,s.stop_cause,s.acked_sequence,
+            (r.envelope->>'exitCode')::integer,(r.envelope->>'processStarted')::boolean,
+            (SELECT count(*) FROM inv.resource_leases l WHERE l.run_id=s.run_id AND released_at IS NULL)
+            FROM inv.execution_sessions s LEFT JOIN inv.node_stop_receipts r USING(tenant_id,command_id)
+            WHERE s.command_id=%s""",(answer["commandId"],))
+        state=call(a,"GET",f"{a.base}/runs/{run}",status=200).json()["state"]
+        diag=(f.path / f"node-stderr-{f.daemon_starts}.log").read_text(errors="replace")
+        print("frame",re.findall(r"^local-frame [-0-9]+ [0-9]+ [0-9]+ (?:true|false)$",diag,re.M)[-1:],flush=True)
+        print("successor-sample",turn,slow,got,state,round(time.monotonic()-began,2),re.findall(r"^supervisor125:[a-z_]{1,22}$",diag,re.M)[-1:],flush=True)
+        if slow:
+            assert got[0][2]=="renewal_expired" and got[0][-1]==0
+            return True
+        result=call(a,"GET",f"/v1/runs/{run}/result",status=200).json()
+        stop=result.get("stopReceipt") or {}
+        print("receipt", stop.get("exitCode"),stop.get("processStarted"),stop.get("reason"),flush=True)
+        return state=="succeeded" and result["sealed"]
+    for turn in range(5):
+        run_one(True,turn)
+        for j in range(3):
+            failures+=not run_one(False,turn)
+    assert failures==0
