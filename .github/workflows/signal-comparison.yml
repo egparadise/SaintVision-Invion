@@ -22,15 +22,16 @@ jobs:
       - run: python -m pip install -r requirements-test.txt
       - run: |
           set -euo pipefail
+          (cd services/node-agent && go test -race -count=5 -run TestAuthenticationSignalBoundary ./cmd/inv-node)
           export PYTHONPATH=".:src:tools:services/control-plane/src:tests:tests/integration:deploy/lan"
           mkdir -p .work/lan .work/storage
           export INV_STORAGE_SOURCE_ROOT="$GITHUB_WORKSPACE/.work/storage"
-          for rev in 0336032f 6647dac7 277366d2 a74952de; do
+          for rev in 0336032f 6647dac7 277366d2 73e899ee; do
             mkdir "$RUNNER_TEMP/$rev"
             git archive "$rev" | tar -x -C "$RUNNER_TEMP/$rev"
             (cd "$RUNNER_TEMP/$rev/services/node-agent" && CGO_ENABLED=0 go build -trimpath -o "$GITHUB_WORKSPACE/.work/$rev" ./cmd/inv-node)
           done
-          cp .work/a74952de .work/lan/inv-node
+          cp .work/73e899ee .work/lan/inv-node
           cp deploy/lan/Dockerfile.node .work/lan/Dockerfile
           docker build --network=none --pull=false -t "lan-test:$GITHUB_SHA" .work/lan
           export INV_STORAGE_AGENT_IMAGE="$(docker image inspect --format '{{.Id}}' "lan-test:$GITHUB_SHA")"
