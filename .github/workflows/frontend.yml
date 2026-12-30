@@ -378,6 +378,7 @@ jobs:
           httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
           import os
           Path("/tmp/portal-ci/owned-mock.pid").write_text(str(os.getpid()))
+          print("TLS server ready", httpd.server_address, flush=True)
           httpd.serve_forever()
           EOF
 
@@ -390,13 +391,17 @@ jobs:
               echo "::error::Mock HTTPS server exited on $bridge_gateway:443 before readiness"
               exit 1
             fi
-            if curl --fail --silent --noproxy '*' --max-time 1 \
+            if curl --show-error --fail --silent --noproxy '*' --max-time 1 \
                 --cacert /tmp/portal-ci/certs/ca-bundle.crt --resolve "cp.sv.lan:443:$bridge_gateway" \
                 https://cp.sv.lan/healthz > /tmp/portal-ci/direct-health.json &&
                 jq -e '.status == "ok" and .version == "isolated-cp"' /tmp/portal-ci/direct-health.json > /dev/null; then
               break
             fi
             if (( SECONDS >= deadline )); then
+              cat /tmp/portal-ci/mock_upstream.log
+              sudo ss -ltnp 'sport = :443'
+              curl --silent --show-error --noproxy '*' --max-time 2 --cacert /tmp/portal-ci/certs/ca-bundle.crt --resolve "cp.sv.lan:443:$bridge_gateway" --dump-header - https://cp.sv.lan/healthz || true
+              docker run --rm --add-host cp.sv.lan:host-gateway -v /tmp/portal-ci/certs/ca-bundle.crt:/tmp/ca.pem:ro --entrypoint curl saintvision-portal:test --silent --show-error --max-time 4 --noproxy '*' --cacert /tmp/ca.pem --dump-header - https://cp.sv.lan/healthz || true
               echo "::error::Timed out waiting for the direct TLS mock at $bridge_gateway:443"
               exit 1
             fi
