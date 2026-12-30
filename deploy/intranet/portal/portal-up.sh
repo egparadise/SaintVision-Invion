@@ -720,11 +720,13 @@ swap_and_launch_production() {
 
     # /healthz above is a fixed answer from Nginx and says nothing about the Control Plane.
     # Report what the portal reaches; the portal may be started first, so this does not fail it.
-    local control_plane="NOT CONFIRMED (no usable answer through the portal)"
-    if docker exec "$CONTAINER_NAME" curl -fsS --max-time 10 \
+    local control_plane="NOT CONFIRMED (no 200 answer through the portal)" gateway_status
+    gateway_status="$(docker exec "$CONTAINER_NAME" curl -sS --max-time 10 \
+            -o /dev/null -w '%{http_code}' \
             --cacert /etc/nginx/certs/ca-bundle.crt \
             --resolve portal.sv.lan:443:127.0.0.1 \
-            https://portal.sv.lan/gateway-healthz >/dev/null 2>&1; then
+            https://portal.sv.lan/gateway-healthz 2>/dev/null)" || gateway_status=""
+    if [[ "$gateway_status" == "200" ]]; then
         control_plane="answers through the portal (its database and worker are not checked here)"
     fi
 

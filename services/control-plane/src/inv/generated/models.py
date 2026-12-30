@@ -1022,6 +1022,22 @@ class ConfigurationReadinessView(BaseModel):
     unresolvedSettings: list[UnresolvedSetting]
 
 
+class Assessment(StrEnum):
+    no_basis = 'no_basis'
+    work_waiting = 'work_waiting'
+
+
+class ExecutionQueueView(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    observedAt: Timestamp
+    assessment: Assessment
+    waitingCount: conint(ge=0)
+    oldestWaitingSeconds: conint(ge=0) | None
+    lastProcessedAt: Timestamp | None
+
+
 class NodeResourceSnapshot(BaseModel):
     model_config = ConfigDict(
         extra='forbid',

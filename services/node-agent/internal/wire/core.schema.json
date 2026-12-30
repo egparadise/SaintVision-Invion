@@ -3221,6 +3221,55 @@
         "unresolvedSettings"
       ]
     },
+    "ExecutionQueueView": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Work of one tenant not handed to a Node yet. It never states that a worker is alive: no_basis means that nothing waits, so nothing can be judged. Work can also wait for a closed or busy Node.",
+      "properties": {
+        "observedAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "assessment": {
+          "type": "string",
+          "enum": [
+            "no_basis",
+            "work_waiting"
+          ]
+        },
+        "waitingCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "oldestWaitingSeconds": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lastProcessedAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "observedAt",
+        "assessment",
+        "waitingCount",
+        "oldestWaitingSeconds",
+        "lastProcessedAt"
+      ]
+    },
     "NodeResourceSnapshot": {
       "type": "object",
       "additionalProperties": false,

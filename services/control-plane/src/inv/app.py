@@ -462,6 +462,16 @@ def create_app(
         validate_contract("ConfigurationReadinessView", response)
         return response
 
+    @api.get("/v1/operations/execution-queue")
+    def execution_queue(identity=Depends(authenticated)):
+        """Waiting work of this tenant; it does not say that a worker is alive."""
+        from .execution_queue import observe
+
+        with database.transaction(identity.principal.tenant_id) as conn:
+            response = observe(conn, identity.principal)
+        validate_contract("ExecutionQueueView", response)
+        return response
+
     @api.get("/v1/projects")
     def projects(identity=Depends(authenticated)):
         return control.projects(identity.principal)

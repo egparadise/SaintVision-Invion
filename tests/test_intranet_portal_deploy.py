@@ -1537,15 +1537,20 @@ exit 0
     shutil.rmtree(temp_dir, ignore_errors=True)
 
 
-@pytest.mark.parametrize("reachable", [True, False])
-def test_behavioral_launch_says_whether_the_control_plane_answered(tmp_path, reachable):
+@pytest.mark.parametrize(
+    ("answer", "exit_code", "reachable"),
+    [("200", 0, True), ("302", 0, False), ("502", 0, False), ("000", 7, False)],
+)
+def test_behavioral_launch_says_whether_the_control_plane_answered(
+    tmp_path, answer, exit_code, reachable
+):
     """Nginx answers /healthz by itself, so the success text must not imply a Control Plane."""
     bin_dir, calls_log = tmp_path / "bin", tmp_path / "calls.log"
     bin_dir.mkdir()
     stub = f"""#!/usr/bin/env bash
 echo "docker $*" >> "{to_posix_path(calls_log)}"
 case "$*" in
-    *gateway-healthz*) exit {0 if reachable else 22} ;;
+    *gateway-healthz*) printf '%s' {answer}; exit {exit_code} ;;
     *RestartCount*) echo 0 ;;
     *ai.saintvision.service*) echo portal ;;
     *ai.saintvision.workload*) echo intranet-portal ;;

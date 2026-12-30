@@ -182,8 +182,9 @@ def create_app(
 
     @app.get("/v1/readiness", response_model=None)
     def readiness() -> dict[str, Any] | JSONResponse:
-        """Whether every partitioned table can take this month's rows; nothing else is checked.
+        """Whether each partitioned table has its monthly partitions, by name, without a gap.
 
+        Counted from this month for ``partition_minimum_months``; nothing else is checked.
         Degraded answers 503, so a probe that reads only the status sees it.
         """
         with engine.connect() as connection:
