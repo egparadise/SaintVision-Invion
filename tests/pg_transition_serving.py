@@ -321,3 +321,6 @@ def test_serving_transition(tmp_path,monkeypatch,request):
         assert conn.execute("SELECT count(*) FROM inv.node_channel_audit WHERE tenant_id=%s",(tenant,)).fetchone()==(5,)
         assert conn.execute("SELECT count(*) FROM inv.node_channels WHERE tenant_id=%s AND version=2",(tenant,)).fetchone()==(3,)
         assert conn.execute("SELECT public_files->>'ca' FROM sv_transition.preimages WHERE operation=%s",(op,)).fetchone()[0]
+    from transition_running_renewal import run_cycle
+    run_cycle(tmp_path,pilot,Path(os.environ["TRANSITION_OLD_BINARY"]),binary,tenant,epoch,identity(2),
+              signer,new_key(),cpkey,issuer,chain)

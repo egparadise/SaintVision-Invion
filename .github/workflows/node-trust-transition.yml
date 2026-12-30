@@ -39,8 +39,16 @@ jobs:
           cache-dependency-path: services/node-agent/go.sum
       - run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/inv-node" ./cmd/inv-node
         working-directory: services/node-agent
+      - uses: actions/checkout@v4
+        with:
+          ref: 1efea494f026e932360c35ae811b6423d874a2e7
+          path: previous-node
+          persist-credentials: false
+      - run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/previous-inv-node" ./cmd/inv-node
+        working-directory: previous-node/services/node-agent
       - run: python -m pytest --noconftest -q tests/pg_transition_serving.py
         env:
+          TRANSITION_OLD_BINARY: ${{ runner.temp }}/previous-inv-node
           TRANSITION_FIXTURE_DSN: postgresql://postgres:fixture@localhost/serving_fixture
           TRANSITION_FIXTURE_BINARY: ${{ runner.temp }}/inv-node
 
