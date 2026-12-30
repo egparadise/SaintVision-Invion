@@ -220,7 +220,9 @@ def _docker(deadline: float, *args: str) -> _Out:
         reader.start()
     end = time.monotonic() + min(remaining, CALL_SECONDS)
     status = "ok"
-    while process.poll() is None:
+    # Done only when the child has exited and both pipes reached EOF: a grandchild can
+    # keep a pipe open after the child exits, and the deadline covers that wait too.
+    while process.poll() is None or any(reader.is_alive() for reader in readers):
         if overflow.is_set():
             status = "over input cap"
             break
@@ -228,14 +230,17 @@ def _docker(deadline: float, *args: str) -> _Out:
             status = "timeout"
             break
         time.sleep(0.01)
-    if status != "ok":
-        _stop(process)
-    for reader in readers:
-        reader.join(timeout=2)
-    for stream in (process.stdout, process.stderr):
-        stream.close()
-    if status == "ok" and overflow.is_set():
+    if overflow.is_set():
         status = "over input cap"
+    if process.poll() is None:
+        _stop(process)
+    # Never block on a reader still waiting for a grandchild: close only drained pipes.
+    for reader, stream in zip(readers, (process.stdout, process.stderr)):
+        reader.join(timeout=0.05)
+        if reader.is_alive():
+            status = "timeout" if status == "ok" else status
+        else:
+            stream.close()
     if status != "ok":
         return _Out(status)
     out, err = sinks

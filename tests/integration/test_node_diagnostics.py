@@ -11,6 +11,7 @@ import io
 import json
 import re
 import subprocess
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -279,3 +280,22 @@ def test_a_failing_collector_leaves_the_original_failure_alone(tmp_path, monkeyp
     report = _run_hook(hook, "teardown", failed=True)
     assert report.failed and report.sections == [("synthetic Node diagnostics unavailable", "RuntimeError")]
     assert node_diagnostics.ACTIVE == []
+
+
+def test_a_grandchild_holding_the_pipe_cannot_outlast_the_deadline(monkeypatch):
+    # The direct child exits at once; the process it started keeps stdout open for 5 s.
+    grandchild = "import time; time.sleep(5)"
+    parent = (
+        "import subprocess, sys; "
+        f"subprocess.Popen([sys.executable, '-c', {grandchild!r}]); print('started', flush=True)"
+    )
+    real = subprocess.Popen
+
+    def as_parent(args, **kwargs):
+        return real([sys.executable, "-c", parent], **kwargs)
+
+    monkeypatch.setattr(node_diagnostics.subprocess, "Popen", as_parent)
+    began = time.monotonic()
+    result = node_diagnostics._docker(time.monotonic() + 0.3, "logs", "x")
+    assert result.status == "timeout"
+    assert time.monotonic() - began < 1.5
