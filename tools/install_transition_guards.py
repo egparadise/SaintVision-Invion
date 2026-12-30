@@ -284,7 +284,7 @@ def install(conn, owner):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("action", nargs="?", default="install",
-                        choices=("install","rebind","sync-reader","list-leftover-roles"))
+                        choices=("install","rebind","sync-reader","list-leftover-roles","reclaim-rehearsal"))
     parser.add_argument("--ledger-owner")
     parser.add_argument("--prepare-source-oid", type=int, help="prepare inert archive grantees before pg_restore")
     parser.add_argument("--archive-has-overlap", action="store_true",
@@ -294,7 +294,11 @@ def main():
                              "tables, and the hash that confirms the list")
     parser.add_argument("--fill-new-table-select", metavar="SHA256",
                         help="rebind such an archive and fill exactly the list with this confirmed hash")
+    parser.add_argument("--target-oid", type=int,
+                        help="the killed rehearsal to remove, as printed by list-leftover-roles")
     args = parser.parse_args()
+    if (args.target_oid is not None) != (args.action == "reclaim-rehearsal"):
+        parser.error("reclaim-rehearsal and --target-oid belong together")
     if (args.prepare_source_oid is not None and args.action != "rebind"
             or args.archive_has_overlap and args.prepare_source_oid is None):
         parser.error("archive preparation requires rebind --prepare-source-oid")
@@ -303,7 +307,7 @@ def main():
         parser.error("prepare, list and fill are separate steps")
     if (args.list_new_table_select or args.fill_new_table_select is not None) and args.action != "rebind":
         parser.error("--list-new-table-select and --fill-new-table-select apply to rebind only")
-    if args.action != "list-leftover-roles" and not args.ledger_owner:
+    if args.action not in ("list-leftover-roles", "reclaim-rehearsal") and not args.ledger_owner:
         parser.error("--ledger-owner is required")
     try:
         with psycopg.connect("", autocommit=True) as conn:
@@ -315,7 +319,12 @@ def main():
             else:
                 import node_restore_rebind as restore
                 if args.action == "list-leftover-roles":
-                    print(json.dumps({"leftoverRoles": restore.leftover_roles(conn)}, indent=2))
+                    print(json.dumps({"leftoverRoles": restore.leftover_roles(conn),
+                                      "abandonedRehearsals": restore.abandoned_rehearsals(conn)}, indent=2))
+                elif args.action == "reclaim-rehearsal":
+                    removed, problems = restore.reclaim_rehearsal(conn,args.target_oid)
+                    print(json.dumps({"rolesRemoved": removed, "problems": problems}, indent=2))
+                    return 1 if problems else 0
                 elif args.prepare_source_oid is not None:
                     restore.prepare_archive_roles(conn,args.prepare_source_oid)
                 elif args.list_new_table_select:

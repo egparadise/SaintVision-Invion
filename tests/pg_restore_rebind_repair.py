@@ -410,6 +410,8 @@ def test_the_two_steps_on_the_command_line(gap):
     "GRANT EXECUTE ON FUNCTION sv_transition.overlap_now() TO PUBLIC",
     "REVOKE SELECT ON SEQUENCE sv_transition.overlap_clock_us FROM {clock}",
     "CREATE SCHEMA repair_other",
+    "CREATE VIEW inv.repair_view AS SELECT 1 AS id",
+    "CREATE MATERIALIZED VIEW inv.repair_view AS SELECT 1 AS id",
 ])
 def test_any_other_difference_is_refused_with_the_choice_too(gap, change):
     dsn, archived = gap
@@ -601,6 +603,88 @@ def test_a_rehearsal_refuses_all_cleanup_when_a_role_is_not_provably_its_own(
             run(server, f"REVOKE CONNECT ON DATABASE postgres FROM {role}")
         for name in [*(set(call(server, tool.scoped_roles)) - set(before)), "repair_renamed_role"]:
             run(server, f"DROP ROLE IF EXISTS {name}")
+
+
+KILLED = """
+import json, os, sys
+from argparse import Namespace
+import node_restore_rebind as tool, recovery_drill as drill
+owner, name = {"tool": tool, "drill": drill}[sys.argv[2]], sys.argv[3]
+setattr(owner, name, lambda *a, **k: os._exit(9))
+drill.rehearse(Namespace(**json.loads(sys.argv[1])))
+"""
+
+
+@pytest.mark.parametrize("server,step", [
+    (A, ("drill", "_service_resumption")), (B, ("drill", "_service_resumption")), (B, ("tool", "rebind")),
+], ids=["rebound", "rebound elsewhere", "placeholders"])
+def test_a_killed_rehearsal_is_found_and_removed_by_another_process(source, independent, server, step):
+    before, databases = call(server, tool.scoped_roles), run(server, "SELECT oid FROM pg_database ORDER BY 1")
+    known = call(server, tool.abandoned_rehearsals)
+    code = subprocess.run(
+        [sys.executable, "-c", KILLED, json.dumps(vars(arguments(source, server))), *step],
+        env={**os.environ, "PYTHONPATH": str(Path(tool.__file__).parent)}).returncode
+    assert code == 9
+    (found,) = [row for row in call(server, tool.abandoned_rehearsals) if row not in known]
+    left = {n: v for n, v in call(server, tool.scoped_roles).items() if n not in before}
+    assert set(found["roles"]) == set(left) and len(left) == len(tool.ALL_PREFIXES)
+    assert re.fullmatch(tool.REHEARSAL_DATABASE, found["database"])
+    number = found["targetOid"]
+
+    def refused(match):
+        state = catalog(server)
+        with pytest.raises(ValueError, match=match):
+            call(server, tool.reclaim_rehearsal, number)
+        assert catalog(server) == state
+
+    # Running, seen from the same and from another administration database.
+    for admin in (server, make_conninfo(server, dbname="template1")):
+        with psycopg.connect(admin, autocommit=True) as alive:
+            tool.mark_rehearsal(alive, number)
+            assert found not in call(server, tool.abandoned_rehearsals)
+            refused("still running")
+    # Another name or an opened database is not a rehearsal.
+    run(server, f"ALTER DATABASE {found['database']} RENAME TO repair_not_a_drill")
+    refused("not a rehearsal")
+    run(server, f"ALTER DATABASE repair_not_a_drill RENAME TO {found['database']}")
+    run(server, f"ALTER DATABASE {found['database']} CONNECTION LIMIT 5")
+    refused("not a rehearsal")
+    run(server, f"ALTER DATABASE {found['database']} CONNECTION LIMIT 0")
+
+    # A foreign use keeps every role; after it is resolved the same step finishes.
+    role = next(iter(sorted(left)))
+    run(server, f"GRANT CONNECT ON DATABASE postgres TO {role}")
+    removed, problems = call(server, tool.reclaim_rehearsal, number)
+    assert removed == [] and problems == [f"{role} is still used"]
+    assert run(server, "SELECT oid FROM pg_database ORDER BY 1") == databases
+    run(server, f"REVOKE CONNECT ON DATABASE postgres FROM {role}")
+    parts = conninfo_to_dict(server)
+    done = subprocess.run(
+        [sys.executable, str(Path(tool.__file__).with_name("install_transition_guards.py")),
+         "reclaim-rehearsal", "--target-oid", str(number)], capture_output=True, text=True,
+        env={**os.environ, "PGHOST": parts["host"], "PGPORT": str(parts.get("port", 5432)), "PGUSER": parts["user"],
+             "PGPASSWORD": parts.get("password", ""), "PGDATABASE": parts["dbname"]})
+    assert done.returncode == 0, done.stderr
+    assert set(json.loads(done.stdout)["rolesRemoved"]) == set(left)
+    assert call(server, tool.scoped_roles) == before and call(server, tool.abandoned_rehearsals) == known
+    with pytest.raises(ValueError, match="no such rehearsal"):
+        call(server, tool.reclaim_rehearsal, number)
+
+
+def test_a_role_without_its_own_record_is_not_reclaimed(source, independent):
+    target = 4294967002
+    names = [f"sv_cutover_first_{target}", f"sv_cutover_read_{target}"]
+    for name in names:
+        run(B, f"CREATE ROLE {name} NOLOGIN NOINHERIT")
+    try:
+        first = run(B, "SELECT oid FROM pg_roles WHERE rolname=%s", (names[0],))[0][0]
+        for name in names:  # The second carries a copy of the first one's record.
+            run(B, f"COMMENT ON ROLE {name} IS '{tool.REHEARSAL.format(role=first, target=target)}'")
+        assert call(B, tool.reclaim_rehearsal, target) == ([names[0]], [])
+        assert names[1] in scoped(B)
+    finally:
+        for name in names:
+            run(B, f"DROP ROLE IF EXISTS {name}")
 
 
 def test_a_rehearsal_does_not_replace_placeholders_of_an_earlier_restore(source, abandoned):

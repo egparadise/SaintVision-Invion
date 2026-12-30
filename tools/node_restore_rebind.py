@@ -36,6 +36,9 @@ OVERLAP_FUNCTION_OWNERS = {
 # one of them was removed, not forgotten, and is never filled.
 READER_BASELINE = Path(__file__).with_name("transition-reader-baseline.json")
 PLACEHOLDER = "sv_restore placeholder role {role} for source {source} target {target}"
+REHEARSAL = "sv_restore rehearsal role {role} for target {target}"
+REHEARSAL_DATABASE = "^inv_drill_[0-9a-f]{32}$"
+REHEARSAL_LOCK = 0x73766472  # High half of the advisory key; the low half is the database OID.
 ACL_QUERY = """
 WITH objects(kind, schema, object, field, grants, routine_owner) AS (
  SELECT 'SCHEMA', NULL, nspname, NULL, nspacl, 0::oid FROM pg_namespace
@@ -375,7 +378,8 @@ def fillable(conn, missing, wanted):
     """Names of missing reader rights that the approved read rule covers and time explains.
 
     Only SELECT, only tables and sequences of the application schemas that the installer did not
-    yet know, and the default privileges when the installation predates them altogether.
+    yet know, and the default privileges when the installation predates them altogether. An ACL
+    calls every other relation a TABLE too, so the catalog decides: a view can show other data.
     """
     baseline = json.loads(READER_BASELINE.read_text(encoding="utf-8"))
     defaults = {row for row in missing if row[0] == "DEFAULT"}
@@ -390,6 +394,11 @@ def fillable(conn, missing, wanted):
             or f"{schema}.{name}" in baseline["relations"]
         ):
             return None
+        if conn.execute(
+            "SELECT relkind::text FROM pg_class WHERE oid=to_regclass(format('%%I.%%I',%s::text,%s::text))",
+            (schema, name),
+        ).fetchone()[0] not in ("r", "p", "S"):
+            return None
     return sorted(
         f"{kind} {schema}.{name}" for kind, schema, name, *_ in missing
     )
@@ -402,7 +411,8 @@ def confirmation(source_oid, names):
 
 
 def rebind(conn, operator, *, created=None):
-    """``created`` receives the name and OID of every new role before the transaction commits."""
+    """Only a rehearsal passes ``created``: it receives the name and OID of every new role
+    before the transaction commits, and each role carries the same record."""
     return _rebind(conn, operator, created=created)[0]
 
 
@@ -524,6 +534,14 @@ def _rebind(conn, operator, *, confirmed=None, preview=False, created=None):
                         "SELECT rolname::text,oid FROM pg_roles WHERE rolname=ANY(%s)", (after,)
                     ).fetchall()
                 )
+                # The same record on the roles outlives a killed rehearsal: see reclaim_rehearsal.
+                for name in after:
+                    conn.execute(
+                        sql.SQL("COMMENT ON ROLE {} IS {}").format(
+                            sql.Identifier(name),
+                            sql.Literal(REHEARSAL.format(role=created[name], target=current)),
+                        )
+                    )
             access(conn, after)
             for source, target in zip(before, after):
                 prior, wanted = acl(conn, source), acl(conn, target)
@@ -671,3 +689,89 @@ def drop_rehearsal_roles(conn, target_oid, created):
         for name, _ in present:
             conn.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(name)))
     return [name for name, _ in present], []
+
+
+def mark_rehearsal(conn, target_oid):
+    """Show for the life of this session that the rehearsal of ``target_oid`` is running."""
+    conn.execute("SELECT pg_advisory_lock(%s::bigint)", (REHEARSAL_LOCK << 32 | target_oid,))
+
+
+def running_rehearsals(conn):
+    # pg_locks covers every database, so the administration databases need not be the same.
+    return {
+        oid
+        for (oid,) in conn.execute(
+            "SELECT objid FROM pg_catalog.pg_locks WHERE locktype='advisory' AND classid=%s "
+            "AND objsubid=1 AND granted",
+            (REHEARSAL_LOCK,),
+        )
+    }
+
+
+def recorded_roles(conn, target_oid=None):
+    """Roles whose superuser-written record names their own OID: target -> {name: OID}."""
+    found = {}
+    for name, (oid, database) in scoped_roles(conn).items():
+        comment = conn.execute(
+            "SELECT pg_catalog.shobj_description(%s::oid,'pg_authid')", (oid,)
+        ).fetchone()[0]
+        for record in (REHEARSAL, PLACEHOLDER):
+            match = re.fullmatch(
+                record.format(role=oid, source=database, target="([1-9][0-9]{0,9})"), comment or ""
+            )
+            if match and target_oid in (None, int(match[1])):
+                found.setdefault(int(match[1]), {})[name] = oid
+    return found
+
+
+def abandoned_rehearsals(conn):
+    """Report databases and roles of rehearsals whose process is gone. Changes nothing."""
+    databases = dict(conn.execute("SELECT oid,datname::text FROM pg_catalog.pg_database").fetchall())
+    drills = {oid for oid, name in databases.items() if re.fullmatch(REHEARSAL_DATABASE, name)}
+    roles, running = recorded_roles(conn), running_rehearsals(conn)
+    # A target that exists under another name is a real restore, never a rehearsal.
+    targets = drills | {oid for oid in roles if oid not in databases}
+    return [
+        {"targetOid": oid, "database": databases.get(oid), "roles": sorted(roles.get(oid, {}))}
+        for oid in sorted(targets - running)
+    ]
+
+
+def reclaim_rehearsal(conn, target_oid):
+    """Remove what one killed rehearsal left: its closed database, then exactly its recorded roles.
+
+    Independent of the rehearsal process. A running rehearsal holds a session lock that ends
+    with its connection. Returns removed names and problems like ``drop_rehearsal_roles``.
+    """
+    require(conn.info.transaction_status == TransactionStatus.IDLE, "fresh DBA connection required")
+    require(type(target_oid) is int and 0 < target_oid <= 4294967295, "invalid rehearsal target OID")
+    key = (REHEARSAL_LOCK << 32 | target_oid,)
+    require(
+        conn.execute("SELECT pg_try_advisory_lock(%s::bigint)", key).fetchone()[0],
+        "the rehearsal is still running",
+    )
+    try:
+        # An advisory lock excludes only its own database; the view shows every other holder.
+        require(
+            conn.execute(
+                "SELECT count(*)=1 FROM pg_catalog.pg_locks WHERE locktype='advisory' AND classid=%s "
+                "AND objid=%s AND objsubid=1",
+                (REHEARSAL_LOCK, target_oid),
+            ).fetchone()[0],
+            "the rehearsal is still running",
+        )
+        created = recorded_roles(conn, target_oid).get(target_oid, {})
+        row = conn.execute(
+            "SELECT datname::text,datconnlimit FROM pg_catalog.pg_database WHERE oid=%s", (target_oid,)
+        ).fetchone()
+        require(row or created, "no such rehearsal")
+        if row:
+            require(
+                re.fullmatch(REHEARSAL_DATABASE, row[0]) and row[1] == 0,
+                "the target is not a rehearsal database",
+            )
+            # Without FORCE: a pg_restore that outlived its parent still uses it.
+            conn.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(row[0])))
+        return drop_rehearsal_roles(conn, target_oid, created)
+    finally:
+        conn.execute("SELECT pg_advisory_unlock(%s::bigint)", key)

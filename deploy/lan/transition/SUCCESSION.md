@@ -299,6 +299,20 @@ bypass row security. The same list is available at any time:
 python tools/install_transition_guards.py list-leftover-roles
 ```
 
+A rehearsal that is killed, for example by a power loss, cannot remove anything. Its closed
+`inv_drill_` database and its roles stay, including one that can bypass row security. Neither
+that role nor its only member can log in. Each role carries a record of its own OID and of the
+rehearsal database, written when it was created. `list-leftover-roles` shows such rehearsals
+under `abandonedRehearsals`; a running one is not listed. Unused placeholders of any restore
+whose database was dropped appear there too. Remove one by its number:
+
+```sh
+python tools/install_transition_guards.py reclaim-rehearsal --target-oid 12345
+```
+
+It refuses a running rehearsal and any database that is not a rehearsal database, and follows
+the same rules for roles as the rehearsal itself. After a problem is resolved it can be repeated.
+
 The database rehearsal checks content, grants, the role rebind and the reviewed
 definer profile before running its transactional service probes. Operational
 assignment and service startup still require the separate recovery procedure.

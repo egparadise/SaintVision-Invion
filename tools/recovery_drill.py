@@ -978,7 +978,7 @@ def _restore_and_verify(pg, args, report, backup_bytes, backup_taken_at, source_
     recovery_started_at = dt.datetime.now(dt.timezone.utc)
     report["recoveryStartedAt"] = recovery_started_at.isoformat()
     declared, operator = _declared_profile(args)
-    created_roles, target_oid = {}, None
+    created_roles, target_oid, running = {}, None, None
     with _conn(args.admin) as conn:
         statement = "CREATE DATABASE {} CONNECTION LIMIT 0" if declared == "transition" else "CREATE DATABASE {}"
         conn.execute(sql.SQL(statement).format(sql.Identifier(target_db)))
@@ -986,6 +986,11 @@ def _restore_and_verify(pg, args, report, backup_bytes, backup_taken_at, source_
             target_oid = conn.execute(
                 "SELECT oid FROM pg_catalog.pg_database WHERE datname=%s", (target_db,)
             ).fetchone()[0]
+            from node_restore_rebind import mark_rehearsal
+
+            # Ends with this process, so a killed rehearsal can be told from a running one.
+            running = _conn(args.admin)
+            mark_rehearsal(running, target_oid)
 
     target_dsn = make_conninfo(args.admin, dbname=target_db)
     try:
@@ -1136,15 +1141,20 @@ def _restore_and_verify(pg, args, report, backup_bytes, backup_taken_at, source_
                     sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(target_db))
                 )
                 if target_oid is not None:
-                    from node_restore_rebind import drop_rehearsal_roles, leftover_roles
+                    from node_restore_rebind import (
+                        abandoned_rehearsals, drop_rehearsal_roles, leftover_roles)
 
                     removed, problems = drop_rehearsal_roles(conn, target_oid, created_roles)
                     report["rehearsalRolesRemoved"] = removed
                     # Roles that cannot be proven to be this run's own stay, and the run fails.
                     report["rehearsalCleanupProblems"] = problems
                     report["leftoverRoles"] = leftover_roles(conn)
+                    report["abandonedRehearsals"] = [
+                        row for row in abandoned_rehearsals(conn) if row["targetOid"] != target_oid]
         else:
             report["keptDatabase"] = target_db
+        if running is not None:
+            running.close()
 
 
 def _recovery_point_age(backup_time, recovery_time) -> float | None:
@@ -1473,6 +1483,8 @@ def main() -> int:
     for role in report.get("leftoverRoles", ()):
         bypass = ", bypasses RLS" if role["bypassRLS"] else ""
         print(f"leftover role {role['role']}{bypass} (not removed; its database no longer exists)")
+    for row in report.get("abandonedRehearsals", ()):
+        print(f"killed drill  target {row['targetOid']} (not removed; see reclaim-rehearsal)")
     for table in report["tablesWithDifferentCounts"]:
         print(f"                count differs: {table}")
     for table in report["tablesWithDifferentContent"]:
