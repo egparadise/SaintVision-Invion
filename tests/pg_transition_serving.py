@@ -28,6 +28,7 @@ def test_serving_transition(tmp_path,monkeypatch,request):
     import node_transition as adapter
     from node_transition import pilot
     from rehearse import authority
+    from transition_operator_rights import operator_rights
 
     dsn=os.environ["TRANSITION_FIXTURE_DSN"]
     state_path=tmp_path/"pilot"
@@ -223,23 +224,9 @@ def test_serving_transition(tmp_path,monkeypatch,request):
         # Run the adapter with a restricted operations owner; fixture setup and
         # external assertions use the disposable service administrator.
         with psycopg.connect(dsn,autocommit=True) as conn:
-            conn.execute("GRANT USAGE ON SCHEMA inv TO transition_owner")
-            conn.execute("GRANT pg_read_all_stats TO transition_owner WITH INHERIT TRUE, SET FALSE")
-            for table, columns in {
-                "resources": "tenant_id,resource_id,node_id",
-                "resource_leases": "tenant_id,resource_id,released_at",
-                "tool_claims": "tenant_id,project_id,run_id,node_id,command_id,claim_id",
-                "node_stop_receipts": "tenant_id,command_id,claim_id",
-                "execution_deliveries": "tenant_id,node_id,phase",
-                "runs": "tenant_id,project_id,run_id,state",
-            }.items():
-                conn.execute(f"GRANT SELECT ({columns}) ON inv.{table} TO transition_owner")
-            conn.execute("GRANT SELECT,INSERT,UPDATE ON inv.nodes,inv.node_channels TO transition_owner")
-            # Same two insertion columns used by the installed containment_seed trigger.
-            conn.execute("GRANT INSERT(tenant_id,node_id) ON inv.node_controls TO transition_owner")
-            conn.execute("GRANT SELECT,UPDATE(singleton) ON inv.control_epoch TO transition_owner")
-            conn.execute("GRANT INSERT ON inv.node_channel_audit TO transition_owner")
-            conn.execute("GRANT USAGE ON ALL SEQUENCES IN SCHEMA inv TO transition_owner")
+            # The list a DBA is told to apply, read from the operator guide.
+            for statement in operator_rights("transition_owner"):
+                conn.execute(statement)
         state["adminDSN"]=dsn.replace("//postgres:", "//transition_owner:")
     pilot.save(state_path,state)
     from node_transition_pack import pack

@@ -63,6 +63,61 @@ The ledger owner must already have CREATE on the target database. The installer 
 
 A PostgreSQL table owner can disable a trigger on that table. The installation checks that the DBA owns each affected application table and that the ledger owner lacks trigger privileges. Protect DBA and table-owner credentials outside the application. On normal rollback retain the immutable ledger, tenant policies and guards. Physical removal in a disposable restore test requires the table owner's authority. The installation grant does not authorize removing guards from a production database.
 
+### Application rights of the transition operator
+
+The installer gives the operator its rights on the ledgers, not on the application tables. A
+DBA adds these before the transition begins. Run them with `psql -v operator=APPROVED_ROLE` on the
+control database, after the migrations of this release:
+
+```sql
+-- transition operator rights
+GRANT USAGE ON SCHEMA inv TO :"operator";
+GRANT pg_read_all_stats TO :"operator" WITH INHERIT TRUE, SET FALSE;
+GRANT SELECT (tenant_id,resource_id,node_id) ON inv.resources TO :"operator";
+GRANT SELECT (tenant_id,resource_id,released_at) ON inv.resource_leases TO :"operator";
+GRANT SELECT (tenant_id,project_id,run_id,node_id,command_id,claim_id) ON inv.tool_claims TO :"operator";
+GRANT SELECT (tenant_id,command_id,claim_id) ON inv.node_stop_receipts TO :"operator";
+GRANT SELECT (tenant_id,node_id,phase) ON inv.execution_deliveries TO :"operator";
+GRANT SELECT (tenant_id,project_id,run_id,state) ON inv.runs TO :"operator";
+GRANT SELECT (tenant_id,node_id,node_state) ON inv.execution_sessions TO :"operator";
+GRANT SELECT,INSERT,UPDATE ON inv.nodes,inv.node_channels TO :"operator";
+GRANT INSERT (tenant_id,node_id) ON inv.node_controls TO :"operator";
+GRANT SELECT,UPDATE (singleton) ON inv.control_epoch TO :"operator";
+GRANT INSERT ON inv.node_channel_audit TO :"operator";
+GRANT USAGE ON ALL SEQUENCES IN SCHEMA inv TO :"operator";
+```
+
+Save the block as a file, apply it in one transaction with
+`psql --single-transaction -v ON_ERROR_STOP=1 -v operator=APPROVED_ROLE -f FILE`, and then read the
+result back. This query changes nothing:
+
+```sql
+-- transition operator check
+SELECT c.relname, string_agg(a.attname, ',' ORDER BY a.attname) AS readable
+FROM pg_class c JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
+WHERE c.relnamespace='inv'::regnamespace AND c.relkind='r'
+  AND c.relname NOT IN ('nodes','node_channels','control_epoch')
+  AND has_column_privilege(:'operator', c.oid, a.attnum, 'SELECT')
+GROUP BY 1 ORDER BY 1;
+```
+
+It must print exactly these rows. A missing column stops the transition later. An additional table
+or column means the role has a right that this procedure did not give; find out why first.
+
+```text
+execution_deliveries|node_id,phase,tenant_id
+execution_sessions|node_id,node_state,tenant_id
+node_stop_receipts|claim_id,command_id,tenant_id
+resource_leases|released_at,resource_id,tenant_id
+resources|node_id,resource_id,tenant_id
+runs|project_id,run_id,state,tenant_id
+tool_claims|claim_id,command_id,node_id,project_id,run_id,tenant_id
+```
+
+Before every write the operator checks for unfinished work with these rights. A missing one stops
+the transition with a permission error and changes nothing. The serving test runs with exactly
+this list.
+
 1. Freeze operator writes to every device configuration. Expose the five actual
    configuration directories under the installed trust directory's
    `device-views/node1` through `device-views/node5` using authenticated,
