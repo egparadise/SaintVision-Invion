@@ -46,3 +46,10 @@ def test_trace_id_is_still_echoed_with_a_new_parent_for_every_response(client):
         assert trace == TRACE and span != PARENT.split("-")[2]
         seen.add(span)
     assert len(seen) == 3
+
+
+@pytest.mark.parametrize("header", ["00-" + "0" * 32 + "-1234567890abcdef-01", "00-" + TRACE + "-" + "0" * 16 + "-01"])
+def test_an_all_zero_trace_or_parent_id_is_treated_as_absent(client, header):
+    trace, _span = SHAPE.fullmatch(
+        client.get("/v1/health", headers={"traceparent": header}).headers["traceparent"]).groups()
+    assert int(trace, 16) and trace != TRACE

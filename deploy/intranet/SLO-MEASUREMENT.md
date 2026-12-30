@@ -24,10 +24,10 @@
 
 | 뷰 | 내용 |
 | --- | --- |
-| `inv.slo_runs` | Run별 상태, 생성 시각, `trace_id`, 증거 수와 첫 저장 시각 |
+| `inv.slo_runs` | Run별 상태, 생성 시각, `trace_id`, 증거 수, 첫 증거의 번호와 저장 시각, 샤드 부모 여부 |
 | `inv.slo_run_events` | Run 이벤트의 순서, 종류, 시각, 그 이벤트를 만든 요청의 `trace_id` (내용은 없음) |
-| `inv.slo_executions` | 실행별 승인, 정지, 노드 시계, 결과 완료, 증거 저장 |
-| `inv.slo_cancellations` | 취소별 접수 기록, 정지 수신 수, 마지막 정지, 자원 회수 |
+| `inv.slo_executions` | 승인된 실행 전부(정지 기록이나 증거가 없어도 나옴): Run 상태, 정지, 노드 시계, 결과 완료, 증거 저장 |
+| `inv.slo_cancellations` | 취소별 단계, 정지 수신 수, 확인된 정지와 회수 시각, 시계 오차 |
 
 `trace_id`가 NULL이면 백그라운드 작업이거나 이전 버전이 쓴 행입니다. 0이나 다른 값으로 바꾸지 마세요.
 `node_clock_skew_seconds`가 NULL이면 시계를 잰 적이 없는 것이며 오차 0이 아닙니다.
@@ -55,55 +55,94 @@ SELECT * FROM inv.slo_cancellations WHERE cancel_recorded_at >= :start AND cance
 COMMIT;
 ```
 
-## 3. 수집기 입력 (`release-slo-observations:2`)
+## 3. 측정 규칙과 수집기 입력
 
-수집기 `f5fc919e` 기준입니다. 모든 레코드에 `commit`, `tenantId`, `route`, `window`, `dataClass`, `deviceId`가 들어갑니다(`occurrence`는 `dataClass`, `deviceId`만). `deviceId`는 `slo_executions.node_id`입니다. 시각은 시간대가 붙은 ISO-8601입니다.
-읽지 못한 장부는 빼야 `UNMEASURED`가 됩니다. 빈 `records`를 넣으면 전부 누락된 것으로 판정됩니다.
+**역할.** 제품(뷰와 로그)은 사실만 내보냅니다. 상태 이름을 붙이고 빈 행을 미확인으로 바꾸는 일은 연결부가 합니다. 수집기 장부의 형식은 수집기 문서를 따릅니다.
+**빈 값.** 뷰의 NULL은 언제나 "모른다"입니다. 0도 "해당 없음"도 아닙니다. NULL이 있는 행도 분모에 남깁니다.
+읽지 못한 장부는 장부째 빼야 `UNMEASURED`가 됩니다. 빈 `records`를 넣으면 전부 누락으로 판정됩니다.
 
-**tenant 정하기.** 게이트웨이 줄의 경로에 있는 `run_…`을 tenant별 읽기 계정의 `inv.slo_runs`에서 찾고, 나온 행의 `tenant_id`를 씁니다. 클라이언트가 보낸 값은 쓰지 않습니다. 찾지 못한 요청은 버리지 말고 "tenant 미확인"으로 건수를 따로 적습니다.
+### 3.1 취소가 끝난 시각 (`slo_cancellations`가 계산하고 시험으로 고정)
 
-**취소 연결.** `POST …/runs/{run}/cancel` 줄을 같은 `run_id`의 `slo_cancellations`와 잇고 `traceId = trace_id`인지 확인합니다. 같은 키로 다시 보낸 취소는 200이어도 새 이벤트가 없으므로 새 취소로 세지 않습니다. 5xx와 끊긴 요청은 분모에 남깁니다.
+취소의 범위는 그 Run 하나입니다. 샤드 부모 Run이면 **모든 구성원 Run**까지입니다. 부모는 실행이나 자원을 직접 갖지 않아 부모만 보면 아무 일도 없던 것처럼 보입니다.
 
-| 장부 | 수집기 필드 | 출처 |
+| `cancel_stage` | 뜻 | `stop_confirmed_at` | `release_confirmed_at` |
+| --- | --- | --- | --- |
+| `executing` | 승인된 실행이 있음 | 모든 노드의 모든 실행 중 마지막 정지. 각각 **그 노드의 시계**로 DB 시각으로 바꾼 뒤 비교. 하나라도 정지 시각이나 시계를 모르면 NULL | 범위 안의 자원이 모두 회수된 시각. 하나라도 남았으면 NULL |
+| `reserved` | 자원만 잡았고, 실행이 승인된 적 없다는 회수 기록이 있음 | 취소 기록 시각(회수 기록이 더 늦으면 그 시각) | 위와 같음 |
+| `unreserved` | 예약 전. 실행, 자원, 시도 횟수가 모두 0 | 취소 기록 시각 | 취소 기록 시각 |
+| `unknown` | 위 어디에도 들지 않음 (구성원이 보이지 않는 샤드 부모, 회수 기록 없는 예약 등) | NULL | NULL |
+
+- `stop_confirmed_at`과 `release_confirmed_at`은 취소 기록보다 앞서지 않습니다. 취소 전에 이미 끝난 작업은 취소 기록 시각으로 올립니다. 시간이 길어질 수는 있어도 짧아지지는 않습니다.
+- 정지 시각이 그 정지를 알린 기록보다 늦으면 시계 관측이 틀린 것이므로 모르는 것으로 봅니다.
+- `unreserved`는 거의 0초라서 많이 섞이면 P95가 좋아 보입니다. **빼지 말고**, 단계별 건수와 `executing`만의 P95를 함께 보고합니다.
+
+### 3.2 필드와 빈 값
+
+| 뷰의 필드 | NULL의 뜻 | 연결부가 할 일 |
 | --- | --- | --- |
-| `occurrence` | `kind`, `target` | 게이트웨이 로그 (취소의 `requestId`, `acceptedAt` = 도착 시각) |
-| `device` | `status`=`observed`, `observedAt` | 장비별 관측. 이 DB에서 얻으려면 `slo_executions.node_id`와 `node_heartbeat_at`. NULL이면 관측하지 못한 장비 |
-| `cancellation` | `requestId` | 게이트웨이 `requestId` |
-| | `actualStopAt` | `last_node_finished_at`을 4절처럼 DB 시계로 바꾼 값. 실행 전에 취소되면(`execution_count = 0`) `aborted_before_execution_at` |
-| | `resourcesReleasedAt` | `resources_released_at` |
-| | `clockSources` | `gateway`, `node:<node_id>`, `database` 중 쓴 것 |
-| | `clockMaxErrorSeconds`, `clockObservedAt` | 4절 |
-| | `status` | 정지나 회수가 NULL이면 `completed`로 쓰지 말고 필드를 비워 누락으로 셈 |
-| `evidence` | `eventId` | `slo_executions.command_id` 중 `stop_recorded_at`이 있는 것 전부. 결과가 실패여도 뺄 수 없음 |
-| | `evidenceId`, `storedAt` | `evidence_id`, `evidence_stored_at` (NULL이면 누락) |
-| `trace` | `traceId` | `slo_runs.trace_id` |
-| | `segment`, `spanId`, `startedAt`, `endedAt` | 아래 표 |
+| `slo_cancellations.stop_confirmed_at` | 정지를 확인하지 못함 | `timeout`. 분모 유지 |
+| `slo_cancellations.release_confirmed_at` | 회수를 확인하지 못함 | `timeout`. 분모 유지 |
+| `slo_cancellations.stop_clock_error_seconds` | 정지 시각의 오차를 모름 (`stop_confirmed_at`도 NULL) | `timeout`. 분모 유지 |
+| `slo_cancellations.last_stop_node_id` | 실행이 없었거나 마지막 정지 노드를 모름 | 장비를 지어내지 않음. 3.4의 규칙 |
+| `last_node_finished_at`, `last_stop_at_database`, `resources_released_at`, `aborted_before_execution_at` | 진단용 원래 값이 없음 | 판정에 쓰지 않음 |
+| `slo_cancellations`에 행이 없음 | 취소가 DB에 기록되지 않음 (5xx, 끊긴 요청) | `failed`. 분모 유지 |
+| `slo_executions.stop_recorded_at` | 정지 기록을 받지 못함 | 증거 분모에 그대로 둠 |
+| `slo_executions.evidence_id`, `evidence_stored_at` | 증거를 찾지 못함 | `run_state`가 `failed`나 `cancelled`면 `failed`, 그 밖은 `timeout`. 분모 유지 |
+| `slo_executions.node_clock_skew_seconds`, `node_heartbeat_at`, `node_probe_started_at` | 시계를 잰 적 없음 | 오차 0으로 쓰지 않음 |
+| `slo_runs.trace_id` | 이전 버전이 썼거나 요청 없이 생긴 Run | 추적 대상으로 넣고 모든 구간을 `failed` |
+| `slo_runs.first_evidence_id`, `first_evidence_at` | 저장된 증거 없음 | `evidence` 구간을 `timeout` |
 
-| 추적 구간 | 시작~끝 | `spanId`에 넣을 기록 식별자 |
+### 3.3 상태 붙이기
+
+수집기는 빈 `status`를 입력 오류로 거절합니다. 항상 아래 값 중 하나를 넣습니다. `failed`와 `timeout`은 둘 다 달성으로 세지 않습니다.
+
+| 장부 | 달성 | `failed` | `timeout` |
+| --- | --- | --- | --- |
+| `cancellation` | `completed`: 두 확인 시각과 오차가 모두 있음 | 응답이 5xx이거나 끊김, 또는 DB 기록이 없음 | 기록은 있으나 확인 시각이 NULL |
+| `evidence` | `stored`: `evidence_id`와 `evidence_stored_at`이 모두 있음 | Run이 `failed` 또는 `cancelled`이고 증거 없음 | 그 밖에 증거 없음 |
+| `trace` | `complete`: 그 구간의 시작과 끝이 있고 추적 번호가 같음 | 추적 번호가 없거나, 다르거나, 다른 Run과 겹침 | 구간 기록이 없음 |
+
+응답이 끊겼거나 5xx여도 DB 기록과 두 확인 시각이 있으면 취소는 실제로 끝난 것입니다. 이때도 사용자는 답을 받지 못했으므로 `failed`로 둡니다.
+같은 키로 다시 보낸 취소는 200이어도 새 이벤트가 없습니다. 새 취소로 세지 않고 재전송 건수로 적습니다.
+
+### 3.4 분모와 연결
+
+- **취소**: 게이트웨이의 `POST …/runs/{run}/cancel` 줄 전부에서 재전송, 4xx로 거절된 요청을 뺀 것. 뺀 건수는 종류별로 적습니다. 같은 `run_id`의 `slo_cancellations`와 잇고 `traceId = trace_id`인지 확인합니다. 샤드 부모를 취소하면 구성원 Run에도 이벤트가 생기지만 요청은 하나이므로 경로에 있는 Run의 행만 씁니다.
+- **증거**: 측정 창에 `claimed_at`이 든 `slo_executions.command_id` **전부**. 여기에 `is_shard_parent`인 Run마다 합산 증거 한 건(`eventId` = `run_id`, 증거 = `first_evidence_id`)을 더합니다. 정지 기록이 없거나, 실패했거나, 취소된 것도 빼지 않습니다.
+- **추적**: 측정 창에 생긴 `slo_runs` 전부. `trace_id`가 NULL이면 `traceId`에 `untraced:<run_id>`를, 여러 Run이 같은 번호를 쓰면 `shared:<run_id>`를 넣어 각각 남깁니다. 이 값은 추적 번호가 아니라 자리 표시입니다.
+- **tenant**: 경로의 `run_…`을 tenant별 읽기 계정의 `slo_runs`에서 찾아 나온 `tenant_id`를 씁니다. 클라이언트가 보낸 값은 쓰지 않습니다. 찾지 못한 요청은 "tenant 미확인"으로 분모에 남깁니다.
+- **장비**: `deviceId`는 `slo_executions.node_id`, 취소는 `last_stop_node_id`입니다. NULL이면 부하 계획에서 그 요청을 맡긴 장비를 쓰고, 노드가 관측된 것이 아니라 계획값임을 보고서에 적습니다.
+
+> **증거 99.99%의 해석은 결정이 필요합니다.** 제품은 성공한 실행에만 증거를 씁니다. 실패하거나 취소된 실행까지 분모에 두면 취소 시험이 섞인 창에서는 기준을 만족할 수 없습니다. 이 문서는 빼지 않는 쪽을 기본으로 하고, `run_state`별 건수를 함께 보고해 판단할 수 있게 합니다.
+
+### 3.5 추적 구간
+
+| 구간 | 시작~끝 (모두 DB 시계) | `spanId`에 넣을 기록 식별자 |
 | --- | --- | --- |
-| `gateway` | 도착~끝 | `requestId` |
-| `run` | `created_at` (한 시점) | `run_id` |
+| `gateway` | 4절에서 바꾼 도착~끝 | `requestId` |
+| `run` | `slo_runs.created_at` (한 시점) | `run_id` |
 | `execution` | `claimed_at`~`stop_recorded_at` | `command_id` |
 | `evidence` | `evidence_stored_at` (한 시점) | `evidence_id` |
 
-실제 W3C span은 저장하지 않습니다. 위 값은 기록 식별자이지 span 번호가 아니므로 보고서에도 그렇게 적습니다.
-`slo_runs.trace_id`가 NULL인 Run은 `traceId`가 없어 수집기의 `targets.traces`에 넣을 수 없습니다. 분모에서 빼면 완전성이 부풀려지므로 건수를 따로 세어 누락으로 더해야 합니다.
+실제 W3C span은 저장하지 않습니다. 위 값은 기록 식별자이므로 보고서에도 그렇게 적습니다.
 
-**수집기 담당자가 정할 점**
+### 3.6 수집기와 남은 차이
 
-1. 등록 문서는 시험 전에 `acceptedAt`까지 적은 대상 목록을 요구하지만, 게이트웨이 도착 시각은 요청 뒤에야 나옵니다. 실제 자료를 쓰려면 "대상 규칙을 먼저 등록하고 목록은 게이트웨이 로그에서 만든다"는 방식이 필요합니다.
-2. 수집기는 장부마다 다른 `sourceId`, `collectorId`, `sourceFile`을 요구합니다. 취소, 증거, 추적 장부는 모두 같은 DB에서 나오므로 파일을 나눠도 서로 독립은 아닙니다. 독립된 것은 게이트웨이 로그와 DB 둘입니다.
-3. 클라이언트가 같은 추적 번호를 여러 요청에 쓸 수 있습니다. 수집기는 중복 `traceId`를 거절하므로 이때는 Run 단위로 나눌 규칙이 필요합니다.
-4. 배치 전에 취소된 Run에는 노드가 없지만 수집기는 `deviceId`를 요구합니다. 이런 취소를 빼면 분모가 줄어들므로 넣는 방법을 정해야 합니다.
+1. 등록 문서는 시험 전에 `acceptedAt`까지 적은 대상 목록을 요구하지만 도착 시각은 요청 뒤에야 나옵니다. "대상 규칙을 먼저 등록하고 목록은 게이트웨이 로그에서 만든다"는 방식이 필요합니다.
+2. 수집기는 장부마다 다른 `sourceId`, `collectorId`, `sourceFile`을 요구합니다. 취소, 증거, 추적 장부는 같은 DB에서 나오므로 파일을 나눠도 서로 독립은 아닙니다. 독립된 것은 게이트웨이 로그와 DB 둘입니다.
 
 ## 4. 시계
 
-세 시계(게이트웨이 G, 노드 N, DB D)를 DB 기준으로 맞춥니다.
+한 장부 안의 시각은 모두 **DB 시계**로 맞춥니다. 게이트웨이 시각과 DB 시각을 그대로 비교하면 몇 ms 차이로 정상 Run이 `clockSkew`가 됩니다.
 
-- 노드: `N − D`는 `[skew, skew + (heartbeat_at − probe_started_at)]` 안에 있습니다. DB 기준 정지 시각은 `node_finished_at − skew − 왕복시간`부터 `node_finished_at − skew`까지입니다. 관측 뒤 흐른 시간만큼의 표류는 별도로 더합니다.
-- 게이트웨이: 취소 이벤트의 `cancel_recorded_at`은 그 요청의 도착과 끝 사이에 있습니다. 따라서 `G − D`는 `[도착 − cancel_recorded_at, 끝 − cancel_recorded_at]` 안에 있고, 여러 요청의 구간을 겹치면 좁아집니다. 겹치는 부분이 없으면 측정 중 시계가 바뀐 것이므로 그 구간은 판정하지 않습니다.
-- `clockMaxErrorSeconds`는 쓴 구간 폭의 절반을 더하고 게이트웨이 표시 단위 0.001초를 더한 값입니다. `clockObservedAt`은 자료를 내보낸 시각입니다.
-- `node_heartbeat_at`이 NULL이면 오차를 알 수 없으므로 `clockMaxErrorSeconds`를 채우지 않습니다.
+- **게이트웨이 → DB**: 요청이 만든 DB 기록의 시각(`t`)은 그 요청의 도착과 끝 사이에 있습니다. 걸린 시간을 `r`(`requestSeconds`)이라 하면 DB 시계로 도착은 `t − r − 0.001초`보다 이르지 않고 끝은 `t + r + 0.001초`보다 늦지 않습니다. 이 두 값을 도착과 끝으로 씁니다. 게이트웨이와 DB의 시계 차이를 몰라도 됩니다.
+  - 취소의 `acceptedAt` = `cancel_recorded_at − r − 0.001초`
+  - 추적의 `startedAt`(대상과 `gateway` 구간) = `slo_runs.created_at − r − 0.001초`
+  - DB 기록이 없는 요청은 바꿀 수 없으므로 게이트웨이 시각을 그대로 적고 `failed`로 둡니다. 시간 계산에는 쓰지 않습니다.
+- **노드 → DB**: `N − D`는 `[skew, skew + (heartbeat_at − probe_started_at)]` 안에 있습니다. 뷰는 가장 늦을 수 있는 시각인 `node_finished_at − skew`를 씁니다.
+- **취소의 `clockMaxErrorSeconds`** = `stop_clock_error_seconds + 0.001`. 앞의 값은 왕복시간에 관측 뒤 흐른 시간의 500ppm을 더한 것이며, 여러 실행이면 가장 큰 값입니다. `clockSources`는 `database`와, `executing`이면 `node:<node_id>`입니다.
+- **시계가 중간에 바뀌었는지**: 요청마다 `G − D`는 `[도착 − t, 끝 − t]` 안에 있습니다. 측정 창의 모든 요청에서 겹치는 부분이 없으면 시계가 바뀐 것이므로 그 창은 판정하지 않습니다. 위 환산은 이 문제를 스스로 드러내지 못하므로 따로 확인해야 합니다.
+- 노드 시계가 관측과 정지 사이에 갑자기 바뀐 경우는 500ppm으로 덮이지 않습니다. 정지가 자기 기록보다 늦어지는 방향만 뷰가 걸러냅니다.
 
 ## 5. 로그 보관과 회전
 
@@ -132,5 +171,6 @@ DB를 올리거나 되돌릴 때 `inv.runs`, `inv.outbox`, `inv.node_stop_receip
 - 게이트웨이를 거치지 않고 제어 평면을 직접 부른 요청은 게이트웨이 분모에 없습니다. `slo_cancellations`에는 있고 로그에는 없는 취소로 드러납니다.
 - 노드 밖에서 거절되거나 DB 트랜잭션이 취소된 작업은 증거 의무가 있었는지 남지 않습니다.
 - 구간별 span과 부모 관계는 없습니다. Run 단위 연결만 확인합니다.
+- `slo_executions`는 `inv.result_completions`를 거친 증거만 잇습니다. 다른 경로로 저장된 증거는 `slo_runs.evidence_count`에만 보입니다. 이때 증거 비율은 실제보다 낮게 나옵니다.
 - `public.evidence_envelopes`는 이 뷰에 없습니다. 업무용 증거까지 판정하려면 별도 읽기 권한이 필요합니다.
 - 기존 표준 출력 로그(`privacy`)는 바꾸지 않았습니다. 쿼리는 없지만 경로는 그대로 남습니다.

@@ -60,15 +60,37 @@ READABLE = {
     "reservation_aborts": "tenant_id,run_id,reason,created_at",
     "result_completions": "tenant_id,run_id,attempt,command_id,evidence_id,completed_at",
     "evidence": "tenant_id,run_id,evidence_id,created_at",
+    "shard_parents": "tenant_id,project_id,plan_id,run_id",
+    "shard_commands": "tenant_id,project_id,plan_id,run_id",
 }
+#: Views export facts.  NULL always means "not known", never zero and never "none":
+#: a reader must keep such a row in its denominator as unconfirmed.
+#:
+#: ``slo_cancellations`` also applies the one stop rule, so no consumer has to
+#: re-derive it (deploy/intranet/SLO-MEASUREMENT.md section 3 states the same rule):
+#:
+#: * The scope of a cancel is its own Run and, for a shard parent, every member Run.
+#:   A parent holds no claim or lease itself, so on its own it would look idle.
+#: * ``executing``: work was admitted.  The stop is the latest one over every
+#:   execution on every Node, each converted with its own Node's clock.  One
+#:   execution without a usable time leaves the whole stop NULL.
+#: * ``reserved``: resources were held and an abort proves nothing was admitted.
+#: * ``unreserved``: nothing was ever held, so the cancel transaction is the stop.
+#: * ``unknown``: anything else.  Its times are NULL.
+#: * No time precedes the cancel record.  This can only lengthen a duration.
 VIEWS = {
     "slo_runs": """
         SELECT r.tenant_id, r.project_id, r.run_id, r.state, r.attempt,
                r.created_at, r.updated_at, r.trace_id,
-               e.evidence_count, e.first_evidence_at
+               e.evidence_count, e.first_evidence_at, e.first_evidence_id,
+               EXISTS (SELECT 1 FROM inv.shard_parents h
+                        WHERE h.tenant_id = r.tenant_id AND h.run_id = r.run_id)
+                 AS is_shard_parent
           FROM inv.runs r
           CROSS JOIN LATERAL (
-            SELECT count(*) AS evidence_count, min(v.created_at) AS first_evidence_at
+            SELECT count(*) AS evidence_count, min(v.created_at) AS first_evidence_at,
+                   (array_agg(v.evidence_id ORDER BY v.created_at, v.evidence_id))[1]
+                     AS first_evidence_id
               FROM inv.evidence v
              WHERE v.tenant_id = r.tenant_id AND v.run_id = r.run_id) e
     """,
@@ -79,13 +101,14 @@ VIEWS = {
     """,
     "slo_executions": """
         SELECT c.tenant_id, c.project_id, c.run_id, c.command_id, c.node_id,
-               c.created_at AS claimed_at,
+               c.created_at AS claimed_at, r.state AS run_state,
                s.receipt_id AS stop_receipt_id, s.recorded_at AS stop_recorded_at,
                s.node_finished_at, s.node_clock_skew_seconds,
                s.node_heartbeat_at, s.node_probe_started_at,
                p.attempt, p.completed_at AS result_completed_at,
                p.evidence_id, v.created_at AS evidence_stored_at
           FROM inv.tool_claims c
+          JOIN inv.runs r ON r.tenant_id = c.tenant_id AND r.run_id = c.run_id
           LEFT JOIN inv.node_stop_receipts s
             ON s.tenant_id = c.tenant_id AND s.command_id = c.command_id
           LEFT JOIN inv.result_completions p
@@ -94,34 +117,100 @@ VIEWS = {
             ON v.tenant_id = p.tenant_id AND v.evidence_id = p.evidence_id
     """,
     "slo_cancellations": """
+        SELECT f.*,
+               CASE f.cancel_stage
+                 WHEN 'executing' THEN
+                   CASE WHEN f.timed_stop_count = f.execution_count
+                        THEN greatest(f.cancel_recorded_at, f.last_stop_at_database) END
+                 WHEN 'reserved' THEN
+                   greatest(f.cancel_recorded_at, f.aborted_before_execution_at)
+                 WHEN 'unreserved' THEN f.cancel_recorded_at
+               END AS stop_confirmed_at,
+               CASE f.cancel_stage
+                 WHEN 'executing' THEN
+                   CASE WHEN f.timed_stop_count = f.execution_count
+                        THEN f.last_stop_error_seconds END
+                 WHEN 'reserved' THEN 0
+                 WHEN 'unreserved' THEN 0
+               END AS stop_clock_error_seconds,
+               CASE
+                 WHEN f.cancel_stage = 'unreserved' THEN f.cancel_recorded_at
+                 WHEN f.cancel_stage IN ('executing', 'reserved')
+                      AND f.lease_count > 0 AND f.unreleased_lease_count = 0
+                   THEN greatest(f.cancel_recorded_at, f.resources_released_at)
+               END AS release_confirmed_at
+          FROM (
         SELECT o.tenant_id, r.project_id, o.run_id, o.event_id AS cancel_event_id,
                o.trace_id, o.created_at AS cancel_recorded_at,
+               h.run_id IS NOT NULL AS is_shard_parent,
+               CASE WHEN x.execution_count > 0 THEN 'executing'
+                    WHEN h.run_id IS NOT NULL THEN 'unknown'
+                    WHEN a.created_at IS NOT NULL THEN 'reserved'
+                    WHEN l.lease_count = 0 AND r.attempt = 0 THEN 'unreserved'
+                    ELSE 'unknown' END AS cancel_stage,
                a.created_at AS aborted_before_execution_at, a.reason AS abort_reason,
-               x.execution_count, x.stop_receipt_count,
-               CASE WHEN x.execution_count = x.stop_receipt_count
+               x.execution_count, x.node_count, x.stop_receipt_count,
+               x.finished_at_count, x.timed_stop_count,
+               CASE WHEN x.execution_count = x.finished_at_count
                     THEN x.last_node_finished_at END AS last_node_finished_at,
+               CASE WHEN x.execution_count = x.timed_stop_count
+                    THEN x.last_stop_at_database END AS last_stop_at_database,
+               CASE WHEN x.execution_count = x.timed_stop_count
+                    THEN x.last_stop_node_id END AS last_stop_node_id,
+               CASE WHEN x.execution_count = x.timed_stop_count
+                    THEN x.last_stop_error_seconds END AS last_stop_error_seconds,
                l.lease_count, l.unreleased_lease_count,
                CASE WHEN l.unreleased_lease_count = 0
                     THEN l.last_released_at END AS resources_released_at
           FROM inv.outbox o
           JOIN inv.runs r ON r.tenant_id = o.tenant_id AND r.run_id = o.run_id
+          LEFT JOIN inv.shard_parents h
+            ON h.tenant_id = o.tenant_id AND h.run_id = o.run_id
           LEFT JOIN inv.reservation_aborts a
             ON a.tenant_id = o.tenant_id AND a.run_id = o.run_id
           CROSS JOIN LATERAL (
+            SELECT ARRAY[o.run_id] || ARRAY(
+                     SELECT m.run_id FROM inv.shard_commands m
+                      WHERE m.tenant_id = h.tenant_id AND m.project_id = h.project_id
+                        AND m.plan_id = h.plan_id) AS run_ids) w
+          CROSS JOIN LATERAL (
             SELECT count(*) AS execution_count,
-                   count(s.receipt_id) AS stop_receipt_count,
-                   max(s.node_finished_at) AS last_node_finished_at
-              FROM inv.tool_claims c
-              LEFT JOIN inv.node_stop_receipts s
-                ON s.tenant_id = c.tenant_id AND s.command_id = c.command_id
-             WHERE c.tenant_id = o.tenant_id AND c.run_id = o.run_id) x
+                   count(DISTINCT t.node_id) AS node_count,
+                   count(t.receipt_id) AS stop_receipt_count,
+                   count(t.node_finished_at) AS finished_at_count,
+                   count(t.stop_at) AS timed_stop_count,
+                   max(t.node_finished_at) AS last_node_finished_at,
+                   max(t.stop_at) AS last_stop_at_database,
+                   max(t.error_seconds) AS last_stop_error_seconds,
+                   (array_agg(t.node_id ORDER BY t.stop_at DESC NULLS LAST, t.command_id))[1]
+                     AS last_stop_node_id
+              FROM (
+                SELECT c.command_id, c.node_id, s.receipt_id, s.node_finished_at,
+                       -- N - D lies in [skew, skew + round trip], so this is the latest
+                       -- database time the stop can have had.  A stop later than the
+                       -- receipt that reports it disproves the clock observation.
+                       CASE WHEN s.node_finished_at
+                                 - s.node_clock_skew_seconds::double precision * interval '1 second'
+                                 - (s.node_heartbeat_at - s.node_probe_started_at)
+                                 <= s.recorded_at
+                            THEN s.node_finished_at
+                                 - s.node_clock_skew_seconds::double precision * interval '1 second'
+                       END AS stop_at,
+                       -- Round trip, plus 500 ppm of drift since the observation.
+                       extract(epoch FROM s.node_heartbeat_at - s.node_probe_started_at)
+                         + 0.0005 * abs(extract(epoch FROM s.recorded_at - s.node_heartbeat_at))
+                         AS error_seconds
+                  FROM inv.tool_claims c
+                  LEFT JOIN inv.node_stop_receipts s
+                    ON s.tenant_id = c.tenant_id AND s.command_id = c.command_id
+                 WHERE c.tenant_id = o.tenant_id AND c.run_id = ANY (w.run_ids)) t) x
           CROSS JOIN LATERAL (
             SELECT count(*) AS lease_count,
                    count(*) FILTER (WHERE q.released_at IS NULL) AS unreleased_lease_count,
                    max(q.released_at) AS last_released_at
               FROM inv.resource_leases q
-             WHERE q.tenant_id = o.tenant_id AND q.run_id = o.run_id) l
-         WHERE o.event_type = 'inv.run.cancel_requested'
+             WHERE q.tenant_id = o.tenant_id AND q.run_id = ANY (w.run_ids)) l
+         WHERE o.event_type = 'inv.run.cancel_requested') f
     """,
 }
 

@@ -16,7 +16,8 @@ import pytest
 
 from inv.ids import new_id
 from inv.node_execution import NodeReceiptStore
-from inv.runs import event
+from inv.reservations import reclaim_unclaimed
+from inv.runs import event, lock_run
 from inv.tracing import bound_trace, current_trace_id
 from test_approvals import approval  # noqa: F401 -- fixture
 from test_control_api import api  # noqa: F401 -- fixture
@@ -279,7 +280,7 @@ def test_reader_shape_and_the_application_keeps_its_own_view(env):
         policies = conn.execute(
             "SELECT tablename,permissive,roles::text,cmd FROM pg_policies "
             "WHERE schemaname='inv' AND policyname='slo_reader_tenant'").fetchall()
-        assert len(policies) == 8
+        assert len(policies) == 10
         assert {row[1:] for row in policies} == {("RESTRICTIVE", "{inv_slo_reader}", "SELECT")}
     run = env.runs.create(env.tenant, env.project)              # the restrictive policy is reader-only
     assert env.runs.get(env.tenant, run["runId"])["runId"] == run["runId"]
@@ -297,6 +298,10 @@ def test_views_report_the_measured_execution_and_cancellation(gateway):  # noqa:
     with reader_login(a.e, a.e.tenant) as dsn:
         before = read(dsn, pending, tenant=a.e.tenant, params=(a.run["runId"],))
         assert before == [(1, 0, None, 2, None)]                # unfinished is visible as unfinished
+        # No stop receipt and no Evidence: the execution still counts in the denominator.
+        assert read(dsn, "SELECT command_id::text,stop_recorded_at,evidence_id,run_state IS NOT NULL "
+                         "FROM inv.slo_executions WHERE run_id=%s", tenant=a.e.tenant,
+                    params=(a.run["runId"],)) == [(receipt["commandId"], None, None, True)]
         NodeReceiptStore(a.e.db).record(a.node, receipt)
         (after,) = read(dsn, pending, tenant=a.e.tenant, params=(a.run["runId"],))
         assert after[:2] == (1, 1) and after[2] is not None and after[3] == 0 and after[4] is not None
@@ -306,6 +311,167 @@ def test_views_report_the_measured_execution_and_cancellation(gateway):  # noqa:
         assert execution == (receipt["commandId"], "-0.25", None)   # stopped, no Evidence: a miss
         assert read(dsn, "SELECT evidence_count FROM inv.slo_runs WHERE run_id=%s",
                     tenant=a.e.tenant, params=(a.run["runId"],)) == [(0,)]
+
+
+# ------------------------------------------------------------- the one stop rule
+
+
+STOP_RULE = ("cancel_stage", "execution_count", "node_count", "stop_receipt_count", "finished_at_count",
+             "timed_stop_count", "last_node_finished_at", "last_stop_node_id", "stop_confirmed_at",
+             "stop_clock_error_seconds", "release_confirmed_at", "cancel_recorded_at", "is_shard_parent")
+
+
+def cancellation(a, run_id):
+    with reader_login(a.e, a.e.tenant) as dsn:
+        (row,) = read(dsn, "SELECT " + ",".join(STOP_RULE) + " FROM inv.slo_cancellations WHERE run_id=%s",
+                      tenant=a.e.tenant, params=(run_id,))
+    return dict(zip(STOP_RULE, row))
+
+
+def request_cancel(a, run_id):
+    with a.e.db.transaction(a.e.tenant) as conn:
+        event(conn, a.e.tenant, run_id, "inv.run.cancel_requested", {"runId": run_id})
+    with psycopg.connect(a.e.owner) as conn:
+        return conn.execute("SELECT created_at FROM inv.outbox WHERE run_id=%s AND event_type=%s",
+                            (run_id, "inv.run.cancel_requested")).fetchone()[0]
+
+
+def another_execution(a, node, *, finished, recorded, skew=0, measured=True):
+    """A second admitted execution of the same Run, with exactly this stop record.
+
+    Admission is not under test here, so its foreign keys and the capture trigger are
+    bypassed; ``recorded=None`` leaves the execution without any stop receipt.
+    """
+    command, claimed = str(uuid4()), str(uuid4())
+    with psycopg.connect(a.e.owner) as conn:
+        conn.execute("SET LOCAL session_replication_role = replica")
+        conn.execute(
+            "INSERT INTO inv.tool_claims SELECT (jsonb_populate_record(c, %s)).* "
+            "FROM inv.tool_claims c WHERE c.command_id=%s",
+            (Jsonb({"command_id": command, "claim_id": claimed, "node_id": node}), a.command["commandId"]))
+        if recorded is not None:
+            conn.execute(
+                "INSERT INTO inv.node_stop_receipts(tenant_id,command_id,claim_id,receipt_id,content_hash,"
+                "envelope,recorded_at,node_finished_at,node_clock_skew_seconds,node_heartbeat_at,"
+                "node_probe_started_at) VALUES(%s,%s,%s,%s,%s,'{}',%s,%s,%s,%s,%s)",
+                (a.e.tenant, command, claimed, str(uuid4()), "e" * 64, recorded, finished,
+                 skew if measured else None, recorded if measured else None,
+                 recorded - timedelta(milliseconds=40) if measured else None))
+
+
+def stop_first_execution(a):
+    observe(a, skew="0", at=datetime.now(timezone.utc))
+    receipt = {**receipt_for(a), "finishedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")}
+    NodeReceiptStore(a.e.db).record(a.node, receipt)
+
+
+@pytest.mark.parametrize("gap", ["no finish time", "no clock", "no receipt", "stop after its own receipt"])
+def test_one_unknown_stop_leaves_the_whole_cancellation_unconfirmed(gateway, gap):  # noqa: F811
+    a = gateway
+    claim(a)
+    cancelled = request_cancel(a, a.run["runId"])
+    stop_first_execution(a)
+    whole = cancellation(a, a.run["runId"])
+    assert whole["stop_confirmed_at"] >= cancelled and whole["release_confirmed_at"] >= cancelled
+
+    second = cancelled + timedelta(seconds=8)
+    another_execution(
+        a, "node_second",
+        finished=None if gap == "no finish time" else second + timedelta(seconds=gap.startswith("stop") * 60),
+        recorded=None if gap == "no receipt" else second, measured=gap != "no clock")
+    row = cancellation(a, a.run["runId"])
+    assert row["cancel_stage"] == "executing" and row["execution_count"] == 2 and row["node_count"] == 2
+    assert row["timed_stop_count"] == 1
+    assert row["stop_confirmed_at"] is None and row["stop_clock_error_seconds"] is None
+    assert row["last_stop_node_id"] is None
+    if gap in ("no finish time", "no receipt"):
+        assert row["finished_at_count"] == 1 and row["last_node_finished_at"] is None
+
+
+def test_the_last_stop_is_chosen_after_each_node_clock_is_converted(gateway):  # noqa: F811
+    a = gateway
+    claim(a)
+    cancelled = request_cancel(a, a.run["runId"])
+    stop_first_execution(a)
+    recorded = cancelled + timedelta(seconds=30)
+    # Largest raw time, but that Node runs 15 s fast: it really stopped at +11 s.
+    another_execution(a, "node_fast", finished=cancelled + timedelta(seconds=26), recorded=recorded, skew=15)
+    another_execution(a, "node_slow", finished=cancelled + timedelta(seconds=19), recorded=recorded, skew=-1)
+    row = cancellation(a, a.run["runId"])
+    assert (row["execution_count"], row["node_count"], row["timed_stop_count"]) == (3, 3, 3)
+    assert row["last_stop_node_id"] == "node_slow"
+    assert row["stop_confirmed_at"] == cancelled + timedelta(seconds=20)
+    assert 0.04 <= float(row["stop_clock_error_seconds"]) < 0.1
+
+
+def test_work_that_ended_before_the_cancel_never_gives_a_negative_duration(gateway):  # noqa: F811
+    a = gateway
+    claim(a)
+    stop_first_execution(a)
+    cancelled = request_cancel(a, a.run["runId"])
+    row = cancellation(a, a.run["runId"])
+    assert row["cancel_stage"] == "executing"
+    assert row["stop_confirmed_at"] == row["release_confirmed_at"] == cancelled
+
+
+def test_shard_parent_waits_for_every_member_and_is_never_mistaken_for_idle(gateway):  # noqa: F811
+    a = gateway
+    claim(a)
+    parent, orphan = (a.e.runs.create(a.e.tenant, a.e.project)["runId"] for _ in range(2))
+    with psycopg.connect(a.e.owner) as conn:
+        for plan, run in (("slo-plan", parent), ("slo-empty", orphan)):
+            conn.execute("INSERT INTO inv.shard_plans(tenant_id,project_id,plan_id,request_hash,shard_count) "
+                         "VALUES(%s,%s,%s,%s,1)", (a.e.tenant, a.e.project, plan, "a" * 64))
+            conn.execute("INSERT INTO inv.shard_parents VALUES(%s,%s,%s,%s,%s)",
+                         (a.e.tenant, a.e.project, plan, run, a.e.epoch))
+        conn.execute("INSERT INTO inv.shard_commands VALUES(%s,%s,'slo-plan',0,%s,%s,%s)",
+                     (a.e.tenant, a.e.project, a.e.node, a.run["runId"], a.command["commandId"]))
+    cancelled = request_cancel(a, parent)
+    row = cancellation(a, parent)
+    assert row["is_shard_parent"] and row["cancel_stage"] == "executing" and row["execution_count"] == 1
+    assert row["stop_confirmed_at"] is None and row["release_confirmed_at"] is None
+    stop_first_execution(a)
+    row = cancellation(a, parent)
+    assert row["stop_confirmed_at"] >= cancelled and row["release_confirmed_at"] >= cancelled
+
+    request_cancel(a, orphan)                                   # members not visible: not known, not idle
+    row = cancellation(a, orphan)
+    assert row["cancel_stage"] == "unknown"
+    assert row["stop_confirmed_at"] is None and row["release_confirmed_at"] is None
+    with reader_login(a.e, a.e.tenant) as dsn:
+        assert read(dsn, "SELECT is_shard_parent FROM inv.slo_runs WHERE run_id IN (%s,%s)",
+                    tenant=a.e.tenant, params=(parent, a.run["runId"])).count((True,)) == 1
+
+
+def test_cancel_before_any_reservation_completes_at_the_cancel_itself(api):  # noqa: F811
+    run = api.client.post(api.url + "/runs", json={}, headers=api.headers()).json()["runId"]
+    done = api.client.post(f"{api.url}/runs/{run}/cancel", json={"expectedVersion": 1},
+                           headers=api.headers(key="cancel"))
+    assert done.status_code == 200
+    row = cancellation(api, run)
+    assert row["cancel_stage"] == "unreserved" and row["execution_count"] == 0
+    assert row["stop_confirmed_at"] == row["release_confirmed_at"] == row["cancel_recorded_at"]
+    assert row["stop_clock_error_seconds"] == 0 and row["last_node_finished_at"] is None
+
+
+@pytest.mark.parametrize("reclaimed", [True, False])
+def test_cancel_of_a_reservation_needs_the_proof_that_nothing_was_admitted(gateway, reclaimed):  # noqa: F811
+    a = gateway
+    run_id = a.run["runId"]
+    with a.e.db.transaction(a.e.tenant) as conn:
+        row = lock_run(conn, run_id)
+        a.e.runs._transition(conn, a.e.tenant, row, "cancelled", row["version"])
+        if reclaimed:
+            assert reclaim_unclaimed(conn, a.e.tenant, {**row, "state": "cancelled"},
+                                     a.e.epoch, reason="cancelled_before_claim")
+    cancelled = request_cancel(a, run_id)
+    row = cancellation(a, run_id)
+    if reclaimed:
+        assert row["cancel_stage"] == "reserved"
+        assert row["stop_confirmed_at"] == row["release_confirmed_at"] == cancelled
+    else:
+        assert row["cancel_stage"] == "unknown"
+        assert row["stop_confirmed_at"] is None and row["release_confirmed_at"] is None
 
 
 # ------------------------------------------------------------------------ rollback

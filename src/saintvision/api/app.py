@@ -47,13 +47,14 @@ def parse_traceparent(header: str | None) -> str:
     """
     if header:
         parts = header.split("-")
-        # An all-zero trace-id is invalid per W3C and is treated as absent
+        # An all-zero trace-id or parent-id is invalid per W3C and is treated as absent
         # rather than propagated, or every such request would share one trace.
         if (
             len(parts) >= 3
             and parts[0] == TRACEPARENT_VERSION
             and is_trace_id(parts[1])
             and parts[1] != "0" * 32
+            and parts[2] != "0" * 16
         ):
             return parts[1]
     return new_trace_id()
