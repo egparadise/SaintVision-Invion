@@ -279,8 +279,13 @@ jobs:
             -out /tmp/portal-ci/upstream-certs/cp.crt -extfile /tmp/portal-ci/upstream-certs/cp.ext -days 7
 
           # 5. Start lightweight Python SSL upstream stub for cp.sv.lan on port 443
-          sudo python3 - <<'EOF' > /tmp/portal-ci/mock_upstream.log 2>&1 &
-          import http.server, ssl, json, hashlib, base64
+          # Match Docker's default host-gateway mapping used by portal-up.sh.
+          bridge_gateway=$(docker network inspect bridge | jq -er '
+            [.[0].IPAM.Config[] | .Gateway // empty | select(test("^[0-9.]+$") and . != "0.0.0.0")] |
+            if length == 1 then .[0] else error("expected one IPv4 Docker bridge gateway") end
+          ') || { echo "::error::Cannot resolve the Docker bridge IPv4 gateway"; exit 1; }
+          sudo python3 -u - "$bridge_gateway" <<'EOF' > /tmp/portal-ci/mock_upstream.log 2>&1 &
+          import http.server, ssl, json, hashlib, base64, sys
           from pathlib import Path
 
           class Handler(http.server.BaseHTTPRequestHandler):
@@ -335,14 +340,34 @@ jobs:
               def log_message(self, format, *args):
                   pass
 
-          httpd = http.server.HTTPServer(("0.0.0.0", 443), Handler)
+          httpd = http.server.HTTPServer((sys.argv[1], 443), Handler)
           ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
           ctx.load_cert_chain("/tmp/portal-ci/upstream-certs/cp.crt", "/tmp/portal-ci/upstream-certs/cp.key")
           httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
           httpd.serve_forever()
           EOF
 
-          sleep 1
+          mock_pid=$!
+          # Retry only the direct TLS fixture check. Each portal assertion runs once.
+          deadline=$((SECONDS + 20))
+          while true; do
+            if ! kill -0 "$mock_pid" 2>/dev/null; then
+              cat /tmp/portal-ci/mock_upstream.log >&2
+              echo "::error::Mock HTTPS server exited on $bridge_gateway:443 before readiness"
+              exit 1
+            fi
+            if curl --fail --silent --noproxy '*' --max-time 1 \
+                --cacert /tmp/portal-ci/certs/ca-bundle.crt --resolve "cp.sv.lan:443:$bridge_gateway" \
+                https://cp.sv.lan/healthz > /tmp/portal-ci/direct-health.json &&
+                jq -e '.status == "ok" and .version == "isolated-cp"' /tmp/portal-ci/direct-health.json > /dev/null; then
+              break
+            fi
+            if (( SECONDS >= deadline )); then
+              echo "::error::Timed out waiting for the direct TLS mock at $bridge_gateway:443"
+              exit 1
+            fi
+            sleep 0.2
+          done
 
       - name: Launch Portal Container via portal-up.sh
         env:
@@ -548,6 +573,26 @@ jobs:
               exit 1
           fi
           echo "✔ Automatic rollback successfully restored running container and /healthz is OK."
+
+      - name: Collect disposable upstream and nginx diagnostics
+        if: failure()
+        run: |
+          mkdir -p /tmp/portal-ci/diagnostics
+          if [[ -f /tmp/portal-ci/mock_upstream.log ]]; then
+            cp /tmp/portal-ci/mock_upstream.log /tmp/portal-ci/diagnostics/mock_upstream.log
+          fi
+          if docker inspect saintvision-portal > /dev/null 2>&1; then
+            # nginx sends its error log to the container stderr stream.
+            docker logs saintvision-portal > /dev/null 2> /tmp/portal-ci/diagnostics/nginx-stderr.log
+          fi
+
+      - name: Upload disposable upstream and nginx diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: portal-runtime-smoke-diagnostics
+          path: /tmp/portal-ci/diagnostics/*.log
+          retention-days: 7
 
       - name: Teardown Portal Container via portal-down.sh
         if: always()
