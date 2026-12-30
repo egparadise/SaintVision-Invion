@@ -50,7 +50,7 @@ def browser_server(a, *, recover=False, result=False):
                     page.goto(origin+"/ui/workspace.html")
                     page.evaluate("input => window.openLiveWorkspace(input)", dict(
                         token=a.jwt.token(actor),projectId=a.e.project,runId=a.run["runId"],
-                        workspaceId=a.workspace_id,editor=not recover, result=result and not approver and editor is None,
+                        workspaceId=a.workspace_id,editor=not recover if editor is None else editor, result=result and not approver and editor is None,
                         approver=a.jwt.subject(actor) if approver else None))
                     return page
                 try:
