@@ -1,5 +1,14 @@
 # Resuming an unfinished node CA transition
 
+**Permanent device failure blocks the whole renewal.** Revoking a certificate before
+preparation disables its channel, but preserves the registration and the preceding
+batch membership. After the control plane commits, retirement requires a signed final
+receipt from every original member. Preserve the control commitment, device closures,
+and audit history. All leaves in the batch share a deadline. Waiting for one leaf to
+expire can take all devices offline. The current R3 authority change requires its
+original three rotation slots and two enrollment slots. It cannot recover an arbitrary
+surviving subset. A separately reviewed departure procedure is required before rollout.
+
 Use a reviewed verifier on the control host and on each node. Keep the existing
 operator public key installation independent of every proposal. This ledger
 schema is for a fresh, independently reviewed installation. An older installed

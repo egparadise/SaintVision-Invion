@@ -1,5 +1,14 @@
 # Offline operations and verification
 
+**Permanent device failure blocks the whole renewal.** Revoking a certificate before
+preparation disables its channel, but preserves the registration and the preceding
+batch membership. After the control plane commits, retirement requires a signed final
+receipt from every original member. Preserve the control commitment, device closures,
+and audit history. All leaves in the batch share a deadline. Waiting for one leaf to
+expire can take all devices offline. The current R3 authority change requires its
+original three rotation slots and two enrollment slots. It cannot recover an arbitrary
+surviving subset. A separately reviewed departure procedure is required before rollout.
+
 The repository plan is a synthetic HOLD template. The recovery lead coordinates
 the five device owners, the separate offline approval signer and the CA custodian.
 The owner must name a custody deputy before first use. The login CA remains a

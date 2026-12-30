@@ -25,6 +25,7 @@ from inv.containment_approvals import ControlApprovals
 from inv.db import Database
 from inv.errors import DomainError
 from inv.ids import new_id
+from pg_full_schema import upgrade
 from test_node_preserved_registration import grant, preservation
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,9 +47,8 @@ def cluster():
         provision.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
         try:
             provision.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(sql.Identifier(login), sql.Literal(password)))
+            upgrade(owner)
             with psycopg.connect(owner) as conn:
-                for path in sorted((ROOT/"services/control-plane/src/inv/migrations").glob("*.sql")):
-                    conn.execute(path.read_text(encoding="utf-8-sig"))
                 conn.execute(sql.SQL("GRANT inv_kernel TO {}").format(sql.Identifier(login)))
             provision.execute(sql.SQL("CREATE ROLE {} NOLOGIN").format(sql.Identifier(ledger_owner)))
             provision.execute(sql.SQL("GRANT CREATE ON DATABASE {} TO {}").format(

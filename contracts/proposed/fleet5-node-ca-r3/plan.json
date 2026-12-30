@@ -12,21 +12,21 @@
       "ip": "192.0.2.2",
       "id": "nod_22222222222222222222222222",
       "version": 1,
-      "pin": "1d62d72e68ec790e305cb9b3c69354eae4216e8b3b9bf5cfc33eaf52addd4e05"
+      "pin": "be322d1f8decd4530c386c379544811cddabf013cf9136a0caaa6b0a78e5c0b5"
     },
     {
       "pc": 3,
       "ip": "192.0.2.3",
       "id": "nod_33333333333333333333333333",
       "version": 1,
-      "pin": "db4cddd941d9cd46fe5fd7e8925eba543b87823cad8d6b984cdcc1e55be79082"
+      "pin": "1ddf625537040c5f2156c5e8b33618bb0d330ea444eb2582f08b89596eaf85e7"
     },
     {
       "pc": 4,
       "ip": "192.0.2.4",
       "id": "nod_44444444444444444444444444",
       "version": 1,
-      "pin": "48303213846e8e8ef4ca832b10baf584cf54ace1e73f8687b8da15f10b0e1a0c"
+      "pin": "cedaf927928163b5a973b0e4ec78f5ba3f48c0c23b27600ab7e1ea0adf954903"
     }
   ],
   "enrollment": [
@@ -56,5 +56,5 @@
   "newAuthorityPin": null,
   "approvalRef": null,
   "servingAdapterEvidence": null,
-  "previousControl": "77bb960930d9f9c83c3c714b448998b1b730e8f530429c51ed37fc6b2e8a3561"
+  "previousControl": "0c11070f51be8f794a50ec5164a916a664627cca2ce78f3b9e4b578cf06c356e"
 }

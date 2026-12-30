@@ -1,4 +1,4 @@
-﻿import hashlib
+import hashlib
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -14,6 +14,24 @@ sys.path.insert(0,str(R3))
 import ceremony
 import expiry
 from prepare_leaf import reservation_set
+
+
+def test_repository_plan_contains_only_reproducible_synthetic_fleet_values():
+    plan = json.loads((R3 / "plan.json").read_text())
+    assert (plan["state"], plan["activation"]) == ("HOLD", "NOT_AUTHORIZED")
+    assert plan["tenant"] == "00000000-0000-4000-8000-000000000001"
+    assert plan["epoch"] == "00000000-0000-4000-8000-000000000002"
+    assert plan["unmappedRow"] == "nod_" + "9" * 26
+    for node in plan["rotation"] + plan["enrollment"]:
+        slot = node["pc"]
+        assert node["ip"] == f"192.0.2.{slot}"
+        if slot in (2, 3, 4):
+            assert node["id"] == "nod_" + str(slot) * 26
+            assert node["pin"] == hashlib.sha256(f"synthetic-r3-fixture/node-{slot}".encode()).hexdigest()
+        else:
+            assert node["id"] is None
+    assert plan["previousControl"] == hashlib.sha256(b"synthetic-r3-fixture/control").hexdigest()
+    assert plan["newAuthorityPin"] is None
 
 
 @pytest.mark.parametrize("sign,days,valid", [(True,365,True),(False,365,False),(True,366,False)])
@@ -97,8 +115,10 @@ def test_offline_issuance_entrypoints_reject_invalid_inputs(tmp_path,case):
         reject("ceremony.py",["sign-issuer",tmp_path,issuer_request,sha(issuer_request.read_bytes()),
                               sha(root.public_bytes(serialization.Encoding.DER)),tmp_path/"issued.pem"],
                "Unexpected CA profile or lifetime")
-    plan_path=R3/"plan.json"
-    plan=json.loads(plan_path.read_bytes())
+    # Use an isolated authorized fixture so each rejection reaches its intended check.
+    plan=json.loads((R3/"plan.json").read_bytes())
+    plan.update(state="APPROVED", activation="AUTHORIZED", deferredEnrollment=[])
+    plan_path=public_file("synthetic-plan.json",json.dumps(plan).encode())
     rows=[]
     for item in plan["enrollment"]:
         slot=item["pc"]
