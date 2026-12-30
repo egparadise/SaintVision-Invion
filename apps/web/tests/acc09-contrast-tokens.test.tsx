@@ -3536,7 +3536,7 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
     traverseJsx(sf, [], [], 1.0);
 
     // Exact ratchet assertions covering 100% of DeveloperStudio style declarations
-    expect(totalStyleAttrs, 'Total style attributes in DeveloperStudio must be exactly 239').toBe(239);
+    expect(totalStyleAttrs, 'Total style attributes in DeveloperStudio must be exactly 240').toBe(240);
     expect(checkedObjects, 'Style objects with explicit background and foreground must be exactly 31').toBe(31);
     expect(checkedPairs, 'Evaluated foreground-background pairs across conditional branches must be exactly 149').toBe(149);
     expect(unboundColorObjects, 'Elements with foreground color inheriting container background must be exactly 89').toBe(89);

@@ -167,7 +167,8 @@ def fill(a):
     a.page.get_by_test_id("studio-cpu-size").select_option("0.5")
     a.page.get_by_test_id("studio-memory-size").select_option("0.125")
     step(a, 3)
-    a.page.get_by_role("button", name="📄 pipeline.py").click()
+    a.page.get_by_test_id("studio-new-file-path").fill("scripts/pipeline.py")
+    a.page.get_by_test_id("studio-new-file").click()
     a.page.locator("textarea").first.fill(PROGRAM)
     a.page.get_by_test_id("studio-run-objective-input").fill(OBJECTIVE)
 
@@ -246,6 +247,7 @@ def test_the_button_two_approvals_a_real_node_and_the_result(screen):
     _, files = decode_snapshot(raw, a.workspace)
     assert files["outputs/result.txt"] == b"started from the screen"
     assert files["scripts/pipeline.py"].decode() == PROGRAM
+    assert set(files) == {"scripts/pipeline.py", "outputs/result.txt"}
 
 
 def test_the_screen_offers_only_sizes_the_server_allows(screen):
