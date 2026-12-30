@@ -29,6 +29,8 @@ func run() error {
 	var state, socket, key, permit string
 	var recoverOnly, serve bool
 	var listen, tlsCert, tlsKey, clientCA, peerPolicy string
+	var limits string
+	flag.StringVar(&limits, "limits", "", "operator v2 execution limits")
 	var objectRoot string
 	var storagePolicy string
 	var observePeerFloor bool
@@ -132,6 +134,9 @@ func run() error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	if serve {
+		if err := runner.EnableLong(ctx, limits); err != nil {
+			return err
+		}
 		var objects *transfer.Source
 		if objectRoot != "" {
 			objects, err = transfer.Open(objectRoot)

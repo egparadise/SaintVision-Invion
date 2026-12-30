@@ -15,11 +15,13 @@ import (
 )
 
 type Record struct {
-	Hash         string                     `json:"hash"`
-	Claim        contracts.ExecutionClaim   `json:"claim"`
-	Allocations  []contracts.NodeAllocation `json:"allocations"`
-	Name         string                     `json:"name"`
-	NeverStarted bool                       `json:"neverStarted,omitempty"`
+	V2           *contracts.NodeStartRequestV2 `json:"v2,omitempty"`
+	Bootstrap    []byte                        `json:"-"`
+	Hash         string                        `json:"hash"`
+	Claim        contracts.ExecutionClaim      `json:"claim"`
+	Allocations  []contracts.NodeAllocation    `json:"allocations"`
+	Name         string                        `json:"name"`
+	NeverStarted bool                          `json:"neverStarted,omitempty"`
 }
 
 type Journal struct {
@@ -171,7 +173,10 @@ func (j *Journal) Reject(p Permit) (*Record, error) {
 }
 
 func (j *Journal) begin(p Permit, name string, neverStarted bool) (*Record, error) {
-	record := &Record{Hash: p.Hash, Claim: p.Data.Claim, Allocations: p.Data.Allocations, Name: name, NeverStarted: neverStarted}
+	return j.beginExecution(p, name, neverStarted, nil)
+}
+func (j *Journal) beginExecution(p Permit, name string, neverStarted bool, v2 *contracts.NodeStartRequestV2) (*Record, error) {
+	record := &Record{V2: v2, Hash: p.Hash, Claim: p.Data.Claim, Allocations: p.Data.Allocations, Name: name, NeverStarted: neverStarted}
 	for _, allocation := range record.Allocations {
 		lease := allocation.Lease
 		parts := strings.Split(lease.FencingToken, ":")
@@ -329,7 +334,7 @@ func (j *Journal) Pending() ([]Record, error) {
 		if err != nil {
 			return nil, fmt.Errorf("NODE-0013: unresolved journal")
 		}
-		if receipt == nil {
+		if receipt == nil && record.V2 == nil {
 			result = append(result, *record)
 		}
 	}

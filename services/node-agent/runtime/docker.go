@@ -42,6 +42,7 @@ type Engine interface {
 	Output(context.Context, string, Record) (*contracts.NodeOutput, error)
 }
 type Docker struct {
+	socket    string
 	client    *http.Client
 	versionMu sync.Mutex
 	version   string
@@ -108,7 +109,7 @@ func NewDocker(socket string) (*Docker, error) {
 	transport := &http.Transport{Proxy: nil, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
 	}}
-	return &Docker{client: &http.Client{Transport: transport, Timeout: 2 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error { return errors.New("redirect refused") }}}, nil
+	return &Docker{socket: socket, client: &http.Client{Transport: transport, Timeout: 2 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error { return errors.New("redirect refused") }}}, nil
 }
 func (d *Docker) request(ctx context.Context, method, path string, body any, out any) error {
 	version, err := d.apiVersion(ctx)
@@ -219,6 +220,13 @@ func (d *Docker) Create(ctx context.Context, r Record, p contracts.SandboxLaunch
 		"IpcMode": "private", "CgroupnsMode": "private", "DeviceRequests": deviceRequests,
 		"RestartPolicy": map[string]any{"Name": "no"}, "LogConfig": map[string]any{"Type": "json-file", "Config": map[string]string{"max-size": "512k", "max-file": "1"}}}
 	command := append([]string{"--not-after", string(r.Claim.NotAfter), "--timeout", strconv.FormatInt(p.TimeoutSeconds, 10), "--"}, p.Argv...)
+	if r.V2 != nil {
+		if len(r.Bootstrap) == 0 || len(r.Bootstrap) > 120000 {
+			return "", errors.New("invalid supervisor bootstrap")
+		}
+		environment = append(environment, "INV_SUPERVISOR_V2="+string(r.Bootstrap))
+		command = []string{"--renewable"}
+	}
 	config := map[string]any{"Image": p.ImageDigest, "Entrypoint": []string{"/inv-supervisor"}, "Cmd": command, "User": "65532:65532", "WorkingDir": "/workspace", "Env": environment,
 		"Labels": labels(r), "NetworkDisabled": true, "AttachStdout": false, "AttachStderr": false, "OpenStdin": false, "Tty": false, "HostConfig": host}
 	var result struct {
@@ -302,8 +310,8 @@ type inspection struct {
 		ReadonlyRootfs, Privileged, AutoRemove  bool
 		Memory, MemorySwap, NanoCpus, PidsLimit int64
 		CapDrop, SecurityOpt, Binds             []string
-		Devices                                []any
-		DeviceRequests                         []deviceRequest
+		Devices                                 []any
+		DeviceRequests                          []deviceRequest
 		PortBindings                            map[string]any
 		Tmpfs                                   map[string]string
 		PidMode, IpcMode, UTSMode, CgroupnsMode string
@@ -379,7 +387,11 @@ func (d *Docker) Output(ctx context.Context, id string, r Record) (*contracts.No
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, "GET", "http://docker/"+version+"/containers/"+id+"/logs?stdout=true&stderr=true&follow=false", nil)
+	streams := "stdout=true&stderr=true"
+	if r.V2 != nil {
+		streams = "stdout=true&stderr=false"
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", "http://docker/"+version+"/containers/"+id+"/logs?"+streams+"&follow=false", nil)
 	if err != nil {
 		return nil, err
 	}
