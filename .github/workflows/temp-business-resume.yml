@@ -86,7 +86,7 @@ jobs:
     timeout-minutes: 20
     strategy:
       fail-fast: false
-      matrix: {file: [test_business_resume_browser, test_start_browser]}
+      matrix: {file: [test_business_resume_browser, test_unbound_lock_gap]}
     services:
       postgres:
         image: postgres:16
@@ -139,7 +139,7 @@ jobs:
             echo "INV_NODE_BINARY=$GITHUB_WORKSPACE/dist/inv-node"
             echo "INV_RUN_NODE_TESTS=1"
           } >> "$GITHUB_ENV"
-      - run: python -m pytest -q -ra --strict-markers -o faulthandler_timeout=300 tests/integration/${{ matrix.file }}.py
+      - run: python -m pytest -q -ra --strict-markers -o faulthandler_timeout=300 tests/integration/${{ matrix.file }}.py -s
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: "shot-${{ strategy.job-index }}", path: .work/*.png, include-hidden-files: true}
