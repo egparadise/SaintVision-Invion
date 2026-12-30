@@ -163,7 +163,8 @@ def test_every_input_is_capped(tmp_path, monkeypatch, docker):
     stderr.write_text("x" * 5000 + "\nNODE-0042: TLS key pair rejected", "utf-8")
     monkeypatch.setattr(node_diagnostics, "ACTIVE", [(owner, stderr, 0.0)])
     text = node_diagnostics.report()
-    assert "daemon stderr total 5034 bytes, last 4096 bytes read" in text and "NODE-0042 (listener) x1" in text
+    total = stderr.stat().st_size  # The newline is one byte on Linux and two on Windows.
+    assert total > 4096 and f"daemon stderr total {total} bytes, last 4096 bytes read" in text and "NODE-0042 (listener) x1" in text
     assert "container 1: log unavailable (over input cap)" in text
     assert [p.killed for c, p in zip(docker.calls, docker.instances) if c[0] == "logs"] == [True]
     assert "(walk stopped at a cap)" in text

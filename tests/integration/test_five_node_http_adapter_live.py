@@ -26,6 +26,7 @@ from inv.node_execution import NodeReceiptStore
 from inv.results import ResultStore
 from inv.runs import RunStore
 from inv.tooling import ToolGateway
+from inv.outcomes import NO_TRACE, evidence_trace
 from tools.collect_release_slo_denominators import collect
 from tools.five_node_http_adapter import ApprovedHttpAdapter, validate_gateway_record
 from test_approvals import approval, challenge, decide, dispatch, request  # noqa: F401
@@ -139,12 +140,14 @@ def test_one_synthetic_run_reaches_gateway_cancel_evidence_trace_and_collector_i
         with a.e.db.transaction(a.e.tenant) as conn:
             claim_row = conn.execute("SELECT * FROM inv.tool_claims WHERE command_id=%s",
                                      (a.command["commandId"],)).fetchone()
+            run_trace = evidence_trace(conn, a.run["runId"])
+        assert run_trace != NO_TRACE and run_trace in client.receipts[0]["traceparent"]
         output = json.dumps({"stdout": base64.b64encode(b"synthetic").decode(), "stderr": "", "truncated": False},
                             separators=(",", ":")).encode()
         object_id = published(a.e, storage, output)
         evidence_id = new_id("evd")
         envelope = {"evidenceId": evidence_id, "tenantId": a.e.tenant, "runId": a.run["runId"],
-                    "traceId": "a" * 32, "result": "succeeded", "timestamp": iso(datetime.now(timezone.utc)),
+                    "traceId": run_trace, "result": "succeeded", "timestamp": iso(datetime.now(timezone.utc)),
                     "actorId": "github-synthetic", "action": "synthetic.cancel",
                     "policyDecisionId": str(claim_row["policy_decision_id"]),
                     "inputSha256": claim_row["action_digest"],

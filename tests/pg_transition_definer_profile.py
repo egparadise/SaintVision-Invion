@@ -21,6 +21,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import check_transition_definer_profile as tool  # noqa: E402
+from db_integrity import suspended_triggers  # noqa: E402
 from pg_full_schema import upgrade  # noqa: E402
 
 PROFILE = tool.load_profile()
@@ -159,9 +160,6 @@ def test_3b_operator_grants_need_the_operator(database):
          TARGET, "execute_grants_differ_from_policy"),
         (f"ALTER FUNCTION {TARGET} SECURITY INVOKER", f"ALTER FUNCTION {TARGET} SECURITY DEFINER",
          TARGET, "expected_privileged_function_missing"),
-        ("ALTER TABLE inv.nodes DISABLE TRIGGER transition_guard_truncate",
-         "ALTER TABLE inv.nodes ENABLE TRIGGER transition_guard_truncate",
-         "<transition trigger bindings>", "transition_trigger_disabled"),
         ("CREATE TRIGGER fixture_extra BEFORE INSERT ON inv.runs FOR EACH ROW "
          "EXECUTE FUNCTION sv_transition.preserve_unlinked()",
          "DROP TRIGGER fixture_extra ON inv.runs",
@@ -214,9 +212,6 @@ def test_3b_operator_grants_need_the_operator(database):
         ("ALTER FUNCTION sv_transition.withdrawal_guard() SET search_path=pg_catalog",
          "ALTER FUNCTION sv_transition.withdrawal_guard() SET search_path=pg_catalog,pg_temp",
          "sv_transition.withdrawal_guard()", "transition_search_path_differs"),
-        ("ALTER TABLE sv_transition.membership_withdrawals DISABLE TRIGGER withdrawal_unlink",
-         "ALTER TABLE sv_transition.membership_withdrawals ENABLE TRIGGER withdrawal_unlink",
-         "<transition trigger bindings>", "transition_trigger_disabled"),
         ("DROP TRIGGER withdrawal_clear ON inv.tenant_controls; CREATE TRIGGER withdrawal_clear "
          "BEFORE UPDATE ON inv.tenant_controls FOR EACH ROW EXECUTE FUNCTION sv_transition.withdrawal_guard()",
          "DROP TRIGGER withdrawal_clear ON inv.tenant_controls; CREATE TRIGGER withdrawal_clear "
@@ -241,6 +236,19 @@ def test_4_each_change_fails_and_its_undo_passes(database, change, undo, where, 
         undo = scalar(dsn, "SELECT pg_get_functiondef(to_regprocedure(%s))", (name,))
     with mutated(database, change, undo, profile):
         assert expected in problems(dsn, profile).get(where, []), problems(dsn, profile)
+
+
+@pytest.mark.parametrize(
+    ("table", "trigger"),
+    [("inv.nodes", "transition_guard_truncate"), ("sv_transition.membership_withdrawals", "withdrawal_unlink")],
+)
+def test_4b_a_disabled_trigger_fails_and_passes_once_enabled(database, table, trigger):
+    dsn = database["dsn"]
+    profile = pinned_from(dsn)
+    assert problems(dsn, profile) == {}
+    with psycopg.connect(dsn, autocommit=True) as conn, suspended_triggers(conn, table, trigger):
+        assert "transition_trigger_disabled" in problems(dsn, profile)["<transition trigger bindings>"]
+    assert problems(dsn, profile) == {}
 
 
 def test_5_body_change_with_the_same_signature_fails(database):
