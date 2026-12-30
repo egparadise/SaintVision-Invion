@@ -438,6 +438,7 @@ def test_node_disconnect_reconnect_immediate_new_run_repeat(monkeypatch, tmp_pat
             "pageErrorCount": 0,
             "unexpectedWorkerErrorCounts": {},
             "supervisor125StageTotals": {},
+            "initialEnqueueNon202CodeCounts": {},
             "enqueueNon202CodeCounts": {},
             "failedNewRunExitCodeCounts": {},
             "failedNewRunStopCauseCounts": {},
@@ -945,7 +946,7 @@ def test_node_disconnect_reconnect_immediate_new_run_repeat(monkeypatch, tmp_pat
                             cycle_worker_errors.clear()
                             c_start = time.monotonic()
 
-                            # 1) Start 90s sleeping run via exact UI approval flow
+                            # 1) Start 90s sleeping run via exact UI approval flow (with full enqueue diagnostics)
                             disc_run_id, disc_appr_id = studio_prepare(
                                 f"scripts/disc_{cycle}.py",
                                 DISCONNECT_PROGRAM,
@@ -954,9 +955,133 @@ def test_node_disconnect_reconnect_immediate_new_run_repeat(monkeypatch, tmp_pat
                             approve_in_ui(disc_appr_id)
                             req_page.get_by_role("button", name="승인 상태 다시 확인", exact=True).click()
                             expect(req_page.get_by_test_id("studio-start-approval-status")).to_contain_text("approved", timeout=15_000)
+
+                            init_before_node = read_node_heartbeat_snapshot(owner_dsn, node_id, epoch_id)
                             with req_page.expect_response(lambda r: r.url.endswith("/start/enqueue")) as enq_d:
                                 req_page.get_by_role("button", name="승인된 작업 시작 접수", exact=True).click()
-                            assert enq_d.value.status == 202
+                            init_after_node = read_node_heartbeat_snapshot(owner_dsn, node_id, epoch_id)
+                            init_http = int(enq_d.value.status)
+                            init_code = "none"
+                            init_detail = "none"
+                            init_retryable = None
+                            if init_http != 202:
+                                try:
+                                    iej = enq_d.value.json()
+                                    if isinstance(iej, dict):
+                                        init_code = safe_problem_code(iej.get("code"))
+                                        init_detail = safe_detail_class(iej.get("detail"))
+                                        if isinstance(iej.get("retryable"), bool):
+                                            init_retryable = iej["retryable"]
+                                except Exception:
+                                    init_code = "non_json_error"
+                                    init_detail = "other_detail"
+
+                            initial_enqueue_rec = {
+                                "beforeEnqueueNode": init_before_node,
+                                "enqueueHttpStatus": init_http,
+                                "enqueueErrorCode": init_code,
+                                "enqueueDetailClass": init_detail,
+                                "enqueueRetryable": init_retryable,
+                                "afterEnqueueNode": init_after_node,
+                                "uiNoticeOnNon202": None,
+                                "userReclickSameScreen": None,
+                            }
+
+                            if init_http != 202:
+                                # Count this cycle strictly as FAIL (NEVER merged into PASS), capture UI notice
+                                # and separate same-screen reclick, then cleanly settle before continuing shard!
+                                time.sleep(0.5)
+                                i_alerts = [t for t in req_page.locator("[role='alert']").all_inner_texts() if t.strip()]
+                                i_joined = " ".join(i_alerts)
+                                i_btn = req_page.get_by_role("button", name="승인된 작업 시작 접수", exact=True)
+                                initial_enqueue_rec["uiNoticeOnNon202"] = {
+                                    "alertVisible": len(i_alerts) > 0,
+                                    "alertContainsErrorCode": bool(init_code != "none" and init_code in i_joined),
+                                    "alertContainsHttpStatus": str(init_http) in i_joined,
+                                    "enqueueButtonStillVisible": i_btn.count() > 0 and i_btn.first.is_visible(),
+                                    "enqueueButtonEnabled": i_btn.count() > 0 and i_btn.first.is_enabled(),
+                                }
+                                time.sleep(5.0)
+                                i_re_before = read_node_heartbeat_snapshot(owner_dsn, node_id, epoch_id)
+                                i_re_attempted = False
+                                i_re_http = None
+                                i_re_code = "none"
+                                i_re_detail = "none"
+                                i_re_retryable = None
+                                if i_btn.count() > 0 and i_btn.first.is_enabled():
+                                    i_re_attempted = True
+                                    with req_page.expect_response(lambda r: r.url.endswith("/start/enqueue")) as i_re:
+                                        i_btn.first.click()
+                                    i_re_http = int(i_re.value.status)
+                                    if i_re_http != 202:
+                                        try:
+                                            irej = i_re.value.json()
+                                            if isinstance(irej, dict):
+                                                i_re_code = safe_problem_code(irej.get("code"))
+                                                i_re_detail = safe_detail_class(irej.get("detail"))
+                                                if isinstance(irej.get("retryable"), bool):
+                                                    i_re_retryable = irej["retryable"]
+                                        except Exception:
+                                            i_re_code = "non_json_error"
+                                            i_re_detail = "other_detail"
+                                    else:
+                                        # Cancel the 90s sleep run cleanly so next cycle starts with free node slot
+                                        time.sleep(2.0)
+                                        httpx.post(
+                                            f"{origin}/v1/projects/{project_id}/runs/{disc_run_id}/cancel",
+                                            json={"reason": "cleanup after separate initial enqueue reclick"},
+                                            headers={"Authorization": "Bearer " + jwt_fix.token("requester"), "Idempotency-Key": uuid4().hex},
+                                            timeout=15,
+                                        )
+                                        clean_dl = time.monotonic() + 30.0
+                                        while time.monotonic() < clean_dl:
+                                            with psycopg.connect(owner_dsn) as conn:
+                                                rem_l = conn.execute(
+                                                    "SELECT count(*) FROM inv.resource_leases WHERE run_id=%s AND released_at IS NULL",
+                                                    (disc_run_id,),
+                                                ).fetchone()[0]
+                                            if rem_l == 0:
+                                                break
+                                            time.sleep(1.0)
+                                with psycopg.connect(owner_dsn) as conn:
+                                    i_claims = conn.execute("SELECT count(*) FROM inv.tool_claims WHERE run_id=%s", (disc_run_id,)).fetchone()[0]
+                                    i_auth = conn.execute(
+                                        "SELECT count(*) FROM inv.outbox WHERE run_id=%s AND event_type='inv.command.authorized'",
+                                        (disc_run_id,),
+                                    ).fetchone()[0]
+                                    i_leases = conn.execute(
+                                        "SELECT count(*) FROM inv.resource_leases WHERE run_id=%s AND released_at IS NULL",
+                                        (disc_run_id,),
+                                    ).fetchone()[0]
+                                initial_enqueue_rec["userReclickSameScreen"] = {
+                                    "nodeBeforeReclick": i_re_before,
+                                    "reclickAttempted": i_re_attempted,
+                                    "reclickHttpStatus": i_re_http,
+                                    "reclickErrorCode": i_re_code,
+                                    "reclickDetailClass": i_re_detail,
+                                    "reclickRetryable": i_re_retryable,
+                                    "toolClaimsCountForRun": int(i_claims),
+                                    "commandAuthorizedCountForRun": int(i_auth),
+                                    "unreleasedLeasesAfterCleanup": int(i_leases),
+                                }
+                                init_stages, stderr_offset = parse_supervisor125_stages(stderr_log, stderr_offset)
+                                report["cycles"].append({
+                                    "cycleIndex": cycle,
+                                    "verdict": "FAIL",
+                                    "failedStage": "initial_enqueue",
+                                    "totalElapsedSec": round(time.monotonic() - c_start, 2),
+                                    "initialEnqueue": initial_enqueue_rec,
+                                    "supervisor125Stages": init_stages,
+                                    "workerErrorCodeCounts": dict(cycle_worker_errors),
+                                })
+                                summary = report["summary"]
+                                summary["completedCycles"] += 1
+                                summary["failedCycles"] += 1
+                                ik = f"{init_http}:{init_code}"
+                                summary["initialEnqueueNon202CodeCounts"][ik] = summary["initialEnqueueNon202CodeCounts"].get(ik, 0) + 1
+                                for st_name, st_cnt in init_stages.items():
+                                    summary["supervisor125StageTotals"][st_name] = summary["supervisor125StageTotals"].get(st_name, 0) + st_cnt
+                                continue
 
                             # Wait for running + acked_sequence >= 1
                             run_dl = time.monotonic() + 30.0
@@ -1121,6 +1246,8 @@ def test_node_disconnect_reconnect_immediate_new_run_repeat(monkeypatch, tmp_pat
                                 reclick_attempted = False
                                 reclick_http = None
                                 reclick_code = "none"
+                                reclick_detail = "none"
+                                reclick_retryable = None
                                 reclick_badge = "none"
                                 if enq_btn.count() > 0 and enq_btn.first.is_enabled():
                                     reclick_attempted = True
@@ -1132,8 +1259,12 @@ def test_node_disconnect_reconnect_immediate_new_run_repeat(monkeypatch, tmp_pat
                                             rej = re_enq.value.json()
                                             if isinstance(rej, dict):
                                                 reclick_code = safe_problem_code(rej.get("code"))
+                                                reclick_detail = safe_detail_class(rej.get("detail"))
+                                                if isinstance(rej.get("retryable"), bool):
+                                                    reclick_retryable = rej["retryable"]
                                         except Exception:
                                             reclick_code = "non_json_error"
+                                            reclick_detail = "other_detail"
                                     else:
                                         reclick_badge = "TIMEOUT"
                                         re_dl = time.monotonic() + 60.0
@@ -1165,6 +1296,8 @@ def test_node_disconnect_reconnect_immediate_new_run_repeat(monkeypatch, tmp_pat
                                     "reclickAttempted": reclick_attempted,
                                     "reclickHttpStatus": reclick_http,
                                     "reclickErrorCode": reclick_code,
+                                    "reclickDetailClass": reclick_detail,
+                                    "reclickRetryable": reclick_retryable,
                                     "reclickTerminalBadge": reclick_badge,
                                     "toolClaimsCountForRun": int(claims_cnt),
                                     "commandAuthorizedCountForRun": int(auth_cnt),
@@ -1243,6 +1376,7 @@ def test_node_disconnect_reconnect_immediate_new_run_repeat(monkeypatch, tmp_pat
                                 "cycleIndex": cycle,
                                 "verdict": "PASS" if cycle_ok else "FAIL",
                                 "totalElapsedSec": round(time.monotonic() - c_start, 2),
+                                "initialEnqueue": initial_enqueue_rec,
                                 "disconnect": {
                                     "nodeStatus": safe_enum(node_status_down),
                                     "runState": safe_enum(run_state_down),
