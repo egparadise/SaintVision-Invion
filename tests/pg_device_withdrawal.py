@@ -38,6 +38,19 @@ def test_committed_chain_and_unknown_work():
         der=pub.public_bytes(serialization.Encoding.DER,serialization.PublicFormat.SubjectPublicKeyInfo)
         (base/"approver.spki-sha256").write_text(receipt.digest(der))
         (base/"custody").write_text("offline-independent")
+    from node_requester_identity import request_message
+    from cryptography.exceptions import InvalidSignature
+    requester_key = Ed25519PrivateKey.generate()
+    def register_requester(person, key):
+        folder = receipt.TRUST / "requesters" / person
+        folder.mkdir(parents=True)
+        pub = key.public_key()
+        (folder / "requester.pub").write_bytes(pub.public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
+        (folder / "requester.spki-sha256").write_text(receipt.digest(pub.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)))
+    register_requester(requester, requester_key)
+    def sign(raw, request_key=requester_key):
+        return {"requester":request_key.sign(request_message(receipt.PURPOSE, raw)).hex(),
+                "approvals":{p:k.sign(receipt.PURPOSE.encode()+b"\0"+raw).hex() for p,k in keys.items()}}
     # Only fixtures and installation run as the database owner.
     runtime_pass=uuid4().hex
     operator_pass=uuid4().hex
@@ -53,6 +66,7 @@ def test_committed_chain_and_unknown_work():
         setup.execute("GRANT inv_kernel TO withdrawal_fixture_runtime,withdrawal_fixture_operator")
         setup.execute("GRANT USAGE ON SCHEMA sv_transition TO withdrawal_fixture_operator")
         setup.execute("GRANT SELECT,INSERT,UPDATE ON sv_transition.membership_withdrawals TO withdrawal_fixture_operator")
+        setup.execute("GRANT EXECUTE ON FUNCTION sv_transition.withdrawal_now() TO withdrawal_fixture_operator")
         setup.execute("GRANT INSERT, UPDATE ON inv.node_channels TO withdrawal_fixture_operator")
         setup.execute("GRANT INSERT ON inv.node_channel_audit TO withdrawal_fixture_operator")
         setup.execute("INSERT INTO inv.control_epoch VALUES(true,%s)",(epoch,))
@@ -115,16 +129,53 @@ def test_committed_chain_and_unknown_work():
         r=dict(tenant=tenant,epoch=epoch,generation=1,previousReceiptSha256=None,originalCommitSha256=origin,
                removedNodeId=node,removedSlot="node2",remaining=[dict(slot=s,nodeId=n,channelVersion=2) for s,n in sorted(fleet.items()) if n!=node])
         doc=dict(purpose=receipt.PURPOSE,authorization=str(uuid4()),tenant=tenant,epoch=epoch,requester=requester,
-                 expires=(now+timedelta(minutes=10)).isoformat(),receipt=r,certificate="a"*64,channelVersion=2,
+                 clockAnchor=tool.clock_anchor(db), expires=(now+timedelta(minutes=10)).isoformat(),receipt=r,certificate="a"*64,channelVersion=2,
                  lastHeartbeat=beat.isoformat(),isolatedAt=(now-timedelta(hours=3)).isoformat(),
                  original=fleet,previouslyRemoved={},workDigest=receipt.digest(receipt.canonical(tool.snapshot(db,tenant,node))),
                  **{k:receipt.digest(v) for k,v in records.items()})
         raw=receipt.canonical(doc)
-        signatures={p:k.sign(receipt.PURPOSE.encode()+b"\0"+raw).hex() for p,k in keys.items()}
+        signatures=sign(raw)
         args=dict(tenant=tenant,epoch=epoch,original_commit_sha256=origin,original_members=fleet,records=records)
         with pytest.raises(ValueError):
-            tool.apply(db,raw,dict(list(signatures.items())[:1]),**args)
+            tool.apply(db,raw,dict(signatures, approvals=dict(list(signatures["approvals"].items())[:1])),**args)
         db.rollback()
+        # Every case runs through the production apply transaction. Missing evidence
+        # must not create a withdrawal even when the caller commits after refusal.
+        def denied(document, signature, error, match=None):
+            with pytest.raises(error, match=match):
+                tool.apply(db,receipt.canonical(document),signature,**args)
+            db.commit()
+            assert db.execute("SELECT count(*) FROM sv_transition.membership_withdrawals").fetchone()==(0,)
+        fake_doc=dict(doc,requester=str(uuid4()))
+        denied(fake_doc,sign(receipt.canonical(fake_doc)), FileNotFoundError)
+        denied(doc,sign(raw,next(iter(keys.values()))), InvalidSignature)
+        approver, approver_key=next(iter(keys.items()))
+        register_requester(approver,approver_key)
+        conflict=dict(doc,requester=approver)
+        denied(conflict,sign(receipt.canonical(conflict),approver_key), ValueError,"independent approver")
+        alias=str(uuid4())
+        register_requester(alias,approver_key)
+        conflict=dict(doc,requester=alias)
+        denied(conflict,sign(receipt.canonical(conflict),approver_key), ValueError,"distinct pinned")
+        # Reproduce rollback using the same sequence state a future DB observation leaves.
+        # Use an isolated sequence state only on the disposable CI database.
+        db.commit()
+        with psycopg.connect(dsn,autocommit=True) as clock_setup:
+            prior=clock_setup.execute("SELECT last_value FROM sv_transition.withdrawal_clock_us").fetchone()[0]
+            high=int((receipt.stamp(doc["expires"])+timedelta(seconds=1)).timestamp()*1000000)
+            clock_setup.execute("SELECT setval('sv_transition.withdrawal_clock_us',%s,true)",(high,))
+            try:
+                with pytest.raises(psycopg.errors.RaiseException,match="clock moved backwards"):
+                    tool.apply(db,raw,signatures,**args)
+                db.commit()
+                assert clock_setup.execute("SELECT last_value FROM sv_transition.withdrawal_clock_us").fetchone()==(high,)
+            finally:
+                clock_setup.execute("SELECT setval('sv_transition.withdrawal_clock_us',%s,true)",(prior,))
+        # Even without a post-expiry database observation, elapsed boot time fences a wall rollback.
+        past=dict(doc["clockAnchor"],bootNs=doc["clockAnchor"]["bootNs"]-int(10e9))
+        expiry=receipt.stamp(past["utc"])+timedelta(seconds=8)
+        rewound=dict(doc,clockAnchor=past,expires=expiry.isoformat())
+        denied(rewound,sign(receipt.canonical(rewound)),ValueError,"expired on database or elapsed clock")
         changed_commits = [*commits[:-1], dict(commits[-1], receiptSha256="d"*64)]
         for wrong_origin in (
             checkpoint["batchSha256"],
