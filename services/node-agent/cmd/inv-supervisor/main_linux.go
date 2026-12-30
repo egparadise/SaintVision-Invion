@@ -71,11 +71,11 @@ func workload(argv []string, expiry <-chan time.Time, childExit func(int)) int {
 	workspaceID := contracts.WorkspaceId(os.Getenv("INV_WORKSPACE_ID"))
 	if raw := os.Getenv("INV_WORKSPACE_INPUT"); raw != "" {
 		if json.Unmarshal([]byte(raw), &input) != nil || input == nil {
-			return 125
+			return 74
 		}
 		snapshot, err := workspace.Input(input, workspaceID)
 		if err != nil || workspace.Seed("/workspace", snapshot) != nil {
-			return 125
+			return 78
 		}
 	}
 	os.Unsetenv("INV_WORKSPACE_INPUT")
@@ -92,11 +92,11 @@ func workload(argv []string, expiry <-chan time.Time, childExit func(int)) int {
 		command := contracts.CommandId(os.Getenv("INV_TERMINAL_COMMAND"))
 		encoded, _ := json.Marshal(command)
 		if input == nil || wire.Validate("TerminalSpec", []byte(raw)) != nil || wire.Validate("CommandId", encoded) != nil || json.Unmarshal([]byte(raw), &spec) != nil {
-			return 125
+			return 95
 		}
 		terminal, err = openTerminal(spec, command, child)
 		if err != nil {
-			return 125
+			return 99
 		}
 		defer terminal.close()
 	}
@@ -124,13 +124,13 @@ func workload(argv []string, expiry <-chan time.Time, childExit func(int)) int {
 		if terminal != nil && err != nil {
 			_ = syscall.Kill(-1, syscall.SIGKILL)
 			if terminal.finish() != nil {
-				return 122
+				return 127
 			}
 		}
 		if input != nil && err == nil {
 			// Private PID namespace: no descendant may mutate files during capture.
 			if err := syscall.Kill(-1, syscall.SIGKILL); err != nil && err != syscall.ESRCH {
-				return 125
+				return 133
 			}
 			for {
 				var status syscall.WaitStatus
@@ -142,15 +142,15 @@ func workload(argv []string, expiry <-chan time.Time, childExit func(int)) int {
 					continue
 				}
 				if err != nil {
-					return 125
+					return 145
 				}
 			}
 			if terminal != nil && terminal.finish() != nil {
-				return 122
+				return 149
 			}
 			snapshot, err := workspace.Capture("/workspace", workspaceID)
 			if err != nil {
-				return 122
+				return 153
 			}
 			code := emitWorkspaceOutput(stdout, stderr, input, snapshot)
 			if code == 0 && childExit != nil {
