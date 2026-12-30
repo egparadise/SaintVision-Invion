@@ -52,9 +52,9 @@ def main(work):
     context.mkdir()
     os.link(binary, context / "inv-node")
     refs = []
-    for name, context_path in (("node", context), ("node.remote", ROOT)):
+    for name, context_path in (("Dockerfile.node", context), ("Dockerfile.node.transition-remote", ROOT)):
         identifier = subprocess.check_output(
-            ["docker","build","--quiet","-f",str(ROOT/"deploy/lan"/("Dockerfile."+name)),str(context_path)],
+            ["docker","build","--quiet","-f",str(ROOT/"deploy/lan"/name),str(context_path)],
             text=True).strip().splitlines()[-1]
         refs.append(identifier)
     from package_node_candidate import image
