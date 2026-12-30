@@ -109,7 +109,7 @@ async def list_release_manifests(
     limit: int = Query(default=pilot_service.RELEASE_PAGE_DEFAULT, ge=1, le=pilot_service.RELEASE_PAGE_MAX),
     cursor: str | None = Query(default=None),
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ) -> schemas.ReleaseManifestPageResponse:
     """Every release recorded for this tenant, newest first, bounded.
 
@@ -140,7 +140,7 @@ async def read_release_manifest(
     request: Request,
     release_id: str,
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ) -> schemas.ReleaseManifestDetailResponse:
     """One release, its pinned components, and every acceptance decision on it.
 

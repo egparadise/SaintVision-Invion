@@ -78,7 +78,7 @@ stored_models.register(router)
 @router.get("/projects", response_model=schemas.ProjectListResponse)
 def list_projects(
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ) -> dict:
     """Every project this caller is a member of, with what they may do in each.
 
@@ -103,7 +103,7 @@ def create_project(
     request: Request,
     response: Response,
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_write_session),
+    session: Session = Depends(get_write_session, scope="function"),
     now: dt.datetime = Depends(get_now),
     settings: Settings = Depends(get_settings),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
@@ -154,7 +154,7 @@ def create_project(
 def read_project(
     project_id: str,
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ) -> dict:
     permission = project_service.require_project_access(
         session,
@@ -174,7 +174,7 @@ def read_project(
 def list_workspaces(
     project_id: str,
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ) -> dict:
     items = project_service.list_workspaces(
         session,
@@ -196,7 +196,7 @@ def create_workspace(
     request: Request,
     response: Response,
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_write_session),
+    session: Session = Depends(get_write_session, scope="function"),
     now: dt.datetime = Depends(get_now),
     settings: Settings = Depends(get_settings),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
@@ -255,7 +255,7 @@ def set_workspace_tool(
     payload: schemas.WorkspaceToolRequest,
     request: Request,
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
     settings: Settings = Depends(get_settings),
     now: dt.datetime = Depends(get_now),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
