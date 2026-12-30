@@ -146,7 +146,7 @@ INV_API_CONFIG의 modelRegistryPolicy를 생산 factory가 읽어 승인/dispatc
 }
 ```
 
-기존 identity 등 필수 설정과 함께 사용한다. policy가 없으면 기존 kernel-only 모드, 존재하지만 잘못되면 시작 거부다. null/빈allowed/중복pair/unknown key는 fail-closed다. 실제 registry-bound 입력은 기존대로 현재 typed policy가 없는 프로세스에서 거부된다. trusted worker도 configured_registry_policy로 동일 정책을 파싱할 수 있다.
+기존 identity 등 필수 설정과 함께 사용한다. policy가 없으면 기존 kernel-only 모드, 존재하지만 잘못되면 시작 거부다. null/빈allowed/중복pair/unknown key는 fail-closed다. 실제 registry-bound 입력은 기존대로 현재 typed policy가 없는 프로세스에서 거부된다. delivery worker(`inv.worker`)도 자기 INV_API_CONFIG에서 같은 정책을 configured_registry_policy로 읽어 자신의 Database에 전달하며, 잘못된 정책이면 시작하지 않는다.
 
 정책 변경은 프로세스별 시작 설정이며 전역 hot reload가 아니다. 모든 worker/승인/delivery 프로세스의 같은 정책 배포·구프로세스 종료는 운영 책임이다. 이 코드 변경은 운영 허용pair 선정·정책 rollout·실장비 배포를 수행하지 않는다. e2908a5 실행결속의 Claude sound 검토는 수신했으며 이번 설정 연결의 독립 검토는 별도다. [[2026-09-18_Registry_운영정책설정_Codex]].
 

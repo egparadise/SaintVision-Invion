@@ -46,6 +46,8 @@ Workspace에 `snapshotObjectRoot`와 `restoreRoot`가 **둘 다** 구성된 경�
 
 API와 delivery worker 컨테이너는 동일한 검증 완료 `api.json`을 읽도록 `INV_API_CONFIG`를 같은 컨테이너 경로로 지정하고, 그 파일과 `credentialFile`이 든 Linux config volume을 둘 다 read-only mount한다. worker의 `INV_WORKER_CONFIG`는 별도이며 Local 전환 호환용 `outputRoot`와 새 S3 `objectStore`를 동시에 활성화하면 startup을 거부한다. providerId·prefix·endpoint·자격 또는 Local root를 바꾸기 전에는 새 dispatch를 중지하고 기존 delivery·output ingestion·upload/collect를 drain한 뒤, 기존 row의 provider를 계속 읽을 수 있는 구성을 유지하거나 명시적 migration/복구를 완료한다. 그 확인 전에는 옛 provider 설정·volume·자격을 제거하지 않는다.
 
+`modelRegistryPolicy`도 같은 `api.json`에서 API와 delivery worker가 각각 읽는다. worker에 따로 적는 곳은 없다. 값이 잘못되면 worker도 시작하지 않고, 값이 없으면 등록 모델 실행은 `MODEL-0008`로 거부되어 시작 전에 실패로 끝난다. 시작할 때 한 번만 읽으므로 정책을 바꾸면 API와 worker를 함께 다시 시작한다. 한쪽만 바뀐 동안에는 등록 모델 실행이 거부된다.
+
 컨테이너 UID/GID `65532:65532`가 디렉터리를 탐색하고 파일을 읽을 수 있어야 한다. Linux 설정 파일은 일반 파일이고 group/other 쓰기 권한이 없어야 한다(예: 소유자 65532, 파일 0600, 디렉터리 0700). 이 서버의 Windows bind mount는 파일이0777로 노출되어 trusted_file 검사가 실제 거부했다. 아래 전용 Linux volume 준비 경로를 사용한다. 운영 키 파일에 일괄 chmod/chown을 적용하지 않는다.
 
 환경을 안전하게 제공한 뒤 `docker compose -f docker-compose.prod.yml config --quiet`로 필수 설정을 검증한다. 실제 기동은 별도 운영 인수 단계다. 미설정 factory가 시작을 거부하거나 `/readyz`가 비정상이면 웹 서비스의 healthy 의존 조건을 충족하지 않는다. 기존 SQLite 개발 작업대의 로그인/예시 데이터를 운영 인증으로 옮기지 않는다.
