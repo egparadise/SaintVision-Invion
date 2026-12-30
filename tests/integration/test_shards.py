@@ -134,8 +134,10 @@ def test_an_unexpected_admission_error_names_the_decision_it_left(remote, monkey
     a = remote
     shards = admissions(a)
     monkeypatch.setattr("inv.shards.ToolGateway.claim", crash)
-    with pytest.raises(RuntimeError) as failure:
+    with pytest.raises(DomainError, match="SYS-0001") as failure:
         submit(a, shards)
+    assert failure.value.status == 503 and isinstance(failure.value.__cause__, RuntimeError)
+    assert "private" not in str(failure.value)
     with a.e.db.transaction(a.e.tenant) as conn:
         kept = {s.command["runId"]: recorded_failure(conn, s.command["runId"]) for s in shards}
     assert {(e["action"], e["result"]) for e in kept.values()} == {("before-execution.admission-error", "failed")}
@@ -158,7 +160,7 @@ def test_no_decision_is_named_when_it_could_not_be_stored(remote, monkeypatch):
     monkeypatch.setattr(runs, "record_failure", second_fails)
     with pytest.raises(RuntimeError) as failure:
         submit(a, shards)
-    assert len(calls) == 2 and getattr(failure.value, "evidence_id", None) is None
+    assert len(calls) == 2 and not isinstance(failure.value, DomainError)
     assert count(a, "evidence") == count(a, "reservation_aborts") == 0 and active(a) == 4
 
 

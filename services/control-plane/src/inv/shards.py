@@ -127,11 +127,14 @@ class ShardRuntime:
         if failure is not None:
             # Only a committed decision can be named.  Inside a caller's transaction this
             # error rolls the decision back, so there is nothing to point at.
-            if (
-                evidence_id
-                and not isinstance(self.db, BoundDatabase)
-                and getattr(failure, "evidence_id", None) is None
-            ):
+            if evidence_id is None or isinstance(self.db, BoundDatabase):
+                raise failure
+            if not isinstance(failure, DomainError):
+                # The cause stays in this process; the answer is fixed text and the decision.
+                raise DomainError(
+                    "SYS-0001", "Service temporarily unavailable", 503, evidence_id=evidence_id
+                ) from failure
+            if failure.evidence_id is None:
                 failure.evidence_id = evidence_id
             raise failure
 

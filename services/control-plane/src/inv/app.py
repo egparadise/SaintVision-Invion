@@ -202,13 +202,7 @@ class Boundary:
             if started:
                 return  # No internal diagnostics after streaming has begun.
             if not isinstance(error, DomainError):
-                # The text stays inside; a stored decision about this failure may be named.
-                error = DomainError(
-                    "SYS-0001",
-                    "Service temporarily unavailable",
-                    503,
-                    evidence_id=getattr(error, "evidence_id", None),
-                )
+                error = DomainError("SYS-0001", "Service temporarily unavailable", 503)
             await problem(error, scope["state"]["trace_id"])(scope, receive, send)
 
 

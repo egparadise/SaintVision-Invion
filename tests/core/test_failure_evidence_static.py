@@ -107,12 +107,17 @@ def test_a_reserved_action_is_never_a_success():
                     Connection(), RUN, {"traceId": NO_TRACE, "action": action}, sealed=sealed)
 
 
-@pytest.mark.parametrize("evidence_id", [failure_id(RUN), None])
-def test_an_unexpected_error_answers_with_its_stored_decision_and_no_text(evidence_id):
+def stray(evidence_id):
+    error = RuntimeError("synthetic-private-diagnostic")
+    error.evidence_id = evidence_id
+    return error
+
+
+@pytest.mark.parametrize("error,evidence_id", [
+    (DomainError("SYS-0001", "Service temporarily unavailable", 503, evidence_id=failure_id(RUN)), failure_id(RUN)),
+    (stray(failure_id(RUN)), None), (stray("synthetic-private-malformed"), None)])
+def test_only_a_domain_error_names_evidence_in_the_answer(error, evidence_id):
     async def broken(_scope, _receive, _send):
-        error = RuntimeError("synthetic-private-diagnostic")
-        if evidence_id:
-            error.evidence_id = evidence_id
         raise error
 
     async def receive():
