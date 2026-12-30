@@ -84,6 +84,14 @@ def run(args, renewal):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__,allow_abbrev=False)
+    if "--generate-replacement-csr" in sys.argv[1:]:
+        from node_replacement_key import generate
+        parser.add_argument("--generate-replacement-csr", type=Path, required=True)
+        parser.add_argument("--node-id", required=True)
+        parser.add_argument("--nonce", required=True)
+        args = parser.parse_args()
+        generate(args.generate_replacement_csr, args.node_id, args.nonce)
+        return
     for name in ("state","adapter","membership","membership-signature","approval","signature","bundle","csr","leaf","delivery"):
         parser.add_argument("--"+name,type=Path,required=True)
     parser.add_argument("--slot",required=True,choices=("node1","node5"))
