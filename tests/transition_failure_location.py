@@ -1,7 +1,47 @@
 """Print only repository source locations and allowlisted exception classes from private CI stderr."""
 import re
 import sys
+from first_record_wal_diagnostics import WAL_LINE
 from pathlib import Path
+
+
+CHILD_ERRORS = frozenset(("ValueError", "AssertionError", "RuntimeError", "KeyError", "OSError",
+                          "TimeoutError", "TimeoutExpired", "CalledProcessError", "FixtureGuardRefusal",
+                          "InvalidSignature", "OperationalError", "InsufficientPrivilege", "CheckViolation",
+                          "UndefinedTable", "UndefinedColumn", "UniqueViolation", "ForeignKeyViolation",
+                          "SerializationFailure", "LockNotAvailable", "HarnessError", "UnknownFailure"))
+
+
+def child_location(command, path, root):
+    """Return bounded, public fields from the last child traceback."""
+    if command not in ("three-transition", "three-renew"):
+        return
+    files = {p.resolve(): p.relative_to(root).as_posix()
+             for part in ("tests", "tools") for p in (root / part).glob("*.py")}
+    frames = []
+    kind = "UnknownFailure"
+    nested = []
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if re.fullmatch(r"worker-observer (docker|arguments|floor|response|unknown)", line):
+            print(line, file=sys.stderr)
+        worker = re.fullmatch(r"worker-frame ([a-z_][a-z_0-9]*[.]py):([0-9]{1,6})", line)
+        if worker and (root / "tools" / worker[1]).is_file():
+            nested.append((worker[1], worker[2]))
+        worker_error = re.fullmatch(r"worker-error ([A-Za-z]+)", line)
+        if worker_error and worker_error[1] in CHILD_ERRORS:
+            print(f"child-stage {command} {worker_error[1]}", file=sys.stderr)
+        if line.startswith("Traceback (most recent call last):"):
+            frames = []
+            kind = "UnknownFailure"
+        frame = re.match(r'^ *File "([^"]+)", line ([0-9]{1,6}), in ', line)
+        if frame and (file := files.get(Path(frame[1]).resolve())):
+            frames.append((file, frame[2]))
+        exc = re.match(r"^(?:[A-Za-z_][A-Za-z_0-9]*\.)*([A-Za-z_][A-Za-z_0-9]*)(?::|$)", line)
+        if exc and exc[1] in CHILD_ERRORS:
+            kind = exc[1]
+    print(f"child-stage {command} {kind}", file=sys.stderr)
+    for file, line in (frames[-8:] + nested[-8:]):
+        print(f'  File "{file}", line {line}, in stage', file=sys.stderr)
 
 
 def locations(stream, root):
@@ -11,7 +51,12 @@ def locations(stream, root):
                        r"FileNotFoundError|ImportError|RuntimeError|CalledProcessError|"
                        r"TimeoutExpired|PermissionError|AttributeError|TypeError|SyntaxError):")
     for line in stream:
-        if re.fullmatch(r"first-record attempt=[123] outcome=(?:RECORDED|REFUSED_(?:baseline|seal|insert)_[A-Z_]{1,50}) seconds=[0-9]+\.[0-9]{2}", line.rstrip()):
+        child = re.fullmatch(r"child-stage (three-transition|three-renew) ([A-Za-z]+)", line.rstrip())
+        if re.fullmatch(r"worker-observer (docker|arguments|floor|response|unknown)", line.rstrip()):
+            print(line.rstrip())
+        if child and child[2] in CHILD_ERRORS:
+            print(child[0])
+        if WAL_LINE.fullmatch(line.rstrip()) or re.fullmatch(r"first-record attempt=[123] outcome=(?:RECORDED|REFUSED_(?:baseline|seal|insert)_[A-Z_]{1,50}) seconds=[0-9]+\.[0-9]{2}", line.rstrip()):
             print(line.rstrip())
         match = frame.match(line)
         if match and Path(match[1]).name in sources:

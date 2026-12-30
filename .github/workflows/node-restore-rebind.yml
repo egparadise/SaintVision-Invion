@@ -45,5 +45,7 @@ jobs:
             chmod 0755 "$RUNNER_TEMP/restore-clients/$client"
           done
           export PATH="$RUNNER_TEMP/restore-clients:$PATH"
-          pg_dump --version
+          for client in pg_dump pg_restore; do
+            "$client" --version | grep -E 'PostgreSQL[)] 16[.]'
+          done
           python -m pytest --noconftest -q tests/pg_restore_rebind.py

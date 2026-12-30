@@ -9,7 +9,31 @@ expire can take all devices offline. The current R3 authority change requires it
 original three rotation slots and two enrollment slots. It cannot recover an arbitrary
 surviving subset. A separately reviewed departure procedure is required before rollout.
 
+## Selecting the floor observation
+
+Offline R3 uses the approved backup, ledger and fixed device evidence through
+baseline, seal, first record and begin. An expired or stopped predecessor can enter
+this procedure. After the replacement starts, the packaged worker invokes
+`observe-floor` with a fresh nonce. Its fixed-layout observer requires the
+installed image executable to be owned by UID 0, PID 1 to serve as UID 1000,
+and the private journal to be owned by UID 1000. It verifies the signed layout,
+generation, executable hash and live policy floor.
+
+For a separate legacy plain renewal, run
+`python tools/node_plain_floor.py --container CID --tenant TENANT --node NODE --epoch EPOCH --nonce NONCE`
+on the Linux Docker host before preparing renewal material. Use the full
+container ID and a fresh random 32-byte nonce encoded as lowercase hex.
+Verify the node signature and nonce using the existing renewal verifier.
+The command checks the running executable, PID and journal owners before
+invoking the legacy observer. A mismatch blocks plain renewal. Preserve the
+running container. A copy with identical bytes has a different inode and cannot
+attest that PID. The compatibility test starts a disposable process from a
+staged executable. Its proof applies only to that process.
+
 Before the first record, stop writers and establish the restricted connection window.
+The transition operator checks session visibility with its current effective role.
+Verify effective usage of PostgreSQL's statistics reader for this session. A role
+membership that requires a role switch leaves other sessions' activity hidden.
 On the control database, the PostgreSQL 16 installation DBA runs `VACUUM (FREEZE)`
 outside a transaction, then `CHECKPOINT`, and disconnects before baseline, dump,
 seal and insert. This uses the DBA's existing privileges to vacuum all relations
@@ -155,9 +179,9 @@ After the first committed transition record the expired predecessor certificates
 
 ## Backup retry limit before the first database record
 
-Stop ordinary writers and fence admission before the backup. Have the maintenance operator complete a synchronous PostgreSQL `CHECKPOINT` before collecting the baseline. Keep cluster autovacuum settings unchanged. Take a new baseline and a new protected backup, validate the backup and compare the complete inventory, rows, sequences and WAL position. Keep the ordinary writer fence in place throughout.
+Stop ordinary writers and fence admission before the backup. On PC3, the PostgreSQL 16 installation DBA completes `VACUUM (FREEZE)` outside a transaction, then `CHECKPOINT`, and closes the preparation connection before capturing the first baseline. Keep cluster autovacuum settings unchanged. Take a new baseline and a new protected backup, validate the backup and compare the complete inventory, rows, sequences and WAL position. Keep the ordinary writer fence in place throughout.
 
-Allow one initial attempt and at most two fresh attempts in the same maintenance window. Retry only a confirmed WAL-only refusal before any transition record was written. For each retry finish a checkpoint, discard the failed baseline as authorization, take a new backup in a new private location and repeat all checks. Never relabel an older dump with a fresh baseline. On a row or inventory difference, loss of the fence, an unknown first-write outcome, insufficient remaining window or the third refusal, stop with assignment closed. Keep the backups and report the refusal code and elapsed time for each attempt. Reconcile uncertain commits against the operation ledger before any further action.
+Allow one initial attempt and at most two fresh attempts in the same maintenance window. Retry only a confirmed WAL-only refusal before any transition record was written. For each retry repeat the DBA preparation, discard the failed baseline as authorization, take a new backup in a new private location and repeat all checks. Never relabel an older dump with a fresh baseline. On a row or inventory difference, loss of the fence, an unknown first-write outcome, insufficient remaining window or the third refusal, stop with assignment closed. Keep the backups and report the refusal code and elapsed time for each attempt. Reconcile uncertain commits against the operation ledger before any further action.
 
 ## Approvals during the maintenance window
 
@@ -188,6 +212,8 @@ distinct workflow dispatch with `run_fleet`, `long_cpu_acceptance` and the
 repository command manifest to collect its own result.
 
 ## Restoring database-scoped transition roles
+
+Apply all approved schema migrations before installing the transition guards. A table added later needs a reviewed reader grant before restoring that installation. A missing grant stops rebind.
 
 Use a trusted custom-format archive and an isolated PostgreSQL 16 primary.
 Provision the independently reviewed application roles, memberships, ledger
@@ -223,3 +249,37 @@ error and retry on a fresh target. Keep partial archive restores closed.
 The database rehearsal checks content, grants, the role rebind and the reviewed
 definer profile before running its transactional service probes. Operational
 assignment and service startup still require the separate recovery procedure.
+
+### Interrupted post-overlap publication
+
+A freshly signed floor from the serving device is required before resuming the
+same authority or approving its single successor. If the process dies after
+replacing the policy or after stopping the fixed container, retain the disk,
+journal, container ID and CP attempt. Keep assignment closed. A stopped device
+cannot produce that floor. Isolate it and obtain the signed interrupted-device
+withdrawal after expiry. The three signers bind the attempt ID, grant digest and
+stopped interval. The CP commits withdrawal and the terminal link together.
+Re-enrollment requires the vacated slot and a fresh identity, key and certificate.
+Field rollout remains blocked pending the five-device replacement rehearsal.
+
+### 교체 장비 첫 기동 중 정책 파일 게시
+
+실행 중인 노드가 새 정책 바닥을 게시할 때에는 저널의 `.peer-policy-<십진수>` 파일 한 개를
+`.peer-policy`로 바꾼다. 기동 도구는 서명된 보존 저널과 작업 파일을 다시 읽는다.
+임시 파일을 관찰했으면 최대 2초 안에 그 inode가 예상 정책 내용으로 게시되고 임시 파일이 없는
+두 번의 대조 결과가 일치해야 한다. 완료 기록에는 새 nonce로 관찰한 서명 바닥도 필요하다.
+프로세스가 죽어 임시 파일이 남으면 기동을 거절한다. 현장에서는 정지 상태와 기존 기동 의도,
+승인, 저널을 보존하고 점검한다. 임시 파일을 수동으로 지우거나 이름을 바꿔 완료 처리하지 않는다.
+
+| Host read at a restart boundary | Evidence required before continuing |
+| --- | --- |
+| Initial created-container handover | Signed container and mount identity, approved public files, preserved job journal or an approved empty new journal. After start, compare the journal again and obtain a fresh signed floor. |
+| Install or finalize | Compare the fixed credentials, stop the bound container, read the prior durable floor, start once and check publication of the exact active policy. |
+| Resume a stopped publication | Compare stopped identity, credentials and durable floor against the frozen tuples before start. Check the exact published floor before observing the service. |
+| Running resume, settlement and attestation | Validate two independently challenged observations, including the node signature, process, credentials and mount. Use the second signed observation for the caller. |
+
+The publication deadline is two seconds. Each accepted observation requires two matching
+complete reads. An exact prior floor during replacement, or a missing first floor in a
+signed, previously empty journal, can precede publication. A Docker or observer error,
+invalid signature, changed job record or unknown file ends the operation. Preserve the
+intent and the journal for inspection if the node exits with its staging file present.

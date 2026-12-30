@@ -59,6 +59,10 @@ def test_restored_owners_and_atomic_refusal():
         ).fetchone()[0]
         source_owner = "sv_kill_proof_" + str(source_oid)
         initial_acl = acl(c, source_owner)
+        overlap = "sv_overlap_operator_" + str(source_oid)
+        reader = "sv_cutover_read_" + str(source_oid)
+        original_overlap = acl(c, overlap)
+        assert original_overlap
 
     # Provision the independent cluster's normal, global product roles. No
     # source-OID roles are imported or assumed to exist on this cluster.
@@ -73,13 +77,15 @@ def test_restored_owners_and_atomic_refusal():
     for server in (primary, secondary):
         target = database(server, "_restored")
         with psycopg.connect(target, autocommit=True) as c:
-            prepare_archive_roles(c, source_oid)
+            prepare_archive_roles(c, source_oid, overlap=True)
         run_restore(target)
         with psycopg.connect(target, autocommit=True) as c:
             oid = rebind(c, operator)
             assert oid != source_oid
             assert rebind(c, operator) == oid
             assert not acl(c, source_owner)
+            assert not acl(c, overlap)
+            assert acl(c, "sv_overlap_operator_" + str(oid)) == original_overlap
             assert acl(c, "sv_kill_proof_" + str(oid)) == initial_acl
     with psycopg.connect(source) as c:
         assert acl(c, source_owner) == initial_acl
@@ -87,11 +93,17 @@ def test_restored_owners_and_atomic_refusal():
     # Each mutation is made to its own disposable restored copy. The failed
     # rebind must leave both the catalog and every source privilege intact.
     for suffix, mutation in (
-        ("body", "ALTER FUNCTION sv_transition.approved_kill(uuid,uuid) SET work_mem='6MB'"),
+        ("body", None),
+        ("reader_acl", sql.SQL("GRANT UPDATE ON inv.nodes TO {}").format(sql.Identifier(reader))),
+        ("reader_attributes", sql.SQL("ALTER ROLE {} INHERIT").format(sql.Identifier(reader))),
         ("acl", "GRANT EXECUTE ON FUNCTION sv_transition.approved_kill(uuid,uuid) TO PUBLIC"),
         ("owner", "ALTER FUNCTION sv_transition.approved_kill(uuid,uuid) OWNER TO CURRENT_USER"),
     ):
-        target = database(primary, "_" + suffix)
+        server = secondary if suffix == "reader_attributes" else primary
+        target = database(server, "_" + suffix)
+        if server == secondary:
+            with psycopg.connect(target, autocommit=True) as c:
+                prepare_archive_roles(c, source_oid, overlap=True)
         run_restore(target)
         with psycopg.connect(target, autocommit=True) as c:
             if suffix == "body":

@@ -20,6 +20,7 @@ def compose_env():
     return {**{k: v for k, v in os.environ.items() if not k.startswith(('INV_', 'POSTGRES_', 'MINIO_'))},
         'INV_WEB_AUTH_CONFIG': str(ROOT / 'README.md'), 'INV_CONFIG_VOLUME': 'vf-synthetic-only',
         'INV_WORKER_CONFIG_VOLUME': 'vf-worker-synthetic-only',
+        'INV_POSTGRES_VOLUME': 'vf-postgres-synthetic-only', 'INV_MINIO_VOLUME': 'vf-minio-synthetic-only',
         'SAINTVISION_DEV_CERT_DIR': 'C:/SaintVision/secrets/synthetic-only',
         'INV_BUSINESS_DSN': 'postgresql+psycopg://synthetic:synthetic@postgres/test',
         'INV_RUNTIME_DSN': 'postgresql://synthetic:synthetic@postgres/test',

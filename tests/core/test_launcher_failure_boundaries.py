@@ -122,6 +122,7 @@ class DockerShim {
 # --- Card 289: desktop launcher formalization -----------------------------------------
 
 DEPLOY_SCRIPTS = sorted((ROOT / "deploy").rglob("*.ps1"))
+TOOL_SCRIPTS = sorted((ROOT / "tools").rglob("*.ps1"))
 
 
 def test_no_deploy_script_defaults_to_a_hardcoded_drive_path():
@@ -207,13 +208,29 @@ def test_desktop_shortcut_registrar_owns_its_link_and_embeds_no_tunnel_literal()
     assert "55448" not in text and "saintvision-invion@" not in text
 
 
+def test_non_ascii_deployment_scripts_declare_utf8_with_a_bom():
+    """Windows PowerShell 5.1 reads a BOM-less script in the system code page.
+
+    On an English Windows that turns UTF-8 text into other characters, some of which
+    PowerShell accepts as quotes, so the script stops parsing.
+    """
+    assert DEPLOY_SCRIPTS and TOOL_SCRIPTS, "no PowerShell scripts were discovered"
+    missing = [
+        script.relative_to(ROOT).as_posix()
+        for script in (*DEPLOY_SCRIPTS, *TOOL_SCRIPTS)
+        if not (data := script.read_bytes()).isascii() and not data.startswith(b"\xef\xbb\xbf")
+    ]
+    assert missing == []
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="PowerShell parser requires Windows")
 def test_every_deploy_powershell_script_parses():
     powershell = shutil.which("powershell.exe")
     if not powershell:
         pytest.skip("Windows PowerShell is required")
     listing = ";".join(
-        "'" + script.as_posix().replace("'", "''") + "'" for script in DEPLOY_SCRIPTS
+        "'" + script.as_posix().replace("'", "''") + "'"
+        for script in (*DEPLOY_SCRIPTS, *TOOL_SCRIPTS)
     )
     script = (
         "$bad=@(); foreach ($f in @(" + listing + ")) { $e=$null; "

@@ -982,6 +982,7 @@ class Harness:
         *,
         expected_returncode: int = 0,
         require_output: bool = True,
+        timeout: int = 900,
     ) -> dict[str, Any]:
         require(key in self.commands, f"UNIMPLEMENTED command: {key}")
         directory = self.work / "commands" / key / f"{time.time_ns()}-{uuid4().hex[:8]}"
@@ -1044,7 +1045,7 @@ class Harness:
             argv = [sys.executable, str(Path(__file__).with_name("node_five_fleet_diagnostics.py").resolve()),
                     "--fixture", *argv[1:]]
         env = os.environ.copy() | {"NODE_FIVE_FLEET_INPUT": str(input_path), "NODE_FIVE_FLEET_OUTPUT": str(output_path)}
-        result = subprocess.run(argv, cwd=self.root, env=env, text=True, capture_output=True, timeout=900)
+        result = subprocess.run(argv, cwd=self.root, env=env, text=True, capture_output=True, timeout=timeout)
         self.current_command = key
         (directory / "stdout.txt").write_text(result.stdout, encoding="utf-8")
         (directory / "stderr.txt").write_text(result.stderr, encoding="utf-8")

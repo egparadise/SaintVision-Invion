@@ -10,8 +10,8 @@ SHA.
 So this binds a run to the landed SHA for each lane, waits, and writes down what happened.
 It records; it does not promote. No score moves because this ran.
 
-**It adopts the landing's own push run rather than dispatching a second one.** Six of the
-nine workflows trigger on `push` to `integration/all-agents-unified`, so the landing already
+**It adopts the landing's own push run rather than dispatching a second one.** Seven of the
+ten workflows trigger on `push` to `integration/all-agents-unified`, so the landing already
 started them at exactly this SHA. Those workflows also set `cancel-in-progress: false` for
 that ref, so a dispatch does not replace the push run -- it **queues behind it**, spending a
 second runner and roughly doubling the wall-clock to learn the same thing. The tool therefore
@@ -113,6 +113,11 @@ LANES: tuple[dict[str, Any], ...] = (
         "key": "portalLoginHarness",
         "workflow": "portal-login-harness.yml",
         "jobs": {"portal-login-harness": 1},
+    },
+    {
+        "key": "fiveNodeReleaseLoad",
+        "workflow": "five-node-release-load-smoke.yml",
+        "jobs": {"synthetic-smoke": 1},
     },
     {
         # The file name is not the check name. See the module docstring.

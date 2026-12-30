@@ -198,13 +198,14 @@ def test_role_gateway_real_uvicorn_nginx_signed_tokens_and_release_tools(api, tm
         deadline = time.monotonic() + 20
         while True:
             try:
-                if request(gateway_port, "portal.sv.lan", "/healthz")[0] == 200:
+                last = request(gateway_port, "portal.sv.lan", "/healthz")[0]
+                if last == 200:
                     break
-            except OSError:
-                pass
+            except OSError as error:
+                last = repr(error)
             if time.monotonic() >= deadline:
                 logs = subprocess.run(["docker", "logs", container], capture_output=True, text=True)
-                raise RuntimeError("nginx did not start: " + logs.stdout + logs.stderr)
+                raise RuntimeError(f"nginx did not start; last answer {last}: " + logs.stdout + logs.stderr)
             time.sleep(0.1)
 
         token = a.jwt.token("requester")

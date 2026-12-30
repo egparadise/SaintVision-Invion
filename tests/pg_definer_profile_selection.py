@@ -82,7 +82,7 @@ def cluster():
             with psycopg.connect(dsn["after"], autocommit=True) as conn:
                 install(conn, ledger_owner)
             oid = scalar(admin, "SELECT oid FROM pg_database WHERE datname=%s", (names["after"],))
-            kill_roles.append(f"sv_kill_proof_{oid}")
+            kill_roles += [f"sv_kill_proof_{oid}", f"sv_overlap_operator_{oid}"]
             # The verification role may own objects in one database only, so the partial state is
             # a copy of the installed database with the withdrawal routines removed, and the
             # restored state is a pg_dump/pg_restore copy; neither runs the installer again.
@@ -167,21 +167,26 @@ def test_3_partly_installed_databases_fail_under_either_declaration(cluster):
     assert _definer_verdict(before)["status"] == "matches_reviewed_policy"
 
 
-def test_4_restored_copy_keeps_the_source_database_kill_proof_owner(cluster):
+def test_4_restored_copy_keeps_the_source_database_named_roles(cluster):
     restored, operator = cluster["dsn"]["restored"], cluster["operator"]
-    # The installer names the approved_kill owner after the installing database's OID, so a
-    # restored copy keeps the source database's role. The profile pins the owner of the
-    # database being checked and therefore refuses the copy (owner, and the owner's own EXECUTE
-    # entry); every other pin still holds.
+    # The installer names the approved_kill owner and the overlap recovery login after the
+    # installing database's OID, so a restored copy keeps the source database's roles. The
+    # profile pins the roles of the database being checked and therefore refuses the copy
+    # (owner, EXECUTE entries, missing roles); every other pin still holds.
     assert detail(restored, "transition", operator) == {
         "sv_transition.approved_kill(uuid, uuid)": ["transition_owner_differs", "execute_grants_differ_from_policy"],
         "<transition function owner killProof>": ["transition_owner_role_missing"],
+        "sv_transition.overlap_now()": ["execute_grants_differ_from_policy"],
+        "sv_transition.overlap_lock_fleet(uuid, uuid)": ["execute_grants_differ_from_policy"],
+        "<transition access role overlapOperator>": ["transition_owner_role_missing"],
     }
     assert scalar(restored, "SELECT pg_get_userbyid(proowner) FROM pg_proc "
                             "WHERE oid='sv_transition.approved_kill(uuid,uuid)'::regprocedure") == cluster["kill_role"]
     verdict = _definer_verdict(restored, "transition", operator)
     assert verdict["status"] == "requires_review"
-    assert set(verdict["functions"]) == {"sv_transition.approved_kill(uuid, uuid)",
-                                         "<transition function owner killProof>"}
+    assert set(verdict["functions"]) == {
+        "sv_transition.approved_kill(uuid, uuid)", "<transition function owner killProof>",
+        "sv_transition.overlap_now()", "sv_transition.overlap_lock_fleet(uuid, uuid)",
+        "<transition access role overlapOperator>"}
     assert detail(restored, "base")["<definer profile base>"] == [MISMATCH]
     assert _definer_verdict(restored)["status"] == "requires_review"

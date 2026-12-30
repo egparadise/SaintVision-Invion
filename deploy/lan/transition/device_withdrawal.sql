@@ -68,7 +68,7 @@ CREATE TABLE sv_transition.withdrawal_releases (
     used_by uuid
 );
 REVOKE ALL ON sv_transition.withdrawal_releases FROM PUBLIC;
-CREATE UNIQUE INDEX one_completed_withdrawal_release ON sv_transition.withdrawal_releases(authorization_id)
+CREATE UNIQUE INDEX one_completed_withdrawal_release ON sv_transition.withdrawal_releases(authorization_id,gate_version)
 WHERE used_by IS NOT NULL;
 
 -- A verified backup may be reused only until its first successful clear.
@@ -99,12 +99,17 @@ BEGIN
  IF jsonb_array_length(w.receipt->'remaining')=2 THEN
    RAISE EXCEPTION 'two survivors: assignment requires an owner policy decision';
  END IF;
- IF EXISTS(SELECT FROM sv_transition.withdrawal_releases WHERE authorization_id=w.authorization_id AND used_by IS NOT NULL)
- THEN RETURN; END IF;
  SELECT * INTO proof FROM sv_transition.withdrawal_releases WHERE authorization_id=w.authorization_id
  AND gate_version=p_previous AND expires_at>clock_timestamp() AND used_by IS NULL
  ORDER BY expires_at DESC LIMIT 1 FOR UPDATE;
- IF NOT FOUND THEN RAISE EXCEPTION 'survivor renewal and verified restore required'; END IF;
+ IF NOT FOUND THEN
+   -- Ordinary subsequent clear can reuse the established membership only while
+   -- every live identity and credential still matches this withdrawal generation.
+   SELECT * INTO proof FROM sv_transition.withdrawal_releases
+   WHERE authorization_id=w.authorization_id AND used_by IS NOT NULL
+   ORDER BY gate_version DESC LIMIT 1;
+   IF NOT FOUND THEN RAISE EXCEPTION 'survivor renewal and verified restore required'; END IF;
+ END IF;
  SELECT a.approval_id INTO STRICT approval_id
  FROM inv.containment_approvals a JOIN inv.containment_requests r
  ON (r.tenant_id,r.request_id)=(a.tenant_id,a.consumed_request_id)
@@ -117,6 +122,19 @@ BEGIN
  IF EXISTS(SELECT FROM inv.node_channels c WHERE c.tenant_id=p_tenant AND c.enabled AND NOT EXISTS(
      SELECT FROM jsonb_array_elements(proof.members) m WHERE c.node_id=m->>'nodeId'))
  THEN RAISE EXCEPTION 'unrecognized active channel'; END IF;
+ IF proof.used_by IS NOT NULL THEN
+   IF jsonb_array_length(proof.members)<>jsonb_array_length(w.receipt->'remaining')
+      OR EXISTS (
+        SELECT FROM jsonb_array_elements(proof.members) m
+        WHERE NOT EXISTS (SELECT FROM jsonb_array_elements(w.receipt->'remaining') member
+                          WHERE member->>'nodeId'=m->>'nodeId')
+           OR NOT EXISTS (SELECT FROM inv.node_channels c WHERE c.tenant_id=p_tenant
+                          AND c.recovery_epoch=w.epoch AND c.enabled AND c.node_id=m->>'nodeId'
+                          AND c.version=(m->>'channelVersion')::bigint
+                          AND c.certificate_sha256=m->>'certificate' AND c.certificate_not_after>clock_timestamp()))
+   THEN RAISE EXCEPTION 'previously verified survivor membership changed'; END IF;
+   RETURN;
+ END IF;
  SELECT count(*) INTO n FROM jsonb_array_elements(proof.members) m
  JOIN jsonb_array_elements(w.receipt->'remaining') survivor ON survivor->>'nodeId'=m->>'nodeId'
  JOIN inv.node_channels c ON c.tenant_id=p_tenant AND c.node_id=m->>'nodeId'

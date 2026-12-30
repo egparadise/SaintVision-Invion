@@ -28,6 +28,7 @@ class Database:
 
     def execute(self, query, params=None):
         if "pg_is_in_recovery" in query:
+            assert "pg_has_role(current_user,'pg_read_all_stats','USAGE')" in query
             return Result([self.monitor])
         if "pg_roles" in query:
             return Result(self.known)

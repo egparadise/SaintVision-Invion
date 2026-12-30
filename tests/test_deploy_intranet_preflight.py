@@ -51,7 +51,7 @@ def run_ps1_in_dir(
     assert ps_exe is not None
 
     script_path = working_dir / "deploy_intranet.ps1"
-    script_path.write_text(script_content, encoding="utf-8")
+    script_path.write_text(script_content, encoding="utf-8-sig")  # as shipped, with a BOM
     tools_dir = working_dir / "tools"
     tools_dir.mkdir(parents=True, exist_ok=True)
     (tools_dir / "verify_tls_cert_pair.py").write_text(
@@ -78,7 +78,7 @@ def test_cert_generation_native_failure_halts_immediately(tmp_path: Path) -> Non
     mock_generator.write_text("import sys\nsys.stderr.write('synthetic cert generation failure')\nsys.exit(23)\n", encoding="utf-8")
 
     step2_marker = tmp_path / "step2_executed.marker"
-    orig_content = DEPLOY_SCRIPT.read_text(encoding="utf-8")
+    orig_content = DEPLOY_SCRIPT.read_text(encoding="utf-8-sig")
 
     content_with_marker = orig_content.replace(
         "[2/5] Running Frontend & Protocol Automated Tests",
@@ -111,7 +111,7 @@ def test_cert_generation_empty_file_halts_immediately(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    orig_content = DEPLOY_SCRIPT.read_text(encoding="utf-8")
+    orig_content = DEPLOY_SCRIPT.read_text(encoding="utf-8-sig")
     res = run_ps1_in_dir(orig_content, tmp_path)
 
     assert res.returncode == 1
@@ -132,7 +132,7 @@ def test_cert_directory_collisions_are_removed_before_generation(tmp_path: Path)
         "p=Path('deploy/certs'); (p/'saintvision.crt').write_bytes(b'cert'); (p/'saintvision.key').write_bytes(b'key')\n",
         encoding="utf-8",
     )
-    content = DEPLOY_SCRIPT.read_text(encoding="utf-8").replace(
+    content = DEPLOY_SCRIPT.read_text(encoding="utf-8-sig").replace(
         "    # Step 2: Run Automated Unit and Protocol Tests (Vitest)",
         "    throw 'stop after TLS preflight'\n\n    # Step 2: Run Automated Unit and Protocol Tests (Vitest)",
     )
@@ -154,7 +154,7 @@ def test_external_certificate_directory_is_used_for_generation(tmp_path: Path) -
         "(p/'saintvision.crt').write_bytes(b'cert')\n(p/'saintvision.key').write_bytes(b'key')\n",
         encoding="utf-8",
     )
-    content = DEPLOY_SCRIPT.read_text(encoding="utf-8").replace(
+    content = DEPLOY_SCRIPT.read_text(encoding="utf-8-sig").replace(
         "    # Step 2: Run Automated Unit and Protocol Tests (Vitest)",
         "    throw 'stop after external TLS preflight'\n\n    # Step 2: Run Automated Unit and Protocol Tests (Vitest)",
     )
@@ -175,7 +175,7 @@ def test_missing_external_certificate_fails_explicitly(tmp_path: Path) -> None:
     (tools_dir / "generate_tls_cert.py").write_text("import sys; sys.exit(0)\n", encoding="utf-8")
     missing_dir = tmp_path / "missing-certs"
     res = run_ps1_in_dir(
-        DEPLOY_SCRIPT.read_text(encoding="utf-8"),
+        DEPLOY_SCRIPT.read_text(encoding="utf-8-sig"),
         tmp_path,
         env={"SAINTVISION_DEV_CERT_DIR": str(missing_dir)},
     )
@@ -189,7 +189,7 @@ def test_certificate_key_mismatch_fails_preflight(tmp_path: Path) -> None:
     (certs_dir / "saintvision.crt").write_bytes(b"non-empty-cert")
     (certs_dir / "saintvision.key").write_bytes(b"non-empty-key")
     res = run_ps1_in_dir(
-        DEPLOY_SCRIPT.read_text(encoding="utf-8"),
+        DEPLOY_SCRIPT.read_text(encoding="utf-8-sig"),
         tmp_path,
         env={"SAINTVISION_DEV_CERT_DIR": str(certs_dir)},
         verifier_content="import sys; print('synthetic mismatch'); sys.exit(1)\n",
@@ -209,7 +209,7 @@ def test_default_certificate_fallback_when_env_unset(tmp_path: Path) -> None:
         "(p / 'saintvision.key').write_bytes(b'default-key')\n",
         encoding="utf-8",
     )
-    content = DEPLOY_SCRIPT.read_text(encoding="utf-8").replace(
+    content = DEPLOY_SCRIPT.read_text(encoding="utf-8-sig").replace(
         "    # Step 2: Run Automated Unit and Protocol Tests",
         "    throw 'stop after default TLS preflight'\n\n    # Step 2: Run Automated Unit and Protocol Tests",
     )
@@ -240,7 +240,7 @@ def test_external_certificate_directory_summary_reporting(tmp_path: Path) -> Non
     (certs_dir / "saintvision.key").write_bytes(b"key-data")
     (dist_dir / "index.html").write_bytes(b"<html>index</html>")
 
-    orig_content = DEPLOY_SCRIPT.read_text(encoding="utf-8")
+    orig_content = DEPLOY_SCRIPT.read_text(encoding="utf-8-sig")
 
     stubbed_content = orig_content.replace(
         "npm test -- --run",
@@ -289,7 +289,7 @@ def test_external_cert_directory_collisions_are_removed_before_generation(tmp_pa
         "(p/'saintvision.crt').write_bytes(b'cert')\n(p/'saintvision.key').write_bytes(b'key')\n",
         encoding="utf-8",
     )
-    content = DEPLOY_SCRIPT.read_text(encoding="utf-8").replace(
+    content = DEPLOY_SCRIPT.read_text(encoding="utf-8-sig").replace(
         "    # Step 2: Run Automated Unit and Protocol Tests",
         "    throw 'stop after external TLS preflight'\n\n    # Step 2: Run Automated Unit and Protocol Tests",
     )
@@ -312,7 +312,7 @@ def test_missing_cert_file_after_generation_halts_immediately(tmp_path: Path) ->
     mock_generator = tools_dir / "generate_tls_cert.py"
     mock_generator.write_text("import sys\nsys.exit(0)\n", encoding="utf-8")
 
-    orig_content = DEPLOY_SCRIPT.read_text(encoding="utf-8")
+    orig_content = DEPLOY_SCRIPT.read_text(encoding="utf-8-sig")
     res = run_ps1_in_dir(orig_content, tmp_path)
 
     assert res.returncode == 1
@@ -333,7 +333,7 @@ def test_missing_build_dist_index_halts_at_step3(tmp_path: Path) -> None:
     (certs_dir / "saintvision.key").write_bytes(b"-----BEGIN PRIVATE KEY-----\nfake\n-----END PRIVATE KEY-----")
 
     step4_marker = tmp_path / "step4_executed.marker"
-    orig_content = DEPLOY_SCRIPT.read_text(encoding="utf-8")
+    orig_content = DEPLOY_SCRIPT.read_text(encoding="utf-8-sig")
 
     stubbed_content = orig_content.replace(
         "npm test -- --run",
@@ -369,7 +369,7 @@ def test_build_cleans_prior_dist_for_freshness(tmp_path: Path) -> None:
     stale_file = dist_dir / "stale_from_prior_run.txt"
     stale_file.write_text("old stale artifact", encoding="utf-8")
 
-    orig_content = DEPLOY_SCRIPT.read_text(encoding="utf-8")
+    orig_content = DEPLOY_SCRIPT.read_text(encoding="utf-8-sig")
 
     # Mock build script creates index.html but does not recreate stale_from_prior_run.txt
     stubbed_content = orig_content.replace(
@@ -408,7 +408,7 @@ def test_invalid_nonempty_cert_scope_label(tmp_path: Path) -> None:
     (certs_dir / "saintvision.key").write_bytes(b"INVALID_NONEMPTY_SYNTHETIC_KEY_BYTES")
     (dist_dir / "index.html").write_bytes(b"<!doctype html><html><body>SaintVision</body></html>")
 
-    orig_content = DEPLOY_SCRIPT.read_text(encoding="utf-8")
+    orig_content = DEPLOY_SCRIPT.read_text(encoding="utf-8-sig")
 
     stubbed_content = orig_content.replace(
         "npm test -- --run",
@@ -447,7 +447,7 @@ def test_smoke_exit_zero_summary_label_without_hardcoded_count(tmp_path: Path) -
     (certs_dir / "saintvision.key").write_bytes(b"key")
     (dist_dir / "index.html").write_bytes(b"<html>index</html>")
 
-    orig_content = DEPLOY_SCRIPT.read_text(encoding="utf-8")
+    orig_content = DEPLOY_SCRIPT.read_text(encoding="utf-8-sig")
 
     stubbed_content = orig_content.replace(
         "npm test -- --run",
@@ -484,7 +484,7 @@ def test_docker_absent_summary_label(tmp_path: Path) -> None:
     (certs_dir / "saintvision.key").write_bytes(b"key")
     (dist_dir / "index.html").write_bytes(b"<html>index</html>")
 
-    orig_content = DEPLOY_SCRIPT.read_text(encoding="utf-8")
+    orig_content = DEPLOY_SCRIPT.read_text(encoding="utf-8-sig")
 
     # Prepend mock Get-Command that hides docker CLI
     no_docker_content = (
@@ -521,7 +521,7 @@ def test_gateway_offline_summary_label(tmp_path: Path) -> None:
     (certs_dir / "saintvision.key").write_bytes(b"key")
     (dist_dir / "index.html").write_bytes(b"<html>index</html>")
 
-    orig_content = DEPLOY_SCRIPT.read_text(encoding="utf-8")
+    orig_content = DEPLOY_SCRIPT.read_text(encoding="utf-8-sig")
 
     # Prepend mock Invoke-WebRequest that throws (simulating offline gateway)
     offline_gw_content = (
@@ -561,7 +561,7 @@ def test_honest_summary_table_format(tmp_path: Path) -> None:
     (certs_dir / "saintvision.key").write_bytes(b"-----BEGIN PRIVATE KEY-----\nfake\n-----END PRIVATE KEY-----")
     (dist_dir / "index.html").write_bytes(b"<!doctype html><html><body>SaintVision</body></html>")
 
-    orig_content = DEPLOY_SCRIPT.read_text(encoding="utf-8")
+    orig_content = DEPLOY_SCRIPT.read_text(encoding="utf-8-sig")
 
     stubbed_content = orig_content.replace(
         "npm test -- --run",
@@ -590,3 +590,88 @@ def test_honest_summary_table_format(tmp_path: Path) -> None:
     assert "Overall: This is a local developer/CI preflight check, NOT physical 5-node hardware acceptance or bare-metal deployment." in res.stdout
     assert "ZERO Errors (All Exit Codes 0)!" not in res.stdout
     assert "202 checks passed" not in res.stdout
+
+
+COMPOSE_CONFIG = "docker compose -f docker-compose.prod.yml config --quiet"
+PLACEHOLDER_INPUTS = (
+    "INV_WEB_AUTH_CONFIG", "INV_CONFIG_VOLUME", "INV_WORKER_CONFIG_VOLUME", "INV_POSTGRES_VOLUME",
+    "INV_MINIO_VOLUME", "INV_BUSINESS_DSN", "INV_RUNTIME_DSN", "INV_RECOVERY_EPOCH",
+    "POSTGRES_PASSWORD", "MINIO_ROOT_USER", "MINIO_ROOT_PASSWORD",
+)
+
+
+def run_preflight_then(tmp_path: Path, after: str, *, compose: str = COMPOSE_CONFIG):
+    """Run the shipped script in a session without operator settings, then ``after`` in the same one."""
+    certs = tmp_path / "deploy" / "certs"
+    certs.mkdir(parents=True)
+    (certs / "saintvision.crt").write_bytes(b"cert")
+    (certs / "saintvision.key").write_bytes(b"key")
+    (tmp_path / "apps" / "web").mkdir(parents=True)
+    (tmp_path / "docker-compose.prod.yml").write_bytes((REPO_ROOT / "docker-compose.prod.yml").read_bytes())
+    script = DEPLOY_SCRIPT.read_text(encoding="utf-8-sig")
+    for command, stub in (
+        ("npm test -- --run", "$global:LASTEXITCODE = 0"),
+        ("npm run build", "New-Item -ItemType Directory -Force dist | Out-Null; "
+                          "Set-Content -Path dist/index.html -Value 'fresh'; $global:LASTEXITCODE = 0"),
+        ("node tools/run_browser_smoke.mjs", "$global:LASTEXITCODE = 0"),
+        (COMPOSE_CONFIG, compose),
+    ):
+        assert command in script
+        script = script.replace(command, stub)
+    (tmp_path / "preflight.ps1").write_text(script, encoding="utf-8-sig")
+    clear = "; ".join(f"Remove-Item Env:{name} -ErrorAction SilentlyContinue" for name in PLACEHOLDER_INPUTS)
+    return run_ps1_in_dir(
+        f"{clear}\n$env:INV_CONFIG_VOLUME = 'operator-own'\n$failed = $false\n"
+        "try { & ./preflight.ps1 } catch { $failed = $true }\n"
+        "Write-Host \"PREFLIGHT-FAILED=$failed\"\n" + after,
+        tmp_path, timeout=90,
+    )
+
+
+REMAINING = (
+    "foreach ($n in " + ",".join(f"'{name}'" for name in PLACEHOLDER_INPUTS) + ") {"
+    " $v = [Environment]::GetEnvironmentVariable($n); if ($v) { Write-Host \"LEFT $n=$v\" } }\n"
+)
+
+
+@pytest.fixture
+def real_compose():
+    if not shutil.which("docker") or subprocess.run(
+        ["docker", "compose", "version"], capture_output=True, timeout=30
+    ).returncode:
+        pytest.skip("Docker Compose is required to validate the real production file")
+
+
+def test_step_five_validates_the_real_compose_file_without_operator_settings(tmp_path, real_compose):
+    res = run_preflight_then(tmp_path, REMAINING)
+    assert "PREFLIGHT-FAILED=False" in res.stdout, res.stdout + res.stderr
+    assert "SYNTAX & GRAPH VALIDATED" in res.stdout
+    assert [line for line in res.stdout.splitlines() if line.startswith("LEFT ")] == [
+        "LEFT INV_CONFIG_VOLUME=operator-own"
+    ]
+
+
+@pytest.mark.parametrize("volume", ["INV_POSTGRES_VOLUME", "INV_MINIO_VOLUME"])
+def test_a_start_after_the_preflight_still_refuses_a_missing_volume(tmp_path, real_compose, volume):
+    others = "\n".join(f"$env:{name} = 'operator'" for name in PLACEHOLDER_INPUTS if name != volume)
+    # `config` resolves the file exactly as `up` does, without starting anything.
+    res = run_preflight_then(
+        tmp_path,
+        f"{others}\n$ErrorActionPreference = 'Continue'\n{COMPOSE_CONFIG}\nWrite-Host \"START-EXIT=$LASTEXITCODE\"",
+    )
+    assert "PREFLIGHT-FAILED=False" in res.stdout, res.stdout + res.stderr
+    assert "START-EXIT=" in res.stdout and "START-EXIT=0" not in res.stdout
+    assert f"required variable {volume} is missing a value" in res.stderr
+
+
+@pytest.mark.parametrize("compose", ["$global:LASTEXITCODE = 7", "throw 'compose broke'"])
+def test_placeholders_are_removed_when_the_compose_check_fails(tmp_path, compose):
+    seen = "Write-Host \"DURING=$env:INV_POSTGRES_VOLUME|$env:INV_MINIO_VOLUME|$env:INV_CONFIG_VOLUME\"; "
+    if shutil.which("docker") is None:
+        pytest.skip("Step 5 runs only where the Docker CLI exists")
+    res = run_preflight_then(tmp_path, REMAINING, compose=seen + compose)
+    assert "DURING=saintvision-postgres-preflight|saintvision-minio-preflight|operator-own" in res.stdout
+    assert "PREFLIGHT-FAILED=True" in res.stdout
+    assert [line for line in res.stdout.splitlines() if line.startswith("LEFT ")] == [
+        "LEFT INV_CONFIG_VOLUME=operator-own"
+    ]
