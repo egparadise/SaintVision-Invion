@@ -22,7 +22,7 @@ from inv.runs import RunStore
 from inv.tooling import ToolGateway
 from tools.collect_release_slo_denominators import collect
 from tools.five_node_http_adapter import ApprovedHttpAdapter, validate_gateway_record
-from test_approvals import approved, dispatch
+from test_approvals import approval, approved, dispatch  # noqa: F401
 from test_control_api import api  # noqa: F401
 from test_tool_admission import gateway  # noqa: F401
 

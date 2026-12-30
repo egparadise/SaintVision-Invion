@@ -49,10 +49,10 @@ class FakeServer:
 
             def do_POST(self):
                 outer.state.received.append((self.command, self.path, self.headers.get("Idempotency-Key")))
-                if not self.authorized():
-                    return
                 length = int(self.headers.get("Content-Length", "0"))
                 body = json.loads(self.rfile.read(length) or b"{}")
+                if not self.authorized():
+                    return
                 key = self.headers.get("Idempotency-Key")
                 if self.path == "/v1/projects/project/runs":
                     if key in outer.state.runs_by_key:
