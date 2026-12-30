@@ -70,11 +70,12 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && inputs.bootstrap_only == false
         env:
           COMMANDS_PATH: ${{ inputs.commands }}
-        run: test -f "$GITHUB_WORKSPACE/$COMMANDS_PATH"
+        run: |
+          test "$COMMANDS_PATH" = "tools/node_five_fleet_commands.json"
+          test -f "$GITHUB_WORKSPACE/tools/node_five_fleet_commands.json"
       - name: Run bootstrap-only or all eight stages
         env:
           BOOTSTRAP_ONLY: ${{ github.event_name == 'push' || inputs.bootstrap_only }}
-          COMMANDS_PATH: ${{ inputs.commands }}
         run: |
           PYTHON_BIN=$(command -v python)
           args=(
@@ -86,7 +87,7 @@ jobs:
           if [ "$BOOTSTRAP_ONLY" = "true" ]; then
             args+=(--bootstrap-only)
           else
-            args+=(--commands "$GITHUB_WORKSPACE/$COMMANDS_PATH")
+            args+=(--commands "$GITHUB_WORKSPACE/tools/node_five_fleet_commands.json")
           fi
           sudo --preserve-env=PATH "$PYTHON_BIN" tools/node_five_fleet_harness.py "${args[@]}"
       - uses: actions/upload-artifact@v4
@@ -95,8 +96,7 @@ jobs:
           name: node-five-fleet-result-${{ github.run_id }}
           path: |
             ${{ runner.temp }}/five-fleet-result.json
-            /var/lib/sv-five-fleet-${{ github.run_id }}/work/commands/
-            /var/lib/sv-five-fleet-${{ github.run_id }}/work/cpu/
-            /var/lib/sv-five-fleet-${{ github.run_id }}/work/identities.json
+            /var/lib/sv-five-fleet-${{ github.run_id }}/work/public-results/stage-summary.json
+            /var/lib/sv-five-fleet-${{ github.run_id }}/work/public-results/cpu-result.json
           if-no-files-found: error
           retention-days: 14

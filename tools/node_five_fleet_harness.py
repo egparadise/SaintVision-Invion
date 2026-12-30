@@ -25,6 +25,7 @@ from uuid import uuid4
 
 SCHEMA_INPUT = "node-five-fleet-stage-input:1"
 SCHEMA_OUTPUT = "node-five-fleet-stage-output:1"
+SCHEMA_CPU_INPUT = "node-five-fleet-cpu-input:1"
 SCHEMA_CPU = "node-five-fleet-cpu-output:1"
 HEX = re.compile(r"[0-9a-f]{64}\Z")
 SLOTS = ("node1", "node2", "node3", "node4", "node5")
@@ -211,7 +212,11 @@ class Harness:
         self.commands = load_commands(args.commands)
         self.run_id = uuid4().hex[:12]
         self.prefix = "sv5h-" + self.run_id
-        self.network = self.prefix + "-net"
+        self.network = "bridge"
+        self.old_image = self.prefix + "-old"
+        self.current_image = self.prefix + "-current"
+        self.images = {"old": self.old_image, "current": self.current_image}
+        self.container_replacements: dict[str, str] = {}
         self.pg = self.prefix + "-pg"
         self.pg_volume = self.prefix + "-pgdata"
         self.tenant = str(uuid4())
@@ -226,10 +231,12 @@ class Harness:
         self.completed: list[str] = []
         self.attempted = 0
         self.cpu_result: dict[str, Any] | None = None
+        self.cpu_pending: dict[str, Any] | None = None
         self.busy_result: dict[str, Any] | None = None
         self.bootstrap_result: dict[str, Any] | None = None
         self.bootstrap_only = getattr(args, "bootstrap_only", False)
         self.dsn = ""
+        self.current_command: str | None = None
         self.setup_done = False
 
     def parse_socket_gids(self, raw: str | None) -> dict[str, int]:
@@ -262,14 +269,17 @@ class Harness:
             target.parent.mkdir(parents=True)
             shutil.copyfile(self.old_binary_source if name == "old" else self.node_binary_source, target)
             target.chmod(0o755)
-        self.docker("network", "create", self.network)
+            (target.parent / "Dockerfile").write_text(
+                "FROM alpine:3.21\nCOPY inv-node /inv-node\nRUN chmod 0755 /inv-node\nENTRYPOINT [\"/inv-node\"]\n",
+                encoding="utf-8",
+            )
+            self.docker("build", "-q", "-t", self.images[name], str(target.parent))
         self.setup_pki()
         self.setup_postgres()
         self.setup_nodes()
         self.identities = self.capture_identities()
         write_json(self.work / "identities.json", self.identities, new=True)
         self.previous_nodes = self.initial_node_contract()
-        self.verify_nodes(self.previous_nodes, INITIAL_ACTIVE)
         self.setup_done = True
 
     def setup_pki(self) -> None:
@@ -284,57 +294,74 @@ class Harness:
         def name(common: str):
             return x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, common)])
 
-        def ca(common: str):
-            key = Ed25519PrivateKey.generate()
-            cert = (x509.CertificateBuilder().subject_name(name(common)).issuer_name(name(common))
-                    .public_key(key.public_key()).serial_number(x509.random_serial_number())
-                    .not_valid_before(now - timedelta(minutes=1)).not_valid_after(now + timedelta(days=30))
-                    .add_extension(x509.BasicConstraints(ca=True, path_length=None), True)
-                    .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), False)
-                    .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(key.public_key()), False)
-                    .add_extension(x509.KeyUsage(True, False, False, False, False, True, True, False, False), True)
-                    .sign(key, None))
-            return key, cert
-
-        def leaf(ca_value, key, uri: str, address: str | None, server: bool):
-            ca_key, ca_cert = ca_value
-            san = [x509.UniformResourceIdentifier(uri)]
-            if address:
-                san.append(x509.IPAddress(__import__("ipaddress").ip_address(address)))
-            usage = ExtendedKeyUsageOID.SERVER_AUTH if server else ExtendedKeyUsageOID.CLIENT_AUTH
-            cert = (x509.CertificateBuilder().subject_name(name("synthetic-" + digest(uri.encode())[:12])).issuer_name(ca_cert.subject)
-                    .public_key(key.public_key()).serial_number(x509.random_serial_number())
-                    .not_valid_before(now - timedelta(minutes=1)).not_valid_after(now + timedelta(days=5))
-                    .add_extension(x509.BasicConstraints(ca=False, path_length=None), True)
-                    .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), False)
-                    .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), False)
-                    .add_extension(x509.KeyUsage(True, False, False, False, False, False, False, False, False), True)
-                    .add_extension(x509.ExtendedKeyUsage([usage]), False)
-                    .add_extension(x509.SubjectAlternativeName(san), False).sign(ca_key, None))
-            return cert
+        def public(cert):
+            return cert.public_bytes(serialization.Encoding.PEM)
 
         def private(key):
             return key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
                                      serialization.NoEncryption())
 
-        def public(cert):
-            return cert.public_bytes(serialization.Encoding.PEM)
+        root_key = Ed25519PrivateKey.generate()
+        root = (x509.CertificateBuilder().subject_name(name("synthetic-five-fleet-root"))
+                .issuer_name(name("synthetic-five-fleet-root")).public_key(root_key.public_key())
+                .serial_number(x509.random_serial_number())
+                .not_valid_before(now - timedelta(minutes=1)).not_valid_after(now + timedelta(days=30))
+                .add_extension(x509.BasicConstraints(ca=True, path_length=1), True)
+                .add_extension(x509.SubjectKeyIdentifier.from_public_key(root_key.public_key()), False)
+                .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(root_key.public_key()), False)
+                .add_extension(x509.KeyUsage(True, False, False, False, False, True, True, False, False), True)
+                .sign(root_key, None))
+        issuer_key = Ed25519PrivateKey.generate()
+        issuer = (x509.CertificateBuilder().subject_name(name("synthetic-five-fleet-issuer"))
+                  .issuer_name(root.subject).public_key(issuer_key.public_key())
+                  .serial_number(x509.random_serial_number())
+                  .not_valid_before(now - timedelta(minutes=1)).not_valid_after(now + timedelta(days=20))
+                  .add_extension(x509.BasicConstraints(ca=True, path_length=0), True)
+                  .add_extension(x509.SubjectKeyIdentifier.from_public_key(issuer_key.public_key()), False)
+                  .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(root_key.public_key()), False)
+                  .add_extension(x509.KeyUsage(True, False, False, False, False, True, True, False, False), True)
+                  .sign(root_key, None))
+        self.ca_value = (issuer_key, issuer)
+        self.ca_chain = public(issuer) + public(root)
 
-        self.ca_value = ca("synthetic-five-fleet-old-ca")
+        def leaf(key, uri: str, address: str | None, server: bool, expired: bool = False):
+            san = [x509.UniformResourceIdentifier(uri)]
+            if address:
+                san.append(x509.IPAddress(__import__("ipaddress").ip_address(address)))
+            usage = ExtendedKeyUsageOID.SERVER_AUTH if server else ExtendedKeyUsageOID.CLIENT_AUTH
+            return (x509.CertificateBuilder().subject_name(name("synthetic-" + digest(uri.encode())[:12]))
+                    .issuer_name(issuer.subject).public_key(key.public_key())
+                    .serial_number(x509.random_serial_number())
+                    .not_valid_before(now - timedelta(days=2) if expired else now - timedelta(minutes=1))
+                    .not_valid_after(now - timedelta(days=1) if expired else now + timedelta(days=5))
+                    .add_extension(x509.BasicConstraints(ca=False, path_length=None), True)
+                    .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), False)
+                    .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(issuer_key.public_key()), False)
+                    .add_extension(x509.KeyUsage(True, False, False, False, False, False, False, False, False), True)
+                    .add_extension(x509.ExtendedKeyUsage([usage]), False)
+                    .add_extension(x509.SubjectAlternativeName(san), False).sign(issuer_key, None))
+
         control_key = Ed25519PrivateKey.generate()
         control_uri = f"spiffe://saintvision.ai/tenant/{self.tenant}/control-plane/epoch/{self.epoch}"
-        control = leaf(self.ca_value, control_key, control_uri, None, False)
+        control = leaf(control_key, control_uri, None, False)
         control_dir = self.work / "control" / "current"
         control_dir.mkdir(parents=True)
-        (control_dir / "ca.pem").write_bytes(public(self.ca_value[1]))
-        (control_dir / "cert.pem").write_bytes(public(control) + public(self.ca_value[1]))
+        (control_dir / "ca.pem").write_bytes(self.ca_chain)
+        (control_dir / "cert.pem").write_bytes(public(control) + self.ca_chain)
         (control_dir / "key.pem").write_bytes(private(control_key))
         (control_dir / "key.pem").chmod(0o600)
         signer = Ed25519PrivateKey.generate()
+        signing = self.work / "policy-signing"
+        signing.mkdir(parents=True, mode=0o755)
+        signing.chmod(0o755)
+        self.policy_signing_key = signing / "cpu-policy-key.pem"
+        self.policy_signing_key.write_bytes(private(signer))
+        self.policy_signing_key.chmod(0o640)
+        if os.name == "posix" and os.geteuid() == 0:
+            os.chown(self.policy_signing_key, 0, 1000)
         for slot in SLOTS:
             config = self.work / "nodes" / slot / "config"
-            state = self.work / "nodes" / slot / "state"
-            config.mkdir(parents=True)
+            state = config / "state"
             (state / "journal").mkdir(parents=True)
             state.chmod(0o755)
             (state / "journal").chmod(0o700)
@@ -344,36 +371,32 @@ class Harness:
             key = Ed25519PrivateKey.generate()
             node_id = self.node_ids[slot]
             uri = f"spiffe://saintvision.ai/tenant/{self.tenant}/node/{node_id}/epoch/{self.epoch}"
-            cert = leaf(self.ca_value, key, uri, "127.0.0.1", True)
-            (config / "ca.pem").write_bytes(public(self.ca_value[1]))
-            (config / "node-cert.pem").write_bytes(public(cert) + public(self.ca_value[1]))
+            cert = leaf(key, uri, "127.0.0.1", True, expired=slot in INITIAL_ACTIVE)
+            (config / "client-ca.pem").write_bytes(self.ca_chain)
+            (config / "node-cert.pem").write_bytes(public(cert) + self.ca_chain)
             (config / "node-key.pem").write_bytes(private(key))
             (config / "node-key.pem").chmod(0o600)
             if os.name == "posix" and os.geteuid() == 0:
                 os.chown(config / "node-key.pem", 1000, 1000)
-            (config / "signer.pub").write_bytes(signer.public_key().public_bytes_raw())
+            (config / "launch-signer.pub").write_bytes(signer.public_key().public_bytes_raw())
             expiry = min(cert.not_valid_after_utc, control.not_valid_after_utc)
             policy = {"tenantId": self.tenant, "nodeId": node_id, "recoveryEpoch": self.epoch,
                       "version": 1, "expiresAt": expiry.isoformat().replace("+00:00", "Z"),
                       "clientFingerprints": [digest(control.public_bytes(serialization.Encoding.DER))]}
             (state / "peer-policy.json").write_text(json.dumps(policy, sort_keys=True, separators=(",", ":")),
                                                     encoding="utf-8")
-            launch = state / "launch.sh"
-            launch.write_text(self.launch_script(slot, "old"), encoding="utf-8")
             (state / "initial-node.der").write_bytes(cert.public_bytes(serialization.Encoding.DER))
 
-    def launch_script(self, slot: str, generation: str) -> str:
-        arguments = (
-            f"/opt/{generation}/inv-node", "--serve", "--tenant", self.tenant,
-            "--node", self.node_ids[slot], "--epoch", self.epoch,
+    def node_arguments(self, slot: str) -> list[str]:
+        return [
+            "--serve", "--tenant", self.tenant, "--node", self.node_ids[slot], "--epoch", self.epoch,
             "--state", "/state/journal", "--peer-policy", "/state/peer-policy.json",
             "--tls-cert", "/config/node-cert.pem", "--tls-key", "/config/node-key.pem",
-            "--client-ca", "/config/ca.pem", "--public-key", "/config/signer.pub",
+            "--client-ca", "/config/client-ca.pem", "--public-key", "/config/launch-signer.pub",
             "--profile", "lan-observe-v1", "--image", "sha256:" + "a" * 64,
-            "--executable", "/fixture", "--socket", "/var/run/docker.sock",
+            "--executable", "/inv-node", "--socket", "/var/run/docker.sock",
             "--listen", "0.0.0.0:8443",
-        )
-        return "#!/bin/sh\nexec " + " ".join(arguments) + "\n"
+        ]
 
     def setup_postgres(self) -> None:
         import psycopg
@@ -395,8 +418,9 @@ class Harness:
                     raise
                 time.sleep(0.5)
         with psycopg.connect(self.dsn, autocommit=True) as conn:
-            migrations = sorted((self.root / "services/control-plane/src/inv/migrations").glob("*.sql"))[:5]
-            require(len(migrations) == 5, "five initial database migrations are required")
+            migrations = sorted((self.root / "services/control-plane/src/inv/migrations").glob("*.sql"))
+            require(len(migrations) >= 5, "complete product database migrations are required")
+            self.migration_count = len(migrations)
             for migration in migrations:
                 conn.execute(migration.read_text(encoding="utf-8-sig"))
             conn.execute("INSERT INTO inv.tenants VALUES(%s,'synthetic-five-fleet')", (self.tenant,))
@@ -412,37 +436,35 @@ class Harness:
         from cryptography import x509
 
         host_socket_gid = Path("/var/run/docker.sock").stat().st_gid
+        self.expired_logs = {}
         for slot in SLOTS:
             config = self.work / "nodes" / slot / "config"
-            state = self.work / "nodes" / slot / "state"
+            state = config / "state"
             with socket.socket() as reservation:
                 reservation.bind(("127.0.0.1", 0))
                 self.node_ports[slot] = reservation.getsockname()[1]
-            groups = sorted({host_socket_gid, self.socket_gids.get(slot, host_socket_gid)})
+            requested_group = self.socket_gids.get(slot, host_socket_gid)
             argv = ["create", "--name", self.containers[slot], "--hostname", "synthetic-" + slot,
-                    "--network", self.network, "--user", "1000:1000", "--read-only", "--cap-drop", "ALL",
-                    "--security-opt", "no-new-privileges", "--tmpfs", "/tmp:rw,nosuid,size=32m"]
-            for group in groups:
-                argv += ["--group-add", str(group)]
-            argv += [
-                "--mount", f"type=bind,src={config},dst=/config,readonly",
-                "--mount", f"type=bind,src={state},dst=/state",
-                "--mount", f"type=bind,src={self.work / 'bin/old'},dst=/opt/old,readonly",
-                "--mount", f"type=bind,src={self.work / 'bin/current'},dst=/opt/current,readonly",
-                "--mount", "type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock",
-                "-p", f"127.0.0.1:{self.node_ports[slot]}:8443", "alpine:3.21", "/bin/sh", "/state/launch.sh",
-            ]
+                    "--network", "bridge", "--user", "1000:1000", "--read-only", "--cap-drop", "ALL",
+                    "--security-opt", "no-new-privileges", "--group-add", str(requested_group),
+                    "--mount", f"type=bind,src={config},dst=/config,readonly",
+                    "--mount", f"type=bind,src={state},dst=/state",
+                    "--mount", "type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock",
+                    "-p", f"127.0.0.1:{self.node_ports[slot]}:8443", self.old_image,
+                    *self.node_arguments(slot)]
             self.docker(*argv)
         with psycopg.connect(self.dsn, autocommit=True) as conn:
             for slot in sorted(INITIAL_ACTIVE):
                 self.docker("start", self.containers[slot])
-                if self.docker("inspect", "-f", "{{.State.Running}}", self.containers[slot]) != "true":
-                    state = self.docker("inspect", "-f", "{{json .State}}", self.containers[slot])
-                    logs = self.docker("logs", "--tail", "40", self.containers[slot], check=False)
-                    raise HarnessError(f"initial node exited: {slot}: state={state} logs={logs[-1000:]}")
+                time.sleep(0.3)
+                require(self.docker("inspect", "-f", "{{.State.Running}}", self.containers[slot]) != "true",
+                        f"expired initial node unexpectedly serves: {slot}")
+                logs = self.docker("logs", "--tail", "40", self.containers[slot], check=False)
+                require("NODE-0042" in logs, f"expired node did not refuse its identity: {slot}")
+                self.expired_logs[slot] = logs
                 endpoint = f"https://127.0.0.1:{self.node_ports[slot]}"
                 node_id = self.node_ids[slot]
-                cert_der = (self.work / "nodes" / slot / "state/initial-node.der").read_bytes()
+                cert_der = (self.work / "nodes" / slot / "config/state/initial-node.der").read_bytes()
                 cert = x509.load_der_x509_certificate(cert_der)
                 conn.execute("INSERT INTO inv.nodes(tenant_id,node_id,status,recovery_epoch) VALUES(%s,%s,'offline',%s)",
                              (self.tenant, node_id, self.epoch))
@@ -456,7 +478,7 @@ class Harness:
             active = slot in INITIAL_ACTIVE
             nodes[slot] = {
                 "active": active,
-                "certificateSha256": digest((self.work / "nodes" / slot / "state/initial-node.der").read_bytes()) if active else None,
+                "certificateSha256": digest((self.work / "nodes" / slot / "config/state/initial-node.der").read_bytes()) if active else None,
                 "generation": 1 if active else None,
                 "channelVersion": 1 if active else None,
             }
@@ -469,7 +491,7 @@ class Harness:
         for slot in SLOTS:
             containers[slot] = {
                 "container": self.docker("inspect", "-f", "{{.Id}}", self.containers[slot]),
-                "state": path_identity(self.work / "nodes" / slot / "state"),
+                "state": path_identity(self.work / "nodes" / slot / "config/state"),
             }
         with psycopg.connect(self.dsn) as conn:
             row = conn.execute("SELECT system_identifier FROM pg_control_system()").fetchone()
@@ -483,66 +505,98 @@ class Harness:
             "nodes": containers,
         }
 
-    def assert_identities(self) -> None:
-        import psycopg
-
+    def assert_identities(self, stage: Stage | None = None) -> None:
         current = self.capture_identities()
-        require(current == self.identities, "database, container, network or /state identity was replaced")
+        for key in ("network", "postgresContainer", "postgresVolume", "postgresSystemIdentifier", "databaseOid"):
+            require(current[key] == self.identities[key], f"persistent database or network identity changed: {key}")
+        for slot in SLOTS:
+            expected = self.identities["nodes"][slot]
+            actual = current["nodes"][slot]
+            require(actual["state"] == expected["state"], f"/state identity was replaced: {slot}")
+            if actual["container"] == expected["container"]:
+                continue
+            allowed = stage is not None and (
+                (stage.name == "three-transition" and slot in INITIAL_ACTIVE) or stage.addition == slot
+            )
+            require(allowed and slot not in self.container_replacements,
+                    f"unapproved container replacement: {slot}")
+            require(self.docker("inspect", "-f", "{{.Config.Image}}", self.containers[slot]) == self.current_image
+                    and json.loads(self.docker("inspect", "-f", "{{json .Config.Entrypoint}}", self.containers[slot]))
+                    == ["/inv-node"], f"replacement does not use approved /inv-node image: {slot}")
+            require(self.docker("inspect", "-f", "{{.Image}}", self.containers[slot])
+                    == self.docker("image", "inspect", "-f", "{{.Id}}", self.current_image),
+                    f"replacement image digest differs: {slot}")
+            self.container_replacements[slot] = stage.name
+            self.identities["nodes"][slot]["container"] = actual["container"]
 
     def verify_bootstrap(self) -> None:
+        import psycopg
+        from cryptography import x509
+        from inv.node_channels import ChannelProof
+
         self.assert_identities()
-        self.verify_nodes(self.previous_nodes, INITIAL_ACTIVE)
-        old_nodes = []
+        require(len(x509.load_pem_x509_certificates(self.ca_chain)) == 2, "two-tier CA chain required")
+        expired_nodes = []
         standby_nodes = []
         groups = {}
-        for slot in SLOTS:
-            container = self.containers[slot]
-            requested = self.socket_gids.get(slot, Path("/var/run/docker.sock").stat().st_gid)
-            require(self.docker("inspect", "-f", "{{.Config.User}}", container) == "1000:1000",
-                    f"container user differs: {slot}")
-            configured_groups = {
-                int(value) for value in (json.loads(self.docker("inspect", "-f", "{{json .HostConfig.GroupAdd}}", container)) or [])
-            }
-            require(requested in configured_groups, f"requested Docker socket group missing: {slot}")
-            mounts = {
-                row["Destination"]: row
-                for row in json.loads(self.docker("inspect", "-f", "{{json .Mounts}}", container))
-            }
-            require(mounts["/config"]["RW"] is False and mounts["/state"]["RW"] is True
-                    and mounts["/var/run/docker.sock"]["RW"] is True, f"container mount policy differs: {slot}")
-            running = self.docker("inspect", "-f", "{{.State.Running}}", container) == "true"
-            if not running:
-                require(slot not in INITIAL_ACTIVE, f"initial active node is stopped: {slot}")
-                standby_nodes.append(slot)
+        with psycopg.connect(self.dsn) as conn:
+            for slot in SLOTS:
+                container = self.containers[slot]
+                requested = self.socket_gids.get(slot, Path("/var/run/docker.sock").stat().st_gid)
+                require(self.docker("inspect", "-f", "{{.Config.User}}", container) == "1000:1000",
+                        f"container user differs: {slot}")
+                require(self.docker("inspect", "-f", "{{.Config.Image}}", container) == self.old_image,
+                        f"initial image differs: {slot}")
+                configured_groups = {
+                    int(value) for value in (json.loads(self.docker("inspect", "-f", "{{json .HostConfig.GroupAdd}}", container)) or [])
+                }
+                require(configured_groups == {requested}, f"unexpected supplementary groups: {slot}")
+                mounts = {
+                    row["Destination"]: row
+                    for row in json.loads(self.docker("inspect", "-f", "{{json .Mounts}}", container))
+                }
+                require(mounts["/config"]["RW"] is False and mounts["/state"]["RW"] is True
+                        and mounts["/var/run/docker.sock"]["RW"] is True, f"container mount policy differs: {slot}")
+                require(self.docker("inspect", "-f", "{{.State.Running}}", container) != "true",
+                        f"initial container unexpectedly running: {slot}")
                 groups[slot] = requested
-                continue
-            require(self.docker("exec", container, "id", "-u") == "1000", f"container UID differs: {slot}")
-            require(self.docker("exec", container, "id", "-g") == "1000", f"container GID differs: {slot}")
-            actual_groups = {int(value) for value in self.docker("exec", container, "id", "-G").split()}
-            require(requested in actual_groups, f"effective Docker socket group missing: {slot}")
-            self.docker("exec", container, "test", "-S", "/var/run/docker.sock")
-            denied = subprocess.run(
-                ["docker", "exec", container, "/bin/sh", "-c", "touch /config/.sv5h-write"],
-                capture_output=True,
-            )
-            require(denied.returncode != 0, f"/config is writable: {slot}")
-            require(not (self.work / "nodes" / slot / "config/.sv5h-write").exists(),
-                    "read-only config probe reached the host")
-            self.docker("exec", container, "/bin/sh", "-c",
-                        "touch /state/.sv5h-write && rm /state/.sv5h-write")
-            require(slot in INITIAL_ACTIVE, f"standby node unexpectedly started: {slot}")
-            require("/opt/old/inv-node" in self.docker("top", container), f"old binary is not serving: {slot}")
-            old_nodes.append(slot)
-            groups[slot] = requested
-        require(len(old_nodes) == 3 and len(standby_nodes) == 2, "initial three-plus-two layout differs")
+                if slot not in INITIAL_ACTIVE:
+                    standby_nodes.append(slot)
+                    continue
+                cert_der = (self.work / "nodes" / slot / "config/state/initial-node.der").read_bytes()
+                cert = x509.load_der_x509_certificate(cert_der)
+                require(cert.not_valid_after_utc <= datetime.now(timezone.utc), f"initial certificate is valid: {slot}")
+                row = conn.execute("SELECT n.status,c.certificate_not_after FROM inv.nodes n "
+                                   "JOIN inv.node_channels c ON c.tenant_id=n.tenant_id AND c.node_id=n.node_id "
+                                   "WHERE n.tenant_id=%s AND n.node_id=%s",
+                                   (self.tenant, self.node_ids[slot])).fetchone()
+                require(row and row[0] == "offline" and row[1] <= datetime.now(timezone.utc),
+                        f"expired node is not offline in DB: {slot}")
+                proof = ChannelProof(self.tenant, self.node_ids[slot], self.epoch, 1,
+                                     f"https://127.0.0.1:{self.node_ports[slot]}", digest(cert_der))
+                try:
+                    self.client(self.work / "control/current").probe(
+                        proof, {"nonce": uuid4().hex + uuid4().hex}
+                    )
+                except Exception:
+                    pass
+                else:
+                    raise HarnessError(f"expired node accepted a heartbeat: {slot}")
+                require("NODE-0042" in self.expired_logs[slot], f"expired refusal log missing: {slot}")
+                expired_nodes.append(slot)
+        require(len(expired_nodes) == 3 and len(standby_nodes) == 2, "initial expired-three-plus-two layout differs")
         self.bootstrap_result = {
-            "heartbeatNodes": old_nodes,
-            "oldBinaryNodes": old_nodes,
+            "expiredCertificateNodes": expired_nodes,
+            "offlineNodes": expired_nodes,
+            "oldImageNodes": expired_nodes,
             "standbyNodes": standby_nodes,
+            "heartbeatAccepted": False,
             "socketGroups": groups,
             "configReadOnly": True,
             "stateWritable": True,
             "identitiesStable": True,
+            "twoTierCa": True,
+            "productMigrationCount": self.migration_count,
         }
 
     def control_credentials(self) -> dict[str, Any]:
@@ -552,6 +606,16 @@ class Harness:
         path = self.work / "control/current"
         cert = x509.load_pem_x509_certificate((path / "cert.pem").read_bytes())
         return {"path": path, "fingerprint": digest(cert.public_bytes(serialization.Encoding.DER))}
+
+    def snapshot_control(self, stage: str, credentials: dict[str, Any]) -> dict[str, Any]:
+        target = self.work / "control-history" / (
+            f"{len(self.retired_controls) + 1:02d}-{stage}-{credentials['fingerprint']}"
+        )
+        target.mkdir(parents=True)
+        for name in ("ca.pem", "cert.pem", "key.pem"):
+            shutil.copyfile(credentials["path"] / name, target / name)
+        (target / "key.pem").chmod(0o600)
+        return {"path": target, "fingerprint": credentials["fingerprint"], "retiredAtStage": stage}
 
     def client(self, path: Path):
         from inv.node_transport import NodeTLSClient
@@ -626,8 +690,11 @@ class Harness:
 
     def reject_client(self, credentials: dict[str, Any], nodes: dict[str, dict[str, Any]]) -> None:
         import psycopg
+        from inv.errors import DomainError
         from inv.node_channels import ChannelProof
 
+        current = self.control_credentials()
+        require(current["fingerprint"] != credentials["fingerprint"], "retired credential is still current")
         with psycopg.connect(self.dsn) as conn:
             for slot in SLOTS:
                 row = nodes[slot]
@@ -637,9 +704,22 @@ class Harness:
                                         (self.tenant, self.node_ids[slot])).fetchone()[0]
                 proof = ChannelProof(self.tenant, self.node_ids[slot], self.epoch, row["channelVersion"], endpoint,
                                      row["certificateSha256"])
+                nonce = uuid4().hex + uuid4().hex
+                accepted = self.client(current["path"]).probe(proof, {"nonce": nonce})
+                require(accepted.get("nonce") == nonce, f"current credential positive control failed: {slot}")
+                nonce = uuid4().hex + uuid4().hex
                 try:
-                    self.client(credentials["path"]).probe(proof, {"nonce": uuid4().hex + uuid4().hex})
-                except Exception:
+                    self.client(credentials["path"]).probe(proof, {"nonce": nonce})
+                except DomainError as error:
+                    require(error.code == "NODE-0030", f"unexpected retired-credential failure: {error.code}")
+                    diagnostic = self.heartbeat_diagnostic(credentials["path"], endpoint, nonce)
+                    expected = (
+                        "SSLCertVerificationError", "CERTIFICATE_VERIFY_FAILED", "certificate verify failed",
+                        "certificate has expired", "TLSV1_ALERT_UNKNOWN_CA", "TLSV1_ALERT_CERTIFICATE_UNKNOWN",
+                        "TLSV1_ALERT_CERTIFICATE_EXPIRED", "TLSV1_ALERT_BAD_CERTIFICATE",
+                    )
+                    require(any(marker in diagnostic for marker in expected),
+                            f"retired credential did not produce a TLS or policy refusal: {slot}")
                     continue
                 raise HarnessError(f"retired control certificate was accepted by {slot}")
 
@@ -667,6 +747,7 @@ class Harness:
             "epoch": self.epoch,
             "database": {"dsn": self.dsn},
             "binaries": {"old": str(self.work / "bin/old/inv-node"), "current": str(self.work / "bin/current/inv-node")},
+            "images": self.images,
             "network": self.network,
             "commandForms": {
                 "transition": "tools/node_transition.py ACTION --state DIR --bundle DIR --approval FILE --signature FILE",
@@ -680,7 +761,7 @@ class Harness:
                 slot: {
                     "nodeId": self.node_ids[slot], "container": self.containers[slot],
                     "config": str(self.work / "nodes" / slot / "config"),
-                    "state": str(self.work / "nodes" / slot / "state"),
+                    "state": str(self.work / "nodes" / slot / "config/state"),
                     "hostPort": self.node_ports[slot],
                     "endpoint": f"https://127.0.0.1:{self.node_ports[slot]}",
                     "socketGroup": self.socket_gids.get(slot, Path("/var/run/docker.sock").stat().st_gid),
@@ -697,6 +778,7 @@ class Harness:
         argv = render_argv(self.commands[key], values)
         env = os.environ.copy() | {"NODE_FIVE_FLEET_INPUT": str(input_path), "NODE_FIVE_FLEET_OUTPUT": str(output_path)}
         result = subprocess.run(argv, cwd=self.root, env=env, text=True, capture_output=True, timeout=900)
+        self.current_command = key
         (directory / "stdout.txt").write_text(result.stdout, encoding="utf-8")
         (directory / "stderr.txt").write_text(result.stderr, encoding="utf-8")
         require(result.returncode == expected_returncode,
@@ -709,10 +791,13 @@ class Harness:
     def run_stage(self, stage: Stage) -> None:
         self.attempted += 1
         before_control = self.control_credentials()
-        extra = {"preflightCompleted": True, "cpuRestart": self.cpu_result} if stage.name == "five-rerenew" else None
+        extra = ({"preflightCompleted": True, "cpuStart": self.cpu_start_contract()}
+                 if stage.name == "five-rerenew" else None)
         output = self.run_external(stage.name, extra)
         nodes = validate_stage_document(output, stage)
-        self.assert_identities()
+        self.assert_identities(stage)
+        if stage.name == "five-rerenew":
+            self.cpu_started_after_stage()
         for slot in SLOTS:
             old = self.previous_nodes[slot]
             new = nodes[slot]
@@ -733,7 +818,7 @@ class Harness:
         if stage.name == "three-transition":
             require(control_changed, "initial transition must retire the old control certificate")
         if control_changed:
-            self.retired_controls.append(before_control)
+            self.retired_controls.append(self.snapshot_control(stage.name, before_control))
         if self.retired_controls:
             self.reject_client(self.retired_controls[-1], nodes)
         if stage.name == "reject-old-certificates":
@@ -773,47 +858,90 @@ class Harness:
         validate_busy_events(events, job_id)
         self.busy_result = {"jobId": job_id, "renewalRefusalExit": 1, "completedResults": 1}
 
-    def cpu_check(self) -> None:
+    def cpu_preflight(self) -> None:
         preflight = self.run_external("five-rerenew-preflight", {"nodeSlot": "node2"})
         require(preflight.get("schemaVersion") == SCHEMA_CPU and preflight.get("status") == "PREFLIGHT_OK",
                 "renewal preflight did not complete before CPU assignment")
         self.assert_identities()
         self.verify_nodes(self.previous_nodes, ALL_ACTIVE)
-        proof = self.work / "cpu/restart-proof.jsonl"
-        started = self.run_external("cpu-start", {"nodeSlot": "node2", "proofPath": str(proof),
-                                                 "preflightCompleted": True})
+
+    def cpu_start_contract(self) -> dict[str, Any]:
+        directory = self.work / "cpu"
+        directory.mkdir(parents=True, exist_ok=True)
+        proof = directory / "restart-proof.jsonl"
+        input_path = directory / "start-input.json"
+        output_path = directory / "start-output.json"
+        write_json(input_path, {
+            "schemaVersion": SCHEMA_CPU_INPUT,
+            "command": "cpu-start",
+            "runId": self.run_id,
+            "nodeSlot": "node2",
+            "nodeId": self.node_ids["node2"],
+            "container": self.containers["node2"],
+            "proofPath": str(proof),
+            "policySigningKeyPath": str(self.policy_signing_key),
+            "preflightCompleted": True,
+            "renewalStage": "five-rerenew",
+        }, new=True)
+        return {
+            "command": "cpu-start",
+            "argv": self.commands["cpu-start"],
+            "inputPath": str(input_path),
+            "outputPath": str(output_path),
+            "callAfter": "five-rerenew-preflight",
+            "callBefore": "any node restart",
+        }
+
+    def cpu_started_after_stage(self) -> None:
+        directory = self.work / "cpu"
+        proof = directory / "restart-proof.jsonl"
+        started = read_json(directory / "start-output.json")
         require(started.get("schemaVersion") == SCHEMA_CPU and started.get("status") == "STARTED",
                 "CPU start receipt is invalid")
         job_id = started.get("jobId")
-        require(isinstance(job_id, str) and job_id and started.get("proofPath") == str(proof),
+        require(isinstance(job_id, str) and job_id and started.get("proofPath") == str(proof) and proof.is_file(),
                 "CPU start receipt does not bind the durable proof")
-        require(proof.is_file(), "CPU start wrote no durable proof")
-        identity = path_identity(proof)
-        prefix = proof.read_bytes()
-        container = self.containers["node2"]
-        self.docker("restart", container)
+        self.cpu_pending = {
+            "jobId": job_id,
+            "proofPath": str(proof),
+            "identity": path_identity(proof),
+            "prefix": proof.read_bytes(),
+            "container": self.containers["node2"],
+        }
+        self.cpu_result = {"jobId": job_id, "preflightCompleted": True,
+                           "assignedInsideRenewalBeforeRestart": True}
+
+    def cpu_verify_after_stage(self) -> None:
+        require(self.cpu_pending is not None, "CPU assignment is missing before renewal")
+        pending = self.cpu_pending
         self.assert_identities()
         self.verify_nodes(self.previous_nodes, ALL_ACTIVE)
+        job_id = pending["jobId"]
+        proof = Path(pending["proofPath"])
         finished = self.run_external("cpu-verify", {"nodeSlot": "node2", "jobId": job_id, "proofPath": str(proof),
-                                                    "restartContainer": container, "preflightCompleted": True})
+                                                    "restartContainer": pending["container"],
+                                                    "preflightCompleted": True, "renewalCompleted": True})
         require(finished.get("schemaVersion") == SCHEMA_CPU and finished.get("status") == "PASS"
                 and finished.get("jobId") == job_id, "CPU completion receipt is invalid")
         outcome = finished.get("outcome")
-        require(path_identity(proof) == identity, "CPU proof file was replaced")
+        require(path_identity(proof) == pending["identity"], "CPU proof file was replaced")
         raw = proof.read_bytes()
-        require(raw.startswith(prefix), "CPU proof history was removed")
+        require(raw.startswith(pending["prefix"]), "CPU proof history was removed")
         events = [json.loads(line) for line in raw.decode("utf-8").splitlines()]
         validate_cpu_events(events, job_id, outcome)
         self.cpu_result = {"jobId": job_id, "outcome": outcome, "completedResults": 1,
-                           "restartedNode": "node2", "preflightCompleted": True}
+                           "restartedNode": "node2", "preflightCompleted": True,
+                           "assignedInsideRenewalBeforeRestart": True, "verifiedAfterRenewal": True}
+        self.cpu_pending = None
 
     def cleanup(self) -> None:
         if not self.work.exists():
             return
         for name in [*self.containers.values(), self.pg]:
             subprocess.run(["docker", "rm", "-f", name], capture_output=True)
-        subprocess.run(["docker", "network", "rm", self.network], capture_output=True)
         subprocess.run(["docker", "volume", "rm", self.pg_volume], capture_output=True)
+        for image in self.images.values():
+            subprocess.run(["docker", "image", "rm", "-f", image], capture_output=True)
 
     def run(self) -> dict[str, Any]:
         self.require_docker()
@@ -827,8 +955,10 @@ class Harness:
             for stage in STAGES:
                 if stage.name == "five-rerenew":
                     self.cpu_busy_refusal()
-                    self.cpu_check()
+                    self.cpu_preflight()
                 self.run_stage(stage)
+                if stage.name == "five-rerenew":
+                    self.cpu_verify_after_stage()
             require(self.completed == [stage.name for stage in STAGES], "not all stages executed")
             return self.result("PASS")
         except Exception as error:
@@ -837,14 +967,34 @@ class Harness:
             self.cleanup()
 
     def result(self, status: str, error: Exception | None = None) -> dict[str, Any]:
+        failure = None
+        if error is not None:
+            text = str(error)
+            code = ("UNIMPLEMENTED_COMMAND" if "UNIMPLEMENTED" in text
+                    else "DOCKER_UNAVAILABLE" if "Docker is required" in text
+                    else "HARNESS_VERIFICATION_FAILED")
+            failure = {"name": type(error).__name__, "code": code,
+                       "stageIndex": None if self.bootstrap_only else min(len(self.completed) + 1, len(STAGES)),
+                       "command": self.current_command}
         value = {"schemaVersion": "node-five-fleet-result:1", "status": status,
                  "mode": "bootstrap-only" if self.bootstrap_only else "fleet-stages",
                  "executedStages": len(self.completed), "attemptedStages": self.attempted,
                  "completedStages": self.completed, "bootstrap": self.bootstrap_result,
-                 "cpuBusyRefusal": self.busy_result, "cpuRestart": self.cpu_result}
-        if error is not None:
-            value["error"] = f"{type(error).__name__}: {error}"
+                 "cpuBusyRefusal": self.busy_result, "cpuRestart": self.cpu_result,
+                 "failure": failure}
         write_json(self.output, value)
+        public = self.work / "public-results"
+        write_json(public / "stage-summary.json", {
+            "schemaVersion": "node-five-fleet-public-stages:1", "status": status, "mode": value["mode"],
+            "executedStages": len(self.completed), "attemptedStages": self.attempted,
+            "completedStages": self.completed, "containerReplacements": self.container_replacements,
+            "failure": failure,
+        })
+        write_json(public / "cpu-result.json", {
+            "schemaVersion": "node-five-fleet-public-cpu:1",
+            "busyRefusal": self.busy_result,
+            "restart": self.cpu_result if self.cpu_result and self.cpu_result.get("completedResults") == 1 else None,
+        })
         return value
 
 
@@ -867,7 +1017,9 @@ def main(argv: list[str] | None = None) -> int:
                   "mode": "bootstrap-only" if args.bootstrap_only else "fleet-stages", "executedStages": 0,
                   "attemptedStages": 0, "completedStages": [], "bootstrap": None,
                   "cpuBusyRefusal": None, "cpuRestart": None,
-                  "error": f"{type(error).__name__}: {error}"}
+                  "failure": {"name": type(error).__name__,
+                              "code": "UNIMPLEMENTED_COMMAND" if "UNIMPLEMENTED" in str(error) else "HARNESS_VERIFICATION_FAILED",
+                              "stageIndex": None if args.bootstrap_only else 1, "command": None}}
         write_json(Path(args.output).resolve(), result)
     print(json.dumps(result, sort_keys=True))
     bootstrap_ok = result["status"] == "BOOTSTRAP_VERIFIED" and result["executedStages"] == 0

@@ -62,7 +62,9 @@ def test_default_cli_returns_failure_without_creating_the_fleet(
     ]) == 1
     result = json.loads(output.read_text(encoding="utf-8"))
     assert result["status"] == "FAIL" and result["executedStages"] == 0
-    assert "UNIMPLEMENTED command: three-transition" in result["error"]
+    assert result["failure"]["name"] == "HarnessError"
+    assert result["failure"]["code"] == "UNIMPLEMENTED_COMMAND"
+    assert "error" not in result
     assert json.loads(capsys.readouterr().out)["status"] == "FAIL"
 
 
@@ -172,6 +174,28 @@ def test_workflow_builds_old_and_current_binaries_and_keeps_full_run_manual() ->
     assert "sudo --preserve-env=PATH" in workflow
     assert "node_five_fleet_harness.py" in workflow
     assert "tests/test_node_five_fleet_harness.py" in workflow
+    assert "permissions:\n  contents: read" in workflow
+    assert 'COMMANDS_PATH: ${{ inputs.commands }}' in workflow
+    assert 'test "$COMMANDS_PATH" = "tools/node_five_fleet_commands.json"' in workflow
+    assert "runner.temp }}/five-fleet-result.json" in workflow
+    assert "/work/public-results/stage-summary.json" in workflow
+    assert "/work/public-results/cpu-result.json" in workflow
+    for private_path in ("/work/commands/", "/work/cpu/", "/work/identities.json"):
+        assert private_path not in workflow
+
+
+@pytest.mark.skipif(harness.os.name != "posix", reason="workflow shell contract runs on Linux")
+def test_commands_path_comparison_rejects_every_other_value() -> None:
+    comparison = 'COMMANDS_PATH="$1"; test "$COMMANDS_PATH" = "tools/node_five_fleet_commands.json"'
+    for supplied, expected in (
+        ("tools/node_five_fleet_commands.json", 0),
+        ("", 1),
+        ("tools/other.json", 1),
+        ("/tmp/node_five_fleet_commands.json", 1),
+        ("tools/node_five_fleet_commands.json.extra", 1),
+    ):
+        result = harness.subprocess.run(["bash", "-c", comparison, "bash", supplied])
+        assert result.returncode == expected
 
 
 def test_busy_cpu_proof_requires_one_uninterrupted_result() -> None:
@@ -229,6 +253,7 @@ def test_protected_tree_requires_root_and_no_group_or_other_writes() -> None:
 
 
 def test_synthetic_certificate_uses_short_cn_and_full_san_identity(tmp_path: Path) -> None:
+    from datetime import datetime, timezone
     from cryptography import x509
     from cryptography.x509.oid import ExtensionOID, NameOID
 
@@ -242,13 +267,77 @@ def test_synthetic_certificate_uses_short_cn_and_full_san_identity(tmp_path: Pat
     san = cert.extensions.get_extension_for_oid(ExtensionOID.SUBJECT_ALTERNATIVE_NAME).value
     uris = san.get_values_for_type(x509.UniformResourceIdentifier)
     assert uris == [f"spiffe://saintvision.ai/tenant/{value.tenant}/node/{value.node_ids['node2']}/epoch/{value.epoch}"]
+    assert len(x509.load_pem_x509_certificates(value.ca_chain)) == 2
+    now = datetime.now(timezone.utc)
+    for slot in harness.INITIAL_ACTIVE:
+        leaf = x509.load_pem_x509_certificate((value.work / f"nodes/{slot}/config/node-cert.pem").read_bytes())
+        assert leaf.not_valid_after_utc <= now
+    for slot in ("node1", "node5"):
+        leaf = x509.load_pem_x509_certificate((value.work / f"nodes/{slot}/config/node-cert.pem").read_bytes())
+        assert leaf.not_valid_after_utc > now
 
 
-def test_launch_script_executes_one_complete_node_command(tmp_path: Path) -> None:
+def test_policy_signing_key_matches_every_node_public_key(tmp_path: Path) -> None:
+    from cryptography.hazmat.primitives.serialization import load_pem_private_key
+
     value = make_harness(tmp_path)
-    lines = value.launch_script("node2", "old").splitlines()
-    assert len(lines) == 2 and lines[0] == "#!/bin/sh"
-    assert lines[1].startswith("exec /opt/old/inv-node --serve")
-    for flag in ("--state", "--peer-policy", "--tls-cert", "--tls-key", "--client-ca",
-                 "--public-key", "--socket", "--listen"):
-        assert flag in lines[1]
+    value.work.mkdir()
+    value.setup_pki()
+    key = load_pem_private_key(value.policy_signing_key.read_bytes(), password=None)
+    public = key.public_key().public_bytes_raw()
+    assert value.policy_signing_key.parent == value.work / "policy-signing"
+    for slot in harness.SLOTS:
+        assert (value.work / f"nodes/{slot}/config/launch-signer.pub").read_bytes() == public
+        if harness.os.name == "posix":
+            key_info = (value.work / f"nodes/{slot}/config/node-key.pem").stat()
+            assert key_info.st_mode & 0o077 == 0
+
+
+def test_node_arguments_use_container_config_and_inv_node(tmp_path: Path) -> None:
+    value = make_harness(tmp_path)
+    arguments = value.node_arguments("node2")
+    for flag, expected in (
+        ("--client-ca", "/config/client-ca.pem"),
+        ("--public-key", "/config/launch-signer.pub"),
+        ("--executable", "/inv-node"),
+        ("--state", "/state/journal"),
+        ("--peer-policy", "/state/peer-policy.json"),
+    ):
+        assert arguments[arguments.index(flag) + 1] == expected
+
+
+def test_cpu_start_contract_is_nested_before_renewal_restart(tmp_path: Path) -> None:
+    value = make_harness(tmp_path)
+    value.work.mkdir()
+    value.policy_signing_key = value.work / "policy-signing/cpu-policy-key.pem"
+    value.commands["cpu-start"] = ["python", "stage.py", "{input}", "{output}"]
+    contract = value.cpu_start_contract()
+    assert contract["callAfter"] == "five-rerenew-preflight"
+    assert contract["callBefore"] == "any node restart"
+    assert contract["argv"] == value.commands["cpu-start"]
+    start_input = json.loads(Path(contract["inputPath"]).read_text(encoding="utf-8"))
+    assert set(start_input) == {
+        "schemaVersion", "command", "runId", "nodeSlot", "nodeId", "container", "proofPath",
+        "policySigningKeyPath", "preflightCompleted", "renewalStage",
+    }
+    assert start_input["schemaVersion"] == harness.SCHEMA_CPU_INPUT
+    assert start_input["command"] == "cpu-start"
+    assert start_input["policySigningKeyPath"] == str(value.policy_signing_key)
+    assert start_input["preflightCompleted"] is True
+    assert start_input["renewalStage"] == "five-rerenew"
+    assert Path(contract["outputPath"]).parent.name == "cpu"
+    assert Path(contract["outputPath"]).name == "start-output.json"
+
+
+def test_public_results_exclude_dsn_and_raw_errors(tmp_path: Path) -> None:
+    value = make_harness(tmp_path)
+    secret = "postgresql://postgres:synthetic-password@127.0.0.1:5432/postgres"
+    value.dsn = secret
+    result = value.result("FAIL", harness.HarnessError("raw failure " + secret))
+    assert set(result["failure"]) == {"name", "code", "stageIndex", "command"}
+    public = "".join((tmp_path / path).read_text(encoding="utf-8") for path in (
+        "result.json", "work/public-results/stage-summary.json", "work/public-results/cpu-result.json",
+    ))
+    assert secret not in public
+    assert "raw failure" not in public
+    assert json.loads((tmp_path / "work/public-results/cpu-result.json").read_text())["restart"] is None
