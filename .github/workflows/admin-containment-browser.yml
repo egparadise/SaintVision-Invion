@@ -1,0 +1,96 @@
+name: Admin containment browser
+# Real Chromium, configured server and PostgreSQL for the operator console, on this branch only.
+# The second leg runs the same screens against the pinned server that has operator quarantine.
+on:
+  push:
+    branches: [egparadise/admin-console-controls]
+permissions:
+  contents: read
+concurrency:
+  group: admin-containment-browser-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - server: this-branch
+            ref: ''
+          - server: quarantine-candidate
+            ref: f4be6b4da3ed2de3966f9d3b2b5c373fcdd93bc5
+    name: browser (${{ matrix.server }})
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: fixture
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
+    env:
+      INV_TEST_ADMIN_DSN: postgresql://postgres:fixture@127.0.0.1:5432/postgres
+      INV_BROWSER_TEST: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: console
+      - uses: actions/checkout@v4
+        if: matrix.ref != ''
+        with:
+          ref: ${{ matrix.ref }}
+          path: server
+      - name: Put this branch's console on the pinned server
+        if: matrix.ref != ''
+        run: |
+          rm -rf server/apps/web
+          cp -R console/apps/web server/apps/web
+          cp console/tests/integration/test_admin_containment_browser.py server/tests/integration/
+          git -C server status --short -- services src migrations contracts packages | tee /dev/stderr | wc -l | grep -qx 0
+          rm -rf console && mv server console
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: console/apps/web/package-lock.json
+      - run: python -m pip install -q -r requirements-backend.txt playwright==1.62.0
+        working-directory: console
+      - run: python -m playwright install --with-deps chromium
+      - run: npm ci --ignore-scripts
+        working-directory: console/apps/web
+      - name: People request, approve and execute
+        working-directory: console
+        run: >-
+          python -m pytest -q -ra --strict-markers -o faulthandler_timeout=240
+          tests/integration/test_admin_containment_browser.py
+          --junitxml=.work/admin-containment-browser.xml
+      - name: Require the expected journeys to have run
+        working-directory: console
+        env:
+          SERVER: ${{ matrix.server }}
+        run: |
+          python - <<'PY'
+          import os
+          import xml.etree.ElementTree as ET
+          cases = ET.parse('.work/admin-containment-browser.xml').findall('.//testcase')
+          ran = {case.get('name') for case in cases if len(case.findall('skipped')) == 0}
+          assert not any(case.find(tag) is not None for case in cases for tag in ('failure', 'error'))
+          expected = {'test_people_request_approve_and_execute_every_control',
+                      'test_rejected_or_outdated_approval_cannot_be_used'}
+          expected.add('test_people_quarantine_a_node_and_release_it' if os.environ['SERVER'] == 'quarantine-candidate'
+                       else 'test_server_without_quarantine_refuses_and_nothing_changes')
+          assert ran == expected, ran ^ expected
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: admin-containment-browser-${{ matrix.server }}
+          path: |
+            console/.work/admin-containment-browser.xml
+            console/.work/admin-containment-browser.png
+          include-hidden-files: true
+          retention-days: 14

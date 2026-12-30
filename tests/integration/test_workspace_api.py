@@ -214,6 +214,36 @@ def test_remote_git_dispatch_is_not_repeated_after_lost_response(workspace_http)
     assert a.http.post(url + "/apply", headers=a.headers(), json={}).json() == completed.json()
     assert repo.calls == 1
 
+    from inv.workspace_git import WorkspaceGit
+
+    def prove():
+        with WorkspaceGit(a.service).model_source(
+            a.e.tenant, a.jwt.subject("requester"), a.e.project, intent["operationId"]
+        ) as result:
+            return result
+
+    assert prove() == ("owner/repo", "review", "c" * 40)
+    repo.project = "other"
+    with pytest.raises(PermissionError):
+        prove()
+    repo.project = a.e.project
+    with psycopg.connect(a.e.owner) as conn:
+        conn.execute(
+            "UPDATE inv.operator_grants SET enabled=false WHERE tenant_id=%s AND subject_id=%s",
+            (a.e.tenant, a.jwt.subject("alice")),
+        )
+    with pytest.raises(PermissionError):
+        prove()
+    with psycopg.connect(a.e.owner) as conn:
+        conn.execute(
+            "UPDATE inv.operator_grants SET enabled=true WHERE tenant_id=%s AND subject_id=%s",
+            (a.e.tenant, a.jwt.subject("alice")),
+        )
+        conn.execute("UPDATE inv.tenant_controls SET version=version+1 WHERE tenant_id=%s", (a.e.tenant,))
+    with pytest.raises(PermissionError):
+        prove()
+    assert repo.calls == 1
+
 
 def approve(a):
     row = a.prepared["approval"]

@@ -1,6 +1,7 @@
 """Pull heartbeats prove current TLS possession; inventory fields cannot do so."""
 
 from datetime import datetime
+import logging
 import secrets
 from psycopg.types.json import Jsonb
 from .contracts import validate_contract
@@ -84,12 +85,19 @@ class NodeObservation:
                 "UPDATE inv.node_probes SET consumed_at=%s WHERE nonce=%s",
                 (now, request["nonce"]),
             )
+            # A standalone kernel may not yet have the business schema. Record
+            # channel identity in the existing heartbeat write when it does.
+            integrated = "observed_version" in current
+            channel = ",observed_version=%s,observed_certificate=%s" if integrated else ""
             row = conn.execute(
-                "UPDATE inv.nodes SET heartbeat_at=%s,probe_started_at=%s,clock_skew_seconds=%s,status=CASE WHEN status='offline' THEN 'online' ELSE status END WHERE node_id=%s RETURNING status",
+                "UPDATE inv.nodes SET heartbeat_at=%s,probe_started_at=%s,clock_skew_seconds=%s,"
+                "status=CASE WHEN status='offline' THEN 'online' ELSE status END"
+                + channel + " WHERE node_id=%s RETURNING status",
                 (
                     now,
                     pending["issued_at"],
                     (observed - now).total_seconds(),
+                    *((proof.version, proof.certificate_sha256) if integrated else ()),
                     node.node_id,
                 ),
             ).fetchone()
@@ -107,12 +115,35 @@ class NodeObservation:
                         Jsonb(snapshot),
                     ),
                 )
-            return {
+            result = {
                 "nodeId": node.node_id,
                 "status": row["status"],
                 "lastHeartbeatAt": now.isoformat(),
                 "profileVersion": response["profileVersion"],
             }
+
+        if integrated and row["status"] == "online":
+            try:
+                with self.db.transaction(node.tenant_id) as conn:
+                    conn.execute("SET LOCAL lock_timeout = '50ms'")
+                    conn.execute("SET LOCAL statement_timeout = '250ms'")
+                    outcome = conn.execute(
+                        "SELECT public.link_observed_node(%s,%s) AS outcome "
+                        "WHERE NOT EXISTS (SELECT FROM inv.business_node_links "
+                        "WHERE tenant_id=%s AND node_id=%s)",
+                        (node.tenant_id, node.node_id) * 2,
+                    ).fetchone()
+                    if outcome and outcome["outcome"] != "linked":
+                        logging.getLogger(__name__).warning("Node catalogue link pending: %s", outcome["outcome"])
+            except Exception as error:
+                code = getattr(error, "sqlstate", None)
+                if not (isinstance(code, str) and len(code) == 5 and code.isascii() and code.isalnum()):
+                    code = "unknown"
+                logging.getLogger(__name__).warning(
+                    "Node catalogue link failed; retry on next observation (%s SQLSTATE=%s)",
+                    type(error).__name__, code,
+                )
+        return result
 
     def poll(self, node):
         proof, request = self.begin(node)

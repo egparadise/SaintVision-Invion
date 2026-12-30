@@ -44,6 +44,28 @@ class ContributionInput:
     available_bytes: int | None = None
 
 
+def registration_binding(node_id, declared, normalized, mode):
+    from hashlib import sha256
+    return {"nodeId": node_id, "normalizedPath": normalized, "mode": mode,
+            "declaredSha256": sha256(declared.encode("utf-8")).hexdigest()}
+
+
+def require_manager(session, tenant_id, user_id):
+    from .settings import require_global_administrator
+    require_global_administrator(session, tenant_id=tenant_id, user_id=user_id, permission="resources.manage")
+
+
+def _active_node(session, tenant_id, node_id):
+    if session.info.get("integrated"):
+        from .authenticated_nodes import active
+        return active(session, tenant_id, node_id)
+    node = session.scalar(select(Node).where(Node.tenant_id == tenant_id, Node.node_id == node_id,
+                          Node.status == "active").with_for_update(read=True).execution_options(populate_existing=True))
+    if node is None:
+        raise InvError(RES_NODE_NOT_FOUND, "active node not found")
+    return node
+
+
 def register_contribution(
     session,
     *,
@@ -61,7 +83,8 @@ def register_contribution(
     if payload.mode not in ("read_only", "read_write"):
         raise InvError(VAL_SCHEMA, f"unknown mode: {payload.mode!r}")
 
-    node = session.get(Node, payload.node_id)
+    node = (_active_node(session, tenant_id, payload.node_id) if session.info.get("integrated")
+            else session.get(Node, payload.node_id))
     if node is None or node.tenant_id != tenant_id:
         raise InvError(RES_NODE_NOT_FOUND, "node not found")
 
@@ -94,7 +117,7 @@ def register_contribution(
 def activate_contribution(
     session, *, tenant_id: uuid.UUID, contribution_id: str, owner_user_id: str
 ) -> StorageContribution:
-    """Move a contribution to active once the node has confirmed the folder.
+    """Activate the catalogue entry without opening any remote folder.
 
     Only the user who registered the folder may do this. The authority is the
     row's ``registered_by_user_id`` and **not** a project grade: a contributed
@@ -106,6 +129,15 @@ def activate_contribution(
     )
     if contribution.status == "revoked":
         raise InvError(VAL_SCHEMA, "a revoked contribution cannot be reactivated")
+    if session.info.get("integrated"):
+        # The database freezes both spellings, the source device, mode and owner at registration.
+        node = _active_node(session, tenant_id, contribution.node_id)
+        try:
+            normalized = normalize_contribution_path(contribution.declared_path, node.os_type).normalized
+        except UnsafePath as exc:
+            raise InvError(VAL_PATH_UNSAFE, "invalid contribution path") from exc
+        if normalized != contribution.normalized_path:
+            raise InvError(VAL_PATH_UNSAFE, "registration binding differs")
     contribution.status = "active"
     session.flush()
     return contribution
@@ -114,15 +146,23 @@ def activate_contribution(
 def revoke_contribution(
     session, *, tenant_id: uuid.UUID, contribution_id: str, owner_user_id: str, now: dt.datetime
 ) -> StorageContribution:
-    """Withdraw a contribution. Only its owner may, as for activation.
-
-    The catalogue rows are kept. Deleting them would destroy the record of what
-    had been referenced, and the folder belongs to the user either way — the
-    platform stops using it, it does not clean it up.
-    """
-    contribution = _owned_for_update(
-        session, tenant_id=tenant_id, contribution_id=contribution_id, owner_user_id=owner_user_id
-    )
+    """A contributor or a current resource administrator may retire the record."""
+    if session.info.get("integrated"):
+        scope = (StorageContribution.tenant_id == tenant_id,
+                 StorageContribution.contribution_id == contribution_id)
+        registered_by = session.scalar(select(StorageContribution.registered_by_user_id).where(*scope))
+        if registered_by is None:
+            raise InvError(RES_CONTRIBUTION_NOT_FOUND, "storage contribution not found")
+        if registered_by != owner_user_id:
+            require_manager(session, tenant_id, owner_user_id)
+        contribution = session.scalar(select(StorageContribution).where(
+            *scope, StorageContribution.registered_by_user_id == registered_by).with_for_update())
+        if contribution is None:
+            raise InvError(RES_CONTRIBUTION_NOT_FOUND, "storage contribution not found")
+    else:
+        contribution = _owned_for_update(
+            session, tenant_id=tenant_id, contribution_id=contribution_id, owner_user_id=owner_user_id
+        )
     contribution.status = "revoked"
     contribution.revoked_at = now
     session.flush()
@@ -163,7 +203,8 @@ def catalogue_location(
     if byte_size < 0:
         raise InvError(VAL_SCHEMA, "byte_size must not be negative")
 
-    node = session.get(Node, contribution.node_id)
+    node = (_active_node(session, tenant_id, contribution.node_id) if session.info.get("integrated")
+            else session.get(Node, contribution.node_id))
     try:
         safe_relative = validate_relative_path(relative_path, node.os_type)
     except UnsafePath as exc:

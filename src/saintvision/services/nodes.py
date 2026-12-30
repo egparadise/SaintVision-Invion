@@ -343,6 +343,9 @@ def get_node(session, *, tenant_id: uuid.UUID, node_id: str) -> Node:
     node = session.get(Node, node_id)
     if node is None or node.tenant_id != tenant_id:
         raise InvError(RES_NODE_NOT_FOUND, "node not found")
+    if session.info.get("integrated"):
+        from .authenticated_nodes import projected, state
+        return projected(node, state(session, tenant_id, node.node_id))
     return node
 
 
@@ -359,6 +362,18 @@ def list_nodes(
     effective = clamp_limit(limit, default=default_limit, maximum=max_limit)
     after = validate_cursor(cursor)
     query = select(Node).where(Node.tenant_id == tenant_id)
+    if session.info.get("integrated"):
+        from .authenticated_nodes import projected, state
+        if after is not None:
+            query = query.where(Node.node_id > after)
+        rows = []
+        for row in session.scalars(query.order_by(Node.node_id).execution_options(yield_per=100)):
+            item = projected(row, state(session, tenant_id, row.node_id))
+            if status is None or item.status == status:
+                rows.append(item)
+                if len(rows) > effective:
+                    break
+        return build_page(rows, limit=effective, id_attr="node_id")
     if status is not None:
         query = query.where(Node.status == status)
     if after is not None:
@@ -368,6 +383,9 @@ def list_nodes(
 
 
 def list_capabilities(session, *, tenant_id: uuid.UUID, node_id: str) -> list[NodeCapability]:
+    if session.info.get("integrated"):
+        from .authenticated_nodes import state, observed_capabilities
+        return observed_capabilities(session, tenant_id, node_id, state(session, tenant_id, node_id))
     return list(
         session.scalars(
             select(NodeCapability)

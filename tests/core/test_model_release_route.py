@@ -874,27 +874,32 @@ def test_the_existing_error_handlers_are_left_in_place(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_fr1_the_production_factory_binds_the_kernel_base_url():
-    """The defect: ``Settings(database_url=...)`` alone leaves it None.
-
-    A route that answers 503 in every deployment has not closed the blocker,
-    however well the development helper is configured, so the binding is checked
-    where the deployed app is actually built.
-    """
-    assert Settings(database_url="configured").kernel_base_url is None
-
+@pytest.mark.parametrize(("override", "expected"), [
+    (None, "http://127.0.0.1:8723"),
+    ("https://kernel.example.invalid:9443", "https://kernel.example.invalid:9443"),
+])
+def test_fr1_the_production_factory_binds_the_kernel_base_url(monkeypatch, override, expected):
+    """Run the actual integrated factory with only its database connections isolated."""
+    from collections import namedtuple
     from pathlib import Path
+    from unittest.mock import MagicMock
+    from inv.business_surface import configured_business
 
-    factory = (
-        Path(__file__).resolve().parents[2]
-        / "services/control-plane/src/inv/business_surface.py"
-    )
-    source = factory.read_text(encoding="utf-8")
-    assert "kernel_base_url=kernel_base_url" in source
-    assert "INV_KERNEL_BASE_URL" in source
-    # Kernel and business are the same process and port here, so the fallback is
-    # the loopback self URL rather than a guessed host.
-    assert 'os.environ.get(\'PORT\', \'8080\')' in source or 'os.environ.get("PORT", "8080")' in source
+    database, engine = MagicMock(), MagicMock()
+    database._dsn = "postgresql://kernel@127.0.0.1/control"
+    monkeypatch.setenv("INV_BUSINESS_DSN", "postgresql+psycopg://business@127.0.0.1/control")
+    monkeypatch.setenv("PORT", "8723")
+    if override is None:
+        monkeypatch.delenv("INV_KERNEL_BASE_URL", raising=False)
+    else:
+        monkeypatch.setenv("INV_KERNEL_BASE_URL", override)
+    monkeypatch.setattr("sqlalchemy.create_engine", lambda *args, **kwargs: engine)
+    row = namedtuple("Role", "database restricted")("control", True)
+    engine.connect.return_value.__enter__.return_value.execute.return_value.one.return_value = row
+    conn = database.transaction.return_value.__enter__.return_value
+    conn.execute.return_value.fetchone.return_value = {"name": "control"}
+    application = configured_business(database, MagicMock())
+    assert application.state.settings.kernel_base_url == expected
 
     compose = (Path(__file__).resolve().parents[2] / "docker-compose.prod.yml").read_text(
         encoding="utf-8"

@@ -1280,7 +1280,12 @@ class Harness:
                     if idle:
                         container = self.containers["node2"]
                         before_restart = self.docker("inspect", "--format", "{{.Id}} {{.State.StartedAt}}", container).split()
-                self.run_stage(stage)
+                if continuity and not idle and stage.name == "five-rerenew":
+                    from fleet_cpu_events import capture
+                    with capture(self.docker, self.work / "cpu"):
+                        self.run_stage(stage)
+                else:
+                    self.run_stage(stage)
                 if continuity and stage.name == "five-rerenew":
                     if idle:
                         after = self.docker("inspect", "--format", "{{.Id}} {{.State.StartedAt}}", container).split()

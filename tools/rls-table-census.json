@@ -3,15 +3,15 @@
   "note": "The tenant/inv tables the pinned collector observed in the live catalogue of a migrated database, recorded so the AC-11 evaluator can bind a report to a reviewed population instead of to the population the report itself chose (#322 r2 F-R7). A migration that adds or removes a table in these schemas makes this file stale: regenerate it with tools/collect_rls_evidence.py --disposable and tools/write_rls_table_census.py, and repin RLS_CENSUS_BLOB in tools/aggregate_ac11_evidence.py in the same reviewed change. tests/test_rls_table_census_ratchet.py fails when a migration creates a table this file does not list, so the next one is caught in its own PR (card 234).",
   "measuredFrom": {
     "runId": "local",
-    "sourceHeadSha": "1e8fdf6285414519b0ac668b01ef5f65381dcd69",
-    "migrationHead": "0078_renewal_stop_proof"
+    "sourceHeadSha": "0b742158b4d63bb1fc4ceed4945ef0e357cb5faf",
+    "migrationHead": "0088_account_only"
   },
   "schemas": [
     "inv",
     "public"
   ],
-  "count": 167,
-  "sha256": "0179bc67d8956917eb89b249168d63fb511f40d8b067668b35bbd7701b992567",
+  "count": 175,
+  "sha256": "be90e2bbacd11cefc9186c91b7f8b4e821574d55bc609b98d5f59b139e44a84d",
   "tables": [
     "inv.account_provisioning_events",
     "inv.approval_audit",
@@ -26,6 +26,7 @@
     "inv.build_preparation_rate_windows",
     "inv.build_preparations",
     "inv.business_admin_grants",
+    "inv.business_node_links",
     "inv.business_projects",
     "inv.business_runs",
     "inv.business_subjects",
@@ -39,6 +40,7 @@
     "inv.control_epoch",
     "inv.credential_grants",
     "inv.credential_versions",
+    "inv.deployment_uses",
     "inv.evidence",
     "inv.execution_attempts",
     "inv.execution_deliveries",
@@ -89,6 +91,7 @@
     "inv.shard_recovery_requests",
     "inv.storage_budgets",
     "inv.storage_objects",
+    "inv.storage_part_intents",
     "inv.storage_parts",
     "inv.storage_sample_consumptions",
     "inv.storage_sample_requests",
@@ -99,6 +102,9 @@
     "inv.terminal_frame_intents",
     "inv.terminal_tickets",
     "inv.tool_claims",
+    "inv.user_upload_limits",
+    "inv.user_upload_parts",
+    "inv.user_uploads",
     "inv.workspace_checkouts",
     "inv.workspace_edits",
     "inv.workspace_restores",
@@ -121,6 +127,8 @@
     "public.data_replicas",
     "public.dataset_versions",
     "public.datasets",
+    "public.deployment_approvals",
+    "public.deployment_votes",
     "public.deployments",
     "public.discovery_credential_events",
     "public.discovery_credential_issue_budgets",

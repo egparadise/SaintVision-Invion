@@ -1,0 +1,281 @@
+"""Operator containment through the real portal: Chromium, configured server and PostgreSQL.
+
+Nothing is intercepted. Each person signs in through the synthetic OAuth server in a separate
+browser context. The kernel requires two approvers besides the requester, so three people act.
+The Node is a database record: no device is contacted.
+"""
+from contextlib import contextmanager
+import json
+import os
+import re
+import socket
+from types import SimpleNamespace
+
+import psycopg
+import pytest
+
+from inv.containment import ContainmentReconciler
+from inv.leases import Allocation
+from test_approval_browser import ROOT, browser_page
+from test_approvals import approval  # noqa: F401
+from test_configured_server import running_server
+from test_containment import change, operators
+from test_control_api import api  # noqa: F401
+from test_quarantine_clear import fresh_observation
+from test_server_container import business_login  # noqa: F401
+from test_studio_browser import studio_business, synthetic_idp  # noqa: F401
+
+pytestmark = [pytest.mark.postgres, pytest.mark.skipif(
+    os.getenv('INV_BROWSER_TEST') != '1', reason='Explicit browser acceptance lane required',
+)]
+
+SERVER_HAS_QUARANTINE = 'quarantine' in json.loads(
+    (ROOT / 'contracts/v1alpha1/core.schema.json').read_text(encoding='utf-8')
+)['$defs']['ContainmentProposalInput']['properties']['operation']['enum']
+
+
+def row(a, statement, *parameters):
+    with psycopg.connect(a.e.owner) as conn:
+        return conn.execute(statement, parameters).fetchone()
+
+
+def approval_status(a, approval_id):
+    return row(a, 'SELECT status FROM inv.containment_approvals WHERE tenant_id=%s AND approval_id=%s',
+               a.e.tenant, approval_id)[0]
+
+
+def node_status(a):
+    return row(a, 'SELECT status FROM inv.nodes WHERE tenant_id=%s AND node_id=%s', a.e.tenant, a.e.node)[0]
+
+
+@contextmanager
+def portal(a, tmp_path):
+    """Yield ``sign_in(actor)``; every call is a new browser context and a full login."""
+    from playwright.sync_api import expect
+    operators(a)
+    with psycopg.connect(a.e.owner) as conn:
+        # The requester may also approve, so a refusal of their own vote is about identity.
+        conn.execute('UPDATE inv.operator_grants SET can_contain=true,can_resume=true,can_approve=true'
+                     ' WHERE tenant_id=%s AND subject_id=%s', (a.e.tenant, a.people['requester'].subject_id))
+        conn.execute('UPDATE inv.operator_grants SET can_approve=true WHERE tenant_id=%s AND subject_id=%s',
+                     (a.e.tenant, a.people['bob'].subject_id))
+        # The portal lists only Nodes assigned to the project.
+        conn.execute('INSERT INTO inv.project_nodes(tenant_id,project_id,node_id) VALUES(%s,%s,%s)'
+                     ' ON CONFLICT DO NOTHING', (a.e.tenant, a.e.project, a.e.node))
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        port = sock.getsockname()[1]
+    origin = f'http://127.0.0.1:{port}'
+    who = {}
+    identity = SimpleNamespace(token=lambda _subject, claims=None: a.jwt.token(who['actor'], claims=claims))
+    with synthetic_idp(identity, origin) as (config, _), \
+         running_server(a.e, tmp_path, a.jwt, allowed_origins=[origin], business=True) as server, \
+         browser_page(server.base_url, port, entry='/studio', config=config) as first:
+        browser, errors = first.context.browser, []
+
+        def sign_in(actor):
+            who['actor'] = actor
+            page = browser.new_context(viewport={'width': 1600, 'height': 1200}).new_page()
+            page.on('pageerror', lambda error: errors.append(str(error)))
+            page.add_init_script('window.__SAINTVISION_CONFIG__ = ' + json.dumps(config))
+            page.goto(origin + '/studio')
+            with page.expect_response(lambda r: r.url.endswith('/v1/session')) as session:
+                page.get_by_role('button', name='조직 계정으로 로그인').click()
+            assert session.value.json()['subjectId'] == a.jwt.subject(actor)
+            page.get_by_role('button', name='보안·감사 (S08)', exact=True).click()
+            expect(page.get_by_test_id('containment-approval-panel')).to_be_visible()
+            return page
+
+        yield sign_in
+        assert not errors
+
+
+def ask(page, operation, node=None):
+    page.get_by_test_id('containment-operation').select_option(operation)
+    if node:
+        page.get_by_test_id('containment-node').select_option(node)
+    with page.expect_response(lambda r: r.url.endswith('/containment-approvals')) as response:
+        page.get_by_test_id('containment-propose').click()
+    assert response.value.status == 201, response.value.text()
+    return page.get_by_test_id('containment-approval-id').inner_text()
+
+
+def open_approval(page, approval_id):
+    page.get_by_test_id('containment-lookup-id').fill(approval_id)
+    page.get_by_test_id('containment-lookup').click()
+
+
+def vote(page, approval_id, decision='approve'):
+    open_approval(page, approval_id)
+    page.get_by_test_id('containment-challenge').click()
+    with page.expect_response(lambda r: r.url.endswith('/decision')) as response:
+        page.get_by_test_id(f'containment-{decision}').click()
+    assert response.value.status == 200, response.value.text()
+
+
+def execute(page, suffix, status):
+    button = page.get_by_test_id('containment-execute')
+    button.wait_for()  # The requester's page notices the second vote by itself.
+    with page.expect_response(lambda r: r.request.method == 'POST' and r.url.endswith(suffix)) as response:
+        button.click()
+    assert response.value.status == status, response.value.text()
+
+
+def progress(page, state):
+    from playwright.sync_api import expect
+    expect(page.get_by_test_id('containment-progress')).to_have_attribute('data-state', state, timeout=15_000)
+
+
+def test_people_request_approve_and_execute_every_control(studio_business, tmp_path):  # noqa: F811
+    from playwright.sync_api import expect
+    a = studio_business
+    with portal(a, tmp_path) as sign_in:
+        requester, alice, bob = (sign_in(name) for name in ('requester', 'alice', 'bob'))
+
+        # Drain with a reservation still held: accepted first, complete only after cleanup.
+        a.e.leases.reserve(a.e.tenant, a.e.project, a.run['runId'], [Allocation(a.e.resource, 1)], key='held')
+        drain = ask(requester, 'drain', a.e.node)
+        expect(requester.get_by_test_id('containment-own-request')).to_be_visible()
+
+        # The same person in a fresh login is refused by the server, in the server's words.
+        again = sign_in('requester')
+        open_approval(again, drain)
+        with again.expect_response(lambda r: r.url.endswith('/challenge')) as refused:
+            again.get_by_test_id('containment-challenge').click()
+        assert refused.value.status == 403
+        expect(again.get_by_test_id('containment-error')).to_have_text(
+            f"[AUTH-0063 (403)] {refused.value.json()['detail']}")
+        expect(again.get_by_test_id('containment-approve')).to_have_count(0)
+        again.close()
+
+        open_approval(alice, drain)
+        expect(alice.get_by_test_id('containment-target')).to_contain_text(a.e.node)
+        expect(alice.get_by_test_id('containment-current-work')).to_contain_text('자원 점유 1건')
+        expect(alice.get_by_test_id('containment-expiry')).to_contain_text('남음')
+        vote(alice, drain)
+        assert approval_status(a, drain) == 'pending'
+        expect(alice.get_by_test_id('containment-decided')).to_be_visible()
+        vote(bob, drain)
+        assert approval_status(a, drain) == 'approved' and node_status(a) == 'online'
+
+        execute(requester, '/drain', 202)
+        expect(requester.get_by_test_id('admin-drain-error-banner')).to_have_count(0)
+        progress(requester, 'accepted')
+        assert node_status(a) == 'draining' and approval_status(a, drain) == 'consumed'
+        assert ContainmentReconciler(a.e.db).once(a.e.tenant) == 'cancelled'
+        progress(requester, 'done')
+
+        # Resume is refused until the Node reports, then works with the same approval.
+        resume = ask(requester, 'resume', a.e.node)
+        vote(alice, resume)
+        vote(bob, resume)
+        execute(requester, '/resume', 409)
+        expect(requester.get_by_test_id('containment-error')).to_contain_text('[NODE-0062 (409)]')
+        assert approval_status(a, resume) == 'approved' and node_status(a) == 'draining'
+        fresh_observation(a)
+        execute(requester, '/resume', 200)
+        progress(requester, 'done')
+        assert node_status(a) == 'online'
+
+        # Emergency stop with an unfinished Run, then clear.
+        run = a.e.runs.create(a.e.tenant, a.e.project)
+        for state in ('validated', 'planned'):
+            run = a.e.runs.transition(a.e.tenant, run['runId'], state, expected_version=run['version'])
+        kill = ask(requester, 'kill')
+        vote(alice, kill)
+        vote(bob, kill)
+        execute(requester, '/kill-switch', 202)
+        progress(requester, 'accepted')
+        expect(requester.get_by_test_id('kill-switch-active-banner')).to_be_visible()
+        assert ContainmentReconciler(a.e.db).once(a.e.tenant) == 'cancelled'
+        progress(requester, 'done')
+        clear = ask(requester, 'clear')
+        vote(alice, clear)
+        vote(bob, clear)
+        execute(requester, '/kill-switch/clear', 200)
+        expect(requester.get_by_test_id('kill-switch-active-banner')).to_have_count(0)
+        assert row(a, 'SELECT kill_switch FROM inv.tenant_controls WHERE tenant_id=%s', a.e.tenant)[0] is False
+        (ROOT / '.work').mkdir(exist_ok=True)
+        requester.screenshot(path=str(ROOT / '.work/admin-containment-browser.png'), full_page=True)
+
+
+def test_rejected_or_outdated_approval_cannot_be_used(studio_business, tmp_path):  # noqa: F811
+    from playwright.sync_api import expect
+    a = studio_business
+    with portal(a, tmp_path) as sign_in:
+        requester, alice, bob = (sign_in(name) for name in ('requester', 'alice', 'bob'))
+        rejected = ask(requester, 'kill')
+        vote(alice, rejected, 'reject')
+        assert approval_status(a, rejected) == 'rejected'
+        expect(requester.get_by_test_id('containment-unusable')).to_contain_text('거절된 승인', timeout=15_000)
+        expect(requester.get_by_test_id('containment-execute')).to_have_count(0)
+
+        outdated = ask(requester, 'drain', a.e.node)
+        vote(alice, outdated)
+        vote(bob, outdated)
+        requester.get_by_test_id('containment-execute').wait_for()
+        posts = []
+        requester.on('request', lambda r: posts.append(r.url) if r.method == 'POST' else None)
+        # Another approved drain moves the control version first.
+        assert change(a, 'drain')['control']['version'] == 1
+        expect(requester.get_by_test_id('containment-unusable')).to_contain_text('대상 상태가 바뀌었습니다', timeout=15_000)
+        expect(requester.get_by_test_id('containment-execute')).to_have_count(0)
+        assert not posts and approval_status(a, outdated) == 'approved'
+
+
+def fill_quarantine(page, node, certificate, version):
+    page.get_by_role('button', name='노드 Drain 통제 (ADR-054)', exact=True).click()
+    page.get_by_test_id(f'request-quarantine-btn-{node}').click()
+    page.get_by_test_id('quarantine-certificate').fill(certificate)
+    page.get_by_test_id('quarantine-channel-version').fill(str(version))
+
+
+@pytest.mark.skipif(SERVER_HAS_QUARANTINE, reason='This server accepts operator quarantine')
+def test_server_without_quarantine_refuses_and_nothing_changes(studio_business, tmp_path):  # noqa: F811
+    from playwright.sync_api import expect
+    a = studio_business
+    with portal(a, tmp_path) as sign_in:
+        page = sign_in('requester')
+        fill_quarantine(page, a.e.node, 'a' * 64, 1)
+        page.get_by_test_id('containment-propose').click()
+        expect(page.get_by_test_id('containment-error')).to_have_text(re.compile(r'^\[VAL-\d{4} \(422\)\] .+'))
+        assert node_status(a) == 'online'
+        assert row(a, 'SELECT count(*) FROM inv.containment_approvals WHERE tenant_id=%s', a.e.tenant)[0] == 0
+
+
+@pytest.mark.skipif(not SERVER_HAS_QUARANTINE, reason='This server has no operator quarantine route')
+def test_people_quarantine_a_node_and_release_it(studio_business, tmp_path):  # noqa: F811
+    from playwright.sync_api import expect
+    from inv.node_channels import node_uri, provision_channel
+    from inv.tooling import NodePrincipal
+    from pki_support import authority, issue
+    a = studio_business
+    node = NodePrincipal(a.e.tenant, a.e.node)
+    certificate = issue(authority(), node_uri(node, a.e.epoch), server=True)
+    with psycopg.connect(a.e.owner) as conn:
+        provision_channel(conn, node, epoch=a.e.epoch, endpoint='https://127.0.0.1:8443',
+                          certificate_der=certificate.der, expected_version=0)
+    with portal(a, tmp_path) as sign_in:
+        requester, alice, bob = (sign_in(name) for name in ('requester', 'alice', 'bob'))
+        # Evidence that differs from the server's channel record is refused.
+        fill_quarantine(requester, a.e.node, 'a' * 64, 1)
+        requester.get_by_test_id('containment-propose').click()
+        expect(requester.get_by_test_id('containment-error')).to_contain_text('[AUTH-0063 (409)]')
+        requester.get_by_test_id('quarantine-certificate').fill(certificate.fingerprint)
+        quarantine = ask(requester, 'quarantine', a.e.node)
+        open_approval(alice, quarantine)
+        expect(alice.get_by_test_id('containment-review')).to_contain_text(certificate.fingerprint)
+        vote(alice, quarantine)
+        vote(bob, quarantine)
+        execute(requester, '/quarantine', 202)
+        expect(requester.get_by_test_id('quarantine-receipt')).to_be_visible()
+        progress(requester, 'done')
+        assert node_status(a) == 'quarantined'
+
+        resume = ask(requester, 'resume', a.e.node)
+        vote(alice, resume)
+        vote(bob, resume)
+        requester.get_by_test_id('containment-execute').wait_for()
+        fresh_observation(a)
+        execute(requester, '/resume', 200)
+        assert node_status(a) == 'online'

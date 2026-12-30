@@ -28,6 +28,18 @@ ADMIN = os.environ.get("INV_TEST_ADMIN_DSN")
 pytestmark = [pytest.mark.postgres,
               pytest.mark.skipif(not ADMIN, reason="requires disposable INV_TEST_ADMIN_DSN")]
 BEFORE, HEAD = "0078_renewal_stop_proof", "0079_fixed_function_search_path"
+# Functions that later revisions add; they are created with the fixed path.
+LATER = {
+    "inv.guard_part_progress()",
+    "inv.guard_user_file()",
+    "inv.record_business_start(text, text, text, text, jsonb, text)",
+    "public.business_node_state(uuid, text, text, boolean)",
+    "public.consume_deployment_approval()",
+    "public.create_linked_project(uuid, text, text, text, text)",
+    "public.guard_deployment_state()",
+    "public.hold_contribution_identity()",
+    "public.link_observed_node(uuid, text)",
+}
 FIXED = "search_path=pg_catalog, pg_temp"
 PROBLEM = "search_path_not_fixed"
 
@@ -68,6 +80,10 @@ def not_fixed(functions):
             if (definer or path is not None) and path != FIXED}
 
 
+def until_here(functions):
+    return {name: found for name, found in functions.items() if name not in LATER}
+
+
 def without_path(functions):
     return {name: (definer, re.sub(r"\n SET search_path TO [^\n]*", "", text), owner, acl)
             for name, (definer, _path, text, owner, acl) in functions.items()}
@@ -101,7 +117,8 @@ def test_an_existing_database_is_fixed_and_nothing_else_changes(upgraded):
     assert not_fixed(before) and reported == not_fixed(before)
     assert not_fixed(after) == set()
     assert any(definer for definer, *_rest in after.values())
-    assert without_path(after) == without_path(before)
+    assert set(after) - set(before) == LATER
+    assert without_path(until_here(after)) == without_path(before)
     assert problems(dsn) == {}
     assert public_temporary(dsn) is False
 
@@ -117,7 +134,7 @@ def test_downgrade_keeps_the_fixed_path_and_the_upgrade_repeats():
     with disposable("head") as dsn:
         head = catalogue(dsn)
         migrate(dsn, "downgrade", BEFORE)
-        assert catalogue(dsn) == head
+        assert catalogue(dsn) == until_here(head)
         assert public_temporary(dsn) is False
         upgrade(dsn)
         assert catalogue(dsn) == head and problems(dsn) == {}

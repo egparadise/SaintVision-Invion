@@ -15,11 +15,15 @@ from cryptography.hazmat.primitives import serialization
 
 def checked_json(program, *args):
     argv = [sys.executable, str(program), *map(str, args)]
-    if Path(program).name == "worker_leaf_rotation.py" and args and args[0] == "finalize":
+    if Path(program).name == "worker_leaf_rotation.py" and args and args[0] in ("finalize", "observe-floor"):
         argv.insert(1, str(Path(__file__).with_name("renewal_worker_diagnostics.py")))
     result = subprocess.run(argv, check=False,
                             capture_output=True, stdin=subprocess.DEVNULL, timeout=180)
     if result.returncode:
+        from transition_failure_location import public_refusal
+        for line in result.stderr.decode("ascii", errors="replace").splitlines():
+            if public_refusal(line):
+                print(line, file=sys.stderr)
         if program.name == "node_created_start.py":
             from transition_failure_location import CHILD_ERRORS
             sources = {p.name for p in (Path(__file__).resolve().parents[1] / "tools").glob("*.py")}

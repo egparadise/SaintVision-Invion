@@ -26,21 +26,9 @@ design says "1 tx" for the write and that is what the second span is; the split
 exists because the caller controls how slowly the body arrives, and holding a
 transaction open across that hands them a way to pin one.
 
-**What this route deliberately does not accept.** ``register_model_version``
-also takes ``produced_by_run_id`` and ``lineage``, and neither is in the request
-model:
-
-* ``produced_by_run_id`` has no foreign key, so an unbound value would attach
-  this version to a run in another project -- a false provenance claim. Binding
-  it needs ``project_scope.run_in_project`` (PR 1 of 8, #184), which this branch
-  does not contain because the base is fixed at #175.
-* ``lineage`` edges are written by ``record_lineage``, which does not check that
-  the subject row exists. Exposing it here would let a caller write edges that
-  point at nothing, and ``trace_model`` would then report a version as traceable
-  by kinds whose subjects are absent.
-
-Both are follow-ups with an owner decision attached, not omissions. Tests pin
-the refusal so re-adding either field has to be deliberate.
+**Git evidence.** An optional gitOperationId names a completed project push.
+Only the kernel resolves it. Direct commit IDs remain forbidden. Other edges
+and the producing run must resolve to the project in the URL.
 
 **The stored address is derived, not accepted** (Codex #191 F2). The row's URI is
 ``inv://models/<model name>@<version>``, built here from the parent model's name
@@ -69,6 +57,7 @@ import re
 import uuid
 from typing import Any, Mapping
 
+from contextlib import ExitStack
 from fastapi import APIRouter, Depends, Header, Request
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -86,7 +75,7 @@ from ...errors import (
 from ...identity.principal import Principal
 from ...services import projects as project_service
 from ...services.audit import record_event
-from ...services.lineage import LineageEdge, register_model_version, subject_project
+from ...services.lineage import LineageEdge, register_commit, register_model_version, subject_project
 from .project_scope import run_in_project
 from ...storage.pathsafe import build_uri
 from .. import schemas
@@ -354,9 +343,12 @@ async def register_version(
         "request": proposal.model_dump(by_alias=True, mode="json"),
     }
 
+    if proposal.git_operation_id is None:
+        ledger_payload["request"].pop("gitOperationId", None)
+
     # (2) One atomic transaction: serialise, re-check, bind, register, record.
     with factory() as session:
-        with session.begin():
+        with ExitStack() as grants, session.begin():
             with tenant_scope(session, principal.tenant_id), bounded_lock_wait(
                 session, timeout_ms=settings.business_lock_timeout_ms
             ):
@@ -421,6 +413,25 @@ async def register_version(
                     project_id=project_id,
                     asserted=proposal.lineage,
                 )
+                source_detail = {}
+                if proposal.git_operation_id is not None:
+                    source = getattr(request.app.state, "model_git_source", None)
+                    if source is None:
+                        raise CanonicalProblem(RES_NOT_FOUND, 404, NO_SUCH_SUBJECT)
+                    try:
+                        repository, branch, sha = grants.enter_context(source(
+                            principal.tenant_id, principal.external_subject, project_id,
+                            proposal.git_operation_id,
+                        ))
+                    except PermissionError:
+                        raise CanonicalProblem(RES_NOT_FOUND, 404, NO_SUCH_SUBJECT) from None
+                    commit = register_commit(session, tenant_id=principal.tenant_id,
+                                             repository=repository, ref=branch, commit_sha=sha, now=now)
+                    if commit.dirty:
+                        raise CanonicalProblem(GRAPH_PRECONDITION, 409, "Clean Git commit required.")
+                    edges.append(LineageEdge(kind="code_commit", subject_id=commit.commit_id))
+                    source_detail = {"gitOperationId": str(proposal.git_operation_id),
+                                     "commitId": commit.commit_id}
                 try:
                     row = register_model_version(
                         session,
@@ -461,6 +472,7 @@ async def register_version(
                         "modelId": model_id,
                         "version": row.version,
                         "contentSha256": row.content_sha256,
+                        **source_detail,
                     },
                     source_ip=request.client.host if request.client else None,
                     user_agent=request.headers.get("user-agent"),

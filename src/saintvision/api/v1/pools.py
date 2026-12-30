@@ -349,6 +349,10 @@ def announce(
                     timeout_ms=request.app.state.settings.business_lock_timeout_ms,
                 ),
             ):
+                if getattr(request.app.state, "integrated", False):
+                    settings_service.require_global_administrator(
+                        session, tenant_id=tenant_id, user_id=principal.user_id, permission="resources.manage"
+                    )
                 row = discovery_service.record_announcement(
                     session,
                     tenant_id=tenant_id,
@@ -383,6 +387,10 @@ def list_candidates(
     ``verified: false``, so a screen cannot present an announcement as a
     measurement.
     """
+    if session.info.get("integrated"):
+        settings_service.require_global_administrator(
+            session, tenant_id=principal.tenant_id, user_id=principal.user_id, permission="resources.manage"
+        )
     items = discovery_service.list_candidates(
         session, tenant_id=principal.tenant_id, now=now, include_stale=include_stale
     )
@@ -452,6 +460,10 @@ def decline(
     now: dt.datetime = Depends(get_now),
     reason: str | None = Query(default=None),
 ) -> dict:
+    if session.info.get("integrated"):
+        settings_service.require_global_administrator(
+            session, tenant_id=principal.tenant_id, user_id=principal.user_id, permission="resources.manage"
+        )
     row = discovery_service.decline_candidate(
         session,
         tenant_id=principal.tenant_id,
@@ -462,13 +474,31 @@ def decline(
     return {"announcementId": row.announcement_id, "state": row.state}
 
 
+def _visible_pools(session, principal):
+    from ...db.models import Project, ProjectMember
+    return (select(ResourcePool.pool_id)
+            .join(Project, (Project.tenant_id == ResourcePool.tenant_id)
+                  & (Project.project_id == ResourcePool.project_id))
+            .join(ProjectMember, (ProjectMember.tenant_id == Project.tenant_id)
+                  & (ProjectMember.project_id == Project.project_id))
+            .where(ResourcePool.tenant_id == principal.tenant_id,
+                   ProjectMember.user_id == principal.user_id, Project.status == "active"))
+
+
+def _require_visible_pool(session, principal, pool_id):
+    if session.info.get("integrated") and session.scalar(
+            _visible_pools(session, principal).where(ResourcePool.pool_id == pool_id)) is None:
+        raise InvError(AUTH_PROJECT_SCOPE, "pool is not accessible to this principal", status=403)
+
+
 @router.get("/pools", response_model=schemas.PoolListResponse)
 def list_pools(
     principal: Principal = Depends(get_principal),
     session: Session = Depends(get_session),
 ) -> dict:
     """List tenant pools; capacity remains a separate time-sensitive read."""
-    return pool_service.list_pools(session, tenant_id=principal.tenant_id)
+    visible = _visible_pools(session, principal) if session.info.get("integrated") else None
+    return pool_service.list_pools(session, tenant_id=principal.tenant_id, visible=visible)
 
 
 @router.post("/pools", status_code=201, response_model=schemas.PoolCreatedResponse)
@@ -482,12 +512,12 @@ def create_pool(
     # Read now, not from the credential: a project created a moment ago
     # belongs to its creator, and a membership revoked a moment ago is
     # gone. A set fixed at sign-in expresses neither.
-    project_service.require_project_access(
-        session,
-        tenant_id=principal.tenant_id,
-        project_id=payload.project_id,
-        user_id=principal.user_id,
+    settings_service.lock_project(session, principal.tenant_id, payload.project_id)
+    permission = project_service.require_project_access(
+        session, tenant_id=principal.tenant_id, project_id=payload.project_id, user_id=principal.user_id,
     )
+    if not permission["canRequest"]:
+        raise InvError(AUTH_PROJECT_SCOPE, "project cannot request resources")
     try:
         pool = pool_service.create_pool(
             session,
@@ -587,6 +617,7 @@ def pool_capacity(
     showed only the sum would be telling someone a 160 GB pool runs a 64 GB
     job; it does not, unless the job shards.
     """
+    _require_visible_pool(session, principal, pool_id)
     return pool_service.pool_capacity(
         session, tenant_id=principal.tenant_id, pool_id=pool_id, now=now
     )
@@ -606,6 +637,7 @@ def placement_preview(
     gpu_devices: int = Query(default=0, ge=0, alias="gpuDevices"),
 ) -> dict:
     """Which nodes could hold one shard, idlest first, without placing anything."""
+    _require_visible_pool(session, principal, pool_id)
     ranked = pool_service.rank_idle_first(
         session,
         tenant_id=principal.tenant_id,

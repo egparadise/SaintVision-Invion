@@ -20,7 +20,9 @@ API_SOURCE = "96afd799d49717fd40e4ddabd538d82accbe1958"
 # inv.tenant_controls; the queries name their columns.
 # 0076 adds three renewal tables without changing the preflight projections.
 # 0077 to 0079 retain the columns read by preflight: operator quarantine, stop proof, fixed function paths.
-SCHEMA = "0079_fixed_function_search_path"
+# 0080 adds one insert-only role with its own policies; the reading login must not hold it.
+# 0081 adds one table no query reads; 0083 and 0084 add three each; 0082, 0087 and 0088 change no column these queries read.
+SCHEMA = "0088_account_only"
 
 
 class Hold(ValueError):

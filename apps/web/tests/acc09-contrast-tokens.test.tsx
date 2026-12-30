@@ -2267,19 +2267,19 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
       expect(getContrast(lightTokens[anBorder], lightTokens[anBg]), 'Notice light border contrast >= 3.0:1').toBeGreaterThanOrEqual(3.0);
       expect(getContrast(darkTokens[anBorder], darkTokens[anBg]), 'Notice dark border contrast >= 3.0:1').toBeGreaterThanOrEqual(3.0);
 
-      // 5. Kill switch mock notice
-      const mockNotice = container.querySelector('[data-testid="kill-switch-mock-notice"]') as HTMLElement;
-      expect(mockNotice, 'Mock notice must render').not.toBeNull();
-      expect(mockNotice.style.backgroundColor, 'Mock notice bg must bind to var(--color-bg-subtle)').toBe('var(--color-bg-subtle)');
-      expect(mockNotice.style.color, 'Mock notice text must bind to var(--color-status-degraded)').toBe('var(--color-status-degraded)');
-      expect(mockNotice.style.borderColor, 'Mock notice border must bind to var(--color-status-degraded)').toBe('var(--color-status-degraded)');
+      // 5. Kill switch scope notice
+      const mockNotice = container.querySelector('[data-testid="kill-switch-scope-notice"]') as HTMLElement;
+      expect(mockNotice, 'Scope notice must render').not.toBeNull();
+      expect(mockNotice.style.backgroundColor, 'Scope notice bg must bind to var(--color-bg-subtle)').toBe('var(--color-bg-subtle)');
+      expect(mockNotice.style.color, 'Scope notice text must bind to var(--color-status-degraded)').toBe('var(--color-status-degraded)');
+      expect(mockNotice.style.borderColor, 'Scope notice border must bind to var(--color-status-degraded)').toBe('var(--color-status-degraded)');
       const mnBg = helperExtractVar(mockNotice.style.backgroundColor);
       const mnFg = helperExtractVar(mockNotice.style.color);
       const mnBorder = helperExtractVar(mockNotice.style.borderColor);
-      expect(getContrast(lightTokens[mnFg], lightTokens[mnBg]), 'Mock notice light text contrast >= 4.5:1').toBeGreaterThanOrEqual(4.5);
-      expect(getContrast(darkTokens[mnFg], darkTokens[mnBg]), 'Mock notice dark text contrast >= 4.5:1').toBeGreaterThanOrEqual(4.5);
-      expect(getContrast(lightTokens[mnBorder], lightTokens[mnBg]), 'Mock notice light border contrast >= 3.0:1').toBeGreaterThanOrEqual(3.0);
-      expect(getContrast(darkTokens[mnBorder], darkTokens[mnBg]), 'Mock notice dark border contrast >= 3.0:1').toBeGreaterThanOrEqual(3.0);
+      expect(getContrast(lightTokens[mnFg], lightTokens[mnBg]), 'Scope notice light text contrast >= 4.5:1').toBeGreaterThanOrEqual(4.5);
+      expect(getContrast(darkTokens[mnFg], darkTokens[mnBg]), 'Scope notice dark text contrast >= 4.5:1').toBeGreaterThanOrEqual(4.5);
+      expect(getContrast(lightTokens[mnBorder], lightTokens[mnBg]), 'Scope notice light border contrast >= 3.0:1').toBeGreaterThanOrEqual(3.0);
+      expect(getContrast(darkTokens[mnBorder], darkTokens[mnBg]), 'Scope notice dark border contrast >= 3.0:1').toBeGreaterThanOrEqual(3.0);
 
       // 6. Kill switch params summary
       const paramsSummary = container.querySelector('[data-testid="kill-switch-params-summary"]') as HTMLElement;
@@ -2291,15 +2291,15 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
       expect(getContrast(lightTokens[psBorder], lightTokens[psBg]), 'Params summary light border contrast >= 3.0:1').toBeGreaterThanOrEqual(3.0);
       expect(getContrast(darkTokens[psBorder], darkTokens[psBg]), 'Params summary dark border contrast >= 3.0:1').toBeGreaterThanOrEqual(3.0);
 
-      // 6b. Admin Audit Sub-tab Container (T1 ancestor container background & border binding)
-      const auditContainer = container.querySelector('[data-testid="admin-audit-subtab-container"]') as HTMLElement;
-      expect(auditContainer, 'Audit container must render in default audit sub-tab').not.toBeNull();
-      expect(auditContainer.style.backgroundColor, 'Audit container bg must bind to var(--color-bg-surface)').toBe('var(--color-bg-surface)');
-      expect(auditContainer.style.borderColor, 'Audit container border must bind to var(--color-border-subtle)').toBe('var(--color-border-subtle)');
-      const acBg = helperExtractVar(auditContainer.style.backgroundColor);
-      const acBorder = helperExtractVar(auditContainer.style.borderColor);
-      expect(getContrast(lightTokens[acBorder], lightTokens[acBg]), 'Audit container light border contrast >= 3.0:1').toBeGreaterThanOrEqual(3.0);
-      expect(getContrast(darkTokens[acBorder], darkTokens[acBg]), 'Audit container dark border contrast >= 3.0:1').toBeGreaterThanOrEqual(3.0);
+      // 6b. Default approval sub-tab container (T1 ancestor container background & border binding)
+      const approvalContainer = container.querySelector('[data-testid="containment-request-form"]') as HTMLElement;
+      expect(approvalContainer, 'Approval request form must render in the default sub-tab').not.toBeNull();
+      expect(approvalContainer.style.backgroundColor, 'Approval request form bg must bind to var(--color-bg-surface)').toBe('var(--color-bg-surface)');
+      expect(approvalContainer.style.borderColor, 'Approval request form border must bind to var(--color-border-subtle)').toBe('var(--color-border-subtle)');
+      const acBg = helperExtractVar(approvalContainer.style.backgroundColor);
+      const acBorder = helperExtractVar(approvalContainer.style.borderColor);
+      expect(getContrast(lightTokens[acBorder], lightTokens[acBg]), 'Approval request form light border contrast >= 3.0:1').toBeGreaterThanOrEqual(3.0);
+      expect(getContrast(darkTokens[acBorder], darkTokens[acBg]), 'Approval request form dark border contrast >= 3.0:1').toBeGreaterThanOrEqual(3.0);
 
       // 7. Unauthenticated Admin Notice (render with currentUser=null)
       await act(async () => {
@@ -2528,13 +2528,13 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
     traverseJsx(sf, []);
 
     // Exact ratchet assertions covering 100% of AdminSecurityConsole style declarations
-    expect(totalStyleAttrs, 'Total style attributes in AdminSecurityConsole must be exactly 142').toBe(142);
-    expect(checkedObjects, 'Style objects with explicit background and foreground must be exactly 21').toBe(21);
-    expect(checkedPairs, 'Evaluated foreground-background pairs across conditional branches must be exactly 98').toBe(98);
-    expect(unboundColorObjects, 'Elements with foreground color inheriting container background must be exactly 71').toBe(71);
-    expect(checkedObjects + unboundColorObjects, 'Total covered color style objects must be exactly 92').toBe(92);
-    expect(checkedBorderObjects, 'Style objects with explicit border token declarations must be exactly 42').toBe(42);
-    expect(checkedBorderPairs, 'Evaluated border-background pairs across conditional and container branches must be exactly 48').toBe(48);
+    expect(totalStyleAttrs, 'Total style attributes in AdminSecurityConsole must be exactly 53').toBe(53);
+    expect(checkedObjects, 'Style objects with explicit background and foreground must be exactly 13').toBe(13);
+    expect(checkedPairs, 'Evaluated foreground-background pairs across conditional branches must be exactly 37').toBe(37);
+    expect(unboundColorObjects, 'Elements with foreground color inheriting container background must be exactly 22').toBe(22);
+    expect(checkedObjects + unboundColorObjects, 'Total covered color style objects must be exactly 35').toBe(35);
+    expect(checkedBorderObjects, 'Style objects with explicit border token declarations must be exactly 19').toBe(19);
+    expect(checkedBorderPairs, 'Evaluated border-background pairs across conditional and container branches must be exactly 22').toBe(22);
     expect(violations, `Expected 0 style-pair contrast/collision violations in AdminSecurityConsole, got:\n${violations.join('\n')}`).toEqual([]);
   });
 
@@ -11428,8 +11428,8 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
     }
 
     // Exact count verification for var(--color-border-subtle)
-    expect(borderSubtleCount, 'var(--color-border-subtle) exact occurrence count in apps/web/src must be 487').toBe(487);
-    expect(borderSubtleFiles.size, 'var(--color-border-subtle) file count in apps/web/src must be 36').toBe(36);
+    expect(borderSubtleCount, 'var(--color-border-subtle) exact occurrence count in apps/web/src must be 473').toBe(473);
+    expect(borderSubtleFiles.size, 'var(--color-border-subtle) file count in apps/web/src must be 38').toBe(38);
 
     // Fail-closed check 3: Total files with color literals must not exceed baseline file count
     const baselineFileCount = Object.keys(COLOR_LITERAL_MULTISET_BASELINE).length;

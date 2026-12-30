@@ -20,6 +20,7 @@ from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from sqlalchemy.engine import URL
 
+from check_migration_roles import require_ready
 from lan_pilot import load, runtime, private_directory
 from migration_graph import chain
 from plan_lan_migration import gap_plan
@@ -207,7 +208,10 @@ def rehearse(state_path, retain_directory=None):
         info = conninfo_to_dict(target)
         url = URL.create("postgresql+psycopg", username=info.get("user"), password=info.get("password"),
                          host=info.get("host"), port=int(info.get("port", 5432)), database=name)
-        env = {**os.environ, "INV_MIGRATION_DSN": url.render_as_string(hide_password=False)}
+        env = {**os.environ, "INV_MIGRATION_DSN": url.render_as_string(hide_password=False),
+               "INV_MIGRATION_CHECK_ROLES": "1"}
+        # The rehearsal shares the server, and so its roles, with the source.
+        require_ready(target)
         first_upgrade = None
         for _ in range(2):
             applied = subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"],

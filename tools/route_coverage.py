@@ -29,13 +29,22 @@ import json
 import re
 from pathlib import Path
 
+# Deliberate exclusions are reported even when the web client stops calling them.
+# A remaining browser call to any of them is still an error.
+EXCLUDED = {
+    ("POST", "/v1/nodes"): "Device enrollment requires certificate provisioning.",
+    ("POST", "/v1/nodes/{}/heartbeats"): "Only authenticated observer challenges prove liveness.",
+    ("POST", "/v1/nodes/liveness-sweeps"): "Only the observer may evaluate missed heartbeats.",
+    ("POST", "/v1/discovery/candidates/{}/admission"): "Discovery cannot issue device credentials.",
+}
+
 LIMITATION = (
     "Static path shapes only; dynamic prefixes may be omitted. HTTP methods, "
     "payloads, authentication, live availability and operating acceptance are not verified."
 )
 
 
-def registered_routes(api) -> set[str]:
+def registered_operations(api) -> set[tuple[str, str]]:
     """Inspect the constructed application, not every Python file in its tree.
 
     BusinessDispatch deliberately exposes only a subset of the business app.
@@ -45,7 +54,11 @@ def registered_routes(api) -> set[str]:
     from inv.business_surface import BusinessDispatch
     from starlette.routing import WebSocketRoute
 
-    http = {normalise(path) for path in api.openapi()['paths']}
+    def operations(app):
+        return {(method.upper(), normalise(path)) for path, item in app.openapi()["paths"].items()
+                for method in item if method.upper() in {"GET","HEAD","POST","PATCH","PUT","DELETE","OPTIONS"}}
+
+    http = operations(api)
     websocket = set()
     for route in api.routes:
         # Older FastAPI flattens includes; newer versions expose effective
@@ -57,16 +70,30 @@ def registered_routes(api) -> set[str]:
     for middleware in api.user_middleware:
         if middleware.cls is BusinessDispatch:
             business = middleware.kwargs['business']
-            selected = {normalise(route.path) for route in
-                        BusinessDispatch(None, business).routes}
-            available = {normalise(path) for path in business.openapi()['paths']}
+            selected = {(method, normalise(route.path)) for route in
+                        BusinessDispatch(None, business).routes for method in route.methods}
+            available = operations(business)
             http = (http - selected) | (selected & available)
-    return {path for path in http | websocket if path.startswith('/v1/')}
+    return {(method,path) for method,path in http | {("WS", p) for p in websocket} if path.startswith("/v1/")}
 
 
-def configured_routes() -> set[str]:
-    from inv.app import create_configured_app
-    return registered_routes(create_configured_app())
+def registered_routes(api) -> set[str]:
+    return {path for _,path in registered_operations(api)}
+
+
+def configured_routes() -> set[tuple[str, str]]:
+    from saintvision.server import create_app
+    return registered_operations(create_app())
+
+
+def browser_operations(root):
+    """Resolve client calls with the web project's pinned TypeScript parser."""
+    import subprocess
+    run = subprocess.run(["node", str(Path(__file__).with_name("browser_routes.cjs")), str(root.resolve())],
+                         capture_output=True, text=True, timeout=60, check=True)
+    result = json.loads(run.stdout)
+    return {(m,normalise(path)) for m,path in result["calls"]}, result["unresolved"]
+
 
 #: Route decorators. ``@api.get`` is here because the kernel builds its
 #: application inside a factory and names it ``api``; missing that form is what
@@ -225,21 +252,46 @@ def scan_client(root: Path) -> set[str]:
     return paths
 
 
+def write_report(path: Path):
+    """Only count observed 2xx writes in tests with passing setup, call and teardown."""
+    from xml.etree import ElementTree as xml
+    routes, passed = set(), {}
+    for case in xml.parse(path).iter("testcase"):
+        if any(case.find(status) is not None for status in ("failure", "error", "skipped")):
+            continue
+        for prop in case.findall("./properties/property"):
+            if prop.get("name") == "integrated.inventory":
+                routes.update(json.loads(prop.attrib["value"]))
+            if prop.get("name") == "integrated.write":
+                status, operation = json.loads(prop.attrib["value"])
+                if 200 <= status < 300:
+                    passed.setdefault(operation, set()).add(case.attrib["name"])
+    return {"inventory":sorted(routes), "unproved":sorted(routes - passed.keys()),
+            "passed":{op:sorted(cases) for op,cases in passed.items() if op in routes}}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--served", action="append", type=Path)
     mode.add_argument("--configured-surface", action="store_true",
                       help="Use the validated INV_API_CONFIG factory; never scan demo source")
-    parser.add_argument("--client", required=True, type=Path)
+    mode.add_argument("--write-junit", type=Path, help="Require a successful integrated test for every write")
+    parser.add_argument("--client", type=Path)
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
 
-    if not args.client.is_dir() or any(not root.is_dir() for root in args.served or []):
+    if args.write_junit:
+        report = write_report(args.write_junit)
+        print(json.dumps(report, indent=2))
+        return 2 if not report["inventory"] else int(bool(report["unproved"]))
+    if not args.client or not args.client.is_dir() or any(not root.is_dir() for root in args.served or []):
         parser.error('Client and source inputs must be existing directories')
     if args.configured_surface:
         try:
-            per_tree = {'configured-factory': configured_routes()}
+            configured = configured_routes()
+            requests, unresolved = browser_operations(args.client)
+            per_tree = {"configured-factory": {path for _,path in configured}}
         except Exception:
             # Configuration/database failures can contain private file names or
             # credentials. Never print them or fall back to source-tree scans.
@@ -248,7 +300,12 @@ def main() -> int:
         per_tree = {str(root): scan_served(root) for root in args.served}
     served = set().union(*per_tree.values()) if per_tree else set()
     wanted = scan_client(args.client)
-    missing = sorted(wanted - served)
+    if args.configured_surface:
+        wanted = {path for _, path in requests}
+        missing = sorted(f"{verb} {path}" for verb, path in requests - configured) + unresolved
+        missing += sorted(f"unexpectedly exposed: {m} {p}" for m,p in configured.intersection(EXCLUDED))
+    else:
+        missing = sorted(wanted - served)
     exit_code = 2 if not wanted else (1 if missing else 0)
 
     if args.json:
@@ -256,11 +313,15 @@ def main() -> int:
             {
                 "servedByTree": {k: sorted(v) for k, v in per_tree.items()},
                 "clientPaths": sorted(wanted),
+                "clientOperations": sorted(requests) if args.configured_surface else None,
+                "servedOperations": sorted(configured) if args.configured_surface else None,
                 "assessment": "inconclusive-no-client-paths" if not wanted else "compared",
                 "unserved": missing,
+                "excluded": {f"{m} {p}": why for (m,p),why in EXCLUDED.items()} if args.configured_surface else {},
                 "measurement": "configured-factory" if args.configured_surface else "source-declarations",
                 "operationalAcceptanceAssessed": False,
-                "limitations": LIMITATION,
+                "limitations": ("Static client call analysis against the configured server. Payloads and authorization "
+                                "require separate tests.") if args.configured_surface else LIMITATION,
             },
             indent=2,
         ))

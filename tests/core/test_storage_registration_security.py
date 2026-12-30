@@ -27,6 +27,8 @@ PAYLOAD = schemas.ContributionRequest(
 
 
 class _Session:
+    info = {}
+
     def begin_nested(self):
         return nullcontext()
 

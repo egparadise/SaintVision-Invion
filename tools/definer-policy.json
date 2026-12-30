@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "revision": "0079_fixed_function_search_path",
+  "revision": "0088_account_only",
   "referenceSource": "1e8baf045c5a554209aaef601ae4883b64da50a7",
   "scope": "Exact catalogue definitions and execute grants; runtime authorization tests remain required",
   "functions": {
@@ -10,6 +10,13 @@
         "inv_kernel"
       ],
       "kind": "operator-quarantine-clock"
+    },
+    "inv.record_business_start(text, text, text, text, jsonb, text)": {
+      "definitionSHA256": "d3d0b07927c14a9e7359666d44aee2caa6792fffd2dcc445caea9feecb01f285",
+      "executeRoles": [
+        "inv_kernel"
+      ],
+      "kind": "business-start-record"
     },
     "public.apply_capability_offer(uuid, character, character, bigint)": {
       "definitionSHA256": "bf6bcb0c43971bf1b6cbe050dc3b3d5561e181c9df0c97370e482687c747a67b",
@@ -115,6 +122,33 @@
       "executeRoles": [
         "inv_app"
       ],
+      "kind": "tenant-bound"
+    },
+    "public.create_linked_project(uuid, text, text, text, text)": {
+      "definitionSHA256": "b6b71a8ece628d9ab9a7e32129bccf327a6872156f54dc1ae5c787723f65491e",
+      "executeRoles": [
+        "inv_app"
+      ],
+      "kind": "tenant-bound"
+    },
+    "public.business_node_state(uuid, text, text, boolean)": {
+      "definitionSHA256": "a86c565b49352a87e25b4d67c1c9da2ceb88c12bd99da49632cae9c5313cbd59",
+      "executeRoles": [
+        "inv_app",
+        "inv_kernel"
+      ],
+      "kind": "tenant-bound"
+    },
+    "public.link_observed_node(uuid, text)": {
+      "definitionSHA256": "8b4f69c42a29406e62a1d3f92a5f4a3087b2fea4b548346092a02dda824e8e55",
+      "executeRoles": [
+        "inv_kernel"
+      ],
+      "kind": "tenant-bound"
+    },
+    "public.consume_deployment_approval()": {
+      "definitionSHA256": "2aa7e6be27ffc9e78fa5a71c78b4a72668a416879ddeda630b83f52369625124",
+      "executeRoles": [],
       "kind": "tenant-bound"
     }
   }

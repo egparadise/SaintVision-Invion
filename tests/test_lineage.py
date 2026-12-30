@@ -553,16 +553,17 @@ def _released(session, catalogue):
 
 
 def test_a_deployment_pins_the_digest_that_shipped(app_sessionmaker, catalogue):
-    with app_sessionmaker() as session:
+    from deployment_support import decisions, deployment_session
+    with deployment_session(catalogue["owner_engine"]) as session:
         with session.begin():
             with tenant_scope(session, catalogue["tenant_a"]):
                 built = _released(session, catalogue)
+                decisions(session, catalogue, built, "pilot")
                 deployment = lineage_service.record_deployment(
                     session, tenant_id=catalogue["tenant_a"],
                     model_version_id=built["version"].model_version_id,
                     environment="pilot", approval_id=built["approval_id"],
                     deployed_by_user_id=catalogue["user_id"], now=NOW,
-                    image_id=built["image_id"],
                 )
     # The digest comes from the model version, not from the caller.
     assert deployment.deployed_digest == WEIGHTS_SHA
@@ -618,11 +619,13 @@ def test_an_unreleased_version_cannot_be_deployed(app_sessionmaker, catalogue):
 
 def test_redeploying_supersedes_the_previous_active_one(app_sessionmaker, catalogue):
     """"What is live" must never be ambiguous."""
-    with app_sessionmaker() as session:
+    from deployment_support import decisions, deployment_session
+    with deployment_session(catalogue["owner_engine"]) as session:
         with session.begin():
             with tenant_scope(session, catalogue["tenant_a"]):
                 built = _released(session, catalogue)
                 version_id = built["version"].model_version_id
+                decisions(session, catalogue, built, "pilot")
                 first = lineage_service.record_deployment(
                     session, tenant_id=catalogue["tenant_a"], model_version_id=version_id,
                     environment="pilot", approval_id=built["approval_id"],
@@ -630,7 +633,7 @@ def test_redeploying_supersedes_the_previous_active_one(app_sessionmaker, catalo
                 )
                 second = lineage_service.record_deployment(
                     session, tenant_id=catalogue["tenant_a"], model_version_id=version_id,
-                    environment="pilot", approval_id=built["approval_id"],
+                    environment="pilot", approval_id=built["next_approval_id"],
                     deployed_by_user_id=catalogue["user_id"],
                     now=NOW + dt.timedelta(hours=1),
                 )
@@ -648,11 +651,13 @@ def test_redeploying_supersedes_the_previous_active_one(app_sessionmaker, catalo
 
 def test_the_database_refuses_two_active_deployments(app_sessionmaker, catalogue):
     """The partial unique index, checked by going around the service."""
-    with app_sessionmaker() as session:
+    from deployment_support import decisions, deployment_session
+    with deployment_session(catalogue["owner_engine"]) as session:
         with session.begin():
             with tenant_scope(session, catalogue["tenant_a"]):
                 built = _released(session, catalogue)
                 version_id = built["version"].model_version_id
+                decisions(session, catalogue, built, "pilot")
                 lineage_service.record_deployment(
                     session, tenant_id=catalogue["tenant_a"], model_version_id=version_id,
                     environment="pilot", approval_id=built["approval_id"],

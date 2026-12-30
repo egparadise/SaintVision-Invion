@@ -30,6 +30,13 @@ running container. A copy with identical bytes has a different inode and cannot
 attest that PID. The compatibility test starts a disposable process from a
 staged executable. Its proof applies only to that process.
 
+A replaced node signs version 3 of the observation. The earlier renewal tool
+accepts only version 2 and stops without writing anything. Prepare every renewal
+after the transition with `tools/lan_pilot.py` from the package that
+`tools/package_normal_renewal.py` assembles, not with the unassembled file of this
+repository. Hold normal renewal until every device of the batch has finished the
+transition. Never use both tools in one batch and never retry with the earlier one.
+
 Before the first record, stop writers and establish the restricted connection window.
 The transition operator checks session visibility with its current effective role.
 Verify effective usage of PostgreSQL's statistics reader for this session. A role
@@ -62,6 +69,61 @@ Schedule a maintenance window and verify the private backup and independent revi
 The ledger owner must already have CREATE on the target database. The installer refuses existing namespaces, event triggers, untrusted table owners and conflicting reader roles. The DBA session uses the restricted role for the pinned ledger DDL, then takes ownership of those objects in the same transaction before installing the guards. The application keeps its existing grants. The maintenance operator retains data access to the reviewed ledgers. Its DDL rights stop at the protected objects. Existing installations require separate migration review. A refusal rolls back the complete installation.
 
 A PostgreSQL table owner can disable a trigger on that table. The installation checks that the DBA owns each affected application table and that the ledger owner lacks trigger privileges. Protect DBA and table-owner credentials outside the application. On normal rollback retain the immutable ledger, tenant policies and guards. Physical removal in a disposable restore test requires the table owner's authority. The installation grant does not authorize removing guards from a production database.
+
+### Application rights of the transition operator
+
+The installer gives the operator its rights on the ledgers, not on the application tables. A
+DBA adds these before the transition begins. Run them with `psql -v operator=APPROVED_ROLE` on the
+control database, after the migrations of this release:
+
+```sql
+-- transition operator rights
+GRANT USAGE ON SCHEMA inv TO :"operator";
+GRANT pg_read_all_stats TO :"operator" WITH INHERIT TRUE, SET FALSE;
+GRANT SELECT (tenant_id,resource_id,node_id) ON inv.resources TO :"operator";
+GRANT SELECT (tenant_id,resource_id,released_at) ON inv.resource_leases TO :"operator";
+GRANT SELECT (tenant_id,project_id,run_id,node_id,command_id,claim_id) ON inv.tool_claims TO :"operator";
+GRANT SELECT (tenant_id,command_id,claim_id) ON inv.node_stop_receipts TO :"operator";
+GRANT SELECT (tenant_id,node_id,phase) ON inv.execution_deliveries TO :"operator";
+GRANT SELECT (tenant_id,project_id,run_id,state) ON inv.runs TO :"operator";
+GRANT SELECT (tenant_id,node_id,node_state) ON inv.execution_sessions TO :"operator";
+GRANT SELECT,INSERT,UPDATE ON inv.nodes,inv.node_channels TO :"operator";
+GRANT INSERT (tenant_id,node_id) ON inv.node_controls TO :"operator";
+GRANT SELECT,UPDATE (singleton) ON inv.control_epoch TO :"operator";
+GRANT INSERT ON inv.node_channel_audit TO :"operator";
+GRANT USAGE ON ALL SEQUENCES IN SCHEMA inv TO :"operator";
+```
+
+Save the block as a file, apply it in one transaction with
+`psql --single-transaction -v ON_ERROR_STOP=1 -v operator=APPROVED_ROLE -f FILE`, and then read the
+result back. This query changes nothing:
+
+```sql
+-- transition operator check
+SELECT c.relname, string_agg(a.attname, ',' ORDER BY a.attname) AS readable
+FROM pg_class c JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
+WHERE c.relnamespace='inv'::regnamespace AND c.relkind='r'
+  AND c.relname NOT IN ('nodes','node_channels','control_epoch')
+  AND has_column_privilege(:'operator', c.oid, a.attnum, 'SELECT')
+GROUP BY 1 ORDER BY 1;
+```
+
+It must print exactly these rows. A missing column stops the transition later. An additional table
+or column means the role has a right that this procedure did not give; find out why first.
+
+```text
+execution_deliveries|node_id,phase,tenant_id
+execution_sessions|node_id,node_state,tenant_id
+node_stop_receipts|claim_id,command_id,tenant_id
+resource_leases|released_at,resource_id,tenant_id
+resources|node_id,resource_id,tenant_id
+runs|project_id,run_id,state,tenant_id
+tool_claims|claim_id,command_id,node_id,project_id,run_id,tenant_id
+```
+
+Before every write the operator checks for unfinished work with these rights. A missing one stops
+the transition with a permission error and changes nothing. The serving test runs with exactly
+this list.
 
 1. Freeze operator writes to every device configuration. Expose the five actual
    configuration directories under the installed trust directory's
@@ -451,6 +513,23 @@ stopped interval. The CP commits withdrawal and the terminal link together.
 Re-enrollment requires the vacated slot and a fresh identity, key and certificate.
 Field rollout remains blocked pending the five-device replacement rehearsal.
 
+### Install approval trust before starting a replacement
+
+With the replacement stopped, run the reviewed installer as root. Obtain the
+public key separately and verify its SPKI SHA-256 through an independent channel.
+Copying an old directory can silently change its group.
+
+```sh
+python3 tools/install_node_approval_public.py --config "$NEW_CONFIG" \
+  --public-key "$APPROVAL_PUBLIC_KEY" --confirmed-spki-sha256 "$VERIFIED_SPKI"
+```
+
+The installer publishes `transition-approval` as 0:1000 mode 0750 and both
+`operator.pub` and `operator.spki-sha256` as 0:1000 mode 0440. It refuses an
+existing destination or a mismatched pin. On failure keep the device stopped
+and check the new configuration directory and the approved key. After startup
+require a successful `observe-floor` with a fresh nonce before handover.
+
 ### 교체 장비 첫 기동 중 정책 파일 게시
 
 실행 중인 노드가 새 정책 바닥을 게시할 때에는 저널의 `.peer-policy-<십진수>` 파일 한 개를
@@ -519,6 +598,13 @@ status. Never clear a fence simply because its deadline passed.
    verify, status or handoff. Every call takes --dsn-file, --tenant, --epoch,
    --node, --attempt, --batch (digest) and --publication. Protect private files
    with root ownership and mode 0600. Use a fresh root-only exchange directory.
+   Supply --ca, --control-cert and --control-key for hold using the currently
+   serving CP credentials. Hold probes the existing channel before pausing
+   admission. If the node is down, use node recovery. A failed observation
+   creates no hold. Check status after interruption. Repeat hold for the same
+   waiting attempt without extending its original deadline. To give up, wait
+   until status shows waiting and overdue, then run abandon with the same scope.
+   It cannot release a restarting attempt or remove any administrator block.
    Proceed only when hold reports restarting.
 3. Add --renewal-attempt UUID --renewal-batch /path/to/batch.json
    --stop-exchange /path/to/exchange to the fixed worker install or finalize.

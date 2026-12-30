@@ -62,6 +62,19 @@ def export_snapshot(raw, workspace_id):
     return result
 
 
+def _credential(path):
+    # RFC 6750 b64token. Accept a single conventional file terminator only.
+    try:
+        with Path(private_key(path)).open("rb") as stream:
+            raw = stream.read(4099)
+        token = raw.removesuffix(b"\r\n") if raw.endswith(b"\r\n") else raw.removesuffix(b"\n")
+        if 20 <= len(token) <= 4096 and re.fullmatch(rb"[A-Za-z0-9._~+/-]+=*", token):
+            return token.decode("ascii")
+    except OSError:
+        pass
+    raise DomainError("AUTH-0071", "Configured Git credential is unavailable", 503)
+
+
 class GitHubRepository:
     def __init__(self, *, alias, projectId, repository, branch, tokenFile):
         if (
@@ -92,9 +105,7 @@ class GitHubRepository:
         if remaining <= 0:
             raise DomainError("STORE-0020", "Remote Git observation deadline reached", 503)
         timeout = min(5.0, remaining)
-        token = Path(private_key(self.token_file)).read_text("utf-8").strip()
-        if not re.fullmatch("[A-Za-z0-9_]{20,512}", token):
-            raise DomainError("AUTH-0071", "Configured Git credential is unavailable", 503)
+        token = _credential(self.token_file)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_default_certs()  # Does not enable SSLKEYLOGFILE.

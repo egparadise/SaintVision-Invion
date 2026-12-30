@@ -23,7 +23,7 @@ from deploy.lan.peer_policy_phase import INSTANCE_DOMAIN as DOMAIN, floor_canoni
 pytestmark = pytest.mark.postgres
 
 
-def scope(e, node=None):
+def scope(e, node=None, *, prior_version=0):
     n = NodePrincipal(e.tenant, node or e.node)
     key = Ed25519PrivateKey.generate()
     now = datetime.now(timezone.utc)
@@ -63,12 +63,12 @@ def scope(e, node=None):
             epoch=e.epoch,
             endpoint="https://192.0.2.1",
             certificate_der=cert.public_bytes(serialization.Encoding.DER),
-            expected_version=0,
+            expected_version=prior_version,
         )
         c.execute(
             """INSERT INTO inv.node_renewal_scopes VALUES
             (%s,%s,%s,%s,%s,'finalize',3,%s,%s,%s,%s::regrole::oid,repeat('1',64),repeat('2',64))""",
-            (attempt, e.tenant, n.node_id, e.epoch, "a" * 64, digest, "b" * 64, 1, e.runtime_role),
+            (attempt, e.tenant, n.node_id, e.epoch, "a" * 64, digest, "b" * 64, prior_version + 1, e.runtime_role),
         )
 
     def floor(nonce,prior=False):
@@ -139,7 +139,7 @@ def test_gap_failure_and_same_attempt_recovery(env):
         raise RuntimeError("restart failed")
 
     with pytest.raises(RuntimeError, match="restart failed"):
-        r.publish(restart)
+        r.publish(restart, client=proof[2])
     assert blocked(e)
     with pytest.raises(ValueError, match="quarantine"):
         r.handoff()
@@ -153,9 +153,9 @@ def test_gap_failure_and_same_attempt_recovery(env):
 
 
 def test_timeout_preserves_active_lease(env):
-    r, _ = scope(env)
+    r, proof = scope(env)
     lease = reserve(env, planned(env))
-    assert r.publish(lambda *_: pytest.fail("busy restart"), seconds=1) == "abandoned"
+    assert r.publish(lambda *_: pytest.fail("busy restart"), client=proof[2], seconds=1) == "abandoned"
     assert not blocked(env)
     release(env, lease)
 
@@ -283,3 +283,135 @@ def test_existing_drain_is_preserved(env):
             ]
             == "draining"
         )
+
+
+def test_channel_provision_serializes_with_stop_observation(env):
+    """The stop issuer holds the Node. A concurrent CAS must not hold its channel."""
+    from inv.containment import require_idle_node
+    from tools import lan_pilot
+
+    e = env
+    renewal, (_, cert, _) = scope(e)
+    der = x509.load_pem_x509_certificate(cert).public_bytes(serialization.Encoding.DER)
+    state = {"tenantId": e.tenant, "epoch": e.epoch}
+    node = {"nodeId": e.node}
+
+    with psycopg.connect(e.owner) as writer, ThreadPoolExecutor(max_workers=1) as pool:
+        writer.execute("SET LOCAL deadlock_timeout = '1s'")
+        writer.execute("SET LOCAL lock_timeout = '5s'")
+        writer.execute("SELECT set_config('inv.tenant_id', %s, true)", (e.tenant,))
+
+        def provision():
+            try:
+                return stage()
+            except BaseException:
+                writer.rollback()
+                raise
+
+        def stage():
+            row = lan_pilot._provision_row(writer, state, node)
+            return provision_channel(
+                writer, renewal.node, epoch=e.epoch, endpoint=row[4],
+                certificate_der=der, expected_version=row[0],
+            )
+
+        with e.db.transaction(e.tenant) as stop:
+            # For this diagnostic only, let the server detect a cycle before
+            # the runtime's shorter lock budget masks it as ordinary contention.
+            stop.execute("SET LOCAL lock_timeout = '4s'")
+            stop.execute("SET LOCAL statement_timeout = '6s'")
+            require_idle_node(stop, e.node, statuses=("online", "draining"))
+            pending = pool.submit(provision)
+            deadline = time.monotonic() + 5
+            while not stop.execute(
+                "SELECT pg_backend_pid()=ANY(pg_blocking_pids(%s)) AS blocked",
+                (writer.info.backend_pid,),
+            ).fetchone()["blocked"]:
+                if pending.done():
+                    pytest.fail(f"provision did not wait for the node: {pending.result()}")
+                assert time.monotonic() < deadline
+                time.sleep(0.01)
+            channel = stop.execute(
+                "SELECT version FROM inv.node_channels WHERE node_id=%s AND enabled FOR SHARE",
+                (e.node,),
+            ).fetchone()
+            assert channel["version"] == 1
+        assert pending.result(timeout=6) == 2
+
+
+def _offline(e):
+    with psycopg.connect(e.owner) as c:
+        c.execute("UPDATE inv.nodes SET status='offline' WHERE tenant_id=%s AND node_id=%s",
+                  (e.tenant, e.node))
+
+
+def _observation(e):
+    with e.db.transaction(e.tenant) as c:
+        return c.execute(
+            """SELECT status,heartbeat_at,probe_started_at,
+            (SELECT count(*) FROM inv.node_probes WHERE node_id=%s) AS probes
+            FROM inv.nodes WHERE node_id=%s""", (e.node, e.node)
+        ).fetchone()
+
+
+def test_offline_authenticated_resume(env):
+    r, proof = scope(env)
+    _offline(env)
+    before = _observation(env)
+    assert r.hold(90) == "waiting"  # interrupted prior release
+    deadline = r.status()["wait_until"]
+    assert r.publish(lambda *_: None, client=proof[2], seconds=90) == "restarting"
+    assert r.status()["wait_until"] == deadline
+    after = _observation(env)
+    assert after["status"] == "online" and after["heartbeat_at"] != before["heartbeat_at"]
+    assert after["probes"] == before["probes"] + 1
+    with pytest.raises(ValueError, match="expired waiting"):
+        r.abandon()
+    assert blocked(env)
+
+
+def test_offline_refusal_atomic_and_abandon(env):
+    r, proof = scope(env)
+    _offline(env)
+    before = _observation(env)
+
+    class Unreachable:
+        def probe(self, *_):
+            raise TimeoutError()
+
+    class WrongNonce:
+        def probe(self, channel, request):
+            return dict(proof[2].probe(channel, request), nonce="0" * 64)
+
+    for client in (Unreachable(), WrongNonce()):
+        with pytest.raises(DomainError, match="NODE-0050") as err:
+            r.publish(lambda *_: pytest.fail("stop"), client=client)
+        if isinstance(client, Unreachable):
+            assert "recovery" in str(err.value)
+        assert _observation(env) == before and r.status()["phase"] is None
+        assert not blocked(env)
+    assert r.hold(1) == "waiting"
+    with pytest.raises(ValueError, match="expired waiting"):
+        r.abandon()
+    with pytest.raises(DomainError, match="recovery"):
+        r.publish(lambda *_: pytest.fail("stop"), client=Unreachable())
+    assert blocked(env)
+    time.sleep(1.05)
+    assert r.abandon() == "abandoned"
+    assert not blocked(env) and _observation(env) == before
+
+
+def test_offline_during_authenticated_probe(env):
+    r, proof = scope(env)
+    before = _observation(env)
+
+    class Lost:
+        def probe(self, channel, request):
+            result = proof[2].probe(channel, request)
+            _offline(env)
+            return result
+
+    with pytest.raises(DomainError, match="NODE-0062"):
+        r.publish(lambda *_: pytest.fail("stop"), client=Lost())
+    assert _observation(env) == dict(before, status="offline")
+    assert not blocked(env) and r.status()["phase"] is None

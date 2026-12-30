@@ -131,6 +131,16 @@ def _read(value: Any, python_name: str, json_name: str) -> Any:
 def _normalise_instant(value: Any) -> dt.datetime:
     from .release_acceptance import ReferencesUnresolvable
 
+    if isinstance(value, str):
+        # Confirmation re-resolves the canonical JSON persisted at proposal time.
+        from .release_acceptance_digest import format_instant
+        try:
+            restored = dt.datetime.fromisoformat(value)
+            if restored.tzinfo is None or format_instant(restored) != value:
+                raise ValueError()
+        except (ValueError, OverflowError):
+            raise ReferencesUnresolvable("noncanonical stored measurement time") from None
+        value = restored
     if not isinstance(value, dt.datetime) or value.tzinfo is None or value.utcoffset() is None:
         raise ReferencesUnresolvable("measurement time is not timezone-aware")
     return value.astimezone(dt.timezone.utc)

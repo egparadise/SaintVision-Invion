@@ -148,11 +148,13 @@ def test_release_enqueues_a_stage_transition_intent(app_sessionmaker, catalogue,
 
 def test_deployment_enqueues_its_intent(app_sessionmaker, catalogue, configured):
     tenant = catalogue["tenant_a"]
-    with app_sessionmaker() as session:
+    from deployment_support import decisions, deployment_session
+    with deployment_session(catalogue["owner_engine"]) as session:
         with session.begin():
             with tenant_scope(session, tenant):
                 built = _full_lineage(session, catalogue)
                 _release(session, catalogue, built["version"])
+                decisions(session, catalogue, built, "lab")
                 deployment = lineage_service.record_deployment(
                     session, tenant_id=tenant, model_version_id=built["version"].model_version_id,
                     environment="lab", approval_id=built["approval_id"],
@@ -234,7 +236,8 @@ def test_a_rolled_back_canonical_change_leaves_neither_intent_nor_event(
     app_sessionmaker, catalogue, configured, path
 ):
     tenant = catalogue["tenant_a"]
-    with app_sessionmaker() as session:
+    from deployment_support import decisions, deployment_session
+    with (deployment_session(catalogue["owner_engine"]) if path == "deployment" else app_sessionmaker()) as session:
         with pytest.raises(RuntimeError):
             with session.begin():
                 with tenant_scope(session, tenant):
@@ -243,6 +246,7 @@ def test_a_rolled_back_canonical_change_leaves_neither_intent_nor_event(
                         _release(session, catalogue, built["version"])
                     elif path == "deployment":
                         _release(session, catalogue, built["version"])
+                        decisions(session, catalogue, built, "lab")
                         lineage_service.record_deployment(
                             session, tenant_id=tenant, model_version_id=built["version"].model_version_id,
                             environment="lab", approval_id=built["approval_id"],

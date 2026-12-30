@@ -82,7 +82,11 @@ def replace(request,cycle,s,archive,withdrawal,keys,person,observer):
     for folder in (state,state/"journal"):
         os.chown(folder,1000,1000)
     prior=Path(old["config"])
-    shutil.copytree(prior/"transition-approval",config/"transition-approval")
+    # copytree preserves mode but loses the GID required by the non-root observer.
+    from install_node_approval_public import install as install_approval
+    trust = s.home / "bootstrap-trust"
+    install_approval(config, (trust / "operator.pub").read_bytes(),
+                     (trust / "operator.spki-sha256").read_text(encoding="ascii").strip())
     for source,target in ((delivery/"ca.pem",config/"client-ca.pem"),(delivery/"node-cert.pem",config/"node-cert.pem"),
                           (delivery/"peer-policy.json",state/"peer-policy.json"),(prior/"launch-signer.pub",config/"launch-signer.pub")):
         shutil.copyfile(source,target)

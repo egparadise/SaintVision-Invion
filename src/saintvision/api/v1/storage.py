@@ -95,6 +95,8 @@ def register_contribution(
     body_for_hash = payload.model_dump(by_alias=True, mode="json")
 
     with bounded_lock_wait(session, timeout_ms=settings.business_lock_timeout_ms):
+        if session.info.get("integrated"):
+            storage_service.require_manager(session, principal.tenant_id, principal.user_id)
         if idempotency_key is not None:
             serialise_idempotent_write(
                 session,
@@ -158,7 +160,8 @@ def register_contribution(
             target_id=contribution.contribution_id,
             # The normalised path is recorded; the raw declared string is not, since
             # it is attacker-influenced text.
-            detail={"nodeId": contribution.node_id, "normalizedPath": contribution.normalized_path},
+            detail=storage_service.registration_binding(contribution.node_id, contribution.declared_path,
+                                                         contribution.normalized_path, contribution.mode),
             source_ip=request.client.host if request.client else None,
             user_agent=request.headers.get("user-agent"),
         )
@@ -186,6 +189,8 @@ def activate_contribution(
     principal: Principal = Depends(get_principal),
     session: Session = Depends(get_write_session),
 ) -> dict:
+    if session.info.get("integrated"):
+        storage_service.require_manager(session, principal.tenant_id, principal.user_id)
     contribution = storage_service.activate_contribution(
         session,
         tenant_id=principal.tenant_id,
@@ -200,6 +205,7 @@ def activate_contribution(
     response_model=schemas.ContributionRegistrationResponse,
 )
 def revoke_contribution(
+    request: Request,
     contribution_id: str,
     principal: Principal = Depends(get_principal),
     session: Session = Depends(get_write_session),
@@ -213,6 +219,10 @@ def revoke_contribution(
         owner_user_id=principal.user_id,
         now=now,
     )
+    record_event(session, now=now, actor_type="user", actor_id=principal.user_id,
+                 action="storage.contribution.revoke", outcome="allow", tenant_id=principal.tenant_id,
+                 trace_id=getattr(request.state,"trace_id",None), target_type="storage_contribution",
+                 target_id=contribution_id, detail={"registeredBy":contribution.registered_by_user_id})
     return {"contribution": _contribution_body(contribution)}
 
 
@@ -235,7 +245,12 @@ def list_contributions(
         default_limit=settings.page_limit_default,
         max_limit=settings.page_limit_max,
     )
-    return page.to_dict(_contribution_body)
+    result = page.to_dict(_contribution_body)
+    if session.info.get("integrated"):
+        from ...services.authenticated_nodes import state
+        for item in result["items"]:
+            item["availabilityReason"] = state(session, principal.tenant_id, item["nodeId"])["reason"]
+    return result
 
 
 @router.get("/storage/locations", response_model=schemas.DataLocationPageResponse)

@@ -162,6 +162,7 @@ ContributionStatusName = Literal["pending", "active", "revoked"]
 
 
 class ContributionResponse(Strict):
+    availability_reason: str | None = Field(default=None, alias="availabilityReason", exclude_if=lambda value: value is None)
     contribution_id: str = Field(alias="contributionId")
     node_id: str = Field(alias="nodeId")
     declared_path: str = Field(alias="declaredPath")
@@ -673,6 +674,13 @@ class PoolRequest(Strict):
 
 
 class PoolResourceAmounts(Strict):
+    @model_validator(mode="before")
+    @classmethod
+    def from_resource_kinds(cls, value):
+        if isinstance(value, dict) and set(value) == {"cpu", "ram", "gpu", "disk"}:
+            return {"cpuMillicores": value["cpu"], "ramBytes": value["ram"], "gpuDevices": value["gpu"]}
+        return value
+
     cpu_millicores: float = Field(ge=0, alias="cpuMillicores")
     ram_bytes: float = Field(ge=0, alias="ramBytes")
     gpu_devices: float = Field(ge=0, alias="gpuDevices")
@@ -692,6 +700,7 @@ class PoolCapacityNodeResponse(Strict):
 
 
 class PoolCapacityResponse(Strict):
+    excluded_nodes: dict[str, str] = Field(default_factory=dict, alias="excludedNodes", exclude_if=lambda value: not value)
     pool_id: str = Field(alias="poolId")
     name: str
     member_count: int = Field(ge=0, alias="memberCount")
@@ -1045,6 +1054,7 @@ class ModelVersionRegisterRequest(Strict):
       paths; see the design's §4-2-1).
     """
 
+    git_operation_id: uuid.UUID | None = Field(default=None, alias="gitOperationId")
     version: str = Field(min_length=1, max_length=64)
     content_sha256: str = Field(pattern="^[0-9a-f]{64}$", alias="contentSha256")
     byte_size: int = Field(default=0, ge=0, alias="byteSize")

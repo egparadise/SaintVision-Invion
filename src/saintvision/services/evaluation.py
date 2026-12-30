@@ -68,6 +68,7 @@ def create_suite(
     version: str,
     cases: list[CaseDefinition],
     now: dt.datetime,
+    project_id: str | None = None,
     description: str | None = None,
 ) -> EvalSuite:
     """Create a versioned suite.
@@ -98,6 +99,7 @@ def create_suite(
         ]
     )
     suite = EvalSuite(
+        project_id=project_id,
         suite_id=suite_id,
         tenant_id=tenant_id,
         name=name,

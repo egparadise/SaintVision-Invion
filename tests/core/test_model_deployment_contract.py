@@ -191,15 +191,13 @@ def test_the_six_approval_failures_share_one_public_code():
         GRAPH_PRECONDITION, 409, False
     )
     source = inspect.getsource(lineage_service.locked_deployment_authority)
-    # Five raise sites, one per approval failure the function can see; the sixth
-    # (another tenant's) is the same site as "absent", by construction of the query.
-    raises = [
-        line for line in source.splitlines()
-        if "AUTH_APPROVAL_DIGEST_MISMATCH" in line and not line.strip().startswith("#")
-        and "``" not in line
-    ]
-    assert len(raises) == 5, raises
-    assert "approval_project(" in source
+    # One locked SQL predicate now evaluates the complete decision.
+    for clause in ("a.tenant_id=:tenant", "a.project_id=:project", "a.approval_id=:approval",
+                   "a.content_sha256=:digest", "a.model_version_id=:mid", "a.version=:version",
+                   "a.environment=:env", "a.expires_at>clock_timestamp()", "d.voter<>a.requester",
+                   "d.decided_at<a.expires_at)=2", "if approval is None:",
+                   "raise InvError(AUTH_APPROVAL_DIGEST_MISMATCH"):
+        assert clause in source
 
 
 def test_the_project_scope_refusal_is_a_403_and_absence_is_a_404():
@@ -214,8 +212,9 @@ def test_the_authority_step_writes_nothing_and_the_apply_step_validates_nothing(
     apply_step = inspect.getsource(lineage_service.apply_deployment)
     for writing in ("session.add(", "update(Deployment)", "enqueue_mirror("):
         assert writing not in authority, writing
-    assert "with_for_update()" in authority and "with_for_update(read=True)" in authority
-    for judging in ("AUTH_APPROVAL_DIGEST_MISMATCH", "approval.decision", "subject_sha256"):
+    assert "with_for_update()" in authority and "FOR UPDATE OF a" in authority
+    assert "deployment approval refused" in apply_step
+    for judging in ("approval.decision", "subject_sha256", "deployment_votes"):
         assert judging not in apply_step, judging
     assert "session.add(" in apply_step and "update(Deployment)" in apply_step
 

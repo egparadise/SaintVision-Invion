@@ -198,14 +198,15 @@ def verify(request,root):
             time.sleep(1)
     if docker("inspect","--format","{{.Id}}",node["container"])!=ledger["node"]:
         raise ValueError("unexpected replacement of CPU node during ordinary rotation")
-    job_events=events(ledger["since"],"type=container","label=ai.saintvision.command="+job)
+    live=json.loads((root/"cpu"/"live-events.json").read_bytes())
+    job_events=[e for e in live if e["Actor"]["ID"]==cid]
     unique={}
     for action in ("create","start","die"):
         matches=[e for e in job_events if e["Action"]==action]
         if len(matches)!=1 or matches[0]["Actor"]["ID"]!=cid:
             raise ValueError("CPU creation, start or termination is missing or duplicated")
         unique[action]=matches[0]["timeNano"]
-    stops=events(ledger["since"],"type=container","container="+ledger["node"])
+    stops=[e for e in live if e["Actor"]["ID"]==ledger["node"]]
     if not interrupted and (any(e["Action"] in ("kill","die","stop") and unique["start"]<=e["timeNano"]<=unique["die"] for e in stops)
             or not any(e["Action"]=="die" and unique["die"]<e["timeNano"] for e in stops)):
         raise ValueError("ordinary restart must follow job completion")

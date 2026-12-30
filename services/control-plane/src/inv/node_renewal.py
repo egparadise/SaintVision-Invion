@@ -65,6 +65,62 @@ class Renewal:
                 )
             return self._scope(c)["phase"]
 
+    def observe_and_hold(self, client, seconds=60):
+        """Time the challenge on the DB, without holding locks across mTLS."""
+        import secrets
+        from .db import BoundDatabase
+        from .observation import NodeObservation
+
+        tenant, node = self.key[1:3]
+        advice = "Authenticated observation required. If offline, use node recovery instead of regular renewal."
+        with self.db.transaction(tenant) as c:
+            if self._scope(c)["phase"] not in (None, "waiting"):
+                raise ValueError("inspect the existing renewal before recovery")
+            c.execute("RESET ROLE")
+            db = BoundDatabase(self.db, tenant, c)
+            proof = NodeObservation(db, client).channels.snapshot(self.node, observation_only=True)
+            start = c.execute(
+                "SELECT status, clock_timestamp() AS issued FROM inv.nodes WHERE node_id=%s",
+                (node,),
+            ).fetchone()
+        request = {"nonce": secrets.token_hex(32)}
+        try:
+            response = client.probe(proof, request)
+        except Exception as exc:
+            raise DomainError("NODE-0050", advice, 409) from exc
+
+        with self.db.transaction(tenant) as c:
+            # Same order as admission and the 0076 INSERT trigger.
+            c.execute(
+                "SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(%s,0))",
+                (f"inv.node-renewal:{tenant}:{node}",),
+            )
+            current = c.execute(
+                "SELECT status FROM inv.nodes WHERE node_id=%s FOR UPDATE", (node,)
+            ).fetchone()
+            if not current or current["status"] != start["status"]:
+                raise DomainError("NODE-0062", advice, 409)
+            # Stage the original challenge time, never a fresh timestamp after network I/O.
+            c.execute(
+                "INSERT INTO inv.node_probes(tenant_id,node_id,nonce,issued_at) VALUES(%s,%s,%s,%s)",
+                (tenant, node, request["nonce"], start["issued"]),
+            )
+            db = BoundDatabase(self.db, tenant, c)
+            observation = NodeObservation(db, client).accept(self.node, proof, request, response)
+            if observation["status"] not in ("online", "draining"):
+                raise DomainError("NODE-0062", advice, 409)
+            phase = Renewal(db, self.node, self.key[0], *self.key[4:]).hold(seconds)
+            if phase != "waiting":
+                raise ValueError("inspect the existing renewal before recovery")
+            return phase
+
+    def abandon(self):
+        with self.db.transaction(self.node.tenant_id) as c:
+            s = self._scope(c)
+            if s["phase"] != "waiting" or not s["overdue"]:
+                raise ValueError("only an expired waiting attempt may be abandoned")
+            return self._advance(c, "abandoned")
+
     def _advance(self, c, phase, kind=None, digest=None, heartbeat=None):
         if kind:
             c.execute(
@@ -97,11 +153,10 @@ class Renewal:
             require_idle_node(c, self.node.node_id, statuses=("online", "draining"))
             return self._advance(c, "restarting", "idle")
 
-    def publish(self, restart, seconds=60):
+    def publish(self, restart, *, client, seconds=60):
         import time
 
-        if self.hold(seconds) != "waiting":
-            raise ValueError("inspect the existing renewal before recovery")
+        self.observe_and_hold(client, seconds)
         while True:
             try:
                 phase = self.begin_restart()

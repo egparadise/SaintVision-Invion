@@ -638,10 +638,8 @@ def locked_deployment_authority(
     Separating them would confirm that an approval id exists to someone who
     cannot see it -- the same oracle rule the lineage subjects follow.
 
-    The project proof is the chain the schema supports: ``approvals.run_id`` ->
-    ``runs.workload_id`` -> ``workloads.project_id``. Without it a same-tenant
-    approval from another project would authorise this project's deployment,
-    because the digest alone does not say whose build it was.
+    Deployment decisions bind the exact project, version and environment.
+    The insert trigger rechecks both voters and expiry after any lock waits.
     """
     if environment not in ("lab", "staging", "pilot"):
         raise InvError(VAL_SCHEMA, f"unknown environment: {environment!r}")
@@ -664,29 +662,21 @@ def locked_deployment_authority(
             cause_ref=model_version_id,
         )
 
-    approval = session.scalar(
-        select(Approval).where(
-            Approval.tenant_id == tenant_id, Approval.approval_id == approval_id,
-        ).with_for_update(read=True).execution_options(populate_existing=True)
-    )
-    if approval is None or approval.tenant_id != tenant_id:
-        raise InvError(AUTH_APPROVAL_DIGEST_MISMATCH, "approval not found")
-    if approval.decision != "approved":
-        raise InvError(AUTH_APPROVAL_DIGEST_MISMATCH, "the recorded decision is not an approval")
-    if not approval.decided_at <= now < approval.expires_at:
-        raise InvError(AUTH_APPROVAL_DIGEST_MISMATCH, "approval is not valid at the recorded deployment time")
-    if approval.subject_sha256 != version.content_sha256:
-        raise InvError(
-            AUTH_APPROVAL_DIGEST_MISMATCH,
-            "the approval was given for different content than this model version",
-            cause_ref=approval_id,
-        )
-    if approval_project(session, tenant_id=tenant_id, approval=approval) != project_id:
-        raise InvError(
-            AUTH_APPROVAL_DIGEST_MISMATCH,
-            "the approval does not belong to this project",
-            cause_ref=approval_id,
-        )
+    approval = session.execute(text("""
+        SELECT a.approval_id FROM public.deployment_approvals a
+        WHERE a.tenant_id=:tenant AND a.project_id=:project AND a.approval_id=:approval
+          AND a.model_id=:model AND a.model_version_id=:mid AND a.version=:version
+          AND a.environment=:env AND a.content_sha256=:digest
+          AND (SELECT count(*) FROM public.deployment_votes d
+               WHERE d.tenant_id=a.tenant_id AND d.approval_id=a.approval_id
+                 AND d.voter<>a.requester AND d.decided_at>=a.created_at
+                 AND d.decided_at<=clock_timestamp() AND d.decided_at<a.expires_at)=2
+          AND a.expires_at>clock_timestamp() FOR UPDATE OF a
+    """), dict(tenant=tenant_id, project=project_id, approval=approval_id, model=version.model_id,
+               mid=model_version_id, version=version.version, env=environment,
+               digest=version.content_sha256)).one_or_none()
+    if approval is None:
+        raise InvError(AUTH_APPROVAL_DIGEST_MISMATCH, "deployment approval unavailable")
     return DeploymentAuthority(
         version=version,
         approval=approval,
@@ -727,20 +717,12 @@ def apply_deployment(
     An existing active deployment of this version in this environment is marked
     superseded in the same transaction, so "what is live" is never ambiguous.
 
-    This records registry metadata at the trusted caller's timezone-aware
-    ``now``; it does not perform deployment or issue a kernel execution permit.
+    Sample the database clock once after locking the version and approval.
+    Request arrival order need not match the order of registry writes.
     """
     version = authority.version
     tenant_id = version.tenant_id
-    session.execute(
-        update(Deployment).where(
-            Deployment.tenant_id == tenant_id,
-            Deployment.model_version_id == version.model_version_id,
-            Deployment.environment == authority.environment,
-            Deployment.status == "active",
-        ).values(status="superseded", superseded_at=now)
-    )
-
+    now = session.execute(select(func.clock_timestamp())).scalar_one()
     deployment = Deployment(
         deployment_id=new_id("deployment"),
         tenant_id=tenant_id,
@@ -754,8 +736,25 @@ def apply_deployment(
         deployed_at=now,
         notes=notes or {},
     )
-    session.add(deployment)
-    session.flush()
+    from ..db.session import actor_scope
+    from sqlalchemy.exc import IntegrityError
+
+    with actor_scope(session, deployed_by_user_id):
+        try:
+            session.execute(
+                update(Deployment).where(
+                    Deployment.tenant_id == tenant_id,
+                    Deployment.model_version_id == version.model_version_id,
+                    Deployment.environment == authority.environment,
+                    Deployment.status == "active",
+                ).values(status="superseded", superseded_at=now)
+            )
+            session.add(deployment)
+            session.flush()
+        except IntegrityError as exc:
+            if getattr(exc.orig, "sqlstate", None) != "23514":
+                raise
+            raise InvError(AUTH_APPROVAL_DIGEST_MISMATCH, "deployment approval refused") from None
     model = session.get(Model, version.model_id)
     enqueue_mirror(
         session,
@@ -786,18 +785,16 @@ def record_deployment(
 
     Kept so the split above is not a breaking change. ``project_id`` is optional
     **only** for callers that already proved the project themselves; when it is
-    absent the approval's own chain supplies it, which keeps the old behaviour
+    absent the version's model supplies it, which keeps the existing call shape
     for a caller that has no path project to compare with.
     """
     if project_id is None:
-        approval = session.scalar(
-            select(Approval).where(
-                Approval.tenant_id == tenant_id, Approval.approval_id == approval_id
-            )
-        )
-        if approval is None:
+        project_id = session.scalar(select(Model.project_id).join(
+            ModelVersion, Model.model_id == ModelVersion.model_id
+        ).where(Model.tenant_id == tenant_id, ModelVersion.tenant_id == tenant_id,
+                ModelVersion.model_version_id == model_version_id))
+        if project_id is None:
             raise InvError(AUTH_APPROVAL_DIGEST_MISMATCH, "approval not found")
-        project_id = approval_project(session, tenant_id=tenant_id, approval=approval)
     authority = locked_deployment_authority(
         session,
         tenant_id=tenant_id,

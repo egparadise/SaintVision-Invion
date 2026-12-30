@@ -18,6 +18,9 @@ class InvURI:
 
 
 def parse_uri(value: str) -> InvURI:
+    uid = r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
+    if match := re.fullmatch(rf"inv://files/({uid})/({uid})", value):
+        return InvURI("files", match[1], match[2], "")
     parsed = urlsplit(value)
     if (
         parsed.scheme != "inv"

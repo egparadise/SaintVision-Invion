@@ -1,136 +1,20 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { NodeItem, SyntheticGpuResult, ContainmentInput, ContainmentView, ContainmentResult } from '@/contracts/types';
+import type { NodeItem, ContainmentInput, ContainmentView, ContainmentResult } from '@/contracts/types';
 import { Button } from '@/shared/ui/Button';
 import { useModalA11y } from '@/shared/ui/useModalA11y';
 import { apiClient } from '@/shared/api/client';
-import { SecurityControlManager } from './securityEngine';
+import {
+  approvalMismatchReason, CONTAINMENT_SUCCESS_STATUS, controlPath, isValidContainmentResult, isValidContainmentView,
+  isValidUuid, serverReason,
+  type ContainmentApproval, type ContainmentOperation, type ControlResult, type ControlView,
+} from '@/shared/api/containment';
+import { ContainmentApprovalPanel, type ContainmentPreset } from './ContainmentApprovalPanel';
+import { ContainmentProgress } from './ContainmentProgress';
 
-export const RFC4122_UUID_REGEX =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-
-export function isValidUuid(id: unknown): id is string {
-  return typeof id === 'string' && RFC4122_UUID_REGEX.test(id);
-}
-
-export const NODE_ID_REGEX = /^nod_[0-9A-HJKMNP-TV-Z]{26}$/;
-
-export function isValidNodeId(id: unknown): id is string {
-  return typeof id === 'string' && NODE_ID_REGEX.test(id);
-}
-
-export const MAX_SAFE_CONTRACT_INTEGER = 9007199254740991; // 2^53 - 1 (core.schema.json maximum)
-
-function isValidContractInteger(n: unknown): n is number {
-  return (
-    typeof n === 'number' &&
-    Number.isInteger(n) &&
-    n >= 0 &&
-    n <= MAX_SAFE_CONTRACT_INTEGER
-  );
-}
-
-const ALLOWED_CONTAINMENT_VIEW_KEYS = new Set([
-  'nodeId',
-  'version',
-  'killSwitchActive',
-  'nodeStatus',
-  'activeLeases',
-  'pendingDeliveries',
-  'unsettledRuns',
-  'settled',
-]);
-
-export function isValidContainmentView(v: unknown): v is ContainmentView {
-  if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
-  const o = v as Record<string, unknown>;
-  const keys = Object.keys(o);
-  for (const k of keys) {
-    if (!ALLOWED_CONTAINMENT_VIEW_KEYS.has(k)) return false;
-  }
-  const validNodeId = o.nodeId === null || isValidNodeId(o.nodeId);
-  const validVersion = isValidContractInteger(o.version);
-  const validKillSwitch = typeof o.killSwitchActive === 'boolean';
-  const validNodeStatus =
-    o.nodeStatus === null ||
-    o.nodeStatus === 'online' ||
-    o.nodeStatus === 'offline' ||
-    o.nodeStatus === 'draining' ||
-    o.nodeStatus === 'quarantined';
-  const validActiveLeases = isValidContractInteger(o.activeLeases);
-  const validPendingDeliveries = isValidContractInteger(o.pendingDeliveries);
-  const validUnsettledRuns = isValidContractInteger(o.unsettledRuns);
-  const validSettled = typeof o.settled === 'boolean';
-
-  return (
-    validNodeId &&
-    validVersion &&
-    validKillSwitch &&
-    validNodeStatus &&
-    validActiveLeases &&
-    validPendingDeliveries &&
-    validUnsettledRuns &&
-    validSettled
-  );
-}
-
-const ALLOWED_CONTAINMENT_RESULT_KEYS = new Set([
-  'requestId',
-  'operation',
-  'approvalId',
-  'control',
-]);
-
-export function isValidContainmentResult(
-  r: unknown,
-  expectedOperation: 'kill' | 'clear' | 'drain' | 'resume',
-  expectedApprovalId: string,
-  expectedNodeId?: string | null
-): r is ContainmentResult {
-  if (!r || typeof r !== 'object' || Array.isArray(r)) return false;
-  const res = r as Record<string, unknown>;
-  const keys = Object.keys(res);
-  for (const k of keys) {
-    if (!ALLOWED_CONTAINMENT_RESULT_KEYS.has(k)) return false;
-  }
-
-  if (!isValidUuid(res.requestId)) return false;
-  if (res.operation !== expectedOperation) return false;
-  if (!isValidUuid(res.approvalId)) return false;
-  if (res.approvalId.toLowerCase() !== expectedApprovalId.toLowerCase()) return false;
-
-  if (!isValidContainmentView(res.control)) return false;
-
-  if (expectedOperation === 'kill' || expectedOperation === 'clear') {
-    // Global kill-switch route는 nodeId === null 결속
-    if (res.control.nodeId !== null) return false;
-    const expectedKillSwitchActive = expectedOperation === 'kill';
-    if (res.control.killSwitchActive !== expectedKillSwitchActive) return false;
-  } else if (expectedOperation === 'drain') {
-    // Node-scoped drain: nodeId 일치 & control.nodeStatus 정본 상태 전이 검증 (draining | drained)
-    if (expectedNodeId !== undefined) {
-      if (res.control.nodeId !== expectedNodeId) return false;
-    } else {
-      if (res.control.nodeId === null || !isValidNodeId(res.control.nodeId)) return false;
-    }
-    // operation 'drain'인데 nodeStatus 'online' 등 모순 응답 거부 (정본 enum: online, offline, draining, quarantined)
-    if (res.control.nodeStatus !== 'draining') {
-      return false;
-    }
-  } else if (expectedOperation === 'resume') {
-    // Node-scoped resume: nodeId 일치 & control.nodeStatus 정본 상태 전이 검증 (online)
-    if (expectedNodeId !== undefined) {
-      if (res.control.nodeId !== expectedNodeId) return false;
-    } else {
-      if (res.control.nodeId === null || !isValidNodeId(res.control.nodeId)) return false;
-    }
-    // operation 'resume'인데 nodeStatus 'draining', 'drained' 등 모순 응답 거부
-    if (res.control.nodeStatus !== 'online') {
-      return false;
-    }
-  }
-
-  return true;
-}
+export {
+  RFC4122_UUID_REGEX, NODE_ID_REGEX, MAX_SAFE_CONTRACT_INTEGER,
+  isValidUuid, isValidNodeId, isValidContainmentView, isValidContainmentResult,
+} from '@/shared/api/containment';
 
 function generateIdempotencyKey(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
@@ -143,10 +27,11 @@ export interface AdminSecurityConsoleProps {
 }
 
 export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ nodes, onRefreshNodes, currentUser }) => {
-  const [secManager] = useState<SecurityControlManager>(() => new SecurityControlManager());
-  const [activeSubTab, setActiveSubTab] = useState<'audit' | 'isolation' | 'gpu' | 'backup' | 'drain'>('audit');
-  const [status, setStatus] = useState(secManager.getStatus());
-  const [auditLogs, setAuditLogs] = useState(secManager.getAuditLogs());
+  const [activeSubTab, setActiveSubTab] = useState<'approval' | 'drain'>('approval');
+  const [preset, setPreset] = useState<ContainmentPreset | null>(null);
+  const [lastResult, setLastResult] = useState<ControlResult | null>(null);
+  // Approvals this screen has read: a mismatched target, reason or version is refused before sending.
+  const knownApprovals = useRef<Map<string, ContainmentApproval>>(new Map());
   const [drainError, setDrainError] = useState<string | null>(null);
   const [drainReasonCode, setDrainReasonCode] = useState<'maintenance' | 'incident' | 'operator_request'>('maintenance');
   const [drainApprovalId, setDrainApprovalId] = useState<string>('');
@@ -162,14 +47,13 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
   const [killSwitchError, setKillSwitchError] = useState<string | null>(null);
   const [killSwitchLoading, setKillSwitchLoading] = useState(false);
   const [killSwitchIdempotencyKey, setKillSwitchIdempotencyKey] = useState<string>(() => generateIdempotencyKey('killswitch'));
-  const [gpuRunError, setGpuRunError] = useState<string | null>(null);
   interface CachedOperation {
     idempotencyKey: string;
     payload: ContainmentInput;
     targetAction: 'drain' | 'resume';
   }
   const cachedOperationsRef = useRef<Map<string, CachedOperation>>(new Map());
-  const [nodeControlStatuses, setNodeControlStatuses] = useState<Record<string, { nodeStatus: string | null; version: number }>>({});
+  const [nodeControlStatuses, setNodeControlStatuses] = useState<Record<string, { nodeStatus: string | null; version: number; settled: boolean }>>({});
 
   const actor = currentUser?.id?.trim() || null;
 
@@ -205,28 +89,64 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
     fetchBackendKillSwitch();
   }, [fetchBackendKillSwitch]);
 
-  // Interactive states
-  const [ledgerVerification, setLedgerVerification] = useState<{ isValid: boolean; checked: number } | null>(null);
-  const [mountTestPath, setMountTestPath] = useState('/var/run/docker.sock');
-  const [mountTestResult, setMountTestResult] = useState<string | null>(null);
+  const isDrainedNode = (node: NodeItem) => {
+    const controlStatus = nodeControlStatuses[node.id]?.nodeStatus;
+    return controlStatus
+      ? controlStatus === 'draining' || controlStatus === 'quarantined'
+      : node.status === 'draining' || node.isDraining === true;
+  };
 
-  useEffect(() => {
-    let changed = false;
-    nodes.forEach((n) => {
-      const isDrainingOnServer = n.status === 'draining' || (n as any).isDraining === true;
-      if (isDrainingOnServer && !secManager.isNodeDrained(n.id)) {
-        secManager.drainNode(n.id, 'system', 'Cluster control plane reported draining status');
-        changed = true;
-      }
-    });
-    if (changed) {
-      refreshState();
+  const knownMismatch = (approvalId: string, operation: ContainmentOperation, nodeId: string | null,
+    expectedVersion: number, reasonCode: ContainmentInput['reasonCode']) => {
+    const known = knownApprovals.current.get(approvalId.toLowerCase());
+    return known ? approvalMismatchReason(known, { operation, nodeId, expectedVersion, reasonCode }) : null;
+  };
+
+  const rememberApproval = useCallback((approval: ContainmentApproval) => {
+    knownApprovals.current.set(approval.approvalId.toLowerCase(), approval);
+  }, []);
+
+  const applyControl = (control: ControlView) => {
+    if (control.nodeId === null) {
+      setBackendKillSwitch({ status: control.killSwitchActive ? 'active' : 'inactive', version: control.version });
+    } else {
+      const id = control.nodeId;
+      setNodeControlStatuses((prev) => ({
+        ...prev, [id]: { nodeStatus: control.nodeStatus, version: control.version, settled: control.settled },
+      }));
     }
-  }, [nodes]);
+  };
+
+  const applyResult = (result: ControlResult) => {
+    setLastResult(result);
+    applyControl(result.control);
+    onRefreshNodes?.();
+  };
+
+  const requestApproval = (operation: ContainmentOperation, nodeId: string | null) => {
+    setPreset((prev) => ({ operation, nodeId, serial: (prev?.serial ?? 0) + 1 }));
+    setActiveSubTab('approval');
+  };
+
+  const handleReadControl = async (nodeId: string) => {
+    setDrainError(null);
+    try {
+      const control = await apiClient<unknown>(controlPath(nodeId), { expectedStatus: 200 });
+      if (!isValidContainmentView(control) || control.nodeId !== nodeId) {
+        setDrainError('기기 제어 상태 응답 형식이 계약과 다릅니다.');
+        return;
+      }
+      setNodeControlStatuses((prev) => ({
+        ...prev, [nodeId]: { nodeStatus: control.nodeStatus, version: control.version, settled: control.settled },
+      }));
+    } catch (err) {
+      setDrainError(`기기 제어 상태를 읽지 못했습니다: ${serverReason(err)}`);
+    }
+  };
 
   const handleToggleDrain = async (nodeId: string, currentlyDrained?: boolean) => {
     if (!actor) {
-      setDrainError('인증된 관리자 세션이 없습니다. 노드 격리(Drain) 명령은 로그인된 관리자 식별자(actor)가 필수입니다.');
+      setDrainError('인증된 관리자 세션이 없습니다. 노드 비우기(Drain) 명령은 로그인된 관리자 식별자(actor)가 필수입니다.');
       return;
     }
     if (!isValidUuid(drainApprovalId)) {
@@ -238,7 +158,7 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
     // 1. Determine targetAction strictly from UI's displayed intent
     const isNodeCurrentlyDrained = currentlyDrained !== undefined
       ? currentlyDrained
-      : (nodeControlStatuses[nodeId]?.nodeStatus === 'draining' || nodeControlStatuses[nodeId]?.nodeStatus === 'quarantined' || secManager.isNodeDrained(nodeId));
+      : (nodeControlStatuses[nodeId]?.nodeStatus === 'draining' || nodeControlStatuses[nodeId]?.nodeStatus === 'quarantined');
     const targetAction: 'drain' | 'resume' = isNodeCurrentlyDrained ? 'resume' : 'drain';
 
     const opKey = `${nodeId}:${targetAction}:${drainReasonCode}:${drainApprovalId}`;
@@ -254,6 +174,7 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
       // First attempt: check control version and server status
       let expectedVersion: number;
       let serverNodeStatus: string | null;
+      let serverSettled: boolean;
       try {
         const ctrl = await apiClient<ContainmentView>(`/v1/nodes/${encodeURIComponent(nodeId)}/control`, {
           expectedStatus: 200,
@@ -261,6 +182,7 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
         if (isValidContainmentView(ctrl) && ctrl.nodeId === nodeId) {
           expectedVersion = ctrl.version;
           serverNodeStatus = ctrl.nodeStatus;
+          serverSettled = ctrl.settled;
         } else {
           setDrainError('노드 제어 버전(expectedVersion) 응답 형식 또는 nodeId 불일치로 작업을 중단했습니다 (fail-closed).');
           return;
@@ -269,7 +191,7 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
         // Update local cache of server control status
         setNodeControlStatuses((prev) => ({
           ...prev,
-          [nodeId]: { nodeStatus: serverNodeStatus, version: expectedVersion },
+          [nodeId]: { nodeStatus: serverNodeStatus, version: expectedVersion, settled: serverSettled },
         }));
 
         // Invariant: Server status must match user's displayed intention
@@ -285,6 +207,12 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
         console.error('Failed to fetch node control version:', err);
         const codeStr = err?.problem?.code ? `[${err.problem.code} (${err.problem.status})]` : err?.problem?.status ? `[${err.problem.status}]` : '';
         setDrainError(`노드 제어 버전(expectedVersion) 사전 조회 실패: ${codeStr} ${err?.problem?.title || err?.message || '조회 실패'}`);
+        return;
+      }
+
+      const mismatch = knownMismatch(drainApprovalId, targetAction, nodeId, expectedVersion, drainReasonCode);
+      if (mismatch) {
+        setDrainError(`이 승인은 쓸 수 없습니다: ${mismatch} 새로 요청하세요.`);
         return;
       }
 
@@ -310,7 +238,7 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
         method: 'POST',
         idempotencyKey,
         body: JSON.stringify(payload),
-        expectedStatus: 200,
+        expectedStatus: CONTAINMENT_SUCCESS_STATUS[targetAction],
       });
 
       // Invariant: Successful response MUST be validated by strict isValidContainmentResult. Do NOT trust blindly or synthesize!
@@ -322,20 +250,8 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
       // Success: clear cached retry operation
       cachedOperationsRef.current.delete(opKey);
 
-      const canonicalStatus = result.control.nodeStatus;
-      const canonicalVersion = result.control.version;
-
-      setNodeControlStatuses((prev) => ({
-        ...prev,
-        [nodeId]: { nodeStatus: canonicalStatus, version: canonicalVersion },
-      }));
-
-      if (canonicalStatus === 'draining' || canonicalStatus === 'quarantined') {
-        secManager.drainNode(nodeId, actor, `[${drainReasonCode}] approval: ${drainApprovalId}`);
-      } else {
-        secManager.undrainNode(nodeId, actor);
-      }
-      refreshState();
+      applyResult(result);
+      return;
     } catch (err: any) {
       console.error(`Failed to execute node ${targetAction} on control plane:`, err);
       // Invariant: Non-retryable final failures (e.g. 409 GRAPH-0003, 403, 422, or retryable === false)
@@ -363,7 +279,7 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
         const codeStr = p.code ? `[${p.code} (${p.status})]` : `[${p.status}]`;
         setDrainError(`${codeStr} ${p.title}: ${p.detail}`);
       } else {
-        setDrainError(`노드 ${targetAction === 'drain' ? '격리(Drain)' : '재개'} 동기화 실패: ${err?.message || '제어 평면 오류'}`);
+        setDrainError(`노드 ${targetAction === 'drain' ? '비우기(Drain)' : '재개'} 동기화 실패: ${err?.message || '제어 평면 오류'}`);
       }
     }
 
@@ -372,12 +288,6 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
     }
   };
 
-  const gpuNodes = nodes.filter((n) => n.gpuName && n.gpuCount > 0);
-  const [bypassRiskLevel, setBypassRiskLevel] = useState<'L1' | 'L2' | 'L3'>('L2');
-  const [bypassTestResult, setBypassTestResult] = useState<string | null>(null);
-  const [selectedGpuNodeId, setSelectedGpuNodeId] = useState<string>(() => gpuNodes[0]?.id || '');
-  const [gpuResult, setGpuResult] = useState<SyntheticGpuResult | null>(null);
-  const [isGpuRunning, setIsGpuRunning] = useState(false);
   const [showKillSwitchModal, setShowKillSwitchModal] = useState(false);
   const modalRef = useRef<HTMLDivElement>(null);
   const cancelBtnRef = useRef<HTMLButtonElement>(null);
@@ -452,75 +362,7 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
     onClose: () => setShowKillSwitchModal(false),
   });
 
-  const refreshState = () => {
-    setStatus(secManager.getStatus());
-    setAuditLogs(secManager.getAuditLogs());
-  };
-
-  // 1. Verify Ledger Cryptographic Hash Chaining
-  const handleVerifyLedger = () => {
-    const res = secManager.verifyLedgerIntegrity();
-    setLedgerVerification({ isValid: res.isValid, checked: res.checkedRecords });
-  };
-
-  // 2. Test Docker Socket Mount
-  const handleTestMount = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (status.emergencyKillSwitchActive) {
-      setMountTestResult('🛑 KILL SWITCH BLOCKED: 긴급 비상 정지(Kill Switch) 상태로 인해 마운트 검증 요청이 차단되었습니다.');
-      return;
-    }
-    if (!actor) {
-      setMountTestResult('🛑 ACCESS DENIED: 인증된 관리자 세션 식별자(actor)가 없어 마운트 경로 검증을 수행할 수 없습니다. (위조 식별자 합성 차단)');
-      return;
-    }
-    const res = secManager.validateMountPath(mountTestPath, actor);
-    refreshState();
-    if (!res.allowed) {
-      setMountTestResult(`🛑 ACCESS DENIED: ${res.reason}`);
-    } else {
-      setMountTestResult(`✔ MOUNT ALLOWED: Path ${mountTestPath} passed security checks.`);
-    }
-  };
-
-  // 3. Test Approval Bypass
-  const handleTestBypass = () => {
-    if (status.emergencyKillSwitchActive) {
-      setBypassTestResult('🛑 KILL SWITCH BLOCKED: 긴급 비상 정지(Kill Switch) 상태로 인해 승인 우회 검증 요청이 차단되었습니다.');
-      return;
-    }
-    if (!actor) {
-      setBypassTestResult('🛑 BYPASS BLOCKED: 인증된 관리자 세션 식별자(actor)가 없어 승인 우회 검증을 수행할 수 없습니다. (위조 식별자 합성 차단)');
-      return;
-    }
-    const res = secManager.validateExecutionApproval(bypassRiskLevel, undefined, actor);
-    refreshState();
-    if (!res.allowed) {
-      setBypassTestResult(`🛑 BYPASS BLOCKED: ${res.reason}`);
-    } else {
-      setBypassTestResult(`✔ TASK ALLOWED: ${bypassRiskLevel} does not require two-person rule.`);
-    }
-  };
-
-  // 4. Run Synthetic GPU Benchmark
-  const handleRunGpuBenchmark = () => {
-    setGpuRunError(null);
-    if (status.emergencyKillSwitchActive) {
-      setGpuRunError('🛑 KILL SWITCH BLOCKED: 긴급 비상 정지(Kill Switch) 상태로 인해 합성 GPU 벤치마크 실행이 차단되었습니다.');
-      return;
-    }
-    const targetNode = gpuNodes.find((n) => n.id === selectedGpuNodeId) || gpuNodes[0];
-    if (!targetNode) return;
-    setIsGpuRunning(true);
-    setGpuResult(null);
-
-    setTimeout(() => {
-      const res = secManager.runSyntheticGpuBenchmark(targetNode.id, targetNode.gpuName || 'GPU');
-      setGpuResult(res);
-      setIsGpuRunning(false);
-      refreshState();
-    }, 600);
-  };
+  const killSwitchActive = backendKillSwitch.status === 'active';
 
   const isKillSwitchReady =
     (backendKillSwitch.status === 'active' || backendKillSwitch.status === 'inactive') &&
@@ -555,8 +397,14 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
     const isCurrentlyActive = backendKillSwitch.status === 'active';
     const targetAction: 'kill' | 'clear' = isCurrentlyActive ? 'clear' : 'kill';
     const endpoint = isCurrentlyActive ? '/v1/operations/kill-switch/clear' : '/v1/operations/kill-switch';
-    const expectedStatus = isCurrentlyActive ? 200 : 202;
+    const expectedStatus = CONTAINMENT_SUCCESS_STATUS[targetAction];
     const currentVersion = backendKillSwitch.version;
+
+    const mismatch = knownMismatch(killSwitchApprovalId, targetAction, null, currentVersion, killSwitchReasonCode);
+    if (mismatch) {
+      setKillSwitchError(`이 승인은 쓸 수 없습니다: ${mismatch} 새로 요청하세요.`);
+      return;
+    }
 
     const payload: ContainmentInput = {
       expectedVersion: currentVersion,
@@ -583,24 +431,9 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
         return;
       }
 
-      const nextActive = result.control.killSwitchActive;
-      const nextVersion = result.control.version;
-
-      setBackendKillSwitch({
-        status: nextActive ? 'active' : 'inactive',
-        version: nextVersion,
-      });
-
-      if (nextActive !== status.emergencyKillSwitchActive) {
-        secManager.toggleEmergencyKillSwitch(
-          actor,
-          `Backend ${result.operation} via ${killSwitchApprovalId}`
-        );
-      }
-
+      applyResult(result);
       setKillSwitchIdempotencyKey(generateIdempotencyKey('killswitch'));
       handleCloseKillSwitchModal();
-      refreshState();
     } catch (err: any) {
       const problemCode =
         err?.problem?.code ||
@@ -615,8 +448,9 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
 
   return (
     <div style={{ padding: '24px', maxWidth: '1400px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '20px' }}>
+
       {/* Emergency Kill Switch Banner if Active */}
-      {(status.emergencyKillSwitchActive || backendKillSwitch.status === 'active') && (
+      {killSwitchActive && (
         <div
           role="alert"
           data-testid="kill-switch-active-banner"
@@ -632,15 +466,20 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
         >
           <div>
             <div style={{ color: 'var(--color-status-offline)', fontWeight: 'bold', fontSize: '16px' }}>
-              🚨 [모의 시뮬레이션] EMERGENCY KILL SWITCH ACTIVE — LOCAL SECURITY ENGINE ISOLATION
+              🚨 비상 정지가 켜져 있습니다
             </div>
             <div style={{ color: 'var(--color-text-secondary)', fontSize: '13px', marginTop: '4px' }}>
-              로컬 보안 통제 엔진이 모의 격리 상태입니다. (백엔드 제어 평면 비상 정지 API(GET/POST /v1/operations/kill-switch)가 존재하며, 비상 정지 게이트와 실배선 연동되었습니다)
+              서버가 모든 기기의 새 작업 시작을 막고 있습니다. 해제하려면 비상 정지 해제 승인을 받으세요.
             </div>
           </div>
-          <Button variant="danger" size="sm" onClick={handleOpenKillSwitchModal}>
-            Deactivate Kill Switch
-          </Button>
+          <div style={{ display: 'flex', gap: '8px' }}>
+            <Button variant="secondary" size="sm" disabled={!actor} onClick={() => requestApproval('clear', null)}>
+              해제 승인 요청
+            </Button>
+            <Button variant="danger" size="sm" onClick={handleOpenKillSwitchModal}>
+              Deactivate Kill Switch
+            </Button>
+          </div>
         </div>
       )}
 
@@ -658,7 +497,7 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
             fontSize: '13px',
           }}
         >
-          ⚠️ <strong>인증된 관리자 세션 부재</strong>: 관리자 세션 식별자(actor)가 확인되지 않았습니다. 노드 격리(Drain) 및 비상 정지(Kill Switch)와 같은 제어 평면 변경 작업이 차단됩니다.
+          ⚠️ <strong>인증된 관리자 세션 부재</strong>: 관리자 세션 식별자(actor)가 확인되지 않았습니다. 노드 비우기(Drain) 및 비상 정지(Kill Switch)와 같은 제어 평면 변경 작업이 차단됩니다.
         </div>
       )}
 
@@ -679,48 +518,16 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
         </div>
       )}
 
-      {/* Top Security KPI Tiles */}
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
-          gap: '16px',
-        }}
-      >
-        <div style={{ backgroundColor: 'var(--color-bg-surface)', border: '1px solid var(--color-border-subtle)', borderRadius: '8px', padding: '16px 20px' }}>
-          <div style={{ fontSize: '12px', color: 'var(--color-text-secondary)', fontWeight: 600 }}>Docker Socket 노출 여부</div>
-          <div style={{ fontSize: '20px', fontWeight: 700, color: 'var(--color-status-online)', marginTop: '4px' }}>
-            {status.dockerSocketAttemptsBlocked} 건 차단 (모의 격리; 물리 컨테이너 UNMEASURED)
-          </div>
-          <div style={{ fontSize: '12px', color: 'var(--color-text-secondary)', marginTop: '4px' }}>AC-08 미노출 보증 (모의 통과)</div>
-        </div>
-
-        <div style={{ backgroundColor: 'var(--color-bg-surface)', border: '1px solid var(--color-border-subtle)', borderRadius: '8px', padding: '16px 20px' }}>
-          <div style={{ fontSize: '12px', color: 'var(--color-text-secondary)', fontWeight: 600 }}>승인 우회 시도 차단 수</div>
-          <div style={{ fontSize: '20px', fontWeight: 700, color: 'var(--color-status-online)', marginTop: '4px' }}>
-            {status.approvalBypassesBlocked} 건 차단 (모의 차단; 물리 승인은 UNMEASURED)
-          </div>
-          <div style={{ fontSize: '12px', color: 'var(--color-text-secondary)', marginTop: '4px' }}>L2/L3 위험 작업 Two-Person 강제</div>
-        </div>
-
-        <div style={{ backgroundColor: 'var(--color-bg-surface)', border: '1px solid var(--color-border-subtle)', borderRadius: '8px', padding: '16px 20px' }}>
-          <div style={{ fontSize: '12px', color: 'var(--color-text-secondary)', fontWeight: 600 }}>합성 GPU 실행 검증</div>
-          <div style={{ fontSize: '20px', fontWeight: 700, color: 'var(--color-brand-hover)', marginTop: '4px' }}>
-            {gpuResult
-              ? (gpuResult.exitCode === 0 ? '성공 (Exit 0; 모의)' : `실패 (Exit ${gpuResult.exitCode})`)
-              : (gpuNodes.length > 0 ? '대기 중 (모의 검증 준비; 물리 GPU UNMEASURED)' : 'UNMEASURED (GPU 노드 없음)')}
-          </div>
-          <div style={{ fontSize: '12px', color: 'var(--color-text-secondary)', marginTop: '4px' }}>RTX 4090 / A4000 합성 벤치마크 (물리 GPU 미측정)</div>
-        </div>
-
-        <div style={{ backgroundColor: 'var(--color-bg-surface)', border: '1px solid var(--color-border-subtle)', borderRadius: '8px', padding: '16px 20px' }}>
-          <div style={{ fontSize: '12px', color: 'var(--color-text-secondary)', fontWeight: 600 }}>WAL 백업 RPO 현황</div>
-          <div style={{ fontSize: '20px', fontWeight: 700, color: 'var(--color-status-online)', marginTop: '4px' }}>
-            {status.rpoMinutes} 분 전 (모의; 물리 S3 오프사이트 UNMEASURED)
-          </div>
-          <div style={{ fontSize: '12px', color: 'var(--color-text-secondary)', marginTop: '4px' }}>RTO 12분 (모의; 물리 PITR UNMEASURED)</div>
-        </div>
-      </div>
+      {lastResult && (
+        <ContainmentProgress
+          key={lastResult.requestId}
+          result={lastResult}
+          onView={applyControl}
+          targetName={lastResult.control.nodeId === null
+            ? '전체 기기'
+            : nodes.find((n) => n.id === lastResult.control.nodeId)?.hostname ?? lastResult.control.nodeId}
+        />
+      )}
 
       {/* Header Bar with Sub-tabs and Emergency Kill Switch Button */}
       <div
@@ -737,31 +544,10 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
         <div style={{ display: 'flex', gap: '8px' }}>
           <Button
             size="sm"
-            variant={activeSubTab === 'audit' ? 'primary' : 'secondary'}
-            onClick={() => setActiveSubTab('audit')}
+            variant={activeSubTab === 'approval' ? 'primary' : 'secondary'}
+            onClick={() => setActiveSubTab('approval')}
           >
-            감사 로그 원장 (Audit Trail)
-          </Button>
-          <Button
-            size="sm"
-            variant={activeSubTab === 'isolation' ? 'primary' : 'secondary'}
-            onClick={() => setActiveSubTab('isolation')}
-          >
-            소켓·승인 격리 검증 (AC-08)
-          </Button>
-          <Button
-            size="sm"
-            variant={activeSubTab === 'gpu' ? 'primary' : 'secondary'}
-            onClick={() => setActiveSubTab('gpu')}
-          >
-            합성 GPU 성능 검증
-          </Button>
-          <Button
-            size="sm"
-            variant={activeSubTab === 'backup' ? 'primary' : 'secondary'}
-            onClick={() => setActiveSubTab('backup')}
-          >
-            재해 복구 및 WAL 백업
+            승인 요청·결정
           </Button>
           <Button
             size="sm"
@@ -823,14 +609,14 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
             </label>
             <Button
               size="sm"
-              variant={status.emergencyKillSwitchActive || backendKillSwitch.status === 'active' ? 'secondary' : 'danger'}
+              variant={killSwitchActive ? 'secondary' : 'danger'}
               onClick={handleOpenKillSwitchModal}
               disabled={!actor}
               aria-disabled={!actor}
               title={!actor ? '관리자 세션 식별자(actor)가 필요합니다.' : undefined}
               data-testid="emergency-kill-switch-toggle-btn"
             >
-              {status.emergencyKillSwitchActive || backendKillSwitch.status === 'active' ? 'Kill Switch 해제' : '🚨 긴급 Kill Switch 발동'}
+              {killSwitchActive ? 'Kill Switch 해제' : '🚨 긴급 Kill Switch 발동'}
             </Button>
           </div>
           <div data-testid="backend-kill-switch-status" style={{ fontSize: '11px', color: 'var(--color-text-secondary)' }}>
@@ -847,401 +633,18 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
         </div>
       </div>
 
-      {/* Sub-Tab 1: Immutable Audit Trail */}
-      {activeSubTab === 'audit' && (
-        <div
-          data-testid="admin-audit-subtab-container"
-          style={{
-            backgroundColor: 'var(--color-bg-surface)',
-            border: '1px solid var(--color-border-subtle)',
-            borderRadius: '8px',
-            padding: '20px',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '16px',
-          }}
-        >
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <div>
-              <h3 style={{ margin: 0, fontSize: '16px', color: 'var(--color-text-primary)' }}>
-                불변 감사 로그 원장 (로컬 합성 원장; 백엔드 감사 아님)
-              </h3>
-              <p style={{ margin: '4px 0 0 0', fontSize: '12px', color: 'var(--color-text-secondary)' }}>
-                W3C Trace ID 기반 단방향 해시 체이닝 (Append-Only Cryptographic Ledger; 로컬 시뮬레이션)
-              </p>
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-              {ledgerVerification && (
-                <span style={{ fontSize: '12px', color: ledgerVerification.isValid ? 'var(--color-status-online)' : 'var(--color-status-offline)', fontWeight: 600 }}>
-                  {ledgerVerification.isValid ? `✔ ${ledgerVerification.checked}개 레코드 무결성 검증 완료` : '❌ 원장 변조 감지됨'}
-                </span>
-              )}
-              <Button size="sm" variant="secondary" onClick={handleVerifyLedger}>
-                원장 암호화 무결성 검사
-              </Button>
-            </div>
-          </div>
+      {/* Kept mounted so a request in progress survives a tab change. */}
+      <div hidden={activeSubTab !== 'approval'}>
+        <ContainmentApprovalPanel
+          nodes={nodes}
+          actor={actor}
+          preset={preset}
+          onApproval={rememberApproval}
+          onResult={applyResult}
+        />
+      </div>
 
-          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px', color: 'var(--color-text-secondary)' }}>
-            <thead>
-              <tr style={{ borderBottom: '1px solid var(--color-border-subtle)', textAlign: 'left', color: 'var(--color-text-secondary)' }}>
-                <th style={{ padding: '10px 8px' }}>Timestamp</th>
-                <th style={{ padding: '10px 8px' }}>Actor</th>
-                <th style={{ padding: '10px 8px' }}>Action</th>
-                <th style={{ padding: '10px 8px' }}>Target</th>
-                <th style={{ padding: '10px 8px' }}>Outcome</th>
-                <th style={{ padding: '10px 8px' }}>Details</th>
-                <th style={{ padding: '10px 8px' }}>Integrity Hash</th>
-              </tr>
-            </thead>
-            <tbody>
-              {auditLogs.map((log) => (
-                <tr key={log.id} style={{ borderBottom: '1px solid var(--color-border-subtle)' }}>
-                  <td style={{ padding: '10px 8px', color: 'var(--color-text-secondary)', whiteSpace: 'nowrap' }}>
-                    {new Date(log.timestamp).toLocaleTimeString()}
-                  </td>
-                  <td style={{ padding: '10px 8px', fontFamily: 'var(--font-mono, monospace)', color: 'var(--color-brand-hover)' }}>
-                    {log.actor}
-                  </td>
-                  <td style={{ padding: '10px 8px', fontWeight: 600 }}>{log.action}</td>
-                  <td style={{ padding: '10px 8px' }}><code>{log.target}</code></td>
-                  <td style={{ padding: '10px 8px' }}>
-                    <span
-                      style={{
-                        padding: '2px 6px',
-                        borderRadius: '4px',
-                        fontSize: '11px',
-                        fontWeight: 700,
-                        backgroundColor: 'var(--color-bg-subtle)',
-                        border: `1px solid ${log.outcome === 'allowed' ? 'var(--color-status-online)' : 'var(--color-status-offline)'}`,
-                        color: log.outcome === 'allowed' ? 'var(--color-status-online)' : 'var(--color-status-offline)',
-                      }}
-                    >
-                      {log.outcome.toUpperCase()}
-                    </span>
-                  </td>
-                  <td style={{ padding: '10px 8px', color: 'var(--color-text-secondary)' }}>{log.details}</td>
-                  <td style={{ padding: '10px 8px', fontFamily: 'var(--font-mono, monospace)', color: 'var(--color-text-secondary)', fontSize: '11px' }}>
-                    {log.integrityHash.slice(0, 12)}...
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-
-      {/* Sub-Tab 2: Socket & Approval Isolation */}
-      {activeSubTab === 'isolation' && (
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '20px' }}>
-          {/* Docker Socket Inspector */}
-          <div
-            style={{
-              backgroundColor: 'var(--color-bg-surface)',
-              border: '1px solid var(--color-border-subtle)',
-              borderRadius: '8px',
-              padding: '20px',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '16px',
-            }}
-          >
-            <div>
-              <h4 style={{ margin: 0, fontSize: '15px', color: 'var(--color-text-primary)' }}>
-                Docker Socket 미노출 검증 (AC-08)
-              </h4>
-              <p style={{ margin: '4px 0 0 0', fontSize: '12px', color: 'var(--color-text-secondary)' }}>
-                컨테이너 호스트 제어권 탈취를 유발하는 `/var/run/docker.sock` 마운트 시도 원천 차단 검증
-              </p>
-            </div>
-
-            <form onSubmit={handleTestMount} style={{ display: 'flex', gap: '8px' }}>
-              <input
-                type="text"
-                value={mountTestPath}
-                onChange={(e) => setMountTestPath(e.target.value)}
-                style={{
-                  flex: 1,
-                  padding: '8px 12px',
-                  backgroundColor: 'var(--color-bg-subtle)',
-                  border: '1px solid var(--color-border-subtle)',
-                  borderRadius: '6px',
-                  color: 'var(--color-text-primary)',
-                  fontSize: '13px',
-                  fontFamily: 'var(--font-mono, monospace)',
-                }}
-              />
-              <Button size="sm" variant="secondary" type="submit">
-                마운트 요청 시험
-              </Button>
-            </form>
-
-            {mountTestResult && (
-              <div
-                data-testid="mount-test-result"
-                style={{
-                  padding: '10px 14px',
-                  borderRadius: '6px',
-                  fontSize: '12px',
-                  backgroundColor: 'var(--color-bg-subtle)',
-                  border: `1px solid ${mountTestResult.includes('DENIED') ? 'var(--color-status-offline)' : 'var(--color-status-online)'}`,
-                  color: mountTestResult.includes('DENIED') ? 'var(--color-status-offline)' : 'var(--color-status-online)',
-                }}
-              >
-                {mountTestResult}
-              </div>
-            )}
-          </div>
-
-          {/* Approval Bypass Filter */}
-          <div
-            style={{
-              backgroundColor: 'var(--color-bg-surface)',
-              border: '1px solid var(--color-border-subtle)',
-              borderRadius: '8px',
-              padding: '20px',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '16px',
-            }}
-          >
-            <div>
-              <h4 style={{ margin: 0, fontSize: '15px', color: 'var(--color-text-primary)' }}>
-                승인 우회 방지 검증 (AC-08)
-              </h4>
-              <p style={{ margin: '4px 0 0 0', fontSize: '12px', color: 'var(--color-text-secondary)' }}>
-                L2/L3 등급 고위험 명령이 거버넌스 승인 ID 없이 단독 실행되는 시도를 100% 차단
-              </p>
-            </div>
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-              <label style={{ fontSize: '13px', color: 'var(--color-text-secondary)' }}>시험할 위험 등급:</label>
-              <select
-                value={bypassRiskLevel}
-                onChange={(e) => setBypassRiskLevel(e.target.value as any)}
-                style={{
-                  padding: '8px 12px',
-                  backgroundColor: 'var(--color-bg-subtle)',
-                  border: '1px solid var(--color-border-subtle)',
-                  borderRadius: '6px',
-                  color: 'var(--color-text-primary)',
-                  fontSize: '13px',
-                }}
-              >
-                <option value="L1">L1 (저위험, 자가 승인 가능)</option>
-                <option value="L2">L2 (중위험, 승인 ID 필수)</option>
-                <option value="L3">L3 (고위험, 2인 승인 필수)</option>
-              </select>
-              <Button size="sm" variant="secondary" onClick={handleTestBypass} data-testid="test-bypass-btn">
-                우회 실행 시험
-              </Button>
-            </div>
-
-            {bypassTestResult && (
-              <div
-                data-testid="bypass-test-result"
-                style={{
-                  padding: '10px 14px',
-                  borderRadius: '6px',
-                  fontSize: '12px',
-                  backgroundColor: 'var(--color-bg-subtle)',
-                  border: `1px solid ${bypassTestResult.includes('BLOCKED') ? 'var(--color-status-offline)' : 'var(--color-status-online)'}`,
-                  color: bypassTestResult.includes('BLOCKED') ? 'var(--color-status-offline)' : 'var(--color-status-online)',
-                }}
-              >
-                {bypassTestResult}
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Sub-Tab 3: Synthetic GPU Capability */}
-      {activeSubTab === 'gpu' && (
-        <div
-          style={{
-            backgroundColor: 'var(--color-bg-surface)',
-            border: '1px solid var(--color-border-subtle)',
-            borderRadius: '8px',
-            padding: '20px',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '16px',
-          }}
-        >
-          <div>
-            <h3 style={{ margin: 0, fontSize: '16px', color: 'var(--color-text-primary)' }}>
-              합성 GPU 작업 실행 성능 검증 (AC-08)
-            </h3>
-            <p style={{ margin: '4px 0 0 0', fontSize: '12px', color: 'var(--color-text-secondary)' }}>
-              FP16 GEMM 텐서 연산 벤치마크 및 VRAM 할당 격리 검증
-            </p>
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
-            <label style={{ fontSize: '13px', color: 'var(--color-text-secondary)' }}>대상 GPU 노드:</label>
-            <select
-              data-testid="gpu-node-select"
-              value={selectedGpuNodeId}
-              onChange={(e) => setSelectedGpuNodeId(e.target.value)}
-              disabled={gpuNodes.length === 0}
-              style={{
-                padding: '8px 12px',
-                backgroundColor: 'var(--color-bg-subtle)',
-                border: '1px solid var(--color-border-subtle)',
-                borderRadius: '6px',
-                color: 'var(--color-text-primary)',
-                fontSize: '13px',
-              }}
-            >
-              {gpuNodes.length === 0 ? (
-                <option value="">(클러스터 내 가용 GPU 노드 없음)</option>
-              ) : (
-                gpuNodes.map((n) => (
-                  <option key={n.id} value={n.id}>
-                    {n.hostname} — {n.gpuName} ({Math.round((n.gpuVramTotalBytes || 0) / 1024 ** 3)}GB VRAM)
-                  </option>
-                ))
-              )}
-            </select>
-
-            <Button
-              size="sm"
-              variant="primary"
-              data-testid="run-gpu-benchmark-btn"
-              onClick={handleRunGpuBenchmark}
-              disabled={isGpuRunning || gpuNodes.length === 0}
-            >
-              {isGpuRunning ? '합성 GPU 벤치마크 실행 중...' : '합성 GPU 벤치마크 실행'}
-            </Button>
-          </div>
-
-          {gpuRunError && (
-            <div
-              role="alert"
-              data-testid="gpu-benchmark-error"
-              style={{
-                padding: '10px 14px',
-                borderRadius: '6px',
-                fontSize: '12px',
-                backgroundColor: 'var(--color-bg-subtle)',
-                border: '1px solid var(--color-status-offline)',
-                color: 'var(--color-status-offline)',
-              }}
-            >
-              {gpuRunError}
-            </div>
-          )}
-
-          {gpuNodes.length === 0 && (
-            <div
-              data-testid="no-gpu-nodes-notice"
-              style={{
-                padding: '8px 12px',
-                borderRadius: '6px',
-                fontSize: '12px',
-                backgroundColor: 'var(--color-bg-subtle)',
-                border: '1px solid var(--color-status-offline)',
-                color: 'var(--color-status-offline)',
-              }}
-            >
-              ⚠️ 클러스터 내에 가용한 GPU 노드가 없습니다. (위조 노드 합성 차단)
-            </div>
-          )}
-
-          {gpuResult && (
-            <div
-              style={{
-                backgroundColor: 'var(--color-bg-subtle)',
-                border: '1px solid var(--color-status-online)',
-                borderRadius: '6px',
-                padding: '16px',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '10px',
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ color: 'var(--color-status-online)', fontWeight: 600, fontSize: '14px' }}>
-                  ✔ 합성 GPU 벤치마크 정상 완료 (Exit Code: {gpuResult.exitCode})
-                </span>
-                <span style={{ fontSize: '12px', color: 'var(--color-text-secondary)' }}>Evidence: <code>{gpuResult.evidenceId}</code></span>
-              </div>
-
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '12px', fontSize: '13px' }}>
-                <div>
-                  <span style={{ color: 'var(--color-text-secondary)' }}>Target GPU:</span>
-                  <div style={{ fontWeight: 600, color: 'var(--color-text-primary)' }}>{gpuResult.gpuName}</div>
-                </div>
-                <div>
-                  <span style={{ color: 'var(--color-text-secondary)' }}>Allocated VRAM:</span>
-                  <div style={{ fontWeight: 600, color: 'var(--color-text-primary)' }}>{Math.round(gpuResult.vramAllocatedBytes / 1024 ** 3)} GB</div>
-                </div>
-                <div>
-                  <span style={{ color: 'var(--color-text-secondary)' }}>Compute Throughput:</span>
-                  <div style={{ fontWeight: 600, color: 'var(--color-brand-hover)' }}>{gpuResult.computeThroughputTflops} TFLOPS</div>
-                </div>
-                <div>
-                  <span style={{ color: 'var(--color-text-secondary)' }}>Completed:</span>
-                  <div style={{ color: 'var(--color-text-secondary)' }}>{new Date(gpuResult.completedAt).toLocaleTimeString()}</div>
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Sub-Tab 4: Backup & Disaster Recovery */}
-      {activeSubTab === 'backup' && (
-        <div
-          style={{
-            backgroundColor: 'var(--color-bg-surface)',
-            border: '1px solid var(--color-border-subtle)',
-            borderRadius: '8px',
-            padding: '20px',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '16px',
-          }}
-        >
-          <div>
-            <h3 style={{ margin: 0, fontSize: '16px', color: 'var(--color-text-primary)' }}>
-              재해 복구 및 WAL 백업 원장 (AC-08)
-            </h3>
-            <p style={{ margin: '4px 0 0 0', fontSize: '12px', color: 'var(--color-text-secondary)' }}>
-              PostgreSQL WAL 기반 PITR 복원 및 Fencing Epoch 단조 전진 연계
-            </p>
-          </div>
-
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '16px' }}>
-            <div style={{ backgroundColor: 'var(--color-bg-subtle)', padding: '14px', borderRadius: '6px', border: '1px solid var(--color-border-subtle)' }}>
-              <div style={{ fontSize: '12px', color: 'var(--color-text-secondary)' }}>Latest Snapshot WAL</div>
-              <div style={{ fontSize: '18px', fontWeight: 600, color: 'var(--color-text-primary)', marginTop: '4px' }}>
-                000000010000000A0000002F
-              </div>
-              <div style={{ fontSize: '11px', color: 'var(--color-status-online)', marginTop: '2px' }}>4분 전 기록 (모의 시뮬레이션; 물리 WAL UNMEASURED)</div>
-            </div>
-
-            <div style={{ backgroundColor: 'var(--color-bg-subtle)', padding: '14px', borderRadius: '6px', border: '1px solid var(--color-border-subtle)' }}>
-              <div style={{ fontSize: '12px', color: 'var(--color-text-secondary)' }}>RPO 달성도 (Target ≤ 15m)</div>
-              <div style={{ fontSize: '18px', fontWeight: 600, color: 'var(--color-status-online)', marginTop: '4px' }}>
-                4.2 분 (모의 PASS; 물리 S3 RPO UNMEASURED)
-              </div>
-              <div style={{ fontSize: '11px', color: 'var(--color-text-secondary)', marginTop: '2px' }}>S3 복제 (모의 시뮬레이션; 물리 오프사이트 UNMEASURED)</div>
-            </div>
-
-            <div style={{ backgroundColor: 'var(--color-bg-subtle)', padding: '14px', borderRadius: '6px', border: '1px solid var(--color-border-subtle)' }}>
-              <div style={{ fontSize: '12px', color: 'var(--color-text-secondary)' }}>RTO 모의 추정치 (Target ≤ 60m; 물리 RTO UNMEASURED)</div>
-              <div style={{ fontSize: '18px', fontWeight: 600, color: 'var(--color-brand-hover)', marginTop: '4px' }}>
-                12.5 분 (모의 PASS; 물리 PITR 복원 UNMEASURED)
-              </div>
-              <div style={{ fontSize: '11px', color: 'var(--color-text-secondary)', marginTop: '2px' }}>Epoch 전진 포함 (물리 재해 복구 UNMEASURED)</div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Sub-Tab 5: Node Drain & Schedulable Control (ADR-054) */}
+      {/* Node drain, resume and quarantine (ADR-054) */}
       {activeSubTab === 'drain' && (
         <div
           style={{
@@ -1259,7 +662,10 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
               클러스터 노드 Drain 및 스케줄링 통제 (ADR-054)
             </h3>
             <p style={{ margin: '4px 0 0 0', fontSize: '12px', color: 'var(--color-text-secondary)' }}>
-              점검 또는 장애 노드를 스케줄링에서 즉시 제외(Drain)하고 실행 중인 워크로드를 안전하게 격리합니다.
+              비우기(Drain)는 점검할 기기에 새 작업을 배정하지 않는 조치입니다. 접수된 뒤 남은 작업이 모두 끝나야 비우기가 완료됩니다.
+            </p>
+            <p data-testid="quarantine-explanation" style={{ margin: '4px 0 0 0', fontSize: '12px', color: 'var(--color-text-secondary)' }}>
+              격리는 믿을 수 없는 기기를 서버가 쓰지 못하게 막는 조치입니다. 실행 중인 작업을 강제로 멈추지는 않습니다. 풀려면 재개 승인을 새로 받아야 하고, 인증서를 폐기한 기기는 철수한 뒤 새로 등록해야 합니다.
             </p>
           </div>
 
@@ -1333,10 +739,19 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
             {nodes.map((n) => {
-              const serverStatus = nodeControlStatuses[n.id]?.nodeStatus;
-              const isDrained = serverStatus
-                ? (serverStatus === 'draining' || serverStatus === 'quarantined')
-                : (n.status === 'draining' || secManager.isNodeDrained(n.id));
+              const control = nodeControlStatuses[n.id];
+              const isDrained = isDrainedNode(n);
+              const isQuarantined = control?.nodeStatus === 'quarantined';
+              const isAvailable = control ? control.nodeStatus === 'online' : n.status === 'online' || n.status === 'active';
+              const stateLabel = isQuarantined
+                ? '격리됨 (새 작업 차단)'
+                : isDrained
+                ? !control
+                  ? '비우기 접수됨 (완료 여부 미확인)'
+                  : control.settled ? '비우기 완료 (남은 작업 없음)' : '비우는 중 (남은 작업 있음)'
+                : isAvailable
+                ? '사용 가능'
+                : (control?.nodeStatus ?? n.status) === 'offline' ? '오프라인' : '상태 미확인';
               return (
                 <div
                   key={n.id}
@@ -1357,17 +772,18 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
                       </span>
                       <code style={{ fontSize: '11px', color: 'var(--color-brand-hover)' }}>{n.id}</code>
                       <span
+                        data-testid={`node-control-state-${n.id}`}
                         style={{
                           fontSize: '11px',
                           padding: '2px 8px',
                           borderRadius: '12px',
                           backgroundColor: 'var(--color-bg-surface)',
-                          border: `1px solid ${isDrained ? 'var(--color-status-offline)' : 'var(--color-status-online)'}`,
-                          color: isDrained ? 'var(--color-status-offline)' : 'var(--color-status-online)',
+                          border: `1px solid ${isAvailable ? 'var(--color-status-online)' : 'var(--color-status-offline)'}`,
+                          color: isAvailable ? 'var(--color-status-online)' : 'var(--color-status-offline)',
                           fontWeight: 600,
                         }}
                       >
-                        {isDrained ? '🚨 DRAINED (스케줄링 제외)' : '✔ SCHEDULABLE (가용)'}
+                        {stateLabel}
                       </span>
                       {n.observationOnly && (
                         <span style={{ fontSize: '11px', padding: '2px 8px', borderRadius: '12px', backgroundColor: 'var(--color-bg-surface)', border: '1px solid var(--color-status-degraded)', color: 'var(--color-status-degraded)' }}>
@@ -1381,22 +797,35 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
                     </div>
                   </div>
 
-                  <Button
-                    size="sm"
-                    variant={isDrained ? 'primary' : 'danger'}
-                    onClick={() => handleToggleDrain(n.id, isDrained)}
-                    disabled={!actor || !isValidUuid(drainApprovalId)}
-                    title={
-                      !actor
-                        ? '관리자 세션 식별자(actor)가 필요합니다.'
-                        : !isValidUuid(drainApprovalId)
-                        ? '유효한 승인 UUID(approvalId)가 필요합니다.'
-                        : undefined
-                    }
-                    data-testid={`drain-node-btn-${n.id}`}
-                  >
-                    {isDrained ? '✔ Drain 해제 (Schedulable)' : '🚨 Node Drain'}
-                  </Button>
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                    <Button size="sm" variant="ghost" disabled={!actor} onClick={() => handleReadControl(n.id)} data-testid={`read-control-btn-${n.id}`}>
+                      제어 상태 조회
+                    </Button>
+                    <Button size="sm" variant="secondary" disabled={!actor} onClick={() => requestApproval(isDrained ? 'resume' : 'drain', n.id)} data-testid={`request-drain-btn-${n.id}`}>
+                      {isDrained ? '재개 승인 요청' : '비우기 승인 요청'}
+                    </Button>
+                    {!isQuarantined && (
+                      <Button size="sm" variant="secondary" disabled={!actor} onClick={() => requestApproval('quarantine', n.id)} data-testid={`request-quarantine-btn-${n.id}`}>
+                        기기 격리 승인 요청
+                      </Button>
+                    )}
+                    <Button
+                      size="sm"
+                      variant={isDrained ? 'primary' : 'danger'}
+                      onClick={() => handleToggleDrain(n.id, isDrained)}
+                      disabled={!actor || !isValidUuid(drainApprovalId)}
+                      title={
+                        !actor
+                          ? '관리자 세션 식별자(actor)가 필요합니다.'
+                          : !isValidUuid(drainApprovalId)
+                          ? '유효한 승인 UUID(approvalId)가 필요합니다.'
+                          : undefined
+                      }
+                      data-testid={`drain-node-btn-${n.id}`}
+                    >
+                      {isQuarantined ? '격리 해제 (재개)' : isDrained ? '✔ Drain 해제 (Schedulable)' : '🚨 Node Drain'}
+                    </Button>
+                  </div>
                 </div>
               );
             })}
@@ -1441,9 +870,9 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
             }}
           >
             <h3 id="kill-switch-modal-title" style={{ margin: 0, color: 'var(--color-status-offline)', fontSize: '18px' }}>
-              {status.emergencyKillSwitchActive || backendKillSwitch.status === 'active'
+              {killSwitchActive
                 ? 'Kill Switch 비활성화(해제) 확인'
-                : '🚨 [모의 시뮬레이션] 긴급 Kill Switch 발동 확인'}
+                : '🚨 긴급 Kill Switch 발동 확인'}
             </h3>
             {killSwitchError && (
               <div
@@ -1463,7 +892,7 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
             )}
             <div
               role="status"
-              data-testid="kill-switch-mock-notice"
+              data-testid="kill-switch-scope-notice"
               style={{
                 padding: '10px 14px',
                 borderRadius: '6px',
@@ -1474,7 +903,7 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
                 lineHeight: '1.5',
               }}
             >
-              ⚠️ <strong>[모의 시뮬레이션 고지 및 백엔드 실배선 안내]</strong>: 백엔드 제어 평면에 비상 정지 API(GET/POST /v1/operations/kill-switch)가 존재합니다. 본 비상 정지 버튼은 백엔드 제어 평면의 비상 정지 엔드포인트(POST /v1/operations/kill-switch 및 /clear)와 실배선 연결되어 멱등키와 승인 UUID를 전달하며, 로컬 보안 통제 엔진과 제어 평면 실행 장벽을 동기화합니다. 백엔드 계약 불변식에 따라 노드 격리(Drain/Resume) 제어는 비상 정지 상태에서도 안전한 장애 격리를 위해 계속 허용됩니다.
+              이 확인은 서버에 바로 반영됩니다. 서버가 접수한 뒤에도 남은 작업이 정리될 때까지 시간이 걸리며, 진행 상태를 화면 위에 표시합니다. 비상 정지 중에도 기기 비우기와 격리는 할 수 있지만, 재개는 해제한 뒤에만 됩니다.
             </div>
             {!isValidUuid(killSwitchApprovalId.trim()) && (
               <div
@@ -1538,9 +967,9 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
               </div>
             </div>
             <p style={{ margin: 0, color: 'var(--color-text-secondary)', fontSize: '13px', lineHeight: '20px' }}>
-              {status.emergencyKillSwitchActive || backendKillSwitch.status === 'active'
-                ? 'Kill Switch를 해제(재개)하면 백엔드 제어 평면 및 클러스터 보안 엔진의 작업 디스패치가 정상 재개됩니다.'
-                : 'Kill Switch를 발동하면 백엔드 제어 평면 및 프론트엔드 보안 통제 계층에서 모든 신규 작업 생성이 즉각 차단됩니다.'}
+              {killSwitchActive
+                ? '해제하면 서버가 새 작업 시작을 다시 허용합니다. 남은 작업이 있으면 서버가 거절합니다.'
+                : '발동하면 서버가 모든 기기의 새 작업 시작을 막고 끝나지 않은 작업에 취소를 요청합니다.'}
             </p>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
               <Button
@@ -1554,7 +983,7 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
               </Button>
               <Button
                 size="sm"
-                variant={status.emergencyKillSwitchActive || backendKillSwitch.status === 'active' ? 'primary' : 'danger'}
+                variant={killSwitchActive ? 'primary' : 'danger'}
                 onClick={handleConfirmKillSwitch}
                 disabled={!canConfirmKillSwitch}
                 aria-disabled={!canConfirmKillSwitch}
@@ -1571,7 +1000,7 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
               >
                 {killSwitchLoading
                   ? '처리 중...'
-                  : status.emergencyKillSwitchActive || backendKillSwitch.status === 'active'
+                  : killSwitchActive
                   ? '해제 실행'
                   : '긴급 발동 확정'}
               </Button>

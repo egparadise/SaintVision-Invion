@@ -1087,6 +1087,7 @@ type WorkspaceStartPrepareInput struct {
     StartId string `json:"startId"`
     SnapshotBase64 string `json:"snapshotBase64"`
     TargetNodeId NodeId `json:"targetNodeId"`
+    Objective *string `json:"objective,omitempty"`
 }
 
 type WorkspaceStartPrepareResult struct {
@@ -1157,6 +1158,32 @@ type ExecutionLimitsView struct {
     ProjectId ProjectId `json:"projectId"`
     LongRunsClosed bool `json:"longRunsClosed"`
     Nodes []ExecutionNodeLimits `json:"nodes"`
+    ObservedAt Timestamp `json:"observedAt"`
+}
+
+type WorkspaceStartProfile struct {
+    Name string `json:"name"`
+    NodeId NodeId `json:"nodeId"`
+    ImageDigests []string `json:"imageDigests"`
+    Commands []string `json:"commands"`
+    MaxCpuMillis int64 `json:"maxCpuMillis"`
+    MaxMemoryBytes int64 `json:"maxMemoryBytes"`
+    MaxTimeoutSeconds int64 `json:"maxTimeoutSeconds"`
+    Renewable bool `json:"renewable"`
+    MaxSnapshotBytes int64 `json:"maxSnapshotBytes"`
+    MaxContentBytes int64 `json:"maxContentBytes"`
+}
+
+type WorkspaceStartReadiness struct {
+    ProjectId ProjectId `json:"projectId"`
+    WorkspaceId WorkspaceId `json:"workspaceId"`
+    CanPrepare bool `json:"canPrepare"`
+    Scope string `json:"scope"`
+    BlockedBy []string `json:"blockedBy"`
+    OperatorCommand *string `json:"operatorCommand,omitempty"`
+    RequiredApprovals int64 `json:"requiredApprovals"`
+    ObjectiveRequired bool `json:"objectiveRequired"`
+    Profile WorkspaceStartProfile `json:"profile"`
     ObservedAt Timestamp `json:"observedAt"`
 }
 

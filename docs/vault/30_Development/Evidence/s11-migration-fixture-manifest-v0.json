@@ -161,6 +161,34 @@
     {
       "revision": "0079_fixed_function_search_path",
       "expected": "PRESERVED"
+    },
+    {
+      "revision": "0080_business_start_records",
+      "expected": "PRESERVED"
+    },
+    {
+      "revision": "0081_storage_part_intents",
+      "expected": "PRESERVED"
+    },
+    {
+      "revision": "0082_project_kernel_link",
+      "expected": "PRESERVED"
+    },
+    {
+      "revision": "0083_model_deployment_approval",
+      "expected": "PRESERVED"
+    },
+    {
+      "revision": "0084_user_file_uploads",
+      "expected": "PRESERVED"
+    },
+    {
+      "revision": "0087_business_node_links",
+      "expected": "PRESERVED"
+    },
+    {
+      "revision": "0088_account_only",
+      "expected": "PRESERVED"
     }
   ]
 }

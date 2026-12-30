@@ -103,6 +103,9 @@ def test_candidate_nonroot_configuration_and_workspace(env, tmp_path, case, busi
                          (env.tenant, uuid4().hex))
             conn.execute("INSERT INTO public.users(tenant_id,user_id,external_subject,display_name) VALUES(%s,%s,%s,'candidate')",
                          (env.tenant, business_id('user'), identity.subject('requester')))
+            conn.execute("INSERT INTO inv.business_subjects(tenant_id,user_id,subject_id) "
+                         "SELECT tenant_id,user_id,external_subject FROM public.users WHERE tenant_id=%s",
+                         (env.tenant,))
     workspace = case in {"workspace", "public-signing-key", "business-workspace"}
     config = {"identity": {"tenant_id": env.tenant, "issuer": identity.issuer,
                           "audience": identity.audience, "client_ids": ["synthetic-web"],
@@ -193,7 +196,7 @@ def test_candidate_nonroot_configuration_and_workspace(env, tmp_path, case, busi
                     assert observed.status_code == 200
                     assert observed.json() == {'items': [], 'nextCursor': None}
                 assert client.post('/v1/storage/contributions', headers=headers,
-                                   json={}).status_code in (404, 405)
+                                   json={}).status_code == 422
                 replica_path = '/v1/storage/replica-status?uri=inv://datasets/missing@1'
                 assert client.get(replica_path).status_code == 401
                 assert client.get(replica_path, headers=headers).status_code == 404
@@ -201,13 +204,14 @@ def test_candidate_nonroot_configuration_and_workspace(env, tmp_path, case, busi
                 project = client.post('/v1/projects', headers=headers,
                                       json={'code': 'candidate-' + uuid4().hex[:8], 'displayName': 'Candidate'})
                 assert project.status_code == 201
-                assert project.json()['kernelLinked'] is False
+                assert project.json()['kernelLinked'] and project.json()['kernelEnabled']
                 project_id = project.json()['projectId']
                 created = client.post('/v1/projects/' + project_id + '/workspaces', headers=headers, json={'name': 'candidate'})
                 assert created.status_code == 201
+                assert created.json()['status'] == ('ready' if workspace else 'provisioning')
                 readiness = client.get('/v1/workspaces/' + created.json()['workspaceId'] + '/execution-readiness', headers=headers)
                 assert readiness.status_code == 200 and readiness.json()['executable'] is False
-                assert client.post('/v1/projects/' + project_id + '/runs', headers=headers, json={}).status_code == 403
+                assert client.post('/v1/projects/' + project_id + '/runs', headers=headers, json={}).status_code == 201
                 unknown = client.get('/v1/projects', headers={'Authorization': 'Bearer ' + identity.token('unknown')})
                 assert unknown.status_code == 401 and unknown.headers['WWW-Authenticate'] == 'Bearer'
                 assert unknown.json()['code'] == 'AUTH-INVALID-CREDENTIAL'

@@ -9,6 +9,7 @@ import stat
 import subprocess
 import time
 import sys
+import tarfile
 from urllib.parse import urlsplit
 
 import psycopg
@@ -61,7 +62,7 @@ def run_cycle(tmp, pilot, old_binary, binary, tenant, epoch, identity, signer, n
     put(cp/"control-key.pem",pilot.private_pem(cp_key))
     executables = tmp/"runtime-executables"
     executables.mkdir(mode=0o700)
-    def launch(exe):
+    def launch(exe,port=""):
         # The legacy observer binds UID(journal) == UID(PID 1) == UID(executable).
         # go build ran in the runner account; stage its exact bytes as the serving UID.
         owned = executables/exe.name
@@ -73,7 +74,7 @@ def run_cycle(tmp, pilot, old_binary, binary, tenant, epoch, identity, signer, n
         assert info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o500
         assert hashlib.sha256(owned.read_bytes()).digest() == hashlib.sha256(exe.read_bytes()).digest()
         docker("run","-d","--name",name,"--user",f"{os.getuid()}:{os.getgid()}","--read-only",
-               "-p","127.0.0.1::8443","-v",str(owned)+":/inv-node:ro","-v",str(state)+":/state",
+               "-p",f"127.0.0.1:{port}:8443","-v",str(owned)+":/inv-node:ro","-v",str(state)+":/state",
                "alpine:3.21","/inv-node","--serve",*role,*paths,"--public-key","/state/signer.pub",
                "--client-ca","/state/ca.pem","--profile","lan-observe-v1","--image","sha256:"+"a"*64,
                "--executable","/fixture","--listen","0.0.0.0:8443")
@@ -111,10 +112,9 @@ def run_cycle(tmp, pilot, old_binary, binary, tenant, epoch, identity, signer, n
         floor(old_binary,before,1)
         docker("rm","-f",name)
         switched=credentials(issuer,chain,2,timedelta(hours=71))
-        endpoint=launch(binary)
-        prior_client=pilot.NodeTLSClient(**pilot.tls(cp))
-        heartbeat(prior_client,channel(endpoint,switched,2))
-        observation=floor(binary,switched,2)
+        # The same credentials on the old Node first: the old tool must work with what it was made for.
+        endpoint=launch(old_binary)
+        legacy_observation=floor(old_binary,switched,2)
         remaining=switched.not_valid_after_utc-datetime.now(timezone.utc)
         assert timedelta(0)<remaining<=timedelta(hours=72)
         from node_transition import register_offline_pilot_node
@@ -134,7 +134,6 @@ def run_cycle(tmp, pilot, old_binary, binary, tenant, epoch, identity, signer, n
         (cp/"public").mkdir()
         put(cp/"public/node-cert.pem",(state/"node-cert.pem").read_bytes())
         put(cp/"peer-policy.json",(state/"peer-policy.json").read_bytes())
-        put(cp/"observation",json.dumps(observation).encode())
         put(cp/"registry",b"[]")
         password=secrets.token_hex(24).encode()
         put(cp/"issuer-pass",password)
@@ -143,13 +142,60 @@ def run_cycle(tmp, pilot, old_binary, binary, tenant, epoch, identity, signer, n
         csr=x509.CertificateSigningRequestBuilder().subject_name(x509.Name([
             x509.NameAttribute(NameOID.COMMON_NAME,identity)])).sign(node_key,None)
         put(cp/"request",csr.public_bytes(serialization.Encoding.PEM))
+        root=Path(__file__).resolve().parents[1]
+        operating=root/"previous-node"
+        # After the transition only the assembled normal-renewal package prepares a renewal.
+        from package_normal_renewal import package
+        installed=tmp/"normal-package"
+        package(operating,tmp/"normal-package.tar")
+        with tarfile.open(tmp/"normal-package.tar") as archive:
+            archive.extractall(installed,filter="data")
+        def prepare(tool,value,output):
+            put(cp/"observation",json.dumps(value).encode())
+            return subprocess.run([sys.executable,tool/"tools/lan_pilot.py","--state",cp,"prepare-leaf-rotation","--csr",cp/"request",
+                                   "--peer-floor-observation",cp/"observation","--peer-floor-nonce",value["nonce"],
+                                   "--ca-key",cp/"issuer-key","--ca-key-password-file",cp/"issuer-pass","--ca-chain",cp/"ca.pem",
+                                   "--revocations",cp/"registry","--safety-window-hours","72","--overlap-seconds","3600",
+                                   "--leaf-valid-seconds","518100","--output",output],capture_output=True,text=True)
+        def verdict(tool,value):
+            """What the verifier in that tool says about this observation alone."""
+            probe=("import json,sys; from pathlib import Path; sys.path.insert(0,sys.argv[1]); import peer_policy_phase as phase; "
+                   "value=json.loads(Path(sys.argv[2]).read_bytes()); "
+                   "phase.verify_floor(value,Path(sys.argv[3]).read_bytes(),value,nonce=value['nonce'])")
+            put(tmp/"verdict-observation",json.dumps(value).encode())
+            done=subprocess.run([sys.executable,"-c",probe,tool/"deploy/lan",tmp/"verdict-observation",state/"node-cert.pem"],
+                                capture_output=True,text=True)
+            return done.returncode,done.stderr.strip().splitlines()[-1:]
+        def everything():
+            """All files of both sides and all channel rows. The observation is this test's own input."""
+            files={str(path):path.read_bytes() for folder in (cp,state) for path in folder.rglob("*")
+                   if path.is_file() and path!=cp/"observation"}
+            with psycopg.connect(dsn) as conn:
+                return files,[conn.execute(f"SELECT * FROM inv.{table} WHERE tenant_id=%s ORDER BY 1,2,3",(tenant,)).fetchall()
+                              for table in ("node_channels","node_channel_audit")]
+        legacy=tmp/"legacy-proposal"
+        assert legacy_observation["schemaVersion"]=="saintvision-node-peer-policy-floor:2"
+        assert verdict(operating,legacy_observation)==(0,[])
+        done=prepare(operating,legacy_observation,legacy)
+        assert done.returncode==0,done.stderr
+        assert (legacy/"node-cert.pem").is_file()
+        # Now the Node itself is replaced. Credentials, endpoint and policy stay the same.
+        docker("rm","-f",name)
+        assert launch(binary,urlsplit(endpoint).port)==endpoint
+        prior_client=pilot.NodeTLSClient(**pilot.tls(cp))
+        heartbeat(prior_client,channel(endpoint,switched,2))
+        observation=floor(binary,switched,2)
+        assert observation["schemaVersion"]=="saintvision-node-peer-policy-floor:3"
         output=tmp/"normal-proposal"
-        operating_pilot=Path(__file__).resolve().parents[1]/"previous-node/tools/lan_pilot.py"
-        subprocess.run([sys.executable,operating_pilot,"--state",cp,"prepare-leaf-rotation","--csr",cp/"request",
-                        "--peer-floor-observation",cp/"observation","--peer-floor-nonce",observation["nonce"],
-                        "--ca-key",cp/"issuer-key","--ca-key-password-file",cp/"issuer-pass","--ca-chain",cp/"ca.pem",
-                        "--revocations",cp/"registry","--safety-window-hours","72","--overlap-seconds","3600",
-                        "--leaf-valid-seconds","518100","--output",output],check=True)
+        before_refusal=everything()
+        done=prepare(operating,observation,output)
+        assert done.returncode!=0 and "prepare-leaf-rotation failed (ValueError)" in done.stdout+done.stderr
+        assert verdict(operating,observation)==(1,["ValueError: Actual Node floor observation shape differs"])
+        assert not list(tmp.glob(output.name+"*")) and everything()==before_refusal
+        # The same observation and nonce.
+        assert verdict(installed,observation)==(0,[])
+        done=prepare(installed,observation,output)
+        assert done.returncode==0,done.stderr
         renewed=x509.load_pem_x509_certificate((output/"node-cert.pem").read_bytes())
         docker("rm","-f",name)
         put(state/"node-cert.pem",(output/"node-cert.pem").read_bytes())

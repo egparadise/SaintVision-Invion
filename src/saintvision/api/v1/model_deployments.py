@@ -14,10 +14,9 @@ Three things the caller does not get to say:
 * **the image.** ``container_images`` carries no project, so the server cannot
   prove an image belongs to this project and does not accept what it cannot
   prove;
-* **the project of the approval.** It is derived -- ``approvals.run_id`` ->
-  ``runs.workload_id`` -> ``workloads.project_id`` -- and must equal the path's.
-  Without that a same-tenant approval from another project would authorise this
-  project's deployment, because a digest alone does not say whose build it was.
+* **the project of the approval.** A kernel deployment request binds the
+  project, exact version, environment and digest. Two independent votes are
+  required, and the database consumes the decision once at insertion.
 
 **This records; it does not deploy.** No kernel permit is issued and no bytes
 move. Whether the thing is actually running is the operator's observation, and
