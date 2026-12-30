@@ -130,7 +130,13 @@ def until(a, env, path, target, seconds):
         current = call(a, "GET", path, status=200).json()
         if current["state"] == target:
             return current
-        assert current["state"] in {"running", "scheduled", "verifying"}, (current, outcome.stdout)
+        if current["state"] not in {"running", "scheduled", "verifying"}:
+            states = own(a, """SELECT s.node_state,s.ended_reason,s.stop_cause,s.acked_sequence,
+                (r.envelope->>'exitCode')::integer, (r.envelope->>'processStarted')::boolean,
+                r.envelope ? 'output' FROM inv.execution_sessions s
+                LEFT JOIN inv.node_stop_receipts r USING(tenant_id,command_id)
+                WHERE s.run_id=%s ORDER BY s.created_at""",(path.split("/")[-1],))
+            pytest.fail("checkpoint phases " + str(states))
         time.sleep(1)
     pytest.fail(f"Did not reach {target}")
 
