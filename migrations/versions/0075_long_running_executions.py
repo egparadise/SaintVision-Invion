@@ -14,7 +14,8 @@ runs protocol 1 with one execution, exactly as before this revision.
 
 ``inv.tenant_controls`` gains the gate that stops new long executions before a Control
 Plane redeploy.  Every tenant transaction already takes that row FOR SHARE, so closing it
-serialises with every start.
+serialises with every start.  ``inv.long_run_gate_audit`` keeps every change of it: who
+closed or opened it, and who accepted that how many executions may end.
 
 Nothing writes these tables before the application of this revision.  Downgrade refuses
 while any session row exists: it is the only record of why an execution ended.
@@ -95,7 +96,19 @@ def upgrade() -> None:
         )
         """
     )
-    for table in ("execution_sessions", "node_execution_limits"):
+    op.execute(
+        """
+        CREATE TABLE inv.long_run_gate_audit (
+          tenant_id uuid NOT NULL REFERENCES inv.tenants, version bigint NOT NULL CHECK (version >= 1),
+          action text NOT NULL CHECK (action IN ('close', 'open', 'confirm')),
+          actor text NOT NULL CHECK (length(actor) BETWEEN 1 AND 200),
+          active_executions integer NOT NULL CHECK (active_executions >= 0),
+          recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+          PRIMARY KEY (tenant_id, version)
+        )
+        """
+    )
+    for table in ("execution_sessions", "node_execution_limits", "long_run_gate_audit"):
         op.execute(f"ALTER TABLE inv.{table} ENABLE ROW LEVEL SECURITY")
         op.execute(f"ALTER TABLE inv.{table} FORCE ROW LEVEL SECURITY")
         op.execute(
@@ -103,6 +116,10 @@ def upgrade() -> None:
         )
         op.execute(f"REVOKE ALL ON inv.{table} FROM PUBLIC")
         op.execute(f"GRANT SELECT ON inv.{table} TO inv_kernel")
+    op.execute(
+        "GRANT INSERT (tenant_id, version, action, actor, active_executions) "
+        "ON inv.long_run_gate_audit TO inv_kernel"
+    )
     op.execute(
         "GRANT INSERT (tenant_id, project_id, run_id, node_id, command_id, instance_id, "
         "permit_digest, start_before, timeout_seconds, lease_window_seconds) "
@@ -218,6 +235,7 @@ def downgrade() -> None:
         "ALTER TABLE inv.tenant_controls DROP COLUMN long_run_closed, DROP COLUMN long_run_version, "
         "DROP COLUMN long_run_changed_by, DROP COLUMN long_run_changed_at, DROP COLUMN long_run_confirmed"
     )
+    op.execute("DROP TABLE inv.long_run_gate_audit")
     op.execute("DROP TABLE inv.node_execution_limits")
     op.execute("DROP TABLE inv.execution_sessions")
     op.execute("DROP FUNCTION inv.guard_execution_session()")

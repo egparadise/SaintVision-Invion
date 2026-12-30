@@ -25,6 +25,7 @@ def forget_sessions(env):
     """0075 refuses to downgrade over any session, and later tests downgrade this shared database."""
     with psycopg.connect(env.owner) as conn, suspended_triggers(conn, "inv.execution_sessions", "session_guard"):
         conn.execute("DELETE FROM inv.execution_sessions WHERE tenant_id=%s", (env.tenant,))
+        conn.execute("DELETE FROM inv.node_execution_limits WHERE tenant_id=%s", (env.tenant,))
 
 
 @pytest.fixture
@@ -158,6 +159,7 @@ def structure(env):
         return conn.execute(
             """SELECT to_regclass('inv.execution_sessions') IS NOT NULL,
             to_regclass('inv.node_execution_limits') IS NOT NULL,
+            to_regclass('inv.long_run_gate_audit') IS NOT NULL,
             to_regprocedure('inv.guard_execution_session()') IS NOT NULL,
             (SELECT count(*) FROM information_schema.columns WHERE table_schema='inv'
               AND table_name='tenant_controls' AND column_name LIKE 'long\\_run\\_%')"""
@@ -167,7 +169,7 @@ def structure(env):
 def test_downgrade_removes_only_empty_structures_and_refuses_over_a_session(session):
     a = session
     whole = structure(a.e)
-    assert whole == (True, True, True, 5)
+    assert whole == (True, True, True, True, 5)
     with pytest.raises(AssertionError, match="Alembic failed"):
         alembic(a.e, "downgrade", "0074_device_withdrawal")
     assert structure(a.e) == whole
@@ -176,7 +178,7 @@ def test_downgrade_removes_only_empty_structures_and_refuses_over_a_session(sess
     forget_sessions(a.e)
     try:
         alembic(a.e, "downgrade", "0074_device_withdrawal")
-        assert structure(a.e) == (False, False, False, 0)
+        assert structure(a.e) == (False, False, False, False, 0)
     finally:
         alembic(a.e, "upgrade", "head")
     assert structure(a.e) == whole

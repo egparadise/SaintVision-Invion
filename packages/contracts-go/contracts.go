@@ -1107,7 +1107,16 @@ type ResultStopReceipt struct {
     FinishedAt Timestamp `json:"finishedAt"`
 }
 
+type RunLongExecution struct {
+    InstanceId string `json:"instanceId"`
+    ConnectionState string `json:"connectionState"`
+    LastConfirmedAt *Timestamp `json:"lastConfirmedAt"`
+    TotalNotAfter *Timestamp `json:"totalNotAfter"`
+    StopCause *string `json:"stopCause"`
+}
+
 type RunResultView struct {
+    LongRun *RunLongExecution `json:"longRun,omitempty"`
     Source string `json:"source"`
     RunId RunId `json:"runId"`
     ProjectId ProjectId `json:"projectId"`

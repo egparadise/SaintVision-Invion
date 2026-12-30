@@ -25,9 +25,10 @@ from inv.contracts import validate_contract
 from inv.dispatch import DeliveryWorker
 from inv.errors import DomainError
 from inv.leases import Allocation
-from inv.long_run_gate import LongRunGate
+from inv.long_run_gate import LongRunGate, release
 from inv.long_runs import RenewalWorker
 from inv.node_transport import NodeDelivery
+from inv.result_view import ResultView
 from inv.sessions import RenewalAuthority
 from inv.tooling import ToolGateway
 from test_approvals import approval, challenge, count, decide, dispatch, request  # noqa: F401
@@ -540,6 +541,48 @@ def test_the_redeploy_gate_holds_starts_keeps_renewals_and_checks_the_count(long
     assert gate.ready(a.e.tenant)["ready"]
     assert not gate.open(a.e.tenant, "operator")["closed"]
     assert a.e.tenant not in json.dumps(gate.status(a.e.tenant))
+    with a.e.db.transaction(a.e.tenant) as conn:
+        audit = conn.execute("SELECT version,action,actor,active_executions FROM inv.long_run_gate_audit "
+                             "ORDER BY version").fetchall()
+        assert [tuple(r.values()) for r in audit] == [
+            (1, "close", "operator", 1), (2, "confirm", "operator", 1), (3, "open", "operator", 1)]
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            conn.execute("DELETE FROM inv.long_run_gate_audit")
+
+
+def test_a_release_check_sees_every_tenant_or_refuses(long):
+    a, gate = running(long), LongRunGate(long.e.db)
+
+    def mine():
+        view = release(a.e.owner)
+        return view["ready"], next(t for t in view["tenants"] if t["tenant"] == a.e.tenant)
+
+    assert mine() == (False, {"tenant": a.e.tenant, "closed": False, "confirmed": 0, "active": 1})
+    gate.close(a.e.tenant, "operator")
+    assert mine()[0] is False
+    gate.confirm(a.e.tenant, "operator", 1)
+    assert mine() == (True, {"tenant": a.e.tenant, "closed": True, "confirmed": 1, "active": 1})
+    with pytest.raises(DomainError, match="AUTH-0030"):
+        release(a.e.runtime)
+
+
+def test_the_result_view_tells_lost_contact_from_an_end(long):
+    a = long
+    view = lambda: ResultView(a.e.db).result(a.people["requester"], a.run["runId"], a.e.project)  # noqa: E731
+    queued(a)
+    assert a.worker.once(a.e.tenant) == "progress"
+    assert view()["longRun"]["connectionState"] in {"starting", "connected"}
+    assert poll(a) == "progress"
+    first = view()["longRun"]
+    assert (first["connectionState"], first["stopCause"]) == ("connected", None)
+    assert first["instanceId"] == str(session(a)["instance_id"]) and first["lastConfirmedAt"]
+    age(a, 51)
+    lost = view()
+    assert lost["state"] == "running" and lost["stopReceipt"] is None
+    assert lost["longRun"]["connectionState"] == "lost" and lost["longRun"]["instanceId"] == first["instanceId"]
+    a.fake.stop(a.command["commandId"], "renewal_expired", code=123)
+    assert poll(a) == "stopped"
+    assert (view()["longRun"]["connectionState"], view()["longRun"]["stopCause"]) == ("ended", "renewal_expired")
 
 
 def test_an_idle_node_is_proven_in_the_transaction_that_changes_it(long):

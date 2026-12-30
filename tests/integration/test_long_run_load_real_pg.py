@@ -113,7 +113,7 @@ def test_fifty_renewals_and_fifty_cancellations(long, lanes):  # noqa: F811
     confirmed = sum(s.result(timeout=30) for s in sends)
     renewed = monotonic() - began
 
-    stop, accepted = Event(), {}
+    stop = Event()
 
     def consume():
         while not stop.is_set():
@@ -124,8 +124,6 @@ def test_fifty_renewals_and_fifty_cancellations(long, lanes):  # noqa: F811
         version = a.e.runs.get(a.e.tenant, job.run["runId"])["version"]
         Control(a.e.db).cancel(a.people["requester"], a.e.project, job.run["runId"], version,
                                "load-cancel-" + job.run["runId"])
-        with a.e.db.transaction(a.e.tenant) as conn:
-            accepted[job.run["runId"]] = conn.execute("SELECT clock_timestamp() AS now").fetchone()["now"]
 
     with ThreadPoolExecutor(max_workers=lanes) as workers, ThreadPoolExecutor(max_workers=8) as users:
         for _ in range(lanes):
@@ -141,6 +139,11 @@ def test_fifty_renewals_and_fifty_cancellations(long, lanes):  # noqa: F811
                 break
             sleep(0.1)
         stop.set()
+    with a.e.db.transaction(a.e.tenant) as conn:
+        # Written by the cancelling transaction itself; a later reading would hide its commit.
+        accepted = {r["run_id"]: r["created_at"] for r in conn.execute(
+            "SELECT run_id,created_at FROM inv.outbox WHERE event_type='inv.run.cancel_requested'")}
+    assert len(accepted) == TOTAL
     waits = [(r["t"] - accepted[r["run_id"]]).total_seconds() for r in rows if r["run_id"] in accepted]
     figures = {"controlLanes": lanes, "executions": TOTAL, "nodes": NODES, "renewalCommitSeconds": round(committed, 2),
                "renewalConfirmedSeconds": round(renewed, 2), "renewalsConfirmed": confirmed,

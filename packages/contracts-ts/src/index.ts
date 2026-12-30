@@ -1105,7 +1105,16 @@ export interface ResultStopReceipt {
   finishedAt: Timestamp;
 }
 
+export interface RunLongExecution {
+  instanceId: string;
+  connectionState: "starting" | "connected" | "lost" | "ended";
+  lastConfirmedAt: (Timestamp | null);
+  totalNotAfter: (Timestamp | null);
+  stopCause: ("exited" | "total_limit" | "renewal_expired" | "cancelled" | "peer_revoked" | "recovered" | "not_started" | "unknown" | null);
+}
+
 export interface RunResultView {
+  longRun?: RunLongExecution;
   source: "execution-kernel";
   runId: RunId;
   projectId: ProjectId;

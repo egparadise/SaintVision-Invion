@@ -1,11 +1,11 @@
 ---
 doc_id: "ADR-101"
 title: "ADR-101 갱신되는 실행 권한과 비동기 Node 실행"
-version: "1.0.0"
+version: "1.1.0"
 status: "accepted"
 author: "Claude"
 reviewer: "Codex"
-updated: "2026-12-30T22:25:00+09:00"
+updated: "2026-12-30T23:40:00+09:00"
 timezone: "Asia/Seoul"
 source_of_truth: "Git"
 tags: ["ADR", "node-runtime", "execution-lease", "renewal", "supervisor"]
@@ -57,4 +57,4 @@ ADR-025, ADR-026, ADR-027, ADR-028, ADR-033, ADR-044, ADR-045, ADR-054의 v1 규
 
 ## 상태
 
-계약과 벡터만 확정했다. 제어 서버와 Node 구현, 부하 측정, 실제 장비 확인은 남아 있다.
+계약과 벡터를 확정했고 제어 서버를 구현했다(마이그레이션 0075). 실제 Node와의 연결, 터미널, 실제 장비에서의 부하 측정과 인수 시험은 남아 있다. 제어 서버를 다시 배포하는 절차는 [[서비스-시작-재시작-복구-절차]] 4절에 있다.

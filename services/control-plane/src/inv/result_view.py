@@ -85,6 +85,35 @@ class ResultView:
         ).fetchone()
 
     @staticmethod
+    def _long_run(conn, row):
+        """Contact with a renewable execution.  Lost contact is neither a stop nor a result."""
+        found = row and conn.execute(
+            """SELECT *,last_not_after>clock_timestamp() AS renewed,greatest(acked_at,observed_at) AS confirmed
+            FROM inv.execution_sessions WHERE command_id=%s""",
+            (row["command_id"],),
+        ).fetchone()
+        if not found:
+            return {}
+        stopped = found["node_state"] == "stopped"
+        return {
+            "longRun": {
+                "instanceId": str(found["instance_id"]),
+                "connectionState": (
+                    "ended"
+                    if stopped
+                    else "starting"
+                    if not found["acked_sequence"] and not found["ended_reason"]
+                    else "connected"
+                    if found["renewed"]
+                    else "lost"
+                ),
+                "lastConfirmedAt": _time(found["confirmed"]),
+                "totalNotAfter": _time(found["total_not_after"]),
+                "stopCause": found["stop_cause"] if stopped else None,
+            }
+        }
+
+    @staticmethod
     def _output(row):
         if not row or not row["evidence_id"]:
             return None
@@ -188,6 +217,7 @@ class ResultView:
             return _checked(
                 "RunResultView",
                 {
+                    **self._long_run(conn, row),
                     "source": "execution-kernel",
                     "runId": run_id,
                     "projectId": run["project_id"],

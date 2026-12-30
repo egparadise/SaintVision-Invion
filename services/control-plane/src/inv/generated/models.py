@@ -1505,10 +1505,46 @@ class ResultStopReceipt(BaseModel):
     finishedAt: Timestamp
 
 
+class ConnectionState(StrEnum):
+    starting = 'starting'
+    connected = 'connected'
+    lost = 'lost'
+    ended = 'ended'
+
+
+class StopCause(StrEnum):
+    exited = 'exited'
+    total_limit = 'total_limit'
+    renewal_expired = 'renewal_expired'
+    cancelled = 'cancelled'
+    peer_revoked = 'peer_revoked'
+    recovered = 'recovered'
+    not_started = 'not_started'
+    unknown = 'unknown'
+
+
+class RunLongExecution(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    instanceId: UUID = Field(
+        ...,
+        description='Unchanged across Control Plane and Node restarts; a different value is a different execution.',
+    )
+    connectionState: ConnectionState = Field(
+        ...,
+        description='Control Plane to Node only, never the browser connection. lost: no renewal is valid and no stop receipt arrived; the outcome is unknown.',
+    )
+    lastConfirmedAt: Timestamp | None
+    totalNotAfter: Timestamp | None
+    stopCause: StopCause | None
+
+
 class RunResultView(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
     )
+    longRun: RunLongExecution | None = None
     source: Literal['execution-kernel']
     runId: RunId
     projectId: ProjectId
@@ -2372,17 +2408,6 @@ class NodeRenewResultV2(BaseModel):
         extra='forbid',
     )
     items: list[RenewalAck] = Field(..., max_length=16, min_length=1)
-
-
-class StopCause(StrEnum):
-    exited = 'exited'
-    total_limit = 'total_limit'
-    renewal_expired = 'renewal_expired'
-    cancelled = 'cancelled'
-    peer_revoked = 'peer_revoked'
-    recovered = 'recovered'
-    not_started = 'not_started'
-    unknown = 'unknown'
 
 
 class NodeExecutionLimitsV2(BaseModel):

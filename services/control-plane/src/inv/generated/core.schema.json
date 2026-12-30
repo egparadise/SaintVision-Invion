@@ -4960,6 +4960,75 @@
         }
       }
     },
+    "RunLongExecution": {
+      "description": "Contact with a renewable execution (ADR-101). Absent for every other execution.",
+      "type": "object",
+      "properties": {
+        "instanceId": {
+          "type": "string",
+          "format": "uuid",
+          "description": "Unchanged across Control Plane and Node restarts; a different value is a different execution."
+        },
+        "connectionState": {
+          "type": "string",
+          "enum": [
+            "starting",
+            "connected",
+            "lost",
+            "ended"
+          ],
+          "description": "Control Plane to Node only, never the browser connection. lost: no renewal is valid and no stop receipt arrived; the outcome is unknown."
+        },
+        "lastConfirmedAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "totalNotAfter": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "stopCause": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "exited",
+                "total_limit",
+                "renewal_expired",
+                "cancelled",
+                "peer_revoked",
+                "recovered",
+                "not_started",
+                "unknown"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "instanceId",
+        "connectionState",
+        "lastConfirmedAt",
+        "totalNotAfter",
+        "stopCause"
+      ],
+      "additionalProperties": false
+    },
     "RunResultView": {
       "type": "object",
       "additionalProperties": false,
@@ -4983,6 +5052,9 @@
         "resourceReleasePending"
       ],
       "properties": {
+        "longRun": {
+          "$ref": "#/$defs/RunLongExecution"
+        },
         "source": {
           "type": "string",
           "const": "execution-kernel"

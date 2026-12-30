@@ -4,6 +4,9 @@ A Control Plane outage longer than about 30 seconds ends running renewable execu
 (ADR-101).  A deployment script must stop unless ``ready`` succeeds.  Closing blocks new
 starts only; running work keeps renewing.  Confirming cancels nothing: it records who
 accepted that this many executions may end.  Output is counts and times, never a workload.
+
+``release`` checks every tenant at once with ``INV_OPERATOR_DSN``, a role that sees all
+rows.  It refuses a role that row level security would show only a part.
 """
 
 import argparse
@@ -12,12 +15,45 @@ import json
 import os
 from time import monotonic, sleep
 
+import psycopg
+from psycopg.rows import dict_row
+
 from .db import Database
 from .errors import DomainError
 
 ACTIVE = """FROM inv.execution_sessions s
     JOIN inv.execution_deliveries d USING(tenant_id,command_id)
     WHERE s.node_state<>'stopped' AND s.last_sequence>0 AND d.phase='uncertain'"""
+
+
+EVERY_TENANT = """SELECT t.tenant_id::text AS tenant,t.long_run_closed AS closed,
+    coalesce(t.long_run_confirmed,0) AS confirmed,coalesce(a.n,0) AS active
+    FROM inv.tenant_controls t LEFT JOIN (
+      SELECT s.tenant_id,count(*) AS n FROM inv.execution_sessions s
+      JOIN inv.execution_deliveries d USING(tenant_id,command_id)
+      WHERE s.node_state<>'stopped' AND s.last_sequence>0 AND d.phase='uncertain'
+      GROUP BY s.tenant_id) a USING(tenant_id)
+    WHERE a.n>0 OR EXISTS(SELECT 1 FROM inv.node_execution_limits l
+      WHERE l.tenant_id=t.tenant_id AND l.protocol_max>=2)
+    ORDER BY 1"""
+
+
+def release(dsn):
+    """Every tenant that can run renewable work, and whether all of them may be redeployed."""
+    with psycopg.connect(dsn, row_factory=dict_row) as conn:
+        conn.execute("SET TRANSACTION READ ONLY")
+        conn.execute("SET LOCAL statement_timeout='10s'")
+        if conn.execute(
+            """SELECT bool_or(row_security_active(name::regclass)) AS partial FROM unnest(ARRAY[
+            'inv.tenant_controls','inv.execution_sessions','inv.execution_deliveries',
+            'inv.node_execution_limits']) AS name"""
+        ).fetchone()["partial"]:
+            raise DomainError("AUTH-0030", "Operator role cannot see every tenant", 403)
+        tenants = conn.execute(EVERY_TENANT).fetchall()
+    return {
+        "ready": all(t["closed"] and t["active"] <= t["confirmed"] for t in tenants),
+        "tenants": tenants,
+    }
 
 
 class LongRunGate:
@@ -66,6 +102,17 @@ class LongRunGate:
                 long_run_changed_by=%s,long_run_changed_at=clock_timestamp(),long_run_confirmed=%s""",
                 (closed, actor, count),
             )
+            conn.execute(
+                """INSERT INTO inv.long_run_gate_audit(tenant_id,version,action,actor,active_executions)
+                VALUES(%s,%s,%s,%s,%s)""",
+                (
+                    tenant,
+                    view["version"] + 1,
+                    "confirm" if count is not None else "close" if closed else "open",
+                    actor,
+                    view["active"],
+                ),
+            )
             return self._view(conn)
 
     def close(self, tenant, actor):
@@ -94,19 +141,26 @@ class LongRunGate:
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--tenant", required=True)
+    parser.add_argument("--tenant")
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("status", "close", "open", "ready"):
+    for name in ("status", "close", "open", "ready", "release"):
         commands.add_parser(name)
     commands.add_parser("wait").add_argument("--max", type=int, required=True)
     commands.add_parser("confirm").add_argument("--count", type=int, required=True)
     args = parser.parse_args(argv)
+    if (args.command == "release") == bool(args.tenant):
+        parser.error("release checks every tenant; every other command needs --tenant")
     try:
-        gate = LongRunGate(
-            Database(os.environ["INV_RUNTIME_DSN"], recovery_epoch=os.environ["INV_RECOVERY_EPOCH"])
-        )
-        actor = "os-user:" + getuser()
-        if args.command == "confirm":
+        if args.command != "release":
+            gate = LongRunGate(
+                Database(
+                    os.environ["INV_RUNTIME_DSN"], recovery_epoch=os.environ["INV_RECOVERY_EPOCH"]
+                )
+            )
+            actor = "os-user:" + getuser()
+        if args.command == "release":
+            view = release(os.environ["INV_OPERATOR_DSN"])
+        elif args.command == "confirm":
             view = gate.confirm(args.tenant, actor, args.count)
         elif args.command == "wait":
             view = gate.wait(args.tenant, args.max)
@@ -119,7 +173,7 @@ def main(argv=None):
     except Exception:
         raise SystemExit("Long run gate unavailable") from None
     print(json.dumps(view, sort_keys=True))
-    if args.command == "ready" and not view["ready"] or args.command == "wait" and view["active"]:
+    if not view.get("ready", True) and args.command != "wait" or args.command == "wait" and view["active"]:
         raise SystemExit(1)
 
 
