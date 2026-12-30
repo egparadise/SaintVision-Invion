@@ -67,6 +67,26 @@ CREATE FUNCTION sv_transition.overlap_attempt_fence() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE pending sv_transition.overlap_attempts%ROWTYPE; doc jsonb; stop jsonb;
 BEGIN
+    -- The SSH client can time out before the worker stops. Keep the durable
+    -- tenant barrier across that gap, including direct writes and later epochs.
+    IF TG_TABLE_NAME='tenant_controls' THEN
+        IF TG_OP='UPDATE' AND NEW.kill_switch AND NEW.tenant_id=OLD.tenant_id THEN
+            RETURN NEW;
+        END IF;
+        IF pg_catalog.current_setting('transaction_isolation') <> 'read committed'
+           OR EXISTS (
+              SELECT FROM sv_transition.overlap_attempts a
+               WHERE a.tenant=OLD.tenant_id AND a.archive_sha IS NULL
+                 AND NOT EXISTS (SELECT FROM sv_transition.overlap_withdrawal_closures c
+                                  WHERE c.attempt_id=a.attempt_id AND c.grant_sha=a.grant_sha)
+                 AND NOT EXISTS (SELECT FROM sv_transition.overlap_attempts s
+                                  WHERE s.attempt_id=a.superseded_by AND s.predecessor=a.attempt_id
+                                    AND (s.tenant,s.epoch,s.node_id,s.original_commit)=
+                                        (a.tenant,a.epoch,a.node_id,a.original_commit))
+           ) THEN RAISE EXCEPTION 'unsettled overlap or stale clear snapshot'; END IF;
+        IF TG_OP='DELETE' THEN RETURN OLD; END IF;
+        RETURN NEW;
+    END IF;
     IF TG_TABLE_NAME='membership_withdrawals' THEN
         IF current_setting('transaction_isolation') <> 'read committed'
            OR NOT pg_try_advisory_xact_lock(hashtextextended(NEW.tenant::text||'/'||NEW.epoch::text,0)) THEN
@@ -122,6 +142,9 @@ BEGIN
         RAISE EXCEPTION 'target has departed';
     END IF;
     IF TG_OP='INSERT' AND NEW.archive_sha IS NULL AND NEW.superseded_by IS NULL THEN
+        -- Serialize admission against the same tuple that a clear must update.
+        PERFORM 1 FROM inv.tenant_controls WHERE tenant_id=NEW.tenant AND kill_switch FOR SHARE NOWAIT;
+        IF NOT FOUND THEN RAISE EXCEPTION 'closed tenant gate required'; END IF;
         IF NOT (NEW.issued_at <= sv_transition.overlap_now() AND sv_transition.overlap_now() < NEW.expires_at)
            OR NEW.issued_at IS DISTINCT FROM (convert_from(NEW.grant_bytes,'UTF8')::jsonb->>'issuedAt')::timestamptz
            OR NEW.expires_at IS DISTINCT FROM (convert_from(NEW.grant_bytes,'UTF8')::jsonb->>'expiresAt')::timestamptz
@@ -140,6 +163,8 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION sv_transition.overlap_attempt_fence() FROM PUBLIC;
 CREATE TRIGGER overlap_attempt_history BEFORE INSERT OR UPDATE OR DELETE ON sv_transition.overlap_attempts
+FOR EACH ROW EXECUTE FUNCTION sv_transition.overlap_attempt_fence();
+CREATE TRIGGER overlap_clear_fence BEFORE UPDATE OR DELETE ON inv.tenant_controls
 FOR EACH ROW EXECUTE FUNCTION sv_transition.overlap_attempt_fence();
 CREATE TRIGGER unresolved_overlap BEFORE INSERT ON sv_transition.membership_withdrawals
 FOR EACH ROW EXECUTE FUNCTION sv_transition.overlap_attempt_fence();

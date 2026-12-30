@@ -280,6 +280,19 @@ new signature over its record and the current signed observation. Only one
 such succession is permitted. Reissue an expired first release separately.
 If the successor cannot finish, keep assignment closed and isolate the device.
 
+Each SSH exchange has a 10-second connection timeout and a 120-second
+client deadline. A timeout rolls back that transaction and releases its row
+locks. The remote stop can still finish later. Leave dispatch closed. The
+committed attempt blocks even an approved clear or a direct gate update
+until its archive is settled, its sole successor settles, or a signed v3
+withdrawal closes that exact interrupted attempt after isolation and expiry.
+A successor alone never releases the gate. Check the live floor again before
+taking any action. All normal clear approvals and restore checks still apply.
+
+The fleet function owner cannot log in. It has UPDATE(node_id) on inv.nodes
+solely for the row lock because this table has no dedicated lock column.
+The installed function never changes the identifier.
+
 A freshly signed floor from the serving device is required before resuming the
 same authority or approving its single successor. If the process dies after
 replacing the policy or after stopping the fixed container, retain the disk,

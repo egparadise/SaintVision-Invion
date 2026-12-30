@@ -13,7 +13,7 @@ SQL_DIR = Path(__file__).resolve().parents[1] / "deploy/lan/transition"
 PINS = {
     'approved_kill.sql': 'cf07d0cf57401de86f214eed61e907c43b0caa0f9b0a12511c998ab7048b0ee5',
     "device_withdrawal.sql": "5eb60c452da9c98de7b7d25de689a0563780e8b27b8f72038ff5908498c5cdb2",
-    "node_overlap_attempts.sql": "69770750a08bbafbd7737f0621ee3e23be10b55522f13ebaeaf365904ffdbcf0",
+    "node_overlap_attempts.sql": "9402887b9065c27b6e9f78fd703434644a94fbe6b1bb88137305ec2d2662a268",
     "ledger.sql": "af318d5a95233e7df34bc7a37a99e09382feab909980277d698fcaf262addc1d",
     "registration_guard.sql": "77899b50c234b2ccadb657f09af9ab2fd12ad850d35550998b91633f4352ea06",
     "device_resume_binding.sql": "cd25a877c3e3b592d45a435c1d69e72f35dc1e04b93b3ce9f8076784972d08d8",
@@ -186,7 +186,7 @@ def install_overlap_owners(conn, db_oid):
             "SELECT(tenant,removed_node) ON sv_transition.membership_withdrawals",
             "SELECT,UPDATE(attempt_id) ON sv_transition.overlap_attempts",
             "SELECT,INSERT ON sv_transition.overlap_withdrawal_closures",
-            "SELECT(tenant_id,kill_switch) ON inv.tenant_controls",
+            "SELECT(tenant_id,kill_switch),UPDATE(updated_at) ON inv.tenant_controls",
             "SELECT(tenant_id,node_id,status) ON inv.nodes",
             "SELECT(tenant_id,node_id,enabled,recovery_epoch,version,certificate_sha256),UPDATE(lock_sentinel) ON inv.node_channels")),
         ("fleet", "overlap_lock_fleet(uuid,uuid)", (

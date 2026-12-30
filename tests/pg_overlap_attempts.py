@@ -109,6 +109,7 @@ def apply(conn, grant, trust, scope, versions, node, observation=OBSERVED):
     tenant,epoch,origin,expected_tip = scope
     members,tip = remaining_fleet(conn,tenant,epoch,origin,versions,recovery_login=True)
     assert tip == expected_tip
+    conn.execute("SELECT set_config('inv.tenant_id',%s,true)",(tenant,))
     admit(conn,*grant,trust,node=node,tenant=tenant,epoch=epoch,origin=origin,tip=tip,
           members=members,observed_state=observation)
 

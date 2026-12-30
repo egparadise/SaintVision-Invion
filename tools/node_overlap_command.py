@@ -148,6 +148,11 @@ class MissingServingFloor(ValueError):
     """Safe operator guidance for two fail-closed worker states."""
 
 
+def _exchange(argv, payload, *, timeout=120):
+    return subprocess.run(argv, input=canonical(payload), stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, timeout=timeout, check=False)
+
+
 def remote(cfg, node, payload, *, command="overlap-fixed"):
     site = cfg["hosts"][node]
     require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.:-]*",site["host"])
@@ -157,12 +162,11 @@ def remote(cfg, node, payload, *, command="overlap-fixed"):
     known = secure(Path(site["knownHosts"]))
     lines = known.read_text("ascii").splitlines()
     require(len(lines) == 1 and lines[0].split()[:2] == [alias,"ssh-ed25519"], "expected one pinned node host key")
-    result = subprocess.run(["/usr/bin/ssh","-F","/dev/null","-T","-o","BatchMode=yes","-o","IdentitiesOnly=yes",
+    result = _exchange(["/usr/bin/ssh","-F","/dev/null","-T","-o","BatchMode=yes","-o","IdentitiesOnly=yes",
         "-o","IdentityAgent=none","-o","ClearAllForwardings=yes","-o","StrictHostKeyChecking=yes",
         "-o","UpdateHostKeys=no","-o","GlobalKnownHostsFile=/dev/null","-o","ConnectTimeout=10",
         "-o","HostKeyAlias="+alias,"-o","UserKnownHostsFile="+str(known),"-i",str(private_file(Path(site["identity"]))),
-        "-p",str(site["port"]),site["user"]+"@"+site["host"],command],input=canonical(payload),
-        stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=120,check=False)
+        "-p",str(site["port"]),site["user"]+"@"+site["host"],command], payload)
     if result.returncode == 44:
         from node_overlap_authorization import OverlapGrantExpired
         raise OverlapGrantExpired("recovery authorization expired")
