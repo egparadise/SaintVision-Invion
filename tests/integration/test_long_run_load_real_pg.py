@@ -153,31 +153,38 @@ def test_thirteen_concurrent_renewals_on_one_node(long):  # noqa: F811
         [s.result() for s in a.renewer.sweep(a.e.tenant)]
         jobs.append(start(a, node, number))
     assert len(a.fake.runs) == 13 and {r["state"] for r in a.fake.runs.values()} == {"running"}
-    own(a, "UPDATE inv.execution_sessions SET next_renew_at=clock_timestamp()")
     before = database_metrics(a)
-    began = monotonic()
-    sends = a.renewer.sweep(a.e.tenant)
-    committed = monotonic() - began
-    confirmed = sum(s.result(timeout=30) for s in sends)
-    renewed = monotonic() - began
+    committed_rounds, confirmed_rounds, confirmed_counts, samples = [], [], [], []
+    previous_acceptance = {}
+    for _ in range(3):
+        own(a, "UPDATE inv.execution_sessions SET next_renew_at=clock_timestamp()")
+        began = monotonic()
+        sends = a.renewer.sweep(a.e.tenant)
+        committed_rounds.append(monotonic() - began)
+        confirmed_counts.append(sum(s.result(timeout=30) for s in sends))
+        confirmed_rounds.append(monotonic() - began)
+        observation = a.fake.renewal_observations[-1]
+        for ack in observation["items"]:
+            accepted_at = observation["ended"] if ack["result"] == "accepted" else None
+            samples.append({
+                "commandId": ack["commandId"], "sequence": ack["sequence"],
+                "runningAt": previous_acceptance.get(ack["commandId"], observation["began"]),
+                "startedAt": observation["began"], "acceptedAt": accepted_at, "result": ack["result"],
+            })
+            if accepted_at is not None:
+                previous_acceptance[ack["commandId"]] = accepted_at
     after = database_metrics(a)
-    observation = a.fake.renewal_observations[-1]
-    samples = [{
-        "commandId": ack["commandId"], "sequence": ack["sequence"],
-        "runningAt": observation["began"], "startedAt": observation["began"],
-        "acceptedAt": observation["ended"] if ack["result"] == "accepted" else None,
-        "result": ack["result"],
-    } for ack in observation["items"]]
     measured = renewal_summary(samples)
     publish({
-        "status": measured["status"], "controlLanes": 8, "executions": 13, "nodes": 1,
-        "renewalCommitSeconds": committed, "renewalConfirmedSeconds": renewed,
-        "renewalsConfirmed": confirmed, "maxRenewalRoundTripSeconds": measured["maxRoundTripSeconds"],
+        "status": measured["status"], "controlLanes": 8, "executions": 13, "nodes": 1, "renewalRounds": 3,
+        "renewalCommitSeconds": committed_rounds, "renewalConfirmedSeconds": confirmed_rounds,
+        "renewalsConfirmed": sum(confirmed_counts), "maxRenewalRoundTripSeconds": measured["maxRoundTripSeconds"],
         "p95RenewalRoundTripSeconds": measured["p95RoundTripSeconds"],
         "maxRenewalIntervalSeconds": measured["maxRenewalIntervalSeconds"],
         "databaseBefore": before, "databaseAfter": after,
     }, "renewal-13")
-    assert confirmed == 13 and len(jobs) == 13
+    assert confirmed_counts == [13, 13, 13] and len(jobs) == 13
+    assert len(a.fake.renewal_observations) == 3
     assert len(a.fake.starts) == count(a, "execution_attempts") == 13
 
 
