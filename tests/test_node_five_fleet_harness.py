@@ -536,3 +536,100 @@ def test_only_specific_peer_alerts_count_as_retirement(tmp_path, monkeypatch, fa
     else:
         with pytest.raises(OSError):
             harness.probe_retired("https://localhost", "0"*64, current, old)
+
+def test_real_tls_refuses_unexpired_foreign_client_and_detects_swap(tmp_path):
+    """Do not rely on an expired leaf or a wrong server CA for this negative control."""
+    import http.client
+    import ssl
+    import sys
+    import threading
+    from datetime import datetime, timedelta, timezone
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.x509.oid import ExtendedKeyUsageOID
+    from inv.node_transport import NodeTLSClient
+
+    h = make_harness(tmp_path)
+    h.setup_pki()
+    src = h.work / "control/current"
+    old = h.snapshot_control("three-transition", h.control_credentials())
+    key = serialization.load_pem_private_key((src / "key.pem").read_bytes(), None)
+    previous = x509.load_pem_x509_certificate((src / "cert.pem").read_bytes())
+    pem = serialization.Encoding.PEM
+    now = datetime.now(timezone.utc)
+
+    def client_cert(issuer, issuer_key):
+        return (x509.CertificateBuilder().serial_number(x509.random_serial_number())
+                .issuer_name(issuer.subject).subject_name(previous.subject).public_key(key.public_key())
+                .not_valid_before(now - timedelta(minutes=1)).not_valid_after(now + timedelta(hours=1))
+                .add_extension(x509.BasicConstraints(ca=False, path_length=None), True)
+                .add_extension(x509.KeyUsage(True, False, False, False, False, False, False, False, False), True)
+                .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.CLIENT_AUTH]), False)
+                .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(issuer_key.public_key()), False)
+                .sign(issuer_key, None).public_bytes(pem))
+
+    issuer_key, issuer = h.ca_value
+    (src / "ca.pem").write_bytes(h.ca_chain)
+    # One separate valid CA is deliberately absent from the server's trust.
+    foreign_key = Ed25519PrivateKey.generate()
+    foreign = (x509.CertificateBuilder().serial_number(x509.random_serial_number())
+               .issuer_name(previous.subject).subject_name(previous.subject).public_key(foreign_key.public_key())
+               .not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=2))
+               .add_extension(x509.BasicConstraints(ca=True, path_length=0), True)
+               .add_extension(x509.SubjectKeyIdentifier.from_public_key(foreign_key.public_key()), False)
+               .add_extension(x509.KeyUsage(False, False, False, False, False, True, True, False, False), True)
+               .sign(foreign_key, None))
+    (src / "cert.pem").write_bytes(client_cert(foreign, foreign_key) + foreign.public_bytes(pem))
+    valid_archive = h.snapshot_control("three-renew", h.control_credentials())
+    (src / "cert.pem").write_bytes(client_cert(issuer, issuer_key) + h.ca_chain)
+    active = h.control_credentials()
+    assert h.checked_retired(valid_archive, active).not_valid_after_utc > now
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            self.send_response(200)
+            self.end_headers()
+
+    node = h.work / "nodes/node1/config"
+    ip = h.node_addresses["node1"]
+    leaf = x509.load_pem_x509_certificate((node / "node-cert.pem").read_bytes())
+    server_pin = harness.digest(leaf.public_bytes(serialization.Encoding.DER))
+    with HTTPServer((ip, 0), Handler) as service:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+        ctx.load_cert_chain(node / "node-cert.pem", node / "node-key.pem")
+        ctx.load_verify_locations(cafile=src / "ca.pem")
+        ctx.verify_mode = ssl.CERT_REQUIRED
+        service.socket = ctx.wrap_socket(service.socket, server_side=True)
+        thread = threading.Thread(target=service.serve_forever, daemon=True)
+        thread.start()
+        try:
+            endpoint = f"https://{ip}:{service.server_port}"
+            positive = NodeTLSClient(ca_file=src / "ca.pem", certificate_file=src / "cert.pem", key_file=src / "key.pem")
+            conn = http.client.HTTPSConnection(ip, service.server_port, context=positive.context, timeout=5)
+            try:
+                conn.request("POST", "/v1/heartbeats")
+                assert conn.getresponse().status == 200
+            finally:
+                conn.close()
+            try:
+                reason = harness.probe_retired(endpoint, server_pin, src, valid_archive["path"])
+            except ConnectionResetError:
+                # Winsock can discard the TLS alert when the listener closes.
+                # The production probe must propagate the reset as inconclusive.
+                if sys.platform != "win32":
+                    raise
+            else:
+                assert reason == "untrusted-ca"
+            with pytest.raises(harness.HarnessError, match="received HTTP 200"):
+                harness.probe_retired(endpoint, server_pin, src, src)
+            with pytest.raises(harness.HarnessError, match="old and current"):
+                h.checked_retired(old, {"fingerprint": old["fingerprint"]})
+        finally:
+            service.shutdown()
+            thread.join(5)
