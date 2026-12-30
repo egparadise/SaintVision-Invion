@@ -31,7 +31,7 @@ def test_two_resume_attempts(first, tmp_path, monkeypatch, business_login, recor
     # A person corrects the second one in the editor and the third execution runs exactly that file.
     a.prepare_input["workload"]["command"] = [
         "/usr/local/bin/python3", "-B", "-c",
-        "from pathlib import Path;raise SystemExit(0 if Path('src/input').read_text()=='corrected' else 7)"]
+        "from pathlib import Path;p=Path('src/input');raise SystemExit(0 if p.exists() and p.read_text()=='corrected' else 7)"]
     with configured(a,tmp_path,monkeypatch,business_login,record_property):
         prepare(a)
         approve(a)

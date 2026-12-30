@@ -4,8 +4,8 @@ import { enqueueBinding, fetchBinding, releaseBinding } from '@/shared/api/busin
 import { workspaceProblem } from '@/shared/api/workspaceProblem';
 import type { BusinessBindingView, WorkspaceResumptionView } from '../../../../../packages/contracts-ts/src';
 
-export function ResumeProgress({projectId, runId, resumeId, refresh}: {
-  projectId: string; runId: string; resumeId?: string; refresh?: () => void;
+export function ResumeProgress({projectId, runId, version, refresh}: {
+  projectId: string; runId: string; version?: number; refresh?: () => void;
 }) {
   const [view, setView] = useState<WorkspaceResumptionView>();
   const [binding, setBinding] = useState<BusinessBindingView | null>(null);
@@ -17,13 +17,12 @@ export function ResumeProgress({projectId, runId, resumeId, refresh}: {
     let timer: ReturnType<typeof setTimeout>;
     async function update() {
       try {
-        let id = resumeId;
-        if (!id) {
-          const cursor = await currentResumption(projectId,runId);
-          if (cursor.runId !== runId) throw new Error('실행 번호가 일치하지 않습니다.');
-          id = cursor.preparedResumeId || cursor.sourceResumeId || undefined;
-        }
-        if (!alive || !id) return;
+        // The server says which resume exists: a request made on this screen may have been refused or lost.
+        const cursor = await currentResumption(projectId,runId);
+        if (cursor.runId !== runId) throw new Error('실행 번호가 일치하지 않습니다.');
+        const id = cursor.preparedResumeId || cursor.sourceResumeId;
+        if (!alive) return;
+        if (!id) { setError(''); return; }
         const value = await fetchWorkspaceResume(projectId, runId, id);
         if (value.resumeId !== id || value.run.runId !== runId || value.workload.projectId !== projectId) {
           throw new Error('재개 기록이 현재 프로젝트와 일치하지 않습니다.');
@@ -41,7 +40,7 @@ export function ResumeProgress({projectId, runId, resumeId, refresh}: {
     }
     void update();
     return () => { alive = false; clearTimeout(timer); };
-  }, [projectId, runId, resumeId, counter]);
+  }, [projectId, runId, version, counter]);
   const enqueue = async () => {
     if (pending || !view) return;
     setPending(true);
