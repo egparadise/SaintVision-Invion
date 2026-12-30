@@ -1,4 +1,4 @@
-import { DiffLine, FileDiffResult, GitCommitRecord } from '@/contracts/types';
+import { DiffLine, FileDiffResult } from '@/contracts/types';
 
 /**
  * Simple deterministic SHA-256 equivalent for browser/mock environments
@@ -85,45 +85,5 @@ export function computeDiff(path: string, originalContent: string, modifiedConte
     lines: temp,
     additionsCount: additions,
     deletionsCount: deletions,
-  };
-}
-
-/**
- * Generate Git Commit Record (AC-06 compliant)
- */
-export function createGitCommit(params: {
-  author: string;
-  message: string;
-  parentCommitId: string | null;
-  stagedFiles: string[];
-  fileContents: Record<string, string>;
-}): GitCommitRecord {
-  const timestamp = new Date().toISOString();
-  
-  // Deterministic tree hash based on staged file contents
-  const treeSummary = params.stagedFiles
-    .sort()
-    .map((p) => `${p}:${computeSha256(params.fileContents[p] || '')}`)
-    .join('\n');
-  const treeHash = computeSha256(treeSummary).slice(0, 40);
-
-  // Commit hash based on parent + tree + message + author + timestamp
-  const commitPayload = [
-    `tree ${treeHash}`,
-    `parent ${params.parentCommitId || '0000000000000000000000000000000000000000'}`,
-    `author ${params.author} ${timestamp}`,
-    `message ${params.message}`,
-  ].join('\n');
-
-  const commitId = computeSha256(commitPayload).slice(0, 40);
-
-  return {
-    commitId,
-    parentCommitId: params.parentCommitId,
-    author: params.author,
-    message: params.message,
-    timestamp,
-    stagedFiles: params.stagedFiles,
-    treeHash,
   };
 }

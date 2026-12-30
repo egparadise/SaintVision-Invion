@@ -76,6 +76,9 @@ export interface NodeItem {
   storageTotalBytes: number;
   storageUsedBytes: number;
   heartbeatAt: string;
+  heartbeatAuthenticated?: boolean;
+  /** Seconds before the server read this list, by the server's own clock. Absent when it gave no clock. */
+  heartbeatAgeSeconds?: number;
   observationOnly?: boolean;
   schedulable?: boolean;
   isDraining?: boolean;
@@ -109,6 +112,9 @@ export interface ProjectItem {
   remainingBudgetKrw?: number;
   kernelLinked?: boolean;
   kernelEnabled?: boolean;
+  canApprove?: boolean;
+  canRequest?: boolean;
+  roleCode?: string;
 }
 
 export type { WorkspaceExecutionReadinessResponse as WorkspaceReadiness } from './workspace-execution-readiness-response';
@@ -121,11 +127,12 @@ export interface WorkspaceItem {
   name: string;
   targetNodeId: string | null;
   toolName?: string;
-  isolationMode: 'process_sandbox' | 'container_isolated';
-  allowedPaths: string[];
-  prohibitedPaths: string[];
-  cpuLimitCores: number;
-  memoryLimitBytes: number;
+  allowedNext?: WorkspaceStatusName[];
+  isolationMode?: 'process_sandbox' | 'container_isolated';
+  allowedPaths?: string[];
+  prohibitedPaths?: string[];
+  cpuLimitCores?: number;
+  memoryLimitBytes?: number;
   status: WorkspaceStatusName;
   createdAt: string;
 }
@@ -310,7 +317,7 @@ export interface PlacementExplainResult {
   decidedAt: string;
 }
 
-export type EditorLanguage = 'typescript' | 'javascript' | 'json' | 'markdown' | 'yaml' | 'python';
+export type EditorLanguage = 'typescript' | 'javascript' | 'json' | 'markdown' | 'yaml' | 'python' | 'plaintext';
 
 export interface EditorFile {
   path: string;
@@ -345,18 +352,6 @@ export interface GitCommitRecord {
   timestamp: string;
   stagedFiles: string[];
   treeHash: string;
-}
-
-export interface TerminalSessionState {
-  sessionId: string;
-  workspaceId: string;
-  cols: number;
-  rows: number;
-  lastSeq: number;
-  checkpointHash: string;
-  reconnectToken: string;
-  status: 'connected' | 'reconnecting' | 'disconnected' | 'recovered';
-  duplicateExecutions: number;
 }
 
 export type NodeHealthState = 'online' | 'stale' | 'offline' | 'recovering' | 'fenced';

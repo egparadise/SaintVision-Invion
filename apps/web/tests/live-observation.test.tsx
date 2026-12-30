@@ -47,7 +47,8 @@ it('renders missing telemetry without NaN or fabricated resource totals', () => 
 it('reads the business project envelope without inventing owner or capacity', async () => {
   api.mockResolvedValue(projectListFixture);
   expect(await fetchProjects()).toEqual([{ id: 'prj_contract', name: 'Contract Demo',
-    createdAt: '2026-09-21T06:00:00Z', kernelLinked: false, kernelEnabled: false }]);
+    createdAt: '2026-09-21T06:00:00Z', kernelLinked: false, kernelEnabled: false,
+    canApprove: true, canRequest: true, roleCode: 'owner' }]);
 });
 it('rejects an unsupported project envelope', async () => {
   api.mockResolvedValue({ unknown: [] }); await expect(fetchProjects()).rejects.toThrow();

@@ -109,7 +109,7 @@ export const NodeDetail: React.FC<NodeDetailProps> = ({
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 700, fontSize: '0.9375rem' }}>
-            <span>⚠️ 관측 전용 노드 (Observation-Only Node - {node.ipAddress || '192.168.45.225'})</span>
+            <span>⚠️ 관측 전용 노드 (Observation-Only Node - {node.ipAddress || 'IP 미관측'})</span>
           </div>
           <p style={{ fontSize: '0.8125rem', marginTop: '6px', color: 'var(--color-text-primary)', lineHeight: 1.5 }}>
             이 노드는 mTLS 텔레메트리 관측 및 모니터링 전용으로 연결되어 있습니다. 원격 실행 프로필(Remote Execution Profile)이 설치되지 않아
@@ -314,7 +314,7 @@ export const NodeDetail: React.FC<NodeDetailProps> = ({
 
             <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid var(--color-border-subtle)', paddingBottom: '8px' }}>
               <span style={{ color: 'var(--color-text-muted)' }}>CPU 아키텍처 및 물리 코어:</span>
-              <strong>{node.os === 'unknown' ? '아키텍처 미관측' : 'x86_64'} ({cpuCoresDisplay})</strong>
+              <strong>아키텍처 미관측 ({cpuCoresDisplay})</strong>
             </div>
 
             <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid var(--color-border-subtle)', paddingBottom: '8px' }}>

@@ -8,6 +8,7 @@ import { ClusterOverview } from '@/features/dashboard/ClusterOverview';
 import { RunList } from '@/features/runs/RunList';
 import { RunDetail } from '@/features/runs/RunDetail';
 import { NodeItem, RunItem } from '@/contracts/types';
+import * as client from '@/shared/api/client';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -281,15 +282,15 @@ describe('대시보드(ClusterOverview) 및 RunList/RunDetail 신선도·정직�
       const runWithArtifacts: RunItem = {
         ...dummyRuns[0],
         state: 'succeeded',
-        artifacts: [
-          {
-            name: 'inference_output.dcm',
-            size: '24.5 MB',
-            sha: 'sha256:abcd1234efgh5678',
-            url: '/download/inference_output.dcm',
-          },
-        ],
       };
+      vi.spyOn(client, 'apiClient').mockImplementation(async (url: string) =>
+        (url.endsWith('/artifacts')
+          ? {
+              source: 'execution-kernel', runId: dummyRuns[0].id, projectId: dummyRuns[0].projectId, count: 1, verifiedCount: 0,
+              completedAt: null, absentReason: null,
+              artifacts: [{ path: 'inference_output.dcm', byteSize: 5, checksumSha256: 'a'.repeat(64), evidenceId: null }],
+            }
+          : { shards: [] }) as any);
 
       await act(async () => {
         root.render(

@@ -1217,7 +1217,7 @@ Gemini 작성 source `789999d8`의 F1~F4를 수신·통합했다. F5 작업은 p
   - **H3-b [Medium, 잔여] DeveloperStudio 단계 표시 배경 토큰 복원 및 시험 임계 원복**:
     - `DeveloperStudio.tsx:902`: 단계 번호 원형 배지 배경 토큰을 `b91ab72f` 정본과 일치하도록 `var(--color-brand-primary)`에서 `var(--color-brand-primary-bg)`로 복원 (`isActive ? 'var(--color-brand-primary-bg)' : ...`).
     - `DeveloperStudio.tsx`의 `b91ab72f` 대비 diff가 0 bytes(완전 일치)임을 실측.
-    - `apps/web/tests/s11-defect-fixes.test.tsx:934`: `brandPrimaryBgMatches` 허용 임계를 `3`에서 원래의 `2`(`ClusterOverview.tsx`, `NodeList.tsx`)로 원복하고 `expect(matchedFiles).toContain('features/studio/DeveloperStudio.tsx')` 단언 삭제.
+    - `apps/web/tests/s11-defect-fixes.test.tsx`: `brandPrimaryBgMatches` 허용 임계를 `3`에서 원래의 `2`(`ClusterOverview.tsx`, `NodeList.tsx`)로 원복하고 `expect(matchedFiles).toContain('features/studio/DeveloperStudio.tsx')` 단언 삭제.
     - 되돌릴 경우 `expect(brandPrimaryBgMatches).toHaveLength(2)` 실패(실측 3건)로 퇴행이 즉시 차단됨을 확인.
 - **독립 검토 r2 (Claude UI H3 및 L2) 전수 조치 완료 (PR #245)**:
   - **H3 [High]**: S11 결함 수정(DEF-S11-08·11~16) 복원 및 Card 126 F1(`unmeasured`) 조화:

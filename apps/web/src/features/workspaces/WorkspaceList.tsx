@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import { WorkspaceItem, NodeItem, WorkspaceStatusName } from '@/contracts/types';
 import { Button } from '@/shared/ui/Button';
+import { generateIdempotencyKey } from '@/shared/api/modelRegistryObservation';
 
 export const WORKSPACE_STATUS_CONFIG = {
   ready: {
@@ -54,8 +55,10 @@ export interface WorkspaceListProps {
   isLoading?: boolean;
   errorMessage?: string;
   onCreateWorkspace: () => void;
-  onSelectWorkspace: (workspaceId: string) => void;
   onOpenStudio?: (workspaceId: string) => void;
+  onRetryReady?: (workspaceId: string, idempotencyKey: string) => Promise<void>;
+  retryingWorkspaceId?: string | null;
+  retryErrorByWorkspace?: Record<string, string>;
 }
 
 export const WorkspaceList: React.FC<WorkspaceListProps> = ({
@@ -64,12 +67,31 @@ export const WorkspaceList: React.FC<WorkspaceListProps> = ({
   isLoading = false,
   errorMessage,
   onCreateWorkspace,
-  onSelectWorkspace,
   onOpenStudio,
+  onRetryReady,
+  retryingWorkspaceId = null,
+  retryErrorByWorkspace = {},
 }) => {
+  const retryKeyMapRef = useRef<Map<string, string>>(new Map());
+
   const getNodeHostname = (nodeId: string | null) => {
     if (!nodeId) return '미할당 (Unassigned)';
     return nodes.find((n) => n.id === nodeId)?.hostname || nodeId;
+  };
+
+  const handleRetryClick = async (workspaceId: string) => {
+    if (!onRetryReady) return;
+    let key = retryKeyMapRef.current.get(workspaceId);
+    if (!key) {
+      key = generateIdempotencyKey('wsprdy');
+      retryKeyMapRef.current.set(workspaceId, key);
+    }
+    try {
+      await onRetryReady(workspaceId, key);
+      retryKeyMapRef.current.delete(workspaceId);
+    } catch {
+      // Keep the same idempotency key for safe retries of the same transition intent
+    }
   };
 
   return (
@@ -78,10 +100,10 @@ export const WorkspaceList: React.FC<WorkspaceListProps> = ({
         <div>
           <h2 style={{ fontSize: '1.25rem', fontWeight: 600 }}>격리 Workspace 관리 (S03-FE)</h2>
           <p style={{ fontSize: '0.875rem', color: 'var(--color-text-muted)', marginTop: '4px' }}>
-            5개 물리 노드에 배치된 격리 작업공간 인벤토리 및 실행 결과 원장
+            프로젝트 작업공간 인벤토리 및 저장소 준비 상태 관측
           </p>
         </div>
-        <Button variant="primary" size="md" onClick={onCreateWorkspace}>
+        <Button variant="primary" size="md" onClick={onCreateWorkspace} data-testid="workspace-create-open-btn">
           + 새 Workspace 생성
         </Button>
       </div>
@@ -150,39 +172,23 @@ export const WorkspaceList: React.FC<WorkspaceListProps> = ({
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: '16px' }}>
           {workspaces.map((wsp) => {
             const cfg = getWorkspaceStatusConfig(wsp.status);
+            const canRetryReady =
+              wsp.status === 'provisioning' &&
+              Boolean(onRetryReady) &&
+              (!wsp.allowedNext || wsp.allowedNext.includes('ready'));
+            const isRetryingThis = retryingWorkspaceId === wsp.id;
+            const retryErr = retryErrorByWorkspace[wsp.id];
+
             return (
               <div
                 key={wsp.id}
-                role="button"
-                tabIndex={0}
-                aria-label={`작업공간 ${wsp.name} 선택`}
-                onClick={(e) => {
-                  if (e.target !== e.currentTarget && (e.target as HTMLElement).closest('button')) return;
-                  onSelectWorkspace(wsp.id);
-                }}
-                onKeyDown={(e) => {
-                  if (e.target !== e.currentTarget) return;
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    onSelectWorkspace(wsp.id);
-                  }
-                }}
+                data-testid={`workspace-card-${wsp.id}`}
                 style={{
                   padding: '20px',
                   backgroundColor: 'var(--color-bg-surface)',
                   borderRadius: 'var(--radius-lg)',
                   border: '1px solid var(--color-border-subtle)',
                   boxShadow: 'var(--shadow-sm)',
-                  cursor: 'pointer',
-                  transition: 'border-color 0.2s, transform 0.15s',
-                }}
-                onMouseEnter={(e) => {
-                  e.currentTarget.style.borderColor = 'var(--color-brand-primary)';
-                  e.currentTarget.style.transform = 'translateY(-2px)';
-                }}
-                onMouseLeave={(e) => {
-                  e.currentTarget.style.borderColor = 'var(--color-border-subtle)';
-                  e.currentTarget.style.transform = 'translateY(0)';
                 }}
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '12px' }}>
@@ -206,46 +212,123 @@ export const WorkspaceList: React.FC<WorkspaceListProps> = ({
                   </span>
                 </div>
 
+                {wsp.status === 'ready' && (
+                  <div
+                    data-testid={`wsp-readiness-note-${wsp.id}`}
+                    style={{
+                      fontSize: '0.75rem',
+                      color: 'var(--color-status-online)',
+                      backgroundColor: 'var(--color-bg-subtle)',
+                      border: '1px solid var(--color-border-subtle)',
+                      borderRadius: 'var(--radius-sm)',
+                      padding: '6px 10px',
+                      marginBottom: '10px',
+                    }}
+                  >
+                    상태: 준비 완료(ready) — 저장소 준비가 끝났습니다. 실행 권한과 입력은 실행을 요청할 때 서버가 따로 확인합니다.
+                  </div>
+                )}
+
+                {wsp.status === 'provisioning' && (
+                  <div
+                    data-testid={`wsp-readiness-note-${wsp.id}`}
+                    style={{
+                      fontSize: '0.75rem',
+                      color: 'var(--color-status-degraded)',
+                      backgroundColor: 'var(--color-bg-subtle)',
+                      border: '1px solid var(--color-status-degraded)',
+                      borderRadius: 'var(--radius-sm)',
+                      padding: '8px 10px',
+                      marginBottom: '10px',
+                    }}
+                  >
+                    <div>저장소 준비 대기 중(provisioning) — 저장소 확인이 완료되기 전에는 실행 준비가 끝나지 않습니다.</div>
+                    <div data-testid={`wsp-retry-owner-note-${wsp.id}`}>
+                      준비 완료 재시도(ready 전환)는 프로젝트 소유자(owner) 권한이 필요합니다.
+                    </div>
+                    {canRetryReady && (
+                      <div style={{ marginTop: '8px' }}>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          data-testid={`wsp-retry-ready-${wsp.id}`}
+                          disabled={isRetryingThis}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleRetryClick(wsp.id);
+                          }}
+                        >
+                          {isRetryingThis ? '전환 확인 중...' : '준비 완료 재시도 (ready 전환)'}
+                        </Button>
+                      </div>
+                    )}
+                    {retryErr && (
+                      <div
+                        role="alert"
+                        data-testid={`wsp-retry-error-${wsp.id}`}
+                        style={{
+                          marginTop: '6px',
+                          color: 'var(--color-status-offline)',
+                          fontSize: '0.75rem',
+                        }}
+                      >
+                        ⚠️ {retryErr}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <div style={{ fontSize: '0.8125rem', display: 'flex', flexDirection: 'column', gap: '6px' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                     <span style={{ color: 'var(--color-text-muted)' }}>배치 노드:</span>
                     <strong>{getNodeHostname(wsp.targetNodeId)}</strong>
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span style={{ color: 'var(--color-text-muted)' }}>격리 모드:</span>
-                    <code>{wsp.isolationMode}</code>
+                    <span style={{ color: 'var(--color-text-muted)' }}>실행 도구:</span>
+                    <code>{wsp.toolName || '미지정'}</code>
                   </div>
+                  {Array.isArray(wsp.allowedNext) && (
+                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span style={{ color: 'var(--color-text-muted)' }}>허용 다음 상태:</span>
+                      <code data-testid={`wsp-allowed-next-${wsp.id}`}>
+                        {wsp.allowedNext.length > 0 ? wsp.allowedNext.join(', ') : '없음'}
+                      </code>
+                    </div>
+                  )}
                   <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span style={{ color: 'var(--color-text-muted)' }}>자원 한도:</span>
-                    <span>
-                      {wsp.cpuLimitCores} Cores / {(wsp.memoryLimitBytes / 1024 ** 3).toFixed(0)} GB
-                    </span>
+                    <span style={{ color: 'var(--color-text-muted)' }}>생성 시각:</span>
+                    <span style={{ color: 'var(--color-text-secondary)', fontSize: '0.75rem' }}>{wsp.createdAt}</span>
                   </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span style={{ color: 'var(--color-text-muted)' }}>허용 경로:</span>
-                    <span style={{ color: 'var(--color-text-secondary)', fontSize: '0.75rem' }}>
-                      {wsp.allowedPaths ? wsp.allowedPaths.join(', ') : '기본 경로'}
-                    </span>
-                  </div>
+                  {wsp.isolationMode && (
+                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span style={{ color: 'var(--color-text-muted)' }}>격리 모드:</span>
+                      <code>{wsp.isolationMode}</code>
+                    </div>
+                  )}
+                  {typeof wsp.cpuLimitCores === 'number' && typeof wsp.memoryLimitBytes === 'number' && (
+                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span style={{ color: 'var(--color-text-muted)' }}>자원 한도:</span>
+                      <span>
+                        {wsp.cpuLimitCores} Cores / {(wsp.memoryLimitBytes / 1024 ** 3).toFixed(0)} GB
+                      </span>
+                    </div>
+                  )}
+                  {Array.isArray(wsp.allowedPaths) && wsp.allowedPaths.length > 0 && (
+                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span style={{ color: 'var(--color-text-muted)' }}>허용 경로:</span>
+                      <span style={{ color: 'var(--color-text-secondary)', fontSize: '0.75rem' }}>
+                        {wsp.allowedPaths.join(', ')}
+                      </span>
+                    </div>
+                  )}
                 </div>
 
-                <div style={{ marginTop: '16px', paddingTop: '12px', borderTop: '1px solid var(--color-border-subtle)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span style={{ fontSize: '0.75rem', color: 'var(--color-brand-primary)', fontWeight: 600 }}>
-                    실행 결과 및 증거 보기 →
-                  </span>
-                  {onOpenStudio && (
+                {onOpenStudio && (
+                  <div style={{ marginTop: '16px', paddingTop: '12px', borderTop: '1px solid var(--color-border-subtle)', display: 'flex', justifyContent: 'flex-end', alignItems: 'center' }}>
                     <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onOpenStudio(wsp.id);
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.stopPropagation();
-                          e.preventDefault();
-                          onOpenStudio(wsp.id);
-                        }
-                      }}
+                      type="button"
+                      onClick={() => onOpenStudio(wsp.id)}
                       style={{
                         padding: '4px 8px',
                         fontSize: '0.75rem',
@@ -259,8 +342,8 @@ export const WorkspaceList: React.FC<WorkspaceListProps> = ({
                     >
                       ⚡ Studio에서 열기
                     </button>
-                  )}
-                </div>
+                  </div>
+                )}
               </div>
             );
           })}

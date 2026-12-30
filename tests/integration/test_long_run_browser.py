@@ -1,0 +1,202 @@
+"""Actual Chromium against the real long-run PostgreSQL session and HTTP result views."""
+from dataclasses import replace
+import os
+import socket
+from uuid import uuid4
+
+import pytest
+
+from test_approval_browser import browser_page
+from test_approvals import approval, challenge, decide, dispatch, request  # noqa: F401
+from test_configured_server import running_server
+from test_failure_evidence_real_pg import failed_receipt, started
+from test_long_runs_real_pg import long, own, poll, running, second_run  # noqa: F401
+from inv.containment import ContainmentReconciler
+from inv.leases import Allocation
+from inv.node_execution import NodeReceiptStore
+from inv.output_ingestion import OutputIngestion
+from inv.tooling import ToolGateway
+from test_tool_admission import gateway  # noqa: F401
+from jwt_support import jwt_fixture
+
+pytestmark = [pytest.mark.postgres, pytest.mark.skipif(
+    os.getenv('INV_BROWSER_TEST') != '1', reason='Explicit browser acceptance lane required',
+)]
+
+
+def test_actual_browser_long_run_status_gate_timeout_and_reconnect(long, tmp_path):  # noqa: F811
+    from playwright.sync_api import expect
+
+    a = running(long)
+    identity = jwt_fixture(tmp_path, a.e.tenant)
+    subject = identity.subject('requester')
+    own(a, """INSERT INTO inv.project_grants(tenant_id,project_id,subject_id,can_request,can_approve)
+        VALUES(%s,%s,%s,true,true) ON CONFLICT(tenant_id,project_id,subject_id)
+        DO UPDATE SET enabled=true,can_request=true,can_approve=true""", (a.e.tenant, a.e.project, subject))
+    own(a, "INSERT INTO inv.operator_grants(tenant_id,subject_id,person_id,can_contain) VALUES(%s,%s,%s,true)",
+        (a.e.tenant, subject, uuid4()))
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        port = sock.getsockname()[1]
+    origin = f'http://127.0.0.1:{port}'
+    with running_server(a.e, tmp_path, identity, allowed_origins=[origin]) as server, \
+         browser_page(server.base_url, port, entry='/tests/browser/long-run.html') as page:
+        errors, posts = [], []
+        page.on('pageerror', lambda error: errors.append(str(error)))
+        page.on('request', lambda request: posts.append(request.url) if request.method == 'POST' else None)
+        page.wait_for_function('typeof window.mountLongRunTest === "function"')
+        page.evaluate('(input) => window.mountLongRunTest(input)', {
+            'token': identity.token(), 'projectId': a.e.project, 'runId': a.run['runId'], 'maxTimeoutSeconds': 90,
+        })
+        expect(page.get_by_test_id('long-run-status-panel')).to_be_visible()
+        expect(page.get_by_test_id('long-run-remaining')).not_to_contain_text('미확인')
+        expect(page.get_by_test_id('long-run-last-confirmed')).not_to_have_text('미확인')
+        page.get_by_role('button', name='재배포 전 긴 작업 상태 조회', exact=True).click()
+        expect(page.get_by_test_id('long-run-gate-active')).to_contain_text('1건')
+        expect(page.get_by_test_id('long-run-gate-closed')).to_contain_text('열려 있음')
+        timeout = page.get_by_label('최대 실행 시간 (초)', exact=True)
+        expect(timeout).to_have_attribute('max', '90')
+        timeout.fill('60')
+        expect(timeout).to_have_value('60')
+
+        page.evaluate("window.dispatchEvent(new Event('offline'))")
+        expect(page.get_by_test_id('long-run-reconnect-notice')).to_contain_text('새로 만들지 않고')
+        page.evaluate("window.dispatchEvent(new Event('online'))")
+        expect(page.get_by_test_id('long-run-reconnect-notice')).to_contain_text('같은 작업에 다시 연결')
+        assert posts == []
+
+        page.get_by_role('button', name='⛔ Run 취소 (S04)', exact=True).click()
+        page.get_by_role('button', name='즉시 취소 실행', exact=True).click()
+        expect(page.get_by_test_id('long-run-stop-notice')).to_contain_text('취소를 요청했고 장비 정지를 확인하는 중')
+        expect(page.get_by_test_id('long-run-stop-notice')).not_to_contain_text('사용자가 작업을 취소했습니다')
+        assert sum(url.endswith('/cancel') for url in posts) == 1
+
+        a.fake.stop(a.command['commandId'], 'cancelled', reason='cancelled', code=137)
+        assert poll(a) == 'stopped'
+        expect(page.get_by_test_id('long-run-stop-notice')).to_contain_text('사용자가 작업을 취소했습니다')
+        expect(page.get_by_test_id('long-run-connection')).to_have_text('종료됨')
+
+        own(a, 'UPDATE inv.nodes SET heartbeat_at=clock_timestamp()')
+        b = second_run(a)
+        running(b)
+        page.evaluate('(input) => window.mountLongRunTest(input)', {
+            'token': identity.token(), 'projectId': b.e.project, 'runId': b.run['runId'], 'maxTimeoutSeconds': 90,
+        })
+        expect(page.get_by_test_id('long-run-status-panel')).to_be_visible()
+        expect(page.get_by_test_id('long-run-stop-notice')).to_have_count(0)
+        expect(page.get_by_test_id('long-run-connection')).to_have_text('제어 서버와 장비 연결됨')
+
+        b.fake.stop(b.command['commandId'], 'total_limit', reason='timeout', code=124)
+        assert poll(b) == 'stopped'
+        expect(page.get_by_test_id('long-run-stop-notice')).to_contain_text('실패 이유: 시간 제한')
+
+        # A server without long runs: the maximum is announced before the start and named at the end.
+        # The test has no agent, so it sends the heartbeats a live machine would have sent by now.
+        own(a, 'UPDATE inv.nodes SET heartbeat_at=clock_timestamp()')
+        c = second_run(a, 3)
+        c.leases = a.e.leases.reserve(
+            a.e.tenant, a.e.project, c.run['runId'], [Allocation(a.e.resource, 1), Allocation(a.memory, 1)],
+            key='leases-3', ttl_seconds=60)
+        c.profile = replace(a.profile, renewable=False, max_timeout_seconds=30)
+        c.gateway = ToolGateway(a.e.db, c.profile)
+        started(c)
+        page.evaluate('(input) => window.mountLongRunTest(input)', {
+            'token': identity.token(), 'projectId': c.e.project, 'runId': c.run['runId'],
+            'maxTimeoutSeconds': 15, 'renewable': False,
+        })
+        expect(page.get_by_test_id('run-time-limit')).to_contain_text('최대 실행 시간은 15초')
+        expect(page.get_by_test_id('run-time-limit')).to_contain_text('긴 작업을 할 수 없는 설정')
+        timeout.fill('16')
+        expect(page.get_by_test_id('long-run-timeout-error')).to_contain_text('최대 15초까지만')
+        timeout.fill('15')
+        expect(page.get_by_test_id('long-run-timeout-error')).to_have_count(0)
+        expect(page.get_by_test_id('run-time-limit-notice')).to_have_count(0)
+        NodeReceiptStore(a.e.db).record(a.node, failed_receipt(c, reason='timeout', exitCode=137))
+        assert OutputIngestion(a.e.db, None).once(a.e.tenant) == 'failed'
+        expect(page.get_by_test_id('run-time-limit-notice')).to_contain_text('실패 이유: 시간 제한')
+        expect(page.get_by_test_id('long-run-status-panel')).to_have_count(0)
+
+        own(a, 'UPDATE inv.nodes SET heartbeat_at=clock_timestamp()')
+        d = second_run(a, 4)
+        running(d)
+        page.evaluate('(input) => window.mountLongRunTest(input)', {
+            'token': identity.token(), 'projectId': d.e.project, 'runId': d.run['runId'], 'maxTimeoutSeconds': 90,
+        })
+        expect(page.get_by_test_id('long-run-status-panel')).to_be_visible()
+
+        own(a, """UPDATE inv.project_grants SET enabled=false
+            WHERE tenant_id=%s AND project_id=%s AND subject_id=%s""", (a.e.tenant, a.e.project, subject))
+        expect(page.get_by_test_id('run-result-error')).to_contain_text('이전 작업 내용은 표시하지 않습니다')
+        expect(page.get_by_test_id('long-run-status-panel')).to_have_count(0)
+        expect(page.get_by_role('button', name='⛔ Run 취소 (S04)', exact=True)).to_have_count(0)
+        assert not errors
+
+
+def test_actual_browser_distinguishes_kill_switch_from_user_cancellation(  # noqa: F811
+        long, tmp_path):
+    from playwright.sync_api import expect
+
+    a = running(long)
+    identity = jwt_fixture(tmp_path, a.e.tenant)
+    subject = identity.subject('requester')
+    own(a, """INSERT INTO inv.project_grants(tenant_id,project_id,subject_id,can_request,can_approve)
+        VALUES(%s,%s,%s,true,true) ON CONFLICT(tenant_id,project_id,subject_id)
+        DO UPDATE SET enabled=true,can_request=true,can_approve=true""", (a.e.tenant, a.e.project, subject))
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        port = sock.getsockname()[1]
+    origin = f'http://127.0.0.1:{port}'
+    with running_server(a.e, tmp_path, identity, allowed_origins=[origin]) as server, \
+         browser_page(server.base_url, port, entry='/tests/browser/long-run.html') as page:
+        errors = []
+        page.on('pageerror', lambda error: errors.append(str(error)))
+        page.wait_for_function('typeof window.mountLongRunTest === "function"')
+        page.evaluate('(input) => window.mountLongRunTest(input)', {
+            'token': identity.token(), 'projectId': a.e.project, 'runId': a.run['runId'], 'maxTimeoutSeconds': 90,
+        })
+        expect(page.get_by_test_id('long-run-status-panel')).to_be_visible()
+        own(a, "UPDATE inv.tenant_controls SET kill_switch=true")
+        assert ContainmentReconciler(a.e.db).once(a.e.tenant) == 'cancelled'
+        expect(page.get_by_test_id('long-run-stop-notice')).to_contain_text('운영자의 비상 정지가 요청되어 장비 정지를 확인하는 중')
+        expect(page.get_by_test_id('long-run-stop-notice')).not_to_contain_text('사용자가 작업을 취소')
+
+        a.fake.stop(a.command['commandId'], 'cancelled', reason='cancelled', code=137)
+        assert poll(a) == 'stopped'
+        expect(page.get_by_test_id('long-run-stop-notice')).to_contain_text('운영자의 비상 정지로 작업이 종료되었습니다')
+        expect(page.get_by_test_id('long-run-stop-notice')).not_to_contain_text('사용자가 작업을 취소')
+        expect(page.get_by_test_id('long-run-connection')).to_have_text('종료됨')
+        assert not errors
+
+
+def test_actual_browser_keeps_started_work_running_through_a_drain(long, tmp_path):  # noqa: F811
+    from playwright.sync_api import expect
+
+    a = running(long)
+    identity = jwt_fixture(tmp_path, a.e.tenant)
+    subject = identity.subject('requester')
+    own(a, """INSERT INTO inv.project_grants(tenant_id,project_id,subject_id,can_request,can_approve)
+        VALUES(%s,%s,%s,true,true) ON CONFLICT(tenant_id,project_id,subject_id)
+        DO UPDATE SET enabled=true,can_request=true,can_approve=true""", (a.e.tenant, a.e.project, subject))
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        port = sock.getsockname()[1]
+    origin = f'http://127.0.0.1:{port}'
+    with running_server(a.e, tmp_path, identity, allowed_origins=[origin]) as server, \
+         browser_page(server.base_url, port, entry='/tests/browser/long-run.html') as page:
+        errors = []
+        page.on('pageerror', lambda error: errors.append(str(error)))
+        page.wait_for_function('typeof window.mountLongRunTest === "function"')
+        page.evaluate('(input) => window.mountLongRunTest(input)', {
+            'token': identity.token(), 'projectId': a.e.project, 'runId': a.run['runId'], 'maxTimeoutSeconds': 90,
+        })
+        expect(page.get_by_test_id('long-run-status-panel')).to_be_visible()
+        own(a, "UPDATE inv.nodes SET status='draining'")
+        # A drain takes no new work but leaves started work running (test_long_runs_real_pg).
+        assert ContainmentReconciler(a.e.db).once(a.e.tenant) == 'idle'
+        assert a.e.runs.get(a.e.tenant, a.run['runId'])['state'] == 'running'
+        for _ in range(2):  # The first answer may have been read before the drain.
+            with page.expect_response(lambda r: r.url.endswith('/result') and r.status == 200):
+                pass
+        expect(page.get_by_test_id('long-run-connection')).to_have_text('제어 서버와 장비 연결됨')
+        expect(page.get_by_test_id('long-run-stop-notice')).to_have_count(0)
+        assert not errors

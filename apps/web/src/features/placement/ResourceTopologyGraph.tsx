@@ -1,19 +1,14 @@
 import React from 'react';
 import { NodeItem } from '@/contracts/types';
-import { Button } from '@/shared/ui/Button';
 
 export interface ResourceTopologyGraphProps {
   nodes: NodeItem[];
-  fencedNodeIds: Set<string>;
   selectedNodeId: string | null;
-  onToggleFence: (nodeId: string) => void;
 }
 
 export const ResourceTopologyGraph: React.FC<ResourceTopologyGraphProps> = ({
   nodes,
-  fencedNodeIds,
   selectedNodeId,
-  onToggleFence,
 }) => {
   return (
     <div
@@ -28,21 +23,18 @@ export const ResourceTopologyGraph: React.FC<ResourceTopologyGraphProps> = ({
     >
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
         <div>
-          <h3 style={{ fontSize: '1.125rem', fontWeight: 600 }}>5개 노드 자원 토폴로지 (S05-FE)</h3>
+          <h3 style={{ fontSize: '1.125rem', fontWeight: 600 }}>노드 자원 토폴로지 (S05-FE)</h3>
           <p style={{ fontSize: '0.8125rem', color: 'var(--color-text-muted)', marginTop: '2px' }}>
-            물리 노드 가용 자원 및 Fencing 잠금 상태 (초과 예약 방지 및 설명 가능한 배치)
+            기기가 보고한 자원과 배치 계산에서 고른 기기
           </p>
         </div>
         <div style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', display: 'flex', gap: '16px' }}>
           <span>🟩 선정 노드 (Winner)</span>
-          <span>🟥 Fenced (안전 격리)</span>
-          <span>🟦 정상 가동</span>
         </div>
       </div>
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '16px' }}>
         {nodes.map((node) => {
-          const isFenced = fencedNodeIds.has(node.id);
           const isSelected = node.id === selectedNodeId;
 
           const availableCores = (node.cpuCores * (1 - node.cpuUsagePercent / 100)).toFixed(1);
@@ -56,7 +48,7 @@ export const ResourceTopologyGraph: React.FC<ResourceTopologyGraphProps> = ({
               style={{
                 padding: '16px',
                 borderRadius: 'var(--radius-md)',
-                border: `2px solid ${isFenced ? 'var(--color-status-lost)' : isSelected ? 'var(--color-status-online)' : 'var(--color-border-subtle)'}`,
+                border: `2px solid ${isSelected ? 'var(--color-status-online)' : 'var(--color-border-subtle)'}`,
                 backgroundColor: 'var(--color-bg-subtle)',
                 display: 'flex',
                 flexDirection: 'column',
@@ -85,22 +77,6 @@ export const ResourceTopologyGraph: React.FC<ResourceTopologyGraphProps> = ({
                     1순위 배치
                   </span>
                 )}
-                {isFenced && (
-                  <span
-                    data-testid="resource-topology-fenced-badge"
-                    style={{
-                      padding: '2px 6px',
-                      borderRadius: '4px',
-                      fontSize: '0.6875rem',
-                      fontWeight: 700,
-                      backgroundColor: 'var(--color-bg-subtle)',
-                      color: 'var(--color-status-lost)',
-                      border: '1px solid var(--color-status-lost)',
-                    }}
-                  >
-                    FENCED
-                  </span>
-                )}
               </div>
 
               <div style={{ fontSize: '0.75rem', display: 'flex', flexDirection: 'column', gap: '4px' }}>
@@ -124,17 +100,6 @@ export const ResourceTopologyGraph: React.FC<ResourceTopologyGraphProps> = ({
                   <span style={{ color: 'var(--color-text-muted)' }}>GPU:</span>
                   <span>{node.gpuCount > 0 ? `${node.gpuName}` : '없음'}</span>
                 </div>
-              </div>
-
-              <div style={{ marginTop: 'auto', paddingTop: '8px' }}>
-                <Button
-                  variant={isFenced ? 'secondary' : 'danger'}
-                  size="sm"
-                  onClick={() => onToggleFence(node.id)}
-                  style={{ width: '100%', fontSize: '0.6875rem', padding: '4px 6px' }}
-                >
-                  {isFenced ? '격리 해제 (Unfence)' : '노드 Fencing 격리'}
-                </Button>
               </div>
             </div>
           );

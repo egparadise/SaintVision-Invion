@@ -14,11 +14,8 @@ import {
   addPoolMember,
   removePoolMember,
   getNodeDetail,
-  postNodeHeartbeat,
-  triggerLivenessSweep,
   getDiscoveryCandidates,
   broadcastAnnouncement,
-  admitDiscoveryCandidate,
   declineDiscoveryCandidate,
 } from '../src/features/desktop/fabricControlApi';
 import { ResourceExplorer } from '../src/features/desktop/ResourceExplorer';
@@ -282,28 +279,6 @@ describe('CX-01 Fabric Control Plane API Client & ResourceExplorer Tests', () =>
       expect(res.node.nodeId).toBe('nod_1');
     });
 
-    it('12. postNodeHeartbeat posts observations and sequence', async () => {
-      mockApi.mockResolvedValueOnce({ nodeId: 'nod_1', applied: true, heartbeatSequence: 6 });
-      const res = await postNodeHeartbeat('nod_1', {
-        sequence: 6,
-        observations: [{ capabilityId: 'cap_cpu', usedQuantity: 2, unit: 'cores' }],
-      });
-      expect(mockApi).toHaveBeenCalledWith('/v1/nodes/nod_1/heartbeats', {
-        method: 'POST',
-        body: expect.stringContaining('"sequence":6'),
-      });
-      expect(res.heartbeatSequence).toBe(6);
-    });
-
-    it('13. triggerLivenessSweep invokes sweep POST', async () => {
-      mockApi.mockResolvedValueOnce({ markedLost: 0, timeoutSeconds: 30 });
-      const res = await triggerLivenessSweep();
-      expect(mockApi).toHaveBeenCalledWith('/v1/nodes/liveness-sweeps', {
-        method: 'POST',
-      });
-      expect(res.markedLost).toBe(0);
-    });
-
     it('14. getDiscoveryCandidates queries candidates list with optional includeStale', async () => {
       mockApi.mockResolvedValueOnce(discoveryCandidatesFixture);
       const res = await getDiscoveryCandidates();
@@ -341,20 +316,6 @@ describe('CX-01 Fabric Control Plane API Client & ResourceExplorer Tests', () =>
       expect(res.state).toBe('registered');
     });
 
-    it('15. admitDiscoveryCandidate admits candidate and receives bootstrap token', async () => {
-      mockApi.mockResolvedValueOnce({
-        announcementId: 'ann_1',
-        bootstrapToken: 'btk_token_secret_123',
-        expiresAt: '2026-09-18T01:00:00Z',
-        next: 'run',
-      });
-      const res = await admitDiscoveryCandidate('ann_1');
-      expect(mockApi).toHaveBeenCalledWith('/v1/discovery/candidates/ann_1/admission', {
-        method: 'POST',
-      });
-      expect(res.bootstrapToken).toBe('btk_token_secret_123');
-    });
-
     it('16. declineDiscoveryCandidate sends DELETE to reject candidate', async () => {
       mockApi.mockResolvedValueOnce({ announcementId: 'ann_1', state: 'declined' });
       await declineDiscoveryCandidate('ann_1', 'unauthorized');
@@ -390,18 +351,20 @@ describe('CX-01 Fabric Control Plane API Client & ResourceExplorer Tests', () =>
       expect(markup).toContain('분산 배치 계획 수립 (POST /v1/pools/');
     });
 
-    it('renders Nodes tab with diagnostic detail and heartbeat controls', () => {
+    it('renders Nodes tab with diagnostic detail and a read-only heartbeat', () => {
       const markup = renderToStaticMarkup(<ResourceExplorer nodes={sampleNodes} initialTab="nodes" />);
       expect(markup).toContain('검사 노드:');
-      expect(markup).toContain('하트비트 시퀀스 전송 (POST /v1/nodes/');
+      expect(markup).toContain('data-testid="selected-node-authenticated-heartbeat"');
+      expect(markup).not.toContain('하트비트 시퀀스 전송');
     });
 
-    it('renders Discovery tab in idle state showing idle notice without admission controls', () => {
+    it('renders Discovery candidates without browser-generated hardware announcements', () => {
       const markup = renderToStaticMarkup(<ResourceExplorer nodes={sampleNodes} initialTab="discovery" />);
-      expect(markup).toContain('미등록 머신 안내 방송 전송 (POST /v1/discovery/announcements)');
+      expect(markup).not.toContain('미등록 머신 안내 방송 전송');
+      expect(markup).not.toContain('broadcast-announcement-btn');
       expect(markup).toContain('승인 대기 중인 디스커버리 후보');
       expect(markup).toContain('디스커버리 후보 조회가 대기 상태입니다');
-      expect(markup).not.toContain('승인 &amp; 토큰 발급');
+      expect(markup).not.toContain('거부 (DELETE');
     });
 
     it('renders Discovery tab in empty state truthfully after successful empty query', () => {
@@ -409,10 +372,10 @@ describe('CX-01 Fabric Control Plane API Client & ResourceExplorer Tests', () =>
         <ResourceExplorer nodes={sampleNodes} initialTab="discovery" initialCandidatesState="success" initialCandidates={[]} />
       );
       expect(markup).toContain('승인 대기 중인 디스커버리 후보가 없습니다');
-      expect(markup).not.toContain('승인 &amp; 토큰 발급');
+      expect(markup).not.toContain('거부 (DELETE');
     });
 
-    it('renders Discovery tab with candidate admission controls when candidates exist', () => {
+    it('renders Discovery tab with candidate decline control when candidates exist', () => {
       const sampleCandidates = [
         {
           announcementId: 'ann_test_01',
@@ -436,7 +399,7 @@ describe('CX-01 Fabric Control Plane API Client & ResourceExplorer Tests', () =>
       );
       expect(markup).toContain('승인 대기 중인 디스커버리 후보');
       expect(markup).toContain('Node-06-EdgeWorker');
-      expect(markup).toContain('승인 &amp; 토큰 발급');
+      expect(markup).toContain('거부 (DELETE');
       expect(markup).toContain('거부 (DELETE /candidates/');
     });
 
@@ -452,7 +415,7 @@ describe('CX-01 Fabric Control Plane API Client & ResourceExplorer Tests', () =>
       expect(markup).toContain('디스커버리 서비스 연결 오류');
       expect(markup).toContain('디스커버리 엔드포인트 503 Service Unavailable');
       expect(markup).toContain('재시도 (Retry)');
-      expect(markup).not.toContain('승인 &amp; 토큰 발급');
+      expect(markup).not.toContain('거부 (DELETE');
     });
 
     it('renders Pool capacity error banner and suppresses fake capacity fallback on error', () => {

@@ -1,12 +1,35 @@
 // @vitest-environment happy-dom
 // @ts-ignore
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+import { createHash } from 'node:crypto';
 import React, { act } from 'react';
 import { createRoot, Root } from 'react-dom/client';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { MonacoWorkspaceEditor } from '../src/features/editor/MonacoWorkspaceEditor';
 import * as workspaceEditApi from '../src/shared/api/workspaceEditObservation';
 import type { WorkspaceEditView } from '../src/contracts/types';
+
+const actualContent = 'const actualWorkspaceValue = 1;\n';
+const actualView = {
+  projectId: 'prj_test',
+  runId: 'run_test_01',
+  checkoutId: 'chk_test_01',
+  revision: 3,
+  sha256: 'c'.repeat(64),
+  files: [{ path: 'src/actual.ts', sha256: 'b'.repeat(64), size: actualContent.length, executable: false }],
+  readOnly: false,
+  snapshot: {
+    format: 'workspace-snapshot:1',
+    workspaceId: 'wsp_test_100',
+    files: [{
+      path: 'src/actual.ts',
+      sha256: 'b'.repeat(64),
+      sizeBytes: actualContent.length,
+      executable: false,
+      dataBase64: Buffer.from(actualContent).toString('base64'),
+    }],
+  },
+} as unknown as WorkspaceEditView;
 
 function setTextareaValue(textarea: HTMLTextAreaElement, value: string) {
   const descriptor = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
@@ -15,7 +38,7 @@ function setTextareaValue(textarea: HTMLTextAreaElement, value: string) {
   textarea.dispatchEvent(new Event('change', { bubbles: true }));
 }
 
-describe('화면 결함 5대 부류 치유 트랙 3차: MonacoWorkspaceEditor 커널 체크아웃 파일 저장 실배선, 인메모리 은폐 차단 및 터미널 모의 고지', () => {
+describe('화면 결함 5대 부류 치유 트랙 3차: MonacoWorkspaceEditor 커널 체크아웃 파일 저장 실배선, 가짜 저장·터미널 제거', () => {
   let container: HTMLDivElement;
   let root: Root;
 
@@ -24,6 +47,7 @@ describe('화면 결함 5대 부류 치유 트랙 3차: MonacoWorkspaceEditor �
     document.body.appendChild(container);
     root = createRoot(container);
     vi.restoreAllMocks();
+    vi.spyOn(workspaceEditApi, 'fetchWorkspaceEditView').mockResolvedValue(actualView);
   });
 
   afterEach(() => {
@@ -39,14 +63,16 @@ describe('화면 결함 5대 부류 치유 트랙 3차: MonacoWorkspaceEditor �
   // =========================================================================
   describe('Priority 6-A: 커널 체크아웃 파일 저장 실배선 및 성공 상태 표출', () => {
     it('runId와 checkoutId가 제공되면 커널 POST .../files API를 정합한 payload로 호출하고 성공 배너를 표출한다', async () => {
+      const saved = Buffer.from('// modified content for kernel test\nconst x = 1;');
       const mockResult: WorkspaceEditView = {
-        projectId: 'prj_test',
-        runId: 'run_test_01',
-        checkoutId: 'chk_test_01',
+        ...actualView,
         revision: 4,
+        snapshot: {
+          ...actualView.snapshot,
+          files: [{ ...actualView.snapshot.files[0], sizeBytes: saved.length,
+            dataBase64: saved.toString('base64'), sha256: createHash('sha256').update(saved).digest('hex') }],
+        },
         sha256: 'a'.repeat(64),
-        files: [{ path: 'src/server.ts', sha256: 'b'.repeat(64), size: 100, executable: false }],
-        readOnly: false,
       };
 
       const saveSpy = vi
@@ -55,7 +81,7 @@ describe('화면 결함 5대 부류 치유 트랙 3차: MonacoWorkspaceEditor �
 
       const onSaveSuccessSpy = vi.fn();
 
-      act(() => {
+      await act(async () => {
         root.render(
           <MonacoWorkspaceEditor
             workspaceId="wsp_test_100"
@@ -67,6 +93,7 @@ describe('화면 결함 5대 부류 치유 트랙 3차: MonacoWorkspaceEditor �
             onSaveSuccess={onSaveSuccessSpy}
           />
         );
+        await Promise.resolve();
       });
 
       // 1. 상단 모드 배너가 '커널 체크아웃 실배선 모드'를 안내해야 함
@@ -102,7 +129,8 @@ describe('화면 결함 5대 부류 치유 트랙 3차: MonacoWorkspaceEditor �
           expectedSha256: 'c'.repeat(64),
           changes: expect.arrayContaining([
             expect.objectContaining({
-              path: 'src/server.ts',
+              path: 'src/actual.ts',
+              expectedSha256: actualView.snapshot.files[0].sha256,
               executable: false,
             }),
           ]),
@@ -132,7 +160,7 @@ describe('화면 결함 5대 부류 치유 트랙 3차: MonacoWorkspaceEditor �
         new Error('409 Conflict: revision mismatch on checkout')
       );
 
-      act(() => {
+      await act(async () => {
         root.render(
           <MonacoWorkspaceEditor
             workspaceId="wsp_test_100"
@@ -141,6 +169,7 @@ describe('화면 결함 5대 부류 치유 트랙 3차: MonacoWorkspaceEditor �
             checkoutId="chk_test_01"
           />
         );
+        await Promise.resolve();
       });
 
       // 파일 수정 후 저장
@@ -166,58 +195,45 @@ describe('화면 결함 5대 부류 치유 트랙 3차: MonacoWorkspaceEditor �
   });
 
   // =========================================================================
-  // 3. 체크아웃 컨텍스트 부재 시 로컬 메모리 전용 경고 및 네트워크 호출 0회 가드
+  // 3. 체크아웃 컨텍스트 부재 시 예시 파일·로컬 저장·시뮬레이션 조작 차단
   // =========================================================================
-  describe('Priority 6-C: 체크아웃 컨텍스트 미연결 시 로컬 메모리 임시 보존 경고(role=alert) 및 네트워크 0회 차단', () => {
-    it('runId나 checkoutId가 없을 때 저장하면 네트워크 호출 없이 로컬 메모리 보존 경고 배너를 표출한다', async () => {
+  describe('Priority 6-C: 체크아웃 미연결 시 예시 파일과 저장 차단', () => {
+    it('runId나 checkoutId가 없으면 실제 파일 대신 예시를 보여 주거나 저장하지 않는다', () => {
       const saveSpy = vi.spyOn(workspaceEditApi, 'saveWorkspaceEditView');
 
       act(() => {
         root.render(<MonacoWorkspaceEditor workspaceId="wsp_standalone_01" projectId="prj_alpha" />);
       });
 
-      // 1. 상단 안내 및 버튼 라벨 확인
       const topNotice = container.querySelector('[data-testid="editor-unexposed-notice"]');
-      expect(topNotice?.textContent).toContain('인메모리 워크스페이스 에디터 (체크아웃 컨텍스트 미연결)');
+      expect(topNotice?.textContent).toContain('체크아웃이 연결되지 않았습니다');
+      expect(container.querySelector('[data-testid="editor-no-files"]')?.textContent).toContain('예시 파일은 제공하지 않습니다');
+      expect(container.textContent).not.toContain('src/server.ts');
+      expect(container.textContent).not.toContain('Simulate 412 Conflict');
+      expect(container.textContent).not.toContain('Simulate CP Restart');
 
       const saveBtn = container.querySelector('[data-testid="editor-save-btn"]') as HTMLButtonElement;
-      expect(saveBtn.textContent?.trim()).toBe('Save File (Local Sandbox)');
-
-      // 2. 파일 수정 후 저장
-      const textarea = container.querySelector('textarea') as HTMLTextAreaElement;
-      await act(async () => {
-        setTextareaValue(textarea, '// standalone edit');
-      });
-
-      await act(async () => {
-        saveBtn.click();
-      });
-
-      // 3. 백엔드 네트워크 호출은 0회여야 함
+      expect(saveBtn.disabled).toBe(true);
+      saveBtn.click();
       expect(saveSpy).not.toHaveBeenCalled();
-
-      // 4. 컨텍스트 미연결 경고 배너(editor-context-notice, role="alert")가 표시되어야 함 (사용자 오판 방지)
-      const contextNotice = container.querySelector('[data-testid="editor-context-notice"]');
-      expect(contextNotice).not.toBeNull();
-      expect(contextNotice?.getAttribute('role')).toBe('alert');
-      expect(contextNotice?.textContent).toContain('체크아웃 컨텍스트(runId/checkoutId)가 연결되지 않아 서버에 영속 저장되지 않았습니다');
-      expect(contextNotice?.textContent).toContain('로컬 브라우저 샌드박스 메모리에만 임시 보존됨');
+      expect(container.querySelector('[data-testid="editor-context-notice"]')).toBeNull();
     });
   });
 
   // =========================================================================
-  // 4. 터미널 PTY 로컬 에뮬레이션 모의 고지
+  // 4. 서버에 없는 기능 제거
   // =========================================================================
-  describe('Priority 6-D: 터미널 PTY 로컬 에뮬레이션 모의 고지', () => {
-    it('터미널 헤더에 editor-terminal-mock-notice(role=status)를 표출하여 독립 PTY 미연결임을 정직하게 알린다', () => {
-      act(() => {
-        root.render(<MonacoWorkspaceEditor workspaceId="wsp_standalone_01" />);
-      });
-
-      const terminalNotice = container.querySelector('[data-testid="editor-terminal-mock-notice"]');
-      expect(terminalNotice).not.toBeNull();
-      expect(terminalNotice?.getAttribute('role')).toBe('status');
-      expect(terminalNotice?.textContent).toContain('[로컬 에뮬레이션 · 독립 PTY 미연결]');
+  it('브라우저가 흉내 내던 터미널과 비어 있는 고정 스냅샷은 체크아웃을 열어도 없다', async () => {
+    await act(async () => {
+      root.render(
+        <MonacoWorkspaceEditor workspaceId="wsp_test_100" projectId="prj_test" runId="run_test_01" checkoutId="chk_test_01" />
+      );
+      await Promise.resolve();
     });
+    expect(container.querySelector('[data-testid="workspace-buffer"]')).not.toBeNull();
+    expect(container.querySelector('input')).toBeNull();
+    for (const text of ['PTY', 'CONNECTED', 'Checkpoint', 'Frozen', '스냅샷']) {
+      expect(container.textContent).not.toContain(text);
+    }
   });
 });

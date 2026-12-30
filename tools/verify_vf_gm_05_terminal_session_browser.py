@@ -27,8 +27,10 @@ Verifies all registry criteria plus all four independent review (302fbc97) regre
        (cursor=24, sequence=1, 64-hex nonce) -> server replies cursor=48. Zero credential leaks.
   5. Reconnect, Live TTL Expiry & RFC 9457 Permission E2E:
      - Active WS 4403 close -> role="alert" diagnostic + offline cmd rejection -> reconnect Ticket #3
-       (550ms live TTL) -> countdown expires -> reconnect Ticket #4 -> 409 RES-0007 -> 403 AUTH-0030
-       (clears stale sessionId) -> 403 AUTH-0070 -> Ticket #5 recovery to (connected).
+       (550ms live TTL, confirmed at once) -> the open session outlives its spent ticket -> reconnect
+       Ticket #4 (550ms live TTL, confirmation held) -> countdown expires before confirmation ->
+       reconnect Ticket #5 -> 409 RES-0007 -> 403 AUTH-0030 (clears stale sessionId) -> 403 AUTH-0070 ->
+       Ticket #6 recovery to (connected).
   6. Finding 3 (Node/workspace binding across BOTH async loading orders, selection change & disabled default):
      - Order 1 (nodes first -> UUID entered -> Linux ready workspace with toolName=bash released):
        0 POSTs before workspace arrives, then resolves to Node-02-LinuxGPU + BASH + Linux workspace;
@@ -100,6 +102,7 @@ SESSION_IDS = [
     "33333333-3333-4333-8333-333333333333",
     "33333333-3333-4333-8333-333333333334",
     "33333333-3333-4333-8333-333333333335",
+    "33333333-3333-4333-8333-333333333336",
 ]
 TICKETS = [
     "a" * 63 + "1",
@@ -107,6 +110,7 @@ TICKETS = [
     "c" * 63 + "3",
     "d" * 63 + "4",
     "e" * 63 + "5",
+    "f" * 63 + "6",
 ]
 
 
@@ -1000,9 +1004,10 @@ def run_verification(
 
                     n = state["ticketPostCalls"]
                     # n=1 -> already expired (-5s) [Finding 1]; n=2 -> fresh 30s (held confirmation >=750ms) [Finding 2];
-                    # n=3 -> short 550ms live TTL; n=4 -> fresh 30s;
-                    # n=5 -> 409 RES-0007; n=6 -> 403 AUTH-0030; n=7 -> 403 AUTH-0070; n=8 -> 201 final recovery
-                    if n == 5:
+                    # n=3 -> short 550ms live TTL, confirmed; n=4 -> short 550ms live TTL, confirmation held;
+                    # n=5 -> fresh 30s; n=6 -> 409 RES-0007; n=7 -> 403 AUTH-0030; n=8 -> 403 AUTH-0070;
+                    # n=9 -> 201 final recovery
+                    if n == 6:
                         route.fulfill(
                             status=409,
                             content_type="application/problem+json",
@@ -1011,7 +1016,7 @@ def run_verification(
                             ),
                         )
                         return
-                    if n == 6:
+                    if n == 7:
                         route.fulfill(
                             status=403,
                             content_type="application/problem+json",
@@ -1020,7 +1025,7 @@ def run_verification(
                             ),
                         )
                         return
-                    if n == 7:
+                    if n == 8:
                         route.fulfill(
                             status=403,
                             content_type="application/problem+json",
@@ -1030,10 +1035,10 @@ def run_verification(
                         )
                         return
 
-                    idx = {1: 0, 2: 1, 3: 2, 4: 3, 8: 4}[n]
+                    idx = {1: 0, 2: 1, 3: 2, 4: 3, 5: 4, 9: 5}[n]
                     if n == 1:
                         expires_dt = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=5)
-                    elif n == 3:
+                    elif n in (3, 4):
                         expires_dt = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(milliseconds=550)
                     else:
                         expires_dt = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=30)
@@ -1085,7 +1090,8 @@ def run_verification(
 
                         # First WebSocket connection (Ticket #2): deliberately hold confirmation
                         # so the test can assert >= 750ms pending (connecting) status + disabled input!
-                        if ws_num == 1:
+                        # Third one (Ticket #4): never confirmed, so its ticket runs out while connecting.
+                        if ws_num in (1, 3):
                             pending_confirm_ws.append({"ws": ws, "session": authed_session})
                             return
 
@@ -1342,7 +1348,8 @@ def run_verification(
             page.locator('[data-testid="terminal-command-input"]').press("Enter")
             page.locator('[data-testid="terminal-disconnected-cmd-alert"]').wait_for(state="visible", timeout=10000)
 
-            # Reconnect -> Ticket #3 (550ms live TTL) -> connected -> TTL expires -> disconnected
+            # Reconnect -> Ticket #3 (550ms live TTL) -> connected. The ticket limits the connection attempt,
+            # not the open session, so the session keeps working after the ticket's time is over.
             page.locator('[data-testid="terminal-close-reconnect-btn"]').click()
             page.wait_for_function(
                 """() => {
@@ -1351,10 +1358,27 @@ def run_verification(
                 }""",
                 timeout=10000,
             )
+            page.wait_for_timeout(1200)
+            assert page.locator('[data-testid="terminal-connection-status"]').inner_text() == "(connected)"
+            assert page.locator('[data-testid="terminal-ticket-expired-alert"]').count() == 0
+            page.locator('[data-testid="terminal-command-input"]').fill("Get-Date")
+            page.locator('[data-testid="terminal-command-input"]').press("Enter")
+            page.wait_for_function(
+                """() => {
+                  const el = document.querySelector('[data-testid="terminal-pty-telemetry"]');
+                  return el && el.textContent && el.textContent.includes('cursor=48');
+                }""",
+                timeout=10000,
+            )
+            assert state["receivedCommands"] == ["Get-Location", "Get-Date"]
+
+            # Reconnect -> Ticket #4 (550ms live TTL), never confirmed -> TTL expires -> disconnected
+            page.locator('[data-testid="terminal-reconnect-btn"]').click()
             page.locator('[data-testid="terminal-ticket-expired-alert"]').wait_for(state="visible", timeout=5000)
             assert page.locator('[data-testid="terminal-connection-status"]').inner_text() == "(disconnected)"
+            assert len(pending_confirm_ws) == 1, "Ticket #4 must expire after its WebSocket opened, not before"
 
-            # Reconnect from expired alert -> Ticket #4 (30s TTL) -> connected
+            # Reconnect from expired alert -> Ticket #5 (30s TTL) -> connected
             page.locator('[data-testid="terminal-expired-reconnect-btn"]').click()
             page.wait_for_function(
                 """() => {
@@ -1389,7 +1413,7 @@ def run_verification(
                 timeout=10000,
             )
 
-            # Final retry -> Ticket #5 (201) -> connected cleanly
+            # Final retry -> Ticket #6 (201) -> connected cleanly
             page.locator('[data-testid="terminal-error-retry-btn"]').click()
             page.wait_for_function(
                 """() => {
