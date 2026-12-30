@@ -30,6 +30,7 @@ export interface RunDetailProps {
   onCancelRun?: (runId: string) => Promise<void>;
   onRefreshRun?: () => void;
   onOpenStudio?: (runId: string) => void;
+  onOpenEditor?: (runId: string) => void;
 }
 
 const LIFECYCLE_STEPS: RunState[] = [
@@ -52,6 +53,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
   onCancelRun,
   onRefreshRun,
   onOpenStudio,
+  onOpenEditor,
 }) => {
   const [activeTab, setActiveTab] = useState<'timeline' | 'logs' | 'artifacts' | 'explain' | 'shards' | 'attempts' | 'seal'>('timeline');
   const [showCancelModal, setShowCancelModal] = useState(false);
@@ -1100,6 +1102,15 @@ export const RunDetail: React.FC<RunDetailProps> = ({
             {isPreparingResume ? '고정 중...' : '다음 Step 승인 준비 (prepare)'}
           </Button>
         </div>
+      )}
+
+      {run.state === 'succeeded' && onOpenEditor && (
+        <p style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+          <Button variant="secondary" size="sm" data-testid="run-open-editor" onClick={() => onOpenEditor(run.id)}>
+            편집기에서 열기
+          </Button>
+          결과 파일의 복사본을 고쳐 Git 게시를 제안합니다. 이 실행의 결과는 바뀌지 않습니다.
+        </p>
       )}
 
       {/* Resume Notice Banner */}

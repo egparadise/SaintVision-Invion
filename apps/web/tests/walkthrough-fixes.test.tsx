@@ -53,6 +53,20 @@ describe('a finished run in Runs', () => {
     expect(at('run-detail-status-badge')?.textContent).toBe('SUCCEEDED');
   });
 
+  it('offers the editor only once the run has succeeded', async () => {
+    const openEditor = vi.fn();
+    const show = (state: string) => act(async () => root.render(
+      <RunDetail key={state} run={{ ...run, state } as RunItem} onBack={() => {}} onOpenEditor={openEditor} />));
+    vi.spyOn(client, 'apiClient').mockRejectedValue(new Error('not used'));
+    for (const state of ['running', 'failed', 'cancelled', 'recovering']) {
+      await show(state);
+      expect(at('run-open-editor')).toBeNull();
+    }
+    await show('succeeded');
+    await press('run-open-editor');
+    expect(openEditor).toHaveBeenCalledWith('run_a');
+  });
+
   it('keeps the list state for a run that has not ended and for the answer of another run', async () => {
     await open('verifying');
     expect(at('run-detail-status-badge')?.textContent).toBe('RUNNING');

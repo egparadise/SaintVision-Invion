@@ -9,7 +9,7 @@ import time
 
 
 @contextmanager
-def browser_server(a, *, recover=False):
+def browser_server(a, *, recover=False, result=False):
     from playwright.sync_api import sync_playwright
     from saintvision.server import create_app
     from starlette.staticfiles import StaticFiles
@@ -21,7 +21,7 @@ def browser_server(a, *, recover=False):
         sock.bind(("127.0.0.1", 0))
         origin = f"http://127.0.0.1:{sock.getsockname()[1]}"
         config["allowedOrigins"] = [origin]
-        if recover:
+        if recover or result:
             config["workspace"].update(snapshotObjectRoot=str(a.storage.provider.root),
                                        restoreRoot=str(path.parent / "restores"))
         path.write_text(json.dumps(config))
@@ -37,7 +37,7 @@ def browser_server(a, *, recover=False):
             assert server.started
             with sync_playwright() as pw:
                 browser = pw.chromium.launch()
-                def open_page(actor="requester", existing=None, approver=False):
+                def open_page(actor="requester", existing=None, approver=False, editor=None, before=None):
                     page = existing or browser.new_page()
                     page.set_default_timeout(12000)
                     if existing is None:
@@ -45,10 +45,12 @@ def browser_server(a, *, recover=False):
                             r.url.split("?")[0].split("/")[-1] if r.url.split("/")[-1] in
                             {"start","prepare","enqueue","current","files","git","votes","apply","reconcile"} else "other")
                             if r.status >= 400 else None)
+                    if before:
+                        before(page)
                     page.goto(origin+"/ui/workspace.html")
                     page.evaluate("input => window.openLiveWorkspace(input)", dict(
                         token=a.jwt.token(actor),projectId=a.e.project,runId=a.run["runId"],
-                        workspaceId=a.workspace_id,editor=not recover,
+                        workspaceId=a.workspace_id,editor=not recover, result=result and not approver and editor is None,
                         approver=a.jwt.subject(actor) if approver else None))
                     return page
                 try:
