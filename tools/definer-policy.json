@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "revision": "0073_failure_evidence",
+  "revision": "0075_long_running_executions",
   "referenceSource": "1e8baf045c5a554209aaef601ae4883b64da50a7",
   "scope": "Exact catalogue definitions and execute grants; runtime authorization tests remain required",
   "functions": {
