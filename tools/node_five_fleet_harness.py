@@ -253,7 +253,8 @@ class Harness:
     def setup(self) -> None:
         require(not self.work.exists(), "work directory must be new")
         require(self.old_binary_source.is_file() and self.node_binary_source.is_file(), "node binaries are required")
-        self.work.mkdir(parents=True)
+        self.work.mkdir(parents=True, mode=0o755)
+        self.work.chmod(0o755)
         require_protected_tree(self.work)
         for name in ("old", "current"):
             target = self.work / "bin" / name / "inv-node"

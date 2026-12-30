@@ -40,7 +40,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install pytest
+      - run: python -m pip install ./services/control-plane pytest
       - run: python -m pytest -q tests/test_node_five_fleet_harness.py
   disposable-fleet:
     if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.run_fleet)
