@@ -98,7 +98,6 @@ describe('WorkspaceList Canonical 5-State Contract & Unknown Handling', () => {
         workspaces={workspaces}
         nodes={sampleNodes}
         onCreateWorkspace={() => {}}
-        onSelectWorkspace={() => {}}
       />
     );
 
@@ -132,7 +131,6 @@ describe('WorkspaceList Canonical 5-State Contract & Unknown Handling', () => {
         workspaces={[unknownWsp]}
         nodes={sampleNodes}
         onCreateWorkspace={() => {}}
-        onSelectWorkspace={() => {}}
       />
     );
 

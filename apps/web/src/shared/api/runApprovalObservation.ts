@@ -3,11 +3,28 @@ import type { ApprovalPage as KernelApprovalPage, ControlRunPage } from '@/contr
 import { apiClient } from './client';
 const states: RunState[] = ['draft', 'validated', 'planned', 'awaiting_approval', 'scheduled',
   'running', 'verifying', 'recovering', 'succeeded', 'failed', 'cancelled'];
+/** The server lists oldest first in pages, so the newest entries are on the last page. */
+async function readAllPages<T>(
+  url: string, options: { signal?: AbortSignal } | undefined, invalid: string,
+): Promise<T[]> {
+  type Page = { items: T[]; nextCursor: string | null };
+  const items: T[] = [];
+  const seen = new Set<string>();
+  let next = url;
+  for (;;) {
+    const page = options ? await apiClient<Page>(next, options) : await apiClient<Page>(next);
+    if (!Array.isArray(page.items) || (page.nextCursor !== null && typeof page.nextCursor !== 'string')) throw new Error(invalid);
+    items.push(...page.items);
+    if (!page.nextCursor) return items;
+    if (seen.has(page.nextCursor)) throw new Error(invalid);
+    seen.add(page.nextCursor);
+    next = `${url}?limit=200&after=${encodeURIComponent(page.nextCursor)}`;
+  }
+}
 export async function fetchObservedRuns(projectId: string, options?: { signal?: AbortSignal }): Promise<RunItem[]> {
   const url = `/v1/projects/${encodeURIComponent(projectId)}/runs`;
-  const page = options ? await apiClient<ControlRunPage>(url, options) : await apiClient<ControlRunPage>(url);
-  if (!Array.isArray(page.items) || (page.nextCursor !== null && typeof page.nextCursor !== 'string')) throw new Error('Run 응답 형식 불일치');
-  return page.items.map(run => {
+  const items = await readAllPages<ControlRunPage['items'][number]>(url, options, 'Run 응답 형식 불일치');
+  return items.map(run => {
     if (run.projectId !== projectId || !run.runId || !states.includes(run.state) ||
         !Number.isSafeInteger(run.version) || run.version < 1 ||
         !Number.isSafeInteger(run.attempt) || run.attempt < 0) throw new Error('Run 관측 계약 불일치');
@@ -16,9 +33,8 @@ export async function fetchObservedRuns(projectId: string, options?: { signal?: 
 }
 export async function fetchObservedApprovals(projectId: string, options?: { signal?: AbortSignal }): Promise<ApprovalItem[]> {
   const url = `/v1/projects/${encodeURIComponent(projectId)}/approvals`;
-  const page = options ? await apiClient<KernelApprovalPage>(url, options) : await apiClient<KernelApprovalPage>(url);
-  if (!Array.isArray(page.items) || (page.nextCursor !== null && typeof page.nextCursor !== 'string')) throw new Error('승인 응답 형식 불일치');
-  return page.items.map(item => {
+  const items = await readAllPages<KernelApprovalPage['items'][number]>(url, options, '승인 응답 형식 불일치');
+  return items.map(item => {
     if (item.projectId !== projectId || !item.approvalId || !item.runId || !item.requesterId ||
         !item.actionDigest || ![1, 2].includes(item.requiredApprovals) ||
         !['pending','approved','rejected','expired','dispatched'].includes(item.status) ||

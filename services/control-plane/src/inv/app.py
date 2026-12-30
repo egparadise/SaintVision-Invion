@@ -1332,6 +1332,10 @@ def create_app(
             workspace_service().enqueue, identity.principal, project, run_id, data, key(request)
         )
 
+    @api.get("/v1/projects/{project}/runs/{run_id}/resumptions/current")
+    def current_resumption(project: str, run_id: str, identity=Depends(authenticated)):
+        return workspace_service().current_resumption(identity.principal, project, run_id)
+
     @api.get("/v1/projects/{project}/runs/{run_id}/resumptions/{resume_id}")
     def workspace_status(
         project: str, run_id: str, resume_id: str, identity=Depends(authenticated)

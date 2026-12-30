@@ -26,11 +26,8 @@ vi.mock('../src/features/desktop/fabricControlApi', async (importOriginal) => {
     addPoolMember: vi.fn(),
     removePoolMember: vi.fn(),
     getNodeDetail: vi.fn(),
-    postNodeHeartbeat: vi.fn(),
-    triggerLivenessSweep: vi.fn(),
     getDiscoveryCandidates: vi.fn().mockResolvedValue({ candidates: [] }),
     broadcastAnnouncement: vi.fn(),
-    admitDiscoveryCandidate: vi.fn(),
     declineDiscoveryCandidate: vi.fn(),
   };
 });

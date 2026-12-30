@@ -242,243 +242,36 @@ describe('VF-GM-04: Model Studio DOM Harness & ADR-041 Guarantees', () => {
     // Shard 1 is healthy -> Degraded badge must NOT be rendered
     const shard1Row = container.querySelector('[data-testid="shard-row-1"]');
     expect(shard1Row?.querySelector('[data-testid="shard-degradation-badge"]')).toBeNull();
+    // The server cannot run a repair, so the table offers no button for one.
+    expect(container.querySelectorAll('[data-testid="shards-table"] button')).toHaveLength(0);
   });
 
   // ---------------------------------------------------------------------------
-  // 3. Shard Repair Guard & Outcomes
+  // 4. No client-only execution score or feasibility verdict
   // ---------------------------------------------------------------------------
-  it('[VF-GM-04-REPAIR-GUARD] disables repair and displays alert when 0 surviving eligible nodes exist', async () => {
-    // Only Node-01 (hosts replica) and Node-04 (observation-only)
-    const clusterWithZeroSurviving: NodeItem[] = [
-      clusterNodesFixture[0],
-      clusterNodesFixture[2], // Node-04: observationOnly
-    ];
-
-    await act(async () => {
-      root.render(
-        <ModelStudioView
-          projectId="prj_01"
-          initialModel={sampleModel}
-          clusterNodes={clusterWithZeroSurviving}
-        />
-      );
-    });
-
-    const shard0Row = container.querySelector('[data-testid="shard-row-0"]');
-    const noSurviving = shard0Row?.querySelector('[data-testid="no-surviving-nodes-0"]');
-    expect(noSurviving).not.toBeNull();
-    expect(noSurviving?.getAttribute('role')).toBe('alert');
-    expect(noSurviving?.textContent).toContain('생존 노드 없음 (복구 불가)');
-    expect(shard0Row?.querySelector('[data-testid="repair-shard-0-btn"]')).toBeNull();
-  });
-
-  it('[VF-GM-04-REPAIR-FAIL] surfaces honest error alert when shard repair fails (Catches Mutation 4)', async () => {
-    const onRepairMock = vi.fn().mockResolvedValue({
-      success: false,
-      repairedReplicas: sampleModel.shards[0].replicas,
-      message: '507 Insufficient Disk on Target Node',
-    });
-
+  it('does not synthesize node assignment, locality scores, or placement feasibility', async () => {
     await act(async () => {
       root.render(
         <ModelStudioView
           projectId="prj_01"
           initialModel={sampleModel}
           clusterNodes={clusterNodesFixture}
-          onRepairShard={onRepairMock}
         />
       );
     });
 
-    const repairBtn = container.querySelector<HTMLButtonElement>('[data-testid="repair-shard-0-btn"]');
-    expect(repairBtn).not.toBeNull();
-
-    await act(async () => {
-      repairBtn!.click();
-      await Promise.resolve();
-    });
-
-    expect(onRepairMock).toHaveBeenCalled();
-    const repairError = container.querySelector('[data-testid="shard-repair-error"]');
-    expect(repairError).not.toBeNull();
-    expect(repairError?.getAttribute('role')).toBe('alert');
-    expect(repairError?.textContent).toContain('507 Insufficient Disk on Target Node');
-    expect(container.querySelector('[data-testid="shard-repair-success"]')).toBeNull();
-  });
-
-  it('[VF-GM-04-REPAIR-PARTIAL] surfaces warning alert when repaired shard remains degraded', async () => {
-    const onRepairMock = vi.fn().mockResolvedValue({
-      success: true,
-      repairedReplicas: [
-        { nodeId: 'nod_01JABCDEF01', nodeHostname: 'Node-01-WinMain', status: 'healthy' },
-        { nodeId: 'nod_01JABCDEF02', nodeHostname: 'Node-02-WinWork', status: 'missing' },
-      ],
-    });
-
-    await act(async () => {
-      root.render(
-        <ModelStudioView
-          projectId="prj_01"
-          initialModel={sampleModel}
-          clusterNodes={clusterNodesFixture}
-          onRepairShard={onRepairMock}
-        />
-      );
-    });
-
-    const repairBtn = container.querySelector<HTMLButtonElement>('[data-testid="repair-shard-0-btn"]');
-    await act(async () => {
-      repairBtn!.click();
-      await Promise.resolve();
-    });
-
-    const warning = container.querySelector('[data-testid="shard-repair-warning"]');
-    expect(warning).not.toBeNull();
-    expect(warning?.getAttribute('role')).toBe('alert');
-    expect(warning?.textContent).toContain('1/2 복제본 (여전히 저하 상태)');
-    expect(container.querySelector('[data-testid="shard-repair-success"]')).toBeNull();
-  });
-
-  it('[VF-GM-04-REPAIR-SUCCESS] surfaces success banner when shard is restored to 2/2 healthy', async () => {
-    const onRepairMock = vi.fn().mockResolvedValue({
-      success: true,
-      repairedReplicas: [
-        { nodeId: 'nod_01JABCDEF01', nodeHostname: 'Node-01-WinMain', status: 'healthy' },
-        { nodeId: 'nod_01JABCDEF02', nodeHostname: 'Node-02-WinWork', status: 'healthy' },
-      ],
-    });
-
-    await act(async () => {
-      root.render(
-        <ModelStudioView
-          projectId="prj_01"
-          initialModel={sampleModel}
-          clusterNodes={clusterNodesFixture}
-          onRepairShard={onRepairMock}
-        />
-      );
-    });
-
-    const repairBtn = container.querySelector<HTMLButtonElement>('[data-testid="repair-shard-0-btn"]');
-    await act(async () => {
-      repairBtn!.click();
-      await Promise.resolve();
-    });
-
-    const success = container.querySelector('[data-testid="shard-repair-success"]');
-    expect(success).not.toBeNull();
-    expect(success?.textContent).toContain('샤드 복구 완료 (2/2 정상 복제본 확보)');
+    expect(container.querySelector('[data-testid="execution-planner-section"]')).toBeNull();
+    expect(container.querySelector('[data-testid="execution-mode-select"]')).toBeNull();
+    expect(container.querySelector('[data-testid="node-assignment-table"]')).toBeNull();
+    expect(container.querySelector('[data-testid="plan-feasible-badge"]')).toBeNull();
+    expect(container.querySelector('[data-testid="plan-infeasible-badge"]')).toBeNull();
+    expect(container.textContent).not.toContain('95점');
+    expect(container.textContent).not.toContain('60점');
+    expect(container.textContent).not.toContain('배치 가능 (Feasible)');
   });
 
   // ---------------------------------------------------------------------------
-  // 4. Locality & Capability Aware Execution Planner (ADR-041 & ADR-028)
-  // ---------------------------------------------------------------------------
-  it('[VF-GM-04-ADR041-LAN-WARNING] displays ADR-041 LAN constraint warning when tensor_pipeline_parallel is selected across multi-node (Catches Mutation 1)', async () => {
-    await act(async () => {
-      root.render(
-        <ModelStudioView
-          projectId="prj_01"
-          initialModel={sampleModel}
-          clusterNodes={clusterNodesFixture}
-        />
-      );
-    });
-
-    // Select Node-02 as well (so 2 nodes are selected)
-    const node2Checkbox = container.querySelector<HTMLInputElement>('[data-testid="node-select-nod_01JABCDEF02"]');
-    expect(node2Checkbox).not.toBeNull();
-    await act(async () => {
-      node2Checkbox!.click();
-    });
-
-    // Switch mode to tensor_pipeline_parallel
-    const modeSelect = container.querySelector<HTMLSelectElement>('[data-testid="execution-mode-select"]');
-    expect(modeSelect).not.toBeNull();
-    await act(async () => {
-      modeSelect!.value = 'tensor_pipeline_parallel';
-      modeSelect!.dispatchEvent(new Event('change', { bubbles: true }));
-    });
-
-    // Warning banner MUST appear with role="alert"
-    const lanWarning = container.querySelector('[data-testid="tensor-parallel-lan-warning"]');
-    expect(lanWarning).not.toBeNull();
-    expect(lanWarning?.getAttribute('role')).toBe('alert');
-    expect(lanWarning?.textContent).toContain('네트워크 제약 경고 (ADR-041)');
-    expect(lanWarning?.textContent).toContain('1Gbps 이더넷 환경에서 교차 노드 텐서 병렬 처리는 심각한 통신 대기시간');
-  });
-
-  it('[VF-GM-04-ADR041-OBSERVATION-GUARD] strictly prevents observation-only Node-04 from being assigned execution (Catches Mutation 2)', async () => {
-    await act(async () => {
-      root.render(
-        <ModelStudioView
-          projectId="prj_01"
-          initialModel={sampleModel}
-          clusterNodes={clusterNodesFixture}
-        />
-      );
-    });
-
-    const node4Row = container.querySelector('[data-testid="node-row-nod_01JABCDEF04"]');
-    expect(node4Row).not.toBeNull();
-
-    // Checkbox MUST be disabled
-    const checkbox = node4Row?.querySelector<HTMLInputElement>('[data-testid="node-select-nod_01JABCDEF04"]');
-    expect(checkbox?.disabled).toBe(true);
-
-    // Ineligible badge MUST be visible with role="alert"
-    const badge = node4Row?.querySelector('[data-testid="node-ineligible-badge"]');
-    expect(badge).not.toBeNull();
-    expect(badge?.getAttribute('role')).toBe('alert');
-    expect(badge?.textContent).toContain('관측 전용 노드 (연산 할당 불가)');
-  });
-
-  it('[VF-GM-04-FEASIBILITY-REJECTION] rejects placement with role="alert" when allocated VRAM is insufficient (Catches Mutation 3)', async () => {
-    // Only Node-02 (has 4GB available VRAM), model requires 12 GB
-    const clusterWithLowVram: NodeItem[] = [
-      clusterNodesFixture[1], // Node-02: 4GB available
-    ];
-
-    await act(async () => {
-      root.render(
-        <ModelStudioView
-          projectId="prj_01"
-          initialModel={sampleModel}
-          clusterNodes={clusterWithLowVram}
-        />
-      );
-    });
-
-    // Feasibility status MUST be infeasible
-    const infeasibleBadge = container.querySelector('[data-testid="plan-infeasible-badge"]');
-    expect(infeasibleBadge).not.toBeNull();
-    expect(infeasibleBadge?.getAttribute('role')).toBe('alert');
-
-    const alertBox = container.querySelector('[data-testid="plan-infeasible-alert"]');
-    expect(alertBox).not.toBeNull();
-    expect(alertBox?.getAttribute('role')).toBe('alert');
-    expect(alertBox?.textContent).toContain('가용 VRAM 부족');
-  });
-
-  it('[VF-GM-04-FEASIBILITY-SUCCESS] renders feasible badge when allocated VRAM is sufficient', async () => {
-    // Node-01 has 16GB available VRAM, model requires 12 GB
-    await act(async () => {
-      root.render(
-        <ModelStudioView
-          projectId="prj_01"
-          initialModel={sampleModel}
-          clusterNodes={clusterNodesFixture}
-        />
-      );
-    });
-
-    const feasibleBadge = container.querySelector('[data-testid="plan-feasible-badge"]');
-    expect(feasibleBadge).not.toBeNull();
-    expect(feasibleBadge?.textContent).toContain('배치 가능 (Feasible)');
-    expect(container.querySelector('[data-testid="plan-infeasible-alert"]')).toBeNull();
-  });
-
-  // ---------------------------------------------------------------------------
-  // 5. Defensive Honesty: Summary Observation & Absent Repair Adapter
+  // 5. Defensive Honesty: Summary Observation
   // ---------------------------------------------------------------------------
   it('[VF-GM-04-SUMMARY-HONESTY] renders honest unknown availability and unobserved shards notice without fabricating shards', async () => {
     // ModelCommitObservation summary without shards
@@ -531,110 +324,5 @@ describe('VF-GM-04: Model Studio DOM Harness & ADR-041 Guarantees', () => {
 
     // Invariant 3: Shards matrix section MUST NOT exist (no fabricated shards)
     expect(container.querySelector('[data-testid="shards-matrix-section"]')).toBeNull();
-  });
-
-  it('[VF-GM-04-ABSENT-REPAIR-ADAPTER] surfaces honest error alert without simulating repair success when onRepairShard is absent', async () => {
-    await act(async () => {
-      root.render(
-        <ModelStudioView
-          projectId="prj_01"
-          initialModel={sampleModel}
-          clusterNodes={clusterNodesFixture}
-          // onRepairShard intentionally omitted
-        />
-      );
-    });
-
-    const repairBtn = container.querySelector<HTMLButtonElement>('[data-testid="repair-shard-0-btn"]');
-    expect(repairBtn).not.toBeNull();
-
-    await act(async () => {
-      repairBtn!.click();
-      await Promise.resolve();
-    });
-
-    // Invariant: without adapter, must show honest error and NOT simulate success
-    const repairError = container.querySelector('[data-testid="shard-repair-error"]');
-    expect(repairError).not.toBeNull();
-    expect(repairError?.getAttribute('role')).toBe('alert');
-    expect(repairError?.textContent).toContain('서버에 온디맨드 샤드 복구 API가 부재하여 복구를 수행할 수 없습니다. (복구 불가 / 미수행)');
-
-    expect(container.querySelector('[data-testid="shard-repair-success"]')).toBeNull();
-  });
-
-  // ---------------------------------------------------------------------------
-  // 6. Card 126 F4: repairState Reset on clear() (Model/Project/Version Change)
-  // ---------------------------------------------------------------------------
-  it('[CARD-126-F4-REPAIR-STATE-RESET] clears repairState when clear() is invoked via projectId change or modelId input', async () => {
-    const onRepairMock = vi.fn().mockResolvedValue({
-      success: true,
-      repairedReplicas: [
-        { nodeId: 'nod_01JABCDEF01', nodeHostname: 'Node-01-WinMain', status: 'healthy' },
-        { nodeId: 'nod_01JABCDEF02', nodeHostname: 'Node-02-WinWork', status: 'healthy' },
-      ],
-    });
-
-    await act(async () => {
-      root.render(
-        <ModelStudioView
-          projectId="prj_01"
-          initialModel={sampleModel}
-          clusterNodes={clusterNodesFixture}
-          onRepairShard={onRepairMock}
-        />
-      );
-    });
-
-    const repairBtn = container.querySelector<HTMLButtonElement>('[data-testid="repair-shard-0-btn"]');
-    await act(async () => {
-      repairBtn!.click();
-      await Promise.resolve();
-    });
-
-    // Success banner is present
-    expect(container.querySelector('[data-testid="shard-repair-success"]')).not.toBeNull();
-
-    // 1. Changing model-id input invokes clear() and resets repairState
-    const modelIdInput = container.querySelector<HTMLInputElement>('[data-testid="model-id-input"]');
-    expect(modelIdInput).not.toBeNull();
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(modelIdInput, 'different-model');
-      modelIdInput!.dispatchEvent(new Event('input', { bubbles: true }));
-      modelIdInput!.dispatchEvent(new Event('change', { bubbles: true }));
-    });
-
-    expect(container.querySelector('[data-testid="shard-repair-success"]')).toBeNull();
-
-    // 2. Re-render with new projectId prop also invokes clear()
-    await act(async () => {
-      root.render(
-        <ModelStudioView
-          projectId="prj_02"
-          initialModel={sampleModel}
-          clusterNodes={clusterNodesFixture}
-          onRepairShard={onRepairMock}
-        />
-      );
-    });
-
-    const repairBtn2 = container.querySelector<HTMLButtonElement>('[data-testid="repair-shard-0-btn"]');
-    await act(async () => {
-      repairBtn2!.click();
-      await Promise.resolve();
-    });
-    expect(container.querySelector('[data-testid="shard-repair-success"]')).not.toBeNull();
-
-    // Switch projectId prop
-    await act(async () => {
-      root.render(
-        <ModelStudioView
-          projectId="prj_03"
-          initialModel={null}
-          clusterNodes={clusterNodesFixture}
-          onRepairShard={onRepairMock}
-        />
-      );
-    });
-    expect(container.querySelector('[data-testid="shard-repair-success"]')).toBeNull();
   });
 });

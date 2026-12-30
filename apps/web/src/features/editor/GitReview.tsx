@@ -1,0 +1,79 @@
+import React, { useEffect, useState } from 'react';
+import type { RemoteGitView } from '../../../../../packages/contracts-ts/src';
+import { applyWorkspaceGit, fetchWorkspaceGit, reconcileWorkspaceGit, voteWorkspaceGit } from '@/shared/api/workspaceGit';
+
+export function GitReview({ projectId, proposed }: {projectId: string; proposed?: RemoteGitView}) {
+  const storageKey = 'workspace-git:' + projectId;
+  const [id, setId] = useState('');
+  const [view, setView] = useState<RemoteGitView>();
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const sequence = React.useRef(0);
+  async function perform(operationId: string, action = () => fetchWorkspaceGit(projectId, operationId)) {
+    const request = ++sequence.current;
+    setBusy(true);
+    setError('');
+    try {
+      const result = await action();
+      if (sequence.current !== request) return;
+      if (result.projectId !== projectId || result.operationId !== operationId ||
+          result.proposal.operationId !== operationId || result.proposal.projectId !== projectId ||
+          result.proposal.runId !== result.runId || result.requiredApprovals !== 2 ||
+          (result.phase === 'completed' && !/^[a-f0-9]{40}$/.test(result.result?.commit ?? ''))) {
+        throw new Error('scope');
+      }
+      setView(result);
+      setId(operationId);
+      try { sessionStorage.setItem(storageKey, operationId); } catch { /* Manual lookup remains available. */ }
+    } catch {
+      if (sequence.current === request) {
+        setView(undefined);
+        setError('Git 작업 결과를 확인하지 못했습니다. 제안 번호와 접근 권한을 확인하고 다시 조회하세요.');
+      }
+    } finally {
+      if (sequence.current === request) setBusy(false);
+    }
+  }
+  useEffect(() => {
+    setView(undefined);
+    let restored = proposed?.operationId;
+    if (!restored) {
+      try { restored = sessionStorage.getItem(storageKey) ?? ''; } catch { restored = ''; }
+    }
+    setId(restored);
+    if (restored) void perform(restored);
+    return () => { sequence.current++; };
+  }, [projectId, proposed?.operationId]);
+  const approvals = new Set(view?.votes.filter(v => v.decision === 'approve').map(v => v.actorId)).size;
+  return <section data-testid="workspace-git-operation" aria-label="원격 Git 작업 상태">
+    <form onSubmit={event => {event.preventDefault(); void perform(id.trim());}}>
+      <label>Git 제안 번호 <input value={id} disabled={busy} required onChange={event => setId(event.target.value)} /></label>
+      <button disabled={busy || !id.trim()}>Git 제안 열기</button>
+    </form>
+    {error && <p role="alert">{error}</p>}
+    {view && view.projectId === projectId && view.operationId === id.trim() && <>
+      <p>제안 <code data-testid="git-id">{view.operationId}</code> · <span data-testid="workspace-git-phase">{view.phase}</span> · 승인 {approvals}/2</p>
+      <p>{view.proposal.requesterId} · {view.proposal.mode} · {view.proposal.repository} / {view.proposal.branch}</p>
+      <p>기준 커밋 <code>{view.proposal.commit}</code> · 체크아웃 {view.proposal.checkoutId} · 버전 {view.proposal.expectedRevision}</p>
+      <p>스냅샷 SHA-256 <code>{view.proposal.snapshotSha256}</code> · 만료 {view.expiresAt}</p>
+      <details><summary>대상 파일 {view.snapshot.files.length}개</summary>
+        {view.snapshot.files.map(file => <details key={file.path}>
+          <summary>{file.path} · {file.sizeBytes} B · {file.sha256}</summary>
+          <pre>{new TextDecoder().decode(Uint8Array.from(atob(file.dataBase64), c => c.charCodeAt(0)))}</pre>
+        </details>)}
+      </details>
+      {view.phase === 'pending' && <>
+        {(['approve','reject'] as const).map(decision =>
+          <button key={decision} disabled={busy} onClick={() => perform(view.operationId, () =>
+            voteWorkspaceGit(projectId,view.operationId,view.contentDigest,decision))}>
+            {decision === 'approve' ? 'Git 제안 승인' : 'Git 제안 거절'}
+          </button>)}
+        <button disabled={busy || approvals < 2} onClick={() => perform(view.operationId,
+          () => applyWorkspaceGit(projectId,view.operationId))}>Git 제안 적용</button>
+      </>}
+      {view.phase === 'dispatched' && <button disabled={busy} onClick={() => perform(view.operationId,
+        () => reconcileWorkspaceGit(projectId,view.operationId))}>원격 Git 결과 확인</button>}
+      {view.phase === 'completed' && <p>원격 커밋 <code data-testid="git-result">{view.result?.commit}</code></p>}
+    </>}
+  </section>;
+}

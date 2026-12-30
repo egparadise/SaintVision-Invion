@@ -43,23 +43,12 @@ export interface DesktopWindow {
   params?: Record<string, any>;
 }
 
-export interface DesktopNotification {
-  id: string;
-  title: string;
-  message: string;
-  level: 'info' | 'success' | 'warning' | 'error';
-  timestamp: string;
-  read: boolean;
-  actionUrl?: string;
-}
-
 export interface VirtualDesktopState {
   activeWindowId: string | null;
   windows: DesktopWindow[];
   theme: 'light' | 'dark';
   wallpaper: string;
   viewMode: 'desktop' | 'portal';
-  notifications: DesktopNotification[];
 }
 
 // ==========================================

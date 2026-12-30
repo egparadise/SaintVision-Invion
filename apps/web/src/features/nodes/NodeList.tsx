@@ -234,7 +234,7 @@ export const NodeList: React.FC<NodeListProps> = ({
                   : node.status === 'unknown'
                   ? '⚠️ 서버에서 관측된 노드 상태를 화면에서 해석할 수 없습니다 (미확인 상태 · 조용한 합류 둔갑 차단).'
                   : node.status === 'active'
-                  ? 'ℹ️ 계약 상태: active (정상 가동 노드 · liveness 및 헬스 초록 표기 정책은 사용자 결정 대기 중).'
+                  ? 'ℹ️ 계약 상태: active (liveness 및 헬스 미확인).'
                   : '자원 정보 미관측 · 실행 대상에서 제외'}
               </p>
               {onSelectNode && (
@@ -335,7 +335,7 @@ export const NodeList: React.FC<NodeListProps> = ({
                 {node.gpuCount > 0 && (
                   <div style={{ padding: '6px 8px', backgroundColor: 'var(--color-bg-subtle)', borderRadius: 'var(--radius-sm)' }}>
                     <div style={{ fontWeight: 600, color: 'var(--color-text-primary)' }}>
-                      🎮 {node.gpuName || 'NVIDIA GPU'} ({node.gpuCount}대)
+                      🎮 {node.gpuName || 'GPU 모델 미관측'} ({node.gpuCount}대)
                     </div>
                     {node.gpuVramTotalBytes && (
                       <span style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>
@@ -366,7 +366,7 @@ export const NodeList: React.FC<NodeListProps> = ({
                     fontWeight: 600,
                   }}
                 >
-                  ⚠️ 관측 전용 (192.168.45.225 - 원격 프로필 미설치)
+                  ⚠️ 관측 전용 ({node.ipAddress || 'IP 미관측'} - 원격 실행 불가)
                 </div>
               )}
 
@@ -385,7 +385,7 @@ export const NodeList: React.FC<NodeListProps> = ({
                     fontWeight: 500,
                   }}
                 >
-                  ℹ️ 계약 상태: active (정상 가동 노드 · liveness 및 헬스 초록 표기 정책은 사용자 결정 대기 중)
+                  ℹ️ 계약 상태: active (liveness 및 헬스 미확인)
                 </div>
               )}
 

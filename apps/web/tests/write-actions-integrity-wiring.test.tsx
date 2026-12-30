@@ -29,11 +29,8 @@ vi.mock('../src/features/desktop/fabricControlApi', async (importOriginal) => {
     addPoolMember: vi.fn(),
     removePoolMember: vi.fn(),
     getNodeDetail: vi.fn(),
-    postNodeHeartbeat: vi.fn(),
-    triggerLivenessSweep: vi.fn(),
     getDiscoveryCandidates: vi.fn().mockResolvedValue({ candidates: [] }),
     broadcastAnnouncement: vi.fn(),
-    admitDiscoveryCandidate: vi.fn(),
     declineDiscoveryCandidate: vi.fn(),
   };
 });
@@ -119,11 +116,9 @@ describe('화면 결함 5대 부류 치유 트랙 5차: 고위험 쓰기 동작 
   // =========================================================================
   // 1. ResourceExplorer: 디스커버리 후보 승인 실패 은폐 차단 및 모달 규격화
   // =========================================================================
-  describe('Priority 8-A: ResourceExplorer 디스커버리 후보 승인 실패 표출 & 토큰 모달 규격화', () => {
-    it('후보 승인(admit) API 실패 시 에러를 은폐하지 않고 role="alert" 배너를 즉각 표출한다', async () => {
-      const mockAdmit = vi.mocked(fabricApi.admitDiscoveryCandidate);
-      mockAdmit.mockRejectedValueOnce(new Error('클러스터 디스커버리 게이트웨이 인증 거부 (Token Expired)'));
-
+  describe('Priority 8-A: 디스커버리 후보 처리', () => {
+    it('서버가 제공하지 않는 승인 버튼은 없고, 거부가 실패하면 role="alert"로 알린다', async () => {
+      vi.mocked(fabricApi.declineDiscoveryCandidate).mockRejectedValueOnce(new Error('권한 없음'));
       await act(async () => {
         root.render(
           <ResourceExplorer
@@ -135,62 +130,17 @@ describe('화면 결함 5대 부류 치유 트랙 5차: 고위험 쓰기 동작 
           />
         );
       });
-
-      // 후보 승인 버튼 탐색
-      const admitBtn = container.querySelector('[data-testid="admit-candidate-btn"]') as HTMLButtonElement;
-      expect(admitBtn).not.toBeNull();
-      expect(admitBtn.textContent).toContain('승인 & 토큰 발급');
-
-      // 승인 클릭
-      await act(async () => {
-        admitBtn.click();
-      });
-
-      // 1. 에러 배너 표출 검증 (role="alert")
-      const errorBanner = container.querySelector('[data-testid="discovery-action-error"]');
-      expect(errorBanner).not.toBeNull();
-      expect(errorBanner?.getAttribute('role')).toBe('alert');
-      expect(errorBanner?.textContent).toContain('❌ 후보 승인 실패: 클러스터 디스커버리 게이트웨이 인증 거부 (Token Expired)');
-
-      // 2. 인라인 에러 배너도 동시 표출 검증
-      const inlineErrorBanner = container.querySelector('[data-testid="discovery-action-error-banner-inline"]');
-      expect(inlineErrorBanner).not.toBeNull();
-      expect(inlineErrorBanner?.getAttribute('role')).toBe('alert');
-    });
-
-    it('후보 승인(admit) 성공 시 DiscoveryAdmissionResponse 규격대로 토큰 모달(role="status")이 표출된다', async () => {
-      const mockAdmit = vi.mocked(fabricApi.admitDiscoveryCandidate);
-      mockAdmit.mockResolvedValueOnce({
-        announcementId: 'cand-001',
-        bootstrapToken: 'token_one_time_raw_secret_xyz987',
-        expiresAt: '2026-09-22T01:00:00Z',
-        next: 'node-agent-join',
-      });
+      expect(container.querySelector('[data-testid="admit-candidate-btn"]')).toBeNull();
+      expect(container.querySelector('[data-testid="candidate-admission-note"]')?.textContent).toContain('승인할 수 없습니다');
 
       await act(async () => {
-        root.render(
-          <ResourceExplorer
-            nodes={dummyNodes}
-            tenantId="tenant-core"
-            initialTab="discovery"
-            initialCandidates={dummyCandidates}
-            initialCandidatesState="success"
-          />
-        );
+        container.querySelector<HTMLButtonElement>('[data-testid="decline-candidate-btn"]')!.click();
       });
-
-      const admitBtn = container.querySelector('[data-testid="admit-candidate-btn"]') as HTMLButtonElement;
-      await act(async () => {
-        admitBtn.click();
-      });
-
-      // 토큰 모달 확인
-      const modal = container.querySelector('[data-testid="admission-result-modal"]');
-      expect(modal).not.toBeNull();
-      expect(modal?.getAttribute('role')).toBe('status');
-      expect(modal?.textContent).toContain('token_one_time_raw_secret_xyz987');
-      expect(modal?.textContent).toContain('만료 시각:');
-      expect(modal?.textContent).toContain('node-agent-join');
+      for (const id of ['discovery-action-error', 'discovery-action-error-banner-inline']) {
+        const banner = container.querySelector(`[data-testid="${id}"]`);
+        expect(banner?.getAttribute('role')).toBe('alert');
+        expect(banner?.textContent).toContain('후보 거절 실패: 권한 없음');
+      }
     });
   });
 
@@ -364,39 +314,16 @@ describe('화면 결함 5대 부류 치유 트랙 5차: 고위험 쓰기 동작 
   // =========================================================================
   // 4. ModelLineageView: 모델 배포 성공 시 허위 완료 축하 소거 및 모의 정직화
   // =========================================================================
-  describe('Priority 10: ModelLineageView 배포 모의 시뮬레이션 정직 고지', () => {
-    it('승인 입력 후 배포 실행 시 허위 프로덕션 완료 대신 [모의 시뮬레이션] 배너가 표출된다', async () => {
-      await act(async () => {
-        root.render(<ModelLineageView initialLineages={dummyLineages} />);
-      });
-
-      // 승인 ID 입력
-      const approvalInput = container.querySelector('[data-testid="approval-input"]') as HTMLInputElement;
-      expect(approvalInput).not.toBeNull();
-
-      await act(async () => {
-        const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
-        nativeSetter?.call(approvalInput, 'apr_legal_gate_001');
-        approvalInput.dispatchEvent(new Event('input', { bubbles: true }));
-      });
-
-      // 배포 버튼 클릭
-      const deployBtn = container.querySelector('[data-testid="lineage-deploy-btn"]') as HTMLButtonElement;
-      expect(deployBtn).not.toBeNull();
-
-      await act(async () => {
-        deployBtn.click();
-      });
-
-      // 성공 알림 배너 확인
-      const successBanner = container.querySelector('[data-testid="lineage-action-success-banner"]');
-      expect(successBanner).not.toBeNull();
-      expect(successBanner?.getAttribute('role')).toBe('status');
-      // 허위 축하 문구 대신 정직한 모의 고지 확인
-      expect(successBanner?.textContent).toContain('✔ [모의 시뮬레이션] [Qwen-2.5-7B-Instruct] 로컬 배포 게이트 시뮬레이션 완료');
-      expect(successBanner?.textContent).toContain('백엔드 서빙 배포 API 미노출 상태로 실제 인프라 미반영');
-      expect(successBanner?.textContent).not.toContain('검증 완료');
-      expect(successBanner?.textContent).not.toContain('🚀 [Qwen-2.5-7B-Instruct] 프로덕션 배포 완료!');
+  describe('Priority 10: ModelLineageView 모의 게이트 배포 버튼 전면 제거 (0083)', () => {
+    it('운영과 개발 빌드 모두에서 apr_ 문자열만 확인하는 모의 게이트 배포 버튼이 제거되었다', async () => {
+      for (const allowDevSimulation of [false, true]) {
+        await act(async () => {
+          root.render(<ModelLineageView initialLineages={dummyLineages} allowDevSimulation={allowDevSimulation} />);
+        });
+        expect(container.querySelector('[data-testid="approval-input"]')).toBeNull();
+        expect(container.querySelector('[data-testid="lineage-deploy-btn"]')).toBeNull();
+        expect(container.textContent).not.toContain('게이트 배포 시도');
+      }
     });
   });
 

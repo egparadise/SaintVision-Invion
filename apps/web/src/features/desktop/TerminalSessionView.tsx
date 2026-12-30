@@ -3,8 +3,10 @@ import {
   PLACEHOLDER_COMMAND_ID,
   WebTerminal,
   isAuthorizedCommandId,
+  type WebTerminalConnectionStatus,
 } from '@/features/terminal/WebTerminal';
-import { MonacoWorkspaceEditor } from '@/features/editor/MonacoWorkspaceEditor';
+import { useRunCommand } from '@/features/terminal/useRunCommand';
+import { ConnectedWorkspaceEditor } from '@/features/editor/ConnectedWorkspaceEditor';
 import { NodeItem, RunItem, WorkspaceItem } from '@/contracts/types';
 import { TerminalShellType } from '@/contracts/virtualFabric';
 import { isCanonicalCommandUuid } from '@/shared/api/terminalTicket';
@@ -44,7 +46,7 @@ export function getTerminalShellConfig(shellType: unknown): TerminalShellStyle {
   };
 }
 
-export const UI_PTY_AUTH_PROJECTION_STATUSES = ['ticket_bound', 'awaiting_command'] as const;
+export const UI_PTY_AUTH_PROJECTION_STATUSES = ['ticket_bound', 'awaiting_ticket', 'awaiting_command'] as const;
 export type UiPtyAuthProjectionStatus = typeof UI_PTY_AUTH_PROJECTION_STATUSES[number];
 
 export interface PtyAuthStatusStyle {
@@ -55,7 +57,11 @@ export interface PtyAuthStatusStyle {
 export const PTY_AUTH_STATUS_CONFIG: Record<UiPtyAuthProjectionStatus, PtyAuthStatusStyle> = {
   ticket_bound: {
     color: 'var(--color-status-degraded)',
-    label: '30초 암호학적 1회용 PTY 티켓 인증 연동 (mTLS 격리)',
+    label: '30초 1회용 티켓으로 연결됨',
+  },
+  awaiting_ticket: {
+    color: 'var(--color-text-muted)',
+    label: '명령 선택됨 · 아직 연결되지 않음',
   },
   awaiting_command: {
     color: 'var(--color-text-muted)',
@@ -63,8 +69,10 @@ export const PTY_AUTH_STATUS_CONFIG: Record<UiPtyAuthProjectionStatus, PtyAuthSt
   },
 };
 
-export function derivePtyAuthStatus(commandId?: string | null): UiPtyAuthProjectionStatus {
-  return commandId && commandId.trim() ? 'ticket_bound' : 'awaiting_command';
+/** Only the server's answer over the open connection proves that the ticket was accepted. */
+export function derivePtyAuthStatus(commandId?: string | null, connected = false): UiPtyAuthProjectionStatus {
+  if (!commandId || !commandId.trim()) return 'awaiting_command';
+  return connected ? 'ticket_bound' : 'awaiting_ticket';
 }
 
 export function getPtyAuthStatusConfig(status: unknown): PtyAuthStatusStyle {
@@ -192,6 +200,15 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
   const [activeCommandId, setActiveCommandId] = useState<string>(initialAuthorizedCommand);
   const [commandInputDraft, setCommandInputDraft] = useState<string>(initialAuthorizedCommand);
   const [commandValidationError, setCommandValidationError] = useState<string | null>(null);
+  const [connectionStatus, setConnectionStatus] = useState<WebTerminalConnectionStatus>('disconnected');
+  // Start with the newest running Run, then keep it: a later Run must not take over an open terminal.
+  const [pickedRunId, setPickedRunId] = useState<string | null>(null);
+  const newestRunning = [...runs].reverse().find((run) => run.state === 'running')?.id;
+  useEffect(() => {
+    if (newestRunning) setPickedRunId((picked) => picked ?? newestRunning);
+  }, [newestRunning]);
+  const selectedRunId = pickedRunId ?? '';
+  const runCommand = useRunCommand(projectId, commandId === undefined ? selectedRunId : null);
   const hasManualTabSelectionRef = useRef<boolean>(false);
 
   const commitCommandDraft = (raw: string, showValidationOnInvalid: boolean) => {
@@ -231,6 +248,13 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
       setCommandValidationError(null);
     }
   }, [commandId]);
+
+  useEffect(() => {
+    if (commandId !== undefined || !selectedRunId) return;
+    setActiveCommandId(runCommand.commandId ?? '');
+    setCommandInputDraft(runCommand.commandId ?? '');
+    setCommandValidationError(null);
+  }, [commandId, selectedRunId, runCommand.commandId]);
 
   const eligibleNodes = useMemo(() => {
     return (nodes || []).filter((n) =>
@@ -606,7 +630,8 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
   };
 
   const currentShellConfig = getTerminalShellConfig(resolvedShellType);
-  const currentPtyStatusConfig = getPtyAuthStatusConfig(derivePtyAuthStatus(activeCommandId));
+  const currentPtyStatusConfig = getPtyAuthStatusConfig(
+    derivePtyAuthStatus(activeCommandId, activeSession?.mode !== 'ide' && connectionStatus === 'connected'));
 
   return (
     <div
@@ -835,11 +860,11 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
               <span style={{ fontSize: '0.6875rem' }}>승인 Run:</span>
               <select
                 data-testid="terminal-run-select"
-                value={activeCommandId}
+                value={selectedRunId}
                 onChange={(e) => {
-                  const val = e.target.value;
-                  setCommandInputDraft(val);
-                  commitCommandDraft(val, Boolean(val.trim()));
+                  setPickedRunId(e.target.value);
+                  setCommandInputDraft('');
+                  commitCommandDraft('', false);
                 }}
                 style={{
                   backgroundColor: 'var(--color-bg-surface)',
@@ -913,6 +938,9 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
         </div>
       </div>
 
+      {runCommand.message && activeSession?.mode !== 'ide' && (
+        <p role="status" data-testid="terminal-run-command-status">{runCommand.message}</p>
+      )}
       <TerminalSessionBindingNotice
         commandValidationError={commandValidationError}
         onDismissCommandValidationError={() => setCommandValidationError(null)}
@@ -924,7 +952,8 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
       <div style={{ flex: 1, overflow: 'hidden', display: 'flex', flexDirection: 'column', minWidth: 0, maxWidth: '100%' }}>
         {activeSession?.mode === 'ide' ? (
           <div data-testid="active-ide-container" style={{ flex: 1, overflow: 'auto', backgroundColor: 'var(--color-bg-surface)', minWidth: 0, maxWidth: '100%', boxSizing: 'border-box' }}>
-            <MonacoWorkspaceEditor
+            <ConnectedWorkspaceEditor
+              runId={selectedRunId || undefined}
               workspaceId={resolvedWorkspaceId}
               projectId={projectId}
             />
@@ -944,6 +973,7 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
               <WebTerminal
                 workspaceId={resolvedWorkspaceId}
                 commandId={activeCommandId.trim() ? activeCommandId.trim() : null}
+                onStatusChange={setConnectionStatus}
               />
             )}
           </div>

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { NodeItem } from '@/contracts/types';
 import { apiClient } from '@/shared/api/client';
+import { nodeReportText } from '@/shared/api/nodeObservation';
 import { Button } from '@/shared/ui/Button';
 import {
   approvalStaleReason, challengeContainment, controlPath, decideContainment, executeContainment,
@@ -32,6 +33,7 @@ export interface ContainmentPreset { operation: ContainmentOperation; nodeId: st
 
 interface Props {
   nodes: NodeItem[];
+  nodesCurrent: boolean;
   actor: string | null;
   preset: ContainmentPreset | null;
   onApproval: (approval: ContainmentApproval) => void;
@@ -62,7 +64,7 @@ const note: React.CSSProperties = { margin: 0, fontSize: '13px', color: 'var(--c
 const alertStyle: React.CSSProperties = { margin: 0, fontSize: '13px', color: 'var(--color-status-offline)' };
 const row: React.CSSProperties = { display: 'flex', gap: '12px', flexWrap: 'wrap', alignItems: 'flex-end' };
 
-export const ContainmentApprovalPanel: React.FC<Props> = ({ nodes, actor, preset, onApproval, onResult }) => {
+export const ContainmentApprovalPanel: React.FC<Props> = ({ nodes, nodesCurrent, actor, preset, onApproval, onResult }) => {
   const [operation, setOperation] = useState<ContainmentOperation>('kill');
   const [nodeId, setNodeId] = useState('');
   const [reasonCode, setReasonCode] = useState<ContainmentReason>('maintenance');
@@ -71,6 +73,7 @@ export const ContainmentApprovalPanel: React.FC<Props> = ({ nodes, actor, preset
   const [mode, setMode] = useState<QuarantineEvidence['mode']>('quarantine-before-revoke');
   const [stoppedInterval, setStoppedInterval] = useState<QuarantineEvidence['stoppedInterval']>('after-container-stop-without-floor');
   const [revokedAt, setRevokedAt] = useState('');
+  const [channel, setChannel] = useState<'on' | 'off' | 'unread'>('unread');
   const [lookupId, setLookupId] = useState('');
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -100,6 +103,20 @@ export const ContainmentApprovalPanel: React.FC<Props> = ({ nodes, actor, preset
     setError(null);
   }, [preset]);
 
+  // The server says whether the Node's connection is already off; the person does not have to guess.
+  useEffect(() => {
+    if (!actor || operation !== 'quarantine' || !nodeId) return;
+    let active = true;
+    setChannel('unread');
+    readControl(nodeId).then((control) => {
+      if (!active) return;
+      setChannel(control.channelDisabled ? 'off' : 'on');
+      setMode(control.channelDisabled ? 'already-revoked' : 'quarantine-before-revoke');
+    }, () => undefined);
+    return () => { active = false; };
+  }, [actor, operation, nodeId]);
+
+  const targetNode = nodes.find((node) => node.id === nodeId);
   const nodeName = (id: string | null) => id === null
     ? '전체 기기'
     : nodes.find((node) => node.id === id)?.hostname ?? id;
@@ -313,6 +330,9 @@ export const ContainmentApprovalPanel: React.FC<Props> = ({ nodes, actor, preset
             </select>
           </label>
         </div>
+        {!isGlobalOperation(operation) && targetNode && (
+          <p data-testid="containment-node-report" style={note}>기기 상태: {nodeReportText(targetNode, nodesCurrent)}</p>
+        )}
         <p data-testid="containment-impact" style={note}>영향: {IMPACT[operation]}</p>
         {operation === 'quarantine' && (
           <div data-testid="quarantine-guide" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
@@ -320,7 +340,16 @@ export const ContainmentApprovalPanel: React.FC<Props> = ({ nodes, actor, preset
               <strong>푸는 방법</strong>: 이 기기의 ‘재개’ 승인을 새로 받으세요. 남은 작업이 없고 기기가 인증된 새 상태 보고를 보내야 풀립니다.
               기기 인증서를 폐기했다면 재개로 풀 수 없으며, 기기를 완전히 철수한 뒤 새로 등록해야 합니다.
             </p>
-            <p style={note}>아래 값은 서버 화면에서 읽을 수 없습니다. 기기 격리 절차에서 확인한 값을 넣으면 서버가 현재 기록과 대조합니다.</p>
+            <p data-testid="quarantine-sources" style={note}>
+              <strong>값을 얻는 곳</strong>: 서버가 인증서와 연결 버전을 화면에 주지 않으므로 DB 담당자에게 이 기기의 기록을 요청하세요.
+              인증서와 연결 버전은 <code>inv.node_channels</code>의 <code>certificate_sha256</code>과 <code>version</code>입니다.
+              이미 폐기했다면 폐기 시각은 <code>inv.node_channel_audit</code>에서 같은 버전의 <code>recorded_at</code>이며,
+              UTC로 소수점까지 그대로 넣습니다. 서버가 넣은 값을 현재 기록과 대조해 하나라도 다르면 거절합니다.
+            </p>
+            <p data-testid="quarantine-channel" style={note}>
+              {channel === 'unread' ? '이 기기의 연결 상태를 아직 읽지 못했습니다. 인증서 상태를 직접 고르세요.'
+                : channel === 'off' ? '서버 기록: 이 기기의 연결이 이미 꺼져 있습니다.' : '서버 기록: 이 기기의 연결이 꺼진 기록이 없습니다.'}
+            </p>
             <div style={row}>
               <label style={{ ...labelStyle, flex: 1, minWidth: '280px' }}>기기 인증서 SHA-256 (64자리)
                 <input data-testid="quarantine-certificate" value={certificate} style={field} autoComplete="off" spellCheck={false}
@@ -363,6 +392,9 @@ export const ContainmentApprovalPanel: React.FC<Props> = ({ nodes, actor, preset
 
       <div style={card}>
         <h3 style={{ margin: 0, fontSize: '16px' }}>2. 승인 요청 확인과 결정</h3>
+        <p style={note}>
+          서버가 대기 중인 요청 목록을 주지 않습니다. 요청한 사람에게 승인 번호를 받아 넣으세요. 번호는 5분 동안만 쓸 수 있습니다.
+        </p>
         <form style={row} onSubmit={(event) => { event.preventDefault(); void lookup(); }}>
           <label style={{ ...labelStyle, flex: 1, minWidth: '280px' }}>전달받은 승인 번호
             <input data-testid="containment-lookup-id" value={lookupId} style={field} autoComplete="off" spellCheck={false}

@@ -1,12 +1,13 @@
 import React, { useState, useRef } from 'react';
 import { Button } from '@/shared/ui/Button';
 import { useModalA11y } from '@/shared/ui/useModalA11y';
+import { generateIdempotencyKey } from '@/shared/api/modelRegistryObservation';
 
 export interface WorkspaceCreateModalProps {
   projectId: string;
   isOpen: boolean;
   onClose: () => void;
-  onCreate: (workspace: { name: string }) => Promise<void>;
+  onCreate: (workspace: { name: string; idempotencyKey: string }) => Promise<void>;
 }
 
 export const WorkspaceCreateModal: React.FC<WorkspaceCreateModalProps> = ({
@@ -19,6 +20,7 @@ export const WorkspaceCreateModal: React.FC<WorkspaceCreateModalProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const nameInputRef = useRef<HTMLInputElement>(null);
+  const pendingKeyRef = useRef<{ fingerprint: string; key: string } | null>(null);
 
   const { containerRef, handleKeyDown } = useModalA11y({
     isOpen,
@@ -27,6 +29,15 @@ export const WorkspaceCreateModal: React.FC<WorkspaceCreateModalProps> = ({
   });
 
   if (!isOpen) return null;
+
+  const resolveKey = (fingerprint: string): string => {
+    if (pendingKeyRef.current && pendingKeyRef.current.fingerprint === fingerprint) {
+      return pendingKeyRef.current.key;
+    }
+    const nextKey = generateIdempotencyKey('wsp');
+    pendingKeyRef.current = { fingerprint, key: nextKey };
+    return nextKey;
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -42,15 +53,20 @@ export const WorkspaceCreateModal: React.FC<WorkspaceCreateModalProps> = ({
       return;
     }
 
+    const fingerprint = JSON.stringify({ projectId, name: trimmedName });
+    const idempotencyKey = resolveKey(fingerprint);
+
     setIsSubmitting(true);
     try {
       await onCreate({
         name: trimmedName,
+        idempotencyKey,
       });
+      pendingKeyRef.current = null;
       setName('');
       onClose();
     } catch (err: any) {
-      setError(err.message || '작업공간 생성에 실패했습니다.');
+      setError(err?.message || '작업공간 생성에 실패했습니다.');
     } finally {
       setIsSubmitting(false);
     }
@@ -90,10 +106,11 @@ export const WorkspaceCreateModal: React.FC<WorkspaceCreateModalProps> = ({
           <div>
             <h3 id="workspace-create-title" style={{ fontSize: '1.25rem', fontWeight: 600 }}>작업공간 생성 (Workspace Provisioning)</h3>
             <p style={{ fontSize: '0.8125rem', color: 'var(--color-text-muted)', marginTop: '2px' }}>
-              프로젝트: <code>{projectId}</code> · 백엔드 초기 레코드 등록
+              프로젝트: <code>{projectId}</code> · POST /v1/projects/.../workspaces
             </p>
           </div>
           <button
+            type="button"
             onClick={onClose}
             aria-label="닫기"
             style={{
@@ -108,7 +125,7 @@ export const WorkspaceCreateModal: React.FC<WorkspaceCreateModalProps> = ({
           </button>
         </div>
 
-        {/* 정직한 단계 안내 배너: 생성은 provisioning 레코드 등록이며, 노드/자원/체크아웃은 별도 커널 prepare 단계임 */}
+        {/* 정직한 준비 상태 안내 배너: 실제 저장소 확인 성공 시 ready, 미설정 시 provisioning 반환 */}
         <div
           role="status"
           data-testid="workspace-create-phase-notice"
@@ -127,16 +144,18 @@ export const WorkspaceCreateModal: React.FC<WorkspaceCreateModalProps> = ({
             📌 생성 단계 안내 (Phase Notice)
           </div>
           <div>
-            작업공간 생성(POST /v1/projects/.../workspaces)은 <strong>프로비저닝(provisioning)</strong> 초기 레코드만 등록합니다.
+            작업공간 생성(<code>POST /v1/projects/.../workspaces</code>) 시 서버가 실제 저장소 준비 상태를 확인합니다.
+            저장이 준비된 경우 <strong>준비 완료(ready)</strong>로 전환되며, 저장소가 미설정된 경우 <strong>프로비저닝 중(provisioning)</strong> 초기 레코드만 등록됩니다.
           </div>
           <div style={{ marginTop: '4px', fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>
-            * 물리 노드 배치, CPU/RAM 자원 할당, 실행 도구 바인딩 및 파일 체크아웃은 생성 스키마에 포함되지 않으며, 생성 완료 후 <strong>실행(Run) 준비(prepare) 커널 단계</strong>에서 수행됩니다.
+            * 노드 배치와 격리 자원 할당은 이후 실행(Run) 준비(prepare) 커널 단계에서 확정됩니다. <code>provisioning</code>으로 남은 작업공간은 저장소 구성 후 목록의 <strong>준비 완료 재시도(PUT /v1/workspaces/.../status)</strong>로 <code>ready</code> 전환을 요청할 수 있습니다.
           </div>
         </div>
 
         {error && (
           <div
             role="alert"
+            data-testid="workspace-create-error"
             style={{
               padding: '10px 14px',
               backgroundColor: 'var(--color-risk-l3-bg)',
@@ -165,7 +184,10 @@ export const WorkspaceCreateModal: React.FC<WorkspaceCreateModalProps> = ({
               data-testid="workspace-name-input"
               type="text"
               value={name}
-              onChange={(e) => setName(e.target.value)}
+              onChange={(e) => {
+                setName(e.target.value);
+                setError(null);
+              }}
               placeholder="예: wsp-pacs-core-sandbox"
               minLength={2}
               maxLength={128}
@@ -178,6 +200,7 @@ export const WorkspaceCreateModal: React.FC<WorkspaceCreateModalProps> = ({
                 backgroundColor: 'var(--color-bg-subtle)',
                 color: 'var(--color-text-primary)',
                 fontSize: '0.875rem',
+                boxSizing: 'border-box',
               }}
             />
             <span style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', marginTop: '4px', display: 'block' }}>
@@ -190,7 +213,7 @@ export const WorkspaceCreateModal: React.FC<WorkspaceCreateModalProps> = ({
               취소
             </Button>
             <Button variant="primary" size="md" type="submit" disabled={isSubmitting} data-testid="workspace-submit-btn">
-              {isSubmitting ? '생성 중...' : 'Workspace 생성 (Provisioning)'}
+              {isSubmitting ? '생성 중...' : 'Workspace 생성'}
             </Button>
           </div>
         </form>
@@ -198,4 +221,3 @@ export const WorkspaceCreateModal: React.FC<WorkspaceCreateModalProps> = ({
     </div>
   );
 };
-

@@ -1,3 +1,4 @@
+import { ResumeProgress } from '@/features/runs/ResumeProgress';
 import type { ReviewedAction } from '@/shared/api/approvalReview';
 import { fetchProjectWorkspaces, type ProjectWorkspace } from '@/shared/api/projectObservation';
 import React, { useState, useEffect, useRef } from 'react';
@@ -14,7 +15,6 @@ import {
 } from '@/contracts/types';
 import {
   ControlRunDetail,
-  ControlRunView,
   observedRun,
 } from '@/contracts/kernel-observation';
 import { Button } from '@/shared/ui/Button';
@@ -23,8 +23,28 @@ import { RiskBadge } from '@/shared/ui/RiskBadge';
 import { apiClient, getAuthToken, isRouteNotFoundError } from '@/shared/api/client';
 import { cancelKernelRun } from '@/shared/api/kernelMutations';
 import { evaluatePlacement } from '@/features/placement/placementEngine';
-import { computeDiff, computeSha256 } from '@/features/editor/diffEngine';
+import { computeDiff } from '@/features/editor/diffEngine';
 import { downloadAndVerifyArtifact } from '@/shared/api/runArtifactObservation';
+import { LongRunTimeoutField } from './LongRunTimeoutField';
+import { StartBlockReasons } from './StartBlockReasons';
+import { TimeLimitNotice } from '../runs/TimeLimitNotice';
+import { endedByTimeLimit, LongRunTimeoutLimits, parseLongRunTimeout } from '../runs/longRunObservation';
+import {
+  createWorkspaceStartOperation,
+  enqueueWorkspaceStart,
+  fetchWorkspaceStart,
+  submitWorkspaceStart,
+  type WorkspaceStartOperation,
+} from '@/shared/api/workspaceStart';
+import type {
+  WorkspaceStartReadiness,
+  WorkspaceStartView,
+} from '../../../../../packages/contracts-ts/src';
+import {
+  createWorkspaceResumeOperation,
+  submitWorkspaceResume,
+  type WorkspaceResumeOperation,
+} from '@/shared/api/workspaceResume';
 
 export interface DeveloperStudioProps {
   project: ProjectItem;
@@ -110,9 +130,17 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
     });
     return map;
   });
-  const [editorMode, setEditorMode] = useState<'edit' | 'diff' | 'frozen'>('edit');
+  const [editorMode, setEditorMode] = useState<'edit' | 'diff'>('edit');
   const [runObjective, setRunObjective] = useState('SaintVision PACS Core 빌드 및 가속 추론 벤치마크');
-  const [riskLevel, setRiskLevel] = useState<'L1' | 'L2' | 'L3'>('L1');
+  const [longRunTimeout, setLongRunTimeout] = useState('');
+  const [timeLimitRunId, setTimeLimitRunId] = useState<string | null>(null);
+  const [startReadiness, setStartReadiness] = useState<WorkspaceStartReadiness | null>(null);
+  const [startReadinessError, setStartReadinessError] = useState<string | null>(null);
+  const [preparedStart, setPreparedStart] = useState<WorkspaceStartView | null>(null);
+  const [isEnqueueingStart, setIsEnqueueingStart] = useState(false);
+  const startOperationRef = useRef<WorkspaceStartOperation | null>(null);
+  const startOperationInputRef = useRef<string | null>(null);
+  const resumeOperationRef = useRef<WorkspaceResumeOperation | null>(null);
   const [isExecuting, setIsExecuting] = useState(false);
   const [dispatchError, setDispatchError] = useState<string | null>(null);
   const [isDownloadingArtifact, setIsDownloadingArtifact] = useState(false);
@@ -145,7 +173,6 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
   ]);
   const [autoScroll, setAutoScroll] = useState(true);
   const [showCancelModal, setShowCancelModal] = useState(false);
-  const [cancelReason, setCancelReason] = useState('user_requested');
   const [isCancelling, setIsCancelling] = useState(false);
   const [receiptModalOpen, setReceiptModalOpen] = useState(false);
   const [selectedReceipt, setSelectedReceipt] = useState<NodeStopReceiptView | null>(null);
@@ -306,6 +333,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
     apiClient<RunResultView>(`/v1/projects/${prjId}/runs/${activeRunId}/result`)
       .then((res) => {
         if (!mounted) return;
+        setTimeLimitRunId(res && endedByTimeLimit(res) ? activeRunId : null);
         if (res && res.output) {
           setArtifactData({
             runId: res.runId,
@@ -387,85 +415,153 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
   const activeFile = files.find((f) => f.path === activeFilePath) || files[0];
   const activeDiff = computeDiff(activeFile.path, baseContents[activeFile.path] || '', activeFile.content);
 
-  // Selected project & workspace objects (Live run takes precedence over initial runs prop)
-  const selectedProject = projects.find((p) => p.id === selectedProjectId) || projects[0];
+  // Live run takes precedence over the asynchronously refreshed runs prop.
   const currentRun = (liveRun && liveRun.id === activeRunId ? liveRun : runs.find((r) => r.id === activeRunId)) || runs[0];
   const boundNode = nodes.find((n) => n.id === (currentRun?.nodeId || selectedNodeId));
   const matchedApproval = approvals.find((a) => a.runId === (currentRun?.id || activeRunId));
+  const currentPreparedStart = preparedStart?.run?.runId === (currentRun?.id || activeRunId) ? preparedStart : null;
 
-  // Dispatch Run execution (Codex P1: zero mock run on failure, complete contract binding)
+  useEffect(() => {
+    let mounted = true;
+    setStartReadiness(null);
+    setStartReadinessError(null);
+    startOperationRef.current = null;
+    startOperationInputRef.current = null;
+    if (!selectedWorkspaceId) return () => { mounted = false; };
+    apiClient<WorkspaceStartReadiness>(`/v1/projects/${encodeURIComponent(selectedProjectId)}/start-readiness?workspaceId=${encodeURIComponent(selectedWorkspaceId)}`)
+      .then((value) => {
+        if (!mounted) return;
+        setStartReadiness(value);
+        setSelectedNodeId(value.profile.nodeId);
+      })
+      .catch((error) => {
+        if (!mounted) return;
+        setStartReadiness(null);
+        setStartReadinessError(error?.problem?.detail || error?.message || '실행 준비 상태를 확인하지 못했습니다.');
+      });
+    return () => { mounted = false; };
+  }, [selectedProjectId, selectedWorkspaceId]);
+
+  useEffect(() => {
+    let mounted = true;
+    setPreparedStart(null);
+    if (!activeRunId || currentStep !== 4) return () => { mounted = false; };
+    fetchWorkspaceStart(selectedProjectId, activeRunId)
+      .then((value) => { if (mounted) setPreparedStart(value); })
+      .catch(() => { if (mounted) setPreparedStart(null); });
+    return () => { mounted = false; };
+  }, [selectedProjectId, activeRunId, currentStep]);
+
+  const refreshPreparedStart = async () => {
+    if (!activeRunId) return null;
+    const value = await fetchWorkspaceStart(selectedProjectId, activeRunId);
+    setPreparedStart(value);
+    setLiveRun(observedRun(value.run));
+    return value;
+  };
+
+  const longRunLimits: LongRunTimeoutLimits | undefined = startReadiness ? {
+    maxTimeoutSeconds: startReadiness.profile.maxTimeoutSeconds,
+    renewable: startReadiness.profile.renewable,
+  } : undefined;
+  const longRunTimeoutInvalid = Boolean(longRunLimits && !parseLongRunTimeout(longRunTimeout, longRunLimits).ok);
+
   const handleDispatchRun = async () => {
     setDispatchError(null);
-
-    // Preflight Check: verify target node is schedulable and not observation-only
-    const targetNode = nodes.find((n) => n.id === selectedNodeId);
+    if (!startReadiness || !startReadiness.canPrepare) {
+      setDispatchError(startReadinessError || '서버가 현재 실행 준비 요청을 허용하지 않습니다.');
+      return;
+    }
+    if (!currentUser?.tenantId) {
+      setDispatchError('인증 세션의 테넌트를 확인하지 못해 실행을 요청할 수 없습니다.');
+      return;
+    }
+    const timeout = longRunTimeout.trim() === ''
+      ? { ok: true as const }
+      : startReadiness.blockedBy.includes('long_runs_closed')
+      ? { ok: false as const, error: '운영자가 새 긴 작업 시작을 차단했습니다.' }
+      : longRunLimits
+      ? parseLongRunTimeout(longRunTimeout, longRunLimits)
+      : { ok: false as const, error: '서버 실행 시간 한도를 확인하지 못해 시간을 변경할 수 없습니다.' };
+    if (!timeout.ok) {
+      setDispatchError(timeout.error);
+      return;
+    }
+    const targetNode = nodes.find((node) => node.id === startReadiness.profile.nodeId);
     if (targetNode?.observationOnly) {
-      const errMsg = `선택된 노드 '${targetNode.hostname} (${targetNode.id})'는 관측 전용 노드로 원격 실행 프로필이 미설치되어 있습니다. 업무 배치가 거부됩니다.`;
-      setDispatchError(errMsg);
-      setLogs((prev) => [
-        ...prev,
-        { timestamp: new Date().toLocaleTimeString(), level: 'ERROR', message: `[Preflight Rejected] ${errMsg}` },
-      ]);
+      setDispatchError(`서버 실행 노드 '${targetNode.hostname} (${targetNode.id})'는 관측 전용이라 실행을 요청할 수 없습니다.`);
       return;
     }
 
     setIsExecuting(true);
-    const nowIso = new Date().toLocaleTimeString();
-    setLogs((prev) => [
-      ...prev,
-      { timestamp: nowIso, level: 'INFO', message: `[Dispatch] Launching run for project '${selectedProject.name}' on workspace '${selectedWorkspaceId}'...` },
-    ]);
-
+    setLogs((previous) => [...previous, {
+      timestamp: new Date().toLocaleTimeString(), level: 'INFO',
+      message: `[Prepare] Run 생성과 불변 입력 준비를 요청합니다 (Workspace '${selectedWorkspaceId}').`,
+    }]);
     try {
-      const res = await apiClient<ControlRunView>(`/v1/projects/${selectedProjectId}/runs`, {
-        method: 'POST',
-        body: JSON.stringify({
-          workspaceId: selectedWorkspaceId,
-          objective: runObjective,
-          requestedBy: currentUser?.id,
-          targetNodeId: selectedNodeId || undefined,
-          entrypoint: activeFile.path,
-          files: files.map((f) => ({ path: f.path, content: f.content, size: f.content.length })),
-          resourceRequests: {
-            requiredCores: reqCores,
-            requiredMemoryBytes: reqMemoryGb * 1024 ** 3,
-            requiresGpu,
-          },
-          riskLevel,
-          requiresApproval: riskLevel !== 'L1',
-          policyReason: riskLevel !== 'L1' ? `거버넌스 위험 등급 ${riskLevel} 정책에 따른 사전 승인 요구 (Rule No. 304)` : undefined,
-        }),
-      });
-
-      if (!res || !res.runId) {
-        throw new Error('서버 응답에 유효한 Run ID가 누락되었습니다.');
+      const request = {
+        readiness: startReadiness,
+        tenantId: currentUser.tenantId!,
+        objective: startReadiness.objectiveRequired ? runObjective : undefined,
+        entrypoint: activeFile.path,
+        files: files.map((file) => ({ path: file.path, content: file.content })),
+        cpuMillis: reqCores * 1000,
+        memoryBytes: reqMemoryGb * 1024 ** 3,
+        gpuCount: requiresGpu ? 1 : 0,
+        timeoutSeconds: 'value' in timeout ? timeout.value : undefined,
+      };
+      const inputFingerprint = JSON.stringify(request);
+      if (!startOperationRef.current || startOperationInputRef.current !== inputFingerprint) {
+        startOperationRef.current = await createWorkspaceStartOperation(request);
+        startOperationInputRef.current = inputFingerprint;
       }
-
-      const newRunId = res.runId;
-      setActiveRunId(newRunId);
-      setLiveRun(observedRun(res));
+      const prepared = await submitWorkspaceStart(startOperationRef.current);
+      startOperationRef.current = null;
+      startOperationInputRef.current = null;
+      setActiveRunId(prepared.run.runId);
+      setLiveRun(observedRun(prepared.run));
+      setPreparedStart({
+        startId: prepared.startId, workload: prepared.workload, run: prepared.run,
+        approval: prepared.approval, frozenFiles: [],
+      });
       onRefreshRuns?.();
-
-      setLogs((prev) => [
-        ...prev,
-        { timestamp: new Date().toLocaleTimeString(), level: 'SUCCESS', message: `[Created] Run '${newRunId}' registered in state '${res.state}'` },
-        { timestamp: new Date().toLocaleTimeString(), level: 'INFO', message: `[Placement] Bound to node '${selectedNodeId || '(자동 할당)'}' (Headroom & Lease verified)` },
-        { timestamp: new Date().toLocaleTimeString(), level: 'INFO', message: `[Runner] Executing '${activeFile.path}' inside 0600 process isolation sandbox...` },
-      ]);
-
-      // Move to Step 4 only on genuine server success!
+      setLogs((previous) => [...previous, {
+        timestamp: new Date().toLocaleTimeString(), level: 'SUCCESS',
+        message: `[Prepared] Run '${prepared.run.runId}' 입력이 고정되었습니다. 두 사람의 승인 전까지 실행되지 않습니다.`,
+      }]);
       setCurrentStep(4);
-    } catch (err: any) {
-      console.error('Backend run dispatch error:', err);
-      const errMsg = err?.detail || err?.message || '서버 응답 오류로 실행 요청이 실패하였습니다.';
-      setDispatchError(errMsg);
-      setLogs((prev) => [
-        ...prev,
-        { timestamp: new Date().toLocaleTimeString(), level: 'ERROR', message: `[Dispatch Failed] ${errMsg}. 가짜 Run을 생성하지 않고 중단합니다.` },
-      ]);
-      // Codex P1: DO NOT create mockRunId! Do not advance to Step 4!
+    } catch (error: any) {
+      const message = error?.problem?.detail || error?.detail || error?.message || '실행 준비 요청이 실패했습니다.';
+      setDispatchError(message);
+      setLogs((previous) => [...previous, {
+        timestamp: new Date().toLocaleTimeString(), level: 'ERROR',
+        message: `[Prepare Failed] ${message}. 새 Run이나 실행 성공을 추정하지 않습니다.`,
+      }]);
     } finally {
       setIsExecuting(false);
+    }
+  };
+
+  const handleEnqueueStart = async () => {
+    if (!activeRunId) return;
+    setIsEnqueueingStart(true);
+    setDispatchError(null);
+    try {
+      const current = await refreshPreparedStart();
+      if (!current) throw new Error('준비된 실행을 찾지 못했습니다.');
+      const accepted = await enqueueWorkspaceStart(selectedProjectId, activeRunId, current);
+      const run = await apiClient<ControlRunDetail>(
+        `/v1/projects/${encodeURIComponent(selectedProjectId)}/runs/${encodeURIComponent(activeRunId)}`);
+      setLiveRun(observedRun(run));
+      setStudioActionNotice({
+        type: 'status',
+        message: `서버가 시작 요청을 접수했습니다 (commandId: ${accepted.commandId}). 장비 시작과 종료는 실행 결과로 확인합니다.`,
+      });
+      onRefreshRuns?.();
+    } catch (error: any) {
+      setDispatchError(error?.problem?.detail || error?.message || '승인 상태 또는 시작 접수를 확인하지 못했습니다.');
+    } finally {
+      setIsEnqueueingStart(false);
     }
   };
 
@@ -705,7 +801,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
       await cancelKernelRun(selectedProjectId, activeRunId);
       setLogs((prev) => [
         ...prev,
-        { timestamp: new Date().toLocaleTimeString(), level: 'WARN', message: `[Cancel] Run '${activeRunId}' cancelled. Outbox holds command until NodeStopReceipt verified.` },
+        { timestamp: new Date().toLocaleTimeString(), level: 'WARN', message: `[Cancel Requested] Run '${activeRunId}' 취소 요청을 접수했습니다. NodeStopReceipt와 자원 회수는 별도로 확인합니다.` },
       ]);
       setReclaimNotice('⚡ 취소 명령이 발행되었습니다. NodeStopReceipt 수신 시까지 Outbox에 보류됩니다.');
       setShowCancelModal(false);
@@ -720,23 +816,33 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
     }
   };
 
-  // Prepare Resume (ADR-044)
   const handlePrepareResume = async () => {
-    if (!activeRunId) return;
-    const idempotencyKey = `idmp_resume_prep_${activeRunId}`;
+    if (!activeRunId || !currentRun || currentRun.id !== activeRunId ||
+        !Number.isSafeInteger(currentRun.version) || !Number.isSafeInteger(currentRun.attempt) ||
+        (currentRun.attempt ?? 0) < 1) {
+      setStudioActionNotice({ type: 'error', message: '재개할 Run·version·복원 attempt를 확인하지 못했습니다.' });
+      return;
+    }
+    setIsExecuting(true);
     try {
-      // Canonical kernel endpoint: /v1/projects/{project}/runs/{runId}/resume/prepare
-      await apiClient(`/v1/projects/${selectedProjectId}/runs/${activeRunId}/resume/prepare`, {
-        method: 'POST',
-        idempotencyKey,
-      });
-      setLogs((prev) => [
-        ...prev,
-        { timestamp: new Date().toLocaleTimeString(), level: 'SUCCESS', message: `[Resume Prepared] ADR-044 Frozen Input Hash locked. Approval step created (Attempt bound: 1..3).` },
-      ]);
+      const input = {
+        projectId: selectedProjectId, runId: activeRunId,
+        runVersion: currentRun.version!, sourceAttempt: currentRun.attempt!,
+      };
+      if (resumeOperationRef.current?.runId !== input.runId ||
+          resumeOperationRef.current?.runVersion !== input.runVersion ||
+          resumeOperationRef.current?.sourceAttempt !== input.sourceAttempt) {
+        resumeOperationRef.current = await createWorkspaceResumeOperation(input);
+      }
+      const prepared = await submitWorkspaceResume(resumeOperationRef.current);
+      setLiveRun(observedRun(prepared.run));
+      setLogs((previous) => [...previous, {
+        timestamp: new Date().toLocaleTimeString(), level: 'SUCCESS',
+        message: `[Resume Prepared] restore·checkout·prepare 완료. 승인 ${prepared.approval.approvalId}.`,
+      }]);
       setStudioActionNotice({
         type: 'status',
-        message: 'ADR-044 Frozen Input Hash 고정 및 복구 단계가 준비되었습니다.',
+        message: '복원 입력이 고정되어 승인 요청이 만들어졌습니다. 두 사람의 승인 후 재개 상태에서 실행하세요.',
       });
       onRefreshRuns?.();
     } catch (err: any) {
@@ -744,6 +850,8 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
         type: 'error',
         message: `재개 준비 실패: ${err.problem?.detail || err.message || '서버 오류'}`,
       });
+    } finally {
+      setIsExecuting(false);
     }
   };
 
@@ -769,7 +877,9 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
       if (receipt) {
         setSelectedReceipt(receipt);
         setReceiptModalOpen(true);
-        setReclaimNotice('✓ 분산 노드로부터 NodeStopReceipt 수신을 확인하고 Lease 자원을 회수하였습니다. (ADR-040/041)');
+        setReclaimNotice(receipt.resourceReclaimed
+          ? '✓ NodeStopReceipt와 서버의 Lease 자원 회수 완료 상태를 확인했습니다.'
+          : '✓ NodeStopReceipt 수신을 확인했습니다. Lease 자원 회수는 아직 확인되지 않았습니다.');
         setStudioActionNotice({
           type: 'status',
           message: '✓ 분산 노드로부터 NodeStopReceipt 수신을 확인하였습니다.',
@@ -929,6 +1039,11 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
         </div>
       </div>
 
+      {selectedProjectId && currentRun?.id && (currentRun.attempt ?? 0)>0 && (
+        <ResumeProgress key={selectedProjectId+currentRun.id+(resumeOperationRef.current?.resumeId || '')}
+          projectId={selectedProjectId} runId={currentRun.id} refresh={onRefreshRuns}
+          resumeId={resumeOperationRef.current?.runId===currentRun.id ? resumeOperationRef.current.resumeId : undefined} />
+      )}
       {studioActionNotice && (
         <div
           role={studioActionNotice.type === 'error' ? 'alert' : 'status'}
@@ -1718,13 +1833,6 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                 >
                   🔍 Myers Diff 변경점 ({activeDiff.additionsCount > 0 || activeDiff.deletionsCount > 0 ? `+${activeDiff.additionsCount} -${activeDiff.deletionsCount}` : 'Clean'})
                 </Button>
-                <Button
-                  variant={editorMode === 'frozen' ? 'primary' : 'secondary'}
-                  size="sm"
-                  onClick={() => setEditorMode('frozen')}
-                >
-                  🔒 ADR-044 Frozen Input 보기
-                </Button>
               </div>
             </div>
 
@@ -1828,28 +1936,6 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
               </div>
             )}
 
-            {editorMode === 'frozen' && (
-              <div
-                style={{
-                  marginBottom: '20px',
-                  padding: '16px',
-                  backgroundColor: 'var(--color-bg-subtle)',
-                  borderRadius: 'var(--radius-md)',
-                  border: '1px solid var(--color-border-subtle)',
-                  fontSize: '0.8125rem',
-                }}
-              >
-                <div style={{ fontWeight: 600, color: 'var(--color-brand-hover)', marginBottom: '6px' }}>
-                  🔒 ADR-044/045 불변 동결 스냅샷 (Frozen Input Snapshot)
-                </div>
-                <div>스냅샷 해시: <code>sha256:{computeSha256(activeFile.content)}</code></div>
-                <div>격리 파일 모드: <code>0600 (-rw-------) 소유자 전용</code></div>
-                <div style={{ color: 'var(--color-text-muted)', marginTop: '4px' }}>
-                  재시도 및 복구 실행 시 1회차의 입력 상태와 동일한 트리가 고정되어 검증 무결성을 보장합니다.
-                </div>
-              </div>
-            )}
-
             {/* Run Objective & Execution Dispatch Controls */}
             <div
               style={{
@@ -1862,99 +1948,83 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
               }}
             >
               <div>
-                <label style={{ display: 'block', fontSize: '0.8125rem', color: 'var(--color-text-muted)', marginBottom: '4px' }}>
+                <label htmlFor="studio-run-objective" style={{ display: 'block', fontSize: '0.8125rem', color: 'var(--color-text-muted)', marginBottom: '4px' }}>
                   실행 작업 목표 (Run Objective):
                 </label>
                 <input
+                  id="studio-run-objective"
+                  data-testid="studio-run-objective-input"
                   type="text"
                   value={runObjective}
-                  onChange={(e) => setRunObjective(e.target.value)}
+                  onChange={(event) => setRunObjective(event.target.value)}
+                  disabled={!startReadiness?.objectiveRequired}
                   placeholder="예: SaintVision PACS Core 빌드 및 가속 추론 벤치마크"
                   style={{
-                    width: '100%',
-                    padding: '8px 12px',
-                    borderRadius: 'var(--radius-md)',
-                    border: '1px solid var(--color-border-strong)',
-                    backgroundColor: 'var(--color-bg-subtle)',
-                    color: 'var(--color-text-primary)',
-                    fontSize: '0.875rem',
+                    width: '100%', padding: '8px 12px', borderRadius: 'var(--radius-md)',
+                    border: '1px solid var(--color-border-strong)', backgroundColor: 'var(--color-bg-subtle)',
+                    color: 'var(--color-text-primary)', fontSize: '0.875rem',
                   }}
                 />
+                <p role="status" style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>
+                  {startReadiness?.objectiveRequired
+                    ? '1~500자의 한 줄로 입력하며 서버가 업무 기록에 저장합니다.'
+                    : '서버가 이 프로젝트의 objective 저장을 사용하지 않으므로 요청에 넣지 않습니다.'}
+                </p>
 
-                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginTop: '10px', flexWrap: 'wrap' }}>
-                  <span style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', fontWeight: 600 }}>
-                    🛡️ 거버넌스 위험 등급:
-                  </span>
-                  <select
-                    value={riskLevel}
-                    onChange={(e) => setRiskLevel(e.target.value as 'L1' | 'L2' | 'L3')}
-                    style={{
-                      padding: '4px 10px',
-                      borderRadius: 'var(--radius-sm)',
-                      border: '1px solid var(--color-border-strong)',
-                      backgroundColor: 'var(--color-bg-subtle)',
-                      color: 'var(--color-text-primary)',
-                      fontSize: '0.8125rem',
-                      fontWeight: 600,
-                    }}
-                  >
-                    <option value="L1">L1 (일반 실행 - 즉시 격리 시작)</option>
-                    <option value="L2">L2 (중간 위험 - 1차 검토자 사전 승인 요구)</option>
-                    <option value="L3">L3 (고위험 - Two-Person Rule 2인 승인 & Diff 필수)</option>
-                  </select>
-                  {riskLevel !== 'L1' && (
-                    <span style={{ fontSize: '0.75rem', color: 'var(--color-status-degraded)', fontWeight: 600 }}>
-                      ⚠️ 4단계에서 거버넌스 승인 절차가 진행됩니다.
-                    </span>
-                  )}
-                </div>
+                <LongRunTimeoutField
+                  id="studio-long-run-timeout"
+                  value={longRunTimeout}
+                  onChange={setLongRunTimeout}
+                  limits={longRunLimits}
+                />
+                {startReadiness?.blockedBy.includes('long_runs_closed') && (
+                  <p role="status" data-testid="studio-long-runs-closed">
+                    운영자가 새 긴 작업 시작을 차단했습니다. 실행 시간을 늘린 새 작업을 시작할 수 없습니다.
+                  </p>
+                )}
+                {startReadiness && (
+                  <p data-testid="studio-start-profile" style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>
+                    서버 승인 프로필: {startReadiness.profile.name} · 노드 {startReadiness.profile.nodeId} · 필수 승인 {startReadiness.requiredApprovals}명
+                  </p>
+                )}
               </div>
 
-              {/* Readiness Blocking Warning */}
-              {projects.find((p) => p.id === selectedProjectId)?.kernelLinked === false ? (
-                <div style={{ marginTop: '12px', padding: '10px 14px', backgroundColor: 'var(--color-bg-subtle)', borderRadius: 'var(--radius-sm)', border: '1px solid var(--color-status-degraded)', fontSize: '0.8125rem', color: 'var(--color-status-degraded)' }}>
-                  <strong>⚠️ 커널 미연결 프로젝트:</strong> 운영자(Operator)가 이 프로젝트를 커널에 연결(<code>kernelLinked=true</code>)할 때까지 실행 투입이 안전하게 보류됩니다.
+              {startReadinessError ? (
+                <div role="alert" data-testid="studio-start-readiness-error">
+                  실행 준비 상태를 확인하지 못했습니다: {startReadinessError}
                 </div>
-              ) : readinessError ? (
-                <div style={{ marginTop: '12px', padding: '10px 14px', backgroundColor: 'var(--color-bg-subtle)', borderRadius: 'var(--radius-sm)', border: '1px solid var(--color-status-offline)', fontSize: '0.8125rem', color: 'var(--color-status-offline)' }}>
-                  <strong>🛑 실행 전제조건 검증 실패:</strong> {readinessError} (커널 서버 연결 상태 확인 필요)
-                </div>
-              ) : readiness && !readiness.executable ? (
-                <div style={{ marginTop: '12px', padding: '10px 14px', backgroundColor: 'var(--color-bg-subtle)', borderRadius: 'var(--radius-sm)', border: '1px solid var(--color-status-degraded)', fontSize: '0.8125rem', color: 'var(--color-status-degraded)' }}>
-                  <strong>⚠️ 실행 전제조건 미충족:</strong> {readiness.summary} (조치 필요: {readiness.blockedBy ? readiness.blockedBy.join(', ') : '없음'})
+              ) : startReadiness && !startReadiness.canPrepare ? (
+                <div role="status" data-testid="studio-start-readiness-blocked">
+                  실행 준비 요청 보류:
+                  <StartBlockReasons codes={startReadiness.blockedBy} />
                 </div>
               ) : null}
+              <p data-testid="studio-start-approval-notice" style={{ fontSize: '0.8125rem', color: 'var(--color-status-degraded)' }}>
+                이 값은 실행 승인이 아닙니다. 요청 뒤 두 사람의 승인과 서버의 최종 검사가 남아 있습니다.
+              </p>
 
               <div style={{ display: 'flex', gap: '8px' }}>
                 <Button
                   variant="primary"
+                  data-testid="studio-run-prepare-button"
                   onClick={handleDispatchRun}
-                  disabled={
-                    isExecuting ||
-                    isLoadingReadiness ||
-                    projects.find((p) => p.id === selectedProjectId)?.kernelLinked === false ||
-                    !readiness ||
-                    !readiness.executable
-                  }
+                  disabled={isExecuting || !startReadiness?.canPrepare || !currentUser?.tenantId || longRunTimeoutInvalid}
                   style={{ padding: '8px 20px', fontWeight: 600 }}
                 >
                   {isExecuting
-                    ? '⏳ 실행 등록 중...'
-                    : isLoadingReadiness
-                    ? '⏳ 준비 상태 검증 중...'
-                    : projects.find((p) => p.id === selectedProjectId)?.kernelLinked === false
-                    ? '🔒 실행 보류 (커널 미연결)'
-                    : readinessError
-                    ? '🔒 실행 불가 (검증 실패)'
-                    : readiness && !readiness.executable
-                    ? '🔒 실행 보류 (전제조건 미충족)'
-                    : !readiness
-                    ? '🔒 실행 대기 (검증 미완료)'
-                    : '⚡ 작업 실행 (Dispatch Run)'}
+                    ? '⏳ 실행 준비 요청 중...'
+                    : startReadinessError
+                    ? '🔒 실행 준비 불가 (조회 실패)'
+                    : !startReadiness
+                    ? '🔒 실행 준비 대기 (확인 중)'
+                    : !startReadiness.canPrepare
+                    ? '🔒 실행 준비 보류'
+                    : '⚡ 실행 준비 요청 (Create + Prepare)'}
                 </Button>
                 <Button
                   variant="secondary"
                   onClick={handlePrepareResume}
+                  disabled={isExecuting}
                   title="실패 또는 취소된 작업의 재개를 준비합니다"
                 >
                   🔄 복구 Step 준비
@@ -2076,11 +2146,14 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                 <div style={{ fontSize: '0.875rem', color: 'var(--color-text-secondary)', marginTop: '4px' }}>
                   목표: <strong>{currentRun?.objective || runObjective}</strong>
                 </div>
+                {timeLimitRunId !== null && timeLimitRunId === activeRunId && (
+                  <TimeLimitNotice testId="studio-time-limit-notice" />
+                )}
                 {/* Node binding & Schedulable capacity note */}
                 <div style={{ display: 'flex', gap: '12px', marginTop: '6px', fontSize: '0.75rem', color: 'var(--color-text-muted)', flexWrap: 'wrap' }}>
                   <span>🖥️ 바인딩 노드: <strong>{currentRun?.nodeId || selectedNodeId || '(미정)'}</strong> ({boundNode?.hostname || '미확인'})</span>
                   <span>📦 파일: <code>{activeFile.path}</code></span>
-                  <span>🔒 격리: <code>0600 sandbox</code></span>
+                  <span>🔒 격리 세부사항: 미관측</span>
                   {(currentRun?.stateUpdatedAt || artifactData?.stateUpdatedAt) && (
                     <span data-testid="studio-run-state-updated-at" style={{ color: 'var(--color-brand-hover)' }}>
                       실행 상태 갱신: {new Date(currentRun?.stateUpdatedAt || artifactData?.stateUpdatedAt || '').toLocaleString('ko-KR')}
@@ -2217,9 +2290,10 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                   </p>
 
                   <div style={{ display: 'flex', gap: '16px', fontSize: '0.75rem', color: 'var(--color-text-muted)', flexWrap: 'wrap' }}>
-                    <span>🆔 안건 ID: <code>{matchedApproval?.id ?? '미관측'}</code></span>
+                    <span>🆔 안건 ID: <code>{matchedApproval?.id ?? currentPreparedStart?.approval?.approvalId ?? '미관측'}</code></span>
                     <span>🔑 Idempotency Nonce: <code>{matchedApproval?.nonce ?? '승인 시 challenge 발급'}</code></span>
-                    <span>🎯 대상: <strong>{matchedApproval?.target ?? '미관측'}</strong></span>
+                    <span>🎯 대상: <strong>{matchedApproval?.target ?? currentPreparedStart?.workload.workspaceId ?? '미관측'}</strong></span>
+                    <span data-testid="studio-start-approval-status">서버 승인 상태: {currentPreparedStart?.approval?.status ?? '확인 필요'}</span>
                     {matchedApproval?.expiresAt && (
                       <span>⏳ 만료 예정: {new Date(matchedApproval.expiresAt).toLocaleTimeString()}</span>
                     )}
@@ -2227,6 +2301,25 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                 </div>
 
                 <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                  <Button
+                    data-testid="studio-start-approval-refresh"
+                    onClick={async () => {
+                      try { await refreshPreparedStart(); }
+                      catch (error: any) { setDispatchError(error?.problem?.detail || error?.message || '승인 상태를 확인하지 못했습니다.'); }
+                    }}
+                  >
+                    승인 상태 다시 확인
+                  </Button>
+                  {currentPreparedStart?.approval?.status === 'approved' && (
+                    <Button
+                      variant="primary"
+                      data-testid="studio-start-enqueue-button"
+                      disabled={isEnqueueingStart}
+                      onClick={handleEnqueueStart}
+                    >
+                      {isEnqueueingStart ? '시작 접수 중...' : '승인된 작업 시작 접수'}
+                    </Button>
+                  )}
                   {matchedApproval && <Button onClick={() => onNavigateTab?.('approvals')}>
                     작업 내용 확인 및 승인
                   </Button>}
@@ -2620,46 +2713,12 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
             </div>
           </div>
 
-          {/* ADR-044 Recovery & MLOps Conformance Card */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '16px' }}>
-            <div
-              style={{
-                padding: '20px',
-                backgroundColor: 'var(--color-bg-surface)',
-                borderRadius: 'var(--radius-lg)',
-                border: '1px solid var(--color-border-subtle)',
-              }}
-            >
-              <h3 style={{ fontSize: '0.9375rem', fontWeight: 600, marginBottom: '8px' }}>
-                🛡️ 격리 무결성 & 3-Attempt 경계 (ADR-044/045)
-              </h3>
-              <div style={{ fontSize: '0.8125rem', color: 'var(--color-text-secondary)', display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                <div>• 파일 권한: <code>0600 (-rw-------)</code> 디렉터리 외부 격리 검증 완료</div>
-                <div>• 동결 스냅샷: <code>sha256:72f9a95f9eb3...</code> (불변 잠금)</div>
-                <div>• 재시도 상한: 최대 3회 (무한 루프 폭주 방지 가드레일)</div>
-                <div>• 물리 자원 반환: Node 정지 영수증(NodeStopReceipt) 수신 시 원자적 회수</div>
-              </div>
-            </div>
-
-            <div
-              style={{
-                padding: '20px',
-                backgroundColor: 'var(--color-bg-surface)',
-                borderRadius: 'var(--radius-lg)',
-                border: '1px solid var(--color-border-subtle)',
-              }}
-            >
-              <h3 style={{ fontSize: '0.9375rem', fontWeight: 600, marginBottom: '8px' }}>
-                📊 MLOps 모델 계보 및 적합성 결과
-              </h3>
-              <div style={{ fontSize: '0.8125rem', color: 'var(--color-text-secondary)', display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                <div>• 추론 레이턴시: <strong>4.2ms</strong> (배치 슬라이스당)</div>
-                <div>• GPU 메모리 대역폭: <strong>984 GB/s</strong> (PCIe Gen4)</div>
-                <div>• 다중 LLM 적합성 점수: <strong style={{ color: 'var(--color-status-online)' }}>100% (4/4 모델 통과)</strong></div>
-                <div>• 모델 계보 다이제스트: <code>sha256:d8a4f02b...</code></div>
-              </div>
-            </div>
-          </div>
+          <section data-testid="studio-result-details-unobserved" role="status" style={{ padding: '16px 20px', backgroundColor: 'var(--color-bg-surface)', borderRadius: 'var(--radius-lg)', border: '1px solid var(--color-border-subtle)' }}>
+            <h3 style={{ fontSize: '0.9375rem', fontWeight: 600, marginBottom: '8px' }}>격리·동결·모델 성능 관측</h3>
+            <p style={{ fontSize: '0.8125rem', color: 'var(--color-text-secondary)', margin: 0 }}>
+              서버가 파일 권한, 동결 스냅샷, 재시도 상한, 추론 성능, 모델 적합성 점수나 계보 다이제스트를 제공하지 않았습니다. 확인되지 않은 수치와 검증 완료 상태는 표시하지 않습니다.
+            </p>
+          </section>
 
           <div style={{ display: 'flex', justifyContent: 'flex-start', borderTop: '1px solid var(--color-border-subtle)', paddingTop: '16px' }}>
             <Button variant="secondary" onClick={() => setCurrentStep(3)}>
@@ -2707,30 +2766,11 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
               ⏹️ 실행 취소 확인
             </h3>
             <p style={{ fontSize: '0.875rem', color: 'var(--color-text-secondary)', marginBottom: '16px' }}>
-              Run <code>{activeRunId}</code>에 취소 명령을 즉시 발행합니다. Outbox 큐를 통해 분산 노드에 안전하게 전송되며 Lease 자원이 회수됩니다.
+              Run <code>{activeRunId}</code>의 취소를 요청합니다. 실제 장비 정지와 Lease 회수는 실행 결과에서 확인합니다.
             </p>
-
-            <label style={{ display: 'block', fontSize: '0.8125rem', color: 'var(--color-text-muted)', marginBottom: '4px' }}>
-              취소 사유 선택:
-            </label>
-            <select
-              value={cancelReason}
-              onChange={(e) => setCancelReason(e.target.value)}
-              style={{
-                width: '100%',
-                padding: '8px 12px',
-                borderRadius: 'var(--radius-md)',
-                border: '1px solid var(--color-border-strong)',
-                backgroundColor: 'var(--color-bg-subtle)',
-                color: 'var(--color-text-primary)',
-                marginBottom: '20px',
-              }}
-            >
-              <option value="user_requested">사용자 직접 중단 (User Requested)</option>
-              <option value="resource_constraint">자원 부족 또는 성능 저하 우려</option>
-              <option value="parameter_error">코드/하이퍼파라미터 설정 오류</option>
-              <option value="emergency_stop">긴급 안전 중단 (Security Incident)</option>
-            </select>
+            <p style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', marginBottom: '20px' }}>
+              서버는 취소 사유를 받지 않으며 현재 Run version과 멱등 키로 요청을 고정합니다.
+            </p>
 
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
               <Button variant="secondary" onClick={() => setShowCancelModal(false)} disabled={isCancelling}>

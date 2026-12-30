@@ -13,7 +13,6 @@ import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import '../../src/index.css';
 import { DesktopShell } from '../../src/features/desktop/DesktopShell';
-import type { DesktopNotification } from '../../src/contracts/virtualFabric';
 import type { ApprovalItem, NodeItem, RunItem, WorkspaceItem } from '../../src/contracts/types';
 
 const MOCK_NODES: NodeItem[] = [
@@ -68,25 +67,6 @@ const MOCK_WORKSPACES: WorkspaceItem[] = [
     name: 'vf-gm-01-mock-workspace',
     status: 'ready',
   } as WorkspaceItem,
-];
-
-const MOCK_NOTIFICATIONS: DesktopNotification[] = [
-  {
-    id: 'notif-info-1',
-    title: 'Mock Fabric Online',
-    message: 'VF-GM-01 mock contract active.',
-    level: 'info',
-    timestamp: '2026-12-01T05:00:00Z',
-    read: false,
-  },
-  {
-    id: 'notif-warn-2',
-    title: 'Observation-Only Node',
-    message: 'Node-04-ObsOnly excluded from scheduling.',
-    level: 'warning',
-    timestamp: '2026-12-01T05:01:00Z',
-    read: true,
-  },
 ];
 
 const VfGm01DesktopHarness: React.FC = () => {
@@ -153,7 +133,6 @@ const VfGm01DesktopHarness: React.FC = () => {
       }}
       currentTheme={theme}
       onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
-      notifications={MOCK_NOTIFICATIONS}
       trust={null}
     />
   );

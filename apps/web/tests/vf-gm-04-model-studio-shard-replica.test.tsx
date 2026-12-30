@@ -585,7 +585,12 @@ describe('VF-GM-04 Model Studio Shard/Replica & Import/Repair/Run Workbench', ()
     expect(verifyPostCalls).toBe(1);
     expect(container.querySelector('[data-testid="verified-version-receipt"]')?.textContent).toContain(MEASUREMENT_ID);
 
-    // Step C: Retention Pin
+    // Step C: Retention Pin requires an explicit observed/operator-supplied date
+    const pinInput = container.querySelector<HTMLInputElement>('[data-testid="pin-until-input"]')!;
+    expect(pinInput.value).toBe('');
+    await act(async () => {
+      setInputValue(pinInput, '2027-06-30T23:59:59Z');
+    });
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-testid="pin-model-btn"]')!.click();
     });
@@ -905,6 +910,9 @@ describe('VF-GM-04 Model Studio Shard/Replica & Import/Repair/Run Workbench', ()
     });
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-testid="verify-model-btn"]')!.click();
+    });
+    await act(async () => {
+      setInputValue(container.querySelector<HTMLInputElement>('[data-testid="pin-until-input"]')!, '2027-06-30T23:59:59Z');
     });
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-testid="pin-model-btn"]')!.click();

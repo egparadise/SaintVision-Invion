@@ -70,6 +70,7 @@ EXPECTED_NAV_TABS = [
     "nodes",
     "fabric",
     "workspaces",
+    "files",
     "editor",
     "placement",
     "recovery",
@@ -693,7 +694,7 @@ def _verify_keyboard_reachability_at_390(page: Page) -> dict[str, Any]:
     # Backward Shift+Tab check from last nav tab back toward Terminal & Dashboard
     page.locator('[data-testid="header-tab-login"]').focus()
     backward_checks: list[dict[str, Any]] = []
-    for _ in range(16):
+    for _ in range(len(EXPECTED_NAV_TABS) - 1):
         page.keyboard.press("Shift+Tab")
         info = inspect_active_element()
         if info and info["inNav"]:
