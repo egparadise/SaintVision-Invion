@@ -11,12 +11,16 @@ from psycopg.types.json import Jsonb
 import pytest
 
 from inv.contracts import validate_contract
+from inv.containment import ContainmentReconciler
 from inv.db import Database
 from inv.dispatch import DeliveryQueue
 from inv.errors import DomainError
 from inv.node_execution import NodeReceiptStore
-from inv.outcomes import Failure, failure_id, recorded_failure
+from inv.outcomes import (
+    NO_APPROVED_INPUT, NO_TRACE, Failure, failure_id, record_digest, recorded_failure, require_known_trace,
+)
 from inv.output_ingestion import OutputIngestion
+from inv.tracing import bound_trace
 from test_approvals import (  # noqa: F401 -- fixture
     approval, approved, challenge, count, decide, dispatch, request,
 )
@@ -116,7 +120,7 @@ def test_lost_start_authority_is_denied_and_a_late_receipt_adds_nothing(gateway)
     assert a.queue.acquire(a.e.tenant).operation == "cancel"
     command = a.command["commandId"]
     envelope = one(a, "denied", command=command)
-    assert envelope["action"] == "authorize-execution-start"
+    assert envelope["action"] == "before-execution.start-authority-lost"
     assert events(a, "inv.execution.start_authority_lost")[0]["evidenceId"] == envelope["evidenceId"]
     expire_worker(a)
     assert DeliveryQueue(a.e.db).acquire(a.e.tenant).operation == "cancel"  # another worker takes over
@@ -125,6 +129,139 @@ def test_lost_start_authority_is_denied_and_a_late_receipt_adds_nothing(gateway)
     assert OutputIngestion(a.e.db, None).once(a.e.tenant, command_id=command) == "idle"
     assert one(a, "denied", command=command) == envelope
     assert slo_execution(a) == [("failed", envelope["evidenceId"], True)]
+
+
+# ------------------------------------------------------- closed by the system's decision
+
+
+def control(a, name):
+    with psycopg.connect(a.e.owner) as conn:
+        if name == "kill-switch":
+            conn.execute("UPDATE inv.tenant_controls SET kill_switch=true WHERE tenant_id=%s", (a.e.tenant,))
+        elif name == "node-drain":
+            conn.execute("UPDATE inv.nodes SET status='draining' WHERE tenant_id=%s", (a.e.tenant,))
+        else:
+            conn.execute("UPDATE inv.resource_leases SET expires_at=clock_timestamp()-interval '1 second' "
+                         "WHERE tenant_id=%s", (a.e.tenant,))
+
+
+def slo_decision(a):
+    with reader_login(a.e, a.e.tenant) as dsn:
+        return read(dsn, "SELECT run_state,evidence_id,evidence_decision FROM inv.slo_executions WHERE run_id=%s",
+                    tenant=a.e.tenant, params=(a.run["runId"],))
+
+
+@pytest.mark.parametrize("cause,result", [
+    ("kill-switch", "denied"), ("node-drain", "denied"), ("reservation-expired", "failed")])
+def test_a_reserved_run_closed_by_the_system_keeps_the_reason_and_its_approved_input(gateway, cause, result):  # noqa: F811
+    a = gateway
+    control(a, cause)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        outcomes = list(pool.map(lambda _: ContainmentReconciler(a.e.db).once(a.e.tenant), range(4)))
+    assert outcomes.count("cancelled") == 1 and state(a) == "cancelled"
+    envelope = one(a, result)
+    assert envelope["action"] == "before-execution." + cause
+    assert envelope["inputSha256"] == a.policy["actionDigest"]
+    assert envelope["policyDecisionId"] == a.policy["decisionId"]
+    assert events(a, "inv.containment.run_cancelled")[0]["evidenceId"] == envelope["evidenceId"]
+    assert count(a, "reservation_aborts") == 1
+
+
+def test_a_queued_execution_stopped_before_transmission_is_no_execution_result(gateway):  # noqa: F811
+    a = gateway
+    queued(a)
+    control(a, "kill-switch")
+    assert ContainmentReconciler(a.e.db).once(a.e.tenant) == "cancelled"
+    envelope = one(a, "denied", command=a.command["commandId"])
+    # In the denominator, with its record, and marked as a decision: not a failure, not a success.
+    assert slo_decision(a) == [("cancelled", envelope["evidenceId"], "before-execution.kill-switch")]
+
+
+def test_a_decision_never_stands_in_for_the_outcome_of_a_started_execution(gateway):  # noqa: F811
+    a = gateway
+    started(a)
+    control(a, "kill-switch")
+    assert ContainmentReconciler(a.e.db).once(a.e.tenant) == "cancelled"
+    assert one(a, "denied")["action"] == "containment.kill-switch"
+    assert slo_decision(a) == [("cancelled", None, None)]                  # still missing, and visible as missing
+
+
+@pytest.mark.parametrize("code,action,result", [
+    ("NODE-0033", "before-execution.transmission-error", "failed"),
+    ("AUTH-0061", "before-execution.transmission-refused", "denied"),
+])
+def test_a_refusal_before_transmission_records_its_kind(gateway, code, action, result):  # noqa: F811
+    a = gateway
+    queued(a)
+    attempt = a.queue.acquire(a.e.tenant)
+    assert a.queue.finish(attempt, error_code=code, not_sent=True) == "uncertain"
+    assert a.queue.finish(attempt, error_code=code, not_sent=True) == "superseded"
+    command = a.command["commandId"]
+    envelope = one(a, result, command=command)
+    assert envelope["action"] == action and state(a) == "cancelled"
+    (seen,) = events(a, "inv.execution.preflight_cancelled")
+    assert seen == {"commandId": command, "errorCode": code, "evidenceId": envelope["evidenceId"]}
+    assert slo_decision(a) == [("cancelled", envelope["evidenceId"], action)]
+
+
+def test_a_draft_run_has_no_input_and_says_so(env):
+    run = env.runs.create(env.tenant, env.project)
+    with psycopg.connect(env.owner) as conn:
+        conn.execute("UPDATE inv.tenant_controls SET kill_switch=true WHERE tenant_id=%s", (env.tenant,))
+    assert ContainmentReconciler(env.db).once(env.tenant) == "cancelled"
+    with env.db.transaction(env.tenant) as conn:
+        envelope = recorded_failure(conn, run["runId"])
+    target = {"runId": run["runId"], "state": "draft", "version": run["version"]}
+    assert envelope["policyDecisionId"] == NO_APPROVED_INPUT
+    assert envelope["inputSha256"] != record_digest(target)
+    assert envelope["inputSha256"] == record_digest({**target, "purpose": "inv.containment.no-approved-input.v1"})
+
+
+def test_a_user_cancel_reclaimed_later_still_has_no_decision(gateway):  # noqa: F811
+    a = gateway
+    a.e.runs.transition(a.e.tenant, a.run["runId"], "cancelled",
+                        expected_version=a.e.runs.get(a.e.tenant, a.run["runId"])["version"])
+    assert ContainmentReconciler(a.e.db).once(a.e.tenant) == "cancelled"
+    assert rows(a, a.run["runId"]) == [] and count(a, "reservation_aborts") == 1
+
+
+def test_a_run_is_not_closed_when_the_decision_cannot_be_written(gateway, monkeypatch):  # noqa: F811
+    import inv.runs as runs
+    a = gateway
+    before = a.e.runs.get(a.e.tenant, a.run["runId"])
+    control(a, "kill-switch")
+    with monkeypatch.context() as patch:
+        patch.setattr(runs, "record_failure", lambda *_: (_ for _ in ()).throw(RuntimeError("synthetic outage")))
+        with pytest.raises(RuntimeError, match="synthetic outage"):
+            ContainmentReconciler(a.e.db).once(a.e.tenant)
+    assert a.e.runs.get(a.e.tenant, a.run["runId"]) == before and count(a, "reservation_aborts") == 0
+    assert ContainmentReconciler(a.e.db).once(a.e.tenant) == "cancelled"
+    one(a, "denied")
+
+
+# ------------------------------------------------------------------------------- trace
+
+
+@pytest.mark.parametrize("trace", ["1234567890abcdef1234567890abcdef", None])
+def test_evidence_carries_the_stored_trace_or_says_there_is_none(env, trace):
+    if trace:
+        with bound_trace(trace):
+            run = env.runs.create(env.tenant, env.project)
+    else:
+        run = env.runs.create(env.tenant, env.project)
+    env.runs.transition(env.tenant, run["runId"], "failed", expected_version=1, failure=SYNTHETIC)
+    with env.db.transaction(env.tenant) as conn:
+        envelope = recorded_failure(conn, run["runId"])
+        assert envelope["traceId"] == (trace or NO_TRACE)
+        if trace:
+            with pytest.raises(DomainError, match="VERIFY-0002"):
+                require_known_trace(conn, run["runId"], {**envelope, "traceId": NO_TRACE})
+        else:
+            require_known_trace(conn, run["runId"], envelope)
+    # The SLO reader sees the Run's own column: absent stays NULL and never becomes a trace.
+    with reader_login(env, env.tenant) as dsn:
+        assert read(dsn, "SELECT trace_id FROM inv.slo_runs WHERE run_id=%s", tenant=env.tenant,
+                    params=(run["runId"],)) == [(trace,)]
 
 
 # ---------------------------------------------------------------- failed while running
@@ -219,7 +356,12 @@ def test_failed_needs_a_failure_and_a_failure_needs_failed(approval):  # noqa: F
         a.e.tenant, a.run["runId"], target, expected_version=a.run["version"], failure=failure)
     success = Failure("succeeded", *[getattr(SYNTHETIC, f) for f in (
         "action", "actor_id", "policy_decision_id", "input_sha256", "output_sha256")])
-    for target, failure in (("failed", None), ("cancelled", SYNTHETIC), ("failed", success)):
+    values = [SYNTHETIC.actor_id, SYNTHETIC.policy_decision_id, SYNTHETIC.input_sha256, SYNTHETIC.output_sha256]
+    closing = Failure("denied", "before-execution.kill-switch", *values)
+    wrong = Failure("failed", "before-execution.kill-switch", *values)
+    unlisted = Failure("denied", "before-execution.invented", *values)
+    for target, failure in (("failed", None), ("cancelled", SYNTHETIC), ("failed", success), ("failed", closing),
+                            ("cancelled", wrong), ("cancelled", unlisted), ("failed", unlisted)):
         with pytest.raises(DomainError, match="VERIFY-0002"):
             move(target, failure)
     assert state(a) == a.run["state"] and rows(a, a.run["runId"]) == []
@@ -267,3 +409,29 @@ def test_downgrade_keeps_every_envelope_and_reupgrade_adopts_the_links(gateway):
         alembic(a.e, "upgrade", "head")
     assert one(a, "failed", command=command) == envelope
     assert slo_execution(a) == [("failed", envelope["evidenceId"], True)]
+
+
+def test_upgrade_stops_on_duplicate_links_and_keeps_every_row(gateway):  # noqa: F811
+    a = gateway
+    command = started(a)
+    NodeReceiptStore(a.e.db).record(a.node, failed_receipt(a))
+    assert OutputIngestion(a.e.db, None).once(a.e.tenant) == "failed"
+    other = "evd_" + "0" * 26
+    duplicate = {**one(a, "failed", command=command), "evidenceId": other}
+    try:
+        alembic(a.e, "downgrade", "0072_slo_reader")
+        with psycopg.connect(a.e.owner) as conn:
+            conn.execute("INSERT INTO inv.evidence(tenant_id,run_id,evidence_id,envelope,command_id) "
+                         "VALUES(%s,%s,%s,%s,%s)", (a.e.tenant, a.run["runId"], other, Jsonb(duplicate), command))
+        with pytest.raises(AssertionError, match="Alembic failed"):
+            alembic(a.e, "upgrade", "head")
+        with psycopg.connect(a.e.owner) as conn:
+            assert conn.execute("SELECT version_num FROM public.alembic_version").fetchone() == ("0072_slo_reader",)
+        assert len(rows(a, a.run["runId"])) == 2
+    finally:                                                               # only this test's synthetic duplicate
+        with psycopg.connect(a.e.owner) as conn:
+            conn.execute("ALTER TABLE inv.evidence DISABLE TRIGGER evidence_immutable")
+            conn.execute("DELETE FROM inv.evidence WHERE tenant_id=%s AND evidence_id=%s", (a.e.tenant, other))
+            conn.execute("ALTER TABLE inv.evidence ENABLE TRIGGER evidence_immutable")
+        alembic(a.e, "upgrade", "head")
+    one(a, "failed", command=command)

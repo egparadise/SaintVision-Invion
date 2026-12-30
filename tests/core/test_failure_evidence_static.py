@@ -8,7 +8,10 @@ import pytest
 
 from inv.contracts import validate_contract
 from inv.errors import DomainError
-from inv.outcomes import Failure, approval_refusal, failure_id, record_failure
+from inv.outcomes import (
+    AFTER_START, BEFORE_EXECUTION, CLOSING, DECISIONS, NO_TRACE, Failure, approval_refusal, failure_id,
+    record_failure, refused,
+)
 
 SOURCES = sorted((Path(__file__).resolve().parents[2] / "services/control-plane/src/inv").rglob("*.py"))
 RUN = "run_" + "0" * 26
@@ -25,7 +28,7 @@ class Connection:
 
     def fetchone(self):
         from datetime import datetime, timezone
-        return {"now": datetime(2026, 12, 30, tzinfo=timezone.utc)}
+        return {"now": datetime(2026, 12, 30, tzinfo=timezone.utc), "trace_id": None}
 
 
 def test_one_place_changes_run_state_and_every_failed_transition_names_its_failure():
@@ -50,6 +53,7 @@ def test_envelope_is_contract_valid_and_carries_only_digests():
     envelope = conn.calls[-1][1][3].obj
     validate_contract("EvidenceEnvelope", envelope)
     assert envelope["result"] == "denied" and "private" not in str(envelope)
+    assert envelope["traceId"] == NO_TRACE and conn.calls[-1][1][5] is None
     assert failure_id(RUN) != failure_id("run_" + "1" * 26)
 
 
@@ -58,3 +62,35 @@ def test_success_is_never_recorded_as_a_failure():
     with pytest.raises(DomainError, match="VERIFY-0002"):
         record_failure(conn, TENANT, RUN, Failure("succeeded", "x", "x", "x", "a" * 64, "b" * 64))
     assert not any("INSERT" in query for query, _params in conn.calls)
+
+
+def test_every_decision_is_listed_and_the_prefix_alone_tells_it_from_an_execution():
+    assert all(action.startswith("before-execution.") for action in BEFORE_EXECUTION)
+    assert not any(action.startswith("before-execution.") for action in AFTER_START)
+    assert set(DECISIONS.values()) == {"failed", "denied"} and CLOSING < set(DECISIONS)
+    for action, result in DECISIONS.items():
+        conn = Connection()
+        record_failure(conn, TENANT, RUN, Failure(result, action, "x", "x", "a" * 64, "b" * 64))
+        assert conn.calls[-1][1][5] == action
+        with pytest.raises(DomainError, match="VERIFY-0002"):
+            other = "failed" if result == "denied" else "denied"
+            record_failure(Connection(), TENANT, RUN, Failure(other, action, "x", "x", "a" * 64, "b" * 64))
+    for action in ("before-execution.invented", "before-execution.", "containment.invented"):
+        with pytest.raises(DomainError, match="VERIFY-0002"):
+            record_failure(Connection(), TENANT, RUN, Failure("denied", action, "x", "x", "a" * 64, "b" * 64))
+
+
+def test_only_an_authority_code_is_called_a_refusal():
+    assert refused("AUTH-0061") and refused("SEC-0001")
+    assert not any(refused(code) for code in ("NODE-0033", "SYS-0001", "LEASE-0002", None, 500))
+
+
+def test_the_absent_trace_and_the_decision_names_are_written_in_one_place():
+    for path in SOURCES:
+        if path.name == "outcomes.py" or "generated" in path.parts:
+            continue
+        text = path.read_text(encoding="utf-8-sig")
+        assert '"0" * 32' not in text and "0" * 32 not in text, path.name
+        # dispatch.py and shards.py add a listed suffix to a listed stem.
+        assert set(re.findall(r'"(before-execution\.[a-z-]*)"', text)) <= {
+            "before-execution.", "before-execution.transmission-", "before-execution.admission-"}, path.name

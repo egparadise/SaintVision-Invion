@@ -13,7 +13,7 @@ from .approvals import ApprovalStore
 from .errors import DomainError
 from .leases import assert_fences, lock_resources, lock_run
 from .node_execution import seal_permit
-from .outcomes import command_failure, failure_id
+from .outcomes import START_AUTHORITY_LOST, command_failure, decision, failure_id, refused
 from .runs import RunStore, event
 from .tooling import NodePrincipal
 
@@ -195,7 +195,7 @@ class DeliveryQueue:
                             row["command_id"],
                             "start_authority_lost",
                             actor_id="delivery-queue:v1",
-                            action="authorize-execution-start",
+                            action=START_AUTHORITY_LOST,
                             result="denied",
                         ),
                     )
@@ -301,10 +301,24 @@ class DeliveryQueue:
                 self._stopped(conn, row)
                 return "stopped"
             if not_sent and attempt.operation == "execute":
+                evidence_id = None
                 if run["state"] not in {"succeeded", "failed", "cancelled"}:
                     RunStore(self.db)._transition(
-                        conn, attempt.node.tenant_id, run, "cancelled", run["version"]
+                        conn,
+                        attempt.node.tenant_id,
+                        run,
+                        "cancelled",
+                        run["version"],
+                        failure=decision(
+                            conn,
+                            run,
+                            "before-execution.transmission-"
+                            + ("refused" if refused(error_code) else "error"),
+                            actor_id="delivery-queue:v1",
+                            command_id=attempt.command_id,
+                        ),
                     )
+                    evidence_id = failure_id(run["run_id"])
                 conn.execute(
                     """UPDATE inv.execution_deliveries SET operation='cancel',worker_token=NULL,lease_until=NULL,
                     next_attempt_at=clock_timestamp(),last_error_code=%s,updated_at=clock_timestamp() WHERE command_id=%s""",
@@ -315,7 +329,11 @@ class DeliveryQueue:
                     attempt.node.tenant_id,
                     attempt.run_id,
                     "inv.execution.preflight_cancelled",
-                    {"commandId": attempt.command_id},
+                    {
+                        "commandId": attempt.command_id,
+                        "errorCode": error_code,
+                        "evidenceId": evidence_id,
+                    },
                 )
                 return "uncertain"
             # A transport return is not proof. NodeDelivery must first commit its

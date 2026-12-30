@@ -4,6 +4,8 @@ import hashlib
 import json
 import sys
 import pytest
+from inv.outcomes import NO_TRACE
+from inv.results import ResultStore
 from inv.dispatch import DeliveryWorker
 from inv.errors import DomainError
 from inv.output_ingestion import OutputIngestion, output_bytes
@@ -68,6 +70,9 @@ def test_real_stdout_stderr_hashes_reach_evidence_and_success(remote, storage):
             == data
         )
     assert committed["envelope"]["outputSha256"] == hashlib.sha256(data).hexdigest()
+    with a.e.db.transaction(a.e.tenant) as conn:
+        stored = conn.execute("SELECT trace_id FROM inv.runs WHERE run_id=%s", (a.run["runId"],)).fetchone()
+    assert committed["envelope"]["traceId"] == (stored["trace_id"] or NO_TRACE)
     assert count(a, "result_completions") == count(a, "evidence") == 1
     assert worker.once(a.e.tenant) == "idle"
 
@@ -102,6 +107,24 @@ def test_publication_crash_reuses_ready_object(remote, storage, monkeypatch):
     force_due(a)
     assert worker.once(a.e.tenant) == "completed"
     assert count(a, "result_completions") == 1 and count(a, "storage_objects") == 1
+
+
+def test_a_result_sealed_by_an_earlier_release_still_completes(remote, storage, monkeypatch):
+    """The upgrade changes how traceId is chosen; a sealed envelope must not start to differ."""
+    a = remote
+    worker = prepare(a, storage)
+
+    def crash(*args, **kwargs):
+        raise RuntimeError("synthetic crash after the seal")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("inv.output_ingestion.NO_TRACE", "c" * 32)
+        patch.setattr(ResultStore, "complete", crash)
+        assert worker.once(a.e.tenant) == "stopped"
+    assert count(a, "result_commitments") == 1 and count(a, "result_completions") == 0
+    force_due(a)
+    assert worker.once(a.e.tenant) == "completed"
+    assert a.e.runs.get(a.e.tenant, a.run["runId"])["state"] == "succeeded"
 
 
 def test_output_retry_budget_stops_at_three_and_never_reexecutes(remote, storage, monkeypatch):

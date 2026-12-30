@@ -3,6 +3,7 @@ from copy import copy, deepcopy
 from dataclasses import replace
 from uuid import uuid4
 import pytest
+from inv.outcomes import recorded_failure
 from inv.dispatch import DeliveryWorker
 from inv.dispatch import DeliveryQueue
 from inv.approvals import Principal
@@ -96,7 +97,7 @@ def test_second_shard_failure_rolls_back_first_permit_and_plan(remote):
     bad = deepcopy(shards[1].workload)
     bad["command"].append("changed-after-approval")
     shards[1] = replace(shards[1], workload=bad)
-    with pytest.raises(DomainError):
+    with pytest.raises(DomainError) as refusal:
         ShardRuntime(a.e.db, a.profile).enqueue(
             a.e.tenant,
             a.e.project,
@@ -110,6 +111,12 @@ def test_second_shard_failure_rolls_back_first_permit_and_plan(remote):
     )
     assert active(a) == 0
     assert count(a, "reservation_aborts") == 2
+    with a.e.db.transaction(a.e.tenant) as conn:
+        kept = {s.command["runId"]: recorded_failure(conn, s.command["runId"]) for s in shards}
+    kind = "refused" if refusal.value.code.startswith("AUTH-") else "error"
+    assert {e["action"] for e in kept.values()} == {"before-execution.admission-" + kind}
+    assert {e["result"] for e in kept.values()} == {"denied" if kind == "refused" else "failed"}
+    assert refusal.value.evidence_id == kept[min(kept)]["evidenceId"]
     assert all(a.e.runs.get(a.e.tenant, s.command["runId"])["state"] == "cancelled" for s in shards)
 
 

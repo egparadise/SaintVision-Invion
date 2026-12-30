@@ -11,7 +11,7 @@ from uuid import uuid4, uuid5, NAMESPACE_URL
 from .errors import DomainError
 from .leases import lock_run
 from .node_transport import strict_json
-from .outcomes import command_failure, derived_id, failure_id
+from .outcomes import NO_TRACE, command_failure, derived_id, failure_id
 from .results import ResultStore
 from .runs import RunStore, event
 from .snapshots import SnapshotStore
@@ -146,6 +146,10 @@ class OutputIngestion:
                 (token, command),
             )
             execution = ResultStore._execution(conn, run, command)
+            sealed = conn.execute(
+                "SELECT envelope->>'traceId' AS trace_id FROM inv.result_commitments WHERE command_id=%s",
+                (command,),
+            ).fetchone()
             delivery = conn.execute(
                 "SELECT envelope FROM inv.execution_deliveries WHERE command_id=%s", (command,)
             ).fetchone()
@@ -182,7 +186,8 @@ class OutputIngestion:
                 "evidenceId": evidence_id(command),
                 "tenantId": tenant,
                 "runId": run["run_id"],
-                "traceId": hashlib.sha256(("inv.trace:" + command).encode()).hexdigest()[:32],
+                # A seal written by an earlier release keeps its own value.
+                "traceId": sealed["trace_id"] if sealed else run["trace_id"] or NO_TRACE,
                 "timestamp": candidate["recorded_at"].isoformat(),
                 "actorId": "node-output-verifier:v1",
                 "action": "verify-process-output",

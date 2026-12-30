@@ -212,6 +212,13 @@ class Containment:
             return result
 
 
+CAUSES = {
+    "kill_switch": "kill-switch",
+    "node_drain": "node-drain",
+    "unclaimed_expired": "reservation-expired",
+}
+
+
 class ContainmentReconciler:
     """One Run per transaction; SKIP LOCKED, no network, no user grant reuse."""
 
@@ -220,6 +227,7 @@ class ContainmentReconciler:
 
     def once(self, tenant):
         from .leases import lock_resources
+        from .outcomes import decision, failure_id
         from .reservations import reclaim_unclaimed
         from .runs import RunStore, event
 
@@ -271,7 +279,20 @@ class ContainmentReconciler:
                 if row["state"] == "cancelled"
                 else "kill_switch" if killed else "node_drain" if drained else "unclaimed_expired"
             )
-            changed = RunStore(self.db)._transition(conn, tenant, row, "cancelled", row["version"])
+            failure = None
+            if row["state"] != "cancelled":
+                started = conn.execute(
+                    "SELECT 1 FROM inv.run_attempts WHERE run_id=%s LIMIT 1", (row["run_id"],)
+                ).fetchone()
+                failure = decision(
+                    conn,
+                    row,
+                    ("containment." if started else "before-execution.") + CAUSES[reason],
+                    actor_id="containment-reconciler:v1",
+                )
+            changed = RunStore(self.db)._transition(
+                conn, tenant, row, "cancelled", row["version"], failure=failure
+            )
             reclaimed = reclaim_unclaimed(
                 conn,
                 tenant,
@@ -284,6 +305,11 @@ class ContainmentReconciler:
                 tenant,
                 row["run_id"],
                 "inv.containment.run_cancelled",
-                {"reason": reason, "reclaimedUnclaimed": reclaimed, "run": changed},
+                {
+                    "reason": reason,
+                    "reclaimedUnclaimed": reclaimed,
+                    "run": changed,
+                    "evidenceId": failure_id(row["run_id"]) if failure else None,
+                },
             )
             return "cancelled"

@@ -11,7 +11,7 @@ from .approvals import digest
 from .contracts import validate_contract
 from .ids import new_id
 from .leases import lock_run
-from .outcomes import Failure, failure_id
+from .outcomes import Failure, evidence_trace, failure_id
 from .runs import RunStore, event, public
 from .object_store import object_store_session, require_object_provider
 from .state import TERMINAL
@@ -150,7 +150,7 @@ class ShardCompletion:
                 "evidenceId": new_id("evd"),
                 "tenantId": tenant,
                 "runId": parent["run_id"],
-                "traceId": uuid4().hex,
+                "traceId": evidence_trace(conn, parent["run_id"]),
                 "timestamp": conn.execute("SELECT clock_timestamp() AS now")
                 .fetchone()["now"]
                 .isoformat(),

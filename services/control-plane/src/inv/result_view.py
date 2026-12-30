@@ -180,10 +180,10 @@ class ResultView:
             row = self._current(conn, run)
             artifact = self._output(row)
             receipt = row["receipt"] if row else None
-            # A nonzero exit or missing receipt never becomes success Evidence. A failed Run
-            # shows its own failed/denied envelope; it stays unsealed and has no output.
+            # A nonzero exit or missing receipt never becomes success Evidence. A Run that
+            # failed or was closed shows that envelope; it stays unsealed and has no output.
             evidence = row["evidence"] if artifact is not None else None
-            if run["state"] == "failed":
+            if run["state"] in {"failed", "cancelled"}:
                 evidence = recorded_failure(conn, run_id)
             return _checked(
                 "RunResultView",

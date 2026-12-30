@@ -14,7 +14,7 @@ from psycopg.types.json import Jsonb
 from .approvals import ApprovalStore, digest
 from .business_cancel import record_user_cancel
 from .control import Control
-from .outcomes import command_failure, failure_id, with_failure_evidence
+from .outcomes import command_failure, decision, failure_id, refused, with_failure_evidence
 from .contracts import validate_contract
 from .errors import DomainError
 from .leases import lock_run, lock_resources
@@ -69,6 +69,7 @@ class ShardRuntime:
                     yield conn
             except Exception as error:
                 failure = error
+                code = error.code if isinstance(error, DomainError) else "SYS-0001"
                 for s in sorted(shards, key=lambda s: s.command["runId"]):
                     row = rows[s.command["runId"]]
                     leases = conn.execute(
@@ -88,7 +89,34 @@ class ShardRuntime:
                         "SELECT 1 FROM inv.run_attempts WHERE run_id=%s", (row["run_id"],)
                     ).fetchone():
                         continue
-                    RunStore(self.db)._transition(conn, tenant, row, "cancelled", row["version"])
+                    RunStore(self.db)._transition(
+                        conn,
+                        tenant,
+                        row,
+                        "cancelled",
+                        row["version"],
+                        failure=decision(
+                            conn,
+                            row,
+                            "before-execution.admission-"
+                            + ("refused" if refused(code) else "error"),
+                            actor_id="shard-admission:v1",
+                        ),
+                    )
+                    # One refusal closes the whole group; the error names its first Run.
+                    if isinstance(error, DomainError) and error.evidence_id is None:
+                        error.evidence_id = failure_id(row["run_id"])
+                    event(
+                        conn,
+                        tenant,
+                        row["run_id"],
+                        "inv.shard.admission_closed",
+                        {
+                            "planId": plan_id,
+                            "errorCode": code,
+                            "evidenceId": failure_id(row["run_id"]),
+                        },
+                    )
                     reclaim_unclaimed(
                         conn,
                         tenant,

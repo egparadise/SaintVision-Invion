@@ -34,33 +34,54 @@ source_of_truth: "Git"
 
 JSON Schema 정본 `contracts/v1alpha1/core.schema.json`의 RunResultView/RunArtifactList/RunLogView/RunAttemptList로 응답을 검사하고 Python/TS/Go 타입을 생성한다. Gemini는 실제 응답을 이 계약에 연결하며 표본·랜덤 heartbeat·고정 출력 값을 대신 쓰지 않는다.
 
-## 실패·거절의 증거와 증거가 남지 않는 경우
+## 성공하지 못한 Run의 증거
 
-작성은 Claude, 독립 검토는 Codex 대기다. `0073_failure_evidence`부터 적용한다. Run을 `failed`로 바꾸는 트랜잭션이 Evidence도 함께 쓴다. 둘 중 하나만 남는 일은 없다.
+작성은 Claude, 독립 검토는 Codex 대기다. `0073_failure_evidence`부터 적용한다. Run을 끝내는 트랜잭션이 Evidence도 함께 쓴다. 둘 중 하나만 남는 일은 없다. Run 하나에 이런 증거는 하나뿐이다.
 
-원문은 아래 세 경우의 `result`를 정하지 않았다. 모두 노드에 실행을 보내기 전에 끝났으므로 `denied`로 적는다.
-
-| 경우 | `action` |
-|---|---|
-| 승인이 만료됨 | `approval.expired` |
-| 빌드 준비 내용이 바뀌어 승인을 닫음 | `approval.rejected` 또는 `approval.expired` |
-| 대기 중 시작 권한을 잃음 | `authorize-execution-start` |
-
-노드가 프로세스를 시작하지 못했다고 알린 실행은 노드까지 전달된 뒤의 결과이므로 `failed`다.
-
-**증거가 남지 않는 경우는 다음과 같다.** `EvidenceEnvelope.result`에는 취소를 나타내는 값이 없고 새 값을 만들지 않았다. 그래서 `cancelled`로 끝난 Run에는 실패 증거를 쓰지 않는다.
-
-| 경우 | Run 상태 | 증거가 없는 이유 | 대신 남는 기록 |
+| 어떻게 끝났나 | Run 상태 | `result` | `action` |
 |---|---|---|---|
-| 사용자가 취소함 | `cancelled` | 취소를 나타내는 `result` 값이 없음 | `inv.run.cancel_requested` 이벤트. 실행했다면 정지 영수증, 실행 전이면 자원 회수 기록 |
-| kill switch, 노드 비우기, 자원 임대 만료로 실행 전에 멈춤 | `cancelled` | 위와 같음 | `inv.containment.run_cancelled` 이벤트와 그 안의 `reason` |
-| 전송 전 점검에서 실패해 노드에 보내지 않음 | `cancelled` | 제품이 실패가 아니라 취소로 끝냄 | `inv.execution.preflight_cancelled` 이벤트 |
-| 샤드 묶음의 실행 승인이 실패해 자원을 되돌림 | `cancelled` | 위와 같음 | 자원 회수 기록의 `admission_failed` |
-| 샤드 하나가 실패해 형제 샤드를 멈춤 | `cancelled` | 형제 자신은 실패하지 않음. 실패 증거는 부모 Run에 있음 | `inv.run.cancel_requested` 이벤트의 `shard_fail_fast` |
+| 노드가 실패를 알림, 또는 출력 검증을 세 번 실패함 | `failed` | `failed` | `verify-process-output` |
+| 샤드 하나가 끝내 성공하지 못해 부모가 실패함 | `failed` | `failed` | `aggregate-verified-shards` |
+| 승인이 거절되거나 만료됨. 빌드 준비 내용이 바뀌어 승인을 닫은 것도 포함 | `failed` | `denied` | `approval.rejected` 또는 `approval.expired` |
+| 대기 중 시작 권한을 잃음 | `failed` | `denied` | `before-execution.start-authority-lost` |
+| 실행이 시작되기 전에 kill switch나 노드 비우기로 닫힘 | `cancelled` | `denied` | `before-execution.kill-switch`, `before-execution.node-drain` |
+| 자원 예약이 만료됨 | `cancelled` | `failed` | `before-execution.reservation-expired` |
+| 샤드 묶음의 실행 승인을 권한 때문에 거절함 / 기술적인 이유로 처리하지 못함 | `cancelled` | `denied` / `failed` | `before-execution.admission-refused` / `before-execution.admission-error` |
+| 전송 전 점검이 권한 때문에 거절함 / 기술적인 이유로 실패함 | `cancelled` | `denied` / `failed` | `before-execution.transmission-refused` / `before-execution.transmission-error` |
+| 이미 시작됐을 수 있는 Run을 kill switch나 노드 비우기로 닫음 | `cancelled` | `denied` | `containment.kill-switch`, `containment.node-drain` |
+
+- 오류 코드가 `AUTH-`나 `SEC-`로 시작하면 권한에 의한 거절, 그 밖은 기술적인 이유로 적는다. 정확한 코드는 같은 트랜잭션의 이벤트(`errorCode`)에 있다.
+- 샤드 묶음은 한 번의 판단으로 모두 닫힌다. Run마다 증거가 있고, 오류의 `evidenceId`는 그중 번호가 가장 앞선 Run의 것이다.
+- 빌드 준비 내용이 바뀐 경우와 실제 시간 만료는 `inv.build.preparation_terminalized`의 `errorCode`로 구별한다.
+- 증거에는 식별자, 시각, 해시만 있다. 로그, 오류 문장, 명령줄, 입력 원문은 넣지 않는다.
+
+### 기존 증거 형식에 없는 것을 적는 세 가지 약속
+
+`EvidenceEnvelope`는 바꾸지 않았다. 모든 필드가 필수라서 아래처럼 정한다. 값은 모두 `inv/outcomes.py` 한 곳에 있다.
+
+1. **추적 번호가 없는 Run.** `traceId`에 0을 32개 적는다. W3C가 무효로 정한 값이며 "추적 없음"이라는 뜻이다. 추적 번호로 표시하거나 연결됐다고 세면 안 된다. Run에 저장된 번호가 있으면 그 번호를 쓰고, 이때 0을 넣은 증거는 거절한다.
+2. **실행 전에 끝난 Run.** `action`이 `before-execution.`으로 시작한다. 이 접두사가 있으면 `result`가 `failed`여도 실행 실패가 아니라 그 준비 단계가 실패했다는 뜻이다. 목록에 없는 값이나 목록과 다른 `result`는 거절한다. `containment.`은 실행이 이미 시작됐을 수 있는 Run을 닫은 결정이며, 역시 실행의 결과가 아니다.
+3. **승인된 입력이 없던 Run.** `policyDecisionId`가 `containment:v1`이면 승인 요청 전에 닫힌 Run이다. 이때 `inputSha256`은 닫은 대상(Run 번호, 상태, 버전)에 용도 문자열을 더해 만든 식별값이다. 입력 해시라고 부르거나 표시하지 않는다. 승인 요청이 하나라도 있었으면 실제 입력 해시와 실제 결정 번호를 쓴다.
+
+`outputSha256`은 성공에서만 출력의 해시다. 실패에서는 정지 영수증의 해시이고, 영수증이 없는 실패와 모든 거절·결정에서는 결정 기록의 해시다.
+
+### 증거가 남지 않는 경우
+
+| 경우 | Run 상태 | 이유 | 대신 남는 기록 |
+|---|---|---|---|
+| 사용자가 취소함 | `cancelled` | 취소를 나타내는 `result` 값이 없고, 사용자의 요청 자체가 기록됨 | `inv.run.cancel_requested` 이벤트. 업무 Run과 연결된 Run이면 감사 기록. 실행했다면 정지 영수증, 실행 전이면 자원 회수 기록 |
+| 사용자의 취소나 다른 샤드의 실패로 형제 샤드를 멈춤 | `cancelled` | 형제 자신은 실패하거나 거절되지 않음 | `inv.run.cancel_requested` 이벤트. 샤드 실패가 원인이면 `shard_fail_fast`와 부모 Run의 증거 |
 | 노드가 끝내 답하지 않거나 이전 복구 세대의 영수증만 보냄 | 끝나지 않음 | 결과를 모르는 상태에서 실패로 단정하지 않음 | 승인된 실행 기록(`inv.tool_claims`) |
 | Run을 만들기 전에 거절된 요청(형식, 인증, 권한) | Run 없음 | Evidence는 Run에 속함. 오류의 `evidenceId`는 `null` | HTTP 오류 응답 |
-| 확정 트랜잭션이 되돌려짐 | 이전 상태 그대로 | 상태와 증거가 함께 되돌려짐 | 재시도가 성공하면 그때 하나만 남음 |
-| 0073 이전에 실패함 | `failed` | 나중에 만든 증거는 당시 관측이 아님 | 기존 이벤트와 영수증 |
+| 끝내는 트랜잭션이 되돌려짐 | 이전 상태 그대로 | 상태와 증거가 함께 되돌려짐 | 재시도가 성공하면 그때 하나만 남음 |
+| 0073 이전에 실패했거나 닫힘 | `failed` 또는 `cancelled` | 나중에 만든 증거는 당시 관측이 아님 | 기존 이벤트와 영수증 |
+
+### 보장 범위
+
+- 이 보장은 지원하는 API까지다. 제어면은 `inv.runs.RunStore`, 업무 Run(`public.runs`)은 `saintvision.services.runs`의 `complete_run`과 `fail_run`을 거쳐야 한다. 업무 Run의 일반 `advance`는 `failed`와 `succeeded`를 거절한다.
+- DB에는 상태와 증거를 묶는 제약이 없다. 권한 있는 계정이 SQL로 상태를 직접 바꾸면 증거 없이 끝난 Run이 생길 수 있다. DB가 막는 것은 명령 하나에 증거가 둘 생기는 경우뿐이다.
+- 업무 Run과 제어면 Run은 서로 다른 기록이며 증거도 각각 하나씩이다. 한쪽을 다른 쪽의 증거로 세지 않는다.
+- 저장소 점검과 빌드 증거의 `traceId`는 Run의 추적 번호가 아니라 각자 만든 값이다. 0073 이전 증거의 `traceId`도 그렇다. 추적 연결의 근거로 쓰지 않는다.
 
 ## ADR-067: 준비 상태는 실행 승인이 아니다
 

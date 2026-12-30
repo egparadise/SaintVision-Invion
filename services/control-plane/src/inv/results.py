@@ -15,6 +15,7 @@ from .approvals import digest
 from .contracts import validate_contract
 from .errors import DomainError
 from .leases import assert_fences, lock_run
+from .outcomes import require_known_trace
 from .runs import RunStore, event, public
 from .object_store import object_store_session, require_object_provider
 from .snapshots import SnapshotStore, identity
@@ -216,6 +217,7 @@ class ResultStore:
             from .workspace_resume import commit_workspace_output
 
             commit_workspace_output(conn, files, tenant, project, run, command_id, receipt, data)
+            require_known_trace(conn, run_id, result["envelope"])
             conn.execute(
                 """INSERT INTO inv.evidence(tenant_id,run_id,evidence_id,envelope,command_id)
                 VALUES(%s,%s,%s,%s,%s)""",

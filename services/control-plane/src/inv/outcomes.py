@@ -1,11 +1,17 @@
-"""Evidence for Runs that end as ``failed``: what failed, or what was refused.
+"""Evidence for Runs that end without success: what failed, or what was decided.
 
-``RunStore._transition`` is the only code that ends a Run, and it refuses the
-``failed`` state without a :class:`Failure`.  The Evidence row and the state change
-therefore commit together or not at all.
+``RunStore._transition`` is the only code that ends a Run.  It refuses the ``failed``
+state without a :class:`Failure`, and records one for a ``cancelled`` Run that this
+system closed by its own decision.  The Evidence row and the state change commit
+together or not at all.  A user's cancellation has its own event and audit records and
+no Evidence.
 
-``failed``  the Node ran the command, or its output could not be verified.
-``denied``  the work was refused or lost its authority before any transmission.
+``failed``  the named action did not work: a process, its verification, or a
+            preparation step (``before-execution.*``).
+``denied``  a policy, an approval or an operator's control refused the work.
+
+``DECISIONS`` lists every action that is a decision of this system and not the outcome
+of a process.  Such a row is neither an execution failure nor a success.
 
 The envelope holds identifiers, digests and times.  Process output, error text,
 command lines and user input never enter it; a reason is a fixed word of this code.
@@ -21,6 +27,32 @@ from .errors import DomainError
 from .ids import ALPHABET
 
 
+#: "This Run has no trace".  W3C declares the all-zero trace id invalid, so it can never
+#: be a real one; EvidenceEnvelope.traceId has no other way to say so.
+NO_TRACE = "0" * 32
+#: ``policyDecisionId`` of a Run closed before anything was approved.  Its ``inputSha256``
+#: then identifies the closed Run and is not the digest of an input.
+NO_APPROVED_INPUT = "containment:v1"
+
+START_AUTHORITY_LOST = "before-execution.start-authority-lost"
+#: Every decision taken before anything was sent to a Node, and its only result.
+BEFORE_EXECUTION = {
+    START_AUTHORITY_LOST: "denied",
+    "before-execution.kill-switch": "denied",
+    "before-execution.node-drain": "denied",
+    "before-execution.reservation-expired": "failed",
+    "before-execution.admission-refused": "denied",
+    "before-execution.admission-error": "failed",
+    "before-execution.transmission-refused": "denied",
+    "before-execution.transmission-error": "failed",
+}
+#: The same controls closing a Run whose execution may already have started.
+AFTER_START = {"containment.kill-switch": "denied", "containment.node-drain": "denied"}
+DECISIONS = {**BEFORE_EXECUTION, **AFTER_START}
+#: The decisions that end a Run as ``cancelled``.
+CLOSING = frozenset(DECISIONS) - {START_AUTHORITY_LOST}
+
+
 def derived_id(seed):
     value = int.from_bytes(hashlib.sha256(seed.encode()).digest()[:16], "big")
     result = ""
@@ -31,7 +63,7 @@ def derived_id(seed):
 
 
 def failure_id(run_id):
-    """A Run fails at most once, so its failure has exactly one possible identity."""
+    """A Run ends at most once, so its failure or decision has one possible identity."""
     return derived_id("inv.failure:" + run_id)
 
 
@@ -51,6 +83,71 @@ class Failure:
     output_sha256: str
     observed_at: object = None
     command_id: str | None = None
+
+
+def refused(error):
+    """Authority said no.  Everything else is a technical reason, recorded as such."""
+    return isinstance(error, str) and error.startswith(("AUTH-", "SEC-"))
+
+
+def decision(conn, run, action, *, actor_id, command_id=None):
+    """Why this system closed ``run``, bound to what had been approved for it.
+
+    The envelope is linked to the admitted command only when that command was never
+    sent: a decision is not the outcome of an execution that may have started.
+    """
+    source = (
+        conn.execute(
+            """SELECT command_id,action_digest AS input,policy_decision_id AS decided
+            FROM inv.tool_claims WHERE run_id=%s AND (%s::uuid IS NULL OR command_id=%s::uuid)
+            ORDER BY created_at DESC LIMIT 1""",
+            (run["run_id"], command_id, command_id),
+        ).fetchone()
+        or conn.execute(
+            """SELECT NULL AS command_id,action_digest AS input,policy_decision_id AS decided
+            FROM inv.approval_requests WHERE run_id=%s ORDER BY bound_run_version DESC LIMIT 1""",
+            (run["run_id"],),
+        ).fetchone()
+        or conn.execute(
+            """SELECT NULL AS command_id,p.request_hash AS input,'shard-completion:v1' AS decided
+            FROM inv.shard_parents s JOIN inv.shard_plans p USING(tenant_id,project_id,plan_id)
+            WHERE s.run_id=%s""",
+            (run["run_id"],),
+        ).fetchone()
+        or {
+            "command_id": None,
+            "decided": NO_APPROVED_INPUT,
+            "input": record_digest(
+                {
+                    "purpose": "inv.containment.no-approved-input.v1",
+                    "runId": run["run_id"],
+                    "state": run["state"],
+                    "version": run["version"],
+                }
+            ),
+        }
+    )
+    command = source["command_id"] if action in BEFORE_EXECUTION else None
+    return Failure(
+        DECISIONS[action],
+        action,
+        actor_id,
+        source["decided"],
+        source["input"],
+        record_digest({"runId": run["run_id"], "action": action}),
+        command_id=str(command) if command else None,
+    )
+
+
+def evidence_trace(conn, run_id):
+    """The trace stored with the Run, or the explicit statement that it has none."""
+    row = conn.execute("SELECT trace_id FROM inv.runs WHERE run_id=%s", (run_id,)).fetchone()
+    return (row and row["trace_id"]) or NO_TRACE
+
+
+def require_known_trace(conn, run_id, envelope):
+    if envelope["traceId"] == NO_TRACE and evidence_trace(conn, run_id) != NO_TRACE:
+        raise DomainError("VERIFY-0002", "Evidence hides the recorded trace of its Run", 422)
 
 
 def command_failure(conn, command_id, reason, *, actor_id, action, result="failed"):
@@ -90,7 +187,11 @@ def approval_refusal(row, actor_id):
 
 
 def record_failure(conn, tenant_id, run_id, failure):
-    """Insert the one failure envelope of this Run in the caller's transaction."""
+    """Insert the one failure or decision envelope of this Run in the caller's transaction."""
+    if failure.action.startswith(("before-execution.", "containment.")) and (
+        DECISIONS.get(failure.action) != failure.result
+    ):
+        raise DomainError("VERIFY-0002", "Unlisted decision cannot become Evidence", 422)
     evidence_id = failure_id(run_id)
     observed = (
         failure.observed_at or conn.execute("SELECT clock_timestamp() AS now").fetchone()["now"]
@@ -99,9 +200,7 @@ def record_failure(conn, tenant_id, run_id, failure):
         "evidenceId": evidence_id,
         "tenantId": str(tenant_id),
         "runId": run_id,
-        "traceId": hashlib.sha256(
-            ("inv.trace:" + (failure.command_id or run_id)).encode()
-        ).hexdigest()[:32],
+        "traceId": evidence_trace(conn, run_id),
         "timestamp": observed.isoformat(),
         "actorId": failure.actor_id,
         "action": failure.action,
@@ -114,15 +213,22 @@ def record_failure(conn, tenant_id, run_id, failure):
     if envelope["result"] not in {"failed", "denied"}:
         raise DomainError("VERIFY-0002", "A failed Run cannot record success", 422)
     conn.execute(
-        """INSERT INTO inv.evidence(tenant_id,run_id,evidence_id,envelope,command_id)
-        VALUES(%s,%s,%s,%s,%s)""",
-        (tenant_id, run_id, evidence_id, Jsonb(envelope), failure.command_id),
+        """INSERT INTO inv.evidence(tenant_id,run_id,evidence_id,envelope,command_id,decision)
+        VALUES(%s,%s,%s,%s,%s,%s)""",
+        (
+            tenant_id,
+            run_id,
+            evidence_id,
+            Jsonb(envelope),
+            failure.command_id,
+            failure.action if failure.action in DECISIONS else None,
+        ),
     )
     return evidence_id
 
 
 def recorded_failure(conn, run_id):
-    """The stored failure envelope, or None: earlier failures have no Evidence."""
+    """The stored failure or decision envelope, or None: earlier Runs and user cancels have none."""
     row = conn.execute(
         "SELECT envelope FROM inv.evidence WHERE run_id=%s AND evidence_id=%s",
         (run_id, failure_id(run_id)),
@@ -131,8 +237,8 @@ def recorded_failure(conn, run_id):
 
 
 def with_failure_evidence(conn, run, error):
-    """Name the recorded reason on an error caused by a Run that already failed."""
-    if run["state"] == "failed":
+    """Name the recorded reason on an error caused by a Run that already ended without success."""
+    if run["state"] in {"failed", "cancelled"}:
         envelope = recorded_failure(conn, run["run_id"])
         error.evidence_id = envelope["evidenceId"] if envelope else None
     return error

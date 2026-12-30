@@ -9,7 +9,7 @@ from .db import Database
 from .errors import DomainError
 from .ids import new_id
 from .leases import lock_run, lock_resources, assert_fences
-from .outcomes import record_failure, with_failure_evidence
+from .outcomes import CLOSING, record_failure, require_known_trace, with_failure_evidence
 from .state import check_transition
 from .storage import verify_content
 
@@ -72,10 +72,15 @@ class RunStore:
             raise with_failure_evidence(conn, row, error)
         if row["state"] == target:
             return public(row)
-        if (target == "failed") != (failure is not None):
-            raise DomainError("VERIFY-0002", "A failed Run requires its failure Evidence")
+        if (
+            failure is None
+            if target == "failed"
+            else failure is not None
+            and not (target == "cancelled" and failure.action in CLOSING)
+        ) or (target == "failed" and failure.action in CLOSING):
+            raise DomainError("VERIFY-0002", "This Run cannot end with this Evidence")
         if failure is not None:
-            # Same transaction: a Run never ends as failed without this row.
+            # Same transaction: the Run and the reason it ended commit together.
             record_failure(conn, tenant_id, row["run_id"], failure)
         if target in {"scheduled", "running", "verifying", "succeeded"}:
             from .containment import require_execution
@@ -190,6 +195,7 @@ class RunStore:
                     "GRAPH-0003", "Completion requires the current verifying version"
                 )
             assert_fences(conn, run_id, proofs)
+            require_known_trace(conn, run_id, evidence)
             conn.execute(
                 "INSERT INTO inv.evidence(tenant_id,run_id,evidence_id,envelope) VALUES (%s,%s,%s,%s)",
                 (tenant_id, run_id, evidence["evidenceId"], Jsonb(evidence)),
