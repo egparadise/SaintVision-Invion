@@ -483,6 +483,14 @@ def _collector_function():
     return collect
 
 
+def _window_combiner_function():
+    try:
+        from tools.collect_release_slo_denominators import combine_window_results
+    except (ModuleNotFoundError, ImportError):
+        return None
+    return combine_window_results
+
+
 def _collect_window(adapter: LoadAdapter, collector, manifest: dict[str, Any], topology: Topology,
                     kind: str) -> dict[str, Any]:
     exported = _object(adapter.export_collector_input(kind), "collector input")
@@ -499,13 +507,13 @@ def _collect_window(adapter: LoadAdapter, collector, manifest: dict[str, Any], t
             raise ExecutionUnavailable("collector input devices differ")
     if registration.get("window") != manifest["windows"][kind] or observations.get("window") != manifest["windows"][kind]:
         raise ExecutionUnavailable("collector input window differs")
-    if registration.get("judgedMetrics") != JUDGED_METRICS[kind]:
+    if registration.get("judgedMetrics") != JUDGED_METRICS[kind] or observations.get("judgedMetrics") != JUDGED_METRICS[kind]:
         raise ExecutionUnavailable("collector judged metrics differ")
     return _object(collector(registration, observations), "collector result")
 
 
 def execute(value: dict[str, Any], *, adapter: LoadAdapter | None = None, collector=None,
-            approval_path: Path | None = None, approval_public_key: Path | None = None,
+            window_combiner=None, approval_path: Path | None = None, approval_public_key: Path | None = None,
             journal_path: Path | None = None, now: datetime | None = None) -> dict[str, Any]:
     manifest, topology = validate_manifest(value)
     budget = _request_budget(manifest)
@@ -520,7 +528,8 @@ def execute(value: dict[str, Any], *, adapter: LoadAdapter | None = None, collec
     if adapter is None:
         return _unmeasured(topology, "ADAPTER_UNAVAILABLE")
     collector = collector or _collector_function()
-    if collector is None:
+    window_combiner = window_combiner or _window_combiner_function()
+    if collector is None or window_combiner is None:
         return _unmeasured(topology, "COLLECTOR_UNAVAILABLE")
     if journal_path is None:
         return _unmeasured(topology, "JOURNAL_UNAVAILABLE")
@@ -655,9 +664,12 @@ def execute(value: dict[str, Any], *, adapter: LoadAdapter | None = None, collec
             cleanup = _cleanup(adapter, journal)
             _health(manifest, adapter.health())
         collector_results["cancellation"] = _collect_window(adapter, collector, manifest, topology, "cancellation")
+        combined = _object(window_combiner([
+            collector_results["evidence"], collector_results["cancellation"],
+        ]), "combined collector result")
         response = {
             "schemaVersion": RESULT_SCHEMA,
-            "status": collector_results["cancellation"].get("status", "UNMEASURED"),
+            "status": combined.get("status", "UNMEASURED"),
             "reason": "MEASURED" if budget["fullAcceptanceBudget"] else "REQUEST_BUDGET_BELOW_TARGET",
             "measurementScope": "FIVE_NODE_LOAD_TEST" if budget["fullAcceptanceBudget"] else "SYNTHETIC_SMOKE",
             "topology": topology_json(topology), "approval": {
@@ -666,6 +678,7 @@ def execute(value: dict[str, Any], *, adapter: LoadAdapter | None = None, collec
             },
             "execution": {"placementWaves": len(placement_reports), **statistics},
             "placement": placement_reports, "collectorResults": collector_results,
+            "collectorResult": combined,
         }
         if not budget["fullAcceptanceBudget"]:
             response["status"] = "UNMEASURED"

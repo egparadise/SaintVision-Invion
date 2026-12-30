@@ -124,8 +124,8 @@ def test_one_synthetic_run_reaches_gateway_cancel_evidence_trace_and_collector_i
         assert cancelled["state"] == "cancelled" and cancelled["resourceReleasePending"] is True
 
         with a.e.db.transaction(a.e.tenant) as conn:
-            claim = conn.execute("SELECT * FROM inv.tool_claims WHERE command_id=%s",
-                                 (a.command["commandId"],)).fetchone()
+            claim_row = conn.execute("SELECT * FROM inv.tool_claims WHERE command_id=%s",
+                                     (a.command["commandId"],)).fetchone()
         allocations = []
         for lease in a.leases:
             with a.e.db.transaction(a.e.tenant) as conn:
@@ -135,7 +135,7 @@ def test_one_synthetic_run_reaches_gateway_cancel_evidence_trace_and_collector_i
         receipt = {
             "receiptId": str(uuid4()), "claimId": a.command["claimId"], "commandId": a.command["commandId"],
             "tenantId": a.e.tenant, "projectId": a.e.project, "runId": a.run["runId"], "nodeId": a.e.node,
-            "recoveryEpoch": a.e.epoch, "planDigest": claim["plan_digest"], "containerId": "c" * 64,
+            "recoveryEpoch": a.e.epoch, "planDigest": claim_row["plan_digest"], "containerId": "c" * 64,
             "stopped": True, "processStarted": True, "exitCode": -1, "reason": "cancelled",
             "finishedAt": iso(datetime.now(timezone.utc)), "allocations": allocations,
         }

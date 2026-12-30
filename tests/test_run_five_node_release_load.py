@@ -145,6 +145,7 @@ class FakeAdapter:
                         "judgedMetrics": runner.JUDGED_METRICS[window_kind]}
         observations = {"schemaVersion": runner.OBSERVATIONS_SCHEMA, "dataClass": "synthetic", **scope,
                         "window": self.manifest["windows"][window_kind],
+                        "judgedMetrics": runner.JUDGED_METRICS[window_kind],
                         "ledgers": {name: {"records": []} for name in runner.REQUIRED_LEDGERS}}
         return {"registration": registration, "observations": observations}
 
@@ -158,8 +159,17 @@ def fake_collector(registration, observations):
     assert observations["schemaVersion"] == runner.OBSERVATIONS_SCHEMA
     assert registration["deviceIds"] == observations["deviceIds"]
     assert registration["window"] == observations["window"]
+    assert registration["judgedMetrics"] == observations["judgedMetrics"]
     assert set(observations["ledgers"]) == set(runner.REQUIRED_LEDGERS)
     return {"status": "MEETS_TARGET", "dataClass": "synthetic", "metrics": {}}
+
+
+def fake_window_combiner(results):
+    statuses = [result["status"] for result in results]
+    status = "UNMEASURED" if "UNMEASURED" in statuses else (
+        "BELOW_TARGET" if "BELOW_TARGET" in statuses else "MEETS_TARGET"
+    )
+    return {"status": status, "releaseAcceptanceStatus": status, "dataClass": "synthetic"}
 
 
 def approval_files(value: dict, tmp_path: Path, *, tamper: bool = False) -> tuple[Path, Path]:
@@ -186,8 +196,9 @@ def approval_files(value: dict, tmp_path: Path, *, tamper: bool = False) -> tupl
 def execute_signed(value: dict, adapter: FakeAdapter, tmp_path: Path, *, collector=fake_collector,
                    tamper: bool = False) -> dict:
     approval, public_key = approval_files(value, tmp_path, tamper=tamper)
-    return runner.execute(value, adapter=adapter, collector=collector, approval_path=approval,
-                          approval_public_key=public_key, journal_path=tmp_path / "resources.json", now=NOW)
+    return runner.execute(value, adapter=adapter, collector=collector, window_combiner=fake_window_combiner,
+                          approval_path=approval, approval_public_key=public_key,
+                          journal_path=tmp_path / "resources.json", now=NOW)
 
 
 def test_current_pc_layout_has_only_three_workers_and_self_observer() -> None:
@@ -454,7 +465,8 @@ def test_active_journal_recovers_before_new_work(tmp_path: Path) -> None:
     journal.write_text(json.dumps({"status": "ACTIVE", "cleanupVerified": False, "runIds": ["stale-run"]}),
                        encoding="utf-8")
     approval, public_key = approval_files(value, tmp_path)
-    result = runner.execute(value, adapter=adapter, collector=fake_collector, approval_path=approval,
+    result = runner.execute(value, adapter=adapter, collector=fake_collector,
+                            window_combiner=fake_window_combiner, approval_path=approval,
                             approval_public_key=public_key, journal_path=journal, now=NOW)
     assert result["status"] == "UNMEASURED" and result["reason"] == "REQUEST_BUDGET_BELOW_TARGET"
     assert adapter.cleanup_count >= 2 and adapter.placement_count == 1
