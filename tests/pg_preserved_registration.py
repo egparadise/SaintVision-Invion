@@ -66,6 +66,24 @@ def test_one_preserved_registration_across_fleet_generations(database, grant):
                 conn.execute("INSERT INTO inv.node_channels VALUES(%s,%s,%s,1,%s,%s,now(),false,true)",
                              (tenant,node,epoch,"https://127.0.0.1:8443","3"*64))
                 install(conn)
+        # A writer in this transaction changes the row between admission and confirmation.
+        with pytest.raises(ValueError, match="registration changed before confirmation"):
+            with conn.transaction():
+                conn.execute("""
+                    CREATE FUNCTION pg_temp.change_before_confirmation() RETURNS trigger
+                    LANGUAGE plpgsql AS $$
+                    BEGIN
+                        UPDATE inv.nodes SET clock_skew_seconds=1
+                         WHERE tenant_id=NEW.tenant AND node_id=NEW.node_id;
+                        RETURN NEW;
+                    END $$;
+                    CREATE TRIGGER synthetic_confirmation_race
+                    BEFORE INSERT ON sv_transition.preserved_registrations
+                    FOR EACH ROW EXECUTE FUNCTION pg_temp.change_before_confirmation();
+                """)
+                install(conn)
+        assert preservation.measure(conn,tenant,epoch,node) == doc["rowDigest"]
+        assert conn.execute("SELECT count(*) FROM sv_transition.preserved_registrations").fetchone() == (0,)
         install(conn)
     with psycopg.connect(database) as conn:
         for device in [None,"nod_"+"D"*26,"nod_"+"E"*26]:

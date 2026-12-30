@@ -77,7 +77,7 @@ CREATE TABLE sv_transition.successor_batches (
 
 -- Permanent preservation applies to the one named identity, even after transition closure.
 CREATE TABLE sv_transition.preserved_registrations (
-    authorization uuid PRIMARY KEY,
+    authorization_id uuid PRIMARY KEY,
     tenant uuid NOT NULL,
     epoch uuid NOT NULL,
     node_id text NOT NULL,

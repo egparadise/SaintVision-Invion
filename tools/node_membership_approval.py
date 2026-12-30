@@ -81,6 +81,10 @@ def claim(conn, doc, raw, *, resume):
 def advance(conn, doc, prior, next_phase):
     require((prior,next_phase) in (("claimed","enrolled"),("enrolled","handed-over")),
             "invalid membership transition")
+    from node_preserved_registration import check_inventory
+
+    preserved = check_inventory(conn, doc["tenant"], doc["epoch"])
+    require(set(preserved).isdisjoint(doc["after"]), "preserved identity cannot enter the fleet")
     count=conn.execute("UPDATE sv_transition.membership_additions SET phase=%s "
                        "WHERE grant_id=%s AND phase=%s",(next_phase,doc["id"],prior)).rowcount
     require(count==1,"membership phase differs")

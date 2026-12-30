@@ -100,7 +100,7 @@ def preserve(conn, raw, signatures, trust, tenant, epoch, identity_evidence):
     args = tenant,epoch,doc["node"]
     require(measure(conn,*args) == doc["rowDigest"], "signed registration row differs")
     conn.execute("INSERT INTO sv_transition.preserved_registrations "
-                 "(authorization,tenant,epoch,node_id,row_digest,grant_digest,approval,signatures) "
+                 "(authorization_id,tenant,epoch,node_id,row_digest,grant_digest,approval,signatures) "
                  "VALUES(%s,%s,%s,%s,%s,%s,%s,%s::jsonb)",
                  (doc["authorization"],*args,doc["rowDigest"],digest(raw),raw,
                   json.dumps({person:sig.hex() for person,sig in signatures.items()})))
