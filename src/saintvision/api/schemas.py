@@ -162,7 +162,7 @@ ContributionStatusName = Literal["pending", "active", "revoked"]
 
 
 class ContributionResponse(Strict):
-    availability_reason: str | None = Field(default=None, alias="availabilityReason")
+    availability_reason: str | None = Field(default=None, alias="availabilityReason", exclude_if=lambda value: value is None)
     contribution_id: str = Field(alias="contributionId")
     node_id: str = Field(alias="nodeId")
     declared_path: str = Field(alias="declaredPath")
@@ -700,7 +700,7 @@ class PoolCapacityNodeResponse(Strict):
 
 
 class PoolCapacityResponse(Strict):
-    excluded_nodes: dict[str, str] = Field(default_factory=dict, alias="excludedNodes")
+    excluded_nodes: dict[str, str] = Field(default_factory=dict, alias="excludedNodes", exclude_if=lambda value: not value)
     pool_id: str = Field(alias="poolId")
     name: str
     member_count: int = Field(ge=0, alias="memberCount")

@@ -223,6 +223,8 @@ def test_zero_requirement_preview_has_finite_stable_headroom(monkeypatch):
             return ["nod_contract_worker"]
 
     class Session:
+        info = {}
+
         def scalars(self, _query):
             return Rows()
 
