@@ -40,7 +40,7 @@ def host_addresses():
 
 def test_deliberately_failing_delivery_attaches_masked_diagnostics(remote):  # noqa: F811
     a = remote
-    a.workload.update(command=["/probe", "sleep"], timeoutSeconds=40)
+    a.workload.update(command=["/probe", "sleep"], timeoutSeconds=10)
     prepare(a)
     pool = ThreadPoolExecutor(1)
     client = NodeTLSClient(**a.client_files, timeout=40)
