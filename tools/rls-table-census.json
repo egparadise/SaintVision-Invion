@@ -3,15 +3,15 @@
   "note": "The tenant/inv tables the pinned collector observed in the live catalogue of a migrated database, recorded so the AC-11 evaluator can bind a report to a reviewed population instead of to the population the report itself chose (#322 r2 F-R7). A migration that adds or removes a table in these schemas makes this file stale: regenerate it with tools/collect_rls_evidence.py --disposable and tools/write_rls_table_census.py, and repin RLS_CENSUS_BLOB in tools/aggregate_ac11_evidence.py in the same reviewed change. tests/test_rls_table_census_ratchet.py fails when a migration creates a table this file does not list, so the next one is caught in its own PR (card 234).",
   "measuredFrom": {
     "runId": "local",
-    "sourceHeadSha": "01e3fe7dc1d1a6ebe284ad7244256956e6459af1",
+    "sourceHeadSha": "7851bc308147587061962028d435ec8e55a30f8d",
     "migrationHead": "0088_account_only"
   },
   "schemas": [
     "inv",
     "public"
   ],
-  "count": 169,
-  "sha256": "eb1aeee60069f3a190207e8ffe78d4cda65cdef3775b1c9c504a4f8f44eccd93",
+  "count": 172,
+  "sha256": "b97d16a9dd17522e61be95e1a5a62c4098a20b7bace0f56a2b382e57b323fca2",
   "tables": [
     "inv.account_provisioning_events",
     "inv.approval_audit",
@@ -101,6 +101,9 @@
     "inv.terminal_frame_intents",
     "inv.terminal_tickets",
     "inv.tool_claims",
+    "inv.user_upload_limits",
+    "inv.user_upload_parts",
+    "inv.user_uploads",
     "inv.workspace_checkouts",
     "inv.workspace_edits",
     "inv.workspace_restores",

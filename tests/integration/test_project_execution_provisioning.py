@@ -96,6 +96,35 @@ def test_storage_never_shrinks_below_what_is_used(op, storage):  # noqa: F811
     assert a.do(quota=700)["applied"] is True and state(a)[1] == [(700,)]
 
 
+def test_quota_rechecks_uploads_after_confirmation_and_holds_uncollected_parts(op, tmp_path):
+    from test_user_uploads import configure, begin as start_file, put
+    from test_storage_part_intents import Bucket
+    from inv.s3_object_store import S3Objects
+    from inv.snapshots import SnapshotStore
+    from hashlib import sha256
+
+    e = op.e
+    provider = S3Objects("test", "fixture", Bucket())
+    api = configure(e, tmp_path, provider, 100)
+    SnapshotStore(e.db, provider).begin(e.tenant, e.project, str(uuid4()), sha256(b"ab").hexdigest(), 2)
+    target = op.target(quota=4)
+    prior = op.check(target)
+    assert prior["observed"]["usedBytes"] == 2 and prior["confirm"]
+    url = api.root + "/uploads/" + start_file(api).json()["uploadId"]
+    assert refused(op.apply, target, prior["confirm"]) == ["QUOTA_BELOW_USE"]
+    assert state(op)[1:] == ([(100,)], 0)
+    assert put(api, url).status_code == 200
+    assert api.client.delete(url).status_code == 200
+    assert op.check(target)["observed"]["usedBytes"] == 5
+    uid = start_file(api, key="next").json()["uploadId"]
+    assert put(api, api.root + "/uploads/" + uid).status_code == 200
+    api.service.transition(api.user, e.project, uid)
+    assert op.check(target)["observed"]["usedBytes"] == 8
+    api.service.verify(api.user, e.project, uid)
+    assert op.check(target)["observed"]["usedBytes"] == 8
+    assert op.do(quota=8)["applied"] is True
+
+
 def test_a_node_is_released_and_assigned_again(op):
     a = op
     a.do(assign=a.e.node)
@@ -225,3 +254,26 @@ def test_an_account_that_cannot_write_the_audit_record_is_refused_before_any_cha
         assert state(a) == ([], [], 0)
     finally:
         own(a, f"DROP OWNED BY {role}; DROP ROLE {role}")
+
+
+def test_combined_change_locks_storage_before_node(op, monkeypatch):
+    op.do(quota=100)
+    target = op.target(assign=op.e.node, quota=200)
+    code = op.check(target)["confirm"]
+    original = tool._node
+    observed = []
+
+    def verify_order(one, conn, t, lock):
+        assert lock
+        with psycopg.connect(op.e.owner, autocommit=True) as observer:
+            with pytest.raises(psycopg.errors.LockNotAvailable):
+                observer.execute("SELECT 1 FROM inv.storage_budgets WHERE project_id=%s FOR UPDATE NOWAIT",
+                                 (op.e.project,))
+            assert observer.execute("SELECT 1 FROM inv.nodes WHERE node_id=%s FOR UPDATE NOWAIT",
+                                    (op.e.node,)).fetchone()
+        observed.append(True)
+        return original(one, conn, t, lock)
+
+    monkeypatch.setattr(tool, "_node", verify_order)
+    assert op.apply(target, code)["applied"]
+    assert observed == [True]

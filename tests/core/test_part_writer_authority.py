@@ -52,3 +52,26 @@ def test_inventory(case, monkeypatch):
     else:
         with pytest.raises(ValueError):
             audit.audit()
+
+
+def test_refresh_preserves_previous_until_atomic_install_and_revokes_on_error(tmp_path, monkeypatch):
+    path = tmp_path / "proof"
+    path.write_bytes(b"old")
+
+    def check():
+        assert path.read_bytes() == b"old"
+        return {"generation": 2}
+
+    monkeypatch.setattr(audit, "audit", check)
+    monkeypatch.setattr(audit.os, "fchmod", lambda *_: None, raising=False)
+    audit.refresh(path)
+    assert json.loads(path.read_bytes()) == {"generation": 2}
+
+    def failed():
+        assert path.exists()
+        raise ValueError("audit failed")
+
+    monkeypatch.setattr(audit, "audit", failed)
+    with pytest.raises(ValueError):
+        audit.refresh(path)
+    assert not list(tmp_path.iterdir())

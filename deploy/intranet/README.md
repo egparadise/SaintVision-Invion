@@ -1,5 +1,7 @@
 # deploy/intranet
 
+파일 업로드를 켜기 전에 [쓰기 권한 증거 갱신과 정리 작업](../intranet/user-file-uploads.md)을 설치한다.
+
 사내망 identity provider와 control plane의 OIDC 신뢰 bundle을 세우는 스크립트다.
 절차·근거·검증 결과는 `docs/vault/40_Operations/사내망_IdP_호스트명_인벤토리_런북_2026-09-30.md`에 있다.
 

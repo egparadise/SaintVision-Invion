@@ -13,7 +13,7 @@ from .s3_client import S3Client
 _SEGMENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 _PROVIDER_ID = re.compile(r"[a-z0-9][a-z0-9.-]{0,63}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
-_NAMESPACES = frozenset({"objects", "run-outputs", "workspace-outputs", "checkpoints", "part-attempts"})
+_NAMESPACES = frozenset({"objects", "run-outputs", "workspace-outputs", "checkpoints", "part-attempts", "user-parts"})
 _RESERVED_PROVIDER_IDS = frozenset({"local-bounded-v1"})
 
 

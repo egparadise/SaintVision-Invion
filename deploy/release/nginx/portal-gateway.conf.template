@@ -60,6 +60,26 @@ server {
         try_files $uri =404;
     }
 
+    location ~ "^/v1/projects/prj_[0-9A-HJKMNP-TV-Z]{26}/storage/uploads/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/parts/[0-9]{1,4}$" {
+        limit_except PUT { deny all; }
+        client_max_body_size 16m;
+        proxy_request_buffering off;
+        proxy_pass @UPSTREAM_SCHEME@://@UPSTREAM_HOST@:@UPSTREAM_PORT@;
+        proxy_ssl_verify on;
+        proxy_ssl_trusted_certificate @UPSTREAM_CA@;
+        proxy_ssl_name @UPSTREAM_TLS_NAME@;
+        proxy_ssl_server_name on;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Cookie "";
+        proxy_set_header Authorization $http_authorization;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header Connection "";
+        proxy_set_header traceparent $gateway_traceparent;
+        proxy_read_timeout 75s;
+    }
+
     location /v1/ {
         proxy_pass @UPSTREAM_SCHEME@://@UPSTREAM_HOST@:@UPSTREAM_PORT@;
         proxy_ssl_verify on;

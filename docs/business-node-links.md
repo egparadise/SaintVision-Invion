@@ -1,7 +1,7 @@
 # Authenticated business inventory
 
-Apply 0087 after the 0085 revision at integration. Claude A replaces the temporary
-0082 parent. There is no 0086. Refresh the combined policy, census and pins on
+0087 follows 0084 until 0085 lands, and then 0085. There is no 0086. When the parent
+changes, refresh the combined policy, census and pins on
 that exact graph and rerun both the node transition and five-device suites.
 
 The inventory key is the pair of tenant and device identifiers. Names and
