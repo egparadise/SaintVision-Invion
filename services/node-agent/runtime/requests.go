@@ -85,7 +85,7 @@ func (r *Runner) LongRequest(ctx context.Context, kind string, raw []byte, autho
 	case "NodeTerminalInputV2":
 		var q contracts.NodeTerminalInputV2
 		json.Unmarshal(raw, &q)
-		p, d, err := r.verifyLong(q.Permit)
+		p, d, err := r.checkLong(q.Permit, true)
 		if err != nil || p.Launch.Terminal == nil {
 			return nil, 403
 		}

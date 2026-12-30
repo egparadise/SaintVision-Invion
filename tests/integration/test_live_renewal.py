@@ -133,7 +133,7 @@ def test_real_adoption(live, signal):
     before = identity(a)
     assert before[2] == 0
     if signal == "SIGKILL":
-        verify_candidate(a)
+        proof = verify_candidate(a)
     if offline:
         command("sudo", "systemctl", "stop", a.unit)
         wait_until(lambda: not container(a)["State"]["Running"], 60)
@@ -149,6 +149,9 @@ def test_real_adoption(live, signal):
     wait_until(a.ready)
     assert identity(a) == before
     wait_until(confirmed)
+    if signal == "SIGKILL":
+        after = json.loads(command(*a.args, "--adoption-check", "--limits", a.path/"limits.json"))
+        assert proof == after
     assert identity(a) == before
     wait_until(lambda: poll(a) == "stopped", 35)
     assert 22 <= monotonic() - began < 40
@@ -280,7 +283,8 @@ def verify_candidate(a):
         return data
 
     initial = snapshot()
-    assert preview(a.args, limits, True)["Items"][0]["Decision"] == "adopt"
+    proof = preview(a.args, limits, True)
+    assert proof["Items"][0]["Decision"] == "adopt"
     different = list(a.args)
     different[different.index("--image")+1] = "sha256:" + "1"*64
     assert preview(different, limits, False)["Items"][0]["Reason"] == "image_not_allowed"
@@ -297,6 +301,8 @@ def verify_candidate(a):
         command("sudo", "chown", "root:root", path)
         preview(different if mode == "only" else a.args, path, mode in ("retiring", "only"))
     assert initial == snapshot()
+    return proof
+
 
 def test_operator_resolution(engine_barrier, live):
     """Only the nested disposable daemon is restarted. The runner engine and PG stay up."""

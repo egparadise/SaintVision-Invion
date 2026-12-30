@@ -7,6 +7,7 @@ import stat
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 
 # The independently verified bundle authorizes a software update. Its image
@@ -180,7 +181,16 @@ def adoption(container, directory, initial=False, after=False):
             cmd.append("--initial-journal")
     for k,v in expected.items():
         cmd.extend((k,v))
-    check = subprocess.run(cmd,capture_output=True,timeout=30)
+    # The candidate runs as root with all capabilities dropped. Bind only a
+    # disposable, readable copy of the public key, never the credential tree.
+    with tempfile.TemporaryDirectory() as scratch:
+        if not after:
+            copy = Path(scratch)/"signer.pub"
+            copy.write_bytes(signer.read_bytes())
+            copy.chmod(0o444)
+            cmd[cmd.index(f"type=bind,source={signer},target=/candidate.pub,readonly")] = (
+                f"type=bind,source={copy},target=/candidate.pub,readonly")
+        check = subprocess.run(cmd,capture_output=True,timeout=30)
     if check.stdout:
         print(check.stdout.decode(),file=sys.stderr)
     check.check_returncode()

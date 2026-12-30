@@ -189,7 +189,9 @@ func (e *execution) view() contracts.NodeExecutionStatusV2 {
 }
 
 func (r *Runner) admit(ctx context.Context, request contracts.NodeStartRequestV2, cancel bool, authorized func() bool) (any, int) {
-	start, p, err := r.verifyLong(request.Permit)
+	// Existing signed attempts can still be cancelled after image retirement
+	// or a reduced limit. Only an exact historical digest is accepted below.
+	start, p, err := r.checkLong(request.Permit, true)
 	if err != nil {
 		return nil, 403
 	}
@@ -211,6 +213,9 @@ func (r *Runner) admit(ctx context.Context, request contracts.NodeStartRequestV2
 		return e.view(), 0
 	}
 	defer l.mu.Unlock()
+	if _, _, err = r.verifyLong(request.Permit); err != nil {
+		return nil, 403
+	}
 	if old, _, err := r.journal.Get(string(id)); err != nil || old != nil {
 		return nil, 409
 	}
