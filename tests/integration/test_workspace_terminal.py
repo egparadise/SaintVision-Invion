@@ -138,7 +138,7 @@ def terminal(first):
                     with a.e.db.transaction(a.e.tenant) as conn:
                         if conn.execute(
                             "SELECT 1 FROM inv.execution_sessions WHERE command_id=%s AND acked_sequence>0 "
-                            "AND node_state='running' AND ended_reason IS NULL", (a.command["commandId"],)
+                            "AND node_state IN ('accepted','running') AND ended_reason IS NULL", (a.command["commandId"],)
                         ).fetchone():
                             break
                 if future.done():
@@ -157,7 +157,7 @@ def terminal(first):
                     headers=a.headers(key="terminal-cleanup"),
                 )
                 assert response.status_code == 200, response.text
-            DeliveryWorker(a.e.db, a.delivery).once(a.e.tenant, control_only=True)
+            # The renewable delivery loop owns cancellation and the final receipt.
             future.result(timeout=40)
     # Physical deletion and reservation release must follow the signed stop receipt.
     worker = DeliveryWorker(a.e.db, a.delivery, output_provider=a.storage.provider)
