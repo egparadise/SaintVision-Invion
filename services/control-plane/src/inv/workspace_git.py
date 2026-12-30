@@ -81,13 +81,29 @@ class WorkspaceGit:
             )
         return row
 
+    @staticmethod
+    def _require_dispatch(conn, row):
+        # The outbox trigger preserves payload and DB creation time across delivery.
+        events = conn.execute(
+            """SELECT created_at,payload FROM inv.outbox
+               WHERE tenant_id=%s AND run_id=%s AND event_type='inv.git.dispatched'
+               AND payload->>'operationId'=%s LIMIT 2""",
+            (row["tenant_id"], row["run_id"], str(row["operation_id"])),
+        ).fetchall()
+        if (
+            len(events) != 1
+            or events[0]["payload"].get("contentDigest") != row["content_digest"]
+            or not row["created_at"] <= events[0]["created_at"] < row["expires_at"]
+        ):
+            raise DomainError("AUTH-0071", "Unique in-window Git dispatch required", 403)
+
     def _fresh(self, conn, row, *, phase="pending"):
         gate = conn.execute("SELECT * FROM inv.tenant_controls").fetchone()
         now = conn.execute("SELECT clock_timestamp() AS now").fetchone()["now"]
         require_execution(conn)
         if (
             row["phase"] != phase
-            or row["expires_at"] <= now
+            or (phase != "completed" and row["expires_at"] <= now)
             or str(row["recovery_epoch"]) != self.db.recovery_epoch
             or gate["version"] != row["gate_version"]
         ):
@@ -360,6 +376,7 @@ class WorkspaceGit:
             requester = self._actor(conn, Principal(str(tenant), row["requester_id"]), project)
             self._approved(conn, principal, project, row)
             repo = self._fresh(conn, row, phase="completed")
+            self._require_dispatch(conn, row)
             if (
                 payload["mode"] != "push"
                 or str(row["tenant_id"]) != str(tenant)
@@ -444,6 +461,7 @@ class WorkspaceGit:
                 "inv.git.dispatched",
                 {"operationId": operation_id, "contentDigest": row["content_digest"]},
             )
+            self._require_dispatch(conn, row)
         # Exactly one caller reaches here. No retries even on a known rejection.
         try:
             candidate = repo.publish(operation_id, payload["commit"], payload["changes"])
