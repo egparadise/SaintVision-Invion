@@ -46,7 +46,7 @@ jobs:
           python-version: '3.12'
       - name: Report separate long CPU acceptance status
         if: ${{ !inputs.long_cpu_acceptance }}
-        run: echo '22-second CPU continuity ? INCOMPLETE, pending long-job support. Run the separate long_cpu_acceptance dispatch to evaluate it.' >> "$GITHUB_STEP_SUMMARY"
+        run: echo '22-second CPU continuity ? INCOMPLETE, active jobs can be cancelled on restart. Idle restart and cancellation checks are separate. Run the separate long_cpu_acceptance dispatch to evaluate it.' >> "$GITHUB_STEP_SUMMARY"
       - run: python -m pip install -e . ./services/control-plane pytest
       - run: |
           python -m pytest -q tests/test_node_five_fleet_harness.py --junitxml="$RUNNER_TEMP/contract.xml"
@@ -61,7 +61,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: ${{ fromJSON(inputs.long_cpu_acceptance && '["cpu-continuity"]' || '["rollout","cpu-short-restart"]') }}
+        scenario: ${{ fromJSON(inputs.long_cpu_acceptance && '["cpu-continuity"]' || '["rollout","cpu-idle-restart","cpu-short-restart"]') }}
     if: contains(fromJSON('["refs/heads/agent/codex/node-trust-r3-clean","refs/heads/integration/all-agents-unified","refs/heads/main"]'), github.ref) && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.run_fleet))
     runs-on: ubuntu-latest
     steps:

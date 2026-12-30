@@ -1148,6 +1148,16 @@ class Harness:
         raw = proof.read_bytes()
         require(raw.startswith(pending["prefix"]), "CPU proof history was removed")
         events = [json.loads(line) for line in raw.decode("utf-8").splitlines()]
+        if self.args.scenario == "cpu-short-restart":
+            require(outcome == "interrupted" and len(events) == 2
+                    and events[0] == {"jobId":job_id,"attempt":1,"event":"started"}
+                    and events[1] == {"jobId":job_id,"attempt":1,"event":"interrupted",
+                                      "reason":"cancelled","exitCode":events[1].get("exitCode")}
+                    and events[1]["exitCode"] in (137,143), "expected one interrupted attempt")
+            self.cpu_result = {"jobId":job_id,"outcome":outcome,"failedRuns":1,"successfulRuns":0,
+                               "exitCode":events[1]["exitCode"],"reason":"cancelled","verifiedAfterRenewal":True}
+            self.cpu_pending = None
+            return
         validate_cpu_events(events, job_id, outcome)
         self.cpu_result = {"jobId": job_id, "outcome": outcome, "completedResults": 1,
                            "restartedNode": "node2", "preflightCompleted": True,
@@ -1172,7 +1182,8 @@ class Harness:
             self.verify_bootstrap()
             if self.bootstrap_only:
                 return self.result("BOOTSTRAP_VERIFIED")
-            continuity = self.args.scenario in ("cpu-short-restart", "cpu-continuity")
+            continuity = self.args.scenario != "rollout"
+            idle = self.args.scenario == "cpu-idle-restart"
             for stage in STAGES:
                 if not continuity and self.completed and stage.name != "reject-old-certificates":
                     receipt = self.run_external("assignment-closed", {"nextStage":stage.name})
@@ -1181,9 +1192,22 @@ class Harness:
                     self.verify_assignment_open("short-cohort")
                     self.cpu_busy_refusal()
                     self.cpu_preflight()
+                    if idle:
+                        container = self.containers["node2"]
+                        before_restart = self.docker("inspect", "--format", "{{.Id}} {{.State.StartedAt}}", container).split()
                 self.run_stage(stage)
                 if continuity and stage.name == "five-rerenew":
-                    self.cpu_verify_after_stage()
+                    if idle:
+                        after = self.docker("inspect", "--format", "{{.Id}} {{.State.StartedAt}}", container).split()
+                        require(len(after) == len(before_restart) == 2 and after[0] == before_restart[0]
+                                and after[1] != before_restart[1], "same idle node must have restarted")
+                        new = self.run_external("assignment-job", {"nodeSlot":"node2"})
+                        require(new.get("status") == "PASS" and new.get("nodeSlot") == "node2"
+                                and new.get("jobId") and new["jobId"] != self.busy_result["jobId"],
+                                "separately approved post-restart job required")
+                        self.cpu_result = {"outcome":"idle-restart","completedResults":2,"restartedNode":"node2"}
+                    else:
+                        self.cpu_verify_after_stage()
             require(self.completed == [stage.name for stage in STAGES], "not all stages executed")
             if not continuity:
                 self.verify_assignment_open("six-day-cohort")
@@ -1258,7 +1282,7 @@ class Harness:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--scenario", choices=("rollout","cpu-short-restart","cpu-continuity"), default="rollout")
+    parser.add_argument("--scenario", choices=("rollout","cpu-idle-restart","cpu-short-restart","cpu-continuity"), default="rollout")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)

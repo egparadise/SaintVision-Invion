@@ -8,7 +8,7 @@ import sys
 import time
 
 from five_fleet_cpu import append_event, client, docker, fixture_signer, verify_profile
-from five_fleet_workload import database, deliver, enqueue, observe, require_completed
+from five_fleet_workload import database, deliver, enqueue, observe, require_terminal
 from five_fleet_regular_cycle import publish_json
 from lan_execution import verify_result
 
@@ -76,7 +76,7 @@ def run_cpu(request, action, db):
     if (first["outcome"]!="stopped" or receipt["exitCode"]!=0 or checked["stdout"]!="short-restart-complete\n"
             or receipt["containerId"]!=json.loads((origin/"container.json").read_bytes())):
         raise ValueError("physical CPU result differs")
-    require_completed(request,saved["command"],receipt)
+    require_terminal(request,saved["command"],receipt, "succeeded")
     append_event(proof,dict(jobId=saved["command"],attempt=1,event="completed",
                             resultSha256=hashlib.sha256(checked["stdout"].encode()).hexdigest()))
     return dict(schemaVersion="node-five-fleet-cpu-output:1",status="PASS",jobId=saved["command"])

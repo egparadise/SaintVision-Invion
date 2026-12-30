@@ -95,11 +95,13 @@ def observe(request, slot, envelope, transport):
     return transport.exchange(channel, envelope, observation_only=True)
 
 
-def require_completed(request, command, receipt):
+def require_terminal(request, command, receipt, state):
+    if state not in ("failed", "succeeded"):
+        raise ValueError("terminal run required")
     db = database(request)
     with db.transaction(request["tenant"]) as conn:
         row = conn.execute(
             "SELECT d.phase,r.state,s.envelope FROM inv.execution_deliveries d JOIN inv.runs r USING(tenant_id,run_id) "
             "JOIN inv.node_stop_receipts s USING(tenant_id,command_id) WHERE d.command_id=%s", (command,)).fetchone()
-        if not row or (row["phase"], row["state"], row["envelope"]) != ("stopped", "succeeded", receipt):
+        if not row or (row["phase"], row["state"], row["envelope"]) != ("stopped", state, receipt):
             raise ValueError("physical receipt and terminal run differ")
