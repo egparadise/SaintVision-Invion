@@ -187,14 +187,13 @@ def engine_barrier(node_runtime):
     from threading import Thread, Event
     from types import SimpleNamespace
 
-    b = SimpleNamespace(reached=Event(), release=Event(), requests=0, creates=0, starts=0, mode="")
+    b = SimpleNamespace(reached=Event(), release=Event(), creates=0, starts=0, mode="")
 
     class Proxy(http.server.BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass
 
         def relay(self):
-            b.requests += 1
             create = "/containers/create?" in self.path
             if self.path.endswith("/start"):
                 b.starts += 1
@@ -242,8 +241,13 @@ def engine_barrier(node_runtime):
                 thread.join()
 
 
-def test_authenticated_adoption(engine_barrier, live, storage):
-    a, b = live, engine_barrier
+def test_authenticated_adoption(live, storage):
+    import select
+    import tempfile
+    from time import time_ns
+
+    a = live
+    since = time_ns()
     a.workload.update(command=["/probe", "renewal-continuity"], timeoutSeconds=90)
     prepare_queue(a)
     assert a.worker.once(a.e.tenant) == "progress"
@@ -262,13 +266,20 @@ def test_authenticated_adoption(engine_barrier, live, storage):
         return {p.relative_to(root): (p.stat().st_mtime_ns, p.read_bytes())
                 for p in root.rglob("*") if p.is_file()}
 
-    baseline, calls = records(), b.requests
-    assert calls > 0 and any(p.suffix == ".intent" for p in baseline)
+    baseline = records()
+    assert any(p.suffix == ".intent" for p in baseline)
 
     def rejected(code):
-        result = subprocess.run(a.service_args, capture_output=True, timeout=5)
+        # Only rejected starts use a listening canary. Even a connect followed
+        # immediately by process exit remains in the kernel accept queue.
+        with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_UNIX) as probe:
+            path = tmp + "/engine.sock"
+            probe.bind(path)
+            probe.listen()
+            result = subprocess.run([*a.service_args, "--socket", path], capture_output=True, timeout=5)
+            assert not select.select([probe], [], [], 0)[0]
         assert result.returncode == 1 and code in result.stderr and not result.stdout
-        assert b.requests == calls and identity(a) == before
+        assert identity(a) == before
         assert records() == baseline
 
     peer = issue(a.ca, f"spiffe://saintvision.ai/tenant/{a.e.tenant}/control-plane/epoch/{a.e.epoch}")
@@ -303,7 +314,14 @@ def test_authenticated_adoption(engine_barrier, live, storage):
         renewer.close()
     wait_until(lambda: poll(a) == "stopped", 35)
     assert state(a) == "succeeded" and active(a) == 0 and container(a) is None
-    assert b.creates == b.starts == 1 and a.worker.once(a.e.tenant) == "idle"
+    def timestamp(ns):
+        return f"{ns // 10**9}.{ns % 10**9:09d}"
+
+    events = command("docker", "events", "--since", timestamp(since), "--until", timestamp(time_ns()),
+                     "--filter", "type=container", "--filter", "container=" + before[0],
+                     "--format", "{{.Action}}").splitlines()
+    assert events.count("create") == events.count("start") == 1
+    assert a.worker.once(a.e.tenant) == "idle"
     for table in ("execution_attempts", "node_stop_receipts", "result_completions"):
         assert count(a, table) == 1
 
