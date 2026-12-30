@@ -16,30 +16,9 @@ from five_fleet_commands import FleetCommands
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
-# CI places the reviewed harness source beside the checkout and preserves the
-# product tree so package provenance still names the exact product commit.
-if "TRANSITION_HARNESS_DIR" in os.environ:
-    sys.path.insert(0,os.environ["TRANSITION_HARNESS_DIR"])
 from node_five_fleet_harness import Harness, STAGES
 
 CASES = ("write-before", "write-after", "stopped", "started", "db-before", "db-after", "response-lost", "issuer-two-hosts")
-
-
-class InterruptionHarness(Harness):
-    def setup_pki(self):
-        super().setup_pki()
-        # UID 1000 consumes only these public inputs from the read-only bind.
-        # Preserve the private umask for all keys and operator evidence.
-        for slot in self.node_ids:
-            config = self.work / "nodes" / slot / "config"
-            os.chown(config, 0, 1000)
-            config.chmod(0o750)
-            for name in ("client-ca.pem", "node-cert.pem", "launch-signer.pub",
-                         "transition-approval/operator.pub", "transition-approval/operator.spki-sha256",
-                         "state/peer-policy.json", "state/initial-node.der"):
-                path = config / name
-                os.chown(path, 0, 1000)
-                path.chmod(0o440)
 
 
 def prepare(request):
@@ -102,7 +81,9 @@ def main():
             Path("/etc/saintvision/node-transition-approval").exists()):
         raise RuntimeError("fresh disposable GitHub fleet in a private mount namespace required")
     args.root, args.output, args.commands, args.socket_gids = ROOT, args.work.parent / "case.json", None, None
-    fleet = InterruptionHarness(args)
+    args.scenario = "rollout"
+    args.bootstrap_only = False
+    fleet = Harness(args)
     fleet.commands = {"three-transition": [sys.executable, str(ROOT / "tests/five_fleet_initial.py")],
                       "three-renew": [sys.executable, str(Path(__file__).resolve()), "_stage", args.case]}
     if args.case=="issuer-two-hosts":
