@@ -169,12 +169,18 @@ def lock_parent(conn, attempt, node, origin, tip, tenant, epoch):
 
 
 def settled(cfg, conn, grant, raw, sig, m, files, node):
+    def inspect_attempt(nonce):
+        return remote(cfg,node,dict(action="settle",attemptId=grant["attemptId"],grantSha256=digest(raw),nonce=nonce))
+    return record_settlement(conn, grant, raw, sig, m, files, inspect_attempt)
+
+
+def record_settlement(conn, grant, raw, sig, m, files, inspect_attempt):
     key = grant["attemptId"]
     row = conn.execute("""SELECT grant_bytes,signatures,archive_sha FROM sv_transition.overlap_attempts
         WHERE attempt_id=%s AND superseded_by IS NULL AND NOT EXISTS (SELECT FROM sv_transition.overlap_withdrawal_closures c WHERE c.attempt_id=overlap_attempts.attempt_id) FOR UPDATE NOWAIT""",(key,)).fetchone()
     require(row and bytes(row[0])==raw and bytes(row[1])==sig,"settlement input differs")
     nonce = secrets.token_hex(32)
-    result = remote(cfg,node,dict(action="settle",attemptId=key,grantSha256=digest(raw),nonce=nonce))
+    result = inspect_attempt(nonce)
     require(result.get("attemptId")==key and result.get("grantSha256")==digest(raw)
             and HEX.fullmatch(result.get("archiveSHA256","")), "no matching host completion")
     journal=result["journal"]

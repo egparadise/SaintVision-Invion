@@ -39,6 +39,19 @@ def record_verified_restore(conn, *, tenant, epoch, original_commit_sha256,
             and type(backup["gateVersion"]) is int, "backup scope differs")
     members = backup["members"]
     expected_nodes = sorted(m["nodeId"] for m in latest["remaining"])
+    added = conn.execute("""
+        SELECT e.node_id,e.certificate,e.grant_id::text,r.floor_sha
+        FROM sv_transition.membership_withdrawals w
+        JOIN sv_transition.replacement_enrollments e ON e.withdrawal_id=w.authorization_id
+        LEFT JOIN sv_transition.replacement_readiness r USING(grant_id)
+        WHERE w.tenant=%s AND w.epoch=%s AND w.receipt->>'receiptSha256'=%s
+    """, (tenant,epoch,latest["receiptSha256"])).fetchone()
+    if added:
+        node,certificate,operation,floor = added
+        require(floor and len(expected_nodes)==4 and node not in expected_nodes and
+                dict(nodeId=node,channelVersion=1,certificate=certificate,operation=operation,
+                     closeEvidence=floor) in members, "replacement floor or backup differs")
+        expected_nodes = sorted([*expected_nodes,node])
     require(isinstance(members, list) and len(expected_nodes) >= 3
             and [m["nodeId"] for m in members] == expected_nodes, "survivor set differs")
     for member in members:

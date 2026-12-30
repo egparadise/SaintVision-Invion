@@ -149,6 +149,10 @@
     {
       "revision": "0076_node_renewal_fence",
       "expected": "PRESERVED"
+    },
+    {
+      "revision": "0077_operator_quarantine",
+      "expected": "PRESERVED"
     }
   ]
 }

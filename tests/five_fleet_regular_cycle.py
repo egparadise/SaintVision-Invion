@@ -149,6 +149,13 @@ class RegularCycle:
         commits = self.output / "commits"
         retain_control_certificate(self.state, self.state.parent / "retired-control")
         self.cp("commit-leaf-rotation-batch", "--bundle", self.bundle, "--output", commits)
+        if request["command"] == "five-renew" and request.get("extra",{}).get("survivorProbe"):
+            if request["extra"].get("replacement"):
+                from five_fleet_replacement_sequence import run
+            else:
+                from five_fleet_survivor_probe import run
+            run(request,self,commits)
+            return
         receipts = []
         from contextlib import nullcontext
         from first_release_two_hosts import first_finalization_arguments
