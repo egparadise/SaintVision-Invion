@@ -11,14 +11,14 @@ export async function proposeWorkspaceGit(input: {
   expectedSha256: string;
 }): Promise<RemoteGitView> {
   if (!input.alias.trim() || !/^[0-9a-f]{40}$/.test(input.commit) ||
-      !Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 1 ||
+      !Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 0 ||
       !/^[0-9a-f]{64}$/.test(input.expectedSha256)) {
     throw new Error('원격 alias·40자 commit·현재 checkout revision과 SHA-256을 확인해 주세요.');
   }
   const result = await apiClient<RemoteGitView>(
     `/v1/projects/${encodeURIComponent(input.projectId)}/runs/${encodeURIComponent(input.runId)}/checkouts/${encodeURIComponent(input.checkoutId)}/git`, {
       method: 'POST', expectedStatus: 201,
-      idempotencyKey: `workspace-git-propose:${input.runId}:${input.checkoutId}:${input.alias}:${input.commit}`,
+      idempotencyKey: `git:${input.checkoutId}:${input.expectedRevision}:${input.alias}:${input.commit}`,
       body: JSON.stringify({
         alias: input.alias.trim(), mode: 'push', commit: input.commit,
         expectedRevision: input.expectedRevision, expectedSha256: input.expectedSha256,

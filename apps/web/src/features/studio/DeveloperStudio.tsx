@@ -1,3 +1,4 @@
+import { ResumeProgress } from '@/features/runs/ResumeProgress';
 import type { ReviewedAction } from '@/shared/api/approvalReview';
 import { fetchProjectWorkspaces, type ProjectWorkspace } from '@/shared/api/projectObservation';
 import React, { useState, useEffect, useRef } from 'react';
@@ -836,7 +837,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
       }]);
       setStudioActionNotice({
         type: 'status',
-        message: '복원 입력이 고정되어 승인 요청이 만들어졌습니다. 두 사람의 승인과 resume/enqueue가 남아 있습니다.',
+        message: '복원 입력이 고정되어 승인 요청이 만들어졌습니다. 두 사람의 승인 후 재개 상태에서 실행하세요.',
       });
       onRefreshRuns?.();
     } catch (err: any) {
@@ -1031,6 +1032,11 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
         </div>
       </div>
 
+      {selectedProjectId && currentRun?.id && (currentRun.attempt ?? 0)>0 && (
+        <ResumeProgress key={selectedProjectId+currentRun.id+(resumeOperationRef.current?.resumeId || '')}
+          projectId={selectedProjectId} runId={currentRun.id} refresh={onRefreshRuns}
+          resumeId={resumeOperationRef.current?.runId===currentRun.id ? resumeOperationRef.current.resumeId : undefined} />
+      )}
       {studioActionNotice && (
         <div
           role={studioActionNotice.type === 'error' ? 'alert' : 'status'}

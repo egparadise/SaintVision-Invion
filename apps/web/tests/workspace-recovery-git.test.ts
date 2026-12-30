@@ -24,7 +24,9 @@ describe('Workspace resume and remote Git contracts', () => {
       workspaceStart: { startId: crypto.randomUUID(), stepId: 'first' },
     };
     const api = vi.spyOn(client, 'apiClient').mockImplementation(async (url: string) => {
-      if (url.endsWith('/start')) return { startId: crypto.randomUUID(), run: {}, approval: null, frozenFiles: [], workload } as any;
+      if (url.endsWith('/resumptions/current')) return {runId, version:8, attempt:2, sourceResumeId:'previous'} as any;
+      if (url.endsWith('/resumptions/previous')) return {resumeId:'previous',run:{runId},
+        workload:{...workload, workspaceResume:{stepId:'second',sourceAttempt:1}}} as any;
       if (url.includes('/restores/') && !url.includes('/checkouts/')) return { restoreId: 'restore' } as any;
       if (url.includes('/checkouts/')) return { checkoutId: 'checkout' } as any;
       if (url.endsWith('/resume/prepare')) return {
@@ -36,22 +38,23 @@ describe('Workspace resume and remote Git contracts', () => {
     const operation = await createWorkspaceResumeOperation({
       projectId, runId, runVersion: 8, sourceAttempt: 2,
     });
-    expect(operation.stepId).toBe('first');
+    expect(operation.stepId).toBe('second');
+    expect(operation.nextStepId).not.toBe(operation.stepId);
     expect(operation.workload).not.toHaveProperty('workspaceStart');
     await submitWorkspaceResume(operation);
-    const writes = api.mock.calls.filter(([url]) => !url.endsWith('/start'));
+    const writes = api.mock.calls.filter(([, options]) => options?.method === 'POST');
     expect(writes.map(([url]) => url)).toEqual([
       expect.stringContaining(`/restores/${operation.restoreId}`),
       expect.stringContaining(`/restores/${operation.restoreId}/checkouts/${operation.checkoutId}`),
       expect.stringContaining('/resume/prepare'),
     ]);
     expect(JSON.parse(String(writes[0][1]?.body))).toEqual({
-      workspaceId: workload.workspaceId, sourceAttempt: 2, stepId: 'first', expectedVersion: 8,
+      workspaceId: workload.workspaceId, sourceAttempt: 2, stepId: 'second', expectedVersion: 8,
     });
     expect(JSON.parse(String(writes[1][1]?.body))).toEqual({ expectedVersion: 8 });
     expect(JSON.parse(String(writes[2][1]?.body))).toMatchObject({
       checkoutId: operation.checkoutId, resumeId: operation.resumeId,
-      stepId: 'first', expectedVersion: 8, workload: { timeoutSeconds: 30 },
+      stepId: operation.nextStepId, expectedVersion: 8, workload: { timeoutSeconds: 30 },
     });
   });
 

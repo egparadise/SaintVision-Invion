@@ -1,3 +1,4 @@
+import { ResumeProgress } from '@/features/runs/ResumeProgress';
 import React, { useState, useEffect, useRef } from 'react';
 import { RunItem, RunState, ShardExecutionItem, NodeStopReceiptView, RunResultView, RunLogView, RunArtifactList, RunAttemptList, ShardObservation, ModelRetryPrepareResult } from '@/contracts/types';
 import { Button } from '@/shared/ui/Button';
@@ -167,7 +168,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
       }
       const prepared = await submitWorkspaceResume(resumeOperationRef.current);
       setResumeNotice(
-        `✓ Workspace 복원·checkout·재개 준비 완료: 승인 ${prepared.approval.approvalId}. 두 사람의 승인과 resume/enqueue가 남아 있습니다.`
+        `✓ Workspace 복원·checkout·재개 준비 완료: 승인 ${prepared.approval.approvalId}. 두 사람의 승인 후 재개 상태에서 실행하세요.`
       );
       onRefreshRun?.();
     } catch (err: any) {
@@ -1026,6 +1027,11 @@ export const RunDetail: React.FC<RunDetailProps> = ({
       )}
 
       {/* Resume Notice Banner */}
+      {run.projectId && run?.id && (run.attempt ?? 0)>0 && (
+        <ResumeProgress key={run.projectId+run.id+(resumeOperationRef.current?.resumeId || '')}
+          projectId={run.projectId} runId={run.id} refresh={onRefreshRun}
+          resumeId={resumeOperationRef.current?.runId===run.id ? resumeOperationRef.current.resumeId : undefined} />
+      )}
       {resumeNotice && (
         <div
           style={{

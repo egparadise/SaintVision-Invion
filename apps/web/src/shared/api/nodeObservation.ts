@@ -40,6 +40,7 @@ export function observedNode(value: object): NodeItem {
     storageTotalBytes: number('storageTotalBytes'), storageUsedBytes: number('storageUsedBytes'),
     gpuCount: number('gpuCount'), gpuName: typeof raw.gpuName === 'string' ? raw.gpuName : undefined,
     gpuVramTotalBytes: number('gpuCount') === 0 ? 0 : number('gpuVramTotalBytes'), gpuVramUsedBytes: number('gpuCount') === 0 ? 0 : number('gpuVramUsedBytes'),
+    heartbeatAuthenticated: raw.heartbeatAuthenticated === true,
     heartbeatAt: typeof heartbeat === 'string' ? heartbeat : '',
     schedulable: valid && raw.status === 'online' && raw.schedulable === true &&
       raw.observationOnly === false && raw.killSwitchEngaged === false && raw.isDraining === false &&

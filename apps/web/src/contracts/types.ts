@@ -76,6 +76,7 @@ export interface NodeItem {
   storageTotalBytes: number;
   storageUsedBytes: number;
   heartbeatAt: string;
+  heartbeatAuthenticated?: boolean;
   observationOnly?: boolean;
   schedulable?: boolean;
   isDraining?: boolean;

@@ -2,6 +2,7 @@ import { apiClient } from './client';
 import { fetchWorkspaceStart } from './workspaceStart';
 import type {
   WorkspaceCheckoutView,
+  WorkspaceEnqueueResult,
   WorkspacePrepareResult,
   WorkspaceRestoreView,
   WorkspaceResumptionView,
@@ -14,6 +15,7 @@ export interface WorkspaceResumeOperation {
   runVersion: number;
   sourceAttempt: number;
   stepId: string;
+  nextStepId: string;
   workload: WorkloadSpec;
   restoreId: string;
   checkoutId: string;
@@ -35,14 +37,17 @@ export async function createWorkspaceResumeOperation(input: {
   if (!Number.isSafeInteger(input.sourceAttempt) || input.sourceAttempt < 1) {
     throw new Error('복원할 실행 attempt가 없어 재개를 준비할 수 없습니다.');
   }
-  const start = await fetchWorkspaceStart(input.projectId, input.runId);
-  const stepId = start.workload.workspaceStart?.stepId;
-  if (!stepId) throw new Error('원래 실행 Step ID를 확인하지 못해 복원 위치를 추정하지 않습니다.');
-  const workload = { ...start.workload };
+  const { projectId, runId, sourceAttempt } = input;
+  const source = sourceAttempt === 1
+    ? await fetchWorkspaceStart(projectId, runId)
+    : await sourceResumption(input);
+  const stepId = sourceAttempt === 1 ? source.workload.workspaceStart?.stepId : source.workload.workspaceResume?.stepId;
+  if (!stepId) throw new Error('현재 차수의 복원 단계를 확인하지 못했습니다.');
+  const workload = { ...source.workload };
   delete workload.workspaceStart;
   delete workload.workspaceResume;
   return {
-    ...input, stepId, workload,
+    ...input, stepId, nextStepId: `resume-${uuid()}`, workload,
     restoreId: uuid(), checkoutId: uuid(), resumeId: uuid(),
     prepareKey: `workspace-resume-prepare:${input.runId}:${uuid()}`,
   };
@@ -71,7 +76,7 @@ export async function submitWorkspaceResume(
     body: JSON.stringify({
       checkoutId: operation.checkoutId,
       resumeId: operation.resumeId,
-      stepId: operation.stepId,
+      stepId: operation.nextStepId,
       workload: operation.workload,
       expectedVersion: operation.runVersion,
     }),
@@ -89,4 +94,33 @@ export async function fetchWorkspaceResume(
 ): Promise<WorkspaceResumptionView> {
   return apiClient<WorkspaceResumptionView>(
     `/v1/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}/resumptions/${encodeURIComponent(resumeId)}`);
+}
+
+export function currentResumption(projectId: string, runId: string) {
+  return apiClient<{runId: string; attempt: number; version: number; sourceResumeId: string | null; preparedResumeId: string | null}>(
+    `/v1/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}/resumptions/current`);
+}
+
+async function sourceResumption(input: Pick<WorkspaceResumeOperation, 'projectId'|'runId'|'sourceAttempt'|'runVersion'>) {
+  const {projectId, runId, sourceAttempt, runVersion} = input;
+  const cursor = await currentResumption(projectId, runId);
+  if (cursor.runId !== runId || cursor.attempt !== sourceAttempt || cursor.version !== runVersion || !cursor.sourceResumeId) {
+    throw new Error('실행 차수가 바뀌었거나 재개 기록이 없습니다. 상태를 다시 조회하세요.');
+  }
+  const source = await fetchWorkspaceResume(projectId, runId, cursor.sourceResumeId);
+  if (source.resumeId !== cursor.sourceResumeId || source.run.runId !== runId ||
+      source.workload.workspaceResume?.sourceAttempt !== sourceAttempt - 1) throw new Error('재개 기록이 현재 차수와 다릅니다.');
+  return source;
+}
+
+export async function enqueueWorkspaceResume(project: string, run: string, view: WorkspaceResumptionView) {
+  if (!view.approval || view.approval.status !== 'approved' || view.approval.projectId !== project ||
+      view.run.runId !== run || view.approval.runId !== run) throw new Error('현재 실행의 승인이 필요합니다.');
+  const result = await apiClient<WorkspaceEnqueueResult>(
+    `/v1/projects/${encodeURIComponent(project)}/runs/${encodeURIComponent(run)}/resume/enqueue`, {
+      method: 'POST', expectedStatus: 202, idempotencyKey: `resume-enqueue:${view.resumeId}:${view.approval.approvalId}`,
+      body: JSON.stringify({resumeId:view.resumeId, approvalId:view.approval.approvalId, expectedVersion:view.run.version}),
+    });
+  if (!result.accepted || result.runId !== run || result.resumeId !== view.resumeId) throw new Error('재개 접수 결과가 다릅니다.');
+  return result;
 }
