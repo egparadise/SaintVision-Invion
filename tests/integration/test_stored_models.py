@@ -1,5 +1,7 @@
 """Real PG roles, production upload reader, in-memory S3 provider fixture."""
 from hashlib import sha256
+import os
+import time
 from uuid import uuid4
 
 import pytest
@@ -21,26 +23,40 @@ pytestmark = pytest.mark.postgres
 
 
 def test_stored_model_lifecycle(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now):
+    live = os.environ.get("INV_TEST_MODEL_MINIO") == "1"
+    count, part = (64, b"x" * (16 * 1024**2)) if live else (1, b"abc")
+    size = count * len(part)
+    content = sha256()
+    for _ in range(count):
+        content.update(part)
     tenant, _ = two_tenants
     epoch = str(uuid4())
     with owner_engine.begin() as c:
         seed = _seed(c, tenant_id=tenant, now=frozen_now, project_code="stored")
         project, model = seed["project_id"], seed["model_id"]
         actors = _quorum(c, tenant, seed, epoch)
-        c.execute(text("INSERT INTO inv.storage_budgets VALUES(:t,:p,1000)"), dict(t=tenant, p=project))
-        c.execute(text("INSERT INTO inv.user_upload_limits VALUES(:t,2,1000)"), dict(t=tenant))
+        c.execute(text("INSERT INTO inv.storage_budgets VALUES(:t,:p,2147483648)"), dict(t=tenant, p=project))
+        c.execute(text("INSERT INTO inv.user_upload_limits VALUES(:t,2,2147483648)"), dict(t=tenant))
         assert not c.scalar(text("SELECT has_table_privilege('inv_app','public.stored_model_measurements','INSERT')"))
         assert not c.scalar(text("SELECT has_function_privilege('inv_app',"
                                  "'public.bind_stored_model(uuid,text,text,uuid,uuid,text,bigint)','EXECUTE')"))
     db = Database(kernel_dsn, recovery_epoch=epoch)
-    bucket = Bucket()
+    if live:
+        import resource
+        from inv.s3_client import S3Client, S3Config
+        bucket = S3Client(S3Config("http://127.0.0.1:9000", "model-" + uuid4().hex,
+                                   os.environ["MINIO_ROOT_USER"], os.environ["MINIO_ROOT_PASSWORD"], "us-east-1"))
+        assert bucket.create_bucket().status == 200
+    else:
+        bucket = Bucket()
     provider = S3Objects("test", "fixture", bucket)
     stores = ObjectStoreRegistry([provider])
     uploads = Uploads(Control(db), provider, stores)
     user = Principal(str(tenant), _subject(actors[0]))
-    file = uploads.begin(user, project, "weights", {"name": "weights.bin", "sizeBytes": 3})
+    file = uploads.begin(user, project, "weights", {"name": "weights.bin", "sizeBytes": size})
     uid = file["upload_id"]
-    uploads.put(user, project, uid, 0, b"abc")
+    for index in range(count):
+        uploads.put(user, project, uid, index, part)
     uploads.transition(user, project, uid)
     uploads.verify(user, project, uid)
     uri = f"inv://files/{file['object_id']}/{file['version_id']}"
@@ -50,20 +66,28 @@ def test_stored_model_lifecycle(owner_engine, app_engine, kernel_dsn, two_tenant
         client.app.state.deployment_decision = DeploymentDecisions(db).decide
         client.app.state.model_commitment_fetcher = lambda **_: _observation(project, model, "2.0.0")
     root = f"/v1/projects/{project}/models/{model}/versions"
-    digest = sha256(b"abc").hexdigest()
+    digest = content.hexdigest()
 
     def post(path, data, key, who=1):
         return clients[who].post(path, json=data, headers={"Idempotency-Key": key})
 
-    created = post(root, {"version": "2.0.0", "contentSha256": digest, "byteSize": 3}, "register")
+    created = post(root, {"version": "2.0.0", "contentSha256": digest, "byteSize": size}, "register")
     assert created.status_code == 201, created.text
     vid = created.json()["modelVersionId"]
     root += "/2.0.0"
     measure = root + "/storage-measurement"
     assert post(measure, {"fileUri": f"inv://files/{uuid4()}/{uuid4()}"}, "absent").status_code == 409
-    assert post(measure, {"fileUri": uri, "byteSize": 3}, "client").status_code == 422
+    assert post(measure, {"fileUri": uri, "byteSize": size}, "client").status_code == 422
+    if live:
+        from pathlib import Path
+        baseline = int(Path("/proc/self/statm").read_text().split()[1]) * os.sysconf("SC_PAGE_SIZE")
+        started = time.monotonic()
     result = post(measure, {"fileUri": uri}, "measure")
     assert result.status_code == 201, result.text
+    if live:
+        print("model_bytes", size, "elapsed_s", round(time.monotonic()-started, 3),
+              "before_rss_bytes", baseline, "process_peak_rss_bytes", resource.getrusage(resource.RUSAGE_SELF).ru_maxrss*1024)
+    assert result.json()["measuredAt"] and result.json()["evidenceScope"] == "stored-bytes-at-measurement"
     assert result.json()["evidenceKind"] == "stored-object-v1" and not result.json()["provesNodeReadiness"]
     assert post(measure, {"fileUri": uri}, "measure").json() == result.json()
     with owner_engine.begin() as c:
@@ -82,17 +106,37 @@ def test_stored_model_lifecycle(owner_engine, app_engine, kernel_dsn, two_tenant
     for i in (1, 2):
         assert post(path + "/" + a["approvalId"] + "/votes", {"approvalDigest": a["approvalDigest"]},
                     f"vote-{i}", i).status_code == 201
-    key, item = bucket.data.popitem()
-    assert post(root + "/release", DECLARATION, "release").status_code == 409
-    bucket.data[key] = item
+    if live:
+        with owner_engine.connect() as c:
+            key = c.scalar(text("SELECT locator FROM inv.user_upload_parts WHERE upload_id=:uid AND part_index=0"),
+                           dict(uid=uid))
+        item = bucket.get(key)
+        assert item.status == 200
+    else:
+        key, item = next(iter(bucket.data.items()))
+
+    def change(data):
+        if live:
+            assert bucket.delete(key).status in (200, 204)
+            if data is not None:
+                assert bucket.put(key, data, sha256(data).hexdigest()).status == 200
+        elif data is None:
+            bucket.data.pop(key, None)
+        else:
+            bucket.data[key] = type(item)(200, item.headers, data)
+
+    def refused(action, body):
+        for data in (None, b"y" * len(part)):
+            change(data)
+            assert post(measure, {"fileUri": uri}, "measure").status_code == 409
+            assert post(root + "/" + action, body, action).status_code == 409
+            change(part)
+
+    refused("release", DECLARATION)
     release = post(root + "/release", DECLARATION, "release")
     assert release.status_code == 200, release.text
     deploy = {"environment": "lab", "approvalId": a["approvalId"]}
-    bucket.data.clear()
-    assert post(root + "/deployments", deploy, "deploy").status_code == 409
-    bucket.data[key] = type(item)(200, item.headers, b"xyz")
-    assert post(root + "/deployments", deploy, "deploy").status_code == 409
-    bucket.data[key] = item
+    refused("deployments", deploy)
     outcome = post(root + "/deployments", deploy, "deploy")
     assert outcome.status_code == 201, outcome.text
     with owner_engine.connect() as c:
