@@ -39,11 +39,21 @@ class LongRunDelivery:
             container_id=status["containerId"],
         )
 
-    def deliver(self, attempt):
+    def deliver(self, attempt, *, checkpoint_provider=None):
+        from .live_checkpoint import enabled, launch_for, poll
+
         try:
+            launch = launch_for(attempt.envelope) if attempt.operation != "cancel" else {}
+            participating = enabled(launch)
             channel = self.channels.snapshot(
                 attempt.node, observation_only=attempt.operation != "execute"
             )
+            if participating and attempt.operation == "execute":
+                image = launch["imageDigest"]
+                if checkpoint_provider is None or self.client.checkpoint_support(channel, image) != {
+                    "imageDigest": image, "supported": True,
+                }:
+                    raise DomainError("NODE-0074", "Live Workspace checkpoints unavailable", 409)
             renewal = (
                 self.sessions.authority.seal(attempt.renewal)
                 if attempt.operation == "execute"
@@ -62,6 +72,9 @@ class LongRunDelivery:
         self._observe(attempt, status)
         if status["state"] == "stopped":
             self._collect(attempt, channel)
+        elif participating and status["state"] == "running" and checkpoint_provider is not None:
+            # The observation is already durable. A missed checkpoint never retries start.
+            poll(self.sessions.db, checkpoint_provider, self.client, channel, attempt, launch)
 
     def _start(self, attempt, channel, request):
         """Repeat only identical bytes, only by the holder of the reservation."""

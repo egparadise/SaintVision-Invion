@@ -414,6 +414,9 @@ class WorkspaceStart:
                     {k: f[k] for k in ("path", "sizeBytes", "sha256")} for f in manifest["files"]
                 ],
             )
+            from .checkpoint_recovery import describe
+
+            describe(conn, run, result)
             validate_contract("WorkspaceStartView", result)
             return result
 
