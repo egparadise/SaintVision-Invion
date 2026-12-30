@@ -2777,6 +2777,19 @@ class ResumeChangeSource(BaseModel):
     sha256: constr(pattern=r'^[0-9a-f]{64}$')
 
 
+class Change1(StrEnum):
+    added = 'added'
+    removed = 'removed'
+
+
+class ResumeDirectoryChange(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    path: constr(min_length=1)
+    change: Change1
+
+
 class Reason1(StrEnum):
     source_unavailable = 'source_unavailable'
     source_mismatch = 'source_mismatch'
@@ -2795,6 +2808,7 @@ class ResumeApprovalChanges(BaseModel):
     source: ResumeChangeSource | None = None
     files: list[ResumeFileChange] | None = None
     reason: Reason1 | None = None
+    directories: list[ResumeDirectoryChange] | None = None
 
 
 class WorkloadSpec(BaseModel):

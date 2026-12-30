@@ -1927,6 +1927,11 @@ export interface ResumeChangeSource {
   sha256: string;
 }
 
+export interface ResumeDirectoryChange {
+  path: string;
+  change: "added" | "removed";
+}
+
 export interface ResumeApprovalChanges {
   approvalId: ApprovalId;
   actionDigest: string;
@@ -1937,4 +1942,5 @@ export interface ResumeApprovalChanges {
   source?: ResumeChangeSource;
   files?: Array<ResumeFileChange>;
   reason?: "source_unavailable" | "source_mismatch";
+  directories?: Array<ResumeDirectoryChange>;
 }

@@ -1929,6 +1929,11 @@ type ResumeChangeSource struct {
     Sha256 string `json:"sha256"`
 }
 
+type ResumeDirectoryChange struct {
+    Path string `json:"path"`
+    Change string `json:"change"`
+}
+
 type ResumeApprovalChanges struct {
     ApprovalId ApprovalId `json:"approvalId"`
     ActionDigest string `json:"actionDigest"`
@@ -1939,4 +1944,5 @@ type ResumeApprovalChanges struct {
     Source *ResumeChangeSource `json:"source,omitempty"`
     Files *[]ResumeFileChange `json:"files,omitempty"`
     Reason *string `json:"reason,omitempty"`
+    Directories *[]ResumeDirectoryChange `json:"directories,omitempty"`
 }
