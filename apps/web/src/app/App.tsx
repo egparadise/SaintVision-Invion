@@ -1291,6 +1291,7 @@ export const App: React.FC = () => {
         {/* Tab 6: Login */}
         {activeTab === 'login' && (
           <Login
+            standalone={false}
             initialError={authError}
             onLoginSuccess={(user) => {
               setAuthError(null);

@@ -64,7 +64,6 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
-from playwright.sync_api import sync_playwright
 import websockets
 
 
@@ -885,11 +884,38 @@ def _contrast_and_style_js() -> str:
     }"""
 
 
+def _find_playwright_browser(patterns: tuple[str, ...]) -> pathlib.Path | None:
+    roots: list[pathlib.Path] = []
+    custom = os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "").strip()
+    if custom and custom != "0":
+        roots.append(pathlib.Path(custom))
+    local_app = os.environ.get("LOCALAPPDATA", "").strip()
+    if local_app:
+        roots.append(pathlib.Path(local_app) / "ms-playwright")
+    home = pathlib.Path.home()
+    roots.append(home / ".cache" / "ms-playwright")
+    roots.append(home / "Library" / "Caches" / "ms-playwright")
+
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for pattern in patterns:
+            match = next((p for p in sorted(root.glob(pattern), reverse=True) if p.is_file()), None)
+            if match is not None:
+                return match
+    return None
+
+
 def _discover_browsers() -> dict[str, dict[str, Any]]:
-    pw_root = pathlib.Path(os.environ.get("LOCALAPPDATA", "")) / "ms-playwright"
-    pw_chromium = next(pw_root.glob("chromium-*/chrome-win64/chrome.exe"), None) if pw_root.is_dir() else None
-    pw_firefox = next(pw_root.glob("firefox-*/firefox/firefox.exe"), None) if pw_root.is_dir() else None
-    pw_webkit = next(pw_root.glob("webkit-*/Playwright.exe"), None) if pw_root.is_dir() else None
+    pw_chromium = _find_playwright_browser(("chromium-*/chrome-win64/chrome.exe", "chromium-*/chrome-linux/chrome"))
+    pw_firefox = _find_playwright_browser(("firefox-*/firefox/firefox.exe", "firefox-*/firefox/firefox"))
+    pw_webkit = _find_playwright_browser(
+        (
+            "webkit-*/Playwright.exe",
+            "webkit-*/pw_run.sh",
+            "webkit-*/minibrowser-gtk/MiniBrowser",
+        )
+    )
 
     candidates = {
         "chrome": {
@@ -918,9 +944,10 @@ def _discover_browsers() -> dict[str, dict[str, Any]]:
             "playwrightPatchedBinaryInstalled": bool(pw_firefox and pw_firefox.is_file()),
         },
         "webkit": {
-            "label": "WebKit / Safari",
+            "label": "Playwright WebKit (not real Safari)",
             "engine": "webkit",
-            "driver": "unavailable",
+            "driver": "playwright-webkit" if (pw_webkit and pw_webkit.is_file()) else "unavailable",
+            "realSafariSubstitute": False,
             "path": pw_webkit,
         },
     }
@@ -945,6 +972,255 @@ def _summarize_csp(violations: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _run_playwright_strict_csp_matrix(
+    browser: Any,
+    srv: SingleOriginHttpsWssServer,
+    report: dict[str, Any],
+    require_vf_gm_03_api: bool = False,
+    ignore_https_errors: bool = False,
+) -> dict[str, Any]:
+    """Execute the shared strict-CSP authenticated UI & WSS matrix against a launched Playwright browser."""
+    report["version"] = browser.version
+    srv.header_profile = "strict_portal_csp"
+    srv.fixtures.reset_telemetry()
+
+    ctx_kwargs: dict[str, Any] = {"viewport": {"width": 1440, "height": 900}}
+    if ignore_https_errors:
+        ctx_kwargs["ignore_https_errors"] = True
+    ctx = browser.new_context(**ctx_kwargs)
+    page = ctx.new_page()
+    page_errors: list[str] = []
+    console_errors: list[str] = []
+    http_errors: list[dict[str, Any]] = []
+    page.on("pageerror", lambda err: page_errors.append(str(err)[:300]))
+    page.on("console", lambda m: console_errors.append(m.text[:260]) if m.type == "error" else None)
+    page.on("response", lambda r: http_errors.append({"status": r.status, "path": urllib.parse.urlsplit(r.url).path}) if r.status >= 400 else None)
+    page.add_init_script(
+        """
+        window.__cspViolations = [];
+        document.addEventListener('securitypolicyviolation', (e) => {
+          window.__cspViolations.push({
+            violatedDirective: e.violatedDirective,
+            effectiveDirective: e.effectiveDirective,
+            blockedURI: e.blockedURI,
+            sourceFile: e.sourceFile,
+            lineNumber: e.lineNumber,
+            columnNumber: e.columnNumber,
+          });
+        });
+        """
+    )
+
+    # 1. Login over strict deployment CSP HTTPS
+    page.goto(f"{srv.origin}/studio", wait_until="networkidle", timeout=20000)
+    page.get_by_role("heading", name="SaintVision 로그인").wait_for(state="visible", timeout=10000)
+    login_ui = page.evaluate(
+        """() => {
+          const h1 = document.querySelector('h1');
+          const btn = Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('조직 계정으로 로그인'));
+          const h1Rect = h1 ? h1.getBoundingClientRect() : null;
+          const btnRect = btn ? btn.getBoundingClientRect() : null;
+          const btnCs = btn ? getComputedStyle(btn) : null;
+          return {
+            rootHtmlLength: (document.getElementById('root')?.innerHTML || '').length,
+            mainCount: document.querySelectorAll('main, [role="main"]').length,
+            h1VisibleSize: h1Rect ? [Math.round(h1Rect.width), Math.round(h1Rect.height)] : null,
+            loginBtnVisibleSize: btnRect ? [Math.round(btnRect.width), Math.round(btnRect.height)] : null,
+            loginBtnBg: btnCs ? btnCs.backgroundColor : null,
+          };
+        }"""
+    )
+
+    # 2. OIDC PKCE S256 login
+    page.get_by_role("button", name="조직 계정으로 로그인").click()
+    page.locator('[data-testid="project-selector"]').wait_for(state="visible", timeout=15000)
+    page.wait_for_timeout(600)
+
+    storage_and_sw = page.evaluate(
+        """async () => {
+          const cacheEntries = {};
+          if (typeof caches !== 'undefined') {
+            for (const k of await caches.keys()) {
+              const c = await caches.open(k);
+              cacheEntries[k] = (await c.keys()).map(r => new URL(r.url).pathname).sort();
+            }
+          }
+          const swRegs = navigator.serviceWorker
+            ? (await navigator.serviceWorker.getRegistrations()).map(r => ({
+                scope: new URL(r.scope).pathname,
+                hasActive: Boolean(r.active),
+                hasWaiting: Boolean(r.waiting),
+                hasInstalling: Boolean(r.installing),
+              }))
+            : [];
+          return {
+            localStorageLength: localStorage.length,
+            sessionStorageLength: sessionStorage.length,
+            cacheKeys: Object.keys(cacheEntries),
+            cacheEntries,
+            serviceWorkers: swRegs,
+          };
+        }"""
+    )
+
+    sel = page.locator('[data-testid="project-selector"]')
+    if not sel.input_value():
+        sel.select_option(PROJECT_ID)
+    page.wait_for_timeout(400)
+
+    # 3. S11 ReleaseCandidateView & Rollback (record if pre-PR#421 header overlap intercepts pointer)
+    rel_tab = page.locator('[data-testid="header-tab-release"]')
+    s11_pointer_intercepted = False
+    try:
+        rel_tab.click(timeout=3000)
+    except Exception:
+        s11_pointer_intercepted = True
+        rel_tab.evaluate("el => el.click()")
+    page.locator('[data-testid="release-unexposed-notice"]').wait_for(state="visible", timeout=10000)
+    active_before = page.locator('[data-testid="active-candidate-card"]').inner_text()
+    rollback_btn = page.locator('button:has-text("이 버전으로 롤백 실행 (AC-11)")').first
+    rollback_btn.wait_for(state="visible", timeout=10000)
+    rollback_btn.click()
+    page.locator('[data-testid="release-action-notice"]').wait_for(state="visible", timeout=10000)
+    active_after = page.locator('[data-testid="active-candidate-card"]').inner_text()
+    s11_result = {
+        "unexposedNoticeVisible": True,
+        "headerPointerIntercepted": s11_pointer_intercepted,
+        "rollbackExecuted": active_before != active_after,
+    }
+
+    # 4. S12 IntranetDeploymentView & Server Release Manifest Observation
+    dep_tab = page.locator('[data-testid="header-tab-deployment"]')
+    s12_pointer_intercepted = False
+    try:
+        dep_tab.click(timeout=3000)
+    except Exception:
+        s12_pointer_intercepted = True
+        dep_tab.evaluate("el => el.click()")
+    page.locator('[data-testid="deployment-unexposed-notice"]').wait_for(state="visible", timeout=10000)
+    page.wait_for_timeout(500)
+    dep_text = page.locator("main").inner_text()
+    s12_result = {
+        "unexposedNoticeVisible": True,
+        "headerPointerIntercepted": s12_pointer_intercepted,
+        "releaseManifestApiHits": srv.fixtures.release_manifest_hits,
+        "releaseManifestDetailApiHits": srv.fixtures.release_manifest_detail_hits,
+        "serverReleaseIdRendered": RELEASE_ID in dep_text,
+    }
+
+    # 5. Switch to Web Desktop & verify visible styles + VF-GM-01..05 + real TLS wss://
+    page.get_by_role("button", name="Web Desktop으로 전환").click()
+    page.locator('[data-testid="desktop-shell-container"]').wait_for(state="visible", timeout=10000)
+    page.locator('[data-testid="desktop-dock-tile-terminal"]').wait_for(state="visible", timeout=10000)
+    page.wait_for_timeout(400)
+
+    dark_metrics = page.evaluate(_contrast_and_style_js())
+    theme_btn = page.locator('button[aria-label*="테마"], button[aria-label*="라이트"], button[aria-label*="다크"]').first
+    light_metrics = None
+    if theme_btn.count() > 0:
+        theme_btn.click()
+        page.evaluate("() => Promise.all(document.getAnimations().map(a => a.finished.catch(() => {})))")
+        page.wait_for_timeout(200)
+        light_metrics = page.evaluate(_contrast_and_style_js())
+        theme_btn.click()
+        page.evaluate("() => Promise.all(document.getAnimations().map(a => a.finished.catch(() => {})))")
+        page.wait_for_timeout(150)
+
+    my_computer_ok = srv.fixtures.node_cert_hits > 0
+    page.locator('[data-testid="desktop-taskbar"] button:has([data-testid="desktop-dock-tile-file-explorer"])').click()
+    page.wait_for_timeout(600)
+    file_explorer_visible = page.locator('[role="dialog"]:has-text("파일 탐색기")').first.is_visible()
+    file_explorer_ok = srv.fixtures.storage_location_hits > 0 if require_vf_gm_03_api else file_explorer_visible
+
+    page.locator('[data-testid="desktop-taskbar"] button:has([data-testid="desktop-dock-tile-model-studio"])').click()
+    page.wait_for_timeout(500)
+    model_studio_visible = page.locator('[role="dialog"]:has-text("AI Model Studio")').first.is_visible()
+
+    page.locator('[data-testid="desktop-taskbar"] button:has([data-testid="desktop-dock-tile-terminal"])').click()
+    page.locator('[data-testid="terminal-session-view-container"]').wait_for(state="visible", timeout=10000)
+    cmd_input = page.locator('[data-testid="terminal-command-id-input"]')
+    cmd_input.wait_for(state="visible", timeout=10000)
+    cmd_input.fill(COMMAND_ID)
+    page.wait_for_function(
+        "() => { const t = document.body.innerText || ''; return t.includes('TLS wss:// inv-terminal-v1 connected') || t.includes('Connected via secure WebSocket'); }",
+        timeout=12000,
+    )
+
+    # Mobile 390x844 viewport fit
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.wait_for_function("() => window.innerWidth === 390", timeout=5000)
+    page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+    page.wait_for_timeout(300)
+    mobile_metrics = page.evaluate(_contrast_and_style_js())
+
+    csp_violations = page.evaluate("() => window.__cspViolations || []")
+    csp_summary = _summarize_csp(csp_violations)
+    script_violations = csp_summary["cspViolationsByDirective"].get("script-src", 0) + csp_summary["cspViolationsByDirective"].get("script-src-elem", 0)
+    style_violations = (
+        csp_summary["cspViolationsByDirective"].get("style-src", 0)
+        + csp_summary["cspViolationsByDirective"].get("style-src-attr", 0)
+        + csp_summary["cspViolationsByDirective"].get("style-src-elem", 0)
+    )
+
+    # Verify no no-store paths leaked into CacheStorage
+    cached_urls = [u for urls in storage_and_sw["cacheEntries"].values() for u in urls]
+    forbidden_cached = [u for u in cached_urls if u.startswith("/v1") or u in ("/index.html", "/", "/auth-config.js", "/callback")]
+
+    report["strictPortalCspFullMatrix"] = {
+        "profile": "deploy/intranet/portal/security-headers.conf",
+        "whiteScreened": False,
+        "loginUi": login_ui,
+        "pkceExchanges": srv.fixtures.pkce_exchanges,
+        "storageAndServiceWorker": storage_and_sw,
+        "forbiddenCachedPaths": forbidden_cached,
+        "httpErrors4xx5xx": http_errors,
+        "s11ReleaseCandidate": s11_result,
+        "s12IntranetDeployment": s12_result,
+        "webDesktop": {
+            "darkMetrics": dark_metrics,
+            "lightMetrics": light_metrics,
+            "mobile390Metrics": mobile_metrics,
+            "mobileZeroOverflow": mobile_metrics["docScrollWidth"] <= 391,
+            "vfGm02NodeCertApiHits": srv.fixtures.node_cert_hits,
+            "vfGm02Observed": my_computer_ok,
+            "vfGm03StorageApiHits": srv.fixtures.storage_location_hits,
+            "vfGm03Observed": file_explorer_ok,
+            "vfGm04ModelStudioVisible": model_studio_visible,
+            "vfGm05TerminalTicketPosts": srv.fixtures.terminal_ticket_posts,
+            "vfGm05RealWssHandshakes": srv.fixtures.wss_handshakes,
+        },
+        **csp_summary,
+        "scriptCspViolations": script_violations,
+        "styleCspViolations": style_violations,
+        "pageErrors": page_errors,
+        "consoleErrors": console_errors,
+        "passed": (
+            login_ui["rootHtmlLength"] > 0
+            and len(srv.fixtures.pkce_exchanges) >= 1
+            and storage_and_sw["localStorageLength"] == 0
+            and storage_and_sw["sessionStorageLength"] == 0
+            and len(forbidden_cached) == 0
+            and len(http_errors) == 0
+            and s11_result["rollbackExecuted"]
+            and s12_result["serverReleaseIdRendered"]
+            and my_computer_ok
+            and file_explorer_ok
+            and model_studio_visible
+            and any(h.get("ticketVerified") for h in srv.fixtures.wss_handshakes)
+            and dark_metrics["bodyContrast"] >= 4.5
+            and (light_metrics is None or light_metrics["bodyContrast"] >= 4.5)
+            and (dark_metrics["dialogStyle"] is not None and dark_metrics["dialogStyle"]["widthPx"] > 300)
+            and mobile_metrics["docScrollWidth"] <= 391
+            and script_violations == 0
+            and style_violations == 0
+            and len(page_errors) == 0
+            and len(console_errors) == 0
+        ),
+    }
+    ctx.close()
+    return report
+
+
 def _run_chromium_browser(
     browser_key: str,
     exe_path: str,
@@ -959,6 +1235,8 @@ def _run_chromium_browser(
         "tlsPinMode": "spki-pin-only (--ignore-certificate-errors-spki-list)",
     }
 
+    from playwright.sync_api import sync_playwright
+
     with sync_playwright() as p:
         browser = p.chromium.launch(
             headless=True,
@@ -966,243 +1244,37 @@ def _run_chromium_browser(
             args=[f"--ignore-certificate-errors-spki-list={spki_b64}", "--disable-gpu"],
         )
         try:
-            report["version"] = browser.version
-            srv.header_profile = "strict_portal_csp"
-            srv.fixtures.reset_telemetry()
-
-            ctx = browser.new_context(viewport={"width": 1440, "height": 900})
-            page = ctx.new_page()
-            page_errors: list[str] = []
-            console_errors: list[str] = []
-            http_errors: list[dict[str, Any]] = []
-            page.on("pageerror", lambda err: page_errors.append(str(err)[:300]))
-            page.on("console", lambda m: console_errors.append(m.text[:260]) if m.type == "error" else None)
-            page.on("response", lambda r: http_errors.append({"status": r.status, "path": urllib.parse.urlsplit(r.url).path}) if r.status >= 400 else None)
-            page.add_init_script(
-                """
-                window.__cspViolations = [];
-                document.addEventListener('securitypolicyviolation', (e) => {
-                  window.__cspViolations.push({
-                    violatedDirective: e.violatedDirective,
-                    effectiveDirective: e.effectiveDirective,
-                    blockedURI: e.blockedURI,
-                    sourceFile: e.sourceFile,
-                    lineNumber: e.lineNumber,
-                    columnNumber: e.columnNumber,
-                  });
-                });
-                """
-            )
-
-            # 1. Login over strict deployment CSP HTTPS
-            page.goto(f"{srv.origin}/studio", wait_until="networkidle", timeout=20000)
-            page.get_by_role("heading", name="SaintVision 로그인").wait_for(state="visible", timeout=10000)
-            login_ui = page.evaluate(
-                """() => {
-                  const h1 = document.querySelector('h1');
-                  const btn = Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('조직 계정으로 로그인'));
-                  const h1Rect = h1 ? h1.getBoundingClientRect() : null;
-                  const btnRect = btn ? btn.getBoundingClientRect() : null;
-                  const btnCs = btn ? getComputedStyle(btn) : null;
-                  return {
-                    rootHtmlLength: (document.getElementById('root')?.innerHTML || '').length,
-                    h1VisibleSize: h1Rect ? [Math.round(h1Rect.width), Math.round(h1Rect.height)] : null,
-                    loginBtnVisibleSize: btnRect ? [Math.round(btnRect.width), Math.round(btnRect.height)] : null,
-                    loginBtnBg: btnCs ? btnCs.backgroundColor : null,
-                  };
-                }"""
-            )
-
-            # 2. OIDC PKCE S256 login
-            page.get_by_role("button", name="조직 계정으로 로그인").click()
-            page.locator('[data-testid="project-selector"]').wait_for(state="visible", timeout=15000)
-            page.wait_for_timeout(600)
-
-            storage_and_sw = page.evaluate(
-                """async () => {
-                  const cacheEntries = {};
-                  if (typeof caches !== 'undefined') {
-                    for (const k of await caches.keys()) {
-                      const c = await caches.open(k);
-                      cacheEntries[k] = (await c.keys()).map(r => new URL(r.url).pathname).sort();
-                    }
-                  }
-                  const swRegs = navigator.serviceWorker
-                    ? (await navigator.serviceWorker.getRegistrations()).map(r => ({
-                        scope: new URL(r.scope).pathname,
-                        hasActive: Boolean(r.active),
-                        hasWaiting: Boolean(r.waiting),
-                        hasInstalling: Boolean(r.installing),
-                      }))
-                    : [];
-                  return {
-                    localStorageLength: localStorage.length,
-                    sessionStorageLength: sessionStorage.length,
-                    cacheKeys: Object.keys(cacheEntries),
-                    cacheEntries,
-                    serviceWorkers: swRegs,
-                  };
-                }"""
-            )
-
-            sel = page.locator('[data-testid="project-selector"]')
-            if not sel.input_value():
-                sel.select_option(PROJECT_ID)
-            page.wait_for_timeout(400)
-
-            # 3. S11 ReleaseCandidateView & Rollback (record if pre-PR#421 header overlap intercepts pointer)
-            rel_tab = page.locator('[data-testid="header-tab-release"]')
-            s11_pointer_intercepted = False
-            try:
-                rel_tab.click(timeout=3000)
-            except Exception:
-                s11_pointer_intercepted = True
-                rel_tab.evaluate("el => el.click()")
-            page.locator('[data-testid="release-unexposed-notice"]').wait_for(state="visible", timeout=10000)
-            active_before = page.locator('[data-testid="active-candidate-card"]').inner_text()
-            rollback_btn = page.locator('button:has-text("이 버전으로 롤백 실행 (AC-11)")').first
-            rollback_btn.wait_for(state="visible", timeout=10000)
-            rollback_btn.click()
-            page.locator('[data-testid="release-action-notice"]').wait_for(state="visible", timeout=10000)
-            active_after = page.locator('[data-testid="active-candidate-card"]').inner_text()
-            s11_result = {
-                "unexposedNoticeVisible": True,
-                "headerPointerIntercepted": s11_pointer_intercepted,
-                "rollbackExecuted": active_before != active_after,
-            }
-
-            # 4. S12 IntranetDeploymentView & Server Release Manifest Observation
-            dep_tab = page.locator('[data-testid="header-tab-deployment"]')
-            s12_pointer_intercepted = False
-            try:
-                dep_tab.click(timeout=3000)
-            except Exception:
-                s12_pointer_intercepted = True
-                dep_tab.evaluate("el => el.click()")
-            page.locator('[data-testid="deployment-unexposed-notice"]').wait_for(state="visible", timeout=10000)
-            page.wait_for_timeout(500)
-            dep_text = page.locator("main").inner_text()
-            s12_result = {
-                "unexposedNoticeVisible": True,
-                "headerPointerIntercepted": s12_pointer_intercepted,
-                "releaseManifestApiHits": srv.fixtures.release_manifest_hits,
-                "releaseManifestDetailApiHits": srv.fixtures.release_manifest_detail_hits,
-                "serverReleaseIdRendered": RELEASE_ID in dep_text,
-            }
-
-            # 5. Switch to Web Desktop & verify visible styles + VF-GM-01..05 + real TLS wss://
-            page.get_by_role("button", name="Web Desktop으로 전환").click()
-            page.locator('[data-testid="desktop-shell-container"]').wait_for(state="visible", timeout=10000)
-            page.locator('[data-testid="desktop-dock-tile-terminal"]').wait_for(state="visible", timeout=10000)
-            page.wait_for_timeout(400)
-
-            dark_metrics = page.evaluate(_contrast_and_style_js())
-            theme_btn = page.locator('button[aria-label*="테마"], button[aria-label*="라이트"], button[aria-label*="다크"]').first
-            light_metrics = None
-            if theme_btn.count() > 0:
-                theme_btn.click()
-                page.evaluate("() => Promise.all(document.getAnimations().map(a => a.finished.catch(() => {})))")
-                page.wait_for_timeout(200)
-                light_metrics = page.evaluate(_contrast_and_style_js())
-                theme_btn.click()
-                page.evaluate("() => Promise.all(document.getAnimations().map(a => a.finished.catch(() => {})))")
-                page.wait_for_timeout(150)
-
-            my_computer_ok = srv.fixtures.node_cert_hits > 0
-            page.locator('[data-testid="desktop-taskbar"] button:has([data-testid="desktop-dock-tile-file-explorer"])').click()
-            page.wait_for_timeout(600)
-            file_explorer_visible = page.locator('[role="dialog"]:has-text("파일 탐색기")').first.is_visible()
-            file_explorer_ok = srv.fixtures.storage_location_hits > 0 if require_vf_gm_03_api else file_explorer_visible
-
-            page.locator('[data-testid="desktop-taskbar"] button:has([data-testid="desktop-dock-tile-model-studio"])').click()
-            page.wait_for_timeout(500)
-            model_studio_visible = page.locator('[role="dialog"]:has-text("AI Model Studio")').first.is_visible()
-
-            page.locator('[data-testid="desktop-taskbar"] button:has([data-testid="desktop-dock-tile-terminal"])').click()
-            page.locator('[data-testid="terminal-session-view-container"]').wait_for(state="visible", timeout=10000)
-            cmd_input = page.locator('[data-testid="terminal-command-id-input"]')
-            cmd_input.wait_for(state="visible", timeout=10000)
-            cmd_input.fill(COMMAND_ID)
-            page.wait_for_function(
-                "() => { const t = document.body.innerText || ''; return t.includes('TLS wss:// inv-terminal-v1 connected') || t.includes('Connected via secure WebSocket'); }",
-                timeout=12000,
-            )
-
-            # Mobile 390x844 viewport fit
-            page.set_viewport_size({"width": 390, "height": 844})
-            page.wait_for_function("() => window.innerWidth === 390", timeout=5000)
-            page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
-            page.wait_for_timeout(300)
-            mobile_metrics = page.evaluate(_contrast_and_style_js())
-
-            csp_violations = page.evaluate("() => window.__cspViolations || []")
-            csp_summary = _summarize_csp(csp_violations)
-            script_violations = csp_summary["cspViolationsByDirective"].get("script-src", 0) + csp_summary["cspViolationsByDirective"].get("script-src-elem", 0)
-            style_violations = (
-                csp_summary["cspViolationsByDirective"].get("style-src", 0)
-                + csp_summary["cspViolationsByDirective"].get("style-src-attr", 0)
-                + csp_summary["cspViolationsByDirective"].get("style-src-elem", 0)
-            )
-
-            # Verify no no-store paths leaked into CacheStorage
-            cached_urls = [u for urls in storage_and_sw["cacheEntries"].values() for u in urls]
-            forbidden_cached = [u for u in cached_urls if u.startswith("/v1") or u in ("/index.html", "/", "/auth-config.js", "/callback")]
-
-            report["strictPortalCspFullMatrix"] = {
-                "profile": "deploy/intranet/portal/security-headers.conf",
-                "whiteScreened": False,
-                "loginUi": login_ui,
-                "pkceExchanges": srv.fixtures.pkce_exchanges,
-                "storageAndServiceWorker": storage_and_sw,
-                "forbiddenCachedPaths": forbidden_cached,
-                "httpErrors4xx5xx": http_errors,
-                "s11ReleaseCandidate": s11_result,
-                "s12IntranetDeployment": s12_result,
-                "webDesktop": {
-                    "darkMetrics": dark_metrics,
-                    "lightMetrics": light_metrics,
-                    "mobile390Metrics": mobile_metrics,
-                    "mobileZeroOverflow": mobile_metrics["docScrollWidth"] <= 391,
-                    "vfGm02NodeCertApiHits": srv.fixtures.node_cert_hits,
-                    "vfGm02Observed": my_computer_ok,
-                    "vfGm03StorageApiHits": srv.fixtures.storage_location_hits,
-                    "vfGm03Observed": file_explorer_ok,
-                    "vfGm04ModelStudioVisible": model_studio_visible,
-                    "vfGm05TerminalTicketPosts": srv.fixtures.terminal_ticket_posts,
-                    "vfGm05RealWssHandshakes": srv.fixtures.wss_handshakes,
-                },
-                **csp_summary,
-                "scriptCspViolations": script_violations,
-                "styleCspViolations": style_violations,
-                "pageErrors": page_errors,
-                "consoleErrors": console_errors,
-                "passed": (
-                    login_ui["rootHtmlLength"] > 0
-                    and len(srv.fixtures.pkce_exchanges) >= 1
-                    and storage_and_sw["localStorageLength"] == 0
-                    and storage_and_sw["sessionStorageLength"] == 0
-                    and len(forbidden_cached) == 0
-                    and len(http_errors) == 0
-                    and s11_result["rollbackExecuted"]
-                    and s12_result["serverReleaseIdRendered"]
-                    and my_computer_ok
-                    and file_explorer_ok
-                    and model_studio_visible
-                    and any(h.get("ticketVerified") for h in srv.fixtures.wss_handshakes)
-                    and dark_metrics["bodyContrast"] >= 4.5
-                    and (light_metrics is None or light_metrics["bodyContrast"] >= 4.5)
-                    and (dark_metrics["dialogStyle"] is not None and dark_metrics["dialogStyle"]["widthPx"] > 300)
-                    and mobile_metrics["docScrollWidth"] <= 391
-                    and script_violations == 0
-                    and style_violations == 0
-                    and len(page_errors) == 0
-                    and len(console_errors) == 0
-                ),
-            }
-            ctx.close()
+            return _run_playwright_strict_csp_matrix(browser, srv, report, require_vf_gm_03_api, ignore_https_errors=False)
         finally:
             browser.close()
-    return report
+
+
+def _run_webkit_browser(
+    exe_path: str,
+    srv: SingleOriginHttpsWssServer,
+    require_vf_gm_03_api: bool = False,
+) -> dict[str, Any]:
+    """Run FULL authenticated strict-CSP verification on Playwright WebKit (never substitutes for real Safari)."""
+    report: dict[str, Any] = {
+        "browser": "webkit",
+        "label": "Playwright WebKit (not real Safari)",
+        "engine": "webkit",
+        "driver": "playwright-webkit",
+        "realSafariVerified": False,
+        "realSafariSubstitute": False,
+        "safariBoundaryNote": "Playwright WebKit verification does not substitute for real macOS/iOS Safari verification.",
+        "executablePath": exe_path,
+        "tlsPinMode": "playwright-context-ignore_https_errors-ephemeral-loopback (WebKit lacks Chromium SPKI flag; unknown-CA rejection verified separately in transportLayer)",
+    }
+
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as p:
+        browser = p.webkit.launch(headless=True)
+        try:
+            return _run_playwright_strict_csp_matrix(browser, srv, report, require_vf_gm_03_api, ignore_https_errors=True)
+        finally:
+            browser.close()
 
 
 async def _run_firefox_bidi_async(
@@ -1523,26 +1595,51 @@ def main() -> int:
 
             for key in requested:
                 info = discovered.get(key)
-                if not info or not info.get("installed"):
-                    browser_results[key] = {"browser": key, "status": "not_installed", "reason": f"{key} binary not installed on host"}
+                if not info or not info.get("installed") or info.get("driver") == "unavailable":
+                    reason = (
+                        "Playwright WebKit binary not installed on host (never substitutes for real Safari)"
+                        if key == "webkit"
+                        else f"{key} binary not installed on host"
+                    )
+                    browser_results[key] = {"browser": key, "status": "not_installed", "reason": reason}
                     continue
                 exe = info["executablePath"]
                 if info["driver"] == "playwright-chromium":
                     browser_results[key] = _run_chromium_browser(key, exe, srv, spki_b64, args.require_vf_gm_03_api)
+                elif info["driver"] == "playwright-webkit":
+                    browser_results[key] = _run_webkit_browser(exe, srv, args.require_vf_gm_03_api)
                 elif info["driver"] == "webdriver-bidi":
                     browser_results[key] = asyncio.run(_run_firefox_bidi_async(exe, srv, args.require_vf_gm_03_api))
+                else:
+                    browser_results[key] = {
+                        "browser": key,
+                        "status": "not_installed",
+                        "reason": f"Unsupported driver {info.get('driver')!r} for {key}",
+                    }
 
             if "webkit" not in browser_results:
-                browser_results["webkit"] = {
-                    "browser": "webkit",
-                    "status": "not_installed",
-                    "reason": "WebKit/Safari unavailable on Windows host without Playwright WebKit binary or macOS",
-                }
+                wk_info = discovered.get("webkit", {})
+                if wk_info.get("installed") and wk_info.get("driver") == "playwright-webkit":
+                    browser_results["webkit"] = {
+                        "browser": "webkit",
+                        "label": "Playwright WebKit (not real Safari)",
+                        "status": "not_requested",
+                        "realSafariVerified": False,
+                        "reason": "Playwright WebKit binary is installed but was not included in --browsers (and does not substitute for real Safari)",
+                    }
+                else:
+                    browser_results["webkit"] = {
+                        "browser": "webkit",
+                        "label": "Playwright WebKit (not real Safari)",
+                        "status": "not_installed",
+                        "realSafariVerified": False,
+                        "reason": "Playwright WebKit binary not installed on host (and real macOS/iOS Safari requires separate hardware verification)",
+                    }
 
             executed_requested = [
                 k
                 for k in requested
-                if k in browser_results and browser_results[k].get("status") != "not_installed"
+                if k in browser_results and browser_results[k].get("status") not in ("not_installed", "not_requested")
             ]
             unavailable_requested = [
                 k
@@ -1567,6 +1664,8 @@ def main() -> int:
                     "mockContractOnly": True,
                     "disposableLoopbackTls": True,
                     "realUserOrHardwareAcceptance": False,
+                    "realSafariVerified": False,
+                    "playwrightWebKitNotRealSafari": True,
                     "vfGm06Accepted": False,
                 },
                 "distDir": str(dist_dir),
@@ -1578,10 +1677,13 @@ def main() -> int:
                     "executedBrowserCount": len(executed_requested),
                     "executedBrowsers": [f"{k}:{browser_results[k].get('version')}" for k in executed_requested],
                     "requestedUnavailableBrowsers": unavailable_requested,
-                    "unexecutedEngines": [k for k, res in browser_results.items() if res.get("status") == "not_installed"],
+                    "unexecutedEngines": [
+                        k for k, res in browser_results.items() if res.get("status") in ("not_installed", "not_requested")
+                    ],
                     "strictPortalCspAllExecutedBrowsersPassed": all_strict_passed,
                     "requestedCoverageComplete": len(executed_requested) > 0 and len(unavailable_requested) == 0,
                     "strictPortalCspBlockingBrowsers": strict_csp_blocking,
+                    "realSafariVerified": False,
                 },
             }
 

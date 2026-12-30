@@ -33,7 +33,6 @@ import datetime as dt
 import hashlib
 import json
 import os
-import shutil
 import socket
 import subprocess
 import sys
@@ -43,8 +42,10 @@ from pathlib import Path
 from typing import Any
 
 if __package__:
+    from .vf_browser_vite import start_vite, stop_vite
     from .vf_gm_gateway_healthz import _install_local_gateway_healthz_route
 else:
+    from vf_browser_vite import start_vite, stop_vite
     from vf_gm_gateway_healthz import _install_local_gateway_healthz_route
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -103,49 +104,23 @@ def _compute_provenance() -> dict[str, Any]:
 
 
 def _start_vite(port: int) -> subprocess.Popen[str]:
-    npx = shutil.which("npx") or shutil.which("npx.cmd")
-    if not npx:
-        raise RuntimeError("npx executable not found in PATH")
-    cmd = [npx, "vite", "--host", "127.0.0.1", "--port", str(port), "--strictPort"]
-    proc = subprocess.Popen(
-        cmd,
-        cwd=APPS_WEB,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
+    proc = start_vite(APPS_WEB, port)
     url = f"http://127.0.0.1:{port}/tests/browser/vf-gm-01-desktop.html"
     deadline = time.monotonic() + 30.0
-    while time.monotonic() < deadline:
-        if proc.poll() is not None:
-            out = proc.stdout.read() if proc.stdout else ""
-            raise RuntimeError(f"Vite exited prematurely ({proc.returncode}): {out}")
-        try:
-            with urllib.request.urlopen(url, timeout=1.5) as resp:
-                if resp.status == 200:
-                    return proc
-        except Exception:
-            time.sleep(0.25)
-    proc.terminate()
-    raise RuntimeError(f"Timed out waiting for Vite on {url}")
-
-
-def _stop_vite(proc: subprocess.Popen[str]) -> None:
-    if proc.poll() is not None:
-        return
-    if os.name == "nt":
-        subprocess.run(
-            ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-            capture_output=True,
-        )
-    else:
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+    try:
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                raise RuntimeError(f"Vite exited prematurely ({proc.returncode})")
+            try:
+                with urllib.request.urlopen(url, timeout=1.5) as resp:
+                    if resp.status == 200:
+                        return proc
+            except OSError:
+                time.sleep(0.25)
+        raise RuntimeError(f"Timed out waiting for Vite on {url}")
+    except BaseException:
+        stop_vite(proc)
+        raise
 
 
 def _parse_rgb(color_str: str) -> tuple[int, int, int]:
@@ -656,12 +631,13 @@ def _verify_product_entry_point(browser: Any, base_url: str, page_errors: list[s
 
 
 def run_verification(output_path: Path | None = None) -> dict[str, Any]:
+    from playwright.sync_api import sync_playwright
+
     port = _pick_free_port()
     vite_proc = _start_vite(port)
     base_url = f"http://127.0.0.1:{port}"
     url = f"{base_url}/tests/browser/vf-gm-01-desktop.html"
     page_errors: list[str] = []
-    from playwright.sync_api import sync_playwright
 
     healthz_violations: list[dict[str, Any]] = []
     console_errors: list[str] = []
@@ -870,7 +846,7 @@ def run_verification(output_path: Path | None = None) -> dict[str, Any]:
 
             browser.close()
     finally:
-        _stop_vite(vite_proc)
+        stop_vite(vite_proc)
 
     all_viewports_passed = all(v["passed"] for v in viewport_results)
     all_keyboard_passed = all(keyboard_checks.values())

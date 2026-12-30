@@ -61,20 +61,23 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from jsonschema import Draft202012Validator
+from referencing import Registry, Resource
+
 if TYPE_CHECKING:
     from playwright.sync_api import Browser, Page, Route, WebSocketRoute
 
 if __package__:
+    from .vf_browser_vite import start_vite, stop_vite
     from .vf_gm_gateway_healthz import (
         _assert_no_unexpected_gateway_healthz_requests,
         _install_local_gateway_healthz_route,
     )
 else:
+    from vf_browser_vite import start_vite, stop_vite
     from vf_gm_gateway_healthz import (
         _assert_no_unexpected_gateway_healthz_requests,
         _install_local_gateway_healthz_route,
     )
-from referencing import Registry, Resource
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB_DIR = ROOT / "apps" / "web"
@@ -875,6 +878,8 @@ def run_verification(
     require_mobile_desktop_window_fit: bool = False,
     run_context: str = "",
 ) -> dict[str, Any]:
+    from playwright.sync_api import sync_playwright
+
     provenance = _git_provenance(run_context)
     registry = _build_schema_registry()
     fixtures = _build_fixtures(registry)
@@ -886,16 +891,9 @@ def run_verification(
     # Build and serve the actual production bundle (vite preview) so production
     # single-POST counts (without React StrictMode dev double-mount) are verified directly.
     subprocess.run([npm_cmd, "run", "build"], cwd=str(WEB_DIR), check=True)
-    proc = subprocess.Popen(
-        [npm_cmd, "run", "preview", "--", "--host", "127.0.0.1", "--port", str(port), "--strictPort"],
-        cwd=str(WEB_DIR),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
+    proc = start_vite(WEB_DIR, port, preview=True)
 
     page_errors: list[str] = []
-    from playwright.sync_api import sync_playwright
 
     healthz_violations: list[dict[str, Any]] = []
     unexpected_console_errors: list[str] = []
@@ -1507,11 +1505,7 @@ def run_verification(
             "injectedHttpErrorConsoleCount": injected_http_error_console_count,
         }
     finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+        stop_vite(proc)
 
 
 def main() -> int:

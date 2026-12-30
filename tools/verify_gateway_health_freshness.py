@@ -2,15 +2,18 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
-import shutil
 import socket
-import subprocess
 import threading
 import time
 from urllib.error import URLError
 from urllib.request import urlopen
 
 from playwright.sync_api import sync_playwright
+
+if __package__:
+    from .vf_browser_vite import start_vite, stop_vite
+else:
+    from vf_browser_vite import start_vite, stop_vite
 
 WEB = Path(__file__).resolve().parents[1] / "apps/web"
 
@@ -38,10 +41,9 @@ def main():
                 probe.bind(("127.0.0.1", 0))
                 port = probe.getsockname()[1]
             origin = f"http://127.0.0.1:{port}"
-            preview = subprocess.Popen(
-                [shutil.which("node"), "node_modules/vite/bin/vite.js", "preview",
-                 "--host", "127.0.0.1", "--port", str(port), "--strictPort"],
-                cwd=WEB, env={**os.environ, "VITE_API_PROXY_TARGET": f"http://127.0.0.1:{upstream.server_port}"},
+            preview = start_vite(
+                WEB, port, preview=True,
+                env={**os.environ, "VITE_API_PROXY_TARGET": f"http://127.0.0.1:{upstream.server_port}"},
             )
             try:
                 deadline = time.monotonic() + 30
@@ -72,9 +74,7 @@ def main():
                     assert statuses == [200, 503] and len(calls) == 2, (statuses, len(calls))
                     print("PASS: controlled page observed 200 then 503 from two upstream health requests")
             finally:
-                if preview.poll() is None:
-                    preview.terminate()
-                preview.wait(timeout=15)
+                stop_vite(preview)
         finally:
             upstream.shutdown()
 

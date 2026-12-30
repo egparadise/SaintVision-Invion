@@ -41,6 +41,19 @@ from jsonschema import Draft202012Validator
 from playwright.sync_api import Browser, Page, Route, sync_playwright
 from referencing import Registry, Resource
 
+if __package__:
+    from .vf_browser_vite import start_vite, stop_vite
+    from .vf_gm_gateway_healthz import (
+        _assert_no_unexpected_gateway_healthz_requests,
+        _install_local_gateway_healthz_route,
+    )
+else:
+    from vf_browser_vite import start_vite, stop_vite
+    from vf_gm_gateway_healthz import (
+        _assert_no_unexpected_gateway_healthz_requests,
+        _install_local_gateway_healthz_route,
+    )
+
 ROOT = Path(__file__).resolve().parent.parent
 WEB_DIR = ROOT / "apps" / "web"
 CONTRACTS_DIR = ROOT / "contracts"
@@ -332,7 +345,6 @@ def _install_routes(page: Page, fixtures: dict[str, Any]) -> None:
         _json(route, {"items": [], "nextCursor": None})
 
     page.route("**/oauth/**", handle_oauth)
-    page.route("**/gateway-healthz", lambda r: _json(r, {"status": "ok"}))
     page.route("**/v1/**", handle_v1)
     page.route("**/favicon.ico", lambda r: r.fulfill(status=204, body=""))
 
@@ -849,15 +861,9 @@ def run_verification(
 
     port = _free_port()
     base_url = f"http://127.0.0.1:{port}"
-    npm_cmd = "npm.cmd" if os.name == "nt" else "npm"
-    vite_proc = subprocess.Popen(
-        [npm_cmd, "run", "dev", "--", "--host", "127.0.0.1", "--port", str(port), "--strictPort"],
-        cwd=str(WEB_DIR),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
+    vite_proc = start_vite(WEB_DIR, port)
 
+    healthz_violations: list[dict[str, Any]] = []
     console_errors: list[str] = []
     page_errors: list[str] = []
     viewport_results: dict[str, Any] = {}
@@ -875,6 +881,7 @@ def run_verification(
             page.on("pageerror", lambda err: page_errors.append(str(err)))
 
             _install_routes(page, fixtures)
+            _install_local_gateway_healthz_route(page, base_url, healthz_violations)
             _authenticate(page, base_url)
 
             for vw, vh in [(390, 844), (768, 1024), (1280, 800), (1440, 900)]:
@@ -987,13 +994,10 @@ def run_verification(
             context.close()
             browser.close()
     finally:
-        vite_proc.terminate()
-        try:
-            vite_proc.wait(timeout=5)
-        except Exception:  # noqa: BLE001
-            vite_proc.kill()
+        stop_vite(vite_proc)
 
     if not report_only:
+        _assert_no_unexpected_gateway_healthz_requests(healthz_violations)
         assert len(console_errors) == 0, f"Console errors: {console_errors}"
         assert len(page_errors) == 0, f"Page errors: {page_errors}"
 
@@ -1006,6 +1010,7 @@ def run_verification(
         "realUserOrHardwareAcceptance": False,
         "provenance": provenance,
         "validatedSchemas": validated_schemas,
+        "unexpectedGatewayHealthzRequests": healthz_violations,
         "consoleErrors": console_errors,
         "pageErrors": page_errors,
         "results": {

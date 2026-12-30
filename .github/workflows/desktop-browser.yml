@@ -72,6 +72,11 @@ jobs:
           assert any(case.get('name') == 'test_real_chromium_blocks_unexpected_healthz_against_successful_loopback_responders[vf-gm-02]' for case in cases)
           assert all(case.find(tag) is None for case in cases for tag in ('failure', 'error', 'skipped')), 'Every Chromium case must pass'
           PY
+      - name: Verify gateway fixture scope and six responsive browser journeys
+        timeout-minutes: 10
+        run: |
+          python -m pytest -q --strict-markers tests/test_vf_gm_healthz_fixture_scope.py tools/browser_checks/test_gm_journeys.py --junitxml=.work/gm-browser.xml
+          python tools/browser_checks/check_gm_results.py .work/gm-browser.xml
       - name: Real browser, canonical HTTP and disposable PostgreSQL
         env:
           VF_BROWSER_TEST: '1'
@@ -107,6 +112,7 @@ jobs:
           name: desktop-browser-safe-evidence
           path: |
             .work/vf-desktop-browser-ci.json
+            .work/gm-browser.xml
             .work/web-container-tests.xml
             .work/web-container-studio.png
           retention-days: 14
