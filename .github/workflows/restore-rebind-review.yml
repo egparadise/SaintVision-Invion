@@ -1,0 +1,46 @@
+name: Restore rebind review evidence
+# Reviewer's evidence branch only. Never merge.
+on:
+  push:
+    branches: [agent/claude/restore-rebind-review-evidence]
+permissions:
+  contents: read
+jobs:
+  attack:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [tests/pg_restore_rebind.py, tests/pg_restore_rebind_review.py]
+    services:
+      primary:
+        image: postgres:16
+        env: {POSTGRES_PASSWORD: fixture}
+        ports: ['55431:5432']
+        options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
+      secondary:
+        image: postgres:16
+        env: {POSTGRES_PASSWORD: fixture}
+        ports: ['55432:5432']
+        options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q . ./services/control-plane pytest
+      - name: Client tools of the same PostgreSQL 16 image
+        run: |
+          mkdir -p "$RUNNER_TEMP/pg16"
+          for t in pg_dump pg_restore; do
+            printf '#!/bin/sh\nexec docker run --rm -i --network host postgres:16 %s "$@"\n' "$t" > "$RUNNER_TEMP/pg16/$t"
+            chmod +x "$RUNNER_TEMP/pg16/$t"
+          done
+          echo "$RUNNER_TEMP/pg16" >> "$GITHUB_PATH"
+      - env:
+          REBIND_FIXTURE_PRIMARY: postgresql://postgres:fixture@localhost:55431/postgres
+          REBIND_FIXTURE_SECONDARY: postgresql://postgres:fixture@localhost:55432/postgres
+        run: |
+          pg_dump --version
+          python -m pytest --noconftest -q -rA --tb=short ${{ matrix.suite }}
