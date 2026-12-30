@@ -12,7 +12,7 @@ WITHDRAWAL_OWNER = "sv_withdrawal_guard_owner"
 SQL_DIR = Path(__file__).resolve().parents[1] / "deploy/lan/transition"
 PINS = {
     'approved_kill.sql': 'cf07d0cf57401de86f214eed61e907c43b0caa0f9b0a12511c998ab7048b0ee5',
-    "device_withdrawal.sql": "2c8c935e4a8779177ccc27986b074530fecbfc0b890470565be9f9617d337ddc",
+    "device_withdrawal.sql": "25ab315daa7518a9f9dd695582809f9070f55a2947252e41def0e63e22c48f78",
     "node_overlap_attempts.sql": "43459b8dc7d6d5d3019bae8e68a992a78210a3769e276a59928e0b1eac557064",
     "ledger.sql": "af318d5a95233e7df34bc7a37a99e09382feab909980277d698fcaf262addc1d",
     "registration_guard.sql": "77899b50c234b2ccadb657f09af9ab2fd12ad850d35550998b91633f4352ea06",

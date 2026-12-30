@@ -202,3 +202,24 @@ def verify_clear(db, dsn, runtime_dsn, tenant, epoch, origin, withdrawal, expect
     from inv.errors import DomainError
     with pytest.raises(DomainError):
         Containment(runtime).change(owner,"clear",dict(args,approvalId=approval),str(uuid4()))
+    # A consumed restore attests a particular withdrawal generation and live roster.
+    # Revoking one survivor invalidates it even when a fresh clear quorum agrees.
+    from inv.node_channels import revoke_channel
+    with psycopg.connect(dsn) as setup:
+        setup.execute("SELECT set_config('inv.tenant_id',%s,true)", (tenant,))
+        current, = setup.execute("UPDATE inv.tenant_controls SET kill_switch=true,version=version+1 "
+                                 "WHERE tenant_id=%s RETURNING version", (tenant,)).fetchone()
+        device, channel_version, _ = expected[0]
+        revoke_channel(setup, NodePrincipal(tenant,device), expected_version=channel_version)
+    new_args = dict(expectedVersion=current, reasonCode="maintenance")
+    new_approval = approvals.propose(owner, dict(operation="clear",nodeId=None,**new_args),
+                                    str(uuid4()))["approvalId"]
+    for name in ("voter1","voter2"):
+        voter=Principal(tenant,name)
+        challenge=approvals.challenge(voter,new_approval)
+        approvals.decide(voter,new_approval,dict(challenge,decision="approve"),str(uuid4()))
+    with pytest.raises(psycopg.errors.RaiseException,match="survivor membership changed"):
+        Containment(runtime).change(owner,"clear",dict(new_args,approvalId=new_approval),str(uuid4()))
+    assert db.execute("SELECT kill_switch FROM inv.tenant_controls WHERE tenant_id=%s",(tenant,)).fetchone()==(True,)
+    assert db.execute("SELECT used_by::text FROM sv_transition.withdrawal_releases WHERE digest=%s",
+                      (release,)).fetchone()==(approval,)
