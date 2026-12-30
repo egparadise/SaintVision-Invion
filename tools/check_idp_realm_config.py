@@ -153,6 +153,10 @@ def observer_drift(
         findings.append(f"{name} does not emit RFC 9068 access tokens (typ=at+jwt)")
     if str(attributes.get("client_credentials.use_refresh_token")).lower() == "true":
         findings.append(f"{name} issues refresh tokens for client credentials")
+    # The API refuses an observer token living longer than 300 s (offline verification: this
+    # bounds how long a revoked token stays usable). Pin the client override to that value.
+    if attributes.get("access.token.lifespan") != str(PINNED_TOKEN_LIFESPAN):
+        findings.append(f"{name} access token lifespan is not pinned to {PINNED_TOKEN_LIFESPAN}s")
     scopes = client.get("defaultClientScopes")
     if not isinstance(scopes, list):
         findings.append(f"{name} has no defaultClientScopes")

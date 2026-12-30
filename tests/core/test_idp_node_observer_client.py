@@ -37,6 +37,7 @@ def observer_client():
         "webOrigins": [],
         "attributes": {
             "access.token.header.type.rfc9068": "true",
+            "access.token.lifespan": "300",
             "client_credentials.use_refresh_token": "false",
         },
         "defaultClientScopes": ["acr", "basic", "inv.api"],
@@ -118,6 +119,9 @@ RELAXATIONS = [
     ("implicit", lambda c: c.update(implicitFlowEnabled=True), "implicitFlowEnabled"),
     ("redirects", lambda c: c.update(redirectUris=["https://portal.example/*"]), "redirectUris"),
     ("jwt-typ", lambda c: c["attributes"].pop("access.token.header.type.rfc9068"), "RFC 9068"),
+    ("lifespan-long", lambda c: c["attributes"].update({"access.token.lifespan": "3600"}),
+     "lifespan is not pinned"),
+    ("lifespan-unset", lambda c: c["attributes"].pop("access.token.lifespan"), "lifespan is not pinned"),
     ("refresh", lambda c: c["attributes"].update({"client_credentials.use_refresh_token": "true"}),
      "refresh tokens"),
     ("no-scope", lambda c: c.update(defaultClientScopes=["acr"]), "inv.api default scope"),

@@ -347,11 +347,15 @@ def check_secret_file(path: Path, *, repo_root: Path = _REPO_ROOT) -> Path:
     if not 16 <= info.st_size <= 4096:
         raise ObserverInputError("clientSecretFile has an implausible size")
     if os.name == "nt":
-        if not _inside(resolved, Path.home().resolve()):
-            raise ObserverInputError("clientSecretFile must be under this user's profile")
+        _windows_profile_only(resolved, Path.home().resolve())
     else:
         _posix_owner_only(info.st_mode, info.st_uid, os.getuid())
     return path
+
+
+def _windows_profile_only(resolved: Path, home: Path) -> None:
+    if not _inside(resolved, home):
+        raise ObserverInputError("clientSecretFile must be under this user's profile")
 
 
 def _posix_owner_only(mode: int, owner: int, me: int) -> None:

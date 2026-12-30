@@ -118,6 +118,10 @@ def _fresh_auth_claims(claims):
 # dedicated observer client writes it (deploy/intranet/idp-realm.sh); no user token may carry it.
 SERVICE_ROLE_CLAIM = "inv_service_roles"
 NODE_OBSERVER_ROLE = "inv-node-observer"
+# A service token is verified offline, so revoking the client or its secret cannot recall a token
+# already issued. Its whole lifetime is therefore capped here, independently of the IdP setting:
+# a revoked observer token stops working at most this many seconds after it was issued.
+SERVICE_TOKEN_MAX_LIFETIME_SECONDS = 300
 _CLIENT_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _ROLE = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
 _PROJECT_ID = re.compile(r"^prj_[0-9A-HJKMNP-TV-Z]{26}$")
@@ -337,6 +341,7 @@ class AccessTokens:
                 or not isinstance(roles, list)
                 or roles != [policy.role]
                 or "amr" in claims
+                or claims["exp"] - claims["iat"] > SERVICE_TOKEN_MAX_LIFETIME_SECONDS
                 or (policy.subject is not None and claims["sub"] != policy.subject)
             ):
                 raise ValueError()

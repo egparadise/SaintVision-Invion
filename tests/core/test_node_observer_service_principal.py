@@ -6,6 +6,7 @@ is never a person, never a project member and never an approver.
 """
 
 from contextlib import contextmanager
+import functools
 from datetime import datetime, timezone
 import re
 import time
@@ -169,11 +170,13 @@ def test_the_configured_observer_token_becomes_a_service_identity_not_a_person(a
         ({"scope": "openid"}, ()),
         ({"exp": int(time.time()) - 10}, ()),
         ({"exp": int(time.time()) + 7200}, ()),
+        ({"iat": int(time.time()) - 1, "exp": int(time.time()) + 300}, ()),  # 301 s: over the cap
     ],
     ids=[
         "other-client", "azp-mismatch", "azp-missing", "user-client-with-role", "role-missing",
         "role-empty", "role-wrong", "role-extra", "role-not-list", "amr-present",
         "issuer", "audience", "audience-list", "scope", "expired", "lifetime-too-long",
+        "service-lifetime-301s",
     ],
 )
 def test_a_service_token_must_match_client_audience_issuer_and_role(auth, claims, drop):
@@ -373,3 +376,73 @@ def test_refusals_are_audited_as_the_service_principal_never_as_a_user(auth, mon
         ("AUTH-0064", "system", subject, auth.tenant),
     ]
     assert not any(actor_type == "user" for _, actor_type, _, _ in recorded)
+
+
+class _NoGrantConnection(_Connection):
+    def execute(self, sql, params=()):
+        if "FROM inv.project_grants" in sql:
+            return _Rows([])
+        return super().execute(sql, params)
+
+
+def test_a_person_with_the_same_sub_is_audited_apart_from_the_observer(auth, monkeypatch):
+    """Audit rows alone separate the two: actor_type and the ``service:`` namespace both differ."""
+    from saintvision.api import denial_recorder
+
+    recorded = []
+
+    def writer(engine, **row):
+        recorded.append((row["actor_type"], row["actor_id"], row["reason_code"]))
+
+    # The production recorder decides every column; only its out-of-band writer is replaced.
+    monkeypatch.setattr(
+        denial_recorder,
+        "record_denial",
+        functools.partial(denial_recorder.record_denial, writer=writer),
+    )
+    database = _Database()
+    database.conn.__class__ = _NoGrantConnection
+    client, _ = _client(auth.service_auth, database, denial_engine=object())
+    person = auth.token(SERVICE_SUBJECT)  # the person client, the same IdP subject
+    service = auth.service_token()
+    refused = client.post(
+        f"/v1/projects/{PROJECT}/approvals/apr_01J0000000000000000000000A/decision",
+        headers=_bearer(service),
+        json={"decision": "approve"},
+    )
+    assert (refused.status_code, refused.json()["code"]) == (403, "AUTH-0064")
+    human = client.get(f"/v1/projects/{PROJECT}/nodes", headers=_bearer(person))
+    assert (human.status_code, human.json()["code"]) == (403, "AUTH-0030")
+    person_id = public_subject(auth.issuer, SERVICE_SUBJECT)
+    assert recorded == [
+        ("system", "service:" + person_id, "AUTH-0064"),
+        ("user", person_id, "AUTH-0030"),
+    ]
+    assert not any(
+        statement.startswith(("INSERT", "UPDATE", "DELETE")) for statement in database.conn.statements
+    )
+
+
+def test_a_service_token_lives_at_most_300_seconds_even_where_a_person_may_hold_longer(auth):
+    now = int(time.time())
+    assert auth.service_auth.verify_service(
+        auth.service_token(claims={"iat": now, "exp": now + 300})
+    ).expires_at == now + 300
+    longer = {"iat": now, "exp": now + 600}
+    with pytest.raises(DomainError):
+        auth.service_auth.verify_service(auth.service_token(claims=longer))
+    # The cap is the service principal's only: the person path keeps its own 3600 s bound.
+    assert auth.service_auth.verify(auth.token(claims=longer)).principal.tenant_id == auth.tenant
+
+
+def test_a_revoked_or_expired_service_token_is_refused_on_the_very_next_read(auth):
+    """No acceptance is cached: every read re-verifies, so a revoked token (which the API
+    cannot see) still dies at its exp, at most 300 s after issue, and is then refused at once."""
+    client, database = _client(auth.service_auth)
+    now = int(time.time())
+    token = auth.service_token(claims={"iat": now - 298, "exp": now + 2})
+    assert client.get(f"/v1/projects/{PROJECT}/nodes", headers=_bearer(token)).status_code == 200
+    while int(time.time()) <= now + 2:
+        time.sleep(0.2)
+    refused = client.get(f"/v1/projects/{PROJECT}/nodes", headers=_bearer(token))
+    assert (refused.status_code, refused.json()["code"]) == (401, "AUTH-0050")

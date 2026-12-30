@@ -241,14 +241,12 @@ def test_secret_file_must_be_a_plausible_regular_file(tmp_path, secret_file):
         observer.check_secret_file(link)
 
 
-def test_secret_file_outside_the_user_profile_is_refused_on_windows(
-    secret_file, tmp_path, monkeypatch
-):
-    if os.name != "nt":
-        pytest.skip("the profile rule replaces POSIX modes on Windows only")
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "another-profile"))
+def test_windows_secret_file_must_sit_under_this_users_profile(tmp_path):
+    """Windows has no POSIX mode bits; the profile directory's default ACL is the boundary."""
+    home = tmp_path / "profile"
+    observer._windows_profile_only(home / "private" / "observer.secret", home)
     with pytest.raises(observer.ObserverInputError, match="this user's profile"):
-        observer.check_secret_file(secret_file)
+        observer._windows_profile_only(tmp_path / "shared" / "observer.secret", home)
 
 
 @pytest.mark.parametrize(

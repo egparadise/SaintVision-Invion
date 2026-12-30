@@ -377,6 +377,7 @@ if [ -n "$OBSERVER_CLIENT" ]; then
   "webOrigins": [],
   "attributes": {
     "access.token.header.type.rfc9068": "true",
+    "access.token.lifespan": "300",
     "client_credentials.use_refresh_token": "false",
     "use.refresh.tokens": "false"
   }
