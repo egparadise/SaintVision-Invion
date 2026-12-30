@@ -1,8 +1,66 @@
-function Write-PublicationEvent([string]$Path,[string]$State,[string]$Generation) {
+function Write-PublicationEvent([string]$Path,[string]$State,[string]$Generation,[switch]$Repair) {
     $line=@{generation=$Generation;state=$State;utc=[datetime]::UtcNow.ToString('o')} | ConvertTo-Json -Compress
-    $bytes=[Text.Encoding]::UTF8.GetBytes($line + [Environment]::NewLine)
-    $f=[IO.File]::Open($Path,'Append','Write','Read')
-    try{$f.Write($bytes,0,$bytes.Length);$f.Flush($true)}finally{$f.Dispose()}
+    $utf8=New-Object Text.UTF8Encoding($false,$true)
+    $f=[IO.File]::Open($Path,'OpenOrCreate','ReadWrite','Read')
+    try{
+        $start=$f.Length
+        $prefix=''
+        if($Repair){
+            $old=New-Object byte[] $start
+            $read=0
+            while($read -lt $start){
+                $n=$f.Read($old,$read,$old.Length-$read)
+                if(!$n){throw 'Incomplete repair input'}
+                $read+=$n
+            }
+            if($State -cne ('torn-tail-r13-'+(Get-RecoveryHash $old))){throw 'Repair input changed'}
+            $saved=[IO.File]::ReadAllBytes($Path+'.'+$State+'.bin')
+            if((Get-RecoveryHash $saved) -cne (Get-RecoveryHash $old)){throw 'Original recovery evidence differs'}
+        }elseif($State -like 'torn-tail-*'){throw 'Recovery marker requires saved journal'}
+        if($start -gt 0){
+            # Read the last record even if it ended in CR alone. Never turn an
+            # unacknowledged corrupt tail into interior history with a normal append.
+            $f.Position=$start-1
+            $hasLF=$f.ReadByte() -eq 10
+            if(!$Repair){
+                $end=if($hasLF){$start-1}else{$start}
+                $begin=$end
+                while($begin -gt 0){
+                    $f.Position=$begin-1
+                    if($f.ReadByte() -eq 10){break}
+                    $begin--
+                }
+                $f.Position=$begin
+                $tail=New-Object byte[] ($end-$begin)
+                $at=0
+                while($at -lt $tail.Length){
+                    $n=$f.Read($tail,$at,$tail.Length-$at)
+                    if(!$n){throw 'Incomplete read before append'}
+                    $at+=$n
+                }
+                $text=$utf8.GetString($tail).TrimEnd([char]13).TrimStart([char]65279)
+                if($text.Contains([char]0)){throw 'Unacknowledged torn journal'}
+                $prior=$text|ConvertFrom-Json -ErrorAction Stop
+                if(!$prior -or !$prior.state -or $prior.generation -cne $Generation){throw 'Invalid previous record'}
+            }
+            if(!$hasLF){$prefix=[string][char]10}
+        }elseif($Repair){$prefix=[string][char]10}
+        $bytes=$utf8.GetBytes($prefix+$line+[Environment]::NewLine)
+        $f.Position=$start
+        $f.Write($bytes,0,$bytes.Length)
+        $f.Flush($true)
+        $f.Position=$start
+        $back=New-Object byte[] $bytes.Length
+        $at=0
+        while($at -lt $back.Length){
+            $n=$f.Read($back,$at,$back.Length-$at)
+            if(!$n){throw 'Incomplete journal readback'}
+            $at+=$n
+        }
+        if($f.Length -ne $start+$bytes.Length -or [Convert]::ToBase64String($back) -cne [Convert]::ToBase64String($bytes)){
+            throw 'Journal readback differs'
+        }
+    }finally{$f.Dispose()}
 }
 function Enter-PublicationFence($site) {
     $errors=@()
@@ -123,7 +181,6 @@ function Save-RecoveryJournal($path,[byte[]]$bytes,$tag) {
 function Read-RecoveryEvent($site,[switch]$All) {
     $rows=New-Object 'System.Collections.Generic.List[object]'
     $raw=[IO.File]::ReadAllBytes($site.journal)
-    if(!$raw.Length){throw 'Empty publication journal'}
     # A single-byte encoding keeps indexes identical to offsets in the original journal.
     $wire=[Text.Encoding]::GetEncoding(28591)
     $data=$wire.GetString($raw)
@@ -147,7 +204,8 @@ function Read-RecoveryEvent($site,[switch]$All) {
             $damage++
             if($damage -gt 1){throw 'Multiple damaged records'}
             if($i+1 -lt $count){
-                $marker=$utf8.GetString($wire.GetBytes($lines[$i+1]))|ConvertFrom-Json -ErrorAction Stop
+                try{$marker=$utf8.GetString($wire.GetBytes($lines[$i+1]))|ConvertFrom-Json -ErrorAction Stop}
+                catch{throw 'Double fault or middle damage: preserve journal, snapshot and temporary files; keep both writers fenced'}
                 if($marker.generation -cne $site.generation){throw 'Unrecognized damaged history'}
                 if($marker.state -cmatch '^torn-tail-r13-[A-F0-9]{64}$'){
                     $saved=[IO.File]::ReadAllBytes($site.journal+'.'+$marker.state+'.bin')
@@ -168,15 +226,12 @@ function Read-RecoveryEvent($site,[switch]$All) {
                 if($All){throw 'Torn history requires audited recovery'}
                 $tag='torn-tail-r13-'+(Get-RecoveryHash $raw)
                 Save-RecoveryJournal $site.journal $raw $tag
-                if($raw[-1] -ne 10){
-                    $stream=[IO.File]::Open($site.journal,'Append','Write','Read')
-                    try{$stream.WriteByte(10);$stream.Flush($true)}finally{$stream.Dispose()}
-                }
-                Write-PublicationEvent $site.journal $tag $site.generation
+                Write-PublicationEvent $site.journal $tag $site.generation -Repair
             }
             if($last.state -notin 'normal-changing','normal-failed'){
                 $last=[pscustomobject]@{generation=$site.generation;state='repair-pending'}
             }
+            $rows.Add($last)
             continue
         }
         if($row.generation -cne $site.generation -or !$row.state -or $row.state -like 'torn-tail-*'){throw 'Publication record differs'}
@@ -220,9 +275,10 @@ function Stop-UnopenedPublication($site) {
 function Resume-Publication($site){
     $lock=[IO.File]::Open($site.lock,'OpenOrCreate','ReadWrite','None')
     try{
-        $last=Read-RecoveryEvent $site
+        try{$last=Read-RecoveryEvent $site}
+        catch{Enter-PublicationFence $site;throw}
         $latched=$site.minimum_latch -and (Test-Path -LiteralPath $site.minimum_latch) -and ([IO.File]::ReadAllText($site.minimum_latch) -ceq $site.generation)
-        if(!$latched -and ($last.generation -cne $site.generation -or $last.state -notin 'fencing','guard-fenced','reopening','normal-failed','normal-changing','attempting','opening','failed','repair-pending')){throw 'No confirmed conflict fence'}
+        if(!$latched -and ($last.generation -cne $site.generation -or $last.state -notin 'fencing','guard-fenced','reopening','normal-failed','normal-changing','attempting','opening','failed','repair-pending','published')){throw 'No confirmed conflict fence'}
         Enter-PublicationFence $site
         Assert-RecoveryFence $site
         if($last.state -in 'normal-changing','normal-failed'){

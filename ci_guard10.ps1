@@ -49,10 +49,16 @@ $denied=$false
 try{Stop-UnopenedPublication $s}catch{$denied=$true}
 if(!$denied){throw 'Abort accepted exposure'}
 'R12_PREOPEN_ABORT_IDEMPOTENT_PASS'
-foreach($history in 'attempting','attempting,opening,failed','published,fencing,torn','attempting,torn','attempting,opening,nul','attempting,failed,torn'){
+foreach($history in 'attempting','attempting,opening,failed','attempting,opening,failed-noeol','attempting,opening,failed-cr','published,fencing,torn','attempting,torn','attempting,opening,nul','attempting,failed,torn'){
     $s.journal=Join-Path $d ('case-'+[guid]::NewGuid())
     foreach($state in $history.Split(',')){
         if($state -eq 'torn'){[IO.File]::AppendAllText($s.journal,'{"generation":')}
+        elseif($state -in 'failed-cr','failed-noeol'){
+            Write-PublicationEvent $s.journal failed demo
+            $drop=if($state -eq 'failed-cr'){1}else{2}
+            $stream=[IO.File]::Open($s.journal,'Open','Write','None')
+            try{$stream.SetLength($stream.Length-$drop)}finally{$stream.Dispose()}
+        }
         elseif($state -eq 'nul'){$f=[IO.File]::Open($s.journal,'Append','Write','Read');try{$f.WriteByte(0);$f.Flush($true)}finally{$f.Dispose()}}
         else{Write-PublicationEvent $s.journal $state demo}
     }

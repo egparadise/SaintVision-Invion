@@ -38,7 +38,10 @@ try{
         $s=@{journal=(Join-Path $d $label);generation='trial'}
         Write-PublicationEvent $s.journal attempting trial
         [IO.File]::AppendAllText($s.journal,"{`n")
-        if($label -eq 'middle'){Write-PublicationEvent $s.journal failed trial}
+        if($label -eq 'middle'){
+            Deny {Write-PublicationEvent $s.journal failed trial}
+            [IO.File]::AppendAllText($s.journal,'{"state":"failed","generation":"trial"}'+[Environment]::NewLine)
+        }
         else{[IO.File]::AppendAllText($s.journal,'{')}
         $before=Get-RecoveryHash ([IO.File]::ReadAllBytes($s.journal))
         Deny {Read-RecoveryEvent $s}
