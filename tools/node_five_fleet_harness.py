@@ -577,7 +577,9 @@ class Harness:
                     except Exception as error:
                         if time.monotonic() >= deadline:
                             logs = self.docker("logs", "--tail", "40", self.containers[slot], check=False)
-                            raise HarnessError(f"heartbeat failed for {slot}: {logs[-1000:]}") from error
+                            raise HarnessError(
+                                f"heartbeat failed for {slot}: client={type(error).__name__}: {error}; logs={logs[-1000:]}"
+                            ) from error
                         time.sleep(0.25)
                 require((reply.get("tenantId"), reply.get("nodeId"), reply.get("recoveryEpoch"), reply.get("nonce"))
                         == (self.tenant, self.node_ids[slot], self.epoch, nonce), f"authenticated heartbeat differs: {slot}")
