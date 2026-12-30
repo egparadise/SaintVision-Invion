@@ -24,6 +24,8 @@ from .object_store import (
     require_object_provider,
 )
 from .runs import event
+from .s3_object_store import S3Objects
+from . import part_publication
 
 
 def identity(value):
@@ -186,6 +188,10 @@ class SnapshotStore:
         ):
             raise DomainError("VAL-0013", "Invalid upload part", 422)
         digest = hashlib.sha256(data).hexdigest()
+        if isinstance(self.provider, S3Objects):
+            return part_publication.publish(
+                self, tenant, project, identity(object_id), index, data, digest, authorize
+            )
         with object_store_session(self.provider) as files, self.db.transaction(tenant) as conn:
             if authorize is not None:
                 authorize(conn)
@@ -243,7 +249,7 @@ class SnapshotStore:
                 raise DomainError("STORE-0006", "Upload has missing parts")
             data = b"".join(
                 files.get(
-                    self._part_locator(tenant, project, object_id, p["part_index"]),
+                    self._published_key(conn, tenant, project, object_id, p["part_index"]),
                     p["content_hash"],
                     p["size_bytes"],
                 )
@@ -311,6 +317,11 @@ class SnapshotStore:
                 raise DomainError("STORE-0005", "Checkpoint object unavailable")
             return files.get(row["locator"], row["content_hash"], row["size_bytes"])
 
+    def _published_key(self, conn, tenant, project, object_id, index):
+        if isinstance(self.provider, S3Objects):
+            return part_publication.committed_key(self, conn, tenant, project, object_id, index)
+        return self._part_locator(tenant, project, object_id, index)
+
     def collect(self, tenant, project, object_id):
         with object_store_session(self.provider) as files:
             with self.db.transaction(tenant) as conn:
@@ -333,6 +344,13 @@ class SnapshotStore:
                     raise DomainError("STORE-0007", "Execution result retains this object")
                 if row["state"] == "deleted":
                     return
+                indices = range(4)
+                if isinstance(self.provider, S3Objects):
+                    indices = [item["part_index"] for item in conn.execute(
+                        "SELECT part_index FROM inv.storage_parts WHERE project_id=%s AND object_id=%s",
+                        (project, identity(object_id)),
+                    )]
+                keys = [self._published_key(conn, tenant, project, object_id, i) for i in indices]
                 # Operators decide retention before requesting collection. There
                 # is deliberately no filesystem scan or automatic user-file GC.
                 conn.execute(
@@ -340,8 +358,8 @@ class SnapshotStore:
                     (project, identity(object_id)),
                 )
             files.delete(row["locator"])
-            for index in range(4):
-                files.delete(self._part_locator(tenant, project, object_id, index))
+            for key in keys:
+                files.delete(key)
             with self.db.transaction(tenant) as conn:
                 self._row(conn, project, object_id)
                 conn.execute(

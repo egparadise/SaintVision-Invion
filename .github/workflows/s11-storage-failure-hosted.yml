@@ -43,9 +43,9 @@ jobs:
       MINIO_ROOT_USER: s11-storage-ci
       MINIO_ROOT_PASSWORD: s11-storage-ci-only
       INV_OBJECT_STORE_ENDPOINT: http://127.0.0.1:9000
-      INV_OBJECT_STORE_BUCKET: saintvision-s11-storage-ci
-      INV_OBJECT_STORE_ACCESS_KEY_ID: s11-storage-ci
-      INV_OBJECT_STORE_SECRET_ACCESS_KEY: s11-storage-ci-only
+      INV_OBJECT_STORE_BUCKET: saintvision-objects
+      INV_OBJECT_STORE_PREFIX: saintvision/product
+      INV_PART_WRITER_PROOF: /run/s11-proof/authority.json
       INV_OBJECT_STORE_REGION: us-east-1
     steps:
       - name: Checkout exact PR head
@@ -97,30 +97,36 @@ jobs:
           docker logs saintvision-s11-storage-minio
           exit 1
 
-      - name: Create disposable fault-matrix bucket
-        env:
-          PYTHONPATH: services/control-plane/src
+      - name: Provision a dedicated random writer on the disposable server
         run: |
-          python - <<'PY'
-          import os
-          from inv.s3_client import S3Client, S3Config
+          set -eu
+          writer=$(openssl rand -hex 10)
+          password=$(openssl rand -hex 24)
+          echo "::add-mask::$writer"
+          echo "::add-mask::$password"
+          docker cp deploy/intranet/storage/product-policy.json saintvision-s11-storage-minio:/tmp/product.json
+          printf '%s\n%s\n' "$writer" "$password" | docker exec -i saintvision-s11-storage-minio sh -ec '
+            export MC_HOST_local="http://$MINIO_ROOT_USER:$MINIO_ROOT_PASSWORD@127.0.0.1:9000"
+            read -r user
+            read -r pass
+            mc mb local/saintvision-objects >/dev/null
+            mc admin policy create local saintvision-product /tmp/product.json >/dev/null
+            printf "%s\n%s\n" "$user" "$pass" | mc admin user add local >/dev/null
+            mc admin policy attach local saintvision-product --user "$user" >/dev/null
+          '
+          echo "INV_OBJECT_STORE_ACCESS_KEY_ID=$writer" >> "$GITHUB_ENV"
+          echo "INV_OBJECT_STORE_SECRET_ACCESS_KEY=$password" >> "$GITHUB_ENV"
+          sudo install -d -m 755 /run/s11-proof
 
-          client = S3Client(S3Config(
-              endpoint=os.environ['INV_OBJECT_STORE_ENDPOINT'],
-              bucket=os.environ['INV_OBJECT_STORE_BUCKET'],
-              access_key=os.environ['INV_OBJECT_STORE_ACCESS_KEY_ID'],
-              secret_key=os.environ['INV_OBJECT_STORE_SECRET_ACCESS_KEY'],
-              region=os.environ['INV_OBJECT_STORE_REGION'],
-          ))
-          result = client.create_bucket()
-          assert result.status == 200, f'redacted bucket setup failed ({result.status})'
-          PY
+      - name: Check storage authority from the pinned admin client
+        run: |
+          sudo --preserve-env=MINIO_ROOT_USER,MINIO_ROOT_PASSWORD,INV_OBJECT_STORE_ENDPOINT,INV_OBJECT_STORE_PREFIX,INV_OBJECT_STORE_BUCKET,INV_OBJECT_STORE_ACCESS_KEY_ID,INV_PART_WRITER_PROOF python3 tools/attest_part_writer.py
 
       - name: Execute frozen hosted 10-case reference matrix
         env:
           PYTHONPATH: services/control-plane/src
         run: >-
-          python -m pytest -q -s
+          env -u MINIO_ROOT_USER -u MINIO_ROOT_PASSWORD python -m pytest -q -s
           tests/integration/test_s11_storage_failure_hosted.py
 
       - name: Import fail-closed reference evidence
