@@ -43,6 +43,7 @@ def test_serving_transition(tmp_path,monkeypatch,request):
     import threading
     from http.server import BaseHTTPRequestHandler,HTTPServer
     listeners={}
+    delayed = not os.getenv("TRANSITION_BREAK_STAGE")
     def listen(i,cert,key):
         nid=identity(i)
         class Probe(BaseHTTPRequestHandler):
@@ -56,7 +57,8 @@ def test_serving_transition(tmp_path,monkeypatch,request):
                 self.send_header("Content-Type","application/json")
                 self.end_headers()
                 self.wfile.write(body)
-        server=HTTPServer((address(i),0),Probe)
+        server=HTTPServer((address(i),0),Probe,bind_and_activate=False)
+        server.server_bind()
         ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         cf=tmp_path/f"fixture-{i}.pem"; kf=tmp_path/f"fixture-{i}.key"
         cf.write_bytes(pilot.pem(cert)+pilot.pem(issuer[1])); kf.write_bytes(pilot.private_pem(key))
@@ -64,9 +66,15 @@ def test_serving_transition(tmp_path,monkeypatch,request):
         ctx.verify_mode=ssl.CERT_REQUIRED
         ctx.load_verify_locations(cadata=chain.decode())
         server.socket=ctx.wrap_socket(server.socket,server_side=True)
-        threading.Thread(target=server.serve_forever,daemon=True).start()
+        def activate():
+            server.server_activate()
+            threading.Thread(target=server.serve_forever,daemon=True).start()
+            request.addfinalizer(server.shutdown)
         request.addfinalizer(server.server_close)
-        request.addfinalizer(server.shutdown)
+        if i==5 and delayed:
+            listeners[i]=activate
+        else:
+            activate()
         return server.server_port
 
     def identity(i): return "nod_"+str(i)*26
@@ -194,8 +202,7 @@ def test_serving_transition(tmp_path,monkeypatch,request):
     for row in doc["nodes"].values():
         nid=row["id"]
         shutil.copyfile(bundle/"nodes"/nid/"node-cert.pem",material/(nid+".pem"))
-    staggered = not os.getenv("TRANSITION_BREAK_STAGE")
-    if staggered:
+    if delayed:
         deferred_pins = doc["enrollments"]["node5"].copy()
         doc["enrollments"]["node5"].update(csr=None, leaf=None)
     draft=tmp_path/"draft"
@@ -324,6 +331,7 @@ def test_serving_transition(tmp_path,monkeypatch,request):
         signature.write_bytes(operator.sign(DOMAIN+approval.read_bytes()))
         run("supersede")
         heartbeat_four()
+        listeners[5]()
         run("enroll", **enrollments["node5"])
     finally:
         for mount in reversed(mounts):

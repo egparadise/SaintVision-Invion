@@ -199,7 +199,8 @@ def verify_switched_approval(conn, doc, state, state_dir, files, old_ca, operato
     """Authorize only onboarding against committed, signed, currently serving state."""
     bound = doc["succession"]["checkpoint"]
     now = datetime.now(timezone.utc)
-    require(bound["phase"] == "switched" and state["caBundleSHA256"] == doc["newChain"]
+    require(bound["phase"] == "switched" and doc["batch"] == bound["batch"]
+            and state["caBundleSHA256"] == bound["stateChain"] == doc["newChain"]
             and digest(old_ca) == doc["oldChain"], "committed trust differs")
     issuer = installed_issuer(doc,files["ca"].read_bytes(),old_ca,(state_dir/"signer.pub").read_bytes(),
                               operator_pin,login_ca,now)
@@ -255,6 +256,7 @@ def execute(args):
     for item in [bundle,*bundle.rglob("*")]:
         secure(item)
     batch_raw,batch,bundles = pilot._batch_material(bundle)
+    require(digest(batch_raw)==doc["batch"],"supplied batch differs from signed digest")
     files = inventory(args.state,state)
     with psycopg.connect(state["adminDSN"],autocommit=True) as conn:
         # Keep the scope fenced across the enrollment DB commit and file delivery.

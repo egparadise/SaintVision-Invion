@@ -13,14 +13,7 @@ import psycopg
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from cryptography.x509.oid import NameOID
-from datetime import time
-import sys
-from urllib.parse import urlsplit
-
-import psycopg
-from cryptography import x509
-from cryptography.hazmat.primitives import serialization
-from cryptography.x509.oid import NameOIDdelta,datetime,timezone
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 import pytest
