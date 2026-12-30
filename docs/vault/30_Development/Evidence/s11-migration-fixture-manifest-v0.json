@@ -187,6 +187,10 @@
       "expected": "PRESERVED"
     },
     {
+      "revision": "0086_model_execution_lineage",
+      "expected": "PRESERVED"
+    },
+    {
       "revision": "0087_business_node_links",
       "expected": "PRESERVED"
     },

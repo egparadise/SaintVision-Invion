@@ -2,7 +2,7 @@
 from alembic import op
 
 revision = "0087_business_node_links"
-down_revision = "0085_stored_model_measurement"
+down_revision = "0086_model_execution_lineage"
 branch_labels = depends_on = None
 OWNER = "inv_business_fleet_owner"
 READ = "public.business_node_state(uuid,text,text,boolean)"

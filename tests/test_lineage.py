@@ -101,6 +101,11 @@ def catalogue(owner_engine, two_tenants):
             ),
             {"m": ids["model_id"], "t": tenant_a, "p": ids["project_id"]},
         )
+        from model_execution_support import seed_execution
+        ids["producer"] = new_id("run")
+        c.execute(text("INSERT INTO public.runs(tenant_id,run_id,workload_id,workspace_id,requested_by_user_id) "
+                       "VALUES(:tenant_a,:producer,:workload_id,:workspace_id,:user_id)"), ids)
+        seed_execution(c, tenant_a, ids["project_id"], ids["producer"])
     return ids
 
 
@@ -172,7 +177,7 @@ def _full_lineage(session, catalogue, *, now=NOW, with_approval=True):
     version = lineage_service.register_model_version(
         session, tenant_id=tenant, model_id=catalogue["model_id"], version="1.0.0",
         content_sha256=WEIGHTS_SHA, uri="inv://models/classifier@1.0.0",
-        now=now, lineage=edges,
+        now=now, lineage=edges, produced_by_run_id=catalogue["producer"] if with_approval else None,
     )
     return {
         "version": version,

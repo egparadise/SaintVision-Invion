@@ -157,6 +157,13 @@
         "inv_kernel"
       ],
       "kind": "tenant-bound"
+    },
+    "public.model_execution_confirmed(text)": {
+      "definitionSHA256": "5efd39420cb18caf4f1266e09536c12683a3eb1bdb73ff160f1156fb178550f2",
+      "executeRoles": [
+        "inv_app"
+      ],
+      "kind": "tenant-bound"
     }
   }
 }

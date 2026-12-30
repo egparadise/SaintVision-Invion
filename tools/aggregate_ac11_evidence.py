@@ -109,10 +109,10 @@ PIN_RE = re.compile(r"^([A-Za-z0-9_.-]+)(?:\[[^\]]+\])?==([^\s;]+)$")
 
 DEFINER_FILES = [
     {"path": "tools/check_definer_functions.py", "blob": "195fb8a80e342670ca0a7057f169ae492ddbabaa"},
-    {"path": "tools/definer-policy.json", "blob": "b293638e320d7615591706022f4b0eaac1f0c441"},
+    {"path": "tools/definer-policy.json", "blob": "ffddd0072d395b597ef24a607d3192e27fc1dde7"},
 ]
 RLS_FILES = [
-    {"path": "tools/collect_rls_evidence.py", "blob": "fa9eadc76f754f50488d27cffa916fafffc515c2"},
+    {"path": "tools/collect_rls_evidence.py", "blob": "4b174b19eff5f8238425d2fc5c461c109189045b"},
     {"path": "tools/rls-boundary-baseline.json", "blob": "a6b86004a90c5f2f919e7a75862c3d019eaf4c5d"},
 ]
 
@@ -699,7 +699,7 @@ RLS_REQUIRED_ROLES = frozenset({
     "inv_app", "inv_kernel", "inv_runtime_dev", "inv_discovery_issuer",
     "inv_discovery_issuer_guard", "inv_audit_writer", "inv_audit_reader",
     "inv_cancel_bridge_owner", "inv_slo_reader", "inv_business_start_owner", "inv_project_link_owner",
-    "inv_business_fleet_owner", "inv_deployment_guard_owner", "inv_stored_measurement_owner",
+    "inv_business_fleet_owner", "inv_deployment_guard_owner", "inv_stored_measurement_owner", "inv_model_lineage_owner",
 })
 #: The one measured role that may be reported absent, and why: ``inv_runtime_dev`` is a
 #: developer login no migration creates (measured on the hosted producer's disposable database,
@@ -743,7 +743,7 @@ RLS_REPORT_KEYS = frozenset({
 #: that adds or removes a table in ``inv``/``public`` makes this stale: regenerate with
 #: ``tools/collect_rls_evidence.py --disposable`` and repin the blob in the same reviewed change.
 RLS_CENSUS_REPO_PATH = "tools/rls-table-census.json"
-RLS_CENSUS_BLOB = "09dfd033deb6158d3d37feec609bf4e850629db8"
+RLS_CENSUS_BLOB = "5cff25bd97b2b3193541e80967c4a75f735b4431"
 #: Tables that must appear in the measured set, derived from the pinned readable-key scope (the
 #: reviewed allowlist's own tables are anchored separately, because ``baselineAccepted`` has to
 #: match it exactly and every table it names has to be measured).  An independent anchor against

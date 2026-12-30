@@ -35,7 +35,6 @@ def test_stored_model_lifecycle(owner_engine, app_engine, kernel_dsn, two_tenant
         seed = _seed(c, tenant_id=tenant, now=frozen_now, project_code="stored")
         project, model = seed["project_id"], seed["model_id"]
         actors = _quorum(c, tenant, seed, epoch)
-        c.execute(text("INSERT INTO inv.storage_budgets VALUES(:t,:p,2147483648)"), dict(t=tenant, p=project))
         c.execute(text("INSERT INTO inv.user_upload_limits VALUES(:t,2,2147483648)"), dict(t=tenant))
         assert not c.scalar(text("SELECT has_table_privilege('inv_app','public.stored_model_measurements','INSERT')"))
         assert not c.scalar(text("SELECT has_function_privilege('inv_app',"
@@ -71,7 +70,7 @@ def test_stored_model_lifecycle(owner_engine, app_engine, kernel_dsn, two_tenant
     def post(path, data, key, who=1):
         return clients[who].post(path, json=data, headers={"Idempotency-Key": key})
 
-    created = post(root, {"version": "2.0.0", "contentSha256": digest, "byteSize": size}, "register")
+    created = post(root, {"version": "2.0.0", "producedByRunId": seed["run_id"], "contentSha256": digest, "byteSize": size}, "register")
     assert created.status_code == 201, created.text
     vid = created.json()["modelVersionId"]
     root += "/2.0.0"

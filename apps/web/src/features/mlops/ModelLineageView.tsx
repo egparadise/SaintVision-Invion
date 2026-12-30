@@ -2112,6 +2112,7 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
           {/* Missing & Unresolved */}
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '16px' }}>
             <div data-testid="real-lineage-missing">
+              {realTrace.missing.includes('approval') && <p>릴리스 보류 중입니다. 이 프로젝트에서 실행 승인을 사용하고 성공한 작업의 기록이 필요합니다. 출처가 확인되지 않은 외부 모델도 보류됩니다.</p>}
               <h4 style={{ margin: '0 0 6px 0', fontSize: '13px', color: 'var(--color-text-primary)' }}>
                 누락된 주체 (Missing: {realTrace.missing.length}건)
               </h4>

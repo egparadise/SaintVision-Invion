@@ -196,7 +196,7 @@ def test_the_boundary_is_measured_over_the_collector_s_own_role_population(monke
     monkeypatch.setattr(rls, "unverified_identities", lambda observation: [])
     report = producer.rls_report("postgresql://unused", None, APPROVED_ALLOWLIST)
     assert seen["roles"] == rls.DEFAULT_ROLES
-    assert len(rls.DEFAULT_ROLES) == 14
+    assert len(rls.DEFAULT_ROLES) == 15
     # Leaving the SLO reader out would hide a tenant boundary that no other role exercises.
     assert "inv_slo_reader" in rls.DEFAULT_ROLES
     assert report["measuredRoles"] == list(rls.DEFAULT_ROLES)
