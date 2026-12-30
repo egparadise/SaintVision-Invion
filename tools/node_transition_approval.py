@@ -47,7 +47,7 @@ def read_approval(raw, signature, *, trust=TRUST, now=None):
     require(HEX.fullmatch(pin) and digest(spki) == pin, "installed key differs from verified pin")
     key.verify(signature, DOMAIN + raw)
     doc = json.loads(raw, object_pairs_hook=unique)
-    require(set(doc) == KEYS and doc["purpose"] == PURPOSE, "unexpected authorization purpose")
+    require(set(doc) in (KEYS, KEYS | {"succession"}) and doc["purpose"] == PURPOSE, "unexpected authorization purpose")
     for name in ("operation","epoch","tenant"):
         require(str(UUID(doc[name])) == doc[name], "invalid identifier")
     require(UUID(doc["operation"]).version == 4, "operation must be a fresh UUID")
@@ -85,4 +85,10 @@ def read_approval(raw, signature, *, trust=TRUST, now=None):
         require(host not in reservations and row["csr"] not in reservations, "reservation collision")
         reservations.update((host,row["csr"]))
     require(doc["policySigner"] != pin, "operator key reused as policy signer")
+    if "succession" in doc:
+        previous = doc["succession"]
+        require(set(previous) == {"operation", "approval", "checkpoint"}
+                and str(UUID(previous["operation"])) == previous["operation"]
+                and previous["operation"] != doc["operation"] and HEX.fullmatch(previous["approval"])
+                and isinstance(previous["checkpoint"], dict), "invalid succession binding")
     return doc

@@ -111,6 +111,7 @@ def test_serving_transition(tmp_path,monkeypatch,request):
                 certificateNotAfter=utc(newcp.not_valid_after_utc),currentControlCertificateSHA256=doc["oldControl"],
                 nextControlCertificateSHA256=doc["newControl"],caBundleSHA256=digest(chain))
     batch=dict(common,schemaVersion=pilot.BATCH_ROTATION_SCHEMA,batchId=rotation,nodes=[])
+    commands={}
     receipts={}
     enrollments={}
     with psycopg.connect(dsn,autocommit=True) as conn:
@@ -142,7 +143,7 @@ def test_serving_transition(tmp_path,monkeypatch,request):
             node=pilot.node_by_id(state,nid)
             oldleaf=leaf(old,key,"node/"+nid,address(i),oldtime)
             before=pilot.fingerprint(oldleaf)
-            pilot.register_offline_pilot_node(conn,dict(tenantId=tenant,epoch=epoch,nodeId=nid))
+            adapter.register_offline_pilot_node(conn,dict(tenantId=tenant,epoch=epoch,nodeId=nid))
             conn.execute("INSERT INTO inv.node_channels(tenant_id,node_id,recovery_epoch,version,endpoint,certificate_sha256,"
                          "certificate_not_after,enabled) VALUES(%s,%s,%s,1,%s,%s,%s,true)",
                          (tenant,nid,epoch,f"https://{address(i)}:{port}",before,oldleaf.not_valid_after_utc))
@@ -201,6 +202,7 @@ def test_serving_transition(tmp_path,monkeypatch,request):
                  "alpine:3.21","/inv-node","--transition-role",role,"--node",row["id"],"--tenant",tenant,
                  "--epoch",epoch,"--state","/journal","--client-ca","/config/ca.pem","--tls-cert","/config/node-cert.pem",
                  "--tls-key","/config/node-key.pem","--peer-policy","/config/peer-policy.json"]
+        commands[role]=command
         subprocess.run(command+["--verify-transition","/proposal"],check=True)
         assert subprocess.run(command+["--verify-transition","/proposal"],capture_output=True).returncode!=0
         for dest,src in (("ca.pem","ca.pem"),("node-cert.pem","node-cert.pem"),("peer-policy.json","peer-policy-final.json")):
@@ -214,6 +216,17 @@ def test_serving_transition(tmp_path,monkeypatch,request):
     def run(action,**options):
         adapter.execute(SimpleNamespace(state=state_path,bundle=bundle,approval=approval,signature=signature,
                                         action=action,**options))
+    if os.getenv("TRANSITION_BREAK_STAGE"):
+        from transition_interruptions import run_matrix_case
+        run_matrix_case(adapter, pilot, run, doc, tmp_path, state_path, trust, bundle, receipts,
+                        enrollments, commands, approval, signature, operator, dsn, monkeypatch)
+        return
+    login_certificate = trust/"login-ca.pem"
+    independent_login = login_certificate.read_bytes()
+    for reused in (issuer[1],root[1],old[1]):
+        login_certificate.write_bytes(pilot.pem(reused))
+        with pytest.raises(ValueError,match="trust roles overlap"): run("begin")
+    login_certificate.write_bytes(independent_login)
     run("begin")
     with pytest.raises(ValueError,match="consumed"): run("begin")
     lockfile=state_path/"leaf-rotation.lock"
@@ -225,7 +238,15 @@ def test_serving_transition(tmp_path,monkeypatch,request):
     run("prepare")
     with psycopg.connect(dsn,autocommit=True) as other:
         with pytest.raises(psycopg.Error,match="reserved"):
-            pilot.register_offline_pilot_node(other,dict(tenantId=tenant,epoch=epoch,nodeId=identity(1)))
+            adapter.register_offline_pilot_node(other,dict(tenantId=tenant,epoch=epoch,nodeId=identity(1)))
+        other.execute("UPDATE inv.nodes SET heartbeat_at=clock_timestamp(),status='online' WHERE node_id=%s",(identity(2),))
+        for statement in ("UPDATE inv.nodes SET node_id=%s WHERE node_id=%s",
+                          "UPDATE inv.nodes SET recovery_epoch=%s WHERE node_id=%s"):
+            value = identity(1) if "SET node_id" in statement else str(uuid4())
+            with pytest.raises(psycopg.Error,match="reserved"):
+                other.execute(statement,(value,identity(2)))
+        with pytest.raises(psycopg.Error,match="reserved"):
+            other.execute("DELETE FROM inv.nodes WHERE node_id=%s",(identity(2),))
     with pytest.raises(ValueError,match="stage"): run("commit",output=tmp_path/"output")
     with monkeypatch.context() as patch:
         def interrupt(*args,**kwargs): raise RuntimeError("interrupted after CAS")

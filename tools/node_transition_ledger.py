@@ -1,6 +1,13 @@
 """Database-side fencing for an operator transition. Use the control database only."""
 from contextlib import contextmanager
 from hashlib import sha256
+import json
+
+
+def plan_digest(doc):
+    fixed = {k: v for k, v in doc.items() if k not in {"expires", "operation", "succession"}}
+    return sha256(json.dumps(fixed, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
 
 
 @contextmanager
@@ -15,13 +22,15 @@ def operation(connection, doc, raw, *, resume):
             (doc["operation"],)).fetchone()
         checksum = sha256(raw).hexdigest()
         if resume:
-            if not row or row[0] != checksum or row[1] == "complete":
+            if not row or row[0] != checksum or row[1] in ("complete", "superseded"):
                 raise ValueError("no matching incomplete operation")
         else:
+            if "succession" in doc:
+                raise ValueError("successor requires explicit supersede")
             if row:
                 raise ValueError("operation already consumed")
-            connection.execute("INSERT INTO sv_transition.operations(operation,scope,digest,phase) VALUES(%s,%s,%s,'prepared')",
-                               (doc["operation"],scope,checksum))
+            connection.execute("INSERT INTO sv_transition.operations(operation,scope,digest,plan_digest,phase) VALUES(%s,%s,%s,%s,'prepared')",
+                               (doc["operation"],scope,checksum,plan_digest(doc)))
         yield row[1] if row else "prepared"
 def reserve(connection, doc):
     """Reserve the complete enrollment set as part of the initial claim transaction."""

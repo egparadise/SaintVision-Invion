@@ -4,10 +4,12 @@ REVOKE ALL ON SCHEMA sv_transition FROM PUBLIC;
 CREATE TABLE sv_transition.operations (
     operation uuid PRIMARY KEY,
     scope text NOT NULL,
+    plan_digest text NOT NULL,
+    predecessor uuid UNIQUE REFERENCES sv_transition.operations(operation),
     digest text NOT NULL CHECK (digest ~ '^[0-9a-f]{64}$'),
-    phase text NOT NULL CHECK (phase IN ('prepared','staged','switched','complete'))
+    phase text NOT NULL CHECK (phase IN ('prepared','staged','switched','complete','superseded'))
 );
-CREATE UNIQUE INDEX one_unfinished_transition ON sv_transition.operations(scope) WHERE phase <> 'complete';
+CREATE UNIQUE INDEX one_unfinished_transition ON sv_transition.operations(scope) WHERE phase NOT IN ('complete','superseded');
 CREATE TABLE sv_transition.reservations (
     operation uuid NOT NULL REFERENCES sv_transition.operations,
     scope text NOT NULL,

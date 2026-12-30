@@ -910,19 +910,15 @@ def tls(path):
     )
 
 
-def register_offline_pilot_node(conn, state):
-    conn.execute(
-        "INSERT INTO inv.nodes(tenant_id,node_id,status,recovery_epoch) VALUES(%s,%s,'offline',%s) ON CONFLICT DO NOTHING",
-        (state["tenantId"], state["nodeId"], state["epoch"]),
-    )
-
-
 def provision_observation_node(conn, state):
     conn.execute(
         "INSERT INTO inv.tenants VALUES(%s,%s) ON CONFLICT DO NOTHING",
         (state["tenantId"], "two-PC connection pilot"),
     )
-    register_offline_pilot_node(conn,state)
+    conn.execute(
+        "INSERT INTO inv.nodes(tenant_id,node_id,status,recovery_epoch) VALUES(%s,%s,'offline',%s) ON CONFLICT DO NOTHING",
+        (state["tenantId"], state["nodeId"], state["epoch"]),
+    )
     # The tenant insert trigger creates a row with false. Pin the gate before
     # committing the new pilot; never leave its execution authority implicit.
     conn.execute(
@@ -3132,8 +3128,7 @@ def stage_leaf_rotation_batch(args):
     )
     if manifest["rotationId"] != batch["batchId"]:
         raise ValueError("Node proposal differs from the leaf rotation batch")
-    lock = getattr(args, "_transition_lock", exclusive_file)
-    with lock(path / "leaf-rotation.lock"):
+    with exclusive_file(path / "leaf-rotation.lock"):
         journal = _load_batch_journal(path)
         _assert_batch_journal(
             journal, manifest_raw=batch_raw, manifest=batch, bundle=args.bundle.resolve()
@@ -3203,8 +3198,7 @@ def commit_leaf_rotation_batch(args):
         raise ValueError("Leaf rotation batch no longer matches the complete active Node set")
     output = args.output.resolve()
     kill = getattr(args, "_kill", lambda _point: None)
-    lock = getattr(args, "_transition_lock", exclusive_file)
-    with lock(path / "leaf-rotation.lock"):
+    with exclusive_file(path / "leaf-rotation.lock"):
         journal = _load_batch_journal(path)
         _assert_batch_journal(journal, manifest_raw=batch_raw, manifest=batch, bundle=batch_path)
         if set(journal["stagedNodeIds"]) != set(bundles):

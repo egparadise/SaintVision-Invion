@@ -48,6 +48,8 @@ def check_material(doc, batch_raw, batch, bundles, old_pem, signer, operator_pin
     login_keys = {spki(c.public_key()) for c in x509.load_pem_x509_certificates(login_ca)}
     policy_key = spki(Ed25519PublicKey.from_public_bytes(signer))
     require(policy_key == doc["policySigner"] and len(new_keys)==2 and not new_keys & old_keys
+            and login_keys.isdisjoint(new_keys | old_keys)
+            and policy_key not in new_keys | old_keys | login_keys
             and operator_pin not in old_keys | new_keys | login_keys | {policy_key},
             "trust roles overlap")
     prefix = "spiffe://saintvision.ai/tenant/" + doc["tenant"] + "/"

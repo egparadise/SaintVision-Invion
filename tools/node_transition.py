@@ -23,9 +23,37 @@ from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from cryptography.x509.oid import ExtendedKeyUsageOID
 
-import lan_pilot as pilot
+import importlib.util
+from contextvars import ContextVar
+import sys
+
+# Isolate the adapter's lock provider from other pilot callers in this interpreter.
+pilot_spec = importlib.util.spec_from_file_location("_transition_lan_pilot", Path(__file__).with_name("lan_pilot.py"))
+pilot = importlib.util.module_from_spec(pilot_spec)
+sys.modules[pilot_spec.name] = pilot
+pilot_spec.loader.exec_module(pilot)
+original_lock = pilot.exclusive_file
+bound_lock = ContextVar("transition_lock_provider", default=original_lock)
+pilot.exclusive_file = lambda path: bound_lock.get()(path)
+
+
+@contextmanager
+def installed_lock(operation_id):
+    token = bound_lock.set(partial(transition_lock, operation_id=operation_id))
+    try:
+        yield
+    finally:
+        bound_lock.reset(token)
+
+
+def register_offline_pilot_node(conn, state):
+    conn.execute("INSERT INTO inv.nodes(tenant_id,node_id,status,recovery_epoch) "
+                 "VALUES(%s,%s,'offline',%s) ON CONFLICT DO NOTHING",
+                 (state["tenantId"],state["nodeId"],state["epoch"]))
+
 from node_transition_approval import TRUST, digest, read_approval, require
 from node_transition_ledger import operation, reserve
+from node_transition_succession import checkpoint, transfer
 from inv.node_channels import ChannelProof
 from node_transition_material import check_material, _leaf
 from datetime import datetime, timezone
@@ -128,7 +156,7 @@ def enroll_reserved(conn, args, doc, issuer, state):
         require((existing[0],existing[1],str(existing[2]),existing[3],existing[4]) ==
                 (1,row["leaf"],doc["epoch"],True,row["endpoint"]),"initial channel already differs")
     else:
-        pilot.register_offline_pilot_node(conn,{"tenantId":doc["tenant"],"epoch":doc["epoch"],"nodeId":row["id"]})
+        register_offline_pilot_node(conn,{"tenantId":doc["tenant"],"epoch":doc["epoch"],"nodeId":row["id"]})
         pilot.provision_channel(conn,pilot.NodePrincipal(doc["tenant"],row["id"]),epoch=doc["epoch"],
                                 endpoint=row["endpoint"],certificate_der=cert.public_bytes(serialization.Encoding.DER),
                                 expected_version=0)
@@ -171,6 +199,16 @@ def execute(args):
     pin = secure(TRUST/"operator.spki-sha256").read_text("ascii").strip()
     login_ca = secure(TRUST/"login-ca.pem").read_bytes()
     raw = secure(args.approval).read_bytes()
+    if args.action == "checkpoint":
+        # No operation authority is derived from this unsigned, read-only preview.
+        proposal = json.loads(raw)
+        state = pilot.load(args.state)
+        with psycopg.connect(state["adminDSN"]) as conn:
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            conn.execute("SELECT set_config('inv.tenant_id',%s,true)",(proposal["tenant"],))
+            print(json.dumps(checkpoint(conn,proposal,args.predecessor,state,inventory(args.state,state),
+                                        TRUST/"device-views"),sort_keys=True))
+        return
     signature = secure(args.signature).read_bytes()
     doc = read_approval(raw,signature,trust=public.parent)
     for role, expected in doc["executables"].items():
@@ -188,6 +226,20 @@ def execute(args):
     batch_raw,batch,bundles = pilot._batch_material(bundle)
     files = inventory(args.state,state)
     with psycopg.connect(state["adminDSN"],autocommit=True) as conn:
+        if args.action == "supersede":
+            require("succession" in doc, "new signed succession required")
+            previous_id = doc["succession"]["operation"]
+            with conn.transaction():
+                conn.execute("SELECT set_config('inv.tenant_id',%s,true)",(doc["tenant"],))
+                with transition_lock(args.state/"leaf-rotation.lock",operation_id=previous_id):
+                    state = pilot.load(args.state)
+                    transfer(conn,doc,raw,state,inventory(args.state,state),TRUST/"device-views")
+                    previous = conn.execute("SELECT public_files FROM sv_transition.preimages WHERE operation=%s",
+                                            (doc["operation"],)).fetchone()[0]
+                    check_material(doc,batch_raw,batch,bundles,base64.b64decode(previous["ca"]),
+                                   (args.state/"signer.pub").read_bytes(),pin,login_ca)
+                    read_approval(raw,signature,trust=public.parent)
+            return
         with operation(conn,doc,raw,resume=args.action!="begin") as phase:
             conn.execute("SELECT set_config('inv.tenant_id',%s,true)",(doc["tenant"],))
             require(conn.execute("SELECT count(*) FROM pg_trigger WHERE tgrelid='inv.nodes'::regclass "
@@ -212,7 +264,7 @@ def execute(args):
                         old=base64.b64decode(previous[identity+suffix])
                         require(current==old or (args.action=="commit" and current==material[name]),
                                 "local credential changed after preparation")
-            shared = dict(state=args.state,bundle=bundle,_transition_lock=partial(transition_lock,operation_id=doc["operation"]))
+            shared = dict(state=args.state,bundle=bundle)
             if args.action=="prepare":
                 require(phase=="prepared","preparation phase closed")
                 with transition_lock(args.state/"leaf-rotation.lock",operation_id=doc["operation"]):
@@ -248,13 +300,15 @@ def execute(args):
                 verify_peer(candidate,doc,node_id,proposal["targetChannelVersion"],
                             f'https://{node["nodeIP"]}:{node["nodePort"]}',proposal["nextNodeCertificateSHA256"])
                 pilot.atomic_write(receipt_path,receipt)
-                pilot.stage_leaf_rotation_batch(SimpleNamespace(**shared,node_receipt=receipt_path))
+                with installed_lock(doc["operation"]):
+                    pilot.stage_leaf_rotation_batch(SimpleNamespace(**shared,node_receipt=receipt_path))
                 if pilot._load_batch_journal(args.state)["phase"]=="staged":
                     phase="staged"
             elif args.action=="commit":
                 require(phase in ("staged","switched") and args.output, "all nodes must stage first")
                 require(digest(files["ca"].read_bytes()) in (doc["oldChain"],doc["newChain"]), "CA changed")
-                pilot.commit_leaf_rotation_batch(SimpleNamespace(**shared,output=args.output))
+                with installed_lock(doc["operation"]):
+                    pilot.commit_leaf_rotation_batch(SimpleNamespace(**shared,output=args.output))
                 pilot.atomic_write(files["ca"],next(iter(bundles.values()))[2]["ca.pem"])
                 state["caBundleSHA256"]=doc["newChain"]
                 pilot.save(args.state,state)
@@ -263,6 +317,7 @@ def execute(args):
                 require(phase=="switched" and args.slot and args.csr and args.leaf and args.output,
                         "initial enrollment requires switched trust, CSR, leaf and delivery path")
                 delivery=enroll_reserved(conn,args,doc,issuer,state)
+                publish_reserved(args,doc,delivery)
             elif args.action=="complete":
                 require(phase=="switched" and digest(files["ca"].read_bytes())==doc["newChain"],"trust switch incomplete")
                 expected = {r["id"]:(r["nextVersion"],r["after"]) for r in doc["nodes"].values()}
@@ -280,17 +335,17 @@ def execute(args):
             conn.execute("UPDATE sv_transition.operations SET phase=%s WHERE operation=%s",(phase,doc["operation"]))
 
 
-    if args.action=="enroll":
-        publish_reserved(args,doc,delivery)
+
 
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action",choices=["begin","prepare","stage","commit","enroll","complete"])
+    parser.add_argument("action",choices=["checkpoint","supersede","begin","prepare","stage","commit","enroll","complete"])
     for name in ("state","bundle","approval","signature"):
         parser.add_argument("--"+name,type=Path,required=True)
     for name in ("node-receipt","csr","leaf","output"):
         parser.add_argument("--"+name,type=Path)
+    parser.add_argument("--predecessor")
     parser.add_argument("--slot",choices=["node1","node5"])
     execute(parser.parse_args())
 

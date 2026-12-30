@@ -30,7 +30,18 @@ type transitionNode struct {
 	NextVersion int
 	Policy      string
 }
+type successionBinding struct {
+	Operation, Approval string
+	Checkpoint          struct {
+		Devices map[string]struct {
+			ID        string
+			Installed map[string]string
+		}
+	}
+}
+
 type transitionIntent struct {
+	Succession                                                        *successionBinding
 	Purpose, Operation, Tenant, Epoch, OldChain, NewChain, NewControl string
 	Expires                                                           time.Time
 	Nodes                                                             map[string]transitionNode
@@ -75,6 +86,32 @@ func approveNode(raw, sig, key, pin []byte, role, id, tenant, epoch, exe string,
 	return intent, nil
 }
 
+// Bind an independently approved handover to this machine's installed public files.
+func checkSuccession(intent transitionIntent, role, journal string, ca, leaf, policy []byte) error {
+	if len(intent.Operation) != 36 || strings.ContainsAny(intent.Operation, "/\\.") {
+		return errors.New("invalid operation")
+	}
+	if _, err := os.Lstat(filepath.Join(journal, "closed-"+intent.Operation)); !os.IsNotExist(err) {
+		return errors.New("operation closed")
+	}
+	prev := intent.Succession
+	if prev == nil {
+		return nil
+	}
+	if len(prev.Operation) != 36 || strings.ContainsAny(prev.Operation, "/\\.") || prev.Operation == intent.Operation {
+		return errors.New("invalid predecessor")
+	}
+	view, ok := prev.Checkpoint.Devices[role]
+	if !ok || view.ID != intent.Nodes[role].ID || view.Installed["ca.pem"] != hashBytes(ca) ||
+		view.Installed["node-cert.pem"] != hashBytes(leaf) || view.Installed["peer-policy.json"] != hashBytes(policy) {
+		return errors.New("signed installed checkpoint differs")
+	}
+	if err := os.MkdirAll(journal, 0700); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(journal, "closed-"+prev.Operation), []byte(intent.Operation), 0600)
+}
+
 // Verify old and staged public material before the operator recreates a container.
 // The durable claim prevents a second installation intent from using the same nonce.
 func verifyNodeTransition(root, role, id, tenant, epoch, journal, oldCA, oldLeaf, oldPolicy string) error {
@@ -96,6 +133,9 @@ func verifyNodeTransition(root, role, id, tenant, epoch, journal, oldCA, oldLeaf
 	}
 	intent, err := approveNode(vals[0], vals[1], vals[2], vals[3], role, id, tenant, epoch, exe, time.Now())
 	if err != nil {
+		return err
+	}
+	if err := checkSuccession(intent, role, journal, vals[4], vals[5], vals[6]); err != nil {
 		return err
 	}
 	row := intent.Nodes[role]
@@ -173,7 +213,15 @@ func reportNodeTransition(root, role, id, tenant, epoch, journal, ca, leaf, poli
 		return errors.New("invalid operation")
 	}
 	claim, err := os.ReadFile(filepath.Join(journal, "transition-"+intent.Operation))
-	if err != nil || string(claim) != hashBytes(values[0])+"\n" {
+	if _, closedErr := os.Lstat(filepath.Join(journal, "closed-"+intent.Operation)); !os.IsNotExist(closedErr) {
+		return errors.New("operation closed")
+	}
+	if os.IsNotExist(err) && intent.Succession != nil {
+		if err = checkSuccession(intent, role, journal, values[4], values[5], values[6]); err != nil {
+			return err
+		}
+		// This node was already installed before takeover. Bind the new receipt to its current files.
+	} else if err != nil || string(claim) != hashBytes(values[0])+"\n" {
 		return errors.New("unclaimed transition")
 	}
 	row := intent.Nodes[role]

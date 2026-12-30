@@ -363,6 +363,44 @@ jobs:
           TRANSITION_FIXTURE_DSN: postgresql://postgres:fixture@localhost/serving_fixture
           TRANSITION_FIXTURE_BINARY: ${{ runner.temp }}/inv-node
 
+  transition-interruption:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        stage: [begin, prepare, stage2, stage3, stage4, commit, enroll1, enroll5, complete]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: fixture
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install ./services/control-plane pytest
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/node-agent/go.mod
+          cache-dependency-path: services/node-agent/go.sum
+      - run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/inv-node" ./cmd/inv-node
+        working-directory: services/node-agent
+      - name: Interrupt the serving process and verify authenticated succession
+        env:
+          PGHOST: localhost
+          PGUSER: postgres
+          PGPASSWORD: fixture
+          TRANSITION_BREAK_STAGE: ${{ matrix.stage }}
+          TRANSITION_FIXTURE_BINARY: ${{ runner.temp }}/inv-node
+        run: |
+          for boundary in before database file; do
+            createdb "fixture_$boundary"
+            TRANSITION_BREAK_BOUNDARY="$boundary" TRANSITION_FIXTURE_DSN="postgresql://postgres:fixture@localhost/fixture_$boundary" python -m pytest --noconftest -q tests/pg_transition_serving.py
+          done
+
   transition-container:
     runs-on: ubuntu-latest
     steps:

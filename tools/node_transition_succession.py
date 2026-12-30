@@ -1,0 +1,69 @@
+"""Capture and atomically transfer one unfinished transition with a fresh authorization."""
+import hashlib
+import json
+import os
+
+from node_transition_approval import require
+from node_transition_ledger import plan_digest
+
+
+def file_pin(path):
+    if not path.exists():
+        return None
+    require(path.is_file() and not path.is_symlink(), "unexpected public inventory file")
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def device_view(mount):
+    # Each directory must be the independently authenticated live read-only device
+    # export. An absent export must never look like an empty new-node directory.
+    require(os.path.ismount(mount) and os.statvfs(mount).f_flag & os.ST_RDONLY,
+            "live read-only device mount required")
+    return {name: file_pin(mount/name) for name in ("ca.pem", "node-cert.pem", "peer-policy.json")}
+
+
+def checkpoint(conn, doc, predecessor, state, files, devices):
+    scope = doc["tenant"] + "/" + doc["epoch"]
+    row = conn.execute("SELECT digest,phase,plan_digest FROM sv_transition.operations "
+                       "WHERE operation=%s AND scope=%s", (predecessor,scope)).fetchone()
+    require(row and row[1] not in ("superseded","complete") and row[2] == plan_digest(doc),
+            "predecessor scope, plan or phase differs")
+    slots = doc["nodes"] | doc["enrollments"]
+    observations = {}
+    for role, details in sorted(slots.items()):
+        identity = details["id"]
+        record = conn.execute("SELECT recovery_epoch::text FROM inv.nodes WHERE tenant_id=%s AND node_id=%s",
+                              (doc["tenant"],identity)).fetchone()
+        channel = conn.execute("SELECT version,certificate_sha256,endpoint,enabled,recovery_epoch::text "
+                               "FROM inv.node_channels WHERE tenant_id=%s AND node_id=%s",
+                               (doc["tenant"],identity)).fetchone()
+        observations[role] = dict(id=identity,registration=list(record) if record else None,
+                                  channel=list(channel) if channel else None,installed=device_view(devices/role))
+    reservations = conn.execute("SELECT slot,node_id,csr_digest,leaf_digest FROM sv_transition.reservations "
+                                "WHERE operation=%s ORDER BY slot",(predecessor,)).fetchall()
+    expected = sorted((k,v["id"],v["csr"],v["leaf"]) for k,v in doc["enrollments"].items())
+    require(reservations == expected, "predecessor reservations differ")
+    return dict(operation=str(predecessor),approval=row[0],checkpoint=dict(
+        phase=row[1], devices=observations, reservations=list(map(list,reservations)),
+        publicFiles={k:file_pin(path) for k,path in sorted(files.items())},
+        configuredNodes=sorted(n["nodeId"] for n in state["nodes"]),
+        stateChain=state["caBundleSHA256"]))
+
+
+def transfer(conn, doc, raw, state, files, devices):
+    bound = doc["succession"]
+    scope = doc["tenant"] + "/" + doc["epoch"]
+    predecessor = bound["operation"]
+    require(conn.execute("SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0))",(scope,)).fetchone()[0],
+            "another transition writer is active")
+    conn.execute("LOCK TABLE inv.nodes, inv.node_channels IN SHARE ROW EXCLUSIVE MODE")
+    require(checkpoint(conn,doc,predecessor,state,files,devices)==bound,
+            "signed predecessor checkpoint differs from current state")
+    conn.execute("UPDATE sv_transition.operations SET phase='superseded' WHERE operation=%s",(predecessor,))
+    conn.execute("INSERT INTO sv_transition.operations(operation,scope,digest,plan_digest,phase,predecessor) "
+                 "VALUES(%s,%s,%s,%s,%s,%s)",(doc["operation"],scope,hashlib.sha256(raw).hexdigest(),
+                 plan_digest(doc),bound["checkpoint"]["phase"],predecessor))
+    conn.execute("UPDATE sv_transition.reservations SET operation=%s WHERE operation=%s",
+                 (doc["operation"],predecessor))
+    conn.execute("INSERT INTO sv_transition.preimages SELECT %s,public_files FROM sv_transition.preimages "
+                 "WHERE operation=%s",(doc["operation"],predecessor))
