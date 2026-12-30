@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Button } from './Button';
+import { isDevSimulationEnabled, isSimulationTab } from '@/shared/config/simulationMode';
 
 export interface HeaderProps {
   currentTheme: 'light' | 'dark';
@@ -11,6 +12,7 @@ export interface HeaderProps {
   currentUser?: { id: string; name: string; role: string } | null;
   onLogout?: () => void;
   onSwitchToDesktop?: () => void;
+  allowDevSimulation?: boolean;
 }
 
 function formatUserDisplayName(name: string): string {
@@ -36,7 +38,9 @@ export const Header: React.FC<HeaderProps> = ({
   currentUser,
   onLogout,
   onSwitchToDesktop,
+  allowDevSimulation,
 }) => {
+  const showSimulationTabs = isDevSimulationEnabled(allowDevSimulation);
   const [gatewayStatus, setGatewayStatus] = useState<GatewayState>({ kind: 'unknown' });
   const reqSeqRef = useRef(0);
 
@@ -99,7 +103,7 @@ export const Header: React.FC<HeaderProps> = ({
     };
   }, []);
 
-  const tabs = [
+  const allTabs = [
     { id: 'dashboard', label: '클러스터 개요' },
     { id: 'studio', label: '🚀 개발 Studio (통합)' },
     { id: 'nodes', label: 'Nodes 인벤토리' },
@@ -107,17 +111,20 @@ export const Header: React.FC<HeaderProps> = ({
     { id: 'workspaces', label: 'Workspaces (S03)' },
     { id: 'editor', label: '개발 에디터 (S06)' },
     { id: 'placement', label: '자원 배치 (S05)' },
-    { id: 'recovery', label: '분산 복구 (S07)' },
+    { id: 'recovery', label: '분산 복구 (S07 · 모의)' },
     { id: 'admin', label: '보안·감사 (S08)' },
-    { id: 'agent', label: '자연어 요청 (S09)' },
+    { id: 'agent', label: '자연어 요청 (S09 · 모의)' },
     { id: 'mlops', label: '모델 계보 (S10)' },
-    { id: 'release', label: '배포 후보 (S11)' },
+    { id: 'release', label: '배포 후보 (S11 · 모의)' },
     { id: 'deployment', label: '내부망 배포 (S12)' },
     { id: 'runs', label: 'Runs 실행' },
     { id: 'approvals', label: '승인 센터' },
     { id: 'terminal', label: '웹 터미널' },
     { id: 'login', label: 'SSO 로그인' },
   ];
+  const tabs = showSimulationTabs
+    ? allTabs
+    : allTabs.filter((tab) => !isSimulationTab(tab.id));
 
   const ensureNavButtonInView = (button: HTMLButtonElement) => {
     const nav = button.parentElement;
