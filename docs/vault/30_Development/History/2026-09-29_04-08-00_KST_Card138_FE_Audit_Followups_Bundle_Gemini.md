@@ -105,7 +105,7 @@ source_of_truth: "Git"
 
 | 구분 | 심각도 | 지적 사항 | 조치 내용 | 회귀 시험 및 증거 |
 |---|---|---|---|---|
-| **H3-b** | Med | DeveloperStudio 단계 번호 원형 배지 배경 토큰 옛 토큰 잔류 및 시험 임계 완화 | (1) `DeveloperStudio.tsx:902`: 단계 번호 원형 배지 배경 토큰을 `b91ab72f` 정본과 일치하도록 `var(--color-brand-primary)`에서 `var(--color-brand-primary-bg)`로 복원하여 착지 후보 `b91ab72f` 대비 diff 0 bytes 달성.<br>(2) `apps/web/tests/s11-defect-fixes.test.tsx:934`: `brandPrimaryBgMatches` 허용 임계를 원래의 `2`(`ClusterOverview.tsx`, `NodeList.tsx`)로 원복하고 `expect(matchedFiles).toContain('features/studio/DeveloperStudio.tsx')` 단언 삭제. | `apps/web/tests/s11-defect-fixes.test.tsx` (16 passed)<br>`git diff b91ab72f -- apps/web/src/features/studio/DeveloperStudio.tsx` (0 bytes) |
+| **H3-b** | Med | DeveloperStudio 단계 번호 원형 배지 배경 토큰 옛 토큰 잔류 및 시험 임계 완화 | (1) `DeveloperStudio.tsx:902`: 단계 번호 원형 배지 배경 토큰을 `b91ab72f` 정본과 일치하도록 `var(--color-brand-primary)`에서 `var(--color-brand-primary-bg)`로 복원하여 착지 후보 `b91ab72f` 대비 diff 0 bytes 달성.<br>(2) `apps/web/tests/s11-defect-fixes.test.tsx`: `brandPrimaryBgMatches` 허용 임계를 원래의 `2`(`ClusterOverview.tsx`, `NodeList.tsx`)로 원복하고 `expect(matchedFiles).toContain('features/studio/DeveloperStudio.tsx')` 단언 삭제. | `apps/web/tests/s11-defect-fixes.test.tsx` (16 passed)<br>`git diff b91ab72f -- apps/web/src/features/studio/DeveloperStudio.tsx` (0 bytes) |
 
 ---
 
