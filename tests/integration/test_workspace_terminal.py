@@ -415,3 +415,36 @@ def test_project_terminal_lifecycle(terminal):
     cancelled = a.http.post(a.url + "/cancel", json={"expectedVersion": current["version"]},
                             headers=a.headers("alice", key="owner-cancel"))
     assert cancelled.status_code == 200, cancelled.text
+
+
+def test_membership_during_renewal(terminal, monkeypatch):
+    from threading import Event
+    from inv import dispatch
+    from test_studio_browser import link_studio_members
+    a = terminal
+    users = link_studio_members(a)
+    entered, proceed = Event(), Event()
+    current = dispatch.current_authority
+
+    def synchronized(*args, **kw):
+        if not kw["starting"]:
+            entered.set()
+            assert proceed.wait(6)
+        return current(*args, **kw)
+
+    monkeypatch.setattr(dispatch, "current_authority", synchronized)
+    with psycopg.connect(a.e.owner, autocommit=True) as db:
+        try:
+            assert entered.wait(35)
+            db.execute("DELETE FROM public.project_members WHERE user_id=%s", (users["requester"],))
+            a.cleanup_actor = "alice"
+        finally:
+            proceed.set()
+        deadline = time.monotonic()+8
+        while time.monotonic()<deadline:
+            reason=db.execute("SELECT ended_reason FROM inv.execution_sessions WHERE command_id=%s", (a.command["commandId"],)).fetchone()[0]
+            if reason:
+                break
+            time.sleep(.1)
+        assert reason=="authority_lost"
+        assert a.http.get(a.url,headers=a.headers("alice")).json()["state"]=="failed"
