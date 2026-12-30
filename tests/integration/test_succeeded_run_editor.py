@@ -384,15 +384,38 @@ def test_changed_stored_bytes_are_refused_before_and_after_the_restore(succeeded
 
 
 @contextmanager
-def forced(a, table, change, back):
+def forced(a, state):
     """Build a state the kernel itself never reaches; the row returns to what it was."""
-    with psycopg.connect(a.e.owner) as conn, suspended_triggers(conn, "inv." + table):
-        conn.execute(f"UPDATE inv.{table} SET {change} WHERE tenant_id=%s", (a.e.tenant,))
+
+    def become(value):
+        with psycopg.connect(a.e.owner) as conn, suspended_triggers(conn, "inv.runs"):
+            conn.execute("UPDATE inv.runs SET state=%s WHERE tenant_id=%s AND run_id=%s",
+                         (value, a.e.tenant, a.run["runId"]))
+
+    become(state)
     try:
         yield
     finally:
-        with psycopg.connect(a.e.owner) as conn, suspended_triggers(conn, "inv." + table):
-            conn.execute(f"UPDATE inv.{table} SET {back} WHERE tenant_id=%s", (a.e.tenant,))
+        become("succeeded")
+
+
+@contextmanager
+def leases_held(a):
+    """The Node has not confirmed the release yet."""
+    with psycopg.connect(a.e.owner) as conn, suspended_triggers(conn, "inv.resource_leases"):
+        rows = conn.execute(
+            "SELECT released_at,stop_receipt,tenant_id,lease_id FROM inv.resource_leases "
+            "WHERE tenant_id=%s AND run_id=%s", (a.e.tenant, a.run["runId"])).fetchall()
+        conn.execute("UPDATE inv.resource_leases SET released_at=NULL,stop_receipt=NULL "
+                     "WHERE tenant_id=%s AND run_id=%s", (a.e.tenant, a.run["runId"]))
+    assert rows
+    try:
+        yield
+    finally:
+        with psycopg.connect(a.e.owner) as conn, suspended_triggers(conn, "inv.resource_leases"):
+            for row in rows:
+                conn.execute("UPDATE inv.resource_leases SET released_at=%s,stop_receipt=%s "
+                             "WHERE tenant_id=%s AND lease_id=%s", row)
 
 
 @pytest.mark.parametrize("state", ["failed", "cancelled", "running", "verifying"])
@@ -400,12 +423,12 @@ def test_no_other_finished_or_active_state_opens_or_edits(succeeded, state):
     a = succeeded
     rid, restored = restore(a)
     assert restored.status_code == 201
-    with forced(a, "runs", f"state='{state}'", "state='succeeded'"):
+    with forced(a, state):
         refused(restore(a)[1], "GRAPH-0003")
         refused(checkout(a, rid), "GRAPH-0003")
     checkout_id = checkout(a, rid).json()["checkoutId"]
     seen = view(a, checkout_id)
-    with forced(a, "runs", f"state='{state}'", "state='succeeded'"):
+    with forced(a, state):
         refused(edit(a, checkout_id, seen, b"x"), "GRAPH-0003")
     assert view(a, checkout_id) == seen
 
@@ -413,12 +436,12 @@ def test_no_other_finished_or_active_state_opens_or_edits(succeeded, state):
 def test_physical_release_grant_and_recovery_epoch_are_still_required(succeeded):
     a = succeeded
     rid, _ = restore(a)
-    with forced(a, "resource_leases", "released_at=NULL", "released_at=clock_timestamp()"):
+    with leases_held(a):
         refused(restore(a)[1], "LEASE-0003")
         refused(checkout(a, rid), "LEASE-0003")
     checkout_id = checkout(a, rid).json()["checkoutId"]
     seen = view(a, checkout_id)
-    with forced(a, "resource_leases", "released_at=NULL", "released_at=clock_timestamp()"):
+    with leases_held(a):
         refused(edit(a, checkout_id, seen, b"x"), "LEASE-0003")
     with psycopg.connect(a.e.owner) as conn:
         conn.execute("DELETE FROM inv.project_grants WHERE tenant_id=%s AND subject_id=%s",
