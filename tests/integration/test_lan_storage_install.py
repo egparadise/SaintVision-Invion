@@ -205,7 +205,8 @@ def restart_until_storage_ready(name, plan, original_id):
     pytest.fail("Restart produced no current storage receipt")
 
 
-def test_real_replacement_preflight_preserves_state_and_rejects_stale_restart(installation):
+@pytest.mark.parametrize("wait_for_receipt", [False, True], ids=["immediate", "ready"])
+def test_real_replacement_preflight_preserves_state_and_rejects_stale_restart(installation, wait_for_receipt):
     import worker_replacement as replacement
 
     a = installation
@@ -223,7 +224,10 @@ def test_real_replacement_preflight_preserves_state_and_rejects_stale_restart(in
     assert replacement.recheck(plan, receipt) == receipt
     assert replacement.state_digest(original, plan["manifest"]) == receipt["stateSHA256"]
     # A restart invalidates the old inspection even when the same container survives.
-    restart_until_storage_ready(a["name"], plan, receipt["containerId"])
+    if wait_for_receipt:
+        restart_until_storage_ready(a["name"], plan, receipt["containerId"])
+    else:
+        storage.docker("start", a["name"])
     storage.docker("stop", a["name"])
     stopped = replacement.inspected(a["name"])["State"]
     assert (stopped["Status"], stopped["OOMKilled"], stopped["ExitCode"]) == ("exited", False, 0)
@@ -234,6 +238,54 @@ def test_real_replacement_preflight_preserves_state_and_rejects_stale_restart(in
     assert replacement.recheck(plan, fresh) == fresh
     assert fresh["containerId"] == receipt["containerId"]
     assert fresh["stateSHA256"] == receipt["stateSHA256"]
+
+
+@pytest.mark.parametrize("fault,expected", [(None, None), ("policy", b"NODE-0041"), ("tls", b"NODE-0042")])
+def test_stop_during_authentication(installation, tmp_path, fault, expected):
+    """Pause the actual binary at policy open, without adding a production test hook."""
+    import fcntl
+    import signal
+    import threading
+
+    folder = installation["folder"]
+    manifest = json.loads((folder / "manifest.json").read_bytes())
+    policy = folder / "peer-policy.json"
+    if fault == "policy":
+        data = json.loads(policy.read_bytes())
+        data["expiresAt"] = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+        policy.write_text(json.dumps(data))
+    elif fault == "tls":
+        (folder / "node-cert.pem").write_bytes(b"invalid")
+    journal = tmp_path / "no-journal"
+    cmd = [
+        os.environ["INV_NODE_BINARY"], "--serve", "--listen", "127.0.0.1:0",
+        "--tenant", manifest["tenantId"], "--node", manifest["nodeId"], "--epoch", manifest["epoch"],
+        "--state", str(journal), "--profile", "lan-observe-v1", "--image", manifest["agentImage"],
+        "--executable", "/inv-node", "--public-key", "signer.pub", "--peer-policy", policy.name,
+        "--client-ca", "ca.pem", "--tls-cert", "node-cert.pem", "--tls-key", "node-key.pem",
+    ]
+    opened = threading.Event()
+    previous = signal.signal(signal.SIGIO, lambda *_: opened.set())
+    try:
+        with policy.open("r+b") as stream:
+            fcntl.fcntl(stream, fcntl.F_SETLEASE, fcntl.F_WRLCK)
+            proc = subprocess.Popen(cmd, cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            try:
+                assert opened.wait(5)
+                proc.terminate()
+                fcntl.fcntl(stream, fcntl.F_SETLEASE, fcntl.F_UNLCK)
+                stdout, stderr = proc.communicate(timeout=10)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+    finally:
+        signal.signal(signal.SIGIO, previous)
+    assert not stdout and not journal.exists()
+    if expected:
+        assert proc.returncode == 1 and expected in stderr
+    else:
+        assert proc.returncode == 0 and not stderr
 
 
 @pytest.mark.parametrize(
