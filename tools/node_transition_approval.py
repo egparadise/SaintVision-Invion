@@ -84,7 +84,13 @@ def read_approval(raw, signature, *, trust=TRUST, now=None):
     require(set(doc["enrollments"]) == {"node1","node5"}, "enrollment scope")
     require(set(doc["deviceFiles"])==roles-{"cp"},"device path roles")
     for layout in doc["deviceFiles"].values():
-        require(set(layout)=={"directory","ca","leaf","policy"} and isinstance(layout["directory"],str)
+        fields = {"directory", "ca", "leaf", "policy"}
+        if "policyDirectory" in layout:
+            require(layout == {"directory": "/config", "ca": "client-ca.pem", "leaf": "node-cert.pem",
+                               "policyDirectory": "/state", "policy": "peer-policy.json"},
+                    "unsupported split policy layout")
+            fields.add("policyDirectory")
+        require(set(layout)==fields and isinstance(layout["directory"],str)
                 and re.fullmatch(r"/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+",layout["directory"]),
                 "invalid installed configuration directory")
         names=[layout[k] for k in ("ca","leaf","policy")]

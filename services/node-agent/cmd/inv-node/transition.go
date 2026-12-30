@@ -40,7 +40,7 @@ type successionBinding struct {
 	}
 }
 
-type deviceLayout struct{ Directory, Ca, Leaf, Policy string }
+type deviceLayout struct{ Directory, Ca, Leaf, Policy, PolicyDirectory string }
 
 func (layout deviceLayout) matches(ca, leaf, policy string) bool {
 	if !filepath.IsAbs(layout.Directory) || filepath.Clean(layout.Directory) != layout.Directory {
@@ -51,8 +51,16 @@ func (layout deviceLayout) matches(ca, leaf, policy string) bool {
 			return false
 		}
 	}
+	policyDirectory := layout.Directory
+	if layout.PolicyDirectory != "" {
+		if layout.PolicyDirectory != "/state" || layout.Directory != "/config" ||
+			layout.Ca != "client-ca.pem" || layout.Leaf != "node-cert.pem" || layout.Policy != "peer-policy.json" {
+			return false
+		}
+		policyDirectory = layout.PolicyDirectory
+	}
 	return ca == filepath.Join(layout.Directory, layout.Ca) && leaf == filepath.Join(layout.Directory, layout.Leaf) &&
-		policy == filepath.Join(layout.Directory, layout.Policy)
+		policy == filepath.Join(policyDirectory, layout.Policy)
 }
 
 type transitionIntent struct {
@@ -163,7 +171,9 @@ func checkSuccession(intent transitionIntent, role, journal string, ca, leaf, po
 // Verify old and staged public material before the operator recreates a container.
 // The durable claim prevents a second installation intent from using the same nonce.
 func verifyNodeTransition(root, role, id, tenant, epoch, journal, oldCA, oldLeaf, oldPolicy string) error {
-	read := func(p string) ([]byte, error) { return os.ReadFile(p) }
+	read := func(p string) ([]byte, error) {
+		return readTransitionInput(p, oldCA == "/config/client-ca.pem" && oldPolicy == "/state/peer-policy.json")
+	}
 	vals := make([][]byte, 10)
 	paths := []string{filepath.Join(root, "approval.json"), filepath.Join(root, "approval.sig"),
 		filepath.Join(transitionTrust, "operator.pub"), filepath.Join(transitionTrust, "operator.spki-sha256"),
@@ -262,7 +272,7 @@ func reportNodeTransition(root, role, id, tenant, epoch, journal, ca, leaf, poli
 		ca, leaf, policy, filepath.Join(root, "rotation.json")}
 	values := make([][]byte, len(paths))
 	for i, path := range paths {
-		data, err := os.ReadFile(path)
+		data, err := readTransitionInput(path, ca == "/config/client-ca.pem" && policy == "/state/peer-policy.json")
 		if err != nil || len(data) > 65536 {
 			return errors.New("unavailable transition receipt input")
 		}

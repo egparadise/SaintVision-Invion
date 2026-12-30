@@ -16,9 +16,20 @@ def encode(doc):
     return json.dumps(doc, separators=(",", ":"), sort_keys=True).encode()
 
 
-def archive(files):
+def archive(files, *, trust_layout=False):
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w", format=tarfile.USTAR_FORMAT) as output:
+        if trust_layout:
+            for name in ("etc", "etc/saintvision"):
+                entry = tarfile.TarInfo(name)
+                entry.type = tarfile.DIRTYPE
+                entry.mode = 0o755
+                output.addfile(entry)
+            link = tarfile.TarInfo("etc/saintvision/node-transition-approval")
+            link.type = tarfile.SYMTYPE
+            link.linkname = "/config/transition-approval"
+            link.mode = 0o777
+            output.addfile(link)
         for name, (payload, mode) in sorted(files.items()):
             entry = tarfile.TarInfo(name)
             entry.mode = mode
@@ -38,7 +49,11 @@ def image(binary, revision):
         files["blobs/sha256/" + sha] = raw, 0o644
         return {"mediaType": media + kind, "digest": "sha256:" + sha, "size": len(raw)}
 
-    layer = blob(archive({"inv-node": (binary, 0o755)}), "layer.v1.tar")
+    from node_image_approval_layout import layout_digest
+    rootfs = archive({"inv-node": (binary, 0o755)}, trust_layout=True)
+    with io.BytesIO(rootfs) as stream:
+        layout_hash = layout_digest(stream)
+    layer = blob(rootfs, "layer.v1.tar")
     config = blob(encode({
         "architecture": "amd64", "os": "linux",
         "config": {"Entrypoint": ["/inv-node"], "Labels": {"org.opencontainers.image.revision": revision}},
@@ -55,7 +70,7 @@ def image(binary, revision):
     files["manifest.json"] = encode([{"Config":path(config),"Layers":[path(layer)],"RepoTags":[tag]}]), 0o644
     data = archive(files)
     return data, dict(revision=revision,tag=tag,platform="linux/amd64",executable=digest(binary),
-                      archive=digest(data),imageId=config["digest"],manifest=manifest["digest"])
+                      archive=digest(data),approvalPathSHA256=layout_hash,imageId=config["digest"],manifest=manifest["digest"])
 
 
 if __name__ == "__main__":

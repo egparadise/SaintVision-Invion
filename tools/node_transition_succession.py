@@ -26,7 +26,14 @@ def device_view(mount,layout,required):
     require(any(line.split()[4] == encoded for line in entries)
             and os.statvfs(mount).f_flag & os.ST_RDONLY,
             "live read-only device mount required")
-    view={key:file_pin(mount/layout[key]) for key in ("ca","leaf","policy")}
+    paths = {key: mount / layout[key] for key in ("ca", "leaf", "policy")}
+    if "policyDirectory" in layout:
+        # The approved /state bind is exactly the state child of the /config export.
+        state = mount / "state"
+        require(not state.is_symlink() and state.is_dir() and os.statvfs(state).f_flag & os.ST_RDONLY,
+                "live read-only state directory required")
+        paths["policy"] = state / layout["policy"]
+    view = {key: file_pin(path) for key, path in paths.items()}
     require(not required or all(view.values()),"missing installed public configuration")
     return view
 
