@@ -41,9 +41,15 @@ def ca_pair():
 
 def issue(ca_key, ca_cert, public_key, uri, *, address=None, now=None, valid_for=None):
     now = now or datetime.now(timezone.utc)
-    valid_for = valid_for or timedelta(days=6)
+    if valid_for is None:
+        valid_for = timedelta(days=6)
     if not timedelta(minutes=1) <= valid_for <= timedelta(days=6):
         raise ValueError("Node leaf lifetime must be between one minute and six days")
+    # Include the clock-skew allowance inside the maximum encoded lifetime.
+    start = now - timedelta(minutes=5)
+    end = min(now + valid_for, start + timedelta(days=6), ca_cert.not_valid_after_utc)
+    if end <= now:
+        raise ValueError("Issuing CA has expired")
     names = [x509.UniformResourceIdentifier(uri)]
     if address is not None:
         names.append(x509.IPAddress(ip_address(address)))
@@ -53,8 +59,8 @@ def issue(ca_key, ca_cert, public_key, uri, *, address=None, now=None, valid_for
         .issuer_name(ca_cert.subject)
         .public_key(public_key)
         .serial_number(x509.random_serial_number())
-        .not_valid_before(now - timedelta(minutes=5))
-        .not_valid_after(min(now + valid_for, ca_cert.not_valid_after_utc))
+        .not_valid_before(start)
+        .not_valid_after(end)
         .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
         .add_extension(
             x509.KeyUsage(True, False, False, False, False, False, False, None, None), critical=True
