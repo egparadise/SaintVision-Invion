@@ -151,7 +151,9 @@ def test_an_objective_is_required_by_a_linked_project_and_refused_elsewhere(link
     own(a, "INSERT INTO inv.project_nodes(tenant_id,project_id,node_id) VALUES(%s,%s,%s)",
         (a.e.tenant, kernel, a.e.node))
     a.project, a.base = kernel, "/v1/projects/" + kernel
-    assert readiness(a)["objectiveRequired"] is False and readiness(a)["canPrepare"] is True
+    # This older project was never given room for results; nothing else stands in the way.
+    assert readiness(a)["objectiveRequired"] is False
+    assert readiness(a)["blockedBy"] == ["result_storage_unavailable"]
     run, body = new_request(a)
     assert prepare(a, run, body).status_code == 422
     body.pop("objective")
@@ -259,6 +261,10 @@ def test_the_reading_names_what_would_refuse_and_who_may_see_it(linked):
         ("UPDATE inv.nodes SET status='online',heartbeat_at=clock_timestamp()-interval '61 seconds' WHERE node_id=%s",
          (a.e.node,), "node_unavailable"),
         ("UPDATE inv.project_nodes SET enabled=false WHERE node_id=%s", (a.e.node,), "node_not_in_project"),
+        ("UPDATE inv.storage_budgets SET quota_bytes=0 WHERE project_id=%s", (a.project,), "result_storage_unavailable"),
+        ("UPDATE inv.project_resource_limits SET cpu_millis=0,version=version+1 WHERE project_id=%s", (a.project,),
+         "resource_ceiling_reached"),
+        ("DELETE FROM inv.storage_budgets WHERE project_id=%s", (a.project,), "result_storage_unavailable"),
     ]
     try:
         for query, params, reason in changes:

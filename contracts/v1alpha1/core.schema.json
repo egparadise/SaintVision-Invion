@@ -5356,10 +5356,17 @@
               "node_not_in_project",
               "node_unavailable",
               "node_draining",
+              "result_storage_unavailable",
+              "resource_ceiling_reached",
               "long_runs_unsupported",
               "long_runs_closed"
             ]
           }
+        },
+        "operatorCommand": {
+          "type": "string",
+          "const": "provision_project_execution",
+          "description": "Present when an operator can clear the reason with this command: assign the Node, set the result storage or raise the resource ceiling."
         },
         "requiredApprovals": {
           "type": "integer",

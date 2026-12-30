@@ -5,8 +5,9 @@ import sys
 
 import pytest
 
-from business_start_support import approve, call, linked_project, new_request, own, prepare, readiness
+from business_start_support import approve, call, execution, linked_project, new_request, own, prepare, readiness
 from inv.dispatch import DeliveryWorker
+from provision_project_execution import Refused
 from inv.object_store import LocalObjectStore, ObjectStoreRegistry
 from inv.workspace_api import WorkspaceAPI
 from test_node_delivery import remote  # noqa: F401
@@ -48,6 +49,10 @@ def test_work_requested_with_shown_values_runs_on_the_node(operated):
     assert call(a, "POST", f"{a.base}/runs/{run}/start/enqueue", request).status_code == 403
     approve(a, prepared["approval"])
     call(a, "POST", f"{a.base}/runs/{run}/start/enqueue", request, status=202)
+    # The operator cannot take the Node away while it holds this project's work.
+    with pytest.raises(Refused) as busy:
+        execution(a, unassign=a.e.node)
+    assert [b["code"] for b in busy.value.blockers] == ["NODE_BUSY"]
     worker = DeliveryWorker(a.e.db, f.delivery, output_provider=f.storage.provider)
     assert worker.once(a.e.tenant) == "stopped"
     assert call(a, "GET", f"{a.base}/runs/{run}", status=200).json()["state"] == "succeeded"
@@ -55,4 +60,6 @@ def test_work_requested_with_shown_values_runs_on_the_node(operated):
     assert result["sealed"] is True, result
     assert own(a, "SELECT count(*) FROM inv.business_runs WHERE run_id=%s", (run,)) == [(1,)]
     assert own(a, "SELECT count(*) FROM inv.resource_leases WHERE run_id=%s AND released_at IS NULL", (run,)) == [(0,)]
+    assert execution(a, unassign=a.e.node)["applied"] is True
+    assert readiness(a)["blockedBy"] == ["node_not_in_project"]
     assert base64.b64encode(program).decode() not in str(result)

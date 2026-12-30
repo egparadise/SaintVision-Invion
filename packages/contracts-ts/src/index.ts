@@ -1177,7 +1177,8 @@ export interface WorkspaceStartReadiness {
   workspaceId: WorkspaceId;
   canPrepare: boolean;
   scope: "prepare-request-only-not-execution-approval";
-  blockedBy: Array<"execution_stopped" | "workspace_not_ready" | "node_not_in_project" | "node_unavailable" | "node_draining" | "long_runs_unsupported" | "long_runs_closed">;
+  blockedBy: Array<"execution_stopped" | "workspace_not_ready" | "node_not_in_project" | "node_unavailable" | "node_draining" | "result_storage_unavailable" | "resource_ceiling_reached" | "long_runs_unsupported" | "long_runs_closed">;
+  operatorCommand?: "provision_project_execution";
   requiredApprovals: 2;
   objectiveRequired: boolean;
   profile: WorkspaceStartProfile;

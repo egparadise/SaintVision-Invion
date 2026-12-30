@@ -1599,6 +1599,8 @@ class BlockedByEnum(StrEnum):
     node_not_in_project = 'node_not_in_project'
     node_unavailable = 'node_unavailable'
     node_draining = 'node_draining'
+    result_storage_unavailable = 'result_storage_unavailable'
+    resource_ceiling_reached = 'resource_ceiling_reached'
     long_runs_unsupported = 'long_runs_unsupported'
     long_runs_closed = 'long_runs_closed'
 
@@ -1615,6 +1617,10 @@ class WorkspaceStartReadiness(BaseModel):
     )
     scope: Literal['prepare-request-only-not-execution-approval']
     blockedBy: list[BlockedByEnum]
+    operatorCommand: Literal['provision_project_execution'] | None = Field(
+        None,
+        description='Present when an operator can clear the reason with this command: assign the Node, set the result storage or raise the resource ceiling.',
+    )
     requiredApprovals: Literal[2]
     objectiveRequired: bool = Field(
         ..., description='start/prepare needs an objective, which the business Workload stores.'

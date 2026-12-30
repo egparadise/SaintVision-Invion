@@ -166,7 +166,7 @@ class PlacementStore:
             # folded into one number.
             mark_statement_phase("placement-legacy-lock-scope")
             if not limits:
-                raise DomainError("RES-0008", "Provisioned project resource ceilings required", 403)
+                raise DomainError("RES-0008", "Project resource ceilings are not set; an operator sets them with provision_project_execution", 403)
             permitted = [
                 r["node_id"]
                 for r in conn.execute(
@@ -174,7 +174,9 @@ class PlacementStore:
                     (project,),
                 ).fetchall()
             ]
-            if not permitted or len(permitted) > 32:
+            if not permitted:
+                raise DomainError("RES-0003", "Project has no assigned Node; an operator assigns one with provision_project_execution")
+            if len(permitted) > 32:
                 raise DomainError("RES-0003", "Bounded authorized node set unavailable")
             selected_pool = node_ids if node_ids is not None else permitted
             if not set(selected_pool) <= set(permitted):
@@ -473,7 +475,7 @@ class PlacementStore:
                 (project,),
             ).fetchone()
             if not limits:
-                raise DomainError("RES-0008", "Provisioned project resource ceilings required", 403)
+                raise DomainError("RES-0008", "Project resource ceilings are not set; an operator sets them with provision_project_execution", 403)
             permitted = [
                 row["node_id"]
                 for row in conn.execute(
@@ -481,7 +483,9 @@ class PlacementStore:
                     (project,),
                 ).fetchall()
             ]
-            if not permitted or len(permitted) > 32:
+            if not permitted:
+                raise DomainError("RES-0003", "Project has no assigned Node; an operator assigns one with provision_project_execution")
+            if len(permitted) > 32:
                 raise DomainError("RES-0003", "Bounded authorized node set unavailable")
             selected_pool = node_ids if node_ids is not None else permitted
             if not set(selected_pool) <= set(permitted):

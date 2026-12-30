@@ -27,6 +27,7 @@ from saintvision.ids import new_id as business_id
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 import provision_account  # noqa: E402
+import provision_project_execution  # noqa: E402
 
 OBJECTIVE = "첫 학습 결과를 확인합니다"
 PEOPLE = {"requester": "request", "alice": "approve", "bob": "approve"}
@@ -91,11 +92,23 @@ def provision(a):
             assert provision_account.apply(
                 conn, reason="synthetic start test", tenant=str(a.e.tenant), project=a.project,
                 user=a.users[name], subject=a.jwt.subject(name), grant=grant)["linked"]
-    own(a, "INSERT INTO inv.project_nodes(tenant_id,project_id,node_id) VALUES(%s,%s,%s)",
-        (a.e.tenant, a.project, a.e.node))
     a.workspace = call(a, "POST", a.base + "/workspaces", {"name": "work"}, status=201).json()["workspaceId"]
-    assert readiness(a)["blockedBy"] == ["workspace_not_ready"]
+    view = readiness(a)
+    assert view["blockedBy"] == ["workspace_not_ready", "node_not_in_project", "result_storage_unavailable"]
+    assert view["operatorCommand"] == "provision_project_execution"
+    execution(a, assign=a.e.node, quota=128 * 1024 * 1024, cpu=1000, memory=512 * 1024 * 1024)
+    view = readiness(a)
+    assert view["blockedBy"] == ["workspace_not_ready"] and "operatorCommand" not in view
     call(a, "PUT", f"/v1/workspaces/{a.workspace}/status", {"status": "ready"}, status=200)
+
+
+def execution(a, project=None, **change):
+    """The operator's two steps: read what would change, then apply exactly that."""
+    wanted = provision_project_execution.target(str(a.e.tenant), project or a.project, **change)
+    with psycopg.connect(a.e.owner, autocommit=True) as conn:
+        plan = provision_project_execution.inspect(conn, wanted)
+        return provision_project_execution.apply(
+            conn, wanted, reason="synthetic start test", confirm=plan["confirm"])
 
 
 def readiness(a, actor="requester", workspace=None, status=200):
