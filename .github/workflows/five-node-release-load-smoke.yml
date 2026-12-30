@@ -1,13 +1,23 @@
 name: Five Node Release Load Synthetic Smoke
+run-name: ${{ inputs.correlation_id || github.workflow }}
 
 on:
   workflow_dispatch:
+    inputs:
+      correlation_id:
+        description: 'Opaque id for a tool to bind this exact run; leave empty for a normal manual run'
+        required: false
+        default: ''
   push:
     branches:
       - agent/kimi/five-node-release-load
       - agent/claude/release-candidate-dec30
       - integration/all-agents-unified
       - main
+
+concurrency:
+  group: five-node-release-load-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
