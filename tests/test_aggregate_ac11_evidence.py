@@ -2064,3 +2064,28 @@ def test_vf_requires_complete_unskipped_case_identity_set(allowlist):
 def test_false_fail_is_rejected_when_observations_recompute_pass(allowlist):
     value = envelope(tool.REQUIRED_AXES[1], "MEASURED_FAIL")
     assert axis_result(value, allowlist).verdict is tool.Verdict.INVALID_RUN
+
+def test_historical_vf_receipt_uses_only_its_source_policy(allowlist, monkeypatch):
+    historical_path = tool.HISTORICAL_ALLOWLIST_REPO_PATH
+    previous = json.loads((ROOT / historical_path).read_text(encoding="utf-8"))
+    workflow = previous["secVf001"]["workflow"]
+    tool.validate_allowlist(previous)
+    historical = security_envelope(previous)
+    current = security_envelope(allowlist)
+
+    class HistoricalGit(FakeGit):
+        def show(self, commit, path):
+            if commit == SOURCE and path == historical_path:
+                return json.dumps(previous)
+            return super().show(commit, path)
+
+    reader = HistoricalGit()
+    assert axis_result(historical, allowlist, reader).verdict is tool.Verdict.INVALID_RUN
+    monkeypatch.setitem(TOOL_BLOBS, historical_path, "f55d49e3d95a3e60252297edc79dc9744ab2bbe9")
+    monkeypatch.setitem(TOOL_BLOBS, workflow["path"], workflow["blob"])
+    assert axis_result(historical, allowlist, reader).verdict is tool.Verdict.MEASURED_PASS
+    assert axis_result(current, allowlist, reader).verdict is tool.Verdict.INVALID_RUN
+    monkeypatch.setitem(TOOL_BLOBS, historical_path, tool.ALLOWLIST_BLOB)
+    assert axis_result(historical, allowlist, reader).verdict is tool.Verdict.INVALID_RUN
+    monkeypatch.setitem(TOOL_BLOBS, workflow["path"], "0" * 40)
+    assert axis_result(current, allowlist, reader).verdict is tool.Verdict.INVALID_RUN
