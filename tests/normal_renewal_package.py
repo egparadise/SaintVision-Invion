@@ -36,6 +36,7 @@ def test_packaged_operator_commands(tmp_path):
     env = dict(os.environ, PYTHONPATH=str(ROOT / "services/control-plane/src"))
     for name, args, option in (
         ("lan_pilot", ["--state", "unused", "prepare-authorized-batch"], "--bridge-kind"),
+        ("node_first_record_command", ["insert"], "--confirm"),
         ("node_transition_closure", [], "--observations"),
         ("node_fleet_handover", [], "--until"),
         ("node_membership_claim", [], "--resume"),
