@@ -354,7 +354,7 @@ def _require_release_preconditions(session: Session, row: ModelVersion) -> None:
     verified must be told that, not told their declaration differs, or they will
     read the answer as "fix the declaration and it will release".
     """
-    if row.verified_at is None:
+    if row.verified_at is None and not getattr(row, "stored_measurement_id", None):
         raise CanonicalProblem(
             GRAPH_PRECONDITION, 409, "An unverified model version cannot be released."
         )
@@ -485,6 +485,9 @@ async def release_model(
         request, project_id=project_id, model_id=model_id, version=version
     )
 
+    from .stored_models import inspect_file
+    measured = await run_in_threadpool(inspect_file, request, principal, project_id, model_id, version)
+
     # (3) One atomic transaction, in the lane's lock order: serialisation
     # point, live permission, clock, ledger again (two concurrent first
     # requests converge here: the second finds what the first committed),
@@ -562,6 +565,7 @@ async def release_model(
                         session,
                         tenant_id=principal.tenant_id,
                         model_version_id=row.model_version_id,
+                        stored_evidence=measured["measurementId"] if measured else None,
                         now=now,
                     )
                 except InvError as error:
@@ -582,6 +586,8 @@ async def release_model(
                         "modelId": model_id,
                         "version": released.version,
                         "declarationFields": list(DECLARED),
+                        "evidenceKind": "stored-object-v1" if measured else "node-measurement-v1",
+                        "measurementId": measured["measurementId"] if measured else row.verified_measurement_id,
                     },
                 )
                 body = schemas.ModelReleaseResponse(

@@ -3,15 +3,15 @@
   "note": "The tenant/inv tables the pinned collector observed in the live catalogue of a migrated database, recorded so the AC-11 evaluator can bind a report to a reviewed population instead of to the population the report itself chose (#322 r2 F-R7). A migration that adds or removes a table in these schemas makes this file stale: regenerate it with tools/collect_rls_evidence.py --disposable and tools/write_rls_table_census.py, and repin RLS_CENSUS_BLOB in tools/aggregate_ac11_evidence.py in the same reviewed change. tests/test_rls_table_census_ratchet.py fails when a migration creates a table this file does not list, so the next one is caught in its own PR (card 234).",
   "measuredFrom": {
     "runId": "local",
-    "sourceHeadSha": "fb2b41927bb9326167e6151f45338849d6658b6f",
-    "migrationHead": "0082_project_kernel_link"
+    "sourceHeadSha": "4c90a0c3",
+    "migrationHead": "0085_stored_model_measurement"
   },
   "schemas": [
     "inv",
     "public"
   ],
-  "count": 168,
-  "sha256": "544abb4917df13f20f82b25b96e3e684fbf05f43f3f8600d4861a071fa247f23",
+  "count": 175,
+  "sha256": "521afa541f2ab2ce84c0a460d5e2ca76a5a32afc1e411b7d687c3d996bbddc92",
   "tables": [
     "inv.account_provisioning_events",
     "inv.approval_audit",
@@ -39,6 +39,7 @@
     "inv.control_epoch",
     "inv.credential_grants",
     "inv.credential_versions",
+    "inv.deployment_uses",
     "inv.evidence",
     "inv.execution_attempts",
     "inv.execution_deliveries",
@@ -100,6 +101,9 @@
     "inv.terminal_frame_intents",
     "inv.terminal_tickets",
     "inv.tool_claims",
+    "inv.user_upload_limits",
+    "inv.user_upload_parts",
+    "inv.user_uploads",
     "inv.workspace_checkouts",
     "inv.workspace_edits",
     "inv.workspace_restores",
@@ -122,6 +126,8 @@
     "public.data_replicas",
     "public.dataset_versions",
     "public.datasets",
+    "public.deployment_approvals",
+    "public.deployment_votes",
     "public.deployments",
     "public.discovery_credential_events",
     "public.discovery_credential_issue_budgets",
@@ -173,6 +179,7 @@
     "public.steps",
     "public.storage_checks",
     "public.storage_contributions",
+    "public.stored_model_measurements",
     "public.tenants",
     "public.upload_sessions",
     "public.user_roles",

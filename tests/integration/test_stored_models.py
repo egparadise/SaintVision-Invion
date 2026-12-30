@@ -1,0 +1,101 @@
+"""Real PG roles, production upload reader, in-memory S3 provider fixture."""
+from hashlib import sha256
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import text
+
+from inv.approvals import Principal
+from inv.control import Control
+from inv.db import Database
+from inv.deployment_approval import DeploymentDecisions
+from inv.object_store import ObjectStoreRegistry
+from inv.s3_object_store import S3Objects
+from inv.stored_models import StoredModels
+from inv.user_uploads import Uploads
+from test_model_deployment_real_pg import _client, _quorum, _subject, kernel_dsn
+from test_model_release_real_pg import _seed, _observation, DECLARATION
+from test_storage_part_intents import Bucket
+
+pytestmark = pytest.mark.postgres
+
+
+def test_stored_model_lifecycle(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now):
+    tenant, _ = two_tenants
+    epoch = str(uuid4())
+    with owner_engine.begin() as c:
+        seed = _seed(c, tenant_id=tenant, now=frozen_now, project_code="stored")
+        project, model = seed["project_id"], seed["model_id"]
+        actors = _quorum(c, tenant, seed, epoch)
+        c.execute(text("INSERT INTO inv.storage_budgets VALUES(:t,:p,1000)"), dict(t=tenant, p=project))
+        c.execute(text("INSERT INTO inv.user_upload_limits VALUES(:t,2,1000)"), dict(t=tenant))
+        assert not c.scalar(text("SELECT has_table_privilege('inv_app','public.stored_model_measurements','INSERT')"))
+        assert not c.scalar(text("SELECT has_function_privilege('inv_app',"
+                                 "'public.bind_stored_model(uuid,text,text,uuid,uuid,text,bigint)','EXECUTE')"))
+    db = Database(kernel_dsn, recovery_epoch=epoch)
+    bucket = Bucket()
+    provider = S3Objects("test", "fixture", bucket)
+    stores = ObjectStoreRegistry([provider])
+    uploads = Uploads(Control(db), provider, stores)
+    user = Principal(str(tenant), _subject(actors[0]))
+    file = uploads.begin(user, project, "weights", {"name": "weights.bin", "sizeBytes": 3})
+    uid = file["upload_id"]
+    uploads.put(user, project, uid, 0, b"abc")
+    uploads.transition(user, project, uid)
+    uploads.verify(user, project, uid)
+    uri = f"inv://files/{file['object_id']}/{file['version_id']}"
+    clients = [_client(app_engine, tenant_id=tenant, user_id=u) for u in actors]
+    for client in clients:
+        client.app.state.measure_stored_model = StoredModels(db, stores).measure
+        client.app.state.deployment_decision = DeploymentDecisions(db).decide
+        client.app.state.model_commitment_fetcher = lambda **_: _observation(project, model, "2.0.0")
+    root = f"/v1/projects/{project}/models/{model}/versions"
+    digest = sha256(b"abc").hexdigest()
+
+    def post(path, data, key, who=1):
+        return clients[who].post(path, json=data, headers={"Idempotency-Key": key})
+
+    created = post(root, {"version": "2.0.0", "contentSha256": digest, "byteSize": 3}, "register")
+    assert created.status_code == 201, created.text
+    vid = created.json()["modelVersionId"]
+    root += "/2.0.0"
+    measure = root + "/storage-measurement"
+    assert post(measure, {"fileUri": f"inv://files/{uuid4()}/{uuid4()}"}, "absent").status_code == 409
+    assert post(measure, {"fileUri": uri, "byteSize": 3}, "client").status_code == 422
+    result = post(measure, {"fileUri": uri}, "measure")
+    assert result.status_code == 201, result.text
+    assert result.json()["evidenceKind"] == "stored-object-v1" and not result.json()["provesNodeReadiness"]
+    assert post(measure, {"fileUri": uri}, "measure").json() == result.json()
+    with owner_engine.begin() as c:
+        params = dict(v=vid, old=seed["version_id"])
+        assert c.execute(text("SELECT verified_at,verified_measurement_id,stored_measurement_id FROM model_versions "
+                              "WHERE model_version_id=:v"), params).one() == (None, None, result.json()["measurementId"])
+        # This fixture supplies the prior lineage and retention, not an evaluation claim.
+        c.execute(text("INSERT INTO model_lineage(tenant_id,model_version_id,kind,subject_id) "
+                       "SELECT tenant_id,:v,kind,subject_id FROM model_lineage WHERE model_version_id=:old"), params)
+        c.execute(text("UPDATE model_versions SET retention_pinned_until=clock_timestamp()+interval '1 year' "
+                       "WHERE model_version_id=:v"), params)
+    path = root + "/deployment-approvals"
+    proposal = post(path, {"environment": "lab", "contentSha256": digest}, "request", 0)
+    assert proposal.status_code == 201, proposal.text
+    a = proposal.json()
+    for i in (1, 2):
+        assert post(path + "/" + a["approvalId"] + "/votes", {"approvalDigest": a["approvalDigest"]},
+                    f"vote-{i}", i).status_code == 201
+    key, item = bucket.data.popitem()
+    assert post(root + "/release", DECLARATION, "release").status_code == 409
+    bucket.data[key] = item
+    release = post(root + "/release", DECLARATION, "release")
+    assert release.status_code == 200, release.text
+    deploy = {"environment": "lab", "approvalId": a["approvalId"]}
+    bucket.data.clear()
+    assert post(root + "/deployments", deploy, "deploy").status_code == 409
+    bucket.data[key] = type(item)(200, item.headers, b"xyz")
+    assert post(root + "/deployments", deploy, "deploy").status_code == 409
+    bucket.data[key] = item
+    outcome = post(root + "/deployments", deploy, "deploy")
+    assert outcome.status_code == 201, outcome.text
+    with owner_engine.connect() as c:
+        assert c.scalar(text("SELECT notes->>'evidenceKind' FROM deployments")) == "stored-object-v1"
+        assert c.scalar(text("SELECT detail->>'evidenceKind' FROM audit_events "
+                             "WHERE action='model_version.release'")) == "stored-object-v1"

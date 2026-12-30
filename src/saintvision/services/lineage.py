@@ -414,6 +414,8 @@ def verify_model_version(
         raise InvError(
             VAL_SCHEMA, "the measured size does not match the recorded one", cause_ref=model_version_id
         )
+    if row.stored_measurement_id is not None:
+        raise InvError(VAL_SCHEMA, "the version has stored-object evidence")
     if row.verified_at is not None:
         if row.verified_measurement_id == measurement_id:
             return row
@@ -448,6 +450,7 @@ def release_model_version(
     tenant_id: uuid.UUID,
     model_version_id: str,
     now: dt.datetime,
+    stored_evidence: str | None = None,
 ) -> ModelVersion:
     """Move a version to ``released``.
 
@@ -457,7 +460,7 @@ def release_model_version(
     defensible (AC-10).
     """
     row = _load_model_version(session, tenant_id=tenant_id, model_version_id=model_version_id)
-    if row.verified_at is None:
+    if row.verified_at is None and (not stored_evidence or stored_evidence != row.stored_measurement_id):
         raise InvError(VAL_SCHEMA, "an unverified model version cannot be released")
     if row.retention_pinned_until is None:
         raise InvError(VAL_SCHEMA, "a model version must be retention pinned before release")
@@ -710,6 +713,7 @@ def apply_deployment(
     deployed_by_user_id: str,
     now: dt.datetime,
     image_id: str | None = None,
+    stored_evidence: str | None = None,
     notes: dict[str, Any] | None = None,
 ) -> Deployment:
     """Write the deployment the locked authority permits. **Validates nothing.**
@@ -722,6 +726,10 @@ def apply_deployment(
     """
     version = authority.version
     tenant_id = version.tenant_id
+    if version.stored_measurement_id != stored_evidence:
+        raise InvError(VAL_SCHEMA, "current stored-object evidence required")
+    notes = {**(notes or {}), "evidenceKind": "stored-object-v1" if stored_evidence else "node-measurement-v1",
+             "measurementId": stored_evidence or version.verified_measurement_id}
     now = session.execute(select(func.clock_timestamp())).scalar_one()
     deployment = Deployment(
         deployment_id=new_id("deployment"),

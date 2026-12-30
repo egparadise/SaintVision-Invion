@@ -1032,7 +1032,7 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
               Model Registry & Lineage Business Control (G-05)
             </h2>
             <p style={{ margin: '4px 0 0 0', fontSize: '12px', color: 'var(--color-text-muted)' }}>
-              서버 정본 비즈니스 경로(Lineage 조회 · W2 등록 · W4 보존 연장 · 릴리스)와 1:1 결합된 엔터프라이즈 레지스트리
+              서버 실측은 저장소 판본의 해시와 크기만 확인합니다. 노드 복제본 준비 여부와 평가기가 읽은 모델 해시는 확인할 수 없습니다.
             </p>
           </div>
           {/* W3 Seam Badge */}
