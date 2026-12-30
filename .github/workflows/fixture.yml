@@ -25,3 +25,5 @@ jobs:
           sudo -i tmux has-session -t cold-backup
       - name: Exercise recovery and tmpfs
         run: sudo env GITHUB_ACTIONS=true python3 -B ci_linux.py
+      - name: Exercise terminal signals during stop
+        run: sudo env GITHUB_ACTIONS=true python3 -B ci_signals.py

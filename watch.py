@@ -23,19 +23,29 @@ def control(b,root,action):
     # The independent child owns the kernel lock even if the interactive parent is suspended.
     args=["flock","--timeout","3","--conflict-exit-code","75","/run/offline-recovery-control.lock",
           sys.executable,str(Path(__file__).resolve()),"--control",action,str(root)]
-    if action=="start" and eligible(b)=="running":return
-    result=subprocess.run(args,timeout=70 if action=="stop" else 17,capture_output=True)
+    result=subprocess.run(args,timeout=70 if action=="stop" else 20,capture_output=True,start_new_session=True,stdin=subprocess.DEVNULL)
     if result.returncode in (11,13,14):raise Failure(result.returncode)
     if result.returncode:raise ValueError("control unavailable")
 
 def locked_control(b,root,action):
     if action=="stop":
         if (root/"fired").exists():raise Failure(2)
-        (root/"stop-issued").touch(exist_ok=False)
+        generation=b.inspect(b.ID,"{{.State.StartedAt}}")
+        if not generation:raise Failure(14)
+        with (root/"stop-issued").open("x") as mark:
+            mark.write(generation)
         b.run("docker","stop","--time","60",b.ID,limit=65)
     elif action=="start":
         state=eligible(b)
-        if state=="running":return
+        if state=="running":
+            # A successful health probe of the original instance cannot settle an outstanding stop.
+            if not root.is_dir():raise ValueError("recovery metadata unavailable")
+            marker=root/"stop-issued"
+            if marker.exists():
+                generation=marker.read_text().strip()
+                if not generation or generation==b.inspect(b.ID,"{{.State.StartedAt}}"):
+                    raise ValueError("stop has not settled")
+            return
         if state!="exited":raise Failure(14)
         b.run("docker","start",b.ID,limit=12)
     else:raise Failure(2)
@@ -59,7 +69,7 @@ class Timer:
         while str(pid)!=pane:
             if pid<=1:raise Failure(2)
             pid=int(Path(f"/proc/{pid}/stat").read_text().rsplit(")",1)[1].split()[1])
-        b.run("systemd-run","--quiet","--collect","--unit="+self.name,f"--on-active={b.SITE['seconds']}s",
+        b.run("systemd-run","--quiet","--unit="+self.name,f"--on-active={b.SITE['seconds']}s",
               "--timer-property=AccuracySec=1s",sys.executable,str(Path(__file__).resolve()),
               str(self.root),self.name)
         try:self.check()
@@ -102,6 +112,16 @@ def fire(b,root,name):
         except (ValueError,KeyError,TypeError,StopIteration,OSError,subprocess.TimeoutExpired):hits=0
         time.sleep(1)
     raise Failure(12 if eligible(b)=="running" else 10)
+ALERT=Path("/run/offline-recovery-owner-alert")
+
+def archive_alert():
+    if ALERT.exists():
+        ALERT.rename(ALERT.with_name(ALERT.name+".previous-"+uuid.uuid4().hex))
+
+def owner_alert(code):
+    archive_alert()
+    ALERT.write_text(MESSAGES.get(code,"RECOVERY_FAILED")+"\n")
+
 if __name__=="__main__":
     import backup as b
     try:
@@ -114,7 +134,7 @@ if __name__=="__main__":
         print(MESSAGES.get(code,"RECOVERY_FAILED"),file=sys.stderr)
         if sys.argv[1]!="--control":
             print("OWNER_ACTION_REQUIRED: inspect container state and writers; when safe: docker start "+b.ID,file=sys.stderr,flush=True)
-            try:(Path("/run")/"offline-recovery-owner-alert").write_text(MESSAGES.get(code,"RECOVERY_FAILED")+"\\n")
+            try:owner_alert(code)
             except OSError:pass
             subprocess.run(["logger","-p","daemon.crit","--","Cold backup recovery needs owner attention; inspect the failed systemd unit"])
         sys.exit(code)

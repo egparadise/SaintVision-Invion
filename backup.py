@@ -221,6 +221,7 @@ def perform(rt):
         (rt.state/"owner").write_text(rt.timer.name)
         (rt.state/"precheck.sha256").write_text(dig(repr(before).encode()))
         (rt.state/"watch-config.json").write_text(json.dumps({k:rt.c[k] for k in ("ca","api_ready","api_container","api_jwks_path")}))
+        watch.archive_alert()
         rt.timer.arm()
         start=CLOCK()
         failed=False
