@@ -93,16 +93,19 @@ def test_trigger_bindings_match_the_sql():
     expected = set()
     for name in pinned_files():
         text = " ".join(sql_text(name).split())
-        for trigger, relation, function in re.findall(
-            r"CREATE (?:OR REPLACE )?TRIGGER (\w+) [^;]*? ON ([\w.]+) FOR EACH \w+ EXECUTE FUNCTION ([\w.]+)\(\)", text
+        for trigger, timing, events, relation, level, function in re.findall(
+            r"CREATE (?:OR REPLACE )?TRIGGER (\w+) (BEFORE|AFTER) ([A-Z ]+?) ON ([\w.]+) FOR EACH (ROW|STATEMENT) "
+            r"EXECUTE FUNCTION ([\w.]+)\(\)", text
         ):
-            expected.add((relation, trigger, function + "()"))
+            expected.add((relation, trigger, function + "()", f"{timing} {events} FOR EACH {level}"))
         loop = re.search(r"FOREACH rel IN ARRAY ARRAY\[(.*?)\]", text)
         if loop:
+            kind = re.search(r"TRIGGER preserve_unlinked_row (BEFORE) ([A-Z ]+?) ON %s ' 'FOR EACH (ROW) ", text)
             for relation in re.findall(r"'([\w.]+)'::regclass", loop.group(1)):
-                expected.add((relation, "preserve_unlinked_row", "sv_transition.preserve_unlinked()"))
+                expected.add((relation, "preserve_unlinked_row", "sv_transition.preserve_unlinked()",
+                              f"{kind.group(1)} {kind.group(2)} FOR EACH {kind.group(3)}"))
     expected = {b for b in expected if b[2] in PROFILE["functions"]}
-    observed = {(b["relation"], b["trigger"], b["function"]) for b in PROFILE["triggerBindings"]}
+    observed = {(b["relation"], b["trigger"], b["function"], b["type"]) for b in PROFILE["triggerBindings"]}
     assert observed == expected and len(observed) == 16
 
 
@@ -159,11 +162,13 @@ def world(pinned=True):
     full.append({"function": "public.subject_kernel_link(uuid, character)", "owner": "inv_owner",
                  "definitionSHA256": "0" * 64, "executeGrants": [{"role": "inv_app", "grantable": False}],
                  "policyKind": "tenant-bound", "problems": []})
-    triggers = [{**b, "enabled": "O"} for b in profile["triggerBindings"]]
+    triggers = [{**b, "enabled": "O", "unconditional": True, "columns": ""} for b in profile["triggerBindings"]]
     triggers.append({"relation": "sv_transition.renewal_layouts", "trigger": "immutable_renewal_layouts",
-                     "function": "sv_transition.keep_cancelled_attempt()", "enabled": "O"})
+                     "function": "sv_transition.keep_cancelled_attempt()", "enabled": "O",
+                     "type": "BEFORE UPDATE OR DELETE OR TRUNCATE FOR EACH STATEMENT",
+                     "unconditional": True, "columns": ""})
     seen = {
-        "state": {"schema_present": True, "marker_present": True, "schema_owner": DBA},
+        "state": {"schema_present": True, "marker_present": True, "schema_owner": DBA, "owner_trusted": True},
         "functions": rows, "triggers": triggers,
         "owner": {**{k: v for k, v in profile["functionOwner"]["attributes"].items()},
                   "no_config": True, "no_membership": True, "no_write": True},
@@ -193,7 +198,7 @@ def test_draft_profile_never_passes():
 
 def test_functions_without_installation_fail():
     full, seen, profile = world()
-    seen["state"] = {"schema_present": False, "marker_present": False, "schema_owner": None}
+    seen["state"] = {"schema_present": False, "marker_present": False, "schema_owner": None, "owner_trusted": False}
     found = problems(full, seen, profile)
     for signature in PROFILE["functions"]:
         assert found[signature] == [tool.UNRECOGNIZED, "transition_function_without_installation"]
@@ -278,7 +283,8 @@ def test_missing_function_and_partial_retirement_fail_but_full_retirement_passes
 
 def test_trigger_bindings_and_enablement_are_pinned():
     full, seen, profile = world()
-    seen["triggers"].append({"relation": "inv.runs", "trigger": "extra", "enabled": "O",
+    seen["triggers"].append({"relation": "inv.runs", "trigger": "extra", "enabled": "O", "unconditional": True,
+                             "columns": "", "type": "BEFORE INSERT FOR EACH ROW",
                              "function": "sv_transition.preserve_unlinked()"})
     assert problems(full, seen, profile)["<transition trigger bindings>"] == ["transition_trigger_bindings_differ"]
     full, seen, profile = world()
@@ -323,3 +329,69 @@ def test_unavailable_audit_is_nonzero_and_redacted(monkeypatch, capsys):
     assert json.loads(captured.out) == {"status": "unavailable", "error": "catalog_observation_failed",
                                         "unsafe": None}
     assert "must-not-print" not in captured.out + captured.err
+
+
+# ---- regressions for the 71b71fad review (Gemini PROBE A, B, D) and trigger type --------------
+
+def test_probe_a_definer_in_another_schema_between_snapshots_fails():
+    full, seen, profile = world()
+    seen["functions"]["public.sneaky_definer()"] = {
+        "signature": "public.sneaky_definer()", "definer": True, "owner": "inv_owner", "config": [],
+        "definition": "CREATE FUNCTION public.sneaky_definer() SECURITY DEFINER\n",
+        "acl": [{"grantee": "PUBLIC", "grantor": "inv_owner", "privilege": "EXECUTE", "grantable": False}],
+    }
+    assert problems(full, seen, profile)["public.sneaky_definer()"] == ["transition_observation_changed"]
+
+
+def test_probe_b_pinned_profile_requires_every_digest_even_retired(tmp_path):
+    full, seen, profile = world()
+    profile["functions"]["sv_transition.guard_truncate()"]["definitionSHA256"] = None
+    path = tmp_path / "profile.json"
+    path.write_text(json.dumps(profile), encoding="utf-8")
+    with pytest.raises(ValueError, match="unpinned digest"):
+        tool.load_profile(path)
+    profile["callees"]["sv_transition.resume_device_lock(uuid, text)"]["definitionSHA256"] = "A" * 64
+    profile["functions"]["sv_transition.guard_truncate()"]["definitionSHA256"] = "0" * 64
+    path.write_text(json.dumps(profile), encoding="utf-8")
+    with pytest.raises(ValueError, match="unpinned digest"):
+        tool.load_profile(path)
+
+
+def test_draft_profile_on_a_database_without_the_ledger_equals_the_full_audit():
+    full, seen, profile = world(pinned=False)
+    full[:] = [f for f in full if not f["function"].startswith("sv_transition.")]
+    seen["functions"] = {}
+    seen["triggers"] = []
+    seen["state"] = {"schema_present": False, "marker_present": False, "schema_owner": None, "owner_trusted": False}
+    assert tool.evaluate(full, seen, profile) == full
+
+
+def test_probe_d_untrusted_schema_owner_resolves_nothing():
+    full, seen, profile = world()
+    seen["state"].update(schema_owner="evil_role", owner_trusted=False)
+    seen["functions"]["sv_transition.resume_device_lock(uuid, text)"]["owner"] = "evil_role"
+    found = problems(full, seen, profile)
+    assert found["<transition installation>"] == ["transition_schema_owner_untrusted"]
+    for signature in PROFILE["functions"]:
+        assert found[signature] == [tool.UNRECOGNIZED, "transition_installation_untrusted"]
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("type", "AFTER INSERT OR UPDATE OR DELETE FOR EACH ROW"), ("type", "BEFORE INSERT FOR EACH ROW"),
+     ("unconditional", False), ("columns", "3")],
+)
+def test_trigger_type_condition_and_columns_are_pinned(field, value):
+    full, seen, profile = world()
+    binding = next(t for t in seen["triggers"] if t["trigger"] == "transition_guard_registration")
+    binding[field] = value
+    assert problems(full, seen, profile)["<transition trigger bindings>"] == ["transition_trigger_bindings_differ"]
+
+
+@pytest.mark.parametrize(
+    ("tgtype", "words"),
+    [(7, "BEFORE INSERT FOR EACH ROW"), (31, "BEFORE INSERT OR UPDATE OR DELETE FOR EACH ROW"),
+     (34, "BEFORE TRUNCATE FOR EACH STATEMENT"), (29, "AFTER INSERT OR UPDATE OR DELETE FOR EACH ROW")],
+)
+def test_trigger_type_words(tgtype, words):
+    assert tool.trigger_type(tgtype) == words

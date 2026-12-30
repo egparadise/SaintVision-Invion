@@ -149,6 +149,16 @@ def test_3_exact_installation_passes_with_pinned_digests(database):
         ("CREATE FUNCTION sv_transition.fixture_extra() RETURNS void LANGUAGE sql SECURITY DEFINER "
          "SET search_path=pg_catalog AS 'SELECT'", "DROP FUNCTION sv_transition.fixture_extra()",
          "sv_transition.fixture_extra()", "unrecognized_privileged_function"),
+        ("ALTER SCHEMA sv_transition OWNER TO {ledger_owner}", "ALTER SCHEMA sv_transition OWNER TO CURRENT_USER",
+         "<transition installation>", "transition_schema_owner_untrusted"),
+        ("GRANT CREATE ON SCHEMA sv_transition TO {ledger_owner}",
+         "REVOKE CREATE ON SCHEMA sv_transition FROM {ledger_owner}",
+         "<transition installation>", "transition_schema_owner_untrusted"),
+        ("DROP TRIGGER transition_guard_truncate ON inv.nodes; CREATE TRIGGER transition_guard_truncate "
+         "AFTER TRUNCATE ON inv.nodes FOR EACH STATEMENT EXECUTE FUNCTION sv_transition.guard_truncate()",
+         "DROP TRIGGER transition_guard_truncate ON inv.nodes; CREATE TRIGGER transition_guard_truncate "
+         "BEFORE TRUNCATE ON inv.nodes FOR EACH STATEMENT EXECUTE FUNCTION sv_transition.guard_truncate()",
+         "<transition trigger bindings>", "transition_trigger_bindings_differ"),
         ("CREATE OR REPLACE FUNCTION sv_transition.resume_device_lock(t uuid, n text) RETURNS void "
          "LANGUAGE sql VOLATILE SET search_path=pg_catalog AS 'SELECT'", None,
          "sv_transition.resume_device_lock(uuid, text)", "definition_differs_from_policy"),
@@ -157,6 +167,9 @@ def test_3_exact_installation_passes_with_pinned_digests(database):
 def test_4_each_change_fails_and_its_undo_passes(database, change, undo, where, expected):
     dsn = database["dsn"]
     profile = pinned_from(dsn)
+    change = change.replace("{ledger_owner}", '"' + database["ledger_owner"] + '"')
+    if undo is not None:
+        undo = undo.replace("{ledger_owner}", '"' + database["ledger_owner"] + '"')
     if undo is None:
         name = where.replace(", ", ",")
         undo = scalar(dsn, "SELECT pg_get_functiondef(to_regprocedure(%s))", (name,))

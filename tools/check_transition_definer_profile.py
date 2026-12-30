@@ -9,8 +9,13 @@ installed. Everything else passes through as reported. Nothing is excluded from 
 The profile pins, per function: signature, owner, ``proconfig`` (search_path), the complete
 EXECUTE ACL including the owner's own entry, and the sha256 of ``pg_get_functiondef``. It
 also pins the owner role's attributes and missing write rights, the trigger bindings, and the
-one invoker routine the definer bodies call. Any difference fails. A draft profile with
-unpinned digests never passes.
+invoker routines the definer bodies call. Any difference fails. On an installed ledger a
+draft profile (unpinned digests) never passes. On a database without the ledger no transition
+routine may exist, so the result is the full audit plus that refusal.
+
+The ledger schema and its marker must belong to the owner of the ``inv`` schema, who must be a
+superuser (the installer's preflight), and no other non-superuser may CREATE in it. Otherwise
+nothing is resolved.
 
 The full audit and the profile observation use two read-only snapshots. A routine that
 differs between them (digest, owner or non-owner EXECUTE grantees) fails as
@@ -40,9 +45,15 @@ UNRECOGNIZED = "unrecognized_privileged_function"
 MARKER_QUERY = """
 SELECT n.oid IS NOT NULL AS schema_present,
        c.oid IS NOT NULL AS marker_present,
-       pg_catalog.pg_get_userbyid(n.nspowner) AS schema_owner
+       pg_catalog.pg_get_userbyid(n.nspowner) AS schema_owner,
+       coalesce(n.nspowner = t.nspowner AND c.relowner = n.nspowner
+           AND (SELECT rolsuper FROM pg_catalog.pg_roles WHERE oid=n.nspowner)
+           AND NOT EXISTS (SELECT FROM pg_catalog.pg_roles r
+                           WHERE NOT r.rolsuper AND r.oid<>n.nspowner
+                             AND pg_catalog.has_schema_privilege(r.oid,n.oid,'CREATE')), false) AS owner_trusted
 FROM (SELECT 1) one
 LEFT JOIN pg_catalog.pg_namespace n ON n.nspname=%(schema)s
+LEFT JOIN pg_catalog.pg_namespace t ON t.nspname=%(trusted_owner_of)s
 LEFT JOIN pg_catalog.pg_class c ON c.relnamespace=n.oid AND c.relname=%(relation)s AND c.relkind='r'
 """
 FUNCTION_QUERY = """
@@ -65,7 +76,8 @@ WHERE n.nspname=%(schema)s OR p.prosecdef
 TRIGGER_QUERY = """
 SELECT c.relnamespace::regnamespace::text||'.'||c.relname AS relation, t.tgname AS trigger,
        n.nspname||'.'||p.proname||'('||pg_catalog.oidvectortypes(p.proargtypes)||')' AS function,
-       t.tgenabled AS enabled
+       t.tgenabled AS enabled, t.tgtype::int AS tgtype, t.tgqual IS NULL AS unconditional,
+       t.tgattr::text AS columns
 FROM pg_catalog.pg_trigger t
 JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid
 JOIN pg_catalog.pg_proc p ON p.oid=t.tgfoid
@@ -106,7 +118,22 @@ def load_profile(path: Path = PROFILE_PATH) -> dict:
             raise ValueError("Transition definer profile entry is malformed")
         if spec.get("group") is not None and spec["group"] not in groups:
             raise ValueError("Transition definer profile group is unknown")
+        # A pinned profile pins every digest, including routines a retired group no longer has.
+        if value["status"] == "pinned" and not SHA256_RE.fullmatch(str(spec.get("definitionSHA256"))):
+            raise ValueError("Pinned transition definer profile has an unpinned digest")
+    if not isinstance(value.get("schemaOwner", {}).get("sameAsOwnerOf"), str):
+        raise ValueError("Transition definer profile requires the trusted schema owner")
+    if any(not isinstance(b.get("type"), str) for b in value.get("triggerBindings", [])):
+        raise ValueError("Transition trigger bindings require a type")
     return value
+
+
+def trigger_type(tgtype: int) -> str:
+    """pg_trigger.tgtype as CREATE TRIGGER words, e.g. 'BEFORE INSERT OR UPDATE FOR EACH ROW'."""
+    timing = "INSTEAD OF" if tgtype & 64 else "BEFORE" if tgtype & 2 else "AFTER"
+    events = [name for bit, name in ((4, "INSERT"), (16, "UPDATE"), (8, "DELETE"), (32, "TRUNCATE"))
+              if tgtype & bit]
+    return f"{timing} {' OR '.join(events)} FOR EACH {'ROW' if tgtype & 1 else 'STATEMENT'}"
 
 
 def _owner_name(placeholder: str, owner: str, schema_owner: str | None) -> str:
@@ -162,9 +189,12 @@ def observe(dsn: str, profile: dict) -> dict:
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         conn.execute("SET LOCAL search_path=pg_catalog")
         conn.execute("SET LOCAL statement_timeout='10s'")
-        state = conn.execute(MARKER_QUERY, marker).fetchone()
+        state = conn.execute(
+            MARKER_QUERY, {**marker, "trusted_owner_of": profile["schemaOwner"]["sameAsOwnerOf"]}
+        ).fetchone()
         functions = {r["signature"]: r for r in conn.execute(FUNCTION_QUERY, marker).fetchall()}
-        triggers = conn.execute(TRIGGER_QUERY, marker).fetchall()
+        triggers = [{**t, "type": trigger_type(t["tgtype"])}
+                    for t in conn.execute(TRIGGER_QUERY, marker).fetchall()]
         role = conn.execute(
             OWNER_QUERY, {"role": owner["role"], "write_schemas": owner["noWriteSchemas"]}
         ).fetchone()
@@ -178,13 +208,17 @@ def evaluate(full: list[dict], seen: dict, profile: dict) -> list[dict]:
     expected = profile["functions"]
     groups = profile.get("retirableGroups", {})
     state = seen["state"]
-    installed = bool(state["schema_present"] and state["marker_present"])
+    present = bool(state["schema_present"] and state["marker_present"])
+    installed = present and state["owner_trusted"] is True
     schema_owner = state["schema_owner"]
     rows = seen["functions"]
     findings: list[dict] = []
     if state["schema_present"] and not state["marker_present"]:
         findings.append({"function": "<transition installation>",
                          "problems": ["transition_installation_incomplete"]})
+    if present and not installed:
+        findings.append({"function": "<transition installation>",
+                         "problems": ["transition_schema_owner_untrusted"]})
 
     def in_scope(signature: str) -> bool:
         return signature in expected or signature.startswith(schema + ".")
@@ -196,7 +230,8 @@ def evaluate(full: list[dict], seen: dict, profile: dict) -> list[dict]:
             findings.append(finding)
             continue
         if not installed:
-            problems.append("transition_function_without_installation")
+            problems.append("transition_installation_untrusted" if present
+                            else "transition_function_without_installation")
         elif problems == [UNRECOGNIZED] and signature in expected:
             row = rows.get(signature)
             if row is None:
@@ -217,11 +252,11 @@ def evaluate(full: list[dict], seen: dict, profile: dict) -> list[dict]:
                          "policyKind": expected.get(signature, {}).get("kind") if not problems
                          else finding.get("policyKind")})
 
-    # A definer routine in the transition schema that the full audit already accepts cannot
-    # exist (the full policy has none there); anything the full audit missed is not resolved.
+    # Any definer routine in any schema that the second snapshot sees and the full audit did
+    # not report appeared between the snapshots: refuse it rather than leave it unaudited.
     observed = {f["function"] for f in full}
     for signature, row in rows.items():
-        if row["definer"] and in_scope(signature) and signature not in observed:
+        if row["definer"] and signature not in observed:
             findings.append({"function": signature, "problems": ["transition_observation_changed"]})
     if not installed:
         return findings
@@ -251,13 +286,16 @@ def evaluate(full: list[dict], seen: dict, profile: dict) -> list[dict]:
         findings.append({"function": signature, "policyKind": "transition-callee", "problems": problems})
 
     expected_bindings = {
-        (b["relation"], b["trigger"], b["function"])
+        (b["relation"], b["trigger"], b["function"], b["type"], True, "")
         for b in profile["triggerBindings"]
         if expected.get(b["function"], {}).get("group") not in retired
     }
     # Non-definer trigger routines in the schema (immutability guards) are outside this profile.
     pinned_triggers = [t for t in seen["triggers"] if t["function"] in expected]
-    observed_bindings = {(t["relation"], t["trigger"], t["function"]) for t in pinned_triggers}
+    observed_bindings = {
+        (t["relation"], t["trigger"], t["function"], t["type"], t["unconditional"], t["columns"])
+        for t in pinned_triggers
+    }
     disabled = any(t["enabled"] != "O" for t in pinned_triggers)
     findings.append({
         "function": "<transition trigger bindings>",
