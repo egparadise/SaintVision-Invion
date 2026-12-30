@@ -12,7 +12,7 @@ SQL_DIR = Path(__file__).resolve().parents[1] / "deploy/lan/transition"
 PINS = {
     "ledger.sql": "af318d5a95233e7df34bc7a37a99e09382feab909980277d698fcaf262addc1d",
     "registration_guard.sql": "77899b50c234b2ccadb657f09af9ab2fd12ad850d35550998b91633f4352ea06",
-    "device_resume_binding.sql": "a34d7d02f151dca4a79987caff12ec1e94209e0a49704b63e07596ffccd4bf0e",
+    "device_resume_binding.sql": "cd25a877c3e3b592d45a435c1d69e72f35dc1e04b93b3ce9f8076784972d08d8",
     "preserve_registration.sql": "790fcbfdd8f9ec15c0ea09eb89ee420af93aa78d66f2a65b705b8efd13245f75",
     "resume_guard_privileges.sql": "c25ab0caea759f23414279fc8d34bfc78f72da52d6c83f6e94076add14079c5a",
 }
