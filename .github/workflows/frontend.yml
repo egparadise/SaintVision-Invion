@@ -335,6 +335,12 @@ jobs:
               def log_message(self, format, *args):
                   pass
 
+          import time
+          deadline = time.monotonic() + 180
+          while not Path('/tmp/portal-ci/release-test-listener').exists():
+              if time.monotonic() >= deadline:
+                  raise TimeoutError('controlled startup gate expired')
+              time.sleep(0.1)
           httpd = http.server.HTTPServer(("0.0.0.0", 443), Handler)
           ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
           ctx.load_cert_chain("/tmp/portal-ci/upstream-certs/cp.crt", "/tmp/portal-ci/upstream-certs/cp.key")
@@ -359,6 +365,18 @@ jobs:
           PORTAL_HTTPS_PORT: 8443
         run: |
           bash deploy/intranet/portal/portal-up.sh
+
+      - name: Measure the same portal request before and after upstream readiness
+        shell: bash
+        run: |
+          set -euo pipefail
+          ca=/tmp/portal-ci/certs/ca-bundle.crt
+          code=$(curl --noproxy '*' --cacert "$ca" --resolve portal.sv.lan:8443:127.0.0.1 --silent --show-error --output /dev/null --write-out '%{http_code}' https://portal.sv.lan:8443/v1/session)
+          echo "Portal before listener release: $code"
+          test "$code" = 502
+          touch /tmp/portal-ci/release-test-listener
+          curl --noproxy '*' --cacert "$ca" --resolve cp.sv.lan:443:127.0.0.1 --retry 10 --retry-connrefused --retry-delay 1 --retry-max-time 20 --max-time 2 --silent --show-error --fail https://cp.sv.lan/healthz | jq -e '.status == "ok"'
+          echo "Direct upstream TLS health verified; running unmodified portal checks"
 
       - name: Execute Hardened Runtime Verification via curl
         run: |
