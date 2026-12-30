@@ -146,6 +146,8 @@ def run(request, cycle, commits):
         for slot in ("node2","node1","node3","node4","node5"):
             target=Scenario(request,slot,cycle.bundle,cycle.output)
             node=target.identity
+            # Complete backup verification before starting the recovery clock.
+            permit = issue_for_node(hosts,cycle,slot,isolated_receipt=receipt_id) if slot=="node5" else []
             grant,sig=signed_attempt(target,issuer,person,keys,origin,commits,ttl=90)
             flags=["--commit-receipt",commits/(node+".json"),"--recovery-grant",grant,"--recovery-signature",sig]
             raw=grant.read_bytes()
@@ -173,9 +175,8 @@ def run(request, cycle, commits):
                 first=isolated()
                 record("quarantine-then-revoke")
                 continue
-            if slot=="node5":
-                flags.extend(issue_for_node(hosts,cycle,slot,isolated_receipt=receipt_id))
-            target.worker_call("recover-final-publication",*flags)
+            flags.extend(permit)
+            target.worker_call("recover-final-publication",*flags,coordinates=(slot=="node5"))
             from node_overlap_command import record_settlement
             doc=json.loads(raw)
             def observed(nonce):
