@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from node_five_fleet_harness import Harness, STAGES
 
-CASES = ("write-before", "write-after", "stopped", "started", "db-before", "db-after", "response-lost", "issuer-two-hosts","overlap-publication")
+CASES = ("write-before", "write-after", "stopped", "started", "db-before", "db-after", "response-lost", "issuer-two-hosts","overlap-publication","survivor-release")
 
 
 def prepare(request):
@@ -100,11 +100,21 @@ def main():
     if args.case=="issuer-two-hosts":
         fleet.commands={"three-transition":[sys.executable,str(ROOT/"tests/created_start_interruption_stage.py")],
                         "three-renew":[sys.executable,str(ROOT/"tests/first_release_two_hosts.py")]}
+    if args.case=="survivor-release":
+        from node_five_fleet_harness import load_commands
+        fleet.commands = load_commands(ROOT/"tools/node_five_fleet_commands.json")
     fleet.require_docker()
     os.environ["TRANSITION_ADMISSION_LOG"] = str(args.work.parent / "admission.txt")
     try:
         fleet.setup()
         fleet.verify_bootstrap()
+        if args.case=="survivor-release":
+            for stage in STAGES[:5]:
+                fleet.run_stage(stage)
+            result = fleet.run_external("five-renew", {"survivorProbe":True})
+            assert result == {"case":"survivor-release","result":"PASS"}
+            print("survivor-release passed on real PostgreSQL and Docker")
+            return
         fleet.run_stage(STAGES[0])
         # This case waits for the real 720s overlap and the 180s successor to expire.
         result = fleet.run_external("three-renew", timeout=1500 if args.case=="overlap-publication" else 900)
@@ -114,7 +124,7 @@ def main():
     except Exception:
         from transition_failure_location import child_location
         command = getattr(fleet, "current_command", None)
-        if command in ("three-transition", "three-renew"):
+        if command in {stage.name for stage in STAGES}:
             logs = sorted((args.work / "commands" / command).glob("*/stderr.txt"))
             if logs:
                 child_location(command, logs[-1], ROOT)

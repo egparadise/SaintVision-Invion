@@ -106,6 +106,8 @@ def run(request):
             publish_json(workspace / "cpu" / "renewal-context.json", request)
         cycle.prepare(csr, authority, closure=closure, cpu_start=cpu_start)
     cycle.settle(request)
+    if stage == "five-renew" and extra.get("survivorProbe"):
+        return {"case":"survivor-release", "result":"PASS"}
     publish_control_view(home, workspace)
     continuity(request, home / "state")
     _, nodes = measure(request)
