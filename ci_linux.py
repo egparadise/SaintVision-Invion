@@ -52,14 +52,14 @@ def main():
             command("mount","-t","tmpfs","-o","size=72m","tmpfs",str(out))
             out.chmod(0o700)
         # The first encryption is the dummy preflight. Inject only into the real archive writer.
-        delay="if [[ \" $* \" == *data.gpg.partial* ]]; then touch "+str(r/(case+"-entered"))+"; sleep "+("35" if case in ("killed","fired") else "2")+"; fi\\n"
-        (shim/"gpg").write_text("#!/bin/bash\\n"+(delay if case in ("killed","fired","external","full") else "")+'exec /usr/bin/gpg "$@"\\n')
+        delay="if [[ \" $* \" == *data.gpg.partial* ]]; then touch "+str(r/(case+"-entered"))+"; sleep "+("35" if case in ("killed","fired") else "2")+"; fi\n"
+        (shim/"gpg").write_text("#!/bin/bash\n"+(delay if case in ("killed","fired","external","full") else "")+'exec /usr/bin/gpg "$@"\n')
         (shim/"gpg").chmod(0o700)
         # Query real Docker, alternating only the ordering of its mount objects.
         docker=shim/"docker"
-        docker.write_text("#!/usr/bin/python3\\nimport sys,subprocess,json,pathlib,os\\na=sys.argv[1:]\\nflag=pathlib.Path("+repr(str(r/(case+"-flag")))+")\\n"
-            +("if a[0]=='start' and not flag.with_suffix('.failed').exists():flag.with_suffix('.failed').touch();sys.exit(1)\\n" if case=="retry" else "")
-            +"if '{{json .Mounts}}' in a:\\n v=sorted(json.loads(subprocess.check_output(['/usr/bin/docker',*a])),key=lambda m:m['Destination']);i=int(flag.read_text()) if flag.exists() else 0;flag.write_text(str(i+1));print(json.dumps(v if i%2 else v[::-1]));sys.exit(0)\\nos.execv('/usr/bin/docker',['docker',*a])\\n")
+        docker.write_text("#!/usr/bin/python3\nimport sys,subprocess,json,pathlib,os\na=sys.argv[1:]\nflag=pathlib.Path("+repr(str(r/(case+"-flag")))+")\n"
+            +("if a[0]=='start' and not flag.with_suffix('.failed').exists():\n import socket\n with socket.socket() as holder:\n  holder.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);holder.bind(('127.0.0.1',18443));holder.listen();first=subprocess.run(['/usr/bin/docker',*a],capture_output=True);assert first.returncode!=0;flag.with_suffix('.failed').touch();sys.exit(first.returncode)\n" if case=="retry" else "")
+            +"if '{{json .Mounts}}' in a:\n v=sorted(json.loads(subprocess.check_output(['/usr/bin/docker',*a])),key=lambda m:m['Destination']);i=int(flag.read_text()) if flag.exists() else 0;flag.write_text(str(i+1));print(json.dumps(v if i%2 else v[::-1]));sys.exit(0)\nos.execv('/usr/bin/docker',['docker',*a])\n")
         docker.chmod(0o700)
         entry=r/("entry-"+case);entry.write_text("#!/bin/bash\necho $$ > "+str(out/"pid")+"\nexec unshare --mount --propagation private python3 -B "+sh(pkg/"backup.py",cfg)+"\n");entry.chmod(0o700)
         cmd="export PYTHONPATH="+str(trace)+"; export PATH="+str(shim)+":$PATH; "+sh(entry)+" >"+str(r/(case+"-log"))+" 2>&1; echo $? >"+str(r/(case+"-rc"))

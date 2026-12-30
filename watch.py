@@ -114,5 +114,7 @@ if __name__=="__main__":
         print(MESSAGES.get(code,"RECOVERY_FAILED"),file=sys.stderr)
         if sys.argv[1]!="--control":
             print("OWNER_ACTION_REQUIRED: inspect container state and writers; when safe: docker start "+b.ID,file=sys.stderr,flush=True)
+            try:(Path("/run")/"offline-recovery-owner-alert").write_text(MESSAGES.get(code,"RECOVERY_FAILED")+"\\n")
+            except OSError:pass
             subprocess.run(["logger","-p","daemon.crit","--","Cold backup recovery needs owner attention; inspect the failed systemd unit"])
         sys.exit(code)

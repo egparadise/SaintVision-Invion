@@ -222,9 +222,6 @@ def perform(rt):
             require(not cancelled)
             rt.copy(start+SITE["seconds"]-5,lambda:cancelled or (rt.state/"fired").exists())
         except Exception:
-            if rt.state.is_dir() and not (rt.state/"stop-issued").exists():
-                rt.timer.disarm()
-                raise watch.Failure(2)
             failed=True
         try:
             rt.recover(before,start+300)
