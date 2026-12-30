@@ -337,6 +337,8 @@ def _interrupt_after_the_table(owner_engine):
         connection.execute(text(f"ALTER TABLE model_versions DROP CONSTRAINT IF EXISTS {M.CHECK}"))
         connection.execute(text(f"ALTER TABLE model_versions DROP CONSTRAINT IF EXISTS {M.FK}"))
         connection.execute(text("ALTER TABLE model_versions DROP COLUMN IF EXISTS verified_measurement_id"))
+        # A database that stopped here never reached 0079, so its reader has 0054's own path.
+        connection.execute(text(f"ALTER FUNCTION {M.READER} SET search_path = pg_catalog"))
         connection.execute(text("UPDATE alembic_version SET version_num = '0053_eval_suite_project_scope'"))
 
 
@@ -347,6 +349,7 @@ def _recorded(owner_engine):
 
 def _restore_head(owner_engine):
     with owner_engine.begin() as connection:
+        connection.execute(text(f"ALTER FUNCTION {M.READER} SET search_path = pg_catalog, pg_temp"))
         connection.execute(
             text("UPDATE alembic_version SET version_num = :head"),
             {"head": CURRENT_HEAD},
