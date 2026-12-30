@@ -1045,6 +1045,7 @@ class ModelVersionRegisterRequest(Strict):
       paths; see the design's §4-2-1).
     """
 
+    git_operation_id: uuid.UUID | None = Field(default=None, alias="gitOperationId")
     version: str = Field(min_length=1, max_length=64)
     content_sha256: str = Field(pattern="^[0-9a-f]{64}$", alias="contentSha256")
     byte_size: int = Field(default=0, ge=0, alias="byteSize")

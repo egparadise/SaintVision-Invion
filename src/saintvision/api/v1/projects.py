@@ -43,6 +43,7 @@ router = APIRouter(prefix="/v1", tags=["projects"])
 # and never reached, and a nested ``include_router`` would only leave a lazy
 # placeholder. ``register`` adds the real route.
 from . import (  # noqa: E402
+    catalog,
     conformance_status,
     context_bundles,
     eval_runs,
@@ -56,6 +57,7 @@ from . import (  # noqa: E402
     run_seal,
 )
 
+catalog.register(router)
 model_release.register(router)
 lineage_query.register(router)
 run_records.register(router)
