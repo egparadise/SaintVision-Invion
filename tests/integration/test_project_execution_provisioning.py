@@ -2,7 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import json
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import psycopg
 import pytest
@@ -33,7 +33,8 @@ def op(env):
 def state(a):
     return (own(a, "SELECT node_id,enabled FROM inv.project_nodes WHERE project_id=%s", (a.e.project,)),
             own(a, "SELECT quota_bytes FROM inv.storage_budgets WHERE project_id=%s", (a.e.project,)),
-            own(a, "SELECT count(*) FROM public.audit_events WHERE action=%s", (tool.ACTION,))[0][0])
+            own(a, "SELECT count(*) FROM public.audit_events WHERE action=%s AND target_id=%s",
+                (tool.ACTION, a.e.project))[0][0])
 
 
 def refused(function, *args, **kwargs):
@@ -58,8 +59,8 @@ def test_check_shows_the_change_and_only_its_code_applies_it_once(op):
     assert again["applied"] is False and again["changes"] == [] and again["auditId"] is None
     assert state(a) == ([(a.e.node, True)], [(1000,)], 1)
     row = own(a, """SELECT event_id,tenant_id,actor_type,actor_id=session_user,outcome,target_type,target_id,detail
-        FROM public.audit_events WHERE action=%s""", (tool.ACTION,))[0]
-    assert row == (done["auditId"], a.e.tenant if not isinstance(row[1], str) else str(a.e.tenant), "system", True, "allow",
+        FROM public.audit_events WHERE action=%s AND target_id=%s""", (tool.ACTION, a.e.project))[0]
+    assert row == (done["auditId"], UUID(str(a.e.tenant)), "system", True, "allow",
                    "project", a.e.project, {"nodeId": a.e.node, "before": plan["before"], "after": plan["after"],
                                             "reason": REASON})
 
@@ -96,7 +97,7 @@ def test_a_node_still_reserved_for_a_run_is_not_released(op):
     a = op
     a.do(assign=a.e.node)
     run = new_id("run")
-    own(a, "INSERT INTO inv.runs(tenant_id,project_id,run_id,state) VALUES(%s,%s,%s,'scheduled')", (a.e.tenant, a.e.project, run))
+    own(a, "INSERT INTO inv.runs(tenant_id,project_id,run_id) VALUES(%s,%s,%s)", (a.e.tenant, a.e.project, run))
     own(a, """INSERT INTO inv.resource_leases(tenant_id,project_id,run_id,resource_id,lease_id,amount,expires_at,recovery_epoch)
         VALUES(%s,%s,%s,%s,%s,1,clock_timestamp()+interval '1 minute',%s)""",
         (a.e.tenant, a.e.project, run, a.e.resource, new_id("lse"), a.e.epoch))
@@ -114,7 +115,11 @@ def test_a_node_still_reserved_for_a_run_is_not_released(op):
 def test_a_stopped_or_withdrawn_node_is_refused(op, change, code):
     a = op
     own(a, change, (a.e.node,) if "%s" in change else None)
-    assert refused(a.apply, a.target(assign=a.e.node)) == [code] and state(a) == ([], [], 0)
+    try:
+        assert refused(a.apply, a.target(assign=a.e.node)) == [code] and state(a) == ([], [], 0)
+    finally:
+        # The tests of this file share one database.
+        own(a, "DROP SCHEMA IF EXISTS sv_transition CASCADE")
 
 
 def test_another_tenant_or_unlinked_project_is_refused(op):
@@ -132,8 +137,11 @@ def test_no_change_survives_a_failed_audit_record(op):
     a, t = op, op.target(assign=op.e.node, quota=1000)
     plan = a.check(t)
     own(a, "REVOKE INSERT ON public.audit_events FROM inv_app")
-    with pytest.raises(psycopg.errors.InsufficientPrivilege):
-        a.apply(t, plan["confirm"])
+    try:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            a.apply(t, plan["confirm"])
+    finally:
+        own(a, "GRANT INSERT ON public.audit_events TO inv_app")
     assert state(a) == ([], [], 0)
 
 
