@@ -73,7 +73,7 @@ def test_backup_authorization_cannot_rebind_inode(rebind):
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="uses Linux descriptor-relative journal checks")
-@pytest.mark.parametrize("case", ["rename", "rename-before-open", "killed", "changed", "removed", "unrelated", "bad-bytes", "two-files", "bad-final", "wrong-name"])
+@pytest.mark.parametrize("case", ["rename", "rename-before-open", "killed", "changed", "removed", "unrelated", "bad-bytes", "two-files", "bad-final", "wrong-name", "prior-pending", "wrong-prior"])
 def test_created_journal_publication_boundary(tmp_path, monkeypatch, case):
     import multiprocessing
     import os
@@ -92,13 +92,16 @@ def test_created_journal_publication_boundary(tmp_path, monkeypatch, case):
     write(job, b"job")
     write(floor, b"old")
     owner = os.getuid()
+    original = relocation.snapshot(tmp_path, owner)
     expected = relocation.snapshot(tmp_path, owner, startup=True)
     incoming = b'{"Version":2,"Hash":"synthetic"}'
     staging = journal / ".peer-policy-123"
     ctx = multiprocessing.get_context("fork")
-    before, release, after, finish = [ctx.Event() for _ in range(4)]
+    begin, before, release, after, finish = [ctx.Event() for _ in range(5)]
 
     def publish():
+        if not begin.wait(10):
+            return
         write(staging, b"changed" if case == "bad-bytes" else incoming)
         before.set()
         if release.wait(10):
@@ -109,7 +112,11 @@ def test_created_journal_publication_boundary(tmp_path, monkeypatch, case):
     worker = ctx.Process(target=publish)
     worker.start()
     try:
-        assert before.wait(5)
+        if case not in {"prior-pending", "wrong-prior"}:
+            begin.set()
+            assert before.wait(5)
+        if case == "wrong-prior":
+            floor.write_bytes(b"forged")
         if case == "killed":
             worker.kill()
             worker.join(5)
@@ -140,19 +147,27 @@ def test_created_journal_publication_boundary(tmp_path, monkeypatch, case):
             result = real_snapshot(*args, **kwargs)
             staged = kwargs["publication"].get("seen") is not None
             scans.append(staged)
+            if case == "prior-pending" and len(scans) == 1:
+                begin.set()
+                assert before.wait(5)
+                release.set()
+                assert after.wait(5)
             if case == "rename" and staged:
                 release.set()
                 assert after.wait(5)
             return result
         monkeypatch.setattr(relocation, "snapshot", scan)
-        if case in {"rename", "rename-before-open"}:
-            relocation.preserved_after_start(tmp_path, expected, incoming, owner=owner)
-            assert scans == ([True, False, False] if case == "rename" else [False, False])
+        if case in {"rename", "rename-before-open", "prior-pending"}:
+            relocation.preserved_after_start(tmp_path, expected, incoming, owner=owner, original=original)
+            assert scans == {"rename":[True,False,False], "rename-before-open":[False,False],
+                             "prior-pending":[False,False,False]}[case]
             assert floor.read_bytes() == incoming and job.read_bytes() == b"job"
         else:
             with pytest.raises(ValueError):
-                relocation.preserved_after_start(tmp_path, expected, incoming, owner=owner)
-            if case == "bad-final":
+                relocation.preserved_after_start(tmp_path, expected, incoming, owner=owner, original=original)
+            if case == "wrong-prior":
+                assert floor.read_bytes() == b"forged" and not staging.exists()
+            elif case == "bad-final":
                 assert floor.read_bytes() == b"wrong"
             elif case == "wrong-name":
                 assert (journal / ".peer-policy-01").exists()

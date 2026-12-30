@@ -76,8 +76,11 @@ def checked_file(fd,name):
 
 def read(binding,name):
     role,filename=NAMES[name]
-    with directory(binding,role) as fd:
-        return checked_file(fd,filename)[0]
+    def sample():
+        with directory(binding, role) as fd:
+            raw, info = checked_file(fd, filename)
+        return (info.st_dev, info.st_ino, info.st_ctime_ns, raw), raw
+    return stable_read(sample)
 
 
 def publish(binding,name,raw):
