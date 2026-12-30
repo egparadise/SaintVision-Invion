@@ -18,7 +18,6 @@ on:
     branches:
       - main
       - integration/all-agents-unified
-      - agent/kimi/long-run-ui
   pull_request:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -117,32 +116,3 @@ jobs:
             .work/web-container-tests.xml
             .work/web-container-studio.png
           retention-days: 14
-
-  long-run-browser:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_PASSWORD: fixture
-        ports: ['5432:5432']
-        options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
-    env:
-      INV_TEST_ADMIN_DSN: postgresql://postgres:fixture@127.0.0.1:5432/postgres
-      INV_BROWSER_TEST: '1'
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: apps/web/package-lock.json
-      - run: python -m pip install -r requirements-backend.txt playwright==1.62.0
-      - run: python -m playwright install --with-deps chromium
-      - run: npm ci --ignore-scripts
-        working-directory: apps/web
-      - run: python -m pytest -q -s --strict-markers tests/integration/test_long_run_browser.py

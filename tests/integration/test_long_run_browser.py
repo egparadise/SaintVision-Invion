@@ -87,9 +87,8 @@ def test_actual_browser_long_run_status_gate_timeout_and_reconnect(long, tmp_pat
         assert not errors
 
 
-@pytest.mark.parametrize('cause', ['kill', 'drain'])
-def test_actual_browser_distinguishes_containment_from_user_cancellation(  # noqa: F811
-        long, tmp_path, cause):
+def test_actual_browser_distinguishes_kill_switch_from_user_cancellation(  # noqa: F811
+        long, tmp_path):
     from playwright.sync_api import expect
 
     a = running(long)
@@ -111,21 +110,7 @@ def test_actual_browser_distinguishes_containment_from_user_cancellation(  # noq
             'token': identity.token(), 'projectId': a.e.project, 'runId': a.run['runId'], 'maxTimeoutSeconds': 90,
         })
         expect(page.get_by_test_id('long-run-status-panel')).to_be_visible()
-        if cause == 'kill':
-            own(a, "UPDATE inv.tenant_controls SET kill_switch=true")
-        else:
-            own(a, "UPDATE inv.nodes SET status='draining'")
-        if cause == 'drain':
-            # A drain takes no new work but leaves started work running (test_long_runs_real_pg).
-            assert ContainmentReconciler(a.e.db).once(a.e.tenant) == 'idle'
-            assert a.e.runs.get(a.e.tenant, a.run['runId'])['state'] == 'running'
-            for _ in range(2):  # The first answer may have been read before the drain.
-                with page.expect_response(lambda r: r.url.endswith('/result') and r.status == 200):
-                    pass
-            expect(page.get_by_test_id('long-run-connection')).to_have_text('제어 서버와 장비 연결됨')
-            expect(page.get_by_test_id('long-run-stop-notice')).to_have_count(0)
-            assert not errors
-            return
+        own(a, "UPDATE inv.tenant_controls SET kill_switch=true")
         assert ContainmentReconciler(a.e.db).once(a.e.tenant) == 'cancelled'
         expect(page.get_by_test_id('long-run-stop-notice')).to_contain_text('운영자의 비상 정지가 요청되어 장비 정지를 확인하는 중')
         expect(page.get_by_test_id('long-run-stop-notice')).not_to_contain_text('사용자가 작업을 취소')
@@ -135,4 +120,38 @@ def test_actual_browser_distinguishes_containment_from_user_cancellation(  # noq
         expect(page.get_by_test_id('long-run-stop-notice')).to_contain_text('운영자의 비상 정지로 작업이 종료되었습니다')
         expect(page.get_by_test_id('long-run-stop-notice')).not_to_contain_text('사용자가 작업을 취소')
         expect(page.get_by_test_id('long-run-connection')).to_have_text('종료됨')
+        assert not errors
+
+
+def test_actual_browser_keeps_started_work_running_through_a_drain(long, tmp_path):  # noqa: F811
+    from playwright.sync_api import expect
+
+    a = running(long)
+    identity = jwt_fixture(tmp_path, a.e.tenant)
+    subject = identity.subject('requester')
+    own(a, """INSERT INTO inv.project_grants(tenant_id,project_id,subject_id,can_request,can_approve)
+        VALUES(%s,%s,%s,true,true) ON CONFLICT(tenant_id,project_id,subject_id)
+        DO UPDATE SET enabled=true,can_request=true,can_approve=true""", (a.e.tenant, a.e.project, subject))
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        port = sock.getsockname()[1]
+    origin = f'http://127.0.0.1:{port}'
+    with running_server(a.e, tmp_path, identity, allowed_origins=[origin]) as server, \
+         browser_page(server.base_url, port, entry='/tests/browser/long-run.html') as page:
+        errors = []
+        page.on('pageerror', lambda error: errors.append(str(error)))
+        page.wait_for_function('typeof window.mountLongRunTest === "function"')
+        page.evaluate('(input) => window.mountLongRunTest(input)', {
+            'token': identity.token(), 'projectId': a.e.project, 'runId': a.run['runId'], 'maxTimeoutSeconds': 90,
+        })
+        expect(page.get_by_test_id('long-run-status-panel')).to_be_visible()
+        own(a, "UPDATE inv.nodes SET status='draining'")
+        # A drain takes no new work but leaves started work running (test_long_runs_real_pg).
+        assert ContainmentReconciler(a.e.db).once(a.e.tenant) == 'idle'
+        assert a.e.runs.get(a.e.tenant, a.run['runId'])['state'] == 'running'
+        for _ in range(2):  # The first answer may have been read before the drain.
+            with page.expect_response(lambda r: r.url.endswith('/result') and r.status == 200):
+                pass
+        expect(page.get_by_test_id('long-run-connection')).to_have_text('제어 서버와 장비 연결됨')
+        expect(page.get_by_test_id('long-run-stop-notice')).to_have_count(0)
         assert not errors
