@@ -296,7 +296,11 @@ def main():
                         help="rebind such an archive and fill exactly the list with this confirmed hash")
     parser.add_argument("--target-oid", type=int,
                         help="the killed rehearsal to remove, as printed by list-leftover-roles")
+    parser.add_argument("--kept", action="store_true",
+                        help="remove a rehearsal that ran with --keep, after its inspection")
     args = parser.parse_args()
+    if args.kept and args.action != "reclaim-rehearsal":
+        parser.error("--kept applies to reclaim-rehearsal only")
     if (args.target_oid is not None) != (args.action == "reclaim-rehearsal"):
         parser.error("reclaim-rehearsal and --target-oid belong together")
     if (args.prepare_source_oid is not None and args.action != "rebind"
@@ -320,9 +324,10 @@ def main():
                 import node_restore_rebind as restore
                 if args.action == "list-leftover-roles":
                     print(json.dumps({"leftoverRoles": restore.leftover_roles(conn),
-                                      "abandonedRehearsals": restore.abandoned_rehearsals(conn)}, indent=2))
+                                      "abandonedRehearsals": restore.list_rehearsals(conn,kept=False),
+                                      "keptRehearsals": restore.list_rehearsals(conn,kept=True)}, indent=2))
                 elif args.action == "reclaim-rehearsal":
-                    removed, problems = restore.reclaim_rehearsal(conn,args.target_oid)
+                    removed, problems = restore.reclaim_rehearsal(conn,args.target_oid,kept=args.kept)
                     print(json.dumps({"rolesRemoved": removed, "problems": problems}, indent=2))
                     return 1 if problems else 0
                 elif args.prepare_source_oid is not None:

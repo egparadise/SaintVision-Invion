@@ -36,7 +36,9 @@ OVERLAP_FUNCTION_OWNERS = {
 # one of them was removed, not forgotten, and is never filled.
 READER_BASELINE = Path(__file__).with_name("transition-reader-baseline.json")
 PLACEHOLDER = "sv_restore placeholder role {role} for source {source} target {target}"
-REHEARSAL = "sv_restore rehearsal role {role} for target {target}"
+REHEARSAL = "sv_restore rehearsal role {role} for source {source} target {target}"
+REHEARSED = "sv_restore rehearsal database {target}"
+KEPT = ", kept on request"
 REHEARSAL_DATABASE = "^inv_drill_[0-9a-f]{32}$"
 REHEARSAL_LOCK = 0x73766472  # High half of the advisory key; the low half is the database OID.
 ACL_QUERY = """
@@ -216,14 +218,15 @@ def recording(created):
         raise
 
 
-def prepare_archive_roles(conn, source_oid, *, overlap=None, reuse_abandoned=True, created=None):
+def prepare_archive_roles(conn, source_oid, *, overlap=None, reuse_abandoned=True, created=None, kept=False):
     """Create inert grantees for pg_restore on a separately provisioned cluster.
 
     Every name the installer can produce is prepared; rebind removes the ones an archive did
     not use, so ``overlap`` no longer changes anything. When an earlier target of the same
     source failed and was dropped, its placeholders remain in the cluster. They are replaced
     only if each one carries this tool's own superuser-written record of the dropped target.
-    ``created`` receives the name and OID of every new role before the transaction commits.
+    Only a rehearsal passes ``created``. It receives the name and OID of every new role before
+    the transaction commits, and the roles are recorded as a rehearsal's, not as a restore's.
     """
     require(type(source_oid) is int and 0 < source_oid <= 4294967295, "invalid source database OID")
     names = role_names(source_oid)
@@ -262,7 +265,8 @@ def prepare_archive_roles(conn, source_oid, *, overlap=None, reuse_abandoned=Tru
             oid = conn.execute("SELECT oid FROM pg_roles WHERE rolname=%s", (name,)).fetchone()[0]
             if created is not None:
                 created[name] = oid
-            record = PLACEHOLDER.format(role=oid, source=source_oid, target=current)
+            record = PLACEHOLDER if created is None else REHEARSAL + KEPT * kept
+            record = record.format(role=oid, source=source_oid, target=current)
             conn.execute(
                 sql.SQL("COMMENT ON ROLE {} IS {}").format(sql.Identifier(name), sql.Literal(record))
             )
@@ -410,10 +414,10 @@ def confirmation(source_oid, names):
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
-def rebind(conn, operator, *, created=None):
+def rebind(conn, operator, *, created=None, kept=False):
     """Only a rehearsal passes ``created``: it receives the name and OID of every new role
     before the transaction commits, and each role carries the same record."""
-    return _rebind(conn, operator, created=created)[0]
+    return _rebind(conn, operator, created=created, kept=kept)[0]
 
 
 def list_new_table_rights(conn, operator):
@@ -435,7 +439,7 @@ def rebind_filling_new_tables(conn, operator, confirmed):
     return _rebind(conn, operator, confirmed=confirmed)[:2]
 
 
-def _rebind(conn, operator, *, confirmed=None, preview=False, created=None):
+def _rebind(conn, operator, *, confirmed=None, preview=False, created=None, kept=False):
     require(conn.info.transaction_status == TransactionStatus.IDLE, "fresh DBA connection required")
     with conn.transaction() as outer, recording(created):
         conn.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
@@ -539,7 +543,11 @@ def _rebind(conn, operator, *, confirmed=None, preview=False, created=None):
                     conn.execute(
                         sql.SQL("COMMENT ON ROLE {} IS {}").format(
                             sql.Identifier(name),
-                            sql.Literal(REHEARSAL.format(role=created[name], target=current)),
+                            sql.Literal(
+                                (REHEARSAL + KEPT * kept).format(
+                                    role=created[name], source=current, target=current
+                                )
+                            ),
                         )
                     )
             access(conn, after)
@@ -619,6 +627,28 @@ def scoped_roles(conn):
     }
 
 
+def role_records(conn):
+    """(name, OID, record) of every per-database role; the record is None unless it names that OID."""
+    rows = []
+    for name, (oid, database) in sorted(scoped_roles(conn).items()):
+        comment = conn.execute(
+            "SELECT pg_catalog.shobj_description(%s::oid,'pg_authid')", (oid,)
+        ).fetchone()[0]
+        record = None
+        for form, rehearsal, kept in (
+            (PLACEHOLDER, False, False), (REHEARSAL, True, False), (REHEARSAL + KEPT, True, True),
+        ):
+            match = re.fullmatch(
+                form.format(role=oid, source=database, target="([1-9][0-9]{0,9})"), comment or ""
+            )
+            if match:
+                target = int(match[1])
+                record = {"target": target, "rehearsal": rehearsal, "kept": kept,
+                          "placeholder": not rehearsal or target != database}
+        rows.append((name, oid, record))
+    return rows
+
+
 def leftover_roles(conn):
     """Report, never remove, per-database roles whose database no longer exists.
 
@@ -627,25 +657,23 @@ def leftover_roles(conn):
     """
     databases = {oid for (oid,) in conn.execute("SELECT oid FROM pg_catalog.pg_database")}
     details = {
-        name: (login, bypass, comment)
-        for name, login, bypass, comment in conn.execute(
-            "SELECT rolname::text,rolcanlogin,rolbypassrls,pg_catalog.shobj_description(oid,'pg_authid') "
+        name: (login, bypass)
+        for name, login, bypass in conn.execute(
+            "SELECT rolname::text,rolcanlogin,rolbypassrls "
             "FROM pg_catalog.pg_roles WHERE rolname LIKE 'sv\\_%'"
         ).fetchall()
     }
     found = []
-    for name, (oid, database) in sorted(scoped_roles(conn).items()):
-        login, bypass, comment = details[name]
-        record = re.fullmatch(
-            PLACEHOLDER.format(role=oid, source=database, target="([1-9][0-9]{0,9})"), comment or ""
-        )
-        if (int(record[1]) if record else database) not in databases:
+    scoped = scoped_roles(conn)
+    for name, _, record in role_records(conn):
+        login, bypass = details[name]
+        if (record["target"] if record else scoped[name][1]) not in databases:
             found.append(
                 {
                     "role": name,
                     "canLogin": login,
                     "bypassRLS": bypass,
-                    "restorePlaceholder": record is not None,
+                    "restorePlaceholder": record is not None and record["placeholder"],
                 }
             )
     return found
@@ -691,8 +719,21 @@ def drop_rehearsal_roles(conn, target_oid, created):
     return [name for name, _ in present], []
 
 
-def mark_rehearsal(conn, target_oid):
-    """Show for the life of this session that the rehearsal of ``target_oid`` is running."""
+def rehearsal_database_record(target_oid, kept):
+    return (REHEARSED + KEPT * kept).format(target=target_oid)
+
+
+def mark_rehearsal(conn, target_oid, database, *, kept=False):
+    """Record a new rehearsal database, and show for the life of this session that it runs."""
+    hold_rehearsal(conn, target_oid)
+    conn.execute(
+        sql.SQL("COMMENT ON DATABASE {} IS {}").format(
+            sql.Identifier(database), sql.Literal(rehearsal_database_record(target_oid, kept))
+        )
+    )
+
+
+def hold_rehearsal(conn, target_oid):
     conn.execute("SELECT pg_advisory_lock(%s::bigint)", (REHEARSAL_LOCK << 32 | target_oid,))
 
 
@@ -708,40 +749,47 @@ def running_rehearsals(conn):
     }
 
 
-def recorded_roles(conn, target_oid=None):
-    """Roles whose superuser-written record names their own OID: target -> {name: OID}."""
+def rehearsal_targets(conn):
+    """Every recorded rehearsal: target OID -> its database, its roles and whether it was kept.
+
+    Only this tool's own records count. A database name or a closed database proves nothing.
+    """
     found = {}
-    for name, (oid, database) in scoped_roles(conn).items():
-        comment = conn.execute(
-            "SELECT pg_catalog.shobj_description(%s::oid,'pg_authid')", (oid,)
-        ).fetchone()[0]
-        for record in (REHEARSAL, PLACEHOLDER):
-            match = re.fullmatch(
-                record.format(role=oid, source=database, target="([1-9][0-9]{0,9})"), comment or ""
-            )
-            if match and target_oid in (None, int(match[1])):
-                found.setdefault(int(match[1]), {})[name] = oid
+
+    def entry(oid, kept):
+        row = found.setdefault(oid, {"database": None, "roles": {}, "kept": kept})
+        row["kept"] = row["kept"] or kept
+        return row
+
+    for oid, name, comment in conn.execute(
+        "SELECT oid,datname::text,pg_catalog.shobj_description(oid,'pg_database') "
+        "FROM pg_catalog.pg_database"
+    ).fetchall():
+        for kept in (False, True):
+            if comment == rehearsal_database_record(oid, kept):
+                entry(oid, kept)["database"] = name
+    for name, oid, record in role_records(conn):
+        if record and record["rehearsal"]:
+            entry(record["target"], record["kept"])["roles"][name] = oid
     return found
 
 
-def abandoned_rehearsals(conn):
-    """Report databases and roles of rehearsals whose process is gone. Changes nothing."""
-    databases = dict(conn.execute("SELECT oid,datname::text FROM pg_catalog.pg_database").fetchall())
-    drills = {oid for oid, name in databases.items() if re.fullmatch(REHEARSAL_DATABASE, name)}
-    roles, running = recorded_roles(conn), running_rehearsals(conn)
-    # A target that exists under another name is a real restore, never a rehearsal.
-    targets = drills | {oid for oid in roles if oid not in databases}
+def list_rehearsals(conn, *, kept):
+    """Report recorded rehearsals that no running process owns. Changes nothing."""
+    running = running_rehearsals(conn)
     return [
-        {"targetOid": oid, "database": databases.get(oid), "roles": sorted(roles.get(oid, {}))}
-        for oid in sorted(targets - running)
+        {"targetOid": oid, "database": row["database"], "roles": sorted(row["roles"])}
+        for oid, row in sorted(rehearsal_targets(conn).items())
+        if row["kept"] is kept and oid not in running
     ]
 
 
-def reclaim_rehearsal(conn, target_oid):
+def reclaim_rehearsal(conn, target_oid, *, kept=False):
     """Remove what one killed rehearsal left: its closed database, then exactly its recorded roles.
 
     Independent of the rehearsal process. A running rehearsal holds a session lock that ends
-    with its connection. Returns removed names and problems like ``drop_rehearsal_roles``.
+    with its connection. One that was asked to stay needs ``kept``. Returns removed names and
+    problems like ``drop_rehearsal_roles``.
     """
     require(conn.info.transaction_status == TransactionStatus.IDLE, "fresh DBA connection required")
     require(type(target_oid) is int and 0 < target_oid <= 4294967295, "invalid rehearsal target OID")
@@ -760,18 +808,22 @@ def reclaim_rehearsal(conn, target_oid):
             ).fetchone()[0],
             "the rehearsal is still running",
         )
-        created = recorded_roles(conn, target_oid).get(target_oid, {})
-        row = conn.execute(
+        row = rehearsal_targets(conn).get(target_oid)
+        require(row, "no such rehearsal")
+        require(row["kept"] is kept, "the rehearsal was kept on request" if row["kept"] else
+                "the rehearsal was not kept on request")
+        present = conn.execute(
             "SELECT datname::text,datconnlimit FROM pg_catalog.pg_database WHERE oid=%s", (target_oid,)
         ).fetchone()
-        require(row or created, "no such rehearsal")
-        if row:
+        if present:
             require(
-                re.fullmatch(REHEARSAL_DATABASE, row[0]) and row[1] == 0,
-                "the target is not a rehearsal database",
+                present[0] == row["database"]
+                and re.fullmatch(REHEARSAL_DATABASE, present[0])
+                and present[1] == 0,
+                "the target is not a closed rehearsal database",
             )
             # Without FORCE: a pg_restore that outlived its parent still uses it.
-            conn.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(row[0])))
-        return drop_rehearsal_roles(conn, target_oid, created)
+            conn.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(present[0])))
+        return drop_rehearsal_roles(conn, target_oid, row["roles"])
     finally:
         conn.execute("SELECT pg_advisory_unlock(%s::bigint)", key)

@@ -228,6 +228,10 @@ INV_AUDIT_DSN="$SOURCE_DSN" INV_TRANSITION_OPERATOR="$OPERATOR" python tools/che
 python tools/install_transition_guards.py sync-reader --ledger-owner "$OPERATOR"
 ```
 
+On the live source `sync-reader` applies the installer's own rule, SELECT on every table, view
+and sequence of `inv`, `public` and `sv_transition`, because `pg_dump` reads all of them. It is
+wider than the fill for an existing archive described below, which never accepts a view.
+
 Use a trusted custom-format archive and an isolated PostgreSQL 16 primary.
 Provision the independently reviewed application roles, memberships, ledger
 operator and shared function owners before restoration. Create a fresh target
@@ -263,6 +267,7 @@ rolls all of it back and prints the list that would be filled with its SHA-256:
 python tools/install_transition_guards.py rebind --ledger-owner "$OPERATOR" --list-new-table-select
 ```
 
+An archive that lacks the right on a newer view, materialized view or foreign table is refused.
 Review each name. Every entry must be a table, partition or sequence added after the
 installation, or a `DEFAULT` entry, which stands for the default privilege that older
 installations lack. A monthly partition that already existed at installation cannot be told
@@ -301,16 +306,21 @@ python tools/install_transition_guards.py list-leftover-roles
 
 A rehearsal that is killed, for example by a power loss, cannot remove anything. Its closed
 `inv_drill_` database and its roles stay, including one that can bypass row security. Neither
-that role nor its only member can log in. Each role carries a record of its own OID and of the
-rehearsal database, written when it was created. `list-leftover-roles` shows such rehearsals
-under `abandonedRehearsals`; a running one is not listed. Unused placeholders of any restore
-whose database was dropped appear there too. Remove one by its number:
+that role nor its only member can log in. The database and each role carry a record that names
+their own OID, the rehearsal and whether it ran with `--keep`. Only these records identify a
+rehearsal; a similar name or a closed database does not. `list-leftover-roles` shows such rehearsals
+under `abandonedRehearsals`; a running one is not listed. Remove one by its number:
 
 ```sh
 python tools/install_transition_guards.py reclaim-rehearsal --target-oid 12345
 ```
 
-It refuses a running rehearsal and any database that is not a rehearsal database, and follows
+A rehearsal kept with `--keep` is listed under `keptRehearsals` instead and is refused unless
+`--kept` is added after its inspection. Placeholders of a real restore are never removed here;
+the next preparation for the same source replaces them. A rehearsal killed before its first
+record leaves only an empty closed database, which is not listed and has to be dropped by hand.
+
+The command refuses a running rehearsal and anything without a record, and follows
 the same rules for roles as the rehearsal itself. After a problem is resolved it can be repeated.
 
 The database rehearsal checks content, grants, the role rebind and the reviewed

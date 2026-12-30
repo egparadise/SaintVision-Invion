@@ -990,7 +990,7 @@ def _restore_and_verify(pg, args, report, backup_bytes, backup_taken_at, source_
 
             # Ends with this process, so a killed rehearsal can be told from a running one.
             running = _conn(args.admin)
-            mark_rehearsal(running, target_oid)
+            mark_rehearsal(running, target_oid, target_db, kept=args.keep)
 
     target_dsn = make_conninfo(args.admin, dbname=target_db)
     try:
@@ -1003,7 +1003,8 @@ def _restore_and_verify(pg, args, report, backup_bytes, backup_taken_at, source_
             with _conn(target_dsn) as target:
                 # A rehearsal removes only its own roles, so it never replaces placeholders
                 # that an earlier restore left behind.
-                prepare_archive_roles(target, source_oid, reuse_abandoned=False, created=created_roles)
+                prepare_archive_roles(
+                    target, source_oid, reuse_abandoned=False, created=created_roles, kept=args.keep)
         # RTO is measured from the moment the restore begins to the moment the
         # restored database is verified — not to the moment pg_restore returns,
         # which is before anybody knows whether it worked.
@@ -1083,7 +1084,7 @@ def _restore_and_verify(pg, args, report, backup_bytes, backup_taken_at, source_
             import psycopg
             try:
                 with _conn(target_dsn) as conn:
-                    rebind(conn, operator, created=created_roles)
+                    rebind(conn, operator, created=created_roles, kept=args.keep)
                 rebind_ok = True
             except (ValueError, psycopg.Error) as exc:
                 report["transitionRebindError"] = type(exc).__name__
@@ -1142,7 +1143,7 @@ def _restore_and_verify(pg, args, report, backup_bytes, backup_taken_at, source_
                 )
                 if target_oid is not None:
                     from node_restore_rebind import (
-                        abandoned_rehearsals, drop_rehearsal_roles, leftover_roles)
+                        drop_rehearsal_roles, leftover_roles, list_rehearsals)
 
                     removed, problems = drop_rehearsal_roles(conn, target_oid, created_roles)
                     report["rehearsalRolesRemoved"] = removed
@@ -1150,7 +1151,7 @@ def _restore_and_verify(pg, args, report, backup_bytes, backup_taken_at, source_
                     report["rehearsalCleanupProblems"] = problems
                     report["leftoverRoles"] = leftover_roles(conn)
                     report["abandonedRehearsals"] = [
-                        row for row in abandoned_rehearsals(conn) if row["targetOid"] != target_oid]
+                        row for row in list_rehearsals(conn, kept=False) if row["targetOid"] != target_oid]
         else:
             report["keptDatabase"] = target_db
         if running is not None:

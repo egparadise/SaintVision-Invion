@@ -605,6 +605,59 @@ def test_a_rehearsal_refuses_all_cleanup_when_a_role_is_not_provably_its_own(
             run(server, f"DROP ROLE IF EXISTS {name}")
 
 
+def listed(server, kept=False):
+    return call(server, tool.list_rehearsals, kept=kept)
+
+
+@pytest.mark.parametrize("server,failure", [(A, False), (B, False), (B, True)],
+                         ids=["rebound", "rebound elsewhere", "placeholders"])
+def test_a_kept_rehearsal_is_not_abandoned(source, independent, monkeypatch, server, failure):
+    before, abandoned, kept = call(server, tool.scoped_roles), listed(server), listed(server, kept=True)
+    if failure:
+        def broken(*args):
+            raise ValueError("injected")
+        monkeypatch.setattr(tool, "assert_access", broken)
+    report = drill.rehearse(arguments(source, server, keep=True))
+    (found,) = [row for row in listed(server, kept=True) if row not in kept]
+    assert found["database"] == report["keptDatabase"] and listed(server) == abandoned
+    assert set(found["roles"]) == set(call(server, tool.scoped_roles)) - set(before)
+    number, state = found["targetOid"], catalog(server)
+    with pytest.raises(ValueError, match="kept on request"):
+        call(server, tool.reclaim_rehearsal, number)
+    assert catalog(server) == state
+    # Its roles still say so after somebody dropped the database by hand.
+    run(server, f"DROP DATABASE {found['database']}")
+    assert listed(server) == abandoned
+    with pytest.raises(ValueError, match="kept on request"):
+        call(server, tool.reclaim_rehearsal, number)
+    removed, problems = call(server, tool.reclaim_rehearsal, number, kept=True)
+    assert set(removed) == set(found["roles"]) and problems == []
+    assert call(server, tool.scoped_roles) == before and listed(server, kept=True) == kept
+
+
+def test_neither_a_name_nor_a_restore_is_taken_for_a_rehearsal(source, abandoned):
+    name = "inv_drill_" + uuid4().hex
+    run(B, f"CREATE DATABASE {name} CONNECTION LIMIT 0")
+    try:
+        # A closed database with a matching name, and the placeholders of a failed real restore,
+        # both while their target exists and after it was dropped.
+        restored = oid(abandoned)
+        lookalike = run(B, "SELECT oid FROM pg_database WHERE datname=%s", (name,))[0][0]
+        for step in range(2):
+            state, roles = run(B, "SELECT oid,datname FROM pg_database ORDER BY 1"), call(B, tool.scoped_roles)
+            assert not {row["targetOid"] for row in listed(B) + listed(B, kept=True)} & {lookalike, restored}
+            for number in (lookalike, restored):
+                for kept in (False, True):
+                    with pytest.raises(ValueError, match="no such rehearsal"):
+                        call(B, tool.reclaim_rehearsal, number, kept=kept)
+            assert run(B, "SELECT oid,datname FROM pg_database ORDER BY 1") == state
+            assert call(B, tool.scoped_roles) == roles
+            if not step:
+                run(B, f"DROP DATABASE {name_of(abandoned)}")
+    finally:
+        run(B, f"DROP DATABASE {name}")
+
+
 KILLED = """
 import json, os, sys
 from argparse import Namespace
@@ -620,12 +673,12 @@ drill.rehearse(Namespace(**json.loads(sys.argv[1])))
 ], ids=["rebound", "rebound elsewhere", "placeholders"])
 def test_a_killed_rehearsal_is_found_and_removed_by_another_process(source, independent, server, step):
     before, databases = call(server, tool.scoped_roles), run(server, "SELECT oid FROM pg_database ORDER BY 1")
-    known = call(server, tool.abandoned_rehearsals)
+    known, kept = listed(server), listed(server, kept=True)
     code = subprocess.run(
         [sys.executable, "-c", KILLED, json.dumps(vars(arguments(source, server))), *step],
         env={**os.environ, "PYTHONPATH": str(Path(tool.__file__).parent)}).returncode
     assert code == 9
-    (found,) = [row for row in call(server, tool.abandoned_rehearsals) if row not in known]
+    (found,) = [row for row in listed(server) if row not in known]
     left = {n: v for n, v in call(server, tool.scoped_roles).items() if n not in before}
     assert set(found["roles"]) == set(left) and len(left) == len(tool.ALL_PREFIXES)
     assert re.fullmatch(tool.REHEARSAL_DATABASE, found["database"])
@@ -640,16 +693,22 @@ def test_a_killed_rehearsal_is_found_and_removed_by_another_process(source, inde
     # Running, seen from the same and from another administration database.
     for admin in (server, make_conninfo(server, dbname="template1")):
         with psycopg.connect(admin, autocommit=True) as alive:
-            tool.mark_rehearsal(alive, number)
-            assert found not in call(server, tool.abandoned_rehearsals)
+            tool.hold_rehearsal(alive, number)
+            assert found not in listed(server)
             refused("still running")
     # Another name or an opened database is not a rehearsal.
     run(server, f"ALTER DATABASE {found['database']} RENAME TO repair_not_a_drill")
-    refused("not a rehearsal")
+    refused("not a closed rehearsal")
     run(server, f"ALTER DATABASE repair_not_a_drill RENAME TO {found['database']}")
     run(server, f"ALTER DATABASE {found['database']} CONNECTION LIMIT 5")
-    refused("not a rehearsal")
+    refused("not a closed rehearsal")
     run(server, f"ALTER DATABASE {found['database']} CONNECTION LIMIT 0")
+
+    # A database that lost its record is not one either, even while its roles still have theirs.
+    record = tool.rehearsal_database_record(number, False)
+    run(server, f"COMMENT ON DATABASE {found['database']} IS NULL")
+    refused("not a closed rehearsal")
+    run(server, f"COMMENT ON DATABASE {found['database']} IS '{record}'")
 
     # A foreign use keeps every role; after it is resolved the same step finishes.
     role = next(iter(sorted(left)))
@@ -666,7 +725,8 @@ def test_a_killed_rehearsal_is_found_and_removed_by_another_process(source, inde
              "PGPASSWORD": parts.get("password", ""), "PGDATABASE": parts["dbname"]})
     assert done.returncode == 0, done.stderr
     assert set(json.loads(done.stdout)["rolesRemoved"]) == set(left)
-    assert call(server, tool.scoped_roles) == before and call(server, tool.abandoned_rehearsals) == known
+    assert call(server, tool.scoped_roles) == before and listed(server) == known
+    assert listed(server, kept=True) == kept
     with pytest.raises(ValueError, match="no such rehearsal"):
         call(server, tool.reclaim_rehearsal, number)
 
@@ -679,7 +739,7 @@ def test_a_role_without_its_own_record_is_not_reclaimed(source, independent):
     try:
         first = run(B, "SELECT oid FROM pg_roles WHERE rolname=%s", (names[0],))[0][0]
         for name in names:  # The second carries a copy of the first one's record.
-            run(B, f"COMMENT ON ROLE {name} IS '{tool.REHEARSAL.format(role=first, target=target)}'")
+            run(B, f"COMMENT ON ROLE {name} IS '{tool.REHEARSAL.format(role=first, source=target, target=target)}'")
         assert call(B, tool.reclaim_rehearsal, target) == ([names[0]], [])
         assert names[1] in scoped(B)
     finally:
