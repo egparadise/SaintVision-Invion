@@ -80,6 +80,10 @@ def validate(raw, signature, trust, *, node, tenant, epoch, generation, containe
     require(isinstance(cpu, dict) and set(cpu) == {"profile", "image", "executable"}
             and all(isinstance(v, str) and v for v in cpu.values()), "invalid signed CPU arguments")
     argv = config["Cmd"]
+    limit_flags = [i for i, arg in enumerate(argv) if arg.lstrip("-").partition("=")[0] == "limits"]
+    if limit_flags:
+        require(limit_flags == [len(argv) - 2] and argv[-2:] == ["--limits", "/config/limits.json"]
+                and layout["socket"] is not None, "invalid fixed execution limits arguments")
     for name, expected in cpu.items():
         matches = [i for i, arg in enumerate(argv) if arg.lstrip("-").partition("=")[0] == name]
         require(len(matches) == 1 and argv[matches[0]:matches[0] + 2] == ["--" + name, expected],
@@ -194,11 +198,11 @@ def inspect_installed(raw, signature, trust, *, node, tenant, epoch, generation,
     entry, socket_gid = inspect_projection(container_id)
     layout = validate(raw, signature, trust, node=node, tenant=tenant, epoch=epoch,
                       generation=generation, container=entry, socket_gid=socket_gid)
-    verify_credential_directory(layout)
+    verify_credential_directory(layout, entry["Config"]["Cmd"])
     return layout
 
 
-def verify_credential_directory(layout):
+def verify_credential_directory(layout, argv=()):
     """Inspect inode metadata without opening the private key for reading."""
     from contextlib import ExitStack
     import os
@@ -221,6 +225,13 @@ def verify_credential_directory(layout):
         require(stat.S_ISREG(item.st_mode) and item.st_uid == 1000 and item.st_nlink == 1
                 and stat.S_IMODE(item.st_mode) in (0o400, 0o600),
                 "private key must be a single regular file accessible only to UID 1000")
+        if "--limits" in argv:
+            limits = os.open("limits.json", os.O_NOFOLLOW | os.O_PATH | os.O_CLOEXEC, dir_fd=fd)
+            stack.callback(os.close, limits)
+            item = os.fstat(limits)
+            require(stat.S_ISREG(item.st_mode) and item.st_uid == 0 and item.st_nlink == 1
+                    and stat.S_IMODE(item.st_mode) in (0o444, 0o644) and 0 < item.st_size <= 65536,
+                    "invalid fixed execution limits file")
 
 def main():
     import argparse

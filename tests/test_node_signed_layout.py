@@ -105,13 +105,27 @@ def test_exact_host_spec_after_signing(sample):
     with pytest.raises(ValueError, match="configuration differs"):
         verify(proof)
 
-@pytest.mark.parametrize("change", ["none", "wrong-group", "extra-group", "profile", "readonly", "target"])
+@pytest.mark.parametrize("change", ["none", "wrong-group", "extra-group", "profile", "readonly", "target",
+                                     "limits", "alias", "equals", "elsewhere", "repeated", "reordered"])
 def test_existing_cpu_daemon_binding(sample, change):
     grant, container, sign, verify = sample
     daemon = "/var/run/docker.sock"
     grant["socket"] = dict(source=daemon, target=daemon, writable=True, group=18765)
     container["Mounts"].append(dict(Type="bind", Source=daemon, Destination=daemon, RW=True, Propagation="rprivate"))
     container["HostConfig"]["GroupAdd"] = ["18765"]
+    pair = ["--limits", "/config/limits.json"]
+    cmd = container["Config"]["Cmd"]
+    if change == "limits":
+        previous = sign()
+        cmd.extend(pair)
+        with pytest.raises(ValueError, match="container configuration differs"):
+            verify(previous, 18765)
+        assert verify(sign(), 18765)["socket"] == grant["socket"]
+        return
+    if change == "reordered":
+        cmd[:0] = pair
+    cmd.extend({"alias": ["-limits", pair[1]], "equals": ["=".join(pair)],
+                "elsewhere": ["--limits", "/state/limits.json"], "repeated": pair * 2}.get(change, []))
     if change == "none":
         assert verify(sign(), 18765)["socket"] == grant["socket"]
         return

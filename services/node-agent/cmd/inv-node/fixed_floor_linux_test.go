@@ -152,6 +152,21 @@ func TestFixedFloorExactServingArguments(t *testing.T) {
 	}
 	serve, _ := fixtureArgs(true)
 	args := append([]string{"/inv-node"}, serve...)
+	for name, suffix := range map[string][]string{
+		"limits":     {"--limits", "/config/limits.json"},
+		"wrong":      {"--limits", "/state/limits.json"},
+		"alias-path": {"--limits", "/config/./limits.json"},
+		"repeat":     {"--limits", "/config/limits.json", "--limits", "/config/limits.json"},
+		"equals":     {"--limits=/config/limits.json"},
+		"short":      {"-limits", "/config/limits.json"},
+		"reordered":  {"--limits", "/config/limits.json", "--socket", "/var/run/docker.sock"},
+		"missing":    {"--limits"},
+	} {
+		raw := []byte(strings.Join(append(args, suffix...), "\x00") + "\x00")
+		if (checkFixedArgs(raw, fixtureConfig, l.CPU) == nil) != (name == "limits") {
+			t.Fatal(name)
+		}
+	}
 	for _, fault := range []string{"valid", "cpu", "cert", "other-journal", "alias", "missing-value", "unexpected-mode", "foreign-binary"} {
 		t.Run(fault, func(t *testing.T) {
 			a := append([]string(nil), args...)
