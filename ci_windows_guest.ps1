@@ -21,8 +21,12 @@ foreach($name in 'SaintVisionIdP','SaintVisionIdPGateway'){
 New-NetFirewallRule -Name SaintVisionIdP-Isolation -DisplayName FixtureBlock -Action Block -Direction Inbound -Protocol TCP -LocalPort 443 | Out-Null
 New-NetFirewallRule -Name SaintVisionIdP-LAN443 -DisplayName FixtureAllow -Action Allow -Direction Inbound -Enabled False -Protocol TCP -LocalPort 443 | Out-Null
 '@ | Set-Content $temp -Encoding ascii
-    Native @('cp',$temp,"${n}:C:\setup.ps1")
-    Native @('cp',"$PSScriptRoot\verify-windows-boot.ps1","${n}:C:\boot.ps1")
+    foreach($pair in @(@($temp,'C:\setup.ps1'),@("$PSScriptRoot\verify-windows-boot.ps1",'C:\boot.ps1'))){
+        $payload=[Convert]::ToBase64String([IO.File]::ReadAllBytes($pair[0]))
+        $cmd="[IO.File]::WriteAllBytes('$($pair[1])',[Convert]::FromBase64String('$payload'))"
+        $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd))
+        Native @('exec',$n,'powershell','-NoProfile','-EncodedCommand',$encoded)
+    }
     Native @('exec',$n,'powershell','-ExecutionPolicy','Bypass','-File','C:\setup.ps1')
     Native @('exec',$n,'powershell','-ExecutionPolicy','Bypass','-File','C:\boot.ps1','Before','C:\boot.json')
     Native @('stop','-t','5',$n)
