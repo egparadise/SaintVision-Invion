@@ -393,6 +393,7 @@ export const InvCatalogueUploadPanel: React.FC<InvCatalogueUploadPanelProps> = (
         <label style={labelStyle}>
           기여 저장소 (Contribution)
           <select
+            className="sv-select-clipped"
             data-testid="inv-upload-contribution-select"
             aria-label="기여 저장소"
             title={selectedContributionLabel || undefined}
@@ -429,6 +430,7 @@ export const InvCatalogueUploadPanel: React.FC<InvCatalogueUploadPanelProps> = (
         <label style={labelStyle}>
           네임스페이스 유형 (Kind)
           <select
+            className="sv-select-clipped"
             data-testid="inv-upload-kind-select"
             aria-label="네임스페이스 유형"
             value={kind}

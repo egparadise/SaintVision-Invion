@@ -37,6 +37,7 @@ export const ProjectSelectorControl: React.FC<ProjectSelectorControlProps> = ({
       >
         <span style={{ flexShrink: 0 }}>프로젝트</span>
         <select
+          className="sv-select-clipped"
           aria-label="프로젝트"
           data-testid="project-selector"
           title={selectedProject?.name || undefined}

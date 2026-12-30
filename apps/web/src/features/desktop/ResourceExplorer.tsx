@@ -1567,25 +1567,39 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 200px), 1fr))', gap: '10px', minWidth: 0 }}>
               <div style={{ minWidth: 0 }}>
                 <label style={{ fontSize: '0.6875rem', color: 'var(--color-text-muted)' }}>대상 물리 노드</label>
-                <select
-                  value={newContribNode}
-                  data-testid="storage-node-select"
-                  title={(() => {
-                    const sel = nodes.find((n) => n.id === newContribNode);
-                    return sel ? `${sel.hostname} (${sel.id})` : undefined;
-                  })()}
-                  onChange={(e) => {
-                    contribIdempotencyKeyRef.current = null;
-                    setNewContribNode(e.target.value);
-                  }}
-                  style={{ width: '100%', minWidth: 0, maxWidth: '100%', padding: '6px 26px 6px 8px', borderRadius: '4px', backgroundColor: 'var(--color-bg-surface)', border: '1px solid var(--color-border-subtle)', color: 'var(--color-text-primary)', fontSize: '0.75rem', boxSizing: 'border-box' }}
-                >
-                  {nodes.map((n) => (
-                    <option key={n.id} value={n.id}>
-                      {n.hostname} ({n.id})
-                    </option>
-                  ))}
-                </select>
+                {(() => {
+                  const sel = nodes.find((n) => n.id === newContribNode);
+                  const selectedLabel = sel ? `${sel.hostname} (${sel.id})` : '';
+                  return (
+                    <>
+                      <select
+                        className="sv-select-clipped"
+                        value={newContribNode}
+                        data-testid="storage-node-select"
+                        title={selectedLabel || undefined}
+                        onChange={(e) => {
+                          contribIdempotencyKeyRef.current = null;
+                          setNewContribNode(e.target.value);
+                        }}
+                        style={{ width: '100%', minWidth: 0, maxWidth: '100%', padding: '6px 26px 6px 8px', borderRadius: '4px', backgroundColor: 'var(--color-bg-surface)', border: '1px solid var(--color-border-subtle)', color: 'var(--color-text-primary)', fontSize: '0.75rem', boxSizing: 'border-box' }}
+                      >
+                        {nodes.map((n) => (
+                          <option key={n.id} value={n.id}>
+                            {n.hostname} ({n.id})
+                          </option>
+                        ))}
+                      </select>
+                      {selectedLabel && (
+                        <div
+                          data-testid="storage-node-selected-label"
+                          style={{ marginTop: '4px', fontSize: '0.6875rem', color: 'var(--color-text-secondary)', overflowWrap: 'anywhere', wordBreak: 'break-word', maxWidth: '100%' }}
+                        >
+                          {selectedLabel}
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
               </div>
 
               <div style={{ minWidth: 0 }}>
@@ -1605,6 +1619,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
               <div style={{ minWidth: 0 }}>
                 <label style={{ fontSize: '0.6875rem', color: 'var(--color-text-muted)' }}>접근 모드</label>
                 <select
+                  className="sv-select-clipped"
                   value={newContribMode}
                   onChange={(e) => {
                     contribIdempotencyKeyRef.current = null;
@@ -2200,6 +2215,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '12px', minWidth: 0, maxWidth: '100%' }}>
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center', minWidth: 0, maxWidth: '100%' }}>
                     <select
+                      className="sv-select-clipped"
                       value={memberNodeToAdd}
                       data-testid="pool-member-select"
                       title={selectedMemberLabel || undefined}
@@ -2422,6 +2438,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center', minWidth: 0, maxWidth: '100%' }}>
               <label style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', flexShrink: 0 }}>검사 노드:</label>
               <select
+                className="sv-select-clipped"
                 value={activeNodeId || ''}
                 data-testid="node-selector"
                 title={selectedNode ? `${selectedNode.hostname} (${selectedNode.id})` : undefined}
