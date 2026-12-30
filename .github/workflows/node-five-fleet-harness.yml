@@ -62,7 +62,7 @@ jobs:
       fail-fast: false
       matrix:
         scenario: ${{ fromJSON(inputs.long_cpu_acceptance && '["cpu-continuity"]' || '["rollout","cpu-idle-restart","cpu-short-restart"]') }}
-    if: contains(fromJSON('["refs/heads/agent/codex/node-trust-r3-clean","refs/heads/agent/codex/node-withdrawal-migration","refs/heads/agent/claude/final-candidate-dec31","refs/heads/integration/all-agents-unified","refs/heads/main","refs/heads/agent/codex/candidate2-renewal-r2"]'), github.ref) && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.run_fleet))
+    if: contains(fromJSON('["refs/heads/agent/codex/node-trust-r3-clean","refs/heads/agent/codex/node-withdrawal-migration","refs/heads/agent/claude/final-candidate-dec31","refs/heads/integration/all-agents-unified","refs/heads/main","refs/heads/agent/codex/candidate2-renewal-r2","refs/heads/ci/codex/guard-succession-0088"]'), github.ref) && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.run_fleet))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
