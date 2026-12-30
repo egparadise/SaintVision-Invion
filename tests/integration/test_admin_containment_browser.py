@@ -258,7 +258,6 @@ def connected_without_work(a, page, node):
                      ' VALUES(%s,%s,%s,%s)', (a.e.tenant, pool, a.e.node, user))
     page.get_by_role('button', name='Web Desktop').click()
     observe(a.e, node)
-    page.get_by_role('button', name='실행 또는 활성화: 내 컴퓨터 (Resource Explorer)', exact=True).click()
     with page.expect_response(lambda r: r.url.endswith('/v1/nodes/' + a.e.node)) as detail:
         page.get_by_role('tab', name='노드 상세').click()
     assert detail.value.json()['node']['status'] == 'lost'
