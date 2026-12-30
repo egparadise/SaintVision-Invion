@@ -37,6 +37,7 @@ from sqlalchemy.orm import Session
 import operational_readiness
 import recovery_drill
 from business_start_support import approve, call, linked_project, new_request, own, prepare
+from inv.containment import ContainmentReconciler
 from inv.dispatch import DeliveryWorker
 from inv.node_channels import NodeChannels
 from inv.object_store import LocalObjectStore, ObjectStoreRegistry
@@ -252,6 +253,9 @@ def exercise_the_assignment_gate(a):
             call(a, "POST", url + "/decision", {**challenge, "decision": "approve"}, actor=voter, status=200)
         call(a, "POST", root + path, change, actor=actor, status=status)
         assert ("kill switch" in admission(a)["closed"]) is (operation == "kill")
+        if operation == "kill":  # the deployed worker settles what is left; clearing is refused until then
+            worker = ContainmentReconciler(a.e.db)
+            wait("settling after the stop", lambda: worker.once(a.e.tenant) == "idle", 30)
 
 
 # ------------------------------------------------------------------ backup and recovery
