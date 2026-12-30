@@ -359,7 +359,7 @@ describe('Dataset registration and stored model commitment UI (a3308066 contract
     expect(container.querySelector('[data-testid="storage-commitment-permission-banner"]')).not.toBeNull();
   });
 
-  it.each(['create', 'version', 'commit'])('discards a late %s reply after switching projects', async (operation) => {
+  it.each(['create', 'version', 'measure', 'commit'])('discards a late %s reply after switching projects', async (operation) => {
     let finish!: (response: Response) => void;
     globalThis.fetch = vi.fn(() => new Promise<Response>((resolve) => { finish = resolve; })) as typeof fetch;
     const show = (id: string) => act(async () => {
@@ -372,12 +372,13 @@ describe('Dataset registration and stored model commitment UI (a3308066 contract
       'dataset-version-sha256': SHA_64, 'dataset-version-bytes': '5', 'dataset-version-records': '1',
       'dataset-version-uri': 'https://example.invalid/data', 'commitment-model-id': MODEL_ID,
       'commitment-version': '1.0.0', 'commitment-license': 'internal',
+      'measurement-uri': 'inv://files/00000000-0000-0000-0000-000000000001/00000000-0000-0000-0000-000000000002',
     };
     await act(async () => {
       for (const [name, value] of Object.entries(inputs)) setInputValue(field('input-' + name), value);
     });
     const target = operation === 'create' ? 'create-dataset' :
-      operation === 'version' ? 'register-dataset-version' : 'commit-stored-model';
+      operation === 'version' ? 'register-dataset-version' : operation === 'measure' ? 'measure-stored-model' : 'commit-stored-model';
     await act(async () => { field('btn-' + target).click(); });
     expect(globalThis.fetch).toHaveBeenCalledOnce();
     await show('prj_01JBBBBBBBBBBBBBBBBBBBBBBB');

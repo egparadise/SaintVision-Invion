@@ -269,6 +269,21 @@ export async function registerDatasetVersion(
   return data;
 }
 
+export async function measureStoredModel(
+  projectId: string, modelId: string, version: string, fileUri: string, idempotencyKey: string,
+): Promise<string> {
+  const data = await apiClient<Record<string, unknown>>(
+    `/v1/projects/${encodeURIComponent(projectId.trim())}/models/${encodeURIComponent(modelId.trim())}/versions/${encodeURIComponent(version.trim())}/storage-measurement`,
+    { method: 'POST', body: JSON.stringify({ fileUri }), idempotencyKey, expectedStatus: 201 },
+  );
+  if (!data || typeof data.measurementId !== 'string' || !MEASUREMENT_ID_RE.test(data.measurementId) ||
+      data.fileUri !== fileUri || data.evidenceKind !== 'stored-object-v1' ||
+      data.evidenceScope !== 'stored-bytes-at-measurement' || data.provesNodeReadiness !== false) {
+    throw new Error('저장 파일 측정 응답을 확인하지 못했습니다.');
+  }
+  return data.measurementId;
+}
+
 export async function commitStoredModel(
   projectId: string,
   modelId: string,
