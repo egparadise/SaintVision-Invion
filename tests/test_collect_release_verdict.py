@@ -34,6 +34,7 @@ def run(number, workflow, job, conclusion="success", steps=(), created="2026-01-
 @pytest.fixture
 def saved(tmp_path):
     class Saved:
+        files = ["tests/a.py", "tests/live.py"]
         folder, runs, policy = tmp_path, [run(1, "suite.yml", "suite"), run(2, "live.yml", "live")], copy.deepcopy(POLICY)
 
         def put(self, number, name, content):
@@ -46,7 +47,7 @@ def saved(tmp_path):
             (tmp_path / "logs" / f"{number * 10}.log").write_text(text, encoding="utf-8")
 
         def judge(self):
-            (tmp_path / "runs.json").write_text(json.dumps({"sha": SHA, "runs": self.runs}), encoding="utf-8")
+            (tmp_path / "runs.json").write_text(json.dumps({"sha": SHA, "runs": self.runs, "testFiles": self.files}), encoding="utf-8")
             result = verdict.judge(SHA, tmp_path, self.policy)
             assert verdict.markdown(result).startswith("# ")
             return result
@@ -138,6 +139,29 @@ def test_jobs_and_verdict_reports_outside_the_policy_fail(saved):
     saved.runs.append(run(4, "new.yml", "job"))
     saved.put(1, "surprise.json", {"verdict": "PASS"})
     assert saved.problems() == [("unlisted", "new.yml / job"), ("unlisted", "suite.yml / surprise.json")]
+
+
+def test_a_file_that_no_suite_collected_is_reported(saved):
+    saved.files = [*saved.files, "tests/integration/test_silent.py"]
+    assert saved.problems() == [("test file", "tests/integration/test_silent.py")]
+    saved.policy["provenByJob"].append({"test": r"tests\.integration\.test_silent::.*", "job": "live.yml / live", "minimumPassed": 1})
+    assert saved.problems() == []
+
+
+def test_a_file_left_to_another_suite_must_have_run_there(saved):
+    saved.policy["runs"][0]["reports"][0]["filesRunIn"] = {"left": "live.yml"}
+    report = {"verdict": "PASS", "unmeasured": [], "left": ["tests/live.py"]}
+    saved.put(1, "report.json", report)
+    assert saved.problems() == [("test file", "tests/live.py")]
+    # A pass in the suite that leaves the file out, or a skip in the other one, does not count.
+    saved.put(1, "more.xml", '<testsuite><testcase classname="tests.live" name="two"/></testsuite>')
+    saved.put(2, "live.xml", '<testsuite><testcase classname="tests.live" name="two"><skipped/></testcase></testsuite>')
+    assert saved.problems() == [("test file", "tests/live.py")]
+    saved.put(2, "live.xml", '<testsuite><testcase classname="tests.live.Case" name="two"/></testsuite>')
+    assert saved.problems() == []
+    assert saved.judge()["filesLeftToAnotherSuite"] == [{"file": "tests/live.py", "workflow": "live.yml", "ran": True}]
+    saved.put(1, "report.json", {**report, "left": []})
+    assert saved.problems() == [("report", "suite.yml / report")]
 
 
 def test_an_optional_lane_may_be_absent_but_not_failing(saved):

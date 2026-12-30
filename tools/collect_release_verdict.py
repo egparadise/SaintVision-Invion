@@ -14,6 +14,8 @@ anybody can repeat it. It writes ``verdict.json`` and ``verdict.md`` into the fo
   failures stay visible. A job that is missing, skipped, cancelled or running is not a pass.
 * Every report in the policy must state one of its passing values. UNMEASURED, NOT_OBSERVED and
   every other value is not a pass. A report that names a verdict and is not in the policy fails.
+* Every test file of this SHA must appear in a JUnit file or belong to a lane that proves it.
+* Every test file that Backend leaves to Core must have a passed test in Core's JUnit files.
 * Every test that was skipped somewhere must have passed somewhere else on this SHA, and every
   test in ``requiredTests`` must have passed. A lane marked ``optional`` may be absent; when it
   ran it is judged like the others.
@@ -103,7 +105,11 @@ def fetch(sha: str, out: Path, policy: dict) -> None:
                  if job["status"] == "completed" and job["conclusion"] in ("success", "failure")]
         for item in work:
             item.result()
-    (out / "runs.json").write_text(json.dumps({"sha": sha, "runs": runs}, indent=1) + "\n", encoding="utf-8")
+    tree = json.loads(_gh("api", f"repos/{repository}/git/trees/{sha}?recursive=1"))
+    if tree["truncated"]:
+        raise Unreadable("the file list of this SHA is incomplete")
+    files = sorted(row["path"] for row in tree["tree"] if re.fullmatch(r"tests/(.*/)?test_[^/]*\.py", row["path"]))
+    (out / "runs.json").write_text(json.dumps({"sha": sha, "testFiles": files, "runs": runs}, indent=1) + "\n", encoding="utf-8")
 
 
 # ---------------------------------------------------------------- read
@@ -241,7 +247,7 @@ def judge(sha: str, folder: Path, policy: dict) -> dict:
     # ---- reports and tests of the chosen runs only
     chosen_runs = {run["id"]: run for run, _job in chosen.values()}
     outcomes: dict[str, dict[str, list]] = {key: defaultdict(list) for key in ("passed", "failed", "skipped")}
-    reports, junit_rows = [], []
+    reports, junit_rows, handed_over = [], [], []
     for entry in policy["runs"]:
         mine = {run["id"] for run, job in chosen.values() if run["workflow"] == entry["workflow"]}
         if entry.get("optional") and not mine:
@@ -264,6 +270,12 @@ def judge(sha: str, folder: Path, policy: dict) -> dict:
                 shas = {document[key] for key in SHA_FIELDS if isinstance(document, dict) and isinstance(document.get(key), str)}
                 if shas - {sha}:
                     differs("report", subject, "the report belongs to another SHA", "other SHA")
+                for where, workflow in wanted.get("filesRunIn", {}).items():
+                    names = field(document, where)
+                    if not isinstance(names, list) or not names:
+                        differs("report", subject, f"{where} names no file", "no file")
+                        names = []
+                    handed_over += [(path, workflow) for path in names]
                 for where, accepted in wanted["pass"].items():
                     value = field(document, where)
                     reports.append({"report": subject, "field": where, "value": value})
@@ -339,14 +351,34 @@ def judge(sha: str, folder: Path, policy: dict) -> dict:
         never.append({"test": test, "reasons": sorted({message for _, message in where})})
         differs("test", test, f"ran nowhere: {'; '.join(never[-1]['reasons'])}", "never ran")
 
+    # Files that one suite leaves to another must have run there, by name.
+    passed_in = {(workflow, test.split("::")[0]) for test, where in outcomes["passed"].items() for workflow, _ in where}
+    left = []
+    for path, workflow in handed_over:
+        module = path.removesuffix(".py").replace("/", ".")
+        ran = any(where == workflow and (name == module or name.startswith(module + ".")) for where, name in passed_in)
+        left.append({"file": path, "workflow": workflow, "ran": ran})
+        if not ran:
+            differs("test file", path, f"left to {workflow}, where none of its tests passed", "not run there")
+
     observed = {row["report"] for row in reports}
+    # A file that every suite ignored leaves no skipped case behind, only silence.
+    recorded = {test.split("::")[0] for tests in outcomes.values() for test in tests}
+    silent = []
+    for path in saved["testFiles"]:
+        module = path.removesuffix(".py").replace("/", ".")
+        if not any(name == module or name.startswith(module + ".") for name in recorded) and not any(
+                re.fullmatch(pattern, module + "::") for pattern in elsewhere):
+            silent.append(path)
+            differs("test file", path, "no test of this file was recorded as run or skipped", "silent")
+
     for item in exceptions:
         # A report that never appeared is already a difference of its own.
         if not item["seen"] and (item["kind"] != "report" or item["subject"] in observed):
             problems.append({"kind": "stale exception", "subject": item["subject"], "detail": "nothing matched it any more"})
     return {"schemaVersion": "1.0.0", "sha": sha, "verdict": "PASS_WITH_EXCEPTIONS" if exceptions and not problems
             else "FAIL" if problems else "PASS", "problems": problems, "exceptions": exceptions, "jobs": rows,
-            "reports": reports, "junit": junit_rows, "neverRan": never, "limitations": policy["limitations"],
+            "reports": reports, "junit": junit_rows, "neverRan": never, "silentFiles": silent, "filesLeftToAnotherSuite": left, "limitations": policy["limitations"],
             "totals": {"distinctPassed": len(outcomes["passed"]), "distinctSkippedSomewhere": len(outcomes["skipped"])}}
 
 

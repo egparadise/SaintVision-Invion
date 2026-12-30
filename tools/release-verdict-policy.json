@@ -422,7 +422,7 @@
    "jobs": [
     {
      "name": "postgres",
-     "minimumPassed": 1
+     "minimumPassed": 40
     }
    ]
   },
@@ -787,6 +787,35 @@
       "verdict": [
        "PASS"
       ]
+     }
+    }
+   ]
+  },
+  {
+   "title": "시험 수집",
+   "workflow": "test-collection.yml",
+   "jobs": [
+    {
+     "name": "collect"
+    }
+   ],
+   "reports": [
+    {
+     "title": "시험 수집",
+     "file": "test-collection\\.json",
+     "pass": {
+      "verdict": [
+       "PASS"
+      ],
+      "errors": [
+       {}
+      ],
+      "filesWithoutTests": [
+       []
+      ]
+     },
+     "filesRunIn": {
+      "leftToCore": "core.yml"
      }
     }
    ]
