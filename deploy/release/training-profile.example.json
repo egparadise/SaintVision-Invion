@@ -1,9 +1,10 @@
 {
-  "version": "training:renewable:1",
+  "version": "training:renewable:2",
   "images": ["sha256:REPLACE_WITH_APPROVED_IMAGE_DIGEST"],
   "executables": ["/usr/local/bin/python3"],
   "max_cpu_millis": 500,
   "max_memory_bytes": 67108864,
   "max_timeout_seconds": 3600,
+  "allow_terminal": true,
   "renewable": true
 }

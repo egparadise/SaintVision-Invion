@@ -32,9 +32,26 @@ def test_changed_cp_profile_stops_transition():
     {"max_cpu_millis": True},
     {"max_memory_bytes": -1},
     {"allow_terminal": "false"},
+    {"renewable": "true"},
     {"version": {"unexpected": True}},
 ])
 def test_invalid_runtime_profile_rejected(overrides):
     valid = dict(version="fx", images=["sha256:" + "a"*64], executables=["/job"])
     with pytest.raises(ValueError):
         fingerprint(dict(default=valid, destinations=[dict(valid, **overrides)]))
+
+
+def test_pc3_training_profile_binds_terminal_and_renewal():
+    import json
+    from node_workspace_profile_digest import check
+
+    path = Path(__file__).resolve().parents[1] / "deploy/release/training-profile.example.json"
+    training = json.loads(path.read_text(encoding="utf-8"))
+    assert training["allow_terminal"] is True and training["renewable"] is True
+    training["images"] = ["sha256:" + "c" * 64]
+    short = dict(version="short", images=training["images"], executables=["/task"], max_timeout_seconds=15)
+    baseline = fingerprint(dict(default=short, destinations=[training]))
+    for flag in ("allow_terminal", "renewable"):
+        changed = dict(training, **{flag: False})
+        with pytest.raises(ValueError, match="stop transition"):
+            check(dict(default=short, destinations=[changed]), baseline)
