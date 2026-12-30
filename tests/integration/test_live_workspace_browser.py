@@ -1,5 +1,6 @@
 """Exercise two distinct recovery checkpoints and three real bounded executions."""
 import os
+import time
 import pytest
 from test_workspace_start import first, remote, storage, node_runtime, approval
 from test_server_container import business_login
@@ -35,13 +36,20 @@ def test_two_resume_attempts(first, tmp_path, monkeypatch, business_login, recor
     with configured(a,tmp_path,monkeypatch,business_login,record_property):
         prepare(a)
         approve(a)
-        assert enqueue(a).status_code == 202
+        initial = enqueue(a)
+        assert initial.status_code == 202
+        command = initial.json()["commandId"]
         with browser_server(a,recover=True) as page_for:
             step = a.prepare_input["stepId"]
             for number in (1,2):
                 queue = DeliveryQueue(a.e.db)
-                delivery = queue.acquire(a.e.tenant)
-                assert delivery is not None
+                # The UI polls under a short Run lock. The dispatcher uses SKIP LOCKED.
+                deadline = time.monotonic()+8
+                delivery = queue.acquire(a.e.tenant,command_id=command)
+                while delivery is None and time.monotonic() < deadline:
+                    time.sleep(0.1)
+                    delivery = queue.acquire(a.e.tenant,command_id=command)
+                assert delivery is not None, f"dispatch unavailable for attempt {number}"
                 with a.e.db.transaction(a.e.tenant) as conn:
                     leases = conn.execute(
                         "SELECT * FROM inv.resource_leases WHERE run_id=%s AND released_at IS NULL",
@@ -72,8 +80,15 @@ def test_two_resume_attempts(first, tmp_path, monkeypatch, business_login, recor
                     page.get_by_test_id("resume-enqueue").click()
                 assert queued.value.status == 202
                 assert queued.value.json()["resumeId"] == a.prepared["resumeId"]
+                command = queued.value.json()["commandId"]
                 if number == 1:
                     page.close()
-            assert DeliveryWorker(a.e.db,a.delivery,output_provider=a.storage.provider).once(a.e.tenant,command_id=queued.value.json()["commandId"]) == "stopped"
+            worker = DeliveryWorker(a.e.db,a.delivery,output_provider=a.storage.provider)
+            deadline = time.monotonic()+8
+            outcome = worker.once(a.e.tenant,command_id=command)
+            while outcome == "idle" and time.monotonic() < deadline:
+                time.sleep(0.1)
+                outcome = worker.once(a.e.tenant,command_id=command)
+            assert outcome == "stopped"
             assert run(a)["attempt"] == 3 and run(a)["state"] == "succeeded"
             expect(page.get_by_test_id("resume-progress")).to_contain_text("succeeded", timeout=15000)

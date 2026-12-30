@@ -26,7 +26,7 @@ def browser_server(a, *, recover=False):
                                        restoreRoot=str(path.parent / "restores"))
         path.write_text(json.dumps(config))
         app = create_app()
-        app.mount("/ui", StaticFiles(directory="apps/web/dist-live"))
+        app.mount("/ui", StaticFiles(directory="apps/web/dist/live"))
         server = uvicorn.Server(uvicorn.Config(app, log_level="error", access_log=False))
         thread = threading.Thread(target=server.run, kwargs={"sockets":[sock]}, daemon=True)
         thread.start()
