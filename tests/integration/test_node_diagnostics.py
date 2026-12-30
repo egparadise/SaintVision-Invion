@@ -1,95 +1,193 @@
-"""The synthetic Node failure diagnostics: masked, bounded and attached only on failure.
+"""The synthetic Node failure diagnostics: no input text, bounded, attached only on failure.
 
-No PostgreSQL, Docker or Node binary: the Docker calls are replaced and the daemon is
-a stand-in object. Every secret below is synthetic and assembled at run time.
+No PostgreSQL, Docker or Node binary: ``docker`` is a stand-in process object and the
+daemon a stand-in owner. Every value below is synthetic and assembled at run time.
+Each input line carries a unique marker; the report must contain none of them.
 """
 
 import base64
 import importlib.util
 import json
+import re
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
+from typing import ClassVar
 
 import node_diagnostics
+import pytest
 
 HERE = Path(__file__).resolve().parent
+GO_SOURCES = HERE.parents[1] / "services" / "node-agent"
+MARK = "zqmark"
 
-KEY_BODY = "MIIEv" + "Q" * 60 + "abc123XYZ" * 6
-# Synthetic armour, assembled so secret scanners do not mistake the fixture for a key.
-LABEL = " ".join(("PRIVATE", "KEY"))
-PEM = f"-----BEGIN {LABEL}-----\n{KEY_BODY}\n-----END {LABEL}-----"
-JWT = "eyJhbGciOiJ" + "IUzI1NiJ9" + ".eyJzdWIiOiJzeW50aGV0aWMifQ.c2lnbmF0dXJl"
-FINGERPRINT = "ab" * 32
-ENCODED = "Zm9vYmFy" * 4 + "Q1w2E3r4T5y6"
-
-
-def test_mask_removes_secrets_and_real_addresses():
-    text = "\n".join(
-        [
-            PEM,
-            "Authorization: Bearer " + JWT,
-            "password=" + "s3cret-value",
-            "token " + "plain-token-value",
-            "postgresql://inv:" + "pw-value" + "@db.example:5432/x",
-            "peer fingerprint " + FINGERPRINT,
-            "blob " + ENCODED,
-            "dial tcp 192.0.2.44:9443 and 198.51.100.7 and [2001:db8::7]:443",
-        ]
-    )
-    masked = node_diagnostics.mask(text)
-    for secret in (KEY_BODY, JWT, "s3cret-value", "plain-token-value", "pw-value",
-                   FINGERPRINT, ENCODED, "192.0.2.44", "198.51.100.7", "2001:db8::7"):
-        assert secret not in masked, secret
-    assert "<pem removed>" in masked and "<address>" in masked
+# Shapes a masking rule could miss; the design does not mask, so all of them must vanish.
+LABEL = "PRIVATE" + " KEY"
+SAMPLES = [
+    f"-----BEGIN {LABEL}-----",
+    "MIIEvQ" + "abc123XYZ" * 6,
+    '{"access_token":"eyJhbGciOi.' + "eyJzdWIi" + '.c2ln","note":"' + MARK + '01"}',
+    "GET /cb?code=" + MARK + "02&session_state=" + MARK + "03",
+    "Authorization: Bearer " + MARK + "04opaque",
+    "peer " + ":".join(["AB", "CD", "EF", "01", "23", "45", "67", "89"] * 2) + " " + MARK + "05",
+    "dial tcp 192.0.2.44:9443 " + MARK + "06",
+    "/" + "/".join(("home", "example-user", MARK + "07")),
+    "NODE-0042: TLS key pair rejected: open /secret/" + MARK + "08.pem",
+    "NODE-0042: Node listen failed " + MARK + "09",
+    "NODE-0005: incomplete trusted configuration tenant=" + MARK + "10",
+    "NODE-9999: future code " + MARK + "11",
+    "panic: runtime error " + MARK + "12",
+    "goroutine 1 [running]:",
+    "flag provided but not defined: -" + MARK + "13",
+    "",
+    "plain words nobody predicted " + MARK + "14",
+]
+STDERR = "\n".join(SAMPLES)
 
 
-def test_mask_keeps_the_words_that_explain_a_failure():
-    text = (
-        "NODE-0030 execute failed at 12:30:45 on 127.0.0.1:41234 and [::1]:80, listen 0.0.0.0\n"
-        "container 0123456789ab exited 137 after context deadline exceeded\n"
-        "/tmp/pytest-of-runner/pytest-3/test_public_run_lock_timeout0/state/journal.jsonl"
-    )
-    assert node_diagnostics.mask(text) == text
-    home = "/".join(("", "home", "example-user", "work", "x"))
-    assert node_diagnostics.mask(home) == "/".join(("", "home", "<user>", "work", "x"))
+def _leaks(text: str) -> list[str]:
+    secrets = [MARK, "eyJ", "Bearer", "192.0.2.44", "example-user", "AB:CD", "MIIEvQ", "BEGIN", "/secret"]
+    return [s for s in secrets if s in text]
 
 
-def test_report_is_masked_bounded_and_never_raises(tmp_path, monkeypatch):
-    (tmp_path / "state").mkdir()
-    (tmp_path / "state" / "cmd-1.journal").write_text("x" * 7, "utf-8")
+class FakePopen:
+    """Writes the scripted bytes for one Docker subcommand into the caller's files."""
+
+    script: ClassVar[dict] = {}
+    calls: ClassVar[list] = []
+
+    def __init__(self, args, stdin=None, stdout=None, stderr=None):
+        FakePopen.calls.append(tuple(args[1:]))
+        out, err, self.code, self.hang = FakePopen.script.get(args[1], (b"", b"", 0, False))
+        stdout.write(out)
+        stderr.write(err)
+        stdout.flush()
+        stderr.flush()
+        self.killed = False
+
+    def wait(self, timeout=None):
+        if self.hang and not self.killed:
+            raise subprocess.TimeoutExpired("docker", timeout)
+        return self.code
+
+    def kill(self):
+        self.killed = True
+
+
+@pytest.fixture
+def docker(monkeypatch):
+    artifact = json.dumps({
+        "stdout": base64.b64encode(("pw=" + MARK + "20").encode()).decode(),
+        "stderr": "",
+        "truncated": False,
+        MARK + "21": "x",
+    })
+    FakePopen.calls = []
+    FakePopen.script = {
+        "ps": (("f" * 64 + "\nnot-an-id-" + MARK + "22\n").encode(), b"", 0, False),
+        "inspect": (json.dumps({
+            "Status": "exited", "ExitCode": 137, "OOMKilled": False,
+            "StartedAt": "2026-12-30T01:00:00.123456789Z", "FinishedAt": "2026-12-30T01:00:02.623456789Z",
+            "Error": "engine said " + MARK + "23",
+        }).encode(), b"", 0, False),
+        "logs": ((("log line " + MARK + "24\n") * 3 + artifact + "\n").encode(),
+                 ("stderr " + MARK + "25\n").encode(), 0, False),
+    }
+    monkeypatch.setattr(node_diagnostics.subprocess, "Popen", FakePopen)
+    return FakePopen
+
+
+def _owner(tmp_path, code=1):
+    state = tmp_path / "state"
+    state.mkdir(exist_ok=True)
+    (state / (MARK + "30.intent")).write_text("x" * 7, "utf-8")
+    (state / (MARK + "31.receipt")).write_text("y" * 3, "utf-8")
+    (state / (".quarantine-" + MARK + "32")).write_text("", "utf-8")
+    (state / (MARK + "33.unexpected")).write_text("z", "utf-8")
     stderr = tmp_path / "node-stderr-1.log"
-    stderr.write_text("\n".join(["line"] * 500 + ["dial 192.0.2.9 token=" + "abcdef"]), "utf-8")
-    calls = []
+    stderr.write_text(STDERR, "utf-8")
+    owner = SimpleNamespace(daemon=SimpleNamespace(poll=lambda: code), e=SimpleNamespace(node="node-x"), path=tmp_path)
+    return owner, stderr
 
-    def docker(*args):
-        calls.append(args)
-        if args[0] == "ps":
-            return "f" * 64
-        if args[0] == "inspect":
-            return "status=exited exit=137 oom=false started=x finished=y error="
-        return json.dumps({"stdout": base64.b64encode(b"pw=hunter2").decode(), "stderr": "", "truncated": False})
 
-    monkeypatch.setattr(node_diagnostics, "_docker", docker)
-    owner = SimpleNamespace(
-        daemon=SimpleNamespace(poll=lambda: 1), e=SimpleNamespace(node="node-x"), path=tmp_path
-    )
-    monkeypatch.setattr(node_diagnostics, "ACTIVE", [(owner, stderr)])
+def test_code_table_matches_the_daemon_sources():
+    found = set()
+    for path in GO_SOURCES.rglob("*.go"):
+        if not path.name.endswith("_test.go"):
+            found |= set(re.findall(r'"(NODE-\d{4})', path.read_text("utf-8")))
+    assert found and found == set(node_diagnostics.CODES)
+
+
+def test_report_has_codes_and_counts_but_no_input_text(tmp_path, monkeypatch, docker):
+    owner, stderr = _owner(tmp_path)
+    monkeypatch.setattr(node_diagnostics, "ACTIVE", [(owner, stderr, 0.0)])
     text = node_diagnostics.report()
-    assert "daemon exit code: 1" in text and "exit=137" in text
-    assert "cmd-1.journal 7" in text and "earlier lines omitted" in text
-    assert "output artifact: bytes {'stdout': 10, 'stderr': 0}" in text
-    assert base64.b64encode(b"pw=hunter2").decode() not in text and "hunter2" not in text
-    assert "192.0.2.9" not in text and "abcdef" not in text
-    assert text.count("\nline") <= node_diagnostics.MAX_LINES
-    assert len(text.splitlines()) < node_diagnostics.MAX_LINES + 20
-    assert ("ps", "-aq", "--no-trunc", "--filter", "label=ai.saintvision.node=node-x") in calls
+    assert _leaks(text) == [], text
+    assert "daemon: exited 1" in text
+    assert "NODE-0042 (listener) x2" in text and "NODE-0005 (configuration) x1" in text
+    assert "unlisted-code lines 1" in text and "go-panic x1" in text and "go-stack x1" in text
+    assert "flag-usage x1" in text and "blank x1" in text
+    # The PEM line, key body, JSON token, URL, bearer, fingerprint, address, home path and
+    # the plain words: nine lines nobody predicted, counted and never shown.
+    assert "unknown lines 9" in text
+    assert "labelled containers 2, malformed IDs 1" in text
+    assert "status=exited exit=137 oom=False ran=2.5s engine-error=present" in text
+    assert "output artifact: decoded bytes {'stdout': 11, 'stderr': 0}, flags {'truncated': False}, other keys 1" in text
+    assert ".intent 1 files 7 bytes" in text and ".receipt 1 files 3 bytes" in text
+    assert "temporary 1 files 0 bytes" in text and "other 1 files 1 bytes" in text
+    assert ("ps", "-aq", "--no-trunc", "--filter", "label=ai.saintvision.node=node-x") in docker.calls
+
+
+def test_summary_for_the_startup_assertion_has_no_input_text(tmp_path):
+    line = node_diagnostics.summarize(STDERR.encode())
+    assert _leaks(line) == [] and "NODE-0042 (listener) x2" in line and "\n" not in line
+    assert node_diagnostics.read_stderr(tmp_path / "missing.log") == b""
+
+
+def test_every_input_is_capped(tmp_path, monkeypatch, docker):
+    monkeypatch.setattr(node_diagnostics, "MAX_INPUT", 64)
+    monkeypatch.setattr(node_diagnostics, "MAX_ENTRIES", 2)
+    owner, stderr = _owner(tmp_path)
+    stderr.write_text("x" * 500 + "\nNODE-0042: TLS key pair rejected", "utf-8")
+    monkeypatch.setattr(node_diagnostics, "ACTIVE", [(owner, stderr, 0.0)])
+    text = node_diagnostics.report()
+    assert "daemon stderr total 534 bytes, last 64 bytes read" in text and "NODE-0042 (listener) x1" in text
+    assert "(read capped); artifact not parsed" in text
+    assert "(walk stopped at a cap)" in text
+    assert _leaks(text) == []
+
+
+def test_one_deadline_bounds_the_whole_collection(tmp_path, monkeypatch, docker):
+    owner, stderr = _owner(tmp_path)
+    monkeypatch.setattr(node_diagnostics, "TOTAL_SECONDS", 0.0)
+    monkeypatch.setattr(node_diagnostics, "ACTIVE", [(owner, stderr, 0.0), (owner, stderr, 0.0)])
+    text = node_diagnostics.report()
+    assert docker.calls == []
+    assert "container list unavailable (deadline)" in text and "collection stopped at the 0s limit" in text
+
+
+def test_a_hung_docker_call_is_killed_and_reported(tmp_path, monkeypatch, docker):
+    docker.script["ps"] = (b"", b"", 0, True)
+    owner, stderr = _owner(tmp_path)
+    monkeypatch.setattr(node_diagnostics, "ACTIVE", [(owner, stderr, 0.0)])
+    assert "container list unavailable (timeout)" in node_diagnostics.report()
+
+
+def test_missing_docker_and_broken_owner_never_raise(tmp_path, monkeypatch):
+    def absent(*args, **kwargs):
+        raise FileNotFoundError("docker")
+
+    monkeypatch.setattr(node_diagnostics.subprocess, "Popen", absent)
+    owner, stderr = _owner(tmp_path)
+    monkeypatch.setattr(node_diagnostics, "ACTIVE", [(owner, stderr, 0.0)])
+    assert "container list unavailable (unavailable)" in node_diagnostics.report()
 
     class Broken:
         @property
         def daemon(self):
-            raise RuntimeError("boom")
+            raise RuntimeError(MARK)
 
-    monkeypatch.setattr(node_diagnostics, "ACTIVE", [(Broken(), stderr)])
+    monkeypatch.setattr(node_diagnostics, "ACTIVE", [(Broken(), stderr, 0.0)])
     assert node_diagnostics.report() == "[daemon 1] diagnostics unavailable: RuntimeError"
 
 
@@ -117,22 +215,25 @@ def test_conftest_attaches_diagnostics_only_to_a_failed_phase(tmp_path, monkeypa
     stderr = tmp_path / "node-stderr-1.log"
     stderr.write_text("", "utf-8")
     owner = SimpleNamespace(daemon=SimpleNamespace(poll=lambda: None), path=tmp_path)
-    monkeypatch.setattr(node_diagnostics, "ACTIVE", [(owner, stderr)])
+    monkeypatch.setattr(node_diagnostics, "ACTIVE", [(owner, stderr, 0.0)])
     assert _run_hook(hook, "call", failed=False).sections == []
     sections = _run_hook(hook, "setup", failed=True).sections
-    assert [name for name, _ in sections] == ["synthetic Node diagnostics (masked)"]
-    assert "daemon exit code: running" in sections[0][1] and "(empty)" in sections[0][1]
+    assert [name for name, _ in sections] == ["synthetic Node diagnostics (codes and counts only)"]
+    assert "daemon: running" in sections[0][1] and "codes: none" in sections[0][1]
     assert node_diagnostics.ACTIVE
     _run_hook(hook, "teardown", failed=False)
     assert node_diagnostics.ACTIVE == []
     assert _run_hook(hook, "call", failed=True).sections == []
 
 
-def test_container_log_content_is_never_reported():
-    summary = node_diagnostics._log_summary
-    assert summary("") == "log empty: no output artifact yet"
-    assert summary("docker exit 1: Error response from daemon: x") == "log docker exit 1"
-    assert summary("plain text with a secret") == "log 24 characters, not an output artifact; content withheld"
-    short = base64.b64encode(b"k=1").decode()
-    text = summary(json.dumps({"stdout": short, "stderr": short, "truncated": True}))
-    assert short not in text and "'stdout': 3" in text and "'truncated': True" in text
+def test_a_failing_collector_leaves_the_original_failure_alone(tmp_path, monkeypatch):
+    hook = _integration_conftest()
+    monkeypatch.setattr(node_diagnostics, "ACTIVE", [(object(), tmp_path / "x.log", 0.0)])
+
+    def explode():
+        raise RuntimeError(MARK)
+
+    monkeypatch.setattr(node_diagnostics, "report", explode)
+    report = _run_hook(hook, "teardown", failed=True)
+    assert report.failed and report.sections == [("synthetic Node diagnostics unavailable", "RuntimeError")]
+    assert node_diagnostics.ACTIVE == []

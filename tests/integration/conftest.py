@@ -24,15 +24,19 @@ ROOT = Path(__file__).resolve().parents[2]
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item, call):
-    """Attach the masked synthetic Node diagnostics to a failed phase only."""
+    """Attach synthetic Node diagnostics (codes and counts, no text) to a failed phase only."""
     outcome = yield
     report = outcome.get_result()
     import node_diagnostics
 
-    if report.failed and node_diagnostics.ACTIVE:
-        report.sections.append(("synthetic Node diagnostics (masked)", node_diagnostics.report()))
-    if call.when == "teardown":
-        node_diagnostics.ACTIVE.clear()
+    try:
+        if report.failed and node_diagnostics.ACTIVE:
+            report.sections.append(("synthetic Node diagnostics (codes and counts only)", node_diagnostics.report()))
+    except Exception as exc:  # noqa: BLE001 - the test's own failure must stay the reported one
+        report.sections.append(("synthetic Node diagnostics unavailable", type(exc).__name__))
+    finally:
+        if call.when == "teardown":
+            node_diagnostics.ACTIVE.clear()
 
 
 @pytest.fixture(scope="session")

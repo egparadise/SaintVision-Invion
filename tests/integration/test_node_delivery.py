@@ -39,8 +39,8 @@ def policy(a, version, pins, *, expiry=None):
 
 
 def start(a):
-    # stderr goes to a private file, never an unread pipe; it is shown (masked) only
-    # when the test fails, through node_diagnostics and the integration conftest.
+    # stderr goes to a private file, never an unread pipe. Its text never leaves the
+    # runner; a failure shows only the codes and counts node_diagnostics derives from it.
     a.daemon_starts = getattr(a, "daemon_starts", 0) + 1
     stderr_path = a.path / f"node-stderr-{a.daemon_starts}.log"
     with stderr_path.open("w", encoding="utf-8") as stderr_file:
@@ -71,10 +71,13 @@ def start(a):
         pytest.fail("Synthetic Node TLS listener startup timed out")
     line = process.stdout.readline()
     if not line:
-        process.wait(timeout=5)
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass  # the rejection below stays the reported failure
     assert line, (
         "Synthetic Node TLS listener rejected configuration: "
-        + node_diagnostics.mask(stderr_path.read_text("utf-8", errors="replace"))
+        + node_diagnostics.summarize(node_diagnostics.read_stderr(stderr_path))
     )
     a.endpoint = "https://" + json.loads(line)["listening"]
     a.daemon = process
