@@ -96,3 +96,99 @@ def test_wal_diagnostics_public_classes_only(tmp_path, monkeypatch):
         assert not WAL_LINE.fullmatch(lines[0].replace("relation=", "relation=private_wal_fixture"))
         summarize(cluster.dsn, "seal", b"not a window")
         assert path.read_text().splitlines()[-1].endswith("evidence=no-window")
+
+
+def test_first_record_reconcile_cli(tmp_path, monkeypatch, capsys):
+    import hashlib
+    import json
+    import node_first_record_command as command
+    from psycopg.conninfo import conninfo_to_dict
+
+    operation = str(uuid4())
+    approval = tmp_path / "approval.json"
+    approval.write_text(json.dumps({"operation": operation}), encoding="ascii")
+    digest = hashlib.sha256(approval.read_bytes()).hexdigest()
+    report = tmp_path / "verified.json"
+    pins = tmp_path / "restore-verifications"
+    pins.mkdir()
+    monkeypatch.setattr(command, "TRUST", tmp_path)
+    # The disposable test tree is not the root-owned Linux operator directory.
+    monkeypatch.setattr(command, "private", lambda path: path)
+    monkeypatch.setattr(sys, "argv", ["first", "reconcile", "--approval", str(approval),
+                                      "--restore-report", str(report)])
+
+    def check(status, result="INDETERMINATE"):
+        assert command.main() == status
+        out = capsys.readouterr()
+        assert (out.out, out.err) == (result + "\n", "")
+
+    with database() as cluster:
+        names = ()
+        settings = conninfo_to_dict(cluster.dsn)
+        for key in ("host", "port", "dbname"):
+            if key in settings:
+                monkeypatch.setenv("PG" + key.upper().replace("DBNAME", "DATABASE"), settings[key])
+        monkeypatch.setenv("PGUSER", cluster.role)
+        # Use the fixture's provisioned reader without exposing its connection settings.
+        cluster.reader.close()
+        cluster.gate(True)
+        try:
+            with psycopg.connect(cluster.dsn, autocommit=True) as admin:
+                admin.execute("CREATE SCHEMA sv_transition")
+                names = roles(admin)
+                with admin.transaction():
+                    install(admin, cluster.role)
+                password = uuid4().hex
+                admin.execute(sql.SQL("ALTER ROLE {} PASSWORD {}").format(
+                    sql.Identifier(cluster.role), sql.Literal(password)))
+                monkeypatch.setenv("PGPASSWORD", password)
+                oid, system = admin.execute("SELECT oid,(pg_control_system()).system_identifier::text "
+                                            "FROM pg_database WHERE datname=current_database()").fetchone()
+
+            def pin(db_oid):
+                report.write_text(json.dumps(dict(purpose="pc3-independent-restore/v1", operation=operation,
+                    approvalSHA256=digest, backupSHA256="a"*64, restoreResult="verified",
+                    databaseOid=db_oid, systemIdentifier=system)), encoding="ascii")
+                (pins / (operation + ".sha256")).write_text(hashlib.sha256(report.read_bytes()).hexdigest())
+
+            pin(oid + 1)
+            check(2)
+            pin(oid)
+            with psycopg.connect(cluster.dsn, autocommit=True) as admin:
+                admin.execute(sql.SQL("ALTER ROLE {} LOGIN").format(sql.Identifier(names[0])))
+            check(2)
+            with psycopg.connect(cluster.dsn, autocommit=True) as admin:
+                admin.execute(sql.SQL("ALTER ROLE {} NOLOGIN").format(sql.Identifier(names[0])))
+            check(10, "ABSENT_REQUIRES_NEW_ATTEMPT")
+            statement = """INSERT INTO sv_transition.first_records
+                (operation,scope,authority,batch,generation,archive,inventory,expires,contract)
+                VALUES (%s,'fixture',%s,repeat('a',64),1,repeat('b',64),repeat('c',64),now(),repeat('d',64))"""
+            with psycopg.connect(cluster.dsn, autocommit=True) as writer:
+                check(2)
+                writer.execute("BEGIN")
+                writer.execute(statement, (operation, digest))
+                check(2)
+                assert cluster.admin.execute("SELECT pg_terminate_backend(%s,5000)",
+                                             (writer.info.backend_pid,)).fetchone() == (True,)
+                with pytest.raises(psycopg.OperationalError):
+                    writer.execute("COMMIT")
+            check(10, "ABSENT_REQUIRES_NEW_ATTEMPT")
+            reader = sql.Identifier(cluster.role)
+            with psycopg.connect(cluster.dsn, autocommit=True) as admin:
+                admin.execute(sql.SQL("REVOKE SELECT ON sv_transition.first_records FROM {}").format(reader))
+            check(2)
+            with psycopg.connect(cluster.dsn, autocommit=True) as admin:
+                admin.execute(sql.SQL("GRANT SELECT ON sv_transition.first_records TO {}").format(reader))
+                admin.execute(statement, (operation, digest))
+            check(0, "RECORDED_FULL_RESTORE_CLOSED")
+            approval.write_text(json.dumps({"operation": operation, "revision": 2}), encoding="ascii")
+            check(2)
+            approval.write_text(json.dumps({"operation": operation}), encoding="ascii")
+            with psycopg.connect(cluster.dsn, autocommit=True) as admin:
+                admin.execute("ALTER TABLE sv_transition.first_records ENABLE ROW LEVEL SECURITY")
+            check(2)
+        finally:
+            with cluster.writer() as cleanup:
+                for name in names:
+                    cleanup.execute(sql.SQL("DROP OWNED BY {}").format(sql.Identifier(name)))
+                    cleanup.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(name)))

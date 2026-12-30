@@ -100,9 +100,38 @@ def run(args):
                           confirmation=args.confirm, trust=TRUST, verify_backups=verify, attempts=args.attempts)
 
 
+def check_record(args):
+    from uuid import UUID
+
+    # The independently pinned verification binds the exact bytes even after
+    # the original approval expires. No new admission is authorised here.
+    raw = private(args.approval).read_bytes()
+    operation = str(UUID(json.loads(raw, object_pairs_hook=unique)["operation"]))
+    report = private(args.restore_report).read_bytes()
+    pin = private(TRUST / "restore-verifications" / (operation + ".sha256"))
+    require(pin.read_text("ascii").strip() == hashlib.sha256(report).hexdigest(), "RESTORE_REPORT_PIN")
+    doc = json.loads(report, object_pairs_hook=unique)
+    digest = hashlib.sha256(raw).hexdigest()
+    require(doc["purpose"] == "pc3-independent-restore/v1" and doc["operation"] == operation
+            and doc["approvalSHA256"] == digest and doc["restoreResult"] == "verified", "RESTORE_REPORT")
+    with psycopg.connect("", autocommit=True, connect_timeout=5) as conn:
+        return record.reconcile(conn, operation, digest, source=(doc["databaseOid"], doc["systemIdentifier"]))
+
+
+class CheckParser(argparse.ArgumentParser):
+    def error(self, message):
+        print("INDETERMINATE")
+        raise SystemExit(2)
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser_type = CheckParser if sys.argv[1:2] == ["reconcile"] else argparse.ArgumentParser
+    parser = parser_type(description=__doc__, allow_abbrev=False)
     actions = parser.add_subparsers(dest="action", required=True)
+    check = actions.add_parser("reconcile", allow_abbrev=False,
+                               help="Read the first record after closing the inspection window.")
+    check.add_argument("--approval", type=Path, required=True)
+    check.add_argument("--restore-report", type=Path, required=True)
     for name in ("baseline", "seal", "insert"):
         sub = actions.add_parser(name, allow_abbrev=False)
         sub.add_argument("--inventory", type=Path, required=True)
@@ -122,6 +151,16 @@ def main():
                 sub.add_argument("--" + option, type=Path, required=True)
             sub.add_argument("--confirm", choices=[record.CONFIRM], required=True)
     args = parser.parse_args()
+    if args.action == "reconcile":
+        try:
+            result = check_record(args)
+            status = {"RECORDED_FULL_RESTORE_CLOSED": 0, "ABSENT_REQUIRES_NEW_ATTEMPT": 10}[result]
+        except Exception:
+            # Do not expose identifiers, paths or database diagnostics.
+            print("INDETERMINATE")
+            return 2
+        print(result)
+        return status
     try:
         run(args)
     except (Refused, InvalidSignature, ValueError, KeyError, OSError, psycopg.Error) as error:
