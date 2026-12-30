@@ -177,7 +177,7 @@ def load_profile(path: Path = PROFILE_PATH) -> dict:
             raise ValueError("Transition definer profile entry is malformed")
         named = {name for entry in spec["acl"] for name in (entry["grantee"], entry["grantor"])
                  if name.startswith("@role:")}
-        if named - {"@role:" + key for key in access}:
+        if named - {"@role:" + key for key in (*access, *owners)}:
             raise ValueError("Transition definer profile access role is unknown")
         if spec.get("group") is not None and spec["group"] not in groups:
             raise ValueError("Transition definer profile group is unknown")
@@ -219,7 +219,7 @@ def owner_role(profile: dict, key: str, database_oid: int | None) -> str | None:
 
 
 def access_names(profile: dict, database_oid: int | None) -> dict:
-    return {"@role:" + key: owner_role(profile, key, database_oid) for key in profile.get("accessRoles", {})}
+    return {"@role:" + key: owner_role(profile, key, database_oid) for key in pinned_roles(profile)}
 
 
 def _uses_operator(spec: dict) -> bool:
