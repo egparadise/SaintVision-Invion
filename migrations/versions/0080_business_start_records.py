@@ -13,6 +13,7 @@ is a refusal.  It never changes an existing mapping.
 
 Downgrade removes the function and the rights.  Recorded rows are ordinary business
 records and stay.  The NOLOGIN role is shared by the cluster and stays without rights.
+Upgrade reuses it only when its comment, attributes and memberships are exactly as made.
 
 Revision ID: 0080_business_start_records
 Revises: 0079_fixed_function_search_path
@@ -26,6 +27,8 @@ branch_labels = None
 depends_on = None
 
 OWNER = "inv_business_start_owner"
+#: Written with the role, and the only proof that a role found under this name is ours.
+MARK = "invion 0080 owner of inv.record_business_start"
 FUNCTION = "inv.record_business_start"
 SIGNATURE = f"{FUNCTION}(text,text,text,text,jsonb,text)"
 TENANT = "NULLIF(pg_catalog.current_setting('inv.tenant_id', true), '')::pg_catalog.uuid"
@@ -138,16 +141,22 @@ $fn$;
 def upgrade() -> None:
     op.execute(f"""
     DO $$
-    DECLARE members text;
+    DECLARE found record;
     BEGIN
-      IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '{OWNER}') THEN
-        CREATE ROLE {OWNER};
-      END IF;
-      ALTER ROLE {OWNER} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;
-      SELECT pg_catalog.string_agg(m.member::pg_catalog.regrole::text, ', ') INTO members
-        FROM pg_catalog.pg_auth_members m WHERE m.roleid = '{OWNER}'::pg_catalog.regrole;
-      IF members IS NOT NULL THEN
-        RAISE EXCEPTION '{OWNER} already has members (%)', members;
+      SELECT r.*, pg_catalog.shobj_description(r.oid, 'pg_authid') AS note INTO found
+        FROM pg_catalog.pg_roles r WHERE r.rolname = '{OWNER}';
+      IF NOT FOUND THEN
+        CREATE ROLE {OWNER} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;
+        COMMENT ON ROLE {OWNER} IS '{MARK}';
+      -- Another database of this cluster, or an earlier downgrade, may have left the role.
+      -- Anything else under this name belongs to somebody: refuse it and change nothing.
+      ELSIF found.note IS DISTINCT FROM '{MARK}'
+         OR found.rolcanlogin OR found.rolsuper OR found.rolcreatedb OR found.rolcreaterole
+         OR found.rolinherit OR found.rolreplication OR found.rolbypassrls
+         OR found.rolconnlimit <> -1 OR found.rolvaliduntil IS NOT NULL OR found.rolconfig IS NOT NULL
+         OR EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE found.oid IN (m.roleid, m.member)) THEN
+        RAISE EXCEPTION 'role {OWNER} exists and is not the one this revision makes; review it before migrating'
+          USING ERRCODE = '42710';
       END IF;
     END $$;
     -- CREATE and the membership are needed only to hand the function over.

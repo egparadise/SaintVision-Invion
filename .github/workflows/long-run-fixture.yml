@@ -28,7 +28,7 @@ jobs:
       matrix:
         tests:
           - tests/integration/test_business_start_real_pg.py tests/integration/test_account_production.py
-          - tests/integration/test_project_execution_provisioning.py
+          - tests/integration/test_project_execution_provisioning.py tests/integration/test_business_start_role.py
           - tests/integration/test_model_retry.py tests/integration/test_placement.py tests/integration/test_placement_short_commit.py
           - >-
             tests/integration/test_definer_audit.py tests/integration/test_fixed_function_search_path_real_pg.py
