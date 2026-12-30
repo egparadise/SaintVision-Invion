@@ -343,6 +343,9 @@ def set_workspace_status(
     ) as (replay, finish):
         if replay is not None:
             return replay
+        if getattr(request.app.state, "integrated", False) and payload.status == "ready":
+            from ..workspace_prepare import prepare
+            prepare(getattr(request.app.state, "working", None), workspace_id)
         workspace = settings_service.set_workspace_status(
             session,
             tenant_id=principal.tenant_id,

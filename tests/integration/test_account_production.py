@@ -32,12 +32,21 @@ def test_account_project_and_kernel_use_same_identity_and_current_membership(env
         business=configured_business(env.db,jwt.auth)
         with TestClient(create_app(env.db,jwt.auth,business=business),raise_server_exceptions=False) as client:
             headers={'Authorization':'Bearer '+jwt.token('owner'),'Idempotency-Key':uuid4().hex}
-            response=client.post('/v1/projects',json={'code':'account-'+uuid4().hex[:8],'displayName':'Test'},headers=headers)
+            project_input={'code':'account-'+uuid4().hex[:8],'displayName':'Test'}
+            assert client.post('/v1/projects',json=project_input,headers=headers).status_code==403
+            # Account registration is an operator prerequisite. No project, membership,
+            # workspace, grant, or kernel link is inserted by the test.
+            with psycopg.connect(env.owner) as c:
+                assert not c.execute("SELECT FROM public.projects WHERE tenant_id=%s",(env.tenant,)).fetchall()
+                c.execute("INSERT INTO inv.business_subjects(tenant_id,user_id,subject_id) VALUES(%s,%s,%s)",
+                          (env.tenant,user,jwt.subject('owner')))
+            response=client.post('/v1/projects',json=project_input,headers=headers)
             assert response.status_code==201, response.text
+            assert response.json()['kernelLinked'] and response.json()['kernelEnabled']
+            replay=client.post('/v1/projects',json=project_input,headers=headers)
+            assert replay.status_code==201 and replay.json()==response.json()
             project=response.json()['projectId']
-            assert response.json()['kernelLinked'] is False
             path='/v1/projects/'+project+'/runs'
-            assert client.post(path,json={},headers=headers).status_code==403
             # Exercise the operator tool with the same verified synthetic JWT identity.
             import sys
             from pathlib import Path
