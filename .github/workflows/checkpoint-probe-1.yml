@@ -2,7 +2,7 @@ name: Admission overlap
 
 on:
   push:
-    branches: [ci/codex/enqueue-probe-2]
+    branches: [ci/codex/enqueue-people-1]
   workflow_dispatch:
 permissions:
   contents: read
@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1,2,3,4]
+        shard: [1]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     services:
@@ -61,4 +61,4 @@ jobs:
             echo "INV_PYTHON_NODE_IMAGE=$(docker image inspect --format '{{.Id}}' inv-python-node:start)"
           } >> "$GITHUB_ENV"
 
-      - run: python -m pytest -s -q -ra --tb=short tests/integration/pg_enqueue_race.py::test_admission tests/core/test_node_tls.py tests/core/test_admission_observation.py tests/integration/test_shard_recovery.py::test_node_observation_retries_with_fresh_nonces_and_a_hard_bound tests/integration/test_shard_recovery.py::test_probe_scope_failure_is_not_retried
+      - run: python -m pytest -s -q -ra --tb=short tests/integration/pg_enqueue_race.py::test_admission

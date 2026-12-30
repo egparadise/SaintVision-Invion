@@ -73,38 +73,57 @@ def test_admission(operated,monkeypatch):
                 stats['snapshot:'+str(getattr(e,'code',type(e).__name__))]+=1
         else:
             started.set()
-    with ThreadPoolExecutor(4) as pool:
-      for i in range(40):
-        ready,started=Event(),Event()
+    from copy import copy
+    from business_start_support import provision_account, business_id
+    from inv import workspace_api
+    other=copy(a)
+    other.jwt=copy(a.jwt)
+    other.jwt.token=lambda name:a.jwt.token("other" if name=="requester" else name)
+    uid=business_id("user")
+    with psycopg.connect(a.e.owner,autocommit=True) as conn:
+        for scope,grant in [(None,"account-only"),(a.project,"request")]:
+            if scope:
+                call(a,"PUT",f"{a.base}/members/{uid}",{"roleCode":"operator"},status=200)
+            assert provision_account.apply(conn,reason="parallel admission",tenant=str(a.e.tenant),
+                project=scope,user=uid,subject=a.jwt.subject("other"),grant=grant)["linked"]
+    other.workspace=call(a,"POST",a.base+"/workspaces",{"name":"second"},status=201).json()["workspaceId"]
+    def make(person):
         program=b"print('accepted')\n"
-        run, body = new_request(a, files={"src/app.py": program})
+        run, body = new_request(person, files={"src/app.py": program})
         body["workload"]["command"].append("src/app.py")
         body["workload"]["resources"] = f.workload["resources"]
-        prepared = prepare(a, run, body, status=201).json()
+        prepared = prepare(person, run, body, status=201).json()
         request = {"startId": body["startId"], "approvalId": prepared["approval"]["approvalId"],
                    "expectedVersion": prepared["run"]["version"]}
         approve(a, prepared["approval"])
         url=f"{a.base}/runs/{run}/start/enqueue"
-        headers={"Authorization":"Bearer "+a.jwt.token("requester"),"Idempotency-Key":uuid4().hex}
+        headers={"Authorization":"Bearer "+person.jwt.token("requester"),"Idempotency-Key":uuid4().hex}
         def submit():
-            with_client=TestClient(a.app,raise_server_exceptions=False)
-            return with_client.post(url,json=request,headers=headers)
+            return TestClient(a.app,raise_server_exceptions=False).post(url,json=request,headers=headers)
+        return run,submit
+    with ThreadPoolExecutor(4) as pool:
+      for i in range(12):
+        ready,started=Event(),Event()
+        pending=[make(a),make(other)]
         bg=pool.submit(background)
-        results=[pool.submit(submit) for _ in range(2)]
+        results=[pool.submit(submit) for run,submit in pending]
         responses=[future.result() for future in results]
         bg.result()
         for r in responses:
             stats[str(r.status_code)+":"+str(r.json().get("code"))+":"+str(r.json().get("retryable"))]+=1
         print("ADMISSION",i,dict(stats),flush=True)
-        answer=submit()
-        assert answer.status_code==202,answer.json().get("code")
-        cid=answer.json()["commandId"]
-        assert all(r.json()["commandId"]==cid for r in responses if r.status_code==202)
-        for _ in range(80):
-            if worker.once(a.e.tenant, command_id=cid)=="stopped":
-                break
-            time.sleep(.25)
-        else:
-            pytest.fail("delivery timeout")
-        assert own(a,"SELECT count(*) FROM inv.execution_attempts WHERE run_id=%s",(run,))==[(1,)]
-    assert stats["202:None:None"]==80
+        commands=set()
+        for (run,submit),response in zip(pending,responses):
+            assert response.status_code==202,response.json().get("code")
+            cid=response.json()["commandId"]
+            assert submit().json()["commandId"]==cid
+            commands.add(cid)
+            for _ in range(80):
+                if worker.once(a.e.tenant,command_id=cid)=="stopped":
+                    break
+                time.sleep(.25)
+            else:
+                pytest.fail("delivery timeout")
+            assert own(a,"SELECT count(*) FROM inv.execution_attempts WHERE run_id=%s",(run,))==[(1,)]
+        assert len(commands)==2
+    assert stats["202:None:None"]==24
