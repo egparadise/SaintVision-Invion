@@ -138,6 +138,7 @@ def verify_baseline(conn, doc, state, files, bundles):
 
 def enroll_reserved(conn, args, doc, issuer, state):
     row = doc["enrollments"][args.slot]
+    require(row["csr"] is not None and row["leaf"] is not None, "enrollment awaits a signed credential binding")
     csr = args.csr.read_bytes()
     require(digest(csr)==row["csr"],"unapproved enrollment CSR")
     key = pilot.csr_public_key(csr,row["id"])

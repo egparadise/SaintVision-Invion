@@ -15,7 +15,7 @@ from node_transition_ledger import operation
 def test_durable_operation_fence_and_consume():
     import psycopg
     dsn=os.environ["TRANSITION_FIXTURE_DSN"]
-    doc=dict(batch="a"*64,tenant=str(uuid4()),epoch=str(uuid4()),operation=str(uuid4()))
+    doc=dict(enrollments={},batch="a"*64,tenant=str(uuid4()),epoch=str(uuid4()),operation=str(uuid4()))
     with psycopg.connect(dsn,autocommit=True) as a, psycopg.connect(dsn,autocommit=True) as b:
         a.execute((ROOT/"deploy/lan/transition/ledger.sql").read_text())
         with operation(a,doc,b"fixture",resume=False):

@@ -181,6 +181,10 @@ def test_serving_transition(tmp_path,monkeypatch,request):
     for row in doc["nodes"].values():
         nid=row["id"]
         shutil.copyfile(bundle/"nodes"/nid/"node-cert.pem",material/(nid+".pem"))
+    staggered = not os.getenv("TRANSITION_BREAK_STAGE")
+    if staggered:
+        deferred_pins = doc["enrollments"]["node5"].copy()
+        doc["enrollments"]["node5"].update(csr=None, leaf=None)
     draft=tmp_path/"draft"
     draft.write_bytes(rawjson(doc))
     bundle=tmp_path/"assembled"
@@ -265,7 +269,52 @@ def test_serving_transition(tmp_path,monkeypatch,request):
     for receipt in receipts.values(): run("stage",node_receipt=receipt)
     run("commit",output=tmp_path/"output")
     assert (state_path/"ca.pem").read_bytes()==chain
-    for options in enrollments.values(): run("enroll",**options)
+    run("enroll", **enrollments["node1"])
+    with pytest.raises(ValueError, match="publication incomplete"):
+        run("complete")
+    with pytest.raises(ValueError, match="awaits a signed credential binding"):
+        run("enroll", **enrollments["node5"])
+    def heartbeat_four():
+        with psycopg.connect(dsn) as conn:
+            rows = conn.execute("SELECT node_id,version,endpoint,certificate_sha256 FROM inv.node_channels "
+                                "WHERE tenant_id=%s AND enabled ORDER BY node_id",(tenant,)).fetchall()
+        assert {r[0] for r in rows} == {identity(i) for i in (1,2,3,4)}
+        client = pilot.NodeTLSClient(**pilot.tls(state_path))
+        for node, version, endpoint, pin in rows:
+            adapter.verify_peer(client,doc,node,version,endpoint,pin)
+    heartbeat_four()
+    from node_transition_approval import read_approval
+    from node_transition_succession import checkpoint
+    later = datetime.fromisoformat(doc["expires"]) + timedelta(seconds=1)
+    monkeypatch.setattr(adapter,"read_approval",lambda *a,**kw: read_approval(*a,now=later,**kw))
+    with pytest.raises(ValueError,match="expired approval"):
+        run("enroll", **enrollments["node5"])
+    heartbeat_four()
+    successor = json.loads(approval.read_bytes())
+    successor.update(operation=str(uuid4()), expires=utc(later+timedelta(hours=1)))
+    successor["enrollments"]["node5"] = deferred_pins
+    # No PC5 mount or installed container exists during the handover.
+    mounts=[]
+    try:
+        for slot in ("node1","node2","node3","node4"):
+            source=tmp_path/("active-"+slot)
+            source.mkdir(exist_ok=True)
+            mount=trust/"device-views"/slot
+            mount.mkdir(parents=True)
+            subprocess.run(["sudo","mount","--bind",source,mount],check=True)
+            mounts.append(mount)
+            subprocess.run(["sudo","mount","-o","remount,bind,ro",mount],check=True)
+        current=pilot.load(state_path)
+        with psycopg.connect(dsn) as conn:
+            successor["succession"]=checkpoint(conn,successor,op,current,adapter.inventory(state_path,current),trust/"device-views")
+        approval.write_bytes(rawjson(successor))
+        signature.write_bytes(operator.sign(DOMAIN+approval.read_bytes()))
+        run("supersede")
+        heartbeat_four()
+        run("enroll", **enrollments["node5"])
+    finally:
+        for mount in reversed(mounts):
+            subprocess.run(["sudo","umount",mount],check=True)
     run("complete")
     with pytest.raises(ValueError,match="matching"): run("complete")
     with psycopg.connect(dsn,autocommit=True) as conn:

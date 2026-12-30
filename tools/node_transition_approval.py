@@ -82,15 +82,20 @@ def read_approval(raw, signature, *, trust=TRUST, now=None):
     reservations = set()
     for row in doc["enrollments"].values():
         require(set(row)=={"id","csr","leaf","endpoint","before","version","nextVersion"} and NODE.fullmatch(row["id"]) and row["id"] not in ids, "reservation")
-        require(HEX.fullmatch(row["csr"]) and HEX.fullmatch(row["leaf"]) and row["leaf"] not in pins, "initial identity")
+        deferred = row["csr"] is None and row["leaf"] is None
+        if not deferred:
+            require(isinstance(row["csr"], str) and HEX.fullmatch(row["csr"])
+                    and isinstance(row["leaf"], str) and HEX.fullmatch(row["leaf"])
+                    and row["leaf"] not in pins, "initial identity")
         ids.add(row["id"])
-        pins.add(row["leaf"])
+        if not deferred:
+            pins.add(row["leaf"])
         require(row["before"] is None and type(row["version"]) is int and row["version"]==0
                 and type(row["nextVersion"]) is int and row["nextVersion"]==1, "initial channel versions")
         endpoint = urlsplit(row["endpoint"])
         host = str(IPv4Address(endpoint.hostname))
         require(endpoint.port and row["endpoint"] == f"https://{host}:{endpoint.port}", "invalid enrollment origin")
-        require(host not in reservations and row["csr"] not in reservations, "reservation collision")
+        require(host not in reservations and (deferred or row["csr"] not in reservations), "reservation collision")
         reservations.update((host,row["csr"]))
     require(doc["policySigner"] != pin, "operator key reused as policy signer")
     if "succession" in doc:

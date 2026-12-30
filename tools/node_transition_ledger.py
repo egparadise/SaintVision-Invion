@@ -6,6 +6,11 @@ import json
 
 def plan_digest(doc):
     fixed = {k: v for k, v in doc.items() if k not in {"expires", "operation", "succession", "batch"}}
+    # Enrollment material can be bound exactly once by a signed successor.
+    # The separate reservation rows retain all previously approved pins.
+    fixed["enrollments"] = {role: {key: value for key, value in slot.items()
+                                   if key not in {"csr", "leaf"}}
+                            for role, slot in doc["enrollments"].items()}
     return sha256(json.dumps(fixed, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
