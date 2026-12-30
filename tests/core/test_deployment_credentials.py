@@ -14,6 +14,8 @@ REQUIRED = {
     "INV_RECOVERY_EPOCH": "11111111-1111-4111-8111-111111111111",
     "INV_CONFIG_VOLUME": "synthetic-config-volume",
     "INV_WORKER_CONFIG_VOLUME": "synthetic-worker-config-volume",
+    "INV_POSTGRES_VOLUME": "synthetic-existing-postgres",
+    "INV_MINIO_VOLUME": "synthetic-existing-minio",
     "INV_WEB_AUTH_CONFIG": "./synthetic-auth-config.js",
     "POSTGRES_PASSWORD": "synthetic-admin-only",
     "MINIO_ROOT_USER": "synthetic-admin",
