@@ -164,6 +164,9 @@ def long(gateway):  # noqa: F811
 
 
 def own(a, query, params=()):
+    """As the operator; a change without its own condition stays inside this test's tenant."""
+    if not params and not query.startswith("INSERT"):
+        query, params = query + (" AND" if " WHERE " in query else " WHERE") + " tenant_id=%s", (a.e.tenant,)
     with psycopg.connect(a.e.owner) as conn:
         return conn.execute(query, params).rowcount
 
@@ -198,6 +201,13 @@ def age(a, seconds):
             last_not_after=last_not_after-%(d)s,start_before=start_before-%(d)s,
             total_not_after=total_not_after-%(d)s WHERE command_id=%(c)s""",
             {"d": timedelta(seconds=seconds), "c": a.command["commandId"]})
+
+
+def prolong(a):
+    """The approved duration of the shared fixture is 30 seconds; give this session an hour."""
+    with psycopg.connect(a.e.owner) as conn, suspended_triggers(conn, "inv.execution_sessions", "session_guard"):
+        conn.execute("UPDATE inv.execution_sessions SET total_not_after=clock_timestamp()+interval '1 hour' "
+                     "WHERE command_id=%s", (a.command["commandId"],))
 
 
 def poll(a, **kwargs):
@@ -240,6 +250,7 @@ def test_an_execution_is_started_renewed_and_settled_once(long):
     permit = body(a.fake.starts[0]["permit"])
     assert permit["instanceId"] == str(first["instance_id"])
     assert first["total_not_after"] - first["last_issued_at"] == timedelta(seconds=60)
+    prolong(a)
     for expected in (2, 3):
         assert sweep(a) == []  # not due yet
         age(a, 11)
@@ -260,12 +271,12 @@ def test_an_execution_is_started_renewed_and_settled_once(long):
 
 def test_renewals_never_pass_the_total_or_the_certificate(long):
     a = running(long)
-    own(a, "UPDATE inv.node_channels SET certificate_not_after=clock_timestamp()+interval '48 seconds'")
+    own(a, "UPDATE inv.node_channels SET version=version+1,certificate_not_after=clock_timestamp()+interval '48 seconds'")
     age(a, 11)
     assert sweep(a) == [1]
     limit = fetch(a, "SELECT certificate_not_after AS t FROM inv.node_channels")["t"]
     assert session(a)["last_not_after"] == limit
-    own(a, "UPDATE inv.node_channels SET certificate_not_after=clock_timestamp()+interval '1 hour'")
+    own(a, "UPDATE inv.node_channels SET version=version+1,certificate_not_after=clock_timestamp()+interval '1 hour'")
     age(a, 30)
     assert sweep(a) == [1]
     assert session(a)["last_not_after"] == session(a)["total_not_after"]
@@ -278,10 +289,10 @@ REVOCATIONS = {
     "approver": "UPDATE inv.project_grants SET can_approve=false WHERE subject_id='bob'",
     "quarantined": "UPDATE inv.nodes SET status='quarantined'",
     "offline": "UPDATE inv.nodes SET status='offline'",
-    "channel": "UPDATE inv.node_channels SET enabled=false",
-    "certificate": "UPDATE inv.node_channels SET certificate_not_after=clock_timestamp()+interval '9 seconds'",
+    "channel": "UPDATE inv.node_channels SET version=version+1,enabled=false",
+    "certificate": "UPDATE inv.node_channels SET version=version+1,certificate_not_after=clock_timestamp()+interval '9 seconds'",
     "clock": "UPDATE inv.nodes SET clock_skew_seconds=6",
-    "lease": "UPDATE inv.resource_leases SET expires_at=clock_timestamp()-interval '1 second'",
+    "lease": "UPDATE inv.resource_leases SET granted_at=granted_at-interval '1 day',expires_at=clock_timestamp()-interval '1 second'",
 }
 
 
@@ -321,7 +332,7 @@ def test_a_missed_heartbeat_or_a_drain_does_not_end_running_work(long, change):
 
 def test_the_kill_switch_ends_it_as_its_own_decision(long):
     a = running(long)
-    own(a, "UPDATE inv.tenant_controls SET kill_switch=true WHERE tenant_id=%s", (a.e.tenant,))
+    own(a, "UPDATE inv.tenant_controls SET kill_switch=true")
     age(a, 11)
     assert sweep(a) == [] and state(a) == "running"
     assert ContainmentReconciler(a.e.db).once(a.e.tenant) == "cancelled"
@@ -382,6 +393,7 @@ def test_a_rolled_back_extension_leaves_nothing_to_sign(long, monkeypatch):
     import inv.sessions
 
     a = running(long)
+    prolong(a)
     age(a, 11)
     before = session(a), fetch(a, "SELECT max(expires_at) AS e FROM inv.resource_leases")
     with monkeypatch.context() as patch:
@@ -398,6 +410,7 @@ def test_a_rolled_back_extension_leaves_nothing_to_sign(long, monkeypatch):
 
 def test_concurrent_renewers_never_issue_one_sequence_twice(long):
     a = running(long)
+    prolong(a)
     for expected in range(2, 6):
         age(a, 11)
         barrier = Barrier(8)
@@ -409,10 +422,6 @@ def test_concurrent_renewers_never_issue_one_sequence_twice(long):
         with ThreadPoolExecutor(max_workers=8) as pool:
             issued = [r[1]["payload"]["sequence"] for r in pool.map(take, range(8)) if r and r[1]]
         assert issued == [expected]
-        own(a, "UPDATE inv.nodes SET heartbeat_at=clock_timestamp()")
-        with psycopg.connect(a.e.owner) as conn, suspended_triggers(
-                conn, "inv.execution_sessions", "session_guard"):
-            conn.execute("UPDATE inv.execution_sessions SET total_not_after=clock_timestamp()+interval '1 hour'")
 
 
 def test_cancellation_wins_over_a_renewal_and_does_not_wait_for_the_next_poll(long):
