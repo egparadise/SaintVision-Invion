@@ -94,7 +94,13 @@ def publication(cycle, request, node, action, run, stage):
         and action == "install"
     ):
         check = drain_real_work(request, r)
-    if r.publish(lambda *_: None, seconds=90) != "restarting":
+    try:
+        phase = r.publish(lambda *_: None, seconds=90)
+    except Exception as exc:
+        from transition_failure_location import report_refusal
+        report_refusal(exc, "publish")
+        raise
+    if phase != "restarting":
         raise ValueError("busy renewal abandoned")
     folder = cycle.output / "relay" / str(r.key[0])
     folder.mkdir(mode=0o700, parents=True)

@@ -196,3 +196,25 @@ def test_only_public_batch_timeout_coordinates_survive(tmp_path, capsys):
     child_location("three-renew", private, root)
     locations(capsys.readouterr().err.splitlines(), root)
     assert capsys.readouterr().out.splitlines()[:2] == lines
+
+
+def test_renewal_refusal_redacts_untrusted_fields(tmp_path, capsys):
+    from transition_failure_location import child_location, locations, report_refusal
+    root = Path(__file__).resolve().parents[1]
+    private = tmp_path / "private"
+    exc = ValueError("secret details")
+    exc.sqlstate = "42501"
+    report_refusal(exc, "publish")
+    exc.sqlstate = "untrusted"
+    report_refusal(exc, "observe-floor")
+    private.write_text(capsys.readouterr().err + "renewal-refused hold ValueError secret\n"
+                       "renewal-refused publish ValueError 42501 extra\n"
+                       "renewal-refused hidden ValueError 42501\n"
+                       "renewal-refused hold Secret 42501\n", encoding="ascii")
+    child_location("four-renew", private, root)
+    locations(capsys.readouterr().err.splitlines(), root)
+    assert capsys.readouterr().out.splitlines() == [
+        "renewal-refused publish ValueError 42501",
+        "renewal-refused observe-floor ValueError unknown",
+        "child-stage four-renew ValueError",
+    ]

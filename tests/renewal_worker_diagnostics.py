@@ -10,10 +10,18 @@ def main():
     if target.name != "worker_leaf_rotation.py":
         raise ValueError("unexpected diagnostic target")
     sys.argv = [str(target), *sys.argv[2:]]
+    from transition_failure_location import CHILD_ERRORS
     sys.path[0] = str(target.parent)
     def trace(frame, event, arg):
         if event == "exception":
             reason = re.fullmatch(r"fixed floor observation failed [(](docker|arguments|floor|response|unknown)[)]", str(arg[1]))
+            if sys.argv[1:2] == ["observe-floor"]:
+                kind = type(arg[1]).__name__
+                code = reason[1] if reason else "unknown"
+                if str(arg[1]) == "fixed serving process is unavailable":
+                    code = "not-running"
+                print("renewal-refused", "observe-floor",
+                      kind if kind in CHILD_ERRORS else "UnknownFailure", code, file=sys.stderr)
             if reason:
                 print("worker-observer " + reason[1], file=sys.stderr)
             tb = arg[2]

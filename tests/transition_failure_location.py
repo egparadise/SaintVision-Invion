@@ -16,6 +16,35 @@ CHILD_ERRORS = frozenset(("ValueError", "AssertionError", "RuntimeError", "KeyEr
                           "SerializationFailure", "LockNotAvailable", "HarnessError", "UnknownFailure"))
 
 
+CHILD_ERRORS |= frozenset(("DomainError", "RaiseException", "UndefinedFunction",
+                            "DeadlockDetected", "InvalidAuthorizationSpecification",
+                            "InvalidSchemaName", "PermissionError", "FileNotFoundError",
+                            "TypeError", "AttributeError", "StopIteration"))
+REFUSALS = frozenset(("LEASE-0003", "RES-0004", "NODE-0062", "42501", "23514",
+                      "42P01", "42703", "42883", "40P01", "55P03", "P0001",
+                      "not-running", "docker", "arguments", "floor", "response", "unknown"))
+PHASES = frozenset(("hold", "begin_restart", "require_idle_node", "_advance",
+                    "_scope", "publish", "observe-floor", "replacement-boot"))
+
+
+def public_refusal(line):
+    parts = line.split(" ")
+    return (len(parts) == 4 and parts[0] == "renewal-refused" and parts[1] in PHASES
+            and parts[2] in CHILD_ERRORS and parts[3] in REFUSALS)
+
+
+def report_refusal(exc, stage):
+    import traceback
+    for frame in traceback.extract_tb(exc.__traceback__):
+        if Path(frame.filename).name in ("node_renewal.py", "containment.py") and frame.name in PHASES:
+            stage = frame.name
+    kind = type(exc).__name__
+    code = getattr(exc, "sqlstate", None) or getattr(exc, "code", None)
+    if stage in PHASES:
+        print("renewal-refused", stage, kind if kind in CHILD_ERRORS else "UnknownFailure",
+              code if isinstance(code, str) and code in REFUSALS else "unknown", file=sys.stderr)
+
+
 def child_location(command, path, root):
     """Return bounded, public fields from the last child traceback."""
     if command not in ("three-transition", "three-renew", "four-renew", "five-renew", "add-pc1", "add-pc5"):
@@ -26,6 +55,9 @@ def child_location(command, path, root):
     kind = "UnknownFailure"
     nested = []
     for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if public_refusal(line):
+            kind = line.split(" ")[2]
+            print(line, file=sys.stderr)
         if DB_STOP.fullmatch(line.rstrip()) or DB_SAMPLE.fullmatch(line.rstrip()):
             print(line.rstrip(), file=sys.stderr)
         if re.fullmatch(r"worker-observer (docker|arguments|floor|response|unknown)", line):
@@ -64,6 +96,8 @@ def locations(stream, root):
         if DB_STOP.fullmatch(line.rstrip()) or DB_SAMPLE.fullmatch(line.rstrip()):
             print(line.rstrip())
         if re.fullmatch(r"worker-observer (docker|arguments|floor|response|unknown)", line.rstrip()):
+            print(line.rstrip())
+        if public_refusal(line.rstrip()):
             print(line.rstrip())
         if child and child[2] in CHILD_ERRORS:
             print(child[0])
