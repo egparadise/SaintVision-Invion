@@ -35,6 +35,39 @@ def database():
             admin.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(dbname)))
 
 
+def test_integrated_registration_projection(database, grant):
+    doc, sign, trust = grant
+    scope = tenant, epoch, node = tuple(doc[k] for k in ("tenant", "epoch", "node"))
+    evidence = json.dumps(dict(node=node, tenant=tenant, epoch=epoch, resolution="confirmed", sourceDigest="1"*64)).encode()
+    doc["identityEvidence"] = preservation.digest(evidence)
+    with psycopg.connect(database) as conn:
+        conn.execute("INSERT INTO inv.tenants VALUES(%s,'fixture')", (tenant,))
+        conn.execute("INSERT INTO inv.nodes(tenant_id,node_id,recovery_epoch,status,heartbeat_at)"
+                     " VALUES(%s,%s,%s,'offline',now()-interval '1 day')", (tenant,node,epoch))
+        assert "columns" not in preservation.proposal(conn, *scope, trust)
+        # Omit the CHECK here so a corrupt false value can reach the verifier.
+        conn.execute("ALTER TABLE inv.nodes ADD observed_version bigint, ADD observed_certificate text,"
+                     " ADD link_guard boolean NOT NULL DEFAULT true")
+        doc.update(preservation.proposal(conn, *scope, trust))
+        assert doc["columns"] == preservation.INTEGRATED
+        for change in ("observed_version=1", "observed_certificate='unexpected'", "link_guard=false"):
+            with pytest.raises(ValueError, match="preserved observation state differs"), conn.transaction():
+                conn.execute("UPDATE inv.nodes SET " + change + " WHERE tenant_id=%s", (tenant,))
+                preservation.preserve(conn, *sign(), trust, tenant, epoch, evidence)
+        with pytest.raises(ValueError, match="unapproved columns"), conn.transaction():
+            conn.execute("ALTER TABLE inv.nodes ADD unexpected text")
+            preservation.proposal(conn, *scope, trust)
+        with pytest.raises(ValueError, match="missing or changed columns"), conn.transaction():
+            conn.execute("ALTER TABLE inv.nodes ALTER observed_version TYPE int")
+            preservation.preserve(conn, *sign(), trust, tenant, epoch, evidence)
+        preservation.preserve(conn, *sign(), trust, tenant, epoch, evidence)
+        assert preservation.check_inventory(conn, tenant, epoch, trust=trust) == [node]
+        with pytest.raises(ValueError, match="unapproved columns"), conn.transaction():
+            conn.execute("ALTER TABLE inv.nodes ADD unexpected text")
+            preservation.check_inventory(conn, tenant, epoch, trust=trust)
+        conn.rollback()
+
+
 def test_one_preserved_registration_across_fleet_generations(database, grant):
     doc, sign, trust = grant
     tenant, epoch, node = (doc[k] for k in ("tenant","epoch","node"))

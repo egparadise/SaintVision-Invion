@@ -7,7 +7,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from five_fleet_bootstrap import private_write
-from node_preserved_registration import PURPOSE, measure, preserve
+from node_preserved_registration import PURPOSE, preserve, proposal
 from node_transition_approval import TRUST, digest
 
 
@@ -17,8 +17,8 @@ def preserve_fixture(request, conn):
     evidence = {"purpose":"synthetic-registration-origin", "node":node, "tenant":tenant, "epoch":epoch,
                 "resolution":"confirmed", "sourceDigest":digest(request["runId"].encode())}
     evidence_raw = json.dumps(evidence,sort_keys=True).encode()
-    approval = dict(purpose=PURPOSE, authorization=str(uuid4()), tenant=tenant, epoch=epoch,
-                    node=node, status="offline", channelAbsent=True, rowDigest=measure(conn,*scope),
+    approval = dict(**proposal(conn, *scope, TRUST), authorization=str(uuid4()), tenant=tenant, epoch=epoch,
+                    node=node, status="offline", channelAbsent=True,
                     reason="Known synthetic unlinked fixture registration",
                     identityEvidence=digest(evidence_raw), requester=str(uuid4()),
                     expires=(datetime.now(timezone.utc)+timedelta(hours=1)).isoformat())

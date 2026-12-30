@@ -110,6 +110,19 @@ def test_duplicate_approver_key_is_rejected(grant):
         preservation.verify(raw, votes, trust, doc["tenant"], doc["epoch"])
 
 
+def test_public_preservation_reason_excludes_values(tmp_path, capsys):
+    from transition_failure_location import child_location, locations
+    path = tmp_path / "private.txt"
+    path.write_text("ValueError: unapproved columns: private_value\n")
+    root = Path(__file__).resolve().parents[1]
+    child_location("three-transition", path, root)
+    private = capsys.readouterr().err
+    locations([*private.splitlines(), "preservation-refused schema-extra private_value"], root)
+    public = capsys.readouterr().out
+    assert public.count("preservation-refused schema-extra") == 1
+    assert "private_value" not in public
+
+
 def test_repeated_signature_with_distinct_pins_is_rejected(grant):
     doc, sign, trust = grant
     raw, votes = sign()
