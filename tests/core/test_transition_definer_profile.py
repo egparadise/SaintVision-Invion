@@ -158,6 +158,42 @@ def test_overlap_routines_and_recovery_role_match_the_installer():
         for s in {*uses, "sv_transition.overlap_attempt_fence()"}}
 
 
+def test_overlap_owners_match_the_installer():
+    block = INSTALLER.split("def install_overlap_owners(", 1)[1].split("def install(", 1)[0]
+    assert ('"CREATE ROLE {} NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE "' in block
+            and '"NOREPLICATION NOBYPASSRLS").format(sql.Identifier(role))' in block)
+    assert 'role = f"sv_overlap_{name}_{db_oid}"' in block
+    from install_transition_guards import OVERLAP_OWNERS
+
+    granted = {name: grants for name, _, grants in OVERLAP_OWNERS}
+    expected = {
+        "Clock": ("sv_transition.overlap_now()", ["sv_transition.overlap_clock_us:UPDATE"],
+                  ["SELECT,UPDATE ON SEQUENCE sv_transition.overlap_clock_us"]),
+        "Fence": ("sv_transition.overlap_attempt_fence()",
+                  ["sv_transition.overlap_attempts(attempt_id):UPDATE",
+                   "sv_transition.overlap_withdrawal_closures:INSERT"],
+                  ["SELECT,UPDATE(attempt_id) ON sv_transition.overlap_attempts",
+                   "SELECT,INSERT ON sv_transition.overlap_withdrawal_closures"]),
+        "Fleet": ("sv_transition.overlap_lock_fleet(uuid, uuid)",
+                  ["inv.control_epoch(singleton):UPDATE", "inv.tenant_controls(tenant_id):UPDATE",
+                   "inv.node_channels(node_id):UPDATE"],
+                  ["SELECT(singleton,epoch),UPDATE(singleton) ON inv.control_epoch",
+                   "SELECT(tenant_id),UPDATE(tenant_id) ON inv.tenant_controls",
+                   "UPDATE(node_id) ON inv.node_channels"]),
+    }
+    for name, (function, writes, grants) in expected.items():
+        owner = PROFILE["functionOwners"]["overlap" + name]
+        assert owner["roleTemplate"] == f"sv_overlap_{name.lower()}_{{databaseOid}}"
+        assert not any(owner["attributes"].values()) and len(owner["attributes"]) == 7
+        assert owner["allowedWrites"] == writes
+        assert [s for s, c in PROFILE["functions"].items() if c["owner"] == "overlap" + name] == [function]
+        for grant in grants:
+            assert any(grant in right for right in granted[name.lower()]), grant
+    # Every write grant of the installer is one of those listed above.
+    rights = " ".join(right for grants in granted.values() for right in grants)
+    assert len(re.findall(r"\b(?:INSERT|UPDATE|DELETE|TRUNCATE|REFERENCES|TRIGGER|ALL)(?=\(|,| ON )", rights)) == 6
+
+
 def test_the_recovery_role_is_checked_like_an_owner():
     full, seen, profile = world()
     where = "<transition access role overlapOperator>"

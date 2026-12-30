@@ -978,12 +978,8 @@ def _restore_and_verify(pg, args, report, backup_bytes, backup_taken_at, source_
     recovery_started_at = dt.datetime.now(dt.timezone.utc)
     report["recoveryStartedAt"] = recovery_started_at.isoformat()
     declared, operator = _declared_profile(args)
-    known_roles, target_oid = {}, None
+    created_roles, target_oid = {}, None
     with _conn(args.admin) as conn:
-        if declared == "transition":
-            from node_restore_rebind import scoped_roles
-
-            known_roles = scoped_roles(conn)
         statement = "CREATE DATABASE {} CONNECTION LIMIT 0" if declared == "transition" else "CREATE DATABASE {}"
         conn.execute(sql.SQL(statement).format(sql.Identifier(target_db)))
         if declared == "transition":
@@ -1002,7 +998,7 @@ def _restore_and_verify(pg, args, report, backup_bytes, backup_taken_at, source_
             with _conn(target_dsn) as target:
                 # A rehearsal removes only its own roles, so it never replaces placeholders
                 # that an earlier restore left behind.
-                prepare_archive_roles(target, source_oid, reuse_abandoned=False)
+                prepare_archive_roles(target, source_oid, reuse_abandoned=False, created=created_roles)
         # RTO is measured from the moment the restore begins to the moment the
         # restored database is verified — not to the moment pg_restore returns,
         # which is before anybody knows whether it worked.
@@ -1082,7 +1078,7 @@ def _restore_and_verify(pg, args, report, backup_bytes, backup_taken_at, source_
             import psycopg
             try:
                 with _conn(target_dsn) as conn:
-                    rebind(conn, operator)
+                    rebind(conn, operator, created=created_roles)
                 rebind_ok = True
             except (ValueError, psycopg.Error) as exc:
                 report["transitionRebindError"] = type(exc).__name__
@@ -1142,7 +1138,10 @@ def _restore_and_verify(pg, args, report, backup_bytes, backup_taken_at, source_
                 if target_oid is not None:
                     from node_restore_rebind import drop_rehearsal_roles, leftover_roles
 
-                    report["rehearsalRolesRemoved"] = drop_rehearsal_roles(conn, target_oid, known_roles)
+                    removed, problems = drop_rehearsal_roles(conn, target_oid, created_roles)
+                    report["rehearsalRolesRemoved"] = removed
+                    # Roles that cannot be proven to be this run's own stay, and the run fails.
+                    report["rehearsalCleanupProblems"] = problems
                     report["leftoverRoles"] = leftover_roles(conn)
         else:
             report["keptDatabase"] = target_db
@@ -1312,6 +1311,7 @@ def _passed(report: dict[str, Any]) -> bool:
         and type(report.get("restoreExitCode")) is int
         and report.get("integrityVerified") is True
         and report.get("fencingVerified") is True
+        and not report.get("rehearsalCleanupProblems")
         and all(type(v) in (int, float) and math.isfinite(v) and v >= 0 for v in values)
     )
 
@@ -1468,6 +1468,8 @@ def main() -> int:
         f" vs {report['sourcePrivileges']['tableGrantCount']}/"
         f"{report['sourcePrivileges']['columnGrantCount']} at source)"
     )
+    for problem in report.get("rehearsalCleanupProblems", ()):
+        print(f"cleanup       REFUSED: {problem}")
     for role in report.get("leftoverRoles", ()):
         bypass = ", bypasses RLS" if role["bypassRLS"] else ""
         print(f"leftover role {role['role']}{bypass} (not removed; its database no longer exists)")

@@ -256,16 +256,28 @@ recorded for this target and checks the transition definer profile in the
 same transaction. Repeat the rebind command to verify the resulting state.
 
 An archive taken while the reader lacked SELECT on newer tables is refused, and the refusal
-prints `readerMissing`. Review that list. If every entry is a table or sequence added after the
-installation, continue with the separate choice below. It fills SELECT for the reader only,
-prints `readerFilled` and stores the same list as a comment on the new reader role. Keep the
-output with the restore evidence. A table that existed at installation, a table outside `inv`
-and `public`, or any other difference is still refused. A monthly partition that already existed
-at installation cannot be told from a later one, so check partition names in the list yourself.
+prints `readerMissing`. Such an archive takes two separate steps. The first runs every check,
+rolls all of it back and prints the list that would be filled with its SHA-256:
 
 ```sh
-python tools/install_transition_guards.py rebind --ledger-owner "$OPERATOR" --fill-new-table-select
+python tools/install_transition_guards.py rebind --ledger-owner "$OPERATOR" --list-new-table-select
 ```
+
+Review each name. Every entry must be a table, partition or sequence added after the
+installation, or a `DEFAULT` entry, which stands for the default privilege that older
+installations lack. A monthly partition that already existed at installation cannot be told
+from a later one by the tool, so compare partition names with the installation record. Then
+confirm exactly that list by its hash:
+
+```sh
+python tools/install_transition_guards.py rebind --ledger-owner "$OPERATOR" --fill-new-table-select "$CONFIRMED_SHA256"
+```
+
+The hash covers the list and the source database OID. If the list has changed, the command is
+refused and nothing changes. It fills SELECT for the reader only, prints `readerFilled` and
+stores the list and its hash as a comment on the new reader role. Keep both outputs with the
+restore evidence. A table that existed at installation, a table outside `inv` and `public`, or
+any other difference is refused in both steps.
 
 A failed restore or rebind keeps the target closed. Retain the archive and
 refusal evidence. A DBA can correct an independently verified provisioning
@@ -275,7 +287,11 @@ this tool's record of it and is still unused. A placeholder without that record,
 gained any right, or one whose target still exists stops the preparation. Inspect such roles
 by hand. Keep partial archive restores closed.
 
-The rehearsal removes the per-database roles it created, whether it passed or failed. It lists
+The rehearsal removes the per-database roles it created, whether it passed or failed. It
+records their names and OIDs in the transactions that create them. If one was replaced or
+renamed, is used by another database or shares a membership with another role, it removes none
+of them, reports why and does not pass. `sync-reader` likewise refuses a backup reader with any
+membership besides its own inspection login. The rehearsal lists
 other roles whose database no longer exists and never removes them, because one of them can
 bypass row security. The same list is available at any time:
 

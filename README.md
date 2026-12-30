@@ -24,6 +24,17 @@ $env:SAINTVISION_DEV_CERT_DIR = 'C:\\SaintVision\\secrets\\saintvision-dev'
 powershell -ExecutionPolicy Bypass -File tools/deploy_intranet.ps1
 ```
 
+2026-12-31부터 생성 도구는 인증서에 주체·발급자 키 식별자(SKI, AKI)와 KeyUsage를 넣습니다. `deploy_intranet.ps1`은 인증서와 키가 모두 있고 비어 있지 않으면 새로 만들지 않으므로, 이미 만든 PC의 인증서는 자동으로 바뀌지 않습니다. 둘 중 하나가 없거나 비어 있으면 둘 다 새로 만듭니다. `generate_tls_cert.py`를 직접 실행하면 같은 디렉터리의 기존 두 파일을 확인 없이 교체합니다.
+
+기존 인증서를 쓰는 PC는 다음 순서로 바꿉니다. 검증을 끄거나 완화해서 넘기지 마십시오.
+
+1. `certutil -dump <경로>\saintvision.crt`로 주체 키 식별자, 기관 키 식별자, 키 사용이 모두 있는지 봅니다. 모두 있으면 그대로 씁니다.
+2. 없으면 `generate_tls_cert.py --output-dir <새 디렉터리>`로 만듭니다. 기존 디렉터리는 확인이 끝날 때까지 남겨 둡니다.
+3. 새 `saintvision.crt`를 이전 인증서를 신뢰하던 PC와 도구에 등록합니다. 자체 서명 인증서라 새 파일은 자동으로 신뢰되지 않습니다. 개인키는 복사하지 않습니다.
+4. `SAINTVISION_DEV_CERT_DIR`를 새 디렉터리로 바꾸고 `deploy_intranet.ps1`을 통과시킨 뒤 웹 컨테이너를 다시 만듭니다. 접속을 확인한 다음 이전 인증서의 신뢰를 제거합니다.
+
+외부에서 발급받아 넣은 인증서는 이 도구로 바꾸지 말고 발급한 곳에서 다시 받습니다.
+
 전환·검증·롤백의 전체 절차는 [개발 TLS 인증서 외부 주입 전환 준비](docs/vault/30_Development/History/2026-09-18_TLS_%EC%99%B8%EB%B6%80%EC%A3%BC%EC%9E%85_%EC%A0%84%ED%99%98%EC%A4%80%EB%B9%84_Codex.md)를 따른다.
 
 ## 검증·동기화

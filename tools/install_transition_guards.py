@@ -289,14 +289,20 @@ def main():
     parser.add_argument("--prepare-source-oid", type=int, help="prepare inert archive grantees before pg_restore")
     parser.add_argument("--archive-has-overlap", action="store_true",
                         help="accepted for existing procedures; preparation always covers the overlap roles")
-    parser.add_argument("--fill-new-table-select", action="store_true",
-                        help="rebind an existing archive whose only gap is the backup reader's SELECT on newer tables")
+    parser.add_argument("--list-new-table-select", action="store_true",
+                        help="change nothing; print the backup reader rights an existing archive lacks on newer "
+                             "tables, and the hash that confirms the list")
+    parser.add_argument("--fill-new-table-select", metavar="SHA256",
+                        help="rebind such an archive and fill exactly the list with this confirmed hash")
     args = parser.parse_args()
     if (args.prepare_source_oid is not None and args.action != "rebind"
             or args.archive_has_overlap and args.prepare_source_oid is None):
         parser.error("archive preparation requires rebind --prepare-source-oid")
-    if args.fill_new_table_select and (args.action != "rebind" or args.prepare_source_oid is not None):
-        parser.error("--fill-new-table-select applies to the rebind step only")
+    if sum((args.prepare_source_oid is not None, args.list_new_table_select,
+            args.fill_new_table_select is not None)) > 1:
+        parser.error("prepare, list and fill are separate steps")
+    if (args.list_new_table_select or args.fill_new_table_select is not None) and args.action != "rebind":
+        parser.error("--list-new-table-select and --fill-new-table-select apply to rebind only")
     if args.action != "list-leftover-roles" and not args.ledger_owner:
         parser.error("--ledger-owner is required")
     try:
@@ -312,14 +318,18 @@ def main():
                     print(json.dumps({"leftoverRoles": restore.leftover_roles(conn)}, indent=2))
                 elif args.prepare_source_oid is not None:
                     restore.prepare_archive_roles(conn,args.prepare_source_oid)
-                elif args.fill_new_table_select:
-                    oid, filled = restore.rebind_filling_new_tables(conn,args.ledger_owner)
+                elif args.list_new_table_select:
+                    names, digest = restore.list_new_table_rights(conn,args.ledger_owner)
+                    print(json.dumps({"readerWouldBeFilled": names, "sha256": digest}, indent=2))
+                elif args.fill_new_table_select is not None:
+                    oid, filled = restore.rebind_filling_new_tables(
+                        conn,args.ledger_owner,args.fill_new_table_select)
                     print(json.dumps({"databaseOid": oid, "readerFilled": filled}, indent=2))
                 else:
                     try:
                         restore.rebind(conn,args.ledger_owner)
                     except restore.ReaderAccessMissing as exc:
-                        # Object names only. The operator decides about --fill-new-table-select from them.
+                        # Object names only. The operator continues with --list-new-table-select.
                         print(json.dumps({"readerMissing": exc.missing}, indent=2), file=sys.stderr)
                         raise
     except (OSError, ValueError, psycopg.Error) as exc:

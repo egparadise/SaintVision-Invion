@@ -1,10 +1,11 @@
 """Rebind per-database role names in a closed, restored PostgreSQL database."""
 
+import hashlib
 import json
 from pathlib import Path
 import re
 
-from psycopg import sql
+from psycopg import Rollback, sql
 from psycopg.pq import TransactionStatus
 from psycopg.rows import dict_row
 
@@ -195,13 +196,14 @@ def existing_roles(conn, names):
     ]
 
 
-def prepare_archive_roles(conn, source_oid, *, overlap=None, reuse_abandoned=True):
+def prepare_archive_roles(conn, source_oid, *, overlap=None, reuse_abandoned=True, created=None):
     """Create inert grantees for pg_restore on a separately provisioned cluster.
 
     Every name the installer can produce is prepared; rebind removes the ones an archive did
     not use, so ``overlap`` no longer changes anything. When an earlier target of the same
     source failed and was dropped, its placeholders remain in the cluster. They are replaced
     only if each one carries this tool's own superuser-written record of the dropped target.
+    ``created`` receives the name and OID of every new role before the transaction commits.
     """
     require(type(source_oid) is int and 0 < source_oid <= 4294967295, "invalid source database OID")
     names = role_names(source_oid)
@@ -238,6 +240,8 @@ def prepare_archive_roles(conn, source_oid, *, overlap=None, reuse_abandoned=Tru
         for name in names:
             conn.execute(sql.SQL("CREATE ROLE {} NOLOGIN NOINHERIT").format(sql.Identifier(name)))
             oid = conn.execute("SELECT oid FROM pg_roles WHERE rolname=%s", (name,)).fetchone()[0]
+            if created is not None:
+                created[name] = oid
             record = PLACEHOLDER.format(role=oid, source=source_oid, target=current)
             conn.execute(
                 sql.SQL("COMMENT ON ROLE {} IS {}").format(sql.Identifier(name), sql.Literal(record))
@@ -374,22 +378,39 @@ def fillable(conn, missing, wanted):
     )
 
 
-def rebind(conn, operator):
-    return _rebind(conn, operator, False)[0]
+def confirmation(source_oid, names):
+    """What an operator confirms: this exact list for an archive of this source database."""
+    value = json.dumps({"names": names, "source": source_oid}, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
-def rebind_filling_new_tables(conn, operator):
-    """Rebind an archive taken while the reader lacked SELECT on tables newer than the installation.
+def rebind(conn, operator, *, created=None):
+    """``created`` receives the name and OID of every new role before the transaction commits."""
+    return _rebind(conn, operator, created=created)[0]
+
+
+def list_new_table_rights(conn, operator):
+    """First step for an archive with a gap: every check of the rebind, then roll all of it back.
+
+    Returns the reader rights that would be filled and their confirmation hash.
+    """
+    _, filled, digest = _rebind(conn, operator, preview=True)
+    return filled, digest
+
+
+def rebind_filling_new_tables(conn, operator, confirmed):
+    """Second step: rebind and fill only if the list still has the hash the operator confirmed.
 
     Returns the database OID and the filled names, and records them on the new reader role.
     Any other difference is refused exactly as in ``rebind``.
     """
-    return _rebind(conn, operator, True)
+    require(re.fullmatch("[0-9a-f]{64}", confirmed or ""), "confirmed list hash required")
+    return _rebind(conn, operator, confirmed=confirmed)[:2]
 
 
-def _rebind(conn, operator, fill):
+def _rebind(conn, operator, *, confirmed=None, preview=False, created=None):
     require(conn.info.transaction_status == TransactionStatus.IDLE, "fresh DBA connection required")
-    with conn.transaction():
+    with conn.transaction() as outer:
         conn.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
         conn.execute("SET LOCAL search_path=pg_catalog")
         conn.execute("SET LOCAL lock_timeout='5s'")
@@ -469,6 +490,9 @@ def _rebind(conn, operator, fill):
                 before = [renamed[name] for name in before]
                 placeholders = list(renamed.values())
         filled = []
+        require(
+            confirmed is None or old != current or marker is not None, "database is already rebound"
+        )
         if old != current or marker is not None:
             require(
                 not conn.execute(
@@ -477,6 +501,12 @@ def _rebind(conn, operator, fill):
                 "target database role already exists",
             )
             create_roles(conn, after)
+            if created is not None:
+                created.update(
+                    conn.execute(
+                        "SELECT rolname::text,oid FROM pg_roles WHERE rolname=ANY(%s)", (after,)
+                    ).fetchall()
+                )
             access(conn, after)
             for source, target in zip(before, after):
                 prior, wanted = acl(conn, source), acl(conn, target)
@@ -491,15 +521,21 @@ def _rebind(conn, operator, fill):
                 )
                 for row in prior:
                     revoke(conn, source, row)
+            require(confirmed is None or filled, "the list to fill differs from the confirmed one")
             if filled:
-                # Raised only after every role compared equal otherwise.
-                if not fill:
+                # Reached only after every role compared equal otherwise.
+                if confirmed is None and not preview:
                     raise ReaderAccessMissing(filled)
+                require(
+                    preview or confirmed == confirmation(old, filled),
+                    "the list to fill differs from the confirmed one",
+                )
                 conn.execute(
                     sql.SQL("COMMENT ON ROLE {} IS {}").format(
                         sql.Identifier(after[1]),
                         sql.Literal(
-                            f"sv_restore filled reader rights from source {old}: " + json.dumps(filled)
+                            f"sv_restore filled reader rights from source {old}, confirmed as "
+                            f"{confirmation(old, filled)}: " + json.dumps(filled)
                         ),
                     )
                 )
@@ -530,7 +566,9 @@ def _rebind(conn, operator, fill):
         findings = profile_audit.audit_declared(conn, "transition", operator=operator)
         require(not any(f["problems"] for f in findings), "restored transition profile differs")
         closed_target(conn)
-    return current, filled
+        if preview:
+            raise Rollback(outer)
+    return current, filled, confirmation(old, filled)
 
 
 def scoped_roles(conn):
@@ -578,26 +616,41 @@ def leftover_roles(conn):
     return found
 
 
-def drop_rehearsal_roles(conn, target_oid, known):
-    """Remove the roles one finished rehearsal created. Call after its database is dropped.
+def drop_rehearsal_roles(conn, target_oid, created):
+    """Remove exactly the roles one finished rehearsal recorded, after its database is dropped.
 
-    ``known`` is ``scoped_roles`` from before the rehearsal; a role in it is never touched. The
-    rest qualify only by naming the rehearsal's own database, or by the placeholder record of it.
+    ``created`` maps names to OIDs, recorded in the transactions that created them. All or
+    nothing: a role that was replaced or renamed, that anything still depends on, or that has a
+    membership with any other role stops the cleanup. Returns removed names and problems.
     """
     with conn.transaction():
-        conn.execute("LOCK TABLE pg_catalog.pg_authid IN SHARE ROW EXCLUSIVE MODE")
-        require(
-            not conn.execute("SELECT FROM pg_catalog.pg_database WHERE oid=%s", (target_oid,)).fetchall(),
-            "rehearsal database still exists",
-        )
-        old = {oid for oid, _ in known.values()}
-        removed = []
-        for name, (oid, database) in sorted(scoped_roles(conn).items()):
-            comment = conn.execute(
-                "SELECT pg_catalog.shobj_description(%s,'pg_authid')", (oid,)
-            ).fetchone()[0]
-            placeholder = PLACEHOLDER.format(role=oid, source=database, target=target_oid)
-            if oid not in old and (database == target_oid or comment == placeholder):
-                conn.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(name)))
-                removed.append(name)
-    return removed
+        conn.execute("SET LOCAL search_path=pg_catalog")
+        conn.execute("SET LOCAL lock_timeout='5s'")
+        conn.execute("LOCK TABLE pg_authid, pg_auth_members IN SHARE ROW EXCLUSIVE MODE")
+        if conn.execute("SELECT FROM pg_database WHERE oid=%s", (target_oid,)).fetchall():
+            return [], ["rehearsal database still exists"]
+        oids, problems = list(created.values()), []
+        present = conn.execute(
+            "SELECT rolname::text,oid FROM pg_roles WHERE rolname=ANY(%s) OR oid=ANY(%s) ORDER BY 1",
+            (list(created), oids),
+        ).fetchall()
+        for name, oid in present:
+            if created.get(name) != oid:
+                problems.append(f"{name} was replaced or renamed")
+        for (name,) in conn.execute(
+            "SELECT DISTINCT r.rolname::text FROM pg_shdepend d JOIN pg_roles r ON r.oid=d.refobjid "
+            "WHERE d.refclassid='pg_authid'::regclass AND d.refobjid=ANY(%s) ORDER BY 1",
+            (oids,),
+        ).fetchall():
+            problems.append(f"{name} is still used")
+        for role, member in conn.execute(
+            "SELECT pg_get_userbyid(roleid)::text,pg_get_userbyid(member)::text FROM pg_auth_members "
+            "WHERE (roleid=ANY(%s)) <> (member=ANY(%s)) ORDER BY 1,2",
+            (oids, oids),
+        ).fetchall():
+            problems.append(f"{member} is a member of {role}")
+        if problems:
+            return [], problems
+        for name, _ in present:
+            conn.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(name)))
+    return [name for name, _ in present], []

@@ -227,6 +227,26 @@ def test_default_certificate_fallback_when_env_unset(tmp_path: Path) -> None:
     assert "Certificate files present and non-empty: deploy/certs" in res.stdout.replace("\\", "/")
 
 
+def test_an_existing_certificate_pair_is_never_regenerated(tmp_path: Path) -> None:
+    tools_dir = tmp_path / "tools"
+    tools_dir.mkdir()
+    (tools_dir / "generate_tls_cert.py").write_text(
+        "from pathlib import Path\nPath('generator-ran').touch()\n", encoding="utf-8")
+    certs_dir = tmp_path / "external-certs"
+    certs_dir.mkdir()
+    files = {"saintvision.crt": b"existing-cert", "saintvision.key": b"existing-key"}
+    for name, value in files.items():
+        (certs_dir / name).write_bytes(value)
+    content = DEPLOY_SCRIPT.read_text(encoding="utf-8-sig").replace(
+        "    # Step 2: Run Automated Unit and Protocol Tests",
+        "    throw 'stop after existing TLS preflight'\n\n    # Step 2: Run Automated Unit and Protocol Tests",
+    )
+    res = run_ps1_in_dir(content, tmp_path, env={"SAINTVISION_DEV_CERT_DIR": str(certs_dir)})
+    assert "stop after existing TLS preflight" in res.stdout + res.stderr
+    assert not (tmp_path / "generator-ran").exists()
+    assert {name: (certs_dir / name).read_bytes() for name in files} == files
+
+
 def test_external_certificate_directory_summary_reporting(tmp_path: Path) -> None:
     """The preflight summary table explicitly reports the external certificate path instead of deploy/certs."""
     tools_dir = tmp_path / "tools"

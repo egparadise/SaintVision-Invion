@@ -96,6 +96,19 @@ def forget_later_objects(dsn):
             run(dsn, f"ALTER DEFAULT PRIVILEGES IN SCHEMA {schema} REVOKE SELECT ON {objects} FROM {reader(dsn)}")
 
 
+def catalog(dsn):
+    """Every owner, right, role, membership and description a rebind could touch."""
+    return [run(dsn, query) for query in (
+        "SELECT oid,proowner,proacl::text FROM pg_proc ORDER BY 1",
+        "SELECT oid,relowner,relacl::text FROM pg_class ORDER BY 1",
+        "SELECT attrelid,attnum,attacl::text FROM pg_attribute WHERE attacl IS NOT NULL ORDER BY 1,2",
+        "SELECT oid,nspowner,nspacl::text FROM pg_namespace ORDER BY 1",
+        "SELECT defaclrole,defaclnamespace,defaclobjtype,defaclacl::text FROM pg_default_acl ORDER BY 1,2,3",
+        "SELECT oid,rolname,rolcanlogin,rolbypassrls,shobj_description(oid,'pg_authid') FROM pg_roles ORDER BY 1",
+        "SELECT roleid,member FROM pg_auth_members ORDER BY 1,2",
+        "SELECT setdatabase,setrole,setconfig FROM pg_db_role_setting ORDER BY 1,2")]
+
+
 def finding(dsn):
     return profile_audit.reader_finding(dsn)
 
@@ -210,6 +223,26 @@ def test_sync_refuses_another_operator(source):
         call(source, sync_reader_access, "postgres")
 
 
+@pytest.mark.parametrize("grant,undo", [
+    ("GRANT {read} TO " + OPERATOR, "REVOKE {read} FROM " + OPERATOR),
+    ("GRANT {read} TO {login} WITH INHERIT TRUE", "GRANT {read} TO {login} WITH INHERIT FALSE"),
+    ("GRANT pg_monitor TO {read}", "REVOKE pg_monitor FROM {read}"),
+])
+def test_sync_refuses_a_reader_with_another_membership(archive, grant, undo):
+    dsn = copy_of(archive)
+    forget_later_objects(dsn)
+    names = {"read": reader(dsn), "login": reader(dsn).replace("_read_", "_login_")}
+    run(A, grant.format(**names))
+    try:
+        before = finding(dsn)["missing"]
+        with pytest.raises(Exception, match="READER_MEMBERSHIP"):
+            call(dsn, sync_reader_access, OPERATOR)
+        assert before and finding(dsn)["missing"] == before
+    finally:
+        run(A, undo.format(**names))
+    assert call(dsn, sync_reader_access, OPERATOR) == before
+
+
 def accept_base_functions(monkeypatch, dsn, checkout):
     """Test-only: the later revisions' own definer policy is pinned by their reviewers, not here."""
     policy = json.loads((checkout / "tools/definer-policy.json").read_text(encoding="utf-8"))
@@ -259,7 +292,9 @@ def test_later_migrations_keep_the_installation_restorable(archive, monkeypatch,
         with pytest.raises(tool.ReaderAccessMissing) as refused:
             call(target, tool.rebind, OPERATOR)
         assert created <= set(refused.value.missing)
-        number, filled = call(target, tool.rebind_filling_new_tables, OPERATOR)
+        names, digest = call(target, tool.list_new_table_rights, OPERATOR)
+        number, filled = call(target, tool.rebind_filling_new_tables, OPERATOR, digest)
+        assert names == filled
         assert number == oid(target) and filled == refused.value.missing
         assert {name for name in filled if not name.startswith("DEFAULT ")} == created
         # The source is repaired in place and its next archive needs no option.
@@ -291,13 +326,76 @@ def test_only_the_explicit_choice_fills_and_records_the_new_tables(gap):
     with pytest.raises(tool.ReaderAccessMissing) as refused:
         call(target, tool.rebind, OPERATOR)
     assert scoped(A) == before
-    number, filled = call(target, tool.rebind_filling_new_tables, OPERATOR)
-    assert filled == refused.value.missing
+    # The first step runs every check and leaves no trace.
+    state = catalog(target)
+    names, digest = call(target, tool.list_new_table_rights, OPERATOR)
+    assert names == refused.value.missing and catalog(target) == state
+    assert call(target, tool.list_new_table_rights, OPERATOR) == (names, digest)
+    for wrong in (None, "", "yes", "0" * 64, digest.upper()):
+        with pytest.raises(ValueError):
+            call(target, tool.rebind_filling_new_tables, OPERATOR, wrong)
+        assert catalog(target) == state
+    number, filled = call(target, tool.rebind_filling_new_tables, OPERATOR, digest)
+    assert filled == names
     assert {n for n in filled if not n.startswith("DEFAULT ")} == {
         "TABLE inv.repair_later", "TABLE public.repair_partition"}
     record = run(target, "SELECT shobj_description(oid,'pg_authid') FROM pg_roles WHERE rolname=%s", (reader(target),))
-    assert record == [(f"sv_restore filled reader rights from source {oid(dsn)}: {json.dumps(filled)}",)]
+    assert record == [(f"sv_restore filled reader rights from source {oid(dsn)}, confirmed as {digest}: "
+                       f"{json.dumps(filled)}",)]
     assert call(target, tool.rebind, OPERATOR) == number
+    with pytest.raises(ValueError, match="already rebound"):
+        call(target, tool.rebind_filling_new_tables, OPERATOR, digest)
+
+
+@pytest.mark.parametrize("change", [
+    "CREATE TABLE inv.repair_second(id int)",
+    "DROP TABLE inv.repair_later",
+    "GRANT SELECT ON repair_partition TO {read}",
+    "ALTER TABLE inv.repair_later RENAME TO repair_renamed",
+])
+def test_a_list_that_changed_after_the_confirmation_is_refused(gap, change):
+    dsn, archived = gap
+    target = fresh(A)
+    restore(target, archived)
+    names, digest = call(target, tool.list_new_table_rights, OPERATOR)
+    run(target, change.format(read=reader(dsn)))
+    state = catalog(target)
+    with pytest.raises(ValueError, match="differs from the confirmed"):
+        call(target, tool.rebind_filling_new_tables, OPERATOR, digest)
+    assert catalog(target) == state
+    again, other = call(target, tool.list_new_table_rights, OPERATOR)
+    assert again != names and other != digest
+    assert call(target, tool.rebind_filling_new_tables, OPERATOR, other)[1] == again
+
+
+def test_a_complete_archive_has_nothing_to_confirm(archive):
+    target = fresh(A)
+    restore(target, archive)
+    state = catalog(target)
+    names, digest = call(target, tool.list_new_table_rights, OPERATOR)
+    assert names == [] and catalog(target) == state
+    with pytest.raises(ValueError, match="differs from the confirmed"):
+        call(target, tool.rebind_filling_new_tables, OPERATOR, digest)
+    assert call(target, tool.rebind, OPERATOR) == oid(target)
+
+
+def test_the_two_steps_on_the_command_line(gap):
+    target = fresh(A)
+    restore(target, gap[1])
+    detail = conninfo_to_dict(target)
+    env = dict(os.environ, PGHOST=detail["host"], PGPORT=detail["port"], PGUSER=detail["user"],
+               PGPASSWORD=detail["password"], PGDATABASE=detail["dbname"])
+
+    def step(*options):
+        return subprocess.run([sys.executable, str(Path(tool.__file__).with_name("install_transition_guards.py")),
+                               "rebind", "--ledger-owner", OPERATOR, *options], env=env, capture_output=True, text=True)
+    plain = step()
+    assert plain.returncode == 1 and "TABLE inv.repair_later" in plain.stderr
+    listed = json.loads(step("--list-new-table-select").stdout)
+    assert step("--fill-new-table-select", "0" * 64).returncode == 1
+    done = step("--fill-new-table-select", listed["sha256"])
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == {"databaseOid": oid(target), "readerFilled": listed["readerWouldBeFilled"]}
 
 
 @pytest.mark.parametrize("change", [
@@ -320,9 +418,12 @@ def test_any_other_difference_is_refused_with_the_choice_too(gap, change):
     restore(target, archived)
     run(target, change.format(read=reader(dsn), kill=f"sv_kill_proof_{number}", clock=f"sv_overlap_clock_{number}"))
     before = scoped(A)
-    for function in (tool.rebind, tool.rebind_filling_new_tables):
+    known = sorted({"TABLE inv.repair_later", "TABLE public.repair_partition", *(
+        f"DEFAULT {schema}.{kind}" for schema in ("inv", "public", "sv_transition") for kind in "rS")})
+    for function, *more in ((tool.rebind,), (tool.list_new_table_rights,),
+                            (tool.rebind_filling_new_tables, tool.confirmation(number, known))):
         with pytest.raises((ValueError, psycopg.Error)) as refused:
-            call(target, function, OPERATOR)
+            call(target, function, OPERATOR, *more)
         assert not isinstance(refused.value, tool.ReaderAccessMissing), refused.value.missing
     assert scoped(A) == before
 
@@ -443,6 +544,63 @@ def test_a_rehearsal_removes_its_own_roles_and_only_those(
         assert not run(server, "SELECT 1 FROM pg_database WHERE datname LIKE 'inv_drill%'")
     finally:
         run(server, f"DROP ROLE {orphan}")
+
+
+@pytest.mark.parametrize("change", ["planted", "replaced", "renamed", "member", "used elsewhere"])
+@pytest.mark.parametrize("server", [A, B], ids=["rebound roles", "placeholders"])
+def test_a_rehearsal_refuses_all_cleanup_when_a_role_is_not_provably_its_own(
+    source, independent, monkeypatch, server, change
+):
+    """Another administrator acts between the last step of the rehearsal and its cleanup."""
+    before = call(server, tool.scoped_roles)
+    original, seen = tool.drop_rehearsal_roles, {}
+    if server == B:
+        def broken(*args):
+            raise ValueError("injected")
+        monkeypatch.setattr(tool, "assert_access", broken)
+
+    def interfere(conn, target, created):
+        present = call(server, tool.scoped_roles)
+        role = next(n for n in sorted(created) if n in present and n.startswith("sv_overlap_clock_"))
+        seen.update(role=role, target=target)
+        if change == "planted":
+            seen["planted"] = f"sv_overlap_clock_{target}" if server == B else f"sv_cutover_read_{oid(source)}9"
+            run(server, f"CREATE ROLE {seen['planted']} NOLOGIN NOINHERIT")
+        elif change == "replaced":
+            run(server, f"DROP ROLE {role}")
+            run(server, f"CREATE ROLE {role} NOLOGIN NOINHERIT")
+        elif change == "renamed":
+            run(server, f"ALTER ROLE {role} RENAME TO repair_renamed_role")
+        elif change == "member":
+            run(server, f"GRANT {role} TO {OPERATOR}")
+        else:
+            run(server, f"GRANT CONNECT ON DATABASE postgres TO {role}")
+        seen["roles"] = run(server, "SELECT oid,rolname::text FROM pg_roles ORDER BY 1")
+        result = original(conn, target, created)
+        seen["after"] = run(server, "SELECT oid,rolname::text FROM pg_roles ORDER BY 1")
+        return result
+
+    monkeypatch.setattr(tool, "drop_rehearsal_roles", interfere)
+    try:
+        report = drill.rehearse(arguments(source, server))
+        print(report["rehearsalRolesRemoved"], report["rehearsalCleanupProblems"])
+        listed = {row["role"] for row in report["leftoverRoles"]}
+        if change == "planted":
+            # Its own roles go; the foreign role with a matching name stays and is reported.
+            assert report["rehearsalCleanupProblems"] == [] and report["rehearsalRolesRemoved"]
+            assert seen["planted"] in listed and seen["planted"] in call(server, tool.scoped_roles)
+        else:
+            assert report["rehearsalRolesRemoved"] == [] and seen["after"] == seen["roles"]
+            assert any((seen["role"] if change != "renamed" else "repair_renamed_role") in p
+                       for p in report["rehearsalCleanupProblems"])
+            assert drill._passed(report) is False
+            assert any(n.startswith("sv_cutover_read_") for n in listed - set(before))
+    finally:
+        role = seen.get("role")
+        if change == "used elsewhere" and role:
+            run(server, f"REVOKE CONNECT ON DATABASE postgres FROM {role}")
+        for name in [*(set(call(server, tool.scoped_roles)) - set(before)), "repair_renamed_role"]:
+            run(server, f"DROP ROLE IF EXISTS {name}")
 
 
 def test_a_rehearsal_does_not_replace_placeholders_of_an_earlier_restore(source, abandoned):

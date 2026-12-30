@@ -103,6 +103,11 @@ def sync_reader_access(conn, operator):
         require(conn.execute("SELECT rolbypassrls AND NOT (rolcanlogin OR rolsuper OR rolinherit OR rolcreaterole "
                              "OR rolcreatedb OR rolreplication) FROM pg_roles WHERE rolname=%s",(reader,)).fetchone()
                 ==(True,),"READER_ROLE")
+        # Whoever can act as the reader would receive every right filled below.
+        require(conn.execute("SELECT g.rolname::text,m.rolname::text,a.admin_option,a.inherit_option,a.set_option "
+                             "FROM pg_auth_members a JOIN pg_roles g ON g.oid=a.roleid JOIN pg_roles m ON m.oid=a.member "
+                             "WHERE %s IN (g.rolname,m.rolname)",(reader,)).fetchall()
+                ==[(reader,roles(conn)[0],False,False,True)],"READER_MEMBERSHIP")
         missing=missing_reader_access(conn,reader)
         for kind,schema,name in missing:
             if kind=="DEFAULT":
