@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import re
 import time
 from contextlib import asynccontextmanager
 from decimal import Decimal
@@ -89,6 +90,7 @@ class Boundary:
     def __init__(self, app, origins):
         self.app, self.origins = app, frozenset(origins)
         self.slots = BoundedSemaphore(64)
+        self.part_slots = BoundedSemaphore(2)
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
@@ -160,6 +162,23 @@ class Boundary:
                 and b"access_token" in scope.get("query_string", b"").lower()
             ):
                 raise DomainError("AUTH-0050", "Use the Authorization header", 401)
+            if scope["method"] == "PUT" and re.fullmatch(
+                r"/v1/projects/prj_[0-9A-HJKMNP-TV-Z]{26}/storage/uploads/[a-f0-9-]{36}/parts/[0-9]{1,4}",
+                scope["path"],
+            ):
+                if (headers.get(b"content-type") != b"application/octet-stream"
+                        or b"content-encoding" in headers or b"transfer-encoding" in headers):
+                    raise DomainError("VAL-0003", "Raw file part required", 415)
+                length_header = headers.get(b"content-length", b"")
+                if not re.fullmatch(rb"[1-9][0-9]{0,7}", length_header) or int(length_header)>16777216:
+                    raise DomainError("VAL-0003", "Invalid part length", 413)
+                scope["state"]["file_part_length"] = int(length_header)
+                if not self.part_slots.acquire(blocking=False):
+                    raise DomainError("RES-0007", "Upload capacity reached", 429, True)
+                try:
+                    return await self.app(scope, receive, safe_send)
+                finally:
+                    self.part_slots.release()
             chunks, length = [], 0
 
             async def read_body():
@@ -245,6 +264,7 @@ def create_app(
     model_retry=None,
     unresolved_settings=None,
     object_stores=None,
+    upload_provider=None,
     build_admission_entry=None,
     build_preparations=None,
     storage_sample_collector=None,
@@ -584,6 +604,11 @@ def create_app(
     # Both URL forms use the canonical kernel, never public.runs CRUD state.
     from .result_view import ResultView
 
+    if control is not None:
+        from .user_upload_api import register
+        from .user_uploads import Uploads
+
+        register(api, Uploads(control, upload_provider, object_stores), authenticated, key)
     result_view = ResultView(database, object_stores)
 
     from .storage_view import StorageObservationView
@@ -1479,6 +1504,7 @@ def create_configured_app():
             unresolved_settings=unresolved_settings,
             object_stores=object_stores,
             build_admission_entry=TrustedBuildAdmissionEntry(database),
+            upload_provider=remote_object_store,
             build_preparations=build_preparations,
             storage_sample_collector=storage_sample_collector,
             denial_engine=denial_engine,
