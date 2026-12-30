@@ -42,20 +42,22 @@ DEFAULT_ALLOWLIST = (
 TARGET_REGISTRY_PATH = "docs/vault/30_Development/Evidence/s11-ac11-target-registry-v0.json"
 TARGET_REGISTRY_BLOB = "d53b11f8b0e32e70911f30c6c73c24d7ed4e104c"
 V1_ALLOWLIST_BLOB = "273a1a876880e928a5a9fd3761e1805378fe3ece"
-ALLOWLIST_BLOB = "a0701ce8c8bea806bec310b2119f990b7faf2742"
-ALLOWLIST_CANONICAL_SHA256 = "8a86599441da17b9b2f5a47cdd91f47d515cd9684c96ace4d3fe4b34cb79b508"
+ALLOWLIST_BLOB = "19f6ddc51c1a6b575ac3965e6f6264a3b4f6633f"
+ALLOWLIST_CANONICAL_SHA256 = "874ac8b39291a5996ae77ac73edf027ec164074f0bbf7772140039d5beb60209"
 # Each source policy pins exactly one Desktop Browser workflow. Keep historical
 # policies independently reproducible when a release includes older receipts.
 REVIEWED_POLICY_DIGESTS = {
     ALLOWLIST_BLOB: ALLOWLIST_CANONICAL_SHA256,
+    "a0701ce8c8bea806bec310b2119f990b7faf2742": "8a86599441da17b9b2f5a47cdd91f47d515cd9684c96ace4d3fe4b34cb79b508",
     V1_ALLOWLIST_BLOB: "dcea5226c7a3057c93666a3b54b7eacf702121735244c8c5405b7570888ab888",
     "f55d49e3d95a3e60252297edc79dc9744ab2bbe9": "35e89ed2df22cc237bccfe0a9312d626f21694ff76b4e30290718602826226f5",
     "cad3a525d22739c1c78fc6321d2c494071e0799e": "fa173acda71624f14ab4c098f8c59d6c9d39b4ca9160734d958819b545ed908b",
     "ee8da957469ab278ee9bbb827669b5fba39c33d3": "bd9464045e19919918aeabe214c8bbff5dfc85327a822039e70c191b8327a5f3",
 }
-# 0077 and 0080 each added one reviewed privileged function; every earlier policy lists exactly 15.
+# Each count belongs to one reviewed policy; every policy before 0077 lists exactly 15 functions.
 DEFINER_SIGNATURES = {
-    ALLOWLIST_CANONICAL_SHA256: 17,
+    ALLOWLIST_CANONICAL_SHA256: 21,
+    "8a86599441da17b9b2f5a47cdd91f47d515cd9684c96ace4d3fe4b34cb79b508": 17,
     "bd9464045e19919918aeabe214c8bbff5dfc85327a822039e70c191b8327a5f3": 16,
 }
 HISTORICAL_DEFINER_SIGNATURES = 15
