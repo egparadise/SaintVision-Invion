@@ -1599,6 +1599,7 @@ class BlockedByEnum(StrEnum):
     node_not_in_project = 'node_not_in_project'
     node_unavailable = 'node_unavailable'
     node_draining = 'node_draining'
+    result_storage_unavailable = 'result_storage_unavailable'
     long_runs_unsupported = 'long_runs_unsupported'
     long_runs_closed = 'long_runs_closed'
 

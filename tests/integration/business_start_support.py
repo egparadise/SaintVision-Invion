@@ -93,6 +93,9 @@ def provision(a):
                 user=a.users[name], subject=a.jwt.subject(name), grant=grant)["linked"]
     own(a, "INSERT INTO inv.project_nodes(tenant_id,project_id,node_id) VALUES(%s,%s,%s)",
         (a.e.tenant, a.project, a.e.node))
+    # No operator command sets a project's result storage yet; a new project has none.
+    own(a, "INSERT INTO inv.storage_budgets(tenant_id,project_id,quota_bytes) VALUES(%s,%s,%s)",
+        (a.e.tenant, a.project, 128 * 1024 * 1024))
     a.workspace = call(a, "POST", a.base + "/workspaces", {"name": "work"}, status=201).json()["workspaceId"]
     assert readiness(a)["blockedBy"] == ["workspace_not_ready"]
     call(a, "PUT", f"/v1/workspaces/{a.workspace}/status", {"status": "ready"}, status=200)

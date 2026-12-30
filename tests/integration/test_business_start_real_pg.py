@@ -259,6 +259,8 @@ def test_the_reading_names_what_would_refuse_and_who_may_see_it(linked):
         ("UPDATE inv.nodes SET status='online',heartbeat_at=clock_timestamp()-interval '61 seconds' WHERE node_id=%s",
          (a.e.node,), "node_unavailable"),
         ("UPDATE inv.project_nodes SET enabled=false WHERE node_id=%s", (a.e.node,), "node_not_in_project"),
+        ("UPDATE inv.storage_budgets SET quota_bytes=0 WHERE project_id=%s", (a.project,), "result_storage_unavailable"),
+        ("DELETE FROM inv.storage_budgets WHERE project_id=%s", (a.project,), "result_storage_unavailable"),
     ]
     try:
         for query, params, reason in changes:

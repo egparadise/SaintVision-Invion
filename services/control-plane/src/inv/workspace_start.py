@@ -286,12 +286,15 @@ class WorkspaceStart:
             row = conn.execute(
                 """SELECT clock_timestamp() AS now,c.kill_switch,c.long_run_closed,
                 n.status,m.enabled AS member,l.protocol_max,
+                b.quota_bytes>(SELECT coalesce(sum(o.size_bytes),0) FROM inv.storage_objects o
+                  WHERE o.project_id=%(project)s AND o.state<>'deleted') AS storage,
                 n.recovery_epoch IS NOT DISTINCT FROM %(epoch)s::uuid
                   AND n.heartbeat_at>=clock_timestamp()-interval '60 seconds' AS current
                 FROM (SELECT 1) one
                 LEFT JOIN inv.tenant_controls c ON true
                 LEFT JOIN inv.nodes n ON n.node_id=%(node)s
                 LEFT JOIN inv.project_nodes m ON m.project_id=%(project)s AND m.node_id=%(node)s
+                LEFT JOIN inv.storage_budgets b ON b.project_id=%(project)s
                 LEFT JOIN inv.node_execution_limits l ON l.node_id=%(node)s""",
                 {"epoch": self.db.recovery_epoch, "node": node.node_id, "project": project},
             ).fetchone()
@@ -309,6 +312,8 @@ class WorkspaceStart:
             "node_draining": row["status"] == "draining",
             "node_unavailable": row["status"] != "draining"
             and (row["status"] != "online" or not row["current"]),
+            # Without room for its result, a finished execution still ends as a failure.
+            "result_storage_unavailable": not row["storage"],
             "long_runs_unsupported": profile.renewable and (row["protocol_max"] or 1) < 2,
             "long_runs_closed": profile.renewable and row["long_run_closed"] is not False,
         }
