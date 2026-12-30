@@ -3,6 +3,7 @@
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 import hashlib
 import sys
 from uuid import uuid4
@@ -15,16 +16,19 @@ from inv.object_store import LocalObjectStore, ObjectStoreRegistry
 from inv.snapshots import checkpoint_content, checkpoint_digest, object_key
 from inv.workspace_api import WorkspaceAPI
 from inv.workspace_files import FORMAT, RestoreGenerations, canonical, decode_snapshot
+from inv.workspace_git import WorkspaceGit
 from inv.workspace_recovery import WorkspaceRecovery
+from measurement_support import insert_measurement_psycopg
 import psycopg
 from psycopg.types.json import Jsonb
 import pytest
+from saintvision.ids import new_id as business_id
 from test_approvals import approval, count
 from test_node_delivery import remote
 from test_node_runtime import node_runtime, active
 from test_snapshots import published, storage
 from test_workspace_api import approve
-from test_workspace_start import enqueue, first, prepare, run
+from test_workspace_start import business_first, enqueue, first, prepare, run
 
 pytestmark = [
     pytest.mark.postgres,
@@ -51,6 +55,9 @@ def result_state(a):
             )
             for table in RESULT_TABLES
         }
+        # Edits are recorded as new events of the Run; only that counter may grow.
+        rows["runs"] = sorted(row[0] for row in conn.execute(
+            "SELECT (to_jsonb(r)-'event_sequence')::text FROM inv.runs r WHERE tenant_id=%s", (a.e.tenant,)))
     root = a.storage.provider.root
     files = {
         str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()
@@ -61,9 +68,8 @@ def result_state(a):
     return rows, files, a.http.get(a.url + "/result", headers=a.headers()).json()
 
 
-@pytest.fixture
-def succeeded(first, tmp_path):
-    a = first
+@contextmanager
+def finished(a, tmp_path):
     root = tmp_path / "restores"
     root.mkdir(mode=0o700)
     a.service = WorkspaceAPI(a.e.db, a.working, a.runtime)
@@ -90,6 +96,18 @@ def succeeded(first, tmp_path):
                 "INSERT INTO inv.project_grants(tenant_id,project_id,subject_id,can_request,can_approve) "
                 "VALUES(%s,%s,%s,true,false)", (a.e.tenant, a.e.project, a.jwt.subject("carol")),
             )
+        yield a
+
+
+@pytest.fixture
+def succeeded(first, tmp_path):
+    with finished(first, tmp_path) as a:
+        yield a
+
+
+@pytest.fixture
+def released_from(business_first, tmp_path):
+    with finished(business_first, tmp_path) as a:
         yield a
 
 
@@ -151,7 +169,7 @@ class Remote:
     alias, repository, branch, fingerprint = "sample", "owner/repo", "review", "f" * 64
 
     def __init__(self, project):
-        self.project, self.published = project, []
+        self.project, self.published, self.commits = project, [], iter(["c" * 40, "d" * 40])
 
     def snapshot(self, commit, workspace):
         return canonical(
@@ -159,10 +177,43 @@ class Remote:
 
     def publish(self, _operation, _head, changes):
         self.published.append(changes)
-        return "c" * 40
+        return next(self.commits)
 
-    def reconcile(self, *_args):
-        return "c" * 40
+    def reconcile(self, _operation, _head, _raw, _workspace, candidate):
+        return candidate
+
+
+def git_people(a):
+    """The proposer and two different people who may approve a Git change."""
+    a.service.git_repositories = {"sample": Remote(a.e.project)}
+    with psycopg.connect(a.e.owner) as conn:
+        for actor in ("requester", "alice", "bob"):
+            conn.execute(
+                "INSERT INTO inv.operator_grants(tenant_id,subject_id,person_id,can_git,can_approve) "
+                "VALUES(%s,%s,%s,%s,%s)",
+                (a.e.tenant, a.jwt.subject(actor), uuid4(), actor == "requester", actor != "requester"),
+            )
+    return a.service.git_repositories["sample"]
+
+
+def publish(a, checkout_id, saved):
+    """Propose the saved revision, approve it as two other people and push it."""
+    proposal = a.http.post(
+        a.url + "/checkouts/" + checkout_id + "/git", headers=a.headers(key=str(uuid4())),
+        json={"alias": "sample", "mode": "push", "commit": "a" * 40,
+              "expectedRevision": saved["revision"], "expectedSha256": saved["sha256"]},
+    )
+    assert proposal.status_code == 201, proposal.text
+    intent = proposal.json()
+    url = f"/v1/projects/{a.e.project}/git/{intent['operationId']}"
+    refused(a.http.post(url + "/apply", headers=a.headers(), json={}), "AUTH-0071", 403)
+    for actor in ("alice", "bob"):
+        vote = a.http.post(url + "/votes", headers=a.headers(actor),
+                           json={"contentDigest": intent["contentDigest"], "decision": "approve"})
+        assert vote.status_code == 200, vote.text
+    applied = a.http.post(url + "/apply", headers=a.headers(), json={})
+    assert applied.status_code == 200 and applied.json()["phase"] == "completed", applied.text
+    return url, applied.json()
 
 
 def test_editing_and_publishing_leave_the_succeeded_result_untouched(succeeded):
@@ -178,36 +229,14 @@ def test_editing_and_publishing_leave_the_succeeded_result_untouched(succeeded):
     assert changed.status_code == 200, changed.text
     assert result_state(a) == before
 
-    remote_git = Remote(a.e.project)
-    a.service.git_repositories = {"sample": remote_git}
-    with psycopg.connect(a.e.owner) as conn:
-        for actor in ("requester", "alice", "bob"):
-            conn.execute(
-                "INSERT INTO inv.operator_grants(tenant_id,subject_id,person_id,can_git,can_approve) "
-                "VALUES(%s,%s,%s,%s,%s)",
-                (a.e.tenant, a.jwt.subject(actor), uuid4(), actor == "requester", actor != "requester"),
-            )
-    proposal = a.http.post(
-        a.url + "/checkouts/" + checkout_id + "/git", headers=a.headers(key="git"),
-        json={"alias": "sample", "mode": "push", "commit": "a" * 40,
-              "expectedRevision": 1, "expectedSha256": changed.json()["sha256"]},
-    )
-    assert proposal.status_code == 201, proposal.text
-    intent = proposal.json()
-    url = f"/v1/projects/{a.e.project}/git/{intent['operationId']}"
-    refused(a.http.post(url + "/apply", headers=a.headers(), json={}), "AUTH-0071", 403)
-    for actor in ("alice", "bob"):
-        vote = a.http.post(url + "/votes", headers=a.headers(actor),
-                           json={"contentDigest": intent["contentDigest"], "decision": "approve"})
-        assert vote.status_code == 200, vote.text
-    applied = a.http.post(url + "/apply", headers=a.headers(), json={})
-    assert applied.status_code == 200 and applied.json()["phase"] == "completed", applied.text
+    remote_git = git_people(a)
+    url, applied = publish(a, checkout_id, changed.json())
     sent, = remote_git.published
     assert base64.b64decode(next(f["contents"] for f in sent["additions"] if f["path"] == "src/app.py")
                             ) == b"print('edited after success')\n"
     # A later edit changes neither the result nor the snapshot that was approved and published.
     assert edit(a, checkout_id, view(a, checkout_id), b"print('later')\n").status_code == 200
-    assert a.http.get(url, headers=a.headers()).json() == applied.json()
+    assert a.http.get(url, headers=a.headers()).json() == applied
     assert result_state(a) == before
     # Resuming stays impossible: only a recovering Run may prepare another attempt.
     resume = a.http.post(a.url + "/resume/prepare", headers=a.headers(key="resume"), json={
@@ -215,6 +244,71 @@ def test_editing_and_publishing_leave_the_succeeded_result_untouched(succeeded):
         "workload": a.workload, "expectedVersion": a.run["version"]})
     assert resume.status_code == 409, resume.text
     assert count(a, "workspace_resumptions") == 0 and result_state(a) == before
+
+
+def release_state(a):
+    """The release, the edges it names, the recorded commit and the push that proves it."""
+    with psycopg.connect(a.e.owner) as conn:
+        conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (str(a.e.tenant),))
+        rows = {
+            table: sorted(row[0] for row in conn.execute(
+                f"SELECT to_jsonb(t)::text FROM {table} t WHERE tenant_id=%s", (a.e.tenant,)))
+            for table in ("public.models", "public.model_versions", "public.model_lineage",
+                          "public.code_commits", "inv.model_version_measurements")
+        }
+        rows["push"] = conn.execute(
+            "SELECT to_jsonb(g)::text FROM inv.git_operations g WHERE operation_id=%s", (a.operation,)
+        ).fetchone()[0]
+        confirmed = conn.execute(
+            "SELECT public.model_execution_confirmed(%s)", (a.model_version_id,)).fetchone()[0]
+    assert all(rows.values()) and confirmed is True
+    with WorkspaceGit(a.service).model_source(
+        a.e.tenant, a.jwt.subject("requester"), a.e.project, a.operation
+    ) as source:
+        return rows, source
+
+
+def test_a_model_release_keeps_its_rows_and_commit_when_its_run_is_edited_again(released_from):
+    a = released_from
+    git_people(a)
+    checkout_id = opened(a)
+    saved = edit(a, checkout_id, view(a, checkout_id), b"print('released')\n")
+    assert saved.status_code == 200, saved.text
+    _, pushed = publish(a, checkout_id, saved.json())
+    a.operation = pushed["operationId"]
+    assert pushed["result"]["commit"] == "c" * 40
+
+    # A release of this Run that names the commit its editor published.
+    model, a.model_version_id, commit_id = (
+        business_id(kind) for kind in ("model", "model_version", "commit"))
+    now, sha = datetime.now(timezone.utc), hashlib.sha256(b"weights").hexdigest()
+    with psycopg.connect(a.e.owner) as conn:
+        conn.execute("INSERT INTO public.models(model_id,tenant_id,project_id,name) VALUES(%s,%s,%s,'edited')",
+                     (model, a.e.tenant, a.e.project))
+        measured = insert_measurement_psycopg(
+            conn, tenant_id=a.e.tenant, model_version_id=a.model_version_id, sha256=sha, byte_size=7,
+            project_id=a.e.project, observed_at=now - timedelta(minutes=1))
+        conn.execute(
+            "INSERT INTO public.model_versions(model_version_id,tenant_id,model_id,version,stage,content_sha256,"
+            "byte_size,uri,verified_at,verified_measurement_id,retention_pinned_until,produced_by_run_id) "
+            "VALUES(%s,%s,%s,'1.0.0','released',%s,7,'inv://models/edited@1.0.0',%s,%s,%s,%s)",
+            (a.model_version_id, a.e.tenant, model, sha, now, measured, now + timedelta(days=30),
+             a.run["runId"]))
+        conn.execute("INSERT INTO public.code_commits(commit_id,tenant_id,repository,commit_sha,dirty) "
+                     "VALUES(%s,%s,%s,%s,false)",
+                     (commit_id, a.e.tenant, "owner/repo", pushed["result"]["commit"]))
+        conn.execute("INSERT INTO public.model_lineage(tenant_id,model_version_id,kind,subject_id,relation) "
+                     "VALUES(%s,%s,'code_commit',%s,'derived_from')",
+                     (a.e.tenant, a.model_version_id, commit_id))
+    before = release_state(a), result_state(a)
+    assert before[0][1] == ("owner/repo", "review", "c" * 40)
+
+    changed = edit(a, checkout_id, view(a, checkout_id), b"print('after the release')\n")
+    assert changed.status_code == 200, changed.text
+    assert (release_state(a), result_state(a)) == before
+    _, later = publish(a, checkout_id, changed.json())
+    assert later["result"]["commit"] == "d" * 40 and later["operationId"] != a.operation
+    assert (release_state(a), result_state(a)) == before
 
 
 def test_two_people_share_one_checkout_and_a_stale_save_is_refused(succeeded):
