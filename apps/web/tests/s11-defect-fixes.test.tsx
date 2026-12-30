@@ -237,7 +237,7 @@ describe('S11-FE Defect Fixes Verification (DEF-S11-01 ~ DEF-S11-19)', () => {
       root.render(
         <GitCommitModal
           files={[{ path: 'src/main.ts', content: 'console.log("ok");', isDirty: true }]}
-          parentCommit={null}
+          snapshotSha256={"a".repeat(64)}
           onCommit={vi.fn()}
           onCancel={handleCommitCancel}
         />

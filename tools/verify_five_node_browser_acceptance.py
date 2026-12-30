@@ -190,7 +190,13 @@ def _sanitize_single_url(url: str) -> str:
         return _URL_USERINFO_RE.sub(r"\1[REDACTED_USERINFO]@", url)
 
 
+_PROVIDER_TOKEN_RE = re.compile(
+    r"(?i)(?:(?:gh[pousr]_|github_pat_)[A-Za-z0-9._~+/=-]{16,}|authorization\s*:\s*token\s+[A-Za-z0-9._~+/=-]+)"
+)
+
+
 def _sanitize_url_string(value: str) -> str:
+    value = _PROVIDER_TOKEN_RE.sub("[REDACTED_TOKEN]", value)
     """Strip userinfo and sensitive query parameters from any URLs embedded in a string."""
     return _URL_RE.sub(lambda m: _sanitize_single_url(m.group(0)), value)
 

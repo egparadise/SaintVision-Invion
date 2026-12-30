@@ -9497,7 +9497,7 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
       root.render(
         <GitCommitModal
           files={sampleFiles}
-          parentCommit={{ commitId: '0123456789abcdef0123456789abcdef01234567', parentCommitId: null, author: 'Gemini', message: 'init', timestamp: '2026-10-06T00:00:00Z', stagedFiles: ['src/main.ts'], treeHash: 'tree_123' }}
+          snapshotSha256={"a".repeat(64)}
           onCommit={vi.fn()}
           onCancel={vi.fn()}
         />
@@ -9509,11 +9509,11 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
     expect(gitDialog.style.borderColor || gitDialog.style.border).toContain('var(--color-border-subtle)');
     expect(gitDialog.style.boxShadow).toBe('var(--shadow-lg)');
 
-    const authorInput = container.querySelector('[data-testid="commit-author-input"]') as HTMLInputElement;
+    const authorInput = container.querySelector('[data-testid="commit-snapshot-input"]') as HTMLInputElement;
     expect(authorInput.style.backgroundColor).toBe('var(--color-bg-canvas)');
     expect(authorInput.style.borderColor || authorInput.style.border).toContain('var(--color-border-subtle)');
 
-    const messageInput = container.querySelector('[data-testid="commit-message-input"]') as HTMLTextAreaElement;
+    const messageInput = container.querySelector('[data-testid="commit-base-input"]') as HTMLTextAreaElement;
     expect(messageInput.style.backgroundColor).toBe('var(--color-bg-canvas)');
     expect(messageInput.style.borderColor || messageInput.style.border).toContain('var(--color-border-subtle)');
 

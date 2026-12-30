@@ -48,3 +48,17 @@ def test_provider_values_are_fully_filtered(prefix):
 def test_prose_and_identifiers_are_not_secrets(text):
     assert not recognised_secrets(text)
     assert redact_text(text) == (text,False)
+
+
+@pytest.mark.parametrize("prefix", ["Bearer%20gh"+c+"_" for c in "pousr"]+["Bearer%20github_"+"pat_", "Authorization: token "])
+def test_adjacent_provider_tokens_in_terminal_and_browser(prefix):
+    import base64
+    from inv.terminal import TerminalText
+    from tools.verify_five_node_browser_acceptance import sanitize_evidence_data
+    value = prefix + "z"*700 + "._~+/-b=="
+    line = (value+"\n").encode()
+    for result in (sanitize_evidence_data(value), TerminalText().accept(
+            dict(dataBase64=base64.b64encode(line), cursor=len(line)))):
+        assert "zzzz" not in result and "b==" not in result
+    safe = "src/project/main.py " + "a"*64
+    assert sanitize_evidence_data(safe) == safe
