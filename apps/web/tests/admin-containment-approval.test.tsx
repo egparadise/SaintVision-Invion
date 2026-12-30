@@ -320,6 +320,27 @@ describe('운영 조작 2인 승인', () => {
     expect(text('quarantine-receipt')).toContain(REQUEST);
   });
 
+  it('격리할 기기의 연결이 이미 꺼졌는지 서버에서 읽어 채우고, 나머지 값의 출처를 알려 준다', async () => {
+    await mount();
+    await fill('containment-operation', 'quarantine');
+    await fill('containment-node', NODE);
+    expect(text('quarantine-channel')).toContain('꺼진 기록이 없습니다');
+    expect(at<HTMLSelectElement>('quarantine-mode')!.value).toBe('quarantine-before-revoke');
+    expect(text('quarantine-sources')).toContain('inv.node_channels');
+    expect(text('containment-node-report')).toContain('확인할 수 없음');
+
+    routes[`GET /v1/nodes/${NODE}/control`] = { status: 200, body: nodeView({ channelDisabled: true }) };
+    await fill('containment-node', '');
+    await fill('containment-node', NODE);
+    expect(text('quarantine-channel')).toContain('이미 꺼져 있습니다');
+    expect(at<HTMLSelectElement>('quarantine-mode')!.value).toBe('already-revoked');
+
+    routes[`GET /v1/nodes/${NODE}/control`] = problem(503, 'SYS-0001', 'unavailable');
+    await fill('containment-node', '');
+    await fill('containment-node', NODE);
+    expect(text('quarantine-channel')).toContain('아직 읽지 못했습니다');
+  });
+
   it('계약 검사는 두 서버 판의 응답만 받고 모순된 응답은 거부한다', () => {
     expect(isContainmentApproval(approval())).toBe(true);
     expect(isContainmentApproval({ ...approval(), requesterId: 'x' })).toBe(false);

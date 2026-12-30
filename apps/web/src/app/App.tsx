@@ -1,6 +1,7 @@
 import { _resetKernelMutationCache } from '@/shared/api/kernelMutations';
 import { DesktopShell } from '@/features/desktop/DesktopShell';
 import { ResourceExplorer } from '@/features/desktop/ResourceExplorer';
+import { InvFileExplorer } from '@/features/desktop/InvFileExplorer';
 import { approveReviewed, type ReviewedAction } from '@/shared/api/approvalReview';
 import React, { useState, useEffect, useRef } from 'react';
 import { Header } from '@/shared/ui/Header';
@@ -33,7 +34,7 @@ import type { NodePageResponse } from '@/contracts/node-page-response';
 import type { WorkspaceSummaryResponse } from '@/contracts/project-workspaces-response';
 import { fetchProjects, fetchProjectWorkspaces, createProjectWorkspace } from '@/shared/api/projectObservation';
 import { fetchObservedRuns, fetchObservedApprovals } from '@/shared/api/runApprovalObservation';
-import { observedNode } from '@/shared/api/nodeObservation';
+import { countConnectedNodes, observedNode } from '@/shared/api/nodeObservation';
 import { assertDashboardIdentities, joinDashboardResources } from '@/shared/api/dashboardResources';
 import type { DashboardNodeResourceObservation } from '@/contracts/dashboard-resources';
 import { deriveEffectiveClusterTrust, fetchProjectNodeCertificates, isCurrentNodeCertificateObservation, nextNodeCertificateTransition } from '@/shared/api/nodeCertificateObservation';
@@ -431,7 +432,8 @@ export const App: React.FC = () => {
 
       if (controller.signal.aborted) throw new Error('Node poll aborted');
       if (getAuthToken() === nodeCredential && sessionRef.current === currentSession && scopeRef.current === currentScope && request > nodeAppliedRef.current) {
-        const identities = allItems.map(observedNode);
+        const observedAt = (firstPage as { observedAt?: unknown }).observedAt;
+        const identities = allItems.map((item) => observedNode(item, observedAt));
         assertDashboardIdentities(identities);
         nodeAppliedRef.current = request;
         dashboardResources.current = new Map(identities.flatMap(node => {
@@ -775,6 +777,8 @@ export const App: React.FC = () => {
   const selectedNode = nodes.find((n) => n.id === selectedNodeId);
   const selectedRun = runs.find((r) => r.id === selectedRunId);
 
+  const connection = countConnectedNodes(nodes, { failed: nodesState === 'error', at: lastNodesFetchedAt });
+
   const globalErrorBanner = actionError ? (
     <div
       role="alert"
@@ -844,8 +848,9 @@ export const App: React.FC = () => {
         } : undefined}
         currentTheme={theme}
         onToggleTheme={toggleTheme}
-        onlineNodesCount={lastNodesFetchedAt ? nodes.filter((n) => n.status === 'online' || n.status === 'active').length : null}
-        totalNodesCount={lastNodesFetchedAt ? nodes.length : null}
+        onlineNodesCount={connection?.connected ?? null}
+        totalNodesCount={connection?.total ?? null}
+        nodesUnavailable={!connection && (nodesState === 'error' || lastNodesFetchedAt !== null)}
         activeTab={activeTab}
         onSelectTab={(tab) => {
           setActiveTab(tab);
@@ -1130,6 +1135,10 @@ export const App: React.FC = () => {
           </div>
         )}
 
+        {activeTab === 'files' && (projectId
+          ? <InvFileExplorer key={projectId} projectId={projectId} runId={runs[0]?.id} clusterNodes={nodes} />
+          : <p role="status">프로젝트를 선택하면 파일을 볼 수 있습니다.</p>)}
+
         {/* Tab 2.5: Development Workspace Editor (S06-FE) */}
         {activeTab === 'editor' && (
           <MonacoWorkspaceEditor
@@ -1150,7 +1159,7 @@ export const App: React.FC = () => {
 
         {/* Tab 2.9: Admin Security & Audit Console (S08-FE) */}
         {activeTab === 'admin' && (
-          <AdminSecurityConsole nodes={nodes} onRefreshNodes={handleManualRetryNodes} currentUser={currentUser} />
+          <AdminSecurityConsole nodes={nodes} nodesCurrent={connection !== null} onRefreshNodes={handleManualRetryNodes} currentUser={currentUser} />
         )}
 
         {/* Tab 2.10: Natural Language Requester & Bounded Agent (S09-FE) */}

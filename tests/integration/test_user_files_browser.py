@@ -100,7 +100,7 @@ def configured_server(a, tmp_path, origin):
 
 @contextmanager
 def explorer(a, tmp_path, *, max_bytes, max_active=1):
-    """Yield ``open_files(actor)``: a full login, then the file window of the desktop."""
+    """Yield ``open_files(actor)``: a full login, then the file screen of the portal or the desktop."""
     from playwright.sync_api import expect
     rows(a, 'INSERT INTO inv.storage_budgets VALUES(%s,%s,%s)', a.e.tenant, a.e.project, max_bytes)
     rows(a, 'INSERT INTO inv.user_upload_limits VALUES(%s,%s,%s)', a.e.tenant, max_active, max_bytes)
@@ -115,7 +115,7 @@ def explorer(a, tmp_path, *, max_bytes, max_active=1):
          browser_page(base, port, entry='/studio', config=config) as first:
         browser, errors = first.context.browser, []
 
-        def open_files(actor):
+        def open_files(actor, desktop=False):
             who['actor'] = actor
             maintain(a, tmp_path)
             page = browser.new_context(viewport={'width': 1600, 'height': 1200}).new_page()
@@ -125,8 +125,11 @@ def explorer(a, tmp_path, *, max_bytes, max_active=1):
             with page.expect_response(lambda r: r.url.endswith('/v1/session')) as session:
                 page.get_by_role('button', name='조직 계정으로 로그인').click()
             assert session.value.json()['subjectId'] == a.jwt.subject(actor)
-            page.get_by_role('button', name='Web Desktop').click()
-            page.get_by_role('button', name='실행 또는 활성화: inv:// 파일', exact=True).click()
+            if desktop:
+                page.get_by_role('button', name='Web Desktop').click()
+                page.get_by_role('button', name='실행 또는 활성화: inv:// 파일', exact=True).click()
+            else:
+                page.get_by_test_id('header-tab-files').click()
             expect(page.get_by_test_id('inv-user-files-panel')).to_be_visible()
             return page
 
@@ -143,6 +146,24 @@ def watch(page):
 
 def sent_parts(seen):
     return [int(call.rsplit('/', 1)[1]) for call in seen if call.startswith('PUT ')]
+
+
+def answer_save_dialog(page):
+    """The native dialog cannot be driven; the file it returns is a real one in the browser's own disk."""
+    page.evaluate("""() => { window.showSaveFilePicker = async ({ suggestedName }) =>
+      (await navigator.storage.getDirectory()).getFileHandle(suggestedName, { create: true }) }""")
+
+
+def saved_files(page):
+    return page.evaluate("""async () => {
+      const found = {};
+      for await (const [name, handle] of (await navigator.storage.getDirectory()).entries()) {
+        const bytes = await (await handle.getFile()).arrayBuffer();
+        const digest = await crypto.subtle.digest('SHA-256', bytes);
+        found[name] = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+      }
+      return found;
+    }""")
 
 
 def stop_after_first_part(page, path):
@@ -173,7 +194,7 @@ def test_file_is_uploaded_resumed_after_a_new_login_listed_and_downloaded(studio
         assert 1 <= before < 8 and [u[0] for u in uploads(a)] == ['uploading']
 
         # A new login keeps nothing from the first one; the only slot is taken by this upload.
-        page = open_files('requester')
+        page = open_files('requester', desktop=True)
         kept = page.evaluate('JSON.stringify([{...localStorage}, {...sessionStorage}])')
         upload_id = str(rows(a, 'SELECT upload_id FROM inv.user_uploads WHERE tenant_id=%s', a.e.tenant)[0][0])
         assert upload_id not in kept and path.name not in kept, kept
@@ -190,9 +211,27 @@ def test_file_is_uploaded_resumed_after_a_new_login_listed_and_downloaded(studio
         expect(listed).to_contain_text(path.name)
         expect(listed).to_contain_text(digest)
         expect(listed.get_by_test_id('storage-origin-server')).to_be_visible()
+        # Without the save dialog the browser keeps the file in memory, and the screen says so.
+        page.evaluate('delete Window.prototype.showSaveFilePicker; delete window.showSaveFilePicker')
+        page.get_by_test_id('user-files-refresh').click()
+        expect(listed).to_contain_text('메모리를 약 112 MiB')
         with page.expect_download(timeout=120_000) as download:
             listed.get_by_role('button', name='내려받기').click()
         assert sha256(download.value.path().read_bytes()).hexdigest() == digest
+        # With it the bytes go straight to the chosen file.
+        answer_save_dialog(page)
+        page.get_by_test_id('user-files-refresh').click()
+        expect(listed).not_to_contain_text('메모리를')
+        listed.get_by_role('button', name='내려받기').click()
+        expect(listed).to_contain_text('등록된 값과 같습니다', timeout=120_000)
+        assert saved_files(page) == {path.name: digest}
+        # Stopped halfway: the chosen name does not stay behind.
+        page.evaluate("""async () => (await navigator.storage.getDirectory()).removeEntry(
+          (await (await navigator.storage.getDirectory()).keys().next()).value)""")
+        listed.get_by_role('button', name='내려받기').click()
+        listed.get_by_role('button', name='중단').click()
+        expect(listed).to_contain_text('내려받기를 중단했습니다')
+        assert saved_files(page) == {}
         uri = re.search(r'inv://files/\S{36}/\S{36}', listed.inner_text())[0]
         page.get_by_label('파일 URI', exact=True).fill(uri)
         page.get_by_role('button', name='조회', exact=True).click()

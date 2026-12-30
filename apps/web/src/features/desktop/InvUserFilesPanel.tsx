@@ -2,10 +2,13 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Button } from '@/shared/ui/Button';
 import {
   cancelUpload,
+  canSaveDirectly,
+  chooseSaveTarget,
   downloadUserFile,
   fetchUserFiles,
   formatFileSize,
   runUpload,
+  saveUserFile,
   UploadContentChangedError,
   UploadRefusedError,
   userFileProblem,
@@ -61,6 +64,9 @@ function saveBlob(blob: Blob, name: string) {
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
+/** From this size the memory a download needs is worth telling about. */
+const LARGE_IN_MEMORY = 100 * 1024 * 1024;
+
 export const UserFileRow: React.FC<{ projectId: string; file: UserFile }> = ({ projectId, file }) => {
   const [received, setReceived] = useState<number | null>(null);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
@@ -73,8 +79,10 @@ export const UserFileRow: React.FC<{ projectId: string; file: UserFile }> = ({ p
     setMessage(null);
     setReceived(0);
     try {
-      const blob = await downloadUserFile(projectId, file, setReceived, controller.signal);
-      saveBlob(blob, file.name);
+      const target = await chooseSaveTarget(file.name);
+      if (target === 'cancelled') return;
+      if (target) await saveUserFile(projectId, file, target, setReceived, controller.signal);
+      else saveBlob(await downloadUserFile(projectId, file, setReceived, controller.signal), file.name);
       setMessage({ ok: true, text: '내려받은 내용의 크기와 SHA-256이 등록된 값과 같습니다.' });
     } catch (error) {
       setMessage({
@@ -106,6 +114,11 @@ export const UserFileRow: React.FC<{ projectId: string; file: UserFile }> = ({ p
       <span style={{ color: 'var(--color-text-muted)', fontSize: '0.75rem' }}>
         <code>{file.uri}</code> · SHA-256 <code>{file.sha256}</code>
       </span>
+      {!canSaveDirectly() && file.sizeBytes >= LARGE_IN_MEMORY && (
+        <span data-testid={`user-file-memory-${file.objectId}`} style={{ color: 'var(--color-text-secondary)', fontSize: '0.75rem' }}>
+          이 브라우저는 받는 내용을 파일에 바로 쓰지 못해, 다 받을 때까지 메모리를 약 {formatFileSize(file.sizeBytes)} 씁니다. 메모리가 부족하면 최신 Chrome이나 Edge에서 https 주소로 여세요.
+        </span>
+      )}
       {message && (
         <p role={message.ok ? 'status' : 'alert'} data-testid={`user-file-result-${file.objectId}`}
           style={message.ok ? { margin: 0, color: 'var(--color-status-online)' } : errorText}>
@@ -254,7 +267,7 @@ export const InvUserFilesPanel: React.FC<InvUserFilesPanelProps> = ({ projectId 
       <div>
         <h3 style={heading}>파일 올리기</h3>
         <p style={{ margin: '2px 0 0 0', fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>
-          고른 파일의 내용을 서버에 저장합니다. 한 번에 한 파일씩 올립니다.
+          고른 파일의 내용을 서버에 저장합니다. 한 번에 한 파일씩 올립니다. 올리는 동안 이 화면을 열어 두세요. 화면을 떠나면 멈추고, 같은 파일을 다시 고르면 이어집니다.
         </p>
       </div>
       <label style={row}>

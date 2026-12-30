@@ -4,12 +4,13 @@ const metrics = ['cpuCores', 'cpuUsagePercent', 'memoryTotalBytes', 'memoryUsedB
   'gpuCount', 'storageTotalBytes', 'storageUsedBytes'] as const;
 
 /** Missing values stay unavailable; NaN is internal and never a displayed measurement. */
-export function observedNode(value: object): NodeItem {
+export function observedNode(value: object, observedAt?: unknown): NodeItem {
   // Both untrusted legacy row objects and the strict generated NodeResponse
   // enter this projection. Fields absent from the wire remain unavailable.
   const raw = value as Record<string, unknown>;
   const number = (key: string) => typeof raw[key] === 'number' && Number.isFinite(raw[key]) && raw[key] >= 0 ? raw[key] as number : Number.NaN;
   const heartbeat = raw.lastHeartbeatAt ?? raw.heartbeatAt;
+  const heartbeatAge = (Date.parse(String(observedAt)) - Date.parse(String(heartbeat))) / 1000;
   const os = raw.osType ?? raw.os;
   const knownStatuses = ['online', 'degraded', 'offline', 'draining', 'enrolling', 'retired', 'active'];
   const rawStatus = typeof raw.status === 'string' ? raw.status : '';
@@ -41,6 +42,8 @@ export function observedNode(value: object): NodeItem {
     gpuCount: number('gpuCount'), gpuName: typeof raw.gpuName === 'string' ? raw.gpuName : undefined,
     gpuVramTotalBytes: number('gpuCount') === 0 ? 0 : number('gpuVramTotalBytes'), gpuVramUsedBytes: number('gpuCount') === 0 ? 0 : number('gpuVramUsedBytes'),
     heartbeatAt: typeof heartbeat === 'string' ? heartbeat : '',
+    heartbeatAuthenticated: raw.heartbeatAuthenticated === true,
+    heartbeatAgeSeconds: heartbeatAge >= 0 ? heartbeatAge : undefined,
     schedulable: valid && raw.status === 'online' && raw.schedulable === true &&
       raw.observationOnly === false && raw.killSwitchEngaged === false && raw.isDraining === false &&
       Number.isFinite(number('allocatableCores')) && Number.isFinite(number('allocatableMemoryBytes')), observationOnly: !valid || raw.observationOnly !== false,
@@ -56,4 +59,30 @@ export function observedNode(value: object): NodeItem {
           ? ((raw.certificateNotAfter ?? raw.certificate_not_after) as string)
           : undefined,
   };
+}
+
+/** The kernel gives work only to a Node whose authenticated heartbeat is at most this old. */
+export const HEARTBEAT_FRESH_SECONDS = 15;
+/** The list is read every 5 seconds; after this it no longer describes the present. */
+const NODE_LIST_MAX_AGE_MS = 30_000;
+
+export const hasFreshHeartbeat = (node: NodeItem): boolean =>
+  node.heartbeatAuthenticated === true && node.heartbeatAgeSeconds !== undefined &&
+  node.heartbeatAgeSeconds <= HEARTBEAT_FRESH_SECONDS;
+
+/** Null means it cannot be told: the last read failed, is old, or came without the server's clock. */
+export function countConnectedNodes(
+  nodes: NodeItem[], read: { failed: boolean; at: Date | null }, now = Date.now(),
+): { connected: number; total: number } | null {
+  if (read.failed || !read.at || now - read.at.getTime() > NODE_LIST_MAX_AGE_MS ||
+      nodes.some((node) => node.heartbeatAgeSeconds === undefined)) return null;
+  return { connected: nodes.filter(hasFreshHeartbeat).length, total: nodes.length };
+}
+
+/** `current` is false when the list this Node came from no longer describes the present. */
+export function nodeReportText(node: NodeItem, current: boolean): string {
+  const at = Number.isFinite(Date.parse(node.heartbeatAt)) ? new Date(node.heartbeatAt).toLocaleString('ko-KR') : '없음';
+  if (!current || node.heartbeatAgeSeconds === undefined) return `지금 연결됐는지 확인할 수 없음 · 마지막으로 읽은 보고 시각 ${at}`;
+  if (!node.heartbeatAuthenticated) return '연결 확인 안 됨 · 현재 인증서로 보낸 상태 보고가 없음';
+  return `${hasFreshHeartbeat(node) ? '연결됨' : '연결 끊김'} · 마지막 인증된 상태 보고 ${at}`;
 }

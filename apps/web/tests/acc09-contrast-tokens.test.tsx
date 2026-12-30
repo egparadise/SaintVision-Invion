@@ -10210,11 +10210,11 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
     expect(nlRunStats.violations, `NaturalLanguageRunView violations:\n${nlRunStats.violations.join('\n')}`).toEqual([]);
 
     const desktopShellStats = analyzeFile('features/desktop/DesktopShell.tsx');
-    expect(desktopShellStats.totalStyleAttrs, 'Total style attributes in DesktopShell must be exactly 50').toBe(50);
+    expect(desktopShellStats.totalStyleAttrs, 'Total style attributes in DesktopShell must be exactly 49').toBe(49);
     expect(desktopShellStats.checkedObjects, 'Explicit style objects in DesktopShell must be exactly 8').toBe(8);
     expect(desktopShellStats.checkedPairs, 'Evaluated pairs in DesktopShell must be exactly 22').toBe(22);
-    expect(desktopShellStats.unboundColorObjects, 'Unbound color objects in DesktopShell must be exactly 14').toBe(14);
-    expect(desktopShellStats.coveredColorObjects, 'Total covered color objects in DesktopShell must be exactly 22').toBe(22);
+    expect(desktopShellStats.unboundColorObjects, 'Unbound color objects in DesktopShell must be exactly 13').toBe(13);
+    expect(desktopShellStats.coveredColorObjects, 'Total covered color objects in DesktopShell must be exactly 21').toBe(21);
     expect(desktopShellStats.checkedBorderObjects, 'Border objects in DesktopShell must be exactly 14').toBe(14);
     expect(desktopShellStats.checkedBorderPairs, 'Border pairs in DesktopShell must be exactly 15').toBe(15);
     expect(desktopShellStats.violations, `DesktopShell violations:\n${desktopShellStats.violations.join('\n')}`).toEqual([]);

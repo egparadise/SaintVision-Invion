@@ -6,6 +6,8 @@ export interface HeaderProps {
   onToggleTheme: () => void;
   onlineNodesCount?: number | null;
   totalNodesCount?: number | null;
+  /** The Node list was asked for but cannot tell how many are connected. */
+  nodesUnavailable?: boolean;
   activeTab: string;
   onSelectTab: (tab: string) => void;
   currentUser?: { id: string; name: string; role: string } | null;
@@ -31,6 +33,7 @@ export const Header: React.FC<HeaderProps> = ({
   onToggleTheme,
   onlineNodesCount = null,
   totalNodesCount = null,
+  nodesUnavailable = false,
   activeTab,
   onSelectTab,
   currentUser,
@@ -105,6 +108,7 @@ export const Header: React.FC<HeaderProps> = ({
     { id: 'nodes', label: 'Nodes 인벤토리' },
     { id: 'fabric', label: '가상 패브릭 (CX-01)' },
     { id: 'workspaces', label: 'Workspaces (S03)' },
+    { id: 'files', label: '파일' },
     { id: 'editor', label: '개발 에디터 (S06)' },
     { id: 'placement', label: '자원 배치 (S05)' },
     { id: 'recovery', label: '분산 복구 (S07)' },
@@ -252,7 +256,7 @@ export const Header: React.FC<HeaderProps> = ({
           <span style={{ color: 'var(--color-text-secondary)' }}>
             클러스터:{' '}
             {onlineNodesCount === null || totalNodesCount === null ? (
-              <strong>확인 중...</strong>
+              <strong>{nodesUnavailable ? '확인할 수 없음' : '확인 중...'}</strong>
             ) : (
               <strong>
                 {onlineNodesCount}/{totalNodesCount}

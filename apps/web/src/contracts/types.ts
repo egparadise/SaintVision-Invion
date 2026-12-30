@@ -76,6 +76,9 @@ export interface NodeItem {
   storageTotalBytes: number;
   storageUsedBytes: number;
   heartbeatAt: string;
+  heartbeatAuthenticated?: boolean;
+  /** Seconds before the server read this list, by the server's own clock. Absent when it gave no clock. */
+  heartbeatAgeSeconds?: number;
   observationOnly?: boolean;
   schedulable?: boolean;
   isDraining?: boolean;

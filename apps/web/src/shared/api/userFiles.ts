@@ -140,10 +140,11 @@ export async function resolveUserFile(projectId: string, uri: string, signal?: A
   return contract(isUserFile(v) && v.uri === uri, v, '파일 주소');
 }
 
-/** Streams the bytes and returns them only if both the length and the SHA-256 match the record. */
-export async function downloadUserFile(
-  projectId: string, file: UserFile, onProgress: (bytes: number) => void, signal?: AbortSignal,
-): Promise<Blob> {
+/** Hands over the bytes as they arrive; resolves only if the length and the SHA-256 match the record. */
+async function receiveUserFile(
+  projectId: string, file: UserFile, write: (bytes: Uint8Array) => void | Promise<void>,
+  onProgress: (bytes: number) => void, signal?: AbortSignal,
+): Promise<void> {
   const traceId = generateTraceId();
   const response = await fetch(
     `${root(projectId)}/files/${file.objectId}/versions/${file.versionId}/content`,
@@ -160,7 +161,6 @@ export async function downloadUserFile(
   if (!response.body) throw new Error('서버가 파일 내용을 보내지 않았습니다.');
   const reader = response.body.getReader();
   const hash = new Sha256Stream();
-  const pieces: BlobPart[] = [];
   let received = 0;
   for (;;) {
     const { done, value } = await reader.read();
@@ -171,13 +171,65 @@ export async function downloadUserFile(
       break;
     }
     hash.update(value);
-    pieces.push(value as unknown as BlobPart);
+    await write(value);
     onProgress(received);
   }
   if (received !== file.sizeBytes || hash.hex() !== file.sha256) {
     throw new Error('받은 내용의 크기나 SHA-256이 등록된 값과 달라 저장하지 않았습니다.');
   }
+}
+
+/** Keeps the whole file in memory; only for browsers that cannot write to a chosen file. */
+export async function downloadUserFile(
+  projectId: string, file: UserFile, onProgress: (bytes: number) => void, signal?: AbortSignal,
+): Promise<Blob> {
+  const pieces: BlobPart[] = [];
+  await receiveUserFile(projectId, file, (bytes) => { pieces.push(bytes as unknown as BlobPart); }, onProgress, signal);
   return new Blob(pieces, { type: 'application/octet-stream' });
+}
+
+/** The part of FileSystemFileHandle used here; `remove` is missing from older browsers. */
+export interface SaveTarget {
+  getFile(): Promise<{ size: number }>;
+  createWritable(): Promise<{ write(bytes: Uint8Array): Promise<void>; close(): Promise<void>; abort(): Promise<void> }>;
+  remove?(): Promise<void>;
+}
+type SavePicker = (options: { suggestedName: string }) => Promise<SaveTarget>;
+const savePicker = () => (window as unknown as { showSaveFilePicker?: SavePicker }).showSaveFilePicker;
+
+export const canSaveDirectly = (): boolean => typeof savePicker() === 'function';
+
+/** Must run directly in the click. `cancelled`: the person closed the dialog. Null: use memory instead. */
+export async function chooseSaveTarget(name: string): Promise<SaveTarget | 'cancelled' | null> {
+  try {
+    return await savePicker()?.call(window, { suggestedName: name }) ?? null;
+  } catch (error) {
+    return error instanceof DOMException && error.name === 'AbortError' ? 'cancelled' : null;
+  }
+}
+
+/**
+ * Writes straight to the chosen file. The browser keeps the bytes in a temporary file until
+ * `close`, so a stopped, short or altered download never appears under the chosen name.
+ */
+export async function saveUserFile(
+  projectId: string, file: UserFile, target: SaveTarget, onProgress: (bytes: number) => void, signal?: AbortSignal,
+): Promise<void> {
+  let writable: Awaited<ReturnType<SaveTarget['createWritable']>> | null = null;
+  try {
+    writable = await target.createWritable();
+    const output = writable;
+    await receiveUserFile(projectId, file, (bytes) => output.write(bytes), onProgress, signal);
+    signal?.throwIfAborted();
+    await writable.close();
+  } catch (error) {
+    await writable?.abort().catch(() => undefined);
+    // Choosing a name already created an empty file.
+    if (await target.getFile().then((left) => left.size === 0, () => false)) {
+      await target.remove?.().catch(() => undefined);
+    }
+    throw error;
+  }
 }
 
 // ---------------------------------------------------------------------------

@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { InvFileExplorer } from '../src/features/desktop/InvFileExplorer';
 import { InvUserFilesPanel } from '../src/features/desktop/InvUserFilesPanel';
 import { fabricObservation } from '../src/shared/api/fabricObservation';
-import { downloadUserFile, runUpload, type UploadProgress } from '../src/shared/api/userFiles';
+import { downloadUserFile, runUpload, saveUserFile, type SaveTarget, type UploadProgress } from '../src/shared/api/userFiles';
 import { calculateSha256 } from '../src/shared/utils/crypto';
 import { Sha256Stream } from '../src/shared/utils/sha256Stream';
 
@@ -238,6 +238,24 @@ describe('runUpload', () => {
   });
 });
 
+/** A chosen file: bytes appear in it only at close, as in the File System Access API. */
+function saveTarget() {
+  const state = { content: '', removed: false, target: null as unknown as SaveTarget };
+  state.target = {
+    getFile: async () => ({ size: state.content.length }),
+    remove: async () => { state.removed = true; },
+    createWritable: async () => {
+      let pending = '';
+      return {
+        write: async (bytes) => { pending += new TextDecoder().decode(bytes); },
+        close: async () => { state.content = pending; },
+        abort: async () => { pending = ''; },
+      };
+    },
+  };
+  return state;
+}
+
 describe('download', () => {
   it('returns bytes only when size and SHA-256 match', async () => {
     const end = await runUpload({ projectId: PROJECT, file: makeFile('abcdefghij'), signal: new AbortController().signal, onProgress: () => undefined });
@@ -245,6 +263,23 @@ describe('download', () => {
     expect(await blob.text()).toBe('abcdefghij');
     server.corruptDownload = true;
     await expect(downloadUserFile(PROJECT, end.file!, () => undefined)).rejects.toThrow('저장하지 않았습니다');
+  });
+
+  it('writes straight to the chosen file and leaves nothing when it is stopped or altered', async () => {
+    const end = await runUpload({ projectId: PROJECT, file: makeFile('abcdefghij'), signal: new AbortController().signal, onProgress: () => undefined });
+    const good = saveTarget();
+    await saveUserFile(PROJECT, end.file!, good.target, () => undefined);
+    expect(good).toMatchObject({ content: 'abcdefghij', removed: false });
+
+    const stopped = saveTarget();
+    const stop = new AbortController();
+    await expect(saveUserFile(PROJECT, end.file!, stopped.target, () => stop.abort(), stop.signal)).rejects.toThrow();
+    expect(stopped).toMatchObject({ content: '', removed: true });
+
+    server.corruptDownload = true;
+    const altered = saveTarget();
+    await expect(saveUserFile(PROJECT, end.file!, altered.target, () => undefined)).rejects.toThrow('저장하지 않았습니다');
+    expect(altered).toMatchObject({ content: '', removed: true });
   });
 
   it('hashes a stream exactly like WebCrypto at every block boundary', async () => {
@@ -354,6 +389,38 @@ describe('screen', () => {
     await click('inv-canonical-lookup-btn');
     await settle(() => Boolean(get('inv-found-user-file')));
     expect(get('inv-found-user-file')!.textContent).toContain('scan.bin');
+  });
+
+  it('asks where to save first, and warns about memory only where that is impossible', async () => {
+    server.limits = { ...server.limits, maxFileBytes: 64 };
+    await runUpload({ projectId: PROJECT, file: makeFile('abcdefghij'), signal: new AbortController().signal, onProgress: () => undefined });
+    const file = { ...server.uploads[0] };
+    const big = { objectId: file.objectId, versionId: file.versionId, name: 'big.bin', sizeBytes: 200 * 1024 * 1024, sha256: file.sha256, uri: `inv://files/${file.objectId}/${file.versionId}` };
+    const { UserFileRow } = await import('../src/features/desktop/InvUserFilesPanel');
+    await act(async () => { root.render(<UserFileRow projectId={PROJECT} file={big} />); });
+    expect(container.textContent).toContain('메모리를 약 200 MiB');
+
+    const chosen = saveTarget();
+    const picker = vi.fn().mockRejectedValueOnce(new DOMException('closed', 'AbortError')).mockResolvedValue(chosen.target);
+    vi.stubGlobal('showSaveFilePicker', picker);
+    try {
+      const small = { ...big, name: 'a.bin', sizeBytes: 10 };
+      await act(async () => { root.render(<UserFileRow projectId={PROJECT} file={small} />); });
+      expect(container.textContent).not.toContain('메모리');
+      const press = () => act(async () => {
+        container.querySelector<HTMLButtonElement>(`[data-testid="user-file-download-${small.objectId}"]`)!.click();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+      server.calls.length = 0;
+      await press();
+      expect(server.calls).toEqual([]);
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+      await press();
+      expect(picker).toHaveBeenLastCalledWith({ suggestedName: 'a.bin' });
+      expect(chosen.content).toBe('abcdefghij');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('says so when the server has no upload feature', async () => {

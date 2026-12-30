@@ -3,6 +3,7 @@ import type { NodeItem, ContainmentInput, ContainmentView, ContainmentResult } f
 import { Button } from '@/shared/ui/Button';
 import { useModalA11y } from '@/shared/ui/useModalA11y';
 import { apiClient } from '@/shared/api/client';
+import { nodeReportText } from '@/shared/api/nodeObservation';
 import {
   approvalMismatchReason, CONTAINMENT_SUCCESS_STATUS, controlPath, isValidContainmentResult, isValidContainmentView,
   isValidUuid, serverReason,
@@ -23,11 +24,13 @@ function generateIdempotencyKey(prefix: string): string {
 
 export interface AdminSecurityConsoleProps {
   nodes: NodeItem[];
+  /** False when the Node list could not be read recently, so it must not be shown as the present. */
+  nodesCurrent?: boolean;
   onRefreshNodes?: () => void;
   currentUser?: { id: string; name: string; role: string; tenantId?: string } | null;
 }
 
-export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ nodes, onRefreshNodes, currentUser }) => {
+export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ nodes, nodesCurrent = true, onRefreshNodes, currentUser }) => {
   const [activeSubTab, setActiveSubTab] = useState<'approval' | 'drain'>('approval');
   const [preset, setPreset] = useState<ContainmentPreset | null>(null);
   const [lastResult, setLastResult] = useState<ControlResult | null>(null);
@@ -639,6 +642,7 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
       <div hidden={activeSubTab !== 'approval'}>
         <ContainmentApprovalPanel
           nodes={nodes}
+          nodesCurrent={nodesCurrent}
           actor={actor}
           preset={preset}
           onApproval={rememberApproval}
@@ -796,6 +800,7 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
                     <div style={{ fontSize: '12px', color: 'var(--color-text-secondary)' }}>
                       {n.telemetryUnavailable ? '자원 정보 미관측' : `OS: ${n.os.toUpperCase()} • CPU: ${n.cpuCores}C (${n.cpuUsagePercent}%) • RAM: ${(n.memoryTotalBytes / 1024 ** 3).toFixed(0)} GiB`}
                       {n.gpuName && ` • GPU: ${n.gpuName}`}
+                      <div data-testid={`node-report-${n.id}`}>{nodeReportText(n, nodesCurrent)}</div>
                     </div>
                   </div>
 
