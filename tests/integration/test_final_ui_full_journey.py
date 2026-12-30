@@ -451,7 +451,8 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
         )
         peer_policy.chmod(0o600)
 
-        # maxLeaseWindowSeconds=25 (within [20,50]) so SIGKILL causes PID 1 renewal_expired stop cleanly in ~25s
+        # maxLeaseWindowSeconds=50 (matches CP MAX_LEASE_WINDOW_SECONDS=50); during Check 3
+        # we keep inv-node down >60s so both PID 1 renewal_expired (50s) and mark_offline (60s) fire.
         limits_doc = {
             "protocols": [1, 2],
             "maxConcurrent": 1,
@@ -460,7 +461,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
             "totalMemoryBytes": 1024 ** 3,
             "maxMemoryBytesPerExecution": 128 * 1024 ** 2,
             "maxWallSeconds": 600,
-            "maxLeaseWindowSeconds": 25,
+            "maxLeaseWindowSeconds": 50,
             "renewalPublicKeys": [
                 {
                     "state": "active",
@@ -724,7 +725,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
         run_cli([*ne_base, *res_args, "--apply", "--confirm", res_chk["confirm"], "--reason", "Official CLI node resources"], env_extra=op_env)
         lim_chk = json.loads(run_cli([*ne_base, "--limits", str(limits_copy), "--check"], env_extra=op_env).stdout)
         run_cli([*ne_base, "--limits", str(limits_copy), "--apply", "--confirm", lim_chk["confirm"], "--reason", "Official CLI node limits"], env_extra=op_env)
-        record_cli("06_node_resources_and_limits", "tools/provision_node_execution.py", {"maxLeaseWindowSeconds": 25})
+        record_cli("06_node_resources_and_limits", "tools/provision_node_execution.py", {"maxLeaseWindowSeconds": 50})
 
         # Capture the WorkspaceAPI instance unchanged so we can bind the synthetic Git repository
         # to the UI-created project_id (matching operator api.json gitRepositories config) while
@@ -972,11 +973,29 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                                     record_check("check4_studio_resume_unsupported", "FAIL",
                                                  {"disabled": btn_disabled, "visible": msg_visible, "noticeText": msg_text}, shot_res)
 
-                            with req_page.expect_response(lambda r: r.url.endswith("/start/prepare")) as prep:
-                                req_page.get_by_role("button", name="⚡ 실행 준비 요청 (Create + Prepare)").click()
+                            captured_reqs: dict[str, dict] = {}
+
+                            def _capture_run_req(req):
+                                if req.method == "POST" and req.url.endswith(f"/v1/projects/{project_id}/runs"):
+                                    try:
+                                        captured_reqs["create_run"] = req.post_data_json
+                                    except Exception:
+                                        pass
+                                elif req.method == "POST" and req.url.endswith("/start/prepare"):
+                                    try:
+                                        captured_reqs["start_prepare"] = req.post_data_json
+                                    except Exception:
+                                        pass
+
+                            req_page.on("request", _capture_run_req)
+                            try:
+                                with req_page.expect_response(lambda r: r.url.endswith("/start/prepare")) as prep:
+                                    req_page.get_by_role("button", name="⚡ 실행 준비 요청 (Create + Prepare)").click()
+                            finally:
+                                req_page.remove_listener("request", _capture_run_req)
                             assert prep.value.status == 201, prep.value.text()
                             pj = prep.value.json()
-                            return extract_run_id(prep.value, pj), pj["approval"]["approvalId"]
+                            return extract_run_id(prep.value, pj), pj["approval"]["approvalId"], pj["approval"], captured_reqs
 
                         # Strict 2-person approval helper (checks Bug #4 rigorously on Run 1!)
                         def approve_two_people_strict(approval_id: str, tag: str, *, strict_bug4_audit: bool = False):
@@ -1057,7 +1076,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                         # =====================================================================
                         # STEP B: Run 1 Prepare + Check 2 (Removed Member Immediate 403 Block)
                         # =====================================================================
-                        run1_id, run1_approval_id = studio_prepare_run(
+                        run1_id, run1_approval_id, run1_approval_obj, run1_reqs = studio_prepare_run(
                             "scripts/run_demo.py",
                             DEMO_PROGRAM,
                             "최종 화면 여정 첫 실행",
@@ -1077,6 +1096,18 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                                 ).fetchall()
                             assert len(before_grants) == 2 and all(r[1] for r in before_grants), before_grants
 
+                            # BEFORE removal: removed_app fetches a live approval challenge nonce (proving active access before removal)
+                            pre_chal = httpx.post(
+                                f"{origin}/v1/projects/{project_id}/approvals/{run1_approval_id}/challenge",
+                                json={},
+                                headers={"Authorization": "Bearer " + jwt_fix.token("removed_app")},
+                                timeout=15,
+                            )
+                            if pre_chal.status_code == 200 and pre_chal.json().get("nonce"):
+                                live_nonce = pre_chal.json()["nonce"]
+                            else:
+                                live_nonce = secrets.token_urlsafe(32)
+
                             # Remove both via official API (NO manual cleanup CLI!)
                             for rem_actor in ("removed_req", "removed_app"):
                                 del_resp = httpx.delete(
@@ -1093,23 +1124,31 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                                     (tenant_id, project_id, rem_req_subj, rem_app_subj),
                                 ).fetchall()
 
-                            # Immediately test removed_req trying to create a run (business) AND prepare start (kernel)
+                            # Replay the EXACT schema-valid payloads Studio just sent, using removed_req and removed_app tokens!
+                            valid_create_body = run1_reqs.get("create_run") or {"workspaceId": workspace_id, "objective": "removed member attempt"}
+                            valid_prep_body = dict(run1_reqs.get("start_prepare") or {})
+                            if "stepId" in valid_prep_body:
+                                valid_prep_body["stepId"] = str(uuid4())
                             req_create_try = httpx.post(
                                 f"{origin}/v1/projects/{project_id}/runs",
-                                json={"workspaceId": workspace_id, "objective": "removed member attempt"},
+                                json=valid_create_body,
                                 headers={"Authorization": "Bearer " + jwt_fix.token("removed_req"), "Idempotency-Key": uuid4().hex},
                                 timeout=15,
                             )
                             req_prep_try = httpx.post(
                                 f"{origin}/v1/projects/{project_id}/runs/{run1_id}/start/prepare",
-                                json={"stepId": str(uuid4()), "workload": {"image": python_image, "command": ["/usr/local/bin/python3", "-c", "print(1)"], "timeoutSeconds": 30}},
+                                json=valid_prep_body,
                                 headers={"Authorization": "Bearer " + jwt_fix.token("removed_req"), "Idempotency-Key": uuid4().hex},
                                 timeout=15,
                             )
-                            # Immediately test removed_app trying to vote on the live pending run1_approval_id!
+                            # Immediately test removed_app trying to vote on the live pending run1_approval_id with schema-valid body!
                             app_vote_try = httpx.post(
                                 f"{origin}/v1/projects/{project_id}/approvals/{run1_approval_id}/decision",
-                                json={"decision": "approve", "reason": "removed approver attempt"},
+                                json={
+                                    "decision": "approve",
+                                    "nonce": live_nonce,
+                                    "actionDigest": run1_approval_obj["actionDigest"],
+                                },
                                 headers={"Authorization": "Bearer " + jwt_fix.token("removed_app"), "Idempotency-Key": uuid4().hex},
                                 timeout=15,
                             )
@@ -1124,7 +1163,8 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                             if not check2_ok:
                                 add_finding("check2_removed_member", "PRODUCT_BUG",
                                             "프로젝트에서 제외한 구성원이 즉시 실행·승인 차단되지 않음",
-                                            f"grants_cleared={grants_cleared}, after={after_grants}, statuses=({req_create_try.status_code},{req_prep_try.status_code},{app_vote_try.status_code})")
+                                            f"grants_cleared={grants_cleared}, statuses=({req_create_try.status_code},{req_prep_try.status_code},{app_vote_try.status_code}), "
+                                            f"bodies=({req_create_try.text[:160]}, {req_prep_try.text[:160]}, {app_vote_try.text[:160]})")
                             record_check("check2_removed_member_immediate_block", "PASS" if check2_ok else "FAIL", {
                                 "grantsClearedImmediately": grants_cleared,
                                 "removedRequesterCreateRunStatus": req_create_try.status_code,
@@ -1303,7 +1343,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                         # STEP D: Check 1 #3 — Web Terminal AUTO-CONNECT (NO manual retry click!)
                         # =====================================================================
                         try:
-                            term_run_id, term_appr_id = studio_prepare_run(
+                            term_run_id, term_appr_id, _, _ = studio_prepare_run(
                                 "scripts/run_term.py",
                                 TERMINAL_PROGRAM,
                                 "최종 화면 여정 웹 터미널 자동 연결 확인",
@@ -1530,7 +1570,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                         #         -> Reconnect -> Failed/Release/UI -> New Run SUCCEEDED
                         # =====================================================================
                         try:
-                            disc_run_id, disc_appr_id = studio_prepare_run(
+                            disc_run_id, disc_appr_id, _, _ = studio_prepare_run(
                                 "scripts/run_disconnect.py",
                                 DISCONNECT_PROGRAM,
                                 "노드 연결 끊김 및 복구 검증 실행",
@@ -1655,7 +1695,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                             shot_run_failed = take_shot(req_page, "09c_node_reconnected_run_failed_ui.png")
 
                             # Run a brand-new execution after reconnect to verify leases/node work cleanly again!
-                            new_run_id, new_appr_id = studio_prepare_run(
+                            new_run_id, new_appr_id, _, _ = studio_prepare_run(
                                 "scripts/run_post_reconnect.py",
                                 POST_RECONNECT_PROGRAM,
                                 "노드 재연결 후 새 실행 검증",
