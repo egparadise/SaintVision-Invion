@@ -1,5 +1,5 @@
 BEGIN;
-CREATE FUNCTION sv_transition.preserve_unlinked() RETURNS trigger
+CREATE OR REPLACE FUNCTION sv_transition.preserve_unlinked() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
 DECLARE
     item jsonb;
@@ -38,17 +38,31 @@ BEGIN
         'inv.resources'::regclass,'inv.tool_claims'::regclass,'inv.execution_deliveries'::regclass,
         'inv.project_nodes'::regclass,'inv.node_resource_snapshots'::regclass,'sv_transition.reservations'::regclass]
     LOOP
-        EXECUTE format('CREATE TRIGGER preserve_unlinked_row BEFORE INSERT OR UPDATE OR DELETE ON %s '
+        EXECUTE format('CREATE OR REPLACE TRIGGER preserve_unlinked_row BEFORE INSERT OR UPDATE OR DELETE ON %s '
                        'FOR EACH ROW EXECUTE FUNCTION sv_transition.preserve_unlinked()', rel);
     END LOOP;
 END $$;
-CREATE TRIGGER preserve_unlinked_nodes_truncate BEFORE TRUNCATE ON inv.nodes
+CREATE OR REPLACE TRIGGER preserve_unlinked_nodes_truncate BEFORE TRUNCATE ON inv.nodes
 FOR EACH STATEMENT EXECUTE FUNCTION sv_transition.preserve_unlinked();
 
-CREATE FUNCTION sv_transition.immutable_preservation_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE OR REPLACE FUNCTION sv_transition.immutable_preservation_audit() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     RAISE EXCEPTION 'preservation approval is immutable';
 END $$;
-CREATE TRIGGER immutable_preservation_audit BEFORE UPDATE OR DELETE OR TRUNCATE ON sv_transition.preserved_registrations
+CREATE OR REPLACE TRIGGER immutable_preservation_audit BEFORE UPDATE OR DELETE OR TRUNCATE ON sv_transition.preserved_registrations
+FOR EACH STATEMENT EXECUTE FUNCTION sv_transition.immutable_preservation_audit();
+-- Reapply this file atomically to upgrade an existing guarded ledger.
+CREATE TABLE IF NOT EXISTS sv_transition.preservation_revisions (
+    authorization_id uuid PRIMARY KEY,
+    root_id uuid NOT NULL REFERENCES sv_transition.preserved_registrations(authorization_id),
+    previous_digest text NOT NULL UNIQUE CHECK (previous_digest ~ '^[0-9a-f]{64}),
+    grant_digest text NOT NULL UNIQUE CHECK (grant_digest ~ '^[0-9a-f]{64}),
+    approval bytea NOT NULL,
+    signatures jsonb NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+REVOKE ALL ON sv_transition.preservation_revisions FROM PUBLIC;
+CREATE OR REPLACE TRIGGER immutable_revision_audit
+BEFORE UPDATE OR DELETE OR TRUNCATE ON sv_transition.preservation_revisions
 FOR EACH STATEMENT EXECUTE FUNCTION sv_transition.immutable_preservation_audit();
 COMMIT;

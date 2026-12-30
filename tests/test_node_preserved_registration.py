@@ -32,7 +32,7 @@ def grant(tmp_path, monkeypatch):
         directory.joinpath("approver.spki-sha256").write_text(preservation.digest(key.public_key().public_bytes(serialization.Encoding.DER,fmt)))
     def sign():
         raw=json.dumps(doc).encode()
-        return raw,{p:k.sign(preservation.PURPOSE.encode()+b"\0"+raw) for p,k in keys.items()}
+        return raw,{p:k.sign(doc["purpose"].encode()+b"\0"+raw) for p,k in keys.items()}
     return doc,sign,tmp_path
 
 
@@ -69,3 +69,16 @@ def test_requester_cannot_vote(grant):
     doc["requester"]=next(iter(sign()[1]))
     with pytest.raises(ValueError,match="independent approver"):
         preservation.verify(*sign(),trust,doc["tenant"],doc["epoch"])
+
+
+def test_rebind_requires_signed_predecessor_and_two_people(grant):
+    doc, sign, trust = grant
+    doc.update(purpose=preservation.REBIND, columns=preservation.BASE)
+    with pytest.raises(ValueError, match="fields differ"):
+        preservation.verify(*sign(),trust,doc["tenant"],doc["epoch"])
+    doc["previousGrant"] = "c"*64
+    raw, votes = sign()
+    votes.popitem()
+    with pytest.raises(ValueError, match="two detached"):
+        preservation.verify(raw,votes,trust,doc["tenant"],doc["epoch"])
+    assert preservation.verify(*sign(),trust,doc["tenant"],doc["epoch"]) == doc

@@ -101,3 +101,100 @@ def test_one_preserved_registration_across_fleet_generations(database, grant):
                 conn.execute("INSERT INTO inv.node_channels VALUES(%s,%s,%s,1,%s,%s,now(),true,true)",
                              (tenant,node,epoch,"https://127.0.0.1:8443","3"*64))
         assert preservation.measure(conn,tenant,epoch,node) == doc["rowDigest"]
+
+
+@pytest.mark.parametrize("legacy",[False, True])
+def test_additive_schema_rebind(database, grant, legacy):
+    doc, sign, trust = grant
+    tenant, epoch, node = scope = tuple(doc[k] for k in ("tenant","epoch","node"))
+    evidence = json.dumps(dict(node=node,tenant=tenant,epoch=epoch,resolution="confirmed",sourceDigest="1"*64)).encode()
+    doc["identityEvidence"] = preservation.digest(evidence)
+    with psycopg.connect(database) as conn:
+        conn.execute("INSERT INTO inv.tenants VALUES(%s,'fixture')",(tenant,))
+        conn.execute("INSERT INTO inv.nodes(tenant_id,node_id,recovery_epoch,status,heartbeat_at,clock_skew_seconds)"
+                     " VALUES(%s,%s,%s,'offline',now()-interval '20 days',1.2000)",(tenant,node,epoch))
+        if legacy:
+            conn.execute("SET LOCAL TIME ZONE 'UTC'")
+            raw_row = conn.execute("SELECT to_jsonb(n)::text FROM inv.nodes n WHERE tenant_id=%s",(tenant,)).fetchone()[0]
+            doc.update(purpose=preservation.LEGACY,rowDigest=preservation.digest(raw_row.encode()))
+            raw, votes = sign()
+            conn.execute("INSERT INTO sv_transition.preserved_registrations "
+                         "(authorization_id,tenant,epoch,node_id,row_digest,grant_digest,approval,signatures) "
+                         "VALUES(%s,%s,%s,%s,%s,%s,%s,%s::jsonb)",
+                         (doc["authorization"],*scope,doc["rowDigest"],preservation.digest(raw),raw,
+                          json.dumps({p:v.hex() for p,v in votes.items()})))
+        else:
+            doc.update(preservation.proposal(conn,*scope,trust))
+            preservation.preserve(conn,*sign(),trust,tenant,epoch,evidence)
+        assert preservation.check_inventory(conn,tenant,epoch,trust=trust) == [node]
+        conn.execute("ALTER TABLE inv.nodes ADD COLUMN fixture_note text DEFAULT 'fixture'")
+        with pytest.raises(ValueError,match="unapproved columns: fixture_note"):
+            preservation.check_inventory(conn,tenant,epoch,trust=trust)
+        doc.update(preservation.proposal(conn,*scope,trust),authorization=str(uuid4()))
+        conn.execute("SET LOCAL TIME ZONE 'America/New_York'")
+        conn.execute("SET LOCAL DateStyle='SQL, DMY'")
+        assert doc["rowDigest"] == preservation.measure(conn,*scope,columns=doc["columns"])
+        def install():
+            preservation.preserve(conn,*sign(),trust,tenant,epoch,evidence)
+        previous = doc["previousGrant"]
+        doc["previousGrant"]="f"*64
+        with pytest.raises(ValueError,match="previous approval differs"):
+            install()
+        doc["previousGrant"]=previous
+        with pytest.raises(ValueError,match="handover in progress"):
+            with conn.transaction():
+                conn.execute("INSERT INTO sv_transition.operations(operation,scope,batch,plan_digest,digest,phase) "
+                             "VALUES(%s,%s,%s,'fixture',%s,'prepared')",(str(uuid4()),tenant+"/"+epoch,"a"*64,"b"*64))
+                install()
+        # Simulate a change which happened outside the normal application guards.
+        for assignment in ("heartbeat_at=heartbeat_at+interval '1 second'", "clock_skew_seconds=7", "status='online'"):
+            with pytest.raises(ValueError,match="changed"):
+                with conn.transaction():
+                    conn.execute("ALTER TABLE inv.nodes DISABLE TRIGGER preserve_unlinked_row")
+                    conn.execute("UPDATE inv.nodes SET "+assignment+" WHERE tenant_id=%s",(tenant,))
+                    conn.execute("ALTER TABLE inv.nodes ENABLE TRIGGER preserve_unlinked_row")
+                    install()
+        with pytest.raises(ValueError,match="acquired an association"):
+            with conn.transaction():
+                conn.execute("ALTER TABLE inv.node_channels DISABLE TRIGGER preserve_unlinked_row")
+                conn.execute("INSERT INTO inv.node_channels VALUES(%s,%s,%s,1,%s,%s,now(),false,true)",
+                             (tenant,node,epoch,"https://localhost","3"*64))
+                conn.execute("ALTER TABLE inv.node_channels ENABLE TRIGGER preserve_unlinked_row")
+                install()
+        # A same-transaction DDL hook changes the projection immediately before the final measurement.
+        with pytest.raises(ValueError,match="unapproved columns: late_field"):
+            with conn.transaction():
+                conn.execute("""
+                    CREATE FUNCTION pg_temp.late_schema() RETURNS trigger LANGUAGE plpgsql AS $$
+                    BEGIN ALTER TABLE inv.nodes ADD COLUMN late_field text; RETURN NEW; END $$;
+                    CREATE TRIGGER late_schema AFTER INSERT ON sv_transition.preservation_revisions
+                    FOR EACH ROW EXECUTE FUNCTION pg_temp.late_schema()
+                """)
+                install()
+        install()
+        assert preservation.check_inventory(conn,tenant,epoch,trust=trust) == [node]
+        assert conn.execute("SELECT count(*) FROM sv_transition.preservation_revisions WHERE previous_digest=%s",
+                            (previous,)).fetchone() == (1,)
+        with pytest.raises(ValueError, match="previous approval differs"):
+            install()
+        conn.rollback()
+
+
+def test_concurrent_writer_before_preservation(database, grant):
+    doc, sign, trust = grant
+    tenant, epoch, node = scope = tuple(doc[k] for k in ("tenant","epoch","node"))
+    evidence = json.dumps(dict(node=node,tenant=tenant,epoch=epoch,resolution="confirmed",sourceDigest="2"*64)).encode()
+    with psycopg.connect(database) as first, psycopg.connect(database) as writer:
+        first.execute("INSERT INTO inv.tenants VALUES(%s,'fixture')",(tenant,))
+        first.execute("INSERT INTO inv.nodes(tenant_id,node_id,recovery_epoch,status,heartbeat_at) "
+                      "VALUES(%s,%s,%s,'offline',now()-interval '1 day')",(tenant,node,epoch))
+        first.commit()
+        doc.update(preservation.proposal(first,*scope,trust),identityEvidence=preservation.digest(evidence))
+        writer.execute("UPDATE inv.nodes SET clock_skew_seconds=0 WHERE tenant_id=%s",(tenant,))
+        with pytest.raises(psycopg.errors.LockNotAvailable):
+            with first.transaction():
+                first.execute("SET LOCAL lock_timeout = '100ms'")
+                preservation.preserve(first,*sign(),trust,tenant,epoch,evidence)
+        writer.commit()
+        with pytest.raises(ValueError,match="signed registration row differs"):
+            preservation.preserve(first,*sign(),trust,tenant,epoch,evidence)
