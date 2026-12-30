@@ -22,23 +22,33 @@ def stage(case):
     prepare = initial.prepare_services
     backup = admission.recovery_set
     tenant = uuid4()
+    nonce = uuid4().hex + uuid4().hex
     mutated = []
 
     def prepare_rows(*args):
         prepare(*args)
-        if case in ("change", "delete"):
+        if case == "change":
             with psycopg.connect(dsn) as conn:
                 conn.execute("INSERT INTO inv.tenants(tenant_id,name) VALUES (%s,'before')", (tenant,))
+        elif case == "delete":
+            with psycopg.connect(dsn) as conn:
+                conn.execute("INSERT INTO inv.node_probes(tenant_id,node_id,nonce) VALUES (%s,%s,%s)",
+                             (request["tenant"],request["nodes"]["node2"]["nodeId"],nonce))
 
     def capture_then_change(*args, **kwargs):
         result = backup(*args, **kwargs)
         statements = {
             "add": "INSERT INTO inv.tenants(tenant_id,name) VALUES (%s,'after')",
             "change": "UPDATE inv.tenants SET name='after' WHERE tenant_id=%s",
-            "delete": "DELETE FROM inv.tenants WHERE tenant_id=%s",
+            "delete": "DELETE FROM inv.node_probes WHERE tenant_id=%s AND nonce=%s",
         }
         with psycopg.connect(dsn) as conn:
-            assert conn.execute(statements[case], (tenant,)).rowcount == 1
+            values = (request["tenant"],nonce) if case == "delete" else (tenant,)
+            assert conn.execute(statements[case], values).rowcount == 1
+        if case == "delete":
+            with psycopg.connect(dsn) as verify:
+                assert verify.execute("SELECT count(*) FROM inv.node_probes WHERE tenant_id=%s AND nonce=%s",
+                                      values).fetchone() == (0,)
         mutated.append(case)
         return result
 
