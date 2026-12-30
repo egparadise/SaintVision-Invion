@@ -34,7 +34,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "services" / "control-plane" / "src"))
 
-from inv.identity import subject_id as oidc_subject_id
+from inv.identity import public_subject as oidc_subject_id
 
 MINIO_IMAGE = "docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629"
 COMPOSE_MINIO_TAG = "minio/minio:RELEASE.2024-05-10T01-41-38Z"
