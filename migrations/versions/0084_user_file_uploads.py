@@ -3,7 +3,7 @@
 from alembic import op
 
 revision = "0084_user_file_uploads"
-down_revision = "0082_project_kernel_link"  # 0083 goes between when it lands.
+down_revision = "0083_model_deployment_approval"
 branch_labels = depends_on = None
 
 

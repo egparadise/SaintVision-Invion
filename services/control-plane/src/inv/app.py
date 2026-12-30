@@ -1,4 +1,4 @@
-﻿"""Authenticated browser API factory; explicit deployment configuration required."""
+"""Authenticated browser API factory; explicit deployment configuration required."""
 
 import asyncio
 import json

@@ -697,7 +697,7 @@ RLS_REQUIRED_ROLES = frozenset({
     "inv_app", "inv_kernel", "inv_runtime_dev", "inv_discovery_issuer",
     "inv_discovery_issuer_guard", "inv_audit_writer", "inv_audit_reader",
     "inv_cancel_bridge_owner", "inv_slo_reader", "inv_business_start_owner", "inv_project_link_owner",
-    "inv_business_fleet_owner",
+    "inv_business_fleet_owner", "inv_deployment_guard_owner",
 })
 #: The one measured role that may be reported absent, and why: ``inv_runtime_dev`` is a
 #: developer login no migration creates (measured on the hosted producer's disposable database,
