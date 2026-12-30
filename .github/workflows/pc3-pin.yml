@@ -1,0 +1,19 @@
+name: Disposable storage image checks
+on:
+  push:
+    branches: [ci/codex/minio-pin-r12]
+permissions:
+  contents: read
+jobs:
+  pc3-image-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install pytest pyyaml cryptography
+      - run: python -m pytest -q --tb=short tests/test_role_release_tools.py tests/core/test_part_writer_authority.py tests/core/test_vf_deployment.py tests/core/test_deployment_credentials.py
+      - name: Verify offline image selection and rollback on disposable volumes
+        run: bash tests/pc3_image_smoke.sh
