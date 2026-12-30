@@ -45,7 +45,7 @@ jobs:
       - name: Check out the reviewed collector
         uses: actions/checkout@v4
         with:
-          ref: 7411c0d2bd7c22427c88eb3f76761fd0fd77fccf
+          ref: 28c0bce074cd50320b7e6ec4b4f6167193216e06
           path: collector
       - uses: actions/setup-python@v5
         with:

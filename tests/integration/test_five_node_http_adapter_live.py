@@ -135,7 +135,8 @@ def test_one_synthetic_run_reaches_gateway_cancel_evidence_trace_and_collector_i
         with a.e.db.transaction(a.e.tenant) as conn:
             claim_row = conn.execute("SELECT * FROM inv.tool_claims WHERE command_id=%s",
                                      (a.command["commandId"],)).fetchone()
-        output = b"synthetic cancelled output"
+        output = json.dumps({"stdout": "synthetic", "stderr": "", "truncated": False},
+                            separators=(",", ":")).encode()
         object_id = published(a.e, storage, output)
         evidence_id = new_id("evd")
         envelope = {"evidenceId": evidence_id, "tenantId": a.e.tenant, "runId": a.run["runId"],
@@ -148,7 +149,6 @@ def test_one_synthetic_run_reaches_gateway_cancel_evidence_trace_and_collector_i
             a.e.tenant, a.e.project, a.run["runId"], a.command["commandId"], object_id, envelope,
             proofs=a.proofs,
         )
-        envelope["result"] = "failed"
         cancelled = client.cancel(a.run["runId"], a.run["version"], idempotency_key="github-cancel-once")
         assert cancelled["state"] == "cancelled" and cancelled["resourceReleasePending"] is True
 
@@ -163,6 +163,8 @@ def test_one_synthetic_run_reaches_gateway_cancel_evidence_trace_and_collector_i
             "tenantId": a.e.tenant, "projectId": a.e.project, "runId": a.run["runId"], "nodeId": a.e.node,
             "recoveryEpoch": a.e.epoch, "planDigest": claim_row["plan_digest"], "containerId": "c" * 64,
             "stopped": True, "processStarted": True, "exitCode": -1, "reason": "cancelled",
+            "output": {"data": base64.b64encode(output).decode(), "sizeBytes": len(output),
+                       "sha256": hashlib.sha256(output).hexdigest()},
             "finishedAt": iso(datetime.now(timezone.utc)), "allocations": allocations,
         }
         NodeReceiptStore(a.e.db).record(a.node, receipt)
@@ -177,7 +179,7 @@ def test_one_synthetic_run_reaches_gateway_cancel_evidence_trace_and_collector_i
         assert attempts["attempts"][0]["nodeId"] == a.e.node
         assert client.result(a.run["runId"])["state"] == "cancelled"
         assert client.logs(a.run["runId"])["redacted"] is False
-        assert client.artifacts(a.run["runId"])["count"] == 1
+        assert client.artifacts(a.run["runId"])["count"] == 0
 
         live.stop()
         live.start()
