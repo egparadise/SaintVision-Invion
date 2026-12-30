@@ -1,0 +1,86 @@
+"""Compare signed relocation evidence with the recovery checkpoint and restored journal."""
+import hashlib
+import json
+import os
+import stat
+from contextlib import ExitStack
+
+from node_fixed_backup import signed_document
+from node_transition_approval import HEX, TRUST, digest, require
+
+PURPOSE = "saintvision/node-fixed-journal-relocation/v4"
+
+
+def snapshot(directory, owner=1000):
+    """Hash the journal contents and measure the actual state mount without following links."""
+    require(directory.is_absolute() and ".." not in directory.parts, "unsafe state source")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    def meta(item):
+        return (item.st_dev, item.st_ino, item.st_mode, item.st_uid, item.st_gid,
+                item.st_nlink, item.st_size, item.st_mtime_ns, item.st_ctime_ns)
+
+    def tree(fd):
+        start = meta(os.fstat(fd))
+        records = []
+        for name in sorted(os.listdir(fd)):
+            item = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            mode = stat.S_IMODE(item.st_mode)
+            require(item.st_uid == owner and mode & 0o077 == 0, "unexpected journal owner or mode")
+            if stat.S_ISDIR(item.st_mode):
+                child = os.open(name, flags, dir_fd=fd)
+                try:
+                    require(meta(os.fstat(child)) == meta(item), "journal directory replaced")
+                    value = tree(child)
+                finally:
+                    os.close(child)
+                kind = "directory"
+            else:
+                require(stat.S_ISREG(item.st_mode) and item.st_nlink == 1, "unexpected journal entry")
+                child = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+                with os.fdopen(child, "rb") as stream:
+                    require(meta(os.fstat(child)) == meta(item), "journal file replaced")
+                    value = hashlib.file_digest(stream, "sha256").hexdigest()
+                    require(meta(os.fstat(child)) == meta(item), "journal file changed")
+                kind = "file"
+            require(meta(os.stat(name, dir_fd=fd, follow_symlinks=False)) == meta(item),
+                    "journal entry changed")
+            records.append([name, kind, mode, item.st_uid, item.st_gid, value])
+        require(meta(os.fstat(fd)) == start, "journal directory changed")
+        return digest(json.dumps(records, separators=(",", ":"), ensure_ascii=True).encode())
+
+    with ExitStack() as opened:
+        fd = os.open("/", flags)
+        opened.callback(os.close, fd)
+        for component in directory.parts[1:]:
+            fd = os.open(component, flags, dir_fd=fd)
+            opened.callback(os.close, fd)
+        state = os.fstat(fd)
+        root = os.open("journal", flags, dir_fd=fd)
+        opened.callback(os.close, root)
+        journal = os.fstat(root)
+        require(journal.st_uid == owner and stat.S_IMODE(journal.st_mode) == 0o700, "unsafe journal directory")
+        for name in ("identity.json", ".peer-policy"):
+            require(stat.S_ISREG(os.stat(name, dir_fd=root, follow_symlinks=False).st_mode),
+                    "restored journal lacks identity or policy floor")
+        content = tree(root)
+        require(meta(os.stat("journal", dir_fd=fd, follow_symlinks=False)) == meta(journal)
+                and meta(os.stat(directory, follow_symlinks=False)) == meta(state), "state path changed")
+        return {"source": str(directory), "device": state.st_dev, "inode": state.st_ino, "journal": content}
+
+
+def verify_relocation(*, raw, signature, node, tenant, epoch, previous, generation,
+                      checkpoint, directory, trust=TRUST):
+    """previous, checkpoint and generation come from the last verified durable record."""
+    approval = signed_document(raw, signature, PURPOSE, trust)
+    expected = {"purpose", "expires", "node", "tenant", "epoch", "previous", "generation", "from", "to"}
+    require(set(approval) == expected and (approval["node"], approval["tenant"], approval["epoch"]) ==
+            (node, tenant, epoch), "relocation identity differs")
+    require(HEX.fullmatch(previous) and approval["previous"] == previous
+            and type(approval["generation"]) is int and approval["generation"] == generation + 1,
+            "relocation predecessor or generation differs")
+    measured = snapshot(directory)
+    require(approval["from"] == checkpoint and approval["to"] == measured
+            and measured["journal"] == checkpoint["journal"], "restored journal or source differs")
+    require((measured["device"], measured["inode"]) != (checkpoint["device"], checkpoint["inode"]),
+            "unchanged state inode")
+    return measured

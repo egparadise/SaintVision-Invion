@@ -46,25 +46,33 @@ def verify_private_backup(directory, name, expected):
             return before.st_dev, before.st_ino
 
 
-def check_cutover(*, confirmation, raw, signature, directory, operation, tenant, epoch, nodes,
-                  previous_batch, trust=TRUST):
-    require(confirmation == CONFIRM, "first fixed finalization requires explicit confirmation")
-    require(len(raw) <= 32768, "oversized backup approval")
+def signed_document(raw, signature, purpose, trust):
+    require(len(raw) <= 32768, "oversized fixed-layout approval")
     key = serialization.load_pem_public_key(secure(trust / "operator.pub").read_bytes())
     require(isinstance(key, Ed25519PublicKey), "unexpected backup approval key")
     spki = key.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
     require(secure(trust / "operator.spki-sha256").read_text("ascii").strip() == digest(spki),
             "backup approval pin differs")
-    key.verify(signature, PURPOSE.encode("ascii") + b"\0" + raw)
+    key.verify(signature, purpose.encode("ascii") + b"\0" + raw)
     approval = json.loads(raw, object_pairs_hook=unique)
+    require(isinstance(approval, dict) and approval.get("purpose") == purpose,
+            "unexpected fixed-layout approval purpose")
+    expires = datetime.fromisoformat(approval["expires"].replace("Z", "+00:00"))
+    require(expires.tzinfo == timezone.utc and datetime.now(timezone.utc) < expires,
+            "fixed-layout approval expired")
+    return approval
+
+
+def check_cutover(*, confirmation, raw, signature, directory, operation, tenant, epoch, nodes,
+                  previous_batch, trust=TRUST):
+    require(confirmation == CONFIRM, "first fixed finalization requires explicit confirmation")
+    approval = signed_document(raw, signature, PURPOSE, trust)
     require(set(approval) == {"purpose", "operation", "tenant", "epoch", "nodes", "previousBatch",
                               "expires", "beforeTransition", "backups"}, "unexpected backup approval fields")
     require((approval["purpose"], approval["operation"], approval["tenant"], approval["epoch"],
              approval["previousBatch"]) == (PURPOSE, operation, tenant, epoch, previous_batch)
             and HEX.fullmatch(previous_batch) and approval["beforeTransition"] is True,
             "backup approval scope differs")
-    expires = datetime.fromisoformat(approval["expires"].replace("Z", "+00:00"))
-    require(expires.tzinfo == timezone.utc and datetime.now(timezone.utc) < expires, "backup approval expired")
     require(nodes and len(set(nodes)) == len(nodes) and all(NODE.fullmatch(n) for n in nodes)
             and approval["nodes"] == sorted(nodes), "backup membership differs")
     names = {"control-db.dump"} | {f"{n}-{role}.tar" for n in nodes for role in ("config", "state")}
