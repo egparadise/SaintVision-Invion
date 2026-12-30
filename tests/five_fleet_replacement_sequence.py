@@ -100,8 +100,11 @@ def run(request, cycle, commits):
                                         recovery_epoch=epoch),transport)
     end=datetime.fromisoformat(json.loads((s.bundle/"rotation.json").read_bytes())["overlapExpiresAt"])
     assert end-datetime.now(timezone.utc)<timedelta(minutes=13)
-    time.sleep(max(0,(end-datetime.now(timezone.utc)).total_seconds())+0.2)
+    # The still-installed overlap policy stops accepting traffic at its deadline.
+    # Record a genuine heartbeat while the two control certificates are accepted.
     observer.poll(old)
+    record("authenticated-before-overlap-expiry")
+    time.sleep(max(0,(end-datetime.now(timezone.utc)).total_seconds())+0.2)
     with psycopg.connect(s.dsn) as db:
         heartbeat,=db.execute("SELECT heartbeat_at FROM inv.nodes WHERE tenant_id=%s AND node_id=%s",
                               (s.tenant,s.identity)).fetchone()

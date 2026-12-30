@@ -113,6 +113,24 @@ def open_and_execute(request,cycle,s,withdrawal,observer):
              backup_signature=signing_key("backup").sign(BACKUP.encode()+bytes(1)+backup),
              restore_raw=report,restore_signature=signing_key("restore").sign(RESTORE.encode()+bytes(1)+report))
     refresh()
+    from uuid import uuid4
+    from inv.approvals import Principal
+    from inv.containment import Containment
+    from inv.containment_approvals import ControlApprovals
+    from inv.errors import DomainError
+    owner=Principal(s.tenant,"fixture-gate-requester")
+    body=dict(expectedVersion=gate,reasonCode="maintenance")
+    pending=ControlApprovals(runtime).propose(owner,dict(body,operation="clear",nodeId=None),str(uuid4()))
+    try:
+        Containment(runtime).change(owner,"clear",dict(body,approvalId=pending["approvalId"]),str(uuid4()))
+    except DomainError as exc:
+        assert exc.code=="AUTH-0063"
+    else:
+        raise AssertionError("assignment opened without new votes")
+    with runtime.transaction(s.tenant) as db:
+        assert db.execute("SELECT kill_switch FROM inv.tenant_controls WHERE tenant_id=%s",
+                          (s.tenant,)).fetchone()["kill_switch"] is True
+    record("missing-fresh-clear-quorum-refused")
     vote_gate(runtime,s.tenant,"clear")
     result=run(dict(request,command="assignment-job",extra={"nodeSlot":"node2"}))
     assert result["status"]=="PASS"

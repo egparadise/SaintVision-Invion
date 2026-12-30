@@ -107,18 +107,34 @@ def replace(request,cycle,s,archive,withdrawal,keys,person,observer):
     try:
         install(dict(request,nodes={"replacement":new}),"replacement",cid)
         docker("start",cid)
+        # Floor timestamps have second resolution. Observe only after a whole
+        # second has elapsed since the durable enrollment.
+        time.sleep(1.1)
         deadline=time.monotonic()+30
         while True:
             try:
-                observer.poll_resources(account)
+                floor=checked_json(cycle.worker,"observe-floor","--worker-root",s.home/"workers/replacement","--nonce",nonce)
                 break
             except Exception:
                 if time.monotonic()>=deadline:
                     raise
                 time.sleep(0.3)
-        floor=checked_json(cycle.worker,"observe-floor","--worker-root",s.home/"workers/replacement","--nonce",nonce)
         (dest/"floor.json").write_bytes(canonical(floor))
-        assert checked_json(handover,*args,"--resume","--until","handed-over","--floor",dest/"floor.json")["phase"]=="handed-over"
+        command=[sys.executable,handover,*args,"--resume","--until","handed-over"]
+        proof=["--floor",dest/"floor.json"]
+        def denied(label,*extra):
+            refused=subprocess.run([*command,*extra],capture_output=True,timeout=30)
+            assert refused.returncode==1 and b"Fleet handover failed (ValueError)" in refused.stderr
+            with psycopg.connect(s.dsn) as db:
+                assert db.execute("SELECT kill_switch FROM inv.tenant_controls WHERE tenant_id=%s",
+                                  (s.tenant,)).fetchone()==(True,)
+                assert db.execute("SELECT FROM sv_transition.replacement_readiness WHERE grant_id=%s",
+                                  (grant["id"],)).fetchone() is None
+            record(label)
+        denied("missing-authenticated-heartbeat-refused",*proof)
+        observer.poll_resources(account)
+        denied("missing-signed-floor-refused")
+        assert checked_json(handover,*args,"--resume","--until","handed-over",*proof)["phase"]=="handed-over"
         record("new-identity-authenticated-heartbeat")
         from five_fleet_replacement_restore import open_and_execute
         open_and_execute(revised,cycle,s,withdrawal,observer)
