@@ -49,7 +49,7 @@ def launch_service(a, ca, client_cert, renewal_key, concurrent=1):
     policy(a, 1, [client_cert.fingerprint])
     limits = a.path / "limits.json"
     limits.write_text(json.dumps(dict(
-        protocols=[1, 2], maxConcurrent=concurrent, totalCpuMillis=1000,
+        protocols=[1, 2], maxConcurrent=concurrent, totalCpuMillis=max(1000, concurrent * 150),
         maxCpuMillisPerExecution=500, totalMemoryBytes=1024**3,
         maxMemoryBytesPerExecution=64*1024**2, maxWallSeconds=600,
         maxLeaseWindowSeconds=50, renewalPublicKeys=[dict(

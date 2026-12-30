@@ -57,6 +57,10 @@ func main() {
 		fmt.Println("short-restart-complete")
 		return
 	}
+	if len(os.Args) == 2 && os.Args[1] == "long-load" {
+		time.Sleep(5 * time.Minute)
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "renewal-continuity" {
 		time.Sleep(22 * time.Second)
 		fmt.Println("renewal-continuity-complete")

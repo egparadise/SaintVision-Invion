@@ -62,3 +62,5 @@ jobs:
           echo "INV_NODE_IMAGE=$(docker image inspect --format '{{.Id}}' inv-live:ci)" >> "$GITHUB_ENV"
       - name: Check short execution and live renewal across service restarts
         run: python -m pytest -v -s tests/integration/test_live_renewal.py tests/integration/test_dispatch_node.py::test_queued_execution_commits_one_physical_receipt_and_closes_once
+      - name: Measure 13 renewals and 50 cancellations with four mTLS daemons
+        run: python -m pytest -v -s tests/integration/test_live_renewal_load.py
