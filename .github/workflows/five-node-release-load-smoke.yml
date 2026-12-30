@@ -71,10 +71,17 @@ jobs:
       - name: Exercise one synthetic run through uvicorn and PostgreSQL
         working-directory: product
         run: python -m pytest -q tests/integration/test_five_node_http_adapter_live.py
+      - name: Verify the synthetic result exists and is nonempty
+        if: success()
+        run: >-
+          python -c "import json, os, pathlib; p = pathlib.Path(os.environ['FIVE_NODE_SMOKE_REPORT']);
+          assert p.is_file() and p.stat().st_size > 0, 'synthetic report is missing or empty';
+          r = json.loads(p.read_text()); assert r['dataClass'] == 'synthetic'
+          and r['status'] == 'UNMEASURED' and r['fiveNodeLoadTest'] is False"
       - name: Publish the redacted synthetic result
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: five-node-synthetic-smoke
           path: /tmp/five-node-smoke.json
-          if-no-files-found: warn
+          if-no-files-found: error

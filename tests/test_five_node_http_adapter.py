@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import base64
 import json
@@ -63,7 +64,7 @@ class FakeServer:
                     run_id = f"run_{len(outer.state.runs) + 1:026d}"
                     result = {"runId": run_id, "state": "draft", "version": 1}
                     outer.state.runs_by_key[key] = result
-                    outer.state.runs[run_id] = dict(result, traceId="a" * 32)
+                    outer.state.runs[run_id] = dict(result, traceId="a" * 32, resourceReleasePending=False)
                     if outer.state.drop_next_create:
                         outer.state.drop_next_create = False
                         self.connection.close()
@@ -82,7 +83,8 @@ class FakeServer:
                     if key not in outer.state.cancel_keys:
                         outer.state.cancel_keys.add(key)
                         outer.state.cancel_audit.append({"runId": run_id, "key": key})
-                    outer.state.runs[run_id].update(state="cancelled", version=body["expectedVersion"] + 1)
+                    outer.state.runs[run_id].update(state="cancelled", version=body["expectedVersion"] + 1,
+                                                    resourceReleasePending=True)
                     self.reply(200, outer.state.runs[run_id])
                     return
                 self.reply(404, {"code": "NOT_FOUND"})
@@ -98,14 +100,17 @@ class FakeServer:
                     run_id = self.path.split("/runs/")[1].split("/")[0]
                     run = outer.state.runs[run_id]
                     if self.path.endswith("/attempts"):
-                        self.reply(200, {"items": [{"nodeId": "synthetic-node"}] if run.get("assigned") else []})
+                        attempts = [{"nodeId": "synthetic-node", "evidenceId": "evidence-1"}] if run.get("assigned") else []
+                        self.reply(200, {"count": len(attempts), "attempts": attempts})
                     elif self.path.endswith("/result"):
-                        self.reply(200, {"runId": run_id, "evidence": {"evidenceId": "evidence-1"},
-                                         "traceId": run["traceId"]})
+                        self.reply(200, {"runId": run_id, "state": run["state"], "version": run["version"],
+                                         "attemptCount": 1, "sealed": True, "executionConfirmed": True,
+                                         "resourceReleasePending": run["resourceReleasePending"],
+                                         "evidence": {"evidenceId": "evidence-1"}, "traceId": run["traceId"]})
                     elif self.path.endswith("/logs"):
-                        self.reply(200, {"items": [{"event": "cancelled"}]})
+                        self.reply(200, {"redacted": False, "items": [{"event": "cancelled"}]})
                     elif self.path.endswith("/artifacts"):
-                        self.reply(200, {"items": []})
+                        self.reply(200, {"count": 0, "artifacts": []})
                     else:
                         self.reply(200, run)
                     return
@@ -149,7 +154,7 @@ def approval(tmp_path: Path, port: int, **changes) -> Path:
     return path
 
 
-def adapter(server, tmp_path, tokens=None):
+def adapter(server, tmp_path, tokens=None, clock=None, **approval_changes):
     values = iter(tokens or ["valid-token"])
 
     def token():
@@ -157,9 +162,9 @@ def adapter(server, tmp_path, tokens=None):
 
     return ApprovedHttpAdapter(
         base_url=f"http://127.0.0.1:{server.port}", project_id="project", tenant_id="tenant",
-        source_sha="a" * 40, approval_path=approval(tmp_path, server.port),
+        source_sha="a" * 40, approval_path=approval(tmp_path, server.port, **approval_changes),
         approval_public_key=tmp_path / "approval.pub", token_provider=token,
-        timeout=0.2, retry_delay=0.02,
+        timeout=0.2, retry_delay=0.02, clock=clock,
     )
 
 
@@ -202,13 +207,13 @@ def test_cancel_replay_has_one_audit_and_all_results_are_readable(server, state,
     client = adapter(server, tmp_path)
     run = client.create_run(idempotency_key="create")
     client.prepare_model_retry(run["runId"], {"cpuMillis": 100}, idempotency_key="place")
-    assert client.attempts(run["runId"])["items"][0]["nodeId"] == "synthetic-node"
+    assert client.attempts(run["runId"])["attempts"][0]["nodeId"] == "synthetic-node"
     first = client.cancel(run["runId"], 1, idempotency_key="cancel")
     second = client.cancel(run["runId"], 1, idempotency_key="cancel")
     assert first == second and len(state.cancel_audit) == 1
     assert client.result(run["runId"])["evidence"]["evidenceId"] == "evidence-1"
     assert client.logs(run["runId"])["items"]
-    assert client.artifacts(run["runId"])["items"] == []
+    assert client.artifacts(run["runId"])["artifacts"] == []
     assert client.nodes()["items"][0]["nodeId"] == "synthetic-node"
 
 
@@ -226,6 +231,93 @@ def test_restart_retry_does_not_change_the_create_key(server, state, tmp_path):
         assert keys == ["restart-create"]
     finally:
         restarted.stop()
+
+
+def test_expiry_blocks_new_load_but_allows_cancel_and_recovery_reads(server, state, tmp_path):
+    current = [datetime(2026, 1, 1, tzinfo=timezone.utc)]
+    expiry = (current[0] + timedelta(seconds=1)).isoformat().replace("+00:00", "Z")
+    client = adapter(server, tmp_path, clock=lambda: current[0], expiresAt=expiry)
+    run = client.create_run(idempotency_key="before-expiry")
+    current[0] += timedelta(seconds=2)
+    received_before = len(state.received)
+    with pytest.raises(ApprovalError, match="new load is blocked"):
+        client.create_run(idempotency_key="after-expiry")
+    assert len(state.received) == received_before
+    assert client.cancel(run["runId"], 1, idempotency_key="expired-cancel")["state"] == "cancelled"
+    assert client.nodes()["items"]
+    assert client.stats["approvalExpiryBlocks"] == 1
+    assert client.stats["approvalExpiryBlockedOperations"] == ["create_run"]
+    assert client.stats["postExpiryRecoveryOperations"] == ["cancel", "nodes"]
+
+
+def test_whitespace_approval_owner_is_rejected(server, tmp_path):
+    with pytest.raises(ApprovalError, match="owner"):
+        adapter(server, tmp_path, approvedBy="   ")
+
+
+class FakeResponse:
+    status = 200
+    headers = {}
+
+    def __init__(self, raw):
+        self.raw = raw
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return None
+
+    def read(self, *args):
+        return self.raw
+
+
+def mock_response(monkeypatch, raw):
+    monkeypatch.setattr("tools.five_node_http_adapter.request.urlopen", lambda *args, **kwargs: FakeResponse(raw))
+
+
+@pytest.mark.parametrize("raw", [b"", b"[]", b"null"])
+def test_empty_and_nonobject_responses_are_rejected(server, tmp_path, monkeypatch, raw):
+    client = adapter(server, tmp_path)
+    mock_response(monkeypatch, raw)
+    with pytest.raises(ConnectorError):
+        client.nodes()
+
+
+def test_create_run_rejects_empty_run_id(server, tmp_path, monkeypatch):
+    client = adapter(server, tmp_path)
+    mock_response(monkeypatch, json.dumps({"runId": "", "state": "draft", "version": 1}).encode())
+    with pytest.raises(ConnectorError, match="runId"):
+        client.create_run(idempotency_key="empty-run")
+
+
+@pytest.mark.parametrize("operation,payload", [
+    ("prepare", {}),
+    ("cancel", {"runId": "other", "state": "cancelled", "version": 2, "resourceReleasePending": True}),
+    ("run", {"runId": "run-x", "state": "draft"}),
+    ("attempts", {"count": 1, "attempts": []}),
+    ("result", {"runId": "run-x", "state": "cancelled", "version": 2, "attemptCount": 1,
+                "sealed": True, "executionConfirmed": True, "resourceReleasePending": False,
+                "evidence": {"evidenceId": ""}}),
+    ("logs", {"redacted": "false"}),
+    ("artifacts", {"count": 1, "artifacts": []}),
+    ("nodes", {"items": [{}], "observedAt": "2026-01-01T00:00:00Z"}),
+])
+def test_response_contracts_are_enforced(server, tmp_path, monkeypatch, operation, payload):
+    client = adapter(server, tmp_path)
+    mock_response(monkeypatch, json.dumps(payload).encode())
+    calls = {
+        "prepare": lambda: client.prepare_model_retry("run-x", {}, idempotency_key="prepare"),
+        "cancel": lambda: client.cancel("run-x", 1, idempotency_key="cancel"),
+        "run": lambda: client.run("run-x"),
+        "attempts": lambda: client.attempts("run-x"),
+        "result": lambda: client.result("run-x"),
+        "logs": lambda: client.logs("run-x"),
+        "artifacts": lambda: client.artifacts("run-x"),
+        "nodes": lambda: client.nodes(),
+    }
+    with pytest.raises(ConnectorError):
+        calls[operation]()
 
 
 def test_gateway_shape_is_closed_and_synthetic():

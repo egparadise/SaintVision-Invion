@@ -667,13 +667,31 @@ def execute(value: dict[str, Any], *, adapter: LoadAdapter | None = None, collec
             cleanup = _cleanup(adapter, journal)
             _health(manifest, adapter.health())
         collector_results["cancellation"] = _collect_window(adapter, collector, manifest, topology, "cancellation")
+        cancellation_status = collector_results["cancellation"].get("status")
+        if cancellation_status not in {"MEETS_TARGET", "BELOW_TARGET", "UNMEASURED"}:
+            raise ExecutionUnavailable("cancellation window status differs")
         combined = _object(window_combiner([
             collector_results["evidence"], collector_results["cancellation"],
         ]), "combined collector result")
+        combined_status = combined.get("status")
+        if combined_status not in {"MEETS_TARGET", "BELOW_TARGET", "UNMEASURED"}:
+            raise ExecutionUnavailable("combined collector status differs")
+        if cancellation_status == "UNMEASURED" and combined_status != "UNMEASURED":
+            raise ExecutionUnavailable("unmeasured cancellation window was promoted")
+        if combined_status == "MEETS_TARGET" and cancellation_status != "MEETS_TARGET":
+            raise ExecutionUnavailable("cancellation window prevents promotion")
+        if not budget["fullAcceptanceBudget"]:
+            final_status, reason = "UNMEASURED", "REQUEST_BUDGET_BELOW_TARGET"
+        elif combined_status == "MEETS_TARGET":
+            final_status, reason = combined_status, "MEASURED"
+        elif combined_status == "BELOW_TARGET":
+            final_status, reason = combined_status, "CANCELLATION_WINDOW_BELOW_TARGET"
+        else:
+            final_status, reason = combined_status, "COLLECTOR_UNMEASURED"
         response = {
             "schemaVersion": RESULT_SCHEMA,
-            "status": combined.get("status", "UNMEASURED"),
-            "reason": "MEASURED" if budget["fullAcceptanceBudget"] else "REQUEST_BUDGET_BELOW_TARGET",
+            "status": final_status,
+            "reason": reason,
             "measurementScope": "FIVE_NODE_LOAD_TEST" if budget["fullAcceptanceBudget"] else "SYNTHETIC_SMOKE",
             "topology": topology_json(topology), "approval": {
                 "approvedBy": approval["approvedBy"], "manifestSha256": approval["manifestSha256"],

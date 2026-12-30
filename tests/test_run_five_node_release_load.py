@@ -194,9 +194,9 @@ def approval_files(value: dict, tmp_path: Path, *, tamper: bool = False) -> tupl
 
 
 def execute_signed(value: dict, adapter: FakeAdapter, tmp_path: Path, *, collector=fake_collector,
-                   tamper: bool = False) -> dict:
+                   window_combiner=fake_window_combiner, tamper: bool = False) -> dict:
     approval, public_key = approval_files(value, tmp_path, tamper=tamper)
-    return runner.execute(value, adapter=adapter, collector=collector, window_combiner=fake_window_combiner,
+    return runner.execute(value, adapter=adapter, collector=collector, window_combiner=window_combiner,
                           approval_path=approval, approval_public_key=public_key,
                           journal_path=tmp_path / "resources.json", now=NOW)
 
@@ -523,6 +523,39 @@ def test_reduced_evidence_below_target_remains_unmeasured(tmp_path: Path) -> Non
     assert result["status"] == "UNMEASURED"
     assert result["reason"] == "REQUEST_BUDGET_BELOW_TARGET"
     assert not adapter.cancel_calls
+
+
+def cancellation_collector(status):
+    def collect(registration, observations):
+        current = status if "cancellation" in registration["judgedMetrics"] else "MEETS_TARGET"
+        return {"status": current, "dataClass": "synthetic", "metrics": {}}
+    return collect
+
+
+def test_unmeasured_cancellation_reason_is_aligned(tmp_path: Path) -> None:
+    value = manifest()
+    result = execute_signed(value, FakeAdapter(value), tmp_path,
+                            collector=cancellation_collector("UNMEASURED"))
+    assert result["status"] == "UNMEASURED"
+    assert result["reason"] == "COLLECTOR_UNMEASURED"
+
+
+def test_unmeasured_cancellation_cannot_be_promoted_by_loose_combiner(tmp_path: Path) -> None:
+    value = manifest()
+    result = execute_signed(value, FakeAdapter(value), tmp_path,
+                            collector=cancellation_collector("UNMEASURED"),
+                            window_combiner=lambda results: {"status": "MEETS_TARGET"})
+    assert result["status"] == "UNMEASURED"
+    assert result["reason"] == "EXECUTION_INCOMPLETE"
+    assert result["failureClass"] == "ExecutionUnavailable"
+
+
+def test_cancellation_below_target_reason_is_aligned(tmp_path: Path) -> None:
+    value = manifest()
+    result = execute_signed(value, FakeAdapter(value), tmp_path,
+                            collector=cancellation_collector("BELOW_TARGET"))
+    assert result["status"] == "BELOW_TARGET"
+    assert result["reason"] == "CANCELLATION_WINDOW_BELOW_TARGET"
 
 
 def test_cli_execute_requires_signed_approval_and_journal(tmp_path: Path) -> None:
