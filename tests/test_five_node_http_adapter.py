@@ -5,7 +5,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import threading
-import time
 
 import pytest
 
@@ -197,19 +196,16 @@ def test_restart_retry_does_not_change_the_create_key(server, state, tmp_path):
     client = adapter(server, tmp_path)
     port = server.port
     server.stop()
-    restarted = []
-
-    def start():
-        time.sleep(0.05)
-        restarted.append(FakeServer(state, port))
-
-    thread = threading.Thread(target=start)
-    thread.start()
-    run = client.create_run(idempotency_key="restart-create")
-    thread.join()
-    assert len(state.runs) == 1 and run["state"] == "draft"
-    assert len({key for method, path, key in state.received if path.endswith("/runs") and method == "POST"}) == 1
-    restarted[0].stop()
+    with pytest.raises(ConnectorError, match="same idempotency key"):
+        client.create_run(idempotency_key="restart-create")
+    restarted = FakeServer(state, port)
+    try:
+        run = client.create_run(idempotency_key="restart-create")
+        assert len(state.runs) == 1 and run["state"] == "draft"
+        keys = [key for method, path, key in state.received if path.endswith("/runs") and method == "POST"]
+        assert keys == ["restart-create"]
+    finally:
+        restarted.stop()
 
 
 def test_gateway_shape_is_closed_and_synthetic():

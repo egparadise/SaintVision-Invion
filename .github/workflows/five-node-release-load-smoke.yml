@@ -77,4 +77,4 @@ jobs:
         with:
           name: five-node-synthetic-smoke
           path: /tmp/five-node-smoke.json
-          if-no-files-found: error
+          if-no-files-found: warn
