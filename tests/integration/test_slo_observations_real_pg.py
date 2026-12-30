@@ -336,43 +336,43 @@ def request_cancel(a, run_id):
                             (run_id, "inv.run.cancel_requested")).fetchone()[0]
 
 
-BYPASSED = []
+def another_execution(a, *, finished, recorded, skew=0, measured=True):
+    """A second execution of the same Run on its own Node, with exactly this stop record.
 
-
-@pytest.fixture(autouse=True)
-def remove_bypassed_rows(env):
-    """another_execution() skips foreign keys, so its rows must not outlive the test."""
-    yield
-    while BYPASSED:
-        owner, command = BYPASSED.pop()
-        with psycopg.connect(owner) as conn:
-            conn.execute("SET LOCAL session_replication_role = replica")
-            conn.execute("DELETE FROM inv.node_stop_receipts WHERE command_id=%s", (command,))
-            assert conn.execute("DELETE FROM inv.tool_claims WHERE command_id=%s", (command,)).rowcount == 1
-
-
-def another_execution(a, node, *, finished, recorded, skew=0, measured=True):
-    """A second admitted execution of the same Run, with exactly this stop record.
-
-    Admission is not under test here, so its foreign keys and the capture trigger are
-    bypassed; ``recorded=None`` leaves the execution without any stop receipt.
+    Admission is not under test here, so its rows are inserted directly, but each one has
+    its real parents: a Node, and a later approval of the Run with its dispatch.  The stop
+    clock comes from the Node through the capture trigger, as in production;
+    ``recorded=None`` leaves the execution without any stop receipt.
     """
-    command, claimed = str(uuid4()), str(uuid4())
+    node, approved, command, claimed = new_id("nod"), new_id("apr"), str(uuid4()), str(uuid4())
+    first = a.command["commandId"]
     with psycopg.connect(a.e.owner) as conn:
-        conn.execute("SET LOCAL session_replication_role = replica")
         conn.execute(
+            "INSERT INTO inv.nodes(tenant_id,node_id,status,recovery_epoch,clock_skew_seconds) "
+            "VALUES (%s,%s,'online',%s,%s)", (a.e.tenant, node, a.e.epoch, skew))
+        if recorded is not None and measured:
+            conn.execute(
+                "UPDATE inv.nodes SET heartbeat_at=%s,probe_started_at=%s WHERE tenant_id=%s AND node_id=%s",
+                (recorded, recorded - timedelta(milliseconds=40), a.e.tenant, node))
+        assert conn.execute(
+            "INSERT INTO inv.approval_requests SELECT (jsonb_populate_record(q, jsonb_build_object("
+            "'approval_id', %s::text, 'bound_run_version', (SELECT max(m.bound_run_version) + 1 "
+            "FROM inv.approval_requests m WHERE m.tenant_id=q.tenant_id AND m.run_id=q.run_id)))).* "
+            "FROM inv.approval_requests q JOIN inv.approval_dispatches d USING(tenant_id,approval_id) "
+            "WHERE d.command_id=%s", (approved, first)).rowcount == 1
+        conn.execute("INSERT INTO inv.approval_dispatches(tenant_id,approval_id,command_id) VALUES(%s,%s,%s)",
+                     (a.e.tenant, approved, command))
+        assert conn.execute(
             "INSERT INTO inv.tool_claims SELECT (jsonb_populate_record(c, %s)).* "
             "FROM inv.tool_claims c WHERE c.command_id=%s",
-            (Jsonb({"command_id": command, "claim_id": claimed, "node_id": node}), a.command["commandId"]))
-        BYPASSED.append((a.e.owner, command))
+            (Jsonb({"command_id": command, "claim_id": claimed, "node_id": node}), first)).rowcount == 1
         if recorded is not None:
             conn.execute(
                 "INSERT INTO inv.node_stop_receipts(tenant_id,command_id,claim_id,receipt_id,content_hash,"
-                "envelope,recorded_at,node_finished_at,node_clock_skew_seconds,node_heartbeat_at,"
-                "node_probe_started_at) VALUES(%s,%s,%s,%s,%s,'{}',%s,%s,%s,%s,%s)",
-                (a.e.tenant, command, claimed, str(uuid4()), "e" * 64, recorded, finished,
-                 skew if measured else None, recorded if measured else None,
-                 recorded - timedelta(milliseconds=40) if measured else None))
+                "envelope,recorded_at) VALUES(%s,%s,%s,%s,%s,%s,%s)",
+                (a.e.tenant, command, claimed, str(uuid4()), "e" * 64,
+                 Jsonb({} if finished is None else {"finishedAt": finished.isoformat()}), recorded))
+    return node
 
 
 def stop_first_execution(a):
@@ -392,7 +392,7 @@ def test_one_unknown_stop_leaves_the_whole_cancellation_unconfirmed(gateway, gap
 
     second = cancelled + timedelta(seconds=8)
     another_execution(
-        a, "node_second",
+        a,
         finished=None if gap == "no finish time" else second + timedelta(seconds=gap.startswith("stop") * 60),
         recorded=None if gap == "no receipt" else second, measured=gap != "no clock")
     row = cancellation(a, a.run["runId"])
@@ -411,11 +411,11 @@ def test_the_last_stop_is_chosen_after_each_node_clock_is_converted(gateway):  #
     stop_first_execution(a)
     recorded = cancelled + timedelta(seconds=30)
     # Largest raw time, but that Node runs 15 s fast: it really stopped at +11 s.
-    another_execution(a, "node_fast", finished=cancelled + timedelta(seconds=26), recorded=recorded, skew=15)
-    another_execution(a, "node_slow", finished=cancelled + timedelta(seconds=19), recorded=recorded, skew=-1)
+    another_execution(a, finished=cancelled + timedelta(seconds=26), recorded=recorded, skew=15)
+    slow = another_execution(a, finished=cancelled + timedelta(seconds=19), recorded=recorded, skew=-1)
     row = cancellation(a, a.run["runId"])
     assert (row["execution_count"], row["node_count"], row["timed_stop_count"]) == (3, 3, 3)
-    assert row["last_stop_node_id"] == "node_slow"
+    assert row["last_stop_node_id"] == slow
     assert row["stop_confirmed_at"] == cancelled + timedelta(seconds=20)
     assert 0.04 <= float(row["stop_clock_error_seconds"]) < 0.1
 
