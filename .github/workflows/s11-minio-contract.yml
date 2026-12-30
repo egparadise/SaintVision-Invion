@@ -27,5 +27,5 @@ jobs:
             "$MINIO_IMAGE" server /data --address ':9000' >/dev/null
           trap 'docker stop s11-probe >/dev/null' EXIT
           docker exec s11-probe minio --version
-          curl --retry-connrefused --retry 10 --retry-delay 1 -fsS http://127.0.0.1:9000/minio/health/live
+          curl --retry-all-errors --retry 30 --retry-delay 1 -fsS http://127.0.0.1:9000/minio/health/live
           python3 tests/s11_minio_contract.py
