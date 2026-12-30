@@ -22,7 +22,7 @@ from test_storage_part_intents import Bucket
 pytestmark = pytest.mark.postgres
 
 
-def test_stored_model_lifecycle(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now):
+def test_stored_model_lifecycle(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_path):
     live = os.environ.get("INV_TEST_MODEL_MINIO") == "1"
     count, part = (64, b"x" * (16 * 1024**2)) if live else (1, b"abc")
     size = count * len(part)
@@ -63,13 +63,32 @@ def test_stored_model_lifecycle(owner_engine, app_engine, kernel_dsn, two_tenant
     for client in clients:
         client.app.state.measure_stored_model = StoredModels(db, stores).measure
         client.app.state.deployment_decision = DeploymentDecisions(db).decide
-        client.app.state.model_commitment_fetcher = lambda **_: _observation(project, model, "2.0.0")
+        from inv.model_commit import ModelManifestStore
+        client.app.state.stored_commitments = ModelManifestStore(db, StoredModels(db, stores))
+        client.app.state.dataset_file_matches = StoredModels(db, stores).dataset_file_matches
     root = f"/v1/projects/{project}/models/{model}/versions"
     digest = content.hexdigest()
 
     def post(path, data, key, who=1):
         return clients[who].post(path, json=data, headers={"Idempotency-Key": key})
 
+    base = f"/v1/projects/{project}/datasets"
+    dataset = {"name": "samples", "sensitivity": "internal"}
+    first = post(base, dataset, "ds", 0)
+    assert first.status_code == 201, first.text
+    assert first.json() == post(base, dataset, "ds", 0).json()
+    assert post(base, dict(dataset, name="other"), "ds", 0).status_code == 409
+    versions = base + "/" + first.json()["datasetId"] + "/versions"
+    fields = dict(version="1.0.0", uri=uri, contentSha256=digest, byteSize=size, recordCount=1)
+    for invalid in (dict(fields, byteSize=size+1), dict(fields, contentSha256="0"*64),
+                    dict(fields, uri="https://user:pass@example.org/d"), dict(fields, uri="https://example.org/d?sig=x")):
+        assert post(versions, invalid, "ds-bad", 0).status_code == 409
+    registered = post(versions, fields, "ds-ver", 0)
+    assert registered.status_code == 201, registered.text
+    assert registered.json()["metadataSource"] == "declared" and registered.json()["storageMetadataMatched"]
+    assert post(versions, fields, "ds-ver", 0).json() == registered.json()
+    external = post(versions, dict(fields, version="2.0.0", uri="https://example.invalid/sample"), "ext", 0)
+    assert external.status_code == 201 and not external.json()["storageMetadataMatched"]
     created = post(root, {"version": "2.0.0", "producedByRunId": seed["run_id"], "contentSha256": digest, "byteSize": size}, "register")
     assert created.status_code == 201, created.text
     vid = created.json()["modelVersionId"]
@@ -98,6 +117,14 @@ def test_stored_model_lifecycle(owner_engine, app_engine, kernel_dsn, two_tenant
                        "SELECT tenant_id,:v,kind,subject_id FROM model_lineage WHERE model_version_id=:old"), params)
         c.execute(text("UPDATE model_versions SET retention_pinned_until=clock_timestamp()+interval '1 year' "
                        "WHERE model_version_id=:v"), params)
+    commit = root + "/storage-commitment"
+    assert post(commit, {**DECLARATION, "byteSize": 3}, "claim").status_code == 422
+    result_commit = post(commit, DECLARATION, "confirm")
+    assert result_commit.status_code == 201, result_commit.text
+    assert not result_commit.json()["executionVerified"] and not result_commit.json()["provesNodeReadiness"]
+    assert post(commit, DECLARATION, "confirm").json() == result_commit.json()
+    assert post(commit, {**DECLARATION, "licensePolicy": "changed"}, "new").status_code == 409
+    check_node_consumers(db, user, project, model, vid, result_commit.json()["manifestHash"], tmp_path)
     path = root + "/deployment-approvals"
     proposal = post(path, {"environment": "lab", "contentSha256": digest}, "request", 0)
     assert proposal.status_code == 201, proposal.text
@@ -134,6 +161,7 @@ def test_stored_model_lifecycle(owner_engine, app_engine, kernel_dsn, two_tenant
     refused("release", DECLARATION)
     release = post(root + "/release", DECLARATION, "release")
     assert release.status_code == 200, release.text
+    assert release.json()["manifestHash"] == result_commit.json()["manifestHash"]
     deploy = {"environment": "lab", "approvalId": a["approvalId"]}
     refused("deployments", deploy)
     outcome = post(root + "/deployments", deploy, "deploy")
@@ -180,3 +208,30 @@ def test_model_scope_is_fixed(owner_engine, app_engine, two_tenants, frozen_now)
                               "WHERE v.model_version_id=:v"), args).one() == (
             tenant, first["project_id"], "edited", "ranking", "updated", first["model_id"]
         )
+
+
+def check_node_consumers(db, user, project, model, vid, digest, tmp_path):
+    from inv.errors import DomainError
+    from inv.model_manifest import ConfiguredModelVerifier, RootBinding
+    from inv.model_locality import ModelLocalityStore
+    from inv.model_view import ModelCommitObservation, ModelExecutionManifestObservation
+    from inv.model_runtime import manifest
+    from inv.model_registry_binding import ModelRegistryBindingStore, RegistryBindingPolicy
+    from inv.model_retry import ModelRetryStore
+    from saintvision.storage.readroot import ReadRoot
+
+    verifier = ConfiguredModelVerifier([RootBinding("node", "root", 1, ReadRoot(tmp_path))])
+    args = (user, project, model, "2.0.0")
+    with pytest.raises(DomainError):
+        ModelCommitObservation(db).get(*args)
+    with pytest.raises(DomainError):
+        ModelExecutionManifestObservation(db).get(*args)
+    with pytest.raises(DomainError):
+        ModelLocalityStore(db, verifier).observe(*args)
+    with pytest.raises(DomainError):
+        ModelRetryStore(db, verifier).locality.observe(*args)
+    with db.transaction(user.tenant_id) as conn, pytest.raises(DomainError):
+        manifest(conn, dict(project_id=project, model_id=model, model_version="2.0.0", manifest_sha256=digest))
+    policy = RegistryBindingPolicy("1", frozenset({(DECLARATION["licensePolicy"], DECLARATION["classification"])}))
+    with pytest.raises(DomainError):
+        ModelRegistryBindingStore(db, policy).bind(user, project, vid, model, "2.0.0", manifest_hash=digest)

@@ -14,8 +14,18 @@ class StoredModels:
         self.database = database
         self.stores = stores
 
+    def dataset_file_matches(self, actor, project, obj, version, digest, size):
+        try:
+            with self.database.transaction(str(actor.tenant_id)) as conn:
+                ApprovalStore(self.database)._grant(conn, project, actor.external_subject, "can_request")
+                user = permission(conn, project, actor.external_subject, "can_request", linked=True)
+                row = ready(conn, actor.tenant_id, project, obj, version)
+                return user["userId"] == actor.user_id and (row["content_hash"], row["size_bytes"]) == (digest, size)
+        except DomainError:
+            return False
+
     def measure(self, *, tenant, subject, user, project, model_version, obj, version,
-                expected_hash, expected_size, bind=False, key=None):
+                expected_hash, expected_size, bind=False, key=None, on_verified=None):
         def check(conn):
             ApprovalStore(self.database)._grant(conn, project, subject, "can_approve")
             actor = permission(conn, project, subject, "can_approve", linked=True)
@@ -39,6 +49,8 @@ class StoredModels:
         with self.database.transaction(str(tenant)) as conn:
             if parts != check(conn):
                 raise DomainError("VERIFY-0010", "File identity changed")
+            if on_verified is not None:
+                return on_verified(conn, digest.hexdigest(), size)
             if bind:
                 from .approvals import Principal
                 store = ApprovalStore(self.database)
