@@ -53,9 +53,7 @@ export async function createWorkspaceResumeOperation(input: {
   };
 }
 
-export async function submitWorkspaceResume(
-  operation: WorkspaceResumeOperation,
-): Promise<WorkspacePrepareResult> {
+export async function restoreWorkspaceCheckout(operation: WorkspaceResumeOperation) {
   const base = `/v1/projects/${encodeURIComponent(operation.projectId)}/runs/${encodeURIComponent(operation.runId)}`;
   const restoreUrl = `${base}/restores/${encodeURIComponent(operation.restoreId)}`;
   await apiClient<WorkspaceRestoreView>(restoreUrl, {
@@ -67,10 +65,15 @@ export async function submitWorkspaceResume(
       expectedVersion: operation.runVersion,
     }),
   });
-  await apiClient<WorkspaceCheckoutView>(`${restoreUrl}/checkouts/${encodeURIComponent(operation.checkoutId)}`, {
+  return apiClient<WorkspaceCheckoutView>(`${restoreUrl}/checkouts/${encodeURIComponent(operation.checkoutId)}`, {
     method: 'POST', expectedStatus: 201,
     body: JSON.stringify({ expectedVersion: operation.runVersion }),
   });
+}
+
+export async function submitWorkspaceResume(operation: WorkspaceResumeOperation): Promise<WorkspacePrepareResult> {
+  await restoreWorkspaceCheckout(operation);
+  const base = `/v1/projects/${encodeURIComponent(operation.projectId)}/runs/${encodeURIComponent(operation.runId)}`;
   const prepared = await apiClient<WorkspacePrepareResult>(`${base}/resume/prepare`, {
     method: 'POST', expectedStatus: 201, idempotencyKey: operation.prepareKey,
     body: JSON.stringify({

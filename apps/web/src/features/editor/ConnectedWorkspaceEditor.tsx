@@ -3,6 +3,7 @@ import type { RemoteGitView } from '../../../../../packages/contracts-ts/src';
 import type { WorkspaceEditView } from '@/contracts/types';
 import { fetchWorkspaceEditView } from '@/shared/api/workspaceEditObservation';
 import { MonacoWorkspaceEditor } from './MonacoWorkspaceEditor';
+import { currentResumption, createWorkspaceResumeOperation, restoreWorkspaceCheckout } from '@/shared/api/workspaceResume';
 import { GitReview } from './GitReview';
 
 interface Props {projectId: string; workspaceId: string; runId?: string}
@@ -24,7 +25,22 @@ function EditorSession({projectId, workspaceId, runId = ''}: Props) {
     setBusy(true);
     setError('');
     try {
-      const view = await fetchWorkspaceEditView(projectId,run.trim(),checkout.trim());
+      const id = run.trim();
+      let checkoutId = checkout.trim();
+      if (!checkoutId) {
+        const cursor = await currentResumption(projectId,id);
+        if (cursor.runId !== id || cursor.preparedResumeId) throw new Error('frozen');
+        const operation = await createWorkspaceResumeOperation({
+          projectId,runId:id,runVersion:cursor.version,sourceAttempt:cursor.attempt,
+        });
+        if (workspaceId && operation.workload.workspaceId !== workspaceId) throw new Error('workspace');
+        const restored = await restoreWorkspaceCheckout(operation);
+        if (restored.runId !== id || restored.checkoutId !== operation.checkoutId ||
+            restored.workspaceId !== operation.workload.workspaceId) throw new Error('checkout');
+        checkoutId = restored.checkoutId;
+        setCheckout(checkoutId);
+      }
+      const view = await fetchWorkspaceEditView(projectId,id,checkoutId);
       if (workspaceId && view.snapshot.workspaceId !== workspaceId) throw new Error('workspace');
       setLoaded({run:run.trim(),view});
     } catch {
@@ -34,8 +50,8 @@ function EditorSession({projectId, workspaceId, runId = ''}: Props) {
   return <div style={{overflow:'auto',height:'100%'}}>
     <form onSubmit={open}>
       <label>실행 번호 <input required value={run} disabled={busy} onChange={e => setRun(e.target.value)} /></label>
-      <label>체크아웃 번호 <input required value={checkout} disabled={busy} onChange={e => setCheckout(e.target.value)} /></label>
-      <button disabled={busy || !projectId}>체크아웃 열기</button>
+      <label>체크아웃 번호 <input placeholder="비우면 현재 차수에서 복원" value={checkout} disabled={busy} onChange={e => setCheckout(e.target.value)} /></label>
+      <button disabled={busy || !projectId || !run.trim()}>{checkout.trim() ? '체크아웃 열기' : '현재 체크포인트에서 새 체크아웃 만들기'}</button>
     </form>
     {error && <p role="alert">{error}</p>}
     <GitReview projectId={projectId} proposed={proposed}/>

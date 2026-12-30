@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { observedNode } from '../src/shared/api/nodeObservation';
 import * as client from '../src/shared/api/client';
 import { createWorkspaceResumeOperation, submitWorkspaceResume } from '../src/shared/api/workspaceResume';
 import {
@@ -84,4 +85,12 @@ describe('Workspace resume and remote Git contracts', () => {
     await reconcileWorkspaceGit(projectId, operation.operationId);
     expect(api.mock.calls[3][0]).toContain('/reconcile');
   });
+});
+
+it('keeps heartbeat authentication bound to the explicit kernel boolean', () => {
+  const node = {nodeId:'node', lastHeartbeatAt:'2026-12-01T00:00:00Z'};
+  for (const heartbeatAuthenticated of [undefined,null,0,1,'true',false]) {
+    expect(observedNode({...node,heartbeatAuthenticated}).heartbeatAuthenticated).toBe(false);
+  }
+  expect(observedNode({...node,heartbeatAuthenticated:true}).heartbeatAuthenticated).toBe(true);
 });

@@ -2427,9 +2427,8 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
 
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', minWidth: 0, maxWidth: '100%' }}>
               <div data-testid="selected-node-authenticated-heartbeat" style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>
-                {(nodeDetail ? ('heartbeatAuthenticated' in nodeDetail.node && nodeDetail.node.heartbeatAuthenticated === true)
-                  : selectedNode?.heartbeatAuthenticated === true) ? '마지막 인증 하트비트' : '마지막 하트비트 (인증 미확인)'}: {(nodeDetail ? nodeDetail.node.lastHeartbeatAt : selectedNode?.heartbeatAt)
-                  ? new Date((nodeDetail?.node.lastHeartbeatAt || selectedNode?.heartbeatAt)!).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' })
+                {selectedNode?.heartbeatAuthenticated === true ? '마지막 인증 하트비트' : '마지막 하트비트 (인증 미확인)'}: {selectedNode?.heartbeatAt
+                  ? new Date(selectedNode.heartbeatAt).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' })
                   : '미관측'}
               </div>
             </div>
