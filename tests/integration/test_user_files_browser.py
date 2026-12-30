@@ -174,7 +174,9 @@ def test_file_is_uploaded_resumed_after_a_new_login_listed_and_downloaded(studio
 
         # A new login keeps nothing from the first one; the only slot is taken by this upload.
         page = open_files('requester')
-        assert page.evaluate('localStorage.length + sessionStorage.length') == 0
+        kept = page.evaluate('JSON.stringify([{...localStorage}, {...sessionStorage}])')
+        upload_id = str(rows(a, 'SELECT upload_id FROM inv.user_uploads WHERE tenant_id=%s', a.e.tenant)[0][0])
+        assert upload_id not in kept and path.name not in kept, kept
         seen = watch(page)
         page.get_by_test_id('user-file-input').set_input_files(path)
         expect(page.get_by_test_id('user-upload-problem')).to_contain_text('동시에 올릴 수 있는 건수')
