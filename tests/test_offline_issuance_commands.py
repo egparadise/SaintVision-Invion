@@ -406,3 +406,36 @@ def test_deferral_requires_independent_grant(f):
     with pytest.raises(ValueError,match="Deferred enrollment approval differs"):
         f.invoke(leaf.main,args)
     assert not f.output.exists()
+
+
+def test_grant_and_plan_must_name_same_approval(f):
+    args=f.leaf_args("1")
+    path=f.trust/"issuance-grant.json"
+    grant=json.loads(path.read_bytes())
+    grant["approvalRef"]=str(uuid4())
+    raw=json.dumps(grant).encode()
+    path.write_bytes(raw)
+    (f.trust/"issuance-grant.sig").write_bytes(f.keys["approval"].sign(gate.DOMAIN+raw))
+    with pytest.raises(ValueError,match="Plan approval reference differs"):
+        f.invoke(leaf.main,args)
+    assert not f.output.exists()
+
+
+def test_issued_leaf_must_have_requested_usage(f,monkeypatch):
+    # Inject a defective issuer result: only EKU differs from the requested node
+    # profile. The real CLI must validate that result before publishing the PEM.
+    from cryptography.x509.oid import ExtendedKeyUsageOID
+    issue=leaf.issue
+    def wrong_usage(key,issuer,public,uri,**kwargs):
+        cert=issue(key,issuer,public,uri,**kwargs)
+        builder=(x509.CertificateBuilder().issuer_name(cert.issuer).subject_name(cert.subject)
+                 .public_key(public).serial_number(cert.serial_number)
+                 .not_valid_before(cert.not_valid_before_utc).not_valid_after(cert.not_valid_after_utc))
+        for ext in cert.extensions:
+            value=x509.ExtendedKeyUsage([ExtendedKeyUsageOID.CLIENT_AUTH]) if isinstance(ext.value,x509.ExtendedKeyUsage) else ext.value
+            builder=builder.add_extension(value,ext.critical)
+        return builder.sign(key,None)
+    monkeypatch.setattr(leaf,"issue",wrong_usage)
+    with pytest.raises(ValueError,match="Issued leaf usage differs"):
+        f.invoke(leaf.main,f.leaf_args("2"))
+    assert not f.output.exists()

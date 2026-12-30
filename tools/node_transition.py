@@ -184,6 +184,18 @@ def publish_reserved(args,doc,data):
                 require(target.read_bytes()==data,"initial delivery differs")
             else:
                 pilot.atomic_write(target,data)
+        leaf=x509.load_pem_x509_certificate(data)
+        control=x509.load_pem_x509_certificate((args.state/"control-cert.pem").read_bytes())
+        expiry=min(leaf.not_valid_after_utc,control.not_valid_after_utc)
+        require(expiry>datetime.now(timezone.utc),"initial peer policy would already be expired")
+        policy=pilot._canonical_json(dict(tenantId=doc["tenant"],nodeId=row["id"],recoveryEpoch=doc["epoch"],
+                                         version=1,expiresAt=pilot._utc_z(expiry),
+                                         clientFingerprints=[pilot.fingerprint(control)]))
+        for target in (pilot.node_policy_path(args.state,state,node), args.output.with_name(args.output.name+".policy.json")):
+            if target.exists():
+                require(target.read_bytes()==policy,"initial peer policy delivery differs")
+            else:
+                pilot.atomic_write(target,policy)
         pilot.save(args.state,state)
 
 
@@ -259,6 +271,7 @@ def execute(args):
     require(digest(batch_raw)==doc["batch"],"supplied batch differs from signed digest")
     files = inventory(args.state,state)
     with psycopg.connect(state["adminDSN"],autocommit=True) as conn:
+        conn.execute("SET lock_timeout = '5s'")
         # Keep the scope fenced across the enrollment DB commit and file delivery.
         # PostgreSQL releases this session lock on connection loss, including a crash.
         scope = doc["tenant"] + "/" + doc["epoch"]
