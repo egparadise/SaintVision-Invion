@@ -16,10 +16,6 @@ from five_fleet_commands import FleetCommands
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
-# CI places the reviewed harness source beside the checkout and preserves the
-# product tree so package provenance still names the exact product commit.
-if "TRANSITION_HARNESS_DIR" in os.environ:
-    sys.path.insert(0,os.environ["TRANSITION_HARNESS_DIR"])
 from node_five_fleet_harness import Harness, STAGES
 
 CASES = ("write-before", "write-after", "stopped", "started", "db-before", "db-after", "response-lost", "issuer-two-hosts")
@@ -85,6 +81,8 @@ def main():
             Path("/etc/saintvision/node-transition-approval").exists()):
         raise RuntimeError("fresh disposable GitHub fleet in a private mount namespace required")
     args.root, args.output, args.commands, args.socket_gids = ROOT, args.work.parent / "case.json", None, None
+    args.scenario = "rollout"
+    args.bootstrap_only = False
     fleet = Harness(args)
     fleet.commands = {"three-transition": [sys.executable, str(ROOT / "tests/five_fleet_initial.py")],
                       "three-renew": [sys.executable, str(Path(__file__).resolve()), "_stage", args.case]}

@@ -76,14 +76,15 @@ def install(request, slot, approval, *, enrollment=False):
         sources = (home/"state"/"ca.pem",delivery,delivery.with_name("delivery.pem.policy.json"))
     else:
         bundle = home/"transition-bundle"/"nodes"/node["nodeId"]
-        proposal.mkdir(mode=0o755)
+        proposal.mkdir(mode=0o750)
+        os.chown(proposal, 0, 1000)
+        proposal.chmod(0o750)
         for filename in ("ca.pem","node-cert.pem","peer-policy-final.json","rotation.json","control-cert.pem"):
             shutil.copyfile(bundle/filename,proposal/filename)
             (proposal/filename).chmod(0o444)
         for filename in ("approval.json","approval.sig"):
             shutil.copyfile(approval/filename,proposal/filename)
             (proposal/filename).chmod(0o444)
-        proposal.chmod(0o555)
         docker("run","--rm","--network","none",*isolation,*binds,image,*common,
                "--transition-role",slot,"--verify-transition","/config/transition-payload")
         sources = tuple(proposal/name for name in ("ca.pem","node-cert.pem","peer-policy-final.json"))
